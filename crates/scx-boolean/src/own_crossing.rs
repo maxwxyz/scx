@@ -489,6 +489,11 @@ impl OwnCrossings {
         self.close_the_lens(f, g) && self.past_rim(side, e, across)
     }
 
+    /// Whether some lens closes past a rim ([`Self::close_the_lens`]).
+    pub(crate) fn closes(&self) -> bool {
+        !self.closing.is_empty()
+    }
+
     /// Whether nothing is apart: no seam or chamfer's edge from a wall, no corner, and no rim from
     /// what is past the other wall's.
     pub(crate) fn is_empty(&self) -> bool {

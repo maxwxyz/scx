@@ -3577,7 +3577,11 @@ impl Build<'_> {
                             apart.contains(&if p < q { [p, q] } else { [q, p] })
                                 || self.crevice_walls(p, q)
                         },
-                        &|x, r| self.lens_apart(x, r, flat, zone),
+                        &|x, r, tied| {
+                            let closing = self.closing_side(x, r);
+                            let apart = || self.lens_apart(x, r, flat, zone);
+                            closing.or_else(|| tied.then(apart).flatten())
+                        },
                         &|x, r, n| {
                             if plane {
                                 self.lines_lens(x, r, n)
@@ -3841,7 +3845,6 @@ impl Build<'_> {
             && !self.line_circle_apart(x, gx, gr, zone)
             && !self.seam_apart((x.edge, gx), (r.edge, gr), zone)
             && !self.seam_apart((r.edge, gr), (x.edge, gx), zone)
-            && !self.closes_past(x.edge, r.edge)
         {
             return None;
         }
@@ -3913,13 +3916,32 @@ impl Build<'_> {
         })
     }
 
+    /// Where the half-edges `x`, leaving a vertex, and `r`, leaving it or arriving, are pieces of a rim
+    /// and of the curve a lens closes on past it ([`Self::closes_past`]): `x`'s point and `r`'s at one
+    /// distance from their own ends there, from `r`'s end, a quarter as far as the shorter reaches. The curve
+    /// is on one side of the rim between the lens's two corners, so the side read anywhere is its side
+    /// all along. The directions at the vertex do not say it: the merge put on one point a corner of the
+    /// rim and the curve's crossing beside it, up to the resolution apart, and from there on to the
+    /// lens's corner the two draw together.
+    fn closing_side(&self, x: &Half, r: &Half) -> Middles {
+        if x.edge == r.edge || !self.closes_past(x.edge, r.edge) {
+            return None;
+        }
+        let d = 0.25 * (x.end - x.start).length().min((r.end - r.start).length());
+        let (xe, xc) = self.chord_at(x, true, d, REACH)?;
+        let (re, rc) = self.chord_at(r, r.from == x.from, d, REACH)?;
+        let xs = (xe + xc) - re;
+        // Running opposite ways from the vertex, they are told apart by their directions.
+        (xs.dot(rc) > 0.0).then_some((xs, rc))
+    }
+
     /// Whether one of the draft edges `p` and `q` is a piece of a wall's rim and the other a piece of
     /// the curve the lens of that wall and another closes on past the rim, proved to stand on its far
     /// side all along ([`OwnCrossings::closes_past`], PF7022).
-    // perf: only for a lens tie the plane readings leave, and only where two walls cross in two lines; a
-    // scan of the face cuts and operand pieces per edge.
+    // perf: only where two walls cross in two lines with something past a rim; a scan of the face cuts and
+    // operand pieces for each two edges at a traced vertex.
     fn closes_past(&self, p: EdgeId, q: EdgeId) -> bool {
-        let Some(walls) = self.walls.filter(|w| !w.is_empty()) else {
+        let Some(walls) = self.walls.filter(|w| w.closes()) else {
             return false;
         };
         let past = |rim: EdgeId, curve: EdgeId| {
@@ -4851,7 +4873,7 @@ fn next(
     zone: f64,
     chord_at: &dyn Fn(&Half, bool, f64, f64) -> Chord,
     crevice_walls: &dyn Fn(EdgeId, EdgeId) -> bool,
-    lens_apart: &dyn Fn(&Half, &Half) -> Middles,
+    lens_apart: &dyn Fn(&Half, &Half, bool) -> Middles,
     lines_lens: &dyn Fn(&Half, &Half, Vec3) -> Option<bool>,
 ) -> Option<usize> {
     let at = halves.get(h)?;
@@ -4935,7 +4957,8 @@ fn next(
         // A lens whose curves are proved apart between its ends (PF3331): its side is the
         // one its middles stand on, not the end jets' (whose curvatures read it as a touch
         // that crosses back, putting the trace outside its rim).
-        let apart = if tied { lens_apart(x, at) } else { None };
+        // A rim and the curve a lens closes on past it are read there tied or not (PF7022).
+        let apart = lens_apart(x, at, tied);
         // Directions apart but read as a touch by the curvatures alone (`lens_touch`): the
         // touch is that the curves cross again within the zone, which only the curvatures
         // being constant that far makes so. Where they part past the zone, they are read
@@ -4992,7 +5015,14 @@ fn next(
         };
         // Among tied directions, the more a candidate turns counter-clockwise, the smaller
         // its clockwise angle.
+        let closing = best
+            .and_then(|(bi, ..)| lens_apart(x, halves.get(bi)?, false))
+            .map(|(xs, bs)| {
+                let r = way_back();
+                clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
+            });
         let better = match best {
+            _ if closing.is_some() => closing == Some(true),
             None => true,
             Some((bi, bt, bo, bc, bs))
                 if (tan - bt).abs() < TIE + x.out_slack + bs
@@ -5003,7 +5033,7 @@ fn next(
                 // Two candidates bounding a lens proved apart (PF3331): by their middles.
                 // Where the two are read as a touch by their curvatures alone, by where they
                 // part past the zone first, as against the way back above (PF3393).
-                let sides = lens_apart(x, b)
+                let sides = lens_apart(x, b, true)
                     .or_else(|| (!along).then(|| parted((x, true), (b, true))).flatten());
                 if let Some((xs, bs)) = sides {
                     let r = way_back();
