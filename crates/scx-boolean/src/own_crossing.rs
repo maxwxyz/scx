@@ -23,8 +23,8 @@
 //! Only a pair whose answer is two lines over the whole height both walls share is decided:
 //! axes parallel to rounding, each wall's faces whole rectangles of its chart, and the section
 //! builder's own closed form giving two transversal lines and nothing else. A touch, a
-//! band (PF670), a coincident or leaning pair, a wall whose chamfer or round starts at the level the
-//! other's does, a line a trim cuts short, or a pair with a seam
+//! band (PF670), a coincident or leaning pair, a wall whose chamfer or round starts within the reach
+//! of the other's end but not at it, a line a trim cuts short, or a pair with a seam
 //! within the reach of one of its lines, is read as before.
 //!
 //! Two walls whose axes lean meet in no lines, but a seam is no more a place of the shape there
@@ -49,6 +49,12 @@
 //! is apart from the wall, off the lines as it is; the chamfer's own edges cross the wall on that curve,
 //! or nowhere where the wall ends first. At a depth of exactly the resolution the two are as near as a
 //! touch all over the lens, and are told to cross ([`OwnCrossings::close_the_lens`]).
+//!
+//! Where both walls end in a chamfer at one level (PF7022), the lens closes on the two chamfers. Their
+//! curve runs past both rims from line to line, nearer a rim than the resolution where the lens is
+//! thin, and a chamfer's edge that starts between the lines crosses it as near the rim's corner: the
+//! merge makes the two one point, and the curve and the rim, each cut there, leave it along each other.
+//! The curve is on the far side of the rim's level all the way ([`OwnCrossings::closes_past`]).
 
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,8 +95,8 @@ pub(crate) struct OwnCrossings {
     tips: BTreeMap<(Side, VertexId), Vec<FaceId>>,
     /// A whole end of `a`'s wall and one of `b`'s ([`whole_ends`]), of a pair in `crossed`.
     ends: BTreeSet<(FaceId, FaceId)>,
-    /// A face past a wall's rim, and each face of the other wall where that runs on past the rim:
-    /// the two are to be intersected, whether or not the lens closes on them.
+    /// A face past a wall's rim and what closes the lens with it: the other wall where that runs on
+    /// past the rim, or a face past its own rim at the same level.
     closing: BTreeSet<(FaceId, FaceId)>,
     /// Where each edge that leaves such a rim crosses the other wall ([`Leaving`]).
     leaving: BTreeMap<(Side, EdgeId), Vec<Leaving>>,
@@ -469,6 +475,18 @@ impl OwnCrossings {
         self.leaving
             .get(&(side, e))
             .is_some_and(|x| x.iter().any(|x| x.own && x.at.distance(p) <= reach))
+    }
+
+    /// Whether the curve the lens closes on, on the faces `f` of `a` and `g` of `b`, stands past the rim
+    /// `e` of `side` all along between the walls' two lines: `e` is a wall's rim at the level both faces
+    /// start at. Each leaves that level for good, so the curve is at it only on both rims' circles,
+    /// which cross on the lines and nowhere else.
+    pub(crate) fn closes_past(&self, side: Side, e: EdgeId, [f, g]: [FaceId; 2]) -> bool {
+        let across = match side {
+            Side::A => g,
+            Side::B => f,
+        };
+        self.close_the_lens(f, g) && self.past_rim(side, e, across)
     }
 
     /// Whether nothing is apart: no seam or chamfer's edge from a wall, no corner, and no rim from
@@ -910,8 +928,8 @@ impl<'a> Walls<'a> {
     }
 
     /// What the chamfers and rounds past either wall's rims keep apart from the other wall (module
-    /// docs); `None` where one starts within the reach of the other wall's end but not at it, or at the
-    /// other's own chamfer, turns back over its wall, or has a corner within the reach of one of `lines`.
+    /// docs); `None` where one starts within the reach of the other wall's end but not at it, turns
+    /// back over its wall, or has a corner within the reach of one of `lines`.
     ///
     /// # Errors
     ///
@@ -944,8 +962,7 @@ impl<'a> Walls<'a> {
                 let [low, high] = other;
                 let flush = level(p.level, if up { high } else { low });
                 let between = low + self.reach < p.level && p.level < high - self.reach;
-                // two that start at one level close the lens on each other: read as before (PF7022)
-                if !(flush || between) || theirs.iter().any(|q| level(q.level, p.level)) {
+                if !flush && !between {
                     return Ok(None);
                 }
                 for g in &p.faces {
@@ -958,12 +975,15 @@ impl<'a> Walls<'a> {
                         return Ok(None);
                     }
                 }
-                // where the other wall runs on, the lens closes on it
-                if between {
-                    for g in &p.faces {
-                        let on = wall.iter().map(|h| (side, g.id(), h.id()));
-                        out.closing.extend(on);
-                    }
+                // what the lens closes on: the other wall running on, or what is past its rim here
+                let past = theirs.iter().filter(|q| level(q.level, p.level));
+                let on: Vec<FaceId> = if flush {
+                    past.flat_map(|q| &q.faces).map(|f| f.id()).collect()
+                } else {
+                    wall.iter().map(|f| f.id()).collect()
+                };
+                for g in &p.faces {
+                    out.closing.extend(on.iter().map(|&h| (side, g.id(), h)));
                 }
                 // the other wall's rim at this level: none where it runs on
                 for e in wall.iter().flat_map(|f| f.uses()).map(scx_brep::Use::edge) {

@@ -79,6 +79,7 @@ use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, accuracy_near, recorded};
+use crate::own_crossing::OwnCrossings;
 use crate::standing;
 use pole_pass::Poles;
 use scx_curve::circle_gap::distance_range;
@@ -488,6 +489,7 @@ pub(crate) fn imprint(
     b.opened.clone_from(&ff.opened);
     b.crossed.clone_from(&ff.crossed);
     b.far_sides.clone_from(&ff.far_sides);
+    b.walls = Some(&ff.crossings);
     b.at.reserve(found.points.len());
     b.vertices(found)?;
     b.split(found)?;
@@ -865,6 +867,8 @@ struct Build<'a> {
     /// The pairs a side of one stands for the section of past half the coincidence off the
     /// other ([`FaceFace::far_sides`]), `a`'s face first: [`Build::fit_proofs`] reads them.
     far_sides: Vec<[FaceId; 2]>,
+    /// The walls decided to cross in two lines: [`Build::lens_apart`] reads the curves they close on.
+    walls: Option<&'a OwnCrossings>,
     /// The folds of the decision site `WallsOrder`'s sampled arm ([`Build::paired`]): its
     /// basis and the kept edges, for [`Imprint::decided`].
     decided: Vec<(Basis, Vec<EdgeId>)>,
@@ -899,6 +903,7 @@ impl<'a> Build<'a> {
             opened: BTreeSet::new(),
             crossed: BTreeSet::new(),
             far_sides: Vec::new(),
+            walls: None,
             decided: Vec::new(),
         }
     }
@@ -3836,6 +3841,7 @@ impl Build<'_> {
             && !self.line_circle_apart(x, gx, gr, zone)
             && !self.seam_apart((x.edge, gx), (r.edge, gr), zone)
             && !self.seam_apart((r.edge, gr), (x.edge, gx), zone)
+            && !self.closes_past(x.edge, r.edge)
         {
             return None;
         }
@@ -3905,6 +3911,28 @@ impl Build<'_> {
                 )
             })
         })
+    }
+
+    /// Whether one of the draft edges `p` and `q` is a piece of a wall's rim and the other a piece of
+    /// the curve the lens of that wall and another closes on past the rim, proved to stand on its far
+    /// side all along ([`OwnCrossings::closes_past`], PF7022).
+    // perf: only for a lens tie the plane readings leave, and only where two walls cross in two lines; a
+    // scan of the face cuts and operand pieces per edge.
+    fn closes_past(&self, p: EdgeId, q: EdgeId) -> bool {
+        let Some(walls) = self.walls.filter(|w| !w.is_empty()) else {
+            return false;
+        };
+        let past = |rim: EdgeId, curve: EdgeId| {
+            let on = self.lies_on(curve);
+            let of = |side: Side| on.iter().filter(move |x| x.0 == side).map(|x| x.1);
+            self.edges
+                .iter()
+                .filter(|(_, ps)| ps.iter().any(|p| p.edge == rim))
+                .any(|(&(side, e), _)| {
+                    of(Side::A).any(|f| of(Side::B).any(|g| walls.closes_past(side, e, [f, g])))
+                })
+        };
+        past(p, q) || past(q, p)
     }
 
     /// Whether a line and a circle joining the same two vertices (`x`'s, the edges `gx` and
