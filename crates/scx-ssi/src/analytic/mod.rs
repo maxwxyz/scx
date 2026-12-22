@@ -1039,9 +1039,7 @@ fn lens_by(
                 Closed::Solved,
             )
         }
-        (Surface::Cylinder(_), Surface::Cylinder(_))
-        | (Surface::Cone(_), Surface::Cone(_) | Surface::Cylinder(_))
-        | (Surface::Cylinder(_), Surface::Cone(_)) => {
+        (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
             coaxial::coaxial_lens(a, ae, b, be, tol, res.zone().mm(), lens)
         }
         _ => coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),
