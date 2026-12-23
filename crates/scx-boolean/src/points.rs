@@ -2079,6 +2079,10 @@ fn order(p: &Point, q: &Point) -> core::cmp::Ordering {
         .then(p.at.z.total_cmp(&q.at.z))
 }
 
+/// A merged point, its members, the places of its crossings, and its own place where that is at neither
+/// of its two corners ([`Contact::closing`]).
+type Placed = (Point, [Vec<Member>; 2], Vec<Point3>, Option<Point3>);
+
 /// Stage 3: the merged points of `contacts`, in order (see [`order`]).
 ///
 /// # Errors
@@ -2133,7 +2137,7 @@ pub(crate) fn merge(
         drafts.push((on, tangent, banded, placed, witness, off, between));
     }
     // The order of the points does not depend on the order contacts were found in.
-    let mut points: Vec<(Point, [Vec<Member>; 2], Vec<Point3>, Option<Point3>)> = drafts
+    let mut points: Vec<Placed> = drafts
         .into_iter()
         .map(|(on, tangent, banded, placed, witness, off, between)| {
             let all: Vec<Point3> = on.iter().flatten().map(|m| m.point).collect();

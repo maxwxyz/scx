@@ -1327,21 +1327,21 @@ fn longest(r: &Run) -> f64 {
         .map_or(f64::INFINITY, |b| b.upper)
 }
 
+/// Edges end to end, each with the sense it runs in, and the first vertex and the last.
+type Joined = (Vec<(EdgeId, Sense)>, [VertexId; 2]);
+
 /// The edges of `kept`, each with the sense it runs in from the first vertex to the last where they
 /// are joined end to end in their order, and those two vertices.
-fn end_to_end(
-    m: &Imprint,
-    kept: &[(EdgeId, f64)],
-) -> Option<(Vec<(EdgeId, Sense)>, [VertexId; 2])> {
+fn end_to_end(m: &Imprint, kept: &[(EdgeId, f64)]) -> Option<Joined> {
     let ends = |e: EdgeId| Some(m.draft.edge(e)?.geometry().ends);
     let [(first, _), rest @ ..] = kept else {
         return None;
     };
-    let [mut from, mut at] = ends(*first)?;
+    let [mut from, at] = ends(*first)?;
     if let Some(&(next, _)) = rest.first()
         && !ends(next)?.contains(&at)
     {
-        (from, at) = (at, from);
+        from = at;
     }
     let start = from;
     let mut out = Vec::with_capacity(kept.len());
