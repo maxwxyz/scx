@@ -166008,3 +166008,34 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF7022 as built (2026-12-24): two chamfers at one level, in a thin lens
+
+Two parallel rods sunk a hair into each other, both chamfered at one level. The lens of their walls closes on the two chamfers. With 45 degree
+chamfers and a depth `d` it closes `d / 2` past the rims, and its curve is at most `d / sqrt 2` from either rim.
+
+Body by body, 2,160 operations (45 degree, flat and steep chamfers, depths 1e-5 to 1e-3, seams across the lens, both orders):
+
+| | main (with PF7236) | now |
+|---|---|---|
+| right in volume, valid, nothing found | 1,066 | 2,160 |
+| of them Full clean | 1,050 | 1,924 |
+| wrong volume, invalid or flagged | 218 | 0 |
+| no body | 876 | 0 |
+| right on main and not now, or clean and not now | | 0 |
+
+
+- **The walls' one decision holds past both rims** (`OwnCrossings::closing`, `closes_past`): the two chamfers cross in one curve from line to line,
+  on the far side of both rims all the way. The walk round a face reads the side of a rim and that curve from there, not from their
+  directions at a vertex the merge made of two places.
+- **Two chamfers' own edges by one crossing** (`meets_past_both`, `Contact::closing`). Where the two seams face each other, each edge crosses
+  the other chamfer within the resolution of the other's corner. The corners are apart from the walls, so no vertex test answered and the crossing
+  was lost: the curve was not cut and the walk did not close (`pcurve_loop_winds`, 60 bodies, 6 of them right on main). It is one place; where
+  the corners themselves are farther apart than the resolution, the place is on the curve and records both.
+- **A lens with a chain on one side** (`build::lens::chain_lens`). A chamfer's face between its rim and the curve is thinner than the resolution
+  where the lens is thin. It was collapsed only as two edges; where the other chamfer's edge cuts the curve, one side is a chain, and the
+  check found it (`EdgeAlongChain`, 200 bodies). Same test, same bar, the chain kept. The lens ends on the curve, the part named as taken out.
+  This holds for any face of a result, not only at a chamfer.
+- **The check** (`scx_check::loops`, `stored`): a run of one edge beside another is told from a contact by how much more the gap opens than
+  the coordinates' rounding. That rounding was bounded for lines, circles, ellipses and NURBS curves only; two chamfers cross in a
+  hyperbola, and 7 clean bodies became undecided. Hyperbolas and parabolas have the bound now.

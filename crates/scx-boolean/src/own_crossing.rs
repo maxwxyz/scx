@@ -55,6 +55,9 @@
 //! thin, and a chamfer's edge that starts between the lines crosses it as near the rim's corner: the
 //! merge makes the two one point, and the curve and the rim, each cut there, leave it along each other.
 //! The curve is on the far side of the rim's level all the way ([`OwnCrossings::closes_past`]).
+//! Two chamfers' edges may cross the curve at one place, each by its own corner, the corners farther
+//! apart than the resolution or not: that place is one point on the curve
+//! ([`OwnCrossings::meets_past_both`]).
 
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};

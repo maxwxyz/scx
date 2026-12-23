@@ -12,6 +12,10 @@
 //! STEP read does with a lens in a file (`LensDropped`, the pin's
 //! `collapse_coincident_pairs`), by the same pair test ([`scx_stitch::alongside`]).
 //!
+//! A lens may have a chain of edges on one side (PF7022, [`chain_lens`]): a third thing ends at a vertex
+//! inside it, as a chamfer's own edge does on the curve a thin lens closes on past two rims. The chain is
+//! kept, and the one edge goes.
+//!
 //! A strip collapses the same way (PF2672, [`crevice`]): a face on a cylinder bounded by one
 //! edge and a run of edges that one other face, also on a cylinder, bounds beside it, every
 //! point of it within the wider of their reaches of that face's surface. A lens collapsed can
