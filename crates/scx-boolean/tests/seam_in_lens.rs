@@ -1709,3 +1709,53 @@ fn an_edge_given_another_wall_states_how_far_it_stands_off_it() {
     assert!(off > 0, "no edge was given another wall");
     assert!(bad.is_empty(), "{} short:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// Two rods sunk a hair, both ends chamfered at one level: the lens closes on the two chamfers, half as
+/// far past the rims as on one and a wall. Each row is one way the chamfers' own edges, which start in the
+/// lens, meet the curve it closes on; the volumes are the closed form's, and the check finds every body
+/// clean.
+#[test]
+fn two_chamfers_at_one_level_close_the_lens_on_each_other() {
+    let doc = Document::default();
+    let mut bad = Vec::new();
+    for ([top, rise], depth, seams) in [
+        // the two edges cross the curve at one place, within the resolution of both corners
+        ([4.0, 1.0], 1.2e-5, [0.5, -0.5]),
+        // so they do, and the corners are farther apart than it
+        ([2.0, 0.3], 2e-5, [0.5, -0.5]),
+        // each crosses it by its own corner: a rim beside the curve in two pieces
+        ([4.0, 1.0], 1.2e-5, [0.65, -0.32]),
+        ([2.0, 0.3], 1.2e-5, [0.65, -0.32]),
+        // near a line of the two walls
+        ([4.0, 1.0], 1.2e-5, [0.95, 100.0]),
+        // the rim is past the resolution from the curve in the lens's middle, not at the edge
+        ([4.0, 1.0], 2e-5, [0.6, 100.0]),
+        // each edge crosses the curve well past its rim
+        ([4.5, 2.0], 1e-4, [0.65, -0.32]),
+    ] {
+        let near = fmath::acos((10.0 - depth) / 10.0);
+        let turns = seams.map(|s| s * near);
+        for z in [-30.0, -10.0] {
+            let (p, q) = rods(depth, [5.0; 2], turns, [-30.0, z], [60.0, 30.0 - z]);
+            let [(a, va), (b, vb)] = [topped(p, top, rise), topped(q, top, rise)];
+            let past = 0.2 * depth * rise / (5.0 - top);
+            let lens = shared_area(p, q) * (30.0 - z + past);
+            let (a, b) = ((&a, va), (&b, vb));
+            for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
+                    let allowed = Allowed {
+                        sliver: op != BooleanOp::Union,
+                        unions: true,
+                        open: None,
+                    };
+                    if let Some(why) = judged(1, two, lens, op, &allowed) {
+                        bad.push(format!(
+                            "cone to {top} {depth:e} {seams:?} {z} {op:?} {order}: {why}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
