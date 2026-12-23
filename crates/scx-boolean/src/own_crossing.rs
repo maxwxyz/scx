@@ -489,6 +489,18 @@ impl OwnCrossings {
         self.close_the_lens(f, g) && self.past_rim(side, e, across)
     }
 
+    /// Whether the edge `e` of `side` leaves a wall's rim into a chamfer, and the lens closes on that
+    /// chamfer and `f`, one past the other wall's rim at the same level: `e` crosses `f` where it meets
+    /// the closing curve, so near its own corner and the other rim's as the lens is thin there.
+    pub(crate) fn meets_past_both(&self, side: Side, e: Edge<'_>, f: Face<'_>) -> bool {
+        self.closes()
+            && !matches!(f.surface(), Surface::Cylinder(_))
+            && e.fins().all(|fin| match side {
+                Side::A => self.close_the_lens(fin.face, f.id()),
+                Side::B => self.close_the_lens(f.id(), fin.face),
+            })
+    }
+
     /// Whether some lens closes past a rim ([`Self::close_the_lens`]).
     pub(crate) fn closes(&self) -> bool {
         !self.closing.is_empty()

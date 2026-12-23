@@ -53,17 +53,21 @@ use crate::imprint::Imprint;
 use crate::own_crossing::OwnCrossings;
 use crate::standing::farther;
 
+/// The most edges a face read by [`chain_lens`] has: one, and a chain of a lens's closing curve cut by
+/// the own edges of a few chamfers.
+const LONGEST_CHAIN: usize = 8;
+
 /// A face of the draft that collapses, as [`lens`] or [`crevice`] reads it: `face` is left
 /// out, and `across` runs along `kept` where it ran along `gone` (one edge for a lens, the
 /// strip's run for a strip).
 struct Collapse {
     face: FaceId,
-    kept: EdgeId,
+    /// The edge kept, or the chain of them a lens has on one side ([`chain_lens`]), end to end, each
+    /// with the certified upper bound on how far it lies from the surface of `across`.
+    kept: Vec<(EdgeId, f64)>,
     gone: Vec<EdgeId>,
     /// The face that takes `kept` in the place of `gone`.
     across: FaceId,
-    /// The certified upper bound on how far `kept` lies from the surface of `across`.
-    far: f64,
     /// Whether the face is a strip ([`crevice`]) rather than a lens ([`lens`]).
     strip: bool,
     /// How far the face's points may lie from where the collapse puts them: the wider reach
@@ -155,7 +159,9 @@ pub(crate) fn lenses(
             unseamed.insert(f, g);
             continue;
         }
-        let c = match lens(m, f, &reaches, doc, budget, stop) {
+        let c = match lens(m, f, &reaches, doc, budget, stop)
+            .or_else(|| chain_lens(m, f, &reaches, doc, budget, stop))
+        {
             Some(c) => c,
             None => match crevice(m, f, crossings, &reaches, doc, budget, stop) {
                 Some(Crevice { strip: Some(c), .. }) => c,
@@ -175,7 +181,7 @@ pub(crate) fn lenses(
                 }
             },
         };
-        let (kept, across, strip) = (c.kept, c.across, c.strip);
+        let (across, strip) = (c.across, c.strip);
         let carried = moved.after(&c);
         if carried > Moves::cap(&c, &reaches) {
             return Err(refused_as(m, c.face, across, |faces| {
@@ -183,15 +189,12 @@ pub(crate) fn lenses(
             }));
         }
         if collapse(m, &c, doc, budget, stop, &mut out, &mut raised)? {
-            moved.of.insert(kept, carried);
             collapsed.insert(c.face, across);
-            let fins = &m
-                .draft
-                .edge(kept)
-                .ok_or_else(super::defect)?
-                .adjacency()
-                .fins;
-            todo.extend(fins.iter().map(|x| x.face));
+            for &(kept, _) in &c.kept {
+                moved.of.insert(kept, carried);
+                let kept = m.draft.edge(kept).ok_or_else(super::defect)?;
+                todo.extend(kept.adjacency().fins.iter().map(|x| x.face));
+            }
             todo.insert(across);
         } else if strip {
             open.insert(f, across);
@@ -263,7 +266,8 @@ impl Moves {
     fn after(&self, c: &Collapse) -> f64 {
         let on = |e: &EdgeId| self.of.get(e).copied().unwrap_or(0.0);
         let gone = c.gone.iter().map(on).fold(0.0, f64::max);
-        (gone + c.width).max(on(&c.kept))
+        let kept = c.kept.iter().map(|(e, _)| on(e)).fold(0.0, f64::max);
+        (gone + c.width).max(kept)
     }
 
     /// The farthest a chain may carry geometry onto `c`'s kept edge: twice the largest
@@ -271,7 +275,8 @@ impl Moves {
     /// the ruling's "small multiple" of the coincidence, as for merged points
     /// (`points::spread`).
     fn cap(c: &Collapse, reaches: &Reaches) -> f64 {
-        let reach = core::iter::once(&c.kept)
+        let kept = c.kept.iter().map(|(e, _)| e);
+        let reach = kept
             .chain(&c.gone)
             .map(|&e| reaches.reach(e))
             .fold(reaches.zone, f64::max);
@@ -834,7 +839,7 @@ fn collapse(
 ) -> Result<bool, BooleanError> {
     let zone = doc.resolution().zone().mm();
     let defect = super::defect;
-    let [k0, k1] = m.draft.edge(c.kept).ok_or_else(defect)?.geometry().ends;
+    let (kept, [k0, k1]) = end_to_end(m, &c.kept).ok_or_else(defect)?;
     let (surface, loops, given, at) = {
         let g = m.draft.face(c.across).ok_or_else(defect)?;
         let rec = g.record();
@@ -876,16 +881,18 @@ fn collapse(
                 .and_then(|&u| end(u, false))
                 .ok_or_else(defect)?;
             let to = run.last().and_then(|&u| end(u, true)).ok_or_else(defect)?;
-            let sense = match (from, to) {
-                (a, b) if k0 != k1 && a == k0 && b == k1 => Sense::Forward,
-                (a, b) if k0 != k1 && a == k1 && b == k0 => Sense::Reversed,
+            let run_kept: Vec<(EdgeId, Sense)> = match (from, to) {
+                (a, b) if k0 != k1 && a == k0 && b == k1 => kept.clone(),
+                (a, b) if k0 != k1 && a == k1 && b == k0 => {
+                    kept.iter().rev().map(|&(e, s)| (e, s.reversed())).collect()
+                }
                 _ => return Ok(false),
             };
             // `kept` where the run starts, the loop's other uses in their order.
-            let mut turned = Vec::with_capacity(n - run.len() + 1);
+            let mut turned = Vec::with_capacity(n - run.len() + run_kept.len());
             for (i, &u) in uses.iter().enumerate() {
                 if i == at {
-                    turned.push((c.kept, sense));
+                    turned.extend_from_slice(&run_kept);
                 } else if !gone(u.0) {
                     turned.push(u);
                 }
@@ -920,30 +927,27 @@ fn collapse(
     // that case). So `kept`'s reach is the certified `far` before the use is written, and
     // the writer fits its pcurve within it (D10's third part); the face kept, it is put
     // back as it was. Decided from the certified gap up front, not on a refusal.
-    let before = m
-        .draft
-        .edge(c.kept)
-        .ok_or_else(defect)?
-        .geometry()
-        .accuracy
-        .clone();
-    let reach = before
-        .as_ref()
-        .map_or(zone, |r| r.acc.length().mm().max(zone));
-    if c.far > reach {
-        let widened = Accuracy::new(Length::from_mm(c.far)).ok_or_else(defect)?;
-        scx_brep::op::rewrite(
-            &mut m.draft.edge_mut(c.kept).ok_or_else(defect)?.accuracy,
-            Some(Arc::new(Recorded {
-                acc: widened,
-                basis: Basis::Measured,
-            })),
-        );
-    } else if let Some(r) = before.as_deref().and_then(|r| farther(r, c.far)) {
-        // Inside its reach too the record is of the walls the edge had: a crossing of two proved to
-        // 2e-12 stands 5e-6 off a third (PF8506).
-        let slot = &mut m.draft.edge_mut(c.kept).ok_or_else(defect)?.accuracy;
-        scx_brep::op::rewrite(slot, Some(Arc::new(r)));
+    let mut before = Vec::with_capacity(c.kept.len());
+    for &(e, far) in &c.kept {
+        let was = m.draft.edge(e).ok_or_else(defect)?.geometry();
+        let was = was.accuracy.clone();
+        let reach = was.as_ref().map_or(zone, |r| r.acc.length().mm().max(zone));
+        if far > reach {
+            let widened = Accuracy::new(Length::from_mm(far)).ok_or_else(defect)?;
+            scx_brep::op::rewrite(
+                &mut m.draft.edge_mut(e).ok_or_else(defect)?.accuracy,
+                Some(Arc::new(Recorded {
+                    acc: widened,
+                    basis: Basis::Measured,
+                })),
+            );
+        } else if let Some(r) = was.as_deref().and_then(|r| farther(r, far)) {
+            // Inside its reach too the record is of the walls the edge had: a crossing of two proved
+            // to 2e-12 stands 5e-6 off a third (PF8506).
+            let slot = &mut m.draft.edge_mut(e).ok_or_else(defect)?.accuracy;
+            scx_brep::op::rewrite(slot, Some(Arc::new(r)));
+        }
+        before.push(was);
     }
     let written = m
         .draft
@@ -974,15 +978,12 @@ fn collapse(
         return Err(refused(m, c.face, c.across));
     }
     let Some((written, fitted)) = written else {
-        m.draft.edge_mut(c.kept).ok_or_else(defect)?.accuracy = before;
+        for (&(e, _), was) in c.kept.iter().zip(before) {
+            m.draft.edge_mut(e).ok_or_else(defect)?.accuracy = was;
+        }
         return Ok(false);
     };
     m.draft.remove_face(c.face).ok_or_else(defect)?;
-    let far = fitted
-        .iter()
-        .filter(|u| u.edge == c.kept)
-        .map(|u| u.bound)
-        .fold(c.far, f64::max);
     m.draft
         .edit_face(c.across, |rec| {
             for (lp, w) in rec.loops.iter_mut().zip(written) {
@@ -990,6 +991,7 @@ fn collapse(
             }
         })
         .ok_or_else(defect)?;
+    let &(first, _) = c.kept.first().ok_or_else(defect)?;
     if c.strip {
         // The run's edges bounded the strip and `across` alone, and now neither; the
         // vertices between them bound nothing else.
@@ -1007,34 +1009,40 @@ fn collapse(
         }
     } else {
         for &e in &c.gone {
-            m.draft.merge_edge(e, c.kept).ok_or_else(defect)?;
+            m.draft.merge_edge(e, first).ok_or_else(defect)?;
         }
     }
-    let g = m.draft.edge_mut(c.kept).ok_or_else(defect)?;
-    let before = before.as_ref().map(|r| r.acc);
-    if far > before.map_or(zone, |a| a.length().mm().max(zone)) {
-        let after = Accuracy::new(Length::from_mm(far)).ok_or_else(defect)?;
-        scx_brep::op::rewrite(
-            &mut g.accuracy,
-            Some(Arc::new(Recorded {
-                acc: after,
-                basis: Basis::Measured,
-            })),
-        );
-        raised.push(Raise {
-            entity: Entity::Edge(c.kept),
-            before: before.unwrap_or(Accuracy::ZERO),
-            after,
-        });
-        out.push(Warning {
-            entity: Entity::Edge(c.kept),
-            kind: WarningKind::AccuracyRaised,
-        });
+    for (&(e, far), before) in c.kept.iter().zip(&before) {
+        let far = fitted
+            .iter()
+            .filter(|u| u.edge == e)
+            .map(|u| u.bound)
+            .fold(far, f64::max);
+        let before = before.as_ref().map(|r| r.acc);
+        if far > before.map_or(zone, |a| a.length().mm().max(zone)) {
+            let after = Accuracy::new(Length::from_mm(far)).ok_or_else(defect)?;
+            scx_brep::op::rewrite(
+                &mut m.draft.edge_mut(e).ok_or_else(defect)?.accuracy,
+                Some(Arc::new(Recorded {
+                    acc: after,
+                    basis: Basis::Measured,
+                })),
+            );
+            raised.push(Raise {
+                entity: Entity::Edge(e),
+                before: before.unwrap_or(Accuracy::ZERO),
+                after,
+            });
+            out.push(Warning {
+                entity: Entity::Edge(e),
+                kind: WarningKind::AccuracyRaised,
+            });
+        }
     }
     let kind = match (c.strip, c.gone.as_slice()) {
-        (false, &[gone]) => WarningKind::LensDropped { kept: c.kept, gone },
+        (false, &[gone]) => WarningKind::LensDropped { kept: first, gone },
         _ => WarningKind::StripDropped {
-            kept: c.kept,
+            kept: first,
             onto: c.across,
         },
     };
@@ -1104,22 +1112,26 @@ fn covers(
     ) else {
         return Ok(false);
     };
+    // a strip is kept along one edge
+    let &[(kept, far)] = c.kept.as_slice() else {
+        return Ok(false);
+    };
     let Some(UseGeom::Pcurve { curve, interval }) =
-        new.uses.iter().find(|u| u.edge == c.kept).map(|u| &u.geom)
+        new.uses.iter().find(|u| u.edge == kept).map(|u| &u.geom)
     else {
         return Ok(false);
     };
     // The image of the pcurve's end lies within its fit's bound (or `far`, the edge's
     // certified gap from the surface, raised into its accuracy) of the edge's end, and that
     // within the vertex's reach of the vertex.
-    let kept = m.draft.edge(c.kept).ok_or_else(defect)?.geometry();
+    let geom = m.draft.edge(kept).ok_or_else(defect)?.geometry();
     let off = fitted
         .iter()
-        .filter(|u| u.edge == c.kept)
+        .filter(|u| u.edge == kept)
         .map(|u| u.bound)
-        .chain(kept.accuracy.as_deref().map(|r| r.acc.length().mm()))
-        .fold(c.far, f64::max);
-    let ends = kept.ends.map(|v| {
+        .chain(geom.accuracy.as_deref().map(|r| r.acc.length().mm()))
+        .fold(far, f64::max);
+    let ends = geom.ends.map(|v| {
         m.draft.vertex(v).map(|v| {
             let r = v.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
             (v.point(), r + off)
@@ -1291,23 +1303,191 @@ fn lens(
     let (far, kept, gone, across) = best?;
     // A band no wider than `tol` along the longer of its two edges: their lengths' upper
     // brackets times `tol`.
-    let length = |r: &Run| {
-        let [s, t] = r.over();
-        Extent1d::new(s, t)
-            .and_then(|over| r.curve().length_bracket(over, 0.0).ok())
-            .map_or(f64::INFINITY, |b| b.upper)
-    };
-    let area = length(&ra).max(length(&rb)) * tol * (1.0 + gamma(4));
+    let area = longest(&ra).max(longest(&rb)) * tol * (1.0 + gamma(4));
     Some(Collapse {
         face: f,
-        kept,
+        kept: vec![(kept, far)],
         gone: vec![gone],
         across,
-        far,
         strip: false,
         width: tol,
         area,
     })
+}
+
+/// An upper bound on the length of the edge `r`.
+fn longest(r: &Run) -> f64 {
+    let [s, t] = r.over();
+    Extent1d::new(s, t)
+        .and_then(|over| r.curve().length_bracket(over, 0.0).ok())
+        .map_or(f64::INFINITY, |b| b.upper)
+}
+
+/// The edges of `kept`, each with the sense it runs in from the first vertex to the last where they
+/// are joined end to end in their order, and those two vertices.
+fn end_to_end(
+    m: &Imprint,
+    kept: &[(EdgeId, f64)],
+) -> Option<(Vec<(EdgeId, Sense)>, [VertexId; 2])> {
+    let ends = |e: EdgeId| Some(m.draft.edge(e)?.geometry().ends);
+    let [(first, _), rest @ ..] = kept else {
+        return None;
+    };
+    let [mut from, mut at] = ends(*first)?;
+    if let Some(&(next, _)) = rest.first()
+        && !ends(next)?.contains(&at)
+    {
+        (from, at) = (at, from);
+    }
+    let start = from;
+    let mut out = Vec::with_capacity(kept.len());
+    for &(e, _) in kept {
+        let [a, b] = ends(e)?;
+        let (sense, to) = match (a == from, b == from) {
+            (true, _) => (Sense::Forward, b),
+            (false, true) => (Sense::Reversed, a),
+            (false, false) => return None,
+        };
+        out.push((e, sense));
+        from = to;
+    }
+    Some((out, [start, from]))
+}
+
+/// How face `f` collapses, where it is a lens with a chain of edges on one side (PF7022): as [`lens`]
+/// reads two edges, one edge and the chain of the loop's others, end to end between the same two
+/// vertices. Cut at the feet of the chain's inner vertices, the one edge runs alongside each edge of the
+/// chain within the widest of all their reaches, and each edge of the chain lies strictly within it of
+/// the face across the one. The chain is kept: what meets it from beyond at an inner vertex (a chamfer's
+/// own edge where a lens closes past its rim) stays where it is, and the face across the one edge runs
+/// along the chain. The check reads the two sides, kept apart, as one edge held twice
+/// (`EdgeAlongChain`). `None` keeps the face.
+// perf: per face left with one loop of three to eight edges, the edges' other faces; the proofs only
+// where one edge's ends are the ends of all the others and stand near each other's middles.
+fn chain_lens(
+    m: &Imprint,
+    f: FaceId,
+    reaches: &Reaches,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Collapse> {
+    let zone = doc.resolution().zone().mm();
+    let face = m.draft.face(f)?;
+    if !matches!(
+        face.surface(),
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+    ) {
+        return None;
+    }
+    let [lp] = face.record().loops.as_slice() else {
+        return None;
+    };
+    let n = lp.uses.len();
+    if !(3..=LONGEST_CHAIN).contains(&n) {
+        return None;
+    }
+    let mut across = Vec::with_capacity(n);
+    for u in &lp.uses {
+        across.push(other(m, u.edge, f)?);
+    }
+    let run = |e: EdgeId| match &m.draft.edge(e)?.geometry().shape {
+        EdgeShape::Curve { curve, interval } => {
+            Run::new(curve.clone(), [interval.min(), interval.max()], true)
+        }
+        EdgeShape::Collapsed => None,
+    };
+    let runs = lp
+        .uses
+        .iter()
+        .map(|u| run(u.edge))
+        .collect::<Option<Vec<_>>>()?;
+    let tol = lp
+        .uses
+        .iter()
+        .map(|u| reaches.reach(u.edge))
+        .fold(0.0, f64::max);
+    'one: for (i, one) in lp.uses.iter().enumerate() {
+        let (Some(whole), Some(&onto)) = (runs.get(i), across.get(i)) else {
+            return None;
+        };
+        // the others in the loop's order, from the one's end back to its start
+        let others: Vec<usize> = (1..n).map(|k| (i + k) % n).collect();
+        if others.iter().any(|&k| across.get(k) == Some(&onto)) {
+            continue;
+        }
+        // the feet on the one of the chain's inner vertices, in its own direction
+        let [s, t] = whole.over();
+        let over = Extent1d::new(s, t)?;
+        let forward = one.sense == Sense::Forward;
+        let mut cuts = vec![if forward { t } else { s }];
+        for &k in others.iter().take(n - 2) {
+            let (u, r) = (lp.uses.get(k)?, runs.get(k)?);
+            let [a, b] = r.over();
+            let end = if u.sense == Sense::Forward { b } else { a };
+            let p = r.curve().point(end);
+            let Ok(scx_num::invert::Inversion::Inside(foot)) =
+                whole.curve().invert_within(p, Some(&over), budget, stop)
+            else {
+                continue 'one;
+            };
+            let last = *cuts.last()?;
+            let on = if forward {
+                foot.at < last
+            } else {
+                foot.at > last
+            };
+            if foot.distance > tol || !on {
+                continue 'one;
+            }
+            cuts.push(foot.at);
+        }
+        cuts.push(if forward { s } else { t });
+        let mut kept = Vec::with_capacity(n - 1);
+        let surface = m.draft.face(onto)?.surface();
+        for (&k, cut) in others.iter().zip(cuts.windows(2)) {
+            let (u, r) = (lp.uses.get(k)?, runs.get(k)?);
+            let &[x, y] = cut else {
+                return None;
+            };
+            let Some(piece) = Run::new(whole.curve().clone(), [x.min(y), x.max(y)], true) else {
+                continue 'one;
+            };
+            // the chain runs the loop's way from the one's end: against the one where its use does
+            let against = u.sense == one.sense;
+            if !alongside(&piece, r, against, tol, budget, stop) {
+                continue 'one;
+            }
+            let [a, b] = r.over();
+            let gap = curve_surface_gap(
+                r.curve(),
+                &Extent1d::new(a, b)?,
+                surface,
+                Aim::Width(zone / 64.0),
+                budget,
+                stop,
+            );
+            match gap {
+                Ok(gap) if gap.upper() < tol => kept.push((u.edge, gap.upper())),
+                _ => continue 'one,
+            }
+        }
+        let chain: f64 = others
+            .iter()
+            .filter_map(|&k| runs.get(k))
+            .map(longest)
+            .sum();
+        return Some(Collapse {
+            face: f,
+            kept,
+            gone: vec![one.edge],
+            across: onto,
+            strip: false,
+            width: tol,
+            area: longest(whole).max(chain) * tol * (1.0 + gamma(8)),
+        });
+    }
+    None
 }
 
 /// What [`crevice`] reads of a face: the face `across` it lies under, and its collapse where
@@ -1589,10 +1769,9 @@ fn crevice(
         (1, &[kept], &[(_, far)]) if uses.len() >= 3 && edges.len() == uses.len() => {
             Some(Collapse {
                 face: f,
-                kept: kept.edge,
+                kept: vec![(kept.edge, far)],
                 gone: near.iter().map(|u| u.edge).collect(),
                 across,
-                far,
                 strip: true,
                 width: spread,
                 area,
