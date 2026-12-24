@@ -207,6 +207,7 @@ pub fn read(ex: &Exchange, limits: &Limits) -> Read {
         taken: BTreeMap::new(),
         looks: ex.len(),
         materials: BTreeMap::new(),
+        counts: BTreeMap::new(),
         out: Read::default(),
     };
     for (id, e) in all.iter() {
@@ -323,6 +324,8 @@ struct Reader<'a> {
     looks: usize,
     /// Whether [`crate::material::read`] takes the item, for each asked about.
     materials: BTreeMap<u64, bool>,
+    /// How many values each property's representations give, from each one on ([`Self::values`]).
+    counts: BTreeMap<u64, Vec<usize>>,
     out: Read,
 }
 
@@ -365,6 +368,7 @@ impl<'a> Reader<'a> {
         let material = on.as_ref().is_ok_and(|on| self.is_material(property, on));
         let unnamed_note = blank(name.1) && of.is_some_and(|of| self.targets.is_note(of));
         let heads = &self.links.heads;
+        let values = self.values(&found, 0).max(1);
         let group = self.representations(&found).is_empty()
             && (heads.contains(&property) || found.general.is_some_and(|g| heads.contains(&g)));
         let none = place
@@ -372,8 +376,8 @@ impl<'a> Reader<'a> {
             .or_else(|| unnamed_note.then_some(Reason::Note))
             .or_else(|| group.then_some(Reason::Group));
         match (none, on) {
-            (Some(reason), on) => self.leave(id, name, on.ok(), 1, reason),
-            (None, Err(reason)) => self.leave(id, name, None, 1, reason),
+            (Some(reason), on) => self.leave(id, name, on.ok(), values, reason),
+            (None, Err(reason)) => self.leave(id, name, None, values, reason),
             (None, Ok(on)) => self.take(&found, &on),
         }
     }
@@ -480,10 +484,42 @@ impl<'a> Reader<'a> {
     /// The representations of the values of `found`: its property's or, for an attribute whose
     /// value is the same wherever it is, its general property's.
     fn representations(&self, found: &Found<'_>) -> &'a [u64] {
-        let of = |id| self.links.values.get(&id).map(Vec::as_slice);
-        of(found.property)
-            .or_else(|| of(found.general?))
-            .unwrap_or(&[])
+        self.source(found).map_or(&[], |(_, reps)| reps)
+    }
+
+    /// The property that gives the values of `found`, with its representations.
+    fn source(&self, found: &Found<'_>) -> Option<(u64, &'a [u64])> {
+        let links = self.links;
+        let of = |id| Some((id, links.values.get(&id)?.as_slice()));
+        of(found.property).or_else(|| of(found.general?))
+    }
+
+    /// How many values the representations of `found` give from the one at `from` on: each its
+    /// items, and one that is missing or lists none a missing value. Counted once for each
+    /// property, whichever attributes share it.
+    fn values(&mut self, found: &Found<'_>, from: usize) -> usize {
+        let Some((of, reps)) = self.source(found) else {
+            return 0;
+        };
+        let ex = self.ex;
+        let counts = self.counts.entry(of).or_insert_with(|| {
+            let mut sum = 0_usize;
+            let mut counts: Vec<usize> = reps
+                .iter()
+                .rev()
+                .map(|&rep| {
+                    let items = ex
+                        .get(rep)
+                        .and_then(representation_params)
+                        .and_then(|p| p.get(1)?.as_list());
+                    sum = sum.saturating_add(items.map_or(1, |items| items.len().max(1)));
+                    sum
+                })
+                .collect();
+            counts.reverse();
+            counts
+        });
+        counts.get(from).copied().unwrap_or(0)
     }
 
     /// Lists `values` values of the attribute `entity` as left out.
@@ -512,13 +548,17 @@ impl<'a> Reader<'a> {
         };
         let (name, group) = match self.names(found) {
             Ok(names) => names,
-            Err(reason) => return leave(self, 1, reason),
+            Err(reason) => {
+                let values = self.values(found, 0).max(1);
+                return leave(self, values, reason);
+            }
         };
         let mut listed = 0;
         let reps = self.representations(found);
         for (at, &rep) in reps.iter().enumerate() {
             if self.looks == 0 {
-                return leave(self, reps.len() - at, Reason::Shared);
+                let values = self.values(found, at);
+                return leave(self, values, Reason::Shared);
             }
             self.looks -= 1;
             let Some(e) = ex.get(rep) else {
@@ -542,7 +582,8 @@ impl<'a> Reader<'a> {
                     None
                 };
                 if let Some(reason) = full {
-                    return leave(self, items.len() - k + reps.len() - at - 1, reason);
+                    let values = (items.len() - k).saturating_add(self.values(found, at + 1));
+                    return leave(self, values, reason);
                 }
                 self.looks -= 1;
                 listed += 1;

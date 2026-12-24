@@ -1313,3 +1313,36 @@ fn a_size_that_is_a_datum_feature_is_of_its_part() {
     };
     assert_eq!(on, [&pmi(40), &pmi(41)]);
 }
+
+/// stopped in and all of those after it, or every one where its name is too long.
+#[test]
+fn values_left_out_are_counted_one_by_one() {
+    let item = |id: u64| format!("#{id}=INTEGER_REPRESENTATION_ITEM('',{id}.);\n");
+    let entities = "#100=GENERAL_PROPERTY('','name',$);\n#101=PROPERTY_DEFINITION('','',#12);\n\
+         #102=GENERAL_PROPERTY_ASSOCIATION('','',#100,#101);\n\
+         #103=PROPERTY_DEFINITION_REPRESENTATION(#101,#105);\n\
+         #104=PROPERTY_DEFINITION_REPRESENTATION(#101,#106);\n\
+         #105=REPRESENTATION('',(#110,#111,#112),#5);\n\
+         #106=REPRESENTATION('',(#113,#114,#115),#5);\n"
+        .to_owned()
+        + &(110..116).map(item).collect::<String>();
+    let ex = file(MM, &entities);
+    let one = Limits {
+        attributes: 1,
+        ..Limits::default()
+    };
+    let short = Limits {
+        text_bytes: 3,
+        ..Limits::default()
+    };
+    for (limits, attributes, left) in [
+        (one, 1, (5, Reason::TooMany)),
+        (short, 0, (6, Reason::TooLong { bytes: 4 })),
+    ] {
+        let read = read(&ex, &limits);
+        assert_eq!(read.attributes.len(), attributes);
+        let found: Vec<(usize, Reason)> =
+            read.left_out.iter().map(|l| (l.values, l.reason)).collect();
+        assert_eq!(found, [left]);
+    }
+}
