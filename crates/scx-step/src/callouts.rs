@@ -53,9 +53,13 @@ pub use strokes::{Arc, Stroke, length};
 
 /// Most points the drawings, placeholders and leader lines of one file have together, a point
 /// shared by several drawings once for each.
-pub const MAX_POINTS: usize = 4_000_000;
+pub const MAX_POINTS: usize = 1_000_000;
 /// Most triangles the drawings of one file have together.
-pub const MAX_TRIANGLES: usize = 8_000_000;
+pub const MAX_TRIANGLES: usize = 2_000_000;
+/// Most callouts of one file that are read, by entity id; the rest are listed.
+pub const MAX_CALLOUTS: usize = 10_000;
+/// Deepest a composite curve, or a set of tessellated sets, is followed into its parts.
+pub const MAX_DEPTH: usize = 32;
 /// Most faces, edges and vertices the shape aspects of one file's callouts name together, each
 /// aspect followed on the way to them counted as one.
 pub const MAX_ITEMS: usize = 1_000_000;

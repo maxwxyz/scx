@@ -13,8 +13,8 @@ use scx_num::vector3d::Point3;
 use scx_p21::exchange::{Exchange, Param};
 use scx_step::ReadOptions;
 use scx_step::callouts::{
-    Arc, Callout, Drawing, LeaderEnd, LinkTo, MAX_ITEMS, MAX_POINTS, Read, Role, Skip, Stroke,
-    Symbol, read,
+    Arc, Callout, Drawing, LeaderEnd, LinkTo, MAX_CALLOUTS, MAX_ITEMS, MAX_POINTS, Read, Role,
+    Skip, Stroke, Symbol, read,
 };
 use scx_step::pmi::FileItem;
 

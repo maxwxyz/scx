@@ -13,8 +13,8 @@ use super::placeholder::{boxed, frame, placeholder};
 use super::strokes::path;
 use super::tessellated::{Tessellation, tessellation};
 use super::{
-    Budget, Callout, Drawing, Link, LinkTo, Look, MAX_ITEMS, MAX_POINTS, MAX_TRIANGLES, Plane,
-    Read, Skip, Skipped,
+    Budget, Callout, Drawing, Link, LinkTo, Look, MAX_CALLOUTS, MAX_ITEMS, MAX_POINTS,
+    MAX_TRIANGLES, Plane, Read, Skip, Skipped,
 };
 use crate::ReadOptions;
 use crate::pmi::{Reader as PmiReader, Skip as PmiSkip, ToleranceKind};
@@ -28,7 +28,13 @@ const MAX_STEPS: usize = 8;
 pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
     let g = Graph::new(ex);
     let mut out = Read::default();
-    let groups = g.callouts(&mut out.skipped);
+    let mut groups = g.callouts(&mut out.skipped);
+    for c in groups.split_off(groups.len().min(MAX_CALLOUTS)) {
+        out.skipped.push(Skipped {
+            entity: c.entity,
+            why: Skip::TooMuch,
+        });
+    }
     // Each callout, and each occurrence in it, to the callout's place in `groups`.
     let mut owner: BTreeMap<u64, usize> = BTreeMap::new();
     for (k, c) in groups.iter().enumerate() {
