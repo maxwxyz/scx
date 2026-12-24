@@ -317,9 +317,10 @@ pub enum Why {
     NoMeshes,
     /// The caller gave no user attributes ([`Found::attributes`](super::Found::attributes)).
     NoAttributes,
-    /// The number is short, and there are attributes that may be the ones missing: on a part the
-    /// file does not say, on items of several kinds or of none, or on a geometric set the
-    /// writing program keeps for itself.
+    /// The number is not the one found, and attributes the file may count another way make up
+    /// for it: on a part it does not say, on items of several kinds or of none, on a geometric
+    /// set the writing program keeps for itself, or a whole number in a form that older files
+    /// have for real numbers too.
     Attribute {
         /// The first such attribute ([`Attribute::entity`](crate::attributes::Attribute::entity)).
         entity: u64,
@@ -374,7 +375,7 @@ impl fmt::Display for Why {
             Self::NoMeshes => f.write_str("the tessellated shapes were not given"),
             Self::NoAttributes => f.write_str("the user attributes were not given"),
             Self::Attribute { entity } => {
-                write!(f, "attribute #{entity} may be one of those missing")
+                write!(f, "the file may count attribute #{entity} another way")
             }
             Self::NoPmi => f.write_str("the PMI was not given"),
             Self::Mesh { item } => write!(f, "its tessellated shape #{item} was not read"),

@@ -25,7 +25,9 @@
 //! part's bodies, faces or edges, or of an occurrence, a part where an assembly places it. An
 //! `assembly validation property` has an assembly's `number of children` and its
 //! `notional solids centroid`. A `tessellated validation property` has the number of facets, the
-//! area, the centre and the box of a part's meshes, or of one mesh.
+//! area, the centre and the box of a part's meshes, or of one mesh. An `attribute validation
+//! property` has the numbers of a part's user attributes, and a `pmi validation property` those
+//! of its PMI records.
 //!
 //! [`read`] takes a part's values and passes over the rest, and over a figure in a unit whose
 //! size the file does not state (a `CONTEXT_DEPENDENT_UNIT`). A centre whose context names no
@@ -221,10 +223,7 @@ fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
 
 /// The file's properties that `wanted` picks by id and parameters, in the order of their
 /// `PROPERTY_DEFINITION_REPRESENTATION`s.
-fn properties_that(
-    ex: &Exchange,
-    wanted: impl Fn(u64, &[Param]) -> bool,
-) -> Vec<Property<'_>> {
+fn properties_that(ex: &Exchange, wanted: impl Fn(u64, &[Param]) -> bool) -> Vec<Property<'_>> {
     let mut lengths: BTreeMap<u64, Option<f64>> = BTreeMap::new();
     let mut out = Vec::new();
     for (_, e) in ex.instances() {

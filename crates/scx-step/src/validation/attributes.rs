@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::Exchange;
-use scx_p21::exchange::Param;
+use scx_p21::exchange::{Instance, Param};
 
 use super::outcome::Kind;
 use super::outcome::{On, Why};
@@ -35,11 +35,11 @@ pub enum AttributeCount {
     Instance,
     /// Those on its bodies: solids, and shells.
     Solid,
-    /// Those on its faces.
+    /// Those on its faces and on other surfaces.
     Face,
-    /// Those on its edges.
+    /// Those on its edges and on other curves.
     Edge,
-    /// Those on its vertices.
+    /// Those on its vertices and on other points.
     Vertex,
     /// Those on its PMI.
     Pmi,
@@ -145,20 +145,28 @@ impl AttributeCount {
         }
     }
 
-    /// The number an attribute on `items` is in; `None` where they are of no one kind the
-    /// practice has a number for.
-    fn of_items(items: &[Item]) -> Option<Self> {
-        let of = |item: &Item| match item {
-            Item::Face(_) => Some(Self::Face),
-            Item::Edge(_) => Some(Self::Edge),
-            Item::Vertex(_) => Some(Self::Vertex),
-            Item::Body(_) => Some(Self::Solid),
-            Item::Other(_) => None,
+    /// The number an attribute on the geometry `e` is in, that of points, curves or surfaces:
+    /// the practice counts them with the vertices, edges and faces.
+    fn of_geometry(e: &Instance) -> Option<Self> {
+        let of = |name: &str| match name {
+            "PLANE" => Some(Self::Face),
+            "LINE" | "CIRCLE" | "ELLIPSE" | "HYPERBOLA" | "PARABOLA" | "POLYLINE" => {
+                Some(Self::Edge)
+            }
+            _ if name.ends_with("_POINT") || name.starts_with("POINT_ON_") => Some(Self::Vertex),
+            _ if name.ends_with("SURFACE") => Some(Self::Face),
+            _ if name.contains("CURVE") => Some(Self::Edge),
+            _ if name.contains("SURFACE") => Some(Self::Face),
+            _ => None,
         };
-        let (first, rest) = items.split_first()?;
-        let kind = of(first)?;
-        rest.iter().all(|i| of(i) == Some(kind)).then_some(kind)
+        e.records().iter().find_map(|r| of(&r.name))
     }
+}
+
+/// The one number that all of `each` is in; `None` where there is none, or several.
+fn only(mut each: impl Iterator<Item = Option<AttributeCount>>) -> Option<AttributeCount> {
+    let first = each.next()??;
+    each.all(|other| other == Some(first)).then_some(first)
 }
 
 /// Values that belong to a number this crate cannot tell.
@@ -182,8 +190,43 @@ struct Seen {
     /// The attributes and groups counted: an attribute can have several values, and a group
     /// several members.
     counted: BTreeSet<u64>,
-    /// What an attribute on each aspect is on: many can share one with many items.
-    aspects: BTreeMap<u64, Option<AttributeCount>>,
+    /// The number an attribute on each aspect is in, and one on each item that is no face, edge,
+    /// vertex or body: many can share one with many items.
+    elements: BTreeMap<u64, Option<AttributeCount>>,
+}
+
+impl Seen {
+    /// The number an attribute on `items` of aspect `#aspect` is in; `None` where they are of no
+    /// one kind the practice has a number for.
+    fn element(&mut self, ex: &Exchange, aspect: u64, items: &[Item]) -> Option<AttributeCount> {
+        if let Some(known) = self.elements.get(&aspect) {
+            return *known;
+        }
+        let element = only(items.iter().map(|item| match *item {
+            Item::Face(_) => Some(AttributeCount::Face),
+            Item::Edge(_) => Some(AttributeCount::Edge),
+            Item::Vertex(_) => Some(AttributeCount::Vertex),
+            Item::Body(_) => Some(AttributeCount::Solid),
+            Item::Other(id) => *self.elements.entry(id).or_insert_with(|| other(ex, id)),
+        }));
+        self.elements.insert(aspect, element);
+        element
+    }
+}
+
+/// The number an attribute on item `#id`, some geometry or a set of it, is in.
+fn other(ex: &Exchange, id: u64) -> Option<AttributeCount> {
+    let e = ex.get(id)?;
+    let set = ["GEOMETRIC_CURVE_SET", "GEOMETRIC_SET"]
+        .into_iter()
+        .find_map(|n| e.record(n)?.get(1)?.as_list());
+    match set {
+        Some(set) => only(
+            set.iter()
+                .map(|x| AttributeCount::of_geometry(ex.get(x.as_ref_id()?)?)),
+        ),
+        None => AttributeCount::of_geometry(e),
+    }
 }
 
 /// The groups of a file: the group each `PROPERTY_DEFINITION` is in, by a `decomposition`.
@@ -211,6 +254,8 @@ pub(super) struct Attributes {
     counts: BTreeMap<(u64, AttributeCount), u64>,
     /// Those on elements of no one kind, by part.
     unsorted: BTreeMap<u64, Loose>,
+    /// Those read as real numbers that the file may count as whole ones, by part.
+    whole: BTreeMap<u64, Loose>,
     /// Those of parts the file does not say.
     homeless: Loose,
     /// Those on geometric sets a program keeps for itself, which are counted by type.
@@ -226,6 +271,7 @@ impl Attributes {
         let mut out = Self {
             counts: BTreeMap::new(),
             unsorted: BTreeMap::new(),
+            whole: BTreeMap::new(),
             homeless: Loose::default(),
             sets: Loose::default(),
             heads: groups.values().copied().collect(),
@@ -261,13 +307,7 @@ impl Attributes {
                 definition,
                 aspect,
                 items,
-            } => {
-                let element = seen
-                    .aspects
-                    .entry(*aspect)
-                    .or_insert_with(|| AttributeCount::of_items(items));
-                (*definition, *element)
-            }
+            } => (*definition, seen.element(ex, *aspect, items)),
             Place::Pmi { definition, .. } => (*definition, Some(AttributeCount::Pmi)),
         };
         let Some(part) = part else {
@@ -280,6 +320,9 @@ impl Attributes {
         };
         for &count in AttributeCount::of_value(&a.value) {
             one(part, count);
+        }
+        if may_be_whole(ex, a) {
+            self.whole.entry(part).or_default().add(a.entity, 1);
         }
         match element {
             Some(count) => one(part, count),
@@ -319,10 +362,21 @@ impl Attributes {
         } else if !matches!(count, AttributeCount::Groups | AttributeCount::InGroup) {
             loose.extend(self.unsorted.get(&of));
         }
+        let whole = self.whole.get(&of).copied().unwrap_or_default();
+        if count == AttributeCount::Integer {
+            loose.push(whole);
+        }
         let more = loose.iter().fold(0_u64, |n, l| n.saturating_add(l.values));
         let first = loose.iter().find_map(|l| l.first);
-        match first {
-            Some(entity) if found < stated && stated - found <= more => {
+        match (first, whole.first) {
+            (Some(entity), _) if found < stated && stated - found <= more => {
+                Judged::Skipped(Why::Attribute { entity })
+            }
+            (_, Some(entity))
+                if count == AttributeCount::Real
+                    && stated < found
+                    && found - stated <= whole.values =>
+            {
                 Judged::Skipped(Why::Attribute { entity })
             }
             _ => counted(stated, found),
@@ -336,6 +390,21 @@ impl Attributes {
             .copied()
             .filter(|(_, count)| !matches!(count, AttributeCount::Groups | AttributeCount::InGroup))
     }
+}
+
+/// Whether `a`, read as a real number, may be a whole one to the file: older schemas have no items
+/// for either, and some write both as a `NUMERIC_MEASURE`.
+fn may_be_whole(ex: &Exchange, a: &Attribute) -> bool {
+    let Value::Real(x) = a.value else {
+        return false;
+    };
+    let value = ex
+        .get(a.item)
+        .and_then(|e| e.record("VALUE_REPRESENTATION_ITEM"))
+        .and_then(|p| p.last());
+    let measure =
+        matches!(value, Some(Param::Typed { name, .. }) if name.as_str() == "NUMERIC_MEASURE");
+    measure && x.fract() == 0.0
 }
 
 /// The part in which `#id`, a use of a part on this level or on one below it, is one.
