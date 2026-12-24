@@ -8,9 +8,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::Exchange;
 use scx_p21::product::{ItemKind, ProductStructure};
 
-use super::graph::{Graph, Role, any_table, role};
+use super::graph::{Graph, Role, any_table, plain, role};
 use super::read::part_of;
 use crate::report::ImportWarning;
+
+/// The categories of a stock material (the practice's section 3.1.3.1), as [`plain`] writes
+/// them.
+const STOCK: [&str; 7] = [
+    "isotropic material",
+    "anisotropic material",
+    "filament assembly",
+    "discontinuous fiber assembly",
+    "braided assembly",
+    "woven assembly",
+    "stock core",
+];
 
 /// What [`without_layers`] left out.
 #[derive(Debug, Default)]
@@ -135,8 +147,8 @@ impl Walk<'_> {
         (layers, loose)
     }
 
-    /// Adds the stock materials made into nothing but layers: products with no shape that are
-    /// in no assembly.
+    /// Adds the stock materials: products made into layers, or of a stock material's category,
+    /// that are made into nothing else, have no shape and are in no assembly.
     fn add_materials(&self, layers: &mut BTreeSet<u64>, ps: &ProductStructure) {
         let mut assembled = BTreeSet::new();
         for o in &ps.occurrences {
@@ -144,20 +156,27 @@ impl Walk<'_> {
                 assembled.extend(ps.definitions.get(d).map(|d| d.entity));
             }
         }
-        let materials: Vec<u64> = self
-            .graph
-            .made_into
+        let made_into = |m: u64| self.graph.made_into.get(&m).map_or(&[][..], Vec::as_slice);
+        let materials: Vec<u64> = ps
+            .definitions
             .iter()
-            .filter(|(m, made)| {
-                self.role(**m) == Some(Role::Plain)
-                    && !assembled.contains(m)
-                    && !self.graph.made_from.contains_key(m)
-                    && self.graph.shapes_of(**m).next().is_none()
-                    && made.iter().all(|d| {
-                        layers.contains(d) || self.role(*d) == Some(Role::PercentagePly)
-                    })
+            .filter(|d| {
+                let of = d.product.and_then(|p| ps.products.get(p));
+                let categories = of.and_then(|p| self.graph.categories.get(&p.entity));
+                let stock = categories
+                    .into_iter()
+                    .flatten()
+                    .any(|c| STOCK.contains(&plain(c).as_str()));
+                let made = made_into(d.entity);
+                (stock || !made.is_empty())
+                    && !assembled.contains(&d.entity)
+                    && !self.graph.made_from.contains_key(&d.entity)
+                    && self.graph.shapes_of(d.entity).next().is_none()
+                    && made
+                        .iter()
+                        .all(|d| layers.contains(d) || self.role(*d) == Some(Role::PercentagePly))
             })
-            .map(|(m, _)| *m)
+            .map(|d| d.entity)
             .collect();
         layers.extend(materials);
     }
@@ -176,16 +195,21 @@ impl Walk<'_> {
                 }
             }
         }
-        let index = |id: u64| ps.representations.binary_search_by_key(&id, |r| r.entity).ok();
+        let index = |id: u64| {
+            ps.representations
+                .binary_search_by_key(&id, |r| r.entity)
+                .ok()
+        };
         let mut parts: BTreeSet<usize> = BTreeSet::new();
         for d in &ps.definitions {
             if !layers.contains(&d.entity) {
                 parts.extend(&d.shapes);
             }
         }
-        let structural = self.graph.shapes.keys().filter(|d| {
-            layers.contains(d) || !matches!(self.role(**d), Some(Role::Plain) | None)
-        });
+        let structural =
+            self.graph.shapes.keys().filter(|d| {
+                layers.contains(d) || !matches!(self.role(**d), Some(Role::Plain) | None)
+            });
         let mut hidden: BTreeSet<usize> = structural
             .flat_map(|&d| self.graph.shapes_of(d))
             .filter_map(|(_, rep)| index(rep))

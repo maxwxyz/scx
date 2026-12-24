@@ -265,11 +265,8 @@ pub(crate) struct Plate {
     pub formation: u64,
     pub part: u64,
     pub table: u64,
-    pub basis: u64,
     pub sequences: Vec<u64>,
     pub plies: Vec<u64>,
-    /// The occurrence each sequence hangs on.
-    pub links: Vec<u64>,
 }
 
 /// A plate of 200 × 100 mm with a laid sheet for every layer and a table of `kind`
@@ -289,7 +286,7 @@ pub(crate) fn plate(kind: &str, layers: &[Layer], turned: f64) -> Plate {
     let basis = f.cartesian(table, turned);
     let (_, tape) = f.product("carbon tape", "filament_assembly");
     let (_, honeycomb) = f.product("honeycomb", "stock_core");
-    let (mut sequences, mut plies, mut links) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut sequences, mut plies) = (Vec::new(), Vec::new());
     let mut z = 0.0;
     for (i, l) in layers.iter().enumerate() {
         if sequences.is_empty() || layers[i - 1].sequence != l.sequence {
@@ -300,7 +297,7 @@ pub(crate) fn plate(kind: &str, layers: &[Layer], turned: f64) -> Plate {
                 "",
                 formation,
             );
-            links.push(f.uses(sequences.last().copied().unwrap_or(table), s));
+            f.uses(sequences.last().copied().unwrap_or(table), s);
             sequences.push(s);
         }
         let (_, d) = f.product(&format!("P{}", i + 1), l.category);
@@ -319,10 +316,8 @@ pub(crate) fn plate(kind: &str, layers: &[Layer], turned: f64) -> Plate {
         formation,
         part,
         table,
-        basis,
         sequences,
         plies,
-        links,
     }
 }
 

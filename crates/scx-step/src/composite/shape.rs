@@ -369,18 +369,26 @@ impl<'a> Geometry<'a> {
         if body_kind(e.name()).is_some() {
             to.bodies.extend(self.body(rep, context, id).map_err(bad)?);
         } else if e.has("AXIS2_PLACEMENT_3D") {
-            to.placements.push(self.placement(context, id).map_err(bad)?);
+            to.placements
+                .push(self.placement(context, id).map_err(bad)?);
         } else if e.has("CARTESIAN_POINT") {
-            to.points
-                .push(self.reader(context).and_then(|r| r.point(id)).map_err(bad)?);
+            to.points.push(
+                self.reader(context)
+                    .and_then(|r| r.point(id))
+                    .map_err(bad)?,
+            );
         } else if e.has("DIRECTION") {
-            to.directions
-                .push(self.reader(context).and_then(|r| r.direction(id)).map_err(bad)?);
+            to.directions.push(
+                self.reader(context)
+                    .and_then(|r| r.direction(id))
+                    .map_err(bad)?,
+            );
         } else if e.has("MEASURE_REPRESENTATION_ITEM") {
             to.length = to.length.or_else(|| length(self.ex, e));
             to.angle = to.angle.or_else(|| angle(self.ex, e));
         } else if is_surface(e) {
-            to.surfaces.push((id, self.surface(context, id).map_err(bad)?));
+            to.surfaces
+                .push((id, self.surface(context, id).map_err(bad)?));
         } else if is_curve(e) {
             to.curves.push(self.outline(context, id).map_err(bad)?);
         } else {

@@ -35,6 +35,7 @@ fn built_area(ex: &Exchange, body: &ImportedBody) -> f64 {
         cx.stop,
     )
     .unwrap()
+    .value
 }
 
 /// The fibre direction of the first ply as an angle about Z, in degrees.
@@ -100,7 +101,13 @@ fn the_import_has_one_part_and_no_ply() {
     // The part's own sheet, and none of the plies' four.
     assert_eq!((read.bodies.len(), read.products.placed.len()), (1, 1));
     // The plies and their material, said once; the chain is no broken assembly.
-    let [ImportWarning::PliesNotParts { tables, definitions }] = &read.report.warnings[..] else {
+    let [
+        ImportWarning::PliesNotParts {
+            tables,
+            definitions,
+        },
+    ] = &read.report.warnings[..]
+    else {
         panic!("{:?}", read.report.warnings);
     };
     assert_eq!(tables, &[p.table]);
@@ -112,7 +119,7 @@ fn the_import_has_one_part_and_no_ply() {
         &mut PlainCx::new().cx(&doc),
     )
     .unwrap();
-    assert_eq!(built.bodies.len(), 1);
+    assert_eq!(built.built.len(), 1);
 }
 
 #[test]

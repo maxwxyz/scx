@@ -36,10 +36,9 @@ use std::fmt;
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Vec3;
 use scx_p21::P21Error;
-use scx_p21::part42::geom::P3;
 
 pub use orientation::{Basis, Orientation, Rosette};
-pub(crate) use parts::{Layers, without_layers};
+pub(crate) use parts::without_layers;
 pub use read::read;
 pub use shape::{BaseSurface, Outline, Segment, Shape, ShapeKind};
 
@@ -333,11 +332,7 @@ impl Composites {
     /// The angle and basis of `ply` in `table`: its only one, or of several the only one whose
     /// basis is the table's. `None` where the file states none, or does not say which.
     #[must_use]
-    pub fn orientation<'a>(
-        &self,
-        table: &LaminateTable,
-        ply: &'a Ply,
-    ) -> Option<&'a Orientation> {
+    pub fn orientation<'a>(&self, table: &LaminateTable, ply: &'a Ply) -> Option<&'a Orientation> {
         if let [only] = ply.orientations.as_slice() {
             return Some(only);
         }
@@ -356,9 +351,4 @@ impl Composites {
         let o = self.orientation(table, ply)?;
         self.rosettes.get(o.rosette?)?.fibre(o.angle)
     }
-}
-
-/// `p` as a vector.
-const fn vector(p: P3) -> Vec3 {
-    Vec3::new(p[0], p[1], p[2])
 }

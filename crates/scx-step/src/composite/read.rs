@@ -269,7 +269,7 @@ impl Reading<'_> {
         let thickness = self.thickness(id).filter(|_| kind == TableKind::Percentage);
         let mut shapes = self.shapes(id);
         let base_surface = self.base_surface(&mut shapes);
-        let own = self.ex.get(id).map(definition).unwrap_or_default();
+        let own = self.ex.get(id).map_or_default(definition);
         self.out.tables.push(LaminateTable {
             entity: id,
             part: part_of(self.ex, self.graph, id),
@@ -325,13 +325,10 @@ impl Reading<'_> {
             } else {
                 Vec::new()
             };
-            out.extend(self.geometry.shape(
-                aspect,
-                rep,
-                &more,
-                &mut self.links,
-                &mut self.unread,
-            ));
+            out.extend(
+                self.geometry
+                    .shape(aspect, rep, &more, &mut self.links, &mut self.unread),
+            );
         }
         out
     }
@@ -437,8 +434,8 @@ impl Reading<'_> {
         };
         let height = bevelled().filter(|_| kind == PlyKind::Core);
         let thickness = self.thickness(d).or(height);
-        let percentage = one_of(&self.measures(d, ratio), "percentage")
-            .filter(|_| kind == PlyKind::Percentage);
+        let percentage =
+            one_of(&self.measures(d, ratio), "percentage").filter(|_| kind == PlyKind::Percentage);
         let orientations = self.orientations(d);
         self.out.plies.push(Ply {
             definition: d,
@@ -594,9 +591,7 @@ impl Reading<'_> {
                 if !self.links.one() {
                     break;
                 }
-                if chained.contains(&u.entity)
-                    || !matches!(self.role(u.child), Some(Role::Plain))
-                {
+                if chained.contains(&u.entity) || !matches!(self.role(u.child), Some(Role::Plain)) {
                     continue;
                 }
                 if !seen.insert(u.child) {
@@ -614,12 +609,15 @@ impl Reading<'_> {
 
     /// The thickness of each table from those of its entries, and the result.
     fn finish(mut self) -> Composites {
-        let mut known = vec![None; self.out.tables.len()];
+        let mut known = vec![Known::No; self.out.tables.len()];
         for t in 0..self.out.tables.len() {
             thickness(&self.out, t, 0, &mut known);
         }
         for (t, k) in self.out.tables.iter_mut().zip(known) {
-            t.thickness = k.flatten();
+            t.thickness = match k {
+                Known::As(thickness) => thickness,
+                Known::No => None,
+            };
         }
         self.out.unread = self.unread.unread;
         self.out.unread.sort_by_key(|u| u.entity);
@@ -633,22 +631,24 @@ fn ratio(_: &Exchange, e: &scx_p21::Instance) -> Option<f64> {
     kind.ends_with("RATIO_MEASURE").then_some(value)
 }
 
-/// The thickness of table `t` of `c`, kept in `known` once worked out (`Some(None)`: not
-/// known, which a table met again on its own way down also is).
-fn thickness(
-    c: &Composites,
-    t: usize,
-    depth: usize,
-    known: &mut [Option<Option<f64>>],
-) -> Option<f64> {
-    if let Some(k) = known.get(t).copied().flatten() {
-        return k;
+/// Whether a table's thickness is worked out, and to what.
+#[derive(Clone, Copy)]
+enum Known {
+    No,
+    As(Option<f64>),
+}
+
+/// The thickness of table `t` of `c`, kept in `known` once worked out. A table met again on its
+/// own way down has none.
+fn thickness(c: &Composites, t: usize, depth: usize, known: &mut [Known]) -> Option<f64> {
+    if let Some(Known::As(k)) = known.get(t) {
+        return *k;
     }
     let table = c.tables.get(t)?;
     if let Some(k) = known.get_mut(t) {
-        *k = Some(None);
+        *k = Known::As(None);
     }
-    let layer = |s: &Sequence, known: &mut [Option<Option<f64>>]| {
+    let layer = |s: &Sequence, known: &mut [Known]| {
         let mut thickest = None;
         for &p in &s.entries {
             let p = c.plies.get(p)?;
@@ -676,7 +676,7 @@ fn thickness(
             .try_fold(0.0, |sum, s| Some(sum + layer(s, known)?))
     };
     if let Some(k) = known.get_mut(t) {
-        *k = Some(sum);
+        *k = Known::As(sum);
     }
     sum
 }

@@ -251,11 +251,7 @@ impl<'a> Graph<'a> {
                     .push((ranking, from));
                 self.made_into.entry(from).or_default().push(made);
             }
-        } else if let Some(p) = record(
-            e,
-            "PRODUCT_RELATED_PRODUCT_CATEGORY",
-            "PRODUCT_CATEGORY",
-        ) {
+        } else if let Some(p) = record(e, "PRODUCT_RELATED_PRODUCT_CATEGORY", "PRODUCT_CATEGORY") {
             let products = if e.is_complex() {
                 e.record("PRODUCT_RELATED_PRODUCT_CATEGORY")
                     .and_then(<[_]>::first)
@@ -278,15 +274,20 @@ impl<'a> Graph<'a> {
             if let Some(shape) = reference(p, 2) {
                 self.aspects.entry(shape).or_default().push(id);
             }
-        } else if let Some(p) = REPRESENTED.iter().find_map(|n| {
-            record(e, n, "PROPERTY_DEFINITION_REPRESENTATION")
-        }) {
+        } else if let Some(p) = REPRESENTED
+            .iter()
+            .find_map(|n| record(e, n, "PROPERTY_DEFINITION_REPRESENTATION"))
+        {
             if let (Some(of), Some(rep)) = (reference(p, 0), reference(p, 1)) {
                 represented.push((of, rep));
             }
-        } else if let Some(p) = ["PROPERTY_DEFINITION", "PRODUCT_DEFINITION_SHAPE", "MATERIAL_PROPERTY"]
-            .iter()
-            .find_map(|n| record(e, n, "PROPERTY_DEFINITION"))
+        } else if let Some(p) = [
+            "PROPERTY_DEFINITION",
+            "PRODUCT_DEFINITION_SHAPE",
+            "MATERIAL_PROPERTY",
+        ]
+        .iter()
+        .find_map(|n| record(e, n, "PROPERTY_DEFINITION"))
         {
             if let Some(of) = reference(p, 2) {
                 property.insert(id, (text(p, 0), of));
@@ -331,12 +332,12 @@ impl<'a> Graph<'a> {
         shapes.iter().flat_map(move |shape| {
             let aspects = self.aspects.get(shape).map_or(&[][..], Vec::as_slice);
             let whole = self.properties_of(*shape).iter();
-            whole.map(|p| (None, p.representation)).chain(
-                aspects.iter().flat_map(move |a| {
+            whole
+                .map(|p| (None, p.representation))
+                .chain(aspects.iter().flat_map(move |a| {
                     let of = self.properties_of(*a).iter();
                     of.map(move |p| (Some(*a), p.representation))
-                }),
-            )
+                }))
         })
     }
 
