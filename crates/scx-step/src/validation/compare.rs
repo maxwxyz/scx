@@ -231,6 +231,10 @@ pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
 /// in a unit whose size the file does not state (a `CONTEXT_DEPENDENT_UNIT`), or a centre in a
 /// context of such a length, is one of those, where [`read`](super::read) takes the unit as a
 /// millimetre, as the reader of geometry does.
+///
+/// A file whose properties list more than four times as many items as it has entities is compared
+/// to there: the last answer is then a [`Why::TooMany`] of the file, and no value is said not to
+/// be stated.
 #[must_use]
 pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
     let mut parts: BTreeMap<u64, (&PartBodies, Arc<str>)> = BTreeMap::new();
@@ -261,6 +265,9 @@ pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
             break;
         }
     }
-    c.not_stated();
+    // What the walk did not come to may be stated there.
+    if !walk.over() {
+        c.not_stated();
+    }
     Report { answers: c.answers }
 }

@@ -405,6 +405,7 @@ fn a_file_is_judged_by_its_worst_value() {
 
 /// Properties that each list every item of the file ask for a number of steps that grows with
 /// the square of its size: the comparison stops and says so, and [`read`] stops with it.
+/// What it did not come to, here the volume after them all, is not said to be missing.
 #[test]
 fn a_file_that_lists_its_items_over_and_over_is_cut_off() {
     use std::fmt::Write as _;
@@ -431,10 +432,20 @@ fn a_file_that_lists_its_items_over_and_over_is_cut_off() {
         )
         .unwrap();
     }
+    writeln!(
+        entities,
+        "#20000=PROPERTY_DEFINITION('geometric validation property','',#13);\n\
+         #20001=REPRESENTATION('',(#20003),#5);\n\
+         #20002=PROPERTY_DEFINITION_REPRESENTATION(#20000,#20001);\n\
+         #20003=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#40);"
+    )
+    .unwrap();
     let ex = part(&entities);
     let (parts, measured) = bodies();
     let report = compare(&ex, &Found::new(&parts, &measured));
     assert_eq!(report.outcome(), not(Why::TooMany));
+    let missing = |a: &&Answer| a.outcome == Outcome::NotStated;
+    assert_eq!(report.answers.iter().find(missing), None);
     assert_eq!(read(&ex).len(), 2000);
 }
 
