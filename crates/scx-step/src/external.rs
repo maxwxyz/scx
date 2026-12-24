@@ -30,9 +30,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use scx_p21::exchange::{Exchange, Instance, Param};
-use scx_p21::product::representation_params;
+use scx_p21::product::{ProductStructure, representation_params};
 
-use crate::products::{Part, ProductTree};
+use crate::products::{Part, ProductTree, plain_links};
 use crate::report::ImportWarning;
 
 /// The most references to external files one read follows: past it the rest are left out
@@ -466,9 +466,37 @@ fn format(ex: &Exchange, rep: u64) -> Option<&str> {
     })
 }
 
+/// Each representation of `structure` that a plain relationship joins to others, with the first
+/// of them: the shapes the walk of the bodies finds from any one of them (`Walk::closure`), here
+/// found for all in one pass, since a hostile file may ask about every one.
+fn joined(structure: &ProductStructure) -> BTreeMap<u64, u64> {
+    let links = plain_links(structure);
+    let entity = |r: usize| structure.representations.get(r).map(|r| r.entity);
+    let mut first_of: BTreeMap<u64, u64> = BTreeMap::new();
+    for start in 0..links.len() {
+        let Some(first) = entity(start).filter(|e| !first_of.contains_key(e)) else {
+            continue;
+        };
+        let mut todo = vec![start];
+        while let Some(r) = todo.pop() {
+            for &next in links.get(r).map_or(&[][..], Vec::as_slice) {
+                if let Some(e) = entity(next).filter(|e| !first_of.contains_key(e)) {
+                    first_of.insert(e, first);
+                    todo.push(next);
+                }
+            }
+        }
+    }
+    first_of
+}
+
 /// Gives each part of `parts` the external files the file names for it, in the order of the
 /// records that give them (by entity id, as everything a read lists); `Some` where the limits left some out.
-pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
+pub(crate) fn fill(
+    ex: &Exchange,
+    structure: &ProductStructure,
+    parts: &mut [Part],
+) -> Option<ImportWarning> {
     let records = Records::new(ex);
     if records.given.is_empty() {
         return None;
@@ -529,6 +557,17 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
             .or_else(|| first.and_then(of_what).filter(of_part));
         if let Some(definition) = part {
             shapes.entry(definition).or_default().insert(*rep);
+        }
+    }
+    // Representations joined by plain relationships are one shape, so each stands for all it is
+    // joined to.
+    if !defining.is_empty() {
+        let same = joined(structure);
+        for reps in defining.values_mut().chain(shapes.values_mut()) {
+            *reps = reps
+                .iter()
+                .map(|r| same.get(r).copied().unwrap_or(*r))
+                .collect();
         }
     }
     // A shape of no part does not say whose the document is.

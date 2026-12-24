@@ -731,3 +731,21 @@ fn an_ordinary_propertys_representation_is_no_shape() {
         assert_eq!(tied(92, &more), first, "{property} {link}");
     }
 }
+
+/// Representations joined by plain relationships are one shape, as they are for the bodies; one
+/// joined with a transformation is another shape, placed.
+#[test]
+fn a_representation_joined_to_a_parts_shape_is_that_shape() {
+    let joined = "#90=SHAPE_REPRESENTATION('',(),#9);\n#91=SHAPE_REPRESENTATION('',(),#9);\n\
+                  #92=SHAPE_REPRESENTATION_RELATIONSHIP('','',#72,#90);\n";
+    let next = "#93=SHAPE_REPRESENTATION_RELATIONSHIP('','',#91,#90);\n";
+    assert_eq!(tied(90, joined), [true, false]);
+    assert_eq!(tied(91, &format!("{joined}{next}")), [true, false]);
+    assert_eq!(tied(91, joined), [true, true]);
+    let placed = "#93=(REPRESENTATION_RELATIONSHIP('','',#91,#90)\
+                  REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#94)\
+                  SHAPE_REPRESENTATION_RELATIONSHIP());\n\
+                  #94=ITEM_DEFINED_TRANSFORMATION('','',#95,#95);\n\
+                  #95=AXIS2_PLACEMENT_3D('',#96,$,$);\n#96=CARTESIAN_POINT('',(0.,0.,0.));\n";
+    assert_eq!(tied(91, &format!("{joined}{placed}")), [true, true]);
+}

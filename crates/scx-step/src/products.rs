@@ -239,23 +239,7 @@ pub(crate) fn tree(
             .collect(),
         ..Reach::default()
     };
-    let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
-    // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
-    // component; it does not say two representations are one shape, even without a
-    // transformation, or where the occurrence itself was left out.
-    for (i, link) in ps.links.iter().enumerate() {
-        if link.transformation.is_some() || ps.placing.binary_search(&i).is_ok() {
-            continue;
-        }
-        if link.rep_1 < plain.len() && link.rep_2 < plain.len() {
-            if let Some(l) = plain.get_mut(link.rep_1) {
-                l.push(link.rep_2);
-            }
-            if let Some(l) = plain.get_mut(link.rep_2) {
-                l.push(link.rep_1);
-            }
-        }
-    }
+    let plain = plain_links(ps);
     let mut read_in = BTreeMap::new();
     for rep in &ps.representations {
         for item in &rep.items {
@@ -359,6 +343,29 @@ pub(crate) fn tree(
         },
         reach.warnings,
     ))
+}
+
+/// Representations related to each by a relationship without a transformation: the same shape
+/// written in another representation.
+pub(crate) fn plain_links(ps: &ProductStructure) -> Vec<Vec<usize>> {
+    let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
+    // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
+    // component; it does not say two representations are one shape, even without a
+    // transformation, or where the occurrence itself was left out.
+    for (i, link) in ps.links.iter().enumerate() {
+        if link.transformation.is_some() || ps.placing.binary_search(&i).is_ok() {
+            continue;
+        }
+        if link.rep_1 < plain.len() && link.rep_2 < plain.len() {
+            if let Some(l) = plain.get_mut(link.rep_1) {
+                l.push(link.rep_2);
+            }
+            if let Some(l) = plain.get_mut(link.rep_2) {
+                l.push(link.rep_1);
+            }
+        }
+    }
+    plain
 }
 
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
