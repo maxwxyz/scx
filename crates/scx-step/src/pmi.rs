@@ -1176,6 +1176,8 @@ struct Reader<'a> {
     definitions: BTreeMap<u64, Vec<u64>>,
     /// Tolerance zone or toleranced feature to the shape aspects of its affected planes.
     planes: BTreeMap<u64, Vec<u64>>,
+    /// Each zone form's and dimension value's name, without the blanks around it.
+    names: BTreeMap<u64, &'a str>,
     /// Each `composite` `GEOMETRIC_TOLERANCE_RELATIONSHIP` (RP 4.1 §6.9.9): the relationship,
     /// then its relating (upper) and related (lower) frames.
     composites: Vec<(u64, u64, u64)>,
@@ -1205,6 +1207,7 @@ impl<'a> Reader<'a> {
             zones: BTreeMap::new(),
             definitions: BTreeMap::new(),
             planes: BTreeMap::new(),
+            names: BTreeMap::new(),
             composites: Vec::new(),
             lowers: BTreeSet::new(),
             other_relationships: Vec::new(),
@@ -1301,6 +1304,7 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        r.names = losses::names(ex, &r.values);
         r
     }
 

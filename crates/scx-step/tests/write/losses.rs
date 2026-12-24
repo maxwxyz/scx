@@ -933,3 +933,25 @@ fn the_datum_systems_of_a_simple_tolerance_are_read_after_the_inherited_attribut
         assert_eq!(bare(&entity).1, vec![moved.clone()], "{entity}");
     }
 }
+
+/// The blanks around a zone form's or a value's name are no part of it, however many there are.
+#[test]
+fn a_name_is_the_same_with_any_number_of_blanks_around_it() {
+    let form = "'cylindrical or circular'";
+    let value = "SHAPE_DIMENSION_REPRESENTATION('',";
+    for blanks in [1, 200, 201, 5000].map(|n| " ".repeat(n)) {
+        let of = |name: &str| format!("'{blanks}{name}{blanks}'");
+        let n = blanks.len();
+        let got = changed(form, &of("within a cylinder"), "");
+        assert_eq!(got.partial, vec![], "{n}");
+        assert_eq!(got.parts[0].pmi.tolerances[0].zone, Zone::Diameter, "{n}");
+        let got = changed(form, &of("within a cone"), "");
+        let cone = Loss::ZoneForm("within a cone".into());
+        assert_eq!(got.partial, vec![lost(43, cone)], "{n}");
+        let named = |name: &str| format!("SHAPE_DIMENSION_REPRESENTATION({},", of(name));
+        assert_eq!(changed(value, &named(""), "").partial, vec![], "{n}");
+        let principle = Loss::TolerancePrinciple("independency".into());
+        let got = changed(value, &named("independency"), "");
+        assert_eq!(got.partial, vec![lost(50, principle)], "{n}");
+    }
+}
