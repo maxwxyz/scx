@@ -319,8 +319,8 @@ pub enum Why {
     NoAttributes,
     /// The number is not the one found, and attributes the file may count another way make up
     /// for it: on a part it does not say, on items of several kinds or of none, on a geometric
-    /// set the writing program keeps for itself, or a whole number in a form that older files
-    /// have for real numbers too.
+    /// set the writing program keeps for itself, a material or a note written as an attribute, or
+    /// a whole number in a form that older files have for real numbers too.
     Attribute {
         /// The first such attribute ([`Attribute::entity`](crate::attributes::Attribute::entity)).
         entity: u64,

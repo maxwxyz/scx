@@ -512,6 +512,25 @@ fn a_whole_number_in_the_form_of_a_real_one_may_be_either() {
     assert_eq!(compared("3.", "0."), [off(3, 0), off(0, 3)]);
 }
 
+/// A material written as an attribute has a place of its own, so it is not among the attributes
+/// read; the file may count it as one, or not.
+#[test]
+fn a_material_written_as_an_attribute_may_be_counted() {
+    let item = "DESCRIPTIVE_REPRESENTATION_ITEM('material name','steel')";
+    let entities = attribute(100, "material property", PART, item) + &text(110, PART);
+    let read = attributes::read(&exchange(&entities), &Limits::default());
+    assert_eq!(read.left_out[0].reason, attributes::Reason::Material);
+    let compared = |n: &str| {
+        let counts = [("part user attributes", n), ("text user attributes", n)];
+        let ex = exchange(&(entities.clone() + &stated(PART, &counts)));
+        let answers = said(&report(&ex));
+        [answers[0].2, answers[1].2]
+    };
+    assert_eq!(compared("1."), [Outcome::Matches; 2]);
+    assert_eq!(compared("2."), [not(Why::Attribute { entity: 105 }); 2]);
+    assert_eq!(compared("3."), [off(3, 1); 2]);
+}
+
 /// Groups that are in each other, and a chain of many, end.
 #[test]
 fn groups_in_a_circle_are_counted_once() {

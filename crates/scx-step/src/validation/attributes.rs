@@ -256,8 +256,9 @@ pub(super) struct Attributes {
     unsorted: BTreeMap<u64, Loose>,
     /// Those read as real numbers that the file may count as whole ones, by part.
     whole: BTreeMap<u64, Loose>,
-    /// Those of parts the file does not say.
-    homeless: Loose,
+    /// Those of parts the file does not say, and what is written as an attribute and has a place
+    /// of its own: a material, the text of a note.
+    unsure: Loose,
     /// Those on geometric sets a program keeps for itself, which are counted by type.
     sets: Loose,
     /// The definitions of the file's groups.
@@ -272,15 +273,17 @@ impl Attributes {
             counts: BTreeMap::new(),
             unsorted: BTreeMap::new(),
             whole: BTreeMap::new(),
-            homeless: Loose::default(),
+            unsure: Loose::default(),
             sets: Loose::default(),
             heads: groups.values().copied().collect(),
         };
         let Some(read) = read else { return out };
         for left in &read.left_out {
-            if left.reason == Reason::GeometricSet {
-                let values = u64::try_from(left.values).unwrap_or(u64::MAX);
-                out.sets.add(left.entity, values);
+            let values = u64::try_from(left.values).unwrap_or(u64::MAX);
+            match left.reason {
+                Reason::GeometricSet => out.sets.add(left.entity, values),
+                Reason::Material | Reason::Note => out.unsure.add(left.entity, values),
+                _ => {}
             }
         }
         let mut seen = Seen::default();
@@ -311,7 +314,7 @@ impl Attributes {
             Place::Pmi { definition, .. } => (*definition, Some(AttributeCount::Pmi)),
         };
         let Some(part) = part else {
-            self.homeless.add(a.entity, 1);
+            self.unsure.add(a.entity, 1);
             return;
         };
         let mut one = |of, count| {
@@ -356,7 +359,7 @@ impl Attributes {
     pub(super) fn judged(&self, of: u64, count: AttributeCount, stated: u64) -> Judged {
         let found = self.counts.get(&(of, count)).copied().unwrap_or(0);
         // Attributes that were read and may be the ones missing.
-        let mut loose = vec![self.homeless];
+        let mut loose = vec![self.unsure];
         if count.is_of_type() {
             loose.push(self.sets);
         } else if !matches!(count, AttributeCount::Groups | AttributeCount::InGroup) {
