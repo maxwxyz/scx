@@ -166047,7 +166047,11 @@ Body by body, 2,160 operations (45 degree, flat and steep chamfers, depths 1e-5 
 - **Tests.** `seam_in_lens::two_chamfers_at_one_level_close_the_lens_on_each_other`, a row for each way the edges meet the curve, with closed-form volumes;
   `lens_chain`, thin faces of an operand, with loose edges, marks and history;
   scx-check `loops_cross::a_touch_is_no_overlap_wherever_an_open_conic_is_split`.
-- sampled: none. retries: none. No pin function was ported. Cost not measured.
+- **Cost** (instructions, the operation alone, release, against the same tree without PF7022). 64 pins across the walls of a plate's 64 holes, no lens:
+  the union 345.0 M to 346.1 M (+0.3 %), the difference 429.1 M to 430.6 M (+0.4 %); under Sample 619.4 M to 620.1 M and 694.7 M to 696.3 M.
+  Pins clear of the holes, less the plate: 139.15 M to 139.18 M. Two crossed bores: 789.2 M to 787.5 M. Two 45 degree chamfers sunk 1.2e-5, the
+  closing case: 38.0 M, 39.8 M under Sample; without PF7022 it ends in a defect after 41.0 M and 27.6 M. The pin was not measured.
+- sampled: none. retries: none. No pin function was ported.
 
 ## PF7907 as built (2026-12-24): the lost bodies of two flat chamfers sunk about 2e-5 are tested
 

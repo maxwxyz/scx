@@ -1447,7 +1447,8 @@ fn end_to_end(m: &Imprint, kept: &[Kept]) -> Option<Joined> {
 /// along the chain. The check reads the two sides, kept apart, as one edge held twice
 /// (`EdgeAlongChain`). `None` keeps the face.
 // perf: per face left with one loop of three to eight edges, the edges' other faces; the proofs only
-// where one edge's ends are the ends of all the others and stand near each other's middles.
+// where the chain's vertices stand within reach of the one edge. +0.2 to 0.4 % on 64 pins across a
+// plate's holes, no lens among them (88, PF7022).
 fn chain_lens(
     m: &Imprint,
     f: FaceId,
