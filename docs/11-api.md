@@ -241,6 +241,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 
 | Crate | Layer | Purpose | Public items |
 |---|---:|---|---:|
+| [`scx-flate`](api/scx-flate.md) | 0 | Deflate data (RFC 1951), raw or in the zlib format (RFC 1950), unpacked and packed, on the standard library alone. For the file formats that pack their parts with it. | 9 |
 | [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 846 |
 | [`scx-algo`](api/scx-algo.md) | 1 | solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor). | 423 |
 | [`scx-nurbs`](api/scx-nurbs.md) | 1 | solidcorex layer 1: NURBS as plain data over `scx-num`. | 141 |

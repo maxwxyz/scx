@@ -2,6 +2,8 @@
 //! Unpacking against streams made by hand from RFC 1951 and RFC 1950, refusals by cause, damage
 //! (every prefix, every flipped bit, random bytes) and round trips.
 
+#![allow(clippy::unwrap_used)] // a failed unwrap is a failed test
+
 use scx_flate::{
     CodeSet, FlateError, Unpacked, adler32, deflate, deflate_zlib, inflate, inflate_zlib,
 };
