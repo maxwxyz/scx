@@ -160,12 +160,13 @@ pub enum Why {
     /// The file gives it in a unit whose size this reader does not know, or in none.
     Unit {
         /// The unit (entity id; [`unit_name`](super::unit_name) has its name): the measure's own,
-        /// or for a point the representation context that has no single length unit. `None`:
-        /// the file names no unit.
+        /// or for a point the representation context, which has no single length unit or one of
+        /// no stated size. `None`: the file names no unit.
         unit: Option<u64>,
     },
     /// What the file writes there is not a value of this kind: another measure, no number, one
-    /// that is not finite, a reference to nothing.
+    /// that is not finite, a reference to nothing, or for a representation something in its list of
+    /// items that is no reference.
     Unreadable {
         /// The entity that does not read.
         entity: u64,
@@ -193,7 +194,7 @@ pub enum Why {
     },
     /// The part is no assembly: it places nothing to have a notional solids centroid of.
     NoChildren,
-    /// The part's bodies do not allow it.
+    /// The part's bodies of the kind the value is of (solids, or surface models) do not allow it.
     Bodies {
         /// What is wrong with them.
         why: Unchecked,
