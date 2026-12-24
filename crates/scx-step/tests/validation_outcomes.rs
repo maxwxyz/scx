@@ -456,9 +456,9 @@ fn a_value_in_a_unit_of_an_unknown_prefix_is_not_checked() {
     }
 }
 
-/// The area a PMI element states of its faces is read as geometry is, in whatever unit: the rule
-/// for the values compared here is no rule for it. 2 square metres with a prefix nobody knows are
-/// 2 square metres, 2 x 1000² mm², as the length beside them is 3 metres.
+/// The area a PMI element states of its faces is read in the units geometry is read in, as the
+/// length beside it: the rule for the values compared here is no rule for them. Geometry takes a
+/// length unit whose `SI_UNIT` names the radian as 1 mm, so 2 of its squares are 2 mm².
 #[test]
 fn an_area_of_a_pmi_element_is_read_as_before() {
     let ex = part(
@@ -466,7 +466,7 @@ fn an_area_of_a_pmi_element_is_read_as_before() {
          #101=REPRESENTATION('',(#102,#103),#5);\n\
          #102=MEASURE_REPRESENTATION_ITEM('affected area',AREA_MEASURE(2.),#106);\n\
          #103=MEASURE_REPRESENTATION_ITEM('affected curve length',LENGTH_MEASURE(3.),#105);\n\
-         #105=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.BOGUS.,.METRE.) );\n\
+         #105=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.RADIAN.) );\n\
          #106=DERIVED_UNIT((#107));\n#107=DERIVED_UNIT_ELEMENT(#105,2.);\n\
          #110=DATUM('','',#13,.F.,'A');\n\
          #199=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n",
@@ -476,7 +476,7 @@ fn an_area_of_a_pmi_element_is_read_as_before() {
     };
     assert_eq!(
         (stated.entity, stated.area, stated.length),
-        (110, Some(2e6), Some(3e3))
+        (110, Some(2.0), Some(3.0))
     );
 }
 
