@@ -150,6 +150,33 @@ fn a_section_leaves_the_side_its_normal_points_to() {
     }
 }
 
+/// The issue's box (#426): from x = -10 to 10, cut by x = 0 with the normal along x, half of the
+/// volume stays, and what is left goes from x = 0 to 10.
+#[test]
+fn a_box_cut_at_nought_keeps_the_half_with_positive_x() {
+    let (_, v) = views(&boxed_view(&plane(5000, 0.0, false)));
+    let whole = block([-10.0, 0.0, 0.0], [20.0, 20.0, 30.0]);
+    let below = block([-11.0, -1.0, -1.0], [11.0, 22.0, 32.0]);
+    let halves = [BooleanOp::Subtract, BooleanOp::Intersect]
+        .map(|op| run(|cx| boolean(&whole, &below, op, cx)).unwrap().body);
+    let kept: Vec<_> = halves
+        .iter()
+        .filter(|h| v.views[0].keeps(measure(h).1))
+        .collect();
+    assert_eq!(kept.len(), 1);
+    let share = measure(kept[0]).0 / measure(&whole).0;
+    assert!((share - 0.5).abs() < 1e-9, "{share}");
+    let corners: Vec<[f64; 3]> = kept[0].vertices().map(|x| x.point().to_array()).collect();
+    for (k, (low, high)) in [(0.0, 10.0), (0.0, 20.0), (0.0, 30.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let of = || corners.iter().map(|c| c[k]);
+        assert!((of().fold(f64::INFINITY, f64::min) - low).abs() < 1e-9);
+        assert!((of().fold(f64::NEG_INFINITY, f64::max) - high).abs() < 1e-9);
+    }
+}
+
 /// Whether a point stays, by the sides of the planes at x, y and z it is on.
 type Rule = fn(bool, bool, bool) -> bool;
 
