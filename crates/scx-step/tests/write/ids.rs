@@ -44,9 +44,9 @@ fn sides(size: V, points: &[V]) -> Vec<(usize, bool)> {
 /// The 6 faces and 12 edges of a box with the sides each lies on, in the order of those.
 fn named_items(b: &Brep, size: V) -> Vec<(Vec<(usize, bool)>, Item)> {
     let mut out = Vec::new();
-    for axis in 0..3 {
+    for (axis, length) in size.into_iter().enumerate() {
         for far in [false, true] {
-            let v = if far { size[axis] } else { 0.0 };
+            let v = if far { length } else { 0.0 };
             out.push((vec![(axis, far)], Item::Face(plane(b, axis, v))));
         }
     }
@@ -467,14 +467,13 @@ fn identifiers_change_nothing_else_of_the_file() {
     assert!(text(&part, &none).unwrap() == before);
 
     let after = text(&part, &fourth(box_ids(&b, size))).unwrap();
-    let kept: Vec<&str> = after
-        .lines()
-        .filter(|l| !l.contains("V5_UUID_ATTRIBUTE"))
-        .collect();
-    let is_description = |l: &&str| l.starts_with("FILE_DESCRIPTION");
-    let of = |ls: &[&str]| ls.iter().copied().filter(|l| !is_description(l)).collect();
-    let (a, b_): (Vec<&str>, Vec<&str>) = (of(&kept), of(&before.lines().collect::<Vec<_>>()));
-    assert_eq!(a, b_);
+    let rest = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| !l.contains("V5_UUID_ATTRIBUTE") && !l.starts_with("FILE_DESCRIPTION"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(rest(&after), rest(&before));
     let said = parse(&after).unwrap().exchange.header.file_description();
     assert_eq!(said.unwrap().description, [PRACTICE]);
 
