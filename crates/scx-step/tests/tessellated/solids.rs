@@ -389,6 +389,28 @@ fn a_solid_of_too_many_points_leaves_them_to_the_next() {
 }
 
 #[test]
+fn points_that_do_not_read_leave_the_limit_to_the_next() {
+    // The first of the two lists of 600,000 points ends with one of two coordinates.
+    let mut data = String::new();
+    for (k, last) in ["(0. ,0. )", "(0. ,0. ,1. )"].into_iter().enumerate() {
+        let points = vec!["(0. ,0. ,1. )"; 599_999].join(" , ");
+        data += &format!(
+            "#2{k}=TRIANGULATED_FACE('',#3{k},600000,(),$,(),((1,2,3)));\
+             #3{k}=COORDINATES_LIST('',600000,({points},{last}));"
+        );
+    }
+    let got = read(&loose(MM, "#20,#21", &data)).meshes;
+    assert_eq!(
+        got[0].mesh,
+        Err(TessellatedError::Malformed {
+            entity: 30,
+            what: Malformed::Coordinate
+        })
+    );
+    assert_eq!(got[1].mesh.as_ref().unwrap().triangles.len(), 1);
+}
+
+#[test]
 fn a_file_of_meshes_only_says_so() {
     let got = read(&loose(MM, "#10", &box_of_faces(|_| [0.; 3])));
     let said = &got.read.report.warnings;

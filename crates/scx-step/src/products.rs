@@ -20,10 +20,12 @@
 //! kernel walk `node` and `rep_bodies`, `step_in/mod.rs`): an assembly use that cycles or nests
 //! too deep, instances past [`MAX_VISITS`], a chain of mapped items past
 //! [`MAX_ASSEMBLY_DEPTH`], a mapped item that cannot be read or whose placement is not finite,
-//! and bodies placed past [`MAX_PLACED`]. Each is an [`ImportWarning`]; the bodies the file
-//! lists are still read, placed or not.
+//! bodies placed past [`MAX_PLACED`], and meshes placed past
+//! [`MAX_PLACED_MESHES`](tessellated::MAX_PLACED_MESHES). Each is an [`ImportWarning`]; the
+//! bodies and meshes the file lists are still read, placed or not.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -31,20 +33,24 @@ use scx_p21::P21Error;
 use scx_p21::error::{EntityCause, Limit};
 use scx_p21::part42::geom::Placement;
 use scx_p21::product::{
-    BodyKind, Definition, Frame, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence, Operator,
-    ProductStructure, Transformation,
+    BodyKind, Definition, Frame, Item, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence,
+    Operator, ProductStructure, Transformation,
 };
 use scx_p21::units::UnitsFault;
 
 use crate::error::StepError;
 use crate::report::{ImportWarning, MappedFault};
 use crate::shapes::{self, Alternatives, Given, PartShape, Shapes};
-use crate::tessellated::{self, PlacedMesh};
+use crate::tessellated::{self, Holders, PlacedMesh};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
 /// rest are left out ([`ImportWarning::BodiesLeftOut`]).
 pub const MAX_PLACED: usize = 10_000;
+
+/// The most bodies, meshes and mapped items the walk looks at, over all the uses of all
+/// representations: a hundred for each of [`MAX_VISITS`]. Those past a limit are looked at too.
+const MAX_LOOKED_AT: usize = 100 * MAX_VISITS;
 
 /// A product (`PRODUCT_DEFINITION` with its `PRODUCT`): a part or an assembly, defined once.
 #[derive(Clone, Debug, PartialEq)]
@@ -192,11 +198,13 @@ pub struct ProductTree {
     /// `n` entries.
     pub placed: Vec<PlacedBody>,
     /// The bodies of the shapes the file marks alternatives ([`PartShape::alternative`]), placed
-    /// likewise: the parts of [`ProductTree::placed`] once more.
+    /// likewise: the parts of [`ProductTree::placed`] once more, with the same body where an
+    /// alternative and the main shape both list it.
     pub alternatives: Vec<PlacedBody>,
     /// Every mesh of every instance, with its placement, in the order of
     /// [`ProductTree::placed`], the alternatives of an instance after its main shape. A shape
-    /// the file gives both exactly and as a mesh is in both.
+    /// the file gives both exactly and as a mesh is in both. An item is not placed where a
+    /// solid, shell, wire or set of the same shape that has it is.
     pub meshes: Vec<PlacedMesh>,
     /// The shapes these are from, in the order met.
     pub shapes: Vec<PartShape>,
@@ -229,11 +237,13 @@ pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 /// one of `meshes`: a body is read in the units of the first representation (in id order)
 /// that lists it, a mesh in those of the representation `meshes` gives it, so an instance
 /// placed through another representation with a different length unit is scaled by the ratio.
-/// The shapes in `alternatives` are kept apart from the parts' main ones.
-pub(crate) fn tree(
-    ps: &ProductStructure,
+/// `holders` tells which of the meshes are items that a solid or set placed with them has. The
+/// shapes in `alternatives` are kept apart from the parts' main ones.
+pub(crate) fn tree<'a>(
+    ps: &'a ProductStructure,
     lengths: &Lengths,
     meshes: &BTreeMap<u64, u64>,
+    holders: &mut Holders,
     alternatives: &Alternatives,
 ) -> Result<(ProductTree, Vec<ImportWarning>)> {
     let expanded = ps.instances();
@@ -251,7 +261,18 @@ pub(crate) fn tree(
                     .map(|e| ImportWarning::AssemblyLeftOut(Box::new(e))),
             )
             .collect(),
-        ..Reach::default()
+        visits: 0,
+        looked_at: 0,
+        full: false,
+        no_bodies: [false; 2],
+        no_meshes: meshes.is_empty(),
+        meshes: Vec::new(),
+        seen: BTreeSet::new(),
+        of: Default::default(),
+        shapes: Shapes::default(),
+        holders,
+        had: None,
+        known: BTreeMap::new(),
     };
     let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
     // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
@@ -278,12 +299,24 @@ pub(crate) fn tree(
             }
         }
     }
+    reach.no_bodies = [false, alternatives.is_empty()].map(|none| none || read_in.is_empty());
+    let walked = |item: &&Item| match item.kind {
+        ItemKind::Body(_) | ItemKind::Mapped { .. } | ItemKind::Unread(_) => true,
+        _ => meshes.contains_key(&item.entity),
+    };
+    let items = |items: &'a [Item]| {
+        let mut seen = BTreeSet::new();
+        let walked = items.iter().filter(walked);
+        walked.filter(|item| seen.insert(item.entity)).collect()
+    };
+    let items = ps.representations.iter().map(|r| items(&r.items)).collect();
     let walk = Walk {
         ps,
         plain,
         lengths,
         read_in,
         meshes,
+        items,
     };
     // A template product is the shape the others' mapped items copy, not a part of its own.
     // perf: a file of two or more roots and no assembly usage pays a walk of each root's
@@ -327,38 +360,31 @@ pub(crate) fn tree(
             _ => World::Placed(Affine::IDENTITY),
         };
         let instance = instances.len();
-        let from = (placed.len(), others.len());
-        reach.seen.clear();
-        for given in shapes::given(ps, definition, &walk.plain, alternatives) {
-            reach.of = (node.definition, given);
-            let out = if given.alternative {
-                &mut others
-            } else {
-                &mut placed
-            };
-            walk.rep(
-                given.rep,
-                &world,
-                &mut Vec::new(),
-                0,
-                instance,
-                out,
-                &mut reach,
-            );
-        }
-        // One shape written in several representations lists its body in each: one placement.
-        let mut seen = BTreeSet::new();
-        let mut once_each = |bodies: &mut Vec<PlacedBody>, from: usize| {
-            let mut at = 0;
-            bodies.retain(|p| {
-                let keep = at < from || seen.insert((p.body, p.mapped_by.clone()));
-                at += 1;
-                keep
-            });
-        };
-        once_each(&mut placed, from.0);
-        if others.len() > from.1 {
-            once_each(&mut others, from.1);
+        let all = shapes::given(ps, definition, &walk.plain, alternatives);
+        for same in all.chunk_by(|a, b| a.shape() == b.shape()) {
+            // One shape written in several representations lists its body in each: one
+            // placement. An alternative has its own, whatever the main shape has.
+            reach.seen.clear();
+            let reps: Vec<usize> = same.iter().map(|g| g.rep).collect();
+            let of = same.first().and_then(|g| g.shape());
+            reach.had = reach.had_among(ps, Shape::Part(node.definition, of), &reps);
+            for &given in same {
+                reach.of = (node.definition, given);
+                let out = if given.alternative {
+                    &mut others
+                } else {
+                    &mut placed
+                };
+                walk.rep(
+                    given.rep,
+                    &world,
+                    &mut Vec::new(),
+                    0,
+                    instance,
+                    out,
+                    &mut reach,
+                );
+            }
         }
         instances.push(Instance {
             part: node.definition,
@@ -385,28 +411,75 @@ pub(crate) fn tree(
     ))
 }
 
+/// Meshes of a shape that others of it have.
+type Had = Option<Rc<BTreeSet<u64>>>;
+
+/// Representations whose items are in one place together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Shape {
+    /// That of a definition: its main one, or its alternative of a representation.
+    Part(usize, Option<usize>),
+    /// What a mapped item copies: this representation and those related to it.
+    Mapped(usize),
+}
+
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
-#[derive(Default)]
-struct Reach {
+struct Reach<'a> {
     /// Representations walked, across the whole tree (the pin's `visits`).
     visits: usize,
-    /// Whether [`MAX_VISITS`] or [`MAX_PLACED`] has been met: nothing more is walked.
+    /// Their bodies, meshes and mapped items looked at.
+    looked_at: usize,
+    /// Whether [`MAX_VISITS`] or [`MAX_LOOKED_AT`] has been met, or no body and no mesh can be
+    /// placed any more: nothing more is walked.
     full: bool,
+    /// Whether no more bodies of the main shapes and of the alternatives can be placed: the
+    /// file has none, or [`MAX_PLACED`] are.
+    no_bodies: [bool; 2],
+    /// The same of its meshes ([`tessellated::MAX_PLACED_MESHES`]).
+    no_meshes: bool,
     /// What was left out, in the order met, each said once.
     warnings: Vec<ImportWarning>,
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
-    /// The mesh and mapped items of each placed in the instance being walked.
+    /// The body or mesh and the mapped items of each placed in the shape of the instance being
+    /// walked.
     seen: BTreeSet<(u64, Vec<u64>)>,
     /// The part being walked and the representation of its shape.
     of: (usize, Given),
     shapes: Shapes,
+    holders: &'a mut Holders,
+    /// The items listed by the representations being walked that a solid or set of theirs has.
+    had: Had,
+    /// The same of the shapes walked.
+    known: BTreeMap<Shape, Had>,
 }
 
-impl Reach {
+impl Reach<'_> {
     /// The place among the shapes of the one being walked.
     fn shape(&mut self, ps: &ProductStructure) -> usize {
         self.shapes.place(ps, self.of.0, self.of.1)
+    }
+
+    /// The items that a solid or set listed with them has in `reps`, the representations of
+    /// `shape`.
+    fn had_among(&mut self, ps: &ProductStructure, shape: Shape, reps: &[usize]) -> Had {
+        if self.holders.is_empty() {
+            return None;
+        }
+        if let Some(known) = self.known.get(&shape) {
+            return known.clone();
+        }
+        let items = || {
+            let reps = reps.iter().filter_map(|&r| ps.representations.get(r));
+            reps.flat_map(|r| &r.items)
+        };
+        if !self.holders.take(items().count()) {
+            return None;
+        }
+        let had = self.holders.had(&items().map(|i| i.entity).collect());
+        let had = (!had.is_empty()).then(|| Rc::new(had));
+        self.known.insert(shape, had.clone());
+        had
     }
 
     /// Places `mesh`, once in an instance: a shape written in several representations can list
@@ -422,7 +495,15 @@ impl Reach {
             self.meshes.push(mesh);
         } else {
             self.say(ImportWarning::MeshesLeftOut { limit });
+            self.no_meshes = true;
+            self.full |= self.no_bodies == [true; 2];
         }
+    }
+
+    /// Whether no more bodies of the shape being walked can be placed.
+    const fn no_more_bodies(&self) -> bool {
+        let [main, others] = self.no_bodies;
+        if self.of.1.alternative { others } else { main }
     }
 
     fn say(&mut self, w: ImportWarning) {
@@ -581,6 +662,8 @@ struct Walk<'a> {
     read_in: BTreeMap<u64, u64>,
     /// The representation each mesh of the file is read in.
     meshes: &'a BTreeMap<u64, u64>,
+    /// The bodies, meshes and mapped items of each representation, each once.
+    items: Vec<Vec<&'a Item>>,
 }
 
 impl Walk<'_> {
@@ -794,8 +877,9 @@ impl Walk<'_> {
     /// Lists the bodies of representation `rep`, placed by `world`, and those of the
     /// representations its mapped items place. What cannot be walked is left out and said in
     /// `reach` (the pin's `rep_bodies`): a chain of mapped items past [`MAX_ASSEMBLY_DEPTH`],
-    /// walks past [`MAX_VISITS`], bodies past [`MAX_PLACED`], a mapped item that cannot be read
-    /// or whose placement is not finite.
+    /// walks past [`MAX_VISITS`], items past [`MAX_LOOKED_AT`], bodies past [`MAX_PLACED`],
+    /// meshes past [`tessellated::MAX_PLACED_MESHES`], a mapped item that cannot be read or
+    /// whose placement is not finite.
     #[allow(clippy::too_many_arguments)]
     fn rep(
         &self,
@@ -805,7 +889,7 @@ impl Walk<'_> {
         depth: usize,
         instance: usize,
         out: &mut Vec<PlacedBody>,
-        reach: &mut Reach,
+        reach: &mut Reach<'_>,
     ) {
         let Some(r) = self.ps.representations.get(rep) else {
             return;
@@ -833,15 +917,36 @@ impl Walk<'_> {
             ))));
             return;
         }
-        for item in &r.items {
+        for item in self.items.get(rep).map_or(&[][..], Vec::as_slice) {
+            reach.looked_at += 1;
+            if reach.looked_at > MAX_LOOKED_AT {
+                reach.full = true;
+                reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
+                    Limit::TooManyInstances {
+                        id: r.entity,
+                        limit: MAX_LOOKED_AT,
+                    },
+                ))));
+            }
+            if reach.full {
+                return;
+            }
             match &item.kind {
+                ItemKind::Body(_) if reach.no_more_bodies() => {}
                 ItemKind::Body(kind) => {
-                    if out.len() >= MAX_PLACED {
-                        // The alternatives past it do not end the walk of the main shapes.
-                        reach.full |= !reach.of.1.alternative;
-                        reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
-                        return;
+                    let key = (item.entity, via.clone());
+                    if reach.seen.contains(&key) {
+                        continue;
                     }
+                    if out.len() >= MAX_PLACED {
+                        reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
+                        // The main shapes, the alternatives and the meshes have a limit each.
+                        let [main, others] = &mut reach.no_bodies;
+                        *(if reach.of.1.alternative { others } else { main }) = true;
+                        reach.full |= reach.no_meshes && reach.no_bodies == [true; 2];
+                        continue;
+                    }
+                    reach.seen.insert(key);
                     out.push(PlacedBody {
                         body: item.entity,
                         kind: *kind,
@@ -877,19 +982,23 @@ impl Walk<'_> {
                         unplaced @ World::Unplaced(_) => *unplaced,
                     };
                     via.push(item.entity);
-                    for next in self.closure(m.representation) {
+                    let shape = self.closure(m.representation);
+                    let had = reach.had_among(self.ps, Shape::Mapped(m.representation), &shape);
+                    let above = core::mem::replace(&mut reach.had, had);
+                    for next in shape {
                         self.rep(next, &placed, via, depth + 1, instance, out, reach);
                     }
+                    reach.had = above;
                     via.pop();
                 }
                 ItemKind::Unread(why) => reach.say(ImportWarning::MappedItemLeftOut {
                     item: item.entity,
                     why: MappedFault::Unread(why.clone()),
                 }),
-                // Other items hold no body: a mesh, else a placement, a curve set, ...
+                // A mesh: `items` has no other item that holds no body.
                 _ => {
-                    let read_in = self.meshes.get(&item.entity);
-                    if read_in.is_some() {
+                    let had = reach.had.as_ref();
+                    if !reach.no_meshes && !had.is_some_and(|had| had.contains(&item.entity)) {
                         let shape = reach.shape(self.ps);
                         reach.place_mesh(PlacedMesh {
                             mesh: item.entity,
@@ -897,7 +1006,7 @@ impl Walk<'_> {
                             instance,
                             shape,
                             mapped_by: via.clone(),
-                            world: self.sized(read_in, r.entity, world),
+                            world: self.sized(self.meshes.get(&item.entity), r.entity, world),
                         });
                     }
                 }
