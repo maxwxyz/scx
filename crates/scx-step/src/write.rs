@@ -31,12 +31,17 @@
 //! - **The edition.** A file is in edition 1 of AP242 unless [`WriteOptions::edition`] asks for
 //!   a later one, which changes the schema's identifier and the protocol's year alone.
 //!
+//! - **Persistent identifiers.** The UUIDs a caller hands in ([`WriteOptions::ids`]) stand on the
+//!   parts, faces, edges and PMI records they are for, in edition 4 only; with none handed in the
+//!   file is unchanged. [`crate::ids`] reads them back.
+//!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
 
 mod edition;
 mod error;
 pub mod geometry;
+mod ids;
 mod pmi;
 mod provenance;
 mod style;
@@ -56,9 +61,10 @@ use scx_p21::part42::write as p42;
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{P21Error, Writer};
 
-use crate::pmi::{On, Pmi};
+use crate::pmi::{Item, On, Pmi};
 
-pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
+pub use error::{BodyCause, IdCause, IdPlace, PmiCause, Unwritable, WriteError};
+pub use ids::{Identifier, Ids, PRACTICE, Target};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
@@ -101,6 +107,10 @@ pub struct WriteOptions {
     /// The names the `ADVANCED_FACE`s are written with; a face given none, or an empty one,
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
+    /// The persistent identifiers the file carries, none by default. They need
+    /// [`edition`](Self::edition) 4, and one that does not write refuses the whole file
+    /// ([`WriteError::Id`]).
+    pub ids: Ids,
 }
 
 /// The name of one face of one body of one part, for its `ADVANCED_FACE`.
@@ -125,6 +135,7 @@ impl Default for WriteOptions {
             uncertainty: ContextUncertainty::default(),
             validation: RelAccuracy::new(1e-6).ok(),
             face_names: Vec::new(),
+            ids: Ids::default(),
         }
     }
 }
@@ -155,6 +166,13 @@ impl WriteOptions {
     #[must_use]
     pub fn naming_faces(mut self, names: impl IntoIterator<Item = FaceName>) -> Self {
         self.face_names.extend(names);
+        self
+    }
+
+    /// These options with the file carrying `ids`.
+    #[must_use]
+    pub fn identifying(mut self, ids: Ids) -> Self {
+        self.ids = ids;
         self
     }
 
@@ -638,6 +656,8 @@ pub fn write(
             }
         }
     }
+    opts.ids.check(opts.edition)?;
+    let mut identified = ids::Entities::default();
     let zone = cx.doc.resolution().zone().mm();
     let uncertainty = match opts.uncertainty {
         ContextUncertainty::Resolution => zone,
@@ -748,6 +768,7 @@ pub fn write(
             "SHAPE_DEFINITION_REPRESENTATION",
             vec![r(pds), r(srep)],
         ))?;
+        identified.part(pi, d, pds);
         for slot in [(&mut pd, d), (&mut shape_rep, srep), (&mut pds_of, pds)] {
             if let Some(x) = slot.0.get_mut(pi) {
                 *x = slot.1;
@@ -764,7 +785,8 @@ pub fn write(
                     .get(&(pi, bi, f))
                     .map_or_else(String::new, |n| (*n).to_owned())
             };
-            let named = pmi::named(&p.pmi, bi);
+            let mut named = pmi::named(&p.pmi, bi);
+            opts.ids.name_edges(pi, bi, &mut named);
             let written = topology::body(
                 &mut w,
                 b.body,
@@ -857,6 +879,11 @@ pub fn write(
                 if seen.insert(f) {
                     out.provenance.net(proof);
                 }
+            }
+            if !opts.ids.is_empty() {
+                let faces = written.faces.iter().map(|&(f, id)| (Item::Face(f), id));
+                let edges = written.edges.iter().map(|&(e, id, _)| (Item::Edge(e), id));
+                identified.items(pi, bi, faces.chain(edges));
             }
             if let Some(v) = out.faces.get_mut(pi) {
                 v.push(written.faces);
@@ -951,6 +978,7 @@ pub fn write(
                 stop: cx.stop,
             });
             let done = pmi::write(&mut w, &anchors, part_pmi, measure)?;
+            identified.records(pi, done.entities);
             out.pmi_owed = out.pmi_owed.or(done.owed);
             out.omitted.extend(done.unstated.into_iter().map(|u| {
                 (
@@ -1057,9 +1085,13 @@ pub fn write(
             vec![s(name), s(""), refs(assigned)],
         ))?;
     }
+    ids::write(&mut w, &opts.ids, &identified)?;
     // A body not certified says so in the file, after the caller's own lines (research 105
     // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
     let mut lines = opts.description.clone();
+    if !opts.ids.is_empty() && !lines.iter().any(|l| l == PRACTICE) {
+        lines.push(PRACTICE.to_owned());
+    }
     lines.extend(out.provenance.lines());
     let description = FileDescription {
         description: lines,
