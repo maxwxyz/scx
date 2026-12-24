@@ -44,8 +44,8 @@ The issue's table as tests, all passed at `c0446f8c`:
 | Length unit with an invented record name (`unreadable_units.rs`, base branch) | refused, `NoUnits` |
 
 - `the_table_is_isos_list` (ignored by default, needs a copy of the list) passed against the downloaded file.
-- At `c0446f8c`: all test programs of `scx-p21` and `scx-step` except the two below: 48 programs, 964 passed, 0 failed, 8 ignored (all marked so in the repository). No expected value was changed.
+- At `c0446f8c`: all test programs of `scx-p21` and `scx-step`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 968 passed, 0 failed, 12 ignored (all marked so in the repository). No expected value was changed.
 - At `9e834674`: `cargo xtask lint` passed (format, Clippy, layers, headers and source lints; without a pin checkout, so the header records were not compared). At `c0446f8c`: `cargo clippy --workspace --all-targets -- -D warnings` is clean.
 - At `9e834674`: `cargo test -p scx-difftest --test diff t_p21`, 9 passed; the pin's 9 STEP fixtures agree with 0 mismatches. `SCX_P21_CORPUS` was not set.
 
-Not finished when this text was written: `coil_groove_tip_chamfer` and `coil_groove_tip_feet` at `c0446f8c`. Not run: the tests of the other crates.
+Not run: the tests of the other crates.
