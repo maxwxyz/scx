@@ -155,7 +155,7 @@ pub enum Skip {
 /// An entity the reader left out, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skipped {
-    /// The datum feature, dimension or tolerance.
+    /// The datum feature, dimension, tolerance or datum target; of notes and callouts the first.
     pub entity: u64,
     /// Why.
     pub why: Skip,
@@ -186,8 +186,7 @@ pub struct Read {
 
 /// The semantic PMI of `ex`, each part's on its own entities. A file with none reads as none;
 /// what this reader does not understand is listed in [`Read::skipped`] and the rest is read,
-/// with what a record does not hold in [`Read::partial`]. Where both are empty the parts are
-/// all the semantic PMI the file has.
+/// with what a record does not hold in [`Read::partial`].
 #[must_use]
 pub fn read(ex: &Exchange) -> Read {
     let r = Reader::new(ex);
@@ -261,7 +260,7 @@ pub fn read(ex: &Exchange) -> Read {
         why: Skip::ToleranceRelationship,
         lost: Vec::new(),
     }));
-    skipped.extend(losses::uncounted(ex));
+    skipped.extend(losses::notes_and_callouts(ex));
     done.partial.extend(r.duplicate_letters());
     if !parts.is_empty() {
         let standards = r.standards();
@@ -309,7 +308,7 @@ pub struct OnBodies {
 /// `read` on the imported bodies `built` (an [`Import`](crate::Import)'s `built`): each file
 /// item becomes every item of every body that stands for it, a centre the one face it derives
 /// from. A record with an item that came in as nothing is left out and listed with that item.
-/// What the reader itself left out comes along, so nothing the file says is lost unsaid.
+/// What the reader itself left out comes along in the same two lists.
 #[must_use]
 pub fn on_bodies(read: &Read, built: &[Built]) -> OnBodies {
     let mut faces: BTreeMap<u64, Vec<On>> = BTreeMap::new();

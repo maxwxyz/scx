@@ -762,7 +762,7 @@ fn a_datum_on_a_size_is_one_size_with_datum_feature_that_applies_to_itself() {
         )],
         ..Pmi::default()
     };
-    let w = export(std::slice::from_ref(&b), pmi).unwrap();
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
     let ex = &w.clone().into_parts().0.exchange;
     let sized = named(ex, "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE");
     let [(id, e)] = sized.as_slice() else {
@@ -787,7 +787,8 @@ fn a_datum_on_a_size_is_one_size_with_datum_feature_that_applies_to_itself() {
     let got = read_pmi(ex);
     assert_eq!(got.skipped, vec![]);
     assert_eq!(got.parts[0].pmi.dimensions[0].datum.as_deref(), Some("E"));
-    assert_eq!(got.parts[0].pmi.tolerances[0].datums, vec![to("E", None)]);
+    assert_eq!(pmi.tolerances[0].datums, vec![to("E", None)]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
     assert_eq!(read_back(&w.clone().into_parts().0.text).1.built.len(), 1);
 }
 
@@ -1919,10 +1920,8 @@ fn a_common_datum_is_one_compartment_of_a_common_datum_list() {
     ));
     let got = read_pmi(ex);
     assert_eq!(got.skipped, vec![]);
-    assert_eq!(
-        got.parts[0].pmi.tolerances[0].datums,
-        vec![common, to("C", None)]
-    );
+    assert_eq!(pmi.tolerances[0].datums, vec![common, to("C", None)]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
     assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
 }
 
