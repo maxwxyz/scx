@@ -206,11 +206,7 @@ fn packed(
             CodeSet::Literals,
         )?;
         let symbol = distances.read(bits)?;
-        let distance = value(
-            bits,
-            DISTANCES.get(usize::from(symbol)),
-            CodeSet::Distances,
-        )?;
+        let distance = value(bits, DISTANCES.get(usize::from(symbol)), CodeSet::Distances)?;
         out.repeat(length, distance)?;
     }
 }
@@ -245,10 +241,7 @@ mod tests {
     #[test]
     fn a_claimed_length_takes_no_memory() {
         let mut out = Output::new(usize::MAX);
-        let result = blocks(
-            &mut BitReader::new(&[1, 0xff, 0xff, 0, 0, b'x']),
-            &mut out,
-        );
+        let result = blocks(&mut BitReader::new(&[1, 0xff, 0xff, 0, 0, b'x']), &mut out);
         assert_eq!(result, Err(FlateError::Truncated));
         assert_eq!(out.bytes.capacity(), 0);
     }

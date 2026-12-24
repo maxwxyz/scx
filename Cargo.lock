@@ -485,6 +485,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-flate"
+version = "0.1.0"
+
+[[package]]
 name = "scx-forms"
 version = "0.1.0"
 dependencies = [

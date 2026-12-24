@@ -116,7 +116,10 @@ impl fmt::Display for FlateError {
         match self {
             Self::Truncated => f.write_str("the packed data ends too early"),
             Self::OutputLimit { limit } => {
-                write!(f, "the data unpacks to more than the limit of {limit} bytes")
+                write!(
+                    f,
+                    "the data unpacks to more than the limit of {limit} bytes"
+                )
             }
             Self::OutOfMemory => f.write_str("no memory for the unpacked data"),
             Self::BlockType => f.write_str("a block of the reserved type 3"),
@@ -125,7 +128,10 @@ impl fmt::Display for FlateError {
                 "a stored block's length {length:#06x} does not agree with its complement {complement:#06x}"
             ),
             Self::TooManyCodes { stated } => {
-                write!(f, "a block states {stated} literal and length codes, more than 286")
+                write!(
+                    f,
+                    "a block states {stated} literal and length codes, more than 286"
+                )
             }
             Self::CodeLengthRepeat => {
                 f.write_str("a code length repeated with none before it or past the last code")

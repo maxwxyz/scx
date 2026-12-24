@@ -3,9 +3,7 @@
 //! chains of earlier places that start with the same three bytes (§4).
 
 use crate::bits::BitWriter;
-use crate::tables::{
-    DISTANCES, END_OF_BLOCK, LENGTHS, MAX_MATCH, MIN_MATCH, Range, WINDOW,
-};
+use crate::tables::{DISTANCES, END_OF_BLOCK, LENGTHS, MAX_MATCH, MIN_MATCH, Range, WINDOW};
 
 /// How many earlier places are tried for a match: more pack a little tighter and take longer.
 const TRIES: usize = 64;
