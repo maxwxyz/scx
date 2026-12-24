@@ -10,8 +10,8 @@ use scx_p21::Exchange;
 use super::assembly::{self, Placed};
 use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
-    Judged, Measured, NAME, PartBodies, Property, Quantity, Totals, Unread, Walk, is_definition,
-    judged, properties, quantity, shape_of, solid, totals,
+    Judged, Measured, NAME, PartBodies, Property, Quantity, Scales, Totals, Unread, Walk,
+    is_definition, judged, properties, quantity, shape_of, solid, totals,
 };
 use crate::products::ProductTree;
 
@@ -62,6 +62,10 @@ impl Quantity {
     }
 }
 
+/// An item as something has it: of what, in which representation, whose context has the units
+/// of its points, and the item. What several properties have in common is answered for once.
+type Shared = (On, Option<u64>, u64);
+
 /// The answers so far, and what they were made from.
 struct Comparison<'a> {
     ex: &'a Exchange,
@@ -75,6 +79,7 @@ struct Comparison<'a> {
     own: BTreeMap<(u64, bool), Totals>,
     /// Those of all in and below each instance.
     below: BTreeMap<bool, Vec<Totals>>,
+    scales: Scales,
     answers: Vec<Answer>,
 }
 
@@ -150,7 +155,7 @@ impl<'a> Comparison<'a> {
         property: &Property<'a>,
         item: u64,
     ) -> Result<(Kind, Judged), Unread<'a>> {
-        let q = quantity(self.ex, item, property.length)?;
+        let q = quantity(self.ex, item, property.length, &mut self.scales)?;
         Ok((q.value().0, self.figure(on, q)))
     }
 
@@ -175,7 +180,7 @@ impl<'a> Comparison<'a> {
         &mut self,
         property: &Property<'a>,
         structure: bool,
-        seen: &mut BTreeSet<(On, u64)>,
+        seen: &mut BTreeSet<Shared>,
         walk: &mut Walk,
     ) {
         // An assembly's number of children is a property of its definition, not of its shape.
@@ -218,7 +223,7 @@ impl<'a> Comparison<'a> {
                 all_refer = false;
                 continue;
             };
-            if !seen.insert((on, item)) {
+            if !seen.insert((on, property.representation, item)) {
                 continue;
             }
             let read = if structure {
@@ -298,7 +303,8 @@ impl<'a> Comparison<'a> {
 
 /// The name the file gives unit `#id`, or else the first unit it is derived from that has one: a
 /// `CONVERSION_BASED_UNIT`'s or a `CONTEXT_DEPENDENT_UNIT`'s (for a message about
-/// [`Why::Unit`]). `None` when there is none.
+/// [`Why::Unit`]). `None` when there is none. It goes through the unit's elements, of which a
+/// file can have many: ask once for each unit, not for each value.
 #[must_use]
 pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
     let own = |id: u64| {
@@ -388,6 +394,7 @@ pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
         names: BTreeMap::new(),
         own: BTreeMap::new(),
         below: BTreeMap::new(),
+        scales: Scales::new(),
         answers: Vec::new(),
     };
     let mut walk = Walk::new(ex);
