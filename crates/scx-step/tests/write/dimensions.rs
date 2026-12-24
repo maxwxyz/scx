@@ -445,7 +445,7 @@ fn paths_ranges_principles_and_datum_angles_read_back() {
     assert_eq!(named(&ex, "DIMENSIONAL_LOCATION_WITH_PATH").len(), 1);
 }
 
-/// The lines of a plain dimension at 3e3dc893, without their ids.
+/// The lines of a plain dimension at 3e3dc893, without their own ids.
 const BEFORE: &str = "\
 DIMENSIONAL_SIZE(#164,'diameter');
 (LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(10.),#5)REPRESENTATION_ITEM('nominal value'));
@@ -802,7 +802,8 @@ fn the_nist_dimensions_have_their_modifiers_formats_and_limits() {
                 // #19921: 90° ±1° of 30 like features.
                 assert_eq!((name.as_str(), *side), ("ctc_04", AngleSide::Equal));
                 assert_eq!(features.len(), 30);
-                near(d.value, PI / 2.0);
+                // The file has the degree as 0.0174532925199 rad.
+                assert!((d.value.unwrap().to_degrees() - 90.0).abs() < 1e-9);
                 let (lower, upper) = d.extremes();
                 assert!((lower.unwrap().to_degrees() - 89.0).abs() < 1e-9);
                 assert!((upper.unwrap().to_degrees() - 91.0).abs() < 1e-9);
