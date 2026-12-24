@@ -7,10 +7,10 @@ use core::f64::consts::PI;
 use scx_brep::op::Scratch;
 use scx_mass::{RelAccuracy, volume as body_volume};
 use scx_num::budget::{Budget, Stop};
-use scx_step::{Import, PlacedBody};
+use scx_step::{Import, ImportWarning, PlacedBody};
 
 use crate::fixture::*;
-use crate::placed::pair;
+use crate::placed::{ids, mapped_bodies, pair, placements, two_parts};
 
 /// The cylinder #1000 of diameter 20 and height 30 at the origin: its wall between the two
 /// rims, closed along a seam, and its two ends.
@@ -192,5 +192,33 @@ fn a_mark_on_another_name_or_thing_marks_nothing() {
     ] {
         let got = peg(&format!("{COARSE}{mark}"));
         assert!(shapes(&got).iter().all(|s| !s.2), "{mark}");
+    }
+}
+
+#[test]
+fn the_limits_of_main_shapes_alternatives_and_meshes_are_apart() {
+    // `Block` has 10,001 bodies in its main shape #90 or in the alternative #80, and one in the
+    // other. `Side` after it has one body and one mesh.
+    let many = ids(10_000, 20_001);
+    let alternative = |items: &str| {
+        format!(
+            "#80=SHAPE_REPRESENTATION('',({items},#92),#2);\
+             #81=SHAPE_DEFINITION_REPRESENTATION(#304,#80);{MARK}{}",
+            mapped_bodies(10_001)
+        )
+    };
+    for (data, placed, others) in [
+        (two_parts(&many, "#50,#20") + &alternative("#50"), 10_000, 1),
+        (two_parts("#50", "#50,#20") + &alternative(&many), 2, 10_000),
+    ] {
+        let got = read(&data).read;
+        let tree = &got.products;
+        assert_eq!(
+            (tree.placed.len(), tree.alternatives.len()),
+            (placed, others)
+        );
+        let limit = ImportWarning::BodiesLeftOut { limit: 10_000 };
+        assert!(got.report.warnings.contains(&limit));
+        assert_eq!(placements(&data), [(20, 95)]);
     }
 }

@@ -255,7 +255,7 @@ fn triangles(n: u64) -> String {
 }
 
 /// The items #`from` to #`to`, the last left out, as a list's elements.
-fn ids(from: u64, to: u64) -> String {
+pub fn ids(from: u64, to: u64) -> String {
     let ids: Vec<String> = (from..to).map(|id| format!("#{id}")).collect();
     ids.join(",")
 }
@@ -411,7 +411,7 @@ fn a_file_with_too_many_faces_to_look_through_leaves_none_out_and_says_so() {
 
 /// The parts `Block` and `Side`, whose shapes are the representations of `items` (#90) and of
 /// `others` (#95).
-fn two_parts(items: &str, others: &str) -> String {
+pub fn two_parts(items: &str, others: &str) -> String {
     let lists = |items| format!("TESSELLATED_SHAPE_REPRESENTATION('',({items}),#2)");
     block(&lists(items))
         + &product(400, "Side")
@@ -424,7 +424,7 @@ fn two_parts(items: &str, others: &str) -> String {
 }
 
 /// The mesh of each placement in `data` and the representation that lists it there.
-fn placements(data: &str) -> Vec<(u64, u64)> {
+pub fn placements(data: &str) -> Vec<(u64, u64)> {
     let tree = read(data).read.products;
     let placed = tree.meshes.iter();
     placed.map(|p| (p.mesh, p.representation)).collect()
@@ -455,7 +455,7 @@ fn a_face_is_not_placed_beside_its_solid_where_both_are_mapped() {
 }
 
 /// `n` uses of the exact body #50 mapped into one representation, as items from #10000 on.
-fn mapped_bodies(n: u64) -> String {
+pub fn mapped_bodies(n: u64) -> String {
     let mut data = String::from(
         "#50=MANIFOLD_SOLID_BREP('',#51);#51=CLOSED_SHELL('',());\
          #52=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#50,#92),#2);#53=REPRESENTATION_MAP(#92,#52);",
