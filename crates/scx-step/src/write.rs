@@ -21,6 +21,9 @@
 //!   in any part, share one `PRESENTATION_LAYER_ASSIGNMENT` (the pin's
 //!   `solidcore_step::write::product`; [`crate::presentation`] reads them back).
 //!
+//! - **User attributes** ([`Attribute`]) of a part, an occurrence or a face are written typed and
+//!   with their units, and each part states how many it has ([`Written::attributes`]).
+//!
 //! - **Provenance** (research 105 §5.3, PF3480). A body carrying sampled, deferred or decided
 //!   records, or nets with no proved bound, is written as any other, and the write says so:
 //!   [`Written::into_parts`] hands back the file with its [`Provenance`], and the file's
@@ -31,6 +34,7 @@
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
 
+mod attributes;
 mod error;
 pub mod geometry;
 mod pmi;
@@ -52,8 +56,10 @@ use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
 
 use crate::pmi::{On, Pmi};
+use attributes::{Attributes, Element};
 
-pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
+pub use attributes::{Attribute, AttributeCounts};
+pub use error::{AttributeCause, BodyCause, PmiCause, Unwritable, WriteError};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
@@ -170,6 +176,9 @@ pub struct Body<'a> {
     pub layer: &'a str,
     /// The body's physical material, if the file is to state one ([`Material`]).
     pub material: Option<&'a Material>,
+    /// User attributes of its faces. A face the body does not have, or that is not written, is
+    /// refused ([`AttributeCause`]).
+    pub face_attributes: &'a [(FaceId, Attribute<'a>)],
 }
 
 /// A physical material as a STEP file states it: its name and its density (the pin's
@@ -196,7 +205,7 @@ pub struct Material {
 }
 
 impl<'a> Body<'a> {
-    /// `body` named `name`, with no colour, on no layer and with no material.
+    /// `body` named `name`, with no colour, on no layer, with no material and no attributes.
     #[must_use]
     pub const fn new(name: &'a str, body: &'a Brep) -> Self {
         Self {
@@ -206,6 +215,7 @@ impl<'a> Body<'a> {
             faces: &[],
             layer: "",
             material: None,
+            face_attributes: &[],
         }
     }
 }
@@ -220,6 +230,26 @@ pub struct Child<'a> {
     pub placement: Frame,
     /// The occurrence's name; `<part name>:<n>` when blank.
     pub name: &'a str,
+    /// Its reference designator, which tells it from the part's other occurrences (`R1`); empty:
+    /// none.
+    pub reference_designator: &'a str,
+    /// The user attributes of this occurrence alone.
+    pub attributes: Vec<Attribute<'a>>,
+}
+
+impl<'a> Child<'a> {
+    /// The part `part` placed at `placement`, with the default name, no reference designator and
+    /// no attributes.
+    #[must_use]
+    pub const fn new(part: usize, placement: Frame) -> Self {
+        Self {
+            part,
+            placement,
+            name: "",
+            reference_designator: "",
+            attributes: Vec::new(),
+        }
+    }
 }
 
 /// A part or assembly: its own bodies and its placed children.
@@ -233,10 +263,15 @@ pub struct Part<'a> {
     pub part_number: &'a str,
     /// The revision (`PRODUCT_DEFINITION_FORMATION.id`), written as given; empty: none.
     pub revision: &'a str,
+    /// What describes the part (`PRODUCT.description`; the reader gives it as
+    /// [`crate::Part::product_description`]); empty: nothing.
+    pub description: &'a str,
     /// Its own bodies.
     pub bodies: Vec<Body<'a>>,
     /// Its placed children.
     pub children: Vec<Child<'a>>,
+    /// Its user attributes, which [`crate::attributes`] reads back.
+    pub attributes: Vec<Attribute<'a>>,
     /// Its semantic PMI ([`crate::pmi`]) on its bodies' items, written after its
     /// representations. A record that does not write refuses the whole file
     /// ([`WriteError::Pmi`]); the empty default writes nothing.
@@ -291,6 +326,9 @@ pub struct Written {
     pub validation: Vec<Validation>,
     /// The parts whose validation properties are not written, and why.
     pub omitted: Vec<(usize, Omitted)>,
+    /// The numbers of attributes stated, for each part that has some (its index), itself or on
+    /// its faces or the occurrences in it.
+    pub attributes: Vec<(usize, AttributeCounts)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
     /// part's.
@@ -621,6 +659,7 @@ pub fn write(
             }
         }
     }
+    attributes::check(parts, &order)?;
     let zone = cx.doc.resolution().zone().mm();
     let uncertainty = match opts.uncertainty {
         ContextUncertainty::Resolution => zone,
@@ -690,6 +729,7 @@ pub fn write(
         accuracies: Vec::new(),
         validation: Vec::new(),
         omitted: Vec::new(),
+        attributes: Vec::new(),
         pmi_owed: None,
     };
     let (mut pd, mut shape_rep, mut pds_of) = (vec![0u64; n], vec![0u64; n], vec![0u64; n]);
@@ -698,12 +738,13 @@ pub fn write(
     let mut layers: Vec<(&str, Vec<u64>)> = Vec::new();
     // The density unit, written with the first material.
     let mut density_unit: Option<u64> = None;
+    let mut attributes = Attributes::new(ctx, unit_ids[0], unit_ids[1]);
     for &pi in &order {
         let Some(p) = parts.get(pi) else { continue };
         let name = product_name(p);
         let prod = w.add_distinct(Instance::simple(
             "PRODUCT",
-            vec![s(p.part_number), s(&name), s(""), refs(&[pctx])],
+            vec![s(p.part_number), s(&name), s(p.description), refs(&[pctx])],
         ))?;
         products.push(prod);
         let pdf = w.add_distinct(Instance::simple(
@@ -895,6 +936,23 @@ pub fn write(
                 material_property(&mut w, &mut density_unit, aspect, m, ctx)?;
             }
         }
+        attributes.on(&mut w, pi, Element::Part(d), &p.attributes)?;
+        for (bi, b) in p.bodies.iter().enumerate() {
+            let faces = out.faces.get(pi).and_then(|v| v.get(bi));
+            let from = sheets_from.get(bi).copied().flatten();
+            // A face is written once for each solid it bounds.
+            let written = |face| {
+                let mut ids: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+                for &(_, id) in faces.into_iter().flatten().filter(|x| x.0 == face) {
+                    let sheet = from.is_some_and(|from| id >= from);
+                    if let Some(rep) = reps[usize::from(sheet)] {
+                        ids.entry(rep).or_default().push(id);
+                    }
+                }
+                ids
+            };
+            attributes.faces(&mut w, pi, pds, b.face_attributes, written)?;
+        }
         if !p.pmi.is_empty() {
             let part_pmi = &p.pmi;
             let (faces, edges, vertices) = (
@@ -1000,9 +1058,14 @@ pub fn write(
                     s(""),
                     r(parent_pd),
                     r(child_pd),
-                    Param::Unset,
+                    if c.reference_designator.is_empty() {
+                        Param::Unset
+                    } else {
+                        s(c.reference_designator)
+                    },
                 ],
             ))?;
+            attributes.on(&mut w, pi, Element::Occurrence(nauo), &c.attributes)?;
             let pds = w.add_distinct(Instance::simple(
                 "PRODUCT_DEFINITION_SHAPE",
                 vec![s(""), s(""), r(nauo)],
@@ -1028,6 +1091,7 @@ pub fn write(
             ))?;
         }
     }
+    out.attributes = attributes.counts(&mut w, &pd)?;
     if !styled.is_empty() {
         w.add_distinct(Instance::simple(
             "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
@@ -1069,11 +1133,8 @@ pub fn write_bodies(
 ) -> Result<Written, WriteError> {
     let part = Part {
         name,
-        part_number: "",
-        revision: "",
         bodies: bodies.to_vec(),
-        children: Vec::new(),
-        pmi: Pmi::default(),
+        ..Part::default()
     };
     write(&[part], 0, opts, cx)
 }

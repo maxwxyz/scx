@@ -294,6 +294,11 @@ fn elsewhere(name: &str, on: Option<&On>) -> Option<Reason> {
     }
 }
 
+/// Whether a part's property named `name` is taken for something other than an attribute.
+pub(crate) fn is_reserved(name: &str) -> bool {
+    elsewhere(name, Some(&On::Part(0))).is_some()
+}
+
 /// An attribute on its way to its values.
 struct Found<'a> {
     /// As [`Attribute::entity`].
