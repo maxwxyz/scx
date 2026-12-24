@@ -53,7 +53,7 @@ impl<'a> Found<'a> {
     }
 
     /// And where they are: the file's product tree as it was read
-    /// ([`StepRead::products`](crate::StepRead::products)). Without it no value of an assembly or
+    /// ([`Imported::products`](crate::Imported::products)). Without it no value of an assembly or
     /// of a placed part is checked.
     #[must_use]
     pub const fn placed_by(mut self, tree: &'a ProductTree) -> Self {
