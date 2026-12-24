@@ -45,6 +45,10 @@ impl Quantity {
     }
 }
 
+/// An item as something has it: of what, in which representation, whose context has the units
+/// of its points, and the item. What several properties have in common is answered for once.
+type Shared = (On, Option<u64>, u64);
+
 /// The answers so far, and what they were made from.
 struct Comparison<'a> {
     ex: &'a Exchange,
@@ -99,12 +103,7 @@ impl Comparison<'_> {
     }
 
     /// The answers for what `property` states.
-    fn property(
-        &mut self,
-        property: &Property<'_>,
-        seen: &mut BTreeSet<(On, u64)>,
-        walk: &mut Walk,
-    ) {
+    fn property(&mut self, property: &Property<'_>, seen: &mut BTreeSet<Shared>, walk: &mut Walk) {
         let on = property
             .of
             .and_then(|of| part(self.ex, of))
@@ -141,7 +140,7 @@ impl Comparison<'_> {
                 all_refer = false;
                 continue;
             };
-            if !seen.insert((on, item)) {
+            if !seen.insert((on, property.representation, item)) {
                 continue;
             }
             let (kind, outcome) = match quantity(self.ex, item, property.length, &mut self.scales) {
