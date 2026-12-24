@@ -926,7 +926,7 @@ pub fn read(ex: &Exchange) -> Read {
     let mut parts: BTreeMap<u64, Pmi<FileItem>> = BTreeMap::new();
     let mut skipped = Vec::new();
     let mut done = Done {
-        room: ex.instances().count().saturating_add(ROOM),
+        room: losses::Room::new(ex.instances().count()),
         ..Done::default()
     };
     let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
@@ -1983,17 +1983,13 @@ impl<'a> Reader<'a> {
 struct Done {
     /// The losses of the records read.
     partial: Vec<Partial>,
-    /// How many losses more are listed.
-    room: usize,
+    /// How many losses more are listed, and looked for.
+    room: losses::Room,
     /// The frames read or skipped.
     frames: BTreeSet<u64>,
     /// The relationships read or skipped.
     relationships: BTreeSet<u64>,
 }
-
-/// How many losses a read lists beside one for each entity of the file. Records share zones and
-/// datum systems, so what a few entities say could otherwise be listed for each of many.
-const ROOM: usize = 1024;
 
 /// The most frames below one another that are read: a chain longer than any drawing's.
 const MAX_COMPOSITE_DEPTH: usize = 16;

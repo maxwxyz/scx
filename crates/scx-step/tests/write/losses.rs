@@ -665,3 +665,115 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
     };
     assert!(of("ftc_07").partial.contains(&lost(14257, circle)));
 }
+
+/// What records share is gone through for each of them only as long as the work stays within 16
+/// times the losses the file may have. A record past that has one [`Loss::More`], so nothing is
+/// left out in silence.
+#[test]
+fn lists_that_many_records_share_are_not_gone_through_for_each() {
+    const MANY: usize = 1000;
+    let ids = |first: usize| (first..first + MANY).map(|i| format!("#{i}"));
+    let list = |of: &str| vec![of; MANY].join(",");
+    let lines = |entity: &dyn Fn(usize) -> String| -> String { (0..MANY).map(entity).collect() };
+    let tolerances = lines(&|i| {
+        format!(
+            "#{}=PERPENDICULARITY_TOLERANCE('','',#40,#20,(#42));\n",
+            1000 + i
+        )
+    });
+    let sizes = lines(&|i| {
+        let (size, value) = (1000 + i, 3000 + i);
+        format!(
+            "#{size}=DIMENSIONAL_SIZE(#20,'diameter');\n\
+#{value}=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#{size},#60);\n"
+        )
+    });
+    let zoned = format!("(#43,{}),#44", ids(1000).collect::<Vec<_>>().join(","));
+    let material = "SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)";
+    let cases = [
+        (
+            "(#43),#44",
+            zoned,
+            lines(&|i| format!("#{}=NON_UNIFORM_ZONE_DEFINITION(#45,());\n", 2000 + i))
+                + &tolerances,
+        ),
+        (
+            "",
+            String::new(),
+            lines(&|i| {
+                format!(
+                    "#{}=SHAPE_ASPECT_RELATIONSHIP('affected plane association',$,#20,#22);\n",
+                    2000 + i
+                )
+            }) + &tolerances,
+        ),
+        (material, list(material), tolerances.clone()),
+        ("(#41)", format!("({})", list("#41")), tolerances),
+        (
+            "",
+            String::new(),
+            format!(
+                "#60=SHAPE_DIMENSION_REPRESENTATION('',(#51,{}),$);
+#61=DESCRIPTIVE_REPRESENTATION_ITEM('','x');\n{sizes}",
+                list("#61")
+            ),
+        ),
+        (
+            "",
+            String::new(),
+            format!(
+                "#60=SHAPE_DIMENSION_REPRESENTATION('',(#51,#62),$);
+#61=DESCRIPTIVE_REPRESENTATION_ITEM('','x');
+#62=COMPOUND_REPRESENTATION_ITEM('',({}));\n{sizes}",
+                list("#61")
+            ),
+        ),
+    ];
+    for (old, new, more) in cases {
+        let got = changed(old, &new, &more);
+        assert_eq!(got.skipped, vec![], "{old}");
+        let entities = |text: &str| text.lines().filter(|l| l.starts_with('#')).count();
+        let most = 16 * (entities(TEXT) + entities(&more) + 1024);
+        let cut: Vec<u64> = got
+            .partial
+            .iter()
+            .filter(|p| p.lost == Loss::More)
+            .map(|p| p.entity)
+            .collect();
+        let whole = (1000..2000).filter(|id| !cut.contains(id)).count();
+        assert!(
+            whole > 0 && whole * MANY <= most,
+            "{old}: {whole} of {most}"
+        );
+    }
+}
+
+/// Many tolerances on one zone and one datum system, as a drawing has them, each have their
+/// entries.
+#[test]
+fn many_records_on_what_a_drawing_shares_have_each_loss() {
+    let ids: Vec<u64> = (1000..3000).collect();
+    let refs: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+    let more: String = ids
+        .iter()
+        .map(|id| format!("#{id}=PERPENDICULARITY_TOLERANCE('','',#40,#20,(#42));\n"))
+        .collect();
+    let got = changed(
+        "(#43),#44",
+        &format!("(#43,{}),#44", refs.join(",")),
+        &format!("{more}#60=PROJECTED_ZONE_DEFINITION(#45,(),#22,#6);"),
+    );
+    let want: Vec<Partial> = std::iter::once(43)
+        .chain(ids)
+        .map(|id| {
+            lost(
+                id,
+                Loss::ProjectedZone {
+                    definition: 60,
+                    length_mm: Some(25.0),
+                },
+            )
+        })
+        .collect();
+    assert_eq!(got.partial, want);
+}

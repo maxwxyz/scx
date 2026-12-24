@@ -455,7 +455,9 @@ and leaves out is named. The code is `pmi/losses.rs`.
   left out of it, and both lists.
 - **Bounds.** Records share zones and datum systems, so the lists could grow with the product of
   two counts of a file. A record lists 64 losses, a text 200 characters, a file as many losses as
-  it has entities and 1024 more; what is past that is one `Loss::More` for each record.
+  it has entities and 1024 more; what is past that is one `Loss::More` for each record. The work
+  is bounded too: a read looks at 16 times as many members of the lists that records share, so
+  4000 tolerances on one zone of 4000 definitions are not 16 million looks.
 
 What the 17 AP242 files of NIST have, all named now
 (`the_nist_files_say_what_the_records_do_not_hold` checks each file):
