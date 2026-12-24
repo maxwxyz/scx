@@ -106,7 +106,7 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
         .enumerate()
         .filter_map(|(at, s)| match s.target {
             Target::Definition(id) => Some((id, at)),
-            _ => None,
+            Target::Items { .. } => None,
         })
         .collect();
     for (&part, &material) in &made_from.parts {
@@ -205,7 +205,7 @@ impl MadeFrom {
             .iter()
             .filter_map(|s| match s.target {
                 Target::Definition(id) => Some(id),
-                _ => None,
+                Target::Items { .. } => None,
             })
             .collect();
         let bare = |id: &u64| with_property.contains(id) && !shaped.contains(id);
@@ -326,15 +326,13 @@ fn stated_of<T: Clone + Ord>(
         if name.is_none() && density.is_none() {
             continue;
         }
-        match places.get(&target).and_then(|&at| stated.get_mut(at)) {
-            Some((_, first_name, first_density)) => {
-                *first_name = first_name.take().or(name);
-                *first_density = first_density.or(density);
-            }
-            None => {
-                places.insert(target.clone(), stated.len());
-                stated.push((target, name, density));
-            }
+        let known = places.get(&target).and_then(|&at| stated.get_mut(at));
+        if let Some((_, first_name, first_density)) = known {
+            *first_name = first_name.take().or(name);
+            *first_density = first_density.or(density);
+        } else {
+            places.insert(target.clone(), stated.len());
+            stated.push((target, name, density));
         }
     }
     stated
