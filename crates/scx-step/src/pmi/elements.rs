@@ -32,6 +32,14 @@ pub struct Stated {
     pub datum_references: Option<String>,
 }
 
+/// The millimetres in length unit `#id`, as geometry reads it ([`unit_factor`]).
+fn length(ex: &Exchange, id: u64) -> Option<f64> {
+    match unit_factor(ex, id)? {
+        (UnitKind::Length, mm) => Some(mm),
+        _ => None,
+    }
+}
+
 /// The element-level `pmi validation property` of each element of `ex` that states any of the
 /// three figures, in file order of the properties; an element with several properties has them
 /// merged, the first figure of a name kept. A property on a `PRODUCT_DEFINITION_SHAPE` is the
@@ -113,15 +121,12 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
             };
             match (name, kind.as_str()) {
                 ("affected area", "AREA_MEASURE") => {
-                    found.area = found
-                        .area
-                        .or_else(|| scale(ex, unit, 2).map(|s| v * s).filter(|x| x.is_finite()));
+                    let area = || Some(v * scale(ex, unit, 2, length)?);
+                    found.area = found.area.or_else(|| area().filter(|x| x.is_finite()));
                 }
                 ("affected curve length", "LENGTH_MEASURE") => {
-                    found.length = found.length.or_else(|| match unit_factor(ex, unit) {
-                        Some((UnitKind::Length, mm)) => Some(v * mm).filter(|x| x.is_finite()),
-                        _ => None,
-                    });
+                    let mm = || Some(v * length(ex, unit)?);
+                    found.length = found.length.or_else(|| mm().filter(|x| x.is_finite()));
                 }
                 _ => {}
             }

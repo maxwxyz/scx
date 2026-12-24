@@ -427,6 +427,96 @@ fn a_unit_of_many_elements_is_sized() {
     assert_eq!(unit_name(&ex, 103), Some("SPAN"));
 }
 
+/// An SI prefix that STEP does not have is no size: a centre in such a metre, a volume in its cube
+/// and one in the cube of a unit that is a conversion of it are not checked, though 0.005 and
+/// 0.000001 (1000 / 1000³) would be right with the prefix left out, and [`read`] gives none.
+#[test]
+fn a_value_in_a_unit_of_an_unknown_prefix_is_not_checked() {
+    let units = "#105=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.BOGUS.,.METRE.) );\n\
+                 #106=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n\
+                 #107=( CONVERSION_BASED_UNIT('STEP',#108) LENGTH_UNIT() NAMED_UNIT(#106) );\n\
+                 #108=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#105);\n\
+                 #109=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#105)) REPRESENTATION_CONTEXT('','3D') );\n";
+    let centre = format!("#102=CARTESIAN_POINT('centre point',(0.005,0.005,0.005));\n{units}");
+    let volume = |of: u64| {
+        format!(
+            "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(0.000001),#103);\n\
+             #103=DERIVED_UNIT((#104));\n#104=DERIVED_UNIT_ELEMENT(#{of},3.);\n{units}"
+        )
+    };
+    for (context, unit, defined) in [
+        (109, 109, centre),
+        (5, 103, volume(105)),
+        (5, 103, volume(107)),
+    ] {
+        let why = not(Why::Unit { unit: Some(unit) });
+        assert_eq!(outcome(context, &defined), why, "{defined}");
+        let ex = part(&property(13, context, "#102", &defined));
+        assert_eq!(read(&ex), [], "{defined}");
+    }
+}
+
+/// The area a PMI element states of its faces is read as geometry is, in whatever unit: the rule
+/// for the values compared here is no rule for it. 2 square metres with a prefix nobody knows are
+/// 2 square metres, 2 x 1000² mm², as the length beside them is 3 metres.
+#[test]
+fn an_area_of_a_pmi_element_is_read_as_before() {
+    let ex = part(
+        "#100=PROPERTY_DEFINITION('pmi validation property','',#110);\n\
+         #101=REPRESENTATION('',(#102,#103),#5);\n\
+         #102=MEASURE_REPRESENTATION_ITEM('affected area',AREA_MEASURE(2.),#106);\n\
+         #103=MEASURE_REPRESENTATION_ITEM('affected curve length',LENGTH_MEASURE(3.),#105);\n\
+         #105=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.BOGUS.,.METRE.) );\n\
+         #106=DERIVED_UNIT((#107));\n#107=DERIVED_UNIT_ELEMENT(#105,2.);\n\
+         #110=DATUM('','',#13,.F.,'A');\n\
+         #199=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n",
+    );
+    let [stated] = &scx_step::pmi::elements::stated(&ex)[..] else {
+        panic!("one element")
+    };
+    assert_eq!(
+        (stated.entity, stated.area, stated.length),
+        (110, Some(2e6), Some(3e3))
+    );
+}
+
+/// A centre that two properties of a part share is read by [`read`] from the first that gives it
+/// a size, whichever comes first in the file, and once.
+#[test]
+fn a_centre_is_read_from_the_property_that_gives_it_a_size() {
+    let span = "( CONTEXT_DEPENDENT_UNIT('SPAN') LENGTH_UNIT() NAMED_UNIT(*) )";
+    let more = |name: &str| {
+        // #200 and #210 after the first, in millimetres.
+        let again = [200, 210].map(|id| {
+            format!(
+                "#{id}=PROPERTY_DEFINITION('geometric validation property','',#13);\n\
+                 #{0}=REPRESENTATION('',(#102),#5);\n\
+                 #{1}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#{0});\n",
+                id + 1,
+                id + 2
+            )
+        });
+        format!(
+            "#102=CARTESIAN_POINT('{name}',(5.,5.,7.));\n#105={span};\n\
+             #106=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#105)) REPRESENTATION_CONTEXT('','3D') );\n{}",
+            again.concat()
+        )
+    };
+    let c = [5.0, 5.0, 7.0];
+    for (name, quantity) in [
+        ("centre point", Quantity::Centre(c)),
+        ("surface centre point", Quantity::SheetCentre(c)),
+    ] {
+        let ex = part(&property(13, 106, "#102", &more(name)));
+        let stated: Vec<_> = read(&ex).iter().map(|s| (s.property, s.quantity)).collect();
+        assert_eq!(stated, [(200, quantity)], "{name}");
+    }
+    // `check` sees that it is 2 mm off.
+    let (parts, measured) = bodies();
+    let ex = part(&property(13, 106, "#102", &more("centre point")));
+    assert_eq!(check(&ex, &read(&ex), &parts, &measured).len(), 1);
+}
+
 /// Two properties of one part can share an item and mean it in units of their own: the point
 /// (5,5,5) is the centre in millimetres, and in inches it is (127,127,127). Each has its answer,
 /// also of an item nobody compares; an item that one representation lists twice, or that two
