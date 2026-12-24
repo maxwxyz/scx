@@ -35,9 +35,13 @@ Part of #418 (step 4).
 On 3a711aa2:
 
 - `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
+- `cargo test -p scx-iges -p scx-cadir`, which use the writer: 89 passed, 0 failed.
 - `cargo xtask pin-ledger --check` with the pin at c72e97cac7: fails on main as well, on rows of other crates. Of `solidcore-step`, 19 rows name a target that does not exist on main and 10 here. None of the 10 was changed on this branch.
 
 On db81ff13 (since then only docs and the opening comment of one test file have changed):
 
-- `cargo test -p scx-step`: 41 of the 43 test programs pass, 841 tests passed, 0 failed, 7 ignored. The two long ones, `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, are still running, and so are the tests of `scx-iges` and `scx-cadir`, which use the writer. Do not mark the PR ready before their results stand here.
+- `cargo test -p scx-step`: all 43 test programs pass, the two long coil tests included. 845 tests passed, 0 failed, 11 ignored (none of them touched by this branch).
 - Counter check, the new tests on the sources of 3e3dc893: `a_wall_between_two_rims_is_the_band_however_they_wind`, `an_ellipsoid_bounded_by_a_point_at_its_pole_is_whole`, `an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest`, `an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal` and `write colours_and_layers_round_trip_through_the_reader` fail. The other three tests of `rims_and_slits` pass there too: they are cases for ledger rows where scx was right already.
+- Not run: `scx-difftest` and `scx-epoch`.
+
+final: 3a711aa2
