@@ -925,7 +925,7 @@ fn vec(v: [f64; 3]) -> Vec3 {
 /// `AXIS2_PLACEMENT_3D`: Z from `axis` (+Z when absent), X the reference direction made square
 /// to it (ISO 10303-42's default when absent). `None` for a direction with no length or a
 /// reference along the axis.
-fn placement(p: &Placement) -> Option<Affine> {
+pub(crate) fn placement(p: &Placement) -> Option<Affine> {
     let origin = Point3::new(p.origin[0], p.origin[1], p.origin[2]);
     let z = p
         .axis
