@@ -23,15 +23,13 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::parse;
-use scx_p21::product::{BodyKind, MAX_VISITS};
+use scx_p21::product::MAX_VISITS;
 use scx_step::external::ExternalFile;
 use scx_step::external::join::{In, JoinWarning, Joined, Place, ReadFile, join, join_with};
 use scx_step::write::{
     Body, Child, FileNames, Files, Part, WriteError, WriteOptions, write, write_files,
 };
-use scx_step::{
-    Import, Instance, PlacedBody, ProductTree, ReadOptions, Unplaced, Use, World, import,
-};
+use scx_step::{Import, Instance, PlacedBody, ProductTree, ReadOptions, Unplaced, World, import};
 
 type V = [f64; 3];
 
@@ -417,15 +415,22 @@ fn file_names_are_made_from_any_part_names() {
 
 // Trees built by hand, for what a writer does not write.
 
+/// A product tree a read gives (a root that uses one brick), whose entries the trees below
+/// change, so that only what they are about is written here.
+fn sample() -> ProductTree {
+    let brick = block(BRICK);
+    let parts = brick_named("brick", "root", &brick);
+    let w = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
+    import_text(&w.into_parts().0.text).read.products
+}
+
+thread_local!(static SAMPLE: ProductTree = sample());
+
 fn part(name: &str, files: &[&str]) -> scx_step::Part {
     scx_step::Part {
-        definition: 1,
-        id: String::new(),
         name: name.into(),
-        description: String::new(),
-        part_number: String::new(),
-        revision: String::new(),
         external_files: files.iter().map(|f| external(f, true)).collect(),
+        ..SAMPLE.with(|t| t.parts[1].clone())
     }
 }
 
@@ -444,25 +449,17 @@ fn external(name: &str, defines_shape: bool) -> ExternalFile {
 fn used(part: usize, parent: Option<usize>, x: f64) -> Instance {
     Instance {
         part,
-        by: parent.map(|_| Use {
-            entity: 5,
-            id: String::new(),
-            name: String::new(),
-            reference_designator: None,
-        }),
         parent,
         world: World::Placed(at([x, 0.0, 0.0]).to_affine()),
+        ..SAMPLE.with(|t| t.instances[usize::from(parent.is_some())].clone())
     }
 }
 
 fn body(instance: usize) -> PlacedBody {
     PlacedBody {
-        body: 7,
-        kind: BodyKind::ManifoldSolidBrep,
-        representation: 6,
         instance,
-        mapped_by: Vec::new(),
         world: World::Placed(Affine::IDENTITY),
+        ..SAMPLE.with(|t| t.placed[0].clone())
     }
 }
 
