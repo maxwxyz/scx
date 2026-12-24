@@ -1,0 +1,168 @@
+// Written for solidcorex. Apache-2.0.
+//! Which items the file lists beside a solid, shell, wire or set that has them already, itself
+//! or in a set of its own, at the same place.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_p21::{Exchange, Instance, Param};
+
+use super::MAX_LOOK_UPS;
+use super::item::items_of;
+
+/// The solids, shells, wires and sets that have an item the file lists too.
+#[derive(Debug, Default)]
+pub(crate) struct Holders {
+    /// Those of each such item and of each such set in another, in id order.
+    of: BTreeMap<u64, Vec<u64>>,
+    /// Those of them that are in another.
+    nested: BTreeMap<u64, Vec<u64>>,
+    /// All of them.
+    all: BTreeSet<u64>,
+    /// The items that are asked about.
+    items: BTreeSet<u64>,
+    /// The look-ups there are left.
+    left: usize,
+    /// Whether they did not suffice.
+    short: bool,
+}
+
+impl Holders {
+    /// Those of `items`, all the file's representations list, by entity id.
+    pub(super) fn new(ex: &Exchange, items: &BTreeMap<u64, &Instance>) -> Self {
+        let mut of: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        // How many of the items each has are not known to be free of loops.
+        let mut open: BTreeMap<u64, usize> = BTreeMap::new();
+        let mut met: BTreeSet<u64> = items.keys().copied().collect();
+        let mut todo: Vec<(u64, &Instance)> = items.iter().map(|(&id, &e)| (id, e)).collect();
+        while let Some((holder, e)) = todo.pop() {
+            // What is in a repositioned item is not where it is alone.
+            if e.record("REPOSITIONED_TESSELLATED_ITEM").is_some() {
+                continue;
+            }
+            let has = items_of(e).iter().filter_map(Param::as_ref_id);
+            let has = has.filter_map(|item| Some((item, ex.get(item)?)));
+            let has: BTreeMap<u64, &Instance> = has
+                .filter(|(item, e)| items.contains_key(item) || !items_of(e).is_empty())
+                .filter(|(item, _)| *item != holder)
+                .collect();
+            for (item, e) in has {
+                of.entry(item).or_default().push(holder);
+                *open.entry(holder).or_default() += 1;
+                if met.insert(item) {
+                    todo.push((item, e));
+                }
+            }
+        }
+        let mut free: Vec<u64> = of.keys().copied().collect();
+        free.retain(|item| !open.contains_key(item));
+        while let Some(item) = free.pop() {
+            for holder in of.get(&item).into_iter().flatten() {
+                if let Some(n) = open.get_mut(holder) {
+                    *n -= 1;
+                    if *n == 0 {
+                        open.remove(holder);
+                        free.push(*holder);
+                    }
+                }
+            }
+        }
+        for holders in of.values_mut() {
+            holders.sort_unstable();
+        }
+        let nested = |holders: &[u64]| -> Vec<u64> {
+            let nested = holders.iter().filter(|h| of.contains_key(h));
+            nested.copied().collect()
+        };
+        let nested = of.iter().map(|(&item, holders)| (item, nested(holders)));
+        Self {
+            nested: nested.filter(|(_, holders)| !holders.is_empty()).collect(),
+            all: of.values().flatten().copied().collect(),
+            // Sets that have each other are refused, each by itself.
+            items: items
+                .keys()
+                .filter(|item| of.contains_key(item) && !open.contains_key(item))
+                .copied()
+                .collect(),
+            of,
+            left: MAX_LOOK_UPS,
+            short: false,
+        }
+    }
+
+    /// Those of `listed`, items listed together, that another of them has. An item is not among
+    /// them where the look-ups did not suffice to find that out ([`Holders::short`]).
+    pub(crate) fn had(&mut self, listed: &BTreeSet<u64>) -> BTreeSet<u64> {
+        if self.items.is_empty() {
+            return BTreeSet::new();
+        }
+        let beside: Vec<u64> = listed.intersection(&self.all).copied().collect();
+        if beside.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut had: BTreeSet<u64> = listed.intersection(&self.items).copied().collect();
+        had.retain(|&item| self.is_in(item, &beside));
+        had
+    }
+
+    /// Whether one of `beside`, in id order, has `item`, itself or in a set.
+    fn is_in(&mut self, item: u64, beside: &[u64]) -> bool {
+        let mut met = BTreeSet::new();
+        let mut todo = vec![item];
+        while let Some(item) = todo.pop() {
+            let of = self.of.get(&item).map_or(&[][..], Vec::as_slice);
+            // Each of the fewer is looked up among the more.
+            let (few, many) = if of.len() < beside.len() {
+                (of, beside)
+            } else {
+                (beside, of)
+            };
+            for holder in few {
+                if self.left == 0 {
+                    self.short = true;
+                    return false;
+                }
+                self.left -= 1;
+                if many.binary_search(holder).is_ok() {
+                    return true;
+                }
+            }
+            for &holder in self.nested.get(&item).into_iter().flatten() {
+                if self.left == 0 {
+                    self.short = true;
+                    return false;
+                }
+                self.left -= 1;
+                if met.insert(holder) {
+                    todo.push(holder);
+                }
+            }
+        }
+        false
+    }
+
+    /// These, asked about no item but those `kept`, and with all the look-ups again.
+    pub(super) fn only(mut self, kept: impl Fn(&u64) -> bool) -> Self {
+        self.items.retain(kept);
+        self.left = MAX_LOOK_UPS;
+        self
+    }
+
+    /// Takes `n` of the look-ups there are left, and says whether they suffice.
+    pub(crate) fn take(&mut self, n: usize) -> bool {
+        let enough = n <= self.left;
+        self.short |= !enough;
+        self.left = self.left.saturating_sub(n);
+        enough
+    }
+
+    /// Whether nothing has an item it is asked about.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Whether an item may be beside a solid or set that has it without [`Holders::had`] saying
+    /// so.
+    pub(crate) const fn short(&self) -> bool {
+        self.short
+    }
+}

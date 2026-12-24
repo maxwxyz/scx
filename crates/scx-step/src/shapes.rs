@@ -70,6 +70,13 @@ pub(crate) struct Given {
     pub(crate) alternative: bool,
 }
 
+impl Given {
+    /// The alternative that it is of, by its representation; `None` for the main shape.
+    pub(crate) fn shape(self) -> Option<usize> {
+        self.alternative.then_some(self.root)
+    }
+}
+
 /// The representations of `d`'s shape, each once: those of the main shape by id, then each
 /// alternative with those related to it and to no shape before it. `plain` has the
 /// representations each is related to as the same shape. Where all are marked alternatives the

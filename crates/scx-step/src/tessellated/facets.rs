@@ -398,7 +398,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads `COORDINATES_LIST` `id` at `mm` millimetres per unit into [`Reader::lists`],
-    /// once; its points are charged before they are read.
+    /// once, where the budget has as many points left; those of a list that is wrong stay in it.
     fn load(&mut self, id: u64, mm: f64) -> Result<()> {
         let key = (id, mm.to_bits());
         if let Some(known) = self.lists.get(&key) {
@@ -414,9 +414,9 @@ impl<'a> Reader<'a> {
                 left: self.points,
             });
         }
-        self.points -= points.len();
         let read: Option<Vec<Point3>> = points.iter().map(|p| point(p, mm)).collect();
         let read = read.ok_or_else(|| bad(Malformed::Coordinate));
+        self.points -= read.as_ref().map_or(0, Vec::len);
         let said = read.as_ref().map(|_| ()).map_err(Clone::clone);
         self.lists.insert(key, read);
         said

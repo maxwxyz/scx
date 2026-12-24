@@ -456,28 +456,40 @@ fn a_value_in_a_unit_of_an_unknown_prefix_is_not_checked() {
     }
 }
 
-/// The area a PMI element states of its faces is read in the units geometry is read in, as the
-/// length beside it: the rule for the values compared here is no rule for them. Geometry takes a
-/// length unit whose `SI_UNIT` names the radian as 1 mm, so 2 of its squares are 2 mm².
+/// The area and the length a PMI element states of its faces and edges go by the same rule: 2 cm²
+/// and 3 cm are 200 mm² and 30 mm, and in a unit whose size the file does not state neither is a
+/// figure.
 #[test]
-fn an_area_of_a_pmi_element_is_read_as_before() {
-    let ex = part(
-        "#100=PROPERTY_DEFINITION('pmi validation property','',#110);\n\
-         #101=REPRESENTATION('',(#102,#103),#5);\n\
-         #102=MEASURE_REPRESENTATION_ITEM('affected area',AREA_MEASURE(2.),#106);\n\
-         #103=MEASURE_REPRESENTATION_ITEM('affected curve length',LENGTH_MEASURE(3.),#105);\n\
-         #105=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.RADIAN.) );\n\
-         #106=DERIVED_UNIT((#107));\n#107=DERIVED_UNIT_ELEMENT(#105,2.);\n\
-         #110=DATUM('','',#13,.F.,'A');\n\
-         #199=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n",
-    );
-    let [stated] = &scx_step::pmi::elements::stated(&ex)[..] else {
-        panic!("one element")
+fn a_pmi_elements_figures_need_a_unit_with_a_size() {
+    let stated = |unit: &str| {
+        let ex = part(&format!(
+            "#100=PROPERTY_DEFINITION('pmi validation property','',#110);\n\
+             #101=REPRESENTATION('',(#102,#103,#104),#5);\n\
+             #102=MEASURE_REPRESENTATION_ITEM('affected area',AREA_MEASURE(2.),#106);\n\
+             #103=MEASURE_REPRESENTATION_ITEM('affected curve length',LENGTH_MEASURE(3.),#105);\n\
+             #104=DESCRIPTIVE_REPRESENTATION_ITEM('datum references','A');\n\
+             #105=( LENGTH_UNIT() NAMED_UNIT(*) {unit} );\n\
+             #106=DERIVED_UNIT((#107));\n#107=DERIVED_UNIT_ELEMENT(#105,2.);\n\
+             #110=DATUM('','',#13,.F.,'A');\n\
+             #199=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n"
+        ));
+        let [stated] = &scx_step::pmi::elements::stated(&ex)[..] else {
+            panic!("one element")
+        };
+        assert_eq!(stated.datum_references.as_deref(), Some("A"));
+        (stated.area, stated.length)
     };
-    assert_eq!(
-        (stated.entity, stated.area, stated.length),
-        (110, Some(2.0), Some(3.0))
-    );
+    let (Some(area), Some(length)) = stated("SI_UNIT(.CENTI.,.METRE.)") else {
+        panic!("a centimetre has a size")
+    };
+    assert!((area - 200.0).abs() < 1e-9 && (length - 30.0).abs() < 1e-9);
+    for unit in [
+        "CONTEXT_DEPENDENT_UNIT('SPAN')",
+        "SI_UNIT(.BOGUS.,.METRE.)",
+        "SI_UNIT($,.RADIAN.)",
+    ] {
+        assert_eq!(stated(unit), (None, None), "{unit}");
+    }
 }
 
 /// A centre that two properties of a part share is read by [`read`] from the first that gives it
