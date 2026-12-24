@@ -2,7 +2,7 @@ scx-step: every validation value a STEP file states gets an answer: matches, dif
 
 Part of #428 (point 1).
 
-Base: `main` (`3e3dc893`). Head: `claude/step-validation-outcomes`, `7c2d9e86`. The first of a stack; `claude/step-validation-assembly` follows on it.
+Base: `main` (`3e3dc893`). Head: `claude/step-validation-outcomes`, `8315835c`. The first of a stack; `claude/step-validation-assembly` follows on it.
 
 ## What changes and why
 
@@ -24,7 +24,7 @@ Base: `main` (`3e3dc893`). Head: `claude/step-validation-outcomes`, `7c2d9e86`. 
 
 `needed(&Exchange, &[PartBodies])` says which bodies `compare` wants measured. `covered(read(..))` does the same for `check`.
 
-The walk of the properties is now bounded (four steps for each entity of the file, six elements for each derived unit). Before, a file whose properties each list every item asked for a number of steps that grows with the square of its size. `compare` says so with `Why::TooMany`, and then says of no value that the file does not state it.
+The walk of the properties is now bounded (four steps for each entity of the file), and a derived unit is sized once for all the values that name it. Before, a file whose properties each list every item asked for a number of steps that grows with the square of its size. `compare` says so with `Why::TooMany`, and then says of no value that the file does not state it.
 
 ## Decisions
 
@@ -51,6 +51,11 @@ Each was first reproduced on `c3e4d50d` by its test, then fixed in a commit of i
 - 5050263976: valid, fixed in `554e5e8b`. The new `needed` goes by the properties and not by what `read` can size. Test: `the_bodies_a_comparison_needs_are_those_of_the_parts_with_a_property`.
 - 5050263986: the same as 5050263465, fixed in `61610546`.
 
+The next two were reproduced on `7c2d9e86`.
+
+- 5050352796: valid, fixed in `af73b1b7`. The bound of six elements for a derived unit is gone, for `read`, `check`, `compare`, the affected area of a PMI element and `unit_name`. The finding proposes to keep it in `compare` with a reason of its own. That would be a second rule for units again, and the bound is not needed: a unit is gone through once for each file, so many values that name a long one cost no more than its length. Test: `a_unit_of_many_elements_is_sized`.
+- 5050352803: valid, fixed in `8315835c`. An item is answered for once in each representation, and no longer once for each part. A point stated in millimetres and again in inches gives `Matches` and `Differs`; it gave `Matches` alone. An item a representation lists twice, or that two properties have through one representation, still has one answer. `read` is as on `main`: it gives an item of a part once, so `check` sees such a point only as the first property has it. Test: `an_item_two_properties_share_is_compared_for_each`.
+
 ## Additions the maintainer asked for
 
 - One rule for units in `read`, `check` and `compare`: `808b0e71`. `geometry_mm`, `geometry_length` and the function parameters of `quantity`, `scale_by` and `properties` are gone. The assertion that `read` keeps its own rule is replaced by one that `read` gives nothing, for a centre and for a volume. `covered(&read(&ex), &parts)` gives `[0, 1]` in `the_bodies_a_comparison_needs_are_those_of_the_parts_with_a_property`.
@@ -58,17 +63,18 @@ Each was first reproduced on `c3e4d50d` by its test, then fixed in a commit of i
 
 ## Checks
 
-On `7c2d9e86`:
+On `8315835c`:
 
-- `validation_outcomes`: 17 passed, 0 failed. `sc_b18_step`: 60 passed, 0 failed. `validation`: 9 passed at `808b0e71`, whose code is the same.
-- `cargo xtask lint` and `cargo metadata --locked`: passed.
-- Whole tests of `scx-step` with the 33 NIST PMI files: running.
+- `cargo clippy -p scx-step --all-targets -- -D warnings`: passed.
+- `validation_outcomes`: 19 passed, 0 failed. `validation`: 9 passed, 0 failed.
+- `cargo xtask lint`, `cargo metadata --locked` and the whole tests of `scx-step` with the 33 NIST PMI files: running.
 
 Together with #437 (`claude/step-unknown-length-unit` at `bf737660`), in a trial merge that was not pushed:
 
+- `8315835c` + `bf737660`: `validation_outcomes` 19 (with the NIST files), `validation` 9, `sc_b18_step` 60, `unreadable_units` 4 and `write` 60 passed, 0 failed.
 - `7c2d9e86` + `bf737660`: `validation_outcomes` 17 (with the NIST files), `validation` 9, `sc_b18_step` 60, `unreadable_units` 4, `products` 19, `extras` 5, `write` 60 and the whole tests of `scx-p21` passed, 0 failed.
 - `808b0e71` + `bf737660`: `validation_outcomes` 17 (without the NIST files), `validation` 9, `sc_b18_step` 60 and `unreadable_units` 4 passed, 0 failed.
 
-On earlier heads: `cargo xtask lint` and `cargo metadata --locked` passed on `554e5e8b`. The whole tests of `scx-step` ran on `c3e4d50d` with the NIST files: 849 passed, 0 failed, 11 ignored (those the crate marks so).
+On earlier heads: `cargo xtask lint` and `cargo metadata --locked` passed on `554e5e8b` and `7c2d9e86`. The whole tests of `scx-step` ran on `c3e4d50d` with the NIST files: 849 passed, 0 failed, 11 ignored (those the crate marks so).
 
 Not run: the tests of other crates, and `cargo clippy --workspace` apart from what `cargo xtask lint` runs.
