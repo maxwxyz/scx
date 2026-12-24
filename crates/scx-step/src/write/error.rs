@@ -314,9 +314,8 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
-    /// A part's semantic PMI does not write, and
-    /// [`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse) has it left out of no file:
-    /// nothing of the file is written.
+    /// A part's semantic PMI does not write, and the options leave nothing out
+    /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Pmi {
         /// The part.
         part: usize,
