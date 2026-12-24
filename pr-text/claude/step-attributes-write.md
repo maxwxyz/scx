@@ -45,9 +45,9 @@ Each part states how many attributes it has, by what they are on and by type (se
 
 ## Checks run
 
-All on the head, `4ffe84d2`, with `SCX_CORPUS_CACHE` set:
+All on the head, `d4a8c631`, with `SCX_CORPUS_CACHE` set:
 
-- Whole tests of `scx-step`: 874 passed in 43 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them; 11 ignored, all marked so on `main`; 0 failed.
+- Whole tests of `scx-step`: 885 passed in 43 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them; 11 ignored, all marked so on `main`; 0 failed.
 - Whole tests of `scx-p21`: 122 passed, 0 failed.
 - `cargo xtask lint` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
