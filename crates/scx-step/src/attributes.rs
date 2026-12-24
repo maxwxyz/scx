@@ -494,9 +494,9 @@ impl<'a> Reader<'a> {
         of(found.property).or_else(|| of(found.general?))
     }
 
-    /// How many values the representations of `found` give from the one at `from` on: each its
-    /// items, and one that is missing or lists none a missing value. Counted once for each
-    /// property, whichever attributes share it.
+    /// How many values the representations of `found` give from the one at `from` on, a
+    /// representation that does not read as one. Counted once for each property, whichever
+    /// attributes share it.
     fn values(&mut self, found: &Found<'_>, from: usize) -> usize {
         let Some((of, reps)) = self.source(found) else {
             return 0;
@@ -512,7 +512,7 @@ impl<'a> Reader<'a> {
                         .get(rep)
                         .and_then(representation_params)
                         .and_then(|p| p.get(1)?.as_list());
-                    sum = sum.saturating_add(items.map_or(1, |items| items.len().max(1)));
+                    sum = sum.saturating_add(items.map_or(1, <[Param]>::len));
                     sum
                 })
                 .collect();
@@ -557,7 +557,7 @@ impl<'a> Reader<'a> {
         let reps = self.representations(found);
         for (at, &rep) in reps.iter().enumerate() {
             if self.looks == 0 {
-                let values = self.values(found, at);
+                let values = self.values(found, at).max(1);
                 return leave(self, values, Reason::Shared);
             }
             self.looks -= 1;
