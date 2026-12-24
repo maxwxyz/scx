@@ -10,13 +10,13 @@
 //! Each part with attributes, or with occurrences or faces that have some, states their numbers
 //! in an `attribute validation property` ([`AttributeCounts`], section 8).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use scx_brep::FaceId;
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
 
-use super::error::{AttributeCause, WriteError};
+use super::error::AttributeCause;
 use super::validation::derived;
 use super::{Part, r, refs, s};
 use crate::attributes::{Measure, Quantity, Unit, Value};
@@ -25,7 +25,9 @@ use crate::attributes::{Measure, Quantity, Unit, Value};
 /// reader takes back as whole ([`Param::as_i64`]).
 const REAL_INTEGERS: u64 = 9_000_000_000_000_000;
 
-/// A user attribute to write.
+/// A user attribute to write. One that cannot be written refuses the file
+/// ([`WriteError::Attribute`](super::WriteError::Attribute)) or is left out of it and listed, as
+/// [`WriteOptions::unwritable`](super::WriteOptions::unwritable) says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attribute<'a> {
     /// Its name. One that a reader takes for something else (`semantic text`, `material
@@ -211,35 +213,31 @@ fn stated(quantity: &Quantity) -> Option<Stated<'_>> {
     })
 }
 
-/// Refuses the attributes of the parts `order` that cannot be written, before anything is.
-pub(super) fn check(parts: &[Part<'_>], order: &[usize]) -> Result<(), WriteError> {
-    for &part in order {
-        let Some(p) = parts.get(part) else { continue };
-        let refused = |a: &Attribute<'_>, cause| WriteError::Attribute {
-            part,
-            name: a.name.to_owned(),
-            cause,
-        };
-        let on_faces = p.bodies.iter().flat_map(|b| b.face_attributes);
-        for a in p
-            .attributes
-            .iter()
-            .chain(p.children.iter().flat_map(|c| &c.attributes))
-            .chain(on_faces.map(|(_, a)| a))
-        {
-            if let Some(cause) = a.fault() {
-                return Err(refused(a, cause));
-            }
-        }
-        for b in &p.bodies {
-            for (face, a) in b.face_attributes {
-                if b.body.face(*face).is_none() {
-                    return Err(refused(a, AttributeCause::NotItsFace { face: *face }));
-                }
-            }
-        }
-    }
-    Ok(())
+/// The attributes of the parts `order` that cannot be written, each with its part's index, its
+/// name and why. [`Attributes`] writes none of them.
+pub(super) fn faults<'a>(
+    parts: &'a [Part<'_>],
+    order: &'a [usize],
+) -> impl Iterator<Item = (usize, &'a str, AttributeCause)> {
+    order.iter().flat_map(move |&part| {
+        let p = parts.get(part);
+        let own = p.into_iter().flat_map(|p| &p.attributes);
+        let of_children = p
+            .into_iter()
+            .flat_map(|p| &p.children)
+            .flat_map(|c| &c.attributes);
+        let of_faces = p.into_iter().flat_map(|p| &p.bodies).flat_map(|b| {
+            b.face_attributes.iter().map(|(face, a)| {
+                let no_face = b.body.face(*face).is_none();
+                let cause = no_face.then_some(AttributeCause::NotItsFace { face: *face });
+                (a, cause.or_else(|| a.fault()))
+            })
+        });
+        own.chain(of_children)
+            .map(|a| (a, a.fault()))
+            .chain(of_faces)
+            .filter_map(move |(a, cause)| Some((part, a.name, cause?)))
+    })
 }
 
 /// What an attribute is written on: the entity its property is of.
@@ -285,7 +283,7 @@ impl Attributes {
         let (Element::Part(of) | Element::Occurrence(of) | Element::Face(of)) = element;
         // The groups of this element: a group is of one element, as its members are.
         let mut groups: Vec<(&str, u64)> = Vec::new();
-        for a in list {
+        for a in list.into_iter().filter(|a| a.fault().is_none()) {
             let general = w.add_distinct(Instance::simple(
                 "GENERAL_PROPERTY",
                 vec![s(""), s(a.name), Param::Unset],
@@ -319,8 +317,8 @@ impl Attributes {
     }
 
     /// Writes the attributes `list` of a body's faces, each face's on one `SHAPE_ASPECT` of the
-    /// part's shape `pds`. `written` gives a face's entities, each with its representation: none
-    /// for a face no shell uses, which refuses the file as its attributes would be lost.
+    /// part's shape `pds`. `written` gives a face's entities by their representations: none for a
+    /// face the body does not have, every other one is written.
     pub(super) fn faces(
         &mut self,
         w: &mut Writer,
@@ -328,19 +326,15 @@ impl Attributes {
         pds: u64,
         list: &[(FaceId, Attribute<'_>)],
         written: impl Fn(FaceId) -> BTreeMap<u64, Vec<u64>>,
-    ) -> Result<(), WriteError> {
-        let mut done = BTreeSet::new();
-        for (face, first) in list {
-            if !done.insert(*face) {
-                continue;
-            }
-            let entities = written(*face);
+    ) -> Result<(), P21Error> {
+        let mut of_faces: BTreeMap<FaceId, Vec<&Attribute<'_>>> = BTreeMap::new();
+        for (face, a) in list.iter().filter(|(_, a)| a.fault().is_none()) {
+            of_faces.entry(*face).or_default().push(a);
+        }
+        for (face, attributes) in of_faces {
+            let entities = written(face);
             if entities.is_empty() {
-                return Err(WriteError::Attribute {
-                    part,
-                    name: first.name.to_owned(),
-                    cause: AttributeCause::NotWritten { face: *face },
-                });
+                continue;
             }
             let aspect = w.add_distinct(Instance::simple(
                 "SHAPE_ASPECT",
@@ -360,8 +354,7 @@ impl Attributes {
                     vec![s(""), Param::Unset, r(aspect), r(rep), item],
                 ))?;
             }
-            let of_face = list.iter().filter(|(f, _)| f == face).map(|(_, a)| a);
-            self.on(w, part, Element::Face(aspect), of_face)?;
+            self.on(w, part, Element::Face(aspect), attributes)?;
         }
         Ok(())
     }

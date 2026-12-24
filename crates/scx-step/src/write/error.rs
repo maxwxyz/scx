@@ -143,6 +143,19 @@ pub enum PmiCause {
     /// An `area` or `curve` datum target: its geometry is supplemental, which is not written
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
+    /// A reference to a datum whose own record was left out
+    /// ([`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut)): to no datum, or to
+    /// another, it would be a different requirement.
+    DatumLeftOut {
+        /// The letters.
+        letters: String,
+    },
+    /// A frame's reference to a datum one of whose datum targets was left out: the targets
+    /// left establish another datum.
+    DatumTargetLeftOut {
+        /// The datum's letters.
+        letters: String,
+    },
 }
 
 impl PmiCause {
@@ -171,6 +184,8 @@ impl PmiCause {
             Self::TargetId { .. } => "step_pmi_target_id",
             Self::TargetMovable => "step_pmi_target_movable",
             Self::TargetGeometry => "step_pmi_target_geometry",
+            Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
+            Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
         }
     }
 }
@@ -235,6 +250,10 @@ impl fmt::Display for PmiCause {
             Self::TargetGeometry => {
                 f.write_str("an area or curve datum target names geometry that is not written")
             }
+            Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
+            Self::DatumTargetLeftOut { letters } => {
+                write!(f, "a datum target of its datum `{letters}` was left out")
+            }
         }
     }
 }
@@ -258,11 +277,6 @@ pub enum AttributeCause {
         /// The face.
         face: FaceId,
     },
-    /// It is on a face no shell uses, so the file has none to put it on.
-    NotWritten {
-        /// The face.
-        face: FaceId,
-    },
 }
 
 impl AttributeCause {
@@ -275,7 +289,6 @@ impl AttributeCause {
             Self::Unit => "step_write_attribute_unit",
             Self::Quantity => "step_write_attribute_quantity",
             Self::NotItsFace { .. } => "step_write_attribute_not_its_face",
-            Self::NotWritten { .. } => "step_write_attribute_not_written",
         }
     }
 }
@@ -288,7 +301,6 @@ impl fmt::Display for AttributeCause {
             Self::Unit => "its unit does not measure its quantity",
             Self::Quantity => "its quantity is of no type the file has",
             Self::NotItsFace { .. } => "it is on a face the body does not have",
-            Self::NotWritten { .. } => "it is on a face that is not written",
         })
     }
 }
@@ -320,7 +332,8 @@ pub enum WriteError {
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
     /// A user attribute of a part, of one of its occurrences or of a face does not write; nothing
-    /// of the file is written.
+    /// of the file is written. Not with
+    /// [`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut).
     Attribute {
         /// The part, or the one the occurrence is in.
         part: usize,
@@ -329,7 +342,8 @@ pub enum WriteError {
         /// Why.
         cause: AttributeCause,
     },
-    /// A part's semantic PMI does not write; nothing of the file is written.
+    /// A part's semantic PMI does not write; nothing of the file is written. Not with
+    /// [`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut).
     Pmi {
         /// The part.
         part: usize,
@@ -524,7 +538,7 @@ impl scx_brep::Located for BodyCause {
 impl scx_brep::Located for AttributeCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::NotItsFace { face } | Self::NotWritten { face } => face.loci(),
+            Self::NotItsFace { face } => face.loci(),
             Self::Reserved | Self::NotFinite | Self::Unit | Self::Quantity => Vec::new(),
         }
     }
@@ -552,7 +566,9 @@ impl scx_brep::Located for PmiCause {
             | Self::Compartment
             | Self::TargetId { .. }
             | Self::TargetMovable
-            | Self::TargetGeometry => Vec::new(),
+            | Self::TargetGeometry
+            | Self::DatumLeftOut { .. }
+            | Self::DatumTargetLeftOut { .. } => Vec::new(),
         }
     }
 }

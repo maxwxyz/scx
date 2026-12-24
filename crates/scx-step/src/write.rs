@@ -31,10 +31,18 @@
 //!   characters each ([`Provenance::lines`]), that a reader gives back ([`Provenance::read`]).
 //!   A certified body's file is unchanged.
 //!
+//! - **The edition.** A file is in edition 1 of AP242 unless [`WriteOptions::edition`] asks for
+//!   a later one, which changes the schema's identifier and the protocol's year alone.
+//!
+//! - **What cannot be written.** A PMI record the file cannot state refuses the whole file, or,
+//!   where the caller asks for [`OnUnwritable::LeaveOut`], is left out of it and listed in
+//!   [`Written::omitted`] with its cause; [`plan`] gives that list without a file.
+//!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
 
 mod attributes;
+mod edition;
 mod error;
 pub mod geometry;
 mod pmi;
@@ -53,6 +61,7 @@ use scx_num::frame::Frame;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::geom::Placement;
 use scx_p21::part42::write as p42;
+use scx_p21::protocol::Ap242Edition;
 use scx_p21::{P21Error, Writer};
 
 use crate::pmi::{On, Pmi};
@@ -82,6 +91,24 @@ pub enum ContextUncertainty {
     Loosest,
 }
 
+/// What a write does about a PMI record that does not write ([`PmiCause`]): one that states no
+/// requirement (a dimension of 0), or one the writer has no form for; and about a user attribute
+/// that does not ([`AttributeCause`]). A fault in a body refuses the file in either case.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OnUnwritable {
+    /// Refuse the whole file with the first such record ([`WriteError::Pmi`]) or attribute
+    /// ([`WriteError::Attribute`]).
+    #[default]
+    Refuse,
+    /// Write the file without it, and list every such record and attribute in
+    /// [`Written::omitted`]. What rests on a record left out goes with it, listed with a cause of
+    /// its own ([`PmiCause::DatumLeftOut`], [`PmiCause::DatumTargetLeftOut`]), and the counts the
+    /// file states are of what is in it. The file is the one the part gives without these, but
+    /// for a whole sphere's seam that a record is on, which stays written.
+    LeaveOut,
+}
+
 /// What the caller decides about a write. Every field starts at the default of the file the
 /// kernel stands behind.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,10 +118,17 @@ pub struct WriteOptions {
     pub file_name: FileName,
     /// The `FILE_DESCRIPTION` lines.
     pub description: Vec<String>,
+    /// The edition of AP242 the file states; the first by default, which every reader knows.
+    /// It changes the identifier in `FILE_SCHEMA` and the year of the
+    /// `APPLICATION_PROTOCOL_DEFINITION`, nothing else.
+    pub edition: Ap242Edition,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
     /// The accuracy the validation properties are measured at; `None` writes none.
     pub validation: Option<RelAccuracy>,
+    /// What a PMI record or a user attribute that does not write does: refuses the file, by
+    /// default, or is left out of it.
+    pub unwritable: OnUnwritable,
     /// The names the `ADVANCED_FACE`s are written with; a face given none, or an empty one,
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
@@ -118,8 +152,10 @@ impl Default for WriteOptions {
         Self {
             file_name: FileName::default(),
             description: Vec::new(),
+            edition: Ap242Edition::First,
             uncertainty: ContextUncertainty::default(),
             validation: RelAccuracy::new(1e-6).ok(),
+            unwritable: OnUnwritable::default(),
             face_names: Vec::new(),
         }
     }
@@ -133,10 +169,25 @@ impl WriteOptions {
         self
     }
 
+    /// These options with the file in `edition` of AP242.
+    #[must_use]
+    pub fn in_edition(mut self, edition: Ap242Edition) -> Self {
+        self.edition = edition;
+        self
+    }
+
     /// These options with the context stating `uncertainty`.
     #[must_use]
     pub fn stating(mut self, uncertainty: ContextUncertainty) -> Self {
         self.uncertainty = uncertainty;
+        self
+    }
+
+    /// These options with the PMI records and user attributes that do not write left out of the
+    /// file.
+    #[must_use]
+    pub fn leaving_out_unwritable(mut self) -> Self {
+        self.unwritable = OnUnwritable::LeaveOut;
         self
     }
 
@@ -176,8 +227,8 @@ pub struct Body<'a> {
     pub layer: &'a str,
     /// The body's physical material, if the file is to state one ([`Material`]).
     pub material: Option<&'a Material>,
-    /// User attributes of its faces. A face the body does not have, or that is not written, is
-    /// refused ([`AttributeCause`]).
+    /// User attributes of its faces. One on a face the body does not have does not write
+    /// ([`AttributeCause::NotItsFace`]).
     pub face_attributes: &'a [(FaceId, Attribute<'a>)],
 }
 
@@ -274,7 +325,8 @@ pub struct Part<'a> {
     pub attributes: Vec<Attribute<'a>>,
     /// Its semantic PMI ([`crate::pmi`]) on its bodies' items, written after its
     /// representations. A record that does not write refuses the whole file
-    /// ([`WriteError::Pmi`]); the empty default writes nothing.
+    /// ([`WriteError::Pmi`]) unless [`WriteOptions::unwritable`] has it left out; the empty
+    /// default writes nothing.
     pub pmi: Pmi<On>,
 }
 
@@ -324,7 +376,9 @@ pub struct Written {
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
-    /// The parts whose validation properties are not written, and why.
+    /// What is not in the file, each with the index of its part and why. The user attributes of
+    /// all parts come first. Then come a part's PMI records, in the order the writer comes to them
+    /// (datums, dimensions, datum targets, tolerances), and its validation properties.
     pub omitted: Vec<(usize, Omitted)>,
     /// The numbers of attributes stated, for each part that has some (its index), itself or on
     /// its faces or the occurrences in it.
@@ -348,10 +402,24 @@ impl Written {
     }
 }
 
-/// Why a part's validation properties are not written.
+/// What of a part is not in the file, and why.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Omitted {
+    /// A user attribute does not write, and [`OnUnwritable::LeaveOut`] left it out.
+    Attribute {
+        /// Its name.
+        name: String,
+        /// Why.
+        cause: AttributeCause,
+    },
+    /// A PMI record does not write, and [`OnUnwritable::LeaveOut`] left it out.
+    Pmi {
+        /// The record, by its index in the part's own list.
+        record: crate::pmi::Record,
+        /// Why.
+        cause: PmiCause,
+    },
     /// The mass integrals failed.
     Mass(MassError),
     /// They ran, and their error estimates are past the accuracy asked: the values (with
@@ -616,14 +684,56 @@ fn loosest(b: &Brep) -> f64 {
 /// # Errors
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
-/// (a procedural surface, a shell of wires), or an instance the exchange structure refuses.
-#[allow(clippy::too_many_lines)]
+/// (a procedural surface, a shell of wires), a PMI record that does not write where the options
+/// refuse it, or an instance the exchange structure refuses.
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Written, WriteError> {
+    let (mut out, w) = instances(parts, root, opts, cx)?;
+    // A body not certified says so in the file, after the caller's own lines (research 105
+    // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
+    let mut lines = opts.description.clone();
+    lines.extend(out.provenance.lines());
+    let description = FileDescription {
+        description: lines,
+        implementation_level: "2;1".to_owned(),
+    };
+    let schema = edition::schema(opts.edition);
+    let header = Header::new(&description, &opts.file_name, &[schema]);
+    out.file.exchange = Exchange::new(header, w.finish(None));
+    out.file.text = scx_p21::write(&out.file.exchange)?;
+    Ok(out)
+}
+
+/// What [`write`] with the same input leaves out, its [`Written::omitted`], and no file: for a
+/// caller to show before anything is saved.
+///
+/// The checks are the write's own, run on what it writes, so the list is the same one and the
+/// validation properties are measured for it too; the file's text is not built.
+///
+/// # Errors
+///
+/// As [`write`]: with [`OnUnwritable::Refuse`], the first PMI record that does not write.
+pub fn plan(
+    parts: &[Part<'_>],
+    root: usize,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<(usize, Omitted)>, WriteError> {
+    Ok(instances(parts, root, opts, cx)?.0.omitted)
+}
+
+/// Every instance of the file [`write`] gives, and what it says of them: all but the file.
+#[allow(clippy::too_many_lines)]
+fn instances(
+    parts: &[Part<'_>],
+    root: usize,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<(Written, Writer), WriteError> {
     if root >= parts.len() {
         return Err(WriteError::Nothing);
     }
@@ -659,7 +769,14 @@ pub fn write(
             }
         }
     }
-    attributes::check(parts, &order)?;
+    let mut omitted = Vec::new();
+    for (part, name, cause) in attributes::faults(parts, &order) {
+        let name = name.to_owned();
+        if opts.unwritable == OnUnwritable::Refuse {
+            return Err(WriteError::Attribute { part, name, cause });
+        }
+        omitted.push((part, Omitted::Attribute { name, cause }));
+    }
     let zone = cx.doc.resolution().zone().mm();
     let uncertainty = match opts.uncertainty {
         ContextUncertainty::Resolution => zone,
@@ -685,7 +802,7 @@ pub fn write(
         vec![
             s("international standard"),
             s("ap242_managed_model_based_3d_engineering"),
-            Param::Int(2014),
+            Param::Int(edition::year(opts.edition)),
             r(app),
         ],
     ))?;
@@ -728,7 +845,7 @@ pub fn write(
         vertices: vec![Vec::new(); n],
         accuracies: Vec::new(),
         validation: Vec::new(),
-        omitted: Vec::new(),
+        omitted,
         attributes: Vec::new(),
         pmi_owed: None,
     };
@@ -992,7 +1109,10 @@ pub fn write(
                 budget: &mut budget,
                 stop: cx.stop,
             });
-            let done = pmi::write(&mut w, &anchors, part_pmi, measure)?;
+            let done = pmi::write(&mut w, &anchors, part_pmi, opts.unwritable, measure)?;
+            let left = done.left.into_iter();
+            out.omitted
+                .extend(left.map(|(record, cause)| (pi, Omitted::Pmi { record, cause })));
             out.pmi_owed = out.pmi_owed.or(done.owed);
             out.omitted.extend(done.unstated.into_iter().map(|u| {
                 (
@@ -1105,19 +1225,7 @@ pub fn write(
             vec![s(name), s(""), refs(assigned)],
         ))?;
     }
-    // A body not certified says so in the file, after the caller's own lines (research 105
-    // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
-    let mut lines = opts.description.clone();
-    lines.extend(out.provenance.lines());
-    let description = FileDescription {
-        description: lines,
-        implementation_level: "2;1".to_owned(),
-    };
-    let schema = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }";
-    let header = Header::new(&description, &opts.file_name, &[schema.to_owned()]);
-    out.file.exchange = Exchange::new(header, w.finish(None));
-    out.file.text = scx_p21::write(&out.file.exchange)?;
-    Ok(out)
+    Ok((out, w))
 }
 
 /// Writes one part of `bodies`, named `name`, with no part number and no revision ([`write`]
