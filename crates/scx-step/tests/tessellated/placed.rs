@@ -352,3 +352,205 @@ fn a_representation_that_is_invisible_hides_its_meshes_however_it_is_written() {
         );
     }
 }
+
+#[test]
+fn a_face_beside_a_solid_that_does_not_have_it_is_a_mesh_after_many_look_ups() {
+    // Two faces of 1,500 solids: #1000 beside the last of them in 1,500 representations, and
+    // then #1001 beside the solid #11 alone, which has another face.
+    let mut data = context(MM) + &triangles(3);
+    for id in 2_000..3_500 {
+        data += &format!("#{id}=TESSELLATED_SOLID('',(#1000,#1001),$);");
+    }
+    for id in 4_000..5_500 {
+        data += &format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',(#1000,#3499),#2);");
+    }
+    data += &format!(
+        "#6000=TESSELLATED_SHAPE_REPRESENTATION('',({}),#2);\
+         #6001=TESSELLATED_SHAPE_REPRESENTATION('',(#1001,#11),#2);\
+         #6002=TESSELLATED_SHAPE_REPRESENTATION('',(#1002,#11),#2);\
+         #11=TESSELLATED_SOLID('',(#1002),$);",
+        ids(2_000, 3_500)
+    );
+    let got = read(&data);
+    let first = got.meshes.iter().map(|m| (m.entity, m.representation));
+    let first: Vec<_> = first.take(3).collect();
+    assert_eq!(first, [(11, 6_001), (1_001, 6_001), (2_000, 6_000)]);
+}
+
+#[test]
+fn a_file_with_too_many_faces_to_look_through_leaves_none_out_and_says_so() {
+    // The faces #1000 on, all of them of each of the solids #3000 on, stand beside the solids
+    // #5000 on, which have another. Finding that no one has them takes 1,000,000 look-ups for
+    // each representation.
+    let shared = ids(1_000, 2_000);
+    let mut data = context(MM) + &triangles(1_001);
+    for id in 3_000..4_000 {
+        data += &format!("#{id}=TESSELLATED_SOLID('',({shared}),$);");
+    }
+    for id in 5_000..6_000 {
+        data += &format!("#{id}=TESSELLATED_SOLID('',(#2000),$);");
+    }
+    let (some, others) = (ids(3_000, 4_000), ids(5_000, 6_000));
+    data += &format!(
+        "#7000=TESSELLATED_SHAPE_REPRESENTATION('',({some}),#2);\
+         #7001=TESSELLATED_SHAPE_REPRESENTATION('',(#2000),#2);"
+    );
+    for (reps, short) in [(2, false), (3, true)] {
+        let mut data = data.clone();
+        for id in 8_000..8_000 + reps {
+            data += &format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',({shared},{others}),#2);");
+        }
+        let got = scx_step::read(&exchange(&data), &ReadOptions::default()).unwrap();
+        assert_eq!(got.meshes.len(), 3_001);
+        let limit = 2_000_000;
+        let said = &got.report.warnings;
+        let says = said.contains(&ImportWarning::FacesNotCompared { limit });
+        assert_eq!(says, short, "{reps}: {said:?}");
+    }
+}
+
+/// The parts `Block` and `Side`, whose shapes are the representations of `items` (#90) and of
+/// `others` (#95).
+fn two_parts(items: &str, others: &str) -> String {
+    let lists = |items| format!("TESSELLATED_SHAPE_REPRESENTATION('',({items}),#2)");
+    block(&lists(items))
+        + &product(400, "Side")
+        + &format!(
+            "#95={};#96=SHAPE_DEFINITION_REPRESENTATION(#404,#95);",
+            lists(others)
+        )
+        + "#92=AXIS2_PLACEMENT_3D('',#93,$,$);#93=CARTESIAN_POINT('',(0.,0.,0.));"
+        + &box_of_faces(|_| [0.; 3])
+}
+
+/// The mesh of each placement in `data` and the representation that lists it there.
+fn placements(data: &str) -> Vec<(u64, u64)> {
+    let tree = read(data).read.products;
+    let placed = tree.meshes.iter();
+    placed.map(|p| (p.mesh, p.representation)).collect()
+}
+
+#[test]
+fn a_face_is_placed_where_it_is_alone_and_not_beside_its_solid() {
+    // The face #20 is the part `Side`, and stands beside its solid in `Block`.
+    let data = two_parts("#20,#10,#92", "#20,#92");
+    assert_eq!(placements(&data), [(10, 90), (20, 95)]);
+}
+
+#[test]
+fn a_face_is_not_placed_with_its_solid_from_another_representation_of_the_shape() {
+    // `Block` has the solid in #90 and the face in #97, related to it as the same shape.
+    let data = two_parts("#10,#92", "#21,#92")
+        + "#97=TESSELLATED_SHAPE_REPRESENTATION('',(#20,#92),#2);\
+           #98=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#97);";
+    assert_eq!(placements(&data), [(10, 90), (21, 95)]);
+}
+
+#[test]
+fn a_face_is_not_placed_beside_its_solid_where_both_are_mapped() {
+    let data = two_parts("#99,#92", "#20,#92")
+        + "#97=TESSELLATED_SHAPE_REPRESENTATION('',(#20,#10,#92),#2);\
+           #98=REPRESENTATION_MAP(#92,#97);#99=MAPPED_ITEM('',#98,#92);";
+    assert_eq!(placements(&data), [(10, 97), (20, 95)]);
+}
+
+/// `n` uses of the exact body #50 mapped into one representation, as items from #10000 on.
+fn mapped_bodies(n: u64) -> String {
+    let mut data = String::from(
+        "#50=MANIFOLD_SOLID_BREP('',#51);#51=CLOSED_SHELL('',());\
+         #52=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#50,#92),#2);#53=REPRESENTATION_MAP(#92,#52);",
+    );
+    for id in 10_000..10_000 + n {
+        data += &format!("#{id}=MAPPED_ITEM('',#53,#92);");
+    }
+    data
+}
+
+#[test]
+fn the_limit_of_bodies_leaves_the_meshes_placed() {
+    // 10,001 bodies and then the solid #10 in one part, and the face #20 in the next.
+    let data = two_parts(&(ids(10_000, 20_001) + ",#10,#92"), "#20,#92") + &mapped_bodies(10_001);
+    let got = read(&data).read;
+    assert_eq!(got.products.placed.len(), 10_000);
+    let left = |w: &&ImportWarning| {
+        matches!(
+            w,
+            ImportWarning::BodiesLeftOut { .. } | ImportWarning::MeshesLeftOut { .. }
+        )
+    };
+    let said: Vec<_> = got.report.warnings.iter().filter(left).collect();
+    assert_eq!(said, [&ImportWarning::BodiesLeftOut { limit: 10_000 }]);
+    assert_eq!(placements(&data), [(10, 90), (20, 95)]);
+}
+
+#[test]
+fn a_body_listed_twice_takes_one_of_the_places_there_are() {
+    // 5,001 bodies, each in both of the two representations of the shape.
+    let solids: String = (1_000..6_001)
+        .map(|id| format!("#{id}=MANIFOLD_SOLID_BREP('',#51);"))
+        .collect();
+    let lists = |id| {
+        format!(
+            "#{id}=ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#2);",
+            ids(1_000, 6_001)
+        )
+    };
+    let data = block("SHAPE_REPRESENTATION('',(#92),#2)")
+        + "#92=AXIS2_PLACEMENT_3D('',#93,$,$);#93=CARTESIAN_POINT('',(0.,0.,0.));\
+           #51=CLOSED_SHELL('',());#97=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#95);\
+           #98=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#96);"
+        + &lists(95)
+        + &lists(96)
+        + &solids;
+    let got = read(&data).read;
+    assert_eq!(got.products.placed.len(), 5_001);
+    let left = |w: &ImportWarning| matches!(w, ImportWarning::BodiesLeftOut { .. });
+    assert!(!got.report.warnings.iter().any(left));
+}
+
+#[test]
+fn a_part_of_many_bodies_used_many_times_is_walked_to_a_limit_and_says_so() {
+    // The parts #400, #420, ... each use the next one twice: 100,000 instances, all of one
+    // shape, a mesh and then 2,000 bodies. The mesh is placed until 10,000,000 items are met.
+    let bodies: String = (10_000..12_000)
+        .map(|id| format!("#{id}=MANIFOLD_SOLID_BREP('',#51);"))
+        .collect();
+    let mut data = block(&format!(
+        "TESSELLATED_SHAPE_REPRESENTATION('',(#10,#10,{}),#2)",
+        ids(10_000, 12_000)
+    )) + &box_of_faces(|_| [0.; 3])
+        + "#51=CLOSED_SHELL('',());"
+        + &bodies;
+    for part in (400..740).step_by(20) {
+        data += &product(part, "Side");
+        data += &format!(
+            "#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#90);",
+            part + 8,
+            part + 4
+        );
+    }
+    for part in (400..720).step_by(20) {
+        for uses in [part + 9, part + 10] {
+            data += &format!(
+                "#{uses}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{part},#{},$);",
+                part + 20
+            );
+        }
+    }
+    let got = scx_step::read(&exchange(&data), &ReadOptions::default()).unwrap();
+    assert_eq!(got.products.instances.len(), 100_000);
+    assert_eq!(got.products.placed.len(), 10_000);
+    assert_eq!(got.products.meshes.len(), 10_000_000_usize.div_ceil(2_001));
+    let said: Vec<_> = got
+        .report
+        .warnings
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    for left in [
+        "more than 10000 bodies: the rest are left out",
+        "assembly: some components were left out: #90: expands to more than 10000000 instances",
+    ] {
+        assert!(said.iter().any(|w| w == left), "{said:?}");
+    }
+}
