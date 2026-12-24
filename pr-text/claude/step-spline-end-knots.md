@@ -33,13 +33,10 @@ Some programs write a B-spline whose first or last knot has the multiplicity deg
 On bb7c35ce, the current head:
 
 - `cargo test -p scx-p21`: all pass (28, 30, 36, 6, 14, 6 and the 9 in the new `tests/spline_end_knots.rs`).
-- The whole tests of `scx-step` and `cargo xtask lint` are running on this commit. Do not mark the PR ready before their result stands here.
+- `cargo test -p scx-step`: all 43 test programs pass, the two long coil tests included. 838 tests passed, 0 failed, 11 ignored (none of them touched by this branch).
+- `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
 
 The review finding on multiplicities (5, 3) was right. At 86975647 the two new tests for it fail: the reader gives a cubic of three points, and a surface of one row or one column. bb7c35ce mends it.
-
-On 86975647, the commit before:
-
-- `cargo test -p scx-step`: 41 of the 43 test programs ran, 834 tests pass, 0 fail, 7 are ignored. The two coil tests had not finished.
 
 On 9e901802:
 
