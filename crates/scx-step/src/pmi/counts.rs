@@ -6,7 +6,7 @@
 //! count the file's writer made another way, shows. Nothing here fails or refuses: a mismatch
 //! is a finding for the caller.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
@@ -138,6 +138,7 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
             *skipped.entry((shape, *kind)).or_default() += 1;
         }
     }
+    let notes = reader.notes_by_place(read);
     let empty = super::Pmi::<super::FileItem>::default();
     let mut out = Vec::new();
     for s in stated(ex) {
@@ -146,7 +147,14 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
             .iter()
             .find(|p| p.shape == s.shape)
             .map_or(&empty, |p| &p.pmi);
-        let (found, notes) = (pmi.counts(), pmi.note_counts());
+        let found = pmi.counts();
+        let [part, geometry, on_pmi] = notes.get(&s.shape).copied().unwrap_or_default();
+        let notes = [
+            (Count::Notes, part + geometry + on_pmi),
+            (Count::NotesOnPart, part),
+            (Count::NotesOnGeometry, geometry),
+            (Count::NotesOnPmi, on_pmi),
+        ];
         let of = match s.count {
             Count::DatumFeatures => Count::Datums,
             c => c,
@@ -167,6 +175,39 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
 }
 
 impl Reader<'_> {
+    /// How many notes of each part were read: on the part, on geometry and on PMI (RP 4.1 Table
+    /// 17), by the entity the file has each on. A shape aspect described `NOTE` was made for the
+    /// note and is no feature of the part, so a note on it is on PMI, as NIST's `stc_08` counts.
+    fn notes_by_place(&self, read: &Read) -> BTreeMap<u64, [u64; 3]> {
+        let skipped: BTreeSet<u64> = read.skipped.iter().map(|s| s.entity).collect();
+        let none = super::notes::Records::default();
+        let gathered = self.gather_notes(&none);
+        let mut out: BTreeMap<u64, [u64; 3]> = BTreeMap::new();
+        for (id, on) in self.note_properties() {
+            let Some((on, e)) = on.and_then(|on| Some((on, self.ex.get(on)?))) else {
+                continue;
+            };
+            if skipped.contains(&id) {
+                continue;
+            }
+            let (shape, place) = if e.has("PRODUCT_DEFINITION_SHAPE") {
+                (on, 0)
+            } else if let Some(&shape) = gathered.shapes.get(&on) {
+                (shape, 0)
+            } else if let Some((shape, _)) = self.kinds_and_shape(on, e) {
+                (shape, 2)
+            } else {
+                let described = self.aspect(on).and_then(|p| p.get(1)?.as_str());
+                let its_own = described.is_some_and(|d| d.trim().eq_ignore_ascii_case("note"));
+                (self.shape(on).unwrap_or(0), if its_own { 2 } else { 1 })
+            };
+            if let Some(n) = out.entry(shape).or_default().get_mut(place) {
+                *n += 1;
+            }
+        }
+        out
+    }
+
     /// The counts an entity the reader skips would have been in (but for [`Count::Elements`]),
     /// and its part's shape (0 where its references do not lead to one).
     fn kinds_and_shape(&self, id: u64, e: &Instance) -> Option<(u64, &'static [Count])> {
