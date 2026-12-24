@@ -1,8 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! Where the product tree puts the meshes, and how they look.
 
+use scx_brep::Document;
 use scx_num::vector3d::Point3;
-use scx_step::ImportWarning;
+use scx_step::tessellated::tessellated;
+use scx_step::{ImportWarning, ReadOptions};
 
 use crate::fixture::*;
 
@@ -233,4 +235,120 @@ fn a_face_another_representation_lists_alone_is_a_mesh_too() {
     let tree = &got.read.products;
     assert_eq!(tree.placements_of_mesh(20).count(), 2);
     assert_eq!(tree.placements_of_mesh(10).count(), 0);
+}
+
+/// The part `Block` alone, whose shape is `representation` (#90).
+fn block(representation: &str) -> String {
+    format!(
+        "{}#8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');#9=APPLICATION_CONTEXT('');\
+         {}#90={representation};#91=SHAPE_DEFINITION_REPRESENTATION(#304,#90);",
+        context(MM),
+        product(300, "Block")
+    )
+}
+
+/// The faces #1000 on, `n` of them, of one triangle on the list #30.
+fn triangles(n: u64) -> String {
+    let faces = (1_000..1_000 + n)
+        .map(|id| format!("#{id}=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));"));
+    faces.collect::<String>() + "#30=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));"
+}
+
+/// The items #`from` to #`to`, the last left out, as a list's elements.
+fn ids(from: u64, to: u64) -> String {
+    let ids: Vec<String> = (from..to).map(|id| format!("#{id}")).collect();
+    ids.join(",")
+}
+
+#[test]
+fn a_mesh_listed_twice_takes_one_of_the_places_there_are() {
+    // The part's shape is two representations of the same 5,001 meshes, the last of them in the
+    // second only: 10,001 listings of 5,001 placements, of 10,000 there may be.
+    let data = block(&format!(
+        "TESSELLATED_SHAPE_REPRESENTATION('',({}),#2)",
+        ids(1_000, 6_000)
+    )) + &format!(
+        "#95=TESSELLATED_SHAPE_REPRESENTATION('',({}),#2);\
+         #96=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#95);",
+        ids(1_000, 6_001)
+    ) + &triangles(5_001);
+    let got = read(&data);
+    let tree = &got.read.products;
+    assert_eq!(tree.meshes.len(), 5_001);
+    assert_eq!(tree.placements_of_mesh(6_000).count(), 1);
+    let said = &got.read.report.warnings;
+    let left = |w: &ImportWarning| matches!(w, ImportWarning::MeshesLeftOut { .. });
+    assert!(!said.iter().any(left), "{said:?}");
+}
+
+#[test]
+fn a_mesh_is_read_in_the_first_representation_by_id_whatever_section_it_is_in() {
+    // #90 comes first in the file and names no units; #80, in a second section, is in inches.
+    let data = context(INCH)
+        + "#90=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#91);\
+           #91=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));"
+        + &box_of_faces(|_| [0.; 3])
+        + "ENDSEC;DATA;#80=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#2);";
+    let got = only(&data);
+    assert_eq!(got.representation, 80);
+    near(volume(&got.mesh.unwrap()), 98_322.384, 1e-6);
+    let welded = tessellated(
+        &exchange(&data),
+        &ReadOptions::default(),
+        &Document::default(),
+    );
+    assert_eq!((welded.len(), welded[0].representation), (1, 80));
+    assert!(welded[0].mesh.is_ok());
+}
+
+#[test]
+fn a_face_beside_its_solid_is_no_mesh_however_often_both_are_listed() {
+    // A solid of 2,000 faces beside the first of them in 1,001 representations.
+    let mut data = context(MM)
+        + &format!("#10=TESSELLATED_SOLID('',({}),$);", ids(1_000, 3_000))
+        + &triangles(2_000);
+    for id in 5_000..6_001 {
+        data += &format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',(#1000,#10),#2);");
+    }
+    assert_eq!(only(&data).entity, 10);
+}
+
+#[test]
+fn a_face_beside_one_of_many_solids_that_have_it_is_no_mesh() {
+    // One face of 1,500 solids, beside the last of them in 1,500 representations, and alone in
+    // none; then alone in one more.
+    let mut data = context(MM) + &triangles(1);
+    for id in 2_000..3_500 {
+        data += &format!("#{id}=TESSELLATED_SOLID('',(#1000),$);");
+    }
+    for id in 4_000..5_500 {
+        data += &format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',(#1000,#3499),#2);");
+    }
+    data += &format!(
+        "#6000=TESSELLATED_SHAPE_REPRESENTATION('',({}),#2);",
+        ids(2_000, 3_500)
+    );
+    let entities =
+        |data: &str| -> Vec<u64> { read(data).meshes.iter().map(|m| m.entity).collect() };
+    let solids: Vec<u64> = (2_000..3_500).collect();
+    assert_eq!(entities(&data), solids);
+    let alone = data + "#6001=TESSELLATED_SHAPE_REPRESENTATION('',(#1000),#2);";
+    assert_eq!(entities(&alone)[0], 1_000);
+}
+
+#[test]
+fn a_representation_that_is_invisible_hides_its_meshes_however_it_is_written() {
+    for rep in [
+        "TESSELLATED_SHAPE_REPRESENTATION('',(#10,#92),#2)",
+        "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS('',(#10,#92),#2,\
+         (CHORDAL_DEVIATION(0.1)))",
+        "(REPRESENTATION('',(#10,#92),#2)SHAPE_REPRESENTATION()TESSELLATED_SHAPE_REPRESENTATION())",
+    ] {
+        let data = pair(MM, rep) + &box_of_faces(|_| [0.; 3]);
+        assert!(!only(&data).invisible, "{rep}");
+        assert!(
+            only(&(data + "#800=INVISIBILITY((#90));")).invisible,
+            "{rep}"
+        );
+    }
 }
