@@ -88,6 +88,25 @@ pub enum Refusal {
     },
     /// A segment's elements do not add up to its length.
     Elements,
+    /// An object of the scene graph cannot be read.
+    Object {
+        /// Its number.
+        id: i32,
+        /// Why.
+        source: Box<JtError>,
+    },
+    /// Two objects have one number.
+    ObjectTwice,
+    /// The scene graph has no object of a number another object names.
+    NoObject,
+    /// The scene graph's first object is no node.
+    NoRoot,
+    /// A node holds itself.
+    Cycle,
+    /// A placement that is not finite, flattens space or is a projection.
+    Transform,
+    /// A property's value is of a type the format does not have.
+    PropertyType,
 }
 
 /// Which of the caller's limits ran out.
@@ -102,8 +121,8 @@ pub enum Limit {
     Elements,
     /// [`Limits::depth`](crate::Limits::depth).
     Depth,
-    /// [`Limits::instances`](crate::Limits::instances).
-    Instances,
+    /// [`Limits::visits`](crate::Limits::visits).
+    Visits,
     /// [`Limits::mesh`](crate::Limits::mesh).
     Mesh,
     /// The machine has not the memory.
@@ -140,6 +159,26 @@ pub enum Finding {
     /// The contents and the segment's own header disagree on its type or length; the contents
     /// are taken.
     SegmentDiffers(Guid),
+    /// Objects of the scene graph of a type this crate does not read, such as textures and
+    /// lights.
+    ObjectsNotRead {
+        /// Their type.
+        type_id: Guid,
+        /// How many there are.
+        count: usize,
+    },
+    /// An object of the scene graph that another names was left out, or what it names was.
+    LeftOut {
+        /// Its number.
+        id: i32,
+        /// Why.
+        cause: JtError,
+    },
+    /// A component with shapes for which the file names no unit: its lengths are as the file
+    /// gives them. The number is its place in [`Structure::components`](crate::Structure).
+    NoUnit(usize),
+    /// A unit's name that is none of the format's.
+    UnknownUnit(String),
 }
 
 impl JtError {
@@ -235,6 +274,13 @@ impl fmt::Display for Refusal {
                 )
             }
             Self::Elements => f.write_str("a segment's elements do not add up to its length"),
+            Self::Object { id, source } => write!(f, "object {id}: {source}"),
+            Self::ObjectTwice => f.write_str("another object has this number"),
+            Self::NoObject => f.write_str("there is no object of this number"),
+            Self::NoRoot => f.write_str("the scene graph's first object is no node"),
+            Self::Cycle => f.write_str("the node holds itself"),
+            Self::Transform => f.write_str("a placement is not a regular affine map"),
+            Self::PropertyType => f.write_str("a property's value has an unknown type"),
         }
     }
 }
@@ -246,7 +292,7 @@ impl fmt::Display for Limit {
             Self::Unpacked => "unpacked size of a segment",
             Self::Elements => "elements of the scene graph",
             Self::Depth => "depth of the scene graph",
-            Self::Instances => "placed occurrences",
+            Self::Visits => "visits to the scene graph",
             Self::Mesh => "points or triangles of a shape",
             Self::Memory => "memory",
         })
@@ -272,6 +318,14 @@ impl fmt::Display for Finding {
                 f,
                 "the contents and the header of segment {id} differ in type or length"
             ),
+            Self::ObjectsNotRead { type_id, count } => {
+                write!(f, "{count} objects of type {type_id} were not read")
+            }
+            Self::LeftOut { id, cause } => write!(f, "object {id} was left out: {cause}"),
+            Self::NoUnit(component) => {
+                write!(f, "the file names no unit for component {component}")
+            }
+            Self::UnknownUnit(name) => write!(f, "\"{name}\" is no unit of the format"),
         }
     }
 }

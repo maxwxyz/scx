@@ -12,6 +12,8 @@
 //! - [`File`] opens a file: its header and its contents, every offset and size checked
 //!   against the bytes there are.
 //! - [`File::segment`] gives one segment's data with its compression removed.
+//! - [`Structure::read`] gives the parts and assemblies and where each is placed, with names,
+//!   colours, units and properties, and lists every segment that was not read.
 //! - [`Bytes`] reads values in the file's byte order.
 //!
 //! Input is hostile: nothing is allocated from a count read out of the file before the count is
@@ -19,7 +21,8 @@
 //! [`Limits`]. A refusal is a [`JtError`], never a panic. Section numbers (§) are the
 //! reference's.
 //!
-//! Modules, bottom to top: `guid`, `error`, `limits`, `bytes`, `packed`, `file`, `element`.
+//! Modules, bottom to top: `guid`, `error`, `limits`, `bytes`, `packed`, `file`, `element`,
+//! `kinds`, `unit`, `graph`, `structure`.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -27,12 +30,23 @@ pub mod bytes;
 pub mod element;
 pub mod error;
 pub mod file;
+mod graph;
 pub mod guid;
+mod kinds;
 pub mod limits;
 pub mod packed;
+pub mod structure;
+pub mod unit;
 
 pub use bytes::{ByteOrder, Bytes};
 pub use error::{Finding, JtError, Limit, Refusal, Unsupported};
 pub use file::{Entry, File, Segment, SegmentKind, Version};
 pub use guid::Guid;
 pub use limits::Limits;
+pub use structure::{
+    Colour, Component, ComponentKind, Occurrence, Property, Shape, Structure, Value,
+};
+pub use unit::Unit;
+
+#[cfg(test)]
+mod tests;
