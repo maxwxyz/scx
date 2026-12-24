@@ -6,6 +6,7 @@ use core::fmt;
 
 use scx_num::error::ErrorKind;
 
+use crate::coding::{CodingError, Unread};
 use crate::guid::Guid;
 
 /// Why a file could not be read or written.
@@ -107,6 +108,42 @@ pub enum Refusal {
     Transform,
     /// A property's value is of a type the format does not have.
     PropertyType,
+    /// Packed data cannot be unpacked.
+    Coding(CodingError),
+    /// Values of a mesh do not have the hash the file states for them.
+    Hash(Checked),
+    /// The arrays of a mesh do not have the lengths they give each other.
+    MeshCounts,
+    /// A point, normal or colour of a mesh is not finite.
+    NotFinite,
+}
+
+/// Which values of a mesh a hash is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Checked {
+    /// The points.
+    Points,
+    /// The normals.
+    Normals,
+    /// The colours.
+    Colours,
+}
+
+/// Why the connections of a mesh do not come out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TopologyFault {
+    /// The arrays do not have their stated hash.
+    Hash,
+    /// An array ends too early or is not used up.
+    Symbols,
+    /// Two ways round a point, or round a polygon, disagree.
+    Rings,
+    /// A point met again names one that is not open there.
+    Split,
+    /// A mask has bits past its point's degree, or a drawn polygon no record.
+    Masks,
 }
 
 /// Which of the caller's limits ran out.
@@ -125,6 +162,8 @@ pub enum Limit {
     Visits,
     /// [`Limits::mesh`](crate::Limits::mesh).
     Mesh,
+    /// Eight packets inside one another, the format's own limit.
+    Packets,
     /// The machine has not the memory.
     Memory,
 }
@@ -140,8 +179,15 @@ pub enum Unsupported {
         /// The minor version.
         minor: u32,
     },
-    /// A segment packed with LZMA2.
-    Packed,
+    /// Data packed by more than LZMA2.
+    Packed(Unread),
+    /// A shape that holds no triangles or polygons, by the type of its data: lines, points,
+    /// primitives or nothing.
+    ShapeData(Guid),
+    /// The connections of a mesh do not come out. The reference describes their coding only in
+    /// part (`docs/research/113-jt.md`): the file is damaged, or its writer coded them by rules
+    /// this crate has guessed differently.
+    Topology(TopologyFault),
 }
 
 /// What a read that succeeded noticed.
@@ -179,6 +225,14 @@ pub enum Finding {
     NoUnit(usize),
     /// A unit's name that is none of the format's.
     UnknownUnit(String),
+    /// Most of a mesh's normals point away from the outer side of their triangles: the file's
+    /// are odd, or this crate has the signs of packed normals wrong.
+    NormalsAgainst,
+    /// The colours of a mesh are as the file gives them and do not have their stated hash. The
+    /// reference's own formula for that hash reads past its data.
+    ColourHash,
+    /// Texture coordinates, flags or other data at a mesh's points were not read.
+    PointData,
 }
 
 impl JtError {
@@ -208,6 +262,24 @@ impl From<Limit> for JtError {
 impl From<Unsupported> for JtError {
     fn from(u: Unsupported) -> Self {
         Self::Unsupported(u)
+    }
+}
+
+impl From<CodingError> for JtError {
+    fn from(e: CodingError) -> Self {
+        match e {
+            CodingError::Unread(u) => Unsupported::Packed(u).into(),
+            CodingError::TooLarge => Limit::Mesh.into(),
+            CodingError::TooDeep => Limit::Packets.into(),
+            CodingError::Memory => Limit::Memory.into(),
+            e @ (CodingError::CutOff | CodingError::Damaged(_)) => Refusal::Coding(e).into(),
+        }
+    }
+}
+
+impl From<TopologyFault> for JtError {
+    fn from(f: TopologyFault) -> Self {
+        Unsupported::Topology(f).into()
     }
 }
 
@@ -281,7 +353,33 @@ impl fmt::Display for Refusal {
             Self::Cycle => f.write_str("the node holds itself"),
             Self::Transform => f.write_str("a placement is not a regular affine map"),
             Self::PropertyType => f.write_str("a property's value has an unknown type"),
+            Self::Coding(e) => fmt::Display::fmt(e, f),
+            Self::Hash(what) => write!(f, "{what} do not have their stated hash"),
+            Self::MeshCounts => f.write_str("the arrays of a mesh differ in length"),
+            Self::NotFinite => f.write_str("a mesh has a number that is not finite"),
         }
+    }
+}
+
+impl fmt::Display for Checked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Points => "a mesh's points",
+            Self::Normals => "a mesh's normals",
+            Self::Colours => "a mesh's colours",
+        })
+    }
+}
+
+impl fmt::Display for TopologyFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Hash => "they do not have their stated hash",
+            Self::Symbols => "an array of them is too short or too long",
+            Self::Rings => "two ways round a point or polygon disagree",
+            Self::Split => "a point met again is not open there",
+            Self::Masks => "the records at a point do not fit its polygons",
+        })
     }
 }
 
@@ -294,6 +392,7 @@ impl fmt::Display for Limit {
             Self::Depth => "depth of the scene graph",
             Self::Visits => "visits to the scene graph",
             Self::Mesh => "points or triangles of a shape",
+            Self::Packets => "packets inside one another",
             Self::Memory => "memory",
         })
     }
@@ -303,7 +402,12 @@ impl fmt::Display for Unsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Version { major, minor } => write!(f, "version {major}.{minor}"),
-            Self::Packed => f.write_str("a segment packed with LZMA2"),
+            Self::Packed(what) => fmt::Display::fmt(what, f),
+            Self::ShapeData(kind) => write!(f, "a shape of type {kind}, which has no triangles"),
+            Self::Topology(fault) => write!(
+                f,
+                "the connections of a mesh, damaged or coded by other rules: {fault}"
+            ),
         }
     }
 }
@@ -326,6 +430,13 @@ impl fmt::Display for Finding {
                 write!(f, "the file names no unit for component {component}")
             }
             Self::UnknownUnit(name) => write!(f, "\"{name}\" is no unit of the format"),
+            Self::NormalsAgainst => {
+                f.write_str("most normals of the mesh point away from its triangles' outer side")
+            }
+            Self::ColourHash => f.write_str("the mesh's colours do not have their stated hash"),
+            Self::PointData => {
+                f.write_str("texture coordinates, flags or other data at the points were not read")
+            }
         }
     }
 }

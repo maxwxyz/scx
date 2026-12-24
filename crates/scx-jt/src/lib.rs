@@ -14,6 +14,8 @@
 //! - [`File::segment`] gives one segment's data with its compression removed.
 //! - [`Structure::read`] gives the parts and assemblies and where each is placed, with names,
 //!   colours, units and properties, and lists every segment that was not read.
+//! - [`ShapeMesh::read`] gives a shape's triangles at one level of detail.
+//! - [`coding`]: what the numbers are packed with; it needs nothing else from the crate.
 //! - [`Bytes`] reads values in the file's byte order.
 //!
 //! What the reference leaves open, and what is done about it, is in `docs/research/113-jt.md`.
@@ -23,12 +25,13 @@
 //! [`Limits`]. A refusal is a [`JtError`], never a panic. Section numbers (§) are the
 //! reference's.
 //!
-//! Modules, bottom to top: `hash`, `guid`, `error`, `limits`, `bytes`, `packed`, `file`, `element`,
-//! `kinds`, `unit`, `graph`, `structure`.
+//! Modules, bottom to top: `coding`, `hash`, `guid`, `error`, `limits`, `bytes`, `packed`, `file`,
+//! `element`, `kinds`, `unit`, `graph`, `structure`, `topology`, `mesh`.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod bytes;
+pub mod coding;
 pub mod element;
 pub mod error;
 pub mod file;
@@ -37,15 +40,18 @@ pub mod guid;
 pub mod hash;
 mod kinds;
 pub mod limits;
+pub mod mesh;
 pub mod packed;
 pub mod structure;
+mod topology;
 pub mod unit;
 
 pub use bytes::{ByteOrder, Bytes};
-pub use error::{Finding, JtError, Limit, Refusal, Unsupported};
+pub use error::{Checked, Finding, JtError, Limit, Refusal, TopologyFault, Unsupported};
 pub use file::{Entry, File, Segment, SegmentKind, Version};
 pub use guid::Guid;
 pub use limits::Limits;
+pub use mesh::ShapeMesh;
 pub use structure::{
     Colour, Component, ComponentKind, Occurrence, Property, Shape, Structure, Value,
 };

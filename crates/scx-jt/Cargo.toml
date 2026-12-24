@@ -9,7 +9,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+scx-interchange = { path = "../scx-interchange" }
 scx-num = { path = "../scx-num" }
+scx-tess-model = { path = "../scx-tess-model" }
 
 [lints]
 workspace = true

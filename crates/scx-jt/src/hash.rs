@@ -1,57 +1,21 @@
 // Written for solidcorex. Apache-2.0.
-//! The check values stored beside a mesh (§11.7): Bob Jenkins' hash of 32-bit words, as he
-//! published it in Dr Dobb's Journal in 1997 and gave it to the public domain. Written from
-//! that publication.
+//! The check values stored beside a mesh (§11.7), by the names the writer uses. The hash itself
+//! is [`crate::coding::hash`].
 
-/// The golden ratio's bits, the start of two of the three words the hash mixes.
-const START: u32 = 0x9e37_79b9;
-
-/// Stir three words so that every bit of each depends on all of them.
-const fn mix([mut a, mut b, mut c]: [u32; 3]) -> [u32; 3] {
-    // Three rounds of three steps: each word less the two others, then crossed with a shift of
-    // the one before it.
-    let rounds = [[13, 8, 13], [12, 16, 5], [3, 10, 15]];
-    let [r0, r1, r2] = rounds;
-    let mut i = 0;
-    while i < 3 {
-        let [x, y, z] = match i {
-            0 => r0,
-            1 => r1,
-            _ => r2,
-        };
-        a = a.wrapping_sub(b).wrapping_sub(c) ^ (c >> x);
-        b = b.wrapping_sub(c).wrapping_sub(a) ^ (a << y);
-        c = c.wrapping_sub(a).wrapping_sub(b) ^ (b >> z);
-        i += 1;
-    }
-    [a, b, c]
-}
+use crate::coding::hash::hash32;
 
 /// The hash of `words`, going on from the hash `seed` of what stands before them; 0 at the
 /// start.
 #[must_use]
 pub fn words(words: &[u32], seed: u32) -> u32 {
-    let mut state = [START, START, seed];
-    let (chunks, rest) = words.as_chunks::<3>();
-    for chunk in chunks {
-        for (s, &w) in state.iter_mut().zip(chunk) {
-            *s = s.wrapping_add(w);
-        }
-        state = mix(state);
-    }
-    // At most two words are left; the third word of the state takes the count.
-    for (s, &w) in state.iter_mut().zip(rest) {
-        *s = s.wrapping_add(w);
-    }
-    let [a, b, c] = state;
-    let [_, _, hash] = mix([a, b, c.wrapping_add(words.len() as u32)]);
-    hash
+    hash32(words, seed)
 }
 
 /// The hash of 16-bit `values`, going on from `seed`.
 ///
 /// The reference names a hash of 16-bit values and leaves open how they make up words. Here
-/// each value is a word of its own.
+/// each value is a word of its own. A read takes this or
+/// [`hash16`](crate::coding::hash::hash16), which has them two to a word.
 #[must_use]
 pub fn halves(values: &[u16], seed: u32) -> u32 {
     let wide: Vec<u32> = values.iter().map(|&v| v.into()).collect();
@@ -66,6 +30,8 @@ mod tests {
     fn the_hash_goes_on_from_what_stands_before() {
         // The value the published function gives for no data and a seed of 0.
         assert_eq!(words(&[], 0), 0xbd49_d10d);
+        // And for one word: it counts the words' bytes.
+        assert_eq!(words(&[1], 0), 0xfa8b_d2a8);
         let all: Vec<u32> = (0..20).collect();
         for n in 0..all.len() {
             // Every word counts, and so does the number of them.
