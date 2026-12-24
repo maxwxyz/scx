@@ -31,7 +31,8 @@ One cut-off file used to give nothing at all, even where only the last two lines
 ## Limits
 
 - `parse_as` takes text, as `parse` does. A caller whose file is cut inside a multi-byte character converts it first.
-- `references` counts every reference without a record, in the header and in a section's own parameters too, including any the file had wrong by itself.
+- `references` counts every reference without a record in what was read (header, ANCHOR section, DATA sections with their parameters), including any the file had wrong by itself. A name the REFERENCE section gives stands for an instance of another file and does not count.
+- The counts `Limits` allows follow the size of the text, as before. A cut text whose remaining part is much denser than the whole file can be refused for that, as `Exhausted`.
 - The STEP `ImportReport` does not repeat the finding; the caller has it on the exchange.
 
 Steps 1 to 3 of the issue are not part of this change.
@@ -45,20 +46,23 @@ Part of https://github.com/tangency-labs/scx/issues/427
 - 5050320277: fixed in `05995e85`. After `END-ISO-10303-21;` nothing sets `ends_early` any more; the unfinished text gives `Warning::TextAfterEnd`.
 - 5050446278: fixed in `80397b03`. References in header records count, and those in a DATA section's own parameters as well.
 - 5050446289: fixed in `e252febf`. A cut at the 64th level or after the 64th part is taken; a 65th part or a value on the 65th level is refused.
+- 5050454965: fixed in `e252febf`, the same fault (64 parts).
+- 5050517207: fixed in `3baa9984`. The end is no parameter too many at the limit, and no record either.
+- 5050517960: fixed in `cc1049a2`. References in the ANCHOR section count. All that the exchange keeps was gone through: header, ANCHOR and DATA parameters are counted, a SIGNATURE section holds no references. A name of the REFERENCE section was wrongly counted as missing; that is fixed in the same commit.
 
 Each has a test that fails without its fix. `a9c28ede` changes only the form of one function, for Clippy.
 
 ## Checks
 
-final: `a9c28eded3eae945330953b10b9a29ad30a82f35`
+final: `cc1049a279371196fa1725770585aa8f606a8466`
 
 Based on main `3e3dc893`. The branch merges with main `b5333a66` without conflicts; the two commits since the base touch neither `scx-p21` nor `scx-step`.
 
-All on `a9c28ede`, with the NIST files in `SCX_CORPUS_CACHE`, all passed:
+All on `cc1049a2`, with the NIST files in `SCX_CORPUS_CACHE`, all passed:
 
 - `cargo xtask lint` (conflicts, format, Clippy, layers, headers)
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test -p scx-p21`: 131 passed, 0 failed. Among them `cut_off` (11 tests). One cuts a file after every byte and compares the records and the missing references with the list the file is made of. Another tries every text of up to three grammar characters at the end of a file and takes exactly those that some ending makes whole.
+- `cargo test -p scx-p21`: 134 passed, 0 failed. Among them `cut_off` (14 tests). One cuts a file after every byte and compares the records and the missing references with the list the file is made of. Another tries every text of up to three grammar characters at the end of a file and takes exactly those that some ending makes whole.
 - `cargo test -p scx-step`, run in parts, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 839 passed, 0 failed, 11 ignored (none of the ignores is new)
 - `cargo test -p scx-iges -p scx-cadir`: 89 passed, 0 failed
 - `cargo metadata --locked` and the script tests in `.github/scripts` (32)

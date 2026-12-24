@@ -25,7 +25,7 @@ Until now such content was dropped without a word. A file with only free curves,
 
 - `unused.rs` holds the search. It is one call at the end of `read`, so `import` reports it too. It uses loops and no recursion, and visits each record a fixed number of times.
 - `unused/kinds.rs` holds the tables. **A change that adds a reader moves the kind's line from `GROUPS` to `KNOWN`.** A unit test checks that the lists are sorted and that no kind stands twice.
-- Four things the kind alone does not tell are looked up: bodies that belong to no product, the items of a constructive geometry representation, curves a shape representation lists by themselves, and documents that stand for a product (dimensioning standards).
+- Four things the kind alone does not tell are looked up: bodies that belong to no product, the items of a constructive geometry representation, curves, surfaces, faces and shells a shape representation lists by themselves, and documents that stand for a product (dimensioning standards). A listed curve or surface that a body of the read is made of is used and not reported.
 
 ## Decisions to check
 
@@ -39,6 +39,7 @@ These are not reported:
 
 - a property without a `GENERAL_PROPERTY`
 - placements in a constructive geometry representation
+- a point a shape representation lists by itself (a centroid for validation is given so)
 - a shell, face or curve that no representation lists, in a file that also has listed bodies
 - the link records themselves
 
@@ -48,31 +49,20 @@ Part of https://github.com/tangency-labs/scx/issues/427
 
 ## Review findings
 
-- 5050313660: fixed in `57483c5b`. All 29 curve kinds of the table count as free curves where a shape representation lists them; a basis curve that is not listed stays unreported. A unit test keeps the two lists together.
+- 5050313660: fixed in `57483c5b`. All curve kinds of the table count as free curves where a shape representation lists them; a basis curve that is not listed stays unreported. A unit test keeps the two lists together.
 - 5050324719: fixed in `57483c5b`, the same fault.
 - 5050324720: fixed in `559bca11`. The items of a `GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION` are looked at.
 - 5050313666: fixed in `572ab640`. A ring that a record outside it holds counts with that record; a ring nothing holds still gives one record.
 - 5050324722: fixed in `b4d12b38`. `ASSEMBLY_COMPONENT_USAGE` is a known kind. It was the only entity name the readers take that the table lacked.
+- 5050503035 and 5050508878: fixed in `63b27f62`. The search for what a record holds no longer looks at the group, and goes on through curves, edges and what joins them. A listed curve counts with its callout, its curve set or the composite curve it is part of.
+- 5050503030: fixed in `2dfe6b12`. A surface, face or shell a shape representation lists by itself gives the group "surfaces". One that a body of the read is made of gives none.
 
 Each has a test that fails without its fix.
 
 ## Checks
 
-final: `b4d12b387f3734128376ed5888f2953ffda368ed`
+Based on main `3e3dc893`, head `2dfe6b12`.
 
-Based on main `3e3dc893`. The branch merges with main `b5333a66` without conflicts; the two commits since the base touch neither `scx-p21` nor `scx-step`.
+Passed on `2dfe6b12`: `cargo xtask lint`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo metadata --locked`, the script tests in `.github/scripts` (32).
 
-All on `b4d12b38`, with the NIST files in `SCX_CORPUS_CACHE`, all passed:
-
-- `cargo xtask lint` (conflicts, format, Clippy, layers, headers)
-- `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test -p scx-step`, run in parts, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 853 passed, 0 failed, 11 ignored (none of the ignores is new). Among them `unused` (15 tests) and `write` (60 tests), which also check that no file the writer wrote gives a group.
-- `cargo test -p scx-p21`: 120 passed, 0 failed
-- `cargo test -p scx-iges -p scx-cadir`: 89 passed, 0 failed
-- `cargo metadata --locked` and the script tests in `.github/scripts` (32)
-
-The review fixes change no group of the 33 NIST files or of the 123 STEP files in the repository.
-
-Not run: the tests of the other crates, and CI.
-
-`nist_ctc_01` is checked only where `SCX_CORPUS_CACHE` is set. Without the file the test says so and passes, as the other NIST tests do.
+STILL RUNNING on `2dfe6b12`: all tests of `scx-p21`, `scx-step`, `scx-iges` and `scx-cadir`. This part gets their results, and the line "final", when they are done.
