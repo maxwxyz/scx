@@ -22,19 +22,11 @@ use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 
 use super::outcome::{Kind, Value, Why};
-use super::{Judged, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point};
+use super::{Judged, Limits, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point};
 use crate::products::ProductTree;
 
 /// The name every assembly validation property carries.
 pub(crate) const NAME: &str = "assembly validation property";
-
-/// How far a notional solids centroid may be from the file's, mm (the practice's section
-/// 4.13.3).
-const NOTIONAL: f64 = 1e-4;
-
-/// How much further, for each millimetre the centroid is from the origin: a file may write six
-/// digits of a coordinate, which is less than [`NOTIONAL`] a few metres out.
-const DIGITS: f64 = 1e-6;
 
 /// The coordinate, on each axis of what is placed, of its notional solid's centre.
 const CENTRE: f64 = 10.0;
@@ -182,6 +174,13 @@ impl<'a> Placed<'a> {
         Some(&self.tree.parts.get(part)?.name)
     }
 
+    /// The definition occurrence `#occurrence` places.
+    pub(super) fn places(&self, occurrence: u64) -> Option<u64> {
+        let i = self.occurrences.get(&occurrence)?;
+        let part = self.tree.instances.get(*i)?.part;
+        Some(self.tree.parts.get(part)?.definition)
+    }
+
     /// The definitions that are assemblies, in entity order.
     pub(super) fn assemblies(&self) -> impl Iterator<Item = u64> {
         self.assemblies.keys().copied()
@@ -232,7 +231,7 @@ impl<'a> Placed<'a> {
     }
 
     /// What the file states of definition `#definition` against what the reader placed in it.
-    pub(super) fn judged(&self, definition: u64, stated: Stated) -> Judged {
+    pub(super) fn judged(&self, definition: u64, stated: Stated, limits: &Limits) -> Judged {
         if !self.parts.contains_key(&definition) {
             return Judged::Skipped(Why::NotRead);
         }
@@ -250,7 +249,7 @@ impl<'a> Placed<'a> {
                 }
             }
             Stated::Notional(stated, unit) => match assembly.map(|a| &a.notional) {
-                Some(Ok(found)) => judged_notional(stated, unit, found),
+                Some(Ok(found)) => judged_notional(stated, unit, found, limits),
                 Some(Err(why)) => Judged::Skipped(*why),
                 None => Judged::Skipped(Why::NoChildren),
             },
@@ -383,7 +382,7 @@ struct Notional {
 /// A notional solids centroid against the children's. The practice gives the notional solid no
 /// unit: a file in inches may mean ten of them, or 10 mm, and the centroid is right when it is
 /// so for either.
-fn judged_notional(stated: [f64; 3], unit: f64, found: &Notional) -> Judged {
+fn judged_notional(stated: [f64; 3], unit: f64, found: &Notional, limits: &Limits) -> Judged {
     let at = |centre: f64| {
         let c = found.origins + found.diagonals * centre;
         let c = [c.x, c.y, c.z];
@@ -391,9 +390,7 @@ fn judged_notional(stated: [f64; 3], unit: f64, found: &Notional) -> Judged {
     };
     let (mm, own) = (at(CENTRE), at(CENTRE * unit));
     let (distance, found) = if own.0 < mm.0 { own } else { mm };
-    let limit = NOTIONAL + DIGITS * apart(found, [0.0; 3]);
-    // A distance that is not a number is past the limit.
-    if distance <= limit {
+    if limits.notional.holds(distance, apart(found, [0.0; 3])) {
         Judged::Matches
     } else {
         Judged::Off {

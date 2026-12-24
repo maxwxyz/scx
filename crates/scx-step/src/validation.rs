@@ -37,9 +37,13 @@ use scx_p21::units::{UnitKind, context, unit_factor};
 
 mod assembly;
 mod compare;
+mod items;
+mod limits;
 mod outcome;
 
 pub use compare::{Found, compare, needed, unit_name};
+pub use items::measure_items;
+pub use limits::{Limits, Near};
 pub use outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 
 pub(crate) use assembly::{NAME as ASSEMBLY, NOTIONAL_NAME};
@@ -57,9 +61,10 @@ const SOLID_ITEMS: [&str; 4] = [
     "TESSELLATED_SOLID",
 ];
 
-/// How far a volume, an area or a centre may be from the file's figure, as a fraction of it (of
-/// the part's size, for a centre): validation properties are written to a few significant
-/// figures, and the bodies are measured far finer than that (the pin's `RELATIVE`).
+/// How far a volume, an area or a centre may be from the file's figure for [`check`], as a
+/// fraction of it (of the part's size, for a centre): validation properties are written to a few
+/// significant figures, and the bodies are measured far finer than that (the pin's `RELATIVE`).
+/// [`compare`] has a limit for each kind of value ([`Limits`]).
 pub const RELATIVE: f64 = 1e-3;
 
 /// The widest exponent of a derived unit's element read (the pin's bound): cubes at most.
@@ -105,7 +110,35 @@ impl Quantity {
     pub const fn of_sheets(self) -> bool {
         matches!(self, Self::SheetArea(_) | Self::SheetCentre(_))
     }
+
+    /// Which value it is, and the value.
+    const fn figure(self) -> Figure {
+        match self {
+            Self::Volume(v) => (Kind::Volume, Value::Number(v)),
+            Self::Area(a) => (Kind::Area, Value::Number(a)),
+            Self::WettedArea(a) => (Kind::WettedArea, Value::Number(a)),
+            Self::SheetArea(a) => (Kind::SheetArea, Value::Number(a)),
+            Self::Centre(c) => (Kind::Centre, Value::Point(c)),
+            Self::SheetCentre(c) => (Kind::SheetCentre, Value::Point(c)),
+        }
+    }
+
+    /// The quantity a figure is; `None` for one of a kind that is none.
+    const fn of(figure: Figure) -> Option<Self> {
+        Some(match figure {
+            (Kind::Volume, Value::Number(v)) => Self::Volume(v),
+            (Kind::Area, Value::Number(a)) => Self::Area(a),
+            (Kind::WettedArea, Value::Number(a)) => Self::WettedArea(a),
+            (Kind::SheetArea, Value::Number(a)) => Self::SheetArea(a),
+            (Kind::Centre, Value::Point(c)) => Self::Centre(c),
+            (Kind::SheetCentre, Value::Point(c)) => Self::SheetCentre(c),
+            _ => return None,
+        })
+    }
 }
+
+/// A value a file states, in millimetres, and which it is.
+type Figure = (Kind, Value);
 
 /// One figure a file states for a part.
 #[derive(Clone, Debug, PartialEq)]
@@ -241,7 +274,8 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
             if !seen.insert((definition, item)) {
                 continue;
             }
-            if let Ok(quantity) = quantity(ex, item, p.length, geometry_mm) {
+            let figure = figure(ex, item, p.length, geometry_mm).ok();
+            if let Some(quantity) = figure.and_then(Quantity::of) {
                 stated.push(Stated {
                     property: p.id,
                     definition,
@@ -341,23 +375,18 @@ fn point(e: &Instance, kind: Kind, length: Option<f64>) -> Result<[f64; 3], Unre
 
 /// The figure validation item `#id` states, scaled to millimetres (`length`: the millimetres in
 /// its representation context's length unit, when it names one; `mm`: those in a length unit).
-fn quantity(
+fn figure(
     ex: &Exchange,
     id: u64,
     length: Option<f64>,
     mm: fn(&Exchange, u64) -> Option<f64>,
-) -> Result<Quantity, Unread<'_>> {
+) -> Result<Figure, Unread<'_>> {
     let e = ex.get(id).ok_or(Unread::Value(Kind::Other))?;
     let name = item_name(e);
     let kind = Kind::of(name).ok_or(Unread::Name(name))?;
     let bad = || Unread::Value(kind);
     if kind.is_point() {
-        let c = point(e, kind, length)?;
-        return Ok(if kind == Kind::Centre {
-            Quantity::Centre(c)
-        } else {
-            Quantity::SheetCentre(c)
-        });
+        return Ok((kind, Value::Point(point(e, kind, length)?)));
     }
     let item = e.record("MEASURE_REPRESENTATION_ITEM").ok_or_else(bad)?;
     // A simple item is (name, value, unit); a complex one keeps its value and unit in
@@ -368,11 +397,10 @@ fn quantity(
     } else {
         (item.get(1), item.get(2))
     };
-    let (measure, dimension, make): (_, _, fn(f64) -> Quantity) = match kind {
-        Kind::Volume => ("VOLUME_MEASURE", 3, Quantity::Volume),
-        Kind::Area => ("AREA_MEASURE", 2, Quantity::Area),
-        Kind::WettedArea => ("AREA_MEASURE", 2, Quantity::WettedArea),
-        Kind::SheetArea => ("AREA_MEASURE", 2, Quantity::SheetArea),
+    let (measure, dimension) = match kind {
+        Kind::Volume => ("VOLUME_MEASURE", 3),
+        Kind::Area | Kind::WettedArea | Kind::SheetArea => ("AREA_MEASURE", 2),
+        Kind::Length => ("LENGTH_MEASURE", 1),
         _ => return Err(bad()),
     };
     let Some(Param::Typed { name, value }) = value else {
@@ -382,10 +410,13 @@ fn quantity(
     let unit = unit.and_then(Param::as_ref_id);
     let v = value
         * unit
-            .and_then(|u| scale_by(ex, u, dimension, mm))
+            .and_then(|u| match dimension {
+                1 => mm(ex, u),
+                _ => scale_by(ex, u, dimension, mm),
+            })
             .ok_or(Unread::Unit(kind, unit))?;
     if v.is_finite() {
-        Ok(make(v))
+        Ok((kind, Value::Number(v)))
     } else {
         Err(bad())
     }
@@ -576,15 +607,15 @@ fn solid(ex: &Exchange, item: u64) -> bool {
     })
 }
 
-/// The totals of `part`'s solids (`sheets` false) or sheets, from `measured`.
-fn totals(
+/// The totals of the solids (`sheets` false) or sheets among a part's `items`, from `measured`.
+fn totals<'p>(
     ex: &Exchange,
-    part: &PartBodies,
+    items: impl IntoIterator<Item = &'p PartItem>,
     sheets: bool,
     measured: &BTreeMap<usize, Measured>,
 ) -> Totals {
     let (mut sum, mut unmeasured, mut opened) = (Sum::NONE, None, None);
-    for i in &part.items {
+    for i in items {
         let Some(k) = i.body else {
             return bodies(Unchecked::NotImported, i.item);
         };
@@ -724,15 +755,15 @@ enum Judged {
     Skipped(Why),
 }
 
-/// A volume or an area against the bodies', to [`RELATIVE`].
-fn scalar(stated: f64, measured: f64) -> Judged {
-    if (measured - stated).abs() > RELATIVE * stated.abs() {
+/// A volume, an area or a length against what was built, to `limit` of the file's.
+fn scalar(stated: f64, measured: f64, limit: f64) -> Judged {
+    if (measured - stated).abs() <= limit * stated.abs() {
+        Judged::Matches
+    } else {
         Judged::Off {
             stated: Value::Number(stated),
             found: Value::Number(measured),
         }
-    } else {
-        Judged::Matches
     }
 }
 
@@ -745,45 +776,50 @@ fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
         .sqrt()
 }
 
-/// A centre against the bodies', `weighted / w`, to [`RELATIVE`] of `size` (nothing to compare
-/// when the weight is not positive).
-fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64) -> Judged {
+/// A centre against the bodies', `weighted / w`, by what is near for their `size` (nothing to
+/// compare when the weight is not positive).
+fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64, near: Near) -> Judged {
     if w.is_nan() || w <= 0.0 {
         return Judged::Skipped(Why::NoSize);
     }
     let measured = weighted.map(|x| x / w);
-    let distance = apart(stated, measured);
-    // A distance or size that is not a number reads as past it, as the pin's.
-    if distance.is_nan() || size.is_nan() || distance > RELATIVE * size {
+    // A distance or size that is not a number is past the limit, as the pin's.
+    if near.holds(apart(stated, measured), size) {
+        Judged::Matches
+    } else {
         Judged::Off {
             stated: Value::Point(stated),
             found: Value::Point(measured),
         }
-    } else {
-        Judged::Matches
     }
 }
 
-/// Figure `quantity` against the totals `sum` of the bodies it is of.
-fn judged(quantity: Quantity, sum: &Totals) -> Judged {
-    match *sum {
-        Totals::Unknown(why) => Judged::Skipped(why),
-        Totals::Known(Sum { any: false, .. }) => Judged::Skipped(Why::NoBodies),
-        Totals::Known(Sum {
-            volume,
-            area,
-            by_volume,
-            by_area,
-            single_shells,
-            any: true,
-        }) => match quantity {
-            Quantity::Volume(v) => scalar(v, volume),
-            Quantity::Area(a) | Quantity::SheetArea(a) => scalar(a, area),
-            Quantity::WettedArea(a) if single_shells => scalar(a, area),
-            Quantity::WettedArea(_) => Judged::Skipped(Why::InnerShells),
-            Quantity::Centre(c) => centre(c, by_volume, volume, cbrt(volume)),
-            Quantity::SheetCentre(c) => centre(c, by_area, area, area.sqrt()),
-        },
+/// Figure `stated`, which is `kind`, against the totals `sum` of the bodies it is of; `size` is
+/// theirs, when it is known better than from their volume or area.
+fn judged(
+    (kind, stated): Figure,
+    sum: &Totals,
+    limits: &Limits,
+    size: impl FnOnce(&Sum) -> f64,
+) -> Judged {
+    let sum = match sum {
+        Totals::Unknown(why) => return Judged::Skipped(*why),
+        Totals::Known(Sum { any: false, .. }) => return Judged::Skipped(Why::NoBodies),
+        Totals::Known(sum) => sum,
+    };
+    match (kind, stated) {
+        (Kind::Volume, Value::Number(v)) => scalar(v, sum.volume, limits.volume),
+        (Kind::WettedArea, _) if !sum.single_shells => Judged::Skipped(Why::InnerShells),
+        (Kind::Area | Kind::SheetArea | Kind::WettedArea, Value::Number(a)) => {
+            scalar(a, sum.area, limits.area)
+        }
+        (Kind::Centre, Value::Point(c)) => {
+            centre(c, sum.by_volume, sum.volume, size(sum), limits.centre)
+        }
+        (Kind::SheetCentre, Value::Point(c)) => {
+            centre(c, sum.by_area, sum.area, size(sum), limits.centre)
+        }
+        _ => Judged::Skipped(Why::Unsupported),
     }
 }
 
@@ -816,8 +852,16 @@ pub fn check(
         let sheets = s.quantity.of_sheets();
         let sum = sums
             .entry((s.definition, sheets))
-            .or_insert_with(|| totals(ex, part, sheets, measured));
-        let finding = match judged(s.quantity, sum) {
+            .or_insert_with(|| totals(ex, &part.items, sheets, measured));
+        // The part's size is the side of a cube of its volume, or of a square of its area.
+        let size = |sum: &Sum| {
+            if sheets {
+                sum.area.sqrt()
+            } else {
+                cbrt(sum.volume)
+            }
+        };
+        let finding = match judged(s.quantity.figure(), sum, &Limits::all(RELATIVE), size) {
             Judged::Off {
                 stated: Value::Number(stated),
                 found: Value::Number(measured),
