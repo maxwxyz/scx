@@ -964,6 +964,7 @@ pub fn write(
             vec![s("part"), s(""), refs(&products)],
         ))?;
     }
+    let mut placed = Vec::new();
     for &pi in &order {
         let Some(p) = parts.get(pi) else { continue };
         for (k, c) in p.children.iter().enumerate() {
@@ -1026,7 +1027,22 @@ pub fn write(
                 "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
                 vec![r(rr), r(pds)],
             ))?;
+            placed.push(validation::assembly::Placed {
+                parent: pi,
+                child: c.part,
+                placement: c.placement,
+                name: nm,
+                shape: pds,
+            });
         }
+    }
+    if opts.validation.is_some() {
+        let ids = validation::assembly::Ids {
+            definitions: &pd,
+            shapes: &pds_of,
+            ctx,
+        };
+        validation::assembly::write(&mut w, &placed, parts, &out.validation, &ids)?;
     }
     if !styled.is_empty() {
         w.add_distinct(Instance::simple(

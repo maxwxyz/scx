@@ -42,6 +42,8 @@ mod outcome;
 pub use compare::{Found, compare, needed, unit_name};
 pub use outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 
+pub(crate) use assembly::{NAME as ASSEMBLY, NOTIONAL_NAME};
+
 /// The name every geometric validation property carries.
 const NAME: &str = "geometric validation property";
 

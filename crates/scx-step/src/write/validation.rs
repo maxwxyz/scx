@@ -1,12 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! Geometric validation properties (CAx-IF recommended practice): the volume, surface area and
 //! centroid of a part, written beside its shape so a reader can check what it built, and read
-//! back by [`crate::validation::read`].
+//! back by [`crate::validation::read`]. What an assembly states of its structure and of the
+//! parts it places is in [`assembly`].
 //!
 //! A property is a `PROPERTY_DEFINITION` named `geometric validation property` on the part's
 //! `PRODUCT_DEFINITION_SHAPE`, with a `PROPERTY_DEFINITION_REPRESENTATION` to a
 //! `REPRESENTATION` of one `MEASURE_REPRESENTATION_ITEM` (`volume measure`, `surface area
-//! measure`) or one `CARTESIAN_POINT` (`centre point`). The measures are in cubic and square
+//! measure`) or one `CARTESIAN_POINT` (`centre point`) for its solids, and of `independent surface
+//! area measure` and `surface centre point` for its sheets. The measures are in cubic and square
 //! millimetres, each a `DERIVED_UNIT` of the context's millimetre (a `VOLUME_UNIT` or
 //! `AREA_UNIT`), as the recommended practice spells them; the centroid is in the context's
 //! millimetres, like every coordinate. [`crate::validation::read`] reads them back.
@@ -15,14 +17,19 @@
 //! only where the integrator's own estimate is within it; otherwise the part is listed in
 //! [`Written::omitted`](super::Written::omitted) with the cause.
 
-use scx_brep::Brep;
 use scx_brep::op::Scratch;
-use scx_mass::{MassError, MassSpec, RelAccuracy, mass};
+use scx_brep::{Brep, Face, FaceSide};
+use scx_mass::{MassError, MassSpec, RelAccuracy, face_area, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::vector3d::Point3;
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
+
+pub(crate) mod assembly;
+
+/// The name every geometric validation property carries.
+const GEOMETRIC: &str = "geometric validation property";
 
 /// The validation properties a part's bodies have, in millimetres.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +42,12 @@ pub struct Validation {
     pub area: f64,
     /// The centroid of its solids' volume; `None` when it has none.
     pub centroid: Option<[f64; 3]>,
+    /// The area of its sheets alone, the faces with no material on either side, mm^2; `None` when
+    /// it has none.
+    pub sheet_area: Option<f64>,
+    /// The centroid of its sheets' area; `None` when it has none, or when one of its bodies has
+    /// both sheets and solids (their centroids are not integrated apart).
+    pub sheet_centroid: Option<[f64; 3]>,
     /// The integrator's error estimate of the volume.
     pub volume_error: f64,
     /// The integrator's error estimate of the area.
@@ -42,6 +55,13 @@ pub struct Validation {
     /// As [`scx_mass::Mass::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
     /// retry (PF1222). The writer has no result body to note it on, so it is reported here.
     pub owed: Option<Owed>,
+}
+
+/// Whether `f` has no material on either side: a sheet's face.
+fn bare(f: Face<'_>) -> bool {
+    FaceSide::BOTH
+        .iter()
+        .all(|&side| !f.shell(side).region().is_solid())
 }
 
 /// The sums of a part's bodies.
@@ -56,6 +76,8 @@ pub(crate) fn totals(
     let spec = MassSpec::new(accuracy).with_about(Point3::new(0.0, 0.0, 0.0));
     let (mut volume, mut area, mut first) = (0.0, 0.0, [0.0; 3]);
     let (mut volume_error, mut area_error, mut owed) = (0.0, 0.0, None);
+    // The sheets' area, its moment (`None`: not known), and whether there is any.
+    let (mut sheets, mut sheet_first, mut any_sheet) = (0.0, Some([0.0; 3]), false);
     for b in bodies.iter().filter(|b| b.faces().len() > 0) {
         let m = mass(b, &spec, scratch, budget, stop)?;
         volume += m.volume;
@@ -68,6 +90,24 @@ pub(crate) fn totals(
         volume_error += m.error.volume;
         area_error += m.error.area;
         owed = owed.or(m.owed);
+        if b.faces().all(bare) {
+            any_sheet = true;
+            sheets += m.area;
+            sheet_first =
+                sheet_first.map(|[x, y, z]| {
+                    [
+                        x + m.area_first.x,
+                        y + m.area_first.y,
+                        z + m.area_first.z,
+                    ]
+                });
+        } else {
+            for f in b.faces().filter(|&f| bare(f)) {
+                any_sheet = true;
+                sheets += face_area(f, accuracy, scratch, budget, stop)?.value;
+                sheet_first = None;
+            }
+        }
     }
     let solid = volume > 0.0;
     Ok(Validation {
@@ -75,6 +115,10 @@ pub(crate) fn totals(
         volume: solid.then_some(volume),
         area,
         centroid: solid.then(|| first.map(|x| x / volume)),
+        sheet_area: any_sheet.then_some(sheets),
+        sheet_centroid: sheet_first
+            .filter(|_| any_sheet && sheets > 0.0)
+            .map(|first| first.map(|x| x / sheets)),
         volume_error,
         area_error,
         owed,
@@ -112,6 +156,50 @@ pub(crate) fn derived(w: &mut Writer, kind: &str, exponent: f64) -> Result<u64, 
     w.add(Instance::complex(records))
 }
 
+/// A property to write.
+struct Property<'a> {
+    /// The name of the property's family ([`GEOMETRIC`]).
+    family: &'a str,
+    /// What it is of: a shape, or an assembly's definition (entity id).
+    of: u64,
+    /// The property's description.
+    description: &'a str,
+    /// Its representation's name.
+    name: &'a str,
+    /// The item that states it (entity id).
+    item: u64,
+    /// The context of its units (entity id).
+    ctx: u64,
+}
+
+/// Writes `p` and its representation.
+fn property(w: &mut Writer, p: &Property<'_>) -> Result<(), P21Error> {
+    let rep = w.add_distinct(Instance::simple(
+        "REPRESENTATION",
+        vec![s(p.name), Param::List(vec![r(p.item)]), r(p.ctx)],
+    ))?;
+    let pd = w.add_distinct(Instance::simple(
+        "PROPERTY_DEFINITION",
+        vec![s(p.family), s(p.description), r(p.of)],
+    ))?;
+    w.add_distinct(Instance::simple(
+        "PROPERTY_DEFINITION_REPRESENTATION",
+        vec![r(pd), r(rep)],
+    ))
+    .map(|_| ())
+}
+
+/// The point named `name` at `c`.
+fn point(w: &mut Writer, name: &str, c: [f64; 3]) -> Result<u64, P21Error> {
+    w.add_distinct(Instance::simple(
+        "CARTESIAN_POINT",
+        vec![
+            s(name),
+            Param::List(c.iter().map(|x| Param::Real(*x)).collect()),
+        ],
+    ))
+}
+
 /// Writes `v` on the part's `PRODUCT_DEFINITION_SHAPE` `pds`, in the context `ctx`.
 pub(crate) fn write(
     w: &mut Writer,
@@ -120,24 +208,27 @@ pub(crate) fn write(
     pds: u64,
     ctx: u64,
 ) -> Result<(), P21Error> {
-    let property = |w: &mut Writer, what: &str, rep_name: &str, item: u64| {
-        let rep = w.add_distinct(Instance::simple(
-            "REPRESENTATION",
-            vec![s(rep_name), Param::List(vec![r(item)]), r(ctx)],
-        ))?;
-        let pd = w.add_distinct(Instance::simple(
-            "PROPERTY_DEFINITION",
-            vec![
-                s("geometric validation property"),
-                s(&format!("{what} of {name}")),
-                r(pds),
-            ],
-        ))?;
+    let state = |w: &mut Writer, what: &str, rep_name: &str, item: u64| {
+        let p = Property {
+            family: GEOMETRIC,
+            of: pds,
+            description: &format!("{what} of {name}"),
+            name: rep_name,
+            item,
+            ctx,
+        };
+        property(w, &p)
+    };
+    let area = |w: &mut Writer, name: &str, area: f64| {
+        let unit = derived(w, "AREA_UNIT", 2.0)?;
         w.add_distinct(Instance::simple(
-            "PROPERTY_DEFINITION_REPRESENTATION",
-            vec![r(pd), r(rep)],
+            "MEASURE_REPRESENTATION_ITEM",
+            vec![
+                s(name),
+                Param::typed("AREA_MEASURE", Param::Real(area)),
+                r(unit),
+            ],
         ))
-        .map(|_| ())
     };
     if let Some(volume) = v.volume {
         let unit = derived(w, "VOLUME_UNIT", 3.0)?;
@@ -149,27 +240,27 @@ pub(crate) fn write(
                 r(unit),
             ],
         ))?;
-        property(w, "volume", "volume", item)?;
+        state(w, "volume", "volume", item)?;
     }
-    let unit = derived(w, "AREA_UNIT", 2.0)?;
-    let item = w.add_distinct(Instance::simple(
-        "MEASURE_REPRESENTATION_ITEM",
-        vec![
-            s("surface area measure"),
-            Param::typed("AREA_MEASURE", Param::Real(v.area)),
-            r(unit),
-        ],
-    ))?;
-    property(w, "area", "surface area", item)?;
+    if v.volume.is_some() || v.sheet_area.is_none() {
+        let solids = v.area - v.sheet_area.unwrap_or(0.0);
+        let item = area(w, "surface area measure", solids)?;
+        state(w, "area", "surface area", item)?;
+    }
     if let Some(c) = v.centroid {
-        let item = w.add_distinct(Instance::simple(
-            "CARTESIAN_POINT",
-            vec![
-                s("centre point"),
-                Param::List(c.iter().map(|x| Param::Real(*x)).collect()),
-            ],
-        ))?;
-        property(w, "centroid", "centroid", item)?;
+        let item = point(w, "centre point", c)?;
+        state(w, "centroid", "centroid", item)?;
+    }
+    if let Some(sheets) = v.sheet_area {
+        let item = area(w, "independent surface area measure", sheets)?;
+        state(w, "sheet area", "independent surface area", item)?;
+    }
+    if let Some(c) = v.sheet_centroid {
+        let item = point(w, "surface centre point", c)?;
+        state(w, "sheet centroid", SHEET_CENTROID, item)?;
     }
     Ok(())
 }
+
+/// The name of the representation of a sheet's centroid.
+const SHEET_CENTROID: &str = "independent surface centroid";

@@ -26,7 +26,7 @@ use super::{Judged, Property, Sum, Totals, Unread, apart, is_occurrence, item_na
 use crate::products::ProductTree;
 
 /// The name every assembly validation property carries.
-pub(super) const NAME: &str = "assembly validation property";
+pub(crate) const NAME: &str = "assembly validation property";
 
 /// How far a notional solids centroid may be from the file's, mm (the practice's section
 /// 4.13.3).
@@ -80,6 +80,7 @@ pub(super) fn stated<'e>(
             .map(Stated::Children)
             .ok_or(Unread::Value(Kind::Children))
     } else if is(Kind::NotionalCentre) || name.trim().eq_ignore_ascii_case(NOTIONAL_NAME) {
+        // The representation's name, for a point with none of its own.
         let kind = Kind::NotionalCentre;
         let at = point(e, kind, property.length)?;
         let unit = property.length.ok_or(Unread::Unit(kind, None))?;
