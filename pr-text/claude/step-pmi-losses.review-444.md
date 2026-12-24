@@ -22,6 +22,14 @@ One zone shared by 4000 tolerances with 4000 `NON_UNIFORM_ZONE_DEFINITION`s, `pm
 
 Not changed: reading the records themselves goes through a shared datum system or value for each tolerance or dimension, as `main` does. 4000 tolerances on one system of 4000 compartments take 3.6 s (7.0 s before the fix), 4000 dimensions on one value of 4000 items 1.6 s (5.1 s before).
 
-## Checks at `6391844b`
+## Second round, findings at `6391844b`
 
-`cargo test -p scx-step -j 4 --no-fail-fast`: 853 passed, 0 failed, 11 ignored (all ignored before the PR). Clippy for the workspace, format and `xtask lint-static` passed. Tests of other crates were not run.
+All three apply. For each a test failed at `6391844b` and passes now. Three commits, `6391844b..c8154b07`.
+
+- **5050395483**: Fixed in `d36dad8a`. The names that records share (zone forms and dimension values) are trimmed once, when the file is indexed, whatever their length, and clipped only after that, so a name behind 200 blanks is recognized and blanks alone are no loss. Test: `a_name_is_the_same_with_any_number_of_blanks_around_it`.
+- **5050395666**: Fixed in `ed473c40`. A simple `MODIFIED_GEOMETRIC_TOLERANCE` is taken for a tolerance when its losses are collected, so its projected zone is in `Skipped::lost` with the length. Test: `the_zone_of_a_simple_tolerance_without_a_record_is_said_with_it`.
+- **5050395693**: Fixed in `c8154b07`. `Reader::measure` returns the label as the file's own text and copies nothing, for every caller. 4000 tolerances on one zone length with a 4 MiB label went from 1.77 s to 12 ms in the test build. Test: `the_label_of_a_value_is_the_files_own_text`.
+
+## Checks
+
+At `c8154b07` the PMI tests, format and Clippy for the workspace passed. The whole tests of `scx-step` are running.

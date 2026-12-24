@@ -2,7 +2,7 @@ scx-step: a PMI import names every modifier, zone and note it does not keep
 
 Closes https://github.com/tangency-labs/scx/issues/421
 
-Branch `claude/step-pmi-losses`, head `6391844b7ee420d37b02736abb29ac48cf69af29`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
+Branch `claude/step-pmi-losses`, head `c8154b0757cb311803c239d782cca76250f881a4`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
 
 ## The fault
 
@@ -60,10 +60,10 @@ The 17 AP242 files of the NIST PMI corpus, each file checked by `the_nist_files_
 
 No expected value of an existing test was changed. Expected datums gained the id of the `DATUM` in the file under test, and calls follow the new `on_bodies`.
 
-Run at `6391844b`, with the NIST files present:
+Run at `c8154b07`, with the NIST files present:
 
-- `cargo test -p scx-step -j 4 --no-fail-fast`, in one run: library unit tests 152 passed; all 41 integration test programs 701 passed, 0 failed, 11 ignored (all of them ignored before this change); no doctests in the crate. The 48 PMI tests of the `write` program, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` are among them.
-- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- `cargo fmt --all -- --check` and `xtask lint-static` (conflicts, layers, headers, test programs): passed.
+- `scx-step`, PMI tests of the `write` program: 50 passed, 0 failed.
+- `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all -- --check`: passed.
+- All tests of `scx-step` are running at this commit. They passed at `6391844b`, before the second round of review fixes.
 
 Not run: the tests of any other crate.
