@@ -437,6 +437,35 @@ not the practice's form and are not read as notes.
 
 Tests: `crates/scx-step/tests/write/notes.rs`, and the unit tests of `scx-pmi-model`'s `part`.
 
+## Slice 13: surface texture and welds as text (12-24, issue 425)
+
+The recommended practices give no entity for a surface texture or a weld symbol; the CAx-IF PMI
+Unicode String Specification 1.0 gives the text of one (`SRFMRR\w\w\wTURN\w0.8 / Ra 3.2`), and
+such a text travels as a note.
+
+- **Text and zones.** `scx_pmi_model::symbol`: `Symbol::parse` gives the keyword's letters (the
+  process and extent of a surface texture; field, all around and reversed of a weld) and the
+  four zones, each line by line in pieces: text, groups (`\u`) and fractions (`\v`).
+  `SurfaceTexture::method`, `parameters` and `lay`, and `Weld::arrow_side`, `other_side` and
+  `tail` name them. `Symbol::text` writes the canonical text, with every letter the
+  specification recommends (`SRFMRRN`, `WLDNNN`), and refuses a piece that would not read back
+  as it is. The numbers of a zone stay text: the specification's own examples write one
+  roughness in several ways. `SRFMMR` of its table of keywords is read as the `SRFMRR` of its
+  section 7.4.2, and written so.
+- **Written and read** as a `Note` (`Note::of_symbol`, `Note::symbol`): nothing new in the file.
+  A text that starts as a symbol and is none stays the note it is, with the cause.
+- **Only drawn.** `pmi::symbols::drawn` gives the symbols a file states only as the `equivalent
+  unicode string` of a drawn annotation (RP 4.1 §10.2.3.3.1), on the features the annotation is
+  linked to by `DRAUGHTING_MODEL_ITEM_ASSOCIATION`s. They are apart from `Pmi::notes`, as they
+  are no `semantic text` and the file's counts leave them out.
+
+No NIST file has a surface texture or a weld, so only the specification's own examples and
+files made in the tests check this. Four of those examples break the specification's rules (a
+missing `\` or `\u`) and are refused or read as they stand.
+
+Tests: the unit tests of `symbol.rs` (every example that keeps to the rules, every designator and
+lay, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`.
+
 ## PF6652 as built (12-22): a hole centre's axis
 
 A distance from a hole's centre ended on a `CENTRE_OF_SYMMETRY` that only said which face it
