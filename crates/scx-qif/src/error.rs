@@ -86,8 +86,8 @@ impl fmt::Display for QifError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Nothing => f.write_str("no body with a face to write"),
-            Self::Uuid(text) => write!(f, "{text:?} is not a UUID"),
-            Self::Time(text) => write!(f, "{text:?} is not a date and time"),
+            Self::Uuid(text) => write!(f, "`{text}` is not a UUID"),
+            Self::Time(text) => write!(f, "`{text}` is not a date and time"),
             Self::Body { body, .. } => write!(f, "body {body} does not write"),
             Self::NoSuchEntity { body, at } => {
                 write!(f, "body {body} has no {} to identify", at.kind().name())
