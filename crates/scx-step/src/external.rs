@@ -373,9 +373,10 @@ impl<'a> Records<'a> {
                 if !role.is_some_and(|r| text(r, 0).trim().eq_ignore_ascii_case("version")) {
                     return;
                 }
+                let version = text(own, 0);
                 let items = p.last().and_then(Param::as_list).unwrap_or(&[]);
                 for d in items.iter().filter_map(Param::as_ref_id) {
-                    self.revised.entry(d).or_insert(text(own, 0));
+                    self.revised.entry(d).or_insert(version);
                 }
             }
             "DOCUMENT_PRODUCT_EQUIVALENCE" => {
