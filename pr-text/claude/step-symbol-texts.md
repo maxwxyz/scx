@@ -1,24 +1,39 @@
 scx-step: surface texture and weld symbols as text, read into their zones
 
-Part of #425. Stacked on `claude/step-pmi-notes`.
+Part of #425 (its second pull request). Stacked on `claude/step-pmi-notes`.
 
-The recommended practices have no entity for a surface texture or a weld symbol, but the CAx-IF PMI Unicode String Specification 1.0 defines its text, such as `SRFMRR\w\w\wTURN\w0.8 / Ra 3.2`. `Symbol::parse` reads such a text into its keyword and four zones, and `Symbol::text` writes it. In a STEP file it travels as a note.
+The recommended practices have no entity for a surface texture or a weld symbol, but the CAx-IF PMI Unicode String Specification 1.0 defines its text, such as `SRFMRR\w\w\wTURN\w0.8 / Ra 3.2`.
 
-`pmi::symbols::drawn` also reads the symbols that a file states only as the `equivalent unicode string` of a drawn annotation, on the features the annotation is linked to.
+- `Symbol::parse` reads such a text into its keyword and zones, and `Symbol::text` writes the same text again.
+- `SurfaceTexture::values` gives cut-off, name, value and number of sampling lengths of each line. `lay` gives the lay symbol.
+- `Weld` gives the flag, all around, the two sides and the tail. `Zone::welds` names the weld signs.
+- In a STEP file a symbol travels as a note. `pmi::symbols::drawn` also reads the texts that only a drawn annotation states, with their kind from Table 18 of the PMI practice.
 
 **Decisions**
-- What a zone says stays text. The specification's own examples write one roughness in several ways, so numbers are not taken apart.
-- A text that starts as a symbol but breaks the rules stays a note, with the cause.
-- `Symbol::text` refuses a piece that would not read back as it is.
-- `SRFMMR`, which the specification's keyword table has for `SRFMRR`, is read and written as `SRFMRR`.
-- Drawn symbols are kept apart from the notes, because the file's note counts leave them out.
+- Nothing is guessed. A text that breaks the form stays a note, and `Note::symbol` gives the cause. A parameter line of another form is `None` and stays in its zone.
+- The specification's layout has the parameters in zone 4, but its examples of section 7.4 have them last of three zones. Zone 3 of three is taken for them only if it has a value that reads.
+- The issue's `SymbolText { kind, text, items }` is `Drawn` for a drawn symbol and `Note` for a written one, so that a symbol is not in two lists.
+
+**Checks of the issue**
+
+| Case | Result |
+|---|---|
+| `SRFMRR\w\w\w\0.8 / Ra 1.6 / n=3`: removal required, 0.8, Ra 1.6, n 3, and the same text again | met |
+| `SRFAPA`: any process, no values | met |
+| `WLDFNN\w\w\w⩗`: flag, not all around, not reversed, on the arrow side | met, but it reads as a **bevel butt weld, not a V weld** |
+| A text that breaks the form is kept and marked | met |
+
+On the third row: section 8.8 of the specification gives `⩗` (U+2A57) as Bevel Butt and `⌄` (U+2304) as V-Butt. This change follows that table, not the issue's wording.
 
 **Limits**
+- A line break in a text is written as `\n`. `SRFMMR`, which the specification's keyword table has for `SRFMRR`, is written `SRFMRR`.
+- The specification gives no units for the values, so none are claimed.
+- Edge conditions after ISO 13715 have no text form and stay notes, as the issue says.
 - No NIST file has a surface texture or a weld. The specification's examples and files made in the tests check this change; no file from a CAD system does.
-- The issue's own list of checks could not be opened and has not been compared.
 
-**Checks**
-- `cargo test -p scx-step --test write` with the NIST corpus: 71 passed (b947a4c2).
-- `cargo clippy -p scx-step -p scx-pmi-model --all-targets -- -D warnings`: clean (b947a4c2).
-- After that commit only documentation and comments changed (head e52a20ff).
-- The whole tests of `scx-step` and `scx-pmi-model` ran on the top of the stack (e51025ac), which contains this branch, not on this branch alone: 865 passed, none failed, 11 ignored.
+**Checks that ran**
+- `cargo test -p scx-pmi-model`: 15 passed (0327e90a).
+- `cargo test -p scx-step --test write` with the NIST corpus: 73 passed (0327e90a).
+- `cargo clippy -p scx-step -p scx-pmi-model --all-targets -- -D warnings`: clean (0327e90a).
+- Whole tests of `scx-step` and `scx-pmi-model` on the top of the stack (9c5c414f): **still running**.
+- `cargo clippy --workspace --all-targets -- -D warnings` on the top of the stack (9c5c414f): **still running**.

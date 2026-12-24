@@ -1,23 +1,35 @@
 scx-step: general tolerances are written and read
 
-Part of #425. Stacked on `claude/step-symbol-texts`.
+Part of #425 (its third pull request). Stacked on `claude/step-symbol-texts`.
 
-- `Pmi::general` holds the general tolerances of the dimensions: a standard, a class and a table of values by size, decimal places or significant digits. In the file they are a `default tolerances` representation and its `DEFAULT_TOLERANCE_TABLE` (recommended practice 4.1, section 4.1; ISO/TS 10303-1052).
-- `Pmi::overall` holds the geometric tolerances of the whole part, on its `PRODUCT_DEFINITION_SHAPE` (section 6.3). The two in the NIST files, in `ftc_07` and `ftc_10`, were skipped before and are now read.
+- **Whole part:** `Pmi::overall` holds the geometric tolerances of all of the part, on its `PRODUCT_DEFINITION_SHAPE` (PMI practice 4.1, section 6.3). The two in the NIST files, in `ftc_07` and `ftc_10`, were skipped before and are now read.
+- **Unless otherwise specified:** `Pmi::unspecified` holds the tolerances of every face that no other tolerance names. The writer collects the faces into a group. `check_unspecified` reports a face that is missing or named twice.
+- **Standard and class:** `Pmi::general` holds the general tolerances of the dimensions: a standard such as ISO 22081 or ISO 2768-1 as a document, a class as text, and optionally a table of values (section 4.1; ISO/TS 10303-1052).
 
 **Decisions**
-- Tolerances of the whole part have a list of their own, because every record of `Pmi::tolerances` has at least one item. They count as geometric tolerances.
+- A face with a tolerance of any kind is left out of the group, as the issue's box has it. Section 6.3 of the practice leaves out only faces with a tolerance of the same type.
+- The practice gives the group no mark, so the writer names it `unless otherwise specified`.
+- Tolerances of the whole part have a list of their own, because every record of `Pmi::tolerances` has at least one item. Both new lists count as geometric tolerances.
 - A general tolerance that cannot be read whole is skipped whole, with its cause. Half a table would give a dimension the wrong tolerance.
 - A cell with decimal places and no deviations follows Figure 3 of the practice. Rules WR3 and WR4 of the 2014 edition of the module ask a cell for more than that.
 - The NIST census test adds the tolerances of the whole part to its sum. Its expected values are unchanged.
 
-**Limits**
-- No NIST file has a table of general tolerances, so files made in the tests check that part.
-- The issue's own list of checks could not be opened and has not been compared.
+**Checks of the issue**
 
-**Checks** (e51025ac; the head 812d4835 adds only comments and documentation from the base)
-- `cargo test -p scx-step --test write` with the NIST corpus: 77 tests, passed.
-- Whole tests of `scx-step` and `scx-pmi-model`, with the NIST corpus: 865 passed, none failed, 11 ignored (none of them new). They include `coil_groove_tip_chamfer` and `coil_groove_tip_feet`.
+| Case | Result |
+|---|---|
+| Box with a flatness on one face and a general profile tolerance: the group holds the other 5 faces | met, `the_faces_without_a_tolerance_are_the_groups` |
+| "All over" with a value is on the whole part (point 7) | met, `a_tolerance_of_the_whole_part_is_on_its_shape` |
+| A face missing or named twice is reported (point 8) | met, in the same test as the box |
+| A standard and a class are a document and text (point 9) | met, `general_tolerances_read_back_as_they_were_written` |
+
+**Limits**
+- Another system's "unless otherwise specified" group has no mark, so it reads as an ordinary tolerance of its faces and is not checked.
+- No NIST file has a table of general tolerances, so files made in the tests check that part.
+
+**Checks that ran** (9c5c414f)
+- `cargo test -p scx-step --test write` with the NIST corpus: 80 passed.
 - `cargo clippy -p scx-step -p scx-pmi-model --all-targets -- -D warnings`: clean.
-- `cargo xtask headers`, `layers` and `conflicts`, `cargo fmt --check`: clean (812d4835).
-- `cargo clippy --workspace --all-targets`: **still running** (812d4835).
+- `cargo xtask headers`, `layers` and `conflicts`, `cargo fmt --check`: clean.
+- Whole tests of `scx-step` and `scx-pmi-model` on the top of the stack (9c5c414f): **still running**.
+- `cargo clippy --workspace --all-targets -- -D warnings` on the top of the stack (9c5c414f): **still running**.
