@@ -366,6 +366,36 @@ fn a_reference_to_another_file_is_not_missing() {
     assert_eq!((early.references, early.records), (2, 2));
 }
 
+/// A REFERENCE section the text ends in is not kept, but the entries whole before that name
+/// what they name.
+#[test]
+fn a_cut_reference_section_names_its_whole_entries() {
+    let data = "ISO-10303-21;DATA;#1=PADDED_RECORD(#5,#6,#7);ENDSEC;";
+    let section = "REFERENCE;#5=<x;.stp#6>;/* ; #6 */#6=<y.stp#7>;ENDSEC;";
+    let first = section.find("/*").unwrap();
+    let second = section.find("ENDSEC").unwrap();
+    for at in 0..section.len() {
+        let got = cut(&format!("{data}{}", &section[..at])).unwrap().exchange;
+        let missing = 3 - usize::from(at >= first) - usize::from(at >= second);
+        let early = got.ends_early.unwrap();
+        assert_eq!(
+            (early.references, early.records),
+            (missing, missing),
+            "{at}"
+        );
+        assert_eq!(got.reference, None, "{at}");
+    }
+    // The entries are those of a REFERENCE section, not of an ANCHOR section before it.
+    for (text, missing) in [
+        ("ANCHOR;<a>=#5;ENDSEC;REFERENCE", 4),
+        ("ANCHOR;<a>=#5;ENDSEC;REFERENCE;", 4),
+        ("ANCHOR;<a>=#5;<b", 3),
+    ] {
+        let got = cut(&format!("{data}{text}")).unwrap().exchange;
+        assert_eq!(got.ends_early.unwrap().references, missing, "{text}");
+    }
+}
+
 /// Where the records or parameters read are as many as the limits allow, the end is still the
 /// end: only one more of them is too many.
 #[test]

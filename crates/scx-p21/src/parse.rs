@@ -282,10 +282,11 @@ pub fn parse_as(
         cut_off: options.cut_off,
         mendable: false,
         ended: None,
+        given: &[],
     };
     let mut exchange = lx.exchange()?;
     if let Some(line) = lx.ended {
-        let (references, records) = missing(&exchange);
+        let (references, records) = missing(&exchange, lx.given);
         let early = EndsEarly {
             line,
             references,
@@ -319,17 +320,21 @@ struct Lexer<'a> {
     mendable: bool,
     /// The line the text ended early on, once it did: before its end keyword.
     ended: Option<usize>,
+    /// The whole entries of the REFERENCE section read last, also of one the text ended in.
+    given: &'a [u8],
 }
 
-/// How many references of `ex` name an instance neither it nor its REFERENCE section has, and
-/// how many different instances those are. All that was read is looked at: the header, the
-/// ANCHOR section, the DATA sections' parameters and instances. A SIGNATURE section holds no
+/// How many references of `ex` name an instance that neither it has nor a REFERENCE section
+/// names (its own, or the entries `given` whole of one the text ended in), and how many
+/// different instances those are. All that was read is looked at: the header, the ANCHOR
+/// section, the DATA sections' parameters and instances. A SIGNATURE section holds no
 /// references, and none is read before the end keyword.
-fn missing(ex: &Exchange) -> (usize, usize) {
+fn missing(ex: &Exchange, given: &[u8]) -> (usize, usize) {
     let mut have = HashSet::with_hasher(FixedState);
     have.extend(ex.instances().map(|(id, _)| id));
     // A name of the REFERENCE section stands for an instance of another file.
-    have.extend(ex.reference.iter().flat_map(|r| names(r)));
+    have.extend(ex.reference.iter().flat_map(|r| names(r.as_bytes())));
+    have.extend(names(given));
     let mut references = 0_usize;
     let mut gone = HashSet::with_hasher(FixedState);
     let mut refer = |id: u64| {
@@ -338,7 +343,8 @@ fn missing(ex: &Exchange) -> (usize, usize) {
             gone.insert(id);
         }
     };
-    ex.anchor.iter().flat_map(|a| names(a)).for_each(&mut refer);
+    let anchor = ex.anchor.iter().flat_map(|a| names(a.as_bytes()));
+    anchor.for_each(&mut refer);
     let header = ex.header.records.iter().flat_map(|r| &r.params);
     let sections = ex
         .sections
@@ -368,13 +374,13 @@ fn missing(ex: &Exchange) -> (usize, usize) {
 
 /// The instance names (`#12`) in the text of an ANCHOR or REFERENCE section, but for what
 /// [`Lexer::raw_section`] passes over: strings, binaries, resources (`<...>`) and comments.
-fn names(section: &str) -> impl Iterator<Item = u64> {
+fn names(section: &[u8]) -> impl Iterator<Item = u64> {
     /// What of `s` stands after the first `end`.
     fn after<'s>(s: &'s [u8], end: &[u8]) -> &'s [u8] {
         let at = s.windows(end.len()).position(|w| w == end);
         at.and_then(|at| s.get(at + end.len()..)).unwrap_or(&[])
     }
-    let mut rest = section.as_bytes();
+    let mut rest = section;
     core::iter::from_fn(move || {
         while let Some((&c, left)) = rest.split_first() {
             rest = match (c, left) {
@@ -1078,6 +1084,12 @@ impl Lexer<'_> {
                     {
                         let body = self.s.get(st..word).unwrap_or(&[]);
                         return Ok(String::from_utf8_lossy(body).into_owned());
+                    }
+                }
+                b';' => {
+                    self.i += 1;
+                    if name == "REFERENCE" {
+                        self.given = self.s.get(st..self.i).unwrap_or(&[]);
                     }
                 }
                 _ => self.i += 1,

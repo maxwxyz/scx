@@ -383,7 +383,8 @@ pub struct EndsEarly {
     /// How many references in what was read name an instance the text does not have. Counted
     /// across the whole text (the header, the ANCHOR section, the DATA sections with their
     /// parameters): a reference the file got wrong by itself counts too. A name the REFERENCE
-    /// section gives stands for an instance of another file and is not missing.
+    /// section gives stands for an instance of another file and is not missing, also where the
+    /// text ends in that section after the whole entry.
     pub references: usize,
     /// How many different instances those references name.
     pub records: usize,
