@@ -318,6 +318,13 @@ pub enum WriteError {
         /// The part with the bad child.
         part: usize,
     },
+    /// The material of one occurrence has a density that is not a finite number above 0.
+    ChildDensity {
+        /// The part the occurrence is in.
+        part: usize,
+        /// Its place among the part's children.
+        child: usize,
+    },
     /// A part that contains itself, or a tree deeper than [`MAX_LEVELS`](crate::write::MAX_LEVELS).
     Recursive,
     /// A body that does not write.
@@ -392,6 +399,7 @@ impl WriteError {
         match self {
             Self::Nothing
             | Self::BadReference { .. }
+            | Self::ChildDensity { .. }
             | Self::Recursive
             | Self::Attribute { .. }
             | Self::Pmi { .. } => ErrorKind::Refused,
@@ -406,6 +414,7 @@ impl WriteError {
         match self {
             Self::Nothing => "step_write_nothing",
             Self::BadReference { .. } => "step_write_bad_reference",
+            Self::ChildDensity { .. } => "step_write_child_density",
             Self::Recursive => "step_write_recursive",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
@@ -473,6 +482,10 @@ impl fmt::Display for WriteError {
         match self {
             Self::Nothing => f.write_str("nothing to write"),
             Self::BadReference { part } => write!(f, "part {part} has a child that is not a part"),
+            Self::ChildDensity { part, child } => write!(
+                f,
+                "the material of child {child} of part {part}: its density is not a number above 0"
+            ),
             Self::Recursive => f.write_str("the part tree contains a part inside itself"),
             Self::Body { part, body, cause } => {
                 write!(f, "body {body} of part {part}: {cause}")
@@ -579,9 +592,11 @@ impl scx_brep::Located for WriteError {
             Self::Body { cause, .. } => cause.loci(),
             Self::Attribute { cause, .. } => cause.loci(),
             Self::Pmi { cause, .. } => cause.loci(),
-            Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Exchange(..) => {
-                Vec::new()
-            }
+            Self::Nothing
+            | Self::BadReference { .. }
+            | Self::ChildDensity { .. }
+            | Self::Recursive
+            | Self::Exchange(..) => Vec::new(),
         }
     }
 }

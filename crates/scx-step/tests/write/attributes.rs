@@ -748,3 +748,59 @@ fn the_attributes_of_the_nist_files_are_written_and_read_back() {
     }
     assert!(total > 500, "{total}");
 }
+
+/// A material on one occurrence is written on that occurrence and read back there; the part keeps
+/// its own, and a density that is none refuses the file.
+#[test]
+fn an_occurrence_keeps_its_own_material() {
+    let b = block([0.0; 3], [1.0; 3]);
+    let of = |name: &str, density| Material {
+        name: name.to_owned(),
+        density,
+    };
+    let (steel, brass) = (of("Steel", 7.85), of("Brass", 8.5));
+    let parts = |material| {
+        [
+            Part {
+                children: vec![
+                    Child::new(1, at([0.0; 3])),
+                    Child {
+                        material: Some(material),
+                        ..Child::new(1, at([5.0, 0.0, 0.0]))
+                    },
+                ],
+                ..Part::default()
+            },
+            Part {
+                name: "Pin",
+                bodies: vec![Body {
+                    material: Some(&steel),
+                    ..Body::new("Pin", &b)
+                }],
+                ..Part::default()
+            },
+        ]
+    };
+    let (_, ex) = file(&parts(&brass), 0);
+    let links = ids(&ex, "NEXT_ASSEMBLY_USAGE_OCCURRENCE");
+    let mut found = material::read(&ex);
+    found.sort_by(|a, b| a.target.cmp(&b.target));
+    let (names, densities): (Vec<_>, Vec<_>) =
+        found.iter().map(|m| (m.name.as_deref(), m.density)).unzip();
+    assert_eq!(names, [Some("Steel"), Some("Brass")]);
+    assert_eq!(densities, [Some(7.85), Some(8.5)]);
+    assert!(matches!(found[0].target, Target::Definition(_)));
+    assert_eq!(found[1].target, Target::Occurrence(links[1]));
+    assert_eq!(attributes_of(&ex), []);
+
+    for density in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let bad = of("Brass", density);
+        let parts = parts(&bad);
+        let e = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap_err();
+        assert_eq!(e, WriteError::ChildDensity { part: 0, child: 1 });
+        assert_eq!(
+            (e.kind(), e.name()),
+            (ErrorKind::Refused, "step_write_child_density")
+        );
+    }
+}

@@ -143,7 +143,7 @@ pub enum Reason {
     Note,
     /// It is a validation property.
     Validation,
-    /// It is a part's material.
+    /// It is the material of a part, of an occurrence or of some of its geometry.
     Material,
 }
 
@@ -277,7 +277,7 @@ fn property(e: &Instance) -> Option<&[Param]> {
 }
 
 /// Where else a property named `name` is read, if it is; one of a material only where
-/// [`crate::material`] reads it, on a part or its geometry.
+/// [`crate::material`] reads it, on a part, an occurrence or its geometry.
 fn elsewhere(name: &str, on: Option<&On>) -> Option<Reason> {
     // A longer name is none of these: many attributes may share one long name.
     if name.len() > MAX_KNOWN_NAME {
@@ -288,7 +288,7 @@ fn elsewhere(name: &str, on: Option<&On>) -> Option<Reason> {
         Some(Reason::Note)
     } else if name.ends_with("validation property") {
         Some(Reason::Validation)
-    } else if name == "material property" && matches!(on, Some(On::Part(_) | On::Shape { .. })) {
+    } else if name == "material property" && !matches!(on, None | Some(On::Pmi { .. })) {
         Some(Reason::Material)
     } else {
         None
