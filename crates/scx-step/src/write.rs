@@ -1060,11 +1060,11 @@ fn instances(
             let from = sheets_from.get(bi).copied().flatten();
             // A face is written once for each solid it bounds.
             let written = |face| {
-                let mut ids: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+                let mut ids: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
                 for &(_, id) in faces.into_iter().flatten().filter(|x| x.0 == face) {
                     let sheet = from.is_some_and(|from| id >= from);
                     if let Some(rep) = if sheet { sheet_rep } else { solid_rep } {
-                        ids.entry(rep).or_default().push(id);
+                        ids.entry(rep).or_default().insert(id);
                     }
                 }
                 ids

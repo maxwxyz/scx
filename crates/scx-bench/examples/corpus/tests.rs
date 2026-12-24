@@ -344,14 +344,12 @@ fn a_part_placed_twice_holds_its_volume_twice() {
             bodies: Vec::new(),
             children: vec![
                 Child {
-                    part: 0,
-                    placement: at(10.0),
                     name: "a",
+                    ..Child::new(0, at(10.0))
                 },
                 Child {
-                    part: 0,
-                    placement: at(20.0),
                     name: "b",
+                    ..Child::new(0, at(20.0))
                 },
             ],
             pmi: Pmi::default(),

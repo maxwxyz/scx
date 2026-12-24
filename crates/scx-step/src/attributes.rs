@@ -39,6 +39,7 @@ mod value;
 use target::Targets;
 pub use target::{Item, On};
 use value::{Held, Values, item_name};
+pub(crate) use value::{MAX_ELEMENTS, MAX_EXPONENT};
 pub use value::{Measure, Quantity, Unit, Value};
 
 /// The most bytes of a property's name that is compared with the names read elsewhere.

@@ -13,10 +13,10 @@ use super::Reason;
 
 /// The most elements a derived unit is read with. The measures here need three (a moment of
 /// inertia is a mass and a length); a unit of more is kept as written, under these.
-const MAX_ELEMENTS: usize = 8;
+pub(crate) const MAX_ELEMENTS: usize = 8;
 
 /// The largest exponent of a derived unit's element read, either way.
-const MAX_EXPONENT: i64 = 9;
+pub(crate) const MAX_EXPONENT: i64 = 9;
 
 /// The value of an attribute.
 #[derive(Clone, Debug, PartialEq)]

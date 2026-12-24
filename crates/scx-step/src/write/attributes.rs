@@ -8,9 +8,11 @@
 //! its members (section 5.2.2).
 //!
 //! Each part with attributes, or with occurrences or faces that have some, states their numbers
-//! in an `attribute validation property` ([`AttributeCounts`], section 8).
+//! in an `attribute validation property` ([`AttributeCounts`], section 8), and each group the
+//! number of its members.
 
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::FaceId;
 use scx_p21::exchange::{Instance, Param, Record};
@@ -19,7 +21,7 @@ use scx_p21::{P21Error, Writer};
 use super::error::AttributeCause;
 use super::validation::derived;
 use super::{Part, r, refs, s};
-use crate::attributes::{Measure, Quantity, Unit, Value};
+use crate::attributes::{self, MAX_ELEMENTS, MAX_EXPONENT, Measure, Quantity, Unit, Value};
 
 /// Whole numbers below this in size are written as reals, which hold them exactly and which a
 /// reader takes back as whole ([`Param::as_i64`]).
@@ -34,11 +36,13 @@ pub struct Attribute<'a> {
     /// property`, a name ending in `validation property`) is refused
     /// ([`AttributeCause::Reserved`]).
     pub name: &'a str,
-    /// What it says. A measure is in the unit its [`Unit`] says; a value in a unit of the
-    /// caller's own ([`Unit::Named`]) is written with that unit's name and no size.
+    /// What it says. A measure is in the unit its [`Unit`] says. One in a unit of the caller's own
+    /// ([`Unit::Named`]) is written with that unit's name and no size, except that a product of SI
+    /// units, named as [`crate::attributes`] names it (`kilogram metre^-3`), is written as those
+    /// units where its quantity is not one the kernel has a unit for.
     pub value: Value,
     /// The name of the group it is in; empty: none. The attributes of one element with the same
-    /// group name are one group.
+    /// group name are one group. A name refused for the attribute is refused here.
     pub group: &'a str,
 }
 
@@ -55,7 +59,10 @@ impl<'a> Attribute<'a> {
 
     /// Why it cannot be written, if it cannot.
     pub(super) fn fault(&self) -> Option<AttributeCause> {
-        if crate::attributes::is_reserved(self.name) {
+        if [self.name, self.group]
+            .into_iter()
+            .any(attributes::is_reserved)
+        {
             return Some(AttributeCause::Reserved);
         }
         let finite = match &self.value {
@@ -213,6 +220,79 @@ fn stated(quantity: &Quantity) -> Option<Stated<'_>> {
     })
 }
 
+/// The names of the SI prefixes in a file (ISO 10303-41 `si_prefix`).
+const PREFIXES: [&str; 16] = [
+    "EXA", "PETA", "TERA", "GIGA", "MEGA", "KILO", "HECTO", "DECA", "DECI", "CENTI", "MILLI",
+    "MICRO", "NANO", "PICO", "FEMTO", "ATTO",
+];
+
+/// The names of the SI units in a file (ISO 10303-41 `si_unit_name`), each with the entity type of
+/// its units, empty for a derived one.
+const SI_NAMES: [(&str, &str); 28] = [
+    ("METRE", "LENGTH_UNIT"),
+    ("GRAM", "MASS_UNIT"),
+    ("SECOND", "TIME_UNIT"),
+    ("AMPERE", "ELECTRIC_CURRENT_UNIT"),
+    ("KELVIN", "THERMODYNAMIC_TEMPERATURE_UNIT"),
+    ("MOLE", "AMOUNT_OF_SUBSTANCE_UNIT"),
+    ("CANDELA", "LUMINOUS_INTENSITY_UNIT"),
+    ("RADIAN", "PLANE_ANGLE_UNIT"),
+    ("STERADIAN", "SOLID_ANGLE_UNIT"),
+    ("HERTZ", ""),
+    ("NEWTON", ""),
+    ("PASCAL", ""),
+    ("JOULE", ""),
+    ("WATT", ""),
+    ("COULOMB", ""),
+    ("VOLT", ""),
+    ("FARAD", ""),
+    ("OHM", ""),
+    ("SIEMENS", ""),
+    ("WEBER", ""),
+    ("TESLA", ""),
+    ("HENRY", ""),
+    ("DEGREE_CELSIUS", ""),
+    ("LUMEN", ""),
+    ("LUX", ""),
+    ("BECQUEREL", ""),
+    ("GRAY", ""),
+    ("SIEVERT", ""),
+];
+
+/// An SI unit: the entity type of its units, its prefix and its name.
+type Si = (&'static str, Option<&'static str>, &'static str);
+
+/// The SI units of `name` with their exponents, as [`crate::attributes`] names a unit it has no
+/// size for (`kilogram metre^-3`, `newton`); `None` where one of its words is none.
+fn si_units(name: &str) -> Option<Vec<(Si, i32)>> {
+    let one = |word: &str| -> Option<(Si, i32)> {
+        let (unit, exponent) = match word.split_once('^') {
+            Some((unit, exponent)) => (unit, exponent.parse::<i32>().ok()?),
+            None => (word, 1),
+        };
+        // Not `Newton`, which would be read back as `newton`.
+        if unit.bytes().any(|b| b.is_ascii_uppercase()) || i64::from(exponent).abs() > MAX_EXPONENT
+        {
+            return None;
+        }
+        let unit = unit.to_ascii_uppercase();
+        let known = |name: &str| SI_NAMES.iter().find(|(n, _)| *n == name);
+        let plain = known(&unit).map(|(n, kind)| ((*kind, None, *n), exponent));
+        plain.or_else(|| {
+            PREFIXES.iter().find_map(|prefix| {
+                let (n, kind) = known(unit.strip_prefix(prefix)?)?;
+                Some(((*kind, Some(*prefix), *n), exponent))
+            })
+        })
+    };
+    // The one name of two words.
+    let name = name.replace("degree celsius", "degree_celsius");
+    if name.split(' ').count() > MAX_ELEMENTS {
+        return None;
+    }
+    name.split(' ').map(one).collect()
+}
+
 /// The attributes of the parts `order` that cannot be written, each with its part's index, its
 /// name and why. [`Attributes`] writes none of them.
 pub(super) fn faults<'a>(
@@ -281,8 +361,9 @@ impl Attributes {
         list: impl IntoIterator<Item = &'a Attribute<'a>>,
     ) -> Result<(), P21Error> {
         let (Element::Part(of) | Element::Occurrence(of) | Element::Face(of)) = element;
-        // The groups of this element: a group is of one element, as its members are.
-        let mut groups: Vec<(&str, u64)> = Vec::new();
+        // The groups of this element with their numbers of members: a group is of one element, as
+        // its members are.
+        let mut groups: BTreeMap<&str, (u64, usize)> = BTreeMap::new();
         for a in list.into_iter().filter(|a| a.fault().is_none()) {
             let general = w.add_distinct(Instance::simple(
                 "GENERAL_PROPERTY",
@@ -300,18 +381,22 @@ impl Attributes {
             if a.group.trim().is_empty() {
                 continue;
             }
-            let group = if let Some((_, id)) = groups.iter().find(|(name, _)| *name == a.group) {
-                *id
-            } else {
-                let id = self::property(w, a.group, of)?;
-                counts.groups += 1;
-                groups.push((a.group, id));
-                id
+            let (group, members) = match groups.entry(a.group) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(new) => {
+                    counts.groups += 1;
+                    new.insert((self::property(w, a.group, of)?, 0))
+                }
             };
+            *members += 1;
             w.add_distinct(Instance::simple(
                 "PROPERTY_DEFINITION_RELATIONSHIP",
-                vec![s("decomposition"), Param::Unset, r(group), r(property)],
+                vec![s("decomposition"), Param::Unset, r(*group), r(property)],
             ))?;
+        }
+        for (group, members) in groups.into_values() {
+            let item = count(w, "group user attributes", members)?;
+            self.represent(w, group, &[item])?;
         }
         Ok(())
     }
@@ -325,7 +410,7 @@ impl Attributes {
         part: usize,
         pds: u64,
         list: &[(FaceId, Attribute<'_>)],
-        written: impl Fn(FaceId) -> BTreeMap<u64, Vec<u64>>,
+        written: impl Fn(FaceId) -> BTreeMap<u64, BTreeSet<u64>>,
     ) -> Result<(), P21Error> {
         let mut of_faces: BTreeMap<FaceId, Vec<&Attribute<'_>>> = BTreeMap::new();
         for (face, a) in list.iter().filter(|(_, a)| a.fault().is_none()) {
@@ -341,6 +426,7 @@ impl Attributes {
                 vec![s(""), Param::Unset, r(pds), Param::Enum("F".into())],
             ))?;
             for (rep, ids) in entities {
+                let ids: Vec<u64> = ids.into_iter().collect();
                 // One item, or a set of them, typed as a select's (ISO 10303-21 §12.1.8).
                 let (kind, item) = match ids.as_slice() {
                     [one] => ("GEOMETRIC_ITEM_SPECIFIC_USAGE", r(*one)),
@@ -372,11 +458,8 @@ impl Attributes {
             };
             let property = property(w, "attribute validation property", of)?;
             let mut items = Vec::new();
-            for (name, count) in counts.named() {
-                items.push(w.add_distinct(Instance::simple(
-                    "INTEGER_REPRESENTATION_ITEM",
-                    vec![s(name), Param::Real(count as f64)],
-                ))?);
+            for (name, number) in counts.named() {
+                items.push(count(w, name, number)?);
             }
             self.represent(w, property, &items)?;
         }
@@ -429,23 +512,29 @@ impl Attributes {
 
     /// The unit of `m`, shared by the file's measures.
     fn unit(&self, w: &mut Writer, m: &Measure) -> Result<u64, P21Error> {
-        let si = |w: &mut Writer, kind: &str, name: &str| {
-            w.add(Instance::complex(vec![
-                Record::new(kind, vec![]),
-                Record::new("NAMED_UNIT", vec![Param::Derived]),
-                Record::new("SI_UNIT", vec![Param::Unset, Param::Enum(name.into())]),
-            ]))
-        };
         let name = match &m.unit {
             Unit::Millimetre => return Ok(self.mm),
             Unit::Radian => return Ok(self.rad),
             Unit::SquareMillimetre => return derived(w, "AREA_UNIT", 2.0),
             Unit::CubicMillimetre => return derived(w, "VOLUME_UNIT", 3.0),
-            Unit::Gram => return si(w, "MASS_UNIT", "GRAM"),
-            Unit::Second => return si(w, "TIME_UNIT", "SECOND"),
+            Unit::Gram => return si_unit(w, ("MASS_UNIT", None, "GRAM")),
+            Unit::Second => return si_unit(w, ("TIME_UNIT", None, "SECOND")),
             Unit::Named(name) => &**name,
             Unit::Missing => "",
         };
+        let sized = matches!(
+            m.quantity,
+            Quantity::Length
+                | Quantity::Angle
+                | Quantity::Area
+                | Quantity::Volume
+                | Quantity::Mass
+                | Quantity::Time
+        );
+        // A reader would size the unit of such a quantity, and not give it as named.
+        if let Some(units) = si_units(name).filter(|_| !sized) {
+            return si_product(w, &units);
+        }
         let stated = stated(&m.quantity);
         let dimension = stated.as_ref().map_or([0; 7], |k| k.dimension);
         let exponents = w.add(Instance::simple(
@@ -471,10 +560,47 @@ impl Attributes {
     }
 }
 
+/// An SI unit.
+fn si_unit(w: &mut Writer, (kind, prefix, name): Si) -> Result<u64, P21Error> {
+    let prefix = prefix.map_or(Param::Unset, |p| Param::Enum(p.into()));
+    let mut records = vec![
+        Record::new("NAMED_UNIT", vec![Param::Derived]),
+        Record::new("SI_UNIT", vec![prefix, Param::Enum(name.into())]),
+    ];
+    if !kind.is_empty() {
+        records.push(Record::new(kind, vec![]));
+    }
+    w.add(Instance::complex(records))
+}
+
+/// The product of SI units: the unit itself where it is one, else a `DERIVED_UNIT`.
+fn si_product(w: &mut Writer, units: &[(Si, i32)]) -> Result<u64, P21Error> {
+    if let [(unit, 1)] = units {
+        return si_unit(w, *unit);
+    }
+    let mut elements = Vec::new();
+    for (unit, exponent) in units {
+        let unit = si_unit(w, *unit)?;
+        elements.push(w.add(Instance::simple(
+            "DERIVED_UNIT_ELEMENT",
+            vec![r(unit), Param::Real(f64::from(*exponent))],
+        ))?);
+    }
+    w.add(Instance::simple("DERIVED_UNIT", vec![refs(&elements)]))
+}
+
 /// The `PROPERTY_DEFINITION` `name` of `#of`.
 fn property(w: &mut Writer, name: &str, of: u64) -> Result<u64, P21Error> {
     w.add_distinct(Instance::simple(
         "PROPERTY_DEFINITION",
         vec![s(name), Param::Unset, r(of)],
+    ))
+}
+
+/// The item that states the number of what `name` says, a real as whole numbers are (section 7.2).
+fn count(w: &mut Writer, name: &str, number: usize) -> Result<u64, P21Error> {
+    w.add_distinct(Instance::simple(
+        "INTEGER_REPRESENTATION_ITEM",
+        vec![s(name), Param::Real(number as f64)],
     ))
 }
