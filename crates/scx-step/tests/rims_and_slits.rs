@@ -359,9 +359,21 @@ fn walled(
     w.solid(&faces)
 }
 
+/// The surface `parent` mirrored in the plane y = 0.
+fn mirrored(w: &mut W, parent: u64) -> u64 {
+    let axes = [X, neg(Y), Z].map(|d| w.xyz("DIRECTION", d));
+    let o = w.xyz("CARTESIAN_POINT", O);
+    let [x, y, z] = axes;
+    let op = w.add(format!(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',#{x},#{y},#{o},1.,#{z})"
+    ));
+    w.add(format!("SURFACE_REPLICA('',#{parent},#{op})"))
+}
+
 /// A wall between two rims that nowhere meet is the band between them, whichever way the file
 /// winds each rim (the pin's #36157; #26380 for a cone): the right way round, both about +z and
-/// both about -z.
+/// both about -z. A mirrored replica's own normal points in, and it runs along its axis the other
+/// way.
 ///
 /// The barrel's profile is the parabola through the control points (3, 0), (4, 1), (3, 2), so
 /// r = 3 + 2s with s = t(1 - t) and z = 2t: 2π(9 + 12/6 + 4/30) = 334π/15. The zone of the ball of
@@ -426,6 +438,28 @@ fn a_wall_between_two_rims_is_the_band_however_they_wind() {
             "a ball's zone",
             Box::new(move |w| w.surface("SPHERICAL_SURFACE", frame, ",5.")),
             true,
+            [4.0, 4.0],
+            middle,
+            132.0 * PI,
+        ),
+        (
+            "a mirrored cylinder",
+            Box::new(move |w| {
+                let wall = w.surface("CYLINDRICAL_SURFACE", frame, ",3.");
+                mirrored(w, wall)
+            }),
+            false,
+            [3.0, 3.0],
+            low,
+            18.0 * PI,
+        ),
+        (
+            "a mirrored ball's zone",
+            Box::new(move |w| {
+                let wall = w.surface("SPHERICAL_SURFACE", frame, ",5.");
+                mirrored(w, wall)
+            }),
+            false,
             [4.0, 4.0],
             middle,
             132.0 * PI,

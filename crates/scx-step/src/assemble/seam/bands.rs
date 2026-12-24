@@ -22,9 +22,9 @@ use scx_num::units::Length;
 use scx_surface::{Pole, Surface};
 
 use super::super::walls::heights;
-use super::super::{Assembler, EdgeIn, FaceIn, reversed};
+use super::super::{Assembler, EdgeIn, FaceIn, Result, reversed};
 use super::{Lifted, Work, co};
-use crate::import::Note;
+use crate::import::{BuildError, Note};
 
 /// Most pairs of edges [`Assembler::rims_apart`] looks at (the pin's `MAX_APART_PAIRS`).
 const MAX_APART_PAIRS: usize = 10_000;
@@ -260,48 +260,54 @@ impl Assembler<'_> {
     /// so nothing else is meant; on a torus, closed across too, there are two and nothing is
     /// turned. With a [`Note::RimTurned`]; `false`, with nothing changed, otherwise.
     ///
-    /// On a cylinder, a cone or a sphere the rims are ordered by their heights along the axis,
-    /// each edge's whole curve widened by the allowance. On a revolution or a spline surface they
+    /// On a cylinder, a cone or a sphere the rims are ordered by their heights along the axis the
+    /// way `v` runs, against the frame's z on a reversed one, each edge's whole curve widened by
+    /// the allowance. On a revolution or a spline surface they
     /// are ordered by [`Self::across_range`], which may read an edge at samples: there no edge of
     /// one rim may come within twice the allowance of the other rim, proved on the curves
     /// ([`Self::rims_apart`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::rims_apart`].
     pub(super) fn turn_band_rim(
         &mut self,
         fi: usize,
         lifted: &[Lifted],
         winding: &[usize],
         work: &mut Work<'_>,
-    ) -> bool {
+    ) -> Result<bool> {
         let (Some(f), &[a, b]) = (self.faces.get(fi), winding) else {
-            return false;
+            return Ok(false);
         };
         let (Some(la), Some(lb)) = (lifted.get(a), lifted.get(b)) else {
-            return false;
+            return Ok(false);
         };
         // Once round one direction, the same way. Left of a loop running `+u` is `+v`; left of
         // one running `+v` is `-u`.
         let (across, side) = match (la.turns, lb.turns) {
             ([ta, 0], [tb, 0]) if ta == tb && ta.abs() == 1 => (1, ta),
             ([0, ta], [0, tb]) if ta == tb && ta.abs() == 1 => (0, -ta),
-            _ => return false,
+            _ => return Ok(false),
         };
         let domain = f.surface.domain();
         let closes = [domain.u.period(), domain.v.period()];
         if closes.get(across).copied().flatten().is_some() {
-            return false;
+            return Ok(false);
         }
+        // `v` runs along the frame's z times the sense.
         let axis = match &f.surface {
-            Surface::Cylinder(c) => Some(c.frame()),
-            Surface::Cone(c) => Some(c.frame()),
-            Surface::Sphere(s) => Some(s.frame()),
+            Surface::Cylinder(c) => Some((c.frame(), c.sense())),
+            Surface::Cone(c) => Some((c.frame(), c.sense())),
+            Surface::Sphere(s) => Some((s.frame(), s.sense())),
             _ => None,
         };
         let reach = self.allowance();
         let range = |li: usize| -> Option<[f64; 2]> {
-            let Some(frame) = axis else {
+            let Some((frame, sense)) = axis else {
                 return self.across_range(lifted.get(li)?, across, None);
             };
-            let (o, n) = (frame.origin(), *frame.z());
+            let (o, n) = (frame.origin(), *frame.z() * sense.sign());
             let mut range = [f64::INFINITY, f64::NEG_INFINITY];
             for &(e, _) in f.loops.get(li)? {
                 let edge = self.edge_in(e)?;
@@ -311,52 +317,63 @@ impl Assembler<'_> {
             range.iter().all(|h| h.is_finite()).then_some(range)
         };
         let (Some(ra), Some(rb)) = (range(a), range(b)) else {
-            return false;
+            return Ok(false);
         };
         let (lower, upper) = if ra[1] < rb[0] {
             (a, b)
         } else if rb[1] < ra[0] {
             (b, a)
         } else {
-            return false;
+            return Ok(false);
         };
-        if axis.is_none() && !self.rims_apart(fi, [a, b], work) {
-            return false;
+        if axis.is_none() && !self.rims_apart(fi, [a, b], work)? {
+            return Ok(false);
         }
         // Lifted about the natural normal: the band is on the inner side of each rim.
         let turn = if side > 0 { upper } else { lower };
         let entity = f.entity;
         let Some(l) = self.faces.get_mut(fi).and_then(|f| f.loops.get_mut(turn)) else {
-            return false;
+            return Ok(false);
         };
         *l = reversed(l);
         self.notes.push(Note::RimTurned { face: entity });
-        true
+        Ok(true)
     }
 
     /// Whether every edge of one of the two loops `ab` of face `fi` is proved to keep twice the
     /// allowance from every edge of the other ([`Curve::proved_apart`](scx_curve::Curve::proved_apart),
     /// on enclosing hulls); `false` too for more than [`MAX_APART_PAIRS`] pairs.
-    fn rims_apart(&self, fi: usize, ab: [usize; 2], work: &mut Work<'_>) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] where the budget does not reach for the pairs, and
+    /// [`BuildError::Cancelled`] where the stop is set: neither says anything of the rims.
+    fn rims_apart(&self, fi: usize, ab: [usize; 2], work: &mut Work<'_>) -> Result<bool> {
         let edges = |li: usize| -> Option<Vec<&EdgeIn>> {
             let l = self.faces.get(fi)?.loops.get(li)?;
             l.iter().map(|&(e, _)| self.edge_in(e)).collect()
         };
         let [Some(a), Some(b)] = ab.map(edges) else {
-            return false;
+            return Ok(false);
         };
         let pairs = a.len().saturating_mul(b.len());
-        if pairs > MAX_APART_PAIRS || work.charge(pairs).is_err() {
-            return false;
+        if pairs > MAX_APART_PAIRS {
+            return Ok(false);
         }
+        work.charge(pairs)?;
         let gap = Length::from_mm(2.0 * self.allowance());
-        a.iter().all(|p| {
-            b.iter().all(|q| {
-                p.curve
+        for p in &a {
+            for q in &b {
+                let apart = p
+                    .curve
                     .proved_apart(p.interval, &q.curve, q.interval, gap, work.stop)
-                    .is_ok_and(|apart| apart)
-            })
-        })
+                    .map_err(|_| BuildError::Cancelled)?;
+                if !apart {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// The range of lifted loop `l` across its surface's winding (coordinate `across`, of
@@ -425,10 +442,11 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
-    use scx_surface::{Cone, Cylinder, Surface, Torus};
+    use scx_surface::{Cone, Cylinder, Sphere, Surface, Torus};
 
     use super::super::super::{Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec};
-    use crate::import::Note;
+    use super::super::Work;
+    use crate::import::{BuildError, Note};
     use crate::{ShellRole, SolidOrSheet, Uncertainty};
 
     const X: Vec3 = Vec3::new(1.0, 0.0, 0.0);
@@ -654,6 +672,89 @@ mod tests {
         assert_eq!(asm.notes, [Note::RimTurned { face: 7 }]);
         assert_eq!(asm.faces.len(), 1);
         assert_eq!(asm.faces.first().map(|f| f.loops.len()), Some(1));
+    }
+
+    /// The rim turned is the one with the face beyond it whichever way the surface's `v` runs: a
+    /// cylinder, a cone and a ball about +z and about -z, the natural normal outward and, on a
+    /// reversed one (a mirror's image), inward. The band lies between z = -3 and z = 3, so its
+    /// upper rim runs against +z about an outward normal, and its lower rim with it.
+    #[test]
+    fn the_rim_with_the_face_beyond_it_is_turned_on_a_reversed_surface_too() {
+        let mm = Length::from_mm;
+        for axis in [1.0, -1.0] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let frame = Frame::from_axes(Point3::new(0.0, 0.0, 0.0), X, Z * axis).unwrap();
+                // The cone's radius grows along +z.
+                let half = FRAC_PI_4 * axis * sense.sign();
+                for (what, wall, radii) in [
+                    (
+                        "cylinder",
+                        Surface::Cylinder(Cylinder::new(frame, mm(4.0), sense).unwrap()),
+                        [4.0, 4.0],
+                    ),
+                    (
+                        "cone",
+                        Surface::Cone(Cone::new(frame, mm(5.0), half, sense).unwrap()),
+                        [2.0, 8.0],
+                    ),
+                    (
+                        "ball",
+                        Surface::Sphere(Sphere::new(frame, mm(5.0), sense).unwrap()),
+                        [4.0, 4.0],
+                    ),
+                ] {
+                    for up in [true, false] {
+                        let what = format!("{what} about {axis} z, {sense:?}, rims {up}");
+                        let doc = Document::default();
+                        let mut asm = assembler(&doc);
+                        let rims = vec![
+                            ring(&mut asm, 10, -3.0, radii[0], up),
+                            ring(&mut asm, 20, 3.0, radii[1], up),
+                        ];
+                        face(&mut asm, wall.clone(), rims);
+                        asm.seams(&mut Budget::unlimited(), &Stop::new())
+                            .unwrap_or_else(|e| panic!("{what}: {e}"));
+                        assert_eq!(asm.notes, [Note::RimTurned { face: 7 }], "{what}");
+                        let [f] = asm.faces.as_slice() else {
+                            panic!("{what}: {} faces", asm.faces.len())
+                        };
+                        let runs = |key: u64| {
+                            let along = f.loops.iter().flatten().find_map(|&(e, s)| {
+                                (asm.edge_in(e)?.entity == key).then_some(s == Sense::Forward)
+                            });
+                            along.unwrap()
+                        };
+                        let outward = sense == Sense::Forward;
+                        assert_eq!([runs(10), runs(20)], [outward, !outward], "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A budget too small for the pairs of edges, or a stop, says nothing of the rims: it is the
+    /// error it is, not two rims that meet.
+    #[test]
+    fn a_budget_that_ends_among_the_rims_is_an_error() {
+        let doc = Document::default();
+        let mut asm = assembler(&doc);
+        let rims = vec![
+            ring(&mut asm, 10, 0.0, 3.0, true),
+            ring(&mut asm, 20, 2.0, 3.0, true),
+        ];
+        face(&mut asm, cylinder(3.0), rims);
+        let apart = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let budget = &mut budget;
+            asm.rims_apart(0, [0, 1], &mut Work { budget, stop })
+        };
+        assert!(matches!(apart(1, &Stop::new()), Ok(true)));
+        let short = apart(0, &Stop::new());
+        assert!(matches!(short, Err(BuildError::Exhausted(_))), "{short:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = apart(1, &stop);
+        assert!(matches!(stopped, Err(BuildError::Cancelled)), "{stopped:?}");
     }
 
     /// Two rims winding alike bound the one band between them, and the one with the face beyond

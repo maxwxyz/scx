@@ -1526,7 +1526,7 @@ impl Assembler<'_> {
             return self.seam_face(fi, work);
         }
         // A band with a rim the writer gave backwards: that rim turned.
-        if self.turn_band_rim(fi, &lifted, &winding, work) {
+        if self.turn_band_rim(fi, &lifted, &winding, work)? {
             return self.seam_face(fi, work);
         }
         let mut wound = false;
