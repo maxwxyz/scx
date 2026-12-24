@@ -320,14 +320,50 @@ fn a_cut_at_the_deepest_nesting_and_the_last_part_is_taken() {
     }
 }
 
-/// The references of the whole text count, those of the header and of a section's own
-/// parameters as those of its instances.
+/// The references of all that was read count: those of the header, of the ANCHOR section and
+/// of a DATA section's own parameters as those of its instances. In a string, a binary, a
+/// resource or a comment there are none.
 #[test]
 fn references_outside_the_instances_count() {
-    let text = "ISO-10303-21;HEADER;ODD_HEADER_RECORD(#7,(#1,T(#8)));ENDSEC;\
-                DATA('a',(#7,#9));#1=PADDED_RECORD(#7);#2=B(";
+    let counts = |text: &str| {
+        let early = cut(text).unwrap().exchange.ends_early.unwrap();
+        (early.references, early.records)
+    };
+    let header = "HEADER;ODD_HEADER_RECORD(#7,(#1,T(#8)));ENDSEC;";
+    let data = "DATA('a',(#7,#9));#1=PADDED_RECORD(#7);#2=B(";
+    assert_eq!(counts(&format!("ISO-10303-21;{header}{data}")), (5, 3));
+    let anchor = "ANCHOR;<root>=#99;<b>=(#1,#99,(#7)){t:#98};<it>='it''s #1000';\
+                  <x>=<y.stp#1001>;/*/ #1002 */<z>=\"0#1003\";<c>=#PI;<v>=@1004;ENDSEC;";
+    assert_eq!(counts(&format!("ISO-10303-21;{anchor}{data}")), (7, 4));
+    assert_eq!(
+        counts("ISO-10303-21;ANCHOR;<root>=#99;ENDSEC;DATA;#1=PADDED_RECORD();"),
+        (1, 1)
+    );
+}
+
+/// An ANCHOR section is passed over once, however many digits, signs and openings it holds.
+#[test]
+fn a_long_anchor_section_is_read_in_one_pass() {
+    let long = 1_000_000;
+    for filler in ["7", "#", "/", "#/*/", "''"] {
+        let anchor = filler.repeat(long / filler.len());
+        // What a filler opens ends here; then one reference.
+        let text = format!(
+            "ISO-10303-21;ANCHOR;<root>={anchor} */;<b>=#99;ENDSEC;DATA;#1=PADDED_RECORD();"
+        );
+        let early = cut(&text).unwrap().exchange.ends_early.unwrap();
+        assert_eq!((early.references, early.records), (1, 1), "{filler}");
+    }
+}
+
+/// A name the REFERENCE section gives stands for an instance of another file: what refers to it
+/// refers to nothing that is missing here.
+#[test]
+fn a_reference_to_another_file_is_not_missing() {
+    let text = "ISO-10303-21;ANCHOR;<root>=#9;ENDSEC;REFERENCE;#9=<x.stp#77>;/* #5 */ENDSEC;\
+                DATA;#1=PADDED_RECORD(#9,#5,#77);";
     let early = cut(text).unwrap().exchange.ends_early.unwrap();
-    assert_eq!((early.references, early.records), (5, 3));
+    assert_eq!((early.references, early.records), (2, 2));
 }
 
 /// Where the records or parameters read are as many as the limits allow, the end is still the

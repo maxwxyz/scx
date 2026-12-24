@@ -37,7 +37,8 @@
 // constant limits and `Option<&dyn Progress>`. A file without its end is read as far as its
 // records are whole where the caller asks (`ParseOptions`, `parse_as`, `number_of`,
 // `Lexer::fail_at_end`, `Lexer::missing_end`, `Lexer::at_end`, `Lexer::may_end`,
-// `Lexer::is_cut_short`, `Lexer::whole_so_far`, `missing`); the pin refuses it, as `parse` does.
+// `Lexer::is_cut_short`, `Lexer::whole_so_far`, `missing`, `names`); the pin refuses it, as
+// `parse` does.
 //! Reading an exchange structure (ISO 10303-21:2016 §5 to §11).
 //!
 //! Input is hostile: the text's size, the instance, record and parameter counts, the
@@ -320,16 +321,24 @@ struct Lexer<'a> {
     ended: Option<usize>,
 }
 
-/// How many references of `ex` (its instances, its header records, its sections' parameters)
-/// name an instance it does not have, and how many different instances those are.
+/// How many references of `ex` name an instance neither it nor its REFERENCE section has, and
+/// how many different instances those are. All that was read is looked at: the header, the
+/// ANCHOR section, the DATA sections' parameters and instances. A SIGNATURE section holds no
+/// references, and none is read before the end keyword.
 fn missing(ex: &Exchange) -> (usize, usize) {
     let mut have = HashSet::with_hasher(FixedState);
     have.extend(ex.instances().map(|(id, _)| id));
+    // A name of the REFERENCE section stands for an instance of another file.
+    have.extend(ex.reference.iter().flat_map(|r| names(r)));
     let mut references = 0_usize;
     let mut gone = HashSet::with_hasher(FixedState);
-    // The parser nests no deeper than `MAX_DEPTH`; a list of the values still to look at needs
-    // no recursion at all.
-    let mut open: Vec<&Param> = Vec::new();
+    let mut refer = |id: u64| {
+        if !have.contains(&id) {
+            references += 1;
+            gone.insert(id);
+        }
+    };
+    ex.anchor.iter().flat_map(|a| names(a)).for_each(&mut refer);
     let header = ex.header.records.iter().flat_map(|r| &r.params);
     let sections = ex
         .sections
@@ -340,14 +349,14 @@ fn missing(ex: &Exchange) -> (usize, usize) {
         .instances()
         .flat_map(|(_, e)| e.records())
         .flat_map(|r| &r.params);
+    // The parser nests no deeper than `MAX_DEPTH`; a list of the values still to look at needs
+    // no recursion at all.
+    let mut open: Vec<&Param> = Vec::new();
     for param in header.chain(sections).chain(instances) {
         open.push(param);
         while let Some(p) = open.pop() {
             match p {
-                Param::Ref(id) if !have.contains(id) => {
-                    references += 1;
-                    gone.insert(*id);
-                }
+                Param::Ref(id) => refer(*id),
                 Param::List(items) => open.extend(items),
                 Param::Typed { value, .. } => open.push(value),
                 _ => {}
@@ -355,6 +364,37 @@ fn missing(ex: &Exchange) -> (usize, usize) {
         }
     }
     (references, gone.len())
+}
+
+/// The instance names (`#12`) in the text of an ANCHOR or REFERENCE section, but for what
+/// [`Lexer::raw_section`] passes over: strings, binaries, resources (`<...>`) and comments.
+fn names(section: &str) -> impl Iterator<Item = u64> {
+    /// What of `s` stands after the first `end`.
+    fn after<'s>(s: &'s [u8], end: &[u8]) -> &'s [u8] {
+        let at = s.windows(end.len()).position(|w| w == end);
+        at.and_then(|at| s.get(at + end.len()..)).unwrap_or(&[])
+    }
+    let mut rest = section.as_bytes();
+    core::iter::from_fn(move || {
+        while let Some((&c, left)) = rest.split_first() {
+            rest = match (c, left) {
+                (b'\'' | b'"', _) => after(left, &[c]),
+                (b'<', _) => after(left, b">"),
+                (b'/', [b'*', comment @ ..]) => after(comment, b"*/"),
+                (b'#', _) => {
+                    let digits = left.iter().take_while(|c| c.is_ascii_digit()).count();
+                    let (name, left) = left.split_at_checked(digits).unwrap_or((left, &[]));
+                    rest = left;
+                    if let Some(id) = id_of(name) {
+                        return Some(id);
+                    }
+                    continue;
+                }
+                _ => left,
+            };
+        }
+        None
+    })
 }
 
 /// An instance name's digits as an id.
