@@ -47,4 +47,4 @@ On `141cee0c`, based on `main` at `3e3dc89396`:
 - `cargo test -p scx-iges -p scx-cadir -p scx-cadir-model`: 95 passed, 0 failed.
 - By hand, with a script that is not part of this PR: the 169 entity names the writer can use are in the published EXPRESS schemas of all four editions with the same attributes in the same order. Each instance of the plate and the assembly file has the number of parameters its entity has there.
 
-Not run: the tests of the other crates that use `scx-step` (`scx-rig`, `scx-bench`, `scx-difftest`); the last two build without warnings under Clippy.
+Not run: the tests of `scx-rig` and `scx-difftest`, which use `scx-step` too (both pass Clippy), and `scx-bench`, which was not built.
