@@ -270,6 +270,10 @@ const DIMENSION_RECORDS: [&str; 7] = [
     "SHAPE_ASPECT_RELATIONSHIP",
 ];
 
+/// A zone projected out of the part (RP 4.1 §6.9.2.2), and its kind that starts off the part.
+const PROJECTED: &str = "PROJECTED_ZONE_DEFINITION";
+const PROJECTED_WITH_OFFSET: &str = "PROJECTED_ZONE_DEFINITION_WITH_OFFSET";
+
 /// The members of a set attribute: a list's, or the one value some files write without the list
 /// (RP 4.1's own examples do).
 pub(super) fn members(p: Option<&Param>) -> &[Param] {
@@ -580,13 +584,16 @@ impl Reader<'_> {
                 }
                 for r in d.records() {
                     match r.name.as_str() {
-                        "PROJECTED_ZONE_DEFINITION" | "PROJECTED_ZONE_DEFINITION_WITH_OFFSET" => {
-                            let own = if d.is_complex() { 1 } else { 3 };
-                            lost.push(Loss::ProjectedZone {
-                                definition,
-                                length_mm: self.length(r.params.get(own)),
-                            });
-                            if r.name.ends_with("_OFFSET") {
+                        PROJECTED | PROJECTED_WITH_OFFSET => {
+                            // A complex instance has the length in the first of the two.
+                            if r.name == PROJECTED || !d.has(PROJECTED) {
+                                let length = if d.is_complex() { 1 } else { 3 };
+                                lost.push(Loss::ProjectedZone {
+                                    definition,
+                                    length_mm: self.length(r.params.get(length)),
+                                });
+                            }
+                            if r.name == PROJECTED_WITH_OFFSET {
                                 lost.push(Loss::Entity(r.name.clone()));
                             }
                         }

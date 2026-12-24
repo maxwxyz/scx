@@ -777,3 +777,32 @@ fn many_records_on_what_a_drawing_shares_have_each_loss() {
         .collect();
     assert_eq!(got.partial, want);
 }
+
+/// A projected zone with an offset is one projected zone, with its length, and one entry for the
+/// offset, whether the definition is a complex instance (each record with its own attributes) or
+/// a simple one.
+#[test]
+fn a_projected_zone_with_an_offset_is_one_projected_zone() {
+    let want = [
+        lost(
+            43,
+            Loss::ProjectedZone {
+                definition: 60,
+                length_mm: Some(25.0),
+            },
+        ),
+        lost(
+            43,
+            Loss::Entity("PROJECTED_ZONE_DEFINITION_WITH_OFFSET".into()),
+        ),
+    ];
+    for more in [
+        "#60=(PROJECTED_ZONE_DEFINITION(#22,#6)PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#7)\
+TOLERANCE_ZONE_DEFINITION(#45,()));",
+        "#60=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#22,#6,#7);",
+    ] {
+        let got = changed("", "", more);
+        assert_eq!(got.skipped, vec![], "{more}");
+        assert_eq!(got.partial, want, "{more}");
+    }
+}
