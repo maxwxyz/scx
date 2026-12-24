@@ -522,29 +522,32 @@ fn defines(e: &Instance) -> bool {
 }
 
 /// The supplemental geometry each plain `SHAPE_ASPECT` stands for (Figure 10): the one item its
-/// usages name in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION`. An aspect of several is `None`: it is
-/// a feature, and giving each attribute on it the whole list would let a small file ask for a
-/// large result.
+/// usages name in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION`, alone or as a set of one. An aspect of
+/// several is `None`: it is a feature, and giving each attribute on it the whole list would let a
+/// small file ask for a large result.
 fn supplemental(ex: &Exchange) -> BTreeMap<u64, Option<u64>> {
     let mut out: BTreeMap<u64, Option<u64>> = BTreeMap::new();
     let is = |id: u64, name: &str| ex.get(id).is_some_and(|e| e.name() == name);
     for (_, e) in ex.in_id_order().iter() {
-        if e.name() != "GEOMETRIC_ITEM_SPECIFIC_USAGE" {
+        if !matches!(
+            e.name(),
+            "GEOMETRIC_ITEM_SPECIFIC_USAGE" | "ITEM_IDENTIFIED_REPRESENTATION_USAGE"
+        ) {
             continue;
         }
         let at = |k: usize| e.params().get(k).and_then(Param::as_ref_id);
-        let (Some(aspect), Some(rep), Some(item)) = (at(2), at(3), at(4)) else {
+        let (Some(aspect), Some(rep), Some(named)) = (at(2), at(3), e.params().get(4)) else {
             continue;
         };
-        if is(aspect, "SHAPE_ASPECT")
-            && is(rep, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION")
-            && ex.get(item).is_some()
-        {
-            out.entry(aspect)
-                .and_modify(|one| *one = one.filter(|x| *x == item))
-                .or_insert(Some(item));
+        if is(aspect, "SHAPE_ASPECT") && is(rep, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION") {
+            for (_, item) in items(named).0 {
+                out.entry(aspect)
+                    .and_modify(|one| *one = one.filter(|x| *x == item))
+                    .or_insert(Some(item));
+            }
         }
     }
+    out.retain(|_, one| one.is_none_or(|item| ex.get(item).is_some()));
     out
 }
 

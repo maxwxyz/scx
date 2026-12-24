@@ -268,6 +268,38 @@ fn a_whole_body_of_any_kind_read_is_geometry() {
     }
 }
 
+/// An aspect names its geometry by a usage of one item or by one of a set: one item is that
+/// geometry, however it is named, and several are a feature.
+#[test]
+fn supplemental_geometry_is_found_by_either_usage() {
+    let one = FileTarget::Geometry {
+        item: 44,
+        aspect: Some(40),
+    };
+    let set = |items: &str| {
+        format!(
+            "ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#40,#43,SET_REPRESENTATION_ITEM(({items})))"
+        )
+    };
+    let single = "GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#43,#44)".to_owned();
+    for (usages, is) in [
+        (vec![single.clone()], one),
+        (vec![set("#44")], one),
+        (vec![set("#44,#44"), single.clone()], one),
+        (vec![set("#44,#91")], FileTarget::Aspect(40)),
+        (vec![single, set("#91")], FileTarget::Aspect(40)),
+        // A missing item is still a second one.
+        (vec![set("#44,#777")], FileTarget::Aspect(40)),
+    ] {
+        let mut data = PART.to_owned();
+        for (k, u) in usages.iter().enumerate() {
+            data += &format!("#{}={u};", 200 + k);
+        }
+        data += &format!("#100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#40)));");
+        assert_eq!(read(&exchange(&data)).identifiers[0].on, [is], "{usages:?}");
+    }
+}
+
 #[test]
 fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
     let ex = exchange(&format!(
