@@ -1,0 +1,38 @@
+// Written for solidcorex. Apache-2.0.
+//! solidcorex: files in Siemens' JT data format, version 10, read and written on the standard
+//! library alone.
+//!
+//! The JT Data Format, its data structures and operators and the *JT Data Format Reference*
+//! are Copyright 2026 Siemens. This crate uses the list of data structures and operators
+//! under the reference's licence terms (its page ii), which ask for this notice. JT is a
+//! trademark of Siemens. The crate is written from the reference's description (version 10.6,
+//! revision D), not from the program listings in its annexes, and holds none of its text.
+//! It interprets a JT file into scx's own types and writes files of JT content alone.
+//!
+//! - [`File`] opens a file: its header and its contents, every offset and size checked
+//!   against the bytes there are.
+//! - [`File::segment`] gives one segment's data with its compression removed.
+//! - [`Bytes`] reads values in the file's byte order.
+//!
+//! Input is hostile: nothing is allocated from a count read out of the file before the count is
+//! checked against the bytes left, and the counts, the depth and the unpacked size are capped by
+//! [`Limits`]. A refusal is a [`JtError`], never a panic. Section numbers (§) are the
+//! reference's.
+//!
+//! Modules, bottom to top: `guid`, `error`, `limits`, `bytes`, `packed`, `file`, `element`.
+
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
+pub mod bytes;
+pub mod element;
+pub mod error;
+pub mod file;
+pub mod guid;
+pub mod limits;
+pub mod packed;
+
+pub use bytes::{ByteOrder, Bytes};
+pub use error::{Finding, JtError, Limit, Refusal, Unsupported};
+pub use file::{Entry, File, Segment, SegmentKind, Version};
+pub use guid::Guid;
+pub use limits::Limits;

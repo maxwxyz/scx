@@ -637,6 +637,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-jt"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+]
+
+[[package]]
 name = "scx-local"
 version = "0.1.0"
 dependencies = [

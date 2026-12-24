@@ -44,6 +44,8 @@ scx-sheetmetal
 scx-fates
 scx-import-sc
 scx-cadir
+# JT files (Siemens' JT data format 10): scene graph, meshes and exact shapes as data.
+scx-jt
 # Feature families (07 "Feature crates", research 89): each on core crates only.
 scx-prismatic
 scx-gears
