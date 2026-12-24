@@ -622,7 +622,7 @@ pub fn write(
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Written, WriteError> {
-    write_with(parts, root, opts, pmi::first, cx)
+    write_with(parts, root, opts, &pmi::first, cx)
 }
 
 /// [`write`], with `first` saying which edition a PMI record needs.
@@ -631,7 +631,7 @@ fn write_with(
     parts: &[Part<'_>],
     root: usize,
     opts: &WriteOptions,
-    first: pmi::First,
+    first: pmi::First<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Written, WriteError> {
     if root >= parts.len() {

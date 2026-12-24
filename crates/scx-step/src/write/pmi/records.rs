@@ -19,7 +19,7 @@ use crate::pmi::counts::{self, Count};
 use crate::pmi::{Datum, Dimension, On, Pmi, Record, Standard, Target, Tolerance};
 
 /// The first edition of AP242 that holds a record of a part's PMI, `None` where none does.
-pub(crate) type First = fn(&Pmi<On>, Record) -> Option<Ap242Edition>;
+pub(crate) type First<'a> = &'a dyn Fn(&Pmi<On>, Record) -> Option<Ap242Edition>;
 
 /// Edition 1 holds every record there is: a kind or a value a later one brought is told apart
 /// here. A composite tolerance is one record, so it needs what the latest of its frames does.
@@ -29,7 +29,7 @@ pub(crate) const fn first(_: &Pmi<On>, _: Record) -> Option<Ap242Edition> {
 }
 
 /// Reports each record of the PMI `pmi` of the part `part` with the edition it needs.
-pub(crate) fn needs(part: usize, pmi: &Pmi<On>, first: First, needs: &mut Needs) {
+pub(crate) fn needs(part: usize, pmi: &Pmi<On>, first: First<'_>, needs: &mut Needs) {
     let datums = (0..pmi.datums.len()).map(Record::Datum);
     let dimensions = (0..pmi.dimensions.len()).map(Record::Dimension);
     let targets = (0..pmi.targets.len()).map(Record::Target);
@@ -116,7 +116,7 @@ impl Lost<'_> {
 
 /// The records of `pmi` that a file in the edition `taken` holds, `first` saying which each
 /// needs, without those that rest on one it does not hold.
-pub(crate) fn held<'p>(pmi: &'p Pmi<On>, first: First, taken: &Taken) -> Held<'p> {
+pub(crate) fn held<'p>(pmi: &'p Pmi<On>, first: First<'_>, taken: &Taken) -> Held<'p> {
     let own = |record| match first(pmi, record) {
         first if taken.holds(first) => Ok(()),
         first => Err(PmiCause::Edition { first }),

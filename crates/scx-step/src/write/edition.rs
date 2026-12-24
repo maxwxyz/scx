@@ -20,10 +20,10 @@
 //!
 //! **What edition 1 holds.** Every entity the writer has a form for, with the same attributes in
 //! the same order as in editions 2, 3 and 4 (docs/research/100-step-pmi.md, "The editions of
-//! AP242"). One of their values is wider than edition 1's long form: the validation property of a
-//! tolerance or a size (`PROPERTY_DEFINITION.definition` takes a `characterized_item` from
-//! edition 2 on). NIST's edition 1 files have these properties, so they are written in edition 1
-//! as they were, and ask for no other.
+//! AP242"). One value is wider than its long form allows: the validation property of a tolerance
+//! or a size is a `PROPERTY_DEFINITION` on that record, and `definition` takes one only from
+//! edition 2 on (`characterized_item`). These properties are written in edition 1 as they always
+//! were and ask for no other; one of NIST's six edition 1 files (CTC 04) has them too.
 
 use scx_p21::protocol::Ap242Edition;
 

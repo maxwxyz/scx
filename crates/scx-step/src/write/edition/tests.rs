@@ -11,7 +11,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 
-use super::super::pmi::First;
+use super::super::pmi::{First, first as real};
 use super::super::{Body, Omitted, Part, PmiCause, WriteError, WriteOptions, Written, write_with};
 use super::{Element, Need};
 use crate::pmi::{
@@ -131,7 +131,7 @@ fn pmi(b: &Brep) -> Pmi<On> {
 fn written(
     parts: &[Part<'_>],
     opts: &WriteOptions,
-    first: First,
+    first: First<'_>,
 ) -> Result<Written, Box<WriteError>> {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
     let mut scratch = Scratch::default();
@@ -139,7 +139,7 @@ fn written(
     write_with(parts, 0, opts, first, &mut cx).map_err(Box::new)
 }
 
-fn part<'a>(b: &'a Brep, pmi: Pmi<On>) -> [Part<'a>; 1] {
+fn part(b: &Brep, pmi: Pmi<On>) -> [Part<'_>; 1] {
     [Part {
         name: "Block",
         bodies: vec![Body::new("Block", b)],
@@ -152,15 +152,16 @@ fn named(edition: Ap242Edition) -> WriteOptions {
     WriteOptions::default().in_edition(edition)
 }
 
-const fn all_first(_: &Pmi<On>, _: Record) -> Option<Ap242Edition> {
-    Some(Ap242Edition::First)
-}
-
 const fn need(record: Record, first: Ap242Edition) -> Need {
     Need {
         element: Element::Pmi { part: 0, record },
         first,
     }
+}
+
+fn keep<T: Clone>(list: &[T], gone: impl Fn(usize) -> bool) -> Vec<T> {
+    let kept = list.iter().enumerate().filter(|(k, _)| !gone(*k));
+    kept.map(|(_, x)| x.clone()).collect()
 }
 
 /// `pmi` without the records `omitted` names, taken out by hand.
@@ -170,10 +171,6 @@ fn without(pmi: &Pmi<On>, omitted: &[(usize, Omitted)]) -> Pmi<On> {
             .iter()
             .any(|(_, o)| matches!(o, Omitted::Pmi { record, .. } if *record == r))
     };
-    fn keep<T: Clone>(list: &[T], gone: impl Fn(usize) -> bool) -> Vec<T> {
-        let kept = list.iter().enumerate().filter(|(k, _)| !gone(*k));
-        kept.map(|(_, x)| x.clone()).collect()
-    }
     Pmi {
         standard: pmi.standard,
         datums: keep(&pmi.datums, |k| gone(Record::Datum(k))),
@@ -190,15 +187,15 @@ fn the_lowest_edition_that_holds_everything_is_taken() {
     let b = block();
     let parts = part(&b, pmi(&b));
     let default = WriteOptions::default();
-    let w = written(&parts, &default, all_first).unwrap();
+    let w = written(&parts, &default, &real).unwrap();
     assert_eq!((w.edition, w.needing), (Ap242Edition::First, vec![]));
 
-    let first: First = |_, record| match record {
+    let first = |_: &Pmi<On>, record| match record {
         Record::Datum(1) => Some(Third),
         Record::Tolerance(1) => Some(Second),
         _ => Some(Ap242Edition::First),
     };
-    let w = written(&parts, &default, first).unwrap();
+    let w = written(&parts, &default, &first).unwrap();
     assert_eq!(w.edition, Third);
     assert_eq!(w.omitted, []);
     assert_eq!(
@@ -209,10 +206,10 @@ fn the_lowest_edition_that_holds_everything_is_taken() {
         ]
     );
     // The bytes of a file of that edition whose records ask for nothing.
-    let same = written(&parts, &named(Third), all_first).unwrap();
+    let same = written(&parts, &named(Third), &real).unwrap();
     assert_eq!(same.needing, []);
     let (file, same) = (w.into_parts().0, same.into_parts().0);
-    assert!(file.text == same.text);
+    assert_eq!(file.text, same.text);
     let read = of_exchange(&file.exchange).protocol;
     assert_eq!(read, Protocol::Ap242(Some(Third)));
 }
@@ -224,12 +221,12 @@ fn the_lowest_edition_that_holds_everything_is_taken() {
 fn a_record_no_edition_holds_refuses_the_file_unless_one_is_named() {
     let b = block();
     let parts = part(&b, pmi(&b));
-    let first: First = |_, record| match record {
+    let first = |_: &Pmi<On>, record| match record {
         Record::Dimension(0) | Record::Tolerance(1) => None,
         Record::Datum(0) => Some(Fourth),
         _ => Some(Ap242Edition::First),
     };
-    let error = written(&parts, &WriteOptions::default(), first).unwrap_err();
+    let error = written(&parts, &WriteOptions::default(), &first).unwrap_err();
     let element = |record| Element::Pmi { part: 0, record };
     let elements = vec![element(Record::Dimension(0)), element(Record::Tolerance(1))];
     assert_eq!(*error, WriteError::NoEdition { elements });
@@ -239,7 +236,7 @@ fn a_record_no_edition_holds_refuses_the_file_unless_one_is_named() {
         "no edition of AP242 holds 2 of the records to write"
     );
 
-    let w = written(&parts, &named(Fourth), first).unwrap();
+    let w = written(&parts, &named(Fourth), &first).unwrap();
     let cause = PmiCause::Edition { first: None };
     assert_eq!(cause.to_string(), "no edition of AP242 holds it");
     let left = |record| {
@@ -266,10 +263,9 @@ fn a_named_edition_leaves_out_what_it_does_not_hold_and_what_rests_on_it() {
     let reduced = || PmiCause::DatumTargetLeftOut {
         letters: "A".into(),
     };
-    let cases: [(Record, First, Vec<(Record, PmiCause)>); 6] = [
+    let cases = [
         (
             Record::Datum(0),
-            |_, r| Some(if r == Record::Datum(0) { Third } else { Second }),
             vec![
                 (Record::Target(0), lost("A")),
                 (Record::Target(1), lost("A")),
@@ -279,66 +275,32 @@ fn a_named_edition_leaves_out_what_it_does_not_hold_and_what_rests_on_it() {
         ),
         (
             Record::Datum(1),
-            |_, r| Some(if r == Record::Datum(1) { Third } else { Second }),
             vec![
                 (Record::Tolerance(0), lost("B")),
                 (Record::Tolerance(3), lost("B")),
             ],
         ),
-        (
-            Record::Dimension(0),
-            |_, r| {
-                Some(if r == Record::Dimension(0) {
-                    Third
-                } else {
-                    Second
-                })
-            },
-            vec![],
-        ),
+        (Record::Dimension(0), vec![]),
         (
             Record::Dimension(1),
-            |_, r| {
-                Some(if r == Record::Dimension(1) {
-                    Third
-                } else {
-                    Second
-                })
-            },
             vec![(Record::Tolerance(2), lost("C"))],
         ),
         (
             Record::Target(1),
-            |_, r| {
-                Some(if r == Record::Target(1) {
-                    Third
-                } else {
-                    Second
-                })
-            },
             vec![
                 (Record::Tolerance(0), reduced()),
                 (Record::Tolerance(2), reduced()),
             ],
         ),
-        (
-            Record::Tolerance(0),
-            |_, r| {
-                Some(if r == Record::Tolerance(0) {
-                    Third
-                } else {
-                    Second
-                })
-            },
-            vec![],
-        ),
+        (Record::Tolerance(0), vec![]),
     ];
     let own = PmiCause::Edition { first: Some(Third) };
     assert_eq!(own.name(), "step_pmi_edition");
     assert_eq!(own.to_string(), "it needs edition 3 of AP242");
-    for (record, first, resting) in cases {
+    for (record, resting) in cases {
+        let first = |_: &Pmi<On>, r| Some(if r == record { Third } else { Second });
         let parts = part(&b, whole.clone());
-        let w = written(&parts, &named(Second), first).unwrap();
+        let w = written(&parts, &named(Second), &first).unwrap();
         assert_eq!(w.edition, Second);
         let mut left = vec![(record, own.clone())];
         left.extend(resting);
@@ -362,20 +324,20 @@ fn a_named_edition_leaves_out_what_it_does_not_hold_and_what_rests_on_it() {
             n.first == Second && left.iter().all(|l| l.0 != r)
         }));
         let by_hand = part(&b, without(&whole, &w.omitted));
-        let by_hand = written(&by_hand, &named(Second), all_first).unwrap();
+        let by_hand = written(&by_hand, &named(Second), &real).unwrap();
         assert_eq!(by_hand.omitted, []);
-        assert!(w.into_parts().0.text == by_hand.into_parts().0.text);
+        assert_eq!(w.into_parts().0.text, by_hand.into_parts().0.text);
 
         for (opts, edition) in [
             (named(Third), Third),
             (named(Fourth), Fourth),
             (WriteOptions::default(), Third),
         ] {
-            let w = written(&parts, &opts, first).unwrap();
+            let w = written(&parts, &opts, &first).unwrap();
             assert_eq!((w.edition, w.needing.len()), (edition, all));
             assert_eq!(w.omitted, []);
-            let plain = written(&parts, &named(edition), all_first).unwrap();
-            assert!(w.into_parts().0.text == plain.into_parts().0.text);
+            let plain = written(&parts, &named(edition), &real).unwrap();
+            assert_eq!(w.into_parts().0.text, plain.into_parts().0.text);
         }
     }
 }
@@ -410,14 +372,14 @@ fn a_part_left_with_no_record_is_the_bare_part() {
         ..Pmi::default()
     };
     let parts = part(&ball, on_seam);
-    let first: First = |_, _| Some(Third);
-    let w = written(&parts, &named(Second), first).unwrap();
+    let first = |_: &Pmi<On>, _| Some(Third);
+    let w = written(&parts, &named(Second), &first).unwrap();
     assert_eq!((w.omitted.len(), w.needing.len()), (1, 0));
     assert!(w.edges[0][0].is_empty());
-    let bare = written(&part(&ball, Pmi::default()), &named(Second), all_first).unwrap();
-    assert!(w.into_parts().0.text == bare.into_parts().0.text);
+    let bare = written(&part(&ball, Pmi::default()), &named(Second), &real).unwrap();
+    assert_eq!(w.into_parts().0.text, bare.into_parts().0.text);
     // In edition 3 it is written, with the seam it is on.
-    let w = written(&parts, &named(Third), first).unwrap();
+    let w = written(&parts, &named(Third), &first).unwrap();
     assert_eq!((w.omitted.len(), w.needing.len()), (0, 1));
     assert_eq!(w.edges[0][0].len(), 1);
 }
@@ -428,7 +390,7 @@ fn a_part_outside_the_tree_needs_no_edition() {
     let b = block();
     let [with] = part(&b, pmi(&b));
     let [bare] = part(&b, Pmi::default());
-    let w = written(&[bare, with], &WriteOptions::default(), |_, _| None).unwrap();
+    let w = written(&[bare, with], &WriteOptions::default(), &|_, _| None).unwrap();
     assert_eq!((w.edition, w.needing), (Ap242Edition::First, vec![]));
     assert_eq!(w.omitted, []);
 }
