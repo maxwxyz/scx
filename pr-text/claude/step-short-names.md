@@ -2,7 +2,7 @@ scx-p21: read every short entity name of ISO's list, and write none
 
 Closes https://github.com/tangency-labs/scx/issues/292 (together with its base, `claude/step-unknown-length-unit`).
 
-Branch `claude/step-short-names`, head `c0446f8cf22291e322560a65e5975f961adbb1d9`, stacked on `claude/step-unknown-length-unit` at `a037f9c98fecb00d3ef4d19548c8c79a51957f06`. That branch has to land first; it is based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`.
+Branch `claude/step-short-names`, head `9e8346749a93e63ef34b5660c6b388e6d1a2eebd`, stacked on `claude/step-unknown-length-unit` at `bf7376609f481f222ae1811b16d3c151392a467c`. The head is a merge of that branch's follow-up commit; `crates/scx-p21` and `crates/scx-step` are the same as at `c0446f8c`. That branch has to land first; it is based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`.
 
 ## The fault
 
@@ -33,7 +33,7 @@ ISO 10303-21 §12.2.11 lets a file write any entity by its short name. `crates/s
 
 The fault first: with the 36 names (`a037f9c9`), all 4 tests in the new `crates/scx-step/tests/short_names.rs` fail (`WrongType` with `ABSR` found, `NoBodies`).
 
-The issue's table as tests, all passed at `32dfda24`. `c0446f8c` only adds an assertion to `short_names.rs`, that no long name is left in the renamed files, and has not been run again yet.
+The issue's table as tests, all passed at `c0446f8c`:
 
 | Case | Result |
 | --- | --- |
@@ -44,8 +44,8 @@ The issue's table as tests, all passed at `32dfda24`. `c0446f8c` only adds an as
 | Length unit with an invented record name (`unreadable_units.rs`, base branch) | refused, `NoUnits` |
 
 - `the_table_is_isos_list` (ignored by default, needs a copy of the list) passed against the downloaded file.
-- `cargo test -p scx-p21`: all passed, run just before `32dfda24` was committed; a comment in `text.rs` is the only later change in that crate.
+- At `c0446f8c`: all test programs of `scx-p21` and `scx-step` except the two below: 48 programs, 964 passed, 0 failed, 8 ignored (all marked so in the repository). No expected value was changed.
 - At `c0446f8c`: `cargo xtask lint` passed (format, Clippy, layers, headers and source lints; without a pin checkout, so the header records were not compared), and `cargo clippy --workspace --all-targets -- -D warnings` is clean.
-- At `c0446f8c`: `cargo test -p scx-difftest --test diff t_p21`, 8 passed; the pin's 9 STEP fixtures agree with 0 mismatches. `SCX_P21_CORPUS` was not set.
+- At `9e834674`: `cargo test -p scx-difftest --test diff t_p21`, 9 passed; the pin's 9 STEP fixtures agree with 0 mismatches. `SCX_P21_CORPUS` was not set.
 
-Not finished when this text was written: all tests of `scx-p21` and `scx-step` at `c0446f8c`. Not run: the tests of the other crates.
+Not finished when this text was written: `coil_groove_tip_chamfer` and `coil_groove_tip_feet` at `c0446f8c`, and `cargo xtask lint` at `9e834674`. Not run: the tests of the other crates.
