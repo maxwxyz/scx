@@ -19,9 +19,14 @@
 //! gives the text unchanged, and says when following it would leave the folder of the file that
 //! names it ([`Location::Marked`]): what to open is the caller's decision.
 //!
+//! The files the caller did read are joined into one assembly by [`join`](join::join), and
+//! [`write_files`](crate::write::write_files) writes an assembly this way.
+//!
 //! A document that states it is physical (a printout) is no file and is not listed. The
 //! REFERENCE section of a Part 21 edition 3 file, which names single entities of other files,
 //! is not read here.
+
+pub mod join;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -141,7 +146,7 @@ impl ExternalFile {
         let why = if name.trim().is_empty() {
             Some(Mark::Unnamed)
         } else {
-            [text.as_str(), folder, name].into_iter().find_map(mark)
+            [name, folder, text.as_str()].into_iter().find_map(mark)
         };
         match why {
             Some(why) => Location::Marked { text, why },

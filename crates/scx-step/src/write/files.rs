@@ -1,0 +1,295 @@
+// Written for solidcorex (issue #430).
+//! An assembly as several files: a structure file with the products and their placements, and a
+//! file for each part that has bodies. The structure file names the others as the CAx-IF
+//! recommended practices for external references (3.1, sections 5.2, 6.1 and 6.4) say;
+//! [`crate::external`] reads the names back and [`crate::external::join`] joins the files.
+//!
+//! The files are returned as text. Nothing here writes to a disk.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::op::Cx;
+use scx_p21::exchange::{Instance, Param};
+use scx_p21::{P21Error, Writer};
+
+use super::{Part, WriteError, WriteOptions, Written, product_name, r, reached, refs, s, write};
+use crate::external::{ExternalFile, Location};
+
+/// The practices followed, as their section 3 asks a file to say.
+pub(super) const PRACTICE: &str =
+    "CAx-IF Rec.Pracs.---External (Element) References---3.1---2014-01-20";
+
+/// The names of the files [`write_files`] gives. Each is a path below the folder the structure
+/// file is in, its steps separated by `/`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileNames {
+    /// The structure file's.
+    pub structure: String,
+    /// The file of each part, by its index in the list of parts. A part without bodies has no
+    /// file, and its name is not used.
+    pub parts: Vec<String>,
+}
+
+impl FileNames {
+    /// Names after the parts': letters, digits, `-`, `_`, `.` and spaces are kept, everything
+    /// else is `_`, and a name another file has (upper and lower case alike) is numbered. The
+    /// extension is `.stp`.
+    #[must_use]
+    pub fn of_parts(structure: &str, parts: &[Part<'_>]) -> Self {
+        let mut taken = BTreeSet::from([structure.to_lowercase()]);
+        // The next number of each name, so that many parts of one name are not counted anew.
+        let mut next: BTreeMap<String, usize> = BTreeMap::new();
+        let parts = parts
+            .iter()
+            .map(|p| {
+                let stem = stem(&product_name(p));
+                let n = next.entry(stem.to_lowercase()).or_insert(1);
+                loop {
+                    let name = if *n == 1 {
+                        format!("{stem}.stp")
+                    } else {
+                        format!("{stem}-{n}.stp")
+                    };
+                    *n += 1;
+                    if taken.insert(name.to_lowercase()) {
+                        return name;
+                    }
+                }
+            })
+            .collect();
+        Self {
+            structure: structure.to_owned(),
+            parts,
+        }
+    }
+}
+
+/// The most characters of a part's name its file's name keeps.
+const STEM: usize = 100;
+
+/// `name` as the start of a file's name that every common file system takes.
+fn stem(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .take(STEM)
+        .map(|c| match c {
+            '-' | '_' | '.' | ' ' => c,
+            c if c.is_alphanumeric() => c,
+            _ => '_',
+        })
+        .collect();
+    let kept = kept.trim_matches([' ', '.']);
+    // Windows takes these for devices, whatever follows the first dot.
+    let device = kept.split('.').next().unwrap_or_default().trim();
+    let device = ["con", "prn", "aux", "nul"]
+        .iter()
+        .any(|d| device.eq_ignore_ascii_case(d))
+        || device.len() == 4
+            && device.get(..3).is_some_and(|d| {
+                d.eq_ignore_ascii_case("com") || d.eq_ignore_ascii_case("lpt")
+            });
+    if kept.is_empty() || device {
+        format!("_{kept}")
+    } else {
+        kept.to_owned()
+    }
+}
+
+/// The file of one part.
+#[derive(Clone, Debug)]
+pub struct PartFile {
+    /// The part's index in the list of parts.
+    pub part: usize,
+    /// The file's name.
+    pub name: String,
+    /// The file: the part alone, in its own frame, as [`write`] writes it. The part is index 0
+    /// of its lists.
+    pub written: Written,
+}
+
+/// An assembly written as several files.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Files {
+    /// The structure file: every part and every placement, and no body.
+    pub structure: Written,
+    /// The files it names, one per part with bodies the root reaches, in the parts' order.
+    pub parts: Vec<PartFile>,
+}
+
+/// Writes the part tree under `root` as a structure file and one file per part with bodies,
+/// named by `names`. What a part has on its bodies (names, colours, layers, materials, PMI,
+/// validation properties) is in its own file, and `opts` holds for every file; the
+/// `FILE_NAME` record's name is each file's own.
+///
+/// # Errors
+///
+/// As [`write`], a body's or a PMI record's fault naming the part in `parts`; and
+/// [`WriteError::FileName`]. Nothing is given unless every file writes.
+pub fn write_files(
+    parts: &[Part<'_>],
+    root: usize,
+    names: &FileNames,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Files, WriteError> {
+    if root >= parts.len() {
+        return Err(WriteError::Nothing);
+    }
+    let reach = reached(parts, root)?;
+    let mut taken = BTreeSet::new();
+    let mut plain = |name: &str| {
+        let (folder, file) = split(name);
+        let at = ExternalFile {
+            document: 0,
+            name: file.to_owned(),
+            folder: folder.to_owned(),
+            kind: String::new(),
+            format: String::new(),
+            defines_shape: true,
+        };
+        matches!(at.location(), Location::Below(_)) && taken.insert(name.to_lowercase())
+    };
+    if !plain(&names.structure) {
+        return Err(WriteError::FileName { part: None });
+    }
+    let mut external: BTreeMap<usize, &str> = BTreeMap::new();
+    for (pi, p) in parts.iter().enumerate() {
+        let faces = p.bodies.iter().any(|b| b.body.faces().len() > 0);
+        if !faces || reach.get(pi) != Some(&true) {
+            continue;
+        }
+        let name = names.parts.get(pi).map_or("", String::as_str);
+        if !plain(name) {
+            return Err(WriteError::FileName { part: Some(pi) });
+        }
+        external.insert(pi, name);
+    }
+    if external.is_empty() {
+        return Err(WriteError::Nothing);
+    }
+    let mut files = Vec::with_capacity(external.len());
+    for (&pi, &name) in &external {
+        let Some(p) = parts.get(pi) else { continue };
+        let alone = Part {
+            children: Vec::new(),
+            ..p.clone()
+        };
+        let mut own = opts.clone().named(name);
+        own.face_names.retain(|n| n.part == pi);
+        for n in &mut own.face_names {
+            n.part = 0;
+        }
+        let written = write(&[alone], 0, &own, cx).map_err(|e| of_part(e, pi))?;
+        files.push(PartFile {
+            part: pi,
+            name: name.to_owned(),
+            written,
+        });
+    }
+    let bare: Vec<Part<'_>> = parts
+        .iter()
+        .map(|p| Part {
+            name: p.name,
+            part_number: p.part_number,
+            revision: p.revision,
+            children: p.children.clone(),
+            ..Part::default()
+        })
+        .collect();
+    let mut own = opts.clone().named(&names.structure);
+    own.face_names.clear();
+    Ok(Files {
+        structure: super::write_naming(&bare, root, &external, &own, cx)?,
+        parts: files,
+    })
+}
+
+/// The fault `e` of a part written alone, as part `pi`'s.
+fn of_part(e: WriteError, pi: usize) -> WriteError {
+    match e {
+        WriteError::Body { body, cause, .. } => WriteError::Body {
+            part: pi,
+            body,
+            cause,
+        },
+        WriteError::Pmi { record, cause, .. } => WriteError::Pmi {
+            part: pi,
+            record,
+            cause,
+        },
+        e => e,
+    }
+}
+
+/// The folder of `path`, with its last separator, and the rest.
+fn split(path: &str) -> (&str, &str) {
+    path.rfind(['/', '\\'])
+        .and_then(|at| path.split_at_checked(at + 1))
+        .unwrap_or(("", path))
+}
+
+/// States that the definition `d`, whose shape is `shape`, is defined by the file `path`.
+pub(super) fn reference(
+    w: &mut Writer,
+    path: &str,
+    d: u64,
+    shape: u64,
+    ctx: u64,
+) -> Result<(), P21Error> {
+    let (folder, name) = split(path);
+    let mut add = |name: &str, p: Vec<Param>| w.add_distinct(Instance::simple(name, p));
+    let kind = add("DOCUMENT_TYPE", vec![s("geometry")])?;
+    // The id repeats the name for readers that look only there (section 5.2.3.1).
+    let file = add(
+        "DOCUMENT_FILE",
+        vec![s(name), s(""), Param::Unset, r(kind), s(""), Param::Unset],
+    )?;
+    add(
+        "DOCUMENT_REPRESENTATION_TYPE",
+        vec![s("digital"), r(file)],
+    )?;
+    let given = add(
+        "APPLIED_DOCUMENT_REFERENCE",
+        vec![r(file), s(""), refs(&[d])],
+    )?;
+    let role = add("OBJECT_ROLE", vec![s("mandatory"), Param::Unset])?;
+    add("ROLE_ASSOCIATION", vec![r(role), r(given)])?;
+    let role = add(
+        "IDENTIFICATION_ROLE",
+        vec![s("external document id and location"), Param::Unset],
+    )?;
+    let source = add(
+        "EXTERNAL_SOURCE",
+        vec![Param::typed("IDENTIFIER", s(folder))],
+    )?;
+    add(
+        "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT",
+        vec![s(name), r(role), r(source), refs(&[file])],
+    )?;
+    let property = add(
+        "PROPERTY_DEFINITION",
+        vec![s("external definition"), Param::Unset, r(file)],
+    )?;
+    add(
+        "PROPERTY_DEFINITION_REPRESENTATION",
+        vec![r(property), r(shape)],
+    )?;
+    let property = add(
+        "PROPERTY_DEFINITION",
+        vec![s("document property"), Param::Unset, r(file)],
+    )?;
+    let format = add(
+        "DESCRIPTIVE_REPRESENTATION_ITEM",
+        vec![s("data format"), s("STEP AP242")],
+    )?;
+    let format = add(
+        "REPRESENTATION",
+        vec![s("document format"), refs(&[format]), r(ctx)],
+    )?;
+    add(
+        "PROPERTY_DEFINITION_REPRESENTATION",
+        vec![r(property), r(format)],
+    )?;
+    Ok(())
+}

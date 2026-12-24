@@ -15,6 +15,8 @@
 //!   [`scx_mass`] gives them within the accuracy asked ([`WriteOptions::validation`]).
 //! - **Parts and assemblies.** A [`Part`] has bodies and placed children; the root part's
 //!   tree is written as products, next-assembly-usage occurrences and placements.
+//! - **One file per part** ([`write_files`]): the same tree as a structure file, which holds the
+//!   products and placements and names a file for each part with bodies, and those files.
 //! - **Colours and layers.** A [`Body`]'s colour styles its solids and surface model, its
 //!   faces' own colours style their faces (`STYLED_ITEM`s gathered in one
 //!   `MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION`), and bodies on one layer name,
@@ -32,6 +34,7 @@
 //! for is a typed [`WriteError`].
 
 mod error;
+mod files;
 pub mod geometry;
 mod pmi;
 mod provenance;
@@ -54,6 +57,7 @@ use scx_p21::{P21Error, Writer};
 use crate::pmi::{On, Pmi};
 
 pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
+pub use files::{FileNames, Files, PartFile, write_files};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
@@ -579,10 +583,21 @@ fn loosest(b: &Brep) -> f64 {
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
 /// (a procedural surface, a shell of wires), or an instance the exchange structure refuses.
-#[allow(clippy::too_many_lines)]
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Written, WriteError> {
+    write_naming(parts, root, &BTreeMap::new(), opts, cx)
+}
+
+/// [`write`], with the parts of `external` defined by the files it names ([`files`]).
+#[allow(clippy::too_many_lines)]
+fn write_naming(
+    parts: &[Part<'_>],
+    root: usize,
+    external: &BTreeMap<usize, &str>,
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Written, WriteError> {
@@ -598,6 +613,7 @@ pub fn write(
         .filter_map(|&i| parts.get(i))
         .flat_map(|p| &p.bodies)
         .any(|b| b.body.faces().len() > 0)
+        && external.is_empty()
     {
         return Err(WriteError::Nothing);
     }
@@ -731,6 +747,9 @@ pub fn write(
             "SHAPE_DEFINITION_REPRESENTATION",
             vec![r(pds), r(srep)],
         ))?;
+        if let Some(file) = external.get(&pi) {
+            files::reference(&mut w, file, d, srep, ctx)?;
+        }
         for slot in [(&mut pd, d), (&mut shape_rep, srep), (&mut pds_of, pds)] {
             if let Some(x) = slot.0.get_mut(pi) {
                 *x = slot.1;
@@ -1043,6 +1062,9 @@ pub fn write(
     // A body not certified says so in the file, after the caller's own lines (research 105
     // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
     let mut lines = opts.description.clone();
+    if !external.is_empty() {
+        lines.push(files::PRACTICE.to_owned());
+    }
     lines.extend(out.provenance.lines());
     let description = FileDescription {
         description: lines,
