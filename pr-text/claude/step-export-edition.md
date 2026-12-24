@@ -46,5 +46,8 @@ On `141cee0c`, based on `main` at `3e3dc89396`:
 - All 42 test programs of `scx-step` (library and `tests/`): 839 tests passed, 0 failed, 11 ignored (all marked so on `main`). The crate has no doctests.
 - `cargo test -p scx-iges -p scx-cadir -p scx-cadir-model`: 95 passed, 0 failed.
 - By hand, with a script that is not part of this PR: the 169 entity names the writer can use are in the published EXPRESS schemas of all four editions with the same attributes in the same order. Each instance of the plate and the assembly file has the number of parameters its entity has there.
+- `cargo test -p scx-rig`: 100 passed, 0 failed.
 
-Not run: the tests of `scx-rig` and `scx-difftest`, which use `scx-step` too (both pass Clippy), and `scx-bench`, which was not built.
+`main` has moved to `b5333a66` since. Those commits do not touch `scx-step` or `scx-p21`, and the branch merges without conflict; the tests were not repeated on the merge.
+
+Not run: the tests of `scx-difftest`, which uses `scx-step` too (it passes Clippy), and `scx-bench`, which was not built.
