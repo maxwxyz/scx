@@ -197,13 +197,13 @@ impl Reading<'_> {
     }
 
     /// The `EDGE_CURVE`'s two `VERTEX_POINT`s as the file writes them.
-    fn file_ends(&self, edge: u64) -> Option<[u64; 2]> {
+    pub(super) fn file_ends(&self, edge: u64) -> Option<[u64; 2]> {
         let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
         Some([p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?])
     }
 
     /// The `EDGE_CURVE`'s two `VERTEX_POINT`s, each as the joins have it.
-    fn ends_of(&self, edge: u64) -> Option<[u64; 2]> {
+    pub(super) fn ends_of(&self, edge: u64) -> Option<[u64; 2]> {
         self.file_ends(edge).map(|v| v.map(|x| self.joins.find(x)))
     }
 
@@ -282,8 +282,13 @@ impl Reading<'_> {
     /// at the zone: collapsed by the joins, or a zero-length line between two vertices at one
     /// point), their vertices made one leaving each pair between the same two vertices; or a
     /// loop of short edges alone (a dot), its vertices within the zone of each other; and
-    /// where that leaves every other loop with an edge and no other edge running from a
-    /// vertex to itself. The pin's `Assembly::sliver`, at the zone.
+    /// where that leaves no other edge running from a vertex to itself. The pin's
+    /// `Assembly::sliver`, at the zone.
+    ///
+    /// The pin also keeps a sliver whose short edges are all another loop has. Here a short edge
+    /// is no edge whether the face goes or not, so such a loop bounds nothing either way: its
+    /// face is a sliver itself, or the build refuses it ([`Reading::face`]). Asking for it only
+    /// made slivers hold each other back, by the order the file lists them in.
     fn sliver(
         &mut self,
         faces: &[FileFace],
@@ -304,8 +309,9 @@ impl Reading<'_> {
         let mut long = Vec::new();
         for &(e, forward) in es {
             let [a, z] = self.ends_of(e)?;
-            let is_short =
-                self.joins.collapsed.contains(&e) || (a == z && self.zero_length(e, budget, stop));
+            let is_short = self.joins.collapsed.contains(&e)
+                || self.joins.no_length.contains(&e)
+                || (a == z && self.zero_length(e, budget, stop));
             if is_short {
                 short.push(e);
             } else {
@@ -404,8 +410,7 @@ impl Reading<'_> {
         if matched.is_empty() && short.iter().any(|e| uses.get(e) != Some(&2)) {
             return None;
         }
-        // No other edge is made to run from a vertex to itself, and no other loop is left
-        // without an edge.
+        // No other edge is made to run from a vertex to itself.
         let short_set: BTreeSet<u64> = short.iter().copied().collect();
         for &e in uses.keys() {
             if short_set.contains(&e) || self.joins.collapsed.contains(&e) {
@@ -413,17 +418,6 @@ impl Reading<'_> {
             }
             let [a, z] = self.ends_of(e)?;
             if a != z && class(a) == class(z) {
-                return None;
-            }
-        }
-        for (gi, g) in faces.iter().enumerate() {
-            if gi == k {
-                continue;
-            }
-            if g.loops.iter().any(|l| {
-                l.iter()
-                    .all(|(e, _)| short_set.contains(e) || self.joins.collapsed.contains(e))
-            }) {
                 return None;
             }
         }
