@@ -339,9 +339,9 @@ pub struct Written {
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
-    /// What of a part is not in the file, and why, by the part: its PMI records left out, in
-    /// the order the rest are written (datums, dimensions, datum targets, tolerances), then its
-    /// validation properties not stated.
+    /// What is not in the file, each with the index of its part and why. A part's PMI records
+    /// come first, in the order the writer comes to them (datums, dimensions, datum targets,
+    /// tolerances), then its validation properties.
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -362,7 +362,7 @@ impl Written {
     }
 }
 
-/// What of a part is not written, and why.
+/// What of a part is not in the file, and why.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Omitted {
