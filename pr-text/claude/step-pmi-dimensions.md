@@ -67,6 +67,8 @@ At 563eaece, with the NIST files present:
 - `cargo test -p scx-pmi-model -p scx-step`, run in parts (library, every test program, documentation): 886 passed, 0 failed, 11 ignored. This includes `coil_groove_tip_chamfer` and `coil_groove_tip_feet`.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
+At fc2ab21a, which adds one test and changes no code: the `write` test program (107 passed, 0 failed), Clippy for both crates, format and `lint-static`, all clean. The test is `a_part_in_inches_and_one_in_millimetres_each_keep_their_unit_and_decimals` in `crates/scx-step/tests/write/dimensions.rs`: one file with a part in inches and one in millimetres, each with a value and two deviations. It checks the numbers, units and formats in the file itself, on the imported bodies, and once more after those are written again. It fails if the writer drops the unit.
+
 At f8662300, since which the writer has not changed: three files (a part with every kind of record, the same with validation properties, and one plain dimension) written by main at 3e3dc893 and by this branch are identical byte for byte.
 
 Six tests that #444 added take as their example of a loss something the records hold since #423. They now use one the records do not hold, and check the same thing.
