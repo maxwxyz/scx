@@ -7,7 +7,9 @@ use scx_brep::{Entity, FaceId};
 use scx_mass::MassError;
 use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
+use scx_p21::protocol::Ap242Edition;
 
+use super::attributes::AttributePlace;
 use super::mesh::MeshCause;
 use crate::pmi::{Item, On, Record};
 
@@ -145,13 +147,16 @@ pub enum PmiCause {
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
     /// A datum target whose area or length is past the largest number, so that its validation
-    /// property (RP 4.1 §10.1.2) has no form. Only where such records are left out
-    /// ([`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut)): refused, it is the
-    /// exchange structure's error ([`WriteError::Exchange`]).
+    /// property (RP 4.1 §10.1.2) has no form. Not where no such properties are written.
     TargetExtent,
-    /// A reference to a datum whose own record was left out
-    /// ([`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut)): to no datum, or to
-    /// another, it would be a different requirement.
+    /// The edition of AP242 asked for does not hold the record
+    /// ([`EditionChoice::Named`](crate::write::EditionChoice::Named)).
+    Edition {
+        /// The first edition that does.
+        first: Ap242Edition,
+    },
+    /// A reference to a datum whose own record was left out: to no datum, or to another, it
+    /// would be a different requirement.
     DatumLeftOut {
         /// The letters.
         letters: String,
@@ -159,6 +164,12 @@ pub enum PmiCause {
     /// A frame's reference to a datum one of whose datum targets was left out: the targets
     /// left establish another datum.
     DatumTargetLeftOut {
+        /// The datum's letters.
+        letters: String,
+    },
+    /// A datum, or a size that establishes one, all of whose datum targets were left out:
+    /// without them the file would say that the whole feature is the datum.
+    NoTargetLeft {
         /// The datum's letters.
         letters: String,
     },
@@ -191,8 +202,10 @@ impl PmiCause {
             Self::TargetMovable => "step_pmi_target_movable",
             Self::TargetGeometry => "step_pmi_target_geometry",
             Self::TargetExtent => "step_pmi_target_extent",
+            Self::Edition { .. } => "step_pmi_edition",
             Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
             Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
+            Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
         }
     }
 }
@@ -260,9 +273,18 @@ impl fmt::Display for PmiCause {
             Self::TargetExtent => {
                 f.write_str("the area or length of a datum target is not a finite number")
             }
+            Self::Edition { first } => {
+                write!(f, "it needs edition {} of AP242", first.number())
+            }
             Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
             Self::DatumTargetLeftOut { letters } => {
                 write!(f, "a datum target of its datum `{letters}` was left out")
+            }
+            Self::NoTargetLeft { letters } => {
+                write!(
+                    f,
+                    "every datum target of the datum `{letters}` was left out"
+                )
             }
         }
     }
@@ -349,19 +371,21 @@ pub enum WriteError {
         /// Why.
         cause: MeshCause,
     },
-    /// A user attribute of a part, of one of its occurrences or of a face does not write; nothing
-    /// of the file is written. Not with
-    /// [`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut).
+    /// A user attribute of a part, of one of its occurrences or of a face does not write, and the
+    /// options leave nothing out ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)):
+    /// there is no file.
     Attribute {
         /// The part, or the one the occurrence is in.
         part: usize,
-        /// The attribute's name.
+        /// Where the part has it.
+        at: AttributePlace,
+        /// Its name.
         name: String,
         /// Why.
         cause: AttributeCause,
     },
-    /// A part's semantic PMI does not write; nothing of the file is written. Not with
-    /// [`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut).
+    /// A part's semantic PMI does not write, and the options leave nothing out
+    /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Pmi {
         /// The part.
         part: usize,
@@ -590,8 +614,10 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetMovable
             | Self::TargetGeometry
             | Self::TargetExtent
+            | Self::Edition { .. }
             | Self::DatumLeftOut { .. }
-            | Self::DatumTargetLeftOut { .. } => Vec::new(),
+            | Self::DatumTargetLeftOut { .. }
+            | Self::NoTargetLeft { .. } => Vec::new(),
         }
     }
 }

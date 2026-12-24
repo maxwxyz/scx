@@ -20,19 +20,15 @@
 //! property of an occurrence, a density in a unit whose size is not stated. Nothing here fails:
 //! what is not a material the reader can read is not one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_num::fmath;
-use scx_p21::exchange::{Exchange, InIdOrder, Param};
+use scx_p21::exchange::{Exchange, InIdOrder, Instance, Param};
 use scx_p21::product::representation_params;
 use scx_p21::units;
 
 /// The name every material property carries.
 pub(crate) const NAME: &str = "material property";
-
-/// The most elements of a unit [`is_given`] takes for a density's: a density has a mass and one
-/// to three lengths.
-const MAX_ELEMENTS: usize = 8;
 
 /// What a material property is about.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,99 +65,226 @@ pub struct Stated {
 /// does not change which statement wins.
 #[must_use]
 pub fn read(ex: &Exchange) -> Vec<Stated> {
-    let all = ex.in_id_order();
-    let aspects = aspect_items(ex, &all);
-    let mut stated: Vec<Stated> = Vec::new();
-    for (_, e) in all.iter() {
-        let Some(link) = e.record("PROPERTY_DEFINITION_REPRESENTATION") else {
-            continue;
-        };
-        let (Some(property), Some(rep)) = (
-            link.first().and_then(Param::as_ref_id),
-            link.get(1).and_then(Param::as_ref_id),
-        ) else {
-            continue;
-        };
-        let Some(p) = ex
-            .get(property)
-            .and_then(|e| e.record("PROPERTY_DEFINITION"))
-        else {
-            continue;
-        };
-        if !p
-            .first()
-            .and_then(Param::as_str)
-            .is_some_and(|n| n.trim().eq_ignore_ascii_case(NAME))
-        {
-            continue;
-        }
-        let Some(of) = p.get(2).and_then(Param::as_ref_id) else {
-            continue;
-        };
-        let target = match part(ex, of) {
-            Some(definition) => Target::Definition(definition),
-            None => match aspects.get(&of) {
-                Some(items) if !items.is_empty() => {
-                    let definition = ex
-                        .get(of)
-                        .and_then(|e| e.record("SHAPE_ASPECT"))
-                        .and_then(|a| a.get(2))
-                        .and_then(Param::as_ref_id);
-                    Target::Items {
-                        definition: definition.and_then(|d| part(ex, d)),
-                        items: items.clone(),
-                    }
-                }
-                _ => continue,
-            },
-        };
-        let Some(items) = ex.get(rep).and_then(representation_items) else {
-            continue;
-        };
-        let (mut name, mut density) = (None, None);
-        for item in items {
-            name = name.or_else(|| material_name(ex, item));
-            density = density.or_else(|| density_of(ex, item));
-        }
-        if name.is_none() && density.is_none() {
-            continue;
-        }
-        match stated.iter_mut().find(|s| s.target == target) {
-            Some(s) => {
-                s.name = s.name.take().or(name);
-                s.density = s.density.or(density);
-            }
-            None => stated.push(Stated {
+    let found = Gather::new(ex, usize::MAX);
+    let mut stated: Vec<(usize, Stated)> = found
+        .targets
+        .into_iter()
+        .filter_map(|(target, place)| {
+            let kept = found.kept.get(place)?;
+            let name = kept.name.and_then(|item| material_name(ex, item));
+            let stated = Stated {
                 target,
-                name,
-                density,
-            }),
+                name: name.map(str::to_owned),
+                density: kept.density,
+            };
+            Some((kept.first?, stated))
+        })
+        .collect();
+    stated.sort_unstable_by_key(|(first, _)| *first);
+    stated.into_iter().map(|(_, s)| s).collect()
+}
+
+/// The `PROPERTY_DEFINITION`s (entity ids) of which [`read`] gives every value: each is its
+/// target's name or density, or says the same again. One with another name than the target's, a
+/// value that is neither, or a target that is none is not among them.
+///
+/// Many properties may share one long list of values or of solids. So no more entries of lists are
+/// looked at than the file has entities, and a property that comes after that is not among these.
+pub(crate) fn given(ex: &Exchange) -> BTreeSet<u64> {
+    let given = Gather::new(ex, ex.len()).given;
+    given
+        .into_iter()
+        .filter_map(|(property, all)| all.then_some(property))
+        .collect()
+}
+
+/// What a target keeps of the values stated of it.
+#[derive(Default)]
+struct Kept {
+    /// The first item with its name.
+    name: Option<u64>,
+    /// Its density.
+    density: Option<f64>,
+    /// The place in id order of what gave the first of these; `None` when nothing did.
+    first: Option<usize>,
+}
+
+/// The materials of a file, gathered from its properties in id order.
+struct Gather<'a> {
+    ex: &'a Exchange,
+    /// Each aspect to the representations of its shape ([`aspect_shapes`]).
+    shapes: BTreeMap<u64, Vec<u64>>,
+    /// The entries of lists that may still be looked at; `None` once there were too many.
+    looks: Option<usize>,
+    /// Each target to its place in `kept`.
+    targets: BTreeMap<Target, usize>,
+    kept: Vec<Kept>,
+    /// Each property of a material to whether every value of it is kept.
+    given: BTreeMap<u64, bool>,
+    /// What each property asked about is of, where it is a material's.
+    properties: BTreeMap<u64, Option<u64>>,
+    /// Each entity a property is of to the place of its target.
+    places: BTreeMap<u64, Option<usize>>,
+    /// Each name to the first item that gives it.
+    names: BTreeMap<&'a str, u64>,
+    /// Each item to the item in `names` and to its density.
+    values: BTreeMap<u64, (Option<u64>, Option<f64>)>,
+    /// Each unit of a density to its size ([`grams_per_cm3`]).
+    units: BTreeMap<u64, Option<(f64, f64)>>,
+}
+
+impl<'a> Gather<'a> {
+    /// Gathers the materials of `ex`, with at most `looks` entries of lists.
+    fn new(ex: &'a Exchange, looks: usize) -> Self {
+        let all = ex.in_id_order();
+        let mut out = Self {
+            ex,
+            shapes: aspect_shapes(ex, &all),
+            looks: Some(looks),
+            targets: BTreeMap::new(),
+            kept: Vec::new(),
+            given: BTreeMap::new(),
+            properties: BTreeMap::new(),
+            places: BTreeMap::new(),
+            names: BTreeMap::new(),
+            values: BTreeMap::new(),
+            units: BTreeMap::new(),
+        };
+        for (at, (_, e)) in all.iter().enumerate() {
+            if let Some(link) = e.record("PROPERTY_DEFINITION_REPRESENTATION")
+                && let Some(property) = link.first().and_then(Param::as_ref_id)
+                && let Some(rep) = link.get(1).and_then(Param::as_ref_id)
+                && let Some(of) = out.definition(property)
+            {
+                let all = out.link(at, of, rep);
+                *out.given.entry(property).or_insert(true) &= all;
+            }
         }
+        out
     }
-    stated
+
+    /// Whether `entries` more entries of a list may be looked at.
+    fn look(&mut self, entries: usize) -> bool {
+        self.looks = self.looks.and_then(|left| left.checked_sub(entries));
+        self.looks.is_some()
+    }
+
+    /// What property `#id` is of, where it is a material's.
+    fn definition(&mut self, id: u64) -> Option<u64> {
+        let ex = self.ex;
+        *self.properties.entry(id).or_insert_with(|| {
+            let p = ex.get(id)?.record("PROPERTY_DEFINITION")?;
+            let name = p.first().and_then(Param::as_str)?;
+            let of = p.get(2).and_then(Param::as_ref_id)?;
+            name.trim().eq_ignore_ascii_case(NAME).then_some(of)
+        })
+    }
+
+    /// Takes the values representation `#rep` gives of `#of`, the property's link being the one at
+    /// `at` in id order; whether the target keeps every one.
+    fn link(&mut self, at: usize, of: u64, rep: u64) -> bool {
+        let Some(place) = self.place(of) else {
+            return false;
+        };
+        let Some(items) = self.ex.get(rep).and_then(listed) else {
+            return false;
+        };
+        if !self.look(items.len()) {
+            return false;
+        }
+        let mut all = !items.is_empty();
+        for item in items {
+            let (name, density) = item.as_ref_id().map_or((None, None), |id| self.value(id));
+            let Some(kept) = self
+                .kept
+                .get_mut(place)
+                .filter(|_| name.is_some() || density.is_some())
+            else {
+                all = false;
+                continue;
+            };
+            kept.first.get_or_insert(at);
+            all &= keep(&mut kept.name, name) & keep(&mut kept.density, density);
+        }
+        all
+    }
+
+    /// The place of the target `#of` stands for, if it is one.
+    fn place(&mut self, of: u64) -> Option<usize> {
+        if let Some(place) = self.places.get(&of) {
+            return *place;
+        }
+        let place = self.target(of).map(|target| {
+            let next = self.kept.len();
+            let place = *self.targets.entry(target).or_insert(next);
+            if place == next {
+                self.kept.push(Kept::default());
+            }
+            place
+        });
+        self.places.insert(of, place);
+        place
+    }
+
+    /// The target a property of `#of` is about.
+    fn target(&mut self, of: u64) -> Option<Target> {
+        let ex = self.ex;
+        if let Some(definition) = part(ex, of) {
+            return Some(Target::Definition(definition));
+        }
+        let (mut items, mut seen) = (Vec::new(), BTreeSet::new());
+        for rep in self.shapes.get(&of).cloned()? {
+            let Some(list) = ex.get(rep).and_then(listed) else {
+                continue;
+            };
+            if !self.look(list.len()) {
+                return None;
+            }
+            let ids = list.iter().filter_map(Param::as_ref_id);
+            items.extend(ids.filter(|&id| seen.insert(id)));
+        }
+        let definition = ex
+            .get(of)
+            .and_then(|e| e.record("SHAPE_ASPECT"))
+            .and_then(|a| a.get(2))
+            .and_then(Param::as_ref_id);
+        (!items.is_empty()).then(|| Target::Items {
+            definition: definition.and_then(|d| part(ex, d)),
+            items,
+        })
+    }
+
+    /// The name item `#id` gives, as the first item that gives it, and the density, in grams per
+    /// cubic centimetre: that of a `MEASURE_REPRESENTATION_ITEM` whose unit is a density
+    /// ([`grams_per_cm3`]) and whose value is a finite number above 0.
+    fn value(&mut self, id: u64) -> (Option<u64>, Option<f64>) {
+        if let Some(value) = self.values.get(&id) {
+            return *value;
+        }
+        let ex = self.ex;
+        let name = material_name(ex, id).map(|name| *self.names.entry(name).or_insert(id));
+        let density = measure(ex, id).and_then(|(value, unit)| {
+            let size = self
+                .units
+                .entry(unit)
+                .or_insert_with(|| grams_per_cm3(ex, unit));
+            let (above, below) = (*size)?;
+            let v = value.as_f64()? * above / below;
+            (v.is_finite() && v > 0.0).then_some(v)
+        });
+        self.values.insert(id, (name, density));
+        (name, density)
+    }
 }
 
-/// Whether item `#id` gives a material's name or its density as [`read`] takes them.
-pub(crate) fn is_given(ex: &Exchange, id: u64) -> bool {
-    let short = |unit| {
-        ex.get(unit)
-            .and_then(|e| e.record("DERIVED_UNIT")?.first()?.as_list())
-            .is_some_and(|elements| elements.len() <= MAX_ELEMENTS)
-    };
-    material_name(ex, id).is_some()
-        || measure(ex, id).is_some_and(|(_, unit)| short(unit)) && density_of(ex, id).is_some()
+/// Keeps `value` where nothing is kept yet; whether what is kept says the same.
+fn keep<T: Copy + PartialEq>(kept: &mut Option<T>, value: Option<T>) -> bool {
+    value.is_none_or(|value| *kept.get_or_insert(value) == value)
 }
 
-/// The items (entity ids) representation `e` lists; `None` when it is not a representation.
-fn representation_items(e: &scx_p21::exchange::Instance) -> Option<Vec<u64>> {
-    let p = representation_params(e)?;
-    Some(
-        p.get(1)?
-            .as_list()?
-            .iter()
-            .filter_map(Param::as_ref_id)
-            .collect(),
-    )
+/// The list of items of representation `e`; `None` when it is not a representation.
+fn listed(e: &Instance) -> Option<&[Param]> {
+    representation_params(e)?.get(1)?.as_list()
 }
 
 /// The product definition `#id` is, or whose shape it is: a `PRODUCT_DEFINITION` itself, or a
@@ -183,10 +306,10 @@ fn part(ex: &Exchange, id: u64) -> Option<u64> {
     is_definition(definition).then_some(definition)
 }
 
-/// Each `SHAPE_ASPECT` with the items its shape's representations list: the representations a
+/// Each `SHAPE_ASPECT` with the representations of its shape: those a
 /// `SHAPE_DEFINITION_REPRESENTATION` gives for a `PROPERTY_DEFINITION` of the aspect, in id
-/// order (`all`, as [`read`] walks it), each item once.
-fn aspect_items(ex: &Exchange, all: &InIdOrder<'_>) -> BTreeMap<u64, Vec<u64>> {
+/// order (`all`, as [`read`] walks it).
+fn aspect_shapes(ex: &Exchange, all: &InIdOrder<'_>) -> BTreeMap<u64, Vec<u64>> {
     let mut out: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for (_, e) in all.iter() {
         let Some(link) = e.record("SHAPE_DEFINITION_REPRESENTATION") else {
@@ -198,25 +321,14 @@ fn aspect_items(ex: &Exchange, all: &InIdOrder<'_>) -> BTreeMap<u64, Vec<u64>> {
         ) else {
             continue;
         };
-        let Some(aspect) = ex
+        let aspect = ex
             .get(shape)
             .and_then(|e| e.record("PROPERTY_DEFINITION"))
             .and_then(|p| p.get(2))
             .and_then(Param::as_ref_id)
-        else {
-            continue;
-        };
-        if !ex.get(aspect).is_some_and(|e| e.has("SHAPE_ASPECT")) {
-            continue;
-        }
-        let Some(items) = ex.get(rep).and_then(representation_items) else {
-            continue;
-        };
-        let list = out.entry(aspect).or_default();
-        for item in items {
-            if !list.contains(&item) {
-                list.push(item);
-            }
+            .filter(|&aspect| ex.get(aspect).is_some_and(|e| e.has("SHAPE_ASPECT")));
+        if let Some(aspect) = aspect {
+            out.entry(aspect).or_default().push(rep);
         }
     }
     out
@@ -224,7 +336,7 @@ fn aspect_items(ex: &Exchange, all: &InIdOrder<'_>) -> BTreeMap<u64, Vec<u64>> {
 
 /// The material name item `#id` gives: a `DESCRIPTIVE_REPRESENTATION_ITEM`'s description, else
 /// its name (the id), trimmed; `None` for anything else or a blank name.
-fn material_name(ex: &Exchange, id: u64) -> Option<String> {
+fn material_name(ex: &Exchange, id: u64) -> Option<&str> {
     let p = ex.get(id)?.record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
     let text = |i: usize| {
         p.get(i)
@@ -232,16 +344,7 @@ fn material_name(ex: &Exchange, id: u64) -> Option<String> {
             .map(str::trim)
             .filter(|t| !t.is_empty())
     };
-    text(1).or_else(|| text(0)).map(str::to_string)
-}
-
-/// The density item `#id` gives, in grams per cubic centimetre: a `MEASURE_REPRESENTATION_ITEM`
-/// whose unit is a density ([`grams_per_cm3`]) and whose value is a finite number above 0.
-fn density_of(ex: &Exchange, id: u64) -> Option<f64> {
-    let (value, unit) = measure(ex, id)?;
-    let (above, below) = grams_per_cm3(ex, unit)?;
-    let v = value.as_f64()? * above / below;
-    (v.is_finite() && v > 0.0).then_some(v)
+    text(1).or_else(|| text(0))
 }
 
 /// The value and the unit of `MEASURE_REPRESENTATION_ITEM` `#id`.

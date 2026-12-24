@@ -16328,13 +16328,15 @@ an import.
   text. The practice names the general property as what tells an attribute from other properties
   (section 5.3), so a looser rule would return validation figures and shape properties. One that is
   not an attribute by this rule, or has a name another reader looks for, is not listed either.
-- **A material** is left to `material::read` only where that gives all the property's values. One on
-  a face, in an aspect without a representation, or with a value that is neither a name nor a
-  density stays an attribute.
+- **A material** is left to `material::read` only where that gives all the property's values, which
+  the reader itself says (`material::given`). One on a face, in an aspect without a representation,
+  with a value that is neither a name nor a density, or with another name or density than the one
+  its target keeps stays an attribute.
 - **Units.** Lengths and angles are in the kernel's millimetres and radians. Areas, volumes, masses
   and times with a stated size are in mm², mm³, g and s. A unit without one, the item's own or its
-  context's, is never taken for 1: the value stays as written under the unit's name. A density comes as a ratio in
-  `kilogram metre^-3`, as the files state it.
+  context's, or with an SI prefix STEP does not define, is never taken for 1: the value stays as
+  written under the unit's name. A density comes as a ratio in `kilogram metre^-3`, as the files
+  state it.
 - **Limits.** 256 attributes a part, those on its geometry and PMI among them, and 4,096 bytes a text.
   An occurrence has its own 256. The bytes are of each text, as SolidCraft's reader has it, not of
   the part. Over the file, shared values and items are read at most as often as it has entities, so
@@ -16357,9 +16359,14 @@ an import.
 - **Units.** A named unit without a size goes back out with its name and no size. A product of SI units
   in the reader's spelling (`kilogram metre^-3`) is written as those units, so that a density keeps its
   dimension.
-- **Refused or listed.** What cannot be written gives `WriteError::Attribute` or, with
-  `OnUnwritable::LeaveOut`, an `Omitted::Attribute`, listed ahead of the PMI records of all parts. All
-  of them are found before the first entity is written.
+- **Listed or refused.** What cannot be written is left out as an `Omitted::Attribute` with its place
+  in the input and its cause, listed ahead of the PMI records of all parts. With
+  `OnUnwritable::Refuse` the first refuses the file as `WriteError::Attribute` (scx#436, decision 4).
+  All of them are found before the first entity is written, so `plan` has the same list.
+- **No edition is asked for** (scx#436, decision 3). Each entity and measure type written here is in the
+  four long forms of AP242 (doc 100, "The editions of AP242") with the same attributes, and a
+  `characterized_definition` takes a part, an occurrence and a shape aspect from edition 1 on. The
+  schemas' rules were not evaluated.
 - **The counts** (section 8) are of what is in the file, by element and by type. An occurrence's are
   stated at the assembly it is in, a group's on the group. `Written::attributes` has the same numbers
   for validation (scx#428).
