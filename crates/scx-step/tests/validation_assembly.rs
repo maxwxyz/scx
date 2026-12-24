@@ -377,8 +377,8 @@ fn an_assembly_in_an_assembly_has_values_of_its_own() {
         report.answers.iter().all(|a| a.outcome == Outcome::Matches),
         "{report:?}"
     );
-    // Volume, area and centre of two parts, two values of two assemblies, four placed parts.
-    assert_eq!(report.answers.len(), 6 + 4 + 4);
+    // Volume, area, centre and box of two parts, two values of two assemblies, four placed parts.
+    assert_eq!(report.answers.len(), 8 + 4 + 4);
 }
 
 /// A file in which only what the reader makes of the placements is written by hand: an assembly
@@ -698,9 +698,13 @@ fn sheets_have_an_area_and_a_centre_of_their_own() {
             report.answers.iter().all(|a| a.outcome == Outcome::Matches),
             "{report:#?}"
         );
-        // Of the part: its sheet's two values and its cube's three. Of the root: two. Of the
-        // placed part: a centre of each kind.
-        let kinds = if with_cube { 2 + 3 + 2 + 2 } else { 2 + 2 + 1 };
+        // Of the part: its sheet's two values, its cube's three and its box. Of the root: two. Of
+        // the placed part: a centre of each kind.
+        let kinds = if with_cube {
+            2 + 3 + 1 + 2 + 2
+        } else {
+            2 + 1 + 2 + 1
+        };
         assert_eq!(report.answers.len(), kinds);
     }
 }

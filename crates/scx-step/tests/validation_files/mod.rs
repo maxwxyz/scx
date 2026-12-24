@@ -12,18 +12,20 @@
 
 use std::collections::BTreeMap;
 
+use scx_bodyq::tight_body_box;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Exchange;
 use scx_planar::{Region, Segment};
-use scx_step::validation::{self, Found, Measured, PartBodies, PartItem, Report};
+use scx_step::validation::{self, Found, Measured, PartBodies, PartItem, Report, measure_items};
 use scx_step::write::{Part, WriteOptions, write};
 use scx_step::{Import, ReadOptions, SolidOrSheet, import};
 
@@ -100,6 +102,10 @@ pub struct Opened {
     pub import: Import,
     pub parts: Vec<PartBodies>,
     pub measured: BTreeMap<usize, Measured>,
+    /// The bodies' tight boxes.
+    pub boxes: BTreeMap<usize, Extent3d>,
+    /// The faces and edges the file states a value of.
+    pub sizes: BTreeMap<u64, f64>,
 }
 
 /// `text` read and built, and every built body measured: each part's items are those its
@@ -134,10 +140,11 @@ pub fn open(text: &str) -> Opened {
             });
         }
     }
-    let mut measured = BTreeMap::new();
+    let (mut measured, mut boxes) = (BTreeMap::new(), BTreeMap::new());
     for (i, b) in import.built.iter().enumerate() {
         let spec =
             MassSpec::new(RelAccuracy::new(1e-7).unwrap()).with_about(Point3::new(0.0, 0.0, 0.0));
+        boxes.extend(run(|cx| tight_body_box(&b.body, cx)).ok().map(|e| (i, e)));
         let Ok(m) = run(|cx| mass(&b.body, &spec, cx.scratch, &mut cx.budget(), cx.stop)) else {
             continue;
         };
@@ -160,18 +167,28 @@ pub fn open(text: &str) -> Opened {
             },
         );
     }
+    let accuracy = RelAccuracy::new(1e-7).unwrap();
+    let sizes = run(|cx| measure_items(&ex, &import.built, accuracy, cx)).unwrap();
     Opened {
         ex,
         import,
         parts,
         measured,
+        boxes,
+        sizes,
     }
 }
 
 impl Opened {
+    /// All that was built.
+    pub fn found(&self) -> Found<'_> {
+        Found::new(&self.parts, &self.measured)
+            .placed_by(&self.import.read.products)
+            .boxed(&self.boxes)
+            .sizes(&self.sizes)
+    }
+
     pub fn compare(&self) -> Report {
-        let found = Found::new(&self.parts, &self.measured);
-        let tree = &self.import.read.products;
-        validation::compare(&self.ex, &found.placed_by(tree))
+        validation::compare(&self.ex, &self.found())
     }
 }
