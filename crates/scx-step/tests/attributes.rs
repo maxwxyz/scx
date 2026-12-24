@@ -908,16 +908,14 @@ fn an_attribute_without_a_value_does_not_stop_the_import() {
 /// gives no more than it has entities, and lists the rest.
 #[test]
 fn shared_values_do_not_multiply() {
-    let mut entities = String::new();
     let items: Vec<String> = (0..200).map(|k| format!("#{}", 1000 + k)).collect();
-    for item in &items {
-        entities += &format!("{item}=INTEGER_REPRESENTATION_ITEM('',1.);\n");
-    }
-    entities += &format!("#999=REPRESENTATION('',({}),#5);\n", items.join(","));
+    let mut entities = format!("#999=REPRESENTATION('',({}),#5);\n", items.join(","));
+    let value = |item| format!("{item}=INTEGER_REPRESENTATION_ITEM('',1.);\n");
+    entities.extend(items.iter().map(value));
     // 100 parts, each with the one representation's 200 values.
-    for k in 0..100 {
+    entities.extend((0..100).map(|k| {
         let at = 2000 + 10 * k;
-        entities += &format!(
+        format!(
             "#{at}=PRODUCT_DEFINITION('','',#11,$);\n#{}=PROPERTY_DEFINITION('a','',#{at});\n\
              #{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#999);\n\
              #{}=GENERAL_PROPERTY_ASSOCIATION('','',#998,#{});\n",
@@ -926,8 +924,8 @@ fn shared_values_do_not_multiply() {
             at + 1,
             at + 3,
             at + 1
-        );
-    }
+        )
+    }));
     entities += "#998=GENERAL_PROPERTY('','a',$);\n";
     let ex = file(MM, &entities);
     let found = all(&ex);
@@ -950,17 +948,16 @@ fn shared_values_do_not_multiply() {
     // 400 aspects of the one representation of 200 faces: 80 000 items asked of a file of 2600
     // entities.
     let mut entities = format!("#999=SHAPE_REPRESENTATION('',({}),#5);\n", items.join(","));
-    for item in &items {
-        entities += &format!("{item}=ADVANCED_FACE('',(),$,.T.);\n");
-    }
-    for k in 0..400 {
+    let face = |item| format!("{item}=ADVANCED_FACE('',(),$,.T.);\n");
+    entities.extend(items.iter().map(face));
+    entities.extend((0..400).map(|k| {
         let at = 2000 + 10 * k;
-        entities += &format!(
-            "#{at}=SHAPE_ASPECT('','',#13,.T.);\n#{}=SHAPE_DEFINITION_REPRESENTATION(#{at},#999);\n",
-            at + 1
-        );
-        entities += &attribute(at + 2, "a", at, &text("x"));
-    }
+        format!(
+            "#{at}=SHAPE_ASPECT('','',#13,.T.);\n#{}=SHAPE_DEFINITION_REPRESENTATION(#{at},#999);\n{}",
+            at + 1,
+            attribute(at + 2, "a", at, &text("x"))
+        )
+    }));
     let ex = file(MM, &entities);
     let found = read(
         &ex,
@@ -1019,6 +1016,28 @@ fn cycles_end() {
     );
 }
 
+/// Of each NIST AP242 file: its associations, the attributes read, the notes, those over the
+/// part's limit and those on a geometric set of CATIA's own.
+const NIST: [(&str, [usize; 5]); 17] = [
+    ("ctc_01", [5, 3, 2, 0, 0]),
+    ("ctc_02", [5, 3, 2, 0, 0]),
+    ("ctc_03", [3, 3, 0, 0, 0]),
+    ("ctc_04", [42, 38, 4, 0, 0]),
+    ("ctc_05", [12, 12, 0, 0, 0]),
+    ("ftc_06", [11, 0, 7, 0, 4]),
+    ("ftc_07", [31, 16, 15, 0, 0]),
+    ("ftc_08_asme1_ap242-e1-tg", [3, 3, 0, 0, 0]),
+    ("ftc_08", [0, 0, 0, 0, 0]),
+    ("ftc_09", [0, 0, 0, 0, 0]),
+    ("ftc_10", [34, 16, 18, 0, 0]),
+    ("ftc_11", [0, 0, 0, 0, 0]),
+    ("stc_06", [441, 256, 1, 184, 0]),
+    ("stc_07", [4, 0, 4, 0, 0]),
+    ("stc_08", [3, 0, 3, 0, 0]),
+    ("stc_09", [17, 17, 0, 0, 0]),
+    ("stc_10", [0, 0, 0, 0, 0]),
+];
+
 /// The 17 NIST AP242 files (US Government works, fetched by `cargo xtask corpus fetch nist-pmi`,
 /// never committed): each of their 611 associations is an attribute, a PMI note or listed with
 /// its reason, and the counts the files state of their own attributes agree. Without
@@ -1040,29 +1059,8 @@ fn every_nist_association_is_read_or_listed_with_its_reason() {
         .collect();
     files.sort();
     assert_eq!(files.len(), 17, "{files:?}");
-    // Of each file: its associations, the attributes read, the notes, those over the part's limit
-    // and those on a geometric set of CATIA's own.
-    const READ: [(&str, [usize; 5]); 17] = [
-        ("ctc_01", [5, 3, 2, 0, 0]),
-        ("ctc_02", [5, 3, 2, 0, 0]),
-        ("ctc_03", [3, 3, 0, 0, 0]),
-        ("ctc_04", [42, 38, 4, 0, 0]),
-        ("ctc_05", [12, 12, 0, 0, 0]),
-        ("ftc_06", [11, 0, 7, 0, 4]),
-        ("ftc_07", [31, 16, 15, 0, 0]),
-        ("ftc_08_asme1_ap242-e1-tg", [3, 3, 0, 0, 0]),
-        ("ftc_08", [0, 0, 0, 0, 0]),
-        ("ftc_09", [0, 0, 0, 0, 0]),
-        ("ftc_10", [34, 16, 18, 0, 0]),
-        ("ftc_11", [0, 0, 0, 0, 0]),
-        ("stc_06", [441, 256, 1, 184, 0]),
-        ("stc_07", [4, 0, 4, 0, 0]),
-        ("stc_08", [3, 0, 3, 0, 0]),
-        ("stc_09", [17, 17, 0, 0, 0]),
-        ("stc_10", [0, 0, 0, 0, 0]),
-    ];
     let (mut total, mut counted) = (0, 0);
-    for (path, (name, expected)) in files.iter().zip(READ) {
+    for (path, (name, expected)) in files.iter().zip(NIST) {
         assert!(path.to_string_lossy().contains(name), "{path:?} {name}");
         let ex = scx_p21::parse(&std::fs::read_to_string(path).unwrap())
             .unwrap()
