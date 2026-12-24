@@ -421,3 +421,38 @@ fn complex_instances_are_read_as_simple_ones() {
     assert_eq!(f.location(), Location::Below("parts/a.stp".into()));
     assert_eq!(f.kind, "geometry");
 }
+
+/// A document two parts share defines the shape of the one whose shape it is tied to; tied to
+/// none, it is both parts'.
+#[test]
+fn a_shared_document_defines_the_shape_it_is_tied_to() {
+    let shape = |k: u64, definition: u64| {
+        format!(
+            "#{k}=PRODUCT_DEFINITION_SHAPE('','',#{definition});\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{k},#{});\n\
+             #{}=SHAPE_REPRESENTATION('',(),#9);\n",
+            k + 1,
+            k + 2,
+            k + 2
+        )
+    };
+    let flags = |tie: &str| {
+        let i = read_data(&format!(
+            "{}{}{}{}{}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12,#22));\n\
+             #61=PROPERTY_DEFINITION('external definition',$,#40);\n{tie}",
+            part(10),
+            part(20),
+            file(40, "a.stp", ""),
+            shape(70, 12),
+            shape(80, 22),
+        ));
+        [12, 22].map(|d| files(&i, d)[0].defines_shape)
+    };
+    assert_eq!(flags(""), [true, true]);
+    for kind in ["PROPERTY", "SHAPE"] {
+        let tie = |rep| format!("#62={kind}_DEFINITION_REPRESENTATION(#61,#{rep});\n");
+        assert_eq!(flags(&tie(72)), [true, false]);
+        assert_eq!(flags(&tie(82)), [false, true]);
+        assert_eq!(flags(&tie(99)), [true, true]);
+    }
+}

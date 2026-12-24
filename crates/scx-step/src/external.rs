@@ -54,8 +54,9 @@ pub struct ExternalFile {
     pub kind: String,
     /// The data format the file states for it (`STEP AP242`, ...); empty: not said.
     pub format: String,
-    /// Whether the file says that this document is the part's shape (a property
-    /// `external definition` of the document), not only something about the part.
+    /// Whether the file says that this document is the part's shape, not only something about
+    /// the part: a property `external definition` of the document, whose representation is this
+    /// part's shape or no part's.
     pub defines_shape: bool,
 }
 
@@ -329,7 +330,7 @@ impl<'a> Records<'a> {
                     self.properties.insert(e, (name, d));
                 }
             }
-            "PROPERTY_DEFINITION_REPRESENTATION" => {
+            "PROPERTY_DEFINITION_REPRESENTATION" | "SHAPE_DEFINITION_REPRESENTATION" => {
                 if let (Some(property), Some(rep)) = (id(p, 0), id(p, 1)) {
                     self.represented.push((property, rep));
                 }
@@ -380,11 +381,26 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
         }
     }
     let mut formats: BTreeMap<u64, &str> = BTreeMap::new();
-    let mut defining: BTreeSet<u64> = BTreeSet::new();
+    // The shapes each document is stated to define, and the definitions' own shapes.
+    let mut defining: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for (name, d) in records.properties.values() {
         if *name == DEFINITION {
-            defining.insert(*d);
+            defining.entry(*d).or_default();
         }
+    }
+    let mut shapes: BTreeSet<(u64, u64)> = BTreeSet::new();
+    for (property, rep) in &records.represented {
+        if let Some((DEFINITION, d)) = records.properties.get(property) {
+            defining.entry(*d).or_default().push(*rep);
+        } else if let Some(p) = of(ex, *property, "PRODUCT_DEFINITION_SHAPE")
+            && let Some(definition) = id(p, 2).filter(|d| part_of.contains_key(d))
+        {
+            shapes.insert((*rep, definition));
+        }
+    }
+    // A shape of no part does not say whose the document is.
+    for reps in defining.values_mut() {
+        reps.retain(|r| shapes.range((*r, 0)..=(*r, u64::MAX)).next().is_some());
     }
     // Each representation is read once, however many properties share it.
     let mut stated: BTreeMap<u64, Option<&str>> = BTreeMap::new();
@@ -416,6 +432,7 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
         records: &records,
         formats,
         defining,
+        shapes,
         given: BTreeSet::new(),
         steps: 0,
         bytes: 0,
@@ -469,7 +486,10 @@ struct Fill<'a> {
     ex: &'a Exchange,
     records: &'a Records<'a>,
     formats: BTreeMap<u64, &'a str>,
-    defining: BTreeSet<u64>,
+    /// The parts' shapes each document is stated to define; empty: it does not say whose.
+    defining: BTreeMap<u64, Vec<u64>>,
+    /// Each shape and a definition it is the shape of.
+    shapes: BTreeSet<(u64, u64)>,
     /// The (part, document) pairs given.
     given: BTreeSet<(usize, u64)>,
     steps: usize,
@@ -515,6 +535,22 @@ impl Fill<'_> {
         !self.full
     }
 
+    /// Whether the document `d` is stated to define the shape of `definition`. A document with
+    /// several shapes is looked through for each of its parts, so each look is a step.
+    fn defines(&mut self, d: u64, definition: u64) -> bool {
+        let count = self.defining.get(&d).map(Vec::len);
+        for k in 0..count.unwrap_or_default() {
+            let rep = self.defining.get(&d).and_then(|reps| reps.get(k));
+            if rep.is_some_and(|r| self.shapes.contains(&(*r, definition))) {
+                return true;
+            }
+            if !self.step() {
+                return false;
+            }
+        }
+        count == Some(0)
+    }
+
     /// Gives the part at `at` the file `d`, if `d` is one.
     fn file(&mut self, d: u64, at: usize, parts: &mut [Part]) {
         if !self.step() || self.records.physical.contains(&d) {
@@ -543,6 +579,7 @@ impl Fill<'_> {
             return;
         }
         if let Some(part) = parts.get_mut(at) {
+            let defines_shape = self.defines(d, part.definition);
             self.bytes += bytes;
             self.given.insert((at, d));
             part.external_files.push(ExternalFile {
@@ -551,7 +588,7 @@ impl Fill<'_> {
                 folder: folder.to_owned(),
                 kind: kind.to_owned(),
                 format: format.to_owned(),
-                defines_shape: self.defining.contains(&d),
+                defines_shape,
             });
         }
     }
