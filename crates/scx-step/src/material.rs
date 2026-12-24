@@ -93,16 +93,21 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
     let all = ex.in_id_order();
     let mut stated = properties(ex, &all);
     let made_from = MadeFrom::new(ex, &all, &stated);
-    for (part, of) in &made_from.parts {
-        let (part, of) = (Target::Definition(*part), Target::Definition(*of));
-        let own = stated.iter().find(|s| s.target == of);
-        let product = match &of {
-            Target::Definition(id) => product_name(ex, *id),
+    let of_parts: BTreeMap<u64, usize> = stated
+        .iter()
+        .enumerate()
+        .filter_map(|(at, s)| match s.target {
+            Target::Definition(id) => Some((id, at)),
             _ => None,
-        };
-        let name = own.and_then(|s| s.name.clone()).or(product);
+        })
+        .collect();
+    for (&part, &material) in &made_from.parts {
+        let own = of_parts.get(&material).and_then(|&at| stated.get(at));
+        let name = own
+            .and_then(|s| s.name.clone())
+            .or_else(|| product_name(ex, material));
         let density = own.and_then(|s| s.density);
-        match stated.iter_mut().find(|s| s.target == part) {
+        match of_parts.get(&part).and_then(|&at| stated.get_mut(at)) {
             // Another material's density is not the part's.
             Some(s) if s.name.is_none() || s.name == name => {
                 s.name = s.name.take().or(name);
@@ -111,7 +116,7 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
             Some(_) => {}
             None if name.is_none() && density.is_none() => {}
             None => stated.push(Stated {
-                target: part,
+                target: Target::Definition(part),
                 name,
                 density,
             }),
