@@ -1,5 +1,7 @@
 scx-step: write persistent identifiers, in edition 4 only
 
+Not final, keep in draft. The maintainers decided that an edition below the fourth, when the caller names it, leaves the identifiers out with a warning instead of refusing the file, and that without one the lowest edition that fits is used. The base for that is being built in `claude/step-export-edition`. This branch still refuses the file and still defaults to edition 1.
+
 Closes #429. Base: `claude/step-ids-read`. It also contains `claude/step-export-edition` at 141cee0c (#439), which has to land first.
 
 `WriteOptions::ids` lets a caller hand in UUIDs for a part's product and version, its faces and edges, and its PMI records, with the relationships between UUIDs. The kernel carries them; it makes and hashes none.
@@ -26,8 +28,8 @@ Closes #429. Base: `claude/step-ids-read`. It also contains `claude/step-export-
 
 ## Checks
 
-At 5986cc1e, which merges the reader with its three review fixes (4edfc13b):
+At f79ddd60, which merges the final reader (e683209a):
 
-- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- Every `scx-step` test program, unit tests included: 866 passed, 0 failed, 11 ignored (none of them added here). The crate has no doctests.
+- `cargo xtask lint` (format, Clippy with `-D warnings`, layers, headers): passed.
+- Every `scx-step` test program, unit tests included: 869 passed, 0 failed, 11 ignored (none of them added here). The crate has no doctests.
 - 12 of these are new, in `tests/write/ids.rs`. A 20 x 30 x 10 box reads back its 21 identifiers, and made 25 long it has the same 21 on the matching faces, edges and dimension. Editions 1 to 3, a repeated UUID, one of 35 characters and one on a vertex are each refused with a cause of their own.
