@@ -31,14 +31,15 @@ use std::fmt;
 
 use scx_num::fmath::{cbrt, powi};
 use scx_p21::Exchange;
-use scx_p21::exchange::Param;
+use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 use scx_p21::units::{UnitKind, context, unit_factor};
 
+mod assembly;
 mod compare;
 mod outcome;
 
-pub use compare::{Found, compare, unit_name};
+pub use compare::{Found, compare, needed, unit_name};
 pub use outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 
 /// The name every geometric validation property carries.
@@ -256,17 +257,42 @@ fn named(name: Option<&Param>, wanted: &str) -> bool {
         .is_some_and(|n| n.trim().eq_ignore_ascii_case(wanted))
 }
 
-/// The product definition whose shape `#id` is: a `PRODUCT_DEFINITION_SHAPE` of a
-/// `PRODUCT_DEFINITION` (not of an occurrence). `None` for anything else.
-fn part(ex: &Exchange, id: u64) -> Option<u64> {
-    let definition = ex
+/// What `#id` is the shape of: a part or an occurrence, for a `PRODUCT_DEFINITION_SHAPE` of a
+/// `PRODUCT_DEFINITION` or of a `NEXT_ASSEMBLY_USAGE_OCCURRENCE`. `None` for anything else.
+fn shape_of(ex: &Exchange, id: u64) -> Option<On> {
+    let of = ex
         .get(id)?
         .record("PRODUCT_DEFINITION_SHAPE")?
         .get(2)?
         .as_ref_id()?;
-    let d = ex.get(definition)?;
-    (d.has("PRODUCT_DEFINITION") || d.has("PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"))
-        .then_some(definition)
+    if is_definition(ex, of) {
+        Some(On::Part(of))
+    } else if is_occurrence(ex, of) {
+        Some(On::Occurrence(of))
+    } else {
+        None
+    }
+}
+
+/// The product definition whose shape `#id` is ([`shape_of`], not of an occurrence).
+fn part(ex: &Exchange, id: u64) -> Option<u64> {
+    match shape_of(ex, id) {
+        Some(On::Part(definition)) => Some(definition),
+        _ => None,
+    }
+}
+
+/// Whether `#id` is a product definition.
+fn is_definition(ex: &Exchange, id: u64) -> bool {
+    ex.get(id).is_some_and(|e| {
+        e.has("PRODUCT_DEFINITION") || e.has("PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS")
+    })
+}
+
+/// Whether `#id` is a use of a part in an assembly, one of those the number of children counts.
+fn is_occurrence(ex: &Exchange, id: u64) -> bool {
+    ex.get(id)
+        .is_some_and(|e| e.has("NEXT_ASSEMBLY_USAGE_OCCURRENCE"))
 }
 
 /// Why an item states no figure.
@@ -279,6 +305,38 @@ enum Unread<'e> {
     Unit(Kind, Option<u64>),
 }
 
+/// The name of a representation item (empty: it has none).
+fn item_name(e: &Instance) -> &str {
+    // A simple item carries its name first; a complex one in its REPRESENTATION_ITEM record.
+    let name = if e.is_complex() {
+        e.record("REPRESENTATION_ITEM").and_then(<[Param]>::first)
+    } else {
+        e.params().first()
+    };
+    name.and_then(Param::as_str).unwrap_or("")
+}
+
+/// The point item `e` states as its value of `kind`, in millimetres (`length` as for
+/// [`quantity`]).
+fn point(e: &Instance, kind: Kind, length: Option<f64>) -> Result<[f64; 3], Unread<'_>> {
+    let bad = || Unread::Value(kind);
+    let point = e.record("CARTESIAN_POINT").ok_or_else(bad)?;
+    let coordinates = point.get(usize::from(!e.is_complex()));
+    let Some([x, y, z]) = coordinates.and_then(Param::as_list) else {
+        return Err(bad());
+    };
+    let [Some(x), Some(y), Some(z)] = [x, y, z].map(Param::as_f64) else {
+        return Err(bad());
+    };
+    let length = length.ok_or(Unread::Unit(kind, None))?;
+    let c = [x, y, z].map(|v| v * length);
+    if c.iter().all(|v| v.is_finite()) {
+        Ok(c)
+    } else {
+        Err(bad())
+    }
+}
+
 /// The figure validation item `#id` states, scaled to millimetres (`length`: the millimetres in
 /// its representation context's length unit, when it names one; `mm`: those in a length unit).
 fn quantity(
@@ -288,30 +346,11 @@ fn quantity(
     mm: fn(&Exchange, u64) -> Option<f64>,
 ) -> Result<Quantity, Unread<'_>> {
     let e = ex.get(id).ok_or(Unread::Value(Kind::Other))?;
-    // A simple item carries its name first; a complex one in its REPRESENTATION_ITEM record.
-    let name = if e.is_complex() {
-        e.record("REPRESENTATION_ITEM").and_then(<[Param]>::first)
-    } else {
-        e.params().first()
-    };
-    let name = name.and_then(Param::as_str).unwrap_or("");
+    let name = item_name(e);
     let kind = Kind::of(name).ok_or(Unread::Name(name))?;
     let bad = || Unread::Value(kind);
     if kind.is_point() {
-        let point = e.record("CARTESIAN_POINT").ok_or_else(bad)?;
-        let coordinates = point.get(usize::from(!e.is_complex()));
-        let Some([x, y, z]) = coordinates.and_then(Param::as_list) else {
-            return Err(bad());
-        };
-        let c = [x, y, z].map(Param::as_f64);
-        let [Some(x), Some(y), Some(z)] = c else {
-            return Err(bad());
-        };
-        let length = length.ok_or(Unread::Unit(kind, None))?;
-        let c = [x, y, z].map(|v| v * length);
-        if !c.iter().all(|v| v.is_finite()) {
-            return Err(bad());
-        }
+        let c = point(e, kind, length)?;
         return Ok(if kind == Kind::Centre {
             Quantity::Centre(c)
         } else {
@@ -474,20 +513,56 @@ pub enum Unchecked {
     Opened,
 }
 
-/// What a part's bodies of one kind (solids, or sheets) add up to.
+/// What bodies of one kind (solids, or sheets) add up to.
+#[derive(Clone, Copy, Debug)]
 enum Totals {
-    /// They cannot be added up, and the first body item at fault (entity id).
-    Unchecked(Unchecked, u64),
-    /// Their volume and area, their volume- and area-weighted centres (sums, not yet divided),
-    /// whether each has one shell, and whether there is any.
-    Sum {
-        volume: f64,
-        area: f64,
-        by_volume: [f64; 3],
-        by_area: [f64; 3],
-        single_shells: bool,
-        any: bool,
-    },
+    /// They cannot be added up, and why.
+    Unknown(Why),
+    /// Their sums.
+    Known(Sum),
+}
+
+/// The sums of some bodies.
+#[derive(Clone, Copy, Debug)]
+struct Sum {
+    volume: f64,
+    area: f64,
+    /// Their volume-weighted centres, not yet divided.
+    by_volume: [f64; 3],
+    /// Their area-weighted centres, not yet divided.
+    by_area: [f64; 3],
+    /// Whether each has one shell.
+    single_shells: bool,
+    /// Whether there is any.
+    any: bool,
+}
+
+impl Sum {
+    /// No bodies.
+    const NONE: Self = Self {
+        volume: 0.0,
+        area: 0.0,
+        by_volume: [0.0; 3],
+        by_area: [0.0; 3],
+        single_shells: true,
+        any: false,
+    };
+
+    /// These bodies and `more`.
+    fn and(&self, more: &Self) -> Self {
+        let sum = |a: [f64; 3], b: [f64; 3]| {
+            let ([ax, ay, az], [bx, by, bz]) = (a, b);
+            [ax + bx, ay + by, az + bz]
+        };
+        Self {
+            volume: self.volume + more.volume,
+            area: self.area + more.area,
+            by_volume: sum(self.by_volume, more.by_volume),
+            by_area: sum(self.by_area, more.by_area),
+            single_shells: self.single_shells && more.single_shells,
+            any: self.any || more.any,
+        }
+    }
 }
 
 /// Whether body item `#item` is a solid; every other is a sheet.
@@ -506,12 +581,10 @@ fn totals(
     sheets: bool,
     measured: &BTreeMap<usize, Measured>,
 ) -> Totals {
-    let (mut volume, mut area) = (0.0, 0.0);
-    let (mut by_volume, mut by_area) = ([0.0; 3], [0.0; 3]);
-    let (mut single_shells, mut any, mut unmeasured, mut opened) = (true, false, None, None);
+    let (mut sum, mut unmeasured, mut opened) = (Sum::NONE, None, None);
     for i in &part.items {
         let Some(k) = i.body else {
-            return Totals::Unchecked(Unchecked::NotImported, i.item);
+            return bodies(Unchecked::NotImported, i.item);
         };
         let Some(m) = measured.get(&k).filter(|m| {
             [m.volume, m.area]
@@ -525,34 +598,30 @@ fn totals(
         match (solid(ex, i.item), sheets) {
             (true, false) if !m.closed => opened = opened.or(Some(i.item)),
             (true, false) | (false, true) => {
-                volume += m.volume;
-                area += m.area;
-                for (k, c) in m.centroid.iter().enumerate() {
-                    if let (Some(v), Some(a)) = (by_volume.get_mut(k), by_area.get_mut(k)) {
-                        *v += c * m.volume;
-                        *a += c * m.area;
-                    }
-                }
-                single_shells &= m.shells <= 1;
-                any = true;
+                sum = sum.and(&Sum {
+                    volume: m.volume,
+                    area: m.area,
+                    by_volume: m.centroid.map(|c| c * m.volume),
+                    by_area: m.centroid.map(|c| c * m.area),
+                    single_shells: m.shells <= 1,
+                    any: true,
+                });
             }
             _ => {}
         }
     }
     if let Some(item) = unmeasured {
-        Totals::Unchecked(Unchecked::Unmeasured, item)
+        bodies(Unchecked::Unmeasured, item)
     } else if let Some(item) = opened {
-        Totals::Unchecked(Unchecked::Opened, item)
+        bodies(Unchecked::Opened, item)
     } else {
-        Totals::Sum {
-            volume,
-            area,
-            by_volume,
-            by_area,
-            single_shells,
-            any,
-        }
+        Totals::Known(sum)
     }
+}
+
+/// Sums not known because of body item `#item`.
+const fn bodies(why: Unchecked, item: u64) -> Totals {
+    Totals::Unknown(Why::Bodies { why, item })
 }
 
 /// How a figure and the bodies differ.
@@ -696,16 +765,16 @@ fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64) -> Judged {
 /// Figure `quantity` against the totals `sum` of the bodies it is of.
 fn judged(quantity: Quantity, sum: &Totals) -> Judged {
     match *sum {
-        Totals::Unchecked(why, item) => Judged::Skipped(Why::Bodies { why, item }),
-        Totals::Sum { any: false, .. } => Judged::Skipped(Why::NoBodies),
-        Totals::Sum {
+        Totals::Unknown(why) => Judged::Skipped(why),
+        Totals::Known(Sum { any: false, .. }) => Judged::Skipped(Why::NoBodies),
+        Totals::Known(Sum {
             volume,
             area,
             by_volume,
             by_area,
             single_shells,
             any: true,
-        } => match quantity {
+        }) => match quantity {
             Quantity::Volume(v) => scalar(v, volume),
             Quantity::Area(a) | Quantity::SheetArea(a) => scalar(a, area),
             Quantity::WettedArea(a) if single_shells => scalar(a, area),

@@ -8,11 +8,13 @@ use std::sync::Arc;
 use scx_p21::Exchange;
 use scx_p21::units::length_mm;
 
+use super::assembly::{self, Placed};
 use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
-    Judged, Measured, NAME, PartBodies, Property, Quantity, Totals, Unread, Walk, judged, part,
-    quantity, solid, totals,
+    Judged, Measured, NAME, PartBodies, Property, Quantity, Totals, Unread, Walk, is_definition,
+    judged, properties, quantity, shape_of, solid, totals,
 };
+use crate::products::ProductTree;
 
 /// What the caller built from a file, for [`compare`].
 #[derive(Clone, Copy, Debug)]
@@ -21,14 +23,29 @@ pub struct Found<'a> {
     parts: &'a [PartBodies],
     /// The bodies measured in their part's coordinates, as for [`check`](super::check).
     measured: &'a BTreeMap<usize, Measured>,
+    /// Where the parts are.
+    tree: Option<&'a ProductTree>,
 }
 
 impl<'a> Found<'a> {
     /// The parts the caller read, and what it measured of the bodies it built of them
-    /// ([`covered`](super::covered) says which bodies that needs).
+    /// ([`needed`] says which bodies that needs).
     #[must_use]
     pub const fn new(parts: &'a [PartBodies], measured: &'a BTreeMap<usize, Measured>) -> Self {
-        Self { parts, measured }
+        Self {
+            parts,
+            measured,
+            tree: None,
+        }
+    }
+
+    /// And where they are: the file's product tree as it was read
+    /// ([`StepRead::products`](crate::StepRead::products)). Without it no value of an assembly or
+    /// of a placed part is checked.
+    #[must_use]
+    pub const fn placed_by(mut self, tree: &'a ProductTree) -> Self {
+        self.tree = Some(tree);
+        self
     }
 }
 
@@ -49,23 +66,34 @@ impl Quantity {
 /// The answers so far, and what they were made from.
 struct Comparison<'a> {
     ex: &'a Exchange,
-    /// The first of the caller's parts for each definition, and its name.
-    parts: BTreeMap<u64, (&'a PartBodies, Arc<str>)>,
+    /// The first of the caller's parts for each definition.
+    parts: BTreeMap<u64, &'a PartBodies>,
     measured: &'a BTreeMap<usize, Measured>,
-    /// The totals of each definition's solids (`false`) and sheets.
-    sums: BTreeMap<(u64, bool), Totals>,
+    placed: Option<Placed<'a>>,
+    /// The names of the parts and occurrences answered for.
+    names: BTreeMap<u64, Arc<str>>,
+    /// The totals of each definition's own solids (`false`) and sheets.
+    own: BTreeMap<(u64, bool), Totals>,
+    /// Those of all in and below each instance.
+    below: BTreeMap<bool, Vec<Totals>>,
     answers: Vec<Answer>,
 }
 
-impl Comparison<'_> {
+impl<'a> Comparison<'a> {
     fn answer(&mut self, on: On, kind: Kind, by: Option<(u64, Option<u64>)>, outcome: Outcome) {
         let name = match on {
-            On::Part(definition) => self.parts.get(&definition).map(|p| Arc::clone(&p.1)),
-            On::Other(_) => None,
+            On::Part(id) | On::Occurrence(id) => Arc::clone(self.names.entry(id).or_insert_with(
+                || {
+                    let part = self.parts.get(&id).map(|p| p.name.as_str());
+                    let name = part.or_else(|| self.placed.as_ref()?.name(id));
+                    Arc::from(name.unwrap_or_default().trim())
+                },
+            )),
+            On::Other(_) => Arc::default(),
         };
         self.answers.push(Answer {
             on,
-            name: name.unwrap_or_default(),
+            name,
             kind,
             property: by.map(|b| b.0),
             item: by.and_then(|b| b.1),
@@ -73,42 +101,92 @@ impl Comparison<'_> {
         });
     }
 
-    /// The outcome for a figure that reads.
-    fn figure(&mut self, on: On, quantity: Quantity) -> Outcome {
-        let not = |why| Outcome::NotChecked { why };
-        let On::Part(definition) = on else {
-            return not(Why::NotOfAPart);
+    /// The totals of definition `#definition`'s own solids, or sheets.
+    fn own(&mut self, definition: u64, sheets: bool) -> Totals {
+        let Some(&part) = self.parts.get(&definition) else {
+            return Totals::Unknown(Why::NotRead);
         };
-        let Some(&(part, _)) = self.parts.get(&definition) else {
-            return not(Why::NotRead);
-        };
-        if part.assembly {
-            return not(Why::Assembly);
-        }
-        let sheets = quantity.of_sheets();
         let (ex, measured) = (self.ex, self.measured);
-        let sum = self
-            .sums
+        *self
+            .own
             .entry((definition, sheets))
-            .or_insert_with(|| totals(ex, part, sheets, measured));
-        match judged(quantity, sum) {
-            Judged::Matches => Outcome::Matches,
-            Judged::Skipped(why) => not(why),
-            Judged::Off { stated, found } => Outcome::Differs { stated, found },
-        }
+            .or_insert_with(|| totals(ex, part, sheets, measured))
     }
 
-    /// The answers for what `property` states.
+    /// The totals of the solids, or sheets, that occurrence `#occurrence` places.
+    fn placed(&mut self, occurrence: u64, sheets: bool) -> Totals {
+        let Some(placed) = self.placed.take() else {
+            return Totals::Unknown(Why::NotRead);
+        };
+        if !self.below.contains_key(&sheets) {
+            let sums = placed.sums(|definition| self.own(definition, sheets));
+            self.below.insert(sheets, sums);
+        }
+        let sums = self.below.get(&sheets).map_or(&[][..], Vec::as_slice);
+        let total = placed.of_occurrence(occurrence, sums);
+        self.placed = Some(placed);
+        total
+    }
+
+    /// The outcome for a figure of a geometric property that reads.
+    fn figure(&mut self, on: On, quantity: Quantity) -> Judged {
+        let sheets = quantity.of_sheets();
+        let sum = match on {
+            On::Part(definition) => {
+                if self.parts.get(&definition).is_some_and(|p| p.assembly) {
+                    return Judged::Skipped(Why::Assembly);
+                }
+                self.own(definition, sheets)
+            }
+            On::Occurrence(occurrence) => self.placed(occurrence, sheets),
+            On::Other(_) => return Judged::Skipped(Why::NotOfAPart),
+        };
+        judged(quantity, &sum)
+    }
+
+    /// What item `#item` of a geometric property says of `on`.
+    fn geometric(
+        &mut self,
+        on: On,
+        property: &Property<'a>,
+        item: u64,
+    ) -> Result<(Kind, Judged), Unread<'a>> {
+        let q = quantity(self.ex, item, property.length, length_mm)?;
+        Ok((q.value().0, self.figure(on, q)))
+    }
+
+    /// What item `#item` of an assembly's property says of `on`.
+    fn structural(
+        &self,
+        on: On,
+        property: &Property<'a>,
+        item: u64,
+    ) -> Result<(Kind, Judged), Unread<'a>> {
+        let stated = assembly::stated(self.ex, item, property)?;
+        let judged = match (on, &self.placed) {
+            (On::Part(definition), Some(placed)) => placed.judged(definition, stated),
+            (On::Part(_), None) => Judged::Skipped(Why::NotRead),
+            _ => Judged::Skipped(Why::NotOfAPart),
+        };
+        Ok((stated.kind(), judged))
+    }
+
+    /// The answers for what `property` states, of an assembly (`structure`) or of geometry.
     fn property(
         &mut self,
-        property: &Property<'_>,
+        property: &Property<'a>,
+        structure: bool,
         seen: &mut BTreeSet<(On, u64)>,
         walk: &mut Walk,
     ) {
-        let on = property
-            .of
-            .and_then(|of| part(self.ex, of))
-            .map_or(On::Other(property.of), On::Part);
+        // An assembly's number of children is a property of its definition, not of its shape.
+        let of = |of| {
+            let itself = structure && is_definition(self.ex, of);
+            itself
+                .then_some(On::Part(of))
+                .or_else(|| shape_of(self.ex, of))
+        };
+        let on = property.of.and_then(of).unwrap_or(On::Other(property.of));
         let Some(items) = property.items else {
             let why = Why::Unreadable {
                 entity: property.representation.unwrap_or(property.id),
@@ -137,8 +215,17 @@ impl Comparison<'_> {
             if !seen.insert((on, item)) {
                 continue;
             }
-            let (kind, outcome) = match quantity(self.ex, item, property.length, length_mm) {
-                Ok(q) => (q.value().0, self.figure(on, q)),
+            let read = if structure {
+                self.structural(on, property, item)
+            } else {
+                self.geometric(on, property, item)
+            };
+            let (kind, outcome) = match read {
+                Ok((kind, Judged::Matches)) => (kind, Outcome::Matches),
+                Ok((kind, Judged::Off { stated, found })) => {
+                    (kind, Outcome::Differs { stated, found })
+                }
+                Ok((kind, Judged::Skipped(why))) => (kind, Outcome::NotChecked { why }),
                 Err(Unread::Name(name)) => {
                     if !names.insert(name) {
                         continue;
@@ -163,9 +250,10 @@ impl Comparison<'_> {
         }
     }
 
-    /// An answer for each value the practice has every file state of a part
-    /// (section 4.5's "important agreement") that this file does not: of its solids the volume,
-    /// the area and the centre, of its surface models the area and the centre.
+    /// An answer for each value the practice has every file state and this file does not: of a
+    /// part (section 4.5's "important agreement") its solids' volume, area and centre and its
+    /// surface models' area and centre; of an assembly (section 7) its number of children and
+    /// its notional solids centroid.
     fn not_stated(&mut self) {
         let mut stated: BTreeSet<(On, Kind)> = BTreeSet::new();
         for a in &self.answers {
@@ -176,25 +264,26 @@ impl Comparison<'_> {
             };
             stated.insert((a.on, kind));
         }
-        let parts: Vec<(u64, &PartBodies)> = self.parts.iter().map(|(&d, p)| (d, p.0)).collect();
-        for (definition, part) in parts {
+        let mut wanted: BTreeSet<(On, Kind)> = BTreeSet::new();
+        for (&definition, part) in &self.parts {
             if part.assembly {
                 continue;
             }
-            let on = On::Part(definition);
-            let solids = part.items.iter().any(|i| solid(self.ex, i.item));
-            let sheets = part.items.iter().any(|i| !solid(self.ex, i.item));
-            for (kind, wanted) in [
-                (Kind::Volume, solids),
-                (Kind::Area, solids),
-                (Kind::Centre, solids),
-                (Kind::SheetArea, sheets),
-                (Kind::SheetCentre, sheets),
-            ] {
-                if wanted && !stated.contains(&(on, kind)) {
-                    self.answer(on, kind, None, Outcome::NotStated);
-                }
+            for i in &part.items {
+                let kinds = if solid(self.ex, i.item) {
+                    &[Kind::Volume, Kind::Area, Kind::Centre][..]
+                } else {
+                    &[Kind::SheetArea, Kind::SheetCentre]
+                };
+                wanted.extend(kinds.iter().map(|&k| (On::Part(definition), k)));
             }
+        }
+        for definition in self.placed.iter().flat_map(Placed::assemblies) {
+            let on = On::Part(definition);
+            wanted.extend([(on, Kind::Children), (on, Kind::NotionalCentre)]);
+        }
+        for (on, kind) in wanted.difference(&stated) {
+            self.answer(*on, *kind, None, Outcome::NotStated);
         }
     }
 }
@@ -221,44 +310,87 @@ pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
     })
 }
 
-/// What `ex`'s geometric validation properties state against what was built from it: an
-/// [`Answer`] for each value, so that a value that was not checked (in a unit this reader cannot
-/// size, of a body that did not come in, of a name this crate does not compare) is told from one
-/// that is right.
+/// The bodies [`compare`] needs measured, in index order: those of the parts `ex` states a
+/// geometric value of, and with `tree` those of the parts in and below each occurrence it states
+/// one of. `parts` and `tree` are what [`Found`] is given.
+#[must_use]
+pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -> Vec<usize> {
+    let (mut definitions, mut occurrences) = (BTreeSet::new(), Vec::new());
+    for property in properties(ex, NAME) {
+        match property.of.and_then(|of| shape_of(ex, of)) {
+            Some(On::Part(definition)) => {
+                definitions.insert(definition);
+            }
+            Some(On::Occurrence(occurrence)) => occurrences.push(occurrence),
+            _ => {}
+        }
+    }
+    let parts = first_of_each(parts);
+    // An assembly's own bodies are only looked at where an occurrence places it.
+    definitions.retain(|d| parts.get(d).is_some_and(|p| !p.assembly));
+    if let Some(tree) = tree.filter(|_| !occurrences.is_empty()) {
+        definitions.extend(Placed::new(ex, tree).below(&occurrences));
+    }
+    let bodies: BTreeSet<usize> = definitions
+        .iter()
+        .filter_map(|d| parts.get(d))
+        .flat_map(|p| p.items.iter().filter_map(|i| i.body))
+        .collect();
+    bodies.into_iter().collect()
+}
+
+/// The first of `parts` that is each definition.
+fn first_of_each(parts: &[PartBodies]) -> BTreeMap<u64, &PartBodies> {
+    let mut out = BTreeMap::new();
+    for part in parts {
+        out.entry(part.definition).or_insert(part);
+    }
+    out
+}
+
+/// What `ex`'s validation properties, geometric and of assemblies, state against what was built
+/// from it: an [`Answer`] for each value, so that a value that was not checked (in a unit this
+/// reader cannot size, of a body that did not come in, of a name this crate does not compare) is
+/// told from one that is right.
 ///
-/// The parts, the totals and the limits are [`check`](super::check)'s, which gives the same
-/// differences; what `check` passes over in silence is a [`Outcome::NotChecked`] here. A measure
-/// in a unit whose size the file does not state (a `CONTEXT_DEPENDENT_UNIT`) is one of those,
-/// where [`read`](super::read) takes the unit as a millimetre, as the reader of geometry does.
+/// The parts, the totals and the limits of the geometric ones are [`check`](super::check)'s,
+/// which gives the same differences; what `check` passes over in silence is an answer here. A
+/// measure in a unit whose size the file does not state (a `CONTEXT_DEPENDENT_UNIT`) is
+/// [`Outcome::NotChecked`], where [`read`](super::read) takes the unit as a millimetre, as the
+/// reader of geometry does.
+///
+/// With the caller's placements ([`Found::placed_by`]) these are compared too:
+/// - an assembly's number of children, which must be the same;
+/// - its notional solids centroid, to 0.0001 mm (the practice's section 4.13.3) and one part in
+///   a million of its distance from the assembly's origin, for the digits a file writes;
+/// - the figures of a placed part: those of all it places, in the assembly's coordinates, to a
+///   part's limits.
 #[must_use]
 pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
-    let mut parts: BTreeMap<u64, (&PartBodies, Arc<str>)> = BTreeMap::new();
-    for part in found.parts {
-        parts
-            .entry(part.definition)
-            .or_insert_with(|| (part, Arc::from(part.name.trim())));
-    }
     let mut c = Comparison {
         ex,
-        parts,
+        parts: first_of_each(found.parts),
         measured: found.measured,
-        sums: BTreeMap::new(),
+        placed: found.tree.map(|tree| Placed::new(ex, tree)),
+        names: BTreeMap::new(),
+        own: BTreeMap::new(),
+        below: BTreeMap::new(),
         answers: Vec::new(),
     };
     let mut walk = Walk::new(ex);
-    let mut seen = BTreeSet::new();
-    for property in super::properties(ex, NAME) {
-        c.property(&property, &mut seen, &mut walk);
-        if walk.over() {
-            let why = Why::TooMany;
-            c.answer(
-                On::Other(None),
-                Kind::Other,
-                None,
-                Outcome::NotChecked { why },
-            );
-            break;
+    for (name, structure) in [(NAME, false), (assembly::NAME, true)] {
+        let mut seen = BTreeSet::new();
+        for property in properties(ex, name) {
+            c.property(&property, structure, &mut seen, &mut walk);
+            if walk.over() {
+                break;
+            }
         }
+    }
+    if walk.over() {
+        let why = Why::TooMany;
+        let outcome = Outcome::NotChecked { why };
+        c.answer(On::Other(None), Kind::Other, None, outcome);
     }
     c.not_stated();
     Report { answers: c.answers }
