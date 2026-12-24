@@ -317,7 +317,7 @@ impl Reader<'_> {
             });
             if tolerance {
                 self.tolerance_losses(id, e, &mut lost);
-            } else if self.values.contains_key(&id) {
+            } else if ENTITIES.iter().any(|n| e.has(n)) {
                 self.dimension_losses(id, e, &mut lost);
             }
         }
