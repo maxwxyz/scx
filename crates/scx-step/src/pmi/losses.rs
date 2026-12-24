@@ -85,8 +85,8 @@ pub enum Loss {
         /// The upper limit, a value and no deviation.
         upper: Option<f64>,
     },
-    /// The tolerance principle a dimension names for itself (RP 4.1 Table 5: `independency`,
-    /// `envelope requirement`).
+    /// The tolerance principle a dimension names for itself, the name of its value (RP 4.1
+    /// Table 5: `independency`, `envelope requirement`).
     TolerancePrinciple(String),
     /// Another datum of the part has the same letters: a reference names one of them by
     /// [`DatumRef::entity`](super::DatumRef::entity).
@@ -114,8 +114,8 @@ pub struct Partial {
 }
 
 impl Read {
-    /// Every loss with its entity: those of the records read, then those of the records skipped.
-    /// What the file has of a kind of loss is what this gives of it.
+    /// Every loss with its entity: those of the records read, then those of the entities skipped.
+    /// A file's projected zones, say, are all here, whether their tolerances were read or not.
     pub fn losses(&self) -> impl Iterator<Item = (u64, &Loss)> {
         let partial = self.partial.iter().map(|p| (p.entity, &p.lost));
         let skipped = self
@@ -550,7 +550,8 @@ impl Reader<'_> {
     fn dimension_losses(&self, id: u64, e: &Instance, lost: &mut Lost) {
         for r in e.records() {
             let n = r.name.as_str();
-            if !DIMENSION_RECORDS.contains(&n) && !COMPOSITES.contains(&n) {
+            // A simple instance's one record is its kind, which is read or skipped by name.
+            if e.is_complex() && !DIMENSION_RECORDS.contains(&n) && !COMPOSITES.contains(&n) {
                 lost.push(Loss::Entity(clip(n)));
             }
         }
@@ -658,7 +659,7 @@ fn note(item: &Instance) -> &str {
 /// A `TOLERANCE_ZONE`'s own attributes, its tolerances and its form, whether the zone is that or
 /// a kind of it (`DIRECTED_TOLERANCE_ZONE`), simple or complex; none for any other entity.
 pub(super) fn zone_params(e: &Instance) -> Option<&[Param]> {
-    /// The kinds of tolerance zone of the AP242 ed4 long form.
+    /// The tolerance zone and its kinds.
     const ZONES: [&str; 4] = [
         "TOLERANCE_ZONE",
         "TOLERANCE_ZONE_WITH_DATUM",
@@ -702,7 +703,7 @@ pub(super) fn affected_plane(p: &[Param]) -> bool {
 }
 
 /// The notes and the drawn callouts of `ex`, one entry for each of the two that it has.
-pub(super) fn uncounted(ex: &Exchange) -> Vec<Skipped> {
+pub(super) fn notes_and_callouts(ex: &Exchange) -> Vec<Skipped> {
     let (mut notes, mut callouts) = ((0, 0), (0, 0));
     let count = |(first, n): &mut (u64, usize), id| {
         if *n == 0 {
