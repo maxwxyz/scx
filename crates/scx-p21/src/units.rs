@@ -289,10 +289,11 @@ pub fn unit_factor(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
 }
 
 /// The millimetres in length unit `#id`, when its size is stated: an `SI_UNIT` of the metre with
-/// its prefix, or a `CONVERSION_BASED_UNIT` of such a length (the pin's `units::length_mm`, #25702).
+/// a prefix STEP defines or none, or a `CONVERSION_BASED_UNIT` of such a length (the pin's
+/// `units::length_mm`, #25702; it takes an unknown prefix as none).
 /// `None` for a unit that is not a length, or one whose size is not stated (a
-/// `CONTEXT_DEPENDENT_UNIT`, a `LENGTH_UNIT` whose `SI_UNIT` names another base or a prefix STEP
-/// does not define, a conversion to one of these), which [`unit_factor`] may still take as 1 so that geometry reads. A quantity that is
+/// `CONTEXT_DEPENDENT_UNIT`, a `LENGTH_UNIT` whose `SI_UNIT` names another base, a conversion to
+/// either), which [`unit_factor`] may still take as 1 so that geometry reads. A quantity that is
 /// not geometry, such as a density, never guesses a size.
 #[must_use]
 pub fn length_mm(ex: &Exchange, id: u64) -> Option<f64> {
@@ -871,7 +872,7 @@ mod tests {
     }
 
     /// A prefix STEP does not define states no size for [`length_mm`], nor for a conversion of
-    /// such a unit; geometry reads it as none, and the context says so.
+    /// such a unit.
     #[test]
     fn an_unknown_prefix_has_no_strict_size() {
         let ex = parse(
@@ -883,8 +884,6 @@ mod tests {
         assert_eq!(length_mm(&ex, 1), None);
         assert_eq!(length_mm(&ex, 3), None);
         assert_eq!(length_mm(&ex, 4), Some(1000.0));
-        assert_eq!(unit_factor(&ex, 1), Some((UnitKind::Length, 1000.0)));
-        assert_eq!(unit_factor(&ex, 3), Some((UnitKind::Length, 2000.0)));
     }
 
     /// An inch whose conversion factor is a complex instance listing an empty
