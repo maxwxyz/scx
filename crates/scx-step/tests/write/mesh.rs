@@ -183,11 +183,7 @@ fn a_part_of_a_mesh_alone_is_placed_in_its_assembly() {
         Part {
             name: "Pair",
             children: [0.0, 9.0]
-                .map(|x| Child {
-                    part: 1,
-                    placement: at([x, 0.0, 0.0]),
-                    name: "",
-                })
+                .map(|x| Child::new(1, at([x, 0.0, 0.0])))
                 .to_vec(),
             ..Part::default()
         },

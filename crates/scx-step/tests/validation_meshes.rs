@@ -554,9 +554,8 @@ fn what_is_written_of_meshes_reads_back_and_matches() {
         Part {
             name: "assembly",
             children: vec![Child {
-                part: 0,
                 name: "one",
-                placement: frame([5.0, 6.0, 7.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                ..Child::new(0, frame([5.0, 6.0, 7.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
             }],
             ..Part::default()
         },

@@ -118,6 +118,7 @@ pub(super) fn plate_text(opts: WriteOptions) -> String {
         bodies: vec![Body::new("Plate", &b)],
         children: vec![],
         pmi,
+        ..Part::default()
     };
     let opts = opts.without_validation();
     let w = run(|cx| write(&[part], 0, &opts, cx)).unwrap();
@@ -146,12 +147,9 @@ fn assembly(opts: &WriteOptions) -> Written {
         bodies,
         children,
         pmi,
+        ..Part::default()
     };
-    let child = |part, x| Child {
-        part,
-        placement: at([x, 0.0, 0.0]),
-        name: "",
-    };
+    let child = |part, x| Child::new(part, at([x, 0.0, 0.0]));
     let mut coloured = Body::new("Plate", &plate);
     (coloured.colour, coloured.faces) = (Some(&red), &green);
     (coloured.layer, coloured.material) = ("Plates", Some(&steel));

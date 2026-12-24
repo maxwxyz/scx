@@ -24,6 +24,10 @@
 //!   the world frame ([`PlacedBody`], [`World`]). A placement the file does not give, or gives
 //!   unusably, is [`World::Unplaced`] with its cause; nothing is placed by guess.
 //!
+//! - **User attributes** ([`attributes`]) are what a writer added to a part, an occurrence, its
+//!   geometry or its PMI under a name of its own, typed and with their units; what is not
+//!   returned is listed with its reason.
+//!
 //! - **The build** ([`build`], [`import`]) makes a [`Built`] body of planes, quadrics and tori
 //!   bounded by lines and conics: draft, then each enclosed gap past the file's uncertainty
 //!   raised and recorded ([`Raise`]), exact pcurves, parity and the certified volume sign,
@@ -62,6 +66,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod assemble;
+pub mod attributes;
 mod build;
 pub mod carriers;
 mod error;

@@ -16312,3 +16312,51 @@ scx-mass, scx-make and scx-offset: 1688 passed. `sampled-ledger`: 2 sites, 6 cas
 4. The junction tees' (`oblique-round`, `oblique-unequal-round`, `unequal-round`) far copies still
    refuse `blend_unbounded` (MR1s KNOWN).
 5. The `equal-round` far `trace_stalled`.
+
+## User attributes as built, the reading half (12-24, scx#420)
+
+`scx_step::attributes::read(&Exchange, &Limits)` returns a file's user attributes (CAx-IF recommended
+practices for user defined attributes 1.8) and lists what it does not return, with a reason. It is a
+reader of the parsed file, as `material`, `validation` and `pmi` are: it needs no body and cannot stop
+an import.
+
+- **Accounted for.** Every `GENERAL_PROPERTY_ASSOCIATION` ends as an attribute or as a `LeftOut`. In
+  the 17 NIST AP242 files that is 611: 367 attributes, 56 notes, 184 of one part past the limit
+  (stc_06 has 440 on one part) and 4 on a geometric set the writing program keeps for itself, which
+  section 6.3 of the practice tells other systems to ignore.
+- **A `PROPERTY_DEFINITION` alone** is an attribute only where it is named, on a part, and says one
+  text. The practice names the general property as what tells an attribute from other properties
+  (section 5.3), so a looser rule would return validation figures and shape properties.
+- **Units.** Lengths and angles are in the kernel's millimetres and radians. Areas, volumes, masses
+  and times with a stated size are in mm², mm³, g and s. A unit without one is never taken for 1:
+  the value stays as written under the unit's name. A density comes as a ratio in
+  `kilogram metre^-3`, as the files state it.
+- **Limits.** 256 attributes a part, those on its geometry and PMI among them, and 4,096 bytes a text.
+  An occurrence has its own 256. The bytes are of each text, as SolidCraft's reader has it, not of
+  the part. Over the file, shared values and items are read at most as often as it has entities, so
+  that 100 parts naming one list of 200 values do not give 20,000 attributes.
+- **Descriptions.** `Part` has the definition's (`description`, as before), the formation's and the
+  product's; the caller picks one.
+
+## User attributes as built, the writing half (12-24, scx#420)
+
+`write::Part` has a `description` and `attributes`, `write::Child` a `reference_designator` and
+`attributes`, `write::Body` its `face_attributes`. The value of an `Attribute` is the reader's own
+`Value`, so what was read can be written without a second model (`src/write/attributes.rs`).
+
+- **The form** is the practice's long one (section 5.1): `GENERAL_PROPERTY`, `PROPERTY_DEFINITION` and
+  their association for each attribute. The short one is read and not written. The attributes of a
+  face are on one `SHAPE_ASPECT` for the face as the file has it, so a face between two solids, which
+  the file has twice, has them on both.
+- **Whole numbers are written as reals** (section 7.2), which the reader takes back as whole. From
+  9e15 on they are written as integers, because a real no longer holds each of them.
+- **Units.** A named unit without a size goes back out with its name and no size. A product of SI units
+  in the reader's spelling (`kilogram metre^-3`) is written as those units, so that a density keeps its
+  dimension.
+- **Refused or listed.** What cannot be written gives `WriteError::Attribute` or, with
+  `OnUnwritable::LeaveOut`, an `Omitted::Attribute`, listed ahead of the PMI records of all parts. All
+  of them are found before the first entity is written.
+- **The counts** (section 8) are of what is in the file, by element and by type. An occurrence's are
+  stated at the assembly it is in, a group's on the group. `Written::attributes` has the same numbers
+  for validation (scx#428).
+- **Without any of this** the file is byte for byte the earlier writer's (`tests/data/plate_pmi.step`).

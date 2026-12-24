@@ -302,6 +302,15 @@ pub fn length_mm(ex: &Exchange, id: u64) -> Option<f64> {
     }
 }
 
+/// The radians in plane angle unit `#id`, when its size is stated, as [`length_mm`] reads a length.
+#[must_use]
+pub fn angle_rad(ex: &Exchange, id: u64) -> Option<f64> {
+    match factor(ex, id, 0, true)? {
+        (UnitKind::Angle, rad) => Some(rad),
+        _ => None,
+    }
+}
+
 /// The grams in mass unit `#id` (ISO 10303-41 `mass_unit`; the pin's `units::grams`, #25702): an
 /// `SI_UNIT` of the gram with its prefix (a kilogram is 1000), or a `CONVERSION_BASED_UNIT` of a
 /// mass unit (a pound given as 0.45359237 kg). A conversion factor's value and unit are read from
@@ -310,20 +319,29 @@ pub fn length_mm(ex: &Exchange, id: u64) -> Option<f64> {
 /// cannot be read.
 #[must_use]
 pub fn grams(ex: &Exchange, id: u64) -> Option<f64> {
-    grams_at(ex, id, 0)
+    in_si(ex, id, ("MASS_UNIT", "GRAM"), 0)
 }
 
-fn grams_at(ex: &Exchange, id: u64, depth: usize) -> Option<f64> {
+/// The seconds in time unit `#id` (ISO 10303-41 `time_unit`), read as [`grams`] reads a mass: a
+/// minute given as 60 s is 60.
+#[must_use]
+pub fn seconds(ex: &Exchange, id: u64) -> Option<f64> {
+    in_si(ex, id, ("TIME_UNIT", "SECOND"), 0)
+}
+
+/// The size of unit `#id` in the SI unit without a prefix, for a `kind` of unit (its entity
+/// type, its SI name): [`grams`], [`seconds`].
+fn in_si(ex: &Exchange, id: u64, kind: (&str, &str), depth: usize) -> Option<f64> {
     let e = ex
         .get(id)
-        .filter(|e| e.has("MASS_UNIT") && depth <= MAX_CONVERSION_DEPTH)?;
+        .filter(|e| e.has(kind.0) && depth <= MAX_CONVERSION_DEPTH)?;
     if let Some(si) = e.record("SI_UNIT") {
-        return (si.get(1).and_then(Param::as_enum) == Some("GRAM")).then(|| si_prefix(si.first()));
+        return (si.get(1).and_then(Param::as_enum) == Some(kind.1)).then(|| si_prefix(si.first()));
     }
     let cb = e.record("CONVERSION_BASED_UNIT")?;
     let mp = measure_record(ex.get(cb.get(1)?.as_ref_id()?)?)?;
-    let g = mp.first()?.as_f64()? * grams_at(ex, mp.get(1)?.as_ref_id()?, depth + 1)?;
-    size(g).then_some(g)
+    let x = mp.first()?.as_f64()? * in_si(ex, mp.get(1)?.as_ref_id()?, kind, depth + 1)?;
+    size(x).then_some(x)
 }
 
 /// The record of a conversion factor `m` that holds its value and unit: the one named
@@ -909,6 +927,50 @@ mod tests {
         assert_eq!(grams(&ex, 6), Some(0.45359237 * 1e3));
         for id in [7, 8, 9, 99] {
             assert_eq!(grams(&ex, id), None, "#{id}");
+        }
+    }
+
+    /// Time units: a second is 1 s, a millisecond 1e-3 s, a minute given as 60 s and an hour given
+    /// as 60 of those minutes; a mass, a time naming the gram and one with no stated size have no
+    /// seconds.
+    #[test]
+    fn seconds_of_time_units() {
+        let ex = parse(
+            "#1=(NAMED_UNIT(*)SI_UNIT($,.SECOND.)TIME_UNIT());\
+             #2=(NAMED_UNIT(*)SI_UNIT(.MILLI.,.SECOND.)TIME_UNIT());\
+             #3=TIME_MEASURE_WITH_UNIT(TIME_MEASURE(60.),#1);\
+             #4=(CONVERSION_BASED_UNIT('MINUTE',#3)NAMED_UNIT(*)TIME_UNIT());\
+             #5=TIME_MEASURE_WITH_UNIT(TIME_MEASURE(60.),#4);\
+             #6=(CONVERSION_BASED_UNIT('HOUR',#5)NAMED_UNIT(*)TIME_UNIT());\
+             #7=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT($,.GRAM.));\
+             #8=(NAMED_UNIT(*)SI_UNIT($,.GRAM.)TIME_UNIT());\
+             #9=(CONTEXT_DEPENDENT_UNIT('shift')NAMED_UNIT(*)TIME_UNIT());",
+        );
+        assert_eq!(seconds(&ex, 1), Some(1.0));
+        assert_eq!(seconds(&ex, 2), Some(1e-3));
+        assert_eq!(seconds(&ex, 4), Some(60.0));
+        assert_eq!(seconds(&ex, 6), Some(3600.0));
+        for id in [7, 8, 9, 99] {
+            assert_eq!(seconds(&ex, id), None, "#{id}");
+        }
+    }
+
+    /// Plane angle units: a radian is 1, a degree the number the file gives; a length, an angle
+    /// naming the metre and one with no stated size have no radians.
+    #[test]
+    fn radians_of_plane_angle_units() {
+        let ex = parse(
+            "#1=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\
+             #2=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.0174532925),#1);\
+             #3=(CONVERSION_BASED_UNIT('DEGREE',#2)NAMED_UNIT(*)PLANE_ANGLE_UNIT());\
+             #4=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\
+             #5=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.MILLI.,.METRE.));\
+             #6=(CONTEXT_DEPENDENT_UNIT('turn')NAMED_UNIT(*)PLANE_ANGLE_UNIT());",
+        );
+        assert_eq!(angle_rad(&ex, 1), Some(1.0));
+        assert_eq!(angle_rad(&ex, 3), Some(0.0174532925));
+        for id in [4, 5, 6, 99] {
+            assert_eq!(angle_rad(&ex, id), None, "#{id}");
         }
     }
 }

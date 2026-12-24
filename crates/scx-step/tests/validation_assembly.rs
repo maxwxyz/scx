@@ -27,11 +27,7 @@ fn cubes(frames: &[Frame], opts: &WriteOptions) -> String {
     let cube = block([20.0; 3]);
     let children = frames
         .iter()
-        .map(|&placement| Child {
-            part: 0,
-            placement,
-            name: "",
-        })
+        .map(|&placement| Child::new(0, placement))
         .collect();
     let parts = [
         Part {
@@ -292,9 +288,8 @@ fn the_notional_centroid_is_compared_closely() {
 fn an_assembly_in_an_assembly_has_values_of_its_own() {
     let (cube, plate) = (block([20.0; 3]), plate());
     let child = |part, placement, name| Child {
-        part,
-        placement,
         name,
+        ..Child::new(part, placement)
     };
     let part = |name, body| Part {
         name,
@@ -664,11 +659,7 @@ fn sheets_have_an_area_and_a_centre_of_their_own() {
             },
             Part {
                 name: "root",
-                children: vec![Child {
-                    part: 0,
-                    placement: turned,
-                    name: "",
-                }],
+                children: vec![Child::new(0, turned)],
                 ..Part::default()
             },
         ];
@@ -742,11 +733,7 @@ fn a_body_of_solids_and_a_sheet_states_both_areas() {
         },
         Part {
             name: "root",
-            children: vec![Child {
-                part: 0,
-                placement: at([5.0, 0.0, 0.0]),
-                name: "",
-            }],
+            children: vec![Child::new(0, at([5.0, 0.0, 0.0]))],
             ..Part::default()
         },
     ];
