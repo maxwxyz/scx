@@ -30,7 +30,8 @@
 //!
 //! - **Meshes.** With [`WriteOptions::meshes`] a part has tessellated solids and shells too,
 //!   alone or beside the exact bodies they are of and tied to them. None is written unless
-//!   asked for.
+//!   asked for. With validation properties the file states how many triangles a part's have,
+//!   their area with its centroid and their box ([`MeshValidation`]).
 //!
 //! - **The edition.** A file is in edition 1 of AP242 unless [`WriteOptions::edition`] asks for
 //!   a later one, which changes the schema's identifier and the protocol's year alone.

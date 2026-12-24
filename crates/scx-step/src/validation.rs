@@ -24,7 +24,8 @@
 //! It is of a part (its `PRODUCT_DEFINITION_SHAPE`), of a `SHAPE_ASPECT` that names some of the
 //! part's bodies, faces or edges, or of an occurrence, a part where an assembly places it. An
 //! `assembly validation property` has an assembly's `number of children` and its
-//! `notional solids centroid`.
+//! `notional solids centroid`. A `tessellated validation property` has the number of facets, the
+//! area, the centre and the box of a part's meshes, or of one mesh.
 //!
 //! [`read`] takes a part's values and passes over the rest, and over a figure in a unit whose
 //! size the file does not state (a `CONTEXT_DEPENDENT_UNIT`). A centre whose context names no
