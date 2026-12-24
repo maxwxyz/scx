@@ -224,13 +224,14 @@ impl Assembler<'_> {
     /// used. ISO 10303-42 has such a bound for the point a sphere's or a cone's parameters
     /// run together in, where it stands for the pole. Anywhere else on these surfaces it bounds
     /// nothing, and the face is what its other bounds say: all of the surface where there is
-    /// none. A point on the face's edges is on a loop already, and goes unnoted.
-    pub(super) fn leave_out_points(&mut self, fi: usize, work: &mut Work<'_>) -> Result<()> {
+    /// none, a sphere then given its seam here. A point on the face's edges is on a loop already,
+    /// and goes unnoted. Returns whether the face is done.
+    pub(super) fn leave_out_points(&mut self, fi: usize, work: &mut Work<'_>) -> Result<bool> {
         let Some(f) = self.faces.get(fi) else {
-            return Ok(());
+            return Ok(false);
         };
         if f.points.is_empty() || !(matches!(f.surface, Surface::Sphere(_)) || ring(&f.surface)) {
-            return Ok(());
+            return Ok(false);
         }
         let ps = poles(&f.surface);
         let gone: BTreeSet<VertexId> = f
@@ -240,7 +241,7 @@ impl Assembler<'_> {
             .filter(|&v| !self.at_poles(&[v], &ps))
             .collect();
         if gone.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let on: BTreeSet<VertexId> = f
             .loops
@@ -250,6 +251,7 @@ impl Assembler<'_> {
             .flat_map(|e| e.ends)
             .collect();
         let (entity, points) = (f.entity, gone.difference(&on).count());
+        let whole = (f.loops.is_empty() && f.points.len() == gone.len()).then(|| f.surface.clone());
         let uses: usize = self.faces.iter().map(|f| f.points.len()).sum();
         work.charge(self.edges.len() + self.vertices.len() + uses)?;
         if let Some(f) = self.faces.get_mut(fi) {
@@ -262,7 +264,14 @@ impl Assembler<'_> {
                 points,
             });
         }
-        Ok(())
+        // A ring with no bounds is given its seams as the file's own such faces are.
+        if let Some(sphere @ Surface::Sphere(_)) = whole
+            && let Some(seam) = self.whole_sphere(&sphere, &mut Vec::new(), 0.0)?
+        {
+            self.add_seam(fi, entity, seam)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Whether a face on a sphere with `rims` (about the natural normal) and `seams` is bounded

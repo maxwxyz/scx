@@ -396,6 +396,10 @@ impl Part {
     /// A bound of a point.
     fn at_point(&mut self, p: Vec3) -> u32 {
         let v = self.vertex(p);
+        self.at_vertex(v)
+    }
+
+    fn at_vertex(&mut self, v: u32) -> u32 {
         let l = self.add(&format!("VERTEX_LOOP('',#{v})"));
         self.add(&format!("FACE_BOUND('',#{l},.T.)"))
     }
@@ -927,16 +931,21 @@ fn a_ring_with_a_point_on_it_is_the_whole_ring() {
 fn a_cut_ball_with_a_point_on_it_is_the_cut_ball() {
     for (name, z, x) in [AXES[0], AXES[1]] {
         for (at, noted) in [
-            (Vec3::new(0.0, 3.0, -4.0), 1),
+            (Some(Vec3::new(0.0, 3.0, -4.0)), 1),
             // On the cap that was cut off.
-            (Vec3::new(0.0, 1.4, 4.8), 1),
-            (Vec3::new(4.0, 0.0, 3.0), 0),
+            (Some(Vec3::new(0.0, 1.4, 4.8)), 1),
+            (None, 0),
         ] {
             let what = format!("axis {name}, point {at:?}");
             let mut p = Part::new();
             let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
             let sphere = p.sphere(vec(z), vec(x), 5.0);
-            let bounds = [p.marked(rim, false, true), p.at_point(at)];
+            let point = match at {
+                Some(at) => p.at_point(at),
+                // The rim's vertex, the file's second entity.
+                None => p.at_vertex(2),
+            };
+            let bounds = [p.marked(rim, false, true), point];
             p.face(&bounds, sphere, true);
             let plane = p.plane(UP * 3.0, UP, ACROSS);
             let b = p.marked(rim, true, true);
