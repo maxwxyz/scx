@@ -46,7 +46,7 @@ Part of https://github.com/tangency-labs/scx/issues/427
 - 5050320277: fixed in `05995e85`. After `END-ISO-10303-21;` nothing sets `ends_early` any more; the unfinished text gives `Warning::TextAfterEnd`.
 - 5050446278: fixed in `80397b03`. References in header records count, and those in a DATA section's own parameters as well.
 - 5050446289: fixed in `e252febf`. A cut at the 64th level or after the 64th part is taken; a 65th part or a value on the 65th level is refused.
-- 5050454965: this held up to `05995e85` and is fixed in `e252febf`: a complex instance cut after its 64th part, before the closing parenthesis, is read as cut off. `a_cut_at_the_deepest_nesting_and_the_last_part_is_taken` covers it, also with a blank or a begun comment at the end.
+- 5050454965: this held in `b1b08b22` and `05995e85` and is fixed in `e252febf`: a complex instance cut after its 64th part, before the closing parenthesis, is read as cut off. `a_cut_at_the_deepest_nesting_and_the_last_part_is_taken` covers it, also with a blank or a begun comment at the end.
 - 5050517207: fixed in `3baa9984`. The end is no parameter too many at the limit, and no record either.
 - 5050517960: fixed in `cc1049a2`. References in the ANCHOR section count. All that the exchange keeps was gone through: header, ANCHOR and DATA parameters are counted, a SIGNATURE section holds no references. A name of the REFERENCE section was wrongly counted as missing; that is fixed in the same commit.
 - 5050736286: fixed in `631d8af0`. The blank or comment before a parameter is passed over ahead of the count only with the option on, so without it the limit comes first again, as on main.
