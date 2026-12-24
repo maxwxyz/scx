@@ -17,9 +17,9 @@
 //! lists by itself is a free curve, also where PMI names it: the PMI read gives its entity id,
 //! nothing gives its shape. A document that stands for a product is read as that product.
 //!
-//! **A record is counted once, as the outermost thing it belongs to.** A callout holds its
-//! annotations and they their curves: that is one callout, not a callout, three annotations and
-//! three curve sets ([`Kinds::held`]).
+//! **A record is counted once, as the outermost thing it belongs to**, of whatever group. A
+//! callout holds its annotations and they their curves: that is one callout, not a callout,
+//! three annotations and three curve sets ([`Kinds::held`]).
 //!
 //! What is not told: a property without a `GENERAL_PROPERTY` (its values may be read as
 //! validation or material, by name), a placement among construction geometry (every such list
@@ -27,7 +27,7 @@
 
 mod kinds;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use scx_num::hash::FixedState;
 use scx_p21::product::{body_kind, representation_params};
@@ -40,9 +40,9 @@ use kinds::{GROUPS, KNOWN, LINKS};
 /// The most groups an import names; past it, [`ImportWarning::UnusedInAll`] gives the totals.
 pub const MAX_UNUSED: usize = 100;
 
-/// The curves of [`KNOWN`] (ISO 10303-42 `curve` and its subtypes), which a shape
-/// representation may list by themselves.
-const CURVES: [&str; 29] = [
+/// The curves of [`KNOWN`] (ISO 10303-42 `curve` and its subtypes) and the edges they are the
+/// shape of, which a shape representation may list by themselves.
+const CURVES: [&str; 38] = [
     "BEZIER_CURVE",
     "BOUNDARY_CURVE",
     "BOUNDED_CURVE",
@@ -56,19 +56,28 @@ const CURVES: [&str; 29] = [
     "CONIC",
     "CURVE",
     "CURVE_REPLICA",
+    "EDGE",
+    "EDGE_CURVE",
+    "EDGE_LOOP",
     "ELLIPSE",
     "HYPERBOLA",
     "INTERSECTION_CURVE",
     "LINE",
     "OFFSET_CURVE_2D",
     "OFFSET_CURVE_3D",
+    "OPEN_PATH",
+    "ORIENTED_EDGE",
+    "ORIENTED_PATH",
     "OUTER_BOUNDARY_CURVE",
     "PARABOLA",
+    "PATH",
     "PCURVE",
     "POLYLINE",
     "QUASI_UNIFORM_CURVE",
     "RATIONAL_B_SPLINE_CURVE",
     "SEAM_CURVE",
+    "SEAM_EDGE",
+    "SUBEDGE",
     "SURFACE_CURVE",
     "TRIMMED_CURVE",
     "UNIFORM_CURVE",
@@ -77,10 +86,19 @@ const CURVES: [&str; 29] = [
 /// The one shape representation of [`KNOWN`] that lists curves and does not end as the others.
 const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 
-/// The records that only place another: what holds one holds what it places.
-const THROUGH: [&str; 3] = [
+/// The records that only place others or join them to one curve, edge set, face or surface:
+/// what holds one holds what stands in it, as with [`CURVES`].
+const THROUGH: [&str; 11] = [
+    "COMPOSITE_CURVE_SEGMENT",
+    "CONNECTED_EDGE_SET",
+    "CONNECTED_FACE_SET",
+    "FACE_BOUND",
+    "FACE_OUTER_BOUND",
+    "LOOP",
     "MAPPED_ITEM",
+    "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT",
     "REPRESENTATION_MAP",
+    "SURFACE_PATCH",
     "SYMBOL_REPRESENTATION_MAP",
 ];
 
@@ -205,11 +223,13 @@ impl<'a> Kinds<'a> {
                 let Some(item) = self.ex.get(id) else {
                     continue;
                 };
-                if construction && is_construction(item) {
-                    self.placed.insert(id, Group::Construction);
+                let is = |kinds: &[&str]| kinds.iter().any(|k| item.has(k));
+                if construction {
+                    if is_construction(item) {
+                        self.placed.insert(id, Group::Construction);
+                    }
                 } else if let Some(curves) = curves
-                    && !construction
-                    && CURVES.iter().any(|c| item.has(c))
+                    && is(&CURVES)
                 {
                     self.placed.entry(id).or_insert(Group::Table(curves));
                 }
@@ -239,64 +259,59 @@ impl<'a> Kinds<'a> {
         other
     }
 
-    /// Whether what holds `e` holds what `e` refers to: a kind no reader takes, or one that
-    /// only places another. The walk ends at every other known kind: past a shape aspect or a
-    /// product stands the rest of the file.
+    /// Whether what holds `e` holds what `e` refers to: a kind no reader takes, geometry, or a
+    /// record that only places or joins others. The walk ends at every other known kind: past a
+    /// shape aspect or a product stands the rest of the file.
     fn holds(&self, e: &Instance) -> bool {
         e.records().iter().any(|r| {
-            THROUGH.contains(&r.name.as_str())
-                || match self.table.get(r.name.as_str()) {
+            let name = r.name.as_str();
+            THROUGH.contains(&name)
+                || CURVES.contains(&name)
+                || match self.table.get(name) {
                     Some(group) => group.is_some(),
-                    None => !LINKS.iter().any(|l| r.name.ends_with(l)),
+                    None => !LINKS.iter().any(|l| name.ends_with(l)),
                 }
         })
     }
 
-    /// The records that belong to a record of `unused` in a named group, by the references
-    /// from it down.
+    /// The records that belong to a record of `unused`, by the references from it down.
     ///
     /// An unknown kind holds nothing by itself: what it refers to may be what it only points
     /// at. Nor does an attribute (`ID_ATTRIBUTE`), which names the record it refers to. Of
     /// records that refer to one another in a ring, the first stays outside, unless something
     /// outside the ring holds it. A body belongs to nothing: it is reported wherever it stands.
-    fn held(&self, unused: &[(u64, Group<'a>)]) -> BTreeSet<u64> {
+    fn held(&self, unused: &[(u64, Group<'a>)]) -> HashSet<u64, FixedState> {
         let names = |e: &Instance| e.name().ends_with("_ATTRIBUTE");
-        let holders: Vec<(u64, Group<'a>)> = unused
-            .iter()
-            .filter(|(id, group)| {
-                !matches!(group, Group::Kind(_) | Group::Bodies)
-                    && !self.ex.get(*id).is_none_or(names)
-            })
-            .copied()
-            .collect();
-        // In file order, a holder stays outside what the ones before it hold: the first of a
-        // ring, and whatever a later one holds. Those again from the last to the first: each is
-        // held if a later one reaches it, and none reaches a later one.
-        let (_, mut order) = self.walk(&holders);
-        order.reverse();
-        // What only one held here kept from being counted starts a walk of its own.
-        order.extend(holders);
-        self.walk(&order).0
+        let holders = unused.iter().filter(|(id, group)| {
+            !matches!(group, Group::Kind(_)) && !self.ex.get(*id).is_none_or(names)
+        });
+        // In file order, the holders no earlier one reaches: the first of a ring, and any that
+        // only a later one holds. Then those from the last to the first: no earlier one reaches
+        // a later, so what is still outside is what no other holds.
+        let (_, outside) = self.walk(holders.map(|(id, _)| *id));
+        self.walk(outside.into_iter().rev()).0
     }
 
-    /// From each of `holders` in turn, down what it holds: the records held, and the holders
-    /// that no earlier one holds.
-    fn walk(&self, holders: &[(u64, Group<'a>)]) -> (BTreeSet<u64>, Vec<(u64, Group<'a>)>) {
-        let (mut held, mut walked) = (BTreeSet::new(), BTreeSet::new());
-        let mut outside = Vec::new();
+    /// From each of `starts` in turn, down what it holds: the records held, and the starts that
+    /// no earlier one holds.
+    fn walk(&self, starts: impl Iterator<Item = u64>) -> (HashSet<u64, FixedState>, Vec<u64>) {
+        let mut held = HashSet::with_hasher(FixedState);
+        let mut outside = HashSet::with_hasher(FixedState);
+        let mut order = Vec::new();
         let mut open = Vec::new();
-        for (start, group) in holders {
-            if !walked.insert(*start) {
+        for start in starts {
+            if held.contains(&start) || !outside.insert(start) {
                 continue;
             }
-            outside.push((*start, *group));
-            open.push(*start);
+            order.push(start);
+            open.push(start);
             while let Some(id) = open.pop() {
                 let records = self.ex.get(id).map_or(&[][..], Instance::records);
                 for r in records.iter().flat_map(|r| &r.params).flat_map(refs) {
-                    // A curve of a set may also be listed by itself, in the same group.
-                    let listed = self.placed.get(&r) == Some(group);
-                    if (listed || self.ex.get(r).is_some_and(|e| self.holds(e))) && walked.insert(r)
+                    let holds = |e: &Instance| self.placed.contains_key(&r) || self.holds(e);
+                    if !outside.contains(&r)
+                        && !held.contains(&r)
+                        && self.ex.get(r).is_some_and(holds)
                     {
                         held.insert(r);
                         open.push(r);
@@ -304,7 +319,7 @@ impl<'a> Kinds<'a> {
                 }
             }
         }
-        (held, outside)
+        (held, order)
     }
 }
 
@@ -338,22 +353,22 @@ fn refs(p: &Param) -> impl Iterator<Item = u64> {
 mod tests {
     use super::*;
 
-    /// Every known kind whose name ends as a curve's is one of [`CURVES`], but for the edge, the
+    /// Every known kind whose name ends as a curve's is one of [`CURVES`], but for the
     /// points and the style that end so too.
     #[test]
     fn the_curves_are_all_there() {
-        assert!(CURVES.is_sorted());
-        assert!(CURVES.iter().all(|c| KNOWN.contains(c)));
-        let named: Vec<&str> = KNOWN
-            .iter()
-            .filter(|k| k.ends_with("CURVE") && !CURVES.contains(k))
-            .copied()
-            .collect();
+        for kinds in [&CURVES[..], &THROUGH] {
+            assert!(kinds.is_sorted());
+            assert!(kinds.iter().all(|k| KNOWN.contains(k)));
+        }
+        let named = |end: &str, kinds: &[&str]| -> Vec<&str> {
+            let of = KNOWN.iter().filter(|k| k.ends_with(end));
+            of.filter(|k| !kinds.contains(k)).copied().collect()
+        };
         assert_eq!(
-            named,
+            named("CURVE", &CURVES),
             [
                 "DEGENERATE_PCURVE",
-                "EDGE_CURVE",
                 "EVALUATED_DEGENERATE_PCURVE",
                 "POINT_ON_CURVE",
                 "SURFACE_STYLE_SEGMENTATION_CURVE",

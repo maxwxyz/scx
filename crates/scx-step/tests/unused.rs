@@ -339,6 +339,69 @@ fn a_record_counts_as_the_outermost_thing_it_belongs_to() {
     );
 }
 
+/// What a representation lists by itself counts with the outermost record that holds it, of
+/// whatever group, through the geometry between them, wherever the holder stands in the file.
+#[test]
+fn a_listed_curve_counts_with_what_holds_it() {
+    let line = "#30=POLYLINE('',(#15,#16));";
+    let trimmed = "#31=TRIMMED_CURVE('',#30,(#15),(#16),.T.,.CARTESIAN.);";
+    let chain = format!(
+        "{line}\n{trimmed}
+#32=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#31);
+#33=COMPOSITE_CURVE('',(#32),.F.);"
+    );
+    let set = |id: u64, of: u64| format!("#{id}=GEOMETRIC_CURVE_SET('',(#{of}));");
+    let drawn = |id: u64, of: u64| format!("#{id}=ANNOTATION_CURVE_OCCURRENCE('',(),#{of});");
+    let callout = "#41=DRAUGHTING_CALLOUT('',(#40));";
+    for (items, records, group) in [
+        // The callout, its annotation, the curve set, the curve; then without the set.
+        (
+            "#18,#30",
+            format!("{line}\n{}\n{}\n{callout}", set(31, 30), drawn(40, 31)),
+            ("drawn annotations", 1, 41),
+        ),
+        (
+            "#18,#30",
+            format!("{line}\n{}\n{}\n{callout}", set(42, 30), drawn(40, 42)),
+            ("drawn annotations", 1, 41),
+        ),
+        (
+            "#18,#30",
+            format!("{line}\n{}", drawn(29, 30)),
+            ("drawn annotations", 1, 29),
+        ),
+        // The set and its curve, both listed.
+        (
+            "#18,#30,#31",
+            format!("{line}\n{}\n{}", set(31, 30), drawn(40, 31)),
+            ("drawn annotations", 1, 40),
+        ),
+        // A curve made of the listed one, listed itself or in a set.
+        ("#30,#33", chain.clone(), ("curves", 1, 33)),
+        ("#30,#31,#33", chain.clone(), ("curves", 1, 33)),
+        (
+            "#18,#30",
+            format!("{chain}\n{}", set(34, 33)),
+            ("curves", 1, 34),
+        ),
+        // A construction sketch of it.
+        (
+            "#18,#30",
+            format!(
+                "{line}\n{}\n#32=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#31),#14);",
+                set(31, 30)
+            ),
+            ("construction geometry", 1, 31),
+        ),
+    ] {
+        assert_eq!(
+            groups(&report(&part(items, &records))),
+            [group],
+            "{records}"
+        );
+    }
+}
+
 /// Records that name or point at others do not hide them: an identifier its callout, an
 /// unknown kind the view it refers to.
 #[test]
