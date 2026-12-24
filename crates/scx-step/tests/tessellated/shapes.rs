@@ -1,0 +1,178 @@
+// Written for solidcorex. Apache-2.0.
+//! A part's exact shape with alternatives beside it (CAx-IF Recommended Practices for
+//! Alternative Shapes 1.0, section 5).
+
+use core::f64::consts::PI;
+
+use scx_brep::op::Scratch;
+use scx_mass::{RelAccuracy, volume as body_volume};
+use scx_num::budget::{Budget, Stop};
+use scx_step::{Import, PlacedBody};
+
+use crate::fixture::*;
+use crate::placed::pair;
+
+/// The cylinder #1000 of diameter 20 and height 30 at the origin: its wall between the two
+/// rims, closed along a seam, and its two ends.
+const CYLINDER: &str = "#1001=CARTESIAN_POINT('',(0.,0.,0.));#1002=DIRECTION('',(0.,0.,1.));\
+    #1003=DIRECTION('',(1.,0.,0.));#1004=AXIS2_PLACEMENT_3D('',#1001,#1002,#1003);\
+    #1005=CYLINDRICAL_SURFACE('',#1004,10.);#1006=CARTESIAN_POINT('',(0.,0.,30.));\
+    #1007=AXIS2_PLACEMENT_3D('',#1006,#1002,#1003);#1008=CIRCLE('',#1004,10.);\
+    #1009=CIRCLE('',#1007,10.);#1010=CARTESIAN_POINT('',(10.,0.,0.));\
+    #1011=CARTESIAN_POINT('',(10.,0.,30.));#1012=VERTEX_POINT('',#1010);\
+    #1013=VERTEX_POINT('',#1011);#1014=VECTOR('',#1002,1.);#1015=LINE('',#1010,#1014);\
+    #1016=EDGE_CURVE('',#1012,#1012,#1008,.T.);#1017=EDGE_CURVE('',#1013,#1013,#1009,.T.);\
+    #1018=EDGE_CURVE('',#1012,#1013,#1015,.T.);#1019=ORIENTED_EDGE('',*,*,#1016,.T.);\
+    #1020=ORIENTED_EDGE('',*,*,#1018,.T.);#1021=ORIENTED_EDGE('',*,*,#1017,.F.);\
+    #1022=ORIENTED_EDGE('',*,*,#1018,.F.);#1023=EDGE_LOOP('',(#1019,#1020,#1021,#1022));\
+    #1024=FACE_OUTER_BOUND('',#1023,.T.);#1025=ADVANCED_FACE('',(#1024),#1005,.T.);\
+    #1026=PLANE('',#1004);#1027=PLANE('',#1007);#1028=ORIENTED_EDGE('',*,*,#1016,.F.);\
+    #1029=ORIENTED_EDGE('',*,*,#1017,.T.);#1030=EDGE_LOOP('',(#1028));\
+    #1031=EDGE_LOOP('',(#1029));#1032=FACE_OUTER_BOUND('',#1030,.T.);\
+    #1033=FACE_OUTER_BOUND('',#1031,.T.);#1034=ADVANCED_FACE('',(#1032),#1026,.F.);\
+    #1035=ADVANCED_FACE('',(#1033),#1027,.T.);#1036=CLOSED_SHELL('',(#1025,#1034,#1035));\
+    #1000=MANIFOLD_SOLID_BREP('Peg',#1036);";
+
+/// The mesh #10 of the same cylinder with a hexagon for its rims, tied to #1000: two fans and
+/// a strip of one list.
+const HEXAGON: &str = "#10=TESSELLATED_SOLID('Peg',(#20,#21,#22),#1000);\
+    #20=COMPLEX_TRIANGULATED_FACE('',#30,12,(),#1025,(),((7,1,8,2,9,3,10,4,11,5,12,6,7,1)),());\
+    #21=COMPLEX_TRIANGULATED_FACE('',#30,6,(),#1034,(6,5,4,3,2,1),(),((1,2,3,4,5,6)));\
+    #22=COMPLEX_TRIANGULATED_FACE('',#30,6,(),#1035,(7,8,9,10,11,12),(),((1,2,3,4,5,6)));\
+    #30=COORDINATES_LIST('',12,((10.,0.,0.),(5.,8.660254037844386,0.),(-5.,8.660254037844386,0.),\
+    (-10.,0.,0.),(-5.,-8.660254037844386,0.),(5.,-8.660254037844386,0.),(10.,0.,30.),\
+    (5.,8.660254037844386,30.),(-5.,8.660254037844386,30.),(-10.,0.,30.),\
+    (-5.,-8.660254037844386,30.),(5.,-8.660254037844386,30.)));";
+
+const EXACT: &str = "ADVANCED_BREP_SHAPE_REPRESENTATION('Peg',(#92,#1000),#2)";
+/// The mesh as a shape `LOD_1` of the part of its own.
+const COARSE: &str = "#80=TESSELLATED_SHAPE_REPRESENTATION('LOD_1',(#10),#2);\
+    #81=SHAPE_DEFINITION_REPRESENTATION(#304,#80);";
+/// The mark that makes that an alternative.
+const MARK: &str = "#82=NAME_ATTRIBUTE('alternative shape representation',#81);";
+
+/// The peg used twice, its exact shape #90 and what `more` adds.
+fn peg(more: &str) -> Import {
+    read(&format!("{}{CYLINDER}{HEXAGON}{more}", pair(MM, EXACT)))
+}
+
+/// Each placed body's volume, by its entity.
+fn volumes(got: &Import, of: &[PlacedBody]) -> Vec<f64> {
+    of.iter()
+        .map(|p| {
+            assert!(p.world.placed().is_some());
+            let built = got.built.iter().find(|b| b.entity == p.body).unwrap();
+            let v = body_volume(
+                &built.body,
+                RelAccuracy::new(1e-9).unwrap(),
+                &mut Scratch::default(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            v.unwrap().value
+        })
+        .collect()
+}
+
+/// The representation, name and mark of each shape of the part `Block`.
+fn shapes(got: &Import) -> Vec<(u64, &str, bool)> {
+    let tree = &got.read.products;
+    let part = tree.parts.iter().position(|p| p.name == "Block").unwrap();
+    assert!(tree.shapes.iter().all(|s| s.part == part));
+    tree.shapes_of(part)
+        .map(|s| (s.representation, &*s.name, s.alternative))
+        .collect()
+}
+
+#[test]
+fn a_mesh_marked_an_alternative_is_placed_beside_the_exact_body() {
+    let got = peg(&format!("{COARSE}{MARK}"));
+    let tree = &got.read.products;
+    // Two pegs of 3000 pi, and nothing counted twice.
+    let v = volumes(&got, &tree.placed);
+    assert_eq!(v.len(), 2);
+    for v in v {
+        near(v, 3_000.0 * PI, 1e-5);
+    }
+    assert!(tree.alternatives.is_empty());
+    assert_eq!(tree.meshes.len(), 2);
+    assert_eq!(shapes(&got), [(90, "Peg", false), (80, "LOD_1", true)]);
+    for (body, mesh) in tree.placed.iter().zip(&tree.meshes) {
+        assert_eq!((body.instance, body.world), (mesh.instance, mesh.world));
+        assert_eq!(tree.shapes[body.shape].representation, 90);
+        assert_eq!(&*tree.shapes[mesh.shape].name, "LOD_1");
+        assert!(tree.shapes[mesh.shape].alternative);
+    }
+    let mesh = &got.meshes[0];
+    assert_eq!(mesh.link, Some(1_000));
+    let m = mesh.mesh.as_ref().unwrap();
+    assert_eq!((m.triangles.len(), m.closed.clone()), (20, Ok(())));
+    // A hexagon of radius 10 is 150 sqrt 3.
+    near(volume(m), 30.0 * 150.0 * 3f64.sqrt(), 1e-9);
+}
+
+#[test]
+fn a_mesh_of_the_main_shape_is_no_alternative() {
+    // The same shape written twice: by a relationship, by a second definition without a mark,
+    // and in the exact body's own representation.
+    let related = "#80=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#2);\
+        #81=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#80);";
+    for (more, want) in [
+        (related, vec![(90, "Peg", false), (80, "Peg", false)]),
+        (COARSE, vec![(90, "Peg", false), (80, "LOD_1", false)]),
+    ] {
+        // `shapes` gives them by the representation's place in the file.
+        let got = peg(more);
+        let mut shapes = shapes(&got);
+        shapes.sort_unstable_by_key(|s| core::cmp::Reverse(s.0));
+        assert_eq!(shapes, want);
+        let tree = &got.read.products;
+        assert_eq!((tree.placed.len(), tree.meshes.len()), (2, 2));
+        assert!(tree.alternatives.is_empty());
+    }
+}
+
+#[test]
+fn an_exact_alternative_is_kept_apart_from_the_placed_bodies() {
+    // The alternative has a copy of the body, and the body itself, which is the main shape's.
+    let copy = CYLINDER.replace(
+        "#1000=MANIFOLD_SOLID_BREP('Peg'",
+        "#1100=MANIFOLD_SOLID_BREP('Copy'",
+    );
+    let copy = &copy[copy.find("#1100").unwrap()..];
+    let more = format!(
+        "{copy}#80=ADVANCED_BREP_SHAPE_REPRESENTATION('Simplified',(#1100,#1000),#2);\
+         #81=SHAPE_DEFINITION_REPRESENTATION(#304,#80);{MARK}"
+    );
+    let got = peg(&more);
+    let tree = &got.read.products;
+    let bodies = |of: &[PlacedBody]| of.iter().map(|p| p.body).collect::<Vec<_>>();
+    assert_eq!(bodies(&tree.placed), [1_000, 1_000]);
+    assert_eq!(bodies(&tree.alternatives), [1_100, 1_100]);
+    near(volumes(&got, &tree.alternatives)[1], 3_000.0 * PI, 1e-5);
+    let shape = &tree.shapes[tree.alternatives[0].shape];
+    assert_eq!((&*shape.name, shape.alternative), ("Simplified", true));
+}
+
+#[test]
+fn a_part_of_alternatives_only_has_the_first_as_its_main_shape() {
+    // By the order of their definitions: #81, the mesh, before #91, the exact body.
+    let both = format!("{COARSE}{MARK}#83=NAME_ATTRIBUTE('Alternative Shape Representation',#91);");
+    let got = peg(&both);
+    assert_eq!(shapes(&got), [(80, "LOD_1", false), (90, "Peg", true)]);
+    let tree = &got.read.products;
+    assert_eq!((tree.placed.len(), tree.alternatives.len()), (0, 2));
+}
+
+#[test]
+fn a_mark_on_another_name_or_thing_marks_nothing() {
+    for mark in [
+        "#82=NAME_ATTRIBUTE('LOD_1',#81);",
+        "#82=NAME_ATTRIBUTE('alternative shape representation',#80);",
+        "#82=NAME_ATTRIBUTE('alternative shape representation',#404);",
+        "#82=NAME_ATTRIBUTE($,$);",
+    ] {
+        let got = peg(&format!("{COARSE}{mark}"));
+        assert!(shapes(&got).iter().all(|s| !s.2), "{mark}");
+    }
+}

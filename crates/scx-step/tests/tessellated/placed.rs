@@ -26,7 +26,7 @@ fn product(pd: u64, name: &str) -> String {
 /// The box #10 as the part `Block`, whose shape is `representation` (#90), used twice by the
 /// assembly `Pair`: at the origin, and turned a quarter about Z and moved to (100, 0, 0). The
 /// assembly is in millimetres, the part in `unit`.
-fn pair(unit: &str, representation: &str) -> String {
+pub fn pair(unit: &str, representation: &str) -> String {
     let mut t = context(unit);
     t += "#8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');#9=APPLICATION_CONTEXT('');";
     t += "#201=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\
@@ -219,4 +219,18 @@ fn a_mesh_has_its_colours_layers_and_visibility() {
 fn a_face_listed_beside_its_solid_is_one_mesh() {
     let data = loose(MM, "#20,#10,#21", &box_of_faces(|_| [0.; 3]));
     assert_eq!(only(&data).entity, 10);
+}
+
+#[test]
+fn a_face_another_representation_lists_alone_is_a_mesh_too() {
+    // The part's shape is the one face; a representation of no part has the whole solid.
+    let data = pair(MM, "TESSELLATED_SHAPE_REPRESENTATION('',(#20,#92),#2)")
+        + "#80=TESSELLATED_SHAPE_REPRESENTATION('',(#10,#21),#2);"
+        + &box_of_faces(|_| [0.; 3]);
+    let got = read(&data);
+    let ids: Vec<u64> = got.meshes.iter().map(|m| m.entity).collect();
+    assert_eq!(ids, [10, 20]);
+    let tree = &got.read.products;
+    assert_eq!(tree.placements_of_mesh(20).count(), 2);
+    assert_eq!(tree.placements_of_mesh(10).count(), 0);
 }

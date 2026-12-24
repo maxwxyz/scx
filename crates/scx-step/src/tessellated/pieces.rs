@@ -16,7 +16,7 @@ use scx_p21::units::Units;
 use scx_p21::{Instance, Param};
 
 use super::facets::Reader;
-use super::{Counted, Malformed, TessellatedError, unsupported};
+use super::{Counted, MAX_COORDINATE, Malformed, TessellatedError, unsupported};
 use crate::presentation::Style;
 
 type Result<T> = core::result::Result<T, TessellatedError>;
@@ -216,9 +216,12 @@ impl Reader<'_> {
                         .and_then(|id| self.placement(id, mm))
                         .ok_or_else(|| bad(met.id, Malformed::Placement))?;
                     let above = found.placements.get(met.placement as usize);
-                    found
-                        .placements
-                        .push(above.map_or(own, |above| *above * own));
+                    let placed = above.map_or(own, |above| *above * own);
+                    let at = placed.translation_part();
+                    if ![at.x, at.y, at.z].iter().all(|c| c.abs() < MAX_COORDINATE) {
+                        return Err(bad(met.id, Malformed::Placement));
+                    }
+                    found.placements.push(placed);
                     // Within `u32`: one for each item met at most.
                     (found.placements.len() - 1) as u32
                 }

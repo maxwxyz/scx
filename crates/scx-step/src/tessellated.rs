@@ -58,8 +58,8 @@ pub const MAX_TRIANGLES: usize = 2_000_000;
 /// all together: as many as it may have points.
 pub const MAX_CORNERS: usize = MAX_VERTICES;
 /// Most items the solids, shells, wires and sets of one file list, all together: as many as it
-/// may have triangles. An item counts for each time it is reached.
-pub const MAX_ITEMS: usize = MAX_TRIANGLES;
+/// may have points. An item counts for each time it is reached.
+pub const MAX_ITEMS: usize = MAX_VERTICES;
 /// Coordinates at or past this magnitude (mm) are refused (the pin's bound).
 const MAX_COORDINATE: f64 = 1e9;
 

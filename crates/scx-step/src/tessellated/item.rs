@@ -14,7 +14,7 @@ use scx_p21::{Exchange, Instance, Param};
 use super::facets::Reader;
 use super::pieces::Form;
 use super::soup::TessellatedMesh;
-use super::{TessellatedError, is_item, kind_name, length};
+use super::{MAX_ITEMS, TessellatedError, is_item, kind_name, length};
 use crate::ReadOptions;
 use crate::presentation::{Presentation, Style, presentation};
 
@@ -133,36 +133,59 @@ fn shape_representation(e: &Instance) -> Option<(&[Param], Option<u64>)> {
     Some((p.get(1)?.as_list()?, p.get(2).and_then(Param::as_ref_id)))
 }
 
+/// The file's representations of shapes in id order, each with its context and the tessellated
+/// items it lists.
+fn representations(
+    ex: &Exchange,
+) -> impl Iterator<Item = (u64, Option<u64>, Vec<(u64, &Instance)>)> {
+    ex.instances().filter_map(|(id, e)| {
+        let (listed, context) = shape_representation(e)?;
+        let ids = listed.iter().filter_map(Param::as_ref_id);
+        let items = ids.filter_map(|item| Some((item, ex.get(item).filter(|e| is_item(e))?)));
+        Some((id, context, items.collect()))
+    })
+}
+
 /// Every tessellated item the file's representations of shapes list: item -> the first
 /// representation (by id) that lists it, and its context.
 pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
-    let mut items = BTreeMap::new();
-    for (id, e) in ex.instances() {
-        let Some((listed, context)) = shape_representation(e) else {
-            continue;
-        };
-        for item in listed.iter().filter_map(Param::as_ref_id) {
-            if ex.get(item).is_some_and(is_item) {
-                items.entry(item).or_insert((id, context));
-            }
+    let mut all = BTreeMap::new();
+    for (id, context, items) in representations(ex) {
+        for (item, _) in items {
+            all.entry(item).or_insert((id, context));
         }
     }
-    items
+    all
 }
 
 /// The meshes of the file, by entity id: every tessellated item a representation lists but
-/// the drawn annotations, and those that a listed solid, shell, wire or set has already.
+/// the drawn annotations, and those that a solid, shell, wire or set beside them has already.
+/// One that another representation lists alone is a mesh of its own, in each that lists it.
 pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> Vec<ListedMesh> {
-    let items = items(ex);
-    let mut within = BTreeSet::new();
-    for e in items.keys().filter_map(|&id| ex.get(id)) {
-        if let Some(Ok(children)) = Form::of(e).children(e) {
-            within.extend(children.iter().filter_map(Param::as_ref_id));
+    let mut all = BTreeMap::new();
+    // One item can be in many representations, so looking into it for each has a limit.
+    let mut left = MAX_ITEMS;
+    for (id, context, items) in representations(ex) {
+        let mut within = BTreeSet::new();
+        if items.len() > 1 {
+            for (_, e) in &items {
+                let Some(Ok(children)) = Form::of(e).children(e) else {
+                    continue;
+                };
+                if children.len() > left {
+                    break;
+                }
+                left -= children.len();
+                within.extend(children.iter().filter_map(Param::as_ref_id));
+            }
+        }
+        for (item, _) in items {
+            if !within.contains(&item) {
+                all.entry(item).or_insert((id, context));
+            }
         }
     }
-    items
-        .into_iter()
-        .filter(|(id, _)| !within.contains(id))
+    all.into_iter()
         .filter_map(|(entity, (representation, context))| {
             let e = ex.get(entity)?;
             let drawn = e.records().iter().any(|r| {
@@ -184,9 +207,9 @@ pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> Vec<ListedMesh> {
 }
 
 /// Reads each of `listed` ([`Imported::meshes`](crate::Imported::meshes)) in millimetres
-/// within `doc`, with its look and layers, in the same order. The limits of a read
-/// ([`Reader`]) are for all of them together. One that does not read says why and the rest are read, until `stop` is
-/// set: every one after that is [`TessellatedError::Cancelled`].
+/// within `doc`, with its look and layers, in the same order. The limits of a read ([`Reader`])
+/// are for all of them together. One that does not read says why and the rest are read, until
+/// `stop` is set: every one after that is [`TessellatedError::Cancelled`].
 #[must_use]
 pub fn read(
     ex: &Exchange,
