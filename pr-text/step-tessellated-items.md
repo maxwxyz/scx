@@ -43,18 +43,7 @@ A file with exact alternatives used to place them all in `ProductTree::placed`, 
 - A layer or an `INVISIBILITY` that the file gives a single item inside a set is not in the mesh; `presentation()` has it.
 - Colours of curves are not read. The crate's `Presentation` has surface colours only.
 
-## Checks
-
-The issue's case for point 6: a cylinder of diameter 20 and height 30, used twice, exact and as the mesh `LOD_1`. It gives 2 placed bodies of 3000 pi = 9424.778 mm3 each, 2 placed meshes, the name `LOD_1` and no body in `alternatives`.
-
-Further tests cover each item kind, nested placements in millimetres and inches, one item placed twice by two sets, exact alternatives, marks that point at the wrong thing, sets that hold themselves, 33 nested sets, 1,001,000 items out of a file under 200 kB, and the corner limit.
-
-| Check | Commit | Result |
-|---|---|---|
-| `cargo test -p scx-step --test tessellated --test extras --test products`, with the NIST file | 5c82af94 | 51 + 5 + 19 passed |
-| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | b22c1eaf | 877 passed, 7 ignored |
-| `cargo xtask lint` | b22c1eaf | passed |
-| `cargo clippy -p scx-step --all-targets -- -D warnings` | 5a0c0c48 | passed |
+## Review of the whole change
 
 8fefcfc2 merges both review rounds of `claude/step-tessellated-solids` (their findings are listed there). The fixes hold for wires, sets and alternatives here too: main shapes, alternatives and meshes have a limit of 10,000 placements each, and none ends the others (test in 3e2cc192).
 
@@ -63,4 +52,21 @@ Found by reading the whole change again for the same kinds of fault, each with a
 - a9dfe08f: an item in a set in a set beside it was a second mesh; an item that a set beside it puts elsewhere was dropped; two sets that have each other were both dropped with no word. The last two are read or refused by name now.
 - 7c96eefe: a body or mesh that the main shape and an alternative both list was missing from the alternative. This changes what the test `an_exact_alternative_is_kept_apart_from_the_placed_bodies` expects: the alternative has its copy and the shared body, not the copy alone.
 
-Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at 5c82af94.
+## Checks
+
+The issue's case for point 6: a cylinder of diameter 20 and height 30, used twice, exact and as the mesh `LOD_1`. It gives 2 placed bodies of 3000 pi = 9424.778 mm3 each, 2 placed meshes, the name `LOD_1` and no body in `alternatives`.
+
+Further tests cover each item kind, nested placements in millimetres and inches, one item placed twice by two sets, exact alternatives, marks that point at the wrong thing, sets that hold themselves, 33 nested sets, 1,001,000 items out of a file under 200 kB, and the corner limit.
+
+| Check | Commit | Result |
+|---|---|---|
+| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | 3e2cc192 | 897 passed, 7 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_chamfer` | 3e2cc192 | 2 passed, 3 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_feet` | 3e2cc192 | 2 passed, 1 ignored |
+| `cargo test -p scx-p21` | 3e2cc192 | 120 passed |
+| `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` (with the format check) | 3e2cc192 | passed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 3e2cc192 | passed |
+
+This pull request ignores no test: every ignored one is ignored on `main` too.
+
+final: 3e2cc192
