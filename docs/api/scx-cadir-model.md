@@ -5,14 +5,12 @@
 
 **Purpose:** The neutral CAD model's data types and entity keys, with no dependencies (PF1645).
 
-**Layer:** 0 · **Path:** `scx_cadir_model` · **Depends on:** std only · **Public items:** 38 (38 with a doc comment)
+**Layer:** 0 · **Path:** `scx_cadir_model` · **Depends on:** std only · **Public items:** 29 (29 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_cadir_model::json::read` | `fn read(text: &str) -> Result<Model, ReadError>` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | The model `text` gives, in the form of the module doc. |
-| `scx_cadir_model::json::write` | `fn write(model: &Model) -> Result<String, WriteError>` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | `model` as one line of JSON in the form of the module doc. |
 | `scx_cadir_model::key::entity` | `fn entity(key: u64) -> Option<(Kind, usize)>` | [key.rs](../../crates/scx-cadir-model/src/key.rs) | The kind and index a key names; `None` for a `u64` no `key` gives. |
 | `scx_cadir_model::key::key` | `fn key(kind: Kind, index: usize) -> u64` | [key.rs](../../crates/scx-cadir-model/src/key.rs) | The key of the `index`th entity of `kind`. Indexes past 2^56 do not occur: a model that large does not fit in memory. |
 
@@ -39,9 +37,7 @@
 | `scx_cadir_model::Model` | `struct Model` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | A neutral model: the entities of one source, by kind, in the source's order. |
 | `Model::id_of` | `fn id_of(&self, key: u64) -> Option<&str>` | [key.rs](../../crates/scx-cadir-model/src/key.rs) | The source's id of the entity `key` names; `None` where it names none of this model's. |
 | `scx_cadir_model::NurbsCurve` | `struct NurbsCurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A NURBS curve: degree, full knot vector, control points and their weights. |
-| `scx_cadir_model::NurbsPcurve` | `struct NurbsPcurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A NURBS curve in a surface's chart: degree, full knot vector, `(u, v)` control points and their weights. |
 | `scx_cadir_model::NurbsSurface` | `struct NurbsSurface` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A NURBS surface: degrees, full knot vectors, the control net and its weights. |
-| `scx_cadir_model::Pcurve` | `enum Pcurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A coedge's image in its face's surface carrier's parameters (a pcurve): a curve in the carrier's own chart (STEP's: a plane's `(u, v)` along its frame's x and y, a cylinder's or a cone's angle in radians and height, a sphere's longitude and latitude, a torus's two angles, a NURBS surface's knot parameters), run over the parameter of its edge's 3-D curve: at the edge's parameter `t` the surface at the pcurve's point is the curve's point at `t`. |
 | `scx_cadir_model::Placement` | `struct Placement` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A placement: the 3×4 matrix `[R \| t]` taking a point `p` of the placed carrier to `R p + t`, row by row. The reader accepts it only where `R` is a rotation (rigid). |
 | `scx_cadir_model::Region` | `struct Region` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | A region of a body: the shells that bound it. |
 | `scx_cadir_model::Sense` | `enum Sense` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | Whether an entity runs with the one it refers to (STEP's `same_sense` or `orientation`, `.T.`) or against it. |
@@ -50,27 +46,11 @@
 | `scx_cadir_model::SurfaceCarrier` | `enum SurfaceCarrier` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | A surface's kind and data. |
 | `scx_cadir_model::Vertex` | `struct Vertex` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | A vertex: a point. |
 
-### Errors
-
-| Item | Signature | Source | Description |
-|---|---|---|---|
-| `scx_cadir_model::json::ReadCause` | `enum ReadCause` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | What `read` found wrong. |
-| `scx_cadir_model::json::ReadError` | `struct ReadError` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | Why `read` gave no model: where, and what is wrong there. |
-| `scx_cadir_model::json::WriteError` | `enum WriteError` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | Why `write` gave no text. |
-
-### Constants, statics and macros
-
-| Item | Signature | Source | Description |
-|---|---|---|---|
-| `scx_cadir_model::json::FORMAT` | `const FORMAT: &str` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | The form's name and version, written as the model's `"format"`. |
-| `scx_cadir_model::json::MAX_DEPTH` | `const MAX_DEPTH: usize` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | How deep arrays and objects may nest in text `read` takes. |
-
 ### Public modules
 
 | Module | Source | Description |
 |---|---|---|
 | `scx_cadir_model::geometry` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | The model's geometry: curves and surfaces as carriers by kind, in the source's own form. |
-| `scx_cadir_model::json` | [json.rs](../../crates/scx-cadir-model/src/json.rs) | The model as JSON text, written and read back with the standard library only (PF4968). |
 | `scx_cadir_model::key` | [key.rs](../../crates/scx-cadir-model/src/key.rs) | The keys the reader names a model's entities by in the finishing step's records: an entity's kind and its index in the model's list of that kind, packed in a `u64` (the finishing step names every entity by the caller's `u64`, 86 CD1). |
 | `scx_cadir_model::model` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | The model's topology: bodies down to vertices, each named by a string id. |
 
@@ -96,9 +76,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_cadir_model::Loop` | `Loop` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Model` | `Model` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::NurbsCurve` | `NurbsCurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
-| `scx_cadir_model::NurbsPcurve` | `NurbsPcurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::NurbsSurface` | `NurbsSurface` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
-| `scx_cadir_model::Pcurve` | `Pcurve` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Placement` | `Placement` | [geometry.rs](../../crates/scx-cadir-model/src/geometry.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Region` | `Region` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
 | `scx_cadir_model::Sense` | `Sense` | [model.rs](../../crates/scx-cadir-model/src/model.rs) | [lib.rs](../../crates/scx-cadir-model/src/lib.rs) |
