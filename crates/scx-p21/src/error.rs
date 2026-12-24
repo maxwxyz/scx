@@ -12,6 +12,8 @@ use core::fmt;
 
 use scx_num::error::{ErrorKind, chain};
 
+use crate::exchange::EndsEarly;
+
 /// Why a text could not be read or an exchange could not be written.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -868,6 +870,10 @@ pub enum Warning {
         /// Where it starts.
         line: usize,
     },
+    /// The text ended before `END-ISO-10303-21;` and only its whole records were read, as the
+    /// caller asked ([`crate::ParseOptions::cut_off`]); [`crate::Exchange::ends_early`] says the
+    /// same.
+    EndsEarly(EndsEarly),
 }
 
 impl fmt::Display for Warning {
@@ -889,6 +895,7 @@ impl fmt::Display for Warning {
             Self::TextAfterEnd { line } => {
                 write!(f, "line {line}: text after END-ISO-10303-21 ignored")
             }
+            Self::EndsEarly(early) => early.fmt(f),
         }
     }
 }

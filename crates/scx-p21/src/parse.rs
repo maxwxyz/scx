@@ -34,7 +34,9 @@
 // warnings are typed.
 // New helpers: `at_most_max_count`, `id_of`, `Lexer::peek_at`; `Limits::default` and
 // `Unwatched`'s `read` and `stop` (the `Progress` that never stops) take the place of the pin's
-// constant limits and `Option<&dyn Progress>`.
+// constant limits and `Option<&dyn Progress>`. A file without its end is read as far as its
+// records are whole where the caller asks (`ParseOptions`, `parse_as`, `Lexer::ends_here`,
+// `Lexer::whole_so_far`, `missing`); the pin refuses it, as `parse` does.
 //! Reading an exchange structure (ISO 10303-21:2016 §5 to §11).
 //!
 //! Input is hostile: the text's size, the instance, record and parameter counts, the
@@ -46,13 +48,16 @@
 //! keywords and enumerations in lower case read in upper case (§6.3 allows only capitals), a
 //! real may omit the digits after its point or before it (`1.`, `.5`) or write its exponent
 //! as `e` (§6.4.2), and an integer token beyond `i64` is refused rather than read as a real.
+//!
+//! A text without its end is refused, unless the caller asks for the records it holds whole
+//! ([`ParseOptions::taking_cut_off`]): the exchange then says so ([`Exchange::ends_early`]).
 
 use std::collections::HashSet;
 
 use scx_num::hash::FixedState;
 
 use crate::error::{Counted, Limit, P21Error, Refusal, Syntax, Warning};
-use crate::exchange::{DataSection, Exchange, Header, Instance, Param, Record};
+use crate::exchange::{DataSection, EndsEarly, Exchange, Header, Instance, Param, Record};
 use crate::text;
 
 /// The longest text read by default, in bytes.
@@ -205,6 +210,48 @@ pub fn parse(text: &str) -> Result<Parsed, P21Error> {
 
 /// Read `text` under `limits`, telling `progress` how far it is.
 pub fn parse_with(text: &str, limits: Limits, progress: &dyn Progress) -> Result<Parsed, P21Error> {
+    parse_as(text, &ParseOptions::default().within(limits), progress)
+}
+
+/// What the caller decides about a parse. The default is [`parse`]'s.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParseOptions {
+    /// What the parse refuses beyond.
+    pub limits: Limits,
+    /// Take the whole records of a text that ends before `END-ISO-10303-21;` (a download that
+    /// stopped, a disk that filled up), in place of refusing it. Only the end may be missing:
+    /// a syntax error anywhere before it is refused as ever, and so is a text that ends before
+    /// its first whole instance. [`Exchange::ends_early`] says that the text ended early and
+    /// how much of what its records name is missing; whether that is still a part is the
+    /// caller's to decide. A whole text reads the same with the option and without.
+    pub cut_off: bool,
+}
+
+impl ParseOptions {
+    /// These options, refusing beyond `limits`.
+    #[must_use]
+    pub const fn within(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// These options, taking the whole records of a text without its end
+    /// ([`Self::cut_off`]).
+    #[must_use]
+    pub const fn taking_cut_off(mut self) -> Self {
+        self.cut_off = true;
+        self
+    }
+}
+
+/// Read `text` as `options` say, telling `progress` how far it is.
+pub fn parse_as(
+    text: &str,
+    options: &ParseOptions,
+    progress: &dyn Progress,
+) -> Result<Parsed, P21Error> {
+    let limits = options.limits;
     if text.len() > limits.bytes {
         return Err(Limit::TooLarge {
             bytes: text.len(),
@@ -226,8 +273,20 @@ pub fn parse_with(text: &str, limits: Limits, progress: &dyn Progress) -> Result
         instances: 0,
         warnings: Vec::new(),
         progress,
+        cut_off: options.cut_off,
+        ended: None,
     };
-    let exchange = lx.exchange()?;
+    let mut exchange = lx.exchange()?;
+    if let Some(line) = lx.ended {
+        let (references, records) = missing(&exchange);
+        let early = EndsEarly {
+            line,
+            references,
+            records,
+        };
+        exchange.ends_early = Some(early);
+        lx.warnings.push(Warning::EndsEarly(early));
+    }
     Ok(Parsed {
         exchange,
         warnings: lx.warnings,
@@ -245,6 +304,37 @@ struct Lexer<'a> {
     instances: usize,
     warnings: Vec<Warning>,
     progress: &'a dyn Progress,
+    /// Whether a text without its end is read as far as its records are whole.
+    cut_off: bool,
+    /// The line the text ended early on, once it did.
+    ended: Option<usize>,
+}
+
+/// How many references of `ex`'s instances name an instance it does not have, and how many
+/// different instances those are.
+fn missing(ex: &Exchange) -> (usize, usize) {
+    let mut have = HashSet::with_hasher(FixedState);
+    have.extend(ex.instances().map(|(id, _)| id));
+    let mut references = 0_usize;
+    let mut gone = HashSet::with_hasher(FixedState);
+    // The parser nests no deeper than `MAX_DEPTH`; a list of the values still to look at needs
+    // no recursion at all.
+    let mut open: Vec<&Param> = Vec::new();
+    for (_, e) in ex.instances() {
+        open.extend(e.records().iter().flat_map(|r| &r.params));
+        while let Some(p) = open.pop() {
+            match p {
+                Param::Ref(id) if !have.contains(id) => {
+                    references += 1;
+                    gone.insert(*id);
+                }
+                Param::List(items) => open.extend(items),
+                Param::Typed { value, .. } => open.push(value),
+                _ => {}
+            }
+        }
+    }
+    (references, gone.len())
 }
 
 /// An instance name's digits as an id.
@@ -274,6 +364,39 @@ impl Lexer<'_> {
 
     fn fail<T>(&mut self, cause: Syntax) -> Result<T, P21Error> {
         Err(P21Error::syntax(self.line(), cause))
+    }
+
+    /// Whether nothing is left to read but a token the end of the text cut short: `e`, met
+    /// here, is then the end's doing. An unfinished comment, string, number or record all
+    /// leave the lexer at the end; only the first byte of a comment (`/`) and of a user-defined
+    /// name (`!`) can stand before it, neither of which is anything on its own.
+    fn ends_here(&self, e: &P21Error) -> bool {
+        matches!(
+            e,
+            P21Error::Refused(Refusal::Syntax {
+                cause: Syntax::UnterminatedComment,
+                ..
+            })
+        ) || matches!(
+            (e, self.s.get(self.i..)),
+            (
+                P21Error::Refused(Refusal::Syntax { .. } | Refusal::MissingEnd),
+                Some(b"" | b"/" | b"!")
+            )
+        )
+    }
+
+    /// `read`, or `None` where the text ended within it and the caller takes the records before
+    /// that ([`ParseOptions::cut_off`]).
+    fn whole_so_far<T>(&mut self, read: Result<T, P21Error>) -> Result<Option<T>, P21Error> {
+        match read {
+            Err(e) if self.cut_off && self.ends_here(&e) => {
+                self.i = self.s.len();
+                self.ended = Some(self.line());
+                Ok(None)
+            }
+            read => read.map(Some),
+        }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -757,6 +880,26 @@ impl Lexer<'_> {
         Ok((id, instance))
     }
 
+    /// The next instance of a DATA section, or `None` for the `ENDSEC;` that ends it.
+    fn data_entry(&mut self) -> Result<Option<(u64, Instance)>, P21Error> {
+        self.ws()?;
+        match self.peek() {
+            Some(b'#') => {
+                self.i += 1;
+                self.instance().map(Some)
+            }
+            None => Err(Refusal::MissingEnd.into()),
+            Some(_) => {
+                let k = self.section_keyword()?;
+                if k != "ENDSEC" {
+                    return self.fail(Syntax::UnexpectedKeyword(k));
+                }
+                self.expect(b';')?;
+                Ok(None)
+            }
+        }
+    }
+
     /// A DATA section after `DATA` (§11.1).
     fn data(&mut self) -> Result<DataSection, P21Error> {
         let params = if self.eat(b'(')? {
@@ -767,21 +910,10 @@ impl Lexer<'_> {
         self.expect(b';')?;
         let mut instances = Vec::new();
         loop {
-            self.ws()?;
-            match self.peek() {
-                Some(b'#') => {
-                    self.i += 1;
-                    instances.push(self.instance()?);
-                }
-                None => return Err(Refusal::MissingEnd.into()),
-                Some(_) => {
-                    let k = self.section_keyword()?;
-                    if k != "ENDSEC" {
-                        return self.fail(Syntax::UnexpectedKeyword(k));
-                    }
-                    self.expect(b';')?;
-                    break;
-                }
+            let read = self.data_entry();
+            match self.whole_so_far(read)? {
+                Some(Some(instance)) => instances.push(instance),
+                Some(None) | None => break,
             }
         }
         let (section, repeated) = DataSection::new(params, instances);
@@ -842,6 +974,35 @@ impl Lexer<'_> {
         }
     }
 
+    /// One section into `ex` (`header`: whether the HEADER section is read); whether another
+    /// may follow, so `false` once `END-ISO-10303-21;` is read.
+    fn section(&mut self, ex: &mut Exchange, header: &mut bool) -> Result<bool, P21Error> {
+        self.ws()?;
+        if self.peek().is_none() {
+            return Err(Refusal::MissingEnd.into());
+        }
+        let kw = self.section_keyword()?;
+        match kw.as_str() {
+            "HEADER" if !*header => {
+                self.expect(b';')?;
+                ex.header = self.header()?;
+                *header = true;
+            }
+            "DATA" => {
+                let section = self.data()?;
+                ex.sections.push(section);
+            }
+            "ANCHOR" => ex.anchor = Some(self.raw_section("ANCHOR")?),
+            "REFERENCE" => ex.reference = Some(self.raw_section("REFERENCE")?),
+            "END-ISO-10303-21" => {
+                self.expect(b';')?;
+                return Ok(false);
+            }
+            _ => return self.fail(Syntax::UnexpectedKeyword(kw)),
+        }
+        Ok(true)
+    }
+
     fn exchange(&mut self) -> Result<Exchange, P21Error> {
         let Ok(magic) = self.section_keyword() else {
             return Err(Refusal::NotStep.into());
@@ -851,27 +1012,15 @@ impl Lexer<'_> {
         }
         let mut ex = Exchange::default();
         let mut header = false;
-        loop {
-            self.ws()?;
-            if self.peek().is_none() {
-                return Err(Refusal::MissingEnd.into());
+        while self.ended.is_none() {
+            let read = self.section(&mut ex, &mut header);
+            if self.whole_so_far(read)? == Some(false) {
+                break;
             }
-            let kw = self.section_keyword()?;
-            match kw.as_str() {
-                "HEADER" if !header => {
-                    self.expect(b';')?;
-                    ex.header = self.header()?;
-                    header = true;
-                }
-                "DATA" => ex.sections.push(self.data()?),
-                "ANCHOR" => ex.anchor = Some(self.raw_section("ANCHOR")?),
-                "REFERENCE" => ex.reference = Some(self.raw_section("REFERENCE")?),
-                "END-ISO-10303-21" => {
-                    self.expect(b';')?;
-                    break;
-                }
-                _ => return self.fail(Syntax::UnexpectedKeyword(kw)),
-            }
+        }
+        // Nothing whole came before the end: there is nothing to take.
+        if self.ended.is_some() && ex.is_empty() {
+            return Err(Refusal::MissingEnd.into());
         }
         // Instance names are unique across the exchange (§11.1): a name defined again in a later
         // section is kept, as read, and reported.
@@ -885,13 +1034,15 @@ impl Lexer<'_> {
         }
         // Signature sections follow the end keyword (§14).
         loop {
-            self.ws()?;
+            let skipped = self.ws();
+            self.whole_so_far(skipped)?;
             if self.peek().is_none() {
                 return Ok(ex);
             }
             let at = self.i;
             if self.section_keyword().as_deref() == Ok("SIGNATURE") {
-                ex.signatures.push(self.raw_section("SIGNATURE")?);
+                let read = self.raw_section("SIGNATURE");
+                ex.signatures.extend(self.whole_so_far(read)?);
                 continue;
             }
             self.i = at;

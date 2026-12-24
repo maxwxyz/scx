@@ -374,6 +374,29 @@ impl DataSection {
     }
 }
 
+/// A text that ended before its `END-ISO-10303-21;`, of which only the records it holds whole
+/// were read ([`ParseOptions::cut_off`](crate::ParseOptions::cut_off)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndsEarly {
+    /// The line it ends on, counted from 1.
+    pub line: usize,
+    /// How many references in the records read name an instance the text does not have.
+    /// Counted across the whole text: a reference the file got wrong by itself counts too.
+    pub references: usize,
+    /// How many different instances those references name.
+    pub records: usize,
+}
+
+impl core::fmt::Display for EndsEarly {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "line {}: the file ends early; {} reference(s) name {} missing record(s)",
+            self.line, self.references, self.records
+        )
+    }
+}
+
 /// An exchange structure (§5.5 `EXCHANGE_FILE`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Exchange {
@@ -387,6 +410,11 @@ pub struct Exchange {
     pub sections: Vec<DataSection>,
     /// The SIGNATURE sections' texts between `SIGNATURE;` and `ENDSEC;` (§14), as written.
     pub signatures: Vec<String>,
+    /// Set where the text read ended early. A record read may then belong to one that is
+    /// missing, which nothing in the exchange names (a shell whose solid came after it). It
+    /// says how the exchange was read and is no part of the file:
+    /// [`write`](crate::write()) writes a file with its end.
+    pub ends_early: Option<EndsEarly>,
 }
 
 /// The instances of every DATA section in id order: [`Exchange::in_id_order`].
