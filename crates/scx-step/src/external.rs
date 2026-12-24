@@ -141,7 +141,7 @@ impl ExternalFile {
         let why = if name.trim().is_empty() {
             Some(Mark::Unnamed)
         } else {
-            [text.as_str(), folder, name].into_iter().find_map(mark)
+            [name, folder, text.as_str()].into_iter().find_map(mark)
         };
         match why {
             Some(why) => Location::Marked { text, why },
