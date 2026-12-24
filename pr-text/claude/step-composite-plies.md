@@ -35,7 +35,7 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 Run at dcd66fa9:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING. The same 43 programs passed at f26b7538, before the last changes to the new module.
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 859 tests passed, 0 failed, 11 ignored. The crate has no doctests.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
 - `cargo fmt --check -p scx-step`: clean.
 - `cargo xtask lint-static`: passed at 0bf94f50, the commit before.
