@@ -16328,13 +16328,15 @@ an import.
   text. The practice names the general property as what tells an attribute from other properties
   (section 5.3), so a looser rule would return validation figures and shape properties. One that is
   not an attribute by this rule, or has a name another reader looks for, is not listed either.
-- **A material** is left to `material::read` only where that gives all the property's values. One on
-  a face, in an aspect without a representation, or with a value that is neither a name nor a
-  density stays an attribute.
+- **A material** is left to `material::read` only where that gives all the property's values, which
+  the reader itself says (`material::given`). One on a face, in an aspect without a representation,
+  with a value that is neither a name nor a density, or with another name or density than the one
+  its target keeps stays an attribute.
 - **Units.** Lengths and angles are in the kernel's millimetres and radians. Areas, volumes, masses
   and times with a stated size are in mm², mm³, g and s. A unit without one, the item's own or its
-  context's, is never taken for 1: the value stays as written under the unit's name. A density comes as a ratio in
-  `kilogram metre^-3`, as the files state it.
+  context's, or with an SI prefix STEP does not define, is never taken for 1: the value stays as
+  written under the unit's name. A density comes as a ratio in `kilogram metre^-3`, as the files
+  state it.
 - **Limits.** 256 attributes a part, those on its geometry and PMI among them, and 4,096 bytes a text.
   An occurrence has its own 256. The bytes are of each text, as SolidCraft's reader has it, not of
   the part. Over the file, shared values and items are read at most as often as it has entities, so
