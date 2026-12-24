@@ -131,7 +131,11 @@ fn part(x: &mut Xml, d: &Document<'_>) -> R {
 fn curve(x: &mut Xml, id: u32, c: &Curve) -> R {
     let whole = |x: &mut Xml, kind: &str, domain: [f64; 2], inside: &dyn Fn(&mut Xml) -> R| {
         x.element(kind, &[("id", &id.to_string())], |x| {
-            x.element(&format!("{kind}Core"), &[("domain", &list(&domain))], inside)
+            x.element(
+                &format!("{kind}Core"),
+                &[("domain", &list(&domain))],
+                inside,
+            )
         })
     };
     let axes = |x: &mut Xml, f: &Axes| -> R {
@@ -181,11 +185,12 @@ fn curve(x: &mut Xml, id: u32, c: &Curve) -> R {
 
 fn surface(x: &mut Xml, id: u32, s: &Shape) -> R {
     let id = id.to_string();
-    let whole = |x: &mut Xml, kind: &str, given: &[(&str, &str)], inside: &dyn Fn(&mut Xml) -> R| {
-        x.element(kind, &[("id", &id)], |x| {
-            x.element(&format!("{kind}Core"), given, inside)
-        })
-    };
+    let whole =
+        |x: &mut Xml, kind: &str, given: &[(&str, &str)], inside: &dyn Fn(&mut Xml) -> R| {
+            x.element(kind, &[("id", &id)], |x| {
+                x.element(&format!("{kind}Core"), given, inside)
+            })
+        };
     let axis = |x: &mut Xml, f: &Axes| {
         x.element("Axis", &[], |x| {
             x.0.leaf("AxisPoint", &vector(f.origin))?;
@@ -308,7 +313,10 @@ fn loop_(x: &mut Xml, l: &LoopOut) -> R {
 }
 
 fn face(x: &mut Xml, f: &Marked<FaceOut>) -> R {
-    let given = [flag("turned", f.what.turned), flag("hasOuter", f.what.has_outer)];
+    let given = [
+        flag("turned", f.what.turned),
+        flag("hasOuter", f.what.has_outer),
+    ];
     x.marked("Face", f, &given, |x| {
         x.reference("Surface", f.what.surface)?;
         x.ids("LoopIds", &f.what.loops)
@@ -316,7 +324,10 @@ fn face(x: &mut Xml, f: &Marked<FaceOut>) -> R {
 }
 
 fn shell(x: &mut Xml, s: &Marked<ShellOut>) -> R {
-    let given = [flag("closed", s.what.closed), ("form", Some(s.what.form.to_owned()))];
+    let given = [
+        flag("closed", s.what.closed),
+        ("form", Some(s.what.form.to_owned())),
+    ];
     x.marked("Shell", s, &given, |x| x.ids("FaceIds", &s.what.faces))
 }
 
@@ -358,7 +369,12 @@ fn vector(v: V3) -> String {
 struct Xml(Writer);
 
 impl Xml {
-    fn element(&mut self, name: &str, given: &[(&str, &str)], inside: impl FnOnce(&mut Self) -> R) -> R {
+    fn element(
+        &mut self,
+        name: &str,
+        given: &[(&str, &str)],
+        inside: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         self.0.start(name)?;
         for (n, v) in given {
             self.0.attribute(n, v)?;

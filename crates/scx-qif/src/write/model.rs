@@ -117,7 +117,6 @@ type FaceItem<'b> = (Face<'b>, bool);
 struct Source<'a> {
     body: usize,
     name: &'a str,
-    brep: &'a Brep,
     uuids: BTreeMap<Entity, &'a Uuid>,
 }
 
@@ -149,7 +148,6 @@ pub(super) fn add(
     let mut source = Source {
         body: index,
         name: body.name,
-        brep: body.body,
         uuids: BTreeMap::new(),
     };
     for Identified { entity, uuid } in body.identifiers {
@@ -402,9 +400,7 @@ impl<'m, 's> Item<'m, 's> {
             return Ok(*id);
         }
         let point = self.ids.next()?;
-        self.m
-            .points
-            .push((point, geometry::point(vertex.point())));
+        self.m.points.push((point, geometry::point(vertex.point())));
         let id = self.ids.next()?;
         self.vertices.insert(vertex.id(), id);
         let at = Entity::Vertex(vertex.id());
@@ -425,7 +421,10 @@ impl<'m, 's> Item<'m, 's> {
 impl Model {
     /// Whether every number in it is finite.
     pub fn is_finite(&self) -> bool {
-        self.points.iter().flat_map(|(_, p)| p).all(|x| x.is_finite())
+        self.points
+            .iter()
+            .flat_map(|(_, p)| p)
+            .all(|x| x.is_finite())
             && self.curves.iter().all(|(_, c)| c.is_finite())
             && self.surfaces.iter().all(|(_, s)| s.is_finite())
             && self

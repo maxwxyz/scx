@@ -863,6 +863,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-qif"
+version = "0.1.0"
+dependencies = [
+ "scx-blend",
+ "scx-boolean",
+ "scx-brep",
+ "scx-curve",
+ "scx-make",
+ "scx-num",
+ "scx-p21",
+ "scx-step",
+ "scx-surface",
+ "scx-xml",
+]
+
+[[package]]
 name = "scx-record"
 version = "0.1.0"
 dependencies = [

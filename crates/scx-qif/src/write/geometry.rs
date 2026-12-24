@@ -215,11 +215,15 @@ impl Reach {
         for c in &self.curves {
             let (frame, [a, b], domain) = match c {
                 Curve::Segment { ends } => {
-                    ends.iter().for_each(|p| take(at(*p)));
+                    for p in ends {
+                        take(at(*p));
+                    }
                     continue;
                 }
                 Curve::Nurbs { points, .. } => {
-                    points.iter().for_each(|p| take(at(*p)));
+                    for p in points {
+                        take(at(*p));
+                    }
                     continue;
                 }
                 Curve::Arc {
@@ -239,12 +243,12 @@ impl Reach {
                 let (s, c) = fmath::sin_cos(t);
                 h + m * c + n * s
             };
-            domain.iter().for_each(|t| take(height(*t)));
+            for t in domain {
+                take(height(t));
+            }
+            let swing = fmath::hypot(m, n);
             let peak = fmath::atan2(n, m);
-            for (t, x) in [
-                (peak, h + m.hypot(n)),
-                (peak + core::f64::consts::PI, h - m.hypot(n)),
-            ] {
+            for (t, x) in [(peak, h + swing), (peak + core::f64::consts::PI, h - swing)] {
                 let turn = core::f64::consts::TAU;
                 // The first time at or after the arc's start that the angle comes round.
                 if t + ((domain[0] - t) / turn).ceil() * turn <= domain[1] {

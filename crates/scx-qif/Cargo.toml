@@ -23,6 +23,8 @@ scx-xml = { path = "../scx-xml" }
 scx-blend = { path = "../scx-blend" }
 scx-boolean = { path = "../scx-boolean" }
 scx-make = { path = "../scx-make" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 
 [lints]
 workspace = true
