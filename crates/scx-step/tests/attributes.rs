@@ -1482,3 +1482,57 @@ fn a_shared_label_that_is_too_long_is_looked_through_once() {
     let reason = Reason::TooLong { bytes: 4097 };
     assert!(read.left_out.iter().all(|l| l.reason == reason));
 }
+
+/// the context that names it: the value stays as written under the unit's name.
+#[test]
+fn a_unit_with_an_undefined_prefix_has_no_size() {
+    const KILOO: &str = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.KILOO.,.METRE.) )";
+    let units = format!(
+        "#40={KILOO};\n#41=( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT(.KILOO.,.RADIAN.) );\n\
+         #42=( MASS_UNIT() NAMED_UNIT(*) SI_UNIT(.KILOO.,.GRAM.) );\n\
+         #43=( NAMED_UNIT(*) SI_UNIT(.KILOO.,.SECOND.) TIME_UNIT() );\n\
+         #44=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#40);\n\
+         #45=( CONVERSION_BASED_UNIT('INCH',#44) LENGTH_UNIT() NAMED_UNIT(*) );\n\
+         #46=MASS_MEASURE_WITH_UNIT(MASS_MEASURE(0.45),#42);\n\
+         #47=( CONVERSION_BASED_UNIT('POUND',#46) MASS_UNIT() NAMED_UNIT(*) );\n\
+         #48=DERIVED_UNIT((#49));\n#49=DERIVED_UNIT_ELEMENT(#40,2.);\n\
+         #50=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT('MILLI',.METRE.) );\n"
+    );
+    let cases = [
+        ("LENGTH_MEASURE(2.),#40", Quantity::Length, "kiloometre"),
+        (
+            "PLANE_ANGLE_MEASURE(2.),#41",
+            Quantity::Angle,
+            "kilooradian",
+        ),
+        ("MASS_MEASURE(2.),#42", Quantity::Mass, "kiloogram"),
+        ("TIME_MEASURE(2.),#43", Quantity::Time, "kiloosecond"),
+        ("LENGTH_MEASURE(2.),#45", Quantity::Length, "INCH"),
+        ("MASS_MEASURE(2.),#47", Quantity::Mass, "POUND"),
+        ("AREA_MEASURE(2.),#48", Quantity::Area, "kiloometre^2"),
+        ("LENGTH_MEASURE(2.),#50", Quantity::Length, "millimetre"),
+    ];
+    let mut entities = units;
+    for (at, (value, ..)) in (100..).step_by(10).zip(&cases) {
+        let item = format!("MEASURE_REPRESENTATION_ITEM('',{value})");
+        entities += &attribute(at, "a", PART, &item);
+    }
+    entities += &attribute(
+        200,
+        "a",
+        PART,
+        "VALUE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.))",
+    );
+    let named = |quantity, name: &str| measure(quantity, 2.0, Unit::Named(name.into()));
+    let mut expected: Vec<Value> = cases
+        .into_iter()
+        .map(|(_, quantity, name)| named(quantity, name))
+        .collect();
+    // The context's own unit, which geometry reads as if it had no prefix.
+    expected.push(named(Quantity::Length, "kiloometre"));
+    let found: Vec<Value> = whole(&file(KILOO, &entities))
+        .into_iter()
+        .map(|a| a.value)
+        .collect();
+    assert_eq!(found, expected);
+}
