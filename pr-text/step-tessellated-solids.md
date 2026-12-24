@@ -76,22 +76,14 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --test tessellated --test extras --test sc_b19_step`, with the NIST file | efee7a0e | 30 + 5 + 61 passed |
-| `cargo test -p scx-step --test tessellated` at each of the five commits | fc106fb6 to efee7a0e | passed |
-| `cargo clippy -p scx-step --all-targets -- -D warnings` | fd040a80 | passed |
-| `cargo fmt --all --check` | 1c52796a | passed |
-| `cargo clippy -p scx-step -p scx-p21 --all-targets -- -D warnings` | f0ceaf51 | passed |
-| `cargo test -p scx-step --test tessellated`, with the NIST file | 58568504 | 24 passed |
-| `cargo test -p scx-step --test extras --test products --test sc_b19_step --test synthetic` | ef98a31e | 105 passed, 1 ignored (ignored on `main` too) |
-| `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` | 58568504 | passed |
-| `cargo clippy --workspace --all-targets -- -D warnings` | 58568504 | passed |
-| `cargo test -p scx-p21` | 58568504 | 120 passed |
-| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | 58568504 | 856 passed, 7 ignored |
-| `cargo test -p scx-step --test coil_groove_tip_chamfer` | 58568504 | 2 passed, 3 ignored |
-| `cargo test -p scx-step --test coil_groove_tip_feet` | 58568504 | 2 passed, 1 ignored |
+| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | b27bc6a4 | 871 passed, 7 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_chamfer` | b27bc6a4 | 2 passed, 3 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_feet` | b27bc6a4 | 2 passed, 1 ignored |
+| `cargo test -p scx-step --doc` | b27bc6a4 | passed |
+| `cargo test -p scx-p21` | b27bc6a4 | 120 passed |
+| `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` (with the format check) | b27bc6a4 | passed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | b27bc6a4 | passed |
 
-This pull request ignores no test: every ignored one is ignored on `main` too.
+This pull request ignores no test: every ignored one is ignored on `main` too. The branch merges into `main` at b5333a66 without a conflict; no test was run on that merge.
 
-In the first run of `--lib` and the test files three tests of `tests/write/pmi.rs` failed, as the corpus folder held one of the 16 NIST files they count. With all files fetched (`cargo xtask corpus fetch nist-pmi`) the same binary of `--test write` passes all 60.
-
-Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at fd040a80.
+final: b27bc6a4
