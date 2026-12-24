@@ -11,11 +11,11 @@ the two small programs that did this are in the repository.
 | Files | |
 |---|---|
 | 328 | neither reader builds a body, most of them files made to be refused |
-| 434 | both build the same: equal numbers of faces, volumes and areas equal to 1e-6 |
+| 436 | both build the same: equal numbers of faces, volumes and areas equal to 1e-6 |
 | 15 | both build; the pin's body could not be measured (its healer changes the record first). 13 have equal numbers of faces |
 | 8 | both build, and the volume or the area differs |
 | 9 | only scx builds a body |
-| 21 | only the pin builds one |
+| 19 | only the pin builds one |
 
 Edge counts differ in 110 files, by the seam edges each reader adds of its own.
 
@@ -39,7 +39,6 @@ A closed surface body is read as a solid by default and as the surface it was wr
 | Files | What it is | In scx |
 |---|---|---|
 | 5 | a ball bounded by its seam and a point off its poles | PF4987, belongs to scx#417 |
-| 2 | a `LINE` edge of no length between two vertices at one point | case 1 of scx#418 |
 | 5 | one corner written as two vertices at one point | stays refused: the file's sharing is the topology, no vertex is joined to another by distance (04, SP2) |
 | 7 | the file names no units | refused unless the caller assumes them |
 | 1 | a hole that touches its face's outer loop at two vertices | refused as not valid; the pin keeps the body with a note, and its own check fails it |
@@ -48,6 +47,8 @@ A closed surface body is read as a solid by default and as the surface it was wr
 **What the comparison found.** Before the changes of this step scx refused 21 more of these files:
 12 walls between two rims wound alike, 8 closed splines bounded by a point at their pole or by
 nothing, and one offset of a trimmed surface with unequal senses. Each has a case in
-`crates/scx-step/tests/rims_and_slits.rs`.
+`crates/scx-step/tests/rims_and_slits.rs`. Case 1 of scx#418, a `LINE` edge of no length between
+two vertices at one point, is two more, with its cases in
+`crates/scx-step/tests/no_length_edges.rs`.
 
 It says nothing about files the pin's tests do not have.
