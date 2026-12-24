@@ -132,8 +132,8 @@ pub enum Reason {
         /// What it is on.
         entity: u64,
     },
-    /// It is on a CATIA geometric set, which the recommended practice (section 6.3) tells every
-    /// other system to ignore.
+    /// It is on a geometric set the writing program keeps for itself, which the recommended
+    /// practice (section 6.3) tells every other system to ignore.
     GeometricSet,
     /// It is a group's own entry, with no value: its name is in [`Attribute::group`] of the
     /// group's members.
@@ -172,7 +172,9 @@ impl fmt::Display for Reason {
                 f,
                 "#{entity} is not a part, an occurrence, a shape aspect or a PMI record"
             ),
-            Self::GeometricSet => f.write_str("it is on a geometric set of CATIA's own"),
+            Self::GeometricSet => {
+                f.write_str("it is on a geometric set the writing program keeps for itself")
+            }
             Self::Group => f.write_str("it is a group of attributes"),
             Self::Note => f.write_str("it is the text of a PMI note"),
             Self::Validation => f.write_str("it is a validation property"),
