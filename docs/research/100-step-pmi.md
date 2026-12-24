@@ -536,7 +536,7 @@ qualifiers of a deviation (`designed`, ctc_05, 2 dimensions).
 The 17 NIST files: 268 dimensions of 268 read (262 before; the five without a value and ctc_04's
 angle), 7 modifiers, 35 ranges, 3 bounds, 4 principles, 6 basic, 9 reference, 6 classes. Issue 424
 counts 334 number formats and 9 qualifiers. Those are the files' entities: 226 of the formats are of
-dimensions (some shared, 418 values in all) and the rest of tolerances; 6 of the qualifiers are
+dimensions (some shared, 414 values in all) and the rest of tolerances; 6 of the qualifiers are
 `designed`, not of Table 6. `the_nist_dimensions_have_their_modifiers_formats_and_limits` checks each
 figure.
 

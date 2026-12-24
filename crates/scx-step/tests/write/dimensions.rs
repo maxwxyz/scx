@@ -794,13 +794,14 @@ fn the_nist_dimensions_have_their_modifiers_formats_and_limits() {
             for m in &d.modifiers {
                 modifiers.push((name.clone(), m.clone()));
             }
-            if let Measured::Size {
+            if let Measured::Pattern {
                 size: Size::Angle(side),
-                ..
-            } = d.measured
+                features,
+            } = &d.measured
             {
-                // #19921: 90° with ±1°.
-                assert_eq!((name.as_str(), side), ("ctc_04", AngleSide::Equal));
+                // #19921: 90° ±1° of 30 like features.
+                assert_eq!((name.as_str(), *side), ("ctc_04", AngleSide::Equal));
+                assert_eq!(features.len(), 30);
                 near(d.value, PI / 2.0);
                 let (lower, upper) = d.extremes();
                 assert!((lower.unwrap().to_degrees() - 89.0).abs() < 1e-9);
@@ -839,7 +840,7 @@ fn the_nist_dimensions_have_their_modifiers_formats_and_limits() {
         bounds: 3,
         ranges: 35,
         independent: 4,
-        formats: [198, 154, 66],
+        formats: [198, 150, 66],
     };
     assert_eq!(all, want);
     assert_eq!((entities, designed), ([334, 9], 2));

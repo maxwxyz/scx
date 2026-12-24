@@ -493,8 +493,9 @@ struct Figures {
 
 /// The 17 AP242 files of the NIST PMI corpus say what their own entities have of each thing the
 /// records do not hold, one by one, and nothing else. The figures of the tolerances, the
-/// dimension modifiers, the notes and the callouts are those of scx issue 421, counted from the
-/// files' text; what was skipped before is skipped still, and the records read stay (their
+/// notes and the callouts are those of scx issue 421, counted from the files' text; what a
+/// dimension says is in its record but for ctc_05's `designed` (its numbers are
+/// `the_nist_dimensions_have_their_modifiers_formats_and_limits`'s), and the records read stay (their
 /// numbers are `every_nist_pmi_entity_is_read_or_skipped_with_a_cause`'s, summed here).
 /// Without `SCX_CORPUS_CACHE` (or the files) the test says so and passes.
 #[test]
@@ -509,21 +510,21 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
     files.sort();
     #[rustfmt::skip]
     const WANT: [(&str, [usize; 4], [usize; 4], [usize; 2], [usize; 4]); 17] = [
-        ("ctc_01", [0, 0, 0, 0], [0, 2, 0, 0], [0, 23], [0, 0, 4, 0]),
+        ("ctc_01", [0, 0, 0, 0], [0, 0, 0, 0], [0, 23], [0, 0, 0, 0]),
         ("ctc_02", [0, 0, 0, 3], [0, 0, 0, 0], [2, 46], [0, 0, 0, 0]),
-        ("ctc_03", [0, 0, 1, 0], [0, 0, 0, 0], [0, 29], [0, 0, 1, 0]),
-        ("ctc_04", [0, 1, 0, 0], [0, 0, 0, 0], [4, 27], [1, 0, 0, 0]),
-        ("ctc_05", [0, 0, 0, 0], [1, 0, 0, 0], [0, 22], [0, 0, 0, 0]),
-        ("ftc_06", [0, 0, 0, 0], [1, 0, 0, 0], [7, 67], [0, 0, 0, 1]),
-        ("ftc_07", [1, 4, 1, 0], [1, 1, 0, 0], [15, 53], [0, 0, 0, 1]),
+        ("ctc_03", [0, 0, 1, 0], [0, 0, 0, 0], [0, 29], [0, 0, 0, 0]),
+        ("ctc_04", [0, 1, 0, 0], [0, 0, 0, 0], [4, 27], [0, 0, 0, 0]),
+        ("ctc_05", [0, 0, 0, 0], [0, 0, 2, 0], [0, 22], [0, 0, 0, 0]),
+        ("ftc_06", [0, 0, 0, 0], [0, 0, 0, 0], [7, 67], [0, 0, 0, 1]),
+        ("ftc_07", [1, 4, 1, 0], [0, 0, 0, 0], [15, 53], [0, 0, 0, 1]),
         // The model with its drawn PMI as triangles alone.
         ("ftc_08_asme1_ap242-e1-tg", [0, 0, 0, 0], [0, 0, 0, 0], [0, 0], [0, 0, 0, 0]),
         ("ftc_08_asme1_ap242-e2", [8, 0, 0, 0], [0, 0, 0, 0], [11, 52], [0, 0, 0, 0]),
         ("ftc_09", [2, 4, 0, 0], [0, 0, 0, 0], [3, 62], [0, 0, 0, 0]),
         ("ftc_10", [0, 3, 1, 0], [0, 0, 0, 0], [18, 91], [0, 0, 0, 1]),
-        ("ftc_11", [4, 0, 0, 0], [0, 0, 3, 0], [6, 14], [0, 0, 0, 0]),
-        ("stc_06", [0, 0, 0, 0], [1, 0, 0, 0], [1, 82], [0, 0, 0, 0]),
-        ("stc_07", [1, 8, 1, 0], [3, 32, 0, 4], [4, 102], [0, 12, 0, 0]),
+        ("ftc_11", [4, 0, 0, 0], [0, 0, 0, 0], [6, 14], [0, 0, 0, 0]),
+        ("stc_06", [0, 0, 0, 0], [0, 0, 0, 0], [1, 82], [0, 0, 0, 0]),
+        ("stc_07", [1, 8, 1, 0], [0, 0, 0, 0], [4, 102], [0, 12, 0, 0]),
         ("stc_08", [8, 0, 0, 0], [0, 0, 0, 0], [3, 44], [0, 0, 0, 1]),
         ("stc_09", [0, 4, 0, 0], [0, 0, 0, 0], [3, 58], [0, 0, 0, 0]),
         ("stc_10", [0, 3, 1, 0], [0, 0, 0, 0], [19, 68], [0, 0, 0, 0]),
@@ -601,7 +602,7 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
         }
         all.push((short, got));
     }
-    assert_eq!(kept, [102, 262, 348, 21]);
+    assert_eq!(kept, [102, 268, 348, 21]);
     let words: Vec<(&str, usize)> = words.iter().map(|(w, n)| (w.as_str(), *n)).collect();
     assert_eq!(
         words,
@@ -610,13 +611,10 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
             ("SEPARATE_REQUIREMENT", 2),
             ("STATISTICAL_TOLERANCE", 2),
             ("TANGENT_PLANE", 6),
-            ("continuous feature", 2),
-            ("controlled radius", 2),
-            ("statistical", 3),
         ]
     );
-    // Three read against the files' own lines: the zone of ctc_04's #18891 projects by 50 mm
-    // (#18897), its #19921 is a size as an angle, and ftc_07's flatness #14257 holds for each
+    // Two read against the files' own lines: the zone of ctc_04's #18891 projects by 50 mm
+    // (#18897), and ftc_07's flatness #14257 holds for each
     // circle of 1 inch.
     let of = |short: &str| &all.iter().find(|f| f.0 == short).unwrap().1;
     let projected = Loss::ProjectedZone {
@@ -624,15 +622,6 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
         length_mm: Some(50.0),
     };
     assert_eq!(of("ctc_04").partial, vec![lost(18891, projected)]);
-    let angular = |s: &&Skipped| matches!(s.why, Skip::Kind(_));
-    assert_eq!(
-        of("ctc_04").skipped.iter().find(angular),
-        Some(&Skipped {
-            entity: 19921,
-            why: Skip::Kind("ANGULAR_SIZE".into()),
-            lost: vec![],
-        })
-    );
     let circle = Loss::UnitBasis {
         size_mm: Some(25.4),
         area: Some("CIRCULAR".into()),
