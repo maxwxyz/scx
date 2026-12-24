@@ -65,7 +65,7 @@ impl W {
     }
     /// `curve` under a `TRIMMED_CURVE` (`k` even) or a `SURFACE_CURVE`.
     fn wrap(&mut self, curve: u64, k: usize) -> u64 {
-        self.add(if k % 2 == 0 {
+        self.add(if k.is_multiple_of(2) {
             format!(
                 "TRIMMED_CURVE('',#{curve},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(0.)),.T.,\
                  .PARAMETER.)"
