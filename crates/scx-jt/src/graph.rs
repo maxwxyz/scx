@@ -25,9 +25,9 @@ const FORCED: u8 = 0x02;
 /// The attribute flag that has it take no effect.
 const IGNORED_ATTRIBUTE: u8 = 0x04;
 /// The bit of a material's diffuse colour among its inhibit and final flags.
-const DIFFUSE: u32 = 1 << 6;
+pub(crate) const DIFFUSE: u32 = 1 << 6;
 /// The bit of a material's diffuse alpha.
-const ALPHA: u32 = 1 << 7;
+pub(crate) const ALPHA: u32 = 1 << 7;
 
 /// What a shape node draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

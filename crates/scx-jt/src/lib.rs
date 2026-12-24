@@ -14,6 +14,8 @@
 //! - [`File::segment`] gives one segment's data with its compression removed.
 //! - [`Structure::read`] gives the parts and assemblies and where each is placed, with names,
 //!   colours, units and properties, and lists every segment that was not read.
+//! - [`write::write`] writes parts, assemblies and instances with names, colours, a unit and one
+//!   level of detail.
 //! - [`Bytes`] reads values in the file's byte order.
 //!
 //! What the reference leaves open, and what is done about it, is in `docs/research/113-jt.md`.
@@ -24,7 +26,7 @@
 //! reference's.
 //!
 //! Modules, bottom to top: `hash`, `guid`, `error`, `limits`, `bytes`, `packed`, `file`, `element`,
-//! `kinds`, `unit`, `graph`, `structure`.
+//! `kinds`, `unit`, `graph`, `structure`, `out`, `triangles`, `write`.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -37,12 +39,15 @@ pub mod guid;
 pub mod hash;
 mod kinds;
 pub mod limits;
+mod out;
 pub mod packed;
 pub mod structure;
+mod triangles;
 pub mod unit;
+pub mod write;
 
 pub use bytes::{ByteOrder, Bytes};
-pub use error::{Finding, JtError, Limit, Refusal, Unsupported};
+pub use error::{Finding, JtError, Limit, MeshFault, Refusal, Unsupported};
 pub use file::{Entry, File, Segment, SegmentKind, Version};
 pub use guid::Guid;
 pub use limits::Limits;
@@ -53,3 +58,5 @@ pub use unit::Unit;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_tests;

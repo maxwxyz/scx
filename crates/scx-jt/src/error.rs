@@ -107,6 +107,43 @@ pub enum Refusal {
     Transform,
     /// A property's value is of a type the format does not have.
     PropertyType,
+    /// A model to write has no components.
+    Empty,
+    /// A component to write is not valid.
+    Component {
+        /// Its place in [`Model::components`](crate::write::Model::components).
+        number: usize,
+        /// Why.
+        source: Box<JtError>,
+    },
+    /// An instance to write places this component, which is not before the instance's assembly.
+    LaterComponent(usize),
+    /// A colour to write has a part outside 0 to 1.
+    Colour,
+    /// A mesh to write is not valid.
+    Mesh(MeshFault),
+}
+
+/// Why a mesh cannot be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MeshFault {
+    /// A triangle names a point the mesh does not have.
+    NoPoint,
+    /// A point or a normal is not finite, or too large for the file's `f32`.
+    NotFinite,
+    /// There are normals or faces, but not one entry for each triangle.
+    Lengths,
+}
+
+impl fmt::Display for MeshFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoPoint => "a triangle names a point the mesh does not have",
+            Self::NotFinite => "a point or normal is not finite in single precision",
+            Self::Lengths => "the normals or faces are not one for each triangle",
+        })
+    }
 }
 
 /// Which of the caller's limits ran out.
@@ -127,6 +164,8 @@ pub enum Limit {
     Mesh,
     /// The machine has not the memory.
     Memory,
+    /// What the format can count in a file.
+    Written,
 }
 
 /// Valid input this crate does not read.
@@ -281,6 +320,13 @@ impl fmt::Display for Refusal {
             Self::Cycle => f.write_str("the node holds itself"),
             Self::Transform => f.write_str("a placement is not a regular affine map"),
             Self::PropertyType => f.write_str("a property's value has an unknown type"),
+            Self::Empty => f.write_str("there is nothing to write"),
+            Self::Component { number, source } => write!(f, "component {number}: {source}"),
+            Self::LaterComponent(c) => {
+                write!(f, "component {c} is not before the assembly that places it")
+            }
+            Self::Colour => f.write_str("a colour has a part outside 0 to 1"),
+            Self::Mesh(fault) => fault.fmt(f),
         }
     }
 }
@@ -295,6 +341,7 @@ impl fmt::Display for Limit {
             Self::Visits => "visits to the scene graph",
             Self::Mesh => "points or triangles of a shape",
             Self::Memory => "memory",
+            Self::Written => "what the format can count",
         })
     }
 }
