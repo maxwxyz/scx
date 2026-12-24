@@ -54,6 +54,7 @@ Head `0b17a93f`, based on `main` at `3e3dc89396`.
 - Whole tests of `scx-p21` and `scx-step` on `ae2fe28a`, with `SCX_CORPUS_CACHE` set: `scx-p21` 122 passed; `scx-step` 855 passed in 43 test programs (the library and all 42 of `tests/`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them), 11 ignored, all marked so on `main`. 0 failed. After that commit only `tests/attributes.rs` changed (its form, for Clippy).
 - `cargo test -p scx-step --test attributes` on `0b17a93f`: 19 passed, the 17 NIST files among them.
 - `cargo clippy -p scx-p21 -p scx-step --all-targets -- -D warnings` on `0b17a93f`: clean.
-- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` on `0b17a93f`: still running when this was written.
+- `cargo xtask lint` on `0b17a93f` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
+- `cargo clippy --workspace --all-targets -- -D warnings` on `0b17a93f`: still running when this was written.
 
 The issue was read on its public page, where comments are not shown without signing in.
