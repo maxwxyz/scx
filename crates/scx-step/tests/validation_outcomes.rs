@@ -11,8 +11,8 @@ use std::f64::consts::PI;
 
 use scx_p21::Exchange;
 use scx_step::validation::{
-    Answer, Finding, Found, Kind, Measured, On, Outcome, PartBodies, PartItem, Report, Unchecked,
-    Value, Why, check, compare, covered, needed, read, unit_name,
+    Answer, Finding, Found, Kind, Measured, On, Outcome, PartBodies, PartItem, Quantity, Report,
+    Unchecked, Value, Why, check, compare, covered, needed, read, unit_name,
 };
 use scx_step::write::{Body, Part, WriteOptions};
 
@@ -386,6 +386,36 @@ fn a_body_keeps_only_its_own_kinds_values_from_being_checked() {
         panic!("the volume differs")
     };
     assert!(matches!(wrong.finding, Finding::Differs { .. }));
+}
+
+/// A derived unit may write its lengths out in as many elements as it likes: mm³ as mm³ mm mm⁻¹
+/// mm mm⁻¹ mm mm⁻¹ is a cubic millimetre to [`read`] and to the comparison, and a unit with no
+/// size has the name of its last element.
+#[test]
+fn a_unit_of_many_elements_is_sized() {
+    let ones = "#105=DERIVED_UNIT_ELEMENT(#1,1.);\n#106=DERIVED_UNIT_ELEMENT(#1,-1.);\n";
+    let volume = |last: &str| {
+        format!(
+            "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#103);\n\
+             #103=DERIVED_UNIT((#104,#105,#106,#105,#106,#105,{last}));\n\
+             #104=DERIVED_UNIT_ELEMENT(#1,3.);\n{ones}"
+        )
+    };
+    let defined = volume("#106");
+    let stated = read(&part(&property(13, 5, "#102", &defined)));
+    assert_eq!(stated.len(), 1);
+    assert_eq!(stated[0].quantity, Quantity::Volume(1000.0));
+    assert_eq!(outcome(5, &defined), Outcome::Matches);
+    let span = format!(
+        "{}#107=DERIVED_UNIT_ELEMENT(#108,-1.);\n\
+         #108=( CONTEXT_DEPENDENT_UNIT('SPAN') LENGTH_UNIT() NAMED_UNIT(#109) );\n\
+         #109=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n",
+        volume("#107")
+    );
+    let why = Why::Unit { unit: Some(103) };
+    assert_eq!(outcome(5, &span), not(why));
+    let ex = part(&property(13, 5, "#102", &span));
+    assert_eq!(unit_name(&ex, 103), Some("SPAN"));
 }
 
 /// The bodies to measure are those of every part the file has a property of, here in a unit

@@ -63,9 +63,10 @@ pub const RELATIVE: f64 = 1e-3;
 /// The widest exponent of a derived unit's element read (the pin's bound): cubes at most.
 const MAX_EXPONENT: i64 = 3;
 
-/// The most elements of a derived unit read: a volume has three at most, one for each length it
-/// is a product of, and as many again leave room for one written less plainly.
-const MAX_ELEMENTS: usize = 6;
+/// The cubic or square millimetres ([`scale`]) in each unit asked for, by the unit and the power.
+/// A derived unit can have as many elements as the file has room for, and every value can name
+/// it: each is gone through once.
+type Scales = BTreeMap<(u64, i64), Option<f64>>;
 
 /// What a property states, in millimetres, in the part's coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -239,6 +240,7 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
     let mut stated = Vec::new();
     let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
     let mut walk = Walk::new(ex);
+    let mut scales = Scales::new();
     for p in properties(ex, NAME) {
         let Some(definition) = p.of.and_then(|t| part(ex, t)) else {
             continue;
@@ -253,7 +255,7 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
             if !seen.insert((definition, item)) {
                 continue;
             }
-            if let Ok(quantity) = quantity(ex, item, p.length) {
+            if let Ok(quantity) = quantity(ex, item, p.length, &mut scales) {
                 stated.push(Stated {
                     property: p.id,
                     definition,
@@ -296,7 +298,12 @@ enum Unread<'e> {
 
 /// The figure validation item `#id` states, scaled to millimetres (`length`: the millimetres in
 /// its representation context's length unit, [`stated_length`]).
-fn quantity(ex: &Exchange, id: u64, length: Option<f64>) -> Result<Quantity, Unread<'_>> {
+fn quantity<'e>(
+    ex: &'e Exchange,
+    id: u64,
+    length: Option<f64>,
+    scales: &mut Scales,
+) -> Result<Quantity, Unread<'e>> {
     let e = ex.get(id).ok_or(Unread::Value(Kind::Other))?;
     // A simple item carries its name first; a complex one in its REPRESENTATION_ITEM record.
     let name = if e.is_complex() {
@@ -351,7 +358,11 @@ fn quantity(ex: &Exchange, id: u64, length: Option<f64>) -> Result<Quantity, Unr
     let unit = unit.and_then(Param::as_ref_id);
     let v = value
         * unit
-            .and_then(|u| scale(ex, u, dimension))
+            .and_then(|u| {
+                *scales
+                    .entry((u, dimension))
+                    .or_insert_with(|| scale(ex, u, dimension))
+            })
             .ok_or(Unread::Unit(kind, unit))?;
     if v.is_finite() {
         Ok(make(v))
@@ -366,7 +377,6 @@ fn elements(ex: &Exchange, id: u64) -> Option<&[Param]> {
     ["DERIVED_UNIT", "AREA_UNIT", "VOLUME_UNIT"]
         .into_iter()
         .find_map(|n| e.record(n)?.first()?.as_list())
-        .filter(|elements| elements.len() <= MAX_ELEMENTS)
 }
 
 /// The cubic or square millimetres in unit `#id`: a derived unit (`DERIVED_UNIT`, `AREA_UNIT`,

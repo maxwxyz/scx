@@ -9,8 +9,8 @@ use scx_p21::Exchange;
 
 use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
-    Judged, Measured, NAME, PartBodies, Property, Quantity, Totals, Unread, Walk, judged, part,
-    properties, quantity, solid, totals,
+    Judged, Measured, NAME, PartBodies, Property, Quantity, Scales, Totals, Unread, Walk, judged,
+    part, properties, quantity, solid, totals,
 };
 
 /// What the caller built from a file, for [`compare`].
@@ -53,6 +53,7 @@ struct Comparison<'a> {
     measured: &'a BTreeMap<usize, Measured>,
     /// The totals of each definition's solids (`false`) and sheets.
     sums: BTreeMap<(u64, bool), Totals>,
+    scales: Scales,
     answers: Vec<Answer>,
 }
 
@@ -143,7 +144,7 @@ impl Comparison<'_> {
             if !seen.insert((on, item)) {
                 continue;
             }
-            let (kind, outcome) = match quantity(self.ex, item, property.length) {
+            let (kind, outcome) = match quantity(self.ex, item, property.length, &mut self.scales) {
                 Ok(q) => (q.value().0, self.figure(on, q)),
                 Err(Unread::Name(name)) => {
                     if !names.insert(name) {
@@ -207,7 +208,8 @@ impl Comparison<'_> {
 
 /// The name the file gives unit `#id`, or else the first unit it is derived from that has one: a
 /// `CONVERSION_BASED_UNIT`'s or a `CONTEXT_DEPENDENT_UNIT`'s (for a message about
-/// [`Why::Unit`]). `None` when there is none.
+/// [`Why::Unit`]). `None` when there is none. It goes through the unit's elements, of which a
+/// file can have many: ask once for each unit, not for each value.
 #[must_use]
 pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
     let own = |id: u64| {
@@ -281,6 +283,7 @@ pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
         parts,
         measured: found.measured,
         sums: BTreeMap::new(),
+        scales: Scales::new(),
         answers: Vec::new(),
     };
     let mut walk = Walk::new(ex);
