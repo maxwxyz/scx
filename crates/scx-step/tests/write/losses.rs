@@ -513,6 +513,9 @@ struct Figures {
     skipped: [usize; 4],
 }
 
+/// A part of a file's name and its [`Figures`], in their order.
+type Row = (&'static str, [usize; 4], [usize; 4], [usize; 2], [usize; 4]);
+
 /// The 17 AP242 files of the NIST PMI corpus say what their own entities have of each thing the
 /// records do not hold, one by one, and nothing else. The figures of the tolerances, the
 /// dimension modifiers, the notes and the callouts are those of scx issue 421, counted from the
@@ -530,7 +533,7 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
         .collect();
     files.sort();
     #[rustfmt::skip]
-    const WANT: [(&str, [usize; 4], [usize; 4], [usize; 2], [usize; 4]); 17] = [
+    const WANT: [Row; 17] = [
         ("ctc_01", [0, 0, 0, 0], [0, 2, 0, 0], [0, 23], [0, 0, 4, 0]),
         ("ctc_02", [0, 0, 0, 3], [0, 0, 0, 0], [2, 46], [0, 0, 0, 0]),
         ("ctc_03", [0, 0, 1, 0], [0, 0, 0, 0], [0, 29], [0, 0, 1, 0]),

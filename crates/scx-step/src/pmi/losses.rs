@@ -8,10 +8,10 @@
 //! (RP 4.1): dimension modifiers §5.3, zones §6.9.2, tolerance modifiers §6.9.3, datum reference
 //! modifiers §6.9.7.
 
-use scx_p21::exchange::{Instance, Param};
+use std::collections::BTreeMap;
 
 use scx_p21::Exchange;
-use std::collections::BTreeMap;
+use scx_p21::exchange::{Instance, Param};
 
 use super::{COMPOSITES, Material, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, Zone};
 
@@ -210,7 +210,7 @@ const DIMENSION_RECORDS: [&str; 7] = [
 pub(super) fn members(p: Option<&Param>) -> &[Param] {
     match p {
         None | Some(Param::Unset | Param::Derived) => &[],
-        Some(p) => p.as_list().unwrap_or(core::slice::from_ref(p)),
+        Some(p) => p.as_list().unwrap_or_else(|| core::slice::from_ref(p)),
     }
 }
 
