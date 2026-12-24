@@ -40,4 +40,10 @@ Each new test failed before its fix.
 
 Found with it, in `0e7102c8`: every percent-encoded ASCII character is undone before a location is checked, not only the four that mattered so far, so `%4eUL.stp` and an encoded control character are marked too.
 
-**final:** `0e7102c8` (whole `scx-step` tests with the corpus: all 43 test programs passed, 858 passed, 0 failed, 11 ignored; `scx-p21`: 120 passed; `cargo xtask lint` passes)
+Head of this round: `0e7102c8` (whole `scx-step` tests with the corpus: all 43 test programs passed, 858 passed, 0 failed, 11 ignored; `scx-p21`: 120 passed; `cargo xtask lint` passes)
+
+## Maintainer's request
+
+- "A part we write with a PMI standard lists no external file.": added in `de213939` as `a_part_written_with_a_standard_names_no_external_file` in `crates/scx-step/tests/write/pmi.rs`. It passed without a change to the code. The writer gives the standard to the part's tolerancing context, not to the part; the test also moves the reference to the part itself, where the standard is a title with no location and is still not listed.
+
+final: de213939

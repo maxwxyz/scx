@@ -39,6 +39,12 @@ An assembly is often sent as a structure file that holds the products and placem
 
 ## Checks
 
+At `de213939`, which adds only a test to `0e7102c8`:
+
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- `a_part_written_with_a_standard_names_no_external_file` (new, in `tests/write/pmi.rs`) passes: a part written with a PMI standard (each of the three) lists no external file, as it is written and with the reference moved to the part itself.
+- The test programs `write` (61 tests) and `external_files` (22 tests) pass.
+
 At `0e7102c8`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
