@@ -749,6 +749,30 @@ fn the_attributes_of_the_nist_files_are_written_and_read_back() {
     assert!(total > 500, "{total}");
 }
 
+/// An assembly that has the pin `body` twice, the part of `own` and the second pin of `other`.
+fn two_pins<'a>(body: &'a Brep, own: &'a Material, other: &'a Material) -> [Part<'a>; 2] {
+    [
+        Part {
+            children: vec![
+                Child::new(1, at([0.0; 3])),
+                Child {
+                    material: Some(other),
+                    ..Child::new(1, at([5.0, 0.0, 0.0]))
+                },
+            ],
+            ..Part::default()
+        },
+        Part {
+            name: "Pin",
+            bodies: vec![Body {
+                material: Some(own),
+                ..Body::new("Pin", body)
+            }],
+            ..Part::default()
+        },
+    ]
+}
+
 /// A material on one occurrence is written on that occurrence and read back there; the part keeps
 /// its own, and a density that is none refuses the file.
 #[test]
@@ -759,29 +783,7 @@ fn an_occurrence_keeps_its_own_material() {
         density,
     };
     let (steel, brass) = (of("Steel", 7.85), of("Brass", 8.5));
-    let parts = |material| {
-        [
-            Part {
-                children: vec![
-                    Child::new(1, at([0.0; 3])),
-                    Child {
-                        material: Some(material),
-                        ..Child::new(1, at([5.0, 0.0, 0.0]))
-                    },
-                ],
-                ..Part::default()
-            },
-            Part {
-                name: "Pin",
-                bodies: vec![Body {
-                    material: Some(&steel),
-                    ..Body::new("Pin", &b)
-                }],
-                ..Part::default()
-            },
-        ]
-    };
-    let (_, ex) = file(&parts(&brass), 0);
+    let (_, ex) = file(&two_pins(&b, &steel, &brass), 0);
     let links = ids(&ex, "NEXT_ASSEMBLY_USAGE_OCCURRENCE");
     let mut found = material::read(&ex);
     found.sort_by(|a, b| a.target.cmp(&b.target));
@@ -795,7 +797,7 @@ fn an_occurrence_keeps_its_own_material() {
 
     for density in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let bad = of("Brass", density);
-        let parts = parts(&bad);
+        let parts = two_pins(&b, &steel, &bad);
         let e = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap_err();
         assert_eq!(e, WriteError::ChildDensity { part: 0, child: 1 });
         assert_eq!(
