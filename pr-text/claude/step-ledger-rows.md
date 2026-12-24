@@ -8,8 +8,8 @@ Part of #418 (step 4).
 
 **Faults found and mended here**
 
-1. A wall between two rims that the file winds the same way round was refused as `Seamless`, except on a cone. One rim is now turned, on a cylinder, a sphere's zone, a revolution and a spline too, with the note `RimTurned` that cones already had. Only where the two rims are proved apart and nothing else winds round the face. On a torus nothing is turned, because there are two regions between two rims.
-2. An ellipsoid as Open CASCADE writes it, one closed spline face bounded by a `VERTEX_LOOP` at its pole or by nothing, was refused. It gets its first column as seam. A point off the poles is still refused.
+1. A wall between two rims that the file winds the same way round was refused as `Seamless`, except on a cone. One rim is now turned, on a cylinder, a sphere's zone, a revolution and a spline too, with the note `RimTurned` that cones already had. Only where the two rims are proved apart and nothing else winds round the face. A reversed surface, such as a mirrored `SURFACE_REPLICA`, is measured the way its own parameter runs. On a torus nothing is turned, because there are two regions between two rims.
+2. An ellipsoid written as one closed spline face bounded by a `VERTEX_LOOP` at its pole or by nothing was refused. It gets its first column as seam. A point off the poles is still refused.
 3. The same ellipsoid with a hole, its seam written as a bound of its own and the hole marked as the outer bound, was refused with "turns the wrong way in uv". The seam is now taken as the outer bound, as on spheres and revolutions.
 4. An `OFFSET_SURFACE` or a `SURFACE_REPLICA` of a `RECTANGULAR_TRIMMED_SURFACE` whose senses differ kept the normal of the untrimmed surface, and the offset went to the wrong side (in solidcore's case a radius of 6 instead of 4, which refused the body). ISO 10303-42 4.4.39 turns the normal, and an offset runs along it.
 5. The writer: a transparency was an element of `SURFACE_SIDE_STYLE`. By ISO 10303-46 it belongs under `SURFACE_STYLE_RENDERING_WITH_PROPERTIES`, and readers that follow the schema did not find it. `u_closed` and `v_closed` of a written B-spline surface now say `.T.` or `.F.` where that is known, instead of always `.U.`.
@@ -17,9 +17,9 @@ Part of #418 (step 4).
 **Decisions to review**
 
 - `bands::tests::invalid_multi_band_loop_layouts_are_refused` had the layout "two rims of one side, apart" among the refused ones. That is what fault 1 asks to read, and solidcore changed its own test the same way. The layout is now two of one side on one circle.
-- Closed flags: `.T.` where the two ends of the surface meet within 1e-12 of its size, the measure the curves already use. solidcore takes the model's tolerance. A reader takes the flag as exact, so the tighter measure stays.
+- Closed flags: `.T.` where the two ends meet within 1e-12 of the net's own size, wherever it lies. `.F.` where they are further apart than that and than the rounding of the net's coordinates. `.U.` between the two. Curves are written by the same measure now; `main` took the largest coordinate for both decisions. solidcore takes the model's tolerance. A reader takes the flag as exact, so the tighter measure stays.
 - Two vertices written at one point stay two vertices, as decided with SP2. solidcore joins them. This refuses 5 of the 815 files.
-- Rows of cases 1 and 2 stay "partial" with a pointer to their tests, because those are pull requests of their own.
+- Case 1 is merged into this branch, and its two rows are "ported". The rows of case 2 stay "partial" with a pointer to their tests, because that is a pull request of its own.
 - Rows for the side of a ball or ring face stay "partial" with a pointer to #417.
 
 **Limits**
@@ -28,24 +28,20 @@ Part of #418 (step 4).
 - The comparison covers the files of solidcore's tests and says nothing about others.
 - Contexts for each accuracy are not written. scx writes one context and lists the entities that are worse.
 
-**Base.** `main` (3e3dc893), not stacked. Merges without conflict with the branches for #417 and for the other parts of #418. All of them merged locally (with `step-turned-shell-finding` at ddff4703): this branch's tests pass there.
+**Base.** `main` (3e3dc893) with `claude/step-zero-length-edges` (case 1, #473) merged in, so #473 goes first. Merges without conflict with the branches for #417 and for the other parts of #418.
 
 ## Checks
 
-On 758a8983 (the last commit changes `tests/rims_and_slits.rs` alone: it checks the body itself instead of the reader's list of findings, to which #417 adds one that is no fault of the body):
-
-- `cargo test -p scx-step --test rims_and_slits`: 7 passed, 0 failed.
-- `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
-
-On 3a711aa2:
-
-- `cargo test -p scx-iges -p scx-cadir`, which use the writer: 89 passed, 0 failed.
-- `cargo xtask pin-ledger --check` with the pin at c72e97cac7: fails on main as well, on rows of other crates. Of `solidcore-step`, 20 rows are named on main and 11 here. None of the 11 was changed on this branch.
-
-On db81ff13 (since then only docs and `tests/rims_and_slits.rs` have changed):
-
-- `cargo test -p scx-step`: all 43 test programs pass, the two long coil tests included. 845 tests passed, 0 failed, 11 ignored (none of them touched by this branch).
-- Counter check, the new tests on the sources of 3e3dc893: `a_wall_between_two_rims_is_the_band_however_they_wind`, `an_ellipsoid_bounded_by_a_point_at_its_pole_is_whole`, `an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest`, `an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal` and `write colours_and_layers_round_trip_through_the_reader` fail. The other three tests of `rims_and_slits` pass there too: they are cases for ledger rows where scx was right already.
+- (WIP: the whole tests, format and Clippy on the final head are still running; their numbers follow here.)
+- The 815 STEP files of solidcore's tests read again on 3f3d7436: the two with a `LINE` edge of no length now build as solidcore builds them, and none of the other 813 changed.
+- Counter check, the new tests on the sources of 3e3dc893, done on db81ff13: `a_wall_between_two_rims_is_the_band_however_they_wind`, `an_ellipsoid_bounded_by_a_point_at_its_pole_is_whole`, `an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest`, `an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal` and `write colours_and_layers_round_trip_through_the_reader` fail. The other three tests of `rims_and_slits` pass there too: they are cases for ledger rows where scx was right already.
 - Not run: `scx-difftest` and `scx-epoch`.
 
-final: 758a8983
+## Review findings
+
+- **5050854902** (the rims are ordered along the frame's z without the surface's sense): right, mended in af685795.
+  - On a reversed cylinder, cone or sphere `v` runs against the frame's z, so the wrong rim was turned. A file gets there with a mirrored `SURFACE_REPLICA`. Such a wall was refused as `Seamless`, not built wrong. For cones `main` has the same fault.
+  - Tests: `bands::tests the_rim_with_the_face_beyond_it_is_turned_on_a_reversed_surface_too` (cylinder, cone and ball, about +z and -z, both senses, rims wound both ways), and a mirrored cylinder and a mirrored ball's zone in `rims_and_slits a_wall_between_two_rims_is_the_band_however_they_wind`. Both fail with the old line.
+- **5050854906** (`BuildError::Exhausted` becomes `false` and so `Pending`): right, mended in af685795. `rims_apart` and `turn_band_rim` return the error, and a stop is `Cancelled`. Test `bands::tests a_budget_that_ends_among_the_rims_is_an_error`. A nearest point search elsewhere in the seam pass that does not decide still counts as no answer, as on `main`; this branch does not change that.
+- **5050854910** (the tolerance of the closed flags grows with the distance from the origin): right, mended in 4d694667, for curves too, where `main` has the same fault. The measure is the net's size, see "Decisions to review". Test `write::geometry::tests a_spline_far_from_the_origin_is_closed_only_where_its_ends_meet`: a strip and its rim with a gap of 1e-6 mm are `.F.` at the origin and at 3e6 mm (before: `.T.` there), without a gap `.T.` at both, and `.U.` where the gap is one rounding of a coordinate of 3e6 mm.
+
