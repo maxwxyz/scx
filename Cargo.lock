@@ -640,6 +640,10 @@ dependencies = [
 name = "scx-jt"
 version = "0.1.0"
 dependencies = [
+ "scx-brep",
+ "scx-cadir",
+ "scx-cadir-model",
+ "scx-mass",
  "scx-num",
  "scx-tess-model",
 ]

@@ -190,9 +190,7 @@ pub(super) fn layout(kind: u16) -> Option<Layout> {
         kind::VERTEX => {
             "node_id:d attributes_groups:p fin:p previous:p next:p point:p tolerance:f owner:p"
         }
-        kind::REGION => {
-            "node_id:d attributes_groups:p body:p next:p previous:p shell:p type:c"
-        }
+        kind::REGION => "node_id:d attributes_groups:p body:p next:p previous:p shell:p type:c",
         kind::POINT => "node_id:d attributes_groups:p owner:p next:p previous:p pvec:v",
         kind::LINE => "pvec:v direction:v",
         kind::CIRCLE => "centre:v normal:v x_axis:v radius:f",
@@ -238,9 +236,7 @@ pub(super) fn layout(kind: u16) -> Option<Layout> {
         84 | 207 => "values:c[]",
         85..=87 | 89 => "values:v[]",
         88 => "values:t[]",
-        90 => {
-            "node_id:d attributes_groups:p owner:p next:p previous:p type:u first_member:p"
-        }
+        90 => "node_id:d attributes_groups:p owner:p next:p previous:p type:u first_member:p",
         91 => {
             "dummy_node_id:d owning_group:p owner:p next:p previous:p next_member:p \
              previous_member:p"
@@ -288,14 +284,10 @@ pub(super) fn layout(kind: u16) -> Option<Layout> {
         }
         184 => "axis_pt:v axis_dir:v point:v hand:c turns:i pitch:f tol:f",
         kind::POLYLINE => "data:p",
-        kind::MESH => {
-            "mesh_box:b transform:p rcv_key:p rcv_index:d psm_imesh:p pff_imesh:p"
-        }
+        kind::MESH => "mesh_box:b transform:p rcv_key:p rcv_index:d psm_imesh:p pff_imesh:p",
         204 => "uv_type:u values:f[]",
         205 => "values:d[]",
-        206 => {
-            "mesh_index_map:p schema_data:p schema_data_offset_high:d schema_data_offset_low:d"
-        }
+        206 => "mesh_index_map:p schema_data:p schema_data_offset_high:d schema_data_offset_low:d",
         _ => return None,
     };
     let start = if geometry { GEOMETRY } else { "" };

@@ -122,6 +122,16 @@ pub enum Refusal {
     Colour,
     /// A mesh to write is not valid.
     Mesh(MeshFault),
+    /// A node of an exact shape is missing, stands twice, is of the wrong kind or holds a value
+    /// it may not.
+    Node(u32),
+    /// A node of an exact shape is of a kind the reference does not describe.
+    NodeKind {
+        /// Where it starts.
+        at: usize,
+        /// Its kind.
+        kind: u16,
+    },
 }
 
 /// Why a mesh cannot be written.
@@ -181,6 +191,22 @@ pub enum Unsupported {
     },
     /// A segment packed with LZMA2.
     Packed,
+    /// A segment that is no exact shape as XT data.
+    ExactKind,
+    /// An exact shape whose bodies are in a segment shared with other parts.
+    SharedBodies,
+    /// XT data in another form than neutral binary.
+    Encoding,
+    /// XT data of a schema the reference does not describe.
+    Schema,
+    /// XT data with an application's own numbers at each node.
+    UserFields,
+    /// An exact shape that is neither a solid nor a sheet.
+    BodyKind,
+    /// A solid none of whose shells is seen to hold the others.
+    Shells,
+    /// A part scaled by a power of ten: the reference does not say from what.
+    ScaleFactor,
 }
 
 /// What a read that succeeded noticed.
@@ -218,6 +244,9 @@ pub enum Finding {
     NoUnit(usize),
     /// A unit's name that is none of the format's.
     UnknownUnit(String),
+    /// A part's exact shape reaches out of its mesh's box by more than the mesh's stated
+    /// tolerance.
+    ExactDiffers,
 }
 
 impl JtError {
@@ -327,6 +356,10 @@ impl fmt::Display for Refusal {
             }
             Self::Colour => f.write_str("a colour has a part outside 0 to 1"),
             Self::Mesh(fault) => fault.fmt(f),
+            Self::Node(index) => write!(f, "node {index} of the exact shape is not valid"),
+            Self::NodeKind { at, kind } => {
+                write!(f, "the node of kind {kind} at byte {at} cannot be read")
+            }
         }
     }
 }
@@ -351,6 +384,14 @@ impl fmt::Display for Unsupported {
         match self {
             Self::Version { major, minor } => write!(f, "version {major}.{minor}"),
             Self::Packed => f.write_str("a segment packed with LZMA2"),
+            Self::ExactKind => f.write_str("a segment that is no exact shape as XT data"),
+            Self::SharedBodies => f.write_str("bodies in a segment shared with other parts"),
+            Self::Encoding => f.write_str("XT data that is not neutral binary"),
+            Self::Schema => f.write_str("XT data of a schema the reference does not describe"),
+            Self::UserFields => f.write_str("XT data with an application's own fields"),
+            Self::BodyKind => f.write_str("a body that is neither a solid nor a sheet"),
+            Self::Shells => f.write_str("a solid none of whose shells holds the others"),
+            Self::ScaleFactor => f.write_str("a part with a scale factor"),
         }
     }
 }
@@ -373,6 +414,9 @@ impl fmt::Display for Finding {
                 write!(f, "the file names no unit for component {component}")
             }
             Self::UnknownUnit(name) => write!(f, "\"{name}\" is no unit of the format"),
+            Self::ExactDiffers => {
+                f.write_str("the exact shape and the mesh differ by more than the stated tolerance")
+            }
         }
     }
 }

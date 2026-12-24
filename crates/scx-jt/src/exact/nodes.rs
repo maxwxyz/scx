@@ -41,7 +41,8 @@ pub(super) struct Node {
 }
 
 impl Node {
-    fn fault(&self) -> JtError {
+    /// The refusal of a stream for what is wrong with this node.
+    pub(super) fn fault(&self) -> JtError {
         Refusal::Node(self.index).into()
     }
 
@@ -155,7 +156,7 @@ impl Nodes {
         } else {
             return Err(Unsupported::UserFields.into());
         }
-        Self::nodes(at, own, limits).map_err(|e| match e {
+        Self::all_of(at, own, limits).map_err(|e| match e {
             // A stream of another schema runs out of step with the layouts.
             JtError::Refused(_) if !own && !schema.ends_with("_32101") => {
                 Unsupported::Schema.into()
@@ -164,7 +165,8 @@ impl Nodes {
         })
     }
 
-    fn nodes(mut at: Bytes<'_>, own: bool, limits: &Limits) -> Result<Self, JtError> {
+    /// The nodes from the first to the end's mark.
+    fn all_of(mut at: Bytes<'_>, own: bool, limits: &Limits) -> Result<Self, JtError> {
         let mut layouts: Map<u16, Arc<Layout>> = Map::default();
         let mut by_index: Map<u32, Node> = Map::default();
         let mut count = 0_usize;
@@ -248,6 +250,11 @@ impl Nodes {
         self.follow(from, name, kinds)?.ok_or_else(|| from.fault())
     }
 
+    /// The nodes of one kind, in no order.
+    pub(super) fn all(&self, kind: u16) -> impl Iterator<Item = &Node> {
+        self.by_index.values().filter(move |n| n.kind == kind)
+    }
+
     /// How many nodes there are.
     pub(super) fn len(&self) -> usize {
         self.by_index.len()
@@ -293,7 +300,9 @@ fn value(
         Type::Short => wholes(at, |at| at.i16().map(i64::from)),
         Type::Int => wholes(at, |at| at.i32().map(i64::from)),
         Type::Pointer => wholes(at, pointer),
-        Type::Reals(m) => at.many(n.saturating_mul(m), 8, Bytes::f64).map(Values::Reals),
+        Type::Reals(m) => at
+            .many(n.saturating_mul(m), 8, Bytes::f64)
+            .map(Values::Reals),
     }?;
     Ok(kept.then_some(read))
 }
@@ -313,7 +322,9 @@ fn own_layout(at: &mut Bytes<'_>, kind: u16) -> Result<Layout, JtError> {
         // A kind the base schema does not have: a name and a description, then every field.
         short_text(at)?;
         short_text(at)?;
-        return (0..count).filter_map(|_| described(at).transpose()).collect();
+        return (0..count)
+            .filter_map(|_| described(at).transpose())
+            .collect();
     }
     // What becomes of the base schema's fields. `None` is one that stays.
     let mut script: Vec<Option<Option<Field>>> = Vec::new();

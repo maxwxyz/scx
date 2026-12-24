@@ -72,3 +72,7 @@ pub(crate) const VECTOR_ATOM: Guid = {
 // Data in segments of their own.
 pub(crate) const PROPERTIES: Guid = product(0xce35_7247);
 pub(crate) const TRIANGLE_DATA: Guid = graph(0x10dd_10ab);
+pub(crate) const XT: Guid = {
+    let tail = [0x9b, 0x6b, 0x00, 0x80, 0xc7, 0xbb, 0x59, 0x97];
+    Guid(0x873a_70e0, 0x2ac9, 0x11d1, tail)
+};

@@ -14,6 +14,7 @@
 //! - [`File::segment`] gives one segment's data with its compression removed.
 //! - [`Structure::read`] gives the parts and assemblies and where each is placed, with names,
 //!   colours, units and properties, and lists every segment that was not read.
+//! - [`Exact::read`] gives a part's exact shape as a [`scx_cadir_model::Model`].
 //! - [`write::write`] writes parts, assemblies and instances with names, colours, a unit and one
 //!   level of detail.
 //! - [`Bytes`] reads values in the file's byte order.
@@ -26,13 +27,15 @@
 //! reference's.
 //!
 //! Modules, bottom to top: `hash`, `guid`, `error`, `limits`, `bytes`, `packed`, `file`, `element`,
-//! `kinds`, `unit`, `graph`, `structure`, `out`, `triangles`, `write`.
+//! `kinds`, `unit`, `graph`, `structure`, `out`, `triangles`, `write`,
+//! `exact`.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod bytes;
 pub mod element;
 pub mod error;
+pub mod exact;
 pub mod file;
 mod graph;
 pub mod guid;
@@ -48,6 +51,7 @@ pub mod write;
 
 pub use bytes::{ByteOrder, Bytes};
 pub use error::{Finding, JtError, Limit, MeshFault, Refusal, Unsupported};
+pub use exact::Exact;
 pub use file::{Entry, File, Segment, SegmentKind, Version};
 pub use guid::Guid;
 pub use limits::Limits;
