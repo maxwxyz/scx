@@ -3690,6 +3690,7 @@ mod rim_touch_tests {
             banded: false,
             off_end: None,
             placed_by: None,
+            closing: false,
         };
         let mut contacts = vec![contact(crossing)];
         if held {
