@@ -36,6 +36,6 @@ At `9a5e5cb9`:
 
 - `cargo fmt --all --check`, `cargo xtask lint-static` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 - `external_join` (new): 18 passed. `external_files`: 18 passed.
-- The whole `scx-step` tests: **still running at this commit.** At `d06cdf42`, before the last merge of the base branch: 868 passed, 0 failed, 11 ignored.
+- The whole `scx-step` tests: all 44 test programs passed, 872 passed, 0 failed, 11 ignored.
 
 Not run: `scx-difftest` tests, and the other crates' tests.
