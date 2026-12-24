@@ -453,7 +453,7 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
         FileTarget::Attribute(id)
     } else if e.records().iter().any(|r| r.name.ends_with("SHAPE_ASPECT")) {
         FileTarget::Aspect(id)
-    } else if has(&SUPPLEMENTAL) {
+    } else if has(&SUPPLEMENTAL) || has(&SUBTYPES) {
         FileTarget::Geometry {
             item: id,
             aspect: None,
@@ -462,6 +462,36 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
         FileTarget::Other(id)
     }
 }
+
+/// The other curves and surfaces a simple instance may be: an instance names its own type and not
+/// its supertypes, so a plain spline is a `B_SPLINE_CURVE_WITH_KNOTS` and no `B_SPLINE_CURVE`.
+const SUBTYPES: [&str; 25] = [
+    "B_SPLINE_CURVE_WITH_KNOTS",
+    "BEZIER_CURVE",
+    "QUASI_UNIFORM_CURVE",
+    "UNIFORM_CURVE",
+    "OFFSET_CURVE_3D",
+    "CURVE_REPLICA",
+    "PCURVE",
+    "SURFACE_CURVE",
+    "BOUNDED_SURFACE_CURVE",
+    "INTERSECTION_CURVE",
+    "SEAM_CURVE",
+    "B_SPLINE_SURFACE_WITH_KNOTS",
+    "BEZIER_SURFACE",
+    "QUASI_UNIFORM_SURFACE",
+    "UNIFORM_SURFACE",
+    "CONICAL_SURFACE",
+    "SPHERICAL_SURFACE",
+    "TOROIDAL_SURFACE",
+    "DEGENERATE_TOROIDAL_SURFACE",
+    "SURFACE_OF_LINEAR_EXTRUSION",
+    "SURFACE_OF_REVOLUTION",
+    "RECTANGULAR_TRIMMED_SURFACE",
+    "OFFSET_SURFACE",
+    "SURFACE_REPLICA",
+    "GEOMETRIC_SURFACE_SET",
+];
 
 const OCCURRENCE: &str = "NEXT_ASSEMBLY_USAGE_OCCURRENCE";
 

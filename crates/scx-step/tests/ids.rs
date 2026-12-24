@@ -119,6 +119,32 @@ fn an_identifier_reads_as_what_it_stands_on() {
     }
 }
 
+/// The type a file names is its own, not its supertype: every simple curve and surface the
+/// geometry reader knows is geometry.
+#[test]
+fn a_simple_subtype_of_a_curve_or_a_surface_is_geometry() {
+    for name in [
+        "B_SPLINE_CURVE_WITH_KNOTS",
+        "B_SPLINE_SURFACE_WITH_KNOTS",
+        "BEZIER_CURVE",
+        "QUASI_UNIFORM_SURFACE",
+        "CONICAL_SURFACE",
+        "SPHERICAL_SURFACE",
+        "TOROIDAL_SURFACE",
+        "SURFACE_OF_REVOLUTION",
+        "OFFSET_CURVE_3D",
+    ] {
+        let got = read(&exchange(&format!(
+            "#1={name}('');#2=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#1)));"
+        )));
+        let geometry = FileTarget::Geometry {
+            item: 1,
+            aspect: None,
+        };
+        assert_eq!(got.identifiers[0].on, [geometry], "{name}");
+    }
+}
+
 #[test]
 fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
     let ex = exchange(&format!(
