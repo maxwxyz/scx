@@ -227,6 +227,27 @@ fn every_face_and_edge_the_build_reads_is_one() {
     }
 }
 
+/// Every use of a part the product reader takes, itself or by its shape.
+#[test]
+fn every_occurrence_the_product_reader_takes_is_one() {
+    for (kind, rest) in [
+        ("NEXT_ASSEMBLY_USAGE_OCCURRENCE", ""),
+        ("ASSEMBLY_COMPONENT_USAGE", ""),
+        ("SPECIFIED_HIGHER_USAGE_OCCURRENCE", ",#9,#9"),
+    ] {
+        let ex = exchange(&format!(
+            "{PART}#50={kind}('2','2','',#8,#4,$ {rest});#51=PRODUCT_DEFINITION_SHAPE('','',#50);\
+             #100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#50)));\
+             #101=V5_UUID_ATTRIBUTE('{B}',UUID_SET_ITEM((#51)));"
+        ));
+        let structure = scx_p21::product::read(&ex).unwrap();
+        assert!(structure.occurrences.iter().any(|o| o.entity == 50));
+        let on: Vec<_> = read(&ex).identifiers.into_iter().map(|i| i.on).collect();
+        let is = [50, 51].map(|id| vec![FileTarget::Occurrence(id)]);
+        assert_eq!(on, is, "{kind}");
+    }
+}
+
 #[test]
 fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
     let ex = exchange(&format!(

@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::{Exchange, Instance, Param};
+use scx_p21::product;
 
 use crate::import::Built;
 use crate::pmi::{Item, On, SUPPLEMENTAL, is_record};
@@ -138,8 +139,10 @@ pub enum FileTarget {
     /// A version of a product: its `PRODUCT_DEFINITION`, where the practice puts it (§4.3.1,
     /// Example 2), or a `PRODUCT_DEFINITION_FORMATION`.
     Version(u64),
-    /// A use of a part in an assembly: a `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, or the
+    /// A use of a part in an assembly: an occurrence of any [`OccurrenceKind`], or the
     /// `PRODUCT_DEFINITION_SHAPE` of one.
+    ///
+    /// [`OccurrenceKind`]: scx_p21::product::OccurrenceKind
     Occurrence(u64),
     /// A face the import builds, by the id [`Built::faces`] lists it under: an `ADVANCED_FACE` or
     /// `FACE_SURFACE`, or the one an `ORIENTED_FACE` wraps.
@@ -439,21 +442,21 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
             .get(2)
             .and_then(Param::as_ref_id)
             .and_then(|d| ex.get(d));
-        if of.is_some_and(|d| d.has(OCCURRENCE)) {
-            FileTarget::Occurrence(id)
-        } else {
-            FileTarget::Product(id)
+        match of {
+            Some(d) if is_occurrence(d) => FileTarget::Occurrence(id),
+            Some(d) if defines(d) => FileTarget::Product(id),
+            _ => FileTarget::Other(id),
         }
     } else if e.has("PRODUCT") {
         FileTarget::Product(id)
-    } else if has(&[
-        "PRODUCT_DEFINITION",
-        "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
-        "PRODUCT_DEFINITION_FORMATION",
-        "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE",
-    ]) {
+    } else if defines(e)
+        || has(&[
+            "PRODUCT_DEFINITION_FORMATION",
+            "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE",
+        ])
+    {
         FileTarget::Version(id)
-    } else if e.has(OCCURRENCE) {
+    } else if is_occurrence(e) {
         FileTarget::Occurrence(id)
     } else if is_record(e) || has(&["SURFACE_TEXTURE", "SURFACE_TEXTURE_PARAMETER"]) {
         FileTarget::Pmi(id)
@@ -501,7 +504,17 @@ const SUBTYPES: [&str; 25] = [
     "GEOMETRIC_SURFACE_SET",
 ];
 
-const OCCURRENCE: &str = "NEXT_ASSEMBLY_USAGE_OCCURRENCE";
+/// Whether the product reader takes `e` as a use of a part.
+fn is_occurrence(e: &Instance) -> bool {
+    e.records()
+        .iter()
+        .any(|r| product::occurrence_kind(&r.name).is_some())
+}
+
+/// Whether the product reader takes `e` as a product definition.
+fn defines(e: &Instance) -> bool {
+    e.records().iter().any(|r| product::is_definition(&r.name))
+}
 
 /// The supplemental geometry each plain `SHAPE_ASPECT` stands for (Figure 10): the one item its
 /// usages name in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION`. An aspect of several is `None`: it is
