@@ -1,0 +1,47 @@
+scx-step: write meshes as tessellated solids and shells
+
+Closes [tangency-labs/scx#419](https://github.com/tangency-labs/scx/issues/419): point 7, the last one. Points 1 to 6 are in the two pull requests below this one.
+
+Branch: `claude/step-tessellated-write`, stacked on `claude/step-tessellated-items`, which is stacked on `claude/step-tessellated-solids`. `claude/step-export-omitted` (tangency-labs/scx#422), and `claude/step-export-edition` with it, is merged in, as both change `WriteOptions` and `Written`. All four have to land first.
+
+## What changes
+
+- `WriteOptions::meshes` (or `with_meshes`) takes meshes for the parts. It is empty by default, and then the file has no tessellated entity.
+- A mesh is one `TESSELLATED_SOLID` where its triangles close, else one `TESSELLATED_SHELL`, with one `TRIANGULATED_FACE` for each face and one `COORDINATES_LIST` for all of them. It is in a `TESSELLATED_SHAPE_REPRESENTATION` related to the part's shape as the exact bodies are.
+- Beside an exact body, the mesh names the body's solid or shell, and each face its `ADVANCED_FACE` (CAx-IF Recommended Practices for 3D Tessellated Geometry 1.1, section 5.4.5). A reader finds the exact surfaces and colours there.
+- A mesh can stand alone too. A file of meshes only is no longer refused as `WriteError::Nothing`.
+- `Mesh::of_body` takes what a tessellation gives (points, triangles, their faces and normals). `Mesh::of_import` takes a mesh a file gave. `Mesh::new` takes faces of triangles.
+- A mesh and each of its faces can have a colour, and a mesh can be on a layer. Normals are written as none, one for a face, or one for each point and normal of a face.
+- `Written::meshes` gives the entity id of each mesh.
+
+New code is in `src/write/mesh.rs`. No new dependency: `scx-step` does not tessellate, the caller does.
+
+## Decisions to check
+
+- **The mesh is closed or not by the test the reader uses**: points at the same place are joined, no gap is. A box with one face 0.001 mm off is a shell.
+- **The mesh of a surface body is a shell even where it closes**, as the body has no material.
+- **The item has no link where it is not clear which one is meant**: a body of several solids, or an open mesh of a solid body. The faces keep theirs.
+- **A mesh that cannot be written refuses the file** with `WriteError::Mesh`, which has the mesh and the cause: a part, body or face that is not there, no triangles, an index out of range, a coordinate that is not a number or is 1e9 mm or more, or a wrong number of normals.
+- **The limits are those of the reader**: 1,000,000 points and 2,000,000 triangles in a file.
+- **A normal of no length is written as the first good one of its face.** A face without any good normal has none in the file.
+- **A mesh of a part the root does not reach is left out with the part.**
+
+## Limits
+
+- Polylines, points and sets are not written.
+- The representation holds tessellated items only, as edition 1 of AP242 demands (section 4.1 of the practice). Validation properties for tessellated geometry are not written.
+- **`scx-p21` does not read some of these files back.** Its parser refuses a text of fewer than 4 bytes for each parameter, and a mesh of short coordinates is denser. Measured: flat grids of 10 x 10, 30 x 30 and 100 x 100 points with coordinates such as `10.` are refused, one of 300 x 300 points 0.1 mm apart is read. The files are valid; the same limit refuses such files by other programs. A test in `scx-p21` checks the exact number, so this pull request does not change it.
+
+## Checks
+
+Tests in `tests/write/mesh.rs` write a file and read it back: a cylinder beside its exact body with every link, corner and normal compared, a box alone and used twice in an assembly, open meshes, a sheet, colours and layers written from a mesh that was read, and each refusal.
+
+| Check | Commit | Result |
+|---|---|---|
+| `cargo test -p scx-step --test write mesh::` | cf8a0dfd | 10 passed |
+| `cargo clippy -p scx-step --all-targets -- -D warnings` | cf8a0dfd | passed |
+| `cargo fmt --all --check` | 54d0ab17 | passed |
+
+54d0ab17 adds a doc comment to cf8a0dfd and nothing else.
+
+Still running, not a result yet: the whole tests of `scx-step` and `scx-p21`, and `cargo xtask lint` with the workspace Clippy.

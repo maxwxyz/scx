@@ -51,5 +51,6 @@ Further tests cover each item kind, nested placements in millimetres and inches,
 |---|---|---|
 | `cargo test -p scx-step --test tessellated`, with the NIST file | 5846b70c | 45 passed |
 | `cargo test -p scx-step --test extras --test products --test sc_b19_step --test synthetic` | 5846b70c | 105 passed, 1 ignored (ignored on `main` too) |
+| `cargo clippy -p scx-step --all-targets -- -D warnings` | 5a0c0c48 | passed |
 
-Still running, not a result yet: Clippy, and the whole tests of `scx-step` and `scx-p21`.
+Still running, not a result yet: the whole tests of `scx-step` and `scx-p21`, and `cargo xtask lint` with the workspace Clippy.
