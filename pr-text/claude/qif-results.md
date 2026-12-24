@@ -43,4 +43,6 @@ All runs are finished. Run on 8b9b89dd:
 - By hand: the 34 documents the tests leave validate with `xmllint` against the published QIF 3.0.0 schemas.
 - By hand: the reader takes all 58 of the DMSC's samples without an error. It reads every measured characteristic in them, except those in the five files that state no unit.
 
+- The whole stack (`claude/qif-read` at 456be180) merges without conflict with `claude/xml-crate` at 0e9b8dd1 and `main` at b5333a66. In that merge the tests of `scx-qif` and `scx-xml` and their Clippy pass, and the documents written are the same bytes.
+
 Not run: the workspace's full test suite and `scx-difftest`.

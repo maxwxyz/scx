@@ -45,4 +45,6 @@ All runs are finished. Run on bef7e1f9:
 
 The tests evaluate the written curves and surfaces themselves: edges end at their vertices, loops close and lie on their surfaces, normals point out of the material. Swapping `turned`, the loop direction, the base of a cylinder or an ellipse's quarter turn makes them fail.
 
+- The whole stack (`claude/qif-read` at 456be180) merges without conflict with `claude/xml-crate` at 0e9b8dd1 and `main` at b5333a66. In that merge the tests of `scx-qif` and `scx-xml` and their Clippy pass, and the documents written are the same bytes.
+
 Not run: the workspace's full test suite and `scx-difftest`. No existing crate's code changes, apart from the crate list in `scx-epoch`.

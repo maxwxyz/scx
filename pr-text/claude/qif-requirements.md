@@ -45,4 +45,6 @@ All runs are finished. Run on 5f07f828:
 - By hand: the 28 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. This found one fault the tests had not: a line profile without its required vector.
 - By hand: the DMSC's XSLT checks report nothing on format or semantics. Their proposed hints name turned faces, a cavity, a sheet's free edges, two bodies in one part, and that the requirements have no drawn annotation.
 
+- The whole stack (`claude/qif-read` at 456be180) merges without conflict with `claude/xml-crate` at 0e9b8dd1 and `main` at b5333a66. In that merge the tests of `scx-qif` and `scx-xml` and their Clippy pass, and the documents written are the same bytes.
+
 Not run: `cargo test -p scx-step` (this PR does not change it; #445 does), the workspace's full test suite and `scx-difftest`.
