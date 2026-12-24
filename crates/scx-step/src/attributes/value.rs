@@ -474,6 +474,11 @@ fn unit_name(ex: &Exchange, id: u64, most: usize) -> Result<String, Reason> {
         })
     {
         // A unit of a kind the file says and no more.
+        if r.name.len() > most {
+            return Err(Reason::TooLong {
+                bytes: r.name.len(),
+            });
+        }
         out.push_str(&words(&r.name));
     }
     Ok(out)

@@ -1346,3 +1346,36 @@ fn values_left_out_are_counted_one_by_one() {
         assert_eq!(found, [left]);
     }
 }
+
+/// A unit that has no name but its kind is under the limit of a text as any other name is.
+#[test]
+fn a_units_kind_is_under_the_limit_of_a_text() {
+    let ex = file(
+        MM,
+        &(attribute(
+            100,
+            "a",
+            PART,
+            "MEASURE_REPRESENTATION_ITEM('',NUMERIC_MEASURE(2.),#40)",
+        ) + "#40=( NAMED_UNIT(*) SOLID_ANGLE_UNIT() );\n"),
+    );
+    let bytes = "solid angle unit".len();
+    let read = |text_bytes| {
+        read(
+            &ex,
+            &Limits {
+                text_bytes,
+                ..Limits::default()
+            },
+        )
+    };
+    let named = measure(
+        Quantity::Number,
+        2.0,
+        Unit::Named("solid angle unit".into()),
+    );
+    assert_eq!(read(bytes).attributes[0].value, named);
+    let short = read(bytes - 1);
+    assert_eq!(short.attributes, []);
+    assert_eq!(reasons(&short.left_out), [(105, Reason::TooLong { bytes })]);
+}
