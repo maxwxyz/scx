@@ -1,0 +1,399 @@
+// Written for solidcorex. Apache-2.0.
+//! The persistent identifiers of AP242 edition 4 read from a file (issue 429), against files
+//! written here entity by entity after the CAx-IF recommended practice *Persistent IDs* 1.8. None
+//! of the public test files holds a UUID.
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_num::budget::Stop;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::{Exchange, parse};
+use scx_step::ids::{FileTarget, Note, Relationship, Role, Version, is_uuid, on_bodies, read};
+use scx_step::pmi::{self, Item, Record};
+use scx_step::write::{Body, WriteOptions, write_bodies};
+use scx_step::{ReadOptions, import};
+
+/// The practice's own example UUIDs (§4.2, §4.3.5.1).
+const A: &str = "8cab1aa3-0080-55a7-8181-6fbf4d831ca7";
+const B: &str = "aa378c77-d030-5f0f-9cce-ddfdb81be968";
+/// Written as version 5 by a shipping system, with the digit `A` where version 5 has `5`.
+const C: &str = "D6DEF23B-76ED-A5DE-03CC-78238E586F87";
+const D: &str = "0d1f8a52-6c3e-4b7a-9f10-2e5d7c8b9a01";
+
+fn file(anchor: &str, data: &str) -> String {
+    format!(
+        "ISO-10303-21;\nHEADER;FILE_DESCRIPTION(('t'),'4;1');FILE_NAME('t','',(''),(''),'','','');\
+         FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 7 1 4 }}'));\
+         ENDSEC;\n{anchor}DATA;\n{data}\nENDSEC;\nEND-ISO-10303-21;\n"
+    )
+}
+
+fn exchange(data: &str) -> Exchange {
+    let t = file("", data);
+    parse(&t)
+        .unwrap_or_else(|e| panic!("{}\n{t}", e.one_line()))
+        .exchange
+}
+
+/// One entity of each kind an identifier is read on, and what each is.
+const PART: &str = "#1=PRODUCT('p','p','',(#2));#2=PRODUCT_CONTEXT('',#3,'mechanical');\
+    #3=APPLICATION_CONTEXT('x');#4=PRODUCT_DEFINITION('','',#5,#6);\
+    #5=PRODUCT_DEFINITION_FORMATION('A.1','',#1);#6=PRODUCT_DEFINITION_CONTEXT('',#3,'design');\
+    #7=PRODUCT_DEFINITION_SHAPE('','',#4);#8=PRODUCT_DEFINITION('','',#5,#6);\
+    #9=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','1','',#8,#4,$);#10=PRODUCT_DEFINITION_SHAPE('','',#9);\
+    #20=ADVANCED_FACE('',(),#90,.T.);#21=ADVANCED_FACE('',(),#90,.T.);\
+    #22=EDGE_CURVE('',#24,#24,#91,.T.);#24=VERTEX_POINT('',#92);\
+    #30=DATUM_FEATURE('',$,#7,.T.);#31=DATUM('',$,#7,.F.,'A');\
+    #32=SHAPE_ASPECT_RELATIONSHIP('',$,#30,#31);#33=DIMENSIONAL_SIZE(#40,'diameter');\
+    #34=FLATNESS_TOLERANCE('','',#93,#40);#40=SHAPE_ASPECT('','',#7,.T.);\
+    #41=SHAPE_ASPECT('','',#7,.F.);\
+    #42=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#41,#43,#44);\
+    #43=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('supplemental geometry',(#44),#94);\
+    #44=PLANE('',#95);#45=PROPERTY_DEFINITION('user defined attribute','',#4);\
+    #90=PLANE('',#95);#91=LINE('',#92,#96);#92=CARTESIAN_POINT('',(0.,0.,0.));\
+    #93=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#97);#94=X();\
+    #95=AXIS2_PLACEMENT_3D('',#92,$,$);#96=VECTOR('',#98,1.);\
+    #97=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));#98=DIRECTION('',(1.,0.,0.));";
+
+fn numbered(k: u64) -> String {
+    format!("{k:08x}-0000-5000-8000-000000000000")
+}
+
+#[test]
+fn an_identifier_reads_as_what_it_stands_on() {
+    let truth = [
+        (7, FileTarget::Product(7)),
+        (1, FileTarget::Product(1)),
+        (4, FileTarget::Version(4)),
+        (5, FileTarget::Version(5)),
+        (9, FileTarget::Occurrence(9)),
+        (10, FileTarget::Occurrence(10)),
+        (20, FileTarget::Face(20)),
+        (22, FileTarget::Edge(22)),
+        (30, FileTarget::Pmi(30)),
+        (33, FileTarget::Pmi(33)),
+        (34, FileTarget::Pmi(34)),
+        (40, FileTarget::Aspect(40)),
+        (
+            41,
+            FileTarget::Geometry {
+                item: 44,
+                aspect: Some(41),
+            },
+        ),
+        (
+            44,
+            FileTarget::Geometry {
+                item: 44,
+                aspect: None,
+            },
+        ),
+        (45, FileTarget::Attribute(45)),
+        (24, FileTarget::Other(24)),
+    ];
+    let mut data = PART.to_owned();
+    for (id, _) in truth {
+        let (at, uuid) = (100 + id, numbered(id));
+        data += &format!("#{at}=V5_UUID_ATTRIBUTE('{uuid}',UUID_SET_ITEM((#{id})));");
+    }
+    let got = read(&exchange(&data));
+    assert_eq!(got.notes, []);
+    assert_eq!(got.identifiers.len(), truth.len());
+    for (id, on) in truth {
+        let found = got
+            .identifiers
+            .iter()
+            .find(|x| x.uuid == numbered(id))
+            .unwrap();
+        assert_eq!((found.on.as_slice(), found.entity), (&[on][..], 100 + id));
+    }
+}
+
+#[test]
+fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
+    let ex = exchange(&format!(
+        "{PART}#50=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#30,#99,#20);#99=X();\
+         #100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#30)));"
+    ));
+    let [FileTarget::Pmi(entity)] = read(&ex).identifiers[0].on[..] else {
+        panic!()
+    };
+    let sources = pmi::read(&ex).sources;
+    let source = sources.iter().find(|s| s.entity == entity).unwrap();
+    assert_eq!((source.shape, source.record), (7, Record::Datum(0)));
+}
+
+#[test]
+fn one_identifier_on_two_half_cylinders_is_one_entry_with_two_faces() {
+    let got = read(&exchange(&format!(
+        "{PART}#100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#20,#21,#20)));"
+    )));
+    assert_eq!(got.notes, []);
+    assert_eq!(got.identifiers.len(), 1);
+    let id = &got.identifiers[0];
+    assert_eq!(id.on, [FileTarget::Face(20), FileTarget::Face(21)]);
+    assert!(id.steps.is_empty(), "a set has no order");
+}
+
+#[test]
+fn an_ordered_collection_keeps_its_steps() {
+    // The practice's Example 3: an order of steps, each with its own items.
+    let got = read(&exchange(&format!(
+        "{PART}#100=V5_UUID_ATTRIBUTE('{A}',UUID_LIST_ITEM(((#20),(#22,#777),(#21,#20))));"
+    )));
+    let id = &got.identifiers[0];
+    let faces = [20, 21, 20].map(FileTarget::Face);
+    assert_eq!(id.on, [faces[0], FileTarget::Edge(22), faces[1], faces[2]]);
+    assert_eq!(id.steps, [1, 1, 2]);
+    assert_eq!(
+        got.notes,
+        [Note::MissingItem {
+            entity: 100,
+            item: 777
+        }]
+    );
+}
+
+#[test]
+fn the_text_and_the_kind_are_the_files_own() {
+    let got = read(&exchange(&format!(
+        "{PART}#100=V5_UUID_ATTRIBUTE('{C}',UUID_SET_ITEM((#20)));\
+         #101=V4_UUID_ATTRIBUTE('{D}',(#21));\
+         #102=(UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#22)))\
+         UUID_ATTRIBUTE_WITH_APPROXIMATE_LOCATION(#43,#92)V5_UUID_ATTRIBUTE());"
+    )));
+    assert_eq!(got.notes, []);
+    let is: Vec<_> = got
+        .identifiers
+        .iter()
+        .map(|i| (i.uuid.as_str(), i.version, i.on.as_slice()))
+        .collect();
+    assert_eq!(
+        is,
+        [
+            (C, Version::V5, &[FileTarget::Face(20)][..]),
+            (D, Version::V4, &[FileTarget::Face(21)][..]),
+            (A, Version::V5, &[FileTarget::Edge(22)][..]),
+        ]
+    );
+}
+
+#[test]
+fn a_split_keeps_its_direction() {
+    let (r1, r2) = (numbered(1), numbered(2));
+    let got = read(&exchange(&format!(
+        "#1=UUID_RELATIONSHIP('{r1}','{A}','{B}',.SPLIT.);\
+         #2=UUID_RELATIONSHIP('{r2}','{A}','{D}',.SPLIT.,$);"
+    )));
+    let split = |uuid: &str, to: &str| Relationship {
+        uuid: uuid.into(),
+        uuid_1: A.into(),
+        uuid_2: to.into(),
+        role: Role::Split,
+    };
+    assert_eq!(
+        got.relationships,
+        [(1, split(&r1, B)), (2, split(&r2, D))],
+        "from the one to the two"
+    );
+    assert_eq!((got.identifiers, got.notes), (vec![], vec![]));
+}
+
+#[test]
+fn every_role_of_the_schema_is_read_and_no_other() {
+    let words = [
+        ("SUPERSEDES", Role::Supersedes),
+        ("MERGE", Role::Merge),
+        ("SPLIT", Role::Split),
+        ("DERIVE_FROM", Role::DeriveFrom),
+        ("SAME_AS", Role::SameAs),
+        ("SIMILAR_TO", Role::SimilarTo),
+    ];
+    for (word, role) in words {
+        let got = read(&exchange(&format!(
+            "#1=UUID_RELATIONSHIP('{D}','{A}','{B}',.{word}.);"
+        )));
+        assert_eq!(got.relationships[0].1.role, role);
+    }
+    let got = read(&exchange(&format!(
+        "#1=UUID_RELATIONSHIP('{D}','{A}','{B}',.PARENT_CHILD.);\
+         #2=UUID_RELATIONSHIP('{D}','{A}','',.SPLIT.);"
+    )));
+    assert!(got.relationships.is_empty());
+    assert_eq!(
+        got.notes,
+        [
+            Note::UnknownRole { entity: 1 },
+            Note::NotAUuid { entity: 2 }
+        ]
+    );
+}
+
+#[test]
+fn identifiers_in_the_anchor_section_alone_give_none_and_one_note() {
+    let text = file(
+        &format!("ANCHOR;\n<{A}>=#20;\n<{B}>=#22;\n<name>='<{D}>';\nENDSEC;\n"),
+        PART,
+    );
+    let got = read(&parse(&text).unwrap().exchange);
+    assert!(got.identifiers.is_empty());
+    assert_eq!(got.notes, [Note::AnchorSection { uuids: 2 }]);
+}
+
+#[test]
+fn what_is_not_taken_is_said() {
+    let short = &A[..35];
+    let upper = A.to_uppercase();
+    let got = read(&exchange(&format!(
+        "{PART}#100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#20)));\
+         #101=V5_UUID_ATTRIBUTE('{upper}',UUID_SET_ITEM((#21)));\
+         #102=V5_UUID_ATTRIBUTE('{short}',UUID_SET_ITEM((#21)));\
+         #103=V5_UUID_ATTRIBUTE('{B}',UUID_SET_ITEM(()));\
+         #104=HASH_BASED_V5_UUID_ATTRIBUTE('{D}',UUID_SET_ITEM((#21)),'SHA-1');\
+         #105=ID_ATTRIBUTE('{D}',#21);#106=V4_UUID_ATTRIBUTE();"
+    )));
+    let kept: Vec<_> = got.identifiers.iter().map(|i| i.entity).collect();
+    assert_eq!(kept, [100, 101]);
+    assert_eq!(
+        got.notes,
+        [
+            Note::HashBased { entity: 104 },
+            Note::Repeated {
+                entity: 101,
+                first: 100
+            },
+            Note::NotAUuid { entity: 102 },
+            Note::NoItems { entity: 103 },
+            Note::NotAUuid { entity: 106 },
+        ]
+    );
+    assert_eq!(read(&exchange(PART)), scx_step::ids::Read::default());
+}
+
+#[test]
+fn a_uuid_is_36_characters_in_five_groups() {
+    for good in [A, B, C, D] {
+        assert!(is_uuid(good), "{good}");
+    }
+    for bad in [
+        "",
+        &A[..35],
+        &format!("{A}0"),
+        &A.replace('-', "0"),
+        &A.replace('a', "g"),
+        &format!("{{{}}}", &A[..34]),
+        // 36 bytes, but a character of two of them.
+        "8cab1aa3-0080-55a7-8181-6fbf4d831cé",
+    ] {
+        assert!(!is_uuid(bad), "{bad}");
+    }
+}
+
+/// A file this crate wrote, with identifiers added on two of its faces and an edge: they come
+/// onto the imported body's own.
+#[test]
+fn identifiers_come_onto_the_imported_bodys_faces_and_edges() {
+    let doc = Document::default();
+    let at = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let size = [20.0, 30.0, 10.0].map(Length::from_mm);
+    let block = scx_make::block(&at, size, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::default());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let opts = WriteOptions::default().without_validation();
+    let w = write_bodies("p", &[Body::new("b", &block)], &opts, &mut cx).unwrap();
+    let (f1, f2, e) = (w.faces[0][0][0].1, w.faces[0][0][1].1, w.edges[0][0][0].1);
+    let text = w.into_parts().0.text;
+    let end = text.rfind("ENDSEC;").unwrap();
+    let text = format!(
+        "{}#900001=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#{f1},#{f2})));\n\
+         #900002=V5_UUID_ATTRIBUTE('{B}',UUID_SET_ITEM((#{e})));\n{}",
+        &text[..end],
+        &text[end..]
+    );
+    let ex = parse(&text).unwrap().exchange;
+    let imp = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
+    let built = &imp.built[0];
+    let got = on_bodies(&read(&ex).identifiers, &imp.built);
+    let file: Vec<Vec<u64>> = got
+        .iter()
+        .map(|on| {
+            on.iter()
+                .map(|on| match on.item {
+                    Item::Face(f) => built.faces.iter().find(|x| x.1 == f).unwrap().0,
+                    Item::Edge(e) => built.edges.iter().find(|x| x.1 == e).unwrap().0,
+                    _ => panic!("{on:?}"),
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(file, [vec![f1, f2], vec![e]]);
+}
+
+/// Files with characters changed: every one that still parses is read without a panic, and
+/// gives no identifier or relationship whose text is no UUID.
+#[test]
+fn a_damaged_file_reads_or_is_left_out() {
+    let text = file(
+        &format!("ANCHOR;\n<{A}>=#20;\nENDSEC;\n"),
+        &format!(
+            "{PART}#100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#20,#41)));\
+             #101=V4_UUID_ATTRIBUTE('{D}',UUID_LIST_ITEM(((#20),(#22,#21))));\
+             #102=UUID_RELATIONSHIP('{B}','{A}','{D}',.SPLIT.);"
+        ),
+    );
+    let mut rng = 0x429u64;
+    let mut next = |n: usize| {
+        // xorshift64
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng % n as u64) as usize
+    };
+    let from = text.find("ANCHOR;").unwrap();
+    let swaps = b"(),;#$*'<>=.-0123456789AFUVT_";
+    let mut parsed = 0;
+    for _ in 0..4000 {
+        let mut bytes = text.clone().into_bytes();
+        for _ in 0..=next(3) {
+            let at = from + next(bytes.len() - from);
+            match next(3) {
+                0 => bytes[at] = swaps[next(swaps.len())],
+                1 => {
+                    bytes.remove(at);
+                }
+                _ => bytes.insert(at, swaps[next(swaps.len())]),
+            }
+        }
+        let Ok(p) = parse(&String::from_utf8(bytes).unwrap()) else {
+            continue;
+        };
+        parsed += 1;
+        let got = read(&p.exchange);
+        for i in &got.identifiers {
+            assert!(is_uuid(&i.uuid) && !i.on.is_empty());
+            let held: usize = i.steps.iter().sum();
+            assert!(i.steps.is_empty() || held == i.on.len());
+        }
+        for (_, r) in &got.relationships {
+            assert!([&r.uuid, &r.uuid_1, &r.uuid_2].iter().all(|u| is_uuid(u)));
+        }
+    }
+    assert!(parsed > 500, "{parsed} parsed");
+}

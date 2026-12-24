@@ -284,18 +284,13 @@ pub fn read(ex: &Exchange) -> Read {
                 }
                 continue;
             };
-            match supplemental.get(&item) {
-                Some(geometry) => {
-                    if let Some(n) = steps.get_mut(step) {
-                        *n += geometry.len() - 1;
-                    }
-                    on.extend(geometry.iter().map(|&item_| FileTarget::Geometry {
-                        item: item_,
-                        aspect: Some(item),
-                    }));
-                }
-                None => on.push(target(ex, item, x)),
-            }
+            on.push(match supplemental.get(&item) {
+                Some(&Some(geometry)) => FileTarget::Geometry {
+                    item: geometry,
+                    aspect: Some(item),
+                },
+                _ => target(ex, item, x),
+            });
         }
         if on.is_empty() {
             out.notes.push(Note::NoItems { entity });
@@ -468,10 +463,13 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
 
 const OCCURRENCE: &str = "NEXT_ASSEMBLY_USAGE_OCCURRENCE";
 
-/// The supplemental geometry each plain `SHAPE_ASPECT` stands for (Figure 10): what its usages
-/// name in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION`.
-fn supplemental(ex: &Exchange) -> BTreeMap<u64, Vec<u64>> {
-    let mut out: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+/// The supplemental geometry each plain `SHAPE_ASPECT` stands for (Figure 10): the one item its
+/// usages name in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION`. An aspect of several is `None`: it is
+/// a feature, and giving each attribute on it the whole list would let a small file ask for a
+/// large result.
+fn supplemental(ex: &Exchange) -> BTreeMap<u64, Option<u64>> {
+    let mut out: BTreeMap<u64, Option<u64>> = BTreeMap::new();
+    let is = |id: u64, name: &str| ex.get(id).is_some_and(|e| e.name() == name);
     for (_, e) in ex.in_id_order().iter() {
         if e.name() != "GEOMETRIC_ITEM_SPECIFIC_USAGE" {
             continue;
@@ -480,15 +478,13 @@ fn supplemental(ex: &Exchange) -> BTreeMap<u64, Vec<u64>> {
         let (Some(aspect), Some(rep), Some(item)) = (at(2), at(3), at(4)) else {
             continue;
         };
-        let is = |id: u64, name: &str| ex.get(id).is_some_and(|e| e.name() == name);
         if is(aspect, "SHAPE_ASPECT")
             && is(rep, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION")
             && ex.get(item).is_some()
         {
-            let of = out.entry(aspect).or_default();
-            if !of.contains(&item) {
-                of.push(item);
-            }
+            out.entry(aspect)
+                .and_modify(|one| *one = one.filter(|x| *x == item))
+                .or_insert(Some(item));
         }
     }
     out

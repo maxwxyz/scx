@@ -247,6 +247,25 @@ standards and none: contexts, documents, document types and equivalences checked
 graph, each part read back) and `nist_files_read_the_standard_they_apply` (stc_07 reads
 `Asme2009`, ftc_10 none).
 
+## Persistent identifiers (12-24, #429)
+
+Read from the CAx-IF practice *Persistent IDs for Design Iteration and Downstream Exchange* 1.8 and
+the published edition 4 long form (ISO/TS 10303-442 ed-7, `mim_lf.exp`), which differs from the
+practice's listing: `uuid_relationship` has four attributes (no `tree_root`), and its WR4 forbids
+relationships that lead back to where they start.
+
+- **Reading (`scx_step::ids`).** `V4_UUID_ATTRIBUTE` and `V5_UUID_ATTRIBUTE` with the file entities
+  they stand on, sets and ordered lists alike, and `UUID_RELATIONSHIP` as the file gives it. The
+  kind is the entity's, not the version digit in the text: §4.3.5.1's examples from three systems
+  disagree with the digit, and §4.3.2.2 says to pass over the schema's rule on it.
+- **Where the practice puts them.** A product on the `PRODUCT_DEFINITION_SHAPE` and a version on the
+  `PRODUCT_DEFINITION` (§4.3.1), supplemental geometry on the `SHAPE_ASPECT` that names it
+  (Figure 10), a user-defined attribute on its `PROPERTY_DEFINITION` (Figure 11).
+- **PMI.** `pmi::Read::sources` gives the entity each record was read from, which is what joins an
+  identifier with its record.
+- **Not read:** identifiers in the ANCHOR section (one note says how many), `ID_ATTRIBUTE`, and
+  `HASH_BASED_V5_UUID_ATTRIBUTE`, all as the practice asks.
+
 ## Slice 6: semantic PMI validation properties (12-10, area-step-pmi-3-4)
 
 When the write asks for validation properties (`WriteOptions::validation`, on by default), a part
