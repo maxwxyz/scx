@@ -246,6 +246,9 @@ fn a_value_scx_does_not_compare_is_not_checked() {
     );
 }
 
+/// A change to what [`bodies`] gives.
+type Change = fn(&mut PartBodies, &mut BTreeMap<usize, Measured>);
+
 /// What was built can keep a value from being checked: a body that did not come in (the first is
 /// named), that could not be measured or came in open, inner shells against an outer area, no
 /// body of the kind, bodies of no size, an assembly, and a part nobody read.
@@ -255,7 +258,6 @@ fn what_was_built_can_keep_a_value_from_being_checked() {
     let wetted =
         "#102=MEASURE_REPRESENTATION_ITEM('wetted area measure',AREA_MEASURE(600.),#42);\n";
     let sheets = "#102=CARTESIAN_POINT('surface centre point',(5.,5.,0.));\n";
-    type Change = fn(&mut PartBodies, &mut BTreeMap<usize, Measured>);
     let because = |defined: &str, change: Change| {
         let ([mut part_bodies], mut measured) = bodies();
         change(&mut part_bodies, &mut measured);

@@ -228,10 +228,13 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
         let Some(definition) = p.of.and_then(|t| part(ex, t)) else {
             continue;
         };
-        for item in p.items.unwrap_or(&[]).iter().filter_map(Param::as_ref_id) {
+        for item in p.items.unwrap_or(&[]) {
             if !walk.step() {
                 return stated;
             }
+            let Some(item) = item.as_ref_id() else {
+                continue;
+            };
             if !seen.insert((definition, item)) {
                 continue;
             }

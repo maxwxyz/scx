@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_p21::Exchange;
-use scx_p21::exchange::Param;
 use scx_p21::units::length_mm;
 
 use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
@@ -128,10 +127,13 @@ impl Comparison<'_> {
             return;
         }
         let mut names: BTreeSet<&str> = BTreeSet::new();
-        for item in items.iter().filter_map(Param::as_ref_id) {
+        for item in items {
             if !walk.step() {
                 return;
             }
+            let Some(item) = item.as_ref_id() else {
+                continue;
+            };
             if !seen.insert((on, item)) {
                 continue;
             }
