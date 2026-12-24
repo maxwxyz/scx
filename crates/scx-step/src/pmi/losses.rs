@@ -546,7 +546,9 @@ impl Reader<'_> {
         if modifiers.is_empty() || !lost.visit(modifiers.len()) {
             return;
         }
-        let held = material(modifiers);
+        // A common datum's compartment has no record of a modifier of its own.
+        let common = matches!(reference.params().get(4), Some(Param::Typed { .. }));
+        let held = material(modifiers).filter(|_| !common);
         let letters = reference
             .params()
             .get(4)

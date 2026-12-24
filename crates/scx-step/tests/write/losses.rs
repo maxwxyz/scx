@@ -423,6 +423,38 @@ fn a_common_datums_modifiers_are_said_with_their_datum() {
     assert_eq!(got.partial, vec![lost(43, free)]);
 }
 
+/// A common datum's compartment has no record of a modifier of its own, so the tolerance is
+/// skipped and the modifier said with it, a material one too; a single datum's is still held.
+#[test]
+fn a_common_datums_own_material_modifier_is_said_with_the_skipped_tolerance() {
+    for (word, more) in [
+        ("MAXIMUM_MATERIAL_REQUIREMENT", None),
+        ("LEAST_MATERIAL_REQUIREMENT", Some("FREE_STATE")),
+    ] {
+        let mut own = format!("SIMPLE_DATUM_REFERENCE_MODIFIER(.{word}.)");
+        if let Some(m) = more {
+            own += &format!(",SIMPLE_DATUM_REFERENCE_MODIFIER(.{m}.)");
+        }
+        let got = changed(
+            "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))",
+            &format!("COMMON_DATUM_LIST((#60,#61)),({own})"),
+            "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,$);
+#61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)));",
+        );
+        let said = |word: &str| Loss::DatumModifier {
+            letters: String::new(),
+            word: word.into(),
+            value_mm: None,
+        };
+        let want = Skipped {
+            entity: 43,
+            why: Skip::DatumReference,
+            lost: [word].into_iter().chain(more).map(said).collect(),
+        };
+        assert_eq!(got.skipped, vec![want]);
+    }
+}
+
 /// A file scx writes, with a record of every kind, a zone not known, a common datum, a frame
 /// below another and a datum target, reads back with nothing said; [`on_bodies`] passes on what
 /// is said of a file that has something.
