@@ -26,7 +26,8 @@
 //! REFERENCE section of a Part 21 edition 3 file, which names single entities of other files,
 //! is not read here.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::rc::Rc;
 
 use scx_p21::exchange::{Exchange, Instance, Param};
@@ -309,6 +310,8 @@ struct Records<'a> {
     /// The products, versions or definitions that are a document
     /// (`DOCUMENT_PRODUCT_EQUIVALENCE`), by document.
     versions: BTreeMap<u64, Vec<u64>>,
+    /// The product versions and their products.
+    formations: Vec<(u64, u64)>,
     /// The documents stated to be physical.
     physical: BTreeSet<u64>,
     /// The properties of documents: the property, its name and the document.
@@ -467,6 +470,10 @@ impl<'a> Records<'a> {
                     self.versions.entry(d).or_default().push(version);
                 }
             }
+            "PRODUCT_DEFINITION_FORMATION"
+            | "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE" => {
+                self.formations.extend(id(p, 2).map(|product| (e, product)));
+            }
             "DOCUMENT_REPRESENTATION_TYPE" => {
                 if text(p, 0).eq_ignore_ascii_case("physical") {
                     self.physical.extend(id(p, 1));
@@ -544,7 +551,7 @@ pub(crate) fn fill(
     let mut part_of: BTreeMap<u64, usize> = BTreeMap::new();
     // The definitions of each product version and each product: a document may be given to those.
     let mut below: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-    let mut above: BTreeMap<u64, [Option<u64>; 2]> = BTreeMap::new();
+    let mut above: BTreeMap<u64, u64> = records.formations.iter().copied().collect();
     for (at, part) in parts.iter().enumerate() {
         part_of.insert(part.definition, at);
         let version = ex.get(part.definition).and_then(|i| {
@@ -560,8 +567,9 @@ pub(crate) fn fill(
             let own = i.record("PRODUCT_DEFINITION_FORMATION");
             id(own.unwrap_or_else(|| i.params()), 2)
         });
-        above.insert(part.definition, [Some(version), product]);
+        above.insert(part.definition, version);
         if let Some(product) = product {
+            above.insert(version, product);
             below.entry(product).or_default().push(part.definition);
         }
     }
@@ -668,9 +676,15 @@ pub(crate) fn fill(
             }
         }
     }
+    let mut under: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    if !documents.is_empty() {
+        for (&e, &of) in &above {
+            under.entry(of).or_default().push(e);
+        }
+    }
     let managed = Managed {
-        below: &below,
         above,
+        under,
         given_to,
     };
     let mut fill = Fill {
@@ -730,32 +744,35 @@ pub(crate) fn fill(
 }
 
 /// Where a managed document's files are found.
-struct Managed<'a> {
-    /// The definitions of each product version and each product.
-    below: &'a BTreeMap<u64, Vec<u64>>,
-    /// The version and the product of each definition.
-    above: BTreeMap<u64, [Option<u64>; 2]>,
-    /// The documents given to each of the three, each with its record's place among those that
-    /// give documents.
+struct Managed {
+    /// The version each definition is of, and the product each version is of.
+    above: BTreeMap<u64, u64>,
+    /// The other way round.
+    under: BTreeMap<u64, Vec<u64>>,
+    /// The documents given to each product, version and definition, each with its record's place
+    /// among those that give documents.
     given_to: BTreeMap<u64, Vec<(usize, u64)>>,
 }
 
-impl Managed<'_> {
-    /// The documents given to `definition`, to its version and to its product, in the order of
-    /// the records.
-    fn files(&self, definition: u64) -> impl Iterator<Item = u64> + '_ {
-        let [version, product] = self.above.get(&definition).copied().unwrap_or_default();
-        let mut lists = [Some(definition), version, product].map(|to| {
-            to.and_then(|to| self.given_to.get(&to))
-                .map_or(&[][..], Vec::as_slice)
-        });
+impl Managed {
+    /// The documents given to any of `entities`, in the order of the records.
+    fn files(&self, entities: &BTreeSet<u64>) -> impl Iterator<Item = u64> + '_ {
+        let mut lists: Vec<&[(usize, u64)]> = entities
+            .iter()
+            .filter_map(|e| self.given_to.get(e).map(Vec::as_slice))
+            .collect();
+        // The first record of each list not yet taken, the earliest on top.
+        let mut firsts: BinaryHeap<Reverse<(usize, usize)>> = lists
+            .iter()
+            .enumerate()
+            .filter_map(|(l, list)| Some(Reverse((list.first()?.0, l))))
+            .collect();
         core::iter::from_fn(move || {
-            let next = lists
-                .iter_mut()
-                .filter(|l| !l.is_empty())
-                .min_by_key(|l| l.first().map(|f| f.0))?;
-            let (first, rest) = next.split_first()?;
-            *next = rest;
+            let Reverse((_, l)) = firsts.pop()?;
+            let list = lists.get_mut(l)?;
+            let (first, rest) = list.split_first()?;
+            *list = rest;
+            firsts.extend(rest.first().map(|next| Reverse((next.0, l))));
             Some(first.1)
         })
     }
@@ -778,26 +795,48 @@ struct Fill<'a> {
 
 impl Fill<'_> {
     /// Gives the part at `at` the document `d`: the file it is, or the files of the managed
-    /// document it is.
-    fn document(&mut self, d: u64, at: usize, managed: &Managed<'_>, parts: &mut [Part]) {
+    /// document it is, those of all its entities in the one order of the records that give them.
+    fn document(&mut self, d: u64, at: usize, managed: &Managed, parts: &mut [Part]) {
         self.file(d, at, parts);
-        for version in self.records.versions.get(&d).into_iter().flatten() {
-            if !self.step() {
+        let Some(entities) = self.entities(d, managed) else {
+            return;
+        };
+        for f in managed.files(&entities) {
+            if self.full {
                 return;
             }
-            let one = [*version];
-            for definition in managed.below.get(version).map_or(&one[..], Vec::as_slice) {
+            self.file(f, at, parts);
+        }
+    }
+
+    /// The products, versions and definitions that are the managed document `d`: those its
+    /// equivalences name, what each is a version or a definition of, and the versions and
+    /// definitions of each. Each is a step; `None` past the limit, since the first of the files
+    /// is known only from all of them.
+    fn entities(&mut self, d: u64, managed: &Managed) -> Option<BTreeSet<u64>> {
+        let mut all = BTreeSet::new();
+        for &named in self.records.versions.get(&d).into_iter().flatten() {
+            if !self.step() {
+                return None;
+            }
+            all.insert(named);
+            let version = managed.above.get(&named);
+            all.extend(version);
+            all.extend(version.and_then(|v| managed.above.get(v)));
+            for &version in managed.under.get(&named).into_iter().flatten() {
                 if !self.step() {
-                    return;
+                    return None;
                 }
-                for f in managed.files(*definition) {
-                    if self.full {
-                        return;
+                all.insert(version);
+                for &definition in managed.under.get(&version).into_iter().flatten() {
+                    if !self.step() {
+                        return None;
                     }
-                    self.file(f, at, parts);
+                    all.insert(definition);
                 }
             }
         }
+        Some(all)
     }
 
     /// Counts one step; `false` past the limit.

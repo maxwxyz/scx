@@ -61,7 +61,8 @@ pub struct Part {
     /// The `PRODUCT_DEFINITION_FORMATION`'s id, its revision as the file gives it (empty: none).
     pub revision: String,
     /// The files outside this one the file names for it, in entity order of the records that
-    /// give them to it ([`crate::external`]).
+    /// give them to it; those of a managed document stand where the document is given to the
+    /// part, in the order in which it is given them ([`crate::external`]).
     pub external_files: Vec<ExternalFile>,
 }
 
