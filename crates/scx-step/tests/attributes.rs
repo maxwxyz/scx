@@ -1295,3 +1295,21 @@ fn an_aspect_with_items_of_its_own_is_not_made_of_others() {
     };
     assert_eq!(read[0].on, expected);
 }
+
+/// itself.
+#[test]
+fn a_size_that_is_a_datum_feature_is_of_its_part() {
+    let entities = "#40=( DATUM_FEATURE() DIMENSIONAL_SIZE(#40,'diameter') \
+         DIMENSIONAL_SIZE_WITH_DATUM_FEATURE() SHAPE_ASPECT('','',#13,.T.) );\n\
+         #41=DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('','',#13,.T.,#41,'diameter');\n"
+        .to_owned()
+        + &attribute(100, "a", 40, &text("x"))
+        + &attribute(110, "a", 41, &text("x"));
+    let read = whole(&file(MM, &entities));
+    let on: Vec<&On> = read.iter().map(|a| &a.on).collect();
+    let pmi = |entity| On::Pmi {
+        definition: Some(PART),
+        entity,
+    };
+    assert_eq!(on, [&pmi(40), &pmi(41)]);
+}

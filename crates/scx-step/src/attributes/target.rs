@@ -187,17 +187,18 @@ impl<'a> Targets<'a> {
             if is_definition(e) {
                 return Some(at);
             }
-            // The entity it is of: a tolerance's toleranced aspect, a size's, a relationship's
-            // first aspect, an aspect's shape, a shape's definition.
+            // The entity it is of: a tolerance's toleranced aspect, an aspect's shape, a
+            // relationship's first aspect, a size's, a shape's definition. A size that is an aspect
+            // too, a datum feature, applies to itself.
             at = if let Some(p) = e.record("GEOMETRIC_TOLERANCE") {
                 reference(p, 3)
-            } else if let Some(p) = e.record("DIMENSIONAL_SIZE") {
-                reference(p, 0)
             } else if let Some(p) = e
                 .record("SHAPE_ASPECT")
                 .or_else(|| e.record("SHAPE_ASPECT_RELATIONSHIP"))
             {
                 reference(p, 2)
+            } else if let Some(p) = e.record("DIMENSIONAL_SIZE") {
+                reference(p, 0)
             } else if e.name().ends_with("_TOLERANCE") {
                 reference(e.params(), 3)
             } else if matches!(e.name(), "ANGULAR_SIZE" | "DIMENSIONAL_SIZE_WITH_PATH") {
