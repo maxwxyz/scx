@@ -119,6 +119,83 @@ fn an_identifier_reads_as_what_it_stands_on() {
     }
 }
 
+/// A frame below another is a tolerance of its own that an identifier may stand on, and it is
+/// found in the record it was read into: two frames under the first, one of them with a frame
+/// below, and one that is not read (it has no size), which takes no place.
+#[test]
+fn a_frame_of_a_composite_tolerance_is_found_in_its_record() {
+    let frame = |id: u64, size: &str| {
+        let uuid = numbered(id);
+        format!(
+            "#{id}=FLATNESS_TOLERANCE('{id}','',{size},#40);\
+             #{}=V5_UUID_ATTRIBUTE('{uuid}',UUID_SET_ITEM((#{id})));",
+            id + 100
+        )
+    };
+    let below = |id: u64, upper: u64, lower: u64| {
+        format!("#{id}=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',#{upper},#{lower});")
+    };
+    let mut data = format!("{PART}#50=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#20);#99=X();");
+    for (id, size) in [
+        (60, "#93"),
+        (61, "$"),
+        (62, "#93"),
+        (63, "#93"),
+        (64, "#93"),
+    ] {
+        data += &frame(id, size);
+    }
+    data += &below(70, 60, 61);
+    data += &below(71, 60, 62);
+    data += &below(72, 60, 63);
+    data += &below(73, 62, 64);
+    let ex = exchange(&data);
+    let pmi = pmi::read(&ex);
+    let mut found = Vec::new();
+    for id in read(&ex).identifiers {
+        let [FileTarget::Pmi(entity)] = id.on[..] else {
+            panic!("{id:?}")
+        };
+        let Some(source) = pmi.sources.iter().find(|s| s.entity == entity) else {
+            assert!(pmi.skipped.iter().any(|s| s.entity == entity), "{entity}");
+            continue;
+        };
+        let Record::Tolerance(k) = source.record else {
+            panic!("{source:?}")
+        };
+        let frame = pmi.parts[0].pmi.tolerances[k].frames()[source.frame];
+        assert_eq!(frame.name, entity.to_string());
+        found.push((entity, source.frame));
+    }
+    assert_eq!(found, [(60, 0), (62, 1), (63, 2), (64, 3)]);
+}
+
+/// The type a file names is its own, not its supertype: every simple curve and surface the
+/// geometry reader knows is geometry.
+#[test]
+fn a_simple_subtype_of_a_curve_or_a_surface_is_geometry() {
+    for name in [
+        "B_SPLINE_CURVE_WITH_KNOTS",
+        "B_SPLINE_SURFACE_WITH_KNOTS",
+        "BEZIER_CURVE",
+        "QUASI_UNIFORM_SURFACE",
+        "CONICAL_SURFACE",
+        "SPHERICAL_SURFACE",
+        "TOROIDAL_SURFACE",
+        "SURFACE_OF_REVOLUTION",
+        "OFFSET_CURVE_3D",
+    ] {
+        let got = read(&exchange(&format!(
+            "#1={name}('');#2=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#1)));"
+        )));
+        let geometry = FileTarget::Geometry {
+            item: 1,
+            aspect: None,
+        };
+        assert_eq!(got.identifiers[0].on, [geometry], "{name}");
+    }
+}
+
 #[test]
 fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
     let ex = exchange(&format!(
@@ -248,6 +325,30 @@ fn identifiers_in_the_anchor_section_alone_give_none_and_one_note() {
     let got = read(&parse(&text).unwrap().exchange);
     assert!(got.identifiers.is_empty());
     assert_eq!(got.notes, [Note::AnchorSection { uuids: 2 }]);
+}
+
+/// The section is kept as text, comments and all: a name in a comment is no anchor, an
+/// apostrophe there opens no string, and neither does one in a name; a resource that is an
+/// anchor's value names nothing.
+#[test]
+fn only_the_names_of_anchors_are_counted() {
+    for (anchors, uuids) in [
+        (format!("/* <{A}> */<name>=#20;"), 0),
+        (format!("/* don't */<{A}>=#20;"), 1),
+        (format!("<it's>=#20;/* ; */<{A}> /* ' */ = #22;"), 1),
+        (format!("<a>='/*';<{A}>='it''s; <{B}>';<b>='*/';"), 1),
+        (format!("<name>=<{A}>;<{B}>=(#20,<{D}>);"), 1),
+        (format!("<name>=\"0AB\"; <{A}>=$;"), 1),
+    ] {
+        let text = file(&format!("ANCHOR;\n{anchors}\nENDSEC;\n"), PART);
+        let notes = read(&parse(&text).unwrap().exchange).notes;
+        let want: &[Note] = if uuids == 0 {
+            &[]
+        } else {
+            &[Note::AnchorSection { uuids }]
+        };
+        assert_eq!(notes, want, "{anchors}");
+    }
 }
 
 #[test]

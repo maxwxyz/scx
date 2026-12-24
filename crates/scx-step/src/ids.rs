@@ -453,7 +453,7 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
         FileTarget::Attribute(id)
     } else if e.records().iter().any(|r| r.name.ends_with("SHAPE_ASPECT")) {
         FileTarget::Aspect(id)
-    } else if has(&SUPPLEMENTAL) {
+    } else if has(&SUPPLEMENTAL) || has(&SUBTYPES) {
         FileTarget::Geometry {
             item: id,
             aspect: None,
@@ -462,6 +462,36 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
         FileTarget::Other(id)
     }
 }
+
+/// The other curves and surfaces a simple instance may be: an instance names its own type and not
+/// its supertypes, so a plain spline is a `B_SPLINE_CURVE_WITH_KNOTS` and no `B_SPLINE_CURVE`.
+const SUBTYPES: [&str; 25] = [
+    "B_SPLINE_CURVE_WITH_KNOTS",
+    "BEZIER_CURVE",
+    "QUASI_UNIFORM_CURVE",
+    "UNIFORM_CURVE",
+    "OFFSET_CURVE_3D",
+    "CURVE_REPLICA",
+    "PCURVE",
+    "SURFACE_CURVE",
+    "BOUNDED_SURFACE_CURVE",
+    "INTERSECTION_CURVE",
+    "SEAM_CURVE",
+    "B_SPLINE_SURFACE_WITH_KNOTS",
+    "BEZIER_SURFACE",
+    "QUASI_UNIFORM_SURFACE",
+    "UNIFORM_SURFACE",
+    "CONICAL_SURFACE",
+    "SPHERICAL_SURFACE",
+    "TOROIDAL_SURFACE",
+    "DEGENERATE_TOROIDAL_SURFACE",
+    "SURFACE_OF_LINEAR_EXTRUSION",
+    "SURFACE_OF_REVOLUTION",
+    "RECTANGULAR_TRIMMED_SURFACE",
+    "OFFSET_SURFACE",
+    "SURFACE_REPLICA",
+    "GEOMETRIC_SURFACE_SET",
+];
 
 const OCCURRENCE: &str = "NEXT_ASSEMBLY_USAGE_OCCURRENCE";
 
@@ -493,16 +523,38 @@ fn supplemental(ex: &Exchange) -> BTreeMap<u64, Option<u64>> {
 }
 
 /// How many anchors of an ANCHOR section's text are named by a UUID (ISO 10303-21 §9:
-/// `<name> = item;`). A string in an anchor's value may hold the same characters and names none.
+/// `<name> = item;`). The text is as written, so comments, strings, binaries and the resources
+/// that are an anchor's value are passed over whole: what they hold names nothing.
 fn anchored(text: &str) -> usize {
     let mut n = 0;
-    // Outside strings, which a quote opens and closes (a doubled one does both).
-    for part in text.split('\'').step_by(2) {
-        for named in part.split('<').skip(1) {
-            if named.split_once('>').is_some_and(|(name, _)| is_uuid(name)) {
-                n += 1;
+    let mut rest = text;
+    // Whether the next word starts an anchor.
+    let mut starts = true;
+    while let Some(c) = rest.chars().next() {
+        let after = rest.get(c.len_utf8()..).unwrap_or("");
+        // What ends the word `c` opens; anything else is one character.
+        let (body, end) = match c {
+            '/' if after.starts_with('*') => (after.get(1..).unwrap_or(""), "*/"),
+            '<' => (after, ">"),
+            // A doubled quote ends the string and opens the next.
+            '\'' => (after, "'"),
+            '"' => (after, "\""),
+            _ => {
+                if !c.is_whitespace() {
+                    starts = c == ';';
+                }
+                rest = after;
+                continue;
             }
+        };
+        let Some((word, next)) = body.split_once(end) else {
+            break;
+        };
+        if c != '/' {
+            n += usize::from(c == '<' && starts && is_uuid(word));
+            starts = false;
         }
+        rest = next;
     }
     n
 }
