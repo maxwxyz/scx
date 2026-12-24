@@ -1,0 +1,259 @@
+// Written for solidcorex. Apache-2.0.
+//! The comparison of what a file's validation properties state with what was built from it
+//! ([`compare`]), with an answer for every value, the ones that could not be checked too.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use scx_p21::Exchange;
+use scx_p21::exchange::Param;
+use scx_p21::units::length_mm;
+
+use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
+use super::{
+    Judged, Measured, NAME, PartBodies, Property, Quantity, Totals, Unread, Walk, judged, part,
+    quantity, solid, totals,
+};
+
+/// What the caller built from a file, for [`compare`].
+#[derive(Clone, Copy, Debug)]
+pub struct Found<'a> {
+    /// The parts, as for [`check`](super::check).
+    parts: &'a [PartBodies],
+    /// The bodies measured in their part's coordinates, as for [`check`](super::check).
+    measured: &'a BTreeMap<usize, Measured>,
+}
+
+impl<'a> Found<'a> {
+    /// The parts the caller read, and what it measured of the bodies it built of them
+    /// ([`covered`](super::covered) says which bodies that needs).
+    #[must_use]
+    pub const fn new(parts: &'a [PartBodies], measured: &'a BTreeMap<usize, Measured>) -> Self {
+        Self { parts, measured }
+    }
+}
+
+impl Quantity {
+    /// Which value it is, and the value.
+    const fn value(self) -> (Kind, Value) {
+        match self {
+            Self::Volume(v) => (Kind::Volume, Value::Number(v)),
+            Self::Area(a) => (Kind::Area, Value::Number(a)),
+            Self::WettedArea(a) => (Kind::WettedArea, Value::Number(a)),
+            Self::SheetArea(a) => (Kind::SheetArea, Value::Number(a)),
+            Self::Centre(c) => (Kind::Centre, Value::Point(c)),
+            Self::SheetCentre(c) => (Kind::SheetCentre, Value::Point(c)),
+        }
+    }
+}
+
+/// The answers so far, and what they were made from.
+struct Comparison<'a> {
+    ex: &'a Exchange,
+    /// The first of the caller's parts for each definition, and its name.
+    parts: BTreeMap<u64, (&'a PartBodies, Arc<str>)>,
+    measured: &'a BTreeMap<usize, Measured>,
+    /// The totals of each definition's solids (`false`) and sheets.
+    sums: BTreeMap<(u64, bool), Totals>,
+    answers: Vec<Answer>,
+}
+
+impl Comparison<'_> {
+    fn answer(&mut self, on: On, kind: Kind, by: Option<(u64, Option<u64>)>, outcome: Outcome) {
+        let name = match on {
+            On::Part(definition) => self.parts.get(&definition).map(|p| Arc::clone(&p.1)),
+            On::Other(_) => None,
+        };
+        self.answers.push(Answer {
+            on,
+            name: name.unwrap_or_default(),
+            kind,
+            property: by.map(|b| b.0),
+            item: by.and_then(|b| b.1),
+            outcome,
+        });
+    }
+
+    /// The outcome for a figure that reads.
+    fn figure(&mut self, on: On, quantity: Quantity) -> Outcome {
+        let not = |why| Outcome::NotChecked { why };
+        let On::Part(definition) = on else {
+            return not(Why::NotOfAPart);
+        };
+        let Some(&(part, _)) = self.parts.get(&definition) else {
+            return not(Why::NotRead);
+        };
+        if part.assembly {
+            return not(Why::Assembly);
+        }
+        let sheets = quantity.of_sheets();
+        let (ex, measured) = (self.ex, self.measured);
+        let sum = self
+            .sums
+            .entry((definition, sheets))
+            .or_insert_with(|| totals(ex, part, sheets, measured));
+        match judged(quantity, sum) {
+            Judged::Matches => Outcome::Matches,
+            Judged::Skipped(why) => not(why),
+            Judged::Off { stated, found } => Outcome::Differs { stated, found },
+        }
+    }
+
+    /// The answers for what `property` states.
+    fn property(
+        &mut self,
+        property: &Property<'_>,
+        seen: &mut BTreeSet<(On, u64)>,
+        walk: &mut Walk,
+    ) {
+        let on = property
+            .of
+            .and_then(|of| part(self.ex, of))
+            .map_or(On::Other(property.of), On::Part);
+        let Some(items) = property.items else {
+            let why = Why::Unreadable {
+                entity: property.representation.unwrap_or(property.id),
+            };
+            let by = Some((property.id, None));
+            self.answer(on, Kind::Other, by, Outcome::NotChecked { why });
+            return;
+        };
+        // The values of names this crate does not compare are said once for each name, and a
+        // cloud of sampling points, which has a point per item, once.
+        let unsupported = Outcome::NotChecked {
+            why: Why::Unsupported,
+        };
+        if property.is_cloud() {
+            self.answer(on, Kind::Other, Some((property.id, None)), unsupported);
+            return;
+        }
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        for item in items.iter().filter_map(Param::as_ref_id) {
+            if !walk.step() {
+                return;
+            }
+            if !seen.insert((on, item)) {
+                continue;
+            }
+            let (kind, outcome) = match quantity(self.ex, item, property.length, length_mm) {
+                Ok(q) => (q.value().0, self.figure(on, q)),
+                Err(Unread::Name(name)) => {
+                    if !names.insert(name) {
+                        continue;
+                    }
+                    (Kind::Other, unsupported)
+                }
+                Err(Unread::Value(kind)) => {
+                    let why = Why::Unreadable { entity: item };
+                    (kind, Outcome::NotChecked { why })
+                }
+                Err(Unread::Unit(kind, unit)) => {
+                    let unit = unit.or(property.context.filter(|_| kind.is_point()));
+                    let why = Why::Unit { unit };
+                    (kind, Outcome::NotChecked { why })
+                }
+            };
+            self.answer(on, kind, Some((property.id, Some(item))), outcome);
+        }
+    }
+
+    /// An answer for each value the practice has every file state of a part
+    /// (section 4.5's "important agreement") that this file does not: of its solids the volume,
+    /// the area and the centre, of its surface models the area and the centre.
+    fn not_stated(&mut self) {
+        let mut stated: BTreeSet<(On, Kind)> = BTreeSet::new();
+        for a in &self.answers {
+            // A wetted area stands for the surface area (the practice's figure 21).
+            let kind = match a.kind {
+                Kind::WettedArea => Kind::Area,
+                kind => kind,
+            };
+            stated.insert((a.on, kind));
+        }
+        let parts: Vec<(u64, &PartBodies)> = self.parts.iter().map(|(&d, p)| (d, p.0)).collect();
+        for (definition, part) in parts {
+            if part.assembly {
+                continue;
+            }
+            let on = On::Part(definition);
+            let solids = part.items.iter().any(|i| solid(self.ex, i.item));
+            let sheets = part.items.iter().any(|i| !solid(self.ex, i.item));
+            for (kind, wanted) in [
+                (Kind::Volume, solids),
+                (Kind::Area, solids),
+                (Kind::Centre, solids),
+                (Kind::SheetArea, sheets),
+                (Kind::SheetCentre, sheets),
+            ] {
+                if wanted && !stated.contains(&(on, kind)) {
+                    self.answer(on, kind, None, Outcome::NotStated);
+                }
+            }
+        }
+    }
+}
+
+/// The name the file gives unit `#id`, or else the first unit it is derived from that has one: a
+/// `CONVERSION_BASED_UNIT`'s or a `CONTEXT_DEPENDENT_UNIT`'s (for a message about
+/// [`Why::Unit`]). `None` when there is none.
+#[must_use]
+pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
+    let own = |id: u64| {
+        let e = ex.get(id)?;
+        ["CONVERSION_BASED_UNIT", "CONTEXT_DEPENDENT_UNIT"]
+            .into_iter()
+            .find_map(|n| e.record(n)?.first()?.as_str())
+    };
+    own(id).or_else(|| {
+        super::elements(ex, id)?
+            .iter()
+            .filter_map(|x| {
+                let element = ex.get(x.as_ref_id()?)?;
+                element.record("DERIVED_UNIT_ELEMENT")?.first()?.as_ref_id()
+            })
+            .find_map(own)
+    })
+}
+
+/// What `ex`'s geometric validation properties state against what was built from it: an
+/// [`Answer`] for each value, so that a value that was not checked (in a unit this reader cannot
+/// size, of a body that did not come in, of a name this crate does not compare) is told from one
+/// that is right.
+///
+/// The parts, the totals and the limits are [`check`](super::check)'s, which gives the same
+/// differences; what `check` passes over in silence is a [`Outcome::NotChecked`] here. A measure
+/// in a unit whose size the file does not state (a `CONTEXT_DEPENDENT_UNIT`) is one of those,
+/// where [`read`](super::read) takes the unit as a millimetre, as the reader of geometry does.
+#[must_use]
+pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
+    let mut parts: BTreeMap<u64, (&PartBodies, Arc<str>)> = BTreeMap::new();
+    for part in found.parts {
+        parts
+            .entry(part.definition)
+            .or_insert_with(|| (part, Arc::from(part.name.trim())));
+    }
+    let mut c = Comparison {
+        ex,
+        parts,
+        measured: found.measured,
+        sums: BTreeMap::new(),
+        answers: Vec::new(),
+    };
+    let mut walk = Walk::new(ex);
+    let mut seen = BTreeSet::new();
+    for property in super::properties(ex, NAME) {
+        c.property(&property, &mut seen, &mut walk);
+        if walk.over() {
+            let why = Why::TooMany;
+            c.answer(
+                On::Other(None),
+                Kind::Other,
+                None,
+                Outcome::NotChecked { why },
+            );
+            break;
+        }
+    }
+    c.not_stated();
+    Report { answers: c.answers }
+}

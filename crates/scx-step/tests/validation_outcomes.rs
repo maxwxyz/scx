@@ -1,0 +1,487 @@
+// Written for solidcorex. Apache-2.0.
+//! The outcomes of a comparison with a file's validation properties
+//! ([`scx_step::validation::compare`]): every value a file states is said to match, to differ or
+//! not to have been checked, with the cause, and what a file should state and does not is said
+//! too. Expected values are closed forms, or follow from the numbers in the files written here.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+
+use scx_p21::Exchange;
+use scx_step::validation::{
+    Found, Kind, Measured, On, Outcome, PartBodies, PartItem, Report, Unchecked, Value, Why, check,
+    compare, read, unit_name,
+};
+use scx_step::write::{Body, Part, WriteOptions};
+
+mod validation_files;
+
+use validation_files::{block, file, open, plate};
+
+/// A file of one part (`PRODUCT_DEFINITION` #12, its shape #13) with a solid (#20) and a surface
+/// model (#24), in millimetres (#1), and `entities` after them.
+fn part(entities: &str) -> Exchange {
+    let text = format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('t','',(''),(''),'','','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n\
+         #5=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1)) REPRESENTATION_CONTEXT('','3D') );\n\
+         #6=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT(()) REPRESENTATION_CONTEXT('','3D') );\n\
+         #10=PRODUCT('bracket','bracket','',());\n#11=PRODUCT_DEFINITION_FORMATION('','',#10);\n\
+         #12=PRODUCT_DEFINITION('design','',#11,$);\n#13=PRODUCT_DEFINITION_SHAPE('','',#12);\n\
+         #20=MANIFOLD_SOLID_BREP('',#21);\n#21=CLOSED_SHELL('',());\n\
+         #24=SHELL_BASED_SURFACE_MODEL('',(#25));\n#25=OPEN_SHELL('',());\n\
+         #30=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#20,#24),#5);\n#31=SHAPE_DEFINITION_REPRESENTATION(#13,#30);\n\
+         #40=DERIVED_UNIT((#41));\n#41=DERIVED_UNIT_ELEMENT(#1,3.);\n\
+         #42=DERIVED_UNIT((#43));\n#43=DERIVED_UNIT_ELEMENT(#1,2.);\n\
+         {entities}ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    scx_p21::parse(&text).unwrap().exchange
+}
+
+/// A property #100 of `#target` whose representation, in context `#context`, lists `items`,
+/// which `defined` defines.
+fn property(target: u64, context: u64, items: &str, defined: &str) -> String {
+    format!(
+        "#100=PROPERTY_DEFINITION('geometric validation property','',#{target});\n\
+         #101=REPRESENTATION('',({items}),#{context});\n{defined}\
+         #199=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n"
+    )
+}
+
+/// A cube of 10 mm on the solid #20 and a square sheet of 10 mm on the surface model #24.
+fn bodies() -> ([PartBodies; 1], BTreeMap<usize, Measured>) {
+    let item = |item, body| PartItem {
+        item,
+        body: Some(body),
+    };
+    let parts = [PartBodies {
+        definition: 12,
+        name: " bracket ".into(),
+        assembly: false,
+        items: vec![item(20, 0), item(24, 1)],
+    }];
+    let cube = Measured {
+        volume: 1000.0,
+        area: 600.0,
+        shells: 1,
+        centroid: [5.0; 3],
+        closed: true,
+    };
+    let sheet = Measured {
+        volume: 0.0,
+        area: 100.0,
+        shells: 1,
+        centroid: [5.0, 5.0, 0.0],
+        closed: false,
+    };
+    (parts, BTreeMap::from([(0, cube), (1, sheet)]))
+}
+
+/// The outcomes of `report` that are not [`Outcome::NotStated`].
+fn stated(report: &Report) -> Vec<(On, Kind, Outcome)> {
+    report
+        .answers
+        .iter()
+        .filter(|a| a.outcome != Outcome::NotStated)
+        .map(|a| (a.on, a.kind, a.outcome))
+        .collect()
+}
+
+/// The one outcome of a file whose property on the part's shape states `defined` (#102).
+fn outcome(context: u64, defined: &str) -> Outcome {
+    let (parts, measured) = bodies();
+    let ex = part(&property(13, context, "#102", defined));
+    let report = compare(&ex, &Found::new(&parts, &measured));
+    let [(on, _, outcome)] = stated(&report)[..] else {
+        panic!("{report:?}")
+    };
+    assert_eq!(on, On::Part(12));
+    assert_eq!(report.outcome(), outcome, "the file's is its one value's");
+    outcome
+}
+
+const fn not(why: Why) -> Outcome {
+    Outcome::NotChecked { why }
+}
+
+/// Every kind of value in one representation, right: each matches, by its property and item, and
+/// nothing is missing, so the file matches.
+#[test]
+fn every_value_that_is_right_matches() {
+    let defined = "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#40);\n\
+                   #103=MEASURE_REPRESENTATION_ITEM('surface area measure',AREA_MEASURE(600.),#42);\n\
+                   #104=MEASURE_REPRESENTATION_ITEM('wetted area measure',AREA_MEASURE(600.),#42);\n\
+                   #105=CARTESIAN_POINT('centre point',(5.,5.,5.));\n\
+                   #106=MEASURE_REPRESENTATION_ITEM('independent surface area measure',AREA_MEASURE(100.),#42);\n\
+                   #107=CARTESIAN_POINT('surface centre point',(5.,5.,0.));\n";
+    let ex = part(&property(13, 5, "#102,#103,#104,#105,#106,#107", defined));
+    let (parts, measured) = bodies();
+    let report = compare(&ex, &Found::new(&parts, &measured));
+    let kinds = [
+        Kind::Volume,
+        Kind::Area,
+        Kind::WettedArea,
+        Kind::Centre,
+        Kind::SheetArea,
+        Kind::SheetCentre,
+    ];
+    assert_eq!(report.answers.len(), kinds.len());
+    for ((a, kind), item) in report.answers.iter().zip(kinds).zip(102..) {
+        assert_eq!((a.on, &*a.name, a.kind), (On::Part(12), "bracket", kind));
+        assert_eq!((a.property, a.item), (Some(100), Some(item)));
+        assert_eq!(a.outcome, Outcome::Matches);
+    }
+    assert_eq!(report.outcome(), Outcome::Matches);
+}
+
+/// A value that is not what was built differs, with both values.
+#[test]
+fn a_wrong_value_differs_with_what_was_built() {
+    assert_eq!(
+        outcome(
+            5,
+            "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1002.),#40);\n"
+        ),
+        Outcome::Differs {
+            stated: Value::Number(1002.0),
+            found: Value::Number(1000.0)
+        }
+    );
+    let moved = outcome(5, "#102=CARTESIAN_POINT('centre point',(5.,5.,8.));\n");
+    let Outcome::Differs { stated, found } = moved else {
+        panic!("{moved:?}")
+    };
+    assert_eq!(found, Value::Point([5.0; 3]));
+    assert_eq!(stated.distance(found), Some(3.0));
+}
+
+/// A volume in a unit this reader cannot size is not checked, whichever way the unit fails, and
+/// the unit is named: a derived unit of a length nobody states the size of, a unit that is no
+/// product of lengths, one of another power, none at all. A centre in a context without a
+/// length unit is not either.
+#[test]
+fn a_value_in_a_unit_without_a_size_is_not_checked() {
+    let volume = |unit: &str, defined: &str| {
+        format!(
+            "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),{unit});\n{defined}"
+        )
+    };
+    let by = |unit| not(Why::Unit { unit });
+    let span = "#103=DERIVED_UNIT((#104));\n#104=DERIVED_UNIT_ELEMENT(#105,3.);\n\
+                #105=( CONTEXT_DEPENDENT_UNIT('SPAN') LENGTH_UNIT() NAMED_UNIT(#106) );\n\
+                #106=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
+    assert_eq!(outcome(5, &volume("#103", span)), by(Some(103)));
+    let ex = part(&property(13, 5, "#102", &volume("#103", span)));
+    assert_eq!(unit_name(&ex, 103), Some("SPAN"));
+    assert_eq!(unit_name(&ex, 40), None, "a millimetre has no name");
+    let barrel = "#103=( CONTEXT_DEPENDENT_UNIT('BARREL') NAMED_UNIT(#106) VOLUME_UNIT() );\n\
+                  #106=DIMENSIONAL_EXPONENTS(3.,0.,0.,0.,0.,0.,0.);\n";
+    assert_eq!(outcome(5, &volume("#103", barrel)), by(Some(103)));
+    assert_eq!(outcome(5, &volume("#42", "")), by(Some(42)));
+    assert_eq!(outcome(5, &volume("$", "")), by(None));
+    let centre = "#102=CARTESIAN_POINT('centre point',(5.,5.,5.));\n";
+    assert_eq!(outcome(6, centre), by(Some(6)));
+    assert_eq!(outcome(5, centre), Outcome::Matches);
+}
+
+/// What does not read as a value of its name is not checked, and the entity is named.
+#[test]
+fn a_value_that_does_not_read_is_not_checked() {
+    let unreadable = |entity| not(Why::Unreadable { entity });
+    for defined in [
+        "#102=MEASURE_REPRESENTATION_ITEM('volume measure',AREA_MEASURE(1000.),#40);\n",
+        "#102=MEASURE_REPRESENTATION_ITEM('volume measure',1000.,#40);\n",
+        "#102=MEASURE_REPRESENTATION_ITEM('volume measure',$,#40);\n",
+        "#102=DESCRIPTIVE_REPRESENTATION_ITEM('volume measure','1000');\n",
+        "#102=CARTESIAN_POINT('centre point',(5.,5.));\n",
+        "#102=DIRECTION('centre point',(5.,5.,5.));\n",
+        "",
+    ] {
+        assert_eq!(outcome(5, defined), unreadable(102), "{defined}");
+    }
+    // A property whose representation does not read states something nobody knows.
+    let (parts, measured) = bodies();
+    let ex = part(
+        "#100=PROPERTY_DEFINITION('geometric validation property','',#13);\n\
+         #199=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n",
+    );
+    let report = compare(&ex, &Found::new(&parts, &measured));
+    assert_eq!(
+        stated(&report),
+        [(On::Part(12), Kind::Other, unreadable(101))]
+    );
+}
+
+/// Values this crate does not compare are said not to have been checked: those of another name,
+/// once for each name, a cloud of sampling points once, and those of a part's aspect.
+#[test]
+fn a_value_scx_does_not_compare_is_not_checked() {
+    let (parts, measured) = bodies();
+    let of = |entities: &str| {
+        let report = compare(&part(entities), &Found::new(&parts, &measured));
+        assert!(matches!(report.outcome(), Outcome::NotChecked { .. }));
+        stated(&report)
+    };
+    let defined = "#102=CARTESIAN_POINT('curve centre point',(0.,0.,0.));\n\
+                   #103=CARTESIAN_POINT('corner',(0.,0.,0.));\n#104=CARTESIAN_POINT('corner',(1.,1.,1.));\n\
+                   #105=CARTESIAN_POINT('centre point',(5.,5.,5.));\n";
+    let unsupported = (On::Part(12), Kind::Other, not(Why::Unsupported));
+    let right = (On::Part(12), Kind::Centre, Outcome::Matches);
+    assert_eq!(
+        of(&property(13, 5, "#102,#103,#104,#105", defined)),
+        [unsupported, unsupported, right]
+    );
+    let cloud = property(13, 5, "#102,#103,#104", defined).replace(
+        "REPRESENTATION('',",
+        "REPRESENTATION('smooth sampling points',",
+    );
+    assert_eq!(of(&cloud), [unsupported]);
+    let aspect = format!("{defined}#150=SHAPE_ASPECT('','',#13,.F.);\n");
+    assert_eq!(
+        of(&property(150, 5, "#105", &aspect)),
+        [(On::Other(Some(150)), Kind::Centre, not(Why::NotOfAPart))]
+    );
+}
+
+/// What was built can keep a value from being checked: a body that did not come in (the first is
+/// named), that could not be measured or came in open, inner shells against an outer area, no
+/// body of the kind, bodies of no size, an assembly, and a part nobody read.
+#[test]
+fn what_was_built_can_keep_a_value_from_being_checked() {
+    let volume = "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#40);\n";
+    let wetted =
+        "#102=MEASURE_REPRESENTATION_ITEM('wetted area measure',AREA_MEASURE(600.),#42);\n";
+    let sheets = "#102=CARTESIAN_POINT('surface centre point',(5.,5.,0.));\n";
+    type Change = fn(&mut PartBodies, &mut BTreeMap<usize, Measured>);
+    let because = |defined: &str, change: Change| {
+        let ([mut part_bodies], mut measured) = bodies();
+        change(&mut part_bodies, &mut measured);
+        let ex = part(&property(13, 5, "#102", defined));
+        let report = compare(&ex, &Found::new(&[part_bodies], &measured));
+        let [(_, _, Outcome::NotChecked { why })] = stated(&report)[..] else {
+            panic!("{report:?}")
+        };
+        why
+    };
+    let bodies = |why, item| Why::Bodies { why, item };
+    assert_eq!(
+        because(volume, |p, _| p.items[0].body = None),
+        bodies(Unchecked::NotImported, 20)
+    );
+    assert_eq!(
+        because(volume, |_, m| drop(m.remove(&0))),
+        bodies(Unchecked::Unmeasured, 20)
+    );
+    assert_eq!(
+        because(volume, |_, m| m.get_mut(&0).unwrap().closed = false),
+        bodies(Unchecked::Opened, 20)
+    );
+    assert_eq!(
+        because(wetted, |_, m| m.get_mut(&0).unwrap().shells = 2),
+        Why::InnerShells
+    );
+    assert_eq!(
+        because(volume, |p, _| drop(p.items.remove(0))),
+        Why::NoBodies
+    );
+    assert_eq!(
+        because(sheets, |_, m| m.get_mut(&1).unwrap().area = 0.0),
+        Why::NoSize
+    );
+    assert_eq!(because(volume, |p, _| p.assembly = true), Why::Assembly);
+    assert_eq!(because(volume, |p, _| p.definition = 99), Why::NotRead);
+}
+
+/// A file that states none of the values is not stated, whole and value by value; one that states
+/// some is judged by those, and still says which are missing (a wetted area stands for the
+/// surface area).
+#[test]
+fn what_a_file_does_not_state_is_said() {
+    let (parts, measured) = bodies();
+    let of = |entities: &str| compare(&part(entities), &Found::new(&parts, &measured));
+    let missing = |report: &Report| -> Vec<Kind> {
+        let not_stated = |a: &&scx_step::validation::Answer| a.outcome == Outcome::NotStated;
+        report
+            .answers
+            .iter()
+            .filter(not_stated)
+            .map(|a| a.kind)
+            .collect()
+    };
+    let none = of("");
+    assert_eq!(none.outcome(), Outcome::NotStated);
+    assert_eq!(
+        missing(&none),
+        [
+            Kind::Volume,
+            Kind::Area,
+            Kind::Centre,
+            Kind::SheetArea,
+            Kind::SheetCentre
+        ]
+    );
+    let wetted =
+        "#102=MEASURE_REPRESENTATION_ITEM('wetted area measure',AREA_MEASURE(600.),#42);\n";
+    let some = of(&property(13, 5, "#102", wetted));
+    assert_eq!(some.outcome(), Outcome::Matches);
+    assert_eq!(
+        missing(&some),
+        [
+            Kind::Volume,
+            Kind::Centre,
+            Kind::SheetArea,
+            Kind::SheetCentre
+        ]
+    );
+    let nothing_read = compare(&part(""), &Found::new(&[], &measured));
+    assert_eq!(nothing_read, Report::default());
+    assert_eq!(nothing_read.outcome(), Outcome::NotStated);
+}
+
+/// The file's outcome is the worst of its values': a difference before one that was not checked,
+/// and that before a match, wherever they stand in the file.
+#[test]
+fn a_file_is_judged_by_its_worst_value() {
+    let (parts, measured) = bodies();
+    let defined = "#102=CARTESIAN_POINT('centre point',(5.,5.,5.));\n\
+                   #103=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),$);\n\
+                   #104=MEASURE_REPRESENTATION_ITEM('surface area measure',AREA_MEASURE(900.),#42);\n";
+    let of = |items: &str| {
+        let ex = part(&property(13, 5, items, defined));
+        compare(&ex, &Found::new(&parts, &measured)).outcome()
+    };
+    assert_eq!(of("#102"), Outcome::Matches);
+    assert_eq!(of("#102,#103"), not(Why::Unit { unit: None }));
+    assert!(matches!(of("#102,#103,#104"), Outcome::Differs { .. }));
+}
+
+/// Properties that each list every item of the file ask for a number of steps that grows with
+/// the square of its size: the comparison stops and says so, and [`read`] stops with it.
+#[test]
+fn a_file_that_lists_its_items_over_and_over_is_cut_off() {
+    use std::fmt::Write as _;
+    let mut entities = String::new();
+    let items: Vec<String> = (1000..3000).map(|i| format!("#{i}")).collect();
+    for i in &items {
+        writeln!(entities, "{i}=CARTESIAN_POINT('centre point',(5.,5.,5.));").unwrap();
+    }
+    writeln!(
+        entities,
+        "#101=REPRESENTATION('',({}),#5);",
+        items.join(",")
+    )
+    .unwrap();
+    for i in (10_000..13_000).step_by(3) {
+        writeln!(
+            entities,
+            "#{i}=PRODUCT_DEFINITION_SHAPE('','',#12);\n\
+             #{}=PROPERTY_DEFINITION('geometric validation property','',#{i});\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#101);",
+            i + 1,
+            i + 2,
+            i + 1
+        )
+        .unwrap();
+    }
+    let ex = part(&entities);
+    let (parts, measured) = bodies();
+    let report = compare(&ex, &Found::new(&parts, &measured));
+    assert_eq!(report.outcome(), not(Why::TooMany));
+    assert_eq!(read(&ex).len(), 2000);
+}
+
+/// The answers in words, as an application shows them.
+#[test]
+fn the_answers_read_as_sentences() {
+    let (parts, measured) = bodies();
+    let defined = "#102=CARTESIAN_POINT('centre point',(5.,5.,5.));\n\
+                   #103=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1250.),#40);\n\
+                   #104=MEASURE_REPRESENTATION_ITEM('surface area measure',AREA_MEASURE(600.),#40);\n\
+                   #105=CARTESIAN_POINT('surface centre point',(5.,5.,2.));\n";
+    let ex = part(&property(13, 5, "#102,#103,#104,#105", defined));
+    let words: Vec<String> = compare(&ex, &Found::new(&parts, &measured))
+        .answers
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "part 'bracket': its centre is as the file states",
+            "part 'bracket': the file states its volume as 1250.000000 mm³; it imported as 1000.000000 mm³ (20.000% off)",
+            "part 'bracket': its surface area the file states was not checked: the size of its unit #40 is not known",
+            "part 'bracket': the file states its sheet centre as (5.0000, 5.0000, 2.0000) mm; it imported as (5.0000, 5.0000, 0.0000) mm, 2.0000 mm away",
+            "part 'bracket': the file does not state its sheet area",
+        ]
+    );
+}
+
+/// The block 10 x 20 x 30 and the plate 40 x 30 x 12 with two holes of diameter 6, written, read
+/// back and measured: the file states the closed forms, and every value matches. Without the
+/// properties the same file is not stated.
+#[test]
+fn a_part_written_and_read_back_matches_its_own_values() {
+    let holes = 2.0 * PI * 9.0;
+    for (body, volume, area, centre) in [
+        (block([10.0, 20.0, 30.0]), 6000.0, 2200.0, [5.0, 10.0, 15.0]),
+        (
+            plate(),
+            14400.0 - 12.0 * holes,
+            4080.0 - 2.0 * holes + 2.0 * PI * 6.0 * 12.0,
+            [20.0, 15.0, 6.0],
+        ),
+    ] {
+        let part = [Part {
+            name: "part",
+            bodies: vec![Body::new("body", &body)],
+            ..Part::default()
+        }];
+        let opened = open(&file(&part, &WriteOptions::default()));
+        let near = |x: f64, y: f64| (x - y).abs() <= 1e-6 * y.abs();
+        for s in read(&opened.ex) {
+            use scx_step::validation::Quantity;
+            assert!(
+                match s.quantity {
+                    Quantity::Volume(v) => near(v, volume),
+                    Quantity::Area(a) => near(a, area),
+                    Quantity::Centre(c) => c.iter().zip(centre).all(|(x, y)| near(*x, y)),
+                    _ => false,
+                },
+                "{s:?}"
+            );
+        }
+        let report = opened.compare();
+        assert_eq!(report.answers.len(), 3, "{report:?}");
+        assert!(
+            report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+            "{report:?}"
+        );
+        assert_eq!(report.outcome(), Outcome::Matches);
+        let bare = open(&file(&part, &WriteOptions::default().without_validation())).compare();
+        assert_eq!(bare.outcome(), Outcome::NotStated);
+        assert_eq!(bare.answers.len(), 3);
+    }
+}
+
+/// [`check`] says of a file what [`compare`] says, but for what it passes over.
+#[test]
+fn check_gives_the_same_differences() {
+    let (parts, measured) = bodies();
+    let defined = "#102=CARTESIAN_POINT('centre point',(5.,5.,5.));\n\
+                   #103=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1250.),#40);\n\
+                   #104=MEASURE_REPRESENTATION_ITEM('surface area measure',AREA_MEASURE(600.),$);\n";
+    let ex = part(&property(13, 5, "#102,#103,#104", defined));
+    let differ = compare(&ex, &Found::new(&parts, &measured))
+        .answers
+        .iter()
+        .filter(|a| matches!(a.outcome, Outcome::Differs { .. }))
+        .map(|a| a.kind)
+        .collect::<Vec<_>>();
+    assert_eq!(differ, [Kind::Volume]);
+    let old = check(&ex, &read(&ex), &parts, &measured);
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0].quantity.name(), Kind::Volume.name());
+}
