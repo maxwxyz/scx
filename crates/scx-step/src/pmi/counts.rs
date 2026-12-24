@@ -295,7 +295,9 @@ impl Reader<'_> {
         } else if e
             .records()
             .iter()
-            .any(|x| ToleranceKind::of(&x.name).is_some() || x.name == "GEOMETRIC_TOLERANCE")
+            .any(|x| ToleranceKind::of(&x.name).is_some())
+            // The sizes and locations without a reading are above.
+            || super::losses::unread(e).is_some()
         {
             let gt = e
                 .record("GEOMETRIC_TOLERANCE")

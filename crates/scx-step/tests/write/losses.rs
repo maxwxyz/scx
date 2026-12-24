@@ -455,6 +455,48 @@ fn a_common_datums_own_material_modifier_is_said_with_the_skipped_tolerance() {
     }
 }
 
+/// A simple tolerance of a kind the reader has no record for is skipped, and counts as the
+/// tolerance and the element the file's own figures have it as.
+#[test]
+fn a_skipped_tolerance_of_no_kind_accounts_for_the_files_counts() {
+    let datum = "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE('bare','',#40,#20,(#42))";
+    for bare in [
+        "GEOMETRIC_TOLERANCE('bare','',#40,#20)",
+        datum,
+        "GEOMETRIC_TOLERANCE_WITH_MODIFIERS('bare','',#40,#20,(.FREE_STATE.))",
+        "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT('bare','',#40,#20,#6)",
+        "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT('bare','',#40,#20,#6,.CIRCULAR.,$)",
+        "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE('bare','',#40,#20,(.FREE_STATE.),#6)",
+        "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE('bare','',#40,#20,#6)",
+        "MODIFIED_GEOMETRIC_TOLERANCE('bare','',#40,#20,.MAXIMUM_MATERIAL_CONDITION.)",
+    ] {
+        let (data, end) = TEXT.rsplit_once("ENDSEC;").unwrap();
+        // Two tolerances, a datum and a size are read.
+        let text = format!(
+            "{data}#60={bare};
+#61=INTEGER_REPRESENTATION_ITEM('number of geometric tolerances',3.);
+#62=INTEGER_REPRESENTATION_ITEM('number of semantic pmi elements',5.);
+#63=PROPERTY_DEFINITION('pmi validation property','',#1);
+#64=REPRESENTATION('',(#61,#62),$);
+#65=PROPERTY_DEFINITION_REPRESENTATION(#63,#64);
+ENDSEC;{end}"
+        );
+        let ex = parse(&text).unwrap().exchange;
+        let got = read_pmi(&ex);
+        assert_eq!(got.skipped.len(), 1, "{bare}");
+        let found = counts::check(&ex, &got);
+        let is: Vec<_> = found
+            .iter()
+            .map(|m| (m.count, m.stated, m.read, m.skipped, m.accounted()))
+            .collect();
+        let want = [
+            (Count::Tolerances, 3, 2, 1, true),
+            (Count::Elements, 5, 4, 1, true),
+        ];
+        assert_eq!(is, want, "{bare}");
+    }
+}
+
 /// A file scx writes, with a record of every kind, a zone not known, a common datum, a frame
 /// below another and a datum target, reads back with nothing said; [`on_bodies`] passes on what
 /// is said of a file that has something.
