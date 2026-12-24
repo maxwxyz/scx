@@ -1,0 +1,732 @@
+// Written for solidcorex. Apache-2.0.
+//! A part's bodies and requirements, read.
+//!
+//! Each `Body` is restated as a STEP exchange of its own and built by [`scx_step::import`], so
+//! the formats share one way from a file's topology to a checked body, as for `scx-iges`. A body
+//! that cannot be read or built is named in [`Model::skipped`] and the others are read.
+//!
+//! - **What a body is.** Closed shells of a `Body` are a solid, the one of form `OUTER` (or the
+//!   first) outside and the others its voids, unless the body is a `SHEET`. Open shells, and
+//!   faces of a body without shells, are sheets.
+//! - **Sides.** QIF's loops run counter-clockwise about the surface's own normal, STEP's about
+//!   the face's: a turned face has its bounds turned.
+//! - **Curves in a surface's parameters** (`Curve12`) are passed over; the build makes its own.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::op::Cx;
+use scx_brep::{Entity, FaceId};
+use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
+use scx_p21::part42::write as p42;
+use scx_p21::{P21Error, Writer};
+use scx_step::{Built, ClosedModels, ReadOptions, StepError};
+
+use super::document::{Document, R, Unread, flag, moved, need};
+use super::error::{Malformed, ReadError};
+use super::geometry;
+use super::requirements;
+use super::tree::{At, Tree};
+use super::units::Units;
+use crate::uuid::Uuid;
+use crate::write::{EntityId, Identified, PERSISTENT_ID, Requirements};
+
+/// The accuracy the bodies are stated with (mm) where the document gives no larger tolerance.
+const ACCURACY: f64 = 1e-5;
+/// The largest a document's tolerances make it.
+const MAX_ACCURACY: f64 = 0.05;
+
+/// A part read from a document.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Model {
+    /// The document's identifier (`QPId`).
+    pub document: Uuid,
+    /// The part's name.
+    pub name: String,
+    /// Its persistent identifier.
+    pub uuid: Option<Uuid>,
+    /// Its number (`ModelNumber`).
+    pub number: String,
+    /// Its version.
+    pub version: String,
+    /// Its bodies, in the document's order.
+    pub bodies: Vec<ModelBody>,
+    /// What is required of it, on the items of [`bodies`](Self::bodies), with the designators and
+    /// identifiers of the records.
+    pub requirements: Requirements,
+    /// Each record of [`requirements`](Self::requirements) and its number in the document.
+    pub numbers: Vec<(scx_pmi_model::part::Record, u32)>,
+    /// What is not read, and why.
+    pub skipped: Vec<NotRead>,
+    /// The parts of the document that a model reader passes over, by their elements' names, such
+    /// as `ViewSet` or `Results`.
+    pub passed_over: Vec<String>,
+}
+
+/// A body read from a document.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ModelBody {
+    /// Its number.
+    pub id: u32,
+    /// Its name (`label`).
+    pub name: String,
+    /// What the STEP reader built: the body, its accuracies and its findings.
+    pub built: Built,
+    /// The document's number of each of its entities. A number may stand for several entities,
+    /// where the build cut one or closed gaps.
+    pub entities: Vec<EntityId>,
+    /// The persistent identifiers of its entities.
+    pub identifiers: Vec<Identified>,
+}
+
+/// An element that is not read.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct NotRead {
+    /// Its number.
+    pub id: Option<u32>,
+    /// Its name.
+    pub element: String,
+    /// Why.
+    pub why: Unread,
+}
+
+/// The part in a QIF document: its bodies, their identifiers and its requirements.
+///
+/// `opts` are the STEP reader's. Their `assume_units` serve a document that states no unit; the
+/// document's own always win. Whether a closed surface is a solid the document says itself.
+///
+/// # Errors
+///
+/// [`ReadError`] for bytes that are no QIF 3 document, one beyond a limit, or one whose numbers,
+/// identifiers or units are wrong, so that no reference in it could be trusted.
+pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model, ReadError> {
+    let text = scx_xml::decode(bytes)?;
+    let mut passed_over: Vec<String> = Vec::new();
+    let tree = Tree::read(&text, |parent, name| {
+        let keep = match parent {
+            "QIFDocument" => matches!(
+                name,
+                "QPId"
+                    | "FileUnits"
+                    | "StandardsDefinitions"
+                    | "DatumDefinitions"
+                    | "DatumTargetDefinitions"
+                    | "DatumReferenceFrames"
+                    | "Product"
+                    | "Features"
+                    | "FeatureZones"
+                    | "Characteristics"
+            ),
+            "Product" => matches!(name, "GeometrySet" | "TopologySet" | "PartSet" | "RootPart"),
+            "GeometrySet" => matches!(name, "PointSet" | "Curve13Set" | "SurfaceSet"),
+            "TopologySet" => name != "PointCloudSet",
+            "Features" => name == "FeatureNominals",
+            "Characteristics" => matches!(
+                name,
+                "FormalStandardId" | "CharacteristicDefinitions" | "CharacteristicNominals"
+            ),
+            // The outline of a plane feature, which its entities say better.
+            _ => return name != "PolyLine" && name != "PointList",
+        };
+        // What is of no body and no requirement anyway need not be named.
+        let expected = matches!(
+            name,
+            "Version" | "Header" | "Attributes" | "Curve12Set" | "FeatureDefinitions"
+        );
+        if !keep && !expected && !passed_over.iter().any(|p| p == name) {
+            passed_over.push(name.to_owned());
+        }
+        keep
+    })?;
+    let root = tree.root();
+    let document = root
+        .child("QPId")
+        .ok_or_else(|| root.wrong(Malformed::Missing("QPId")))?
+        .uuid()?;
+    let mut d = Document::new(tree.by_id()?, Units::read(root, opts.assume_units)?);
+    let mut skipped = Vec::new();
+    let part = the_part(&d, root, &mut skipped);
+    let text = |path: &[&str]| {
+        part.and_then(|p| p.find(path))
+            .map_or_else(String::new, |e| e.text().to_owned())
+    };
+    let mut out = Model {
+        document,
+        name: text(&["Header", "Name"]),
+        uuid: part
+            .and_then(|p| p.child("UUID"))
+            .map(At::uuid)
+            .transpose()?,
+        number: text(&["ModelNumber"]),
+        version: text(&["Version"]),
+        bodies: Vec::new(),
+        requirements: Requirements::new(),
+        numbers: Vec::new(),
+        skipped,
+        passed_over,
+    };
+    // One part has the document's bodies, whether it lists them or not.
+    let mut used = BTreeSet::new();
+    for b in root
+        .find(&["Product", "TopologySet", "BodySet"])
+        .into_iter()
+        .flat_map(At::children)
+    {
+        let index = out.bodies.len();
+        match body(&mut d, b, index, &mut used, opts, cx) {
+            Ok(b) => out.bodies.extend(b),
+            Err(why) => out.skipped.push(NotRead {
+                id: b.id().ok(),
+                element: b.name().to_owned(),
+                why,
+            }),
+        }
+    }
+    requirements::read(&mut d, root, &mut out);
+    Ok(out)
+}
+
+/// The document's part: the one `RootPart` names, or else the first. Others are named as not
+/// read.
+fn the_part<'t, 'a>(
+    d: &Document<'t, 'a>,
+    root: At<'t, 'a>,
+    skipped: &mut Vec<NotRead>,
+) -> Option<At<'t, 'a>> {
+    let product = root.child("Product")?;
+    let named = d
+        .named(product, "RootPart")
+        .ok()
+        .filter(|p| p.name() == "Part")
+        .and_then(|p| p.id().ok());
+    let parts: Vec<At<'t, 'a>> = product
+        .child("PartSet")
+        .into_iter()
+        .flat_map(At::children)
+        .collect();
+    let part = parts
+        .iter()
+        .find(|p| named.is_some() && p.id().ok() == named)
+        .or_else(|| parts.first())
+        .copied()?;
+    let own = part.id().ok();
+    for p in parts.iter().filter(|p| p.id().ok() != own) {
+        skipped.push(NotRead {
+            id: p.id().ok(),
+            element: p.name().to_owned(),
+            why: Unread::kind_of(*p),
+        });
+    }
+    Some(part)
+}
+
+/// A body restated: its exchange, and the STEP ids of its faces, edges and vertices by number.
+struct Restated<'t, 'a> {
+    w: Writer,
+    faces: BTreeMap<u32, u64>,
+    edges: BTreeMap<u32, u64>,
+    vertices: BTreeMap<u32, u64>,
+    surfaces: BTreeMap<u32, u64>,
+    curves: BTreeMap<u32, u64>,
+    /// The elements with an identifier, by number.
+    marked: Vec<At<'t, 'a>>,
+    /// The greatest tolerance stated, mm.
+    tolerance: f64,
+}
+
+/// The body `b`, or `None` for one without faces (wires and points beside a part).
+fn body<'t, 'a>(
+    d: &mut Document<'t, 'a>,
+    b: At<'t, 'a>,
+    index: usize,
+    used: &mut BTreeSet<u32>,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+) -> R<Option<ModelBody>> {
+    let id = b.id().map_err(|_| Unread::Number)?;
+    if b.child("Transform").is_some() {
+        return Err(Unread::Transform);
+    }
+    let mut x = Restated {
+        w: Writer::new(),
+        faces: BTreeMap::new(),
+        edges: BTreeMap::new(),
+        vertices: BTreeMap::new(),
+        surfaces: BTreeMap::new(),
+        curves: BTreeMap::new(),
+        marked: vec![b],
+        tolerance: 0.0,
+    };
+    let sheet = b.given("form") == Some("SHEET");
+    // Each shell: its number, whether it is closed, and its STEP id.
+    let mut shells: Vec<(Option<u32>, bool, bool, u64)> = Vec::new();
+    for s in d.list(b, "ShellIds")? {
+        let shell = own(d, s, "Shell", used)?;
+        x.mark(shell);
+        let turned = flag(shell, "turned", false);
+        let faces = d.list(shell, "FaceIds")?;
+        let mut ids = Vec::with_capacity(faces.len());
+        for f in faces {
+            ids.push(x.face(d, f, turned, used)?);
+        }
+        if ids.is_empty() {
+            continue;
+        }
+        let closed = flag(shell, "closed", false);
+        let kind = if closed { "CLOSED_SHELL" } else { "OPEN_SHELL" };
+        let step = x.simple(kind, vec![text(""), refs(&ids)])?;
+        shells.push((Some(s), closed, shell.given("form") == Some("OUTER"), step));
+    }
+    if shells.is_empty() {
+        let mut ids = Vec::new();
+        for f in d.list(b, "FaceIds")? {
+            ids.push(x.face(d, f, false, used)?);
+        }
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let step = x.simple("OPEN_SHELL", vec![text(""), refs(&ids)])?;
+        shells.push((None, false, false, step));
+    }
+    let name = b.given("label").unwrap_or_default().to_owned();
+    let solid = !sheet && shells.iter().all(|s| s.1);
+    let entity = if solid {
+        let outer = shells.iter().position(|s| s.2).unwrap_or(0);
+        let voids: Vec<u64> = shells
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| *k != outer)
+            .map(|(_, s)| s.3)
+            .collect();
+        let outer = shells.get(outer).map(|s| s.3).ok_or(Unread::NoItems)?;
+        if voids.is_empty() {
+            x.simple("MANIFOLD_SOLID_BREP", vec![text(&name), Param::Ref(outer)])?
+        } else {
+            let mut oriented = Vec::with_capacity(voids.len());
+            for v in voids {
+                oriented.push(x.simple(
+                    "ORIENTED_CLOSED_SHELL",
+                    vec![text(""), Param::Derived, Param::Ref(v), boolean(true)],
+                )?);
+            }
+            x.simple(
+                "BREP_WITH_VOIDS",
+                vec![text(&name), Param::Ref(outer), refs(&oriented)],
+            )?
+        }
+    } else {
+        let ids: Vec<u64> = shells.iter().map(|s| s.3).collect();
+        x.simple("SHELL_BASED_SURFACE_MODEL", vec![text(&name), refs(&ids)])?
+    };
+    let accuracy = x.tolerance.clamp(ACCURACY, MAX_ACCURACY);
+    let exchange = product(&mut x, entity, solid, accuracy)
+        .map(|()| std::mem::take(&mut x.w))
+        .map(|w| Exchange::new(header(), w.finish(None)))
+        .map_err(refused)?;
+    let mut opts = opts.clone();
+    if sheet {
+        opts.closed_models = ClosedModels::Surfaces;
+    }
+    let mut import =
+        scx_step::import(&exchange, &opts, cx).map_err(|e| Unread::Refused(e.into()))?;
+    if let Some(u) = import.unbuilt.pop() {
+        return Err(Unread::Unbuilt(Box::new(u.why)));
+    }
+    let built = import.built.pop().ok_or(Unread::NoItems)?;
+    let shells = shells.iter().filter_map(|s| s.0);
+    Ok(Some(x.finish(d, id, name, index, built, shells)?))
+}
+
+/// The element `id` of the kind `kind`, which no other uses.
+fn own<'t, 'a>(
+    d: &Document<'t, 'a>,
+    id: u32,
+    kind: &str,
+    used: &mut BTreeSet<u32>,
+) -> R<At<'t, 'a>> {
+    let e = d.by_id.get(&id).copied().ok_or(Unread::Reference(id))?;
+    if e.name() != kind {
+        return Err(if e.name().starts_with(kind) {
+            // A mesh of its kind (`FaceMesh`, `LoopMesh`).
+            Unread::kind_of(e)
+        } else {
+            Unread::Reference(id)
+        });
+    }
+    if !used.insert(id) {
+        return Err(Unread::Shared(id));
+    }
+    Ok(e)
+}
+
+fn refused(e: P21Error) -> Unread {
+    Unread::Refused(Box::new(StepError::from(e)))
+}
+
+fn text(t: &str) -> Param {
+    Param::Str(t.to_owned())
+}
+
+fn refs(ids: &[u64]) -> Param {
+    Param::List(ids.iter().map(|i| Param::Ref(*i)).collect())
+}
+
+fn boolean(b: bool) -> Param {
+    Param::Enum(if b { "T" } else { "F" }.to_owned())
+}
+
+impl<'t, 'a> Restated<'t, 'a> {
+    fn simple(&mut self, name: &str, params: Vec<Param>) -> R<u64> {
+        self.w
+            .add_distinct(Instance::simple(name, params))
+            .map_err(refused)
+    }
+
+    /// Notes `e` if it has a persistent identifier.
+    fn mark(&mut self, e: At<'t, 'a>) {
+        if e.child("Attributes").is_some() {
+            self.marked.push(e);
+        }
+    }
+
+    fn face(
+        &mut self,
+        d: &mut Document<'t, 'a>,
+        id: u32,
+        shell_turned: bool,
+        used: &mut BTreeSet<u32>,
+    ) -> R<u64> {
+        let f = own(d, id, "Face", used)?;
+        self.mark(f);
+        let s = d.named(f, "Surface")?;
+        let sid = s.id().map_err(|_| Unread::Number)?;
+        let surface = if let Some(k) = self.surfaces.get(&sid) {
+            *k
+        } else {
+            let g = geometry::surface(d, s)?;
+            let k = p42::surface(&mut self.w, &g).map_err(refused)?;
+            self.surfaces.insert(sid, k);
+            k
+        };
+        // The face's normal against the surface's own, which the loops run about; STEP knows no
+        // turned surface.
+        let turned = flag(f, "turned", false) != shell_turned;
+        let same_sense = turned == geometry::turned(s);
+        let has_outer = flag(f, "hasOuter", true);
+        let mut bounds = Vec::new();
+        for (k, l) in d.list(f, "LoopIds")?.into_iter().enumerate() {
+            let edges = self.edge_loop(d, l, used)?;
+            let kind = if k == 0 && has_outer {
+                "FACE_OUTER_BOUND"
+            } else {
+                "FACE_BOUND"
+            };
+            bounds.push(self.simple(kind, vec![text(""), Param::Ref(edges), boolean(!turned)])?);
+        }
+        if bounds.is_empty() {
+            // A whole sphere: STEP asks for a bound, and takes a point.
+            let core = need(s, "Sphere23Core").map_err(|_| Unread::Missing("LoopIds"))?;
+            let north = need(need(core, "LatitudeLongitudeSweep")?, "DirNorthPole")?;
+            let pole = moved(
+                d.point(need(core, "Location")?)?,
+                super::document::direction(north)?,
+                0.5 * d.size(core, "Diameter")?,
+            );
+            let p = p42::point(&mut self.w, pole).map_err(refused)?;
+            let v = self.simple("VERTEX_POINT", vec![text(""), Param::Ref(p)])?;
+            let l = self.simple("VERTEX_LOOP", vec![text(""), Param::Ref(v)])?;
+            bounds.push(self.simple("FACE_BOUND", vec![text(""), Param::Ref(l), boolean(true)])?);
+        }
+        let step = self.simple(
+            "ADVANCED_FACE",
+            vec![
+                text(""),
+                refs(&bounds),
+                Param::Ref(surface),
+                boolean(same_sense),
+            ],
+        )?;
+        self.faces.insert(id, step);
+        Ok(step)
+    }
+
+    fn edge_loop(&mut self, d: &mut Document<'t, 'a>, id: u32, used: &mut BTreeSet<u32>) -> R<u64> {
+        let l = own(d, id, "Loop", used)?;
+        let mut oriented = Vec::new();
+        for c in need(l, "CoEdges")?.children() {
+            d.spend(1)?;
+            let o = need(c, "EdgeOriented")?;
+            let e = d.follow(need(o, "Id")?)?;
+            let edge = self.edge(d, e)?;
+            oriented.push(self.simple(
+                "ORIENTED_EDGE",
+                vec![
+                    text(""),
+                    Param::Derived,
+                    Param::Derived,
+                    Param::Ref(edge),
+                    boolean(!flag(o, "turned", false)),
+                ],
+            )?);
+        }
+        if oriented.is_empty() {
+            return Err(Unread::Missing("CoEdge"));
+        }
+        self.simple("EDGE_LOOP", vec![text(""), refs(&oriented)])
+    }
+
+    fn edge(&mut self, d: &mut Document<'t, 'a>, e: At<'t, 'a>) -> R<u64> {
+        let id = e.id().map_err(|_| Unread::Number)?;
+        if let Some(k) = self.edges.get(&id) {
+            return Ok(*k);
+        }
+        if e.name() != "Edge" {
+            return Err(Unread::Reference(id));
+        }
+        self.mark(e);
+        self.tolerate(d, e)?;
+        let begin = d.named(e, "VertexBeg")?;
+        let end = d.named(e, "VertexEnd")?;
+        let ends = [self.vertex(d, begin)?, self.vertex(d, end)?];
+        let c = d.named(e, "Curve")?;
+        let cid = c.id().map_err(|_| Unread::Number)?;
+        let curve = if let Some(k) = self.curves.get(&cid) {
+            *k
+        } else {
+            let g = geometry::curve(d, c)?;
+            let k = p42::curve(&mut self.w, &g).map_err(refused)?;
+            self.curves.insert(cid, k);
+            k
+        };
+        let step = self.simple(
+            "EDGE_CURVE",
+            vec![
+                text(""),
+                Param::Ref(ends[0]),
+                Param::Ref(ends[1]),
+                Param::Ref(curve),
+                boolean(true),
+            ],
+        )?;
+        self.edges.insert(id, step);
+        Ok(step)
+    }
+
+    fn vertex(&mut self, d: &Document<'t, 'a>, v: At<'t, 'a>) -> R<u64> {
+        let id = v.id().map_err(|_| Unread::Number)?;
+        if let Some(k) = self.vertices.get(&id) {
+            return Ok(*k);
+        }
+        if v.name() != "Vertex" {
+            return Err(Unread::Reference(id));
+        }
+        self.mark(v);
+        self.tolerate(d, v)?;
+        let p = d.point(need(d.named(v, "Point")?, "XYZ")?)?;
+        let p = p42::point(&mut self.w, p).map_err(refused)?;
+        let step = self.simple("VERTEX_POINT", vec![text(""), Param::Ref(p)])?;
+        self.vertices.insert(id, step);
+        Ok(step)
+    }
+
+    /// Notes the tolerance `e` states, which is in the document's length unit.
+    fn tolerate(&mut self, d: &Document<'t, 'a>, e: At<'t, 'a>) -> R<()> {
+        if let Some(t) = e.given("tolerance") {
+            let t = super::tree::number(t).ok_or(Unread::Number)?;
+            self.tolerance = self
+                .tolerance
+                .max(t * d.units.length(None).ok_or(Unread::Unit)?);
+        }
+        Ok(())
+    }
+
+    /// The body built, with its entities by number and their identifiers.
+    fn finish(
+        self,
+        d: &Document<'t, 'a>,
+        id: u32,
+        name: String,
+        body: usize,
+        built: Built,
+        shells: impl Iterator<Item = u32>,
+    ) -> R<ModelBody> {
+        let b = &built.body;
+        let mut entities: Vec<EntityId> = Vec::new();
+        let mut add = |entity, id| entities.push(EntityId { body, entity, id });
+        let numbers = |of: &BTreeMap<u32, u64>| -> BTreeMap<u64, u32> {
+            of.iter().map(|(n, step)| (*step, *n)).collect()
+        };
+        let (faces, edges, vertices) = (
+            numbers(&self.faces),
+            numbers(&self.edges),
+            numbers(&self.vertices),
+        );
+        for (step, f) in &built.faces {
+            if let Some(n) = faces.get(step) {
+                add(Entity::Face(*f), *n);
+            }
+        }
+        for (step, e) in &built.edges {
+            if let Some(n) = edges.get(step) {
+                add(Entity::Edge(*e), *n);
+            }
+        }
+        for (step, v) in &built.vertices {
+            if let Some(n) = vertices.get(step) {
+                add(Entity::Vertex(*v), *n);
+            }
+        }
+        // A shell is the kernel's shell of its first face, on the side of the material.
+        let of_face: BTreeMap<u32, FaceId> = built
+            .faces
+            .iter()
+            .filter_map(|(step, f)| Some((*faces.get(step)?, *f)))
+            .collect();
+        for s in shells {
+            let first = d
+                .by_id
+                .get(&s)
+                .and_then(|s| s.child("FaceIds")?.children().next())
+                .and_then(|f| super::tree::id(f.text()));
+            let found = first.and_then(|f| of_face.get(&f)).and_then(|f| {
+                b.regions()
+                    .filter(|r| r.is_solid())
+                    .chain(b.regions().filter(|r| !r.is_solid()))
+                    .flat_map(scx_brep::Region::shells)
+                    .find(|s| s.faces().any(|(g, _)| g.id() == *f))
+            });
+            if let Some(shell) = found {
+                add(Entity::Shell(shell.id()), s);
+            }
+        }
+        if let Some(r) = b.regions().find(|r| r.is_solid()) {
+            add(Entity::Region(r.id()), id);
+        }
+        let mut uuids = BTreeMap::new();
+        for e in &self.marked {
+            if let Some(uuid) = persistent(*e)? {
+                uuids.insert(e.id().map_err(|_| Unread::Number)?, uuid);
+            }
+        }
+        let identifiers = entities
+            .iter()
+            .filter_map(|e| {
+                Some(Identified {
+                    entity: e.entity,
+                    uuid: uuids.get(&e.id)?.clone(),
+                })
+            })
+            .collect();
+        Ok(ModelBody {
+            id,
+            name,
+            built,
+            entities,
+            identifiers,
+        })
+    }
+}
+
+/// The persistent identifier among `e`'s attributes.
+pub(super) fn persistent(e: At<'_, '_>) -> R<Option<Uuid>> {
+    let Some(a) = e
+        .child("Attributes")
+        .into_iter()
+        .flat_map(At::children)
+        .find(|a| a.name() == "AttributeQPId" && a.given("name") == Some(PERSISTENT_ID))
+    else {
+        return Ok(None);
+    };
+    Uuid::new(need(a, "Value")?.text())
+        .map(Some)
+        .map_err(|_| Unread::Number)
+}
+
+fn header() -> Header {
+    let description = FileDescription {
+        description: vec!["QIF import".to_owned()],
+        implementation_level: "2;1".to_owned(),
+    };
+    let file_name = FileName {
+        preprocessor_version: "solidcorex QIF".to_owned(),
+        ..FileName::default()
+    };
+    let schema = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }";
+    Header::new(&description, &file_name, &[schema.to_owned()])
+}
+
+/// The product that has `item`, in mm and radians with `accuracy` (mm).
+fn product(
+    x: &mut Restated<'_, '_>,
+    item: u64,
+    solid: bool,
+    accuracy: f64,
+) -> Result<(), P21Error> {
+    let w = &mut x.w;
+    let r = Param::Ref;
+    let none = || text("");
+    let mut add = |name: &str, params: Vec<Param>| w.add_distinct(Instance::simple(name, params));
+    let app = add("APPLICATION_CONTEXT", vec![text("mechanical design")])?;
+    let pc = add("PRODUCT_CONTEXT", vec![none(), r(app), text("mechanical")])?;
+    let dc = add(
+        "PRODUCT_DEFINITION_CONTEXT",
+        vec![text("part definition"), r(app), text("design")],
+    )?;
+    let p = add("PRODUCT", vec![none(), none(), none(), refs(&[pc])])?;
+    let f = add("PRODUCT_DEFINITION_FORMATION", vec![none(), none(), r(p)])?;
+    let pd = add(
+        "PRODUCT_DEFINITION",
+        vec![text("design"), none(), r(f), r(dc)],
+    )?;
+    let shape = add("PRODUCT_DEFINITION_SHAPE", vec![none(), none(), r(pd)])?;
+    let named = || Record::new("NAMED_UNIT", vec![Param::Derived]);
+    let si = |prefix: Param, unit: &str| {
+        Record::new("SI_UNIT", vec![prefix, Param::Enum(unit.to_owned())])
+    };
+    let mm = w.add(Instance::complex(vec![
+        Record::new("LENGTH_UNIT", vec![]),
+        named(),
+        si(Param::Enum("MILLI".to_owned()), "METRE"),
+    ]))?;
+    let rad = w.add(Instance::complex(vec![
+        named(),
+        Record::new("PLANE_ANGLE_UNIT", vec![]),
+        si(Param::Unset, "RADIAN"),
+    ]))?;
+    let sr = w.add(Instance::complex(vec![
+        named(),
+        si(Param::Unset, "STERADIAN"),
+        Record::new("SOLID_ANGLE_UNIT", vec![]),
+    ]))?;
+    let within = w.add_distinct(Instance::simple(
+        "UNCERTAINTY_MEASURE_WITH_UNIT",
+        vec![
+            Param::typed("LENGTH_MEASURE", Param::Real(accuracy)),
+            r(mm),
+            text("distance_accuracy_value"),
+            none(),
+        ],
+    ))?;
+    let context = w.add_distinct(Instance::complex(vec![
+        Record::new("GEOMETRIC_REPRESENTATION_CONTEXT", vec![Param::Int(3)]),
+        Record::new("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT", vec![refs(&[within])]),
+        Record::new("GLOBAL_UNIT_ASSIGNED_CONTEXT", vec![refs(&[mm, rad, sr])]),
+        Record::new("REPRESENTATION_CONTEXT", vec![none(), none()]),
+    ]))?;
+    let kind = if solid {
+        "ADVANCED_BREP_SHAPE_REPRESENTATION"
+    } else {
+        "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+    };
+    let rep = w.add_distinct(Instance::simple(
+        kind,
+        vec![none(), refs(&[item]), r(context)],
+    ))?;
+    w.add_distinct(Instance::simple(
+        "SHAPE_DEFINITION_REPRESENTATION",
+        vec![r(shape), r(rep)],
+    ))?;
+    Ok(())
+}

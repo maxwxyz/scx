@@ -18,6 +18,7 @@ use scx_step::write::Provenance;
 use crate::error::QifError;
 use crate::time::is_date_time;
 use crate::uuid::Uuid;
+pub(crate) use document::PERSISTENT_ID;
 use model::{Ids, Model};
 
 /// Who and what made the document, and when (`Header` and `Version`). An empty text is left

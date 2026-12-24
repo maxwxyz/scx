@@ -73,6 +73,15 @@ impl Units {
         Ok(out)
     }
 
+    /// The factor for a length of the geometry that names the unit `name`, or none; `None`
+    /// where the document does not state it.
+    pub fn length(&self, name: Option<&str>) -> Option<f64> {
+        match name {
+            Some(name) => self.lengths.named.get(name).copied(),
+            None => self.lengths.primary.or(self.assumed.map(|a| a.len)),
+        }
+    }
+
     /// The factor for a PMI value of `quantity` that names the unit `name`, or none; `None`
     /// where the document does not state it.
     pub fn pmi(&self, quantity: Quantity, name: Option<&str>) -> Option<f64> {

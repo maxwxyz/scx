@@ -16,7 +16,7 @@ use crate::{NAMESPACE, VERSION};
 type R = Result<(), WriteError>;
 
 /// The name of the attribute that holds an entity's persistent identifier.
-pub(super) const PERSISTENT_ID: &str = "PersistentId";
+pub(crate) const PERSISTENT_ID: &str = "PersistentId";
 
 /// What a document says.
 pub(super) struct Document<'a> {
