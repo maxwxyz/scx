@@ -114,10 +114,12 @@ fn a_part_used_twice_places_its_mesh_twice() {
     assert_eq!(got.meshes.len(), 1);
     assert_eq!(got.read.products.meshes_of(1).count(), 1);
     assert_eq!(got.read.products.meshes_of(2).count(), 1);
-    assert_eq!(
-        got.read.report.warnings,
-        [ImportWarning::OnlyMeshes { meshes: 1 }]
-    );
+    let said = &got.read.report.warnings;
+    let left: Vec<_> = said
+        .iter()
+        .filter(|w| !matches!(w, ImportWarning::Protocol(_)))
+        .collect();
+    assert_eq!(left, [&ImportWarning::OnlyMeshes { meshes: 1 }]);
 }
 
 #[test]

@@ -118,8 +118,8 @@ fn a_fan_of_six_points_is_four_triangles_facing_one_way() {
         let n = turn(&m, t);
         assert!(n.x == 0.0 && n.y == 0.0 && n.z > 0.0, "triangle {t}: {n:?}");
     }
-    // The polygon's area, by its corners.
-    near(area(&m), 5.0, 1e-12);
+    // The polygon's area by its corners' cross products: (0 + 2 + 3 + 2 + 2 + 0) / 2.
+    near(area(&m), 4.5, 1e-12);
 }
 
 #[test]
@@ -269,10 +269,11 @@ fn an_item_that_does_not_read_leaves_the_others() {
     );
 }
 
-/// A strip of `n` indices over four points.
+/// A strip of `n` indices over four points, spaced: a file has at least four bytes for each of
+/// its parameters, or it is refused before anything is read of it.
 fn run(n: usize) -> String {
     let at: Vec<&str> = (0..n).map(|i| ["1", "2", "3", "4"][i % 4]).collect();
-    format!("({})", at.join(","))
+    format!("({})", at.join("  ,"))
 }
 
 const SQUARE: &str = "#30=COORDINATES_LIST('',4,((0.,0.,0.),(1.,0.,0.),(1.,1.,0.),(0.,1.,0.)));";
@@ -341,7 +342,7 @@ fn one_face_may_have_as_many_triangles_as_the_file() {
 #[test]
 fn the_points_of_all_lists_together_have_a_limit() {
     // Two lists of 500,001 points: the second passes the limit, and is not read.
-    let points = vec!["(0.,0.,1.)"; 500_001].join(",");
+    let points = vec!["( 0. , 0. , 1. )"; 500_001].join(" , ");
     let mut data = String::new();
     for k in 0..2 {
         data += &format!(

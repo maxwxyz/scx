@@ -79,20 +79,6 @@ enum Facets<'a> {
 }
 
 impl Facets<'_> {
-    /// How many triangles the lists give.
-    fn count(&self) -> usize {
-        let run = |list: &[Param]| {
-            list.iter()
-                .filter_map(Param::as_list)
-                .map(|run| run.len().saturating_sub(2))
-                .sum::<usize>()
-        };
-        match self {
-            Self::Triangles(list) => list.len(),
-            Self::Strips { strips, fans } => run(strips).saturating_add(run(fans)),
-        }
-    }
-
     /// Calls `f` with the couples (0-based, below `couples`) of each triangle, in order.
     fn each(
         &self,
@@ -240,14 +226,16 @@ impl<'a> Written<'a> {
     /// Checks every index, and counts the triangles.
     fn check(&self, id: u64, e: &Instance) -> Result<Checked> {
         let bad = |what| TessellatedError::Malformed { entity: id, what };
-        let triangles = self.facets.count();
-        if triangles == 0 {
-            return Err(bad(Malformed::TriangleCount));
-        }
         if !(0..self.points.len()).all(|i| self.point(i).is_some()) {
             return Err(bad(Malformed::Index));
         }
-        self.facets.each(self.couples, |_| {}).map_err(bad)?;
+        let mut triangles = 0_usize;
+        self.facets
+            .each(self.couples, |_| triangles += 1)
+            .map_err(bad)?;
+        if triangles == 0 {
+            return Err(bad(Malformed::TriangleCount));
+        }
         Ok(Checked {
             name: name_of(e).into(),
             list: self.list,
