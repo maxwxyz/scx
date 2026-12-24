@@ -5,12 +5,16 @@
 use std::f64::consts::PI;
 
 use scx_num::error::ErrorKind;
+use scx_p21::units::Units;
 use scx_qif::read::{
     Malformed, Measurement, Quantity, ReadError, Reference, Results, Skipped, Status, Unreadable,
-    results,
 };
 
 use crate::model::{kept, uuid};
+
+fn results(bytes: &[u8]) -> Result<Results, ReadError> {
+    scx_qif::read::results(bytes, None)
+}
 
 const OWN: &str = "11111111-2222-4333-8444-555555555555";
 const PLAN: &str = "aaaaaaaa-BBBB-4ccc-8ddd-eeeeeeeeeeee";
@@ -453,6 +457,15 @@ fn a_value_without_a_unit_is_not_guessed() {
             why: Unreadable::Unit
         }]
     );
+    // The caller may know. What the document states wins.
+    let inches_and_turns = Units {
+        len: 25.4,
+        ang: 2.0 * PI,
+    };
+    let bytes = text(angles, STANDARD, &characteristics(), &all(&list));
+    let r = scx_qif::read::results(bytes.as_bytes(), Some(inches_and_turns)).unwrap();
+    let values: Vec<_> = one(&r).iter().map(|m| m.value).collect();
+    assert_eq!(values, [Some(8.0 * 25.4), Some(1.0), None]);
 }
 
 #[test]
@@ -545,7 +558,7 @@ fn damaged_documents_are_refused_or_read_and_never_panic() {
     for n in 0..end {
         assert!(results(&bytes[..n]).is_err(), "{n}");
     }
-    let mut rng = scx_num::rng::Rng::new(0x5149_4600);
+    let mut rng = scx_num::hash::Rng::new(0x5149_4600);
     let mut readable = 0;
     for _ in 0..4000 {
         let mut b = bytes.to_vec();
@@ -553,7 +566,12 @@ fn damaged_documents_are_refused_or_read_and_never_panic() {
             let at = (rng.next_u64() % b.len() as u64) as usize;
             match rng.next_u64() % 4 {
                 0 => b[at] = (rng.next_u64() % 256) as u8,
-                1 => b[at] = b"0123456789"[(rng.next_u64() % 10) as usize],
+                1 => {
+                    // Another digit for the next one: a number or a reference that is wrong.
+                    if let Some(k) = (at..b.len()).find(|k| b[*k].is_ascii_digit()) {
+                        b[k] = b"0123456789"[(rng.next_u64() % 10) as usize];
+                    }
+                }
                 2 => {
                     b.remove(at);
                 }
@@ -584,4 +602,85 @@ fn a_document_beyond_a_limit_is_refused() {
     );
     let e = results(deep.as_bytes()).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Exhausted);
+}
+
+/// Results on a plan this crate wrote: the document and number a measurement refers to are
+/// those the writer gave for the requirement.
+#[test]
+fn results_lead_back_to_a_requirement_this_crate_wrote() {
+    use scx_pmi_model::dimension::{Dimension, Measured, Size};
+    use scx_pmi_model::part::{Pmi, Record};
+    use scx_qif::{Body, Header, Mark, Part, Requirements, write};
+    use scx_step::pmi::{Item, On};
+    use scx_surface::Surface;
+
+    use crate::bodies;
+
+    let body = bodies::plate();
+    let hole = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 4.0))
+        .unwrap()
+        .id();
+    let requirements = Requirements {
+        pmi: Pmi {
+            dimensions: vec![Dimension {
+                measured: Measured::Size {
+                    size: Size::Diameter,
+                    items: vec![On {
+                        body: 0,
+                        item: Item::Face(hole),
+                    }],
+                },
+                value: 8.0,
+                limits: None,
+                qualifier: None,
+                datum: None,
+            }],
+            ..Pmi::default()
+        },
+        marks: vec![Mark {
+            record: Record::Dimension(0),
+            designator: "12".to_owned(),
+            uuid: Some(uuid(1)),
+        }],
+    };
+    let plan = scx_qif::Uuid::new(PLAN).unwrap();
+    let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(requirements);
+    let w = bodies::run(|cx| write(&plan, &Header::default(), &part, cx)).unwrap();
+    let (record, number) = w.requirements[0];
+    assert_eq!(record, Record::Dimension(0));
+
+    let before = format!(
+        "<ExternalQIFReferences n=\"1\"><ExternalQIFDocument id=\"7\"><QPId>{PLAN}</QPId>\
+         </ExternalQIFDocument></ExternalQIFReferences>{STANDARD}"
+    );
+    let nominal = "<CharacteristicNominalId>51</CharacteristicNominalId>";
+    let there = format!("<CharacteristicNominalId xId=\"{number}\">7</CharacteristicNominalId>");
+    let ours = characteristics();
+    assert!(ours.contains(nominal));
+    let r = read(
+        "results_of_plan",
+        text(
+            MM,
+            &before,
+            &ours.replace(nominal, &there),
+            &all(&[measured(
+                "Diameter",
+                201,
+                "PASS",
+                &item(101),
+                "<Value>8.01</Value>",
+            )]),
+        ),
+    );
+    let answered = one(&r)[0].requirement.nominal.as_ref().unwrap();
+    assert_eq!(answered.document.as_ref(), Some(&plan));
+    let found = w.requirements.iter().find(|q| q.1 == answered.id).unwrap();
+    assert_eq!(found.0, Record::Dimension(0));
+    // The plan itself holds the requirement and no result.
+    let (text, _) = w.into_parts();
+    let own = results(text.as_bytes()).unwrap();
+    assert_eq!(own.document, plan);
+    assert!(own.sets.is_empty());
 }

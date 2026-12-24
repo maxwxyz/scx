@@ -45,8 +45,13 @@ impl<'a> Tree<'a> {
     ///
     /// [`ReadError::NotQif`] for another root, [`ReadError::Version`] for a version other than
     /// 3, and what the XML is refused for.
-    pub fn read(
+    pub fn read(text: &'a str, keep: impl FnMut(&str, &str) -> bool) -> Result<Self, ReadError> {
+        Self::within(text, MAX_ELEMENTS, keep)
+    }
+
+    fn within(
         text: &'a str,
+        most: usize,
         mut keep: impl FnMut(&str, &str) -> bool,
     ) -> Result<Self, ReadError> {
         let mut reader = Reader::with_limits(text, Limits::default());
@@ -72,7 +77,7 @@ impl<'a> Tree<'a> {
                         }
                         Some(_) => {}
                     }
-                    if nodes.len() >= MAX_ELEMENTS {
+                    if nodes.len() >= most {
                         return Err(ReadError::TooManyElements);
                     }
                     let index = nodes.len();
@@ -226,4 +231,45 @@ pub(crate) fn number(text: &str) -> Option<f64> {
         return None;
     }
     text.parse().ok().filter(|x: &f64| x.is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const TEXT: &str = r#"<QIFDocument xmlns="http://qifstandards.org/xsd/qif3"
+        versionQIF="3.0.0"><Results>a<b id="1"/>c<x:b xmlns:x="urn:x"><b/></x:b></Results><Plan><b/></Plan></QIFDocument>"#;
+
+    /// Kept elements are counted, and no more are kept than allowed; what is passed over or of
+    /// another namespace is not.
+    #[test]
+    fn elements_are_kept_up_to_the_limit() {
+        let keep = |_: &str, name: &str| name != "Plan";
+        let tree = Tree::within(TEXT, 3, keep).unwrap();
+        let results = tree.root().child("Results").unwrap();
+        assert_eq!(results.children().count(), 1);
+        assert_eq!(results.text(), "ac");
+        assert!(tree.root().child("Plan").is_none());
+        assert_eq!(
+            Tree::within(TEXT, 2, keep).map(|_| ()),
+            Err(ReadError::TooManyElements)
+        );
+    }
+
+    #[test]
+    fn numbers_and_ids_are_only_what_the_schemas_allow() {
+        assert_eq!(number("-1.5e3"), Some(-1500.0));
+        assert_eq!(number("+.5"), Some(0.5));
+        for bad in [
+            "", "NaN", "INF", "inf", "infinity", "1,5", "1e999", "0x1", "1 2",
+        ] {
+            assert_eq!(number(bad), None, "{bad}");
+        }
+        assert_eq!(id("4294967295"), Some(u32::MAX));
+        for bad in ["", "0", "01", "+1", "-1", "4294967296", "1.0"] {
+            assert_eq!(id(bad), None, "{bad}");
+        }
+    }
 }

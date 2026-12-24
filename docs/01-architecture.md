@@ -149,7 +149,7 @@ These are not core. The feature families among them (07 §10, research 89) depen
 | `scx-cadir` | the CADIR neutral model read into bodies | brep, stitch |
 | `scx-import-sc` | opens designs saved by solidcore: decodes their records and heals on load, as the pin's reader does. `scx-record` reads only its own exact form | stitch, record |
 | `scx-xml` | XML 1.0 with namespaces as a bounded stream of events, and its writer, for formats written in XML (QIF, 3MF); a document type is refused | std |
-| `scx-qif` | QIF 3.0 (ISO 23952) documents: a part's model and its PMI as features, datums and characteristics, with the caller's persistent identifiers, on scx-step's geometry mapping and division into solids | brep, step, xml, pmi-model |
+| `scx-qif` | QIF 3.0 (ISO 23952) documents: a part's model and its PMI as features, datums and characteristics, with the caller's persistent identifiers, and measured results read with the requirement each answers, on scx-step's geometry mapping and division into solids | brep, step, xml, pmi-model |
 | `scx-testkit` | fixtures built in code, property generators, oracles, determinism harnesses, `assert_kept`; a dev-dependency only | brep, bodyq, check, record |
 | `scx-difftest` | differential tests against the pinned solidcore, and a converter between pin records and `Brep`. The only crate that links the pin; never published | everything ported |
 

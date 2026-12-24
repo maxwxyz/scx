@@ -25,6 +25,7 @@ pub enum Quantity {
 pub(crate) struct Units {
     lengths: Table,
     angles: Table,
+    assumed: Option<scx_p21::units::Units>,
 }
 
 #[derive(Debug, Default)]
@@ -35,9 +36,15 @@ struct Table {
 }
 
 impl Units {
-    /// Those `document` states.
-    pub fn read(document: At<'_, '_>) -> Result<Self, ReadError> {
-        let mut out = Self::default();
+    /// Those `document` states, and `assumed` where it states no primary one.
+    pub fn read(
+        document: At<'_, '_>,
+        assumed: Option<scx_p21::units::Units>,
+    ) -> Result<Self, ReadError> {
+        let mut out = Self {
+            assumed,
+            ..Self::default()
+        };
         let Some(units) = document.child("FileUnits") else {
             return Ok(out);
         };
@@ -69,13 +76,13 @@ impl Units {
     /// The factor for a PMI value of `quantity` that names the unit `name`, or none; `None`
     /// where the document does not state it.
     pub fn pmi(&self, quantity: Quantity, name: Option<&str>) -> Option<f64> {
-        let table = match quantity {
-            Quantity::Length => &self.lengths,
-            Quantity::Angle => &self.angles,
+        let (table, assumed) = match quantity {
+            Quantity::Length => (&self.lengths, self.assumed.map(|a| a.len)),
+            Quantity::Angle => (&self.angles, self.assumed.map(|a| a.ang)),
         };
         match name {
             Some(name) => table.named.get(name).copied(),
-            None => table.pmi.or(table.primary),
+            None => table.pmi.or(table.primary).or(assumed),
         }
     }
 }

@@ -156,7 +156,8 @@ const ANGLES: [&str; 5] = [
     "UserDefinedAngular",
 ];
 
-/// The characteristics whose measured value is a length.
+/// The characteristics whose measured value is a length. The schema types the values of
+/// `ConicalTaper` and `FlatTaper` so too, but a taper is a ratio: they are not read.
 const LENGTHS: [&str; 38] = [
     "Angularity",
     "Chord",
@@ -203,6 +204,10 @@ const PASSED_OVER: [&str; 2] = ["MeasuredFeatures", "MeasuredPointSets"];
 
 /// The results in a QIF document.
 ///
+/// `assume_units` are for the values of a document that states no primary unit, which the
+/// schemas allow without saying what then holds: with `None` such a value is
+/// [`Unreadable::Unit`]. The document's own units always win.
+///
 /// A document without results has no sets. A measurement that cannot be read is named in
 /// [`Results::skipped`] and the rest is read.
 ///
@@ -210,7 +215,10 @@ const PASSED_OVER: [&str; 2] = ["MeasuredFeatures", "MeasuredPointSets"];
 ///
 /// [`ReadError`] for bytes that are no QIF 3 document, one beyond a limit, or one whose
 /// numbers, identifiers or units are wrong, so that no reference in it could be trusted.
-pub fn results(bytes: &[u8]) -> Result<Results, ReadError> {
+pub fn results(
+    bytes: &[u8],
+    assume_units: Option<scx_p21::units::Units>,
+) -> Result<Results, ReadError> {
     let text = scx_xml::decode(bytes)?;
     let mut parts: Vec<(usize, String)> = Vec::new();
     let mut set = 0;
@@ -240,7 +248,7 @@ pub fn results(bytes: &[u8]) -> Result<Results, ReadError> {
         skipped: Vec::new(),
     };
     let reader = Reader {
-        units: Units::read(root)?,
+        units: Units::read(root, assume_units)?,
         by_id: tree.by_id()?,
         others: others(root)?,
     };
