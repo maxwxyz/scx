@@ -41,5 +41,5 @@ On `82c7249f`:
 
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
 - `validation_assembly`: 16 passed, 0 failed. Among them the issue's cases: four blocks give 4 children and (160, 10, 10); with the fourth turned (155, 10, 10); a count of 5 differs, stated 5 and found 4; a placement moved by 1 mm shows as 0.25 mm and 1 mm.
-- LINT
+- `cargo xtask lint`: passed.
 - Whole tests of `scx-step`: running.
