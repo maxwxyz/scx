@@ -199,9 +199,12 @@ fn an_edge_with_an_unused_last_control_point_builds() {
 #[test]
 fn an_edge_with_two_unused_control_points_is_refused() {
     let e = built(&block(2)).expect_err("degree + 3");
+    let BuildError::Malformed(e) = e else {
+        panic!("{e}")
+    };
+    let e = e.one_line().to_string();
     assert!(
-        e.to_string()
-            .contains("knot multiplicities from 1 to the degree + 1"),
+        e.contains("knot multiplicities from 1 to the degree + 1"),
         "{e}"
     );
 }
