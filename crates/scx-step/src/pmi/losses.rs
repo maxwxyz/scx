@@ -117,7 +117,9 @@ pub struct Partial {
 
 impl Read {
     /// Every loss with its entity: those of the records read, then those of the entities skipped.
-    /// A file's projected zones, say, are all here, whether their tolerances were read or not.
+    /// A file's projected zones, say, are all here, whether their tolerances were read or not. One
+    /// that two tolerances share is here for each, and [`Loss::More`] stands for what is past the
+    /// reader's bounds, so this is no count of the file's entities.
     pub fn losses(&self) -> impl Iterator<Item = (u64, &Loss)> {
         let partial = self.partial.iter().map(|p| (p.entity, &p.lost));
         let skipped = self
