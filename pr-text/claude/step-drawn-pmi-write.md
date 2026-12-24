@@ -1,6 +1,6 @@
 scx-step: write drawn PMI: planes, callouts, placeholders and saved views
 
-Closes #426
+Part of #426 (the last of three)
 
 Base: `claude/step-saved-views` (stacked on it). The branch also contains `claude/step-export-edition` (#422), which lands first.
 
