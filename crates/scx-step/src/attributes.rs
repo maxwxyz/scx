@@ -9,18 +9,20 @@
 //!   `PROPERTY_DEFINITION` of the element it is on (section 5.1); a
 //!   `PROPERTY_DEFINITION_REPRESENTATION` gives the value;
 //! - a `PROPERTY_DEFINITION` alone, which older files use. Nothing marks it as an attribute, so
-//!   it is one only where it is named, on a part, and says one text.
+//!   it is one only where it is named, on a part, and says one text, and where its name is not one
+//!   that another reader looks for (a validation property's, a note's, a material's).
 //!
 //! The value is a text, an integer, a real, yes or no, or a measure with its unit ([`Value`]); a
 //! length and an angle are converted as the geometry is. Attributes come in groups by a
 //! `decomposition` between the definitions or between the properties (section 5.2).
 //!
-//! Nothing here fails, and nothing is dropped unsaid: each association is an [`Attribute`], or it
-//! is in [`Read::left_out`] with its [`Reason`]. Some of those are no user attributes, though
-//! written like them, and have a place of their own: a validation property
+//! Nothing here fails. Each `GENERAL_PROPERTY_ASSOCIATION` is an [`Attribute`], or it is in
+//! [`Read::left_out`] with its [`Reason`], and so is a property alone that is an attribute by the
+//! rule above. Any other property alone is not reported: most are no attributes (a shape's, a
+//! validation figure's), and nothing in the file tells which are. Some of what is listed is no user
+//! attribute, though written like one, and has a place of its own: a validation property
 //! ([`crate::validation`], [`crate::pmi`]), a material ([`crate::material`]), the text of a PMI
-//! note (section 6.4.1). [`Reason::is_loss`] tells them from an attribute the caller does not
-//! get.
+//! note (section 6.4.1). [`Reason::is_loss`] tells those from an attribute the caller does not get.
 //!
 //! A part gives at most [`Limits::attributes`], each of at most [`Limits::text_bytes`]; what is
 //! past them is listed too. Over the file, a value or an item that attributes share is read at
@@ -32,6 +34,8 @@ use std::sync::Arc;
 
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
+
+use crate::material;
 
 mod target;
 mod value;
@@ -143,7 +147,7 @@ pub enum Reason {
     Note,
     /// It is a validation property.
     Validation,
-    /// It is a part's material.
+    /// It is a material, which [`crate::material::read`] gives.
     Material,
 }
 
@@ -188,7 +192,8 @@ impl fmt::Display for Reason {
 pub struct Read {
     /// The attributes, in the order of their entities.
     pub attributes: Vec<Attribute>,
-    /// What is not among them, in the same order.
+    /// The associations, and the properties alone that are attributes, that are not or not wholly
+    /// among them, in the same order.
     pub left_out: Vec<LeftOut>,
 }
 
@@ -205,6 +210,9 @@ pub fn read(ex: &Exchange, limits: &Limits) -> Read {
         links: &links,
         taken: BTreeMap::new(),
         looks: ex.len(),
+        materials: BTreeMap::new(),
+        counts: BTreeMap::new(),
+        trimmed: BTreeMap::new(),
         out: Read::default(),
     };
     for (id, e) in all.iter() {
@@ -266,11 +274,6 @@ fn text(p: &[Param], at: usize) -> &str {
     p.get(at).and_then(Param::as_str).unwrap_or("")
 }
 
-/// Whether `s` says nothing. A long text is not looked through: many attributes may share it.
-fn blank(s: &str) -> bool {
-    s.len() <= MAX_KNOWN_NAME && s.trim().is_empty()
-}
-
 /// The attributes (name, description, definition) of property `e`: a `PROPERTY_DEFINITION`, or
 /// its subtype for a part's shape.
 fn property(e: &Instance) -> Option<&[Param]> {
@@ -278,29 +281,28 @@ fn property(e: &Instance) -> Option<&[Param]> {
         .or_else(|| e.record("PRODUCT_DEFINITION_SHAPE"))
 }
 
-/// Where else a property named `name` is read, if it is; one of a material only where
-/// [`crate::material::read`] does, on a part or its geometry: that of one occurrence is an
-/// attribute here as well.
-fn elsewhere(name: &str, on: Option<&On>) -> Option<Reason> {
+/// Where else a property named `name` ([`Reader::trimmed`]) is read, if it is and whatever it is
+/// on: a material is not ([`Reader::is_material`]).
+fn elsewhere(name: &str) -> Option<Reason> {
     // A longer name is none of these: many attributes may share one long name.
     if name.len() > MAX_KNOWN_NAME {
         return None;
     }
-    let name = name.trim().to_ascii_lowercase();
+    let name = name.to_ascii_lowercase();
     if name == "semantic text" {
         Some(Reason::Note)
     } else if name.ends_with("validation property") {
         Some(Reason::Validation)
-    } else if name == "material property" && matches!(on, Some(On::Part(_) | On::Shape { .. })) {
-        Some(Reason::Material)
     } else {
         None
     }
 }
 
-/// Whether a part's property named `name` is taken for something other than an attribute.
+/// Whether a part's property named `name` is taken for something other than an attribute, whatever
+/// its value.
 pub(crate) fn is_reserved(name: &str) -> bool {
-    elsewhere(name, Some(&On::Part(0))).is_some()
+    let name = name.trim();
+    elsewhere(name).is_some() || name.eq_ignore_ascii_case(material::NAME)
 }
 
 /// An attribute on its way to its values.
@@ -327,10 +329,26 @@ struct Reader<'a> {
     /// The representations and items that may still be read. Attributes with a value each of
     /// their own need fewer than the file has entities.
     looks: usize,
+    /// Whether [`crate::material::read`] takes the item, for each asked about.
+    materials: BTreeMap<u64, bool>,
+    /// How many values each property's representations give, from each one on ([`Self::values`]).
+    counts: BTreeMap<u64, Vec<usize>>,
+    /// Each name longer than [`MAX_KNOWN_NAME`] that was asked for, by the entity that gives it
+    /// ([`Self::trimmed`]).
+    trimmed: BTreeMap<u64, &'a str>,
     out: Read,
 }
 
 impl<'a> Reader<'a> {
+    /// The name `s` that entity `#of` gives, without the spaces around it (empty: none). A long
+    /// one is looked through once: many attributes may share it.
+    fn trimmed(&mut self, of: u64, s: &'a str) -> &'a str {
+        if s.len() <= MAX_KNOWN_NAME {
+            return s.trim();
+        }
+        self.trimmed.entry(of).or_insert_with(|| s.trim())
+    }
+
     /// The attribute association `#id` states, whose parameters are `p`: (name, description,
     /// general property, property).
     fn association(&mut self, id: u64, p: &'a [Param]) {
@@ -341,11 +359,13 @@ impl<'a> Reader<'a> {
         let of = reference(p, 3);
         let property = of.and_then(|of| Some((of, property(ex.get(of)?)?)));
         let own = property.map(|(of, p)| (of, text(p, 0)));
-        let name = [general, own]
+        // Each with its name, as given and without the spaces around it.
+        let names = [general, own].map(|n| n.map(|(of, s)| (of, s, self.trimmed(of, s))));
+        let name = names
             .into_iter()
             .flatten()
-            .find(|(_, name)| !blank(name))
-            .unwrap_or((id, ""));
+            .find(|(_, _, trimmed)| !trimmed.is_empty())
+            .map_or((id, ""), |(of, name, _)| (of, name));
         let Some((property, p)) = property else {
             let entity = of.unwrap_or(id);
             self.leave(id, name, None, 1, Reason::Dangling { entity });
@@ -362,26 +382,30 @@ impl<'a> Reader<'a> {
             Some(of) => self.targets.on(of),
             None => Err(Reason::NotOnAPart { entity: property }),
         };
-        let place = [general, own]
+        let place = names
             .into_iter()
             .flatten()
-            .find_map(|(_, name)| elsewhere(name, on.as_ref().ok()));
-        let unnamed_note = blank(name.1) && of.is_some_and(|of| self.targets.is_note(of));
+            .find_map(|(_, _, trimmed)| elsewhere(trimmed));
+        let material = on.as_ref().is_ok_and(|on| self.is_material(property, on));
+        let unnamed_note = name.1.is_empty() && of.is_some_and(|of| self.targets.is_note(of));
         let heads = &self.links.heads;
+        let values = self.values(&found, 0).max(1);
         let group = self.representations(&found).is_empty()
             && (heads.contains(&property) || found.general.is_some_and(|g| heads.contains(&g)));
         let none = place
+            .or_else(|| material.then_some(Reason::Material))
             .or_else(|| unnamed_note.then_some(Reason::Note))
             .or_else(|| group.then_some(Reason::Group));
         match (none, on) {
-            (Some(reason), on) => self.leave(id, name, on.ok(), 1, reason),
-            (None, Err(reason)) => self.leave(id, name, None, 1, reason),
+            (Some(reason), on) => self.leave(id, name, on.ok(), values, reason),
+            (None, Err(reason)) => self.leave(id, name, None, values, reason),
             (None, Ok(on)) => self.take(&found, &on),
         }
     }
 
     /// The attribute property `#id` states alone, whose parameters are `p`: a named one on a
-    /// part with one text, that nothing else here reads.
+    /// part with one text, whose name no other reader looks for. What is not one is not listed:
+    /// nothing says that it was meant as an attribute.
     fn alone(&mut self, id: u64, p: &'a [Param]) {
         let name = text(p, 0);
         let found = Found {
@@ -409,13 +433,14 @@ impl<'a> Reader<'a> {
         else {
             return;
         };
-        if blank(name) {
+        let trimmed = self.trimmed(id, name);
+        if trimmed.is_empty() {
             return;
         }
         let Some(Ok(on @ On::Part(part))) = reference(p, 2).map(|of| self.targets.on(of)) else {
             return;
         };
-        if elsewhere(name, Some(&on)).is_some() {
+        if elsewhere(trimmed).is_some() || self.is_material(id, &on) {
             return;
         }
         // The part number a writer gives a second time, to say it was given
@@ -430,13 +455,93 @@ impl<'a> Reader<'a> {
         self.take(&found, &on);
     }
 
+    /// Whether [`crate::material::read`] gives every value of property `#property`, which is on
+    /// `on`: a `material property` of a part, or of the items an aspect represents, whose values
+    /// are names and densities. Any other would be lost there. That of one occurrence, which
+    /// [`crate::material::occurrences`] gives, is an attribute here as well.
+    fn is_material(&mut self, property: u64, on: &On) -> bool {
+        let ex = self.ex;
+        let named = ex
+            .get(property)
+            .and_then(|e| e.record("PROPERTY_DEFINITION"))
+            .map(|p| self.trimmed(property, text(p, 0)))
+            .is_some_and(|name| name.eq_ignore_ascii_case(material::NAME));
+        let read_there = named
+            && match on {
+                On::Part(_) => true,
+                On::Shape { aspect, .. } => self.targets.is_represented(*aspect),
+                On::Occurrence(_) | On::Pmi { .. } => false,
+            };
+        let links = self.links;
+        let reps = links.values.get(&property).filter(|_| read_there);
+        let mut any = false;
+        for &rep in reps.into_iter().flatten() {
+            let items = ex
+                .get(rep)
+                .and_then(representation_params)
+                .and_then(|p| p.get(1)?.as_list());
+            let (Some(left), Some(items)) = (self.looks.checked_sub(1), items) else {
+                return false;
+            };
+            self.looks = left;
+            for item in items {
+                // Out of looks, it is an attribute that is listed as such.
+                let (Some(left), Some(item)) = (self.looks.checked_sub(1), item.as_ref_id()) else {
+                    return false;
+                };
+                self.looks = left;
+                let given = self
+                    .materials
+                    .entry(item)
+                    .or_insert_with(|| material::is_given(ex, item));
+                if !*given {
+                    return false;
+                }
+                any = true;
+            }
+        }
+        any
+    }
+
     /// The representations of the values of `found`: its property's or, for an attribute whose
     /// value is the same wherever it is, its general property's.
     fn representations(&self, found: &Found<'_>) -> &'a [u64] {
-        let of = |id| self.links.values.get(&id).map(Vec::as_slice);
-        of(found.property)
-            .or_else(|| of(found.general?))
-            .unwrap_or(&[])
+        self.source(found).map_or(&[], |(_, reps)| reps)
+    }
+
+    /// The property that gives the values of `found`, with its representations.
+    fn source(&self, found: &Found<'_>) -> Option<(u64, &'a [u64])> {
+        let links = self.links;
+        let of = |id| Some((id, links.values.get(&id)?.as_slice()));
+        of(found.property).or_else(|| of(found.general?))
+    }
+
+    /// How many values the representations of `found` give from the one at `from` on, a
+    /// representation that does not read as one. Counted once for each property, whichever
+    /// attributes share it.
+    fn values(&mut self, found: &Found<'_>, from: usize) -> usize {
+        let Some((of, reps)) = self.source(found) else {
+            return 0;
+        };
+        let ex = self.ex;
+        let counts = self.counts.entry(of).or_insert_with(|| {
+            let mut sum = 0_usize;
+            let mut counts: Vec<usize> = reps
+                .iter()
+                .rev()
+                .map(|&rep| {
+                    let items = ex
+                        .get(rep)
+                        .and_then(representation_params)
+                        .and_then(|p| p.get(1)?.as_list());
+                    sum = sum.saturating_add(items.map_or(1, <[Param]>::len));
+                    sum
+                })
+                .collect();
+            counts.reverse();
+            counts
+        });
+        counts.get(from).copied().unwrap_or(0)
     }
 
     /// Lists `values` values of the attribute `entity` as left out.
@@ -465,13 +570,17 @@ impl<'a> Reader<'a> {
         };
         let (name, group) = match self.names(found) {
             Ok(names) => names,
-            Err(reason) => return leave(self, 1, reason),
+            Err(reason) => {
+                let values = self.values(found, 0).max(1);
+                return leave(self, values, reason);
+            }
         };
         let mut listed = 0;
         let reps = self.representations(found);
         for (at, &rep) in reps.iter().enumerate() {
             if self.looks == 0 {
-                return leave(self, reps.len() - at, Reason::Shared);
+                let values = self.values(found, at).max(1);
+                return leave(self, values, Reason::Shared);
             }
             self.looks -= 1;
             let Some(e) = ex.get(rep) else {
@@ -495,7 +604,8 @@ impl<'a> Reader<'a> {
                     None
                 };
                 if let Some(reason) = full {
-                    return leave(self, items.len() - k + reps.len() - at - 1, reason);
+                    let values = (items.len() - k).saturating_add(self.values(found, at + 1));
+                    return leave(self, values, reason);
                 }
                 self.looks -= 1;
                 listed += 1;
@@ -536,7 +646,7 @@ impl<'a> Reader<'a> {
         name: &str,
     ) -> Result<Option<Arc<str>>, Reason> {
         let own = self.ex.get(id).filter(|_| several).map_or("", item_name);
-        if blank(own) || own == name {
+        if self.trimmed(id, own).is_empty() || own == name {
             return Ok(None);
         }
         let own = self.values.short(own)?;
@@ -558,7 +668,7 @@ impl<'a> Reader<'a> {
                 Some(p) => text(p, 1),
                 None => text(property(e)?, 0),
             };
-            (!blank(name)).then_some((id, name))
+            (!self.trimmed(id, name).is_empty()).then_some((id, name))
         });
         let group = match group {
             Some((id, name)) => {
