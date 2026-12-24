@@ -21,7 +21,7 @@
 //! alone.
 //!
 //! Only a pair whose answer is two lines over the whole height both walls share is decided:
-//! axes parallel to rounding, each wall's faces whole rectangles of its chart, and the section
+//! axes parallel to rounding, each wall's faces whole from one end of it to the other, and the section
 //! builder's own closed form giving two transversal lines and nothing else. A touch, a
 //! band (PF670), a coincident or leaning pair, a wall whose chamfer or round starts within the reach
 //! of the other's end but not at it, a line a trim cuts short, or a pair with a seam
@@ -58,12 +58,18 @@
 //! Two chamfers' edges may cross the curve at one place, each by its own corner, the corners farther
 //! apart than the resolution or not: that place is one point on the curve
 //! ([`OwnCrossings::meets_past_both`]).
+//!
+//! A wall may end at a slanted plane, its rim an ellipse (PF7777): the height it ends at is then that
+//! plane's over the place asked ([`End`]), and the heights two walls share are read at each line. Read
+//! at the rim's lowest and highest points, a slanted rim was no end at all, and at a depth of exactly the
+//! resolution it and the seams in the lens were taken for touches of the other wall. A slanted end on
+//! either wall beside a chamfer or a round on either is read as before.
 
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Vertex, VertexId};
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -135,12 +141,71 @@ struct Crossed {
     lines: [Line; 2],
     /// `a`'s wall's axis: its origin, and its direction, a unit vector.
     axis: (Point3, Vec3),
-    /// The heights both walls share, along `axis`.
-    over: [f64; 2],
-    /// How far past `over` a line's end is still at the other wall's rim: the operation's resolution
+    /// The ends of each wall, their heights along `axis`.
+    ends: [[End; 2]; 2],
+    /// How far from an end's plane a line's end is still at the wall's rim there: the operation's resolution
     /// and the rounding of copies, no record's accuracy. A record anywhere on either wall widens
     /// [`Walls::reach`], which finds what may meet; it says nothing of where this line ends.
     at_rim: f64,
+}
+
+/// Where a wall ends: a plane across its axis, square to it or slanted, by its height along the
+/// axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct End {
+    /// The height at the axis's origin.
+    level: f64,
+    /// How the height rises from there across the axis: a vector square to it, zero for a plane square to the
+    /// axis.
+    lean: Vec3,
+}
+
+impl End {
+    /// The plane through `at` of the unit normal `n`, over the axis through `o` along `z`; `None` where it
+    /// holds the axis's direction, to `slack` over the length `size`.
+    fn of(at: Point3, n: Vec3, (o, z): (Point3, Vec3), size: f64, slack: f64) -> Option<Self> {
+        let up = n.dot(z);
+        (up.abs() * size > slack).then(|| Self {
+            level: n.dot(at - o) / up,
+            lean: (z * up - n) / up,
+        })
+    }
+
+    /// The height over `p`, for heights from `o`.
+    fn at(&self, o: Point3, p: Point3) -> f64 {
+        self.level + self.lean.dot(p - o)
+    }
+
+    /// How much farther along the axis than square to the plane a point off it is: the secant of its slant.
+    fn stretch(&self) -> f64 {
+        fmath::hypot(self.lean.length(), 1.0)
+    }
+
+    /// Whether the two are one end of a wall of radius `r`, to `slack` square to them.
+    fn is(&self, other: &Self, r: f64, slack: f64) -> bool {
+        (self.level - other.level).abs() + (self.lean - other.lean).length() * r
+            <= slack * self.stretch().max(other.stretch())
+    }
+
+    /// The end as heights along the axis through `o` along `z`, for one held along the axis through `from` along
+    /// `along`, parallel to it either way.
+    fn along(&self, (from, along): (Point3, Vec3), (o, z): (Point3, Vec3)) -> Self {
+        let turn = along.dot(z);
+        Self {
+            level: (from + along * self.at(from, o) - o).dot(z),
+            lean: self.lean * turn,
+        }
+    }
+}
+
+/// The heights two walls share over `p`, along the axis from `o`.
+fn shared([[a0, a1], [b0, b1]]: &[[End; 2]; 2], o: Point3, p: Point3) -> [f64; 2] {
+    [a0.at(o, p).max(b0.at(o, p)), a1.at(o, p).min(b1.at(o, p))]
+}
+
+/// The largest [`End::stretch`] of either wall's ends: 1 where all are square to the axis.
+fn steepest(ends: &[[End; 2]; 2]) -> f64 {
+    ends.iter().flatten().map(End::stretch).fold(1.0, f64::max)
 }
 
 /// Pairs of walls, each wall by its faces: `a`'s, then `b`'s. A wall parted into many faces is
@@ -304,7 +369,7 @@ impl OwnCrossings {
             let crossed = Crossed {
                 lines,
                 axis: (frame.origin(), frame.z().as_vec()),
-                over: met.over,
+                ends: met.ends,
                 at_rim: ops.coincidence(None, None),
             };
             out.crossed.insert(i, crossed);
@@ -362,22 +427,27 @@ impl OwnCrossings {
     /// resolution, within which an end is at the other wall's rim.
     pub(crate) fn beside(&self, i: usize, ends: [Point3; 2]) -> bool {
         self.crossed.get(&i).is_some_and(|c| {
+            let (o, z) = c.axis;
+            let at_rim = c.at_rim * steepest(&c.ends);
             ends.iter().all(|&p| {
-                let h = (p - c.axis.0).dot(c.axis.1);
-                c.over[0] - c.at_rim <= h && h <= c.over[1] + c.at_rim
+                let (h, [low, high]) = ((p - o).dot(z), shared(&c.ends, o, p));
+                low - at_rim <= h && h <= high + at_rim
             })
         })
     }
 
-    /// Where the circle `c` over `ivl`, a rim of the face `f` of `side`, meets the wall of `g`
+    /// Where the circle or ellipse `c` over `ivl`, a rim of the face `f` of `side`, meets the wall of `g`
     /// of the other side: the parameters of its points on the walls' two lines
     /// ([`Self::lines`]) inside the edge.
     pub(crate) fn on_rim(
         &self,
         side: Side,
         [f, g]: [FaceId; 2],
-        (c, ivl): (&Circle, Extent1d),
+        (c, ivl): (&Curve, Extent1d),
     ) -> Option<Vec<f64>> {
+        if !matches!(c, Curve::Circle(_) | Curve::Ellipse(_)) {
+            return None;
+        }
         let lines = self.lines(side, f, g)?;
         Some(lines.iter().filter_map(|l| at_line(c, ivl, l)).collect())
     }
@@ -586,7 +656,7 @@ fn whole_ends(body: &Brep, own: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
             && matches!(
                 e.shape(),
                 EdgeShape::Curve {
-                    curve: Curve::Circle(_),
+                    curve: Curve::Circle(_) | Curve::Ellipse(_),
                     ..
                 }
             )
@@ -610,15 +680,19 @@ fn whole_ends(body: &Brep, own: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
     ends
 }
 
-/// The parameter in `ivl` at which the circle `c`, about an axis parallel to the line `l`, runs
-/// through `l`, which lies on its cylinder; `None` where that is outside `ivl`.
-fn at_line(c: &Circle, ivl: Extent1d, l: &Line) -> Option<f64> {
-    let frame = c.frame();
+/// The parameter in `ivl` at which `c`, the circle or ellipse a plane cuts a cylinder in, runs
+/// through the line `l` of that cylinder; `None` where that is outside `ivl`, or for any other curve.
+fn at_line(c: &Curve, ivl: Extent1d, l: &Line) -> Option<f64> {
+    let (frame, [rx, ry], sense) = match c {
+        Curve::Circle(c) => (c.frame(), [1.0; 2], c.sense()),
+        Curve::Ellipse(c) => (c.frame(), [c.semi_x().mm(), c.semi_y().mm()], c.sense()),
+        _ => return None,
+    };
     let (o, z, d) = (frame.origin(), frame.z().as_vec(), l.direction());
     let w = l.origin() + d * ((o - l.origin()).dot(z) / d.dot(z)) - o;
     let t = fmath::atan2(
-        w.dot(frame.y().as_vec()) * c.sense().sign(),
-        w.dot(frame.x().as_vec()),
+        w.dot(frame.y().as_vec()) * sense.sign() / ry,
+        w.dot(frame.x().as_vec()) / rx,
     );
     let t = ivl.min() + (t - ivl.min()).rem_euclid(TAU);
     (t <= ivl.max()).then_some(t)
@@ -711,18 +785,18 @@ fn leaves_level(
     low.abs() <= slack && on_rim && !returns && far > reach
 }
 
-/// The faces of `body` on the cylinder `wall`, where each is a whole rectangle of its chart
-/// (bounded by lines along the axis and by circles about it at the ends of its height) and all
-/// have one height, with that height along `wall`'s axis from its origin and the rims a chamfer
-/// or a round starts at; `None` otherwise.
-fn wall_faces<'a>(
-    body: &'a Brep,
-    wall: &Cylinder,
-    at: Point3,
-) -> Option<(Vec<Face<'a>>, [f64; 2], Vec<Past<'a>>)> {
-    let (o, z) = (wall.frame().origin(), wall.frame().z().as_vec());
+/// The faces of `body` on a cylinder's wall, its two ends, low then high along the wall's axis from its
+/// origin, and the rims a chamfer or a round starts at.
+type WallFaces<'a> = (Vec<Face<'a>>, [End; 2], Vec<Past<'a>>);
+
+/// The faces of `body` on the cylinder `wall`, where each runs whole from one end of it to the other
+/// (bounded by lines along the axis from end to end, and by the wall's rims there) and all have the same
+/// two ends; `None` otherwise.
+fn wall_faces<'a>(body: &'a Brep, wall: &Cylinder, at: Point3) -> Option<WallFaces<'a>> {
+    let axis @ (o, z) = (wall.frame().origin(), wall.frame().z().as_vec());
+    let r = wall.radius().mm();
     let mut faces = Vec::new();
-    let mut height: Option<[f64; 2]> = None;
+    let mut ends: Option<[End; 2]> = None;
     let mut beyond = Vec::new();
     for f in body.faces() {
         let Surface::Cylinder(c) = f.surface() else {
@@ -731,43 +805,61 @@ fn wall_faces<'a>(
         if !one_wall(wall, c, at) {
             continue;
         }
-        let r = rounding(wall, c, at);
-        let mut own = [f64::INFINITY, f64::NEG_INFINITY];
-        let mut rims = Vec::new();
+        let slack = rounding(wall, c, at);
+        let mut rims: Vec<End> = Vec::new();
+        let mut tips = Vec::new();
         for rim in f.uses().map(scx_brep::Use::edge) {
             let EdgeShape::Curve { curve, interval } = rim.shape() else {
                 return None;
             };
-            let ends = [interval.min(), interval.max()].map(|t| (curve.point(t) - o).dot(z));
-            own = [
-                own[0].min(ends[0].min(ends[1])),
-                own[1].max(ends[0].max(ends[1])),
-            ];
             match curve {
-                Curve::Line(_) => {}
+                Curve::Line(_) => {
+                    tips.push([interval.min(), interval.max()].map(|t| curve.point(t)));
+                }
                 Curve::Circle(k)
-                    if k.frame().z().as_vec().cross(z).length() * k.radius().mm() <= r =>
+                    if k.frame().z().as_vec().cross(z).length() * k.radius().mm() <= slack =>
                 {
-                    let level = ends[0];
-                    rims.push(level);
+                    let level = (curve.point(interval.min()) - o).dot(z);
+                    let lean = Vec3::new(0.0, 0.0, 0.0);
+                    rims.push(End { level, lean });
                     let faces = past(body, rim, f.id());
                     if !faces.is_empty() {
                         beyond.push(Past { rim, level, faces });
                     }
                 }
+                Curve::Ellipse(k) => {
+                    // a chamfer or a round from a slanted rim is read as before
+                    if !past(body, rim, f.id()).is_empty() {
+                        return None;
+                    }
+                    let (c, n) = (k.frame().origin(), k.frame().z().as_vec());
+                    rims.push(End::of(c, n, axis, size_of(&[at]), slack)?);
+                }
                 _ => return None,
             }
         }
-        let level = |h: f64| own.iter().any(|x| (x - h).abs() <= r);
-        if !rims.into_iter().all(level)
-            || height.is_some_and(|h| h.iter().zip(own).any(|(x, y)| (x - y).abs() > r))
-        {
+        let low = *rims.iter().min_by(|x, y| x.level.total_cmp(&y.level))?;
+        let high = *rims.iter().max_by(|x, y| x.level.total_cmp(&y.level))?;
+        // the ends meet nowhere on the wall, and every rim is one of them
+        let across = (high.lean - low.lean).length() * r;
+        let apart = high.level - low.level - across > slack * low.stretch().max(high.stretch());
+        let whole = rims
+            .iter()
+            .all(|x| x.is(&low, r, slack) || x.is(&high, r, slack));
+        // every line runs from the one to the other
+        let runs = tips.iter().all(|t| {
+            let on =
+                |p: Point3, x: &End| ((p - o).dot(z) - x.at(o, p)).abs() <= slack * x.stretch();
+            let [p, q] = *t;
+            (on(p, &low) && on(q, &high)) || (on(q, &low) && on(p, &high))
+        });
+        let [l, h] = *ends.get_or_insert([low, high]);
+        if !(apart && whole && runs && low.is(&l, r, slack) && high.is(&h, r, slack)) {
             return None;
         }
-        height = height.or(Some(own));
         faces.push(f);
     }
-    Some((faces, height?, beyond))
+    Some((faces, ends?, beyond))
 }
 
 /// The least accurate record of `faces` of `body`, their edges and those edges' ends.
@@ -820,10 +912,8 @@ struct Walls<'a> {
     faces: [Vec<Face<'a>>; 2],
     /// The rims of each where a chamfer or a round starts.
     past: [Vec<Past<'a>>; 2],
-    /// The heights of each along `a`'s axis from its origin, low then high.
-    heights: [[f64; 2]; 2],
-    /// The heights both share, along `a`'s axis from its origin.
-    over: [f64; 2],
+    /// The ends of each along `a`'s axis from its origin, low then high.
+    ends: [[End; 2]; 2],
     /// The largest reach any contact of the walls' faces, edges and vertices is read at.
     reach: f64,
     /// The rounding of the comparisons.
@@ -871,7 +961,7 @@ impl<'a> Walls<'a> {
             return Ok(None);
         }
         budget.charge(scan(ops))?;
-        let (Some((fa, h, pa)), Some((fb, k, mut pb))) =
+        let (Some((fa, ea, pa)), Some((fb, eb, mut pb))) =
             (wall_faces(ops.a, ca, at), wall_faces(ops.b, cb, at))
         else {
             return Ok(None);
@@ -882,19 +972,21 @@ impl<'a> Walls<'a> {
         for p in &mut pb {
             p.level = level(p.level);
         }
-        let k = k.map(level);
-        let k = [k[0].min(k[1]), k[0].max(k[1])];
-        let over = [h[0].max(k[0]), h[1].min(k[1])];
+        let mut eb = eb.map(|x| x.along((oc, zc), (o, z)));
+        eb.sort_by(|x, y| x.level.total_cmp(&y.level));
+        let ends = [ea, eb];
+        if steepest(&ends) > 1.0 && !(pa.is_empty() && pb.is_empty()) {
+            return Ok(None);
+        }
         let reach = ops.coincidence(
             worst(ops.a, fa.iter().copied()),
             worst(ops.b, fb.iter().copied()),
         );
-        Ok((over[1] - over[0] > reach).then_some(Self {
+        Ok(Some(Self {
             cylinders: walls,
             faces: [fa, fb],
             past: [pa, pb],
-            heights: [h, k],
-            over,
+            ends,
             reach,
             slack,
         }))
@@ -964,7 +1056,8 @@ impl<'a> Walls<'a> {
         let frame = self.cylinders[0].frame();
         let (o, z) = (frame.origin(), frame.z().as_vec());
         let level = |p: f64, q: f64| (p - q).abs() <= self.slack;
-        let [ha, hb] = self.heights;
+        // square to the axis where a chamfer or a round starts at either wall's rim (`of`)
+        let [ha, hb] = self.ends.map(|w| w.map(|x| x.level));
         let [pa, pb] = &self.past;
         let mut out = Beyond::default();
         let [ca, cb] = self.cylinders;
@@ -1138,7 +1231,11 @@ impl<'a> Walls<'a> {
     }
 
     /// The two lines the walls cross in, where that is their whole answer and each runs over
-    /// the whole height they share; `None` for any other.
+    /// the whole height they share there; `None` for any other, and where they share none.
+    ///
+    /// The height shared over a place is the least of two planes' heights less the greatest of two others', so between
+    /// the lines it is no less than at the lower of the two. The lens stands off the plane through its lines by less than it is
+    /// thick, and the height changes over that by no more than two ends' slants make of it.
     ///
     /// # Errors
     ///
@@ -1153,7 +1250,10 @@ impl<'a> Walls<'a> {
             self.cylinders[0].frame().origin(),
             self.cylinders[0].frame().z().as_vec(),
         );
-        let (lo, hi) = (self.over[0] + self.slack, self.over[1] - self.slack);
+        let steep = steepest(&self.ends);
+        let [ca, cb] = self.cylinders;
+        let bulge = 2.0 * (steep * steep - 1.0).max(0.0).sqrt() * thickness(ca, cb);
+        let slack = self.slack * steep;
         let mut lines = Vec::with_capacity(2);
         for f in &self.faces[0] {
             for g in &self.faces[1] {
@@ -1183,7 +1283,10 @@ impl<'a> Walls<'a> {
                         return Ok(None);
                     };
                     let tips = [c.span.min(), c.span.max()].map(|t| (l.point(t) - o).dot(z));
-                    let whole = tips[0].min(tips[1]) <= lo && tips[0].max(tips[1]) >= hi;
+                    let [lo, hi] = shared(&self.ends, o, l.origin());
+                    let whole = tips[0].min(tips[1]) <= lo + slack
+                        && tips[0].max(tips[1]) >= hi - slack
+                        && hi - lo > self.reach + bulge;
                     if c.contact != Contact::Transversal || !whole {
                         return Ok(None);
                     }
