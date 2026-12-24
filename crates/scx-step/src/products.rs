@@ -321,7 +321,8 @@ pub(crate) fn tree(
             .collect();
         reps.sort_unstable();
         reps.dedup();
-        let (from, meshes_from) = (placed.len(), reach.meshes.len());
+        let from = placed.len();
+        reach.seen.clear();
         for rep in reps {
             walk.rep(
                 rep,
@@ -341,7 +342,6 @@ pub(crate) fn tree(
             at += 1;
             keep
         });
-        tessellated::once_each(&mut reach.meshes, meshes_from);
         instances.push(Instance {
             part: node.definition,
             by: used.map(|o| Use {
@@ -376,12 +376,21 @@ struct Reach {
     warnings: Vec<ImportWarning>,
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
+    /// The mesh and mapped items of each placed in the instance being walked.
+    seen: BTreeSet<(u64, Vec<u64>)>,
 }
 
 impl Reach {
+    /// Places `mesh`, once in an instance: a shape written in several representations can list
+    /// it in each.
     fn place_mesh(&mut self, mesh: PlacedMesh) {
         let limit = tessellated::MAX_PLACED_MESHES;
+        let key = (mesh.mesh, mesh.mapped_by.clone());
+        if self.seen.contains(&key) {
+            return;
+        }
         if self.meshes.len() < limit {
+            self.seen.insert(key);
             self.meshes.push(mesh);
         } else {
             self.say(ImportWarning::MeshesLeftOut { limit });

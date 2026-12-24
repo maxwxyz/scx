@@ -1,8 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The meshes of a file placed by its product tree, beside the bodies.
 
-use std::collections::BTreeSet;
-
 use crate::products::{ProductTree, World};
 
 /// The most meshes the tree places, as many as it places bodies
@@ -38,16 +36,4 @@ impl ProductTree {
     pub fn placements_of_mesh(&self, mesh: u64) -> impl Iterator<Item = &PlacedMesh> {
         self.meshes.iter().filter(move |p| p.mesh == mesh)
     }
-}
-
-/// Leaves of the meshes placed from `from` on (one instance's) one of each: a shape written in
-/// several representations can list its mesh in each.
-pub(crate) fn once_each(meshes: &mut Vec<PlacedMesh>, from: usize) {
-    let mut seen = BTreeSet::new();
-    let mut at = 0;
-    meshes.retain(|p| {
-        let keep = at < from || seen.insert((p.mesh, p.mapped_by.clone()));
-        at += 1;
-        keep
-    });
 }

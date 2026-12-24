@@ -234,3 +234,47 @@ fn a_face_another_representation_lists_alone_is_a_mesh_too() {
     assert_eq!(tree.placements_of_mesh(20).count(), 2);
     assert_eq!(tree.placements_of_mesh(10).count(), 0);
 }
+
+/// The part `Block` alone, whose shape is `representation` (#90).
+fn block(representation: &str) -> String {
+    format!(
+        "{}#8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');#9=APPLICATION_CONTEXT('');\
+         {}#90={representation};#91=SHAPE_DEFINITION_REPRESENTATION(#304,#90);",
+        context(MM),
+        product(300, "Block")
+    )
+}
+
+/// The faces #1000 on, `n` of them, of one triangle on the list #30.
+fn triangles(n: u64) -> String {
+    let faces = (1_000..1_000 + n)
+        .map(|id| format!("#{id}=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));"));
+    faces.collect::<String>() + "#30=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));"
+}
+
+/// The items #`from` to #`to`, the last left out, as a list's elements.
+fn ids(from: u64, to: u64) -> String {
+    let ids: Vec<String> = (from..to).map(|id| format!("#{id}")).collect();
+    ids.join(",")
+}
+
+#[test]
+fn a_mesh_listed_twice_takes_one_of_the_places_there_are() {
+    // The part's shape is two representations of the same 5,001 meshes, the last of them in the
+    // second only: 10,001 listings of 5,001 placements, of 10,000 there may be.
+    let data = block(&format!(
+        "TESSELLATED_SHAPE_REPRESENTATION('',({}),#2)",
+        ids(1_000, 6_000)
+    )) + &format!(
+        "#95=TESSELLATED_SHAPE_REPRESENTATION('',({}),#2);\
+         #96=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#95);",
+        ids(1_000, 6_001)
+    ) + &triangles(5_001);
+    let got = read(&data);
+    let tree = &got.read.products;
+    assert_eq!(tree.meshes.len(), 5_001);
+    assert_eq!(tree.placements_of_mesh(6_000).count(), 1);
+    let said = &got.read.report.warnings;
+    let left = |w: &ImportWarning| matches!(w, ImportWarning::MeshesLeftOut { .. });
+    assert!(!said.iter().any(left), "{said:?}");
+}
