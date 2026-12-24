@@ -18,13 +18,13 @@ An edge on a closed curve with one vertex stays the full turn it is.
 
 **Limits.** An edge without length on another curve than a `LINE` is handled as before.
 
-**Base.** `main` (3e3dc893). It was planned on top of the branch for #417, but the two do not touch the same functions.
+**Base.** `main` (3e3dc893), not stacked. It merges without conflict with the branches for #417 and for the other parts of #418.
 
 ## Checks
 
 On d04bd2c0:
 
-- `cargo test -p scx-step`: 41 of the 43 test programs pass, 838 tests passed, 0 failed, 7 ignored (as on main). The two long ones, `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, are still running. Do not mark the PR ready before their result stands here.
+- `cargo test -p scx-step`: all 43 test programs pass, the two long coil tests included. 842 tests passed, 0 failed, 11 ignored (none of them touched by this branch).
 - `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
 - The new tests: a block 20 x 30 x 10 with one or two such edges, in one loop or two, on one vertex or two: 6000 mm³, 6 faces, 12 edges, 8 vertices, one note for each edge left out and nothing else.
 - Counter check, the tests of this branch on the code of 3e3dc893: `a_line_from_a_vertex_to_itself_is_left_out`, `a_line_between_two_vertices_at_one_point_is_left_out`, `the_line_is_known_however_it_is_written` and `tp_step a_line_edge_between_two_vertices_at_one_point_is_left_out_of_its_loop` fail. The other three new tests hold what did not change (the full circle on one vertex, the edge below the zone, the loop of nothing but such edges) and pass there too.
