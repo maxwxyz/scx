@@ -402,6 +402,29 @@ fn the_end_is_no_record_or_parameter_too_many() {
     }
 }
 
+/// Without the option a limit is met where it always was: before the comment the text ends
+/// within, not after it.
+#[test]
+fn a_limit_comes_before_the_end_without_the_option() {
+    let pad = " ".repeat(1000);
+    let mut limits = Limits::default();
+    (limits.records, limits.params) = (2, 2);
+    let options = ParseOptions::default().within(limits);
+    for end in ["", " ", "/", "/*", "/* a */", " /* a"] {
+        let text = format!("ISO-10303-21;DATA;/*{pad}*/#1=A(1);#2=A(1,{end}");
+        assert_eq!(
+            parse_as(&text, &options, &Unwatched).unwrap_err(),
+            P21Error::Exhausted(Limit::TooMany {
+                what: Counted::Params,
+                limit: 2
+            }),
+            "{end}"
+        );
+        let got = parse_as(&text, &options.taking_cut_off(), &Unwatched).unwrap();
+        assert_eq!(ids(&got.exchange), [1], "{end}");
+    }
+}
+
 /// With no whole instance before the end there is nothing to take.
 #[test]
 fn a_file_with_no_whole_record_is_refused() {

@@ -754,10 +754,15 @@ impl Lexer<'_> {
             // Of a list this deep only its end may still come.
             return self.fail_at_end(self.at_end(), Syntax::NestedTooDeeply { limit: MAX_DEPTH });
         }
-        self.ws()?;
+        // Only the option looks for the end first: without it a limit is met before a comment
+        // that has no end.
+        if self.cut_off {
+            self.ws()?;
+        }
         if !self.may_end() {
             self.count_param()?;
         }
+        self.ws()?;
         let Some(c) = self.peek() else {
             return self.fail_at_end(true, Syntax::UnexpectedEnd);
         };
