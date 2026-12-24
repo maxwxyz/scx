@@ -11,8 +11,8 @@
 //! - `Lag1` predicts the first value as 0.
 
 use super::arithmetic::{self, Table};
-use super::bits::{Bits, text};
 use super::bitlength;
+use super::bits::{Bits, text};
 use super::error::{CodingError, Damage, reserve};
 use super::input::Input;
 

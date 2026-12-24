@@ -113,12 +113,12 @@ fn sha256_block(state: &mut [u32; 8], block: &[u8]) {
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut state = START;
-    let mut blocks = data.chunks_exact(64);
-    for block in &mut blocks {
+    let (blocks, rest) = data.as_chunks::<64>();
+    for block in blocks {
         sha256_block(&mut state, block);
     }
     // The last bytes, a one bit, zeros, and the length in bits in the last eight bytes.
-    let mut end = blocks.remainder().to_vec();
+    let mut end = rest.to_vec();
     end.push(0x80);
     while end.len() % 64 != 56 {
         end.push(0);

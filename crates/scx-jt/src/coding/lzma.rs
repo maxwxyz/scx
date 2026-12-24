@@ -37,10 +37,10 @@ const LENGTHS: usize = 2 + 2 * 8 * POSITIONS + 256;
 /// The probabilities of a literal in one context.
 const LITERALS: usize = 0x300;
 
-/// A bit the text gives with a stated probability, the arithmetic of one chunk.
+/// Bits the text gives each with its probability: the arithmetic of one chunk.
 struct Range<'a> {
     text: Input<'a>,
-    range: u32,
+    width: u32,
     code: u32,
 }
 
@@ -53,14 +53,14 @@ impl<'a> Range<'a> {
         let code = text.u32()?;
         Ok(Self {
             text,
-            range: u32::MAX,
+            width: u32::MAX,
             code,
         })
     }
 
     fn fill(&mut self) -> Result<(), CodingError> {
-        if self.range < 1 << 24 {
-            self.range <<= 8;
+        if self.width < 1 << 24 {
+            self.width <<= 8;
             self.code = (self.code << 8) | u32::from(self.text.u8()?);
         }
         Ok(())
@@ -68,13 +68,13 @@ impl<'a> Range<'a> {
 
     fn bit(&mut self, p: &mut u16) -> Result<usize, CodingError> {
         self.fill()?;
-        let bound = (self.range >> 11) * u32::from(*p);
+        let bound = (self.width >> 11) * u32::from(*p);
         if self.code < bound {
-            self.range = bound;
+            self.width = bound;
             *p += (2048 - *p) >> 5;
             Ok(0)
         } else {
-            self.range -= bound;
+            self.width -= bound;
             self.code -= bound;
             *p -= *p >> 5;
             Ok(1)
@@ -86,10 +86,10 @@ impl<'a> Range<'a> {
         let mut out = 0;
         for _ in 0..n {
             self.fill()?;
-            self.range >>= 1;
-            let one = self.code >= self.range;
+            self.width >>= 1;
+            let one = self.code >= self.width;
             if one {
-                self.code -= self.range;
+                self.code -= self.width;
             }
             out = (out << 1) | usize::from(one);
         }

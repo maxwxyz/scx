@@ -22,17 +22,15 @@ fn mix(a: &mut u32, b: &mut u32, c: &mut u32) {
 #[must_use]
 pub fn hash32(values: &[u32], seed: u32) -> u32 {
     let (mut a, mut b, mut c) = (GOLDEN, GOLDEN, seed);
-    let mut threes = values.chunks_exact(3);
-    for three in &mut threes {
-        if let [x, y, z] = *three {
-            a = a.wrapping_add(x);
-            b = b.wrapping_add(y);
-            c = c.wrapping_add(z);
-            mix(&mut a, &mut b, &mut c);
-        }
+    let (threes, rest) = values.as_chunks::<3>();
+    for &[x, y, z] in threes {
+        a = a.wrapping_add(x);
+        b = b.wrapping_add(y);
+        c = c.wrapping_add(z);
+        mix(&mut a, &mut b, &mut c);
     }
     c = c.wrapping_add((values.len() as u32) << 2);
-    let mut rest = threes.remainder().iter();
+    let mut rest = rest.iter();
     a = a.wrapping_add(rest.next().copied().unwrap_or_default());
     b = b.wrapping_add(rest.next().copied().unwrap_or_default());
     mix(&mut a, &mut b, &mut c);
@@ -48,8 +46,8 @@ pub fn hash16(values: &[u16], seed: u32) -> u32 {
             .fold(0_u32, |w, &v| (w << 16) | u32::from(v))
     };
     let (mut a, mut b, mut c) = (GOLDEN, GOLDEN, seed);
-    let mut sixes = values.chunks_exact(6);
-    for six in &mut sixes {
+    let (sixes, rest) = values.as_chunks::<6>();
+    for six in sixes {
         let mut words = six.chunks(2).map(word);
         a = a.wrapping_add(words.next().unwrap_or_default());
         b = b.wrapping_add(words.next().unwrap_or_default());
@@ -57,7 +55,7 @@ pub fn hash16(values: &[u16], seed: u32) -> u32 {
         mix(&mut a, &mut b, &mut c);
     }
     c = c.wrapping_add((values.len() as u32) << 1);
-    let mut words = sixes.remainder().chunks(2).map(word);
+    let mut words = rest.chunks(2).map(word);
     a = a.wrapping_add(words.next().unwrap_or_default());
     b = b.wrapping_add(words.next().unwrap_or_default());
     // The low byte of the third word is the length's: the bytes left start above it.
