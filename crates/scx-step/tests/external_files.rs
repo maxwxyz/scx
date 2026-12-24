@@ -420,7 +420,13 @@ fn complex_instances_are_read_as_simple_ones() {
          EXTERNAL_IDENTIFICATION_ASSIGNMENT(#44)IDENTIFICATION_ASSIGNMENT('a.stp',#43));\n\
          #43=IDENTIFICATION_ROLE('external document id and location',$);\n\
          #44=EXTERNAL_SOURCE(IDENTIFIER('parts/'));\n\
-         #60=(APPLIED_DOCUMENT_REFERENCE((#12))DOCUMENT_REFERENCE(#40,''));\n",
+         #60=(APPLIED_DOCUMENT_REFERENCE((#12))DOCUMENT_REFERENCE(#40,''));\n\
+         #61=(APPLIED_IDENTIFICATION_ASSIGNMENT((#40))IDENTIFICATION_ASSIGNMENT('B',#62));\n\
+         #62=IDENTIFICATION_ROLE('version',$);\n\
+         #63=PROPERTY_DEFINITION('document property','',#40);\n\
+         #64=PROPERTY_DEFINITION_REPRESENTATION(#63,#65);\n\
+         #65=REPRESENTATION('document format',(#66),#9);\n\
+         #66=(DESCRIPTIVE_REPRESENTATION_ITEM('STEP AP242')REPRESENTATION_ITEM('data format'));\n",
         part(10),
     ));
     let [f] = files(&i, 12) else {
@@ -428,6 +434,25 @@ fn complex_instances_are_read_as_simple_ones() {
     };
     assert_eq!(f.location(), Location::Below("parts/a.stp".into()));
     assert_eq!(f.kind, "geometry");
+    assert_eq!((f.version.as_str(), f.format.as_str()), ("B", "STEP AP242"));
+    // A managed document, its equivalence and its version complex; the reference is to the
+    // part's own version, a complex instance too, or the other way round.
+    for reference in ["(#50,'',(#21))", "(#21,'',(#50))", "(#20,'',(#50))"] {
+        let i = read_data(&format!(
+            "{}{}#20=PRODUCT('p','p','',());\n\
+             #21=(AAA_VERSION()PRODUCT_DEFINITION_FORMATION('','',#20));\n\
+             #22=PRODUCT_DEFINITION('design','',#21,#8);\n\
+             #31=PRODUCT_DEFINITION_FORMATION('','',#30);\n#30=PRODUCT('d','d','',());\n\
+             #50=DOCUMENT('','','',#41);\n#60=APPLIED_DOCUMENT_REFERENCE{reference};\n\
+             #61=(DOCUMENT_PRODUCT_ASSOCIATION('equivalence','',#50,#31)\
+             DOCUMENT_PRODUCT_EQUIVALENCE());\n\
+             #62=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('d','',#31,#8,(#40));\n",
+            part(10),
+            file(40, "b.stp", ""),
+        ));
+        assert_eq!(files(&i, 22).len(), 1, "{reference}");
+        assert!(files(&i, 62).is_empty(), "{reference}");
+    }
 }
 
 /// A document two parts share defines the shape of the one whose shape it is tied to; tied to
@@ -444,7 +469,7 @@ fn a_shared_document_defines_the_shape_it_is_tied_to() {
             k + 2
         )
     };
-    let flags = |tie: &str| {
+    let flags = |tie: &str, shape: &dyn Fn(u64, u64) -> String| {
         let i = read_data(&format!(
             "{}{}{}{}{}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12,#22));\n\
              #61=PROPERTY_DEFINITION('external definition',$,#40);\n{tie}",
@@ -456,12 +481,36 @@ fn a_shared_document_defines_the_shape_it_is_tied_to() {
         ));
         [12, 22].map(|d| files(&i, d)[0].defines_shape)
     };
-    assert_eq!(flags(""), [true, true]);
-    for kind in ["PROPERTY", "SHAPE"] {
+    assert_eq!(flags("", &shape), [true, true]);
+    // The shape of a part through a plain property, through a property of its shape, and as
+    // complex instances.
+    let plain = |k, d| shape(k, d).replace("PRODUCT_DEFINITION_SHAPE", "PROPERTY_DEFINITION");
+    let of_shape = |k: u64, d: u64| {
+        format!(
+            "#{}=PRODUCT_DEFINITION_SHAPE('','',#{d});\n{}",
+            k + 3,
+            plain(k, k + 3)
+        )
+    };
+    let complex = |k: u64, d: u64| {
+        format!(
+            "#{k}=(PRODUCT_DEFINITION_SHAPE()PROPERTY_DEFINITION('','',#{d}));\n\
+             #{}=(PROPERTY_DEFINITION_REPRESENTATION(#{k},#{})SHAPE_DEFINITION_REPRESENTATION());\n\
+             #{}=SHAPE_REPRESENTATION('',(),#9);\n",
+            k + 1,
+            k + 2,
+            k + 2
+        )
+    };
+    let forms: [&dyn Fn(u64, u64) -> String; 4] = [&shape, &plain, &of_shape, &complex];
+    for (kind, shape) in ["PROPERTY", "SHAPE"]
+        .into_iter()
+        .flat_map(|kind| forms.map(|form| (kind, form)))
+    {
         let tie = |rep| format!("#62={kind}_DEFINITION_REPRESENTATION(#61,#{rep});\n");
-        assert_eq!(flags(&tie(72)), [true, false]);
-        assert_eq!(flags(&tie(82)), [false, true]);
-        assert_eq!(flags(&tie(99)), [true, true]);
+        assert_eq!(flags(&tie(72), shape), [true, false]);
+        assert_eq!(flags(&tie(82), shape), [false, true]);
+        assert_eq!(flags(&tie(99), shape), [true, true]);
     }
 }
 
@@ -514,4 +563,115 @@ fn a_file_is_named_once_with_its_users() {
             ("plate.stp".to_owned(), vec![2], 1)
         ]
     );
+}
+
+/// A long blank text that many identifications share, as their role or as their source, is looked
+/// at once: 20,000 looks at 256 KiB would be 5e9 characters, and seconds.
+#[test]
+fn a_long_text_shared_by_many_records_is_read_once() {
+    let blank = " ".repeat(1 << 18);
+    let assigned = |kind: &str, name: &str, rest: &str| -> String {
+        (0..20_000)
+            .map(|k| format!("#{}={kind}('{name}',#51,{rest}(#99));\n", 1_000 + k))
+            .collect()
+    };
+    for (role, source, many) in [
+        (
+            &*blank,
+            "",
+            assigned("APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT", "x", "#52,"),
+        ),
+        (
+            &*blank,
+            "",
+            assigned("APPLIED_IDENTIFICATION_ASSIGNMENT", "x", ""),
+        ),
+        (
+            "",
+            &*blank,
+            assigned("APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT", "", "#52,"),
+        ),
+    ] {
+        let i = read_data(&format!(
+            "{}{}#51=IDENTIFICATION_ROLE('{role}',$);\n#52=EXTERNAL_SOURCE('{source}');\n\
+             #60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n{many}",
+            part(10),
+            file(40, "a.stp", ""),
+        ));
+        assert_eq!(files(&i, 12)[0].name, "a.stp");
+    }
+}
+
+/// A file is not given with a flag the limit kept from being decided: it is left out and said.
+#[test]
+fn a_file_whose_shape_is_not_decided_within_the_limit_is_left_out() {
+    // `looks` references to nothing take a step each. The document defines two shapes, #72 of
+    // the other part and #82 of this one, which has a third.
+    let after = |looks: usize| {
+        let nothing = vec!["#12"; looks].join(",");
+        let tied: String = (0..3)
+            .map(|k| {
+                let (rep, of) = (72 + 10 * k, [22, 12, 12][k]);
+                let tie = if k < 2 {
+                    format!(
+                        "#{}=PROPERTY_DEFINITION_REPRESENTATION(#61,#{rep});\n",
+                        62 + k
+                    )
+                } else {
+                    String::new()
+                };
+                format!(
+                    "#{}=PRODUCT_DEFINITION_SHAPE('','',#{of});\n\
+                     #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{rep});\n\
+                     #{rep}=SHAPE_REPRESENTATION('',(),#9);\n{tie}",
+                    rep - 2,
+                    rep - 1,
+                    rep - 2
+                )
+            })
+            .collect();
+        read_data(&format!(
+            "{}{}{}{tied}#58=APPLIED_DOCUMENT_REFERENCE(#999,'',({nothing}));\n\
+             #60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n\
+             #61=PROPERTY_DEFINITION('external definition',$,#40);\n",
+            part(10),
+            part(20),
+            file(40, "a.stp", ""),
+        ))
+    };
+    // One step for the file and one for the shape that is not this part's.
+    let i = after(MAX_EXTERNAL_FILES - 2);
+    assert!(files(&i, 12)[0].defines_shape && !left_out(&i));
+    let i = after(MAX_EXTERNAL_FILES - 1);
+    assert!(files(&i, 12).is_empty() && left_out(&i));
+}
+
+/// A document tied to very many shapes, this part's last, costs one look for a part of one shape.
+#[test]
+fn a_part_of_one_shape_is_found_among_very_many() {
+    let n = MAX_EXTERNAL_FILES as u64 + 10;
+    let others: String = (0..n)
+        .map(|k| {
+            let at = 1_000 + 2 * k;
+            format!(
+                "#{at}=PROPERTY_DEFINITION_REPRESENTATION(#61,#{});\n\
+                 #{}=PROPERTY_DEFINITION_REPRESENTATION(#70,#{at});\n",
+                at,
+                at + 1
+            )
+        })
+        .collect();
+    let i = read_data(&format!(
+        "{}{}{}{others}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n\
+         #61=PROPERTY_DEFINITION('external definition',$,#40);\n\
+         #70=PRODUCT_DEFINITION_SHAPE('','',#22);\n\
+         #80=PRODUCT_DEFINITION_SHAPE('','',#12);\n\
+         #900001=PROPERTY_DEFINITION_REPRESENTATION(#61,#900003);\n\
+         #900002=SHAPE_DEFINITION_REPRESENTATION(#80,#900003);\n\
+         #900003=SHAPE_REPRESENTATION('',(),#9);\n",
+        part(10),
+        part(20),
+        file(40, "a.stp", ""),
+    ));
+    assert!(files(&i, 12)[0].defines_shape && !left_out(&i));
 }
