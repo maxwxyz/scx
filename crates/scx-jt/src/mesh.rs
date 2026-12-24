@@ -29,9 +29,10 @@ use crate::structure::{Colour, Component};
 use crate::topology::{self, Coded, Corner, Net};
 use crate::unit::Unit;
 
-/// The most values a packet may give for each byte of the segment, besides [`FREE`]. A mesh
-/// of any use has points that differ, so it takes far more than a bit for each.
-const VALUES_PER_BYTE: usize = 1024;
+/// The most values a packet may give for each byte of the segment, besides [`FREE`]. A mesh of
+/// any use has points that differ, so a point takes some bits, and with its triangles it has a
+/// few tens of values.
+const VALUES_PER_BYTE: usize = 256;
 /// The values a segment may give whatever its size.
 const FREE: usize = 1 << 16;
 /// The values stored for each point or triangle, at the most.
@@ -99,8 +100,8 @@ impl ShapeMesh {
     /// # Errors
     ///
     /// [`Unsupported::ShapeData`] for a segment without triangles or polygons, and
-    /// [`Unsupported::Topology`] for one whose connections do not come out; [`Limit::Mesh`]
-    /// past the limit; a [`Refusal`] for data that is cut off, damaged or does not have its
+    /// [`Unsupported::Topology`] for one whose connections do not come out; [`Limit::Mesh`] past
+    /// that limit, or where its packets give more than [`Limits::unpacked`]; a [`Refusal`] for data that is cut off, damaged or does not have its
     /// stated hash.
     pub fn read(segment: &Segment<'_>, mm: f64, limits: &Limits) -> Result<Self, JtError> {
         let element = Element::only(segment.bytes())?;
@@ -116,7 +117,9 @@ impl ShapeMesh {
             packets: Packets {
                 // A shape segment is never packed as a whole (Table 6).
                 in_packed_segment: false,
-                values: values.min(limits.mesh.saturating_mul(VALUES_EACH)),
+                values: values
+                    .min(limits.mesh.saturating_mul(VALUES_EACH))
+                    .min(limits.unpacked / size_of::<i64>()),
             },
             findings: Vec::new(),
         };

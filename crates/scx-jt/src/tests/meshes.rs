@@ -569,6 +569,11 @@ fn a_few_bytes_that_state_many_values_stop_early() {
     coded.degrees[0] = vec![i32::MAX];
     let e = crate::topology::decode(&coded, 1 << 28).unwrap_err();
     assert_eq!(e, Limit::Mesh.into());
+    // One of a thousand million is within the limit, and no net of one point.
+    coded.valences = vec![1_000_000_000];
+    coded.degrees[0] = vec![1_000_000_000];
+    let e = crate::topology::decode(&coded, 1 << 28).unwrap_err();
+    assert_eq!(e, TopologyFault::Rings.into());
 }
 
 // ---- Packed segments ----

@@ -393,6 +393,13 @@ pub(crate) fn decode(coded: &Coded, most: usize) -> Result<Net, JtError> {
     if points > most || n > most.saturating_mul(2) || places > (most as u64).saturating_mul(6) {
         return Err(Limit::Mesh.into());
     }
+    // By Euler's formula a closed net has as many edges as vertices and faces, less two for
+    // each piece and two more for each handle, and a handle takes a face met again. So a few
+    // numbers that state long rings are not a net, and take no memory here.
+    let sides = (n + points + 2 * coded.split_faces.len()) as u64;
+    if places > 2 * sides {
+        return Err(Fault::Rings.into());
+    }
 
     let mut decoder = Decoder {
         degrees: coded.degrees.each_ref().map(|d| Symbols::new(d)),
