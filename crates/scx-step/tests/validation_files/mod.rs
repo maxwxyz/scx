@@ -122,18 +122,27 @@ pub fn open(text: &str) -> Opened {
     }
     let mut measured = BTreeMap::new();
     for (i, b) in import.built.iter().enumerate() {
-        let spec = MassSpec::new(RelAccuracy::new(1e-7).unwrap());
+        let spec =
+            MassSpec::new(RelAccuracy::new(1e-7).unwrap()).with_about(Point3::new(0.0, 0.0, 0.0));
         let Ok(m) = run(|cx| mass(&b.body, &spec, cx.scratch, &mut cx.budget(), cx.stop)) else {
             continue;
         };
+        let closed = b.kind == SolidOrSheet::Solid && b.surfaces.is_none();
+        let (w, first) = if closed {
+            (m.volume, m.first)
+        } else {
+            (m.area, m.area_first)
+        };
+        // A solid's shells are those of its material: the outside has the same ones.
+        let shells = b.body.regions().filter(|r| r.is_solid());
         measured.insert(
             i,
             Measured {
                 volume: m.volume,
                 area: m.area,
-                shells: b.body.shells().count(),
-                centroid: m.centroid().map_or([0.0; 3], |c| [c.x, c.y, c.z]),
-                closed: b.kind == SolidOrSheet::Solid && b.surfaces.is_none(),
+                shells: shells.map(|r| r.shells().count()).sum(),
+                centroid: [first.x / w, first.y / w, first.z / w],
+                closed,
             },
         );
     }

@@ -148,7 +148,11 @@ impl Comparison<'_> {
                     (kind, Outcome::NotChecked { why })
                 }
                 Err(Unread::Unit(kind, unit)) => {
-                    let unit = unit.or(property.context.filter(|_| kind.is_point()));
+                    let unit = if kind.is_point() {
+                        property.context
+                    } else {
+                        unit
+                    };
                     let why = Why::Unit { unit };
                     (kind, Outcome::NotChecked { why })
                 }

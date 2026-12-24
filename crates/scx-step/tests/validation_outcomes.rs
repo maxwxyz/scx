@@ -11,8 +11,8 @@ use std::f64::consts::PI;
 
 use scx_p21::Exchange;
 use scx_step::validation::{
-    Found, Kind, Measured, On, Outcome, PartBodies, PartItem, Report, Unchecked, Value, Why, check,
-    compare, read, unit_name,
+    Answer, Found, Kind, Measured, On, Outcome, PartBodies, PartItem, Report, Unchecked, Value,
+    Why, check, compare, read, unit_name,
 };
 use scx_step::write::{Body, Part, WriteOptions};
 
@@ -272,7 +272,7 @@ fn what_was_built_can_keep_a_value_from_being_checked() {
         bodies(Unchecked::NotImported, 20)
     );
     assert_eq!(
-        because(volume, |_, m| drop(m.remove(&0))),
+        because(volume, |_, m| m.clear()),
         bodies(Unchecked::Unmeasured, 20)
     );
     assert_eq!(
@@ -284,7 +284,7 @@ fn what_was_built_can_keep_a_value_from_being_checked() {
         Why::InnerShells
     );
     assert_eq!(
-        because(volume, |p, _| drop(p.items.remove(0))),
+        because(volume, |p, _| p.items.retain(|i| i.item != 20)),
         Why::NoBodies
     );
     assert_eq!(
@@ -303,7 +303,7 @@ fn what_a_file_does_not_state_is_said() {
     let (parts, measured) = bodies();
     let of = |entities: &str| compare(&part(entities), &Found::new(&parts, &measured));
     let missing = |report: &Report| -> Vec<Kind> {
-        let not_stated = |a: &&scx_step::validation::Answer| a.outcome == Outcome::NotStated;
+        let not_stated = |a: &&Answer| a.outcome == Outcome::NotStated;
         report
             .answers
             .iter()
@@ -400,8 +400,9 @@ fn the_answers_read_as_sentences() {
     let defined = "#102=CARTESIAN_POINT('centre point',(5.,5.,5.));\n\
                    #103=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1250.),#40);\n\
                    #104=MEASURE_REPRESENTATION_ITEM('surface area measure',AREA_MEASURE(600.),#40);\n\
-                   #105=CARTESIAN_POINT('surface centre point',(5.,5.,2.));\n";
-    let ex = part(&property(13, 5, "#102,#103,#104,#105", defined));
+                   #105=CARTESIAN_POINT('surface centre point',(5.,5.,2.));\n\
+                   #106=CARTESIAN_POINT('curve centre point',(5.,5.,2.));\n";
+    let ex = part(&property(13, 5, "#102,#103,#104,#105,#106", defined));
     let words: Vec<String> = compare(&ex, &Found::new(&parts, &measured))
         .answers
         .iter()
@@ -414,6 +415,7 @@ fn the_answers_read_as_sentences() {
             "part 'bracket': the file states its volume as 1250.000000 mm³; it imported as 1000.000000 mm³ (20.000% off)",
             "part 'bracket': its surface area the file states was not checked: the size of its unit #40 is not known",
             "part 'bracket': the file states its sheet centre as (5.0000, 5.0000, 2.0000) mm; it imported as (5.0000, 5.0000, 0.0000) mm, 2.0000 mm away",
+            "part 'bracket': its value #106 the file states was not checked: scx does not compare values of that name",
             "part 'bracket': the file does not state its sheet area",
         ]
     );
@@ -484,4 +486,77 @@ fn check_gives_the_same_differences() {
     let old = check(&ex, &read(&ex), &parts, &measured);
     assert_eq!(old.len(), 1);
     assert_eq!(old[0].quantity.name(), Kind::Volume.name());
+}
+
+/// The part-level figures the 33 NIST PMI files state and `check` had nothing to say of before
+/// [`compare`] (main at 3e3dc893): each still matches. The files (US Government works, fetched
+/// by `cargo xtask corpus fetch nist-pmi`, never committed) are read from `SCX_CORPUS_CACHE`;
+/// without them the test says so and passes.
+#[test]
+fn no_nist_value_that_matched_differs() {
+    use Kind::{Area, Centre, SheetArea, Volume, WettedArea};
+    const MATCHED: [(&str, &[Kind]); 12] = [
+        ("nist_ctc_01_asme1_ap203", &[Volume, Area, Centre]),
+        ("nist_ctc_01_asme1_ap242-e1", &[Volume, WettedArea, Centre]),
+        (
+            "nist_ctc_02_asme1_ap242-e2",
+            &[Volume, WettedArea, Centre, SheetArea],
+        ),
+        ("nist_ctc_03_asme1_ap203", &[Volume, Area, Centre]),
+        ("nist_ctc_03_asme1_ap242-e2", &[Volume, WettedArea, Centre]),
+        ("nist_ctc_05_asme1_ap203", &[Volume, Area, Centre]),
+        ("nist_ctc_05_asme1_rd", &[Volume, Centre]),
+        ("nist_ftc_06_asme1_ap242-e2", &[Volume, WettedArea, Centre]),
+        ("nist_ftc_07_asme1_ap242-e2", &[Volume, Area, Centre]),
+        ("nist_ftc_09_asme1_rd", &[Volume, Area, Centre]),
+        (
+            "nist_stc_08_asme1_ap242-e3",
+            &[Volume, WettedArea, Centre, SheetArea],
+        ),
+        ("nist_stc_10_asme1_ap242-e2", &[Volume, Area, Centre]),
+    ];
+    let Some(cache) = std::env::var_os("SCX_CORPUS_CACHE") else {
+        eprintln!("SCX_CORPUS_CACHE not set: the NIST PMI files are not read");
+        return;
+    };
+    let dir = std::path::Path::new(&cache).join("nist-pmi/NIST-PMI-STEP-Files");
+    if !dir.is_dir() {
+        eprintln!("no NIST PMI files under SCX_CORPUS_CACHE: not read");
+        return;
+    }
+    let mut files = Vec::new();
+    for d in ["", "AP203 geometry only", "AP203 with PMI"] {
+        let list = std::fs::read_dir(dir.join(d)).unwrap();
+        files.extend(
+            list.map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|x| x == "stp")),
+        );
+    }
+    assert_eq!(files.len(), 33, "{files:?}");
+    files.sort();
+    let mut seen = 0;
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        if read(&scx_p21::parse(&text).unwrap().exchange).is_empty() {
+            continue; // nothing stated of a part: nothing matched, and the body need not be built
+        }
+        let name = f.file_stem().unwrap().to_string_lossy();
+        let report = open(&text).compare();
+        let of_parts = |a: &&Answer| matches!(a.on, On::Part(_));
+        for a in report.answers.iter().filter(of_parts) {
+            eprintln!("{name}: {a}");
+        }
+        for (_, kinds) in MATCHED.iter().filter(|m| m.0 == name) {
+            for kind in *kinds {
+                let a = report
+                    .answers
+                    .iter()
+                    .filter(of_parts)
+                    .find(|a| a.kind == *kind);
+                assert_eq!(a.unwrap().outcome, Outcome::Matches, "{name} {kind:?}");
+                seen += 1;
+            }
+        }
+    }
+    assert_eq!(seen, 37);
 }

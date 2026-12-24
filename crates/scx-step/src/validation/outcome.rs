@@ -185,7 +185,7 @@ impl fmt::Display for Why {
                 write!(f, "the size of its unit #{unit} is not known")
             }
             Self::Unreadable { entity } => write!(f, "#{entity} does not read as one"),
-            Self::Unsupported => f.write_str("values of its name are not compared"),
+            Self::Unsupported => f.write_str("scx does not compare values of that name"),
             Self::NotOfAPart => f.write_str("it is not a value of a part"),
             Self::NotRead => f.write_str("the part was not read"),
             Self::Assembly => f.write_str("it is a total over an assembly"),
@@ -257,7 +257,11 @@ impl fmt::Display for Answer {
             Outcome::Matches => write!(f, ": its {what} is as the file states"),
             Outcome::NotStated => write!(f, ": the file does not state its {what}"),
             Outcome::NotChecked { why } => {
-                write!(f, ": its {what} the file states was not checked: {why}")
+                write!(f, ": its {what}")?;
+                if let (Kind::Other, Some(item)) = (self.kind, self.item) {
+                    write!(f, " #{item}")?;
+                }
+                write!(f, " the file states was not checked: {why}")
             }
             Outcome::Differs { stated, found } => {
                 write!(

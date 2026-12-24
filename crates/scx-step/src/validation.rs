@@ -403,7 +403,8 @@ pub struct Measured {
     pub volume: f64,
     /// Its surface area, every shell's (mm²).
     pub area: f64,
-    /// How many shells it has.
+    /// How many shells its material has: one, and one more for each cavity. (Those of a `Brep`'s
+    /// solid regions: [`Brep::shells`](scx_brep::Brep::shells) also has the outside's.)
     pub shells: usize,
     /// Its centre: of its volume, or of its area for an open body (mm).
     pub centroid: [f64; 3],
