@@ -26,9 +26,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::{Exchange, Instance, Param};
+use scx_p21::product;
 
 use crate::import::Built;
 use crate::pmi::{Item, On, SUPPLEMENTAL, is_record};
+use crate::skeleton;
 
 /// The characters of a UUID's text (`uuid`, `STRING(36) FIXED`).
 pub const UUID_LENGTH: usize = 36;
@@ -137,16 +139,20 @@ pub enum FileTarget {
     /// A version of a product: its `PRODUCT_DEFINITION`, where the practice puts it (§4.3.1,
     /// Example 2), or a `PRODUCT_DEFINITION_FORMATION`.
     Version(u64),
-    /// A use of a part in an assembly: a `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, or the
+    /// A use of a part in an assembly: an occurrence of any [`OccurrenceKind`], or the
     /// `PRODUCT_DEFINITION_SHAPE` of one.
+    ///
+    /// [`OccurrenceKind`]: scx_p21::product::OccurrenceKind
     Occurrence(u64),
-    /// An `ADVANCED_FACE`.
+    /// A face the import builds, by the id [`Built::faces`] lists it under: an `ADVANCED_FACE` or
+    /// `FACE_SURFACE`, or the one an `ORIENTED_FACE` wraps.
     Face(u64),
-    /// An `EDGE_CURVE`.
+    /// An edge the import builds, by the id [`Built::edges`] lists it under: an `EDGE_CURVE`, or
+    /// the one an `ORIENTED_EDGE` or `SEAM_EDGE` wraps.
     Edge(u64),
     /// Supplemental geometry (Figure 10).
     Geometry {
-        /// The point, curve, surface or axis.
+        /// The point, curve, surface, axis or whole body.
         item: u64,
         /// The `SHAPE_ASPECT` that carries the identifier and names the geometry; `None` where
         /// the identifier is on the geometry itself.
@@ -276,6 +282,7 @@ pub fn read(ex: &Exchange) -> Read {
         };
         let (named, mut steps) = p.get(1).map_or_default(items);
         let mut on = Vec::with_capacity(named.len());
+        let mut seen = BTreeSet::new();
         for (step, item) in named {
             let Some(x) = ex.get(item) else {
                 out.notes.push(Note::MissingItem { entity, item });
@@ -284,13 +291,17 @@ pub fn read(ex: &Exchange) -> Read {
                 }
                 continue;
             };
-            on.push(match supplemental.get(&item) {
+            let target = match supplemental.get(&item) {
                 Some(&Some(geometry)) => FileTarget::Geometry {
                     item: geometry,
                     aspect: Some(item),
                 },
                 _ => target(ex, item, x),
-            });
+            };
+            // A face and an oriented face of it are one item of a set.
+            if seen.insert(target) || !steps.is_empty() {
+                on.push(target);
+            }
         }
         if on.is_empty() {
             out.notes.push(Note::NoItems { entity });
@@ -420,10 +431,10 @@ fn items(p: &Param) -> (Vec<(usize, u64)>, Vec<usize>) {
 /// What the entity `e`, `#id`, is to an identifier.
 fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
     let has = |names: &[&str]| names.iter().any(|n| e.has(n));
-    if e.has("ADVANCED_FACE") {
-        FileTarget::Face(id)
-    } else if e.has("EDGE_CURVE") {
-        FileTarget::Edge(id)
+    if let Some(face) = skeleton::face_entity(ex, id, e) {
+        FileTarget::Face(face)
+    } else if let Some(edge) = skeleton::edge_entity(ex, id, e) {
+        FileTarget::Edge(edge)
     } else if e.has("PRODUCT_DEFINITION_SHAPE") {
         let of = e
             .record("PROPERTY_DEFINITION")
@@ -431,21 +442,21 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
             .get(2)
             .and_then(Param::as_ref_id)
             .and_then(|d| ex.get(d));
-        if of.is_some_and(|d| d.has(OCCURRENCE)) {
-            FileTarget::Occurrence(id)
-        } else {
-            FileTarget::Product(id)
+        match of {
+            Some(d) if is_occurrence(d) => FileTarget::Occurrence(id),
+            Some(d) if defines(d) => FileTarget::Product(id),
+            _ => FileTarget::Other(id),
         }
     } else if e.has("PRODUCT") {
         FileTarget::Product(id)
-    } else if has(&[
-        "PRODUCT_DEFINITION",
-        "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
-        "PRODUCT_DEFINITION_FORMATION",
-        "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE",
-    ]) {
+    } else if defines(e)
+        || has(&[
+            "PRODUCT_DEFINITION_FORMATION",
+            "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE",
+        ])
+    {
         FileTarget::Version(id)
-    } else if e.has(OCCURRENCE) {
+    } else if is_occurrence(e) {
         FileTarget::Occurrence(id)
     } else if is_record(e) || has(&["SURFACE_TEXTURE", "SURFACE_TEXTURE_PARAMETER"]) {
         FileTarget::Pmi(id)
@@ -453,7 +464,12 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
         FileTarget::Attribute(id)
     } else if e.records().iter().any(|r| r.name.ends_with("SHAPE_ASPECT")) {
         FileTarget::Aspect(id)
-    } else if has(&SUPPLEMENTAL) || has(&SUBTYPES) {
+    } else if has(&SUPPLEMENTAL)
+        || has(&SUBTYPES)
+        || e.records()
+            .iter()
+            .any(|r| product::body_kind(&r.name).is_some())
+    {
         FileTarget::Geometry {
             item: id,
             aspect: None,
@@ -493,7 +509,17 @@ const SUBTYPES: [&str; 25] = [
     "GEOMETRIC_SURFACE_SET",
 ];
 
-const OCCURRENCE: &str = "NEXT_ASSEMBLY_USAGE_OCCURRENCE";
+/// Whether the product reader takes `e` as a use of a part.
+fn is_occurrence(e: &Instance) -> bool {
+    e.records()
+        .iter()
+        .any(|r| product::occurrence_kind(&r.name).is_some())
+}
+
+/// Whether the product reader takes `e` as a product definition.
+fn defines(e: &Instance) -> bool {
+    e.records().iter().any(|r| product::is_definition(&r.name))
+}
 
 /// The supplemental geometry each plain `SHAPE_ASPECT` stands for (Figure 10): the one item its
 /// usages name in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION`. An aspect of several is `None`: it is

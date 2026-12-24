@@ -196,6 +196,78 @@ fn a_simple_subtype_of_a_curve_or_a_surface_is_geometry() {
     }
 }
 
+/// The faces and edges the geometry reader builds: a `FACE_SURFACE` is a face, and an oriented
+/// face or edge stands for the one it wraps, under whose id the build lists it. A `FACE` has no
+/// surface to build on, and an oriented face of an oriented one is no face.
+#[test]
+fn every_face_and_edge_the_build_reads_is_one() {
+    let names = "#60=FACE_SURFACE('',(),#90,.T.);#61=ORIENTED_FACE('',*,#60,.F.);\
+        #62=FACE('',());#63=ORIENTED_FACE('',*,#61,.T.);#64=ORIENTED_FACE('',*,#64,.T.);\
+        #65=ORIENTED_EDGE('',*,*,#22,.F.);#66=SEAM_EDGE('',*,*,#22,.F.,#99);#99=X();\
+        #67=(ADVANCED_FACE()FACE('',())FACE_SURFACE(#90,.T.));";
+    for (on, is) in [
+        ("#60", vec![FileTarget::Face(60)]),
+        ("#61", vec![FileTarget::Face(60)]),
+        ("#62", vec![FileTarget::Other(62)]),
+        ("#63", vec![FileTarget::Other(63)]),
+        ("#64", vec![FileTarget::Other(64)]),
+        ("#65", vec![FileTarget::Edge(22)]),
+        ("#66", vec![FileTarget::Edge(22)]),
+        ("#67", vec![FileTarget::Face(67)]),
+        // Two ways to one face are one item of a set.
+        (
+            "#61,#60,#20",
+            vec![FileTarget::Face(60), FileTarget::Face(20)],
+        ),
+    ] {
+        let got = read(&exchange(&format!(
+            "{PART}{names}#100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM(({on})));"
+        )));
+        assert_eq!(got.identifiers[0].on, is, "{on}");
+    }
+}
+
+/// Every use of a part the product reader takes, itself or by its shape.
+#[test]
+fn every_occurrence_the_product_reader_takes_is_one() {
+    for (kind, rest) in [
+        ("NEXT_ASSEMBLY_USAGE_OCCURRENCE", ""),
+        ("ASSEMBLY_COMPONENT_USAGE", ""),
+        ("SPECIFIED_HIGHER_USAGE_OCCURRENCE", ",#9,#9"),
+    ] {
+        let ex = exchange(&format!(
+            "{PART}#50={kind}('2','2','',#8,#4,$ {rest});#51=PRODUCT_DEFINITION_SHAPE('','',#50);\
+             #100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#50)));\
+             #101=V5_UUID_ATTRIBUTE('{B}',UUID_SET_ITEM((#51)));"
+        ));
+        let structure = scx_p21::product::read(&ex).unwrap();
+        assert!(structure.occurrences.iter().any(|o| o.entity == 50));
+        let on: Vec<_> = read(&ex).identifiers.into_iter().map(|i| i.on).collect();
+        let is = [50, 51].map(|id| vec![FileTarget::Occurrence(id)]);
+        assert_eq!(on, is, "{kind}");
+    }
+}
+
+#[test]
+fn a_whole_body_of_any_kind_read_is_geometry() {
+    for name in [
+        "MANIFOLD_SOLID_BREP",
+        "BREP_WITH_VOIDS",
+        "FACETED_BREP",
+        "SHELL_BASED_SURFACE_MODEL",
+    ] {
+        assert!(scx_p21::product::body_kind(name).is_some());
+        let got = read(&exchange(&format!(
+            "#1={name}('');#2=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#1)));"
+        )));
+        let geometry = FileTarget::Geometry {
+            item: 1,
+            aspect: None,
+        };
+        assert_eq!(got.identifiers[0].on, [geometry], "{name}");
+    }
+}
+
 #[test]
 fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
     let ex = exchange(&format!(
