@@ -38,7 +38,7 @@ const ALWAYS: usize = 1 << 16;
 
 /// What a file relates to its general tolerances, gathered once.
 #[derive(Default)]
-struct Tables {
+struct Links {
     /// Each `default tolerances` representation's tables.
     tables: BTreeMap<u64, Vec<u64>>,
     /// Each property's documents.
@@ -81,7 +81,7 @@ impl Reader<'_> {
         if found.is_empty() {
             return;
         }
-        let mut tables = Tables::default();
+        let mut links = Links::default();
         for (_, e) in self.ex.instances() {
             let p = e.params();
             if let Some(p) = e.record("REPRESENTATION_RELATIONSHIP") {
@@ -95,19 +95,19 @@ impl Reader<'_> {
                     } else {
                         (rep, table)
                     };
-                    tables.tables.entry(rep).or_default().push(table);
+                    links.tables.entry(rep).or_default().push(table);
                 }
             } else if e.name() == "APPLIED_DOCUMENT_REFERENCE" {
                 let items = p.get(2).and_then(Param::as_list).unwrap_or(&[]);
                 if let Some(document) = reference(p, 0) {
                     for item in items.iter().filter_map(Param::as_ref_id) {
-                        tables.applied.entry(item).or_default().push(document);
+                        links.applied.entry(item).or_default().push(document);
                     }
                 }
             } else if e.name() == "DOCUMENT_PRODUCT_EQUIVALENCE"
                 && let (Some(document), Some(product)) = (reference(p, 2), reference(p, 3))
             {
-                tables.products.entry(document).or_insert(product);
+                links.products.entry(document).or_insert(product);
             }
         }
         let mut budget = self.ex.len().saturating_mul(SHARED).max(ALWAYS);
@@ -121,10 +121,7 @@ impl Reader<'_> {
                 .filter(|&of| self.is_part_shape(of))
                 .ok_or(Skip::Broken)
                 .and_then(|shape| {
-                    Ok((
-                        shape,
-                        self.one_general(property, rep, &tables, &mut budget)?,
-                    ))
+                    Ok((shape, self.one_general(property, rep, &links, &mut budget)?))
                 });
             match read {
                 Ok((shape, general)) => parts.entry(shape).or_default().general.push(general),
@@ -141,7 +138,7 @@ impl Reader<'_> {
         &self,
         property: u64,
         rep: u64,
-        tables: &Tables,
+        links: &Links,
         budget: &mut usize,
     ) -> Why<General> {
         let mut out = General::default();
@@ -156,17 +153,17 @@ impl Reader<'_> {
                     text(p, 1).clone_into(&mut out.class);
                 }
             }
-            tables.tables.get(&rep).map_or(&[][..], Vec::as_slice)
+            links.tables.get(&rep).map_or(&[][..], Vec::as_slice)
         };
         for &table in its_tables {
             for cell in self.items_of(table, budget)? {
                 out.cells.push(self.cell(self.get(cell)?, budget)?);
             }
         }
-        let document = tables.applied.get(&property).and_then(|d| d.first());
+        let document = links.applied.get(&property).and_then(|d| d.first());
         if let Some(&document) = document {
             // An edition is named by its own id where it has one, as ASME's are.
-            let e = self.get(*tables.products.get(&document).unwrap_or(&document))?;
+            let e = self.get(*links.products.get(&document).unwrap_or(&document))?;
             let id = text(e.params(), 0);
             let id = match (id, reference(e.params(), 2)) {
                 ("", Some(product)) if e.name() == "PRODUCT_DEFINITION_FORMATION" => {
@@ -184,7 +181,11 @@ impl Reader<'_> {
 
     /// The items of representation `rep`.
     fn items_of(&self, rep: u64, budget: &mut usize) -> Why<Vec<u64>> {
-        let items = representation_params(self.get(rep)?)
+        let e = self.get(rep)?;
+        // A simple table is a representation too, by a name `representation_params` has not.
+        let table = (!e.is_complex() && is_table(Some(e))).then(|| e.params());
+        let items = table
+            .or_else(|| representation_params(e))
             .and_then(|p| p.get(1))
             .and_then(Param::as_list)
             .ok_or(Skip::Broken)?;
@@ -263,16 +264,16 @@ impl Reader<'_> {
 
     /// The name and value of the measure `e`, a finite number.
     fn value<'e>(&self, e: &'e Instance) -> Option<(&'e str, Value)> {
-        let (name, value, unit) = match e.record("MEASURE_REPRESENTATION_ITEM") {
-            Some([name, value, unit, ..]) => (name, value, unit),
-            _ => {
+        let (name, value, unit) =
+            if let Some([name, value, unit, ..]) = e.record("MEASURE_REPRESENTATION_ITEM") {
+                (name, value, unit)
+            } else {
                 let name = e.record("REPRESENTATION_ITEM")?.first()?;
-                match e.record("MEASURE_WITH_UNIT")? {
-                    [value, unit, ..] => (name, value, unit),
-                    _ => return None,
-                }
-            }
-        };
+                let [value, unit, ..] = e.record("MEASURE_WITH_UNIT")? else {
+                    return None;
+                };
+                (name, value, unit)
+            };
         let Param::Typed { name: kind, value } = value else {
             return None;
         };

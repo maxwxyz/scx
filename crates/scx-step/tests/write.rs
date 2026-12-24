@@ -40,6 +40,8 @@ use scx_step::write::{
 };
 use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
 
+#[path = "write/general.rs"]
+mod general;
 #[path = "write/notes.rs"]
 mod notes;
 #[path = "write/pmi.rs"]

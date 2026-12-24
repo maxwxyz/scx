@@ -1,0 +1,403 @@
+// Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
+//! General tolerances (CAx-IF recommended practice 4.1 §4.1 and §6.3, ISO/TS 10303-1052):
+//! written, read back, refused, and read from files in the forms other systems write.
+
+use super::pmi::{every_kind, export, named, nist_dir, on, on_file, one, tol};
+use super::*;
+use scx_step::pmi::counts;
+use scx_step::pmi::{
+    Allowed, Applies, Cell, Datum, General, Item, Note, NoteOn, On, Pmi, Record, Skip, Tolerance,
+    ToleranceKind, Zone, on_bodies, read as read_pmi,
+};
+
+fn sizes(class: &str, from: f64, to: f64, by: f64) -> Cell {
+    Cell {
+        class: class.into(),
+        of: Applies::Sizes { from, to },
+        limits: Some(Allowed::Length {
+            lower: -by,
+            upper: by,
+        }),
+        text: String::new(),
+    }
+}
+
+fn decimals(n: u8, by: Option<f64>) -> Cell {
+    Cell {
+        class: String::new(),
+        of: Applies::Decimals(n),
+        limits: by.map(|by| Allowed::Length {
+            lower: -by,
+            upper: by,
+        }),
+        text: String::new(),
+    }
+}
+
+/// ISO 2768-m with rows of its table, a title block's ± by decimal places, the practice's own
+/// decimal places, one by significant digits with an angle, and a class alone.
+fn every_general() -> Vec<General> {
+    let angle = 1.0_f64.to_radians();
+    vec![
+        General {
+            cells: vec![
+                sizes("m", 0.5, 6.0, 0.1),
+                sizes("m", 6.0, 30.0, 0.2),
+                Cell {
+                    limits: Some(Allowed::Angle {
+                        lower: -angle,
+                        upper: angle,
+                    }),
+                    text: "angles, by the shorter leg".into(),
+                    ..sizes("m", 0.0, 10.0, 1.0)
+                },
+            ],
+            ..General::new("ISO 2768-1", "m")
+        },
+        General {
+            cells: vec![decimals(1, Some(0.2)), decimals(2, Some(0.05))],
+            ..General::default()
+        },
+        General {
+            cells: vec![decimals(3, None)],
+            ..General::default()
+        },
+        General {
+            cells: vec![Cell {
+                of: Applies::Digits(4),
+                limits: Some(Allowed::Length {
+                    lower: 0.0,
+                    upper: 0.3,
+                }),
+                ..decimals(0, None)
+            }],
+            ..General::default()
+        },
+        General::new("", "ISO 2768-mK"),
+    ]
+}
+
+/// A profile of the whole part to a datum, with a refinement below it.
+fn overall(items: &[On]) -> Pmi<On> {
+    let profile = |name: &str, by: f64| {
+        tol(
+            ToleranceKind::SurfaceProfile,
+            name,
+            by,
+            Zone::Width,
+            None,
+            vec![one("A", None).into()],
+            Vec::new(),
+        )
+    };
+    Pmi {
+        datums: vec![Datum {
+            letters: "A".into(),
+            items: items.to_vec(),
+        }],
+        overall: vec![Tolerance {
+            lower: vec![profile("G2", 0.5)],
+            ..profile("G1", 1.5)
+        }],
+        ..Pmi::default()
+    }
+}
+
+/// Everything written reads back as given, on the part, and the file still imports.
+#[test]
+fn general_tolerances_read_back_as_they_were_written() {
+    let (bodies, mut pmi) = every_kind();
+    pmi.general = every_general();
+    let w = export(&bodies, pmi.clone()).unwrap();
+    let text = w.clone().into_parts().0.text;
+    let (ex, imp) = read_back(&text);
+    let got = read_pmi(&ex);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+    assert_eq!(imp.built.len(), bodies.len());
+    let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
+    assert_eq!((left, back.general), (vec![], pmi.general.clone()));
+    let places: Vec<_> = pmi.general.iter().map(General::decimals).collect();
+    assert_eq!(places, [None, None, Some(3), None, None]);
+
+    // Figure 3 and the module's rules: each table's items are cells of at most five items, it is
+    // the first of a `general tolerance definition` whose second is the `default tolerances`.
+    let tables = named(&ex, "DEFAULT_TOLERANCE_TABLE");
+    assert_eq!(tables.len(), 4);
+    for (_, t) in &tables {
+        assert_eq!(
+            get(&ex, rid(&t.params()[2])).params()[1].as_str(),
+            Some("default setting")
+        );
+        for cell in t.params()[1].as_list().unwrap() {
+            let cell = get(&ex, rid(cell));
+            assert_eq!(cell.name(), "DEFAULT_TOLERANCE_TABLE_CELL");
+            let Param::Typed { name, value } = &cell.params()[1] else {
+                panic!("{cell:?}")
+            };
+            assert_eq!(name, "SET_REPRESENTATION_ITEM");
+            assert!((1..=5).contains(&value.as_list().unwrap().len()));
+        }
+    }
+    let definitions: Vec<_> = named(&ex, "REPRESENTATION_RELATIONSHIP")
+        .into_iter()
+        .filter(|(_, e)| e.params()[0].as_str() == Some("general tolerance definition"))
+        .collect();
+    assert_eq!(definitions.len(), 4);
+    for (_, d) in definitions {
+        let [first, second] = [2, 3].map(|k| get(&ex, rid(&d.params()[k])));
+        assert_eq!(first.name(), "DEFAULT_TOLERANCE_TABLE");
+        assert_eq!(second.params()[0].as_str(), Some("default tolerances"));
+    }
+    assert!(
+        text.contains("MEASURE_REPRESENTATION_ITEM('number of decimal places',COUNT_MEASURE(3.)")
+    );
+}
+
+/// A tolerance of the whole part is on its `PRODUCT_DEFINITION_SHAPE` (RP 4.1 §6.3), counts as
+/// a geometric tolerance, and takes a note.
+#[test]
+fn a_tolerance_of_the_whole_part_is_on_its_shape() {
+    let (bodies, _) = every_kind();
+    let face = on(0, Item::Face(bodies[0].faces().next().unwrap().id()));
+    let mut pmi = overall(&[face]);
+    pmi.notes = vec![Note::new(
+        "UNLESS OTHERWISE SPECIFIED",
+        NoteOn::Record(Record::Overall(0)),
+    )];
+    let part = Part {
+        name: "Part",
+        part_number: "",
+        revision: "",
+        bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+        children: Vec::new(),
+        pmi: pmi.clone(),
+    };
+    let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+    let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
+    let got = read_pmi(&ex);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+    assert_eq!(counts::check(&ex, &got), []);
+    assert_eq!(pmi.counts().map(|c| c.1), [3, 0, 0, 2, 1, 1, 0]);
+    for (_, t) in named(&ex, "SURFACE_PROFILE_TOLERANCE") {
+        let on = rid(&t.record("GEOMETRIC_TOLERANCE").unwrap()[3]);
+        assert_eq!(on, got.parts[0].shape);
+        assert_eq!(get(&ex, on).name(), "PRODUCT_DEFINITION_SHAPE");
+    }
+}
+
+/// What cannot be written refuses the whole file, naming the record and why.
+#[test]
+fn a_general_tolerance_that_cannot_be_written_refuses_the_write() {
+    let (bodies, _) = every_kind();
+    let refused = |pmi: Pmi<On>| match export(&bodies, pmi) {
+        Err(WriteError::Pmi { record, cause, .. }) => (record, cause.name()),
+        other => panic!("{:?}", other.map(|_| ())),
+    };
+    let general = |g: General| Pmi {
+        general: vec![General::new("", "m"), g],
+        ..Pmi::default()
+    };
+    let at = Record::General(1);
+    assert_eq!(
+        refused(general(General::default())),
+        (at, "step_pmi_general_empty")
+    );
+    let limits = |lower: f64, upper: f64| Cell {
+        limits: Some(Allowed::Length { lower, upper }),
+        ..decimals(2, None)
+    };
+    for cell in [
+        sizes("", 6.0, 6.0, 0.1),
+        sizes("", -1.0, 6.0, 0.1),
+        sizes("", 0.0, f64::INFINITY, 0.1),
+        sizes("", 0.0, f64::NAN, 0.1),
+        limits(0.1, 0.1),
+        limits(0.2, 0.1),
+        limits(f64::NAN, 0.1),
+        Cell {
+            limits: None,
+            ..sizes("", 0.0, 6.0, 0.1)
+        },
+        Cell {
+            of: Applies::Digits(3),
+            ..decimals(0, None)
+        },
+    ] {
+        let g = General {
+            cells: vec![cell],
+            ..General::default()
+        };
+        assert_eq!(refused(general(g)), (at, "step_pmi_general_cell"));
+    }
+    let face = on(0, Item::Face(bodies[0].faces().next().unwrap().id()));
+    let mut pmi = overall(&[face]);
+    pmi.overall[0].items = vec![face];
+    assert_eq!(refused(pmi), (Record::Overall(0), "step_pmi_overall_items"));
+}
+
+/// Other forms: the table on the property itself, the relationship the other way round, inches,
+/// an edition of a standard; and what cannot be read whole skipped with its cause.
+#[test]
+fn general_tolerances_in_other_forms_are_read_or_skipped_with_a_cause() {
+    let (bodies, _) = every_kind();
+    let text = export(&bodies, Pmi::default()).unwrap().into_parts().0.text;
+    let ex = parse(&text).unwrap().exchange;
+    let pds = named(&ex, "PRODUCT_DEFINITION_SHAPE")[0].0;
+    let mm = named(&ex, "LENGTH_UNIT")[0].0;
+    let property = |id: u64, on: u64, rep: u64| {
+        format!(
+            "#{id}=PROPERTY_DEFINITION('general tolerances',$,#{on});\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#{rep});\n",
+            id + 1
+        )
+    };
+    let table = |id: u64, items: &str| {
+        format!(
+            "#{id}=DEFAULT_TOLERANCE_TABLE('',(#{}),$);\n\
+             #{}=DEFAULT_TOLERANCE_TABLE_CELL('c',SET_REPRESENTATION_ITEM(({items})));\n",
+            id + 1,
+            id + 1
+        )
+    };
+    let more = format!(
+        "#90001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#{mm});\n\
+         #90002=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n\
+         #90003=(CONVERSION_BASED_UNIT('INCH',#90001) LENGTH_UNIT() NAMED_UNIT(#90002));\n\
+         #90004=MEASURE_REPRESENTATION_ITEM('lower limit',LENGTH_MEASURE(0.),#90003);\n\
+         #90005=MEASURE_REPRESENTATION_ITEM('upper limit',POSITIVE_LENGTH_MEASURE(10.),#90003);\n\
+         #90006=MEASURE_REPRESENTATION_ITEM('plus minus tolerance value',LENGTH_MEASURE(0.5),#90003);\n\
+         #90007=MEASURE_REPRESENTATION_ITEM('number of decimal places',COUNT_MEASURE(2),#90003);\n\
+         #90008=MEASURE_REPRESENTATION_ITEM('number of decimal places',COUNT_MEASURE(2.5),#90003);\n\
+         #90009=MEASURE_REPRESENTATION_ITEM('weight',LENGTH_MEASURE(2.5),#90003);\n\
+         #90010=REPRESENTATION('default tolerances',(#90011),$);\n\
+         #90011=DESCRIPTIVE_REPRESENTATION_ITEM('tolerance class','K');\n\
+         #90012=REPRESENTATION_RELATIONSHIP('general tolerance definition',$,#90010,#90030);\n\
+         #90013=REPRESENTATION('default tolerances',(#90014),$);\n\
+         #90014=DESCRIPTIVE_REPRESENTATION_ITEM('tolerance class','');\n\
+         #90015=PRODUCT('ASME Y14.5','',$,());\n\
+         #90016=PRODUCT_DEFINITION_FORMATION('ASME Y14.5-2009',$,#90015);\n\
+         #90017=DOCUMENT_TYPE('x');\n\
+         #90018=DOCUMENT('d','',$,#90017);\n\
+         #90019=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence',$,#90018,#90016);\n\
+         #90021=APPLIED_DOCUMENT_REFERENCE(#90018,'',(#90110));\n"
+    ) + &table(90030, "#90004,#90005,#90006")
+        + &table(90032, "#90007")
+        + &table(90034, "#90008")
+        + &table(90036, "#90004,#90005")
+        + &table(90038, "#90004,#90005,#90006,#90009")
+        + &table(90040, "#90004,#90006")
+        + &table(90042, "#99999")
+        + &property(90100, pds, 90032)
+        + &property(90110, pds, 90010)
+        + &property(90120, pds, 90034)
+        + &property(90130, pds, 90036)
+        + &property(90140, pds, 90038)
+        + &property(90150, pds, 90040)
+        + &property(90160, pds, 90042)
+        + &property(90170, pds, 90013)
+        + &property(90180, 90015, 90032);
+    let at = text.rfind("ENDSEC;").unwrap();
+    let text = format!("{}{more}{}", &text[..at], &text[at..]);
+    let got = read_pmi(&parse(&text).unwrap().exchange);
+    let of = |c: Cell| Cell {
+        class: "c".into(),
+        ..c
+    };
+    let table = General {
+        cells: vec![of(sizes("", 0.0, 254.0, 12.7))],
+        ..General::new("ASME Y14.5-2009", "K")
+    };
+    let places = General {
+        cells: vec![of(decimals(2, None))],
+        ..General::default()
+    };
+    let [part] = &got.parts[..] else {
+        panic!("{got:?}")
+    };
+    assert_eq!(part.shape, pds);
+    assert_eq!(part.pmi.general, [places, table]);
+    let skipped: Vec<_> = got
+        .skipped
+        .iter()
+        .map(|s| (s.entity, s.why.clone()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (90120, Skip::NoValue),
+            (90130, Skip::NoValue),
+            (90140, Skip::RangeKind),
+            (90150, Skip::RangeKind),
+            (90160, Skip::Broken),
+            (90170, Skip::NoValue),
+            (90180, Skip::Broken),
+        ]
+    );
+}
+
+/// Many properties of one large table give only a few times what the file holds.
+#[test]
+fn general_tolerances_that_share_a_table_do_not_multiply_it() {
+    let (bodies, _) = every_kind();
+    let text = export(&bodies, Pmi::default()).unwrap().into_parts().0.text;
+    let pds = named(&parse(&text).unwrap().exchange, "PRODUCT_DEFINITION_SHAPE")[0].0;
+    let cells: Vec<String> = (0..5000).map(|k| format!("#{}", 91_000 + k)).collect();
+    let mut more = format!(
+        "#90000=DEFAULT_TOLERANCE_TABLE('',({}),$);\n\
+         #90001=MEASURE_REPRESENTATION_ITEM('number of decimal places',COUNT_MEASURE(2),$);\n",
+        cells.join(",")
+    );
+    for cell in &cells {
+        more += &format!(
+            "{cell}=DEFAULT_TOLERANCE_TABLE_CELL('',SET_REPRESENTATION_ITEM((#90001)));\n"
+        );
+    }
+    for k in 0..2000 {
+        let id = 100_000 + 2 * k;
+        more += &format!(
+            "#{id}=PROPERTY_DEFINITION('',$,#{pds});\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#90000);\n",
+            id + 1
+        );
+    }
+    let at = text.rfind("ENDSEC;").unwrap();
+    let text = format!("{}{more}{}", &text[..at], &text[at..]);
+    let got = read_pmi(&parse(&text).unwrap().exchange);
+    let read = got.parts[0].pmi.general.len();
+    assert!((1..=6).contains(&read), "{read}");
+    assert_eq!(read + got.skipped.len(), 2000);
+    assert!(got.skipped.iter().all(|s| s.why == Skip::TooManyTolerances));
+}
+
+/// Of the NIST files, ftc_07 and ftc_10 give a profile of the whole part, 0.06 in and 1.5 mm to
+/// three datums; none has a table of general tolerances.
+#[test]
+fn the_nist_tolerances_of_the_whole_part_are_read() {
+    let Some(dir) = nist_dir() else { return };
+    let mut found = Vec::new();
+    for file in std::fs::read_dir(dir).unwrap() {
+        let path = file.unwrap().path();
+        if !path.to_string_lossy().contains("ap242") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy()[5..11].to_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
+        for part in read_pmi(&ex).parts {
+            assert_eq!(part.pmi.general, []);
+            for t in part.pmi.overall {
+                assert_eq!(t.items, []);
+                found.push((name.clone(), t.kind, t.value_mm, t.datums.len()));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let [(a, ka, va, _), (b, kb, vb, _)] = &found[..] else {
+        panic!("{found:?}")
+    };
+    assert_eq!((a.as_str(), b.as_str()), ("ftc_07", "ftc_10"));
+    assert_eq!([*ka, *kb], [ToleranceKind::SurfaceProfile; 2]);
+    assert!((va - 0.06 * 25.4).abs() < 1e-12 && (vb - 1.5).abs() < 1e-12);
+}

@@ -466,6 +466,36 @@ missing `\` or `\u`) and are refused or read as they stand.
 Tests: the unit tests of `symbol.rs` (every example that keeps to the rules, every designator and
 lay, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`.
 
+## Slice 14: general tolerances (12-24, issue 425)
+
+- **Of the dimensions** (RP 4.1 §4.1, Figure 3; ISO/TS 10303-1052). `Pmi::general: Vec<General>`:
+  the document with the values (`ISO 2768-1`), the class that applies (`m`) and the values as
+  `Cell`s, each for a range of sizes, a number of decimal places or of significant digits, with
+  the deviations of a length or an angle. Written as an unnamed property of the part's shape, a
+  `default tolerances` representation with the `tolerance class`, a `DEFAULT_TOLERANCE_TABLE`
+  that a `general tolerance definition` relates to it (the table first, its rule WR2), and the
+  standard as a document applied to the property. The figure's own case, every value to three
+  decimal places, is a cell without deviations (`General::decimals`); the module's rules WR3 and
+  WR4, as of 2014, ask a cell for more than the figure gives, and the practice is followed. The
+  reader takes the table on the property itself and either order of the relationship. One that
+  cannot be read whole is skipped whole: half a table would give a dimension the wrong tolerance.
+- **Of the whole part** (RP 4.1 §6.3, "applies to all surfaces"). `Pmi::overall:
+  Vec<Tolerance<I>>`, geometric tolerances without items, on the `PRODUCT_DEFINITION_SHAPE`.
+  They were skipped as `NoItems`. They are in a list of their own because every record of
+  `Pmi::tolerances` has an item. Counted with the geometric tolerances; no affected area is
+  stated.
+- **"Unless otherwise specified"** on the untoleranced surfaces is, by §6.3, a tolerance on a
+  group of them, which reads and writes as any other.
+- **Refused:** `step_pmi_general_empty`, `step_pmi_general_cell` (a range or deviations not finite
+  and in order, or none where needed), `step_pmi_overall_items`. New skip: `TooManyTolerances`.
+
+The two NIST tolerances of a whole part read: ftc_07 (a profile of 0.06 in) and ftc_10 (1.5 mm).
+In all 714 of 731 records read. No NIST file has a table of general tolerances, so files made in
+the tests check that part.
+
+Tests: `crates/scx-step/tests/write/general.rs`; the NIST census counts the tolerances of a whole
+part beside the others.
+
 ## PF6652 as built (12-22): a hole centre's axis
 
 A distance from a hole's centre ended on a `CENTRE_OF_SYMMETRY` that only said which face it
