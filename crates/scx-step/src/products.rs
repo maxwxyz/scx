@@ -244,6 +244,8 @@ pub(crate) fn tree(
             .collect(),
         visits: 0,
         full: false,
+        no_bodies: false,
+        no_meshes: meshes.is_empty(),
         meshes: Vec::new(),
         seen: BTreeSet::new(),
         holders,
@@ -275,6 +277,7 @@ pub(crate) fn tree(
             }
         }
     }
+    reach.no_bodies = read_in.is_empty();
     let walk = Walk {
         ps,
         plain,
@@ -383,8 +386,13 @@ type Had = Option<Rc<BTreeSet<u64>>>;
 struct Reach<'a> {
     /// Representations walked, across the whole tree (the pin's `visits`).
     visits: usize,
-    /// Whether [`MAX_VISITS`] or [`MAX_PLACED`] has been met: nothing more is walked.
+    /// Whether [`MAX_VISITS`] has been met, or no body and no mesh can be placed any more:
+    /// nothing more is walked.
     full: bool,
+    /// Whether no more bodies can be placed: the file has none, or [`MAX_PLACED`] are.
+    no_bodies: bool,
+    /// The same of its meshes ([`tessellated::MAX_PLACED_MESHES`]).
+    no_meshes: bool,
     /// What was left out, in the order met, each said once.
     warnings: Vec<ImportWarning>,
     /// The meshes placed.
@@ -432,6 +440,8 @@ impl Reach<'_> {
             self.meshes.push(mesh);
         } else {
             self.say(ImportWarning::MeshesLeftOut { limit });
+            self.no_meshes = true;
+            self.full |= self.no_bodies;
         }
     }
 
@@ -847,9 +857,14 @@ impl Walk<'_> {
             match &item.kind {
                 ItemKind::Body(kind) => {
                     if out.len() >= MAX_PLACED {
-                        reach.full = true;
                         reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
-                        return;
+                        reach.no_bodies = true;
+                        // The meshes have a limit of their own.
+                        if reach.no_meshes {
+                            reach.full = true;
+                            return;
+                        }
+                        continue;
                     }
                     out.push(PlacedBody {
                         body: item.entity,
@@ -910,6 +925,9 @@ impl Walk<'_> {
                             mapped_by: via.clone(),
                             world: self.sized(read_in, r.entity, world),
                         });
+                        if reach.full {
+                            return;
+                        }
                     }
                 }
             }

@@ -453,3 +453,32 @@ fn a_face_is_not_placed_beside_its_solid_where_both_are_mapped() {
            #98=REPRESENTATION_MAP(#92,#97);#99=MAPPED_ITEM('',#98,#92);";
     assert_eq!(placements(&data), [(10, 97), (20, 95)]);
 }
+
+/// `n` uses of the exact body #50 mapped into one representation, as items from #10000 on.
+fn mapped_bodies(n: u64) -> String {
+    let mut data = String::from(
+        "#50=MANIFOLD_SOLID_BREP('',#51);#51=CLOSED_SHELL('',());\
+         #52=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#50,#92),#2);#53=REPRESENTATION_MAP(#92,#52);",
+    );
+    for id in 10_000..10_000 + n {
+        data += &format!("#{id}=MAPPED_ITEM('',#53,#92);");
+    }
+    data
+}
+
+#[test]
+fn the_limit_of_bodies_leaves_the_meshes_placed() {
+    // 10,001 bodies and then the solid #10 in one part, and the face #20 in the next.
+    let data = two_parts(&(ids(10_000, 20_001) + ",#10,#92"), "#20,#92") + &mapped_bodies(10_001);
+    let got = read(&data).read;
+    assert_eq!(got.products.placed.len(), 10_000);
+    let left = |w: &&ImportWarning| {
+        matches!(
+            w,
+            ImportWarning::BodiesLeftOut { .. } | ImportWarning::MeshesLeftOut { .. }
+        )
+    };
+    let said: Vec<_> = got.report.warnings.iter().filter(left).collect();
+    assert_eq!(said, [&ImportWarning::BodiesLeftOut { limit: 10_000 }]);
+    assert_eq!(placements(&data), [(10, 90), (20, 95)]);
+}
