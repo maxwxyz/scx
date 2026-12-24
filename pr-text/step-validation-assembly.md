@@ -2,7 +2,7 @@ scx-step: an assembly's children and notional centroid, and a placed part's cent
 
 Part of #428 (points 2 and 3).
 
-Base: `claude/step-validation-outcomes` (`554e5e8b`, merged in), whose pull request comes first. Head: `claude/step-validation-assembly`, `5aa963e1`.
+Base: `claude/step-validation-outcomes` (`554e5e8b`, merged in), whose pull request comes first. Head: `claude/step-validation-assembly`, `fb502feb`.
 
 ## What changes and why
 
@@ -37,7 +37,7 @@ The writer gave the area of a part's sheets as `surface area measure`, which is 
 
 ## Checks
 
-On `5aa963e1`:
+On `5aa963e1` (`fb502feb` after it changes one link in a doc comment):
 
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean before the last test case was added; not run since.
 - `validation_assembly`: 16 passed, 0 failed. Among them the issue's cases: four blocks give 4 children and (160, 10, 10); with the fourth turned (155, 10, 10); a count of 5 differs, stated 5 and found 4; a placement moved by 1 mm shows as 0.25 mm and 1 mm.
