@@ -39,6 +39,8 @@ pub enum Contradiction {
     /// A projected or a non-uniform zone, or one by an affected plane, on a [`Zone::Width`]:
     /// they are said of a zone, so its form must be named, if only as [`Zone::Unknown`].
     ZoneNotNamed,
+    /// A [`Zone::Named`] with no name, or with one of the table's.
+    ZoneName,
     /// A tolerance of the whole part that names items too.
     AllOverWithItems,
 }
@@ -59,6 +61,7 @@ impl Contradiction {
             Self::ProjectionLength => "pmi_projection_length",
             Self::AffectedLine => "pmi_affected_line",
             Self::ZoneNotNamed => "pmi_zone_not_named",
+            Self::ZoneName => "pmi_zone_name",
             Self::AllOverWithItems => "pmi_all_over_with_items",
         }
     }
@@ -78,6 +81,7 @@ impl fmt::Display for Contradiction {
             Self::ProjectionLength => "a projected zone's length is not positive",
             Self::AffectedLine => "an affected plane's line has no length",
             Self::ZoneNotNamed => "what is said of a zone needs its form",
+            Self::ZoneName => "a zone's name is not one of its own",
             Self::AllOverWithItems => "a tolerance of the whole part names items",
         })
     }
@@ -186,6 +190,10 @@ impl<I> Tolerance<I> {
             (
                 of_a_zone && self.zone == Zone::Width,
                 Contradiction::ZoneNotNamed,
+            ),
+            (
+                matches!(&self.zone, Zone::Named(n) if Zone::of(n) != self.zone),
+                Contradiction::ZoneName,
             ),
             (
                 self.all_over && !self.items.is_empty(),

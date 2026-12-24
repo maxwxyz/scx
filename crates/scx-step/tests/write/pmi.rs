@@ -94,14 +94,11 @@ fn tol(
     items: Vec<On>,
 ) -> Tolerance<On> {
     Tolerance {
-        kind,
         name: name.into(),
-        value_mm,
         zone,
-        material,
+        modifiers: material.into_iter().map(Into::into).collect(),
         datums,
-        items,
-        lower: Vec::new(),
+        ..Tolerance::new(kind, value_mm, items)
     }
 }
 
@@ -112,9 +109,8 @@ fn to(letters: &str, material: Option<Material>) -> Compartment {
 
 fn one(letters: &str, material: Option<Material>) -> DatumRef {
     DatumRef {
-        letters: letters.into(),
-        entity: None,
-        material,
+        modifiers: material.into_iter().map(Into::into).collect(),
+        ..DatumRef::new(letters)
     }
 }
 

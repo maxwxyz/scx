@@ -48,8 +48,7 @@ pub enum Zone {
     BetweenNonEquidistantPlanes,
     /// The file says that the zone is not known (`unknown`).
     Unknown,
-    /// A form that is none of these, by its name (which may be empty): read, kept and written
-    /// back as it is.
+    /// A form that is none of these, by its name: read, kept and written back as it is.
     Named(String),
 }
 
@@ -126,11 +125,14 @@ impl Zone {
         }
     }
 
-    /// The zone a `tolerance_zone_form.name` gives, whatever its case and the space around it;
-    /// [`Zone::Named`] for a name not in the table.
+    /// The zone a `tolerance_zone_form.name` gives, whatever its case and the space around it:
+    /// [`Zone::Unknown`] for an empty one, [`Zone::Named`] for a name not in the table.
     #[must_use]
     pub fn of(name: &str) -> Self {
         let bare = name.trim();
+        if bare.is_empty() {
+            return Self::Unknown;
+        }
         ZONES
             .iter()
             .find(|z| z.1.eq_ignore_ascii_case(bare))
