@@ -126,10 +126,11 @@ const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 
 /// The records that only place others or join them to one curve, edge set, face or surface:
 /// what holds one holds what stands in it, as with [`CURVES`] and [`SURFACES`].
-const THROUGH: [&str; 11] = [
+const THROUGH: [&str; 12] = [
     "COMPOSITE_CURVE_SEGMENT",
     "CONNECTED_EDGE_SET",
     "CONNECTED_FACE_SET",
+    "DEFINITIONAL_REPRESENTATION",
     "FACE_BOUND",
     "FACE_OUTER_BOUND",
     "LOOP",

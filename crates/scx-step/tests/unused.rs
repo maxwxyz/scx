@@ -494,6 +494,16 @@ fn a_listed_curve_counts_with_what_holds_it() {
             format!("{chain}\n{}", set(34, 33)),
             ("curves", 1, 34),
         ),
+        // The curve a curve on a surface is in the surface's parameters.
+        (
+            "#30,#33",
+            format!(
+                "{line}\n#31=PLANE('',#18);
+#32=DEFINITIONAL_REPRESENTATION('',(#30),#14);
+#33=PCURVE('',#31,#32);"
+            ),
+            ("curves", 1, 33),
+        ),
         // A construction sketch of it.
         (
             "#18,#30",
