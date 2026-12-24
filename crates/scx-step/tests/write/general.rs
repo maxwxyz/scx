@@ -7,7 +7,7 @@ use super::*;
 use scx_step::pmi::counts;
 use scx_step::pmi::{
     Allowed, Applies, Cell, Datum, General, Item, Note, NoteOn, On, Pmi, Record, Skip, Tolerance,
-    ToleranceKind, Zone, on_bodies, read as read_pmi,
+    ToleranceKind, Zone, check_unspecified, on_bodies, read as read_pmi,
 };
 
 fn sizes(class: &str, from: f64, to: f64, by: f64) -> Cell {
@@ -74,6 +74,7 @@ fn every_general() -> Vec<General> {
             ..General::default()
         },
         General::new("", "ISO 2768-mK"),
+        General::new("ISO 22081", "0.5 / A B C"),
     ]
 }
 
@@ -118,7 +119,7 @@ fn general_tolerances_read_back_as_they_were_written() {
     let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
     assert_eq!((left, back.general), (vec![], pmi.general.clone()));
     let places: Vec<_> = pmi.general.iter().map(General::decimals).collect();
-    assert_eq!(places, [None, None, Some(3), None, None]);
+    assert_eq!(places, [None, None, Some(3), None, None, None]);
 
     // Figure 3 and the module's rules: each table's items are cells of at most five items, it is
     // the first of a `general tolerance definition` whose second is the `default tolerances`.
@@ -184,6 +185,65 @@ fn a_tolerance_of_the_whole_part_is_on_its_shape() {
         let on = rid(&t.record("GEOMETRIC_TOLERANCE").unwrap()[3]);
         assert_eq!(on, got.parts[0].shape);
         assert_eq!(get(&ex, on).name(), "PRODUCT_DEFINITION_SHAPE");
+    }
+}
+
+/// A box with a flatness on one face and a profile for the rest: the writer's group holds the
+/// other 5 faces, they read back, and the check finds none missing or named twice; with one
+/// taken out of the file's group and the toleranced one put in, it reports both.
+#[test]
+fn the_faces_without_a_tolerance_are_the_groups() {
+    let bodies = [block([0.0; 3], [40.0, 30.0, 10.0])];
+    let faces: Vec<On> = bodies[0]
+        .faces()
+        .map(|f| on(0, Item::Face(f.id())))
+        .collect();
+    let frame = |kind, items: Vec<On>| tol(kind, "", 0.2, Zone::Width, None, vec![], items);
+    let pmi = Pmi {
+        tolerances: vec![frame(ToleranceKind::Flatness, vec![faces[0]])],
+        unspecified: vec![frame(ToleranceKind::SurfaceProfile, vec![])],
+        notes: vec![Note::new("U.O.S.", NoteOn::Record(Record::Unspecified(0)))],
+        ..Pmi::default()
+    };
+    let w = export(&bodies, pmi.clone()).unwrap();
+    let text = w.clone().into_parts().0.text;
+    let (ex, imp) = read_back(&text);
+    let got = read_pmi(&ex);
+    assert_eq!(got.skipped, vec![]);
+    let mut want = pmi.clone();
+    want.unspecified[0].items = faces[1..].to_vec();
+    want.unspecified[0].items.sort();
+    assert_eq!(got.parts[0].pmi, on_file(&w, &want));
+    let [(group, _)] = named(&ex, "COMPOSITE_GROUP_SHAPE_ASPECT")[..] else {
+        panic!()
+    };
+    let members = named(&ex, "SHAPE_ASPECT_RELATIONSHIP")
+        .into_iter()
+        .filter(|(_, e)| rid(&e.params()[2]) == group);
+    assert_eq!(members.count(), 5);
+    let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
+    assert_eq!((left, back.unspecified[0].items.len()), (vec![], 5));
+    assert!(check_unspecified(&back, &imp.built)[0].is_right());
+    // What came in writes again as it is.
+    let built: Vec<Brep> = imp.built.iter().map(|b| b.body.clone()).collect();
+    assert!(export(&built, back.clone()).is_ok());
+
+    let mut wrong = back.clone();
+    let lost = wrong.unspecified[0].items[0];
+    wrong.unspecified[0].items[0] = back.tolerances[0].items[0];
+    let found = &check_unspecified(&wrong, &imp.built)[0];
+    assert_eq!(found.missing, [lost]);
+    assert_eq!(found.twice, back.tolerances[0].items);
+
+    // No face left for it: refused.
+    let mut none = pmi;
+    none.tolerances[0].items = faces;
+    match export(&bodies, none) {
+        Err(WriteError::Pmi { record, cause, .. }) => assert_eq!(
+            (record, cause.name()),
+            (Record::Unspecified(0), "step_pmi_no_items")
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
     }
 }
 

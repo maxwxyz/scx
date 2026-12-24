@@ -37,7 +37,7 @@ pub use datum::{Compartment, Datum, DatumRef, Material};
 pub use dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
 pub use general::{Allowed, Applies, Cell, General};
 pub use note::{Line, Note, NoteOn};
-pub use part::{Pmi, Record};
+pub use part::{Pmi, Record, Unspecified};
 pub use standard::Standard;
 pub use symbol::{Symbol, SymbolError};
 pub use target::{Target, TargetKind, TargetShape};

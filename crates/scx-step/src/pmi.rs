@@ -41,6 +41,8 @@
 //! - a text note is a `PROPERTY_DEFINITION` named `semantic text` on the part's shape, a shape
 //!   aspect or a record's entity, its lines `DESCRIPTIVE_REPRESENTATION_ITEM`s (RP 4.1 §7.4). A surface texture or a weld is such a note
 //!   of its text ([`Symbol`]);
+//! - a geometric tolerance of the faces without one is on a `COMPOSITE_GROUP_SHAPE_ASPECT` of
+//!   them, named `unless otherwise specified` (RP 4.1 §6.3);
 //! - a geometric tolerance of the whole part is one on its `PRODUCT_DEFINITION_SHAPE` (RP 4.1
 //!   §6.3); the general tolerances of its dimensions are a `default tolerances` representation
 //!   and its `DEFAULT_TOLERANCE_TABLE` (RP 4.1 §4.1, ISO/TS 10303-1052).
@@ -64,7 +66,7 @@ pub mod symbols;
 pub use scx_pmi_model::{
     Allowed, Applies, Cell, Compartment, Datum, DatumRef, Dimension, General, Limits, Line,
     Location, Material, Measured, Note, NoteOn, Pmi, Qualifier, Record, Size, Standard, Symbol,
-    SymbolError, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, Zone,
+    SymbolError, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, Unspecified, Zone,
 };
 
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
@@ -244,7 +246,10 @@ pub fn read(ex: &Exchange) -> Read {
                     done.frames.insert(id);
                     r.lower_frames(id, &mut t, 0, &mut done, &mut skipped);
                     let part = parts.entry(shape).or_default();
-                    if t.items.is_empty() {
+                    if r.is_unspecified(id) {
+                        on.put(id, shape, Record::Unspecified(part.unspecified.len()));
+                        part.unspecified.push(t);
+                    } else if t.items.is_empty() {
                         on.put(id, shape, Record::Overall(part.overall.len()));
                         part.overall.push(t);
                     } else {
@@ -360,6 +365,27 @@ pub fn on_bodies(pmi: &Pmi<FileItem>, built: &[Built]) -> (Pmi<On>, Vec<(Record,
         found.filter(|v| !v.is_empty()).ok_or(*item)
     })
 }
+
+/// Each general tolerance of `pmi` for the faces without one of their own
+/// ([`Pmi::unspecified`]) held against every face of the part's imported bodies `built`: the
+/// faces it misses, and those it names that have a tolerance already.
+#[must_use]
+pub fn check_unspecified(pmi: &Pmi<On>, built: &[Built]) -> Vec<Unspecified<On>> {
+    let faces: Vec<On> = built
+        .iter()
+        .enumerate()
+        .flat_map(|(body, b)| {
+            b.faces.iter().map(move |&(_, f)| On {
+                body,
+                item: Item::Face(f),
+            })
+        })
+        .collect();
+    pmi.check_unspecified(&faces)
+}
+
+/// The name the writer gives the group of the faces without a tolerance of their own.
+pub(crate) const UNSPECIFIED: &str = "unless otherwise specified";
 
 /// The shape aspects whose items are their components' (ed4: `composite_shape_aspect` and its
 /// subtypes, and `datum_feature`, a composite unit by RP 4.1 §6.5.2).
@@ -1195,6 +1221,20 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+    }
+
+    /// Whether the tolerance `id` is on the group of faces without one of their own, as the
+    /// writer names it. The practice gives the group no mark (RP 4.1 §6.3), so another
+    /// system's reads as a tolerance of its faces.
+    fn is_unspecified(&self, id: u64) -> bool {
+        self.toleranced(id).is_some_and(|on| {
+            let name = self.aspect(on).and_then(|p| p.first()?.as_str());
+            name == Some(UNSPECIFIED)
+                && self
+                    .ex
+                    .get(on)
+                    .is_some_and(|e| e.has("COMPOSITE_GROUP_SHAPE_ASPECT"))
+        })
     }
 
     /// What the tolerance `id` is on.

@@ -20,7 +20,7 @@ use super::topology::Named;
 use super::{WriteError, geometry, p42, r, refs, s};
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, NoteOn, On, Pmi,
-    Qualifier, Record, Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
+    Qualifier, Record, Standard, Target, TargetKind, TargetShape, Tolerance, UNSPECIFIED, Zone,
 };
 
 mod general;
@@ -145,6 +145,19 @@ pub(crate) fn write(
         out.tolerance(Record::Overall(k), t)
             .map_err(|e| e.into_write(fail))?;
     }
+    if !pmi.unspecified.is_empty() {
+        let faces = at.bodies.iter().enumerate().flat_map(|(body, b)| {
+            b.faces.iter().map(move |&(f, _)| On {
+                body,
+                item: Item::Face(f),
+            })
+        });
+        let rest = pmi.untoleranced(&faces.collect::<Vec<_>>());
+        for (k, t) in pmi.unspecified.iter().enumerate() {
+            out.tolerance(Record::Unspecified(k), &filled(t, &rest))
+                .map_err(|e| e.into_write(fail))?;
+        }
+    }
     for (k, g) in pmi.general.iter().enumerate() {
         out.general(k, g).map_err(|e| e.into_write(fail))?;
     }
@@ -172,7 +185,12 @@ pub(crate) fn named(pmi: &Pmi<On>, body: usize) -> Named {
     let targets = pmi.targets.iter().flat_map(|t| match &t.kind {
         TargetKind::Placed { on, .. } | TargetKind::Area(on) | TargetKind::Curve(on) => on,
     });
-    let mut frames: Vec<&Tolerance<On>> = pmi.tolerances.iter().chain(&pmi.overall).collect();
+    let mut frames: Vec<&Tolerance<On>> = pmi
+        .tolerances
+        .iter()
+        .chain(&pmi.overall)
+        .chain(&pmi.unspecified)
+        .collect();
     let mut toleranced = Vec::new();
     while let Some(t) = frames.pop() {
         toleranced.extend(&t.items);
@@ -196,6 +214,16 @@ pub(crate) fn named(pmi: &Pmi<On>, body: usize) -> Named {
             _ => {}
         }
     }
+    out
+}
+
+/// `t` with the items `rest` for each frame that has none.
+fn filled(t: &Tolerance<On>, rest: &[On]) -> Tolerance<On> {
+    let mut out = t.clone();
+    if out.items.is_empty() {
+        out.items = rest.to_vec();
+    }
+    out.lower = t.lower.iter().map(|l| filled(l, rest)).collect();
     out
 }
 
@@ -365,6 +393,26 @@ impl Out<'_, '_, '_> {
         let aspect = self.add("SHAPE_ASPECT", p)?;
         self.usages(rec, aspect, items)?;
         Ok(aspect)
+    }
+
+    /// The group of the faces without a tolerance of their own, an aspect for each (RP 4.1 §6.3,
+    /// §6.4).
+    fn group(&mut self, rec: Record, items: &[On]) -> R<u64> {
+        if items.is_empty() {
+            return Err(E::Pmi((rec, PmiCause::NoItems)));
+        }
+        let p = vec![
+            s(UNSPECIFIED),
+            s("multiple elements"),
+            r(self.at.pds),
+            logical(true),
+        ];
+        let group = self.add("COMPOSITE_GROUP_SHAPE_ASPECT", p)?;
+        for on in items {
+            let member = self.aspect(rec, &[*on])?;
+            self.relate(group, member)?;
+        }
+        Ok(group)
     }
 
     /// A cylinder face's centre of symmetry: derived from a shape aspect of the face, and
@@ -896,6 +944,7 @@ impl Out<'_, '_, '_> {
         // One of the whole part is on its shape itself (RP 4.1 §6.3).
         let aspect = match rec {
             Record::Overall(_) if t.items.is_empty() => self.at.pds,
+            Record::Unspecified(_) => self.group(rec, &t.items)?,
             _ => self.aspect(rec, &t.items)?,
         };
         let mm = self.at.mm;

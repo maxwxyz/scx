@@ -498,8 +498,14 @@ and weld sign, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`
   They were skipped as `NoItems`. They are in a list of their own because every record of
   `Pmi::tolerances` has an item. Counted with the geometric tolerances; no affected area is
   stated.
-- **"Unless otherwise specified"** on the untoleranced surfaces is, by §6.3, a tolerance on a
-  group of them, which reads and writes as any other.
+- **"Unless otherwise specified"** (RP 4.1 §6.3). `Pmi::unspecified: Vec<Tolerance<I>>`: the
+  writer collects the faces that no tolerance of `Pmi::tolerances` names into a
+  `COMPOSITE_GROUP_SHAPE_ASPECT`, an aspect for each; items given are written as they are.
+  `check_unspecified` holds them against the imported bodies and reports a face that is missing
+  or named twice. The practice leaves out a face with a tolerance *of the same type*; the issue,
+  one with any, which is what is built: a box with a flatness on one face has a profile for the
+  other 5. The practice gives the group no mark, so the writer names it `unless otherwise
+  specified`; another system's group reads as a tolerance of its faces.
 - **Refused:** `step_pmi_general_empty`, `step_pmi_general_cell` (a range or deviations not finite
   and in order, or none where needed), `step_pmi_overall_items`. New skip: `TooManyTolerances`.
 

@@ -429,6 +429,7 @@ impl fmt::Display for WriteError {
                     Record::Note(k) => ("note", k),
                     Record::General(k) => ("general tolerance", k),
                     Record::Overall(k) => ("tolerance of the whole part", k),
+                    Record::Unspecified(k) => ("tolerance unless otherwise specified", k),
                 };
                 write!(f, "PMI {what} {k} of part {part} does not write")
             }
