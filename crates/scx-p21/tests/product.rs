@@ -171,6 +171,7 @@ fn a_part() {
                 description: String::new(),
                 formation: Some(53),
                 revision: String::new(),
+                formation_description: String::new(),
                 product: Some(0),
                 shapes: vec![1],
             }],

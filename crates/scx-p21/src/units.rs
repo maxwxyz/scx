@@ -302,6 +302,15 @@ pub fn length_mm(ex: &Exchange, id: u64) -> Option<f64> {
     }
 }
 
+/// The radians in plane angle unit `#id`, when its size is stated, as [`length_mm`] reads a length.
+#[must_use]
+pub fn angle_rad(ex: &Exchange, id: u64) -> Option<f64> {
+    match factor(ex, id, 0, true)? {
+        (UnitKind::Angle, rad) => Some(rad),
+        _ => None,
+    }
+}
+
 /// The grams in mass unit `#id` (ISO 10303-41 `mass_unit`; the pin's `units::grams`, #25702): an
 /// `SI_UNIT` of the gram with its prefix (a kilogram is 1000), or a `CONVERSION_BASED_UNIT` of a
 /// mass unit (a pound given as 0.45359237 kg). A conversion factor's value and unit are read from
@@ -310,20 +319,29 @@ pub fn length_mm(ex: &Exchange, id: u64) -> Option<f64> {
 /// cannot be read.
 #[must_use]
 pub fn grams(ex: &Exchange, id: u64) -> Option<f64> {
-    grams_at(ex, id, 0)
+    in_si(ex, id, ("MASS_UNIT", "GRAM"), 0)
 }
 
-fn grams_at(ex: &Exchange, id: u64, depth: usize) -> Option<f64> {
+/// The seconds in time unit `#id` (ISO 10303-41 `time_unit`), read as [`grams`] reads a mass: a
+/// minute given as 60 s is 60.
+#[must_use]
+pub fn seconds(ex: &Exchange, id: u64) -> Option<f64> {
+    in_si(ex, id, ("TIME_UNIT", "SECOND"), 0)
+}
+
+/// The size of unit `#id` in the SI unit without a prefix, for a `kind` of unit (its entity
+/// type, its SI name): [`grams`], [`seconds`].
+fn in_si(ex: &Exchange, id: u64, kind: (&str, &str), depth: usize) -> Option<f64> {
     let e = ex
         .get(id)
-        .filter(|e| e.has("MASS_UNIT") && depth <= MAX_CONVERSION_DEPTH)?;
+        .filter(|e| e.has(kind.0) && depth <= MAX_CONVERSION_DEPTH)?;
     if let Some(si) = e.record("SI_UNIT") {
-        return (si.get(1).and_then(Param::as_enum) == Some("GRAM")).then(|| si_prefix(si.first()));
+        return (si.get(1).and_then(Param::as_enum) == Some(kind.1)).then(|| si_prefix(si.first()));
     }
     let cb = e.record("CONVERSION_BASED_UNIT")?;
     let mp = measure_record(ex.get(cb.get(1)?.as_ref_id()?)?)?;
-    let g = mp.first()?.as_f64()? * grams_at(ex, mp.get(1)?.as_ref_id()?, depth + 1)?;
-    size(g).then_some(g)
+    let x = mp.first()?.as_f64()? * in_si(ex, mp.get(1)?.as_ref_id()?, kind, depth + 1)?;
+    size(x).then_some(x)
 }
 
 /// The record of a conversion factor `m` that holds its value and unit: the one named

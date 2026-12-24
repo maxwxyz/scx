@@ -1,0 +1,542 @@
+// Written for solidcorex. Apache-2.0.
+//! The user attributes of a STEP file (the CAx-IF recommended practices for user defined
+//! attributes, version 1.8): a name and a typed value that the writing system added to a part,
+//! an occurrence of one, its geometry or a record of its PMI. [`read`] takes them from the parsed
+//! [`Exchange`].
+//!
+//! An attribute is stated in one of two forms:
+//! - a `GENERAL_PROPERTY`, which names it, and a `GENERAL_PROPERTY_ASSOCIATION` to the
+//!   `PROPERTY_DEFINITION` of the element it is on (section 5.1); a
+//!   `PROPERTY_DEFINITION_REPRESENTATION` gives the value;
+//! - a `PROPERTY_DEFINITION` alone, which older files use. Nothing marks it as an attribute, so
+//!   it is one only where it is named, on a part, and says one text.
+//!
+//! The value is a text, an integer, a real, yes or no, or a measure with its unit ([`Value`]); a
+//! length and an angle are converted as the geometry is. Attributes come in groups by a
+//! `decomposition` between the definitions or between the properties (section 5.2).
+//!
+//! Nothing here fails, and nothing is dropped unsaid: each association is an [`Attribute`], or it
+//! is in [`Read::left_out`] with its [`Reason`]. Some of those are read elsewhere, and a second
+//! copy here would only disagree with the first: a validation property ([`crate::validation`],
+//! [`crate::pmi`]), a material ([`crate::material`]), a PMI note. [`Reason::is_loss`] tells them
+//! from what the caller does not get.
+//!
+//! A part gives at most [`Limits::attributes`], each of at most [`Limits::text_bytes`]; what is
+//! past them is listed too. Over the file, a value or an item that attributes share is read at
+//! most as often as the file has entities, so that a small file cannot ask for a large result.
+
+use core::fmt;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use scx_p21::exchange::{Exchange, Instance, Param};
+use scx_p21::product::representation_params;
+
+mod target;
+mod value;
+
+use target::Targets;
+pub use target::{Item, On};
+use value::{Held, Values, item_name};
+pub use value::{Measure, Quantity, Unit, Value};
+
+/// How much of a file's attributes [`read`] returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The most attributes of a part, those on its geometry and its PMI among them, and of an
+    /// occurrence.
+    pub attributes: usize,
+    /// The most bytes of a text, a name or a unit's name.
+    pub text_bytes: usize,
+}
+
+impl Default for Limits {
+    /// 256 attributes and 4096 bytes.
+    fn default() -> Self {
+        Self {
+            attributes: 256,
+            text_bytes: 4096,
+        }
+    }
+}
+
+/// An attribute of a file.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Attribute {
+    /// Its name (empty where the file gives it none).
+    pub name: Arc<str>,
+    /// What it says.
+    pub value: Value,
+    /// What it is on.
+    pub on: On,
+    /// The name of the group it is in, if it is in one.
+    pub group: Option<Arc<str>>,
+    /// Where one attribute has several values (a check's result and the gap it measured), this
+    /// value's own name; each is an [`Attribute`] of the same [`Self::entity`].
+    pub component: Option<Arc<str>>,
+    /// Its `GENERAL_PROPERTY_ASSOCIATION`, or its `PROPERTY_DEFINITION` where that stands alone
+    /// (entity id).
+    pub entity: u64,
+}
+
+/// Values of an attribute that are not among [`Read::attributes`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct LeftOut {
+    /// The attribute's entity, as [`Attribute::entity`].
+    pub entity: u64,
+    /// Its name (empty where the file gives it none).
+    pub name: Arc<str>,
+    /// What it is on; `None` where that is not read.
+    pub on: Option<On>,
+    /// How many values, at least one: a missing value is one.
+    pub values: usize,
+    /// Why.
+    pub reason: Reason,
+}
+
+/// Why a value is not returned as an [`Attribute`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Reason {
+    /// The part or occurrence already has [`Limits::attributes`].
+    TooMany,
+    /// The text, the name or the unit's name has this many bytes, over [`Limits::text_bytes`].
+    TooLong {
+        /// Its bytes, as UTF-8.
+        bytes: usize,
+    },
+    /// The file reads the same values or items for so many attributes that together they pass
+    /// the number of its entities.
+    Shared,
+    /// The file gives no value.
+    NoValue,
+    /// The value is of a kind this reader does not read, or not a finite number.
+    Unread {
+        /// The representation item, or the representation.
+        entity: u64,
+    },
+    /// An entity named on the way to the value or to what it is on is not in the file.
+    Dangling {
+        /// The entity named.
+        entity: u64,
+    },
+    /// It is on something other than a part, an occurrence, a shape aspect or a PMI record.
+    NotOnAPart {
+        /// What it is on.
+        entity: u64,
+    },
+    /// It is on a CATIA geometric set, which the recommended practice (section 6.3) tells every
+    /// other system to ignore.
+    GeometricSet,
+    /// It is a group's own entry, with no value: its name is in [`Attribute::group`] of the
+    /// group's members.
+    Group,
+    /// It is the text of a PMI note (`semantic text`, or an unnamed property of a note's
+    /// aspect).
+    Note,
+    /// It is a validation property.
+    Validation,
+    /// It is a part's material.
+    Material,
+}
+
+impl Reason {
+    /// Whether the caller loses the value: `false` for what has a place other than the
+    /// attributes.
+    #[must_use]
+    pub const fn is_loss(self) -> bool {
+        !matches!(
+            self,
+            Self::Group | Self::Note | Self::Validation | Self::Material
+        )
+    }
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooMany => f.write_str("the part has more attributes than are read"),
+            Self::TooLong { bytes } => write!(f, "its text of {bytes} bytes is too long"),
+            Self::Shared => f.write_str("too many attributes share their values or their items"),
+            Self::NoValue => f.write_str("the file gives no value"),
+            Self::Unread { entity } => write!(f, "the value #{entity} is of a kind not read"),
+            Self::Dangling { entity } => write!(f, "the file has no entity #{entity}"),
+            Self::NotOnAPart { entity } => write!(
+                f,
+                "#{entity} is not a part, an occurrence, a shape aspect or a PMI record"
+            ),
+            Self::GeometricSet => f.write_str("it is on a geometric set of CATIA's own"),
+            Self::Group => f.write_str("it is a group of attributes"),
+            Self::Note => f.write_str("it is the text of a PMI note"),
+            Self::Validation => f.write_str("it is a validation property"),
+            Self::Material => f.write_str("it is a material"),
+        }
+    }
+}
+
+/// What [`read`] finds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Read {
+    /// The attributes, in the order of their entities.
+    pub attributes: Vec<Attribute>,
+    /// What is not among them, in the same order.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// The user attributes of `ex` within `limits`, and what is left out of them.
+#[must_use]
+pub fn read(ex: &Exchange, limits: &Limits) -> Read {
+    let all = ex.in_id_order();
+    let links = Links::new(all.iter().map(|(_, e)| e));
+    let mut reader = Reader {
+        ex,
+        limits: *limits,
+        targets: Targets::new(ex),
+        values: Values::new(ex, limits.text_bytes),
+        links: &links,
+        taken: BTreeMap::new(),
+        looks: ex.len(),
+        out: Read::default(),
+    };
+    for (id, e) in all.iter() {
+        if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
+            reader.association(id, p);
+        } else if let Some(p) = e.record("PROPERTY_DEFINITION")
+            && !links.associated.contains(&id)
+        {
+            reader.alone(id, p);
+        }
+    }
+    reader.out
+}
+
+/// The relations between the file's properties, gathered once.
+#[derive(Default)]
+struct Links {
+    /// The properties a `GENERAL_PROPERTY_ASSOCIATION` names.
+    associated: BTreeSet<u64>,
+    /// Property to its representations, in id order.
+    values: BTreeMap<u64, Vec<u64>>,
+    /// Property (general, or of an element) to the group it is in.
+    groups: BTreeMap<u64, u64>,
+    /// The groups.
+    heads: BTreeSet<u64>,
+}
+
+impl Links {
+    fn new<'a>(all: impl Iterator<Item = &'a Instance>) -> Self {
+        let mut out = Self::default();
+        for e in all {
+            if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
+                out.associated.extend(reference(p, 3));
+            } else if let Some(p) = e.record("PROPERTY_DEFINITION_REPRESENTATION") {
+                if let (Some(property), Some(rep)) = (reference(p, 0), reference(p, 1)) {
+                    out.values.entry(property).or_default().push(rep);
+                }
+            } else if let Some(p) = e
+                .record("GENERAL_PROPERTY_RELATIONSHIP")
+                .or_else(|| e.record("PROPERTY_DEFINITION_RELATIONSHIP"))
+                && text(p, 0).trim().eq_ignore_ascii_case("decomposition")
+                && let (Some(group), Some(member)) = (reference(p, 2), reference(p, 3))
+            {
+                out.groups.entry(member).or_insert(group);
+                out.heads.insert(group);
+            }
+        }
+        out
+    }
+}
+
+/// The entity parameter `at` names.
+fn reference(p: &[Param], at: usize) -> Option<u64> {
+    p.get(at).and_then(Param::as_ref_id)
+}
+
+/// The text of parameter `at` (empty: none).
+fn text(p: &[Param], at: usize) -> &str {
+    p.get(at).and_then(Param::as_str).unwrap_or("")
+}
+
+/// The attributes (name, description, definition) of property `e`: a `PROPERTY_DEFINITION`, or
+/// its subtype for a part's shape.
+fn property(e: &Instance) -> Option<&[Param]> {
+    e.record("PROPERTY_DEFINITION")
+        .or_else(|| e.record("PRODUCT_DEFINITION_SHAPE"))
+}
+
+/// Where else a property named `name` is read, if it is; one of a material only where
+/// [`crate::material`] reads it, on a part or its geometry.
+fn elsewhere(name: &str, on: Option<&On>) -> Option<Reason> {
+    let name = name.trim().to_ascii_lowercase();
+    if name == "semantic text" {
+        Some(Reason::Note)
+    } else if name.ends_with("validation property") {
+        Some(Reason::Validation)
+    } else if name == "material property" && matches!(on, Some(On::Part(_) | On::Shape { .. })) {
+        Some(Reason::Material)
+    } else {
+        None
+    }
+}
+
+/// An attribute on its way to its values.
+struct Found<'a> {
+    /// As [`Attribute::entity`].
+    entity: u64,
+    /// Its name and the entity that gives it.
+    name: (u64, &'a str),
+    /// Its `PROPERTY_DEFINITION`.
+    property: u64,
+    /// Its `GENERAL_PROPERTY`.
+    general: Option<u64>,
+}
+
+struct Reader<'a> {
+    ex: &'a Exchange,
+    limits: Limits,
+    targets: Targets<'a>,
+    values: Values<'a>,
+    links: &'a Links,
+    /// The attributes each part and occurrence has so far (`None`: of a part the file does not
+    /// say).
+    taken: BTreeMap<Option<u64>, usize>,
+    /// The representations and items that may still be read. Attributes with a value each of
+    /// their own need fewer than the file has entities.
+    looks: usize,
+    out: Read,
+}
+
+impl<'a> Reader<'a> {
+    /// The attribute association `#id` states, whose parameters are `p`: (name, description,
+    /// general property, property).
+    fn association(&mut self, id: u64, p: &'a [Param]) {
+        let ex = self.ex;
+        let general = reference(p, 2)
+            .and_then(|of| Some((of, ex.get(of)?.record("GENERAL_PROPERTY")?)))
+            .map(|(of, p)| (of, text(p, 1)));
+        let of = reference(p, 3);
+        let property = of.and_then(|of| Some((of, property(ex.get(of)?)?)));
+        let own = property.map(|(of, p)| (of, text(p, 0)));
+        let name = [general, own]
+            .into_iter()
+            .flatten()
+            .find(|(_, name)| !name.trim().is_empty())
+            .unwrap_or((id, ""));
+        let Some((property, p)) = property else {
+            let entity = of.unwrap_or(id);
+            self.leave(id, name, None, 1, Reason::Dangling { entity });
+            return;
+        };
+        let found = Found {
+            entity: id,
+            name,
+            property,
+            general: general.map(|(of, _)| of),
+        };
+        let of = reference(p, 2);
+        let (on, fault) = match of.map(|of| self.targets.on(of)) {
+            Some(Ok(on)) => (Some(on), None),
+            Some(Err(reason)) => (None, Some(reason)),
+            None => (None, Some(Reason::NotOnAPart { entity: property })),
+        };
+        let place = [general, own]
+            .into_iter()
+            .flatten()
+            .find_map(|(_, name)| elsewhere(name, on.as_ref()));
+        let unnamed_note = name.1.is_empty() && of.is_some_and(|of| self.targets.is_note(of));
+        let heads = &self.links.heads;
+        let group = self.representations(&found).is_empty()
+            && (heads.contains(&property) || found.general.is_some_and(|g| heads.contains(&g)));
+        let reason = place
+            .or(unnamed_note.then_some(Reason::Note))
+            .or(group.then_some(Reason::Group))
+            .or(fault);
+        match (on, reason) {
+            (Some(on), None) => self.take(&found, &on),
+            (on, Some(reason)) => self.leave(id, name, on, 1, reason),
+            // Without a target there is a fault.
+            (None, None) => {}
+        }
+    }
+
+    /// The attribute property `#id` states alone, whose parameters are `p`: a named one on a
+    /// part with one text, that nothing else here reads.
+    fn alone(&mut self, id: u64, p: &'a [Param]) {
+        let name = text(p, 0);
+        let found = Found {
+            entity: id,
+            name: (id, name),
+            property: id,
+            general: None,
+        };
+        let [rep] = self.representations(&found) else {
+            return;
+        };
+        let Some([item]) = self
+            .ex
+            .get(*rep)
+            .and_then(representation_params)
+            .and_then(|p| p.get(1))
+            .and_then(Param::as_list)
+        else {
+            return;
+        };
+        let Some(p21_text) = item
+            .as_ref_id()
+            .and_then(|item| self.ex.get(item))
+            .filter(|e| e.has("DESCRIPTIVE_REPRESENTATION_ITEM"))
+        else {
+            return;
+        };
+        if name.trim().is_empty() {
+            return;
+        }
+        let Some(Ok(on @ On::Part(part))) = reference(p, 2).map(|of| self.targets.on(of)) else {
+            return;
+        };
+        if elsewhere(name, Some(&on)).is_some() {
+            return;
+        }
+        // The part number a writer gives a second time, to say it was given
+        // ([`crate::write::Part::part_number`]).
+        let again = |number| {
+            value::own(p21_text, "DESCRIPTIVE_REPRESENTATION_ITEM")
+                .is_some_and(|p| text(p, 0) == number)
+        };
+        if name == "part_number" && self.targets.part_number(part).is_some_and(again) {
+            return;
+        }
+        self.take(&found, &on);
+    }
+
+    /// The representations of the values of `found`: its property's or, for an attribute whose
+    /// value is the same wherever it is, its general property's.
+    fn representations(&self, found: &Found<'_>) -> &'a [u64] {
+        let of = |id| self.links.values.get(&id).map(Vec::as_slice);
+        of(found.property)
+            .or_else(|| of(found.general?))
+            .unwrap_or(&[])
+    }
+
+    /// Lists `values` values of the attribute `entity` as left out.
+    fn leave(
+        &mut self,
+        entity: u64,
+        (of, name): (u64, &str),
+        on: Option<On>,
+        values: usize,
+        reason: Reason,
+    ) {
+        self.out.left_out.push(LeftOut {
+            entity,
+            name: self.values.text(of, Held::Name, name),
+            on,
+            values,
+            reason,
+        });
+    }
+
+    /// Returns the values of `found`, which is on `on`, as far as the limits go.
+    fn take(&mut self, found: &Found<'a>, on: &On) {
+        let ex = self.ex;
+        let leave = |r: &mut Self, values, reason| {
+            r.leave(found.entity, found.name, Some(on.clone()), values, reason);
+        };
+        let (name, group) = match self.names(found) {
+            Ok(names) => names,
+            Err(reason) => return leave(self, 1, reason),
+        };
+        let mut listed = 0;
+        let reps = self.representations(found);
+        for (at, &rep) in reps.iter().enumerate() {
+            if self.looks == 0 {
+                return leave(self, reps.len() - at, Reason::Shared);
+            }
+            self.looks -= 1;
+            let Some(e) = ex.get(rep) else {
+                leave(self, 1, Reason::Dangling { entity: rep });
+                listed += 1;
+                continue;
+            };
+            let p = representation_params(e).unwrap_or(&[]);
+            let Some(items) = p.get(1).and_then(Param::as_list) else {
+                leave(self, 1, Reason::Unread { entity: rep });
+                listed += 1;
+                continue;
+            };
+            for (k, item) in items.iter().enumerate() {
+                let taken = self.taken.get(&on.holder()).copied().unwrap_or(0);
+                let full = if taken >= self.limits.attributes {
+                    Some(Reason::TooMany)
+                } else if self.looks == 0 {
+                    Some(Reason::Shared)
+                } else {
+                    None
+                };
+                if let Some(reason) = full {
+                    return leave(self, items.len() - k + reps.len() - at - 1, reason);
+                }
+                self.looks -= 1;
+                listed += 1;
+                let value = match item.as_ref_id() {
+                    Some(item) => self.values.read(item, reference(p, 2)),
+                    None => Err(Reason::Unread { entity: rep }),
+                };
+                match value {
+                    Err(reason) => leave(self, 1, reason),
+                    Ok(value) => {
+                        let several = items.len() > 1 || reps.len() > 1;
+                        let component = item
+                            .as_ref_id()
+                            .filter(|_| several)
+                            .and_then(|id| Some((id, item_name(ex.get(id)?))))
+                            .filter(|(_, n)| !n.trim().is_empty() && *n != &*name)
+                            .map(|(id, n)| self.values.text(id, Held::Name, n));
+                        *self.taken.entry(on.holder()).or_default() += 1;
+                        self.out.attributes.push(Attribute {
+                            name: Arc::clone(&name),
+                            value,
+                            on: on.clone(),
+                            group: group.clone(),
+                            component,
+                            entity: found.entity,
+                        });
+                    }
+                }
+            }
+        }
+        if listed == 0 {
+            leave(self, 1, Reason::NoValue);
+        }
+    }
+
+    /// The names of `found` and of the group it is in: the one its property is in, or the one
+    /// its general property is.
+    #[expect(clippy::type_complexity, reason = "a name and an optional one")]
+    fn names(&mut self, found: &Found<'a>) -> Result<(Arc<str>, Option<Arc<str>>), Reason> {
+        let ex = self.ex;
+        let (of, name) = found.name;
+        let name = self.values.short(name)?;
+        let name = self.values.text(of, Held::Name, name);
+        let of = |id| self.links.groups.get(&id).copied();
+        let group = of(found.property).or_else(|| of(found.general?));
+        let group = group.and_then(|id| {
+            let e = ex.get(id)?;
+            let name = match e.record("GENERAL_PROPERTY") {
+                Some(p) => text(p, 1),
+                None => text(property(e)?, 0),
+            };
+            (!name.trim().is_empty()).then_some((id, name))
+        });
+        let group = match group {
+            Some((id, name)) => {
+                let name = self.values.short(name)?;
+                Some(self.values.text(id, Held::Name, name))
+            }
+            None => None,
+        };
+        Ok((name, group))
+    }
+}
