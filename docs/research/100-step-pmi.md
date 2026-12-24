@@ -446,6 +446,34 @@ those two lines only and `Protocol` reads the edition back; every entity in them
 read off edition 1; and with no edition asked for the file is byte for byte the one written at
 3e3dc89396 (`tests/data/plate_pmi.step`).
 
+## Records left out (12-24, #422)
+
+`WriteOptions::unwritable` says what a record that does not write does. `Refuse` is the default and
+as before: no file, and the first such record with its cause. With `LeaveOut` the file is written
+without it, and `Written::omitted` lists every such record (`Omitted::Pmi { record, cause }`, by
+part). Whether an application should ask for that is not decided. A fault in a body still refuses.
+
+- **Checked first, then written.** `write/pmi/check.rs` decides every record before the first is
+  written, in the order they are written and with the causes in the order they were, so `Refuse`
+  gives the error it gave, and a record left out leaves no entity behind.
+- **What rests on it goes too.** A tolerance or a target whose datum was left out is listed with
+  `step_pmi_datum_left_out`, a size taking the datum it establishes with it. A tolerance to a datum
+  one of whose targets was left out goes with `step_pmi_datum_target_left_out`: the targets are what
+  establishes the datum (ISO 5459, ASME Y14.5), so with fewer it is another datum. The datum and its
+  other targets stay. Letters given twice count as left out for the frames that name them, since
+  which of the two was meant is not known. A composite tolerance is one record.
+- **The counts** are of what is in the file. A part none of whose records write has no PMI at all.
+- **`plan(parts, root, options, cx)`** gives the same list without a file. It runs the write's own
+  code up to the header and the text, so the two cannot differ; it costs what the write does less
+  those.
+
+One difference from a file made without those records: a whole sphere's seam that only a record left
+out is on is still written, since the bodies are written before the records are checked.
+
+Tests (`tests/write/left_out.rs`): for each way a record can fail (the cases of
+`pmi_that_cannot_be_written_refuses_the_whole_write`) the file is byte for byte the one of the PMI
+with the listed records taken out by hand, and the plan is the same list.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.
