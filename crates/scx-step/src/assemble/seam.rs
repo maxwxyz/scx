@@ -1525,8 +1525,8 @@ impl Assembler<'_> {
         if winding.len() > 2 && self.split_bands(fi, &lifted, &winding, &points, work) {
             return self.seam_face(fi, work);
         }
-        // A cone band with a rim the writer gave backwards: that rim turned.
-        if self.turn_cone_rim(fi, &lifted, &winding) {
+        // A band with a rim the writer gave backwards: that rim turned.
+        if self.turn_band_rim(fi, &lifted, &winding, work) {
             return self.seam_face(fi, work);
         }
         let mut wound = false;
