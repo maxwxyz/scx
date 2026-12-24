@@ -1,9 +1,11 @@
-// Derived from solidcore crates/solidcore-step/src/topology_tests.rs.
-// Changes: the cases are bodies of their own, written here entity by entity and judged by their
-// closed forms on scx's build.
+// Written for solidcorex. Apache-2.0.
 //! Faces whose bounds say little about the side they keep: a wall between two rims wound
-//! alike, an ellipsoid bounded by the point at its pole or by nothing, a bound that walks lines
-//! out and back, a bent rod whose faces are all written the wrong way round.
+//! alike, an ellipsoid bounded by the point at its pole or by nothing, or with its seam as a
+//! bound of its own, a bound that walks lines out and back, a bent rod whose faces are all
+//! written the wrong way round; and the side of an offset or a replica of a trimmed surface.
+//!
+//! The cases follow the pin's STEP tests (`topology_tests.rs`; each test names its own). The
+//! bodies are written here entity by entity and judged by their closed forms.
 
 #![allow(
     clippy::pedantic,
