@@ -39,4 +39,5 @@ At 4edfc13b:
 
 - `cargo fmt` and `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
 - `tests/ids.rs`: 15 passed, 0 failed. Three of them are new, one for each finding.
-- Every `scx-step` test program: RUNNING, result follows.
+- Every `scx-step` test program, unit tests included: 851 passed, 0 failed, 11 ignored (none of them added here).
+- `cargo xtask lint` and workspace Clippy did not run on this commit alone. Both passed on 5986cc1e, the stacked writer branch that contains it.
