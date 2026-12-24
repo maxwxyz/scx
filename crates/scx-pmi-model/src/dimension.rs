@@ -1,4 +1,4 @@
-// Moved from scx-step's `pmi.rs` (docs/research/100-step-pmi.md). Apache-2.0.
+// Written for solidcorex (docs/research/100-step-pmi.md); moved from scx-step's `pmi.rs`. Apache-2.0.
 //! Dimensions: sizes, distances and angles with their limits.
 
 /// The size a `DIMENSIONAL_SIZE` gives: its name, one of RP 4.1 Table 4's.

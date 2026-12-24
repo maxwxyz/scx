@@ -1,4 +1,4 @@
-// Moved from scx-step's `pmi.rs` (docs/research/100-step-pmi.md). Apache-2.0.
+// Written for solidcorex (docs/research/100-step-pmi.md); moved from scx-step's `pmi.rs`. Apache-2.0.
 //! The dimensioning standard a part follows.
 
 /// The dimensioning standard a part's PMI follows, one of the values RP 4.1 §4 (Figure 1)
