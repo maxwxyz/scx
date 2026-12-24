@@ -39,8 +39,10 @@
 //! ball's round runs from its rim on the plane to its rim on the ball, and `h` is zero just at
 //! the latter: there both `h` are zero, both angles are that rim's, and `2 d m = R r (cos v_A -
 //! cos v_B)` puts the point on `M` again. An extent that runs past its rim by a little, and tori
-//! that mirror each other only to rounding, leave a small `m`; [`Mirror::off_plane`] bounds it,
-//! and past an eighth of the resolution the pair is not this module's.
+//! that mirror each other only to rounding, leave a small `m`; [`Mirror::off_plane`] bounds it.
+//! Such a point is within `m / sin psi` of the plane's curve along the torus, and where that may be
+//! past the resolution the pair is not this module's. A face's extent runs past its rim by what
+//! its own sharp lines were fitted to, a hundred-thousandth of a millimetre: that is held.
 //!
 //! # Bounds
 //!
@@ -70,8 +72,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 const PSI: f64 = 1.0;
 const ROOM: f64 = 0.01;
 
-/// The most `|cos psi|` may be: `M` then cuts the torus at 18 degrees or more, and a point of the
-/// torus `m` off `M` is within `4 m` of the curve.
+/// The most `|cos psi|` may be: `M` then cuts the torus at 18 degrees or more.
 const STEEP: f64 = 0.95;
 
 /// An angle range, `[from, to]`, over at most a turn.
@@ -212,9 +213,9 @@ impl<'s> Mirror<'s> {
     /// Of tori that mirror each other to `t` only (`apart`), `m (h_A + h_B)` is not zero but at
     /// most `t (rho_A + rho_B)`. So for any `l > 0` either `|m| <= 2 t (R + r) / l`, or `|h_A +
     /// h_B| <= l`; and then, with neither `h` past zero by more than `x` on the wrong side, both
-    /// are within `x + l` of it, both angles within `pi (x + l) / 2 K` of the one zero of `h =
-    /// K cos(v - eta)` there, and `2 d |m| <= R r |cos v_A - cos v_B| + r t`. The two bounds meet
-    /// at the `l` taken.
+    /// are within `x + l` of it, both angles within `w = asin((x + l) / K)` of the one zero of `h =
+    /// K cos(v - eta)` there, where `|sin v| = |cos eta| = 2 d / K`, and `2 d |m| <= R r |cos v_A -
+    /// cos v_B| + r t`, the cosines no more than `2 w (2 d / K + w)` apart. Any `l` will do.
     fn off_plane(&self, tubes: [Turn; 2]) -> f64 {
         let (x, y) = (2.0 * self.d, 2.0 * self.big * self.alpha);
         let (k, eta) = (fmath::hypot(x, y), fmath::atan2(y, x));
@@ -232,11 +233,13 @@ impl<'s> Mirror<'s> {
         let (big, small) = (self.big, self.small);
         let t = self.apart + 16.0 * f64::EPSILON * self.size;
         let l = (2.0 * t * (big + small) * k * 2.0 * self.d / (PI * big * small)).sqrt();
-        let near = PI * (past + l) / (2.0 * k);
-        if near > 0.05 {
+        let sine = (past + l) / k;
+        if sine > 0.05 {
             return f64::INFINITY;
         }
-        let by_angle = (big * small * 2.0 * near + small * t) / (2.0 * self.d);
+        let near = fmath::atan2(sine, (1.0 - sine * sine).sqrt());
+        let cosines = 2.0 * near * (x / k + near);
+        let by_angle = (big * small * cosines + small * t) / (2.0 * self.d);
         up(1.1 * by_angle.max(2.0 * t * (big + small) / l))
     }
 
@@ -431,11 +434,14 @@ fn taken<'s>(
     let own = tube_of(pair.a.torus, ae);
     let other = tube_of(pair.b.torus, be).map(|v| v * pair.turn);
     let tubes = [own, [other[0].min(other[1]), other[0].max(other[1])]];
-    // NaN is not taken either; half the bar is left for the walk's spans
-    if !(8.0 * pair.off_plane(tubes) <= zone && 2.0 * pair.moved_most() <= bar) {
+    let (families, far) = pair.families(tubes)?;
+    // the extents hold `psi` from `PSI` to where `T / H` is least: `1 / sin psi` at its most there
+    let least = pair.ratio(1.0).abs().max(fmath::cos(PSI));
+    let along = pair.off_plane(tubes) / (1.0 - least * least).sqrt();
+    // NaN is not taken either; a fifth of the bar is left for the walk's spans
+    if !(1.1 * along <= zone && 1.25 * pair.moved_most() <= bar) {
         return None;
     }
-    let (families, far) = pair.families(tubes)?;
     Some((pair, families, far))
 }
 
