@@ -36,7 +36,7 @@ fn every_note() -> (Vec<Brep>, Pmi<On>) {
             lines: vec![
                 Line {
                     name: "Text.1".into(),
-                    text: "one\ntwo".into(),
+                    text: "one".into(),
                 },
                 Line::default(),
                 Line {
@@ -342,6 +342,7 @@ fn every_note_of_the_nist_files_is_read() {
     assert_eq!(files.len(), 17, "{files:?}");
     let (mut census, mut read) = (0, 0);
     let mut on_what = [0; 3];
+    let mut each = Vec::new();
     for file in files {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         let bytes = std::fs::read(&file).unwrap();
@@ -360,16 +361,14 @@ fn every_note_of_the_nist_files_is_read() {
                 .1;
             let rep = get(&ex, rid(&link.params()[1]));
             let items = rep.params()[1].as_list().unwrap();
-            want.push(
-                items
-                    .iter()
-                    .map(|i| match &get(&ex, rid(i)).params()[1] {
-                        // ftc_08 leaves five empty lines unset.
-                        Param::Unset => String::new(),
-                        text => text.as_str().unwrap().to_owned(),
-                    })
-                    .collect(),
-            );
+            let text = |i: &Param| match &get(&ex, rid(i)).params()[1] {
+                // ftc_08 leaves five empty lines unset.
+                Param::Unset => String::new(),
+                text => text.as_str().unwrap().to_owned(),
+            };
+            // An item with line breaks is as many lines.
+            let texts: Vec<String> = items.iter().map(text).collect();
+            want.push(texts.join("\n").split('\n').map(str::to_owned).collect());
         }
         let got = read_pmi(&ex);
         let notes: Vec<_> = got.parts.iter().flat_map(|p| &p.pmi.notes).collect();
@@ -389,8 +388,109 @@ fn every_note_of_the_nist_files_is_read() {
         want.sort();
         texts.sort();
         assert_eq!(texts, want, "{name}");
-        eprintln!("{name}: {} notes", texts.len());
+        each.push((name[5..11].to_owned(), texts.len()));
     }
     eprintln!("on part, items, records: {on_what:?}");
     assert_eq!((census, read), (96, 96));
+    each.retain(|e| e.1 > 0);
+    let each: Vec<(&str, usize)> = each.iter().map(|(f, n)| (f.as_str(), *n)).collect();
+    assert_eq!(
+        each,
+        [
+            ("ctc_02", 2),
+            ("ctc_04", 4),
+            ("ftc_06", 7),
+            ("ftc_07", 15),
+            ("ftc_08", 11),
+            ("ftc_09", 3),
+            ("ftc_10", 18),
+            ("ftc_11", 6),
+            ("stc_06", 1),
+            ("stc_07", 4),
+            ("stc_08", 3),
+            ("stc_09", 3),
+            ("stc_10", 19),
+        ]
+    );
+}
+
+/// Two notes of the NIST files to the character, and the counts `stc_08` states of its three:
+/// none on the part or on geometry, as each is on an aspect made for it.
+#[test]
+fn nist_notes_are_read_to_the_character_and_counted_as_the_file_does() {
+    let Some(dir) = nist_dir() else { return };
+    let file = |name: &str| {
+        let bytes = std::fs::read(dir.join(name)).unwrap();
+        parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange
+    };
+    let texts = |ex: &Exchange| -> Vec<String> {
+        let read = read_pmi(ex);
+        let notes = read.parts.iter().flat_map(|p| &p.pmi.notes);
+        notes.map(Note::text).collect()
+    };
+    // The second of ftc_06 (#9774) and of ctc_04 (#20386, the counterbore's sign).
+    let ftc_06 = file("nist_ftc_06_asme1_ap242-e2.stp");
+    assert_eq!(texts(&ftc_06)[1], "4X INDIVIDUALLY");
+    let ctc_04 = file("nist_ctc_04_asme1_ap242-e1.stp");
+    assert_eq!(texts(&ctc_04)[1], "\u{2334}");
+    let stc_08 = file("nist_stc_08_asme1_ap242-e3.stp");
+    let stated: Vec<_> = counts::stated(&stc_08)
+        .iter()
+        .filter(|s| Count::OF_NOTES.contains(&s.count))
+        .map(|s| s.value)
+        .collect();
+    assert_eq!(stated, [3, 0, 0, 3]);
+    let found = counts::check(&stc_08, &read_pmi(&stc_08));
+    assert!(
+        found.iter().all(|m| !Count::OF_NOTES.contains(&m.count)),
+        "{found:?}"
+    );
+}
+
+/// A note of two lines with ⌀ and ° is two items and the same two lines again; an item with line
+/// breaks in it, in either spelling, is as many lines, and each is an item of its own when
+/// written.
+#[test]
+fn a_line_is_an_item_whichever_way_it_came() {
+    let (bodies, _) = every_kind();
+    let two = "⌀ 5 H7 THRU\nCHAMFER 1 x 45°";
+    let with = |note: Note<On>| {
+        let pmi = Pmi {
+            notes: vec![note],
+            ..Pmi::default()
+        };
+        export(&bodies, pmi).unwrap().into_parts().0.text
+    };
+    let read = |text: &str| {
+        let mut got = read_pmi(&parse(text).unwrap().exchange);
+        got.parts.remove(0).pmi.notes.remove(0)
+    };
+    let text = with(Note::new(two, NoteOn::Part));
+    let ex = parse(&text).unwrap().exchange;
+    assert_eq!(named(&ex, "DESCRIPTIVE_REPRESENTATION_ITEM").len(), 2);
+    let got = read(&text);
+    assert_eq!((got.lines.len(), got.text().as_str()), (2, two));
+
+    let whole = with(Note::new("ONE LINE", NoteOn::Part));
+    for form in [r"A\X\0AB", r"A\X\0D\X\0AB", r"A\X2\000A\X0\B"] {
+        let got = read(&whole.replace("ONE LINE", form));
+        assert_eq!(
+            got,
+            Note {
+                on: NoteOn::Part,
+                ..Note::new("A\nB", NoteOn::Part)
+            },
+            "{form}"
+        );
+    }
+    let one = Line {
+        name: "Text.1".into(),
+        text: "A\nB".into(),
+    };
+    let got = read(&with(Note {
+        lines: vec![one],
+        on: NoteOn::Part,
+    }));
+    assert_eq!(got.lines.len(), 2);
+    assert!(got.lines.iter().all(|l| l.name == "Text.1"));
 }

@@ -45,7 +45,7 @@ impl Records {
 }
 
 /// What may still be read for the notes of a file.
-struct Budget {
+pub(super) struct Budget {
     /// Lines and items.
     entries: usize,
     /// Bytes of text.
@@ -76,11 +76,11 @@ impl Budget {
 }
 
 /// What a file relates to its notes, gathered once.
-struct Notes<'a> {
+pub(super) struct Notes<'a> {
     /// Each property's representations, in file order.
     representations: BTreeMap<u64, Vec<u64>>,
     /// Each part's (`PRODUCT_DEFINITION`) shape.
-    shapes: BTreeMap<u64, u64>,
+    pub(super) shapes: BTreeMap<u64, u64>,
     /// Each frame below another to the one above it.
     uppers: BTreeMap<u64, u64>,
     /// The items of each aspect a note was on.
@@ -98,20 +98,21 @@ impl Reader<'_> {
         parts: &mut BTreeMap<u64, Pmi<FileItem>>,
         skipped: &mut Vec<Skipped>,
     ) {
-        let found: Vec<(u64, Option<u64>)> = self
-            .ex
-            .instances()
-            .filter_map(|(id, e)| {
-                let p = e.record("PROPERTY_DEFINITION")?;
-                let name = p.first().and_then(Param::as_str)?;
-                name.trim()
-                    .eq_ignore_ascii_case(PROPERTY)
-                    .then(|| (id, p.get(2).and_then(Param::as_ref_id)))
-            })
-            .collect();
+        let found = self.note_properties();
         if found.is_empty() {
             return;
         }
+        let mut notes = self.gather_notes(on);
+        for (id, definition) in found {
+            match self.note(id, definition, &mut notes) {
+                Ok((shape, note)) => parts.entry(shape).or_default().notes.push(note),
+                Err(why) => skipped.push(Skipped { entity: id, why }),
+            }
+        }
+    }
+
+    /// What the file relates to its notes, the records `on` being read.
+    pub(super) fn gather_notes<'a>(&self, on: &'a Records) -> Notes<'a> {
         let mut notes = Notes {
             representations: BTreeMap::new(),
             shapes: BTreeMap::new(),
@@ -132,12 +133,21 @@ impl Reader<'_> {
                 notes.shapes.entry(part).or_insert(id);
             }
         }
-        for (id, definition) in found {
-            match self.note(id, definition, &mut notes) {
-                Ok((shape, note)) => parts.entry(shape).or_default().notes.push(note),
-                Err(why) => skipped.push(Skipped { entity: id, why }),
-            }
-        }
+        notes
+    }
+
+    /// Each note's property and what it is of, in file order.
+    pub(super) fn note_properties(&self) -> Vec<(u64, Option<u64>)> {
+        self.ex
+            .instances()
+            .filter_map(|(id, e)| {
+                let p = e.record("PROPERTY_DEFINITION")?;
+                let name = p.first().and_then(Param::as_str)?;
+                name.trim()
+                    .eq_ignore_ascii_case(PROPERTY)
+                    .then(|| (id, p.get(2).and_then(Param::as_ref_id)))
+            })
+            .collect()
     }
 
     /// The note that property `id` of `definition` is, and its part's shape.
@@ -181,10 +191,15 @@ impl Reader<'_> {
                 notes
                     .budget
                     .take(0, bytes(name).saturating_add(bytes(text)))?;
-                lines.push(Line {
-                    name: text_of(name),
-                    text: text_of(text),
-                });
+                // Some systems keep a whole note in one item, with line breaks. Each is at least
+                // a byte of its text, so the lines are within the budget; their name is not.
+                for text in text_of(text).split('\n') {
+                    notes.budget.take(0, bytes(name))?;
+                    lines.push(Line {
+                        name: text_of(name),
+                        text: text.strip_suffix('\r').unwrap_or(text).to_owned(),
+                    });
+                }
             }
         }
         if lines.iter().all(|l| l.text.is_empty()) {

@@ -424,7 +424,9 @@ the variable that holds it and its text, and a `NoteOn`: the part, items, or ano
   datum target that is read is on that record (of a frame below another, on the uppermost);
   one of any other shape aspect is on its items. An aspect the file gives no items is a note of
   the whole part, which is how five of the NIST files write their general notes. The lines are
-  the file's: two files part them by lines of `/n`, others put a whole note in one line. New skips:
+  the file's: two files part them by lines of `/n`, others
+  put a whole note in one item, whose line breaks (`\X\0A`) part it into lines. The writer gives
+  each line an item. New skips:
   `NoText`, `NotePlace`, and `TooManyNotes` past the lines and characters read, which are at most
   four times what the file holds (or 65536), so that notes sharing one long text do not multiply
   it.
@@ -436,7 +438,8 @@ the variable that holds it and its text, and a `NoteOn`: the part, items, or ano
 
 All 96 notes of the 17 NIST AP242 files read, every line of them: 14 on the part, 72 on items,
 10 on a record. stc_08 states its 3 notes as
-"on PMI" though each is on a plain shape aspect, so `check` lists the three figures of where they are.
+"on PMI": each is on a shape aspect described `NOTE`, made for it. `check` counts such a note so,
+and its figures agree.
 ctc_01 has two texts more, in properties without a name on an aspect described `NOTE`: they are
 not the practice's form and are not read as notes.
 

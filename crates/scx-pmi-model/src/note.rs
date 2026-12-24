@@ -7,8 +7,7 @@ use crate::part::Record;
 /// a system keeps editable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note<I> {
-    /// Its lines, at least one, in order. A line may itself hold line breaks: some systems keep
-    /// a whole note in one.
+    /// Its lines, at least one, in order.
     pub lines: Vec<Line>,
     /// What it is on.
     pub on: NoteOn<I>,
@@ -19,7 +18,7 @@ pub struct Note<I> {
 pub struct Line {
     /// The name of the variable that holds it in its system; may be empty.
     pub name: String,
-    /// Its text, as given.
+    /// Its text, as given, without a line break (the writer makes two lines of one with it).
     pub text: String,
 }
 
