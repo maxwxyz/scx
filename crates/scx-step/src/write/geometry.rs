@@ -108,7 +108,7 @@ fn closed_flag(full: &[f64], degree: usize, points: &[[f64; 3]]) -> Logical {
 }
 
 /// `[u_closed, v_closed]` of a surface, by [`closed_flag`]'s measure (the pin's
-/// `BSplineSurface::closure` takes 1e-12 of the largest coordinate): closed where the bound on how
+/// `BSplineSurface::closure`, which takes the model's tolerance): closed where the bound on how
 /// far its two ends are from each other ([`NurbsSurface::cut_gap`]) makes them one. Open where a
 /// corner of the net, clamped both ways a point of the surface, and the corner across are two.
 /// Anything else is written `.U.`.

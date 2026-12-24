@@ -484,7 +484,7 @@ fn a_wall_between_two_rims_is_the_band_however_they_wind() {
     hold(cases);
 }
 
-/// An ellipsoid as OpenCASCADE writes one, a single rational spline face closed on itself whose
+/// An ellipsoid as some writers leave it, a single rational spline face closed on itself whose
 /// two ends are drawn to a point, bounded by a `VERTEX_LOOP` at a pole or by nothing at all, is
 /// the whole ellipsoid (the pin's #30664). A point off the poles bounds nothing the reader knows.
 ///

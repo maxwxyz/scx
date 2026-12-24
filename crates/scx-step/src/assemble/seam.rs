@@ -1572,7 +1572,7 @@ impl Assembler<'_> {
             [] if nat.is_empty() && matches!(surface, Surface::Sphere(_)) => {
                 self.whole_sphere(&surface, &mut points, 0.0)?
             }
-            // So is a spline closed round u with a pole at either end, as OpenCASCADE writes an
+            // So is a spline closed round u with a pole at either end, as some writers leave an
             // ellipsoid (the pin's `whole_spline`): its seam its first column.
             [] if nat.is_empty()
                 && matches!(surface, Surface::Nurbs(_))
