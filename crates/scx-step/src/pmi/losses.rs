@@ -443,31 +443,35 @@ impl Reader<'_> {
                 return;
             }
         }
-        if e.is_complex() {
-            for r in e.records() {
-                let p = r.params.first();
-                match r.name.as_str() {
-                    "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT" => {
-                        let area = e.record("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT");
-                        lost.push(self.unit_basis(p, area));
-                    }
-                    // Named with its size above; alone it has none.
-                    "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT" => {
-                        if !e.has("GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT") {
-                            lost.push(self.unit_basis(None, Some(&r.params)));
-                        }
-                    }
-                    "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE" => lost.push(Loss::Disposition {
-                        displacement_mm: self.length(p),
-                    }),
-                    "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE" => {
-                        lost.push(Loss::MaximumTolerance {
-                            value_mm: self.length(p),
-                        });
-                    }
-                    n if TOLERANCE_RECORDS.contains(&n) || ToleranceKind::of(n).is_some() => {}
-                    n => lost.push(Loss::Entity(clip(n))),
+        for r in e.records() {
+            // A record's own attributes: all it has in a complex instance, in a simple one what
+            // comes after the `inherited`.
+            let own = |inherited: usize| {
+                let first = if e.is_complex() { 0 } else { inherited };
+                r.params.get(first..).unwrap_or(&[])
+            };
+            match r.name.as_str() {
+                "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT" => {
+                    let area = e.record("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT");
+                    lost.push(self.unit_basis(own(4).first(), area));
                 }
+                "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT" => {
+                    // A complex instance's size is in the record above, which names both.
+                    if !e.has("GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT") {
+                        let size = own(4).first().filter(|_| !e.is_complex());
+                        lost.push(self.unit_basis(size, Some(own(5))));
+                    }
+                }
+                "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE" => lost.push(Loss::Disposition {
+                    displacement_mm: self.length(own(4).first()),
+                }),
+                "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE" => {
+                    lost.push(Loss::MaximumTolerance {
+                        value_mm: self.length(own(5).first()),
+                    });
+                }
+                n if TOLERANCE_RECORDS.contains(&n) || ToleranceKind::of(n).is_some() => {}
+                n => lost.push(Loss::Entity(clip(n))),
             }
         }
         self.datum_losses(e, lost);

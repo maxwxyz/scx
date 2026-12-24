@@ -860,3 +860,55 @@ fn the_modifiers_of_a_simple_tolerance_are_read_after_the_inherited_attributes()
         (Skip::Kind("GEOMETRIC_TOLERANCE".into()), free)
     );
 }
+
+/// The unit basis, the disposition and the maximum tolerance of a simple instance come after
+/// what it inherits: the four attributes of a tolerance, and those of its unit or modifiers.
+#[test]
+fn the_sizes_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
+    let unit = |area: Option<&str>, second_mm| Loss::UnitBasis {
+        size_mm: Some(25.0),
+        area: area.map(str::to_owned),
+        second_mm,
+    };
+    let cases = [
+        (
+            "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT",
+            "#6",
+            vec![unit(None, None)],
+        ),
+        (
+            "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT",
+            "#6,.CIRCULAR.,$",
+            vec![unit(Some("CIRCULAR"), None)],
+        ),
+        (
+            "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT",
+            "#6,.RECTANGULAR.,#7",
+            vec![unit(Some("RECTANGULAR"), Some(12.0))],
+        ),
+        (
+            "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE",
+            "#6",
+            vec![Loss::Disposition {
+                displacement_mm: Some(25.0),
+            }],
+        ),
+        (
+            "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE",
+            "(.MAXIMUM_MATERIAL_REQUIREMENT.,.FREE_STATE.),#6",
+            vec![
+                Loss::Modifier("FREE_STATE".into()),
+                Loss::MaximumTolerance {
+                    value_mm: Some(25.0),
+                },
+            ],
+        ),
+    ];
+    for (kind, own, want) in cases {
+        assert_eq!(
+            bare(&format!("{kind}('bare','',#40,#20,{own})")),
+            (Skip::Kind(kind.into()), want),
+            "{kind} {own}"
+        );
+    }
+}
