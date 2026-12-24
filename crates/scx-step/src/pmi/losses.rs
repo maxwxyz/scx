@@ -270,6 +270,17 @@ const DIMENSION_RECORDS: [&str; 7] = [
 const PROJECTED: &str = "PROJECTED_ZONE_DEFINITION";
 const PROJECTED_WITH_OFFSET: &str = "PROJECTED_ZONE_DEFINITION_WITH_OFFSET";
 
+/// The attributes the entity `name` gives `e`: those of its record in a complex instance; in a
+/// simple one, of that entity or a kind of it, all but the `inherited` ones before them.
+pub(super) fn attributes<'e>(e: &'e Instance, name: &str, inherited: usize) -> &'e [Param] {
+    let own = if e.is_complex() {
+        e.record(name)
+    } else {
+        e.params().get(inherited..)
+    };
+    own.unwrap_or(&[])
+}
+
 /// The members of a set attribute: a list's, or the one value some files write without the list
 /// (RP 4.1's own examples do).
 pub(super) fn members(p: Option<&Param>) -> &[Param] {
