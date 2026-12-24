@@ -17,7 +17,7 @@
 // `write`, `write_into`, `instance`, `record`, `checked`, `section` and `raw` are new: the
 // whole exchange is written, every section and HEADER record as read.
 // `Writer::len` and `Writer::is_empty` count the instances added; `Writer::next_id`,
-// `Writer::get` and `at` are new.
+// `Writer::get` and `at` are new. An entity's short name is refused (scx#292): it reads back long.
 //! Writing an exchange structure (ISO 10303-21:2016 §5 to §11).
 //!
 //! What [`write`] gives reads back as the same [`Exchange`]: `parse(write(x)) == x` for
@@ -100,6 +100,12 @@ fn params(v: &[Param], o: &mut String) -> Result<(), Unwritable> {
 }
 
 fn record(r: &Record, o: &mut String) -> Result<(), Unwritable> {
+    if let Some(long) = text::short_for(&r.name) {
+        return Err(Unwritable::ShortName {
+            name: r.name.clone(),
+            long,
+        });
+    }
     checked(&r.name, o)?;
     o.push('(');
     params(&r.params, o)?;

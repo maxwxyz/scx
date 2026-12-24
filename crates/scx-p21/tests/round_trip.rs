@@ -288,6 +288,38 @@ fn the_writer_shares_identical_instances_and_numbers_from_one() {
     round_trip(&Exchange::new(header(), data));
 }
 
+/// The entity `name` is refused as the short name of.
+fn short_for(name: &str) -> Option<&'static str> {
+    match Writer::new().add(Instance::simple(name, vec![])) {
+        Err(P21Error::Refused(Refusal::Unwritable {
+            cause: Unwritable::ShortName { long, .. },
+            ..
+        })) => Some(long),
+        _ => None,
+    }
+}
+
+/// An entity's short name reads as its long one (§12.2.11), so writing it would not give the
+/// exchange back: it is refused (scx#292). As a type's or an enumeration's name it stays.
+#[test]
+fn a_short_entity_name_is_not_written() {
+    assert_eq!(short_for("SL"), Some("SURFACE_OF_LINEAR_EXTRUSION"));
+    assert_eq!(short_for("CRTPNT"), Some("CARTESIAN_POINT"));
+    let part = Instance::complex(vec![Record::new("SUNT", vec![])]);
+    assert!(Writer::new().add(part).is_err());
+    for name in ["LINE", "CARTESIAN_POINT", "WIBBLE", "!SL"] {
+        assert_eq!(short_for(name), None, "{name}");
+    }
+    let mut w = Writer::new();
+    let params = vec![
+        Param::typed("SL", Param::Int(1)),
+        Param::Enum("SL".into()),
+        Param::Str("SL".into()),
+    ];
+    w.add(Instance::simple("WIBBLE", params)).unwrap();
+    round_trip(&Exchange::new(header(), w.finish(None)));
+}
+
 /// SplitMix64 (Steele, Lea, Flood 2014): a fixed stream for generated cases.
 struct Rng(u64);
 
@@ -343,7 +375,12 @@ impl Rng {
     }
     fn record(&mut self) -> Record {
         let n = self.below(5);
-        Record::new(self.name(), (0..n).map(|_| self.param(0)).collect())
+        let mut name = self.name();
+        // A few of these are entities' short names, which are not written.
+        while short_for(&name).is_some() {
+            name = self.name();
+        }
+        Record::new(name, (0..n).map(|_| self.param(0)).collect())
     }
 }
 

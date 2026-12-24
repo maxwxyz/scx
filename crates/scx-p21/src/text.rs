@@ -35,15 +35,20 @@ use core::fmt::Write as _;
 use crate::error::Unwritable;
 use crate::short_names;
 
+/// The long name of the entity `name` is short for. `None` for a long name, also for one of the
+/// forty that are their own short names, as `LINE` is.
+pub(crate) fn short_for(name: &str) -> Option<&'static str> {
+    if name.len() > short_names::LONGEST {
+        return None;
+    }
+    short_names::long(name).filter(|long| *long != name)
+}
+
 /// An entity name as its long form where it is a short one ([`short_names`]).
 pub(crate) fn long_name(name: String) -> String {
-    if name.len() > short_names::LONGEST {
-        return name;
-    }
-    match short_names::long(&name) {
-        // Forty entities, `LINE` one of them, are their own short names.
-        Some(long) if long != name => long.to_string(),
-        _ => name,
+    match short_for(&name) {
+        Some(long) => long.to_string(),
+        None => name,
     }
 }
 
