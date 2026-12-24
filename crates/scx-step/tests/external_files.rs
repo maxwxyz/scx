@@ -322,3 +322,46 @@ fn a_long_list_that_names_no_file_is_read_once() {
     ));
     assert_eq!(files(&i, 12).len(), 1);
 }
+
+/// Only an identification that says where the file is names it: not its number in a data
+/// management system, whichever of the two comes first.
+#[test]
+fn an_identification_in_another_role_is_no_file_name() {
+    let numbered = |k: u64, role: &str| {
+        format!(
+            "#{k}=APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT('PDM-4711',#{},#{},(#40));\n\
+             #{}={role};\n#{}=EXTERNAL_SOURCE(IDENTIFIER('PDM'));\n",
+            k + 1,
+            k + 2,
+            k + 1,
+            k + 2
+        )
+    };
+    let reference = "#90=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n";
+    let located = file(40, "real.stp", "parts/");
+    let at = |data: String| {
+        let i = read_data(&format!("{}{data}{reference}", part(10)));
+        files(&i, 12)[0].location().text().to_owned()
+    };
+    for k in [30, 60] {
+        for role in [
+            "IDENTIFICATION_ROLE('PDM number',$)",
+            "CARTESIAN_POINT('',$)",
+        ] {
+            assert_eq!(
+                at(numbered(k, role) + &located),
+                "parts/real.stp",
+                "{k} {role}"
+            );
+        }
+    }
+    // With no location, the document's own id is the name.
+    let bare = "#40=DOCUMENT_FILE('own.stp','',$,$,'',$);\n";
+    let number = numbered(30, "IDENTIFICATION_ROLE('PDM number',$)");
+    assert_eq!(at(number + bare), "own.stp");
+    // An identification with no role is taken, and so are the practices' other roles.
+    for role in ["", "URL", "exernal document id and location"] {
+        let role = format!("IDENTIFICATION_ROLE('{role}',$)");
+        assert_eq!(at(numbered(30, &role) + bare), "PDM/PDM-4711");
+    }
+}

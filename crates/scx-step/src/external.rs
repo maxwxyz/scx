@@ -194,8 +194,9 @@ struct Records<'a> {
     listed: Vec<(u64, &'a [Param])>,
     /// Each reference's document and the items it is given to.
     references: Vec<(u64, &'a [Param])>,
-    /// Each document's name and folder: the first that names it.
-    located: BTreeMap<u64, (&'a str, &'a str)>,
+    /// Each document's name and folder, and whether their role says that this is what they are:
+    /// the first that does, else the first with no role.
+    located: BTreeMap<u64, (bool, &'a str, &'a str)>,
     /// The product versions that are a document (`DOCUMENT_PRODUCT_EQUIVALENCE`), by document.
     versions: BTreeMap<u64, Vec<u64>>,
     /// The documents stated to be physical.
@@ -217,6 +218,23 @@ fn text(p: &[Param], at: usize) -> &str {
         p => p,
     };
     p.and_then(Param::as_str).unwrap_or_default()
+}
+
+/// Whether an identification in the role `role` says where a file is: `Some(true)` for the role
+/// of section 5.2.3.2, also as section 6.2's example misspells it, and those of section 6.3.6.1
+/// for a digital file; `Some(false)` for no role; `None` for any other identification, such as
+/// a number in a data management system.
+fn locates(role: &str) -> Option<bool> {
+    let role = role.trim().to_ascii_lowercase();
+    match role.as_str() {
+        "" => Some(false),
+        "external document id and location"
+        | "exernal document id and location"
+        | "url"
+        | "ftp"
+        | "technical data package" => Some(true),
+        _ => None,
+    }
 }
 
 /// The record of `e` called `name`: a simple instance's, or a complex one's part.
@@ -250,6 +268,10 @@ impl<'a> Records<'a> {
                 }
             }
             "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT" => {
+                let role = id(p, 1).and_then(|r| of(ex, r, "IDENTIFICATION_ROLE"));
+                let Some(stated) = locates(role.map_or("", |r| text(r, 0))) else {
+                    return;
+                };
                 let folder =
                     id(p, 2).map_or("", |s| text(of(ex, s, "EXTERNAL_SOURCE").unwrap_or(&[]), 0));
                 let (name, folder) = match text(p, 0) {
@@ -261,7 +283,11 @@ impl<'a> Records<'a> {
                 }
                 let items = p.get(3).and_then(Param::as_list).unwrap_or(&[]);
                 for d in items.iter().filter_map(Param::as_ref_id) {
-                    self.located.entry(d).or_insert((name, folder));
+                    let at = (stated, name, folder);
+                    let known = self.located.entry(d).or_insert(at);
+                    if stated && !known.0 {
+                        *known = at;
+                    }
                 }
             }
             "DOCUMENT_PRODUCT_EQUIVALENCE" => {
@@ -466,7 +492,7 @@ impl Fill<'_> {
         let own = e.record("DOCUMENT").or_else(|| e.record("DOCUMENT_FILE"));
         let Some(own) = own else { return };
         let (name, folder) = match self.records.located.get(&d) {
-            Some(&found) => found,
+            Some(&(_, name, folder)) => (name, folder),
             // A document that is not a file and is located nowhere is only a title.
             None if e.has("DOCUMENT_FILE") => (text(own, 0), ""),
             None => return,
