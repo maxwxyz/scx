@@ -66,6 +66,11 @@ impl W {
         self.add(format!("EDGE_CURVE('',#{from},#{to},#{curve},.T.)"))
     }
     fn face(&mut self, uses: &[(u64, bool)], surface: u64) -> u64 {
+        let bound = self.bound(uses);
+        self.add(format!("ADVANCED_FACE('',(#{bound}),#{surface},.T.)"))
+    }
+    /// The outer bound of an `EDGE_LOOP` of `uses`.
+    fn bound(&mut self, uses: &[(u64, bool)]) -> u64 {
         let uses: Vec<u64> = uses
             .iter()
             .map(|&(e, along)| {
@@ -74,8 +79,12 @@ impl W {
             })
             .collect();
         let l = self.add(format!("EDGE_LOOP('',({}))", list(&uses)));
-        let bound = self.add(format!("FACE_OUTER_BOUND('',#{l},.T.)"));
-        self.add(format!("ADVANCED_FACE('',(#{bound}),#{surface},.T.)"))
+        self.add(format!("FACE_OUTER_BOUND('',#{l},.T.)"))
+    }
+    /// The bound `kind` of a `POLY_LOOP` through `points` (`CARTESIAN_POINT`s).
+    fn poly(&mut self, points: &[u64], kind: &str) -> u64 {
+        let l = self.add(format!("POLY_LOOP('',({}))", list(points)));
+        self.add(format!("{kind}('',#{l},.T.)"))
     }
     /// The file whose one body is `item`, its accuracy stated as 1e-7 mm.
     fn file(mut self, item: u64) -> Exchange {
@@ -99,6 +108,10 @@ impl W {
             .unwrap_or_else(|e| panic!("{}\n{t}", e.one_line()))
             .exchange
     }
+}
+
+fn neg(a: V) -> V {
+    a.map(|c| -c)
 }
 
 fn list(ids: &[u64]) -> String {
@@ -302,6 +315,133 @@ fn the_line_is_known_however_it_is_written() {
             is_the_block(Extra { twin, on, ..ONE });
         }
     }
+}
+
+/// The block with a square hole through it, 10 by 10 about its middle, whose rims are
+/// `POLY_LOOP`s: its bottom and its top are bounded by a loop of each kind. The bottom's
+/// `EDGE_LOOP`, and no other, has an edge on a `LINE` from a vertex to itself at the block's
+/// first corner, that vertex the corner's own or, where not `met`, the one opposite. The edge
+/// too many with it.
+fn block_with_a_hole(met: bool) -> (Exchange, u64) {
+    let mut w = W::default();
+    let corner = |i: usize| -> V { std::array::from_fn(|k| SIZE[k] * f64::from(i >> k & 1 == 1)) };
+    let vertices: Vec<u64> = (0..8).map(|i| w.vertex(corner(i))).collect();
+    let line = w.line([0.0; 3], X);
+    let at = vertices[if met { 0 } else { 3 }];
+    let still = w.edge(at, at, line);
+    let mut edges = std::collections::BTreeMap::new();
+    let mut faces = Vec::new();
+    // The hole's corners, the lower four and the upper.
+    let rim: Vec<u64> = [0.0, SIZE[2]]
+        .iter()
+        .flat_map(|&z| [[5.0, 10.0], [15.0, 10.0], [15.0, 20.0], [5.0, 20.0]].map(|p| (p, z)))
+        .map(|([x, y], z)| w.xyz("CARTESIAN_POINT", [x, y, z]))
+        .collect();
+    for a in 0..3 {
+        let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+        for side in [0, 1 << a] {
+            let mut ring = [side, side | 1 << b, side | 1 << b | 1 << c, side | 1 << c];
+            if side == 0 {
+                ring.reverse();
+            }
+            let bottom = a == 2 && side == 0;
+            let mut uses = Vec::new();
+            for k in 0..4 {
+                let (p, q) = (ring[k], ring[(k + 1) % 4]);
+                let (lo, hi) = (p.min(q), p.max(q));
+                let edge = *edges.entry((lo, hi)).or_insert_with(|| {
+                    let (from, to) = (corner(lo), corner(hi));
+                    let line = w.line(from, std::array::from_fn(|i| to[i] - from[i]));
+                    w.edge(vertices[lo], vertices[hi], line)
+                });
+                if bottom && p == 0 {
+                    uses.push((still, true));
+                }
+                uses.push((edge, p == lo));
+            }
+            let unit =
+                |k: usize, x: f64| -> V { std::array::from_fn(|i| if i == k { x } else { 0.0 }) };
+            let normal = unit(a, if side == 0 { -1.0 } else { 1.0 });
+            let plane = w.placed("PLANE", corner(side), normal, unit(b, 1.0), "");
+            let outer = w.bound(&uses);
+            let mut bounds = vec![outer];
+            if a == 2 {
+                // Clockwise about the face's normal.
+                let mut hole: Vec<u64> = rim[if bottom { 0..4 } else { 4..8 }].to_vec();
+                if !bottom {
+                    hole.reverse();
+                }
+                bounds.push(w.poly(&hole, "FACE_BOUND"));
+            }
+            faces.push(w.add(format!(
+                "ADVANCED_FACE('',({}),#{plane},.T.)",
+                list(&bounds)
+            )));
+        }
+    }
+    for (k, normal) in [
+        (0, [0.0, 1.0, 0.0]),
+        (1, neg(X)),
+        (2, [0.0, -1.0, 0.0]),
+        (3, X),
+    ] {
+        let next = (k + 1) % 4;
+        let at = [
+            [5.0, 10.0, 0.0],
+            [15.0, 10.0, 0.0],
+            [15.0, 20.0, 0.0],
+            [5.0, 20.0, 0.0],
+        ][k];
+        let plane = w.placed("PLANE", at, normal, Z, "");
+        let bound = w.poly(
+            &[rim[next], rim[k], rim[k + 4], rim[next + 4]],
+            "FACE_OUTER_BOUND",
+        );
+        faces.push(w.add(format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)")));
+    }
+    let shell = w.add(format!("CLOSED_SHELL('',({}))", list(&faces)));
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('block',#{shell})"));
+    (w.file(solid), still)
+}
+
+/// A face bounded by a `POLY_LOOP` beside its `EDGE_LOOP` is looked at like any other: the edge
+/// is left out where the loop runs on without it, and refused where its vertex is another.
+#[test]
+fn a_loop_beside_a_poly_loop_is_looked_at_too() {
+    let (ex, still) = block_with_a_hole(true);
+    let b = built(&ex).unwrap_or_else(|e| panic!("{e}"));
+    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    assert_eq!(
+        (
+            b.body.faces().len(),
+            b.body.edges().len(),
+            b.body.vertices().len()
+        ),
+        (10, 24, 16)
+    );
+    assert!(
+        matches!(*b.notes, [Note::EdgeCollapsed { edge, .. }] if edge == still),
+        "{:?}",
+        b.notes
+    );
+    let v = volume(
+        &b.body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let truth = (SIZE[0] * SIZE[1] - 100.0) * SIZE[2];
+    assert!((v - truth).abs() <= 1e-9 * truth, "{v}");
+
+    let (ex, still) = block_with_a_hole(false);
+    let e = built(&ex).expect_err("a vertex that is not the loop's");
+    assert!(
+        matches!(e, BuildError::Degenerate { edge } if edge == still),
+        "{e:?}"
+    );
 }
 
 /// A disc of radius 5 bounded by one circle on one vertex: the full turn stays, noted as

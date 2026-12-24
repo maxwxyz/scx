@@ -36,16 +36,16 @@ use crate::import::Note;
 
 /// One use of an `EDGE_CURVE` in a face's `EDGE_LOOP`: the edge and its `ORIENTED_EDGE`
 /// orientation.
-pub(super) type Use = (u64, bool);
+type Use = (u64, bool);
 
 /// A face of the body as the file lists it: the face and its `EDGE_LOOP`s (a `VERTEX_LOOP`
 /// bound is not one, and a face with one is never a sliver).
-pub(super) struct FileFace {
+struct FileFace {
     entity: u64,
     /// Its surface entity and that entity's type.
     surface: u64,
     kind: String,
-    pub(super) loops: Vec<Vec<Use>>,
+    loops: Vec<Vec<Use>>,
     /// Each of `loops`' `FACE_BOUND` orientations, in the same order.
     loop_senses: Vec<bool>,
     /// The face's `same_sense`: its normal is its surface's (true) or turned.
@@ -73,7 +73,7 @@ struct Collapse {
 
 /// The faces of `body`, each with its edge loops, in the file's order. A reference the walk
 /// cannot follow leaves the face out (the build reads it and refuses it).
-pub(super) fn file_faces(ex: &scx_p21::Exchange, body: &ImportedBody) -> Vec<FileFace> {
+fn file_faces(ex: &scx_p21::Exchange, body: &ImportedBody) -> Vec<FileFace> {
     let list = |p: &[scx_p21::Param], i: usize| {
         p.get(i)
             .and_then(scx_p21::Param::as_list)
@@ -304,8 +304,9 @@ impl Reading<'_> {
         let mut long = Vec::new();
         for &(e, forward) in es {
             let [a, z] = self.ends_of(e)?;
-            let is_short =
-                self.joins.collapsed.contains(&e) || (a == z && self.zero_length(e, budget, stop));
+            let is_short = self.joins.collapsed.contains(&e)
+                || self.joins.no_length.contains(&e)
+                || (a == z && self.zero_length(e, budget, stop));
             if is_short {
                 short.push(e);
             } else {

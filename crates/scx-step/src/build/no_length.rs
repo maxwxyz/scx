@@ -12,13 +12,15 @@
 //! the edge stays for the build to refuse by its name
 //! ([`BuildError::Degenerate`](crate::import::BuildError::Degenerate)). The pin leaves out only
 //! an edge between two `VERTEX_POINT`s and refuses one on a single vertex.
+//!
+//! It comes after the faces the build leaves out as too narrow ([`super::slivers`]), and looks
+//! only at what they leave: such an edge may be a side of one, and goes with it.
 
 use std::collections::BTreeSet;
 
 use scx_p21::{Exchange, Param};
 
-use super::Reading;
-use super::slivers::file_faces;
+use super::{Reading, each_edge_loop};
 use crate::ImportedBody;
 use crate::import::Note;
 
@@ -57,34 +59,46 @@ pub(super) fn on_line(ex: &Exchange, edge: u64) -> bool {
 }
 
 impl Reading<'_> {
-    /// Leaves out each edge of `edges` (`EDGE_CURVE`s on a `LINE` whose two ends are one vertex
-    /// of `body`) that every loop using it runs on without, each noted
-    /// ([`Note::EdgeCollapsed`]).
-    pub(super) fn no_length(&mut self, body: &ImportedBody, edges: Vec<u64>) {
-        if edges.is_empty() {
+    /// Leaves out each `EDGE_CURVE` of no length on a `LINE` ([`Joins::no_length`](super::Joins))
+    /// that `body` still uses and every loop using it runs on without, each noted
+    /// ([`Note::EdgeCollapsed`]). A body with none left is as it was.
+    pub(super) fn no_length(&mut self, body: &ImportedBody) {
+        let joins = &self.joins;
+        let gone = |e: &u64| joins.collapsed.contains(e) || joins.cut.contains(e);
+        let none: BTreeSet<u64> = (joins.no_length.iter().copied())
+            .filter(|e| !gone(e))
+            .collect();
+        if none.is_empty() {
             return;
         }
-        let none: BTreeSet<u64> = edges.iter().copied().collect();
-        let mut stays: BTreeSet<u64> = BTreeSet::new();
-        for lp in file_faces(self.ex, body).iter().flat_map(|f| &f.loops) {
-            if !lp.iter().any(|(e, _)| none.contains(e)) {
-                continue;
+        let (mut used, mut stays) = (BTreeSet::new(), BTreeSet::new());
+        each_edge_loop(self.ex, body, |face, lp| {
+            if joins.dropped.contains(&face) || !lp.iter().any(|(e, _)| none.contains(e)) {
+                return;
             }
+            // The loop as the build reads it.
+            let lp: Vec<(u64, bool)> = lp
+                .iter()
+                .map(|&(e, forward)| {
+                    let (e, against) = joins.edge(e);
+                    (e, forward != against)
+                })
+                .filter(|(e, _)| !gone(e))
+                .collect();
+            used.extend(lp.iter().map(|(e, _)| *e).filter(|e| none.contains(e)));
             // Each run of such edges, between the uses either side of it, round the loop's end.
             let Some(first) = lp.iter().position(|(e, _)| !none.contains(e)) else {
                 // A loop of nothing else is refused by the build.
-                continue;
+                return;
             };
             let mut before = None;
             let mut run: Vec<u64> = Vec::new();
-            let round = lp.iter().cycle().skip(first).take(lp.len() + 1);
-            for &(e, forward) in round {
+            for &(e, forward) in lp.iter().cycle().skip(first).take(lp.len() + 1) {
                 if none.contains(&e) {
                     run.push(e);
                     continue;
                 }
-                let ends = self.ends_of(e);
-                let [start, end] = match ends {
+                let [start, end] = match self.ends_of(e) {
                     Some([a, z]) if forward => [Some(a), Some(z)],
                     Some([a, z]) => [Some(z), Some(a)],
                     None => [None, None],
@@ -96,16 +110,19 @@ impl Reading<'_> {
                 stays.extend(run.drain(..).filter(|x| !met(x)));
                 before = end;
             }
-        }
-        for edge in edges {
-            let Some(vertices) = self.file_ends(edge) else {
-                continue;
-            };
-            if !stays.contains(&edge) && self.joins.collapsed.insert(edge) {
-                self.joins
-                    .notes
-                    .push(Note::EdgeCollapsed { edge, vertices });
-            }
-        }
+        });
+        let left: Vec<(u64, [u64; 2])> = used
+            .difference(&stays)
+            .filter_map(|&e| Some((e, self.file_ends(e)?)))
+            .collect();
+        self.joins.collapsed.extend(left.iter().map(|(e, _)| *e));
+        // One between two vertices at one point was read as closed on its one vertex.
+        let collapsed = &self.joins.collapsed;
+        self.joins
+            .notes
+            .retain(|n| !matches!(n, Note::EndsJoined { edge, .. } if collapsed.contains(edge)));
+        self.joins.notes.extend(
+            (left.into_iter()).map(|(edge, vertices)| Note::EdgeCollapsed { edge, vertices }),
+        );
     }
 }

@@ -7552,6 +7552,17 @@ fn box_corner(c: usize) -> V {
 /// its outward normal, with its plane's x and y axes; line edges between consecutive
 /// corners, one `EDGE_CURVE` to each pair. Uncertainty `uncertainty` mm.
 fn planar_solid(points: &[V], faces: &[(Vec<usize>, V, V)], uncertainty: f64) -> Exchange {
+    // A line from a point to itself: written along z, as a writer gives any line a direction.
+    planar_solid_along(points, faces, uncertainty, [0.0, 0.0, 1.0])
+}
+
+/// [`planar_solid`], a line from a point to itself written with the direction `still`.
+fn planar_solid_along(
+    points: &[V],
+    faces: &[(Vec<usize>, V, V)],
+    uncertainty: f64,
+    still: V,
+) -> Exchange {
     let mut w = W::default();
     let vs: Vec<(u64, V)> = points.iter().map(|&p| (w.vertex(p), p)).collect();
     let mut edges: std::collections::BTreeMap<(usize, usize), u64> = Default::default();
@@ -7565,9 +7576,7 @@ fn planar_solid(points: &[V], faces: &[(Vec<usize>, V, V)], uncertainty: f64) ->
                 Some(e) => *e,
                 None => {
                     let e = if points[key.0] == points[key.1] {
-                        // A line from a point to itself: written along z, as a writer gives
-                        // any line a direction.
-                        let (o, d) = (w.pt(points[key.0]), w.dir([0.0, 0.0, 1.0]));
+                        let (o, d) = (w.pt(points[key.0]), w.dir(still));
                         let v = w.add(format!("VECTOR('',#{d},1.)"));
                         let l = w.add(format!("LINE('',#{o},#{v})"));
                         w.add(format!(
@@ -7751,6 +7760,54 @@ fn a_face_of_no_size_that_cannot_be_read_is_left_out_and_named() {
     assert_eq!(counts(&point), [2, 2, 6, 12, 8], "{:?}", point.notes);
     assert_eq!(slivers_dropped(&point), [0], "{:?}", point.notes);
     near(vol(&point), 6000.0);
+}
+
+/// The box with its corner 0 cut off by nothing (a triangle of three lines from a point to
+/// itself, with the direction `still`) and a sliver of `width` at the edge from corner 6 to 7;
+/// the triangle listed `first` or the sliver.
+fn box_with_a_cut_of_no_size_and_a_sliver(width: f64, first: bool, still: V) -> Exchange {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points.extend([[0.0; 3]; 3]);
+    for c in [6, 7] {
+        let mut p = box_corner(c);
+        p[2] -= width;
+        points.push(p);
+    }
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let (s6, s2) = (6f64.sqrt(), 2f64.sqrt());
+    let (u, v) = ([1.0 / s6, 1.0 / s6, -2.0 / s6], [1.0 / s2, -1.0 / s2, 0.0]);
+    let mut faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![8, 9, 2, 3, 1], y, x),
+        (vec![4, 5, 7, 6], x, y),
+        (vec![8, 1, 5, 4, 10], x, z),
+        (vec![2, 11, 12, 3], z, x),
+        (vec![10, 4, 6, 11, 2, 9], z, y),
+        (vec![1, 3, 12, 7, 5], y, z),
+        (vec![9, 8, 10], u, v),
+        (vec![12, 11, 6, 7], z, x),
+    ];
+    if !first {
+        faces.swap(6, 7);
+    }
+    planar_solid_along(&points, &faces, 1e-6, still)
+}
+
+/// Lines of no length are left for the face they bound to be left out with them: a face of
+/// nothing else, wherever the file lists it, takes no part in whether a sliver elsewhere in the
+/// shell goes. Both go, and the box is the box, whatever direction such a line is given.
+#[test]
+fn a_sliver_beside_a_face_of_no_size_is_left_out_with_it() {
+    for still in [[0.0, 0.0, 1.0], [0.0; 3]] {
+        for width in [1e-7, 0.0] {
+            let first = false;
+            let s = built(&box_with_a_cut_of_no_size_and_a_sliver(width, first, still));
+            let what = format!("width {width}, cut first {first}, along {still:?}");
+            assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{what}: {:?}", s.notes);
+            assert_eq!(slivers_dropped(&s), [1, 0], "{what}: {:?}", s.notes);
+            assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
+            near(vol(&s), 6000.0);
+        }
+    }
 }
 
 /// A face of two pairs of coincident long edges and no width (an L out and back) is left out,

@@ -1036,12 +1036,11 @@ fn past_last_entity(ex: &Exchange) -> u64 {
         .map_or(1, |id| id.saturating_add(1))
 }
 
-/// The `EDGE_CURVE`s of `body`, each once, in the order its faces list them, with their two
-/// `VERTEX_POINT`s and `same_sense`. A reference the walk cannot follow is skipped; the build
-/// reads it and refuses it.
-fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
+/// Gives `on` each `EDGE_LOOP` of `body` with the face it bounds, in the file's order: its
+/// `EDGE_CURVE`s, each with its `ORIENTED_EDGE` orientation. Each loop is read by itself, whatever
+/// else bounds the face. A reference the walk cannot follow is skipped; the build reads it and
+/// refuses it.
+fn each_edge_loop(ex: &Exchange, body: &ImportedBody, mut on: impl FnMut(u64, &[(u64, bool)])) {
     let list = |p: &[scx_p21::Param], i: usize| {
         p.get(i)
             .and_then(scx_p21::Param::as_list)
@@ -1065,24 +1064,41 @@ fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> 
                 ex.get(bp.get(1)?.as_ref_id()?)?.record("EDGE_LOOP")
             });
             let Some(lp) = lp else { continue };
-            for oid in list(lp, 1) {
-                let edge = ex.get(oid).and_then(|oe| {
+            let uses: Vec<(u64, bool)> = list(lp, 1)
+                .into_iter()
+                .filter_map(|oid| {
+                    let oe = ex.get(oid)?;
                     let op = oe
                         .record("ORIENTED_EDGE")
                         .or_else(|| oe.record("SEAM_EDGE"))?;
-                    let ec = op.get(3)?.as_ref_id()?;
-                    let p = ex.get(ec)?.record("EDGE_CURVE")?;
-                    let ends = [p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?];
-                    Some((ec, ends, p.get(4)?.as_bool()?))
-                });
-                if let Some(e) = edge
-                    && seen.insert(e.0)
-                {
-                    out.push(e);
-                }
-            }
+                    Some((op.get(3)?.as_ref_id()?, op.get(4)?.as_bool()?))
+                })
+                .collect();
+            on(plan.entity, &uses);
         }
     }
+}
+
+/// The `EDGE_CURVE`s of `body`, each once, in the order its faces list them, with their two
+/// `VERTEX_POINT`s and `same_sense`. A reference the walk cannot follow is skipped; the build
+/// reads it and refuses it.
+fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    each_edge_loop(ex, body, |_, uses| {
+        for &(ec, _) in uses {
+            let edge = ex.get(ec).and_then(|e| {
+                let p = e.record("EDGE_CURVE")?;
+                let ends = [p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?];
+                Some((ec, ends, p.get(4)?.as_bool()?))
+            });
+            if let Some(e) = edge
+                && seen.insert(ec)
+            {
+                out.push(e);
+            }
+        }
+    });
     out
 }
 
@@ -1170,6 +1186,9 @@ struct Joins {
     root: BTreeMap<u64, u64>,
     /// The `EDGE_CURVE`s collapsed to their one vertex, which no loop uses.
     collapsed: BTreeSet<u64>,
+    /// The `EDGE_CURVE`s on a `LINE` whose two ends the file writes at one point: of no length,
+    /// each left out with the narrow face it bounds or by itself ([`Reading::no_length`]).
+    no_length: BTreeSet<u64>,
     /// The faces left out as slivers ([`Reading::slivers`]).
     dropped: BTreeSet<u64>,
     /// Each `EDGE_CURVE` of a sliver made one with its pair's other: that edge, and whether
@@ -1244,11 +1263,10 @@ impl Reading<'_> {
     /// An edge whose length the budget leaves unsettled, or whose curve or feet cannot be
     /// read here, is left to the build.
     fn joins(&mut self, body: &ImportedBody, zone: f64, budget: &mut Budget, stop: &Stop) {
-        let mut no_length = Vec::new();
         for (edge, [a, z], same) in body_edges(self.ex, body) {
             if a == z {
                 if no_length::on_line(self.ex, edge) {
-                    no_length.push(edge);
+                    self.joins.no_length.insert(edge);
                 }
                 continue;
             }
@@ -1256,10 +1274,10 @@ impl Reading<'_> {
                 continue;
             };
             if pa == pz {
-                let joined = self.joins.join(a, z);
                 if no_length::on_line(self.ex, edge) {
-                    no_length.push(edge);
-                } else if joined {
+                    self.joins.no_length.insert(edge);
+                }
+                if self.joins.join(a, z) {
                     self.joins.notes.push(Note::EndsJoined {
                         edge,
                         vertices: [a, z],
@@ -1277,11 +1295,11 @@ impl Reading<'_> {
             }
         }
         self.pole_joints(body);
-        self.no_length(body, no_length);
         self.slivers(body, zone, budget, stop);
         let allowance = self.asm.allowance();
         self.lenses(body, allowance, zone, budget, stop);
         self.hairpins(body, allowance, budget, stop);
+        self.no_length(body);
         for n in self.joins.notes.clone() {
             self.asm.note(n);
         }
