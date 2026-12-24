@@ -38,6 +38,8 @@
 //!
 //! Modules, bottom to top: `chars`, `error`, `name`, `read`, then `decode` and `write`.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod chars;
 mod decode;
 mod error;
