@@ -144,15 +144,15 @@ pub enum ImportWarning {
         /// Why.
         why: MappedFault,
     },
-    /// The tree placed [`MAX_PLACED`](crate::MAX_PLACED) bodies; the rest are left out.
-    BodiesLeftOut {
-        /// The limit met.
-        limit: usize,
-    },
     /// The references to external files, or their text, pass a limit of [`crate::external`];
     /// the rest are left out of [`Part::external_files`](crate::Part).
     ExternalFilesLeftOut {
         /// The most references followed.
+        limit: usize,
+    },
+    /// The tree placed [`MAX_PLACED`](crate::MAX_PLACED) bodies; the rest are left out.
+    BodiesLeftOut {
+        /// The limit met.
         limit: usize,
     },
 }
@@ -231,13 +231,13 @@ impl core::fmt::Display for ImportWarning {
                 f,
                 "mapped item #{item}: left out: its placement is not finite"
             ),
-            Self::BodiesLeftOut { limit } => {
-                write!(f, "more than {limit} bodies: the rest are left out")
-            }
             Self::ExternalFilesLeftOut { limit } => write!(
                 f,
                 "more than {limit} references to external files, or too much text in them: the rest are left out"
             ),
+            Self::BodiesLeftOut { limit } => {
+                write!(f, "more than {limit} bodies: the rest are left out")
+            }
         }
     }
 }

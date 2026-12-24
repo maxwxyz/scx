@@ -24,9 +24,6 @@
 //!   the world frame ([`PlacedBody`], [`World`]). A placement the file does not give, or gives
 //!   unusably, is [`World::Unplaced`] with its cause; nothing is placed by guess.
 //!
-//! - **External files** ([`external`]) are the files a part of the structure is defined by
-//!   elsewhere, as text: the kernel opens none of them.
-//!
 //! - **The build** ([`build`], [`import`]) makes a [`Built`] body of planes, quadrics and tori
 //!   bounded by lines and conics: draft, then each enclosed gap past the file's uncertainty
 //!   raised and recorded ([`Raise`]), exact pcurves, parity and the certified volume sign,
@@ -39,6 +36,9 @@
 //! - **The finishing step** ([`assemble`]) is the build's second half with nothing of the file
 //!   in it: shared topology over made geometry, gaps, pcurves, orientation. The build feeds it
 //!   from the file's entities; `scx-cadir` feeds it from its neutral model (86 §9 Q7).
+//!
+//! - **External files** ([`external`]) are the files a part of the structure is defined by
+//!   elsewhere, as text: the kernel opens none of them.
 //!
 //! `scx-step` never heals. The raises the build makes to enclosed gaps are recorded
 //! ([`ImportReport::raised`]); gap closing is `scx-stitch`'s and is requested with
