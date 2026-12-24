@@ -2,7 +2,7 @@ scx-step: a PMI import names every modifier, zone and note it does not keep
 
 Closes https://github.com/tangency-labs/scx/issues/421
 
-Branch `claude/step-pmi-losses`, head `271cc866b61f0ff717ceddb39014e440e800869e`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
+Branch `claude/step-pmi-losses`, head `6391844b7ee420d37b02736abb29ac48cf69af29`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
 
 ## The fault
 
@@ -27,7 +27,7 @@ This only makes losses visible. Nothing more is kept than before, except the zon
 - Losses on skipped entities are listed as well. In `stc_07` all 8 projected zones hang on tolerances that are skipped (a centre of several faces), so the counts of the issue only come out with them. They are in `Skipped::lost`, so `partial` stays a list of records that were read.
 - Three things the issue does not name turned up in the NIST files and are listed too: a dimension's limits given as a range of values (`ValueRange`), a value qualifier such as `maximum`, and a tolerance principle such as `independency`. Any other record of a complex instance or zone definition is listed by its entity name (`Entity`); the NIST files have none.
 - A zone form named `unknown`, or with an empty name, is `Zone::Unknown` without an entry: the file says no more than that.
-- The lists are bounded, as records share zones and datum systems: 64 losses for a record, 200 characters for a text, and for a file as many losses as it has entities and 1024 more. What is past that is one `Loss::More` for each record.
+- The lists are bounded, as records share zones and datum systems: 64 losses for a record, 200 characters for a text, and for a file as many losses as it has entities and 1024 more. What is past that is one `Loss::More` for each record. The work is bounded as well: a read looks at 16 members of the lists that records share for each loss it may list.
 
 ## Worth a look
 
@@ -60,12 +60,9 @@ The 17 AP242 files of the NIST PMI corpus, each file checked by `the_nist_files_
 
 No expected value of an existing test was changed. Expected datums gained the id of the `DATUM` in the file under test, and calls follow the new `on_bodies`.
 
-Run at `271cc866`, with the NIST files present:
+Run at `6391844b`, with the NIST files present:
 
-- `scx-step`, library unit tests: 152 passed, 0 failed.
-- `scx-step`, all 41 integration test programs: 694 passed, 0 failed, 11 ignored (all of them ignored before this change). The 41 PMI tests of the `write` program are among them, and so are `coil_groove_tip_chamfer` and `coil_groove_tip_feet`.
-- `cargo test -p scx-step --doc`: passed, the crate has no doctests.
-- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- `cargo fmt --all -- --check` and `xtask lint-static` (conflicts, layers, headers, test programs): passed.
+- `scx-step`, PMI tests of the `write` program: 48 passed, 0 failed.
+- Format, Clippy for the workspace, `xtask lint-static` and all tests of `scx-step` are running at this commit. They passed at `271cc866`, before the review fixes.
 
-The test programs were built by `cargo test -p scx-step -j 4`; most were then started side by side and not in one Cargo run. Not run: the tests of any other crate.
+Not run: the tests of any other crate.
