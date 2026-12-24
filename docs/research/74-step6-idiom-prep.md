@@ -16359,9 +16359,10 @@ an import.
 - **Units.** A named unit without a size goes back out with its name and no size. A product of SI units
   in the reader's spelling (`kilogram metre^-3`) is written as those units, so that a density keeps its
   dimension.
-- **Refused or listed.** What cannot be written gives `WriteError::Attribute` or, with
-  `OnUnwritable::LeaveOut`, an `Omitted::Attribute`, listed ahead of the PMI records of all parts. All
-  of them are found before the first entity is written.
+- **Listed or refused.** What cannot be written is left out as an `Omitted::Attribute` with its place
+  in the input and its cause, listed ahead of the PMI records of all parts. With
+  `OnUnwritable::Refuse` the first refuses the file as `WriteError::Attribute` (scx#436, decision 4).
+  All of them are found before the first entity is written, so `plan` has the same list.
 - **The counts** (section 8) are of what is in the file, by element and by type. An occurrence's are
   stated at the assembly it is in, a group's on the group. `Written::attributes` has the same numbers
   for validation (scx#428).

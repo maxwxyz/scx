@@ -4,22 +4,26 @@
 
 use super::edition::{plate, plate_text};
 use super::*;
+use scx_p21::protocol::Ap242Edition;
 use scx_step::write::{Material as Substance, Omitted, OnUnwritable, plan};
 
 /// `bodies` as one part with `pmi`, written with the default options (so with validation
 /// properties, which state the counts) and with its unwritable records left out.
 fn left_out(bodies: &[Brep], pmi: &Pmi<On>) -> Written {
-    let opts = WriteOptions::default().leaving_out_unwritable();
+    let opts = WriteOptions::default();
     run(|cx| write(&[one_part(bodies, pmi)], 0, &opts, cx)).unwrap()
 }
 
 /// The same, refused for the first record that does not write.
 fn refused(bodies: &[Brep], pmi: &Pmi<On>) -> Result<Written, WriteError> {
-    run(|cx| write(&[one_part(bodies, pmi)], 0, &WriteOptions::default(), cx))
+    let opts = WriteOptions::default().refusing_unwritable();
+    run(|cx| write(&[one_part(bodies, pmi)], 0, &opts, cx))
 }
 
 fn planned(bodies: &[Brep], pmi: &Pmi<On>, opts: &WriteOptions) -> Vec<(usize, Omitted)> {
-    run(|cx| plan(&[one_part(bodies, pmi)], 0, opts, cx)).unwrap()
+    run(|cx| plan(&[one_part(bodies, pmi)], 0, opts, cx))
+        .unwrap()
+        .omitted
 }
 
 fn one_part<'a>(bodies: &'a [Brep], pmi: &Pmi<On>) -> Part<'a> {
@@ -59,6 +63,19 @@ fn stated(w: &Written, count: Count) -> u64 {
 
 fn pmi_left(record: Record, cause: PmiCause) -> (usize, Omitted) {
     (0, Omitted::Pmi { record, cause })
+}
+
+/// The entry for a set of datum targets that got smaller.
+fn set_left(datum: &str, given: usize, written: usize) -> (usize, Omitted) {
+    let datum = datum.into();
+    (
+        0,
+        Omitted::TargetSet {
+            datum,
+            given,
+            written,
+        },
+    )
 }
 
 /// `pmi` without the records `omitted` names, taken out by hand.
@@ -228,11 +245,12 @@ fn what_rests_on_a_record_left_out_goes_with_it() {
             pmi_left(Record::Target(1), lost("A")),
             pmi_left(Record::Tolerance(0), lost("A")),
             pmi_left(Record::Tolerance(2), lost("A")),
+            set_left("A", 2, 0),
         ]
     );
 
-    // One target of A: the datum and its other target stay, the frames to A do not, since
-    // they would rest on fewer targets than they were given.
+    // One target of A: the datum and its other target stay, with the smaller set listed; the
+    // frames to A do not, since they would rest on fewer targets than they were given.
     let mut pmi = good.clone();
     pmi.targets[1] = target(&pmi, "A", "2", TargetShape::Circle { diameter: 0.0 });
     let w = left_out(&b, &pmi);
@@ -242,31 +260,155 @@ fn what_rests_on_a_record_left_out_goes_with_it() {
             pmi_left(Record::Target(1), not_a_length(0.0)),
             pmi_left(Record::Tolerance(0), reduced.clone()),
             pmi_left(Record::Tolerance(2), reduced),
+            set_left("A", 2, 1),
         ]
     );
     let got = reread(&w);
     assert_eq!((got.datums.len(), got.targets.len()), (2, 1));
 
-    // Letters given twice: which A a frame means is not known.
+    // Letters given twice: which A a frame or a target means is not known, and the A that
+    // would be written has none of its targets.
     let mut pmi = good;
     pmi.datums[1].letters = "A".into();
     pmi.tolerances[0].datums.truncate(1);
+    let letters = || "A".into();
     assert_eq!(
-        left_out(&b, &pmi).omitted[..2],
+        left_out(&b, &pmi).omitted,
         [
             pmi_left(
-                Record::Datum(1),
-                PmiCause::Letters {
-                    letters: "A".into()
-                }
+                Record::Datum(0),
+                PmiCause::NoTargetLeft { letters: letters() }
             ),
+            pmi_left(Record::Datum(1), PmiCause::Letters { letters: letters() }),
             pmi_left(Record::Target(0), lost("A")),
+            pmi_left(Record::Target(1), lost("A")),
+            pmi_left(Record::Tolerance(0), lost("A")),
+            pmi_left(Record::Tolerance(2), lost("A")),
+            set_left("A", 2, 0),
         ]
     );
 }
 
-/// For every way a record can fail: the first entry is the refusal's record and cause, the
-/// file is byte for byte the one of the PMI with the listed records taken out by hand (so no
+/// A datum that has lost every target it was given is another datum in the file, the whole
+/// feature, so it goes too, with the frames to it; so does a size that establishes one.
+#[test]
+fn a_datum_with_no_target_left_is_left_out() {
+    let (b, good) = plate();
+    let b = [b];
+    let none = |letters: &str| PmiCause::NoTargetLeft {
+        letters: letters.into(),
+    };
+    let lost = |letters: &str| PmiCause::DatumLeftOut {
+        letters: letters.into(),
+    };
+    assert_eq!(none("A").name(), "step_pmi_no_target_left");
+    assert_eq!(
+        none("A").to_string(),
+        "every datum target of the datum `A` was left out"
+    );
+    let face = good.datums[0].items.clone();
+    let area = |datum: &str, id: &str| Target {
+        datum: datum.into(),
+        id: id.into(),
+        kind: TargetKind::Area(face.clone()),
+    };
+    let mut pmi = good.clone();
+    pmi.targets = vec![area("A", "1"), area("A", "2")];
+    let w = left_out(&b, &pmi);
+    assert_eq!(
+        w.omitted,
+        [
+            pmi_left(Record::Datum(0), none("A")),
+            pmi_left(Record::Target(0), PmiCause::TargetGeometry),
+            pmi_left(Record::Target(1), PmiCause::TargetGeometry),
+            pmi_left(Record::Tolerance(0), lost("A")),
+            pmi_left(Record::Tolerance(2), lost("A")),
+            set_left("A", 2, 0),
+        ]
+    );
+    let letters: Vec<String> = reread(&w).datums.into_iter().map(|d| d.letters).collect();
+    assert_eq!(letters, ["B"]);
+    // The refusal names the record at fault, not the first that would go because of it.
+    assert_eq!(
+        refused(&b, &pmi).unwrap_err(),
+        WriteError::Pmi {
+            part: 0,
+            record: Record::Target(0),
+            cause: PmiCause::TargetGeometry,
+        }
+    );
+
+    let mut pmi = good;
+    pmi.targets = vec![area("C", "1")];
+    assert_eq!(
+        left_out(&b, &pmi).omitted,
+        [
+            pmi_left(Record::Dimension(0), none("C")),
+            pmi_left(Record::Target(0), PmiCause::TargetGeometry),
+            pmi_left(Record::Tolerance(2), lost("C")),
+            set_left("C", 1, 0),
+        ]
+    );
+}
+
+/// Every edge and vertex of a body can be asked for: a record on one either is in the file, on
+/// the entity the write gives for it, or is listed. A collapsed edge has none; a whole sphere's
+/// seam has one for the record alone.
+#[test]
+fn a_record_on_any_edge_or_vertex_is_written_or_listed() {
+    let (mut cx, doc) = (PlainCx::new(), doc());
+    let bodies = [
+        block([0.0; 3], [40.0, 30.0, 10.0]),
+        pin(0.0),
+        scx_make::sphere(&at([0.0; 3]), mm(10.0), &mut cx.cx(&doc))
+            .unwrap()
+            .body,
+        scx_make::cone(
+            &at([0.0; 3]),
+            [mm(10.0), mm(0.0)],
+            mm(20.0),
+            &mut cx.cx(&doc),
+        )
+        .unwrap()
+        .body,
+        plate().0,
+    ];
+    let mut listed = 0;
+    for b in bodies {
+        let items: Vec<Item> = b
+            .edges()
+            .map(|e| Item::Edge(e.id()))
+            .chain(b.vertices().map(|v| Item::Vertex(v.id())))
+            .collect();
+        for item in items {
+            let pmi = Pmi {
+                datums: vec![Datum {
+                    letters: "A".into(),
+                    items: vec![on(0, item)],
+                }],
+                ..Pmi::default()
+            };
+            let w = left_out(core::slice::from_ref(&b), &pmi);
+            let written = match item {
+                Item::Edge(e) => w.edges[0][0].iter().any(|x| x.0 == e),
+                Item::Vertex(v) => w.vertices[0][0].iter().any(|x| x.0 == v),
+                _ => unreachable!(),
+            };
+            let not = PmiCause::NotWritten { item: on(0, item) };
+            let all = (0, Omitted::WholePmi { records: 1 });
+            let expected = if written {
+                vec![]
+            } else {
+                listed += 1;
+                vec![all, pmi_left(Record::Datum(0), not)]
+            };
+            assert_eq!(w.omitted, expected);
+        }
+    }
+    assert!(listed > 0, "a collapsed edge among them");
+}
+
+/// For every way a record can fail: the refusal's record and cause are in the list, the file is byte for byte the one of the PMI with the listed records taken out by hand (so no
 /// entity of a record left out is in it, and every count is of what is in it), and `plan`
 /// gives the same list, or the same refusal, without a file.
 #[test]
@@ -285,13 +427,13 @@ fn the_file_is_the_one_without_the_records_listed_and_the_plan_is_that_list() {
             panic!("{name}: {error}");
         };
         let w = left_out(&bodies, &pmi);
-        assert_eq!(w.omitted[0], pmi_left(record, cause), "{name}");
+        assert!(w.omitted.contains(&pmi_left(record, cause)), "{name}");
         let by_hand = refused(&bodies, &without(&pmi, &w.omitted)).unwrap();
         assert!(by_hand.omitted.is_empty(), "{name}");
         assert!(text(w.clone()) == text(by_hand), "{name}");
 
-        let refuse = WriteOptions::default();
-        let leave = refuse.clone().leaving_out_unwritable();
+        let leave = WriteOptions::default();
+        let refuse = leave.clone().refusing_unwritable();
         assert_eq!(planned(&bodies, &pmi, &leave), w.omitted, "{name}");
         let parts = [one_part(&bodies, &pmi)];
         assert_eq!(
@@ -306,9 +448,9 @@ fn the_file_is_the_one_without_the_records_listed_and_the_plan_is_that_list() {
 /// same, those of the file written before there was a setting.
 #[test]
 fn a_part_that_writes_whole_is_the_same_file_with_either_setting() {
-    let refuse = WriteOptions::default();
-    assert_eq!(refuse.unwritable, OnUnwritable::Refuse);
-    let leave = refuse.clone().leaving_out_unwritable();
+    let leave = WriteOptions::default();
+    assert_eq!(leave.unwritable, OnUnwritable::LeaveOut);
+    let refuse = leave.clone().refusing_unwritable();
     let before = include_str!("../data/plate_pmi.step");
     assert_eq!(plate_text(refuse.clone()), before);
     assert_eq!(plate_text(leave.clone()), before);
@@ -323,7 +465,7 @@ fn a_part_that_writes_whole_is_the_same_file_with_either_setting() {
 }
 
 /// A part none of whose records write is the part without PMI: no context, no standard and no
-/// counts of nothing.
+/// counts of nothing. The list says so before it names them.
 #[test]
 fn a_part_left_with_no_record_has_no_pmi() {
     let (b, good) = plate();
@@ -337,7 +479,16 @@ fn a_part_left_with_no_record_has_no_pmi() {
         d.value = 0.0;
     }
     let w = left_out(&b, &pmi);
-    assert_eq!(w.omitted.len(), 3);
+    let zero = |k| pmi_left(Record::Dimension(k), PmiCause::NotALength { value: 0.0 });
+    assert_eq!(
+        w.omitted,
+        [
+            (0, Omitted::WholePmi { records: 3 }),
+            zero(0),
+            zero(1),
+            zero(2)
+        ]
+    );
     assert!(text(w) == text(refused(&b, &Pmi::default()).unwrap()));
 }
 
@@ -357,26 +508,47 @@ fn the_entries_name_their_part_and_stand_beside_the_validation_properties() {
         one_part(&b, &Pmi::default()),
         one_part(&b, &pmi),
     ];
-    let mut opts = WriteOptions::default().leaving_out_unwritable();
+    let mut opts = WriteOptions::default();
     let entry = Omitted::Pmi {
         record: Record::Dimension(1),
         cause: PmiCause::NotALength { value: 0.0 },
     };
     let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
     assert_eq!(w.omitted, [(2, entry.clone())]);
-    assert_eq!(run(|cx| plan(&parts, 0, &opts, cx)).unwrap(), w.omitted);
+    let planned = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(planned.omitted, w.omitted);
 
     // An accuracy the integrator's estimate of a curved face is not within.
     opts.validation = Some(RelAccuracy::new(1e-30).unwrap());
     let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
     assert!(w.omitted.contains(&(2, entry)));
-    assert_eq!(run(|cx| plan(&parts, 0, &opts, cx)).unwrap(), w.omitted);
+    let planned = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(planned.omitted, w.omitted);
 
     // A fault that is not a PMI record's refuses the file all the same.
     parts[0].children.push(bare(3));
     let error = WriteError::BadReference { part: 0 };
     assert_eq!(run(|cx| write(&parts, 0, &opts, cx)).unwrap_err(), error);
     assert_eq!(run(|cx| plan(&parts, 0, &opts, cx)).unwrap_err(), error);
+}
+
+/// The plan says which edition the file will be in, as the write does: the first where none is
+/// named, the one that is otherwise, whatever is left out.
+#[test]
+fn the_plan_says_the_edition() {
+    let (b, mut pmi) = plate();
+    pmi.dimensions[1].value = 0.0;
+    let b = [b];
+    let parts = [one_part(&b, &pmi)];
+    let leave = WriteOptions::default();
+    let third = leave.clone().in_edition(Ap242Edition::Third);
+    for (opts, edition) in [(leave, Ap242Edition::First), (third, Ap242Edition::Third)] {
+        let planned = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
+        let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        assert_eq!((planned.edition, w.edition), (edition, edition));
+        assert_eq!((planned.needing, w.needing), (vec![], vec![]));
+        assert_eq!((planned.omitted.len(), w.omitted.len()), (1, 1));
+    }
 }
 
 /// A fault in a body is no PMI record's: it refuses the file and the plan with either setting.
@@ -395,8 +567,8 @@ fn a_fault_in_a_body_refuses_the_file_with_either_setting() {
         ..Part::default()
     };
     let parts = [part];
-    let refuse = WriteOptions::default();
-    for opts in [refuse.clone(), refuse.leaving_out_unwritable()] {
+    let leave = WriteOptions::default();
+    for opts in [leave.clone(), leave.refusing_unwritable()] {
         let error = WriteError::Body {
             part: 0,
             body: 0,
@@ -435,10 +607,9 @@ fn a_deep_composite_tolerance_stays_when_another_record_is_left_out() {
     let mut parts = [one_part(&b, &Pmi::default())];
     parts[0].pmi.tolerances.push(deep);
     // Without the properties, which would measure the face once for each frame.
-    let mut refuse = WriteOptions::default();
-    refuse.validation = None;
-    let leave = refuse.clone().leaving_out_unwritable();
-    let whole = run(|cx| write(&parts, 0, &refuse, cx)).unwrap();
+    let mut leave = WriteOptions::default();
+    leave.validation = None;
+    let whole = run(|cx| write(&parts, 0, &leave, cx)).unwrap();
 
     parts[0].pmi.dimensions.push(dim(
         Measured::Size {
@@ -457,7 +628,8 @@ fn a_deep_composite_tolerance_stays_when_another_record_is_left_out() {
     let w = run(|cx| write(&parts, 0, &leave, cx)).unwrap();
     assert_eq!(w.omitted, left);
     assert!(text(w) == text(whole));
-    assert_eq!(run(|cx| plan(&parts, 0, &leave, cx)).unwrap(), left);
+    let planned = run(|cx| plan(&parts, 0, &leave, cx)).unwrap();
+    assert_eq!(planned.omitted, left);
 
     // Taken apart frame by frame: dropping the nest whole recurses into it.
     let mut frames = core::mem::take(&mut parts[0].pmi.tolerances);
@@ -467,8 +639,8 @@ fn a_deep_composite_tolerance_stays_when_another_record_is_left_out() {
 }
 
 /// A target whose area or length is past the largest number: its validation property has no
-/// form for it, so with these properties the target is left out with what rests on it. It is
-/// refused as before where the options refuse, and written where no property is asked for.
+/// form for it, so with these properties the target is left out with what rests on it, or
+/// refused by name where the options refuse. It is written where no property is asked for.
 #[test]
 fn a_target_whose_area_or_length_is_not_finite_is_left_out() {
     assert_eq!(PmiCause::TargetExtent.name(), "step_pmi_target_extent");
@@ -485,8 +657,14 @@ fn a_target_whose_area_or_length_is_not_finite_is_left_out() {
         let mut pmi = good.clone();
         pmi.targets[1] = target(&pmi, "A", "2", shape);
 
-        let error = refused(&b, &pmi).unwrap_err();
-        assert!(matches!(error, WriteError::Exchange(_)), "{error}");
+        assert_eq!(
+            refused(&b, &pmi).unwrap_err(),
+            WriteError::Pmi {
+                part: 0,
+                record: Record::Target(1),
+                cause: PmiCause::TargetExtent,
+            }
+        );
 
         let w = left_out(&b, &pmi);
         let reduced = || PmiCause::DatumTargetLeftOut {
@@ -498,16 +676,17 @@ fn a_target_whose_area_or_length_is_not_finite_is_left_out() {
                 pmi_left(Record::Target(1), PmiCause::TargetExtent),
                 pmi_left(Record::Tolerance(0), reduced()),
                 pmi_left(Record::Tolerance(2), reduced()),
+                set_left("A", 2, 1),
             ]
         );
         let by_hand = refused(&b, &without(&pmi, &w.omitted)).unwrap();
         assert!(text(w.clone()) == text(by_hand));
-        let leave = WriteOptions::default().leaving_out_unwritable();
+        let leave = WriteOptions::default();
         assert_eq!(planned(&b, &pmi, &leave), w.omitted);
 
         let mut bare = WriteOptions::default();
         bare.validation = None;
-        for opts in [bare.clone(), bare.leaving_out_unwritable()] {
+        for opts in [bare.clone(), bare.refusing_unwritable()] {
             let w = run(|cx| write(&[one_part(&b, &pmi)], 0, &opts, cx)).unwrap();
             assert_eq!(w.omitted, []);
             assert_eq!(reread(&w).targets.len(), 2);

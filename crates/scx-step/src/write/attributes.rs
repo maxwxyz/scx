@@ -18,17 +18,17 @@ use scx_brep::FaceId;
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
 
-use super::error::AttributeCause;
+use super::error::{AttributeCause, WriteError};
 use super::validation::derived;
-use super::{Part, r, refs, s};
+use super::{Omitted, Part, r, refs, s};
 use crate::attributes::{self, MAX_ELEMENTS, MAX_EXPONENT, Measure, Quantity, Unit, Value};
 
 /// Whole numbers below this in size are written as reals, which hold them exactly and which a
 /// reader takes back as whole ([`Param::as_i64`]).
 const REAL_INTEGERS: u64 = 9_000_000_000_000_000;
 
-/// A user attribute to write. One that cannot be written refuses the file
-/// ([`WriteError::Attribute`](super::WriteError::Attribute)) or is left out of it and listed, as
+/// A user attribute to write. One that cannot be written is left out of the file and listed
+/// ([`Omitted::Attribute`]) or refuses it ([`WriteError::Attribute`]), as
 /// [`WriteOptions::unwritable`](super::WriteOptions::unwritable) says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attribute<'a> {
@@ -91,6 +91,31 @@ impl<'a> Attribute<'a> {
     }
 }
 
+/// Where a part has a user attribute: the list it is in and its index there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AttributePlace {
+    /// The part's own ([`Part::attributes`]).
+    Part {
+        /// Its index.
+        index: usize,
+    },
+    /// One of its children's ([`Child::attributes`](super::Child::attributes)).
+    Child {
+        /// The child, by its index in [`Part::children`].
+        child: usize,
+        /// Its index.
+        index: usize,
+    },
+    /// On a face of one of its bodies ([`Body::face_attributes`](super::Body::face_attributes)).
+    Face {
+        /// The body, by its index in [`Part::bodies`].
+        body: usize,
+        /// Its index.
+        index: usize,
+    },
+}
+
 /// The numbers of attributes a part's file states (section 8): by what they are on, whose sum is
 /// that of the integers, reals, texts and yes or no values. An occurrence's count at the part it
 /// is used in.
@@ -134,11 +159,11 @@ impl AttributeCounts {
     }
 
     /// Counts an attribute of `value` on `element`.
-    const fn add(&mut self, element: Element, value: &Value) {
+    const fn add(&mut self, element: Bearer, value: &Value) {
         match element {
-            Element::Part(_) => self.part += 1,
-            Element::Occurrence(_) => self.instance += 1,
-            Element::Face(_) => self.face += 1,
+            Bearer::Part(_) => self.part += 1,
+            Bearer::Occurrence(_) => self.instance += 1,
+            Bearer::Face(_) => self.face += 1,
         }
         match value {
             Value::Text(_) => self.text += 1,
@@ -293,36 +318,73 @@ fn si_units(name: &str) -> Option<Vec<(Si, i32)>> {
     name.split(' ').map(one).collect()
 }
 
-/// The attributes of the parts `order` that cannot be written, each with its part's index, its
-/// name and why. [`Attributes`] writes none of them.
+/// An attribute that cannot be written.
+pub(super) struct Fault<'a> {
+    at: AttributePlace,
+    name: &'a str,
+    cause: AttributeCause,
+}
+
+impl Fault<'_> {
+    /// The refusal of the file, the attribute being one of the part at `part`.
+    pub(super) fn error(self, part: usize) -> WriteError {
+        WriteError::Attribute {
+            part,
+            at: self.at,
+            name: self.name.to_owned(),
+            cause: self.cause,
+        }
+    }
+
+    /// Its entry in the list of what is left out.
+    pub(super) fn omitted(self) -> Omitted {
+        Omitted::Attribute {
+            at: self.at,
+            name: self.name.to_owned(),
+            cause: self.cause,
+        }
+    }
+}
+
+/// The attributes of the parts `order` that cannot be written, each with its part's index.
+/// [`Attributes`] writes none of them.
 pub(super) fn faults<'a>(
     parts: &'a [Part<'_>],
     order: &'a [usize],
-) -> impl Iterator<Item = (usize, &'a str, AttributeCause)> {
+) -> impl Iterator<Item = (usize, Fault<'a>)> {
     order.iter().flat_map(move |&part| {
         let p = parts.get(part);
-        let own = p.into_iter().flat_map(|p| &p.attributes);
-        let of_children = p
-            .into_iter()
-            .flat_map(|p| &p.children)
-            .flat_map(|c| &c.attributes);
-        let of_faces = p.into_iter().flat_map(|p| &p.bodies).flat_map(|b| {
-            b.face_attributes.iter().map(|(face, a)| {
+        let own = p.into_iter().flat_map(|p| {
+            let list = p.attributes.iter().enumerate();
+            list.map(|(index, a)| (AttributePlace::Part { index }, a, a.fault()))
+        });
+        let children = p.into_iter().flat_map(|p| p.children.iter().enumerate());
+        let of_children = children.flat_map(|(child, c)| {
+            let list = c.attributes.iter().enumerate();
+            list.map(move |(index, a)| (AttributePlace::Child { child, index }, a, a.fault()))
+        });
+        let bodies = p.into_iter().flat_map(|p| p.bodies.iter().enumerate());
+        let of_faces = bodies.flat_map(|(body, b)| {
+            let list = b.face_attributes.iter().enumerate();
+            list.map(move |(index, (face, a))| {
                 let no_face = b.body.face(*face).is_none();
                 let cause = no_face.then_some(AttributeCause::NotItsFace { face: *face });
-                (a, cause.or_else(|| a.fault()))
+                let at = AttributePlace::Face { body, index };
+                (at, a, cause.or_else(|| a.fault()))
             })
         });
         own.chain(of_children)
-            .map(|a| (a, a.fault()))
             .chain(of_faces)
-            .filter_map(move |(a, cause)| Some((part, a.name, cause?)))
+            .filter_map(move |(at, a, cause)| {
+                let (name, cause) = (a.name, cause?);
+                Some((part, Fault { at, name, cause }))
+            })
     })
 }
 
 /// What an attribute is written on: the entity its property is of.
 #[derive(Clone, Copy)]
-pub(super) enum Element {
+pub(super) enum Bearer {
     /// A part's `PRODUCT_DEFINITION`.
     Part(u64),
     /// A `NEXT_ASSEMBLY_USAGE_OCCURRENCE`.
@@ -357,10 +419,10 @@ impl Attributes {
         &mut self,
         w: &mut Writer,
         part: usize,
-        element: Element,
+        element: Bearer,
         list: impl IntoIterator<Item = &'a Attribute<'a>>,
     ) -> Result<(), P21Error> {
-        let (Element::Part(of) | Element::Occurrence(of) | Element::Face(of)) = element;
+        let (Bearer::Part(of) | Bearer::Occurrence(of) | Bearer::Face(of)) = element;
         // The groups of this element with their numbers of members: a group is of one element, as
         // its members are.
         let mut groups: BTreeMap<&str, (u64, usize)> = BTreeMap::new();
@@ -440,7 +502,7 @@ impl Attributes {
                     vec![s(""), Param::Unset, r(aspect), r(rep), item],
                 ))?;
             }
-            self.on(w, part, Element::Face(aspect), attributes)?;
+            self.on(w, part, Bearer::Face(aspect), attributes)?;
         }
         Ok(())
     }
