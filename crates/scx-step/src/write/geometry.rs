@@ -52,9 +52,31 @@ fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
     (knots, mults)
 }
 
+/// How far apart two ends of the net `points` are one point, and how far they are two, mm. One
+/// point is within 1e-12 of the net's own size, wherever it lies. Two are apart by more than that
+/// and by more than its coordinates are rounded by: a net a kilometre off is carried there to
+/// some 1e-10 mm, and ends that near each other may have been one point. Between the two nothing
+/// is known.
+fn one_or_two<'a>(points: impl Iterator<Item = &'a [f64; 3]>) -> [f64; 2] {
+    // The roundings of two points taken through a placement, of the largest coordinate.
+    const ROUNDINGS: f64 = 16.0 * f64::EPSILON;
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in points {
+        for ((lo, hi), &x) in lo.iter_mut().zip(&mut hi).zip(p) {
+            (*lo, *hi) = (lo.min(x), hi.max(x));
+        }
+    }
+    let (mut size, mut far) = (0.0_f64, 0.0_f64);
+    for (lo, hi) in lo.into_iter().zip(hi) {
+        size = size.max(1e-12 * hi - 1e-12 * lo);
+        far = far.max(lo.abs()).max(hi.abs());
+    }
+    [size, size.max(ROUNDINGS * far)]
+}
+
 /// What a clamped knot vector says of its curve: `closed_curve` where it starts at its first
-/// control point and ends at its last, whether those meet. Anything else is not known without
-/// searching the curve and is written `.U.`.
+/// control point and ends at its last, whether those meet ([`one_or_two`]). Anything else is not
+/// known without searching the curve and is written `.U.`.
 fn closed_flag(full: &[f64], degree: usize, points: &[[f64; 3]]) -> Logical {
     let clamped =
         |ends: &[f64]| ends.len() > degree && ends.iter().all(|k| Some(k) == ends.first());
@@ -66,17 +88,19 @@ fn closed_flag(full: &[f64], degree: usize, points: &[[f64; 3]]) -> Logical {
         .get(full.len().saturating_sub(degree + 1)..)
         .unwrap_or_default();
     if clamped(head) && clamped(tail) {
-        let size = points.iter().flatten().fold(1.0_f64, |m, x| m.max(x.abs()));
+        let [one, two] = one_or_two(points.iter());
         let gap = first
             .iter()
             .zip(last)
             .map(|(a, b)| (a - b) * (a - b))
             .sum::<f64>()
             .sqrt();
-        if gap <= 1e-12 * size {
+        if gap <= one {
             Logical::True
-        } else {
+        } else if gap > two {
             Logical::False
+        } else {
+            Logical::Unknown
         }
     } else {
         Logical::Unknown
@@ -84,31 +108,27 @@ fn closed_flag(full: &[f64], degree: usize, points: &[[f64; 3]]) -> Logical {
 }
 
 /// `[u_closed, v_closed]` of a surface, by [`closed_flag`]'s measure (the pin's
-/// `BSplineSurface::closure`): closed where the bound on how far its two ends are from each other
-/// ([`NurbsSurface::cut_gap`]) is within it. Open where a corner of the net, clamped both ways a
-/// point of the surface, is not at the corner across. Anything else is written `.U.`.
+/// `BSplineSurface::closure` takes 1e-12 of the largest coordinate): closed where the bound on how
+/// far its two ends are from each other ([`NurbsSurface::cut_gap`]) makes them one. Open where a
+/// corner of the net, clamped both ways a point of the surface, and the corner across are two.
+/// Anything else is written `.U.`.
 fn closed_flags(n: &NurbsSurface<3>) -> [Logical; 2] {
     let net = n.points();
-    let size = net
-        .rows()
-        .flatten()
-        .flatten()
-        .fold(1.0_f64, |m, x| m.max(x.abs()));
-    let reach = 1e-12 * size;
+    let [one, two] = one_or_two(net.rows().flatten());
     let (row, col) = (net.nrows().saturating_sub(1), net.ncols().saturating_sub(1));
     let clamped = [ParamAxis::U, ParamAxis::V]
         .iter()
         .all(|&axis| n.knot_vector(axis).is_clamped());
     let apart = |[(i, j), (k, l)]: [(usize, usize); 2]| {
         let corners = net.get(i, j).zip(net.get(k, l));
-        corners.is_some_and(|(&a, &b)| Point3::from(a).distance(Point3::from(b)) > reach)
+        corners.is_some_and(|(&a, &b)| Point3::from(a).distance(Point3::from(b)) > two)
     };
     [
         (ParamAxis::U, [[(0, 0), (row, 0)], [(0, col), (row, col)]]),
         (ParamAxis::V, [[(0, 0), (0, col)], [(row, 0), (row, col)]]),
     ]
     .map(|(axis, across)| {
-        if n.cut_gap(axis).is_some_and(|gap| gap <= reach) {
+        if n.cut_gap(axis).is_some_and(|gap| gap <= one) {
             Logical::True
         } else if clamped && across.into_iter().any(apart) {
             Logical::False
@@ -406,6 +426,51 @@ mod tests {
         let square = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
         let wrapped: Vec<[f64; 2]> = square.iter().chain(&square[..3]).copied().collect();
         assert_eq!(flags(ruled(uniform, &wrapped)), [Unknown, Unknown]);
+    }
+
+    /// Where a spline lies says nothing of its ends: a strip round a square and its rim, the end
+    /// `gap` mm short of the start, are open for a gap of 1e-6 mm at the origin and three
+    /// kilometres off, closed for none, and do not say where the gap is a rounding of so large a
+    /// coordinate.
+    #[test]
+    fn a_spline_far_from_the_origin_is_closed_only_where_its_ends_meet() {
+        use Logical::{False as Open, True as Closed, Unknown};
+
+        let turn = vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+        let turn = KnotVector::new(1, turn).unwrap();
+        let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        // One unit in the last place of 3e6.
+        let rounding = 2.0_f64.powi(-31);
+        for (off, gap, want) in [
+            (0.0, 0.0, Closed),
+            (0.0, 1e-6, Open),
+            (0.0, rounding, Open),
+            (3e6, 0.0, Closed),
+            (3e6, 1e-6, Open),
+            (3e6, rounding, Unknown),
+            (-3e6, 1e-6, Open),
+        ] {
+            let what = format!("{gap} mm at {off} mm");
+            let ring = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [gap, 0.0]];
+            let ring = ring.map(|[x, y]| [off + x, off + y]);
+            assert_eq!(ring[4][0] - ring[0][0] > 0.0, gap > 0.0, "{what}");
+            let rim: Vec<[f64; 3]> = ring.iter().map(|&[x, y]| [x, y, off]).collect();
+            let rim = NurbsCurve::new(turn.clone(), rim, None).unwrap();
+            let g::Curve::BSpline(rim) = curve(&Curve::Nurbs(Arc::new(rim))).unwrap() else {
+                panic!("not a spline")
+            };
+            assert_eq!(rim.closed, want, "{what}");
+            let strip = ring
+                .iter()
+                .flat_map(|&[x, y]| [0.0, 5.0].map(|z| [x, y, off + z]));
+            let strip = Net::new(5, 2, strip.collect()).unwrap();
+            let strip = NurbsSurface::new(turn.clone(), up.clone(), strip, None).unwrap();
+            let g::Surface::BSpline(strip) = surface(&Surface::Nurbs(Arc::new(strip))).unwrap()
+            else {
+                panic!("not a spline")
+            };
+            assert_eq!([strip.u_closed, strip.v_closed], [want, Open], "{what}");
+        }
     }
 
     /// An ellipse whose semi-axis along the frame's y is the longer is written with the longer
