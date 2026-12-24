@@ -154,7 +154,8 @@ pub struct Ply {
     pub definition: u64,
     /// What it is.
     pub kind: PlyKind,
-    /// The `PRODUCT`'s name, or its id where the name is blank.
+    /// The `PRODUCT`'s name, or its id where the name is blank; a percentage ply's is its
+    /// definition's `id`, its product being the part's.
     pub name: String,
     /// What it is made from (an index into [`Composites::materials`]).
     pub material: Option<usize>,
