@@ -9,7 +9,7 @@ use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::part42::geom::Placement;
 
 use super::graph::{Graph, items, representation, text};
-use super::shape::{Geometry, Outline};
+use super::shape::{Geometry, Links, Outline};
 use super::unit::{NoValue, angle, boolean, named, one_of};
 use super::{Unread, UnreadKind};
 
@@ -79,8 +79,21 @@ impl Rosette {
     }
 }
 
-/// The offset and sense of each `CURVE_11` read: bases can share one.
-pub(super) type Guides = BTreeMap<u64, Result<(f64, bool), NoValue>>;
+/// The offset and sense of each `CURVE_11` read, or why there are none: bases can share one.
+pub(super) struct Guides {
+    read: BTreeMap<u64, Result<(f64, bool), UnreadKind>>,
+    /// How many items of the representations that list curves may still be looked at.
+    left: Links,
+}
+
+impl Guides {
+    pub fn new() -> Self {
+        Self {
+            read: BTreeMap::new(),
+            left: Links(super::MAX_LINKS),
+        }
+    }
+}
 
 fn unread_basis(id: u64, item: &Instance) -> Rosette {
     Rosette {
@@ -103,6 +116,12 @@ pub(super) fn rosette(
         .get(id)
         .filter(|e| e.has("REINFORCEMENT_ORIENTATION_BASIS"))?;
     let p = representation(e)?;
+    if graph.moved.contains(&id) {
+        unread.push(Unread {
+            entity: id,
+            what: UnreadKind::Transformed,
+        });
+    }
     let context = p.get(2).and_then(Param::as_ref_id);
     // The schema has one item; the practice's figure 18 lists a curve's offset and sense beside
     // it.
@@ -124,10 +143,16 @@ pub(super) fn rosette(
                 Kind::Cartesian => geometry.placement(context, i).map(Basis::Placement),
                 Kind::Polar => geometry.placement(context, i).map(Basis::Radial),
                 Kind::Curve => {
-                    let guide = guides.entry(i).or_insert_with(|| of_curve(ex, graph, i, e));
-                    let Ok((offset, reverse)) = *guide else {
-                        say(id, UnreadKind::CurveOffset);
-                        return Some(unread_basis(id, e));
+                    let guide = guides
+                        .read
+                        .entry(i)
+                        .or_insert_with(|| of_curve(ex, graph, i, e, &mut guides.left));
+                    let (offset, reverse) = match guide {
+                        Ok(g) => *g,
+                        Err(what) => {
+                            say(id, what.clone());
+                            return Some(unread_basis(id, e));
+                        }
                     };
                     geometry.outline(context, i).map(|curve| Basis::Curve {
                         curve,
@@ -137,7 +162,7 @@ pub(super) fn rosette(
                 }
                 _ => geometry.outline(context, i).map(Basis::Cylinder),
             };
-            read.unwrap_or_else(|e| say(id, UnreadKind::Malformed(Box::new(e))))
+            read.unwrap_or_else(|e| say(id, UnreadKind::of(e)))
         }
     };
     let name = item
@@ -181,18 +206,21 @@ pub(super) fn item_name(e: &Instance) -> &str {
 }
 
 /// The offset (radians) and sense of the `CURVE_11` `#id`: its own measure (the practice's
-/// example), else the plane angle and the boolean of a representation that lists it (its
-/// figure 18). One of several is the one named so.
+/// example) and the plane angle and boolean of a representation that lists it (its figure 18).
+/// One of several listed is the one named so, and it and the curve's own have to agree.
 fn of_curve(
     ex: &Exchange,
     graph: &Graph<'_>,
     id: u64,
     e: &Instance,
-) -> Result<(f64, bool), NoValue> {
-    let own = angle(ex, e);
+    left: &mut Links,
+) -> Result<(f64, bool), UnreadKind> {
     let (mut offsets, mut senses) = (Vec::new(), Vec::new());
     for rep in graph.curve_11.get(&id).map_or(&[][..], Vec::as_slice) {
         for item in ex.get(*rep).into_iter().flat_map(items) {
+            if !left.one() {
+                return Err(UnreadKind::TooMany);
+            }
             let Some(e) = ex.get(item).filter(|_| item != id) else {
                 continue;
             };
@@ -203,9 +231,13 @@ fn of_curve(
             }
         }
     }
-    let offset = own.or_else(|| one_of(&offsets, "offset"));
-    Ok((
-        offset.unwrap_or(Ok(0.0))?,
-        one_of(&senses, "reverse").unwrap_or(Ok(false))?,
-    ))
+    let offset = match (angle(ex, e), one_of(&offsets, "offset")) {
+        (Some(own), Some(listed)) if own != listed => Err(NoValue),
+        (own, listed) => own.or(listed).unwrap_or(Ok(0.0)),
+    };
+    let sense = one_of(&senses, "reverse").unwrap_or(Ok(false));
+    match (offset, sense) {
+        (Ok(offset), Ok(reverse)) => Ok((offset, reverse)),
+        _ => Err(UnreadKind::CurveOffset),
+    }
 }

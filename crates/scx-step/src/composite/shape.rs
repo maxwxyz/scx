@@ -9,14 +9,15 @@ use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::part42::geom::{Curve, P3, Placement, Surface};
 use scx_p21::part42::read::Reader;
 use scx_p21::product::body_kind;
+use scx_p21::units::Units;
 use scx_p21::{DataSection, P21Error};
 
 use super::graph::{aspect as aspect_of, items, plain, representation, text};
 use super::orientation::item_name;
-use super::unit::{angle, length, sized};
+use super::unit::{angle, length, sizes};
 use super::{Unread, UnreadKind};
 use crate::skeleton::{self, wrong};
-use crate::units;
+use crate::units::{self, Resolved};
 use crate::{ImportedBody, ReadOptions};
 
 /// The most instances copied, over one read, to read curves written as complex instances.
@@ -141,15 +142,7 @@ impl<'a> Geometry<'a> {
         let (ex, assume) = (self.ex, self.opts.assume_units);
         self.readers
             .entry(context)
-            .or_insert_with(|| {
-                // A part's geometry takes a unit of no stated size for its base; a layer's is
-                // not read in one.
-                if context.is_some_and(|c| !sized(ex, c)) {
-                    return None;
-                }
-                let units = units::resolve(ex, context, assume).ok()?.units;
-                Some(Reader::new(ex, units))
-            })
+            .or_insert_with(|| Some(Reader::new(ex, resolved(ex, context, assume)?.units)))
             .as_mut()
             .ok_or_else(|| {
                 let id = context.unwrap_or_default();
@@ -270,8 +263,8 @@ impl<'a> Geometry<'a> {
         let e = self.get(id)?;
         let kind = body_kind(e.name()).ok_or_else(|| wrong(e, id, "a body"))?;
         self.reader(context)?;
-        let resolved = units::resolve(self.ex, context, self.opts.assume_units)
-            .map_err(|_| wrong(e, id, "a body with units"))?;
+        let resolved = resolved(self.ex, context, self.opts.assume_units)
+            .ok_or_else(|| wrong(e, id, "a body with units"))?;
         let plan = skeleton::body(self.ex, id, kind, self.opts.closed_models)?;
         let name = text(e.params(), 0);
         Ok(skeleton::pieces(plan)
@@ -372,7 +365,7 @@ impl<'a> Geometry<'a> {
         id: u64,
         to: &mut Shape,
     ) -> core::result::Result<(), UnreadKind> {
-        let bad = |e| UnreadKind::Malformed(Box::new(e));
+        let bad = UnreadKind::of;
         let e = self.get(id).map_err(bad)?;
         if body_kind(e.name()).is_some() {
             to.bodies.extend(self.body(rep, context, id).map_err(bad)?);
@@ -408,6 +401,29 @@ impl<'a> Geometry<'a> {
         }
         Ok(())
     }
+}
+
+/// The units and uncertainty of `context`, in the sizes its units state. [`units::resolve`]
+/// takes a unit of no stated size for its base and one whose factor it does not read for
+/// missing, which the caller's assumption then fills: here the first is no unit, and the second
+/// is the file's own.
+fn resolved(ex: &Exchange, context: Context, assume: Option<Units>) -> Option<Resolved> {
+    let [length, angle] = match context {
+        Some(c) => sizes(ex, c).ok()?,
+        None => [None; 2],
+    };
+    let own = Units {
+        len: length.or_else(|| assume.map(|a| a.len)).unwrap_or(f64::NAN),
+        ang: angle.or_else(|| assume.map(|a| a.ang)).unwrap_or(f64::NAN),
+    };
+    if !units::assumable(own) {
+        return None;
+    }
+    let mut r = units::resolve(ex, context, Some(own)).ok()?;
+    r.units = own;
+    r.assumed.length = length.is_none();
+    r.assumed.angle = angle.is_none();
+    Some(r)
 }
 
 /// How many links one read may still follow ([`super::MAX_LINKS`]).

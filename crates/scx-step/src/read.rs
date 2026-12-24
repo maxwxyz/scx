@@ -297,9 +297,6 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             ItemKind::Other(name) => tessellated::is_name(name),
             _ => false,
         });
-        if layers.representations.contains(&rep.entity) {
-            continue;
-        }
         let listed: Vec<_> = rep
             .items
             .iter()
@@ -360,7 +357,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         })
         .collect();
     let (products, left_out) = products::tree(&products, &lengths)?;
-    warnings.extend(layers.warning);
+    warnings.extend(layers);
     warnings.extend(left_out);
     if bodies.is_empty() && skipped.is_empty() {
         warnings.push(ImportWarning::NoBodies);

@@ -50,6 +50,8 @@ const ORIENTED: [&str; 3] = [
     "DRAPED_ORIENTATION_ANGLE",
 ];
 
+const TRANSFORMED: &str = "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION";
+
 /// The records that give a property its representation.
 const REPRESENTED: [&str; 4] = [
     "PROPERTY_DEFINITION_REPRESENTATION",
@@ -145,7 +147,7 @@ pub(super) struct Graph<'a> {
     pub made_into: BTreeMap<u64, Vec<u64>>,
     /// The plain definitions of each formation.
     pub of_formation: BTreeMap<u64, Vec<u64>>,
-    /// The properties of anything, shapes included.
+    /// The properties of anything; those of a definition's shape are the shape's.
     pub properties: BTreeMap<u64, Vec<Property<'a>>>,
     /// The `PRODUCT_DEFINITION_SHAPE`s of each definition.
     pub shapes: BTreeMap<u64, Vec<u64>>,
@@ -157,6 +159,12 @@ pub(super) struct Graph<'a> {
     pub bases: BTreeMap<u64, Vec<u64>>,
     /// The representations that list each `CURVE_11`.
     pub curve_11: BTreeMap<u64, Vec<u64>>,
+    /// The relationships by a transformation, flat patterns apart, each with its two
+    /// representations, and those of them that place a component in an assembly.
+    moving: Vec<(u64, [Option<u64>; 2])>,
+    placing: BTreeSet<u64>,
+    /// The representations of the others: one of two stands in the other.
+    pub moved: BTreeSet<u64>,
     /// The representations related to each without a transformation.
     pub related: BTreeMap<u64, Vec<u64>>,
 }
@@ -275,6 +283,11 @@ impl<'a> Graph<'a> {
         for (id, e) in all.iter() {
             g.add(ex, id, e, &mut property, &mut represented);
         }
+        for (id, reps) in &g.moving {
+            if !g.placing.contains(id) {
+                g.moved.extend(reps.iter().flatten());
+            }
+        }
         for (p, representation) in represented {
             if let Some(&(name, of)) = property.get(&p) {
                 g.properties.entry(of).or_default().push(Property {
@@ -372,10 +385,19 @@ impl<'a> Graph<'a> {
         .find_map(|n| record(e, n, "PROPERTY_DEFINITION"))
         {
             if let Some(of) = reference(p, 2) {
-                property.insert(id, (text(p, 0), of));
-                if e.has("PRODUCT_DEFINITION_SHAPE") {
+                // What represents a shape is the shape's, and no other property of the product.
+                let shape = e.has("PRODUCT_DEFINITION_SHAPE");
+                property.insert(id, (text(p, 0), if shape { id } else { of }));
+                if shape {
                     self.shapes.entry(of).or_default().push(id);
                 }
+            }
+        } else if let Some(p) = e.record("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") {
+            self.placing.extend(reference(p, 0));
+        } else if let Some(p) = record(e, TRANSFORMED, "REPRESENTATION_RELATIONSHIP") {
+            if !e.has("FLAT_PATTERN_PLY_REPRESENTATION_RELATIONSHIP") {
+                let reps = [reference(p, 2), reference(p, 3)];
+                self.moving.push((id, reps));
             }
         } else if let Some(p) = [
             "SHAPE_REPRESENTATION_RELATIONSHIP",
@@ -384,7 +406,7 @@ impl<'a> Graph<'a> {
         .iter()
         .find_map(|n| record(e, n, "REPRESENTATION_RELATIONSHIP"))
         {
-            if !e.has("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+            if !e.has(TRANSFORMED)
                 && let (Some(a), Some(b)) = (reference(p, 2), reference(p, 3))
             {
                 self.related.entry(a).or_default().push(b);

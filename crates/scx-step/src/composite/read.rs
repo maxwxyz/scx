@@ -39,6 +39,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Composites {
         links: Links(MAX_LINKS),
         steps: Links(MAX_LINKS),
         items: Links(MAX_LINKS),
+        rejected: BTreeSet::new(),
         guides: Guides::new(),
         out: Composites::default(),
         unread: Unsaid::default(),
@@ -133,6 +134,8 @@ struct Reading<'a> {
     links: Links,
     steps: Links,
     items: Links,
+    /// The plies (indices) that state a thickness which is none.
+    rejected: BTreeSet<usize>,
     guides: Guides,
     out: Composites,
     unread: Unsaid,
@@ -297,7 +300,10 @@ impl Reading<'_> {
             .collect();
         rosettes.sort_unstable();
         rosettes.dedup();
-        let thickness = self.thickness(id).filter(|_| kind == TableKind::Percentage);
+        let thickness = match kind {
+            TableKind::Percentage => self.thickness(id).and_then(Result::ok),
+            _ => None,
+        };
         let mut shapes = self.shapes(id);
         let base_surface = self.base_surface(&mut shapes);
         let own = self.ex.get(id).map_or_default(definition);
@@ -357,6 +363,9 @@ impl Reading<'_> {
                     more.push(r);
                 }
             }
+            if graph.moved.contains(&rep) {
+                self.unread.say(rep, UnreadKind::Transformed);
+            }
             out.extend(
                 self.geometry
                     .shape(aspect, rep, &more, &mut self.items, &mut self.unread),
@@ -406,8 +415,9 @@ impl Reading<'_> {
             let named = representation(rep).map_or("", |r| text(r, 0));
             for id in items(rep) {
                 if !self.steps.one() {
+                    // What is left may be the value: there is none, rather than another's.
                     self.unread.say(d, UnreadKind::TooMany);
-                    return Vec::new();
+                    return vec![(String::new(), Err(NoValue))];
                 }
                 let Some(item) = ex.get(id) else { continue };
                 if let Some(v) = value(ex, item) {
@@ -422,8 +432,8 @@ impl Reading<'_> {
         found
     }
 
-    /// The thickness definition `#d` states (mm).
-    fn thickness(&mut self, d: u64) -> Option<f64> {
+    /// The thickness definition `#d` states (mm); `Err` where it states one that is none.
+    fn thickness(&mut self, d: u64) -> Stated<f64> {
         let mut found = self.measures(d, length);
         for (_, v) in &mut found {
             *v = v.and_then(|v| if v >= 0.0 { Ok(v) } else { Err(NoValue) });
@@ -432,7 +442,7 @@ impl Reading<'_> {
         if thickness.is_err() {
             self.unread.say(d, UnreadKind::Thickness);
         }
-        thickness.ok()
+        Some(thickness)
     }
 
     /// The index of the ply, core or laminate `#d`, read once.
@@ -467,6 +477,12 @@ impl Reading<'_> {
         } else {
             name
         };
+        if percentage {
+            // Its makeup is a zone's table that it uses (the practice's figure 11).
+            let used = graph.used_by(d).iter().map(|u| u.child);
+            let mut makeup = used.filter(|&u| matches!(self.role(u), Some(Role::Table(_))));
+            table = table.or_else(|| makeup.next());
+        }
         let kind = if percentage || role == Some(Role::PercentagePly) {
             PlyKind::Percentage
         } else if is("processed core") {
@@ -490,7 +506,12 @@ impl Reading<'_> {
                 .and_then(|s| s.length)
         };
         let height = bevelled().filter(|_| kind == PlyKind::Core);
-        let thickness = self.thickness(d).or(height);
+        // One stated and rejected is not settled by another.
+        let stated = self.thickness(d);
+        if matches!(stated, Some(Err(_))) {
+            self.rejected.insert(self.out.plies.len());
+        }
+        let thickness = stated.map_or(height, Result::ok);
         let percentage = if kind == PlyKind::Percentage {
             one_of(&self.measures(d, ratio), "percentage").and_then(Result::ok)
         } else {
@@ -670,7 +691,7 @@ impl Reading<'_> {
 
     /// The thickness of each table from those of its entries, and the result.
     fn finish(mut self) -> Composites {
-        thicknesses(&mut self.out);
+        thicknesses(&mut self.out, &self.rejected);
         self.out.unread = self.unread.unread;
         self.out.unread.sort_by_key(|u| u.entity);
         self.out
@@ -678,10 +699,14 @@ impl Reading<'_> {
 }
 
 /// Gives each table of `c` its thickness, those a table's laminates are made from before it. A
-/// table that is a layer of itself, and one that has such a table, have none.
-fn thicknesses(c: &mut Composites) {
+/// table that is a layer of itself, and one that has such a table, have none. A laminate that
+/// states no thickness gets its table's; one of `rejected` states several, or none that reads.
+fn thicknesses(c: &mut Composites, rejected: &BTreeSet<usize>) {
     let table_of = |c: &Composites, p: usize| {
-        let of = c.plies.get(p).filter(|p| p.thickness.is_none())?.table?;
+        let ply = c.plies.get(p).filter(|_| !rejected.contains(&p))?;
+        let of = ply
+            .table
+            .filter(|_| ply.kind == PlyKind::Laminate && ply.thickness.is_none())?;
         c.tables.binary_search_by_key(&of, |t| t.entity).ok()
     };
     // How many of its laminates' thicknesses each table waits for, and which wait for it.
@@ -729,6 +754,13 @@ fn thicknesses(c: &mut Composites) {
                     ready.push(a);
                 }
             }
+        }
+    }
+    for p in 0..c.plies.len() {
+        let table = table_of(c, p).and_then(|t| c.tables.get(t));
+        let thickness = table.and_then(|t| t.thickness);
+        if let Some(p) = c.plies.get_mut(p).filter(|_| thickness.is_some()) {
+            p.thickness = thickness;
         }
     }
 }

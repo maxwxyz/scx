@@ -82,20 +82,33 @@ fn size(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
     None
 }
 
-/// Whether every length and plane angle unit context `#id` names has a stated size. A context
-/// that names none is another matter: the caller may assume one.
-pub(super) fn sized(ex: &Exchange, id: u64) -> bool {
-    ex.get(id)
+/// The size of the one length unit (millimetres) and the one plane angle unit (radians) context
+/// `#id` names, `None` for a kind it names none of. `Err` where one has no stated size, or two
+/// of a kind differ.
+pub(super) fn sizes(ex: &Exchange, id: u64) -> Result<[Option<f64>; 2], NoValue> {
+    let mut sizes = [None; 2];
+    let units = ex
+        .get(id)
         .and_then(|e| e.record("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
         .and_then(|p| p.first()?.as_list())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(Param::as_ref_id)
-        .filter(|u| {
-            ex.get(*u)
-                .is_some_and(|e| e.has("LENGTH_UNIT") || e.has("PLANE_ANGLE_UNIT"))
-        })
-        .all(|u| size(ex, u).is_some())
+        .unwrap_or_default();
+    for u in units.iter().filter_map(Param::as_ref_id) {
+        let named = ex.get(u);
+        if !named.is_some_and(|e| e.has("LENGTH_UNIT") || e.has("PLANE_ANGLE_UNIT")) {
+            continue;
+        }
+        let (kind, size) = size(ex, u).ok_or(NoValue)?;
+        let [length, angle] = &mut sizes;
+        let slot = if kind == UnitKind::Length {
+            length
+        } else {
+            angle
+        };
+        if *slot.get_or_insert(size) != size {
+            return Err(NoValue);
+        }
+    }
+    Ok(sizes)
 }
 
 /// The value and unit of a `MEASURE_REPRESENTATION_ITEM` whose measure type ends with `kind`.
