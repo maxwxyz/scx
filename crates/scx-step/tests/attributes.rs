@@ -193,7 +193,8 @@ fn a_measure_is_converted_or_kept_with_its_units_name() {
          #62=DERIVED_UNIT_ELEMENT(#44,1.);\n#63=DERIVED_UNIT_ELEMENT(#47,-2.);\n\
          #64=DERIVED_UNIT((#65,#61));\n#65=DERIVED_UNIT_ELEMENT(#60,1.);\n\
          #66=( NAMED_UNIT(#53) RATIO_UNIT() );\n#67=( NAMED_UNIT(#53) SOLID_ANGLE_UNIT() );\n\
-         #68=DERIVED_UNIT((#69,#61));\n#69=DERIVED_UNIT_ELEMENT(#66,1.);\n";
+         #68=DERIVED_UNIT((#69,#61));\n#69=DERIVED_UNIT_ELEMENT(#66,1.);\n\
+         #70=( CONTEXT_DEPENDENT_UNIT('') LENGTH_UNIT() NAMED_UNIT(#53) );\n";
     let named = |s: &str| Unit::Named(s.into());
     let cases = [
         (
@@ -259,6 +260,12 @@ fn a_measure_is_converted_or_kept_with_its_units_name() {
             Quantity::Area,
             3.0,
             named("smoot^2"),
+        ),
+        (
+            "LENGTH_MEASURE(3.),#70",
+            Quantity::Length,
+            3.0,
+            Unit::Missing,
         ),
         // Nor a value by a unit of another kind.
         (

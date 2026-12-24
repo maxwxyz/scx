@@ -410,7 +410,8 @@ fn power_of_mm(ex: &Exchange, id: u64, dimension: i32) -> Option<f64> {
 }
 
 /// The name of unit `#id` as the file gives it ([`stated_name`]), a derived unit's without one
-/// from its elements: `kilogram metre^-3`. Empty: it has none, a plain ratio's.
+/// from its elements: `kilogram metre^-3`. Empty: it has none, as a plain ratio's or one whose
+/// label is.
 ///
 /// # Errors
 /// [`Reason::TooLong`] past `most` bytes.
@@ -419,7 +420,8 @@ fn unit_name(ex: &Exchange, id: u64, most: usize) -> Result<String, Reason> {
         return Ok(String::new());
     };
     let mut out = stated_name(e, most)?;
-    if !out.is_empty() {
+    let labelled = e.has("CONTEXT_DEPENDENT_UNIT") || e.has("CONVERSION_BASED_UNIT");
+    if labelled || !out.is_empty() {
         return Ok(out);
     }
     for (unit, exponent) in elements(ex, id).unwrap_or_default() {
