@@ -2214,6 +2214,11 @@ and no guess of it is better than another. Kind `Other` keeps its factor, also t
 An uncertainty whose unit is a plane angle (or any other kind) that does not read is left out, as
 one that reads is; it was taken for a length once its unit had no factor.
 
+difftest: `unknown_base` excused a unit the pin reads as 1, which a conversion of one is not (25.4 for
+an inch of it), nor what is read in it. The comparison now gives such a unit the pin's 1 mm or 1 rad
+and compares all that follows from it: unit, context, geometry and product. Of two different units
+the geometry takes the last, as the pin does. `p21_units_of_no_stated_size` has the cases.
+
 ## 20. SU7 as built (11-27)
 
 `scx_surface::recognize` and `scx_surface::recognize_written`, in `crates/scx-surface/src/recognize.rs`
