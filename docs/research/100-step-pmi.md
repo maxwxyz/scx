@@ -422,6 +422,30 @@ Test: `a_distance_from_a_holes_centre_ends_on_the_axis_its_centre_is_identified_
 the origin and on one turned and moved off it. Two of the pin's faults in the same writer are in the
 catalogue: bug:step-pmi-applies-to-star and bug:step-pmi-datum-name.
 
+## The editions of AP242 (12-24, #422)
+
+`WriteOptions::edition` states the edition a file is in; edition 1 stays the default, and which
+one SolidCraft should ask for is not decided. It sets the identifier in `FILE_SCHEMA` and the year
+of the `APPLICATION_PROTOCOL_DEFINITION` (`write/edition.rs`): `442 1 1 4` and 2014, `442 3 1 4`
+and 2020, `442 4 1 4` and 2022, `442 7 1 4` and 2025.
+
+Nothing else has to change, because the writer has no entity that edition 1 lacks. Checked against
+the four long forms (MBx-IF's `ap242_is_mim_lf_v1.36`, `ap242ed2_mim_lf_v1.101` and
+`ap242ed3_mim_lf_v1.152`, and ISO/TS 10303-442 ed-7's `mim_lf.exp`): of the names in `write.rs`,
+`write/`, the tolerance kinds and `scx-p21`'s `part42::write`, 169 are entities, and each is in all
+four with the same attributes in the same order. Two attributes have a wider type from edition 2 on
+(`styled_item.styles` may be empty, `representation_relationship.rep_1` and `rep_2` may be a
+reference), which what is written fits as it did. The schemas' rules were not evaluated.
+
+Not written today, so nothing asks for a later edition yet: persistent identifiers (edition 4) and
+placeholders for drawn PMI (edition 3). A record that needs one compares `WriteOptions::edition` and
+refuses with a cause of its own.
+
+Tests (`tests/write/edition.rs`): the four files of an assembly with every kind of PMI differ in
+those two lines only and `Protocol` reads the edition back; every entity in them is on the list
+read off edition 1; and with no edition asked for the file is byte for byte the one written at
+3e3dc89396 (`tests/data/plate_pmi.step`).
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.
