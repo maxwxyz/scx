@@ -188,7 +188,12 @@ fn a_measure_is_converted_or_kept_with_its_units_name() {
          #54=( CONTEXT_DEPENDENT_UNIT('smoot') LENGTH_UNIT() NAMED_UNIT(#53) );\n\
          #55=( CONTEXT_DEPENDENT_UNIT('turn') NAMED_UNIT(#53) PLANE_ANGLE_UNIT() );\n\
          #56=DERIVED_UNIT((#57));\n#57=DERIVED_UNIT_ELEMENT(#54,2.);\n\
-         #58=( NAMED_UNIT(*) SI_UNIT($,.DEGREE_CELSIUS.) THERMODYNAMIC_TEMPERATURE_UNIT() );\n";
+         #58=( NAMED_UNIT(*) SI_UNIT($,.DEGREE_CELSIUS.) THERMODYNAMIC_TEMPERATURE_UNIT() );\n\
+         #60=SI_FORCE_UNIT((#61,#62,#63),*,.KILO.,.NEWTON.);\n#61=DERIVED_UNIT_ELEMENT(#51,1.);\n\
+         #62=DERIVED_UNIT_ELEMENT(#44,1.);\n#63=DERIVED_UNIT_ELEMENT(#47,-2.);\n\
+         #64=DERIVED_UNIT((#65,#61));\n#65=DERIVED_UNIT_ELEMENT(#60,1.);\n\
+         #66=( NAMED_UNIT(#53) RATIO_UNIT() );\n#67=( NAMED_UNIT(#53) SOLID_ANGLE_UNIT() );\n\
+         #68=DERIVED_UNIT((#69,#61));\n#69=DERIVED_UNIT_ELEMENT(#66,1.);\n";
     let named = |s: &str| Unit::Named(s.into());
     let cases = [
         (
@@ -268,6 +273,37 @@ fn a_measure_is_converted_or_kept_with_its_units_name() {
             Quantity::Other("THERMODYNAMIC_TEMPERATURE_MEASURE".into()),
             20.0,
             named("degree celsius"),
+        ),
+        (
+            "FORCE_MEASURE(2.),#60",
+            Quantity::Other("FORCE_MEASURE".into()),
+            2.0,
+            named("kilonewton"),
+        ),
+        (
+            "RATIO_MEASURE(2.),#64",
+            Quantity::Ratio,
+            2.0,
+            named("kilonewton metre"),
+        ),
+        // A ratio's own unit is none; one without a name is of its kind or, in another, `?`.
+        (
+            "RATIO_MEASURE(0.3),#66",
+            Quantity::Ratio,
+            0.3,
+            Unit::Missing,
+        ),
+        (
+            "NUMERIC_MEASURE(2.),#67",
+            Quantity::Number,
+            2.0,
+            named("solid angle unit"),
+        ),
+        (
+            "NUMERIC_MEASURE(2.),#68",
+            Quantity::Number,
+            2.0,
+            named("? metre"),
         ),
         // A number without a measure type is of its unit's kind.
         ("0.5,#1", Quantity::Length, 12.7, Unit::Millimetre),

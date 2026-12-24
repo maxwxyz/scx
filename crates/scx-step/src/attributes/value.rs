@@ -409,43 +409,87 @@ fn power_of_mm(ex: &Exchange, id: u64, dimension: i32) -> Option<f64> {
     (sum == dimension && size.is_finite() && size > 0.0).then_some(size)
 }
 
-/// The name of unit `#id` as the file gives it (empty: none), a derived unit's from its
-/// elements: `kilogram metre^-3`.
+/// The name of unit `#id` as the file gives it ([`stated_name`]), a derived unit's without one
+/// from its elements: `kilogram metre^-3`. Empty: it has none, a plain ratio's.
 ///
 /// # Errors
 /// [`Reason::TooLong`] past `most` bytes.
 fn unit_name(ex: &Exchange, id: u64, most: usize) -> Result<String, Reason> {
-    let mut out = String::new();
-    let parts = elements(ex, id).unwrap_or_else(|| vec![(id, 1)]);
-    for (unit, exponent) in parts {
-        let Some(e) = ex.get(unit) else { continue };
+    let Some(e) = ex.get(id) else {
+        return Ok(String::new());
+    };
+    let mut out = stated_name(e, most)?;
+    if !out.is_empty() {
+        return Ok(out);
+    }
+    for (unit, exponent) in elements(ex, id).unwrap_or_default() {
+        let name = match ex.get(unit) {
+            Some(e) => stated_name(e, most)?,
+            None => String::new(),
+        };
         if !out.is_empty() {
             out.push(' ');
         }
-        let stated = |n: &str| e.record(n)?.first()?.as_str().map(str::trim);
-        if let Some(name) =
-            stated("CONVERSION_BASED_UNIT").or_else(|| stated("CONTEXT_DEPENDENT_UNIT"))
-        {
-            if out.len() + name.len() > most {
-                return Err(Reason::TooLong {
-                    bytes: out.len() + name.len(),
-                });
-            }
-            out.push_str(name);
-        } else if let Some(si) = e.record("SI_UNIT") {
-            for p in si.iter().take(2).filter_map(Param::as_enum) {
-                if out.len() + p.len() > most {
-                    return Err(Reason::TooLong {
-                        bytes: out.len() + p.len(),
-                    });
-                }
-                out.push_str(&p.to_ascii_lowercase().replace('_', " "));
-            }
-        }
-        if exponent != 1 && !out.is_empty() {
+        // An element without a name is no reason to give the others as the whole unit.
+        out.push_str(if name.is_empty() { "?" } else { &name });
+        if exponent != 1 {
             out.push('^');
             out.push_str(&exponent.to_string());
         }
+        if out.len() > most {
+            return Err(Reason::TooLong { bytes: out.len() });
+        }
+    }
+    if out.is_empty()
+        && let Some(r) = e.records().iter().find(|r| {
+            !matches!(
+                r.name.as_str(),
+                "NAMED_UNIT" | "DERIVED_UNIT" | "RATIO_UNIT"
+            )
+        })
+    {
+        // A unit of a kind the file says and no more.
+        out.push_str(&words(&r.name));
     }
     Ok(out)
+}
+
+/// The name unit `e` states itself (empty: none): the label of a conversion based or context
+/// dependent one, the prefix and name of an SI unit, also of a derived one with a name
+/// (`SI_FORCE_UNIT((..),*,$,.NEWTON.)`).
+///
+/// # Errors
+/// [`Reason::TooLong`] past `most` bytes.
+fn stated_name(e: &Instance, most: usize) -> Result<String, Reason> {
+    let label = |n: &str| {
+        let name = e.record(n)?.first()?.as_str()?.trim();
+        (!name.is_empty()).then_some(name)
+    };
+    let label = label("CONVERSION_BASED_UNIT").or_else(|| label("CONTEXT_DEPENDENT_UNIT"));
+    let mut out = String::new();
+    if let Some(label) = label {
+        if label.len() > most {
+            return Err(Reason::TooLong { bytes: label.len() });
+        }
+        out.push_str(label);
+    } else if let Some(si) = e
+        .records()
+        .iter()
+        .find(|r| r.name == "SI_UNIT" || r.name.starts_with("SI_") && r.name.ends_with("_UNIT"))
+    {
+        for part in si.params.iter().filter_map(Param::as_enum).take(2) {
+            if out.len() + part.len() > most {
+                return Err(Reason::TooLong {
+                    bytes: out.len() + part.len(),
+                });
+            }
+            out.push_str(&words(part));
+        }
+    }
+    Ok(out)
+}
+
+/// A name of the schema as words: `DEGREE_CELSIUS` as `degree celsius`.
+fn words(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', " ")
 }
