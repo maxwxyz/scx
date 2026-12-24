@@ -1,0 +1,298 @@
+// Written for solidcorex.
+//! What a file holds and no reader of this crate takes, so that an import says what it left
+//! behind: one [`ImportWarning::Unused`] a kind of content, with the number of its records and
+//! the first one's entity id.
+//!
+//! The readers take entities by kind, so a record is told by its kind (`kinds.rs`):
+//!
+//! - a kind no reader takes stands in a named group ([`GROUPS`]): the drawn annotations, the
+//!   saved views, the free curves;
+//! - a kind a reader takes, or that only serves other records (a point, a unit, a style, a
+//!   link), is not reported ([`KNOWN`], [`LINKS`]);
+//! - any other kind is reported by its own entity name.
+//!
+//! Four things the kind does not say are looked up. A body is unused where the read neither
+//! took nor skipped it (its representation belongs to no product). What a constructive
+//! geometry representation lists is construction geometry, and a curve a shape representation
+//! lists is a free curve, unless the PMI names it as the geometry of a feature. A document that
+//! stands for a product is read as that product.
+//!
+//! **A record is counted once, as the outermost thing it belongs to.** A callout holds its
+//! annotations and they their curves: that is one callout, not a callout, three annotations and
+//! three curve sets ([`Kinds::held`]).
+//!
+//! What is not told: a property without a `GENERAL_PROPERTY` (its values may be read as
+//! validation or material, by name), a placement among construction geometry (every such list
+//! has its origin's), and the links themselves.
+
+mod kinds;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use scx_num::hash::FixedState;
+use scx_p21::product::{body_kind, representation_params};
+use scx_p21::{Exchange, Instance, Param, Record};
+
+use crate::report::ImportWarning;
+use crate::tessellated;
+use kinds::{GROUPS, KNOWN, LINKS};
+
+/// The most groups an import names; past it, [`ImportWarning::UnusedInAll`] gives the totals.
+pub const MAX_UNUSED: usize = 100;
+
+/// The curves of [`KNOWN`], which a shape representation may list by themselves.
+const CURVES: [&str; 12] = [
+    "BOUNDED_CURVE",
+    "B_SPLINE_CURVE",
+    "B_SPLINE_CURVE_WITH_KNOTS",
+    "CIRCLE",
+    "COMPOSITE_CURVE",
+    "CURVE_REPLICA",
+    "ELLIPSE",
+    "HYPERBOLA",
+    "LINE",
+    "PARABOLA",
+    "POLYLINE",
+    "TRIMMED_CURVE",
+];
+
+/// The records that only place another: what holds one holds what it places.
+const THROUGH: [&str; 3] = [
+    "MAPPED_ITEM",
+    "REPRESENTATION_MAP",
+    "SYMBOL_REPRESENTATION_MAP",
+];
+
+/// The group of an unused record: a named one, or its kind's own name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Group<'a> {
+    /// Bodies no product's representation lists.
+    Bodies,
+    /// What a constructive geometry representation lists.
+    Construction,
+    /// [`GROUPS`]' entry of this index.
+    Table(usize),
+    /// A kind neither table names.
+    Kind(&'a str),
+}
+
+impl<'a> Group<'a> {
+    fn name(self) -> &'a str {
+        match self {
+            Self::Bodies => "bodies",
+            Self::Construction => "construction geometry",
+            Self::Table(i) => GROUPS.get(i).map_or("", |(name, _)| name),
+            Self::Kind(name) => name,
+        }
+    }
+}
+
+/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped:
+/// the named groups in the tables' order, then the other kinds by their first record; at most
+/// [`MAX_UNUSED`], and the totals where there are more.
+pub(crate) fn warnings(ex: &Exchange, taken: &BTreeSet<u64>) -> Vec<ImportWarning> {
+    let kinds = Kinds::new(ex);
+    let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
+    for (id, e) in ex.in_id_order().iter() {
+        if let Some(group) = kinds.group(id, e, taken) {
+            unused.push((id, group));
+        }
+    }
+    let held = kinds.held(&unused);
+    // Each group's number of records and the first of them.
+    let mut groups: BTreeMap<Group<'_>, (usize, u64)> = BTreeMap::new();
+    for (id, group) in unused {
+        if group == Group::Bodies || !held.contains(&id) {
+            groups.entry(group).or_insert((0, id)).0 += 1;
+        }
+    }
+    let records = groups.values().map(|(count, _)| count).sum();
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    // The named groups stand first, in order; the other kinds follow by their first record.
+    groups.sort_by_key(|(group, (_, first))| match group {
+        Group::Kind(_) => (1, *first),
+        _ => (0, 0),
+    });
+    let all = groups.len();
+    let mut out: Vec<ImportWarning> = groups
+        .into_iter()
+        .take(MAX_UNUSED)
+        .map(|(group, (count, first))| ImportWarning::Unused {
+            what: group.name().to_owned(),
+            count,
+            first,
+        })
+        .collect();
+    if all > MAX_UNUSED {
+        out.push(ImportWarning::UnusedInAll {
+            groups: all,
+            records,
+        });
+    }
+    out
+}
+
+/// What tells whether a record of a file is used.
+struct Kinds<'a> {
+    ex: &'a Exchange,
+    /// Every kind the tables name: `None` a known one.
+    table: HashMap<&'static str, Option<usize>, FixedState>,
+    /// The records whose place says what they are.
+    placed: BTreeMap<u64, Group<'a>>,
+    /// The documents that stand for a product.
+    products: BTreeSet<u64>,
+}
+
+impl<'a> Kinds<'a> {
+    fn new(ex: &'a Exchange) -> Self {
+        let mut table = HashMap::with_hasher(FixedState);
+        table.extend(KNOWN.iter().map(|k| (*k, None)));
+        for (i, (_, kinds)) in GROUPS.iter().enumerate() {
+            table.extend(kinds.iter().map(|k| (*k, Some(i))));
+        }
+        let mut kinds = Self {
+            ex,
+            table,
+            placed: BTreeMap::new(),
+            products: BTreeSet::new(),
+        };
+        kinds.place();
+        kinds
+    }
+
+    /// Fills [`Self::placed`] and [`Self::products`], in one pass over the file.
+    fn place(&mut self) {
+        let curves = GROUPS.iter().position(|(name, _)| *name == "curves");
+        let mut named = BTreeSet::new();
+        for (_, e) in self.ex.instances() {
+            match e.name() {
+                "DOCUMENT_PRODUCT_EQUIVALENCE" => {
+                    let document = e.params().get(2).and_then(Param::as_ref_id);
+                    self.products.extend(document);
+                }
+                "GEOMETRIC_ITEM_SPECIFIC_USAGE" | "ITEM_IDENTIFIED_REPRESENTATION_USAGE" => {
+                    named.extend(e.params().get(4).into_iter().flat_map(refs));
+                }
+                _ => {}
+            }
+            let construction = e.has("CONSTRUCTIVE_GEOMETRY_REPRESENTATION");
+            let shape = |r: &Record| r.name.ends_with("SHAPE_REPRESENTATION");
+            if !construction && !e.records().iter().any(shape) {
+                continue;
+            }
+            let items = representation_params(e)
+                .and_then(|p| p.get(1))
+                .and_then(Param::as_list)
+                .unwrap_or(&[]);
+            for id in items.iter().filter_map(Param::as_ref_id) {
+                let Some(item) = self.ex.get(id) else {
+                    continue;
+                };
+                if construction && is_construction(item) {
+                    self.placed.insert(id, Group::Construction);
+                } else if let Some(curves) = curves
+                    && !construction
+                    && CURVES.iter().any(|c| item.has(c))
+                {
+                    self.placed.entry(id).or_insert(Group::Table(curves));
+                }
+            }
+        }
+        self.placed.retain(|id, _| !named.contains(id));
+    }
+
+    /// The group `#id` is unused in, by itself: `None` where a reader takes it, or it only
+    /// serves others.
+    fn group(&self, id: u64, e: &'a Instance, taken: &BTreeSet<u64>) -> Option<Group<'a>> {
+        if e.records().iter().any(|r| body_kind(&r.name).is_some()) {
+            return (!taken.contains(&id)).then_some(Group::Bodies);
+        }
+        if let Some(placed) = self.placed.get(&id) {
+            return Some(*placed);
+        }
+        let mut other = None;
+        for r in e.records() {
+            match self.table.get(r.name.as_str()) {
+                Some(Some(_)) if self.products.contains(&id) => return None,
+                Some(Some(i)) => return Some(Group::Table(*i)),
+                Some(None) => {}
+                None if LINKS.iter().any(|l| r.name.ends_with(l)) => {}
+                None => other = other.or(Some(Group::Kind(&r.name))),
+            }
+        }
+        other
+    }
+
+    /// Whether what holds `e` holds what `e` refers to: a kind no reader takes, or one that
+    /// only places another. The walk ends at every other known kind: past a shape aspect or a
+    /// product stands the rest of the file.
+    fn holds(&self, e: &Instance) -> bool {
+        e.records().iter().any(|r| {
+            THROUGH.contains(&r.name.as_str())
+                || match self.table.get(r.name.as_str()) {
+                    Some(group) => group.is_some(),
+                    None => !LINKS.iter().any(|l| r.name.ends_with(l)),
+                }
+        })
+    }
+
+    /// The records that belong to a record of `unused` in a named group, by the references
+    /// from it down.
+    ///
+    /// An unknown kind holds nothing by itself: what it refers to may be what it only points
+    /// at. Nor does an attribute (`ID_ATTRIBUTE`), which names the record it refers to. Of
+    /// records that refer to one another in a ring, the first stays outside.
+    fn held(&self, unused: &[(u64, Group<'_>)]) -> BTreeSet<u64> {
+        let (mut held, mut walked) = (BTreeSet::new(), BTreeSet::new());
+        let mut open = Vec::new();
+        for (start, group) in unused {
+            let names = |e: &Instance| e.name().ends_with("_ATTRIBUTE");
+            if matches!(group, Group::Kind(_) | Group::Bodies)
+                || self.ex.get(*start).is_none_or(names)
+                || !walked.insert(*start)
+            {
+                continue;
+            }
+            open.push(*start);
+            while let Some(id) = open.pop() {
+                let records = self.ex.get(id).map_or(&[][..], Instance::records);
+                for r in records.iter().flat_map(|r| &r.params).flat_map(refs) {
+                    if r != *start
+                        && self.ex.get(r).is_some_and(|e| self.holds(e))
+                        && held.insert(r)
+                        && walked.insert(r)
+                    {
+                        open.push(r);
+                    }
+                }
+            }
+        }
+        held
+    }
+}
+
+/// Whether an item of a constructive geometry representation is construction geometry: not a
+/// body, a tessellated item or a placement, which have groups and readers of their own.
+fn is_construction(item: &Instance) -> bool {
+    !item.records().iter().any(|r| {
+        body_kind(&r.name).is_some()
+            || tessellated::is_name(&r.name)
+            || r.name.contains("PLACEMENT")
+    })
+}
+
+/// The entity ids a parameter refers to, at any depth.
+fn refs(p: &Param) -> impl Iterator<Item = u64> {
+    let mut open = vec![p];
+    core::iter::from_fn(move || {
+        while let Some(p) = open.pop() {
+            match p {
+                Param::Ref(id) => return Some(*id),
+                Param::List(l) => open.extend(l.iter().rev()),
+                Param::Typed { value, .. } => open.push(value),
+                _ => {}
+            }
+        }
+        None
+    })
+}
