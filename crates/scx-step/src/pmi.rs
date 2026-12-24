@@ -719,8 +719,12 @@ impl<I> Pmi<I> {
     }
 
     /// The record that is the file's entity `entity`: a datum by its `DATUM_FEATURE` or its
-    /// `DATUM`, a tolerance by itself or a frame below it. It goes by what each record says of
-    /// itself, so it holds after records were left out ([`on_bodies`]) or moved.
+    /// `DATUM`, a size that establishes a datum by itself or that `DATUM`, a tolerance by itself
+    /// or a frame below it. It goes by what each record says of itself, so it holds after records
+    /// were left out ([`on_bodies`]) or moved.
+    ///
+    /// None for a `DATUM` that only datum targets or datum references name: they name the datum
+    /// and are not it.
     #[must_use]
     pub fn find(&self, entity: u64) -> Option<Record> {
         let is = |id: Option<u64>| id == Some(entity);
@@ -739,6 +743,10 @@ impl<I> Pmi<I> {
             .or_else(|| {
                 let k = self.datums.iter().position(|d| is(d.entity))?;
                 Some(Record::Datum(k))
+            })
+            .or_else(|| {
+                let k = self.dimensions.iter().position(|d| is(d.datum_entity))?;
+                Some(Record::Dimension(k))
             })
     }
 

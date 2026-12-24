@@ -322,6 +322,35 @@ fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
     assert_eq!((ids.feature, ids.entity), (Some(30), Some(31)));
 }
 
+/// The `DATUM` of a size that is its own datum feature is found in the size. One that only a
+/// datum target or a datum reference names is no record: those name the datum and are not it.
+#[test]
+fn a_datum_is_found_in_the_record_that_is_its_feature() {
+    let ex = exchange(&format!(
+        "{PART}#50=DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('',$,#7,.T.,#50,'diameter');\
+         #51=DATUM('',$,#7,.F.,'B');#52=SHAPE_ASPECT_RELATIONSHIP('',$,#50,#51);\
+         #53=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#50,#99,#20);#99=X();\
+         #54=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
+         MEASURE_WITH_UNIT(LENGTH_MEASURE(10.),#97)REPRESENTATION_ITEM('nominal value'));\
+         #55=SHAPE_DIMENSION_REPRESENTATION('',(#54),$);\
+         #56=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#50,#55);\
+         #60=DATUM('',$,#7,.F.,'C');#61=DATUM_TARGET('','area',#7,.T.,'1');\
+         #62=SHAPE_ASPECT_RELATIONSHIP('',$,#61,#60);\
+         #63=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#61,#99,#21);\
+         #64=DATUM_REFERENCE_COMPARTMENT('',$,#7,.F.,#60,$);#65=DATUM_SYSTEM('C',$,#7,.F.,(#64));\
+         #66=SHAPE_ASPECT('',$,#7,.T.);#67=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#66,#99,#20);\
+         #68=PARALLELISM_TOLERANCE('','',#93,#66,(#65));"
+    ));
+    let read = pmi::read(&ex);
+    let pmi = &read.parts[0].pmi;
+    assert_eq!(pmi.dimensions[0].datum_entity, Some(51));
+    assert_eq!(pmi.targets[0].datum_entity, Some(60));
+    assert_eq!(pmi.tolerances[0].datums[0].0[0].entity, Some(60));
+    let first = Some(Record::Dimension(0));
+    assert_eq!((pmi.find(50), pmi.find(51)), (first, first));
+    assert_eq!(pmi.find(60), None);
+}
+
 #[test]
 fn one_identifier_on_two_half_cylinders_is_one_entry_with_two_faces() {
     let got = read(&exchange(&format!(
