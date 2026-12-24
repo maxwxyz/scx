@@ -152,20 +152,26 @@ fn a_file_name_is_looked_for_where_the_practices_say() {
 /// file. The practices' example writes the reference's ends the other way round.
 #[test]
 fn a_managed_documents_files_are_the_parts() {
-    for reference in ["(#50,'equivalence',(#12))", "(#12,'equivalence',(#50))"] {
+    // The equivalence may name the document's product, its version or its definition.
+    for (reference, is) in [
+        ("(#50,'equivalence',(#12))", 31),
+        ("(#12,'equivalence',(#50))", 31),
+        ("(#50,'equivalence',(#12))", 30),
+        ("(#50,'equivalence',(#12))", 62),
+    ] {
         let i = read_data(&format!(
             "{}{}{}#50=DOCUMENT('','','',#41);\n\
              #60=APPLIED_DOCUMENT_REFERENCE{reference};\n\
-             #61=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#50,#31);\n\
+             #61=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#50,#{is});\n\
              #62=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('d','',#31,#8,(#40));\n",
             part(10),
             part(30),
             file(40, "part2.stp", ""),
         ));
-        assert_eq!(files(&i, 12).len(), 1, "{reference}");
+        assert_eq!(files(&i, 12).len(), 1, "{reference} {is}");
         assert_eq!(files(&i, 12)[0].name, "part2.stp");
         // The document's own product is not a part the file defines.
-        assert!(files(&i, 62).is_empty());
+        assert!(files(&i, 62).is_empty(), "{is}");
     }
 }
 

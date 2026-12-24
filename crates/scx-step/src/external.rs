@@ -197,7 +197,8 @@ struct Records<'a> {
     /// Each document's name and folder, and whether their role says that this is what they are:
     /// the first that does, else the first with no role.
     located: BTreeMap<u64, (bool, &'a str, &'a str)>,
-    /// The product versions that are a document (`DOCUMENT_PRODUCT_EQUIVALENCE`), by document.
+    /// The products, versions or definitions that are a document
+    /// (`DOCUMENT_PRODUCT_EQUIVALENCE`), by document.
     versions: BTreeMap<u64, Vec<u64>>,
     /// The documents stated to be physical.
     physical: BTreeSet<u64>,
@@ -374,12 +375,14 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
     }
     // The definitions that are documents, not parts: their files are the parts' they are given to.
     let versions: BTreeSet<u64> = records.versions.values().flatten().copied().collect();
-    let documents: BTreeSet<u64> = versions
+    let mut documents: BTreeSet<u64> = versions
         .iter()
         .filter_map(|v| below.get(v))
         .flatten()
         .copied()
         .collect();
+    // An equivalence may also name a definition itself.
+    documents.extend(versions);
     // Only what names an entity, once: a list may be gone through for each reference to it.
     let files_of: BTreeMap<u64, Vec<u64>> = records
         .listed
@@ -461,7 +464,8 @@ impl Fill<'_> {
             if !self.step() {
                 return;
             }
-            for definition in below.get(version).into_iter().flatten() {
+            let one = [*version];
+            for definition in below.get(version).map_or(&one[..], Vec::as_slice) {
                 if !self.step() {
                     return;
                 }
