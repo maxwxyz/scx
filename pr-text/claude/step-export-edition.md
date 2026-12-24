@@ -66,6 +66,7 @@ If you want the strict reading, these properties would report edition 2. Then ev
 - A bare block, and an assembly with every kind of PMI, are in edition 1 by default. A higher edition is taken when named, and nothing is left out.
 - The assembly in all four editions differs in the schema line and the protocol record only, and `Protocol` reads the edition back.
 - Every entity in those files is one of a list read off the schema of edition 1.
+- `the_assembly_reads_back_as_given`: the assembly read back once is the one given, with its three placements, four bodies, colours, layer, materials, part number, revision and the PMI of both parts.
 
 `src/write/edition/tests.rs`: since no record needs a later edition yet, these tests give one to a record themselves and run the whole write:
 
@@ -77,15 +78,17 @@ One test changed what it compares: `a_file_asked_for_no_edition_is_the_one_writt
 
 ## Checks run
 
-**final:** head `e1e55a50`, based on `main` at `3e3dc89396`. All of these ran on it:
+**final: `328838dc17505958127ff5dee6bf283ae36ecd49`**, based on `main` at `3e3dc89396`. These ran on that commit:
 
 - `cargo xtask lint` (format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
-- All 42 test programs of `scx-step` (library and `tests/`): 844 tests passed, 0 failed, 11 ignored (all marked so on `main`). The NIST PMI files were there, so the tests that read them did. The crate has no doctests.
+- All 42 test programs of `scx-step` (library and `tests/`): 845 tests passed, 0 failed, 11 ignored (all marked so on `main`). The NIST PMI files were there, so the tests that read them did. The crate has no doctests.
 - `cargo test -p scx-iges -p scx-cadir -p scx-cadir-model`: 95 passed, 0 failed.
 - `cargo test -p scx-rig`: 100 passed, 0 failed.
 
+The round trip test was tried against seven changed inputs (a placement, an opacity, the layer, the body with the material, the revision, a part without its datum targets, a part without its standard) and failed for each.
+
 By hand on files written at `141cee0c`, with a script that is not part of this PR: the 169 entity names the writer can use are in the published EXPRESS schemas of all four editions with the same attributes in the same order, and the attribute values of a plate and an assembly were checked against their types there. That check found the value described above.
 
-`main` has moved to `b5333a66` since. Those commits do not touch `scx-step` or `scx-p21`, and the branch merges without conflict; the tests were not repeated on the merge.
+`main` is at `b5333a66` now. Its commits since do not touch `scx-step` or `scx-p21`, and the branch merges without conflict; the tests were not repeated on the merge.
 
 Not run: the tests of `scx-difftest`, which uses `scx-step` too (it passes Clippy), and `scx-bench`, which was not built.
