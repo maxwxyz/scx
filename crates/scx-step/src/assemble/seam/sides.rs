@@ -489,8 +489,9 @@ impl Assembler<'_> {
             .map(Rest::Boxed))
     }
 
-    /// The records of `loops` on `surface` where an edge lies off it by more than the exact
-    /// writer takes: as the body's records are written once its gaps are recorded, each edge
+    /// The records of `loops` on `surface` where the exact writer cannot place them: an edge lies
+    /// off it by more than that writer takes or has no closed form there, or a loop runs through
+    /// a pole. They are written as the body's records are once its gaps are recorded, each edge
     /// within its proved gap and each corner within its edges' ends, with a collapsed edge at
     /// each joint at a pole, but on a draft of these loops alone, since the gap pass has not run
     /// yet. Read for the way the loops run and for nothing else.
