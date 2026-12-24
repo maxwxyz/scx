@@ -280,10 +280,11 @@ impl fmt::Display for PmiCause {
                 f.write_str("an area or curve datum target names geometry that is not written")
             }
             Self::NoValue => f.write_str("it has no nominal value"),
-            Self::Range { lower, upper } => write!(
-                f,
-                "{lower:?} and {upper:?} are not a lower and an upper limit"
-            ),
+            Self::Range { lower, upper } => match (lower, upper) {
+                (Some(l), Some(u)) => write!(f, "{l} and {u} are not a lower and an upper limit"),
+                (Some(v), None) | (None, Some(v)) => write!(f, "{v} is not a limit"),
+                (None, None) => f.write_str("a range has no limit"),
+            },
             Self::PathOfAnAngle => f.write_str("an angle is not measured along a path"),
             Self::Format => f.write_str("a number format does not fit the number it is of"),
             Self::DimensionModifier { words } => {

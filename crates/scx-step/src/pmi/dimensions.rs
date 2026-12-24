@@ -25,8 +25,9 @@ pub(super) const ENTITIES: [&str; 8] = [
     "ANGULAR_LOCATION",
 ];
 
-/// The most notes of one dimension that are looked at: more than Tables 7 and 8 have. Dimensions
-/// share compounds, so without a bound a file could ask for the product of two of its counts.
+/// The most notes of one dimension, and qualifiers of one value, that are looked at: more than
+/// Tables 6 to 8 have. Dimensions share both, so without a bound a file could ask for the product
+/// of two of its counts.
 pub(super) const MAX_NOTES: usize = 64;
 
 /// The attribute `name` adds to what it inherits: the first of its own record, or of a simple
@@ -265,7 +266,8 @@ impl Reader<'_> {
     }
 
     /// What qualifies the measure `id` (RP 4.1 §5.2.2, §5.4): the qualifiers of its own record,
-    /// or those a `MEASURE_QUALIFICATION` gives a measure that is no representation item.
+    /// or those a `MEASURE_QUALIFICATION` gives a measure that is no representation item, up to
+    /// [`MAX_NOTES`] and one more.
     pub(super) fn qualifiers(&self, id: u64) -> impl Iterator<Item = &Instance> {
         let own = self
             .ex
@@ -278,6 +280,7 @@ impl Reader<'_> {
             .filter_map(Param::as_ref_id)
             .chain(given.copied())
             .filter_map(|q| self.ex.get(q))
+            .take(MAX_NOTES + 1)
     }
 
     /// The first bound among the qualifiers of the nominal value `id`.

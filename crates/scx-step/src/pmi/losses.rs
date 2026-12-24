@@ -76,9 +76,8 @@ pub enum Loss {
         /// That value.
         value_mm: Option<f64>,
     },
-    /// A note of a dimension without words, or a second one of RP 4.1 Table 7. A modifier the
-    /// record holds, one that is not of Table 8 by its words
-    /// ([`DimensionModifier::Other`](super::DimensionModifier::Other)).
+    /// A note of a dimension without words, or a second one of RP 4.1 Table 7. Any other note is
+    /// one of the record's [`DimensionModifier`](super::DimensionModifier)s.
     DimensionNote(String),
     /// A qualifier of a dimension's nominal value beside the [`Bound`](super::Bound) the record
     /// holds (RP 4.1 Table 6: `maximum`, `minimum`, `average`), or any of a deviation or a limit
@@ -170,8 +169,8 @@ pub(super) fn clip(text: &str) -> String {
     text.chars().take(MAX_TEXT).collect()
 }
 
-/// The entities of RP 4.1 that are records of their own and that the reader has no reading for,
-/// a geometric tolerance of no [`ToleranceKind`].
+/// The entities of RP 4.1 that are records of their own and that the reader has no reading for:
+/// a geometric tolerance of no [`ToleranceKind`], the most telling name of a complex one first.
 const UNREAD: [&str; 8] = [
     "GEOMETRIC_TOLERANCE",
     "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE",
@@ -583,7 +582,11 @@ impl Reader<'_> {
     fn qualifier_losses(&self, id: u64, nominal: bool, lost: &mut Lost) {
         let bound = self.bound(id).filter(|_| nominal);
         let format = self.format(id);
-        for q in self.qualifiers(id) {
+        for (k, q) in self.qualifiers(id).enumerate() {
+            if k == MAX_NOTES {
+                lost.push(Loss::More);
+                return;
+            }
             let text = q.params().first().and_then(Param::as_str).unwrap_or("");
             match q.name() {
                 "TYPE_QUALIFIER" => {
