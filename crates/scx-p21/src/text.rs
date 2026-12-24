@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(long_name("CRTPNT".into()), "CARTESIAN_POINT");
         assert_eq!(long_name("CMCRSG".into()), "COMPOSITE_CURVE_SEGMENT");
         assert_eq!(long_name("CARTESIAN_POINT".into()), "CARTESIAN_POINT");
-        // scx#292: four of the names a block or a cylinder is written with that were not read.
+        // scx#292: in every block's or cylinder's file, and not among the 36 names read before.
         assert_eq!(
             long_name("ABSR".into()),
             "ADVANCED_BREP_SHAPE_REPRESENTATION"
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(long_name("GUAC".into()), "GLOBAL_UNIT_ASSIGNED_CONTEXT");
         assert_eq!(long_name("CYLSRF".into()), "CYLINDRICAL_SURFACE");
         assert_eq!(long_name("SUNT".into()), "SI_UNIT");
-        // Its own short name, and names no entity has.
+        // An entity that is its own short name, and names of no entity.
         assert_eq!(long_name("LINE".into()), "LINE");
         assert_eq!(long_name("WIBBLE".into()), "WIBBLE");
         assert_eq!(long_name(String::new()), "");

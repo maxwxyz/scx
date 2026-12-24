@@ -21,7 +21,55 @@ use scx_step::{Import, ReadOptions, SolidOrSheet, import};
 
 /// Every entity the two files write, with its short name in ISO's list
 /// (<https://standards.iso.org/iso/10303/tech/short_names/short-names.txt>).
-const NAMES: [(&str, &str); 0] = [];
+const NAMES: [(&str, &str); 47] = [
+    ("ABSR", "ADVANCED_BREP_SHAPE_REPRESENTATION"),
+    ("ADVFC", "ADVANCED_FACE"),
+    ("APPCNT", "APPLICATION_CONTEXT"),
+    ("APPRDF", "APPLICATION_PROTOCOL_DEFINITION"),
+    ("ARUNT", "AREA_UNIT"),
+    ("A2PL3D", "AXIS2_PLACEMENT_3D"),
+    ("CRTPNT", "CARTESIAN_POINT"),
+    ("CIRCLE", "CIRCLE"),
+    ("CLSSHL", "CLOSED_SHELL"),
+    ("CYLSRF", "CYLINDRICAL_SURFACE"),
+    ("DRVUNT", "DERIVED_UNIT"),
+    ("DRUNEL", "DERIVED_UNIT_ELEMENT"),
+    ("DRCTN", "DIRECTION"),
+    ("EDGCRV", "EDGE_CURVE"),
+    ("EDGLP", "EDGE_LOOP"),
+    ("FCOTBN", "FACE_OUTER_BOUND"),
+    ("GMRPCN", "GEOMETRIC_REPRESENTATION_CONTEXT"),
+    ("GC", "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT"),
+    ("GUAC", "GLOBAL_UNIT_ASSIGNED_CONTEXT"),
+    ("LNGUNT", "LENGTH_UNIT"),
+    ("LINE", "LINE"),
+    ("MNSLBR", "MANIFOLD_SOLID_BREP"),
+    ("MSRPIT", "MEASURE_REPRESENTATION_ITEM"),
+    ("NMDUNT", "NAMED_UNIT"),
+    ("ORNEDG", "ORIENTED_EDGE"),
+    ("PLANE", "PLANE"),
+    ("PLANUN", "PLANE_ANGLE_UNIT"),
+    ("PRDCT", "PRODUCT"),
+    ("PRDCNT", "PRODUCT_CONTEXT"),
+    ("PRDDFN", "PRODUCT_DEFINITION"),
+    ("PRDFCN", "PRODUCT_DEFINITION_CONTEXT"),
+    ("PRDFFR", "PRODUCT_DEFINITION_FORMATION"),
+    ("PRDFSH", "PRODUCT_DEFINITION_SHAPE"),
+    ("PRPC", "PRODUCT_RELATED_PRODUCT_CATEGORY"),
+    ("PRPDFN", "PROPERTY_DEFINITION"),
+    ("PRDFRP", "PROPERTY_DEFINITION_REPRESENTATION"),
+    ("RPRSNT", "REPRESENTATION"),
+    ("RPRCNT", "REPRESENTATION_CONTEXT"),
+    ("SHDFRP", "SHAPE_DEFINITION_REPRESENTATION"),
+    ("SHPRPR", "SHAPE_REPRESENTATION"),
+    ("SHRPRL", "SHAPE_REPRESENTATION_RELATIONSHIP"),
+    ("SUNT", "SI_UNIT"),
+    ("SLANUN", "SOLID_ANGLE_UNIT"),
+    ("UMWU", "UNCERTAINTY_MEASURE_WITH_UNIT"),
+    ("VECTOR", "VECTOR"),
+    ("VRTPNT", "VERTEX_POINT"),
+    ("VLMUNT", "VOLUME_UNIT"),
+];
 
 /// The names scx#292 tries one at a time.
 const NINE: [&str; 9] = [
@@ -103,7 +151,9 @@ fn renamed(text: &str, mut short: impl FnMut(&str) -> String) -> String {
 fn all_short(text: &str) -> String {
     renamed(text, |name| {
         let pair = NAMES.iter().find(|(_, long)| *long == name);
-        pair.unwrap_or_else(|| panic!("{name} is not in NAMES")).0.to_owned()
+        pair.unwrap_or_else(|| panic!("{name} is not in NAMES"))
+            .0
+            .to_owned()
     })
 }
 
@@ -176,7 +226,8 @@ fn each_name_alone_reads_as_its_long_name() {
                 continue;
             }
             tried.insert(alone);
-            assert_eq!(parse(&short).unwrap().exchange, long_names, "{alone}");
+            let same = parse(&short).unwrap().exchange == long_names;
+            assert!(same, "{alone} is not read as its long name");
             assert_reads_as(&short, volume_mm3, faces);
         }
     }
