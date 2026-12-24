@@ -1,0 +1,356 @@
+// Written for solidcorex.
+//! A block with an `EDGE_CURVE` too many at one corner: on a `LINE`, from the corner to itself,
+//! to a second `VERTEX_POINT` at the same point, or to one 5e-8 mm away. The edge is left out
+//! and noted, and the block is the block it is. An edge on a closed curve with one vertex is a
+//! full turn and stays. The files are written here entity by entity, and the truth is the closed
+//! form of each body.
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::fmt::Write as _;
+
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_mass::{RelAccuracy, area, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_p21::{Exchange, parse};
+use scx_step::{BuildError, Built, Note, ReadOptions, build, read};
+
+type V = [f64; 3];
+
+const SIZE: V = [20.0, 30.0, 10.0];
+const X: V = [1.0, 0.0, 0.0];
+const Z: V = [0.0, 0.0, 1.0];
+
+/// Writes a STEP data section one entity at a time.
+#[derive(Default)]
+struct W {
+    s: String,
+    n: u64,
+}
+
+impl W {
+    fn add(&mut self, body: impl AsRef<str>) -> u64 {
+        self.n += 1;
+        let _ = writeln!(self.s, "#{}={};", self.n, body.as_ref());
+        self.n
+    }
+    fn xyz(&mut self, kind: &str, p: V) -> u64 {
+        self.add(format!("{kind}('',({:?},{:?},{:?}))", p[0], p[1], p[2]))
+    }
+    fn vertex(&mut self, p: V) -> u64 {
+        let p = self.xyz("CARTESIAN_POINT", p);
+        self.add(format!("VERTEX_POINT('',#{p})"))
+    }
+    fn placed(&mut self, kind: &str, o: V, z: V, x: V, rest: &str) -> u64 {
+        let (o, z, x) = (
+            self.xyz("CARTESIAN_POINT", o),
+            self.xyz("DIRECTION", z),
+            self.xyz("DIRECTION", x),
+        );
+        let a = self.add(format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"));
+        self.add(format!("{kind}('',#{a}{rest})"))
+    }
+    fn line(&mut self, o: V, along: V) -> u64 {
+        let (o, d) = (self.xyz("CARTESIAN_POINT", o), self.xyz("DIRECTION", along));
+        let v = self.add(format!("VECTOR('',#{d},1.)"));
+        self.add(format!("LINE('',#{o},#{v})"))
+    }
+    fn edge(&mut self, from: u64, to: u64, curve: u64) -> u64 {
+        self.add(format!("EDGE_CURVE('',#{from},#{to},#{curve},.T.)"))
+    }
+    fn face(&mut self, uses: &[(u64, bool)], surface: u64) -> u64 {
+        let uses: Vec<u64> = uses
+            .iter()
+            .map(|&(e, along)| {
+                let along = if along { ".T." } else { ".F." };
+                self.add(format!("ORIENTED_EDGE('',*,*,#{e},{along})"))
+            })
+            .collect();
+        let l = self.add(format!("EDGE_LOOP('',({}))", list(&uses)));
+        let bound = self.add(format!("FACE_OUTER_BOUND('',#{l},.T.)"));
+        self.add(format!("ADVANCED_FACE('',(#{bound}),#{surface},.T.)"))
+    }
+    /// The file whose one body is `item`, its accuracy stated as 1e-7 mm.
+    fn file(mut self, item: u64) -> Exchange {
+        let mm = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+        let rad = self.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
+        let within = self.add(format!(
+            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#{mm},'distance_accuracy_value','')"
+        ));
+        let context = self.add(format!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{within}))\
+             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad}))REPRESENTATION_CONTEXT('',''))"
+        ));
+        self.add(format!("SHAPE_REPRESENTATION('',(#{item}),#{context})"));
+        let t = format!(
+            "ISO-10303-21;\nHEADER;FILE_DESCRIPTION(('t'),'2;1');\
+             FILE_NAME('t','',(''),(''),'','','');\
+             FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
+            self.s
+        );
+        parse(&t)
+            .unwrap_or_else(|e| panic!("{}\n{t}", e.one_line()))
+            .exchange
+    }
+}
+
+fn list(ids: &[u64]) -> String {
+    let ids: Vec<String> = ids.iter().map(|i| format!("#{i}")).collect();
+    ids.join(",")
+}
+
+/// How the curve of the edge too many is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum On {
+    Line,
+    /// A `LINE` whose direction is `(0, 0, 0)`, as computed from its two ends.
+    NoDirection,
+    /// The `LINE` as the 3D curve of a `SURFACE_CURVE`.
+    SurfaceCurve,
+    /// The `LINE` as the basis of a `TRIMMED_CURVE`.
+    Trimmed,
+}
+
+/// The edges too many at the block's first corner.
+#[derive(Clone, Copy, Debug)]
+struct Extra {
+    /// The corner's second `VERTEX_POINT`, where the block's first edge starts, and how far
+    /// along that edge it lies; else the corner has its one vertex.
+    twin: Option<f64>,
+    on: On,
+    /// How many, one after the other.
+    count: usize,
+    /// In the loops of both faces that meet along the block's first edge, or in one only.
+    both: bool,
+}
+
+/// The block from the origin to [`SIZE`] with `extra`, and the edges too many with their
+/// vertices.
+fn block(extra: Extra) -> (Exchange, Vec<(u64, [u64; 2])>) {
+    let mut w = W::default();
+    let corner = |i: usize| -> V { std::array::from_fn(|k| SIZE[k] * f64::from(i >> k & 1 == 1)) };
+    let vertices: Vec<u64> = (0..8).map(|i| w.vertex(corner(i))).collect();
+    let twin = extra.twin.map_or(vertices[0], |d| w.vertex([d, 0.0, 0.0]));
+    let more: Vec<(u64, [u64; 2])> = (0..extra.count)
+        .map(|k| {
+            let ends = if k == 0 {
+                [vertices[0], twin]
+            } else {
+                [twin, twin]
+            };
+            let along = if extra.on == On::NoDirection {
+                [0.0; 3]
+            } else {
+                X
+            };
+            let line = w.line([0.0; 3], along);
+            let curve = match extra.on {
+                On::Line | On::NoDirection => line,
+                On::SurfaceCurve => w.add(format!("SURFACE_CURVE('',#{line},(),.CURVE_3D.)")),
+                On::Trimmed => w.add(format!(
+                    "TRIMMED_CURVE('',#{line},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(0.)),.T.,\
+                     .PARAMETER.)"
+                )),
+            };
+            (w.edge(ends[0], ends[1], curve), ends)
+        })
+        .collect();
+    let mut edges = std::collections::BTreeMap::new();
+    let mut faces = Vec::new();
+    let mut loops = 0;
+    for a in 0..3 {
+        let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+        for side in [0, 1 << a] {
+            let mut ring = [side, side | 1 << b, side | 1 << b | 1 << c, side | 1 << c];
+            if side == 0 {
+                ring.reverse();
+            }
+            let mut uses = Vec::new();
+            for k in 0..4 {
+                let (p, q) = (ring[k], ring[(k + 1) % 4]);
+                let (lo, hi) = (p.min(q), p.max(q));
+                let first = (lo, hi) == (0, 1);
+                let edge = *edges.entry((lo, hi)).or_insert_with(|| {
+                    let (from, to) = (corner(lo), corner(hi));
+                    let line = w.line(from, std::array::from_fn(|i| to[i] - from[i]));
+                    w.edge(if first { twin } else { vertices[lo] }, vertices[hi], line)
+                });
+                let along = p == lo;
+                loops += usize::from(first);
+                let here = first && (extra.both || loops == 1);
+                if here && along {
+                    uses.extend(more.iter().map(|e| (e.0, true)));
+                }
+                uses.push((edge, along));
+                if here && !along {
+                    uses.extend(more.iter().rev().map(|e| (e.0, false)));
+                }
+            }
+            let unit =
+                |k: usize, x: f64| -> V { std::array::from_fn(|i| if i == k { x } else { 0.0 }) };
+            let normal = unit(a, if side == 0 { -1.0 } else { 1.0 });
+            let plane = w.placed("PLANE", corner(side), normal, unit(b, 1.0), "");
+            faces.push(w.face(&uses, plane));
+        }
+    }
+    let shell = w.add(format!("CLOSED_SHELL('',({}))", list(&faces)));
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('block',#{shell})"));
+    (w.file(solid), more)
+}
+
+/// The file's one body, built in a document at the default resolution.
+fn built(ex: &Exchange) -> Result<Built, BuildError> {
+    let r = read(ex, &ReadOptions::default()).unwrap();
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!(r.bodies.len(), 1);
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    build(ex, &r.bodies[0], &mut cx)
+}
+
+/// `extra`'s block is the block, and each edge too many is noted once, with nothing else.
+fn is_the_block(extra: Extra) {
+    let (ex, more) = block(extra);
+    let b = built(&ex).unwrap_or_else(|e| panic!("{extra:?}: {e}"));
+    assert!(
+        b.findings.list.is_empty(),
+        "{extra:?}: {:?}",
+        b.findings.list
+    );
+    assert_eq!(b.body.regions().filter(|r| r.is_solid()).count(), 1);
+    assert_eq!(
+        (
+            b.body.faces().len(),
+            b.body.edges().len(),
+            b.body.vertices().len()
+        ),
+        (6, 12, 8),
+        "{extra:?}"
+    );
+    let v = volume(
+        &b.body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let truth = SIZE[0] * SIZE[1] * SIZE[2];
+    assert!((v - truth).abs() <= 1e-9 * truth, "{extra:?}: {v}");
+    let noted: Vec<(u64, [u64; 2])> = b
+        .notes
+        .iter()
+        .map(|n| match *n {
+            Note::EdgeCollapsed { edge, vertices } => (edge, vertices),
+            n => panic!("{extra:?}: {n:?}"),
+        })
+        .collect();
+    assert_eq!(noted, more, "{extra:?}");
+}
+
+const ONE: Extra = Extra {
+    twin: None,
+    on: On::Line,
+    count: 1,
+    both: true,
+};
+
+#[test]
+fn a_line_from_a_vertex_to_itself_is_left_out() {
+    for both in [true, false] {
+        for count in [1, 2] {
+            is_the_block(Extra { both, count, ..ONE });
+        }
+    }
+}
+
+#[test]
+fn a_line_between_two_vertices_at_one_point_is_left_out() {
+    for count in [1, 2] {
+        is_the_block(Extra {
+            twin: Some(0.0),
+            count,
+            ..ONE
+        });
+    }
+}
+
+/// The edge is 5e-8 mm long, the file states 1e-7 mm, and the document's zone is above both.
+#[test]
+fn a_line_shorter_than_the_files_accuracy_is_left_out() {
+    is_the_block(Extra {
+        twin: Some(5e-8),
+        ..ONE
+    });
+}
+
+/// The line may be wrapped, and nothing is asked of its direction.
+#[test]
+fn the_line_is_known_however_it_is_written() {
+    for on in [On::NoDirection, On::SurfaceCurve, On::Trimmed] {
+        for twin in [None, Some(0.0)] {
+            is_the_block(Extra { twin, on, ..ONE });
+        }
+    }
+}
+
+/// A disc of radius 5 bounded by one circle on one vertex: the full turn stays, noted as
+/// nothing.
+#[test]
+fn a_full_circle_on_one_vertex_stays_an_edge() {
+    let mut w = W::default();
+    let v = w.vertex([5.0, 0.0, 0.0]);
+    let circle = w.placed("CIRCLE", [0.0; 3], Z, X, ",5.");
+    let rim = w.edge(v, v, circle);
+    let plane = w.placed("PLANE", [0.0; 3], Z, X, "");
+    let face = w.face(&[(rim, true)], plane);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let b = built(&w.file(model)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        (b.body.edges().len(), b.body.vertices().len()),
+        (1, 1),
+        "{:?}",
+        b.notes
+    );
+    assert!(b.notes.is_empty(), "{:?}", b.notes);
+    let a = area(
+        &b.body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let truth = 25.0 * std::f64::consts::PI;
+    assert!((a - truth).abs() <= 1e-9 * truth, "{a}");
+}
+
+/// Two such lines and nothing else are no loop.
+#[test]
+fn a_loop_of_edges_without_length_is_refused_by_an_edge() {
+    let mut w = W::default();
+    let v = w.vertex([0.0; 3]);
+    let lines = [X, Z].map(|d| w.line([0.0; 3], d));
+    let edges = lines.map(|l| w.edge(v, v, l));
+    let plane = w.placed("PLANE", [0.0; 3], Z, X, "");
+    let face = w.face(&edges.map(|e| (e, true)), plane);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let e = built(&w.file(model)).expect_err("no loop");
+    assert!(
+        matches!(e, BuildError::Degenerate { edge } if edges.contains(&edge)),
+        "{e:?}"
+    );
+}

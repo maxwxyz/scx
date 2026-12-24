@@ -48,6 +48,7 @@ use crate::{
 };
 
 mod curveless;
+mod no_length;
 mod slivers;
 mod voids;
 
@@ -1224,7 +1225,9 @@ impl Reading<'_> {
     /// - An `EDGE_CURVE` whose two `VERTEX_POINT`s are written at one point (their coordinates
     ///   equal) is closed on one vertex (the pin's `Builder::edge` with `at_one_point` and
     ///   `meet`, solidcraft#18784, PF1122): a full circle or a closed spline so written is the
-    ///   whole curve, as when the file writes that vertex once ([`Note::EndsJoined`]).
+    ///   whole curve, as when the file writes that vertex once ([`Note::EndsJoined`]). On a
+    ///   `LINE` such an edge, or one on one vertex, has no length: no loop uses it
+    ///   ([`Reading::no_length`], [`Note::EdgeCollapsed`]).
     /// - An `EDGE_CURVE` whose certified length is no more than the document's `zone` is no
     ///   edge at its resolution (the body check refuses an edge no longer than its accuracy):
     ///   its two vertices are made one and no loop uses it ([`Note::EdgeCollapsed`], PF1121,
@@ -1241,15 +1244,22 @@ impl Reading<'_> {
     /// An edge whose length the budget leaves unsettled, or whose curve or feet cannot be
     /// read here, is left to the build.
     fn joins(&mut self, body: &ImportedBody, zone: f64, budget: &mut Budget, stop: &Stop) {
+        let mut no_length = Vec::new();
         for (edge, [a, z], same) in body_edges(self.ex, body) {
             if a == z {
+                if no_length::on_line(self.ex, edge) {
+                    no_length.push(edge);
+                }
                 continue;
             }
             let (Some(pa), Some(pz)) = (self.vertex_at(a), self.vertex_at(z)) else {
                 continue;
             };
             if pa == pz {
-                if self.joins.join(a, z) {
+                let joined = self.joins.join(a, z);
+                if no_length::on_line(self.ex, edge) {
+                    no_length.push(edge);
+                } else if joined {
                     self.joins.notes.push(Note::EndsJoined {
                         edge,
                         vertices: [a, z],
@@ -1267,6 +1277,7 @@ impl Reading<'_> {
             }
         }
         self.pole_joints(body);
+        self.no_length(body, no_length);
         self.slivers(body, zone, budget, stop);
         let allowance = self.asm.allowance();
         self.lenses(body, allowance, zone, budget, stop);
