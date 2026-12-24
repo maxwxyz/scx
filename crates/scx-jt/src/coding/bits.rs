@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! [`Bits`]: a text of bits, the high bit of each byte first.
 //!
-//! The words of a codec's text are taken high bit first too, so [`text`] lays them out as
+//! The words of a codec's text are taken high bit first too, so they are laid out as
 //! bytes, most significant first, whatever the file's byte order. The reference says this of
 //! the arithmetic codec alone (§10.3.3); it is taken for every text.
 
