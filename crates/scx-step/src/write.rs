@@ -28,9 +28,13 @@
 //!   characters each ([`Provenance::lines`]), that a reader gives back ([`Provenance::read`]).
 //!   A certified body's file is unchanged.
 //!
+//! - **The edition.** A file is in edition 1 of AP242 unless [`WriteOptions::edition`] asks for
+//!   a later one, which changes the schema's identifier and the protocol's year alone.
+//!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
 
+mod edition;
 mod error;
 pub mod geometry;
 mod pmi;
@@ -49,6 +53,7 @@ use scx_num::frame::Frame;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::geom::Placement;
 use scx_p21::part42::write as p42;
+use scx_p21::protocol::Ap242Edition;
 use scx_p21::{P21Error, Writer};
 
 use crate::pmi::{On, Pmi};
@@ -85,6 +90,10 @@ pub struct WriteOptions {
     pub file_name: FileName,
     /// The `FILE_DESCRIPTION` lines.
     pub description: Vec<String>,
+    /// The edition of AP242 the file states; the first by default, which every reader knows.
+    /// It changes the identifier in `FILE_SCHEMA` and the year of the
+    /// `APPLICATION_PROTOCOL_DEFINITION`, nothing else.
+    pub edition: Ap242Edition,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
     /// The accuracy the validation properties are measured at; `None` writes none.
@@ -112,6 +121,7 @@ impl Default for WriteOptions {
         Self {
             file_name: FileName::default(),
             description: Vec::new(),
+            edition: Ap242Edition::First,
             uncertainty: ContextUncertainty::default(),
             validation: RelAccuracy::new(1e-6).ok(),
             face_names: Vec::new(),
@@ -124,6 +134,13 @@ impl WriteOptions {
     #[must_use]
     pub fn without_validation(mut self) -> Self {
         self.validation = None;
+        self
+    }
+
+    /// These options with the file in `edition` of AP242.
+    #[must_use]
+    pub fn in_edition(mut self, edition: Ap242Edition) -> Self {
+        self.edition = edition;
         self
     }
 
@@ -646,7 +663,7 @@ pub fn write(
         vec![
             s("international standard"),
             s("ap242_managed_model_based_3d_engineering"),
-            Param::Int(2014),
+            Param::Int(edition::year(opts.edition)),
             r(app),
         ],
     ))?;
@@ -1048,8 +1065,8 @@ pub fn write(
         description: lines,
         implementation_level: "2;1".to_owned(),
     };
-    let schema = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }";
-    let header = Header::new(&description, &opts.file_name, &[schema.to_owned()]);
+    let schema = edition::schema(opts.edition);
+    let header = Header::new(&description, &opts.file_name, &[schema]);
     out.file.exchange = Exchange::new(header, w.finish(None));
     out.file.text = scx_p21::write(&out.file.exchange)?;
     Ok(out)
