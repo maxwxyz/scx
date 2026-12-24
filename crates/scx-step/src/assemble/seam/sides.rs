@@ -324,68 +324,125 @@ impl Assembler<'_> {
         if rims.len() < 2 {
             return Ok(None);
         }
-        for i in 0..rims.len() {
-            if let Some(seated) = self.seated_in(sphere, rims, i, work)? {
-                return Ok(Some(Rest::Seated(seated)));
+        Ok(self.seated_in_any(sphere, rims, work)?.map(Rest::Seated))
+    }
+
+    /// `sphere` seated with its axis through the patch of one of `rims` and off all the others'
+    /// ([`Self::seated_in`]), or else through two of them: on a ball cut flat like a die each
+    /// rim has another across from it.
+    fn seated_in_any(
+        &self,
+        sphere: &Sphere,
+        rims: &[Loop],
+        work: &mut Work<'_>,
+    ) -> Result<Option<Surface>> {
+        for across in [false, true] {
+            for i in 0..rims.len() {
+                let seated = self.seated_in(sphere, rims, i, across, work)?;
+                if seated.is_some() {
+                    return Ok(seated);
+                }
             }
         }
         Ok(None)
     }
 
-    /// `sphere` seated with its upper pole in the patch of rim `i` of `rims` (about the natural
-    /// normal), where every other rim runs round the rest about that axis; `None` where that is
-    /// not so. The pole is at the middle of the rim's points, and must be on the rim's right.
-    fn seated_in(
+    /// `sphere` seated with its upper pole at the middle of the points of `rim`; `None` where
+    /// they have none.
+    fn seated_amid(
         &self,
         sphere: &Sphere,
-        rims: &[Loop],
-        i: usize,
+        rim: &Loop,
         work: &mut Work<'_>,
-    ) -> Result<Option<Surface>> {
+    ) -> Option<(Surface, Point3)> {
         let surface = Surface::Sphere(*sphere);
-        let Some(rim) = rims.get(i) else {
-            return Ok(None);
-        };
-        let Some(lifted) = self.lift(rim, &surface, &poles(&surface), work) else {
-            return Ok(None);
-        };
+        let lifted = self.lift(rim, &surface, &poles(&surface), work)?;
         let centre = sphere.frame().origin();
         let mut sum = Vec3::default();
         let mut n = 0.0;
         for u in &lifted.uses {
-            let Some(e) = self.edge_in(u.edge) else {
-                return Ok(None);
-            };
+            let e = self.edge_in(u.edge)?;
             for &t in &u.ts {
                 sum += e.curve.point(t) - centre;
                 n += 1.0;
             }
         }
-        let start = lifted.uses.first().and_then(|u| self.point_of(u.start));
-        let Some(seated) = start
-            .and_then(|p| Frame::new(centre, sum * (1.0 / n), p - centre))
-            .and_then(|f| Sphere::new(f, sphere.radius(), sphere.sense()).ok())
-            .map(Surface::Sphere)
+        let start = self.point_of(lifted.uses.first()?.start)?;
+        let middle = sum * (1.0 / n);
+        let f = Frame::new(centre, middle, start - centre)?;
+        let seated = Sphere::new(f, sphere.radius(), sphere.sense()).ok()?;
+        Some((Surface::Sphere(seated), centre + middle))
+    }
+
+    /// `sphere` seated with its upper pole in the patch of rim `i` of `rims` (about the natural
+    /// normal), where every other rim runs round the rest about that axis, but for one that has
+    /// the lower pole in its patch where `across`; `None` where that is not so. The pole is at
+    /// the middle of the rim's points, and must be on the rim's right.
+    fn seated_in(
+        &self,
+        sphere: &Sphere,
+        rims: &[Loop],
+        i: usize,
+        across: bool,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Surface>> {
+        let Some((seated, _)) = rims
+            .get(i)
+            .and_then(|rim| self.seated_amid(sphere, rim, work))
         else {
             return Ok(None);
         };
         let ps = poles(&seated);
+        let mut opposite = false;
         for (j, l) in rims.iter().enumerate() {
             let Some(x) = self.lift(l, &seated, &ps, work) else {
                 return Ok(None);
             };
             let settled = if j == i {
                 x.turns == [-1, 0]
+            } else if self.through_a_pole(l, &seated) {
+                false
+            } else if x.turns == [1, 0] {
+                across && !core::mem::replace(&mut opposite, true)
             } else {
-                x.turns == [0, 0]
-                    && !self.through_a_pole(l, &seated)
-                    && self.clockwise(&seated, l, work)?
+                x.turns == [0, 0] && self.clockwise(&seated, l, work)?
             };
             if !settled {
                 return Ok(None);
             }
         }
         Ok(Some(seated))
+    }
+
+    /// The middle of each of `rims` (about the natural normal) that runs round the rest of a
+    /// patch its middle lies beside, as a pocket bent like a C does, and then the file's own
+    /// pole: points of the face where the sphere may be seated with both poles off the patches
+    /// ([`Self::seat_at`]). Empty where no rim is bent so.
+    fn beside_patches(
+        &self,
+        sphere: &Sphere,
+        rims: &[Loop],
+        work: &mut Work<'_>,
+    ) -> Result<Vec<Point3>> {
+        let mut points = Vec::new();
+        for rim in rims {
+            let Some((seated, middle)) = self.seated_amid(sphere, rim, work) else {
+                continue;
+            };
+            if !self.through_a_pole(rim, &seated)
+                && self
+                    .lift(rim, &seated, &poles(&seated), work)
+                    .is_some_and(|x| x.turns == [0, 0])
+                && self.clockwise(&seated, rim, work)?
+            {
+                points.push(middle);
+            }
+        }
+        if !points.is_empty() {
+            let own = poles(&Surface::Sphere(*sphere));
+            points.extend(own.first().map(|p| p.point));
+        }
+        Ok(points)
     }
 
     /// The face on the ring torus `surface` that is all of it but the patches of `rims` (about
@@ -570,9 +627,11 @@ impl Assembler<'_> {
     /// Two or more loops off the poles are left where they are, a meridian clear of them the
     /// face's seam. Otherwise the sphere is turned about its centre (the same surface): the axis
     /// towards one loop's mean point, so the upper pole is inside its patch, and the x axis
-    /// through its first vertex ([`Self::seated_in`]). The loop then runs once round the new
+    /// through its first vertex ([`Self::seated_in_any`]). The loop then runs once round the new
     /// axis the way `u` falls: the face holds the lower pole and the seam pass gives it its seam
-    /// there.
+    /// there, or, where another loop has that pole, a seam from the one to the other. Where the
+    /// mean point of a loop lies beside its patch both poles are put on the face
+    /// ([`Self::beside_patches`]).
     pub(super) fn sphere_outside(
         &mut self,
         fi: usize,
@@ -602,31 +661,43 @@ impl Assembler<'_> {
                 return Ok(true);
             }
         }
-        for i in 0..nat.len() {
-            let Some(seated) = self.seated_in(sphere, nat, i, work)? else {
-                continue;
-            };
-            if !several {
-                let centre = sphere.frame().origin();
-                let (radius, reach) = (sphere.radius().mm(), self.allowance());
-                let same = |g: &Surface| {
-                    matches!(g, Surface::Sphere(o)
-                        if (o.frame().origin() - centre).length() <= reach
-                            && (o.radius().mm() - radius).abs() <= reach)
-                };
-                if !self.settled_beside(fi, same, work)? {
-                    work.open.push(fi);
-                    return Ok(false);
-                }
+        let seated = self.seated_in_any(sphere, nat, work)?;
+        let mut points = Vec::new();
+        if seated.is_none() {
+            points = self.beside_patches(sphere, nat, work)?;
+            if points.is_empty() {
+                return Ok(false);
             }
-            if let Some(f) = self.faces.get_mut(fi) {
-                f.surface = seated;
-                f.given.clear();
-            }
-            self.seam_face(fi, work)?;
-            return Ok(true);
         }
-        Ok(false)
+        if !several {
+            let centre = sphere.frame().origin();
+            let (radius, reach) = (sphere.radius().mm(), self.allowance());
+            let same = |g: &Surface| {
+                matches!(g, Surface::Sphere(o)
+                    if (o.frame().origin() - centre).length() <= reach
+                        && (o.radius().mm() - radius).abs() <= reach)
+            };
+            if !self.settled_beside(fi, same, work)? {
+                work.open.push(fi);
+                return Ok(false);
+            }
+        }
+        let (seated, seam) = match seated {
+            Some(seated) => (seated, None),
+            None => match self.seat_at(sphere, points, nat, entity, work)? {
+                Some((seated, seam)) => (seated, Some(seam)),
+                None => return Ok(false),
+            },
+        };
+        if let Some(f) = self.faces.get_mut(fi) {
+            f.surface = seated;
+            f.given.clear();
+        }
+        match seam {
+            Some(seam) => self.add_seam(fi, entity, seam)?,
+            None => self.seam_face(fi, work)?,
+        }
+        Ok(true)
     }
 
     /// The faces beside face `fi` settle its loops' way round (the pin's `patch_beside`, which
