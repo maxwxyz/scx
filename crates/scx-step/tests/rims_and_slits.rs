@@ -480,6 +480,56 @@ fn an_ellipsoid_bounded_by_a_point_at_its_pole_is_whole() {
     hold(cases);
 }
 
+/// The same ellipsoid cut flat across its x axis, its seam written as a bound of its own beside
+/// the rim of the cut: the face is the ellipsoid less the cap, whichever bound comes first and
+/// whichever is marked as the outer one (the pin's `mark_seam_outer` on a spline).
+#[test]
+fn an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest() {
+    let [a, b, c] = [100.0, 60.0, 80.0];
+    let rows = [
+        [0.0, 0.0, -c, 1.0],
+        [2.0 * a, 2.0 * b, -c, 1.0 / 3.0],
+        [2.0 * a, 2.0 * b, c, 1.0 / 3.0],
+        [0.0, 0.0, c, 1.0],
+    ];
+    // The cut at x = -0.6 a takes a cap 0.4 of the semi-axis high; its rim is 0.8 of the section.
+    let at = [-0.6 * a, 0.0, 0.0];
+    let want = PI * a * b * c * (4.0 / 3.0 - 0.4 * 0.4 * 2.6 / 3.0);
+    let mut cases = Vec::new();
+    for swapped in [false, true] {
+        for seam_first in [false, true] {
+            for outer in ["the seam", "the rim", "neither"] {
+                let mut w = W::default();
+                let (south, north) = (w.vertex([0.0, 0.0, -c]), w.vertex([0.0, 0.0, c]));
+                let frame = w.axis(O, neg(Y), X);
+                let column = w.add(format!("ELLIPSE('',#{frame},{a:?},{c:?})"));
+                let seam = w.edge(south, north, column);
+                let start = w.vertex(on(at, 0.8 * c, Z));
+                let frame = w.axis(at, neg(X), Z);
+                let section = w.add(format!("ELLIPSE('',#{frame},{:?},{:?})", 0.8 * c, 0.8 * b));
+                let rim = w.edge(start, start, section);
+                let seam = w.bound(&[(seam, true), (seam, false)], outer == "the seam");
+                let hole = w.bound(&[(rim, false)], outer == "the rim");
+                let bounds = if seam_first {
+                    [seam, hole]
+                } else {
+                    [hole, seam]
+                };
+                let surface = wall_net(&mut w, &rows, swapped);
+                let rest = w.face(&bounds, surface, !swapped);
+                let flat = w.disk(at, neg(X), rim, true);
+                cases.push((
+                    format!("swapped {swapped}, seam first {seam_first}, {outer} the outer bound"),
+                    w.solid(&[rest, flat]),
+                    2,
+                    want,
+                ));
+            }
+        }
+    }
+    hold(cases);
+}
+
 /// A `RECTANGULAR_TRIMMED_SURFACE` whose senses differ has its basis's normal turned round (ISO
 /// 10303-42), and so has an offset or a replica of it: the offset lies on the other side of the
 /// basis, and a face that agrees with its surface faces the other way (the pin's
