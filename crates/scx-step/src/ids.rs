@@ -152,7 +152,7 @@ pub enum FileTarget {
     Edge(u64),
     /// Supplemental geometry (Figure 10).
     Geometry {
-        /// The point, curve, surface or axis.
+        /// The point, curve, surface, axis or whole body.
         item: u64,
         /// The `SHAPE_ASPECT` that carries the identifier and names the geometry; `None` where
         /// the identifier is on the geometry itself.
@@ -464,7 +464,12 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
         FileTarget::Attribute(id)
     } else if e.records().iter().any(|r| r.name.ends_with("SHAPE_ASPECT")) {
         FileTarget::Aspect(id)
-    } else if has(&SUPPLEMENTAL) || has(&SUBTYPES) {
+    } else if has(&SUPPLEMENTAL)
+        || has(&SUBTYPES)
+        || e.records()
+            .iter()
+            .any(|r| product::body_kind(&r.name).is_some())
+    {
         FileTarget::Geometry {
             item: id,
             aspect: None,

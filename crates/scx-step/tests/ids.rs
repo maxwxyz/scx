@@ -249,6 +249,26 @@ fn every_occurrence_the_product_reader_takes_is_one() {
 }
 
 #[test]
+fn a_whole_body_of_any_kind_read_is_geometry() {
+    for name in [
+        "MANIFOLD_SOLID_BREP",
+        "BREP_WITH_VOIDS",
+        "FACETED_BREP",
+        "SHELL_BASED_SURFACE_MODEL",
+    ] {
+        assert!(scx_p21::product::body_kind(name).is_some());
+        let got = read(&exchange(&format!(
+            "#1={name}('');#2=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#1)));"
+        )));
+        let geometry = FileTarget::Geometry {
+            item: 1,
+            aspect: None,
+        };
+        assert_eq!(got.identifiers[0].on, [geometry], "{name}");
+    }
+}
+
+#[test]
 fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
     let ex = exchange(&format!(
         "{PART}#50=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#30,#99,#20);#99=X();\
