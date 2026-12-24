@@ -33,7 +33,8 @@ pub enum Loss {
         value_mm: Option<f64>,
     },
     /// A zone form whose name is not one of RP 4.1 Table 13's with a [`Zone`]: the zone is
-    /// [`Zone::Unknown`]. Empty where the zone leads to no form.
+    /// [`Zone::Unknown`]. Empty where the zone leads to no form or its form gives no name (`$`);
+    /// a form that says its name is empty or `unknown` is no loss.
     ZoneForm(String),
     /// A projected tolerance zone (Ⓟ, RP 4.1 §6.9.2.2).
     ProjectedZone {
@@ -109,7 +110,8 @@ pub enum Loss {
 /// A loss of a record that was read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Partial {
-    /// The record's entity: the tolerance, the dimension or the `DATUM`.
+    /// The record's entity: the tolerance, the dimension or the `DATUM`, which may be no
+    /// record's.
     pub entity: u64,
     /// What it does not hold.
     pub lost: Loss,
@@ -324,8 +326,9 @@ pub(super) fn names<'a>(ex: &'a Exchange, values: &BTreeMap<u64, u64>) -> BTreeM
 }
 
 /// A zone form's name (RP 4.1 Table 13), without blanks around it, as the record's zone, and
-/// what that leaves out. A zone between lines or surfaces is a width. A form with no name, or
-/// named `unknown`, says that the zone is not known; nothing is lost by saying the same.
+/// what that leaves out. A zone between lines or surfaces is a width. A form whose
+/// name is empty or `unknown` says that the zone is not known; nothing is lost by saying the
+/// same. One that gives no name at all does not come here ([`Reader::form`]).
 fn form(name: &str) -> (Zone, Option<Loss>) {
     const DIAMETER: [&str; 3] = [
         "cylindrical or circular",

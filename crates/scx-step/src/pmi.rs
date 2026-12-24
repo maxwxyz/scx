@@ -959,7 +959,9 @@ pub struct Read {
     pub parts: Vec<PartPmi>,
     /// What was not read.
     pub skipped: Vec<Skipped>,
-    /// What the records that were read do not hold of the file, one entry for each thing.
+    /// What the records that were read do not hold of the file, one entry for each thing. Two
+    /// `DATUM`s of the same letters ([`Loss::DuplicateDatumLetters`]) are here also where neither
+    /// is a record's, so not every entry joins one.
     pub partial: Vec<Partial>,
 }
 

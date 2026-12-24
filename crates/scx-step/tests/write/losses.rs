@@ -336,6 +336,8 @@ fn a_zone_forms_name_is_its_zone_and_an_unknown_one_is_said() {
             Some(Loss::NonUniformZone),
         ),
         ("non uniform", Zone::Unknown, Some(Loss::NonUniformZone)),
+        // Said to have no name, which is not the same as a name that is not given (below).
+        ("", Zone::Unknown, None),
         ("unknown", Zone::Unknown, None),
         ("within a cone", Zone::Unknown, other("within a cone")),
         ("some other zone", Zone::Unknown, other("some other zone")),
@@ -349,6 +351,9 @@ fn a_zone_forms_name_is_its_zone_and_an_unknown_one_is_said() {
     }
     // A zone whose form is not there, and a tolerance of two zones of different shapes: the
     // last is kept, as it was, and the other said.
+    let got = changed("'cylindrical or circular'", "$", "");
+    assert_eq!(got.parts[0].pmi.tolerances[0].zone, Zone::Unknown);
+    assert_eq!(got.partial, vec![lost(43, Loss::ZoneForm(String::new()))]);
     let got = changed("(#43),#44)", "(#43),#99)", "");
     assert_eq!(got.parts[0].pmi.tolerances[0].zone, Zone::Unknown);
     assert_eq!(got.partial, vec![lost(43, Loss::ZoneForm(String::new()))]);
@@ -453,6 +458,24 @@ fn a_common_datums_own_material_modifier_is_said_with_the_skipped_tolerance() {
         };
         assert_eq!(got.skipped, vec![want]);
     }
+}
+
+/// Two datums of the same letters that no feature establishes are no records, and are said to
+/// be a pair all the same: an entry of `Read::partial` that no record joins.
+#[test]
+fn a_pair_of_datums_without_a_record_is_said_too() {
+    let got = changed(
+        "",
+        "",
+        "#60=DATUM('',$,#1,.F.,'Q');\n#61=DATUM('',$,#1,.F.,'Q');",
+    );
+    let pair = Loss::DuplicateDatumLetters {
+        letters: "Q".into(),
+        first: 60,
+    };
+    assert_eq!(got.partial, vec![lost(61, pair)]);
+    let pmi = &got.parts[0].pmi;
+    assert_eq!((pmi.find(60), pmi.find(61)), (None, None));
 }
 
 /// A simple tolerance of a kind the reader has no record for is skipped, and counts as the

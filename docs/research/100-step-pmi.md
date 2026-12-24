@@ -264,7 +264,8 @@ relationships that lead back to where they start.
 - **PMI.** Each record says which entity of the file it is (`Dimension::entity`, `Tolerance::entity`,
   `Target::entity`, and `Datum::feature` for the `DATUM_FEATURE` beside `Datum::entity`, the
   `DATUM`); the frames below a tolerance say their own. `Pmi::find` gives the record of an entity,
-  which joins an identifier with it, also after `on_bodies` left out an earlier record. A list of
+  which joins an identifier with it, also after `on_bodies` left out an earlier record; the
+  `DATUM` of a size that is its own datum feature finds the size. A list of
   places beside the records would name another record then.
 - **Not read:** identifiers in the ANCHOR section (one note says how many), `ID_ATTRIBUTE`, and
   `HASH_BASED_V5_UUID_ATTRIBUTE`, all as the practice asks.
@@ -455,7 +456,9 @@ and leaves out is named. The code is `pmi/losses.rs`.
   the tolerance's modifiers but Ⓜ/Ⓛ, projected and non-uniform zones, affected planes, the unit
   basis, the disposition (Ⓤ) and the maximum tolerance; a datum reference's modifiers, with their
   value; a dimension's notes; and `Entity`, for a record of a complex instance or a zone definition
-  that has no reading here (`RUNOUT_ZONE_DEFINITION`).
+  that has no reading here (`RUNOUT_ZONE_DEFINITION`). One entry may have no record: two `DATUM`s
+  of a part with the same letters are a `DuplicateDatumLetters` also where neither has a datum
+  feature, so a caller cannot take every entry for one of a record.
 - **`Skipped::lost`.** The same of an entity that was skipped. In stc_07 the four tolerances with
   its 8 projected zones are all skipped (a centre of several faces): the zones would be lost
   with them. `Read::losses` gives both lists. An entry is a loss of a record and not an entity of
@@ -471,8 +474,11 @@ and leaves out is named. The code is `pmi/losses.rs`.
   sphere` SØ, the names between lines or surfaces a width. Any other name was a width before, which
   is wrong for a cone: it is `Zone::Unknown` and one `Loss::ZoneForm`. The names of zones that
   are not of one width give a `Loss::NonUniformZone` instead: `non uniform` is `Zone::Unknown`,
-  the two between non-equidistant lines or surfaces are a width. A form named `unknown`, or with
-  no name, is `Zone::Unknown` with no entry, as the file says no more. The writer writes
+  the two between non-equidistant lines or surfaces are a width. A form whose
+  name is `unknown` or the empty string is `Zone::Unknown` with no entry, as the file says no more.
+  One whose name is not given (`$`), or a zone that leads to no form, is `Zone::Unknown` and a
+  `Loss::ZoneForm` with an empty name: the file should say which zone it is and does not. The
+  writer writes
   `Zone::Unknown` as `unknown`.
 - **Datums by entity.** `Datum::entity` is the file's `DATUM`; `DatumRef::entity`,
   `Dimension::datum_entity` and `Target::datum_entity` name it. Two datums of a part with the
