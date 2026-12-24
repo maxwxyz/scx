@@ -1465,3 +1465,19 @@ fn a_shared_description_is_looked_through_once() {
         assert!(read.left_out.iter().all(|l| l.reason == reason));
     }
 }
+
+/// A unit's label that many attributes share is looked through once, also where it is too long to
+/// be a name.
+#[test]
+fn a_shared_label_that_is_too_long_is_looked_through_once() {
+    let unit = format!(
+        "#41=( CONTEXT_DEPENDENT_UNIT('{}{}') NAMED_UNIT(*) );\n",
+        " ".repeat(1 << 20),
+        "x".repeat(4097)
+    );
+    let item = "MEASURE_REPRESENTATION_ITEM('',NUMERIC_MEASURE(1.),#41)";
+    let read = in_time(&sharing(&unit, PART, "a", item));
+    assert_eq!(read.left_out.len(), SHARING);
+    let reason = Reason::TooLong { bytes: 4097 };
+    assert!(read.left_out.iter().all(|l| l.reason == reason));
+}

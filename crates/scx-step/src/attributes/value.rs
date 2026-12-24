@@ -115,8 +115,8 @@ pub(super) struct Values<'a> {
     /// Each text read, by the entity that holds it and which of its texts it is: one that many
     /// attributes share is kept once.
     texts: BTreeMap<(u64, Held), Arc<str>>,
-    /// Each unit's name.
-    names: BTreeMap<u64, Arc<str>>,
+    /// Each unit's name, or why it has none.
+    names: BTreeMap<u64, Result<Arc<str>, Reason>>,
     /// The length and the angle unit of each representation context.
     contexts: BTreeMap<u64, [Option<u64>; 2]>,
 }
@@ -248,13 +248,12 @@ impl<'a> Values<'a> {
 
     /// Unit `#id` by its name.
     fn unit(&mut self, id: u64) -> Result<Unit, Reason> {
-        let name = if let Some(name) = self.names.get(&id) {
-            Arc::clone(name)
-        } else {
-            let name: Arc<str> = unit_name(self.ex, id, self.text_bytes)?.into();
-            self.names.insert(id, Arc::clone(&name));
-            name
-        };
+        let (ex, most) = (self.ex, self.text_bytes);
+        let name = self
+            .names
+            .entry(id)
+            .or_insert_with(|| unit_name(ex, id, most).map(Arc::from))
+            .clone()?;
         Ok(if name.is_empty() {
             Unit::Missing
         } else {
