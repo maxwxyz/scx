@@ -34,5 +34,5 @@ In the file a note is a `PROPERTY_DEFINITION` named `semantic text` with one `DE
 **Checks that ran**
 - `cargo test -p scx-step --test write` with the NIST corpus: 69 passed (6a5827bb).
 - `cargo clippy -p scx-step -p scx-pmi-model --all-targets -- -D warnings`: clean (6a5827bb).
-- Whole tests of `scx-step` and `scx-pmi-model` on the top of the stack (9c5c414f): **still running**.
-- `cargo clippy --workspace --all-targets -- -D warnings` on the top of the stack (9c5c414f): **still running**.
+- Whole tests of `scx-step` and `scx-pmi-model` on the top of the stack (9c5c414f), with the NIST corpus: 872 passed, none failed, 11 ignored (none of them new).
+- `cargo clippy --workspace --all-targets -- -D warnings` on the top of the stack (9c5c414f): clean.

@@ -31,5 +31,5 @@ Part of #425 (its third pull request). Stacked on `claude/step-symbol-texts`.
 - `cargo test -p scx-step --test write` with the NIST corpus: 80 passed.
 - `cargo clippy -p scx-step -p scx-pmi-model --all-targets -- -D warnings`: clean.
 - `cargo xtask headers`, `layers` and `conflicts`, `cargo fmt --check`: clean.
-- Whole tests of `scx-step` and `scx-pmi-model` on the top of the stack (9c5c414f): **still running**.
-- `cargo clippy --workspace --all-targets -- -D warnings` on the top of the stack (9c5c414f): **still running**.
+- Whole tests of `scx-step` and `scx-pmi-model` on the top of the stack (9c5c414f), with the NIST corpus: 872 passed, none failed, 11 ignored (none of them new).
+- `cargo clippy --workspace --all-targets -- -D warnings` on the top of the stack (9c5c414f): clean.
