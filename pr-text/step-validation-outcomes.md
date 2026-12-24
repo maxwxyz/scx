@@ -2,6 +2,8 @@ scx-step: every validation value a STEP file states gets an answer: matches, dif
 
 Part of #428 (point 1).
 
+final: `8315835ce3d08d52fc9cd763d3322ecfaf7b4618`
+
 Base: `main` (`3e3dc893`). Head: `claude/step-validation-outcomes`, `8315835c`. The first of a stack; `claude/step-validation-assembly` follows on it.
 
 ## What changes and why
@@ -67,7 +69,8 @@ On `8315835c`:
 
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: passed.
 - `validation_outcomes`: 19 passed, 0 failed. `validation`: 9 passed, 0 failed.
-- `cargo xtask lint`, `cargo metadata --locked` and the whole tests of `scx-step` with the 33 NIST PMI files: running.
+- `cargo xtask lint` and `cargo metadata --locked`: passed.
+- Whole tests of `scx-step` with the 33 NIST PMI files: 855 passed, 0 failed, 11 ignored (those the crate marks so), in 43 test programs. Doc tests: none in the crate.
 
 Together with #437 (`claude/step-unknown-length-unit` at `bf737660`), in a trial merge that was not pushed:
 
