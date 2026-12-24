@@ -36,8 +36,8 @@
 // `Unwatched`'s `read` and `stop` (the `Progress` that never stops) take the place of the pin's
 // constant limits and `Option<&dyn Progress>`. A file without its end is read as far as its
 // records are whole where the caller asks (`ParseOptions`, `parse_as`, `number_of`,
-// `Lexer::fail_at_end`, `Lexer::missing_end`, `Lexer::at_end`, `Lexer::is_cut_short`,
-// `Lexer::whole_so_far`, `missing`); the pin refuses it, as `parse` does.
+// `Lexer::fail_at_end`, `Lexer::missing_end`, `Lexer::at_end`, `Lexer::may_end`,
+// `Lexer::is_cut_short`, `Lexer::whole_so_far`, `missing`); the pin refuses it, as `parse` does.
 //! Reading an exchange structure (ISO 10303-21:2016 §5 to §11).
 //!
 //! Input is hostile: the text's size, the instance, record and parameter counts, the
@@ -446,6 +446,12 @@ impl Lexer<'_> {
         matches!(self.s.get(self.i..), Some(b"" | b"/"))
     }
 
+    /// Whether a text the caller takes cut short ends here, in place of a record or parameter:
+    /// it is then none too many ([`Limits`]).
+    fn may_end(&self) -> bool {
+        self.cut_off && self.at_end()
+    }
+
     /// Whether the text's end is all that is wrong where `e` was met, and the caller takes a
     /// text cut short ([`ParseOptions::cut_off`]).
     fn is_cut_short(&self, e: &P21Error) -> bool {
@@ -708,8 +714,10 @@ impl Lexer<'_> {
             // Of a list this deep only its end may still come.
             return self.fail_at_end(self.at_end(), Syntax::NestedTooDeeply { limit: MAX_DEPTH });
         }
-        self.count_param()?;
         self.ws()?;
+        if !self.may_end() {
+            self.count_param()?;
+        }
         let Some(c) = self.peek() else {
             return self.fail_at_end(true, Syntax::UnexpectedEnd);
         };
@@ -790,7 +798,7 @@ impl Lexer<'_> {
     }
 
     fn record(&mut self) -> Result<Record, P21Error> {
-        if self.records >= self.limits.records {
+        if self.records >= self.limits.records && !self.may_end() {
             return Err(Limit::TooMany {
                 what: Counted::Records,
                 limit: self.limits.records,

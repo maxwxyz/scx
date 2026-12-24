@@ -330,6 +330,42 @@ fn references_outside_the_instances_count() {
     assert_eq!((early.references, early.records), (5, 3));
 }
 
+/// Where the records or parameters read are as many as the limits allow, the end is still the
+/// end: only one more of them is too many.
+#[test]
+fn the_end_is_no_record_or_parameter_too_many() {
+    // Enough text that its records and parameters are not too many for its size (`Limits`).
+    let head = format!("ISO-10303-21;DATA;/*{}*/", " ".repeat(1000));
+    let at = |records: usize, params: usize, text: &str| {
+        let mut limits = Limits::default();
+        (limits.records, limits.params) = (records, params);
+        let options = ParseOptions::default().taking_cut_off().within(limits);
+        parse_as(&format!("{head}{text}"), &options, &Unwatched).map(|p| ids(&p.exchange))
+    };
+    for end in ["#2=A(", "#2=A( ", "#2=A(/", "#2=A(/* a */", "#2=A(/* a"] {
+        assert_eq!(at(2, 1, &format!("#1=A(1);{end}")), Ok(vec![1]), "{end}");
+    }
+    assert_eq!(at(2, 2, "#1=A(1);#2=A(1,"), Ok(vec![1]));
+    for end in ["#2=", "#2= ", "#2=/", "#2=(", "#2"] {
+        assert_eq!(at(1, 1, &format!("#1=A(1);{end}")), Ok(vec![1]), "{end}");
+    }
+    assert_eq!(at(3, 1, "#1=A(1);#2=(A()B()"), Ok(vec![1]));
+    for (records, params, text, what) in [
+        (2, 1, "#1=A(1);#2=A(1", Counted::Params),
+        (2, 1, "#1=A(1);#2=A('", Counted::Params),
+        (1, 1, "#1=A(1);#2=A", Counted::Records),
+        (2, 1, "#1=A(1);#2=(A()B", Counted::Records),
+    ] {
+        let limit = if what == Counted::Params {
+            params
+        } else {
+            records
+        };
+        let refused = P21Error::Exhausted(Limit::TooMany { what, limit });
+        assert_eq!(at(records, params, text), Err(refused), "{text}");
+    }
+}
+
 /// With no whole instance before the end there is nothing to take.
 #[test]
 fn a_file_with_no_whole_record_is_refused() {
