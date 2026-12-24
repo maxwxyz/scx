@@ -26,8 +26,8 @@ Closes #429. Base: `claude/step-ids-read`. It also contains `claude/step-export-
 
 ## Checks
 
-At 97e869f6:
+At 5986cc1e, which merges the reader with its three review fixes (4edfc13b):
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- Every `scx-step` test program, unit tests included: 863 passed, 0 failed, 11 ignored (none of them added here). The crate has no doctests.
+- Every `scx-step` test program, unit tests included: 866 passed, 0 failed, 11 ignored (none of them added here). The crate has no doctests.
 - 12 of these are new, in `tests/write/ids.rs`. A 20 x 30 x 10 box reads back its 21 identifiers, and made 25 long it has the same 21 on the matching faces, edges and dimension. Editions 1 to 3, a repeated UUID, one of 35 characters and one on a vertex are each refused with a cause of their own.
