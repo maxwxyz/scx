@@ -697,7 +697,8 @@ impl Lexer<'_> {
 
     fn param(&mut self, depth: usize) -> Result<Param, P21Error> {
         if depth > MAX_DEPTH {
-            return self.fail(Syntax::NestedTooDeeply { limit: MAX_DEPTH });
+            // Of a list this deep only its end may still come.
+            return self.fail_at_end(self.at_end(), Syntax::NestedTooDeeply { limit: MAX_DEPTH });
         }
         self.count_param()?;
         self.ws()?;
@@ -738,22 +739,30 @@ impl Lexer<'_> {
             }
             c if c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.') => self.number(),
             c if c.is_ascii_alphabetic() || c == b'_' || c == b'!' => {
-                let name = self.keyword()?;
-                self.expect(b'(')?;
-                if self.eat(b')')? {
-                    return self.fail(Syntax::TypedArity(name));
-                }
-                let value = self.param(depth + 1)?;
-                if !self.eat(b')')? {
-                    return self.fail_at_end(self.at_end(), Syntax::TypedArity(name));
-                }
-                Ok(Param::Typed {
-                    name,
-                    value: Box::new(value),
-                })
+                let read = self.typed(depth);
+                // At the deepest level its value is past the limit, whatever follows.
+                self.mendable &= depth < MAX_DEPTH;
+                read
             }
             c => self.fail_at_end(self.at_end(), Syntax::Unexpected(char::from(c))),
         }
+    }
+
+    /// A typed parameter (§5.5 `TYPED_PARAMETER`).
+    fn typed(&mut self, depth: usize) -> Result<Param, P21Error> {
+        let name = self.keyword()?;
+        self.expect(b'(')?;
+        if self.eat(b')')? {
+            return self.fail(Syntax::TypedArity(name));
+        }
+        let value = self.param(depth + 1)?;
+        if !self.eat(b')')? {
+            return self.fail_at_end(self.at_end(), Syntax::TypedArity(name));
+        }
+        Ok(Param::Typed {
+            name,
+            value: Box::new(value),
+        })
     }
 
     /// Parameters after an opening `(` up to and including the `)`.
@@ -897,9 +906,12 @@ impl Lexer<'_> {
             let mut parts = Vec::new();
             while !self.eat(b')')? {
                 if parts.len() >= MAX_COMPLEX_PARTS {
-                    return self.fail(Syntax::TooManyParts {
-                        limit: MAX_COMPLEX_PARTS,
-                    });
+                    return self.fail_at_end(
+                        self.at_end(),
+                        Syntax::TooManyParts {
+                            limit: MAX_COMPLEX_PARTS,
+                        },
+                    );
                 }
                 parts.push(self.record()?);
             }

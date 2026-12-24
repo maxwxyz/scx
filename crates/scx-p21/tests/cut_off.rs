@@ -266,6 +266,60 @@ fn exactly_the_texts_some_ending_mends_are_taken() {
     assert!(cut(&format!("{start}9223372036854775808")).is_ok());
 }
 
+/// A record as deep, or an instance of as many parts, as the parser takes is cut short like any
+/// other; one that goes past that is refused, for no ending brings it back.
+#[test]
+fn a_cut_at_the_deepest_nesting_and_the_last_part_is_taken() {
+    // Enough text that its parameters are not too many for its size (`Limits`).
+    let head = format!("ISO-10303-21;DATA;/*{}*/#1=A();", " ".repeat(4000));
+    let end = ";ENDSEC;END-ISO-10303-21;";
+    let lists = "(".repeat(64);
+    let parts = "A()".repeat(64);
+    let deep = Syntax::NestedTooDeeply { limit: 64 };
+    let many = Syntax::TooManyParts { limit: 64 };
+    // The text, what makes it whole, and what it is refused for without the option.
+    for (cut_short, rest, cause) in [
+        (format!("#2=A({lists}"), ")".repeat(65), &deep),
+        (
+            format!("#2=A({lists}/"),
+            format!("**/{}", ")".repeat(65)),
+            &deep,
+        ),
+        (format!("#2=A(1,{lists}"), ")".repeat(65), &deep),
+        (format!("#2=({parts}"), ")".to_owned(), &many),
+        (format!("#2=({parts} /"), "**/)".to_owned(), &many),
+    ] {
+        let text = format!("{head}{cut_short}");
+        assert_eq!(
+            parse(&format!("{text}{rest}{end}")).unwrap().exchange.len(),
+            2
+        );
+        assert_eq!(ids(&cut(&text).unwrap().exchange), [1], "{cut_short}");
+        let refused = P21Error::Refused(Refusal::Syntax {
+            line: 1,
+            cause: cause.clone(),
+        });
+        assert_eq!(parse(&text).unwrap_err(), refused, "{cut_short}");
+    }
+    let one_less = "(".repeat(63);
+    for (past, cause) in [
+        (format!("#2=A({lists}1"), deep.clone()),
+        (format!("#2=A({lists}("), deep.clone()),
+        (format!("#2=A({lists}'"), deep.clone()),
+        (format!("#2=({parts}A"), many.clone()),
+        (format!("#2=({parts}!"), many.clone()),
+        // A typed parameter holds one a level deeper, which is past the limit whatever it is.
+        (format!("#2=A({one_less}T"), Syntax::Expected('(')),
+        (format!("#2=A({one_less}T("), deep.clone()),
+        (format!("#2=A({one_less}!"), Syntax::ExpectedKeyword),
+    ] {
+        let text = format!("{head}{past}");
+        let refused = P21Error::Refused(Refusal::Syntax { line: 1, cause });
+        assert_eq!(cut(&text).unwrap_err(), refused, "{past}");
+        assert_eq!(parse(&text).unwrap_err(), refused, "{past}");
+    }
+}
+
 /// With no whole instance before the end there is nothing to take.
 #[test]
 fn a_file_with_no_whole_record_is_refused() {
