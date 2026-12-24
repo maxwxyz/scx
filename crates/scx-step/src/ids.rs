@@ -20,7 +20,7 @@
 //! same is read too: the entity says what it is.
 //!
 //! Every item is a file entity id, so it joins with what the other readers give: a part's
-//! [`definition`](crate::Part::definition), a PMI record's [`Source`](crate::pmi::Source).
+//! [`definition`](crate::Part::definition), a PMI record's own ([`Pmi::find`](crate::pmi::Pmi::find)).
 //! [`on_bodies`] carries faces and edges onto the imported bodies.
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -129,6 +129,9 @@ pub struct Datum<I> {
     /// The file's `DATUM`, its identity where two datums of a part have the same letters; none
     /// for a datum that is no file's. The writer does not use it.
     pub entity: Option<u64>,
+    /// The file's `DATUM_FEATURE`, which stands for the record: what an identifier of the datum
+    /// stands on ([`crate::ids`]); none for a datum that is no file's. The writer does not use it.
+    pub feature: Option<u64>,
     /// The items of its datum feature, at least one.
     pub items: Vec<I>,
 }
@@ -257,6 +260,9 @@ pub enum Zone {
 /// A geometric tolerance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tolerance<I> {
+    /// The file's tolerance, each frame its own; none for one that is no file's. The writer does
+    /// not use it.
+    pub entity: Option<u64>,
     /// Its kind.
     pub kind: ToleranceKind,
     /// Its name in the file (a frame's id, say); may be empty.
@@ -494,6 +500,8 @@ pub enum Limits {
 /// A dimension.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dimension<I> {
+    /// The file's dimension; none for one that is no file's. The writer does not use it.
+    pub entity: Option<u64>,
     /// What it measures.
     pub measured: Measured<I>,
     /// Its nominal value: mm, or radians for an angle (more than π for a reflex one).
@@ -602,6 +610,8 @@ pub enum TargetKind<I> {
 /// establishing a datum.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target<I> {
+    /// The file's datum target; none for one that is no file's. The writer does not use it.
+    pub entity: Option<u64>,
     /// The letters of the datum it helps establish, one of the part's datums.
     pub datum: String,
     /// That datum's `DATUM` in the file, as a [`Datum::entity`].
@@ -708,6 +718,30 @@ impl<I> Pmi<I> {
             && self.targets.is_empty()
     }
 
+    /// The record that is the file's entity `entity`: a datum by its `DATUM_FEATURE` or its
+    /// `DATUM`, a tolerance by itself or a frame below it. It goes by what each record says of
+    /// itself, so it holds after records were left out ([`on_bodies`]) or moved.
+    #[must_use]
+    pub fn find(&self, entity: u64) -> Option<Record> {
+        let is = |id: Option<u64>| id == Some(entity);
+        let datum = self.datums.iter().position(|d| is(d.feature));
+        let dimension = || self.dimensions.iter().position(|d| is(d.entity));
+        let target = || self.targets.iter().position(|t| is(t.entity));
+        let frame = |t: &Tolerance<I>| t.frames().iter().any(|f| is(f.entity));
+        datum
+            .map(Record::Datum)
+            .or_else(|| dimension().map(Record::Dimension))
+            .or_else(|| target().map(Record::Target))
+            .or_else(|| {
+                let k = self.tolerances.iter().position(frame)?;
+                Some(Record::Tolerance(k))
+            })
+            .or_else(|| {
+                let k = self.datums.iter().position(|d| is(d.entity))?;
+                Some(Record::Datum(k))
+            })
+    }
+
     /// Each record with each item replaced by what `f` makes of it (none, one or several);
     /// a record with an item `f` refuses is left out, listed with the first refusal. The
     /// standard is kept.
@@ -732,6 +766,7 @@ impl<I> Pmi<I> {
                 Ok(items) => out.datums.push(Datum {
                     letters: d.letters.clone(),
                     entity: d.entity,
+                    feature: d.feature,
                     items,
                 }),
                 Err(x) => left.push((Record::Datum(k), x)),
@@ -763,6 +798,7 @@ impl<I> Pmi<I> {
             };
             match measured {
                 Ok(measured) => out.dimensions.push(Dimension {
+                    entity: d.entity,
                     measured,
                     value: d.value,
                     limits: d.limits.clone(),
@@ -797,6 +833,7 @@ impl<I> Pmi<I> {
             };
             match kind {
                 Ok(kind) => out.targets.push(Target {
+                    entity: t.entity,
                     datum: t.datum.clone(),
                     datum_entity: t.datum_entity,
                     id: t.id.clone(),
@@ -817,6 +854,7 @@ impl<I> Tolerance<I> {
         all: &mut impl FnMut(&[I]) -> Result<Vec<J>, X>,
     ) -> Result<Tolerance<J>, X> {
         Ok(Tolerance {
+            entity: self.entity,
             kind: self.kind,
             name: self.name.clone(),
             value_mm: self.value_mm,
@@ -1560,6 +1598,7 @@ impl<'a> Reader<'a> {
         Ok((
             shape,
             Target {
+                entity: Some(id),
                 datum,
                 datum_entity: Some(entity),
                 id: number,
@@ -1658,6 +1697,7 @@ impl<'a> Reader<'a> {
         Ok(Datum {
             letters,
             entity: Some(entity),
+            feature: Some(id),
             items: self.items(id)?,
         })
     }
@@ -1817,6 +1857,7 @@ impl<'a> Reader<'a> {
         Ok((
             shape,
             Dimension {
+                entity: Some(id),
                 measured,
                 value,
                 limits,
@@ -1887,6 +1928,7 @@ impl<'a> Reader<'a> {
         Ok((
             shape,
             Tolerance {
+                entity: Some(id),
                 kind,
                 name,
                 value_mm,

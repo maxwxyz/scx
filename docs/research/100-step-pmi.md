@@ -261,8 +261,11 @@ relationships that lead back to where they start.
 - **Where the practice puts them.** A product on the `PRODUCT_DEFINITION_SHAPE` and a version on the
   `PRODUCT_DEFINITION` (§4.3.1), supplemental geometry on the `SHAPE_ASPECT` that names it
   (Figure 10), a user-defined attribute on its `PROPERTY_DEFINITION` (Figure 11).
-- **PMI.** `pmi::Read::sources` gives the entity each record was read from, which is what joins an
-  identifier with its record.
+- **PMI.** Each record says which entity of the file it is (`Dimension::entity`, `Tolerance::entity`,
+  `Target::entity`, and `Datum::feature` for the `DATUM_FEATURE` beside `Datum::entity`, the
+  `DATUM`); the frames below a tolerance say their own. `Pmi::find` gives the record of an entity,
+  which joins an identifier with it, also after `on_bodies` left out an earlier record. A list of
+  places beside the records would name another record then.
 - **Not read:** identifiers in the ANCHOR section (one note says how many), `ID_ATTRIBUTE`, and
   `HASH_BASED_V5_UUID_ATTRIBUTE`, all as the practice asks.
 
