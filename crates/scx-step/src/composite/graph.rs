@@ -1,0 +1,352 @@
+// Written for solidcorex. Apache-2.0.
+//! The records a composite part is spread over, indexed once: which definition uses which,
+//! which is made from which, and the properties, shapes and categories of each. Every list is in
+//! entity order, over all DATA sections as one.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_p21::exchange::{Exchange, Instance, Param};
+use scx_p21::product::representation_params;
+
+use super::TableKind;
+
+/// The tables of the practice.
+const TABLES: [TableKind; 4] = [
+    TableKind::Ply,
+    TableKind::CompositeAssembly,
+    TableKind::Thickness,
+    TableKind::Percentage,
+];
+
+/// The tables' names before the second edition of AP209 (the practice's table 1, which spells
+/// the last as `percentage_laminte_definition`; AP209 edition 1 has it right).
+const OLD_TABLES: [&str; 5] = [
+    "PLY_LAMINATE_DEFINITION",
+    "COMPOSITE_ASSEMBLY_DEFINITION",
+    "THICKNESS_LAMINATE_DEFINITION",
+    "PERCENTAGE_LAMINATE_DEFINITION",
+    "PERCENTAGE_LAMINTE_DEFINITION",
+];
+
+const SMEARED: &str = "SMEARED_MATERIAL_DEFINITION";
+
+const SEQUENCES: [&str; 2] = [
+    "PLY_LAMINATE_SEQUENCE_DEFINITION",
+    "COMPOSITE_ASSEMBLY_SEQUENCE_DEFINITION",
+];
+
+/// The percentage ply's name in AP209 (a plain product definition in AP242).
+const PERCENTAGE_PLY: [&str; 2] = ["PERCENTAGE_PLY_DEFINITION", "PERCENTAGE_PLY"];
+
+const DEFINITIONS: [&str; 2] = [
+    "PRODUCT_DEFINITION",
+    "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
+];
+
+/// The records that give a property its representation.
+const REPRESENTED: [&str; 4] = [
+    "PROPERTY_DEFINITION_REPRESENTATION",
+    "SHAPE_DEFINITION_REPRESENTATION",
+    "MATERIAL_PROPERTY_REPRESENTATION",
+    "FEA_MATERIAL_PROPERTY_REPRESENTATION",
+];
+
+/// What a product definition is in a laminate table's structure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Role {
+    Table(TableKind),
+    OldTable(&'static str),
+    Smeared,
+    Sequence,
+    /// A plain `PRODUCT_DEFINITION`: a part, a ply, a core or a material.
+    Plain,
+    /// A `PERCENTAGE_PLY_DEFINITION`.
+    PercentagePly,
+}
+
+/// A `NEXT_ASSEMBLY_USAGE_OCCURRENCE`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Usage<'a> {
+    pub entity: u64,
+    pub description: &'a str,
+    pub child: u64,
+}
+
+/// A representation a property gives, and the property's name.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Property<'a> {
+    pub name: &'a str,
+    pub representation: u64,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Graph<'a> {
+    /// The tables, read or not, and the smeared materials.
+    pub tables: Vec<(u64, Role)>,
+    /// Each definition's occurrences.
+    pub below: BTreeMap<u64, Vec<Usage<'a>>>,
+    /// Each definition's `MAKE_FROM_USAGE_OPTION`s: (ranking, what it is made from).
+    pub made_from: BTreeMap<u64, Vec<(i64, u64)>>,
+    /// The definitions made from each.
+    pub made_into: BTreeMap<u64, Vec<u64>>,
+    /// The definitions of each formation.
+    pub of_formation: BTreeMap<u64, Vec<u64>>,
+    /// The properties of anything, shapes included.
+    pub properties: BTreeMap<u64, Vec<Property<'a>>>,
+    /// The `PRODUCT_DEFINITION_SHAPE`s of each definition.
+    pub shapes: BTreeMap<u64, Vec<u64>>,
+    /// The `SHAPE_ASPECT`s of each shape.
+    pub aspects: BTreeMap<u64, Vec<u64>>,
+    /// The categories of each product.
+    pub categories: BTreeMap<u64, Vec<&'a str>>,
+    /// The bases (`REINFORCEMENT_ORIENTATION_BASIS`) of each ply angle representation.
+    pub bases: BTreeMap<u64, Vec<u64>>,
+    /// The representations that list each `CURVE_11`.
+    pub curve_11: BTreeMap<u64, Vec<u64>>,
+    /// The representations related to each without a transformation.
+    pub related: BTreeMap<u64, Vec<u64>>,
+}
+
+/// The record `name` of `e`, whose attributes a complex instance keeps in `inherited`.
+fn record<'a>(e: &'a Instance, name: &str, inherited: &str) -> Option<&'a [Param]> {
+    let own = e.record(name)?;
+    if e.is_complex() {
+        e.record(inherited)
+    } else {
+        Some(own)
+    }
+}
+
+fn reference(p: &[Param], index: usize) -> Option<u64> {
+    p.get(index).and_then(Param::as_ref_id)
+}
+
+pub(super) fn text(p: &[Param], index: usize) -> &str {
+    p.get(index).and_then(Param::as_str).unwrap_or("").trim()
+}
+
+/// The name, items and context of a representation, the ones the practice adds included.
+pub(super) fn representation(e: &Instance) -> Option<&[Param]> {
+    representation_params(e).or_else(|| e.record("REINFORCEMENT_ORIENTATION_BASIS"))
+}
+
+/// The items (entity ids) of a representation.
+pub(super) fn items(e: &Instance) -> impl Iterator<Item = u64> + '_ {
+    representation(e)
+        .and_then(|p| p.get(1))
+        .and_then(Param::as_list)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Param::as_ref_id)
+}
+
+/// `name` in lower case with its underscores as spaces: the practice writes `processed core` and
+/// `processed_core` for one thing.
+pub(super) fn plain(name: &str) -> String {
+    name.trim().to_ascii_lowercase().replace('_', " ")
+}
+
+/// What `e` is in a table's structure; `None` for anything but a product definition.
+pub(super) fn role(e: &Instance) -> Option<Role> {
+    if let Some(&t) = TABLES.iter().find(|t| e.has(t.entity())) {
+        return Some(Role::Table(t));
+    }
+    if let Some(&t) = OLD_TABLES.iter().find(|t| e.has(t)) {
+        return Some(Role::OldTable(t));
+    }
+    if e.has(SMEARED) {
+        return Some(Role::Smeared);
+    }
+    if SEQUENCES.iter().any(|n| e.has(n)) {
+        return Some(Role::Sequence);
+    }
+    if PERCENTAGE_PLY.iter().any(|n| e.has(n)) {
+        return Some(Role::PercentagePly);
+    }
+    DEFINITIONS.iter().any(|n| e.has(n)).then_some(Role::Plain)
+}
+
+/// The attributes of a product definition of any kind: id, description, formation, context.
+pub(super) fn definition(e: &Instance) -> &[Param] {
+    if e.is_complex() {
+        e.record("PRODUCT_DEFINITION").unwrap_or_default()
+    } else {
+        e.params()
+    }
+}
+
+/// Whether the file has a laminate table under any of its names.
+pub(super) fn any_table(ex: &Exchange) -> bool {
+    ex.instances().any(|(_, e)| {
+        e.records().iter().any(|r| {
+            TABLES.iter().any(|t| t.entity() == r.name)
+                || OLD_TABLES.contains(&r.name.as_str())
+                || r.name == SMEARED
+        })
+    })
+}
+
+impl<'a> Graph<'a> {
+    pub fn new(ex: &'a Exchange) -> Self {
+        let mut g = Self::default();
+        let mut property: BTreeMap<u64, (&str, u64)> = BTreeMap::new();
+        let mut represented: Vec<(u64, u64)> = Vec::new();
+        let all = ex.in_id_order();
+        for (id, e) in all.iter() {
+            g.add(ex, id, e, &mut property, &mut represented);
+        }
+        for (p, representation) in represented {
+            if let Some(&(name, of)) = property.get(&p) {
+                g.properties.entry(of).or_default().push(Property {
+                    name,
+                    representation,
+                });
+            }
+        }
+        g
+    }
+
+    fn add(
+        &mut self,
+        ex: &'a Exchange,
+        id: u64,
+        e: &'a Instance,
+        property: &mut BTreeMap<u64, (&'a str, u64)>,
+        represented: &mut Vec<(u64, u64)>,
+    ) {
+        if let Some(role) = role(e) {
+            if matches!(role, Role::Table(_) | Role::OldTable(_) | Role::Smeared) {
+                self.tables.push((id, role));
+            }
+            if let Some(f) = reference(definition(e), 2) {
+                self.of_formation.entry(f).or_default().push(id);
+            }
+        } else if let Some(p) = record(
+            e,
+            "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
+            "PRODUCT_DEFINITION_RELATIONSHIP",
+        ) {
+            if let (Some(parent), Some(child)) = (reference(p, 3), reference(p, 4)) {
+                self.below.entry(parent).or_default().push(Usage {
+                    entity: id,
+                    description: text(p, 2),
+                    child,
+                });
+            }
+        } else if let Some(p) = record(
+            e,
+            "MAKE_FROM_USAGE_OPTION",
+            "PRODUCT_DEFINITION_RELATIONSHIP",
+        ) {
+            let ranking = if e.is_complex() {
+                e.record("MAKE_FROM_USAGE_OPTION").and_then(<[_]>::first)
+            } else {
+                p.get(5)
+            };
+            if let (Some(made), Some(from)) = (reference(p, 3), reference(p, 4)) {
+                let ranking = ranking.and_then(Param::as_i64).unwrap_or(i64::MAX);
+                self.made_from
+                    .entry(made)
+                    .or_default()
+                    .push((ranking, from));
+                self.made_into.entry(from).or_default().push(made);
+            }
+        } else if let Some(p) = record(
+            e,
+            "PRODUCT_RELATED_PRODUCT_CATEGORY",
+            "PRODUCT_CATEGORY",
+        ) {
+            let products = if e.is_complex() {
+                e.record("PRODUCT_RELATED_PRODUCT_CATEGORY")
+                    .and_then(<[_]>::first)
+            } else {
+                p.get(2)
+            };
+            for product in products.and_then(Param::as_list).unwrap_or_default() {
+                if let Some(product) = product.as_ref_id() {
+                    self.categories.entry(product).or_default().push(text(p, 0));
+                }
+            }
+        } else if let Some(p) = record(e, "PLY_ORIENTATION_ANGLE", "REPRESENTATION_RELATIONSHIP") {
+            if let (Some(basis), Some(angle)) = (reference(p, 2), reference(p, 3)) {
+                self.bases.entry(angle).or_default().push(basis);
+            }
+        } else if let Some(p) = e
+            .record("SHAPE_ASPECT")
+            .filter(|_| !e.has("PROPERTY_DEFINITION"))
+        {
+            if let Some(shape) = reference(p, 2) {
+                self.aspects.entry(shape).or_default().push(id);
+            }
+        } else if let Some(p) = REPRESENTED.iter().find_map(|n| {
+            record(e, n, "PROPERTY_DEFINITION_REPRESENTATION")
+        }) {
+            if let (Some(of), Some(rep)) = (reference(p, 0), reference(p, 1)) {
+                represented.push((of, rep));
+            }
+        } else if let Some(p) = ["PROPERTY_DEFINITION", "PRODUCT_DEFINITION_SHAPE", "MATERIAL_PROPERTY"]
+            .iter()
+            .find_map(|n| record(e, n, "PROPERTY_DEFINITION"))
+        {
+            if let Some(of) = reference(p, 2) {
+                property.insert(id, (text(p, 0), of));
+                if e.has("PRODUCT_DEFINITION_SHAPE") {
+                    self.shapes.entry(of).or_default().push(id);
+                }
+            }
+        } else if let Some(p) = [
+            "SHAPE_REPRESENTATION_RELATIONSHIP",
+            "REPRESENTATION_RELATIONSHIP",
+        ]
+        .iter()
+        .find_map(|n| record(e, n, "REPRESENTATION_RELATIONSHIP"))
+        {
+            if !e.has("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+                && let (Some(a), Some(b)) = (reference(p, 2), reference(p, 3))
+            {
+                self.related.entry(a).or_default().push(b);
+                self.related.entry(b).or_default().push(a);
+            }
+        } else {
+            for item in items(e) {
+                if ex.get(item).is_some_and(|i| i.has("CURVE_11")) {
+                    self.curve_11.entry(item).or_default().push(id);
+                }
+            }
+        }
+    }
+
+    pub fn used_by(&self, definition: u64) -> &[Usage<'a>] {
+        self.below.get(&definition).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn properties_of(&self, id: u64) -> &[Property<'a>] {
+        self.properties.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The representations of the shape of definition `d`, each with the `SHAPE_ASPECT` it is of
+    /// (`None`: the whole shape).
+    pub fn shapes_of(&self, d: u64) -> impl Iterator<Item = (Option<u64>, u64)> + '_ {
+        let shapes = self.shapes.get(&d).map_or(&[][..], Vec::as_slice);
+        shapes.iter().flat_map(move |shape| {
+            let aspects = self.aspects.get(shape).map_or(&[][..], Vec::as_slice);
+            let whole = self.properties_of(*shape).iter();
+            whole.map(|p| (None, p.representation)).chain(
+                aspects.iter().flat_map(move |a| {
+                    let of = self.properties_of(*a).iter();
+                    of.map(move |p| (Some(*a), p.representation))
+                }),
+            )
+        })
+    }
+
+    /// What `d` is made from, first in rank first.
+    pub fn sources(&self, d: u64) -> Vec<u64> {
+        let mut from = self.made_from.get(&d).cloned().unwrap_or_default();
+        // One made from the same thing twice says it once.
+        let mut seen = BTreeSet::new();
+        from.sort_by_key(|&(rank, _)| rank);
+        from.retain(|&(_, id)| seen.insert(id));
+        from.into_iter().map(|(_, id)| id).collect()
+    }
+}

@@ -120,6 +120,17 @@ pub enum ImportWarning {
     /// ([`ProductStructure::left_out`](scx_p21::product::ProductStructure::left_out)). The
     /// error names the record, then the fault within it.
     RecordLeftOut(Box<scx_p21::P21Error>),
+    /// The file has laminate tables, whose plies, cores and stock materials are products used as
+    /// an assembly's are. They are layers of a part, not parts: they are not in
+    /// [`Imported::products`](crate::Imported::products), nor their shapes in
+    /// [`Imported::bodies`](crate::Imported::bodies). [`composite::read`](crate::composite::read)
+    /// has them.
+    PliesNotParts {
+        /// The tables (entity ids), those not read among them.
+        tables: Vec<u64>,
+        /// The `PRODUCT_DEFINITION`s left out of the assembly (entity ids).
+        definitions: Vec<u64>,
+    },
     /// No top-level product reaches these through the assembly's usages: their parent is not
     /// in the file, or they are components of one another. Their structure is left out; their
     /// bodies are read, placed by no product (the pin's `products_no_root_reaches`).
@@ -196,6 +207,15 @@ impl core::fmt::Display for ImportWarning {
                 )
             }
             Self::RecordLeftOut(e) => write!(f, "left out: {}", e.one_line()),
+            Self::PliesNotParts {
+                tables,
+                definitions,
+            } => write!(
+                f,
+                "{} laminate table(s): {} plies, cores and materials are layers, not parts of the assembly",
+                tables.len(),
+                definitions.len(),
+            ),
             Self::ProductsNotReached {
                 definitions,
                 name,

@@ -7,6 +7,7 @@ use scx_p21::product::{self, ItemKind};
 use scx_p21::units::Units;
 use scx_p21::{Exchange, Instance, Param, protocol};
 
+use crate::composite;
 use crate::error::StepError;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
@@ -202,7 +203,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         return Err(StepError::BadAssumedUnits);
     }
     let declared = protocol::of_exchange(ex);
-    let products = product::read_assuming(ex, opts.assume_units)?;
+    // The layers of a composite part are products too, and no parts of it.
+    let (products, layers) =
+        composite::without_layers(ex, product::read_assuming(ex, opts.assume_units)?);
     let mut bodies = Vec::new();
     let mut skipped = Vec::new();
     let mut warnings: Vec<ImportWarning> = declared
@@ -294,6 +297,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             ItemKind::Other(name) => tessellated::is_name(name),
             _ => false,
         });
+        if layers.representations.contains(&rep.entity) {
+            continue;
+        }
         let listed: Vec<_> = rep
             .items
             .iter()
@@ -354,6 +360,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         })
         .collect();
     let (products, left_out) = products::tree(&products, &lengths)?;
+    warnings.extend(layers.warning);
     warnings.extend(left_out);
     if bodies.is_empty() && skipped.is_empty() {
         warnings.push(ImportWarning::NoBodies);
