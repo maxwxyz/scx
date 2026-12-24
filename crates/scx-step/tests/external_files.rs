@@ -85,7 +85,11 @@ fn a_part_lists_the_file_that_defines_it() {
          #62=PROPERTY_DEFINITION('document property','',#40);\n\
          #63=PROPERTY_DEFINITION_REPRESENTATION(#62,#64);\n\
          #64=REPRESENTATION('document format',(#65),#9);\n\
-         #65=DESCRIPTIVE_REPRESENTATION_ITEM('data format','STEP AP242');\n",
+         #65=DESCRIPTIVE_REPRESENTATION_ITEM('data format','STEP AP242');\n\
+         #66=APPLIED_IDENTIFICATION_ASSIGNMENT('7',#67,(#40));\n\
+         #67=IDENTIFICATION_ROLE('owner',$);\n\
+         #68=APPLIED_IDENTIFICATION_ASSIGNMENT('B',#69,(#40));\n\
+         #69=IDENTIFICATION_ROLE('version',$);\n",
         part(10),
         part(30),
         file(40, "part1.stp", "./part_dir/"),
@@ -94,6 +98,8 @@ fn a_part_lists_the_file_that_defines_it() {
         files(&i, 21),
         [ExternalFile {
             document: 40,
+            id: "id of 40".into(),
+            version: "B".into(),
             name: "part1.stp".into(),
             folder: "./part_dir/".into(),
             kind: "geometry".into(),
@@ -214,6 +220,8 @@ fn a_name_that_leaves_the_folder_is_marked_text() {
 fn every_way_out_of_the_folder_is_marked() {
     let at = |folder: &str, name: &str| ExternalFile {
         document: 1,
+        id: String::new(),
+        version: String::new(),
         name: name.into(),
         folder: folder.into(),
         kind: String::new(),

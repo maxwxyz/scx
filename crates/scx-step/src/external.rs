@@ -12,6 +12,7 @@
 //! - its name and folder, an `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` and its
 //!   `EXTERNAL_SOURCE`; with none, or an empty name, the source's text and then the document's
 //!   own id stand for the name (the practices' section 5.2.3.1);
+//! - its version, an `APPLIED_IDENTIFICATION_ASSIGNMENT` in the role `version` (section 5.2.2);
 //! - a managed document (section 6.2): the part's reference is to a `DOCUMENT` that a
 //!   `DOCUMENT_PRODUCT_EQUIVALENCE` makes a product, whose definition lists the files.
 //!
@@ -45,6 +46,10 @@ pub const MAX_EXTERNAL_TEXT: usize = 1 << 24;
 pub struct ExternalFile {
     /// The `DOCUMENT_FILE` (entity id).
     pub document: u64,
+    /// The document's own id, which often repeats the name.
+    pub id: String,
+    /// The version of the file, not of the part; empty: not said.
+    pub version: String,
     /// The file's name.
     pub name: String,
     /// The folder or address it is in, relative to the file that names it; empty: the same
@@ -207,6 +212,8 @@ struct Records<'a> {
     /// Each document's name and folder, and whether their role says that this is what they are:
     /// the first that does, else the first with no role.
     located: BTreeMap<u64, (bool, &'a str, &'a str)>,
+    /// Each document's version: the first given.
+    revised: BTreeMap<u64, &'a str>,
     /// The products, versions or definitions that are a document
     /// (`DOCUMENT_PRODUCT_EQUIVALENCE`), by document.
     versions: BTreeMap<u64, Vec<u64>>,
@@ -312,6 +319,17 @@ impl<'a> Records<'a> {
                     if stated && !known.0 {
                         *known = at;
                     }
+                }
+            }
+            "APPLIED_IDENTIFICATION_ASSIGNMENT" => {
+                let own = inherited(i, "IDENTIFICATION_ASSIGNMENT", p);
+                let role = id(own, 1).and_then(|r| of(ex, r, "IDENTIFICATION_ROLE"));
+                if !role.is_some_and(|r| text(r, 0).trim().eq_ignore_ascii_case("version")) {
+                    return;
+                }
+                let items = p.last().and_then(Param::as_list).unwrap_or(&[]);
+                for d in items.iter().filter_map(Param::as_ref_id) {
+                    self.revised.entry(d).or_insert(text(own, 0));
                 }
             }
             "DOCUMENT_PRODUCT_EQUIVALENCE" => {
@@ -573,7 +591,11 @@ impl Fill<'_> {
             text(of(self.ex, k, "DOCUMENT_TYPE").unwrap_or(&[]), 0)
         });
         let format = self.formats.get(&d).copied().unwrap_or_default();
-        let bytes = name.len() + folder.len() + kind.len() + format.len();
+        let version = self.records.revised.get(&d).copied().unwrap_or_default();
+        let bytes = [text(own, 0), version, name, folder, kind, format]
+            .iter()
+            .map(|t| t.len())
+            .sum::<usize>();
         if self.bytes + bytes > MAX_EXTERNAL_TEXT {
             self.full = true;
             return;
@@ -584,6 +606,8 @@ impl Fill<'_> {
             self.given.insert((at, d));
             part.external_files.push(ExternalFile {
                 document: d,
+                id: text(own, 0).to_owned(),
+                version: version.to_owned(),
                 name: name.to_owned(),
                 folder: folder.to_owned(),
                 kind: kind.to_owned(),
