@@ -27,7 +27,7 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 - **A `PROPERTY_DEFINITION` alone is an attribute only where it is named, on a part, and says one text.** Nothing else marks it, and a looser rule would return validation figures and shape properties.
 - **Attributes on a geometric set the writing program keeps for itself are listed, not returned.** Section 6.3 of the practice tells other systems to ignore them.
 - **A shared value is read at most as often as the file has entities**, so that a small file cannot ask for a very large result.
-- **A material on one occurrence stays an attribute** until point 9 of the issue is done.
+- **A material on one occurrence is returned as an attribute,** because no reader of materials takes it yet. Point 9 of the issue adds one.
 
 ## Limits
 
