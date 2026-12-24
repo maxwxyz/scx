@@ -1258,7 +1258,8 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         ) else {
             continue;
         };
-        let transformation = transformation(ex, &out, &sides, id, (rep_1, rep_2), l.operator, assume);
+        let transformation =
+            transformation(ex, &out, &sides, id, (rep_1, rep_2), l.operator, assume);
         let Some(transformation) = faults.keep(id, transformation) else {
             continue;
         };
