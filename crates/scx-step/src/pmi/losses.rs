@@ -231,8 +231,12 @@ const UNREAD: [&str; 11] = [
     "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT",
     "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE",
     "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE",
-    "MODIFIED_GEOMETRIC_TOLERANCE",
+    MODIFIED,
 ];
+
+/// A tolerance with its material condition as older protocols have it: a record without a
+/// reading.
+const MODIFIED: &str = "MODIFIED_GEOMETRIC_TOLERANCE";
 
 /// The kind of `e`, where it is a record of a kind the reader has no reading for. Asked of what
 /// is no dimension and no tolerance the reader reads.
@@ -402,7 +406,8 @@ impl Reader<'_> {
         };
         if let Some(e) = self.ex.get(id) {
             let tolerance = e.records().iter().any(|r| {
-                TOLERANCE_RECORDS.contains(&r.name.as_str()) || ToleranceKind::of(&r.name).is_some()
+                let n = r.name.as_str();
+                TOLERANCE_RECORDS.contains(&n) || n == MODIFIED || ToleranceKind::of(n).is_some()
             });
             if tolerance {
                 self.tolerance_losses(id, e, &mut lost);
@@ -479,6 +484,8 @@ impl Reader<'_> {
                     });
                 }
                 n if TOLERANCE_RECORDS.contains(&n) || ToleranceKind::of(n).is_some() => {}
+                // A simple instance is skipped by this name.
+                MODIFIED if !e.is_complex() => {}
                 n => lost.push(Loss::Entity(clip(n))),
             }
         }

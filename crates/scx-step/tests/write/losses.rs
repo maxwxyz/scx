@@ -955,3 +955,27 @@ fn a_name_is_the_same_with_any_number_of_blanks_around_it() {
         assert_eq!(got.partial, vec![lost(50, principle)], "{n}");
     }
 }
+
+/// The zone of a tolerance of any kind the reader has no record for is said with it, that of a
+/// `MODIFIED_GEOMETRIC_TOLERANCE` too.
+#[test]
+fn the_zone_of_a_simple_tolerance_without_a_record_is_said_with_it() {
+    for (kind, own) in [
+        ("GEOMETRIC_TOLERANCE", ""),
+        (
+            "MODIFIED_GEOMETRIC_TOLERANCE",
+            ",.MAXIMUM_MATERIAL_CONDITION.",
+        ),
+    ] {
+        let got = bare(&format!(
+            "{kind}('bare','',#40,#20{own});
+#61=TOLERANCE_ZONE('',$,#1,.F.,(#60),#44);
+#62=PROJECTED_ZONE_DEFINITION(#61,(),#22,#6)"
+        ));
+        let zone = Loss::ProjectedZone {
+            definition: 62,
+            length_mm: Some(25.0),
+        };
+        assert_eq!(got, (Skip::Kind(kind.into()), vec![zone]), "{kind}");
+    }
+}
