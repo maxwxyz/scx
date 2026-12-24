@@ -18,4 +18,15 @@ It has a test that fails without the fix.
 
 ## Checks
 
-STILL RUNNING on `c8853e56`. This part gets the results, and the line "final", when they are done.
+final: `c8853e564068a48a1a8bdfdaac6498c13dfaa8f7`
+
+All on `c8853e56`, with the NIST files in `SCX_CORPUS_CACHE`, all passed:
+
+- `cargo xtask lint` (conflicts, format, Clippy, layers, headers)
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test -p scx-p21`: 136 passed, 0 failed. The new cases are in `cut_off` (16 tests), in `a_cut_reference_section_names_its_whole_entries`.
+- `cargo test -p scx-step`, run in parts, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 839 passed, 0 failed, 11 ignored (none of the ignores is new)
+- `cargo test -p scx-iges -p scx-cadir`: 89 passed, 0 failed
+- `cargo metadata --locked` and the script tests in `.github/scripts` (32)
+
+Not run: the tests of the other crates, and CI.
