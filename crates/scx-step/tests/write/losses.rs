@@ -1076,3 +1076,53 @@ fn the_zone_of_a_simple_tolerance_without_a_record_is_said_with_it() {
         assert_eq!(got, (Skip::Kind(kind.into()), vec![zone]), "{kind}");
     }
 }
+
+/// The compartments of the first tolerance of `read`, each datum's letters and entity.
+fn referred(read: &Read) -> Vec<Vec<(String, Option<u64>)>> {
+    let datums = &read.parts[0].pmi.tolerances[0].datums;
+    let of = |c: &Compartment| c.0.iter().map(|d| (d.letters.clone(), d.entity)).collect();
+    datums.iter().map(of).collect()
+}
+
+/// A `DATUM` written as a complex instance, its letters in its own record, is the datum a
+/// reference names, as it is the datum of its feature.
+#[test]
+fn a_reference_to_a_datum_written_as_a_complex_instance_is_read() {
+    let simple = "DATUM('',$,#1,.F.,'A')";
+    let whole = changed("", "", "");
+    let got = changed(simple, "(DATUM('A')SHAPE_ASPECT('',$,#1,.F.))", "");
+    assert_eq!(got, whole);
+    assert_eq!(referred(&got), [[("A".to_owned(), Some(32))]]);
+    // No letters are no reason to drop the tolerance: the reference keeps the entity.
+    let got = changed(simple, "DATUM('',$,#1,.F.,'')", "");
+    assert_eq!(referred(&got), [[(String::new(), Some(32))]]);
+    // A common datum is two datums and not one of its letters.
+    let common = "(COMMON_DATUM()COMPOSITE_SHAPE_ASPECT()DATUM('A-B')SHAPE_ASPECT('',$,#1,.F.))";
+    let got = changed(simple, common, "");
+    let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+    assert_eq!(skipped, [(43, &Skip::DatumReference)]);
+}
+
+/// An id two DATA sections define is the first one's instance, wherever the reader asks for it:
+/// what the second section says under it is neither read nor counted.
+#[test]
+fn an_id_defined_twice_is_its_first_definition() {
+    let whole = changed("", "", "#60=DRAUGHTING_CALLOUT('',());");
+    let callouts: Vec<_> = whole.skipped.iter().map(|s| s.why.clone()).collect();
+    assert_eq!(callouts, [Skip::Callouts(1)]);
+    let again = |entities: &str| {
+        let more = format!("#60=DRAUGHTING_CALLOUT('',());\nENDSEC;\nDATA;\n{entities}");
+        changed("", "", &more)
+    };
+    for second in [
+        "#44=TOLERANCE_ZONE_FORM('spherical');",
+        "#44=TOLERANCE_ZONE_FORM('within a cone');",
+        "#43=(GEOMETRIC_TOLERANCE('again','',#6,#22)GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.FREE_STATE.))POSITION_TOLERANCE());",
+        "#45=TOLERANCE_ZONE('',$,#1,.F.,(#46),#44);",
+        "#32=DATUM('',$,#1,.F.,'B');",
+        "#52=SHAPE_DIMENSION_REPRESENTATION('independency',(#51),$);",
+        "#60=DRAUGHTING_CALLOUT('again',());",
+    ] {
+        assert_eq!(again(second), whole, "{second}");
+    }
+}
