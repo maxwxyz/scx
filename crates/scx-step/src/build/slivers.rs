@@ -406,7 +406,7 @@ impl Reading<'_> {
             return None;
         }
         // No other edge is made to run from a vertex to itself, and no other loop is left
-        // without an edge.
+        // without an edge (those of a face left out before are no loops any more).
         let short_set: BTreeSet<u64> = short.iter().copied().collect();
         for &e in uses.keys() {
             if short_set.contains(&e) || self.joins.collapsed.contains(&e) {
@@ -418,7 +418,7 @@ impl Reading<'_> {
             }
         }
         for (gi, g) in faces.iter().enumerate() {
-            if gi == k {
+            if gi == k || self.joins.dropped.contains(&g.entity) {
                 continue;
             }
             if g.loops.iter().any(|l| {

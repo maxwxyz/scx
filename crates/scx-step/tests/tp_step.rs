@@ -7798,12 +7798,12 @@ fn box_with_a_cut_of_no_size_and_a_sliver(width: f64, first: bool, still: V) -> 
 #[test]
 fn a_sliver_beside_a_face_of_no_size_is_left_out_with_it() {
     for still in [[0.0, 0.0, 1.0], [0.0; 3]] {
-        for width in [1e-7, 0.0] {
-            let first = false;
+        for (width, first) in [(1e-7, false), (0.0, false), (1e-7, true), (0.0, true)] {
             let s = built(&box_with_a_cut_of_no_size_and_a_sliver(width, first, still));
             let what = format!("width {width}, cut first {first}, along {still:?}");
             assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{what}: {:?}", s.notes);
-            assert_eq!(slivers_dropped(&s), [1, 0], "{what}: {:?}", s.notes);
+            let pairs = if first { [0, 1] } else { [1, 0] };
+            assert_eq!(slivers_dropped(&s), pairs, "{what}: {:?}", s.notes);
             assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
             near(vol(&s), 6000.0);
         }
