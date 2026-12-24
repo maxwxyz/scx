@@ -117,8 +117,8 @@ pub(super) struct Values<'a> {
     texts: BTreeMap<(u64, Held), Arc<str>>,
     /// Each unit's name.
     names: BTreeMap<u64, Arc<str>>,
-    /// The length and angle units of each representation context.
-    contexts: BTreeMap<u64, [Option<f64>; 2]>,
+    /// The length and the angle unit of each representation context.
+    contexts: BTreeMap<u64, [Option<u64>; 2]>,
 }
 
 impl<'a> Values<'a> {
@@ -273,27 +273,50 @@ impl<'a> Values<'a> {
     ) -> Result<Measure, Reason> {
         let ex = self.ex;
         let [length, angle] = context.map_or([None, None], |id| {
-            *self.contexts.entry(id).or_insert_with(|| {
-                let c = units::context(ex, id);
-                [c.length.named(), c.angle.named()]
-            })
+            *self
+                .contexts
+                .entry(id)
+                .or_insert_with(|| context_units(ex, id))
         });
-        let mut m = self.measure(item, value, None)?;
-        let converted = match m.quantity {
-            Quantity::Length => length.map(|f| (f, Unit::Millimetre)),
-            Quantity::Angle => angle.map(|f| (f, Unit::Radian)),
+        let unit = match value {
+            Param::Typed { name, .. } => match quantity(name) {
+                Some(Quantity::Length) => length,
+                Some(Quantity::Angle) => angle,
+                _ => None,
+            },
             _ => None,
         };
-        if let Some((factor, unit)) = converted {
-            m.value *= factor;
-            m.unit = unit;
-        }
-        if m.value.is_finite() {
-            Ok(m)
-        } else {
-            Err(Reason::Unread { entity: item })
-        }
+        self.measure(item, value, unit)
     }
+}
+
+/// The length and the angle unit of representation context `#id`: of its units of a kind the one
+/// geometry reads ([`units::context`]), also where its size is not stated, or else the first. `None`
+/// where two of them differ.
+fn context_units(ex: &Exchange, id: u64) -> [Option<u64>; 2] {
+    let list = ex
+        .get(id)
+        .and_then(|e| e.record("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
+        .and_then(<[Param]>::first)
+        .and_then(Param::as_list)
+        .unwrap_or(&[]);
+    let unit = |kind: &str, size: fn(&Exchange, u64) -> Option<f64>| {
+        let of_kind = || {
+            list.iter()
+                .filter_map(Param::as_ref_id)
+                .filter(|&u| ex.get(u).is_some_and(|e| e.has(kind)))
+        };
+        let mut read = of_kind().filter(|&u| units::unit_factor(ex, u).is_some());
+        let Some(first) = read.next() else {
+            return of_kind().next();
+        };
+        let same = |u| u == first || size(ex, u).is_some_and(|x| size(ex, first) == Some(x));
+        read.all(same).then_some(first)
+    };
+    [
+        unit("LENGTH_UNIT", units::length_mm),
+        unit("PLANE_ANGLE_UNIT", units::angle_rad),
+    ]
 }
 
 /// The attributes representation item `e` has of its own type `name`, after the item's name: a

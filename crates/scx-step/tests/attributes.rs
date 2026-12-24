@@ -1141,3 +1141,57 @@ fn every_nist_association_is_read_or_listed_with_its_reason() {
     }
     assert_eq!((total, counted), (611, 25));
 }
+
+/// none, as geometry has them.
+#[test]
+fn a_contexts_unit_without_a_size_is_not_a_millimetre() {
+    const SMOOT: &str = "( CONTEXT_DEPENDENT_UNIT('smoot') LENGTH_UNIT() NAMED_UNIT(#9) );\n\
+         #9=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)";
+    let entities = attribute(
+        100,
+        "a",
+        PART,
+        "VALUE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.))",
+    ) + &attribute(
+        110,
+        "b",
+        PART,
+        "VALUE_REPRESENTATION_ITEM('',PLANE_ANGLE_MEASURE(2.))",
+    );
+    let values = |ex: &Exchange| -> Vec<Value> { whole(ex).into_iter().map(|a| a.value).collect() };
+    let smoot = measure(Quantity::Length, 2.0, Unit::Named("smoot".into()));
+    let degrees = measure(Quantity::Angle, 2.0 * 0.017_453_292_5, Unit::Radian);
+    assert_eq!(values(&file(SMOOT, &entities)), [smoot, degrees]);
+
+    // Contexts of their own: #80 names a turn without a size, #81 two lengths that differ, #82 a
+    // millimetre twice.
+    let context = |at: u64, units: &str| {
+        format!(
+            "#{at}=( GLOBAL_UNIT_ASSIGNED_CONTEXT(({units})) REPRESENTATION_CONTEXT('','') );\n"
+        )
+    };
+    let own = |at: u64, item: &str, context: u64| {
+        attribute(at, "a", PART, item).replace("),#5);", &format!("),#{context});"))
+    };
+    let entities = context(80, "#83")
+        + &context(81, "#1,#3")
+        + &context(82, "#3,#84")
+        + "#83=( CONTEXT_DEPENDENT_UNIT('turn') NAMED_UNIT(#85) PLANE_ANGLE_UNIT() );\n\
+           #84=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n\
+           #85=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n"
+        + &own(
+            100,
+            "VALUE_REPRESENTATION_ITEM('',PLANE_ANGLE_MEASURE(2.))",
+            80,
+        )
+        + &own(110, "VALUE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.))", 81)
+        + &own(120, "VALUE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.))", 82);
+    assert_eq!(
+        values(&file(INCH, &entities)),
+        [
+            measure(Quantity::Angle, 2.0, Unit::Named("turn".into())),
+            measure(Quantity::Length, 2.0, Unit::Missing),
+            measure(Quantity::Length, 2.0, Unit::Millimetre),
+        ]
+    );
+}
