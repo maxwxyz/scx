@@ -24,7 +24,6 @@
 //! is taken.
 
 use core::fmt;
-use std::collections::BTreeMap;
 
 use scx_brep::Document;
 use scx_mesh::{MeshError, TriMesh};

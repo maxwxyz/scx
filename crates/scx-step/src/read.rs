@@ -10,6 +10,7 @@ use scx_p21::{Exchange, Instance, Param, protocol};
 use crate::error::StepError;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
+use crate::shapes;
 use crate::skeleton::{self, ShellPlan};
 use crate::tessellated::{self, ListedMesh};
 use crate::units::{self, Resolved, UnitsFault};
@@ -383,7 +384,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                 .or_insert_with(|| tessellated::length(ex, r.context, opts));
         }
     }
-    let (products, left_out) = products::tree(&products, &lengths, &read_in)?;
+    let alternatives = shapes::alternatives(ex, &products);
+    let (products, left_out) = products::tree(&products, &lengths, &read_in, &alternatives)?;
     warnings.extend(left_out);
     if bodies.is_empty() && skipped.is_empty() {
         warnings.push(if meshes.is_empty() {

@@ -11,18 +11,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_p21::product::ProductStructure;
+use scx_p21::product::{Definition, ProductStructure};
 use scx_p21::{Exchange, Param};
+
+use crate::products::ProductTree;
 
 /// What the `NAME_ATTRIBUTE` of an alternative says.
 const ALTERNATIVE: &str = "alternative shape representation";
 
-/// One representation of a part's shape that places a body or a mesh
-/// ([`ProductTree::shapes`](crate::ProductTree::shapes)).
+/// One representation of a part's shape that lists a body or a mesh, itself or through mapped
+/// items ([`ProductTree::shapes`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PartShape {
-    /// The part (index into [`ProductTree::parts`](crate::ProductTree::parts)).
+    /// The part (index into [`ProductTree::parts`]).
     pub part: usize,
     /// The representation (entity id).
     pub representation: u64,
@@ -59,99 +61,105 @@ pub(crate) fn alternatives(ex: &Exchange, ps: &ProductStructure) -> Alternatives
         .collect()
 }
 
-/// A representation of a part's shape (indices into
-/// [`ProductStructure::representations`]).
-#[derive(Clone, Copy, Debug)]
+/// A representation of a part's shape (indices into [`ProductStructure::representations`]).
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Given {
     pub(crate) rep: usize,
-    /// The one its `SHAPE_DEFINITION_REPRESENTATION` names that it is related to, or is.
-    pub(crate) of: usize,
+    /// The one a `SHAPE_DEFINITION_REPRESENTATION` names that it is related to, or is.
+    root: usize,
     pub(crate) alternative: bool,
 }
 
-/// The representations of definition `d`'s shapes in order: the main ones by id, then each
+/// The representations of `d`'s shape, each once: those of the main shape by id, then each
 /// alternative with those related to it and to no shape before it. `plain` has the
-/// representations each is related to as the same shape.
+/// representations each is related to as the same shape. Where all are marked alternatives the
+/// first is the main one, so that the part has a shape.
 pub(crate) fn given(
     ps: &ProductStructure,
-    d: &scx_p21::product::Definition,
+    d: &Definition,
     plain: &[Vec<usize>],
     alternatives: &Alternatives,
 ) -> Vec<Given> {
-    let is_alternative = |rep: usize| {
-        ps.representations
-            .get(rep)
-            .is_some_and(|r| alternatives.contains(&(d.entity, r.entity)))
+    let marked = |rep: usize| {
+        let r = ps.representations.get(rep);
+        r.is_some_and(|r| alternatives.contains(&(d.entity, r.entity)))
     };
-    let (others, main): (Vec<_>, Vec<_>) = d.shapes.iter().partition(|&&s| is_alternative(s));
-    let mut of: BTreeMap<usize, usize> = d.shapes.iter().map(|&s| (s, s)).collect();
+    let none_else = d.shapes.iter().all(|&s| marked(s));
+    let (others, main): (Vec<usize>, Vec<usize>) = d
+        .shapes
+        .iter()
+        .partition(|&&s| marked(s) && !(none_else && d.shapes.first() == Some(&s)));
+    // A shape of its own is not reached from another, whatever relates the two.
+    let mut met: BTreeSet<usize> = d.shapes.iter().copied().collect();
+    let mut roots = met.clone();
     let mut all = Vec::new();
-    for (roots, alternative) in [(main, false), (others, true)] {
-        for &root in roots {
-            let from = all.len();
-            let mut todo = vec![root];
-            while let Some(rep) = todo.pop() {
-                all.push(Given {
-                    rep,
-                    of: root,
-                    alternative,
-                });
-                for &next in plain.get(rep).map_or(&[][..], Vec::as_slice) {
-                    of.entry(next).or_insert_with(|| {
-                        todo.push(next);
-                        root
-                    });
-                }
-            }
-            if let (true, Some(own)) = (alternative, all.get_mut(from..)) {
-                own.sort_unstable_by_key(|g| g.rep);
-            }
+    let mut reach = |root: usize, alternative: bool, all: &mut Vec<Given>| {
+        let mut todo: Vec<usize> = roots.take(&root).into_iter().collect();
+        while let Some(rep) = todo.pop() {
+            all.push(Given {
+                rep,
+                root,
+                alternative,
+            });
+            let related = plain.get(rep).into_iter().flatten();
+            todo.extend(related.filter(|&&next| met.insert(next)));
         }
-        if !alternative {
-            all.sort_unstable_by_key(|g| g.rep);
-            all.dedup_by_key(|g| g.rep);
+    };
+    for root in main {
+        reach(root, false, &mut all);
+    }
+    all.sort_unstable_by_key(|g| g.rep);
+    for root in others {
+        let from = all.len();
+        reach(root, true, &mut all);
+        if let Some(own) = all.get_mut(from..) {
+            own.sort_unstable_by_key(|g| g.rep);
         }
     }
     all
 }
 
-/// The shapes that place something, each once, as they are met.
-#[derive(Default)]
+/// The shapes the walk of the tree met.
+#[derive(Debug, Default)]
 pub(crate) struct Shapes {
     pub(crate) met: Vec<PartShape>,
     /// The place in `met` of a part's representation.
-    at: BTreeMap<(usize, usize, usize), usize>,
+    at: BTreeMap<(usize, usize), usize>,
     /// The names, by representation, so that a name many parts share is kept once.
     names: BTreeMap<usize, Arc<str>>,
 }
 
 impl Shapes {
-    /// The place of `given`, a shape of part `part`.
+    /// The place of `given`, a representation of part `part`'s shape.
     pub(crate) fn place(&mut self, ps: &ProductStructure, part: usize, given: Given) -> usize {
-        let key = (part, given.of, given.rep);
-        if let Some(&at) = self.at.get(&key) {
-            return at;
+        let place = self.met.len();
+        let at = *self.at.entry((part, given.rep)).or_insert(place);
+        if at == place {
+            let name = |rep: usize| ps.representations.get(rep).map_or("", |r| r.name.as_str());
+            let named = if name(given.rep).trim().is_empty() {
+                given.root
+            } else {
+                given.rep
+            };
+            let name = self
+                .names
+                .entry(named)
+                .or_insert_with(|| name(named).into());
+            self.met.push(PartShape {
+                part,
+                representation: ps.representations.get(given.rep).map_or(0, |r| r.entity),
+                name: name.clone(),
+                alternative: given.alternative,
+            });
         }
-        let name = |rep: usize| ps.representations.get(rep).map_or("", |r| r.name.as_str());
-        let named = if name(given.rep).trim().is_empty() {
-            given.of
-        } else {
-            given.rep
-        };
-        let name = self
-            .names
-            .entry(named)
-            .or_insert_with(|| name(named).into())
-            .clone();
-        let representation = ps.representations.get(given.rep).map_or(0, |r| r.entity);
-        self.met.push(PartShape {
-            part,
-            representation,
-            name,
-            alternative: given.alternative,
-        });
-        let at = self.met.len() - 1;
-        self.at.insert(key, at);
         at
+    }
+}
+
+impl ProductTree {
+    /// The shapes of the part `part` (index into [`ProductTree::parts`]) that list a body or a
+    /// mesh, the main one's first.
+    pub fn shapes_of(&self, part: usize) -> impl Iterator<Item = &PartShape> {
+        self.shapes.iter().filter(move |s| s.part == part)
     }
 }

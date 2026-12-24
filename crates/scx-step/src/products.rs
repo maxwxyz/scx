@@ -38,6 +38,7 @@ use scx_p21::units::UnitsFault;
 
 use crate::error::StepError;
 use crate::report::{ImportWarning, MappedFault};
+use crate::shapes::{self, Alternatives, Given, PartShape, Shapes};
 use crate::tessellated::{self, PlacedMesh};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
@@ -164,6 +165,9 @@ pub struct PlacedBody {
     pub representation: u64,
     /// The instance whose shape it is part of (index into [`ProductTree::instances`]).
     pub instance: usize,
+    /// Which representation of its part's shape it is from (index into
+    /// [`ProductTree::shapes`]).
+    pub shape: usize,
     /// The mapped items it is reached through, outermost first (entity ids): empty for a body
     /// the instance's own representation lists. Two placements of one body in one instance
     /// differ here.
@@ -184,11 +188,18 @@ pub struct ProductTree {
     pub parts: Vec<Part>,
     /// The expanded tree: a part used `n` times is `n` instances.
     pub instances: Vec<Instance>,
-    /// Every body of every instance, with its placement. A body used `n` times is `n` entries.
+    /// Every body of every instance's main shape, with its placement. A body used `n` times is
+    /// `n` entries.
     pub placed: Vec<PlacedBody>,
+    /// The bodies of the shapes the file marks alternatives ([`PartShape::alternative`]), placed
+    /// likewise: the parts of [`ProductTree::placed`] once more.
+    pub alternatives: Vec<PlacedBody>,
     /// Every mesh of every instance, with its placement, in the order of
-    /// [`ProductTree::placed`]. A shape the file gives both exactly and as a mesh is in both.
+    /// [`ProductTree::placed`], the alternatives of an instance after its main shape. A shape
+    /// the file gives both exactly and as a mesh is in both.
     pub meshes: Vec<PlacedMesh>,
+    /// The shapes these are from, in the order met.
+    pub shapes: Vec<PartShape>,
 }
 
 impl ProductTree {
@@ -218,10 +229,12 @@ pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 /// one of `meshes`: a body is read in the units of the first representation (in id order)
 /// that lists it, a mesh in those of the representation `meshes` gives it, so an instance
 /// placed through another representation with a different length unit is scaled by the ratio.
+/// The shapes in `alternatives` are kept apart from the parts' main ones.
 pub(crate) fn tree(
     ps: &ProductStructure,
     lengths: &Lengths,
     meshes: &BTreeMap<u64, u64>,
+    alternatives: &Alternatives,
 ) -> Result<(ProductTree, Vec<ImportWarning>)> {
     let expanded = ps.instances();
     let nodes = expanded.nodes;
@@ -288,7 +301,7 @@ pub(crate) fn tree(
         .map(|d| part(ps, d))
         .collect::<Vec<_>>();
     let mut instances: Vec<Instance> = Vec::with_capacity(nodes.len());
-    let mut placed = Vec::new();
+    let (mut placed, mut others) = (Vec::new(), Vec::new());
     for node in &nodes {
         let definition = ps
             .definitions
@@ -314,34 +327,39 @@ pub(crate) fn tree(
             _ => World::Placed(Affine::IDENTITY),
         };
         let instance = instances.len();
-        let mut reps: Vec<usize> = definition
-            .shapes
-            .iter()
-            .flat_map(|&s| walk.closure(s))
-            .collect();
-        reps.sort_unstable();
-        reps.dedup();
-        let (from, meshes_from) = (placed.len(), reach.meshes.len());
-        for rep in reps {
+        let from = (placed.len(), others.len(), reach.meshes.len());
+        for given in shapes::given(ps, definition, &walk.plain, alternatives) {
+            reach.of = (node.definition, given);
+            let out = if given.alternative {
+                &mut others
+            } else {
+                &mut placed
+            };
             walk.rep(
-                rep,
+                given.rep,
                 &world,
                 &mut Vec::new(),
                 0,
                 instance,
-                &mut placed,
+                out,
                 &mut reach,
             );
         }
         // One shape written in several representations lists its body in each: one placement.
         let mut seen = BTreeSet::new();
-        let mut at = 0;
-        placed.retain(|p| {
-            let keep = at < from || seen.insert((p.body, p.mapped_by.clone()));
-            at += 1;
-            keep
-        });
-        tessellated::once_each(&mut reach.meshes, meshes_from);
+        let mut once_each = |bodies: &mut Vec<PlacedBody>, from: usize| {
+            let mut at = 0;
+            bodies.retain(|p| {
+                let keep = at < from || seen.insert((p.body, p.mapped_by.clone()));
+                at += 1;
+                keep
+            });
+        };
+        once_each(&mut placed, from.0);
+        if others.len() > from.1 {
+            once_each(&mut others, from.1);
+        }
+        tessellated::once_each(&mut reach.meshes, from.2);
         instances.push(Instance {
             part: node.definition,
             by: used.map(|o| Use {
@@ -359,7 +377,9 @@ pub(crate) fn tree(
             parts,
             instances,
             placed,
+            alternatives: others,
             meshes: reach.meshes,
+            shapes: reach.shapes.met,
         },
         reach.warnings,
     ))
@@ -376,9 +396,17 @@ struct Reach {
     warnings: Vec<ImportWarning>,
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
+    /// The part being walked and the representation of its shape.
+    of: (usize, Given),
+    shapes: Shapes,
 }
 
 impl Reach {
+    /// The place among the shapes of the one being walked.
+    fn shape(&mut self, ps: &ProductStructure) -> usize {
+        self.shapes.place(ps, self.of.0, self.of.1)
+    }
+
     fn place_mesh(&mut self, mesh: PlacedMesh) {
         let limit = tessellated::MAX_PLACED_MESHES;
         if self.meshes.len() < limit {
@@ -800,7 +828,8 @@ impl Walk<'_> {
             match &item.kind {
                 ItemKind::Body(kind) => {
                     if out.len() >= MAX_PLACED {
-                        reach.full = true;
+                        // The alternatives past it do not end the walk of the main shapes.
+                        reach.full = !reach.of.1.alternative;
                         reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
                         return;
                     }
@@ -809,6 +838,7 @@ impl Walk<'_> {
                         kind: *kind,
                         representation: r.entity,
                         instance,
+                        shape: reach.shape(self.ps),
                         mapped_by: via.clone(),
                         world: self.sized(self.read_in.get(&item.entity), r.entity, world),
                     });
@@ -851,10 +881,12 @@ impl Walk<'_> {
                 _ => {
                     let read_in = self.meshes.get(&item.entity);
                     if read_in.is_some() {
+                        let shape = reach.shape(self.ps);
                         reach.place_mesh(PlacedMesh {
                             mesh: item.entity,
                             representation: r.entity,
                             instance,
+                            shape,
                             mapped_by: via.clone(),
                             world: self.sized(read_in, r.entity, world),
                         });
