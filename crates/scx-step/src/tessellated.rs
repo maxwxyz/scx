@@ -45,6 +45,7 @@ pub(crate) use item::listed;
 pub use item::{ImportedMesh, ListedMesh, MeshKind, read};
 pub(crate) use placed::once_each;
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
+pub(crate) use soup::found_closed;
 pub use soup::{
     GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
 };
@@ -61,7 +62,7 @@ pub const MAX_CORNERS: usize = MAX_VERTICES;
 /// may have points. An item counts for each time it is reached.
 pub const MAX_ITEMS: usize = MAX_VERTICES;
 /// Coordinates at or past this magnitude (mm) are refused (the pin's bound).
-const MAX_COORDINATE: f64 = 1e9;
+pub(crate) const MAX_COORDINATE: f64 = 1e9;
 
 /// Why a tessellated item gave no mesh.
 #[derive(Clone, Debug, PartialEq)]
