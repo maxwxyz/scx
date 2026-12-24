@@ -1,0 +1,486 @@
+// Written for solidcorex (issue #430).
+//! The external files a part is defined or documented by, as the file names them.
+//!
+//! An assembly may be spread over several files: a structure file holds the products and their
+//! placements, and each part's geometry is in a file of its own that the structure file names.
+//! The records are those of the CAx-IF recommended practices for external references
+//! (version 3.1, sections 5.2, 6.1 and 6.2):
+//!
+//! - a `DOCUMENT_FILE`, given to a part by an `APPLIED_DOCUMENT_REFERENCE` (or AP203's
+//!   `CC_DESIGN_SPECIFICATION_REFERENCE`) or listed by the part's
+//!   `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`;
+//! - its name and folder, an `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` and its
+//!   `EXTERNAL_SOURCE`; with none, or an empty name, the source's text and then the document's
+//!   own id stand for the name (the practices' section 5.2.3.1);
+//! - a managed document (section 6.2): the part's reference is to a `DOCUMENT` that a
+//!   `DOCUMENT_PRODUCT_EQUIVALENCE` makes a product, whose definition lists the files.
+//!
+//! **Nothing here opens a file.** The names are text a stranger wrote. [`ExternalFile::location`]
+//! gives the text unchanged, and says when following it would leave the folder of the file that
+//! names it ([`Location::Marked`]): what to open is the caller's decision.
+//!
+//! A document that states it is physical (a printout) is no file and is not listed. The
+//! REFERENCE section of a Part 21 edition 3 file, which names single entities of other files,
+//! is not read here.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_p21::exchange::{Exchange, Instance, Param};
+use scx_p21::product::representation_params;
+
+use crate::products::Part;
+use crate::report::ImportWarning;
+
+/// The most references to external files one read follows: past it the rest are left out
+/// ([`ImportWarning::ExternalFilesLeftOut`]). A document of `n` files that `m` parts share is
+/// `n * m` of them, so a small file can ask for very many.
+pub const MAX_EXTERNAL_FILES: usize = 100_000;
+
+/// The most bytes of text the external files of one read hold together, for the same reason: one
+/// long name shared by many parts is copied for each.
+pub const MAX_EXTERNAL_TEXT: usize = 1 << 24;
+
+/// A file outside this one that a part refers to. Its texts are the file's own, unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalFile {
+    /// The `DOCUMENT_FILE` (entity id).
+    pub document: u64,
+    /// The file's name.
+    pub name: String,
+    /// The folder or address it is in, relative to the file that names it; empty: the same
+    /// folder.
+    pub folder: String,
+    /// What the document is, its `DOCUMENT_TYPE` (`geometry`, `drawing`, ...); empty: not said.
+    pub kind: String,
+    /// The data format the file states for it (`STEP AP242`, ...); empty: not said.
+    pub format: String,
+    /// Whether the file says that this document is the part's shape (a property
+    /// `external definition` of the document), not only something about the part.
+    pub defines_shape: bool,
+}
+
+/// Where an [`ExternalFile`] says it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Location {
+    /// A relative path that stays, as written, in or below the folder of the file that names
+    /// it. (A link in that folder may still lead elsewhere: only a file system can say.)
+    Below(String),
+    /// Text that is not such a path. Opening it could reach any place the program can.
+    Marked {
+        /// The text, unchanged.
+        text: String,
+        /// What is wrong with it.
+        why: Mark,
+    },
+}
+
+impl Location {
+    /// The text, marked or not.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Below(text) | Self::Marked { text, .. } => text,
+        }
+    }
+
+    /// What is wrong with the text, if anything.
+    #[must_use]
+    pub const fn mark(&self) -> Option<Mark> {
+        match self {
+            Self::Below(_) => None,
+            Self::Marked { why, .. } => Some(*why),
+        }
+    }
+}
+
+/// Why a location is not a plain path below the folder of the file that names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Mark {
+    /// It names no file.
+    Unnamed,
+    /// It holds a control character, or a colon that is neither a drive's nor a scheme's.
+    Odd,
+    /// An address with a scheme (`http:`, `file:`).
+    Address,
+    /// It starts at a root, a drive, a server or a home folder.
+    Absolute,
+    /// It has a step up (`..`), also one written `%2e%2e`.
+    Climbs,
+}
+
+impl Mark {
+    /// The mark's stable name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unnamed => "step_external_unnamed",
+            Self::Odd => "step_external_odd",
+            Self::Address => "step_external_address",
+            Self::Absolute => "step_external_absolute",
+            Self::Climbs => "step_external_climbs",
+        }
+    }
+}
+
+impl ExternalFile {
+    /// Where the file is said to be: its folder and its name, joined with a `/` where the folder
+    /// does not end in a separator, else unchanged. Marked where the whole, the folder alone or
+    /// the name alone is not a plain path below the folder of the file that names it (a caller's
+    /// path type may drop the folder before a name that is absolute).
+    #[must_use]
+    pub fn location(&self) -> Location {
+        let (folder, name) = (self.folder.as_str(), self.name.as_str());
+        let text = if folder.trim().is_empty() {
+            name.to_owned()
+        } else if folder.ends_with(['/', '\\']) || name.is_empty() {
+            format!("{folder}{name}")
+        } else {
+            format!("{folder}/{name}")
+        };
+        let why = if name.trim().is_empty() {
+            Some(Mark::Unnamed)
+        } else {
+            [text.as_str(), folder, name].into_iter().find_map(mark)
+        };
+        match why {
+            Some(why) => Location::Marked { text, why },
+            None => Location::Below(text),
+        }
+    }
+}
+
+/// What makes `text` something other than a relative path without a step up.
+fn mark(text: &str) -> Option<Mark> {
+    // A reader of addresses undoes these escapes before it walks the path.
+    let plain = text
+        .to_ascii_lowercase()
+        .replace("%2e", ".")
+        .replace("%2f", "/")
+        .replace("%5c", "\\")
+        .replace("%3a", ":");
+    let plain = plain.trim();
+    if text.chars().any(char::is_control) {
+        return Some(Mark::Odd);
+    }
+    if plain.starts_with(['/', '\\']) {
+        return Some(Mark::Absolute);
+    }
+    let mut steps = plain.split(['/', '\\']);
+    if let Some((scheme, _)) = plain.split_once(':') {
+        let letters = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        return Some(match (letters, scheme.len()) {
+            (true, 1) => Mark::Absolute,
+            (true, _) => Mark::Address,
+            _ => Mark::Odd,
+        });
+    }
+    if steps.clone().next().is_some_and(|s| s.trim() == "~") {
+        return Some(Mark::Absolute);
+    }
+    // Some systems drop the dots and spaces a step ends with, so `.. ` and `...` climb too.
+    steps
+        .any(|s| s.trim().len() >= 2 && s.chars().all(|c| c == '.' || c.is_whitespace()))
+        .then_some(Mark::Climbs)
+}
+
+/// The records about documents, by the entity they are about.
+#[derive(Default)]
+struct Records<'a> {
+    /// Each definition's own list of documents (`PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`).
+    listed: Vec<(u64, &'a [Param])>,
+    /// Each reference's document and the items it is given to.
+    references: Vec<(u64, &'a [Param])>,
+    /// Each document's name and folder: the first that names it.
+    located: BTreeMap<u64, (&'a str, &'a str)>,
+    /// The product versions that are a document (`DOCUMENT_PRODUCT_EQUIVALENCE`), by document.
+    versions: BTreeMap<u64, Vec<u64>>,
+    /// The documents stated to be physical.
+    physical: BTreeSet<u64>,
+    /// The properties of documents: the property, its name and the document.
+    properties: BTreeMap<u64, (&'a str, u64)>,
+    /// The representations of properties: the property and its representation.
+    represented: Vec<(u64, u64)>,
+}
+
+fn id(p: &[Param], at: usize) -> Option<u64> {
+    p.get(at).and_then(Param::as_ref_id)
+}
+
+/// The string at `at`, plain or typed (`IDENTIFIER('...')`), empty where there is none.
+fn text(p: &[Param], at: usize) -> &str {
+    let p = match p.get(at) {
+        Some(Param::Typed { value, .. }) => Some(&**value),
+        p => p,
+    };
+    p.and_then(Param::as_str).unwrap_or_default()
+}
+
+/// The record of `e` called `name`: a simple instance's, or a complex one's part.
+fn of<'a>(ex: &'a Exchange, e: u64, name: &str) -> Option<&'a [Param]> {
+    ex.get(e).and_then(|i| i.record(name))
+}
+
+impl<'a> Records<'a> {
+    fn new(ex: &'a Exchange) -> Self {
+        let mut out = Self::default();
+        for (e, i) in ex.in_id_order().iter() {
+            for r in i.records() {
+                out.record(ex, e, i, &r.name, &r.params);
+            }
+        }
+        out
+    }
+
+    fn record(&mut self, ex: &'a Exchange, e: u64, i: &Instance, name: &str, p: &'a [Param]) {
+        match name {
+            "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => {
+                // A complex instance keeps the inherited attributes in a record of their own.
+                let at = if i.is_complex() { 0 } else { 4 };
+                if let Some(list) = p.get(at).and_then(Param::as_list) {
+                    self.listed.push((e, list));
+                }
+            }
+            "APPLIED_DOCUMENT_REFERENCE" | "CC_DESIGN_SPECIFICATION_REFERENCE" => {
+                if let (Some(d), Some(items)) = (id(p, 0), p.last().and_then(Param::as_list)) {
+                    self.references.push((d, items));
+                }
+            }
+            "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT" => {
+                let folder =
+                    id(p, 2).map_or("", |s| text(of(ex, s, "EXTERNAL_SOURCE").unwrap_or(&[]), 0));
+                let (name, folder) = match text(p, 0) {
+                    n if n.trim().is_empty() => (folder, ""),
+                    n => (n, folder),
+                };
+                if name.trim().is_empty() {
+                    return;
+                }
+                let items = p.get(3).and_then(Param::as_list).unwrap_or(&[]);
+                for d in items.iter().filter_map(Param::as_ref_id) {
+                    self.located.entry(d).or_insert((name, folder));
+                }
+            }
+            "DOCUMENT_PRODUCT_EQUIVALENCE" => {
+                if let (Some(d), Some(version)) = (id(p, 2), id(p, 3)) {
+                    self.versions.entry(d).or_default().push(version);
+                }
+            }
+            "DOCUMENT_REPRESENTATION_TYPE" => {
+                if text(p, 0).eq_ignore_ascii_case("physical") {
+                    self.physical.extend(id(p, 1));
+                }
+            }
+            "PROPERTY_DEFINITION" => {
+                let name = text(p, 0);
+                if let Some(d) = id(p, 2).filter(|_| matches!(name, DEFINITION | PROPERTY)) {
+                    self.properties.insert(e, (name, d));
+                }
+            }
+            "PROPERTY_DEFINITION_REPRESENTATION" => {
+                if let (Some(property), Some(rep)) = (id(p, 0), id(p, 1)) {
+                    self.represented.push((property, rep));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The property that says a document is a shape's definition.
+const DEFINITION: &str = "external definition";
+/// The property that says something about a document itself.
+const PROPERTY: &str = "document property";
+
+/// The data format `rep` states: its descriptive item `data format`.
+fn format<'a>(ex: &'a Exchange, rep: u64) -> Option<&'a str> {
+    let items = representation_params(ex.get(rep)?)?.get(1)?.as_list()?;
+    items
+        .iter()
+        .filter_map(Param::as_ref_id)
+        .filter_map(|i| of(ex, i, "DESCRIPTIVE_REPRESENTATION_ITEM"))
+        .find(|p| text(p, 0) == "data format")
+        .map(|p| text(p, 1))
+}
+
+/// Gives each part of `parts` the external files the file names for it, in the order of the
+/// records; `Some` where the limits left some out.
+pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
+    let records = Records::new(ex);
+    if records.listed.is_empty() && records.references.is_empty() {
+        return None;
+    }
+    let mut part_of: BTreeMap<u64, usize> = BTreeMap::new();
+    // The definitions of each product version and each product: a document may be given to those.
+    let mut below: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (at, part) in parts.iter().enumerate() {
+        part_of.insert(part.definition, at);
+        let version = ex.get(part.definition).and_then(|i| {
+            id(
+                i.record("PRODUCT_DEFINITION").unwrap_or_else(|| i.params()),
+                2,
+            )
+        });
+        let Some(version) = version else { continue };
+        below.entry(version).or_default().push(part.definition);
+        if let Some(product) = ex.get(version).and_then(|i| id(i.params(), 2)) {
+            below.entry(product).or_default().push(part.definition);
+        }
+    }
+    let mut formats: BTreeMap<u64, &str> = BTreeMap::new();
+    let mut defining: BTreeSet<u64> = BTreeSet::new();
+    for (name, d) in records.properties.values() {
+        if *name == DEFINITION {
+            defining.insert(*d);
+        }
+    }
+    for (property, rep) in &records.represented {
+        if let Some((PROPERTY, d)) = records.properties.get(property)
+            && let Some(f) = format(ex, *rep)
+        {
+            formats.entry(*d).or_insert(f);
+        }
+    }
+    // The definitions that are documents, not parts: their files are the parts' they are given to.
+    let documents: BTreeSet<u64> = records
+        .versions
+        .values()
+        .flatten()
+        .filter_map(|v| below.get(v))
+        .flatten()
+        .copied()
+        .collect();
+    let files_of: BTreeMap<u64, &[Param]> = records.listed.iter().copied().collect();
+    let mut fill = Fill {
+        ex,
+        records: &records,
+        formats,
+        defining,
+        given: BTreeSet::new(),
+        steps: 0,
+        bytes: 0,
+        full: false,
+    };
+    for (definition, docs) in &records.listed {
+        let Some(&at) = part_of.get(definition) else {
+            continue;
+        };
+        if documents.contains(definition) {
+            continue;
+        }
+        for d in docs.iter().filter_map(Param::as_ref_id) {
+            fill.document(d, at, &below, &files_of, parts);
+        }
+    }
+    for (first, items) in &records.references {
+        for item in items.iter().filter_map(Param::as_ref_id) {
+            // The practices' own section 6.2 writes the two ends the other way round.
+            let (d, to) = if part_of.contains_key(first) {
+                (item, *first)
+            } else {
+                (*first, item)
+            };
+            let one = [to];
+            let to = below.get(&to).map_or(&one[..], Vec::as_slice);
+            for at in to.iter().filter_map(|t| part_of.get(t)) {
+                fill.document(d, *at, &below, &files_of, parts);
+            }
+        }
+    }
+    fill.full.then_some(ImportWarning::ExternalFilesLeftOut {
+        limit: MAX_EXTERNAL_FILES,
+    })
+}
+
+struct Fill<'a> {
+    ex: &'a Exchange,
+    records: &'a Records<'a>,
+    formats: BTreeMap<u64, &'a str>,
+    defining: BTreeSet<u64>,
+    /// The (part, document) pairs given.
+    given: BTreeSet<(usize, u64)>,
+    steps: usize,
+    bytes: usize,
+    full: bool,
+}
+
+impl Fill<'_> {
+    /// Gives the part at `at` the document `d`: the file it is, or the files of the managed
+    /// document it is.
+    fn document(
+        &mut self,
+        d: u64,
+        at: usize,
+        below: &BTreeMap<u64, Vec<u64>>,
+        files_of: &BTreeMap<u64, &[Param]>,
+        parts: &mut [Part],
+    ) {
+        self.file(d, at, parts);
+        let versions = self.records.versions.get(&d);
+        for definition in versions
+            .into_iter()
+            .flatten()
+            .filter_map(|v| below.get(v))
+            .flatten()
+        {
+            if !self.step() {
+                return;
+            }
+            let files = files_of.get(definition).copied().unwrap_or(&[]);
+            for f in files.iter().filter_map(Param::as_ref_id) {
+                self.file(f, at, parts);
+            }
+        }
+    }
+
+    /// Counts one step; `false` past the limit.
+    fn step(&mut self) -> bool {
+        self.steps += 1;
+        self.full |= self.steps > MAX_EXTERNAL_FILES;
+        !self.full
+    }
+
+    /// Gives the part at `at` the file `d`, if `d` is one.
+    fn file(&mut self, d: u64, at: usize, parts: &mut [Part]) {
+        if !self.step() || self.records.physical.contains(&d) {
+            return;
+        }
+        let Some(e) = self.ex.get(d) else { return };
+        // A complex instance has the document's own attributes in its `DOCUMENT` record.
+        let own = e.record("DOCUMENT").or_else(|| e.record("DOCUMENT_FILE"));
+        let Some(own) = own else { return };
+        let (name, folder) = match self.records.located.get(&d) {
+            Some(&found) => found,
+            // A document that is not a file and is located nowhere is only a title.
+            None if e.has("DOCUMENT_FILE") => (text(own, 0), ""),
+            None => return,
+        };
+        if self.given.contains(&(at, d)) {
+            return;
+        }
+        let kind = id(own, 3).map_or("", |k| {
+            text(of(self.ex, k, "DOCUMENT_TYPE").unwrap_or(&[]), 0)
+        });
+        let format = self.formats.get(&d).copied().unwrap_or_default();
+        let bytes = name.len() + folder.len() + kind.len() + format.len();
+        if self.bytes + bytes > MAX_EXTERNAL_TEXT {
+            self.full = true;
+            return;
+        }
+        if let Some(part) = parts.get_mut(at) {
+            self.bytes += bytes;
+            self.given.insert((at, d));
+            part.external_files.push(ExternalFile {
+                document: d,
+                name: name.to_owned(),
+                folder: folder.to_owned(),
+                kind: kind.to_owned(),
+                format: format.to_owned(),
+                defines_shape: self.defining.contains(&d),
+            });
+        }
+    }
+}

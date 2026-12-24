@@ -24,6 +24,9 @@
 //!   the world frame ([`PlacedBody`], [`World`]). A placement the file does not give, or gives
 //!   unusably, is [`World::Unplaced`] with its cause; nothing is placed by guess.
 //!
+//! - **External files** ([`external`]) are the files a part of the structure is defined by
+//!   elsewhere, as text: the kernel opens none of them.
+//!
 //! - **The build** ([`build`], [`import`]) makes a [`Built`] body of planes, quadrics and tori
 //!   bounded by lines and conics: draft, then each enclosed gap past the file's uncertainty
 //!   raised and recorded ([`Raise`]), exact pcurves, parity and the certified volume sign,
@@ -58,6 +61,7 @@ pub mod assemble;
 mod build;
 pub mod carriers;
 mod error;
+pub mod external;
 mod geom;
 #[cfg(test)]
 mod geom_truth;

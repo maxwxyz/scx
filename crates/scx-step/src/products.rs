@@ -37,6 +37,7 @@ use scx_p21::product::{
 use scx_p21::units::UnitsFault;
 
 use crate::error::StepError;
+use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
@@ -59,6 +60,9 @@ pub struct Part {
     pub part_number: String,
     /// The `PRODUCT_DEFINITION_FORMATION`'s id, its revision as the file gives it (empty: none).
     pub revision: String,
+    /// The files outside this one the file names for it, in the order of their records
+    /// ([`crate::external`]).
+    pub external_files: Vec<ExternalFile>,
 }
 
 /// The assembly occurrence that places an [`Instance`] in its parent.
@@ -475,6 +479,7 @@ fn part(ps: &ProductStructure, d: &Definition) -> Part {
         description: d.description.clone(),
         part_number: product.map_or_else(String::new, |p| p.id.clone()),
         revision: d.revision.clone(),
+        external_files: Vec::new(),
     }
 }
 

@@ -149,6 +149,12 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
+    /// The references to external files, or their text, pass a limit of [`crate::external`];
+    /// the rest are left out of [`Part::external_files`](crate::Part).
+    ExternalFilesLeftOut {
+        /// The most references followed.
+        limit: usize,
+    },
 }
 
 /// Why a mapped item places nothing ([`ImportWarning::MappedItemLeftOut`]).
@@ -228,6 +234,10 @@ impl core::fmt::Display for ImportWarning {
             Self::BodiesLeftOut { limit } => {
                 write!(f, "more than {limit} bodies: the rest are left out")
             }
+            Self::ExternalFilesLeftOut { limit } => write!(
+                f,
+                "more than {limit} references to external files, or too much text in them: the rest are left out"
+            ),
         }
     }
 }
