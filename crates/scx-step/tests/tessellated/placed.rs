@@ -300,3 +300,38 @@ fn a_mesh_is_read_in_the_first_representation_by_id_whatever_section_it_is_in() 
     assert_eq!((welded.len(), welded[0].representation), (1, 80));
     assert!(welded[0].mesh.is_ok());
 }
+
+#[test]
+fn a_face_beside_its_solid_is_no_mesh_however_often_both_are_listed() {
+    // A solid of 2,000 faces beside the first of them in 1,001 representations.
+    let mut data = context(MM)
+        + &format!("#10=TESSELLATED_SOLID('',({}),$);", ids(1_000, 3_000))
+        + &triangles(2_000);
+    for id in 5_000..6_001 {
+        data += &format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',(#1000,#10),#2);");
+    }
+    assert_eq!(only(&data).entity, 10);
+}
+
+#[test]
+fn a_face_beside_one_of_many_solids_that_have_it_is_no_mesh() {
+    // One face of 1,500 solids, beside the last of them in 1,500 representations, and alone in
+    // none; then alone in one more.
+    let mut data = context(MM) + &triangles(1);
+    for id in 2_000..3_500 {
+        data += &format!("#{id}=TESSELLATED_SOLID('',(#1000),$);");
+    }
+    for id in 4_000..5_500 {
+        data += &format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',(#1000,#3499),#2);");
+    }
+    data += &format!(
+        "#6000=TESSELLATED_SHAPE_REPRESENTATION('',({}),#2);",
+        ids(2_000, 3_500)
+    );
+    let entities =
+        |data: &str| -> Vec<u64> { read(data).meshes.iter().map(|m| m.entity).collect() };
+    let solids: Vec<u64> = (2_000..3_500).collect();
+    assert_eq!(entities(&data), solids);
+    let alone = data + "#6001=TESSELLATED_SHAPE_REPRESENTATION('',(#1000),#2);";
+    assert_eq!(entities(&alone)[0], 1_000);
+}

@@ -172,23 +172,43 @@ pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
 /// the drawn annotations, and the faces that a shell or solid beside them has already. A face
 /// another representation lists alone is a mesh of its own, in each that lists it.
 pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> Vec<ListedMesh> {
-    let mut all = BTreeMap::new();
-    // One solid can be in many representations, so looking into it for each has a limit.
-    let mut left = MAX_TRIANGLES;
-    for (id, context, items) in representations(ex) {
-        let mut within = BTreeSet::new();
-        if items.len() > 1 {
-            for (_, e) in &items {
-                let faces = faces_of(e);
-                if faces.len() > left {
-                    break;
+    let representations = representations(ex);
+    let items: BTreeMap<u64, &Instance> = representations
+        .iter()
+        .flat_map(|(_, _, items)| items.iter().copied())
+        .collect();
+    // The solids and shells that have a listed face, each looked into once.
+    let mut holders: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (&holder, e) in &items {
+        for face in faces_of(e).iter().filter_map(Param::as_ref_id) {
+            if face != holder && items.contains_key(&face) {
+                let of = holders.entry(face).or_default();
+                if of.last() != Some(&holder) {
+                    of.push(holder);
                 }
-                left -= faces.len();
-                within.extend(faces.iter().filter_map(Param::as_ref_id));
             }
         }
+    }
+    let mut all = BTreeMap::new();
+    // Many solids can have one face and many representations list it, so looking for the ones
+    // beside it has a limit. Past it, a face beside any solid or shell counts as had by it.
+    let mut left = MAX_TRIANGLES;
+    for (id, context, items) in representations {
+        let beside: BTreeSet<u64> = items
+            .iter()
+            .filter(|(_, e)| !faces_of(e).is_empty())
+            .map(|(item, _)| *item)
+            .collect();
         for (item, _) in items {
-            if !within.contains(&item) {
+            let of = holders.get(&item).filter(|_| !beside.is_empty());
+            let had = of.is_some_and(|of| {
+                if of.len() > left {
+                    return true;
+                }
+                left -= of.len();
+                of.iter().any(|holder| beside.contains(holder))
+            });
+            if !had {
                 all.entry(item).or_insert((id, context));
             }
         }
