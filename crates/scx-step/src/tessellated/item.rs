@@ -133,26 +133,45 @@ fn shape_representation(e: &Instance) -> Option<(&[Param], Option<u64>)> {
     Some((p.get(1)?.as_list()?, p.get(2).and_then(Param::as_ref_id)))
 }
 
-/// The file's representations of shapes in id order, each with its context and the tessellated
-/// items it lists.
-fn representations(
-    ex: &Exchange,
-) -> impl Iterator<Item = (u64, Option<u64>, Vec<(u64, &Instance)>)> {
-    ex.instances().filter_map(|(id, e)| {
+/// The items of `e`, a solid, shell, wire or set; nothing of any other item.
+fn items_of(e: &Instance) -> &[Param] {
+    match Form::of(e).children(e) {
+        Some(Ok(items)) => items,
+        _ => &[],
+    }
+}
+
+/// A representation of a shape.
+struct Representation<'a> {
+    id: u64,
+    context: Option<u64>,
+    /// The tessellated items it lists.
+    items: Vec<(u64, &'a Instance)>,
+}
+
+/// The file's representations of shapes, in id order.
+fn representations(ex: &Exchange) -> Vec<Representation<'_>> {
+    let all = ex.in_id_order();
+    let read = |(id, e)| {
         let (listed, context) = shape_representation(e)?;
         let ids = listed.iter().filter_map(Param::as_ref_id);
         let items = ids.filter_map(|item| Some((item, ex.get(item).filter(|e| is_item(e))?)));
-        Some((id, context, items.collect()))
-    })
+        Some(Representation {
+            id,
+            context,
+            items: items.collect(),
+        })
+    };
+    all.iter().filter_map(read).collect()
 }
 
 /// Every tessellated item the file's representations of shapes list: item -> the first
 /// representation (by id) that lists it, and its context.
 pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
     let mut all = BTreeMap::new();
-    for (id, context, items) in representations(ex) {
-        for (item, _) in items {
-            all.entry(item).or_insert((id, context));
+    for r in representations(ex) {
+        for (item, _) in r.items {
+            all.entry(item).or_insert((r.id, r.context));
         }
     }
     all
@@ -162,26 +181,45 @@ pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
 /// the drawn annotations, and those that a solid, shell, wire or set beside them has already.
 /// One that another representation lists alone is a mesh of its own, in each that lists it.
 pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> Vec<ListedMesh> {
-    let mut all = BTreeMap::new();
-    // One item can be in many representations, so looking into it for each has a limit.
-    let mut left = MAX_ITEMS;
-    for (id, context, items) in representations(ex) {
-        let mut within = BTreeSet::new();
-        if items.len() > 1 {
-            for (_, e) in &items {
-                let Some(Ok(children)) = Form::of(e).children(e) else {
-                    continue;
-                };
-                if children.len() > left {
-                    break;
+    let representations = representations(ex);
+    let items: BTreeMap<u64, &Instance> = representations
+        .iter()
+        .flat_map(|r| r.items.iter().copied())
+        .collect();
+    // The solids, shells, wires and sets that have a listed item, each looked into once.
+    let mut holders: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (&holder, e) in &items {
+        for item in items_of(e).iter().filter_map(Param::as_ref_id) {
+            if item != holder && items.contains_key(&item) {
+                let of = holders.entry(item).or_default();
+                if of.last() != Some(&holder) {
+                    of.push(holder);
                 }
-                left -= children.len();
-                within.extend(children.iter().filter_map(Param::as_ref_id));
             }
         }
-        for (item, _) in items {
-            if !within.contains(&item) {
-                all.entry(item).or_insert((id, context));
+    }
+    let mut all = BTreeMap::new();
+    // Many of them can have one item and many representations list it, so looking for the ones
+    // beside it has a limit. Past it, an item that one has counts as had by any beside it.
+    let mut left = MAX_ITEMS;
+    for r in representations {
+        let beside: BTreeSet<u64> = r
+            .items
+            .iter()
+            .filter(|(_, e)| !items_of(e).is_empty())
+            .map(|(item, _)| *item)
+            .collect();
+        for (item, _) in r.items {
+            let of = holders.get(&item).filter(|_| !beside.is_empty());
+            let had = of.is_some_and(|of| {
+                if of.len() > left {
+                    return true;
+                }
+                left -= of.len();
+                of.iter().any(|holder| beside.contains(holder))
+            });
+            if !had {
+                all.entry(item).or_insert((r.id, r.context));
             }
         }
     }
