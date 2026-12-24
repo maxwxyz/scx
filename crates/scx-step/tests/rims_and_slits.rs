@@ -24,7 +24,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin};
 use scx_p21::{Exchange, parse};
-use scx_step::{Built, ReadOptions, import};
+use scx_step::{Built, Note, ReadOptions, import};
 
 type V = [f64; 3];
 
@@ -478,6 +478,91 @@ fn an_ellipsoid_bounded_by_a_point_at_its_pole_is_whole() {
         assert!(off.is_err(), "{off:?}");
     }
     hold(cases);
+}
+
+/// A `RECTANGULAR_TRIMMED_SURFACE` whose senses differ has its basis's normal turned round (ISO
+/// 10303-42), and so has an offset or a replica of it: the offset lies on the other side of the
+/// basis, and a face that agrees with its surface faces the other way (the pin's
+/// `issue_33643_rectangular_trimmed_surface_honours_senses`). A wall of radius 3 written on each
+/// such surface, for all four pairs of senses, is the cylinder's, with no face turned over.
+#[test]
+fn an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal() {
+    type Carrier = fn(&mut W, u64) -> u64;
+    let offset: Carrier = |w, trimmed| w.add(format!("OFFSET_SURFACE('',#{trimmed},1.,.F.)"));
+    let replica: Carrier = |w, trimmed| {
+        let o = w.xyz("CARTESIAN_POINT", [0.0, 0.0, 1.0]);
+        let op = w.add(format!(
+            "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#{o},1.,$)"
+        ));
+        w.add(format!("SURFACE_REPLICA('',#{trimmed},#{op})"))
+    };
+    let mut missed = Vec::new();
+    for (what, over, distance) in [
+        ("a trimmed surface", (|_, trimmed| trimmed) as Carrier, 0.0),
+        ("its offset", offset, 1.0),
+        ("its replica", replica, 0.0),
+        (
+            "a replica of its offset",
+            |w, s| replica(w, offset(w, s)),
+            1.0,
+        ),
+        (
+            "a trim of its offset",
+            |w, s| trim(w, offset(w, s), [false, true]),
+            1.0,
+        ),
+    ] {
+        for swept in [false, true] {
+            for senses in [[true, true], [false, true], [true, false], [false, false]] {
+                let trimmed_out = senses[0] == senses[1];
+                let radius = if trimmed_out {
+                    3.0 - distance
+                } else {
+                    3.0 + distance
+                };
+                let wall = |w: &mut W| {
+                    let basis = if swept {
+                        // A circle about z swept along it: its normal points out.
+                        let circle = w.circle(neg(Z), Z, X, radius);
+                        let d = w.xyz("DIRECTION", Z);
+                        let along = w.add(format!("VECTOR('',#{d},1.)"));
+                        w.add(format!(
+                            "SURFACE_OF_LINEAR_EXTRUSION('',#{circle},#{along})"
+                        ))
+                    } else {
+                        w.surface(
+                            "CYLINDRICAL_SURFACE",
+                            (neg(Z), Z, X),
+                            &format!(",{radius:?}"),
+                        )
+                    };
+                    let trimmed = trim(w, basis, senses);
+                    over(w, trimmed)
+                };
+                let out = trimmed_out != what.starts_with("a trim of");
+                let ex = walled(wall, out, [3.0, 3.0], [0.0, 2.0], [true, false]);
+                let turned = imported(&ex).is_ok_and(|b| {
+                    let turned = |n: &Note| matches!(n, Note::TurnedFace { .. });
+                    b.notes.iter().any(turned)
+                });
+                match solid(&ex) {
+                    Ok((3, v)) if (v - 18.0 * PI).abs() < 1e-6 && !turned => {}
+                    got => missed.push(format!(
+                        "{what}, swept {swept}, senses {senses:?}: {got:?}, turned {turned}"
+                    )),
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+/// `basis` trimmed to a whole turn and 4 mm of its height, run the way of `senses`.
+fn trim(w: &mut W, basis: u64, senses: [bool; 2]) -> u64 {
+    let [u, v] = senses.map(flag);
+    w.add(format!(
+        "RECTANGULAR_TRIMMED_SURFACE('',#{basis},0.,{TAU:?},0.,4.,{u},{v})"
+    ))
 }
 
 /// A closed polygon of the vertices `ring`, as uses of the lines in `edges`.
