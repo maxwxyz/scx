@@ -8,10 +8,10 @@
 //! (RP 4.1): dimension modifiers §5.3, zones §6.9.2, tolerance modifiers §6.9.3, datum reference
 //! modifiers §6.9.7.
 
-use scx_p21::exchange::{Instance, Param};
+use std::collections::BTreeMap;
 
 use scx_p21::Exchange;
-use std::collections::BTreeMap;
+use scx_p21::exchange::{Instance, Param};
 
 use super::tolerance::{held_modifiers, projection_params};
 use super::{
