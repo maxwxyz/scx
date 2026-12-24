@@ -104,7 +104,7 @@ pub struct PartFile {
     pub part: usize,
     /// The file's name.
     pub name: String,
-    /// The file: the part alone, in its own frame, as [`write`] writes it. The part is index 0
+    /// The file: the part alone, in its own frame, as [`write()`] writes it. The part is index 0
     /// of its lists.
     pub written: Written,
 }
@@ -126,7 +126,7 @@ pub struct Files {
 ///
 /// # Errors
 ///
-/// As [`write`], a body's or a PMI record's fault naming the part in `parts`; and
+/// As [`write()`], a body's or a PMI record's fault naming the part in `parts`; and
 /// [`WriteError::FileName`]. Nothing is given unless every file writes.
 pub fn write_files(
     parts: &[Part<'_>],

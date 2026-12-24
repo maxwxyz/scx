@@ -13,6 +13,7 @@
 )]
 
 use std::f64::consts::PI;
+use std::sync::LazyLock;
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -424,13 +425,13 @@ fn sample() -> ProductTree {
     import_text(&w.into_parts().0.text).read.products
 }
 
-thread_local!(static SAMPLE: ProductTree = sample());
+static SAMPLE: LazyLock<ProductTree> = LazyLock::new(sample);
 
 fn part(name: &str, files: &[&str]) -> scx_step::Part {
     scx_step::Part {
         name: name.into(),
         external_files: files.iter().map(|f| external(f, true)).collect(),
-        ..SAMPLE.with(|t| t.parts[1].clone())
+        ..SAMPLE.parts[1].clone()
     }
 }
 
@@ -451,7 +452,7 @@ fn used(part: usize, parent: Option<usize>, x: f64) -> Instance {
         part,
         parent,
         world: World::Placed(at([x, 0.0, 0.0]).to_affine()),
-        ..SAMPLE.with(|t| t.instances[usize::from(parent.is_some())].clone())
+        ..SAMPLE.instances[usize::from(parent.is_some())].clone()
     }
 }
 
@@ -459,7 +460,7 @@ fn body(instance: usize) -> PlacedBody {
     PlacedBody {
         instance,
         world: World::Placed(Affine::IDENTITY),
-        ..SAMPLE.with(|t| t.placed[0].clone())
+        ..SAMPLE.placed[0].clone()
     }
 }
 
