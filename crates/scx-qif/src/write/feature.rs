@@ -82,7 +82,10 @@ pub(super) enum Form {
     },
     Point(V3),
     OtherSurface,
-    OtherCurve,
+    /// With the normal of its plane, where it is an arc of a circle or ellipse.
+    OtherCurve {
+        normal: Option<V3>,
+    },
 }
 
 /// What the round surfaces share: where, how big, on which side the material is, and how far
@@ -294,7 +297,10 @@ impl<'m> Features<'m> {
                         normal: frame.z,
                         diameter: 2.0 * radius,
                     },
-                    _ => Form::OtherCurve,
+                    Curve::Arc { frame, .. } | Curve::Ellipse { frame, .. } => Form::OtherCurve {
+                        normal: Some(frame.z),
+                    },
+                    Curve::Nurbs { .. } => Form::OtherCurve { normal: None },
                 })
             }
             Item::Vertex(_) => {
@@ -313,20 +319,18 @@ impl<'m> Features<'m> {
     /// The feature of `items` taken together.
     pub fn one(&mut self, ids: &mut Ids, items: &[On]) -> Result<u32, Fault> {
         let each = self.each(ids, items)?;
-        match each.as_slice() {
-            [one] => Ok(*one),
-            _ => {
-                let key = key(items);
-                if let Some(id) = self.known.get(&key) {
-                    return Ok(*id);
-                }
-                let definition = El::new("GroupFeatureDefinition");
-                let group = El::ids("FeatureNominalIds", &each);
-                self.state(ids, key, definition, "GroupFeatureNominal", |n| {
-                    n.maybe(group)
-                })
-            }
+        if let [one] = each.as_slice() {
+            return Ok(*one);
         }
+        let key = key(items);
+        if let Some(id) = self.known.get(&key) {
+            return Ok(*id);
+        }
+        let definition = El::new("GroupFeatureDefinition");
+        let group = El::ids("FeatureNominalIds", &each);
+        self.state(ids, key, definition, "GroupFeatureNominal", |n| {
+            n.maybe(group)
+        })
     }
 
     /// The features of `items`, in the order of their first items: one for each item, or for
@@ -623,8 +627,24 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
         ),
         Form::Point(p) => ("Point", Vec::new(), vec![point("Location", *p)]),
         Form::OtherSurface => ("OtherSurface", Vec::new(), Vec::new()),
-        Form::OtherCurve => ("OtherCurve", Vec::new(), Vec::new()),
+        Form::OtherCurve { .. } => ("OtherCurve", Vec::new(), Vec::new()),
     }
+}
+
+/// The normal of the one plane the curves `forms` say they lie in or along: that of a circle or
+/// arc among them, which every other one is square to or shares. `None` where they say none.
+pub(super) fn plane_of(forms: &[Form]) -> Option<V3> {
+    let normal = |f: &Form| match f {
+        Form::Circle { normal, .. } => Some(*normal),
+        Form::OtherCurve { normal } => *normal,
+        _ => None,
+    };
+    let n = forms.iter().find_map(normal)?;
+    let fits = |f: &Form| match f {
+        Form::Line { ends: [a, b] } => dot(minus(*b, *a), n).abs() < SAME,
+        f => normal(f).is_some_and(|m| dot(m, n).abs() > 1.0 - SAME * SAME),
+    };
+    forms.iter().all(fits).then_some(n)
 }
 
 /// Whether a distance between `a` and `b` runs along one direction, and which: a plane's
@@ -645,5 +665,62 @@ pub(super) fn direction(a: &Form, b: &Form) -> Option<V3> {
             (l > SAME).then(|| square.map(|x| x / l))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+
+    fn wall(at: V3, up: f64, length: f64, turn: Option<[f64; 2]>) -> Form {
+        Form::Cylinder {
+            round: Round {
+                at,
+                axis: [0.0, 0.0, up],
+                from: [1.0, 0.0, 0.0],
+                diameter: 6.0,
+                side: "INTERNAL",
+                turn,
+            },
+            length,
+        }
+    }
+
+    /// Two half walls are the whole one, whichever way their axes run; one half and a quarter
+    /// leave a gap and stay apart.
+    #[test]
+    fn halves_are_one_wall_and_pieces_with_a_gap_are_not() {
+        let a = wall([1.0, 2.0, 0.0], 1.0, 10.0, Some([0.0, PI]));
+        let b = wall([1.0, 2.0, 12.0], -1.0, 10.0, Some([0.0, PI]));
+        assert!(a.joins(&b) && b.joins(&a));
+        let Some(Form::Cylinder { round, length }) = Form::joined(&[a, b]) else {
+            panic!("not joined")
+        };
+        assert_eq!(round.turn, None);
+        assert_eq!((round.at, length), ([1.0, 2.0, 0.0], 12.0));
+        // The first piece need not be the one the wall starts with.
+        let below = wall([1.0, 2.0, -5.0], 1.0, 4.0, Some([0.0, PI]));
+        let Some(Form::Cylinder { round, length }) = Form::joined(&[a, below]) else {
+            panic!("not joined")
+        };
+        assert_eq!((round.at, length), ([1.0, 2.0, -5.0], 15.0));
+        let quarter = wall([1.0, 2.0, 0.0], 1.0, 10.0, Some([PI, 1.5 * PI]));
+        assert_eq!(Form::joined(&[a, quarter]), None);
+    }
+
+    #[test]
+    fn walls_beside_each_other_or_of_other_sides_do_not_join() {
+        let a = wall([1.0, 2.0, 0.0], 1.0, 10.0, None);
+        assert!(!a.joins(&wall([1.0, 2.5, 0.0], 1.0, 10.0, None)));
+        let Form::Cylinder { mut round, length } = a else {
+            panic!("not a cylinder")
+        };
+        round.side = "EXTERNAL";
+        assert!(!a.joins(&Form::Cylinder { round, length }));
+        round.side = "INTERNAL";
+        round.diameter = 6.1;
+        assert!(!a.joins(&Form::Cylinder { round, length }));
     }
 }

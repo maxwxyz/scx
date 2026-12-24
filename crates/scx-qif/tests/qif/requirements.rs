@@ -6,6 +6,7 @@ use std::f64::consts::FRAC_PI_2;
 
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_pmi_model::datum::{Compartment, Datum, DatumRef, Material};
 use scx_pmi_model::dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
 use scx_pmi_model::part::{Pmi, Record};
@@ -256,37 +257,36 @@ fn a_radius_of_a_rounded_edge_is_on_a_segment_with_its_sweep() {
     // The axis stands at (5, 5): the ends touch x = 0 and y = 0.
     let mut ends: Vec<V> = turn
         .iter()
-        .map(|t| [0, 1, 2].map(|i| 5.0 * (t.cos() * x[i] + t.sin() * y[i])))
+        .map(|t| [0, 1, 2].map(|i| 5.0 * (fmath::cos(*t) * x[i] + fmath::sin(*t) * y[i])))
         .collect();
     ends.sort_by(|a, b| a[0].total_cmp(&b[0]));
     assert!(near(&ends[0], &[-5.0, 0.0, 0.0]), "{ends:?}");
     assert!(near(&ends[1], &[0.0, -5.0, 0.0]), "{ends:?}");
 }
 
-/// The two halves of one hole are one feature, all the way round; two holes are two.
+/// A hole whose wall a groove cuts in two is one feature over its whole depth; two holes are two.
 #[test]
-fn halves_of_a_hole_are_one_feature_and_a_pattern_has_one_each() {
+fn a_grooved_hole_is_one_feature_and_a_pattern_has_one_each() {
     let up = |x: f64| frame([x, 10.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let mut body = bodies::block([0.0; 3], [60.0, 20.0, 10.0]);
     for x in [15.0, 45.0] {
         body = bodies::cut(&body, &bodies::cylinder(&up(x), 3.0, 12.0));
     }
-    // A slot across the first hole cuts its wall into two faces above and one below.
-    body = bodies::cut(
-        &body,
-        &bodies::block([15.0 - 0.5, -1.0, 5.0], [1.0, 22.0, 6.0]),
-    );
+    let groove = frame([15.0, 10.0, 6.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    body = bodies::cut(&body, &bodies::cylinder(&groove, 5.0, 2.0));
     let holes = |x: f64| -> Vec<On> {
         body.faces()
             .filter(|f| match f.surface() {
-                Surface::Cylinder(c) => (c.frame().origin().x - x).abs() < 1e-9,
+                Surface::Cylinder(c) => {
+                    (c.frame().origin().x - x).abs() < 1e-9 && c.radius().mm() == 3.0
+                }
                 _ => false,
             })
             .map(|f| face(f.id()))
             .collect()
     };
     let (split, whole) = (holes(15.0), holes(45.0));
-    assert_eq!(whole.len(), 1);
+    assert_eq!((split.len(), whole.len()), (2, 1));
     let pmi = Pmi {
         dimensions: vec![dimension(
             Measured::Pattern {
@@ -306,14 +306,18 @@ fn halves_of_a_hole_are_one_feature_and_a_pattern_has_one_each() {
     let (d, whole) = feature(&root, on[1]);
     assert_eq!(whole.name, "CylinderFeatureNominal");
     assert!(near(&d.at("Length").numbers(), &[10.0]));
-    let (_, split_n) = feature(&root, on[0]);
-    let entities = split_n.find("EntityInternalIds").map(Node::ids);
-    if split_n.name == "CylinderFeatureNominal" {
-        assert_eq!(entities.unwrap().len(), split.len());
-        assert!(split_n.find("Sweep").is_none());
-    } else {
-        panic!("{}", split_n.name);
-    }
+    let (d, split) = feature(&root, on[0]);
+    assert_eq!(split.name, "CylinderFeatureNominal");
+    assert_eq!(split.at("EntityInternalIds").ids().len(), 2);
+    assert!(split.find("Sweep").is_none());
+    assert!(near(&d.at("Length").numbers(), &[10.0]));
+    let (o, z) = (
+        split.at("Axis/AxisPoint").point(),
+        split.at("Axis/Direction").point(),
+    );
+    let mut ends = [o[2], o[2] + 10.0 * z[2]];
+    ends.sort_by(f64::total_cmp);
+    assert!(near(&ends, &[0.0, 10.0]), "{ends:?}");
 }
 
 /// A distance between two planes is along their normal; between a hole's axis and a plane too;
@@ -527,7 +531,13 @@ fn every_kind_of_tolerance_has_its_characteristic() {
     let tolerances = kinds
         .iter()
         .map(|(k, _)| {
-            let mut t = tolerance(*k, vec![p.hole], 0.1);
+            let rim = bodies::edge_at(&p.body, [24.0, 15.0, 10.0]);
+            let on = if *k == K::LineProfile {
+                edge(rim)
+            } else {
+                p.hole
+            };
+            let mut t = tolerance(*k, vec![on], 0.1);
             if !k.takes_no_datums() {
                 t.datums = vec![plain("A")];
             }
@@ -552,6 +562,12 @@ fn every_kind_of_tolerance_has_its_characteristic() {
             kind.takes_no_datums()
         );
     }
+    // The line profile is on the hole's rim, in the plane of the rim.
+    let (_, n) = characteristic(&root, 4);
+    assert_eq!(n.at("Vector").point().map(f64::abs), [0.0, 0.0, 1.0]);
+    let (_, n) = feature(&root, n.at("FeatureNominalIds").ids()[0]);
+    assert_eq!(n.name, "CircleFeatureNominal");
+    assert_eq!(n.at("Location").point(), [20.0, 15.0, 10.0]);
     assert_eq!(root.named("StandardsOrganizationEnum")[0].text, "ISO");
     assert_eq!(
         root.at("StandardsDefinitions/Standard/Designator").text,
@@ -803,6 +819,7 @@ fn what_qif_cannot_say_is_named_and_not_written() {
         vec![p.hole],
         0.05,
     )];
+    let section = tolerance(ToleranceKind::LineProfile, vec![p.hole], 0.1);
     let top_edge = bodies::edge_at(&p.body, [40.0, 15.0, 10.0]);
     let foot = bodies::edge_at(&p.body, [40.0, 15.0, 0.0]);
     let pmi = Pmi {
@@ -812,7 +829,7 @@ fn what_qif_cannot_say_is_named_and_not_written() {
             fit,
             distance,
         ],
-        tolerances: vec![round, flat, form, mixed],
+        tolerances: vec![round, flat, form, mixed, section],
         targets: vec![Target {
             datum: "A".to_owned(),
             id: "1".to_owned(),
@@ -835,6 +852,7 @@ fn what_qif_cannot_say_is_named_and_not_written() {
             (Record::Tolerance(1), Omission::Zone),
             (Record::Tolerance(2), Omission::Datums),
             (Record::Tolerance(3), Omission::Composite),
+            (Record::Tolerance(4), Omission::SectionPlane),
         ]
     );
     assert_eq!(w.requirements.len(), 1);
@@ -965,7 +983,7 @@ fn round_faces_have_their_measures() {
             "Cone" => {
                 // Radius 1 at the narrow end, 3 at the wide one, 4 apart.
                 assert!(near(&[number("Diameter")], &[2.0]));
-                assert!(near(&[number("HalfAngle")], &[0.5f64.atan()]));
+                assert!(near(&[number("HalfAngle")], &[fmath::atan(0.5)]));
                 assert!(near(&[number("LargeEndDistance")], &[4.0]));
                 assert_eq!(number("SmallEndDistance"), 0.0);
                 assert!(n.find("Sweep").is_none());

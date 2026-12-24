@@ -11,6 +11,7 @@
 //! - **Deviations** are the upper and lower tolerance (`DefinedAsLimit` false), not limits.
 //! - **A distance** is one-dimensional, along the normal of a plane at one of its ends or square
 //!   to two parallel axes, and three-dimensional otherwise.
+//! - **A line profile** needs the normal of its plane, which only a circle or arc says.
 //! - **A composite tolerance** of up to four frames of one kind on the same items is one
 //!   characteristic with composite segments (position, profiles; symmetry up to three).
 //! - **Datums** in a frame have no material modifier `NONE`, or `MAXIMUM` or `LEAST`; several of
@@ -35,7 +36,7 @@ use scx_step::pmi::{Item, On};
 
 use super::document::{PERSISTENT_ID, decimal, vector};
 use super::element::El;
-use super::feature::{Fault, Features, Form, direction};
+use super::feature::{Fault, Features, Form, direction, plane_of};
 use super::geometry::{V3, along, point};
 use super::model::{Ids, Model};
 use super::{Mark, Omission, Requirements};
@@ -293,13 +294,12 @@ impl Work<'_, '_> {
             return Err(RequirementCause::UnknownDatum.into());
         }
         let known = self.frames.iter().find(|(f, _)| f == datums).map(|f| f.1);
-        let id = match known {
-            Some(id) => id,
-            None => {
-                let id = self.ids.next()?;
-                self.frames.push((datums.to_vec(), id));
-                id
-            }
+        let id = if let Some(id) = known {
+            id
+        } else {
+            let id = self.ids.next()?;
+            self.frames.push((datums.to_vec(), id));
+            id
         };
         Ok(Some(El::number("DatumReferenceFrameId", id)))
     }
@@ -453,6 +453,19 @@ impl Work<'_, '_> {
                 return Ok(Err(why));
             }
         }
+        let mut nominal = Vec::new();
+        if t.kind == K::LineProfile {
+            let forms = t
+                .items
+                .iter()
+                .map(|on| self.features.form(*on))
+                .collect::<Made<Vec<Form>>>()?;
+            // The schema asks for the normal of the plane the profile is taken in.
+            let Some(n) = plane_of(&forms) else {
+                return Ok(Err(Omission::SectionPlane));
+            };
+            nominal.push(El::leaf("Vector", vector(n)));
+        }
         // Nothing is stated for a record before it is known to be written.
         let features = self.features.each(self.ids, &t.items)?;
         let condition = El::leaf("MaterialCondition", material(t.material));
@@ -513,7 +526,7 @@ impl Work<'_, '_> {
             definition,
             features: El::ids("FeatureNominalIds", &features),
             name: token(&t.name),
-            nominal: Vec::new(),
+            nominal,
         }))
     }
 
@@ -847,7 +860,10 @@ fn standard_el(s: Option<Standard>, id: u32) -> El {
         "ISO"
     };
     e.child(El::new("Organization").child(El::leaf("StandardsOrganizationEnum", organization)))
-        .child(El::leaf("Designator", s.edition().unwrap_or(s.product())))
+        .child(El::leaf(
+            "Designator",
+            s.edition().unwrap_or_else(|| s.product()),
+        ))
 }
 
 fn line(ends: [V3; 2]) -> El {

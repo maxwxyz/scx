@@ -183,6 +183,9 @@ pub enum Omission {
     Zone,
     /// Datums on a form tolerance.
     Datums,
+    /// A line profile that is not on circles or arcs in one plane: QIF asks for the plane the
+    /// profile is taken in, and the record does not say it.
+    SectionPlane,
     /// Frames under a frame that are not QIF's composite segments: of another kind, on other
     /// items, more than one below a frame, or too many.
     Composite,

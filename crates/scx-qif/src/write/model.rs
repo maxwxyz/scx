@@ -343,8 +343,7 @@ impl<'m, 's> Item<'m, 's> {
         let sweep = face
             .uv_extent()
             .or_else(|| face.uv_box())
-            .map(|uv| geometry::sweep(face.surface(), &shape, uv))
-            .unwrap_or_default();
+            .map_or_default(|uv| geometry::sweep(face.surface(), &shape, uv));
         let surface = self.ids.next()?;
         self.m.surfaces.push((surface, shape));
         let mut written = Vec::with_capacity(loops.len());
