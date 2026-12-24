@@ -2,7 +2,7 @@ scx-step: the number of triangles, area, centre and box of a part's meshes are c
 
 Part of #428 (point 6).
 
-Base: `claude/step-validation-items` (`1dd76877`, merged in), the third of the stack. It also needs the meshes of #419: `claude/step-tessellated-write` (`f0af4b14`, merged in). Head: `claude/step-validation-meshes`, `02e8a7fd`.
+Base: `claude/step-validation-items` (`11314ada`, merged in), the third of the stack. It also needs the meshes of #419: `claude/step-tessellated-write` (`4af86784`, merged in). Head: `claude/step-validation-meshes`, `dcc934cc`.
 
 ## What changes and why
 
@@ -29,13 +29,6 @@ The new code is in two modules of its own, `src/validation/meshes.rs` and `src/w
 
 ## Checks
 
-On `02e8a7fd`:
-
-- `cargo xtask lint`, `cargo metadata --locked` and the whole tests of `scx-step` with the NIST files: still to run.
-
-On `1689c4fe`, before the last merge of `claude/step-tessellated-write`:
-
-- `cargo clippy -p scx-step --all-targets -- -D warnings`: passed.
-- `validation_meshes` 15, `validation_items` 16, `validation_assembly` 16, `validation_outcomes` 19, `validation` 9 passed, 0 failed (without the NIST files).
+On `dcc934cc`: RUNNING
 
 On `6c132843`: `validation_meshes` with the NIST files, 15 passed. The ten values FTC 08 states of its meshes match: 3388 facets and 191437.91216 mm² of the solid, 2 facets and 3406.445 mm² of the shell, the centres, and the part's box.

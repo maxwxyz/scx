@@ -30,7 +30,7 @@ The walk of the properties is now bounded (four steps for each entity of the fil
 
 ## Decisions
 
-- A value in a unit whose size the file does not state is never compared. `compare` says `NotChecked` and names the unit, or the context for a centre; `read` gives no figure. #437 and `claude/step-unknown-si-prefix` make the units of the geometry follow the same rule. The area and the curve length a PMI element states (`pmi::elements`) are validation values too and go by the rule: in such a unit they are no figures. On `main` they were read as if the unit were a millimetre.
+- A value in a unit whose size the file does not state is never compared. `compare` says `NotChecked` and names the unit, or the context for a centre; `read` gives no figure. #437 and `claude/step-unknown-si-prefix` make the units of the geometry follow the same rule. The area and the curve length a PMI element states (`pmi::elements`) are validation values too and go by the rule: in such a unit they are no figures. On `main` such a unit counted as 1 mm, and an unknown prefix as none.
 - Values of names scx does not compare are answered once for each name and property, a cloud of sampling points once.
 - A wetted area stands for the surface area when it is decided what a file does not state (figure 21 of the practice).
 - `Measured::shells` now says what it always had to be: the shells of the body's solid regions. `Brep::shells` also counts the outside region's, and a caller that passes those gets no wetted area compared. The adapter in `tests/sc_b18_step.rs` counted that way and is corrected; SolidCraft's own should be looked at.

@@ -2,9 +2,9 @@ scx-step: an assembly's children and notional centroid, and a placed part's cent
 
 Part of #428 (points 2 and 3).
 
-Base: `claude/step-validation-outcomes` (`8315835c`, merged in), whose pull request comes first. Head: `claude/step-validation-assembly`.
+Base: `claude/step-validation-outcomes` (`d9ad128d`, merged in), whose pull request comes first. Head: `claude/step-validation-assembly`.
 
-final: `1e9630205e424e5c54f587d9f33d0da8f639de5c`
+not final yet: the whole tests are running on `18d82809717fed25290e55385c2b1a9a62aba104`
 
 ## What changes and why
 
@@ -39,7 +39,7 @@ The writer gave the area of a part's sheets as `surface area measure`, which is 
 
 ## Checks
 
-On `1e963020`:
+On `18d82809` (RUNNING):
 
 - `cargo xtask lint` and `cargo metadata --locked`: passed.
 - The whole tests of `scx-step` with the 33 NIST PMI files: 871 passed, 0 failed, 11 ignored, in 44 test programs. The crate has no doc tests that run.
