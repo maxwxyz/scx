@@ -131,3 +131,46 @@ fn the_figures_the_nist_files_state_of_their_views_are_what_is_read() {
     let doubled: Vec<_> = doubled.iter().map(|d| (&d.0[..6], *d.1)).collect();
     assert_eq!(doubled, [("ftc_07", 16), ("stc_06", 12)]);
 }
+
+/// `MBD_B` of `ftc_11`, the one view of the files with a section (#426), and the sums over the 17
+/// AP242 files. The issue has 131 views: the `CAMERA_MODEL_D3`s. This view's camera is a
+/// `CAMERA_MODEL_D3_MULTI_CLIPPING` and makes 132. The five AP203 files have 8.
+#[test]
+fn the_one_section_view_and_the_number_of_views() {
+    let (mut plain, mut cut, mut old) = (0, 0, 0);
+    for (name, ex) in files() {
+        let (_, v) = views(&ex);
+        if name.ends_with("ap203") {
+            old += v.views.len();
+            continue;
+        }
+        for x in &v.views {
+            match ex.get(x.camera).unwrap().name() {
+                "CAMERA_MODEL_D3" => plain += 1,
+                "CAMERA_MODEL_D3_MULTI_CLIPPING" => cut += 1,
+                other => panic!("{name} {other}"),
+            }
+        }
+        if name != "ftc_11_asme1_ap242-e2" {
+            continue;
+        }
+        let x = v.views.iter().find(|v| v.name == "MBD_B").unwrap();
+        let c = &x.at;
+        assert_eq!(c.projection, Projection::Parallel);
+        let eye = Point3::new(132.4766, 3.7756, -5.8157);
+        assert!(c.at.origin().distance(eye) < 1e-4, "{:?}", c.at.origin());
+        assert!((c.looks() + Vec3::X).length() < 1e-12);
+        for size in c.window.size {
+            assert!((size - 66.0603).abs() < 5e-5, "{size}");
+        }
+        let Some(Section::Plane(at)) = &x.section else {
+            panic!("{:?}", x.section)
+        };
+        assert_eq!(at.z().as_vec().to_array(), [1.0, 0.0, 0.0]);
+        assert_eq!(at.origin().x, 0.0);
+        // The side with x > 0 stays.
+        assert!(x.keeps(Point3::new(1.0, 0.0, 0.0)) && !x.keeps(Point3::new(-1.0, 0.0, 0.0)));
+    }
+    let got = [plain, cut, old];
+    assert!(got == [131, 1, 8] || got == [0; 3], "{got:?}");
+}
