@@ -21,3 +21,7 @@ The review has eleven findings, not nine: nine on the code, which are six differ
 One zone shared by 4000 tolerances with 4000 `NON_UNIFORM_ZONE_DEFINITION`s, `pmi::read` alone, in the test build: 873 ms before, 10 ms after. Affected planes of one feature 187 to 4 ms, modifiers of one datum reference 116 to 4 ms, a compound of a value 1.7 s to 15 ms. A zone form name of 400,000 blanks on 4000 zones went from 8.3 s to 16 ms; it was trimmed for each record.
 
 Not changed: reading the records themselves goes through a shared datum system or value for each tolerance or dimension, as `main` does. 4000 tolerances on one system of 4000 compartments take 3.6 s (7.0 s before the fix), 4000 dimensions on one value of 4000 items 1.6 s (5.1 s before).
+
+## Checks at `6391844b`
+
+`cargo test -p scx-step -j 4 --no-fail-fast`: 853 passed, 0 failed, 11 ignored (all ignored before the PR). Clippy for the workspace, format and `xtask lint-static` passed. Tests of other crates were not run.
