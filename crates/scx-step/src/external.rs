@@ -354,7 +354,12 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
         .flatten()
         .copied()
         .collect();
-    let files_of: BTreeMap<u64, &[Param]> = records.listed.iter().copied().collect();
+    // Only what names an entity, once: a list may be gone through for each reference to it.
+    let files_of: BTreeMap<u64, Vec<u64>> = records
+        .listed
+        .iter()
+        .map(|(e, docs)| (*e, docs.iter().filter_map(Param::as_ref_id).collect()))
+        .collect();
     let mut fill = Fill {
         ex,
         records: &records,
@@ -422,7 +427,7 @@ impl Fill<'_> {
         d: u64,
         at: usize,
         below: &BTreeMap<u64, Vec<u64>>,
-        files_of: &BTreeMap<u64, &[Param]>,
+        files_of: &BTreeMap<u64, Vec<u64>>,
         parts: &mut [Part],
     ) {
         self.file(d, at, parts);
@@ -434,8 +439,7 @@ impl Fill<'_> {
                 if !self.step() {
                     return;
                 }
-                let files = files_of.get(definition).copied().unwrap_or(&[]);
-                for f in files.iter().filter_map(Param::as_ref_id) {
+                for &f in files_of.get(definition).into_iter().flatten() {
                     if self.full {
                         return;
                     }

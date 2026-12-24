@@ -302,3 +302,23 @@ fn a_long_name_shared_by_many_parts_is_cut_and_says_so() {
     assert!(bytes > 0 && bytes <= scx_step::external::MAX_EXTERNAL_TEXT);
     assert!(left_out(&i));
 }
+
+/// A managed document whose list of files is long and names none is not gone through again for
+/// each reference to it: 30,000 references to 100,000 entries would be 3e9 steps, and seconds.
+#[test]
+fn a_long_list_that_names_no_file_is_read_once() {
+    let unset = "$,".repeat(100_000);
+    let references: String = (0..30_000)
+        .map(|k| format!("#{}=APPLIED_DOCUMENT_REFERENCE(#50,'',(#12));\n", 1_000 + k))
+        .collect();
+    let i = read_data(&format!(
+        "{}{}{}#50=DOCUMENT('','','',#41);\n\
+         #61=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#50,#31);\n\
+         #62=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('d','',#31,#8,({unset}#40));\n\
+         {references}",
+        part(10),
+        part(30),
+        file(40, "part2.stp", ""),
+    ));
+    assert_eq!(files(&i, 12).len(), 1);
+}
