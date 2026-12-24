@@ -1379,3 +1379,66 @@ fn a_units_kind_is_under_the_limit_of_a_text() {
     assert_eq!(short.attributes, []);
     assert_eq!(reasons(&short.left_out), [(105, Reason::TooLong { bytes })]);
 }
+
+/// has a reader of its own do not hide it.
+#[test]
+fn spaces_are_no_name() {
+    let spaces = " ".repeat(129);
+    let padded = format!("semantic text{spaces}");
+    let entities = attribute(100, &spaces, PART, &text("x"))
+        // The property's name where the general one has none.
+        + &attribute(110, "coating", PART, &text("ZnNi"))
+            .replace("PROPERTY('','coating'", &format!("PROPERTY('','{spaces}'"))
+        + &alone(120, &spaces, PART, "x")
+        + &attribute(130, &padded, 13, &text("Deburr"))
+        + &attribute(140, "b", PART, &format!("DESCRIPTIVE_REPRESENTATION_ITEM('{spaces}','x')"));
+    let read = all(&file(MM, &entities));
+    let found: Vec<(u64, &str)> = read
+        .attributes
+        .iter()
+        .map(|a| (a.entity, &*a.name))
+        .collect();
+    assert_eq!(found, [(105, ""), (115, "coating"), (145, "b")]);
+    assert_eq!(reasons(&read.left_out), [(135, Reason::Note)]);
+}
+
+/// How many attributes share a text in the files of [`sharing`]: with a text of a mebibyte that is
+/// looked through for each of them, a file takes half a minute and more.
+const SHARING: usize = 20_000;
+
+/// A file of `entities` and [`SHARING`] attributes on `#target`, all of the one general property
+/// `name` with the one value `item`.
+fn sharing(entities: &str, target: u64, name: &str, item: &str) -> Exchange {
+    let mut all = format!(
+        "{entities}#50=GENERAL_PROPERTY('','{name}',$);\n\
+         #51=PROPERTY_DEFINITION_REPRESENTATION(#50,#52);\n\
+         #52=REPRESENTATION('',(#53),#5);\n#53={item};\n"
+    );
+    all.extend((1000..).step_by(2).take(SHARING).map(|at: u64| {
+        format!(
+            "#{at}=PROPERTY_DEFINITION('','',#{target});\n\
+             #{}=GENERAL_PROPERTY_ASSOCIATION('','',#50,#{at});\n",
+            at + 1
+        )
+    }));
+    file(MM, &all)
+}
+
+/// [`all`], which takes no longer than a file of this size may.
+fn in_time(ex: &Exchange) -> Read {
+    let start = std::time::Instant::now();
+    let read = all(ex);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    read
+}
+
+/// A name of a mebibyte of spaces that many attributes share is looked through once.
+#[test]
+fn a_shared_name_of_spaces_is_looked_through_once() {
+    let ex = sharing("", PART, &" ".repeat(1 << 20), &text("x"));
+    let read = in_time(&ex);
+    assert_eq!(read.attributes.len(), 256);
+    assert!(read.attributes.iter().all(|a| a.name.is_empty()));
+    assert!(read.left_out.iter().all(|l| l.reason == Reason::TooMany));
+}

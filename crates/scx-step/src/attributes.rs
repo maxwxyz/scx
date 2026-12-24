@@ -208,6 +208,7 @@ pub fn read(ex: &Exchange, limits: &Limits) -> Read {
         looks: ex.len(),
         materials: BTreeMap::new(),
         counts: BTreeMap::new(),
+        trimmed: BTreeMap::new(),
         out: Read::default(),
     };
     for (id, e) in all.iter() {
@@ -269,11 +270,6 @@ fn text(p: &[Param], at: usize) -> &str {
     p.get(at).and_then(Param::as_str).unwrap_or("")
 }
 
-/// Whether `s` says nothing. A long text is not looked through: many attributes may share it.
-fn blank(s: &str) -> bool {
-    s.len() <= MAX_KNOWN_NAME && s.trim().is_empty()
-}
-
 /// The attributes (name, description, definition) of property `e`: a `PROPERTY_DEFINITION`, or
 /// its subtype for a part's shape.
 fn property(e: &Instance) -> Option<&[Param]> {
@@ -281,14 +277,14 @@ fn property(e: &Instance) -> Option<&[Param]> {
         .or_else(|| e.record("PRODUCT_DEFINITION_SHAPE"))
 }
 
-/// Where else a property named `name` is read, if it is and whatever it is on: a material is not
-/// ([`Reader::is_material`]).
+/// Where else a property named `name` ([`Reader::trimmed`]) is read, if it is and whatever it is
+/// on: a material is not ([`Reader::is_material`]).
 fn elsewhere(name: &str) -> Option<Reason> {
     // A longer name is none of these: many attributes may share one long name.
     if name.len() > MAX_KNOWN_NAME {
         return None;
     }
-    let name = name.trim().to_ascii_lowercase();
+    let name = name.to_ascii_lowercase();
     if name == "semantic text" {
         Some(Reason::Note)
     } else if name.ends_with("validation property") {
@@ -326,10 +322,22 @@ struct Reader<'a> {
     materials: BTreeMap<u64, bool>,
     /// How many values each property's representations give, from each one on ([`Self::values`]).
     counts: BTreeMap<u64, Vec<usize>>,
+    /// Each name longer than [`MAX_KNOWN_NAME`] that was asked for, by the entity that gives it
+    /// ([`Self::trimmed`]).
+    trimmed: BTreeMap<u64, &'a str>,
     out: Read,
 }
 
 impl<'a> Reader<'a> {
+    /// The name `s` that entity `#of` gives, without the spaces around it (empty: none). A long
+    /// one is looked through once: many attributes may share it.
+    fn trimmed(&mut self, of: u64, s: &'a str) -> &'a str {
+        if s.len() <= MAX_KNOWN_NAME {
+            return s.trim();
+        }
+        self.trimmed.entry(of).or_insert_with(|| s.trim())
+    }
+
     /// The attribute association `#id` states, whose parameters are `p`: (name, description,
     /// general property, property).
     fn association(&mut self, id: u64, p: &'a [Param]) {
@@ -340,11 +348,13 @@ impl<'a> Reader<'a> {
         let of = reference(p, 3);
         let property = of.and_then(|of| Some((of, property(ex.get(of)?)?)));
         let own = property.map(|(of, p)| (of, text(p, 0)));
-        let name = [general, own]
+        // Each with its name, as given and without the spaces around it.
+        let names = [general, own].map(|n| n.map(|(of, s)| (of, s, self.trimmed(of, s))));
+        let name = names
             .into_iter()
             .flatten()
-            .find(|(_, name)| !blank(name))
-            .unwrap_or((id, ""));
+            .find(|(_, _, trimmed)| !trimmed.is_empty())
+            .map_or((id, ""), |(of, name, _)| (of, name));
         let Some((property, p)) = property else {
             let entity = of.unwrap_or(id);
             self.leave(id, name, None, 1, Reason::Dangling { entity });
@@ -361,12 +371,12 @@ impl<'a> Reader<'a> {
             Some(of) => self.targets.on(of),
             None => Err(Reason::NotOnAPart { entity: property }),
         };
-        let place = [general, own]
+        let place = names
             .into_iter()
             .flatten()
-            .find_map(|(_, name)| elsewhere(name));
+            .find_map(|(_, _, trimmed)| elsewhere(trimmed));
         let material = on.as_ref().is_ok_and(|on| self.is_material(property, on));
-        let unnamed_note = blank(name.1) && of.is_some_and(|of| self.targets.is_note(of));
+        let unnamed_note = name.1.is_empty() && of.is_some_and(|of| self.targets.is_note(of));
         let heads = &self.links.heads;
         let values = self.values(&found, 0).max(1);
         let group = self.representations(&found).is_empty()
@@ -411,13 +421,14 @@ impl<'a> Reader<'a> {
         else {
             return;
         };
-        if blank(name) {
+        let trimmed = self.trimmed(id, name);
+        if trimmed.is_empty() {
             return;
         }
         let Some(Ok(on @ On::Part(part))) = reference(p, 2).map(|of| self.targets.on(of)) else {
             return;
         };
-        if elsewhere(name).is_some() || self.is_material(id, &on) {
+        if elsewhere(trimmed).is_some() || self.is_material(id, &on) {
             return;
         }
         // The part number a writer gives a second time, to say it was given
@@ -440,10 +451,8 @@ impl<'a> Reader<'a> {
         let named = ex
             .get(property)
             .and_then(|e| e.record("PROPERTY_DEFINITION"))
-            .map(|p| text(p, 0))
-            .is_some_and(|n| {
-                n.len() <= MAX_KNOWN_NAME && n.trim().eq_ignore_ascii_case(material::NAME)
-            });
+            .map(|p| self.trimmed(property, text(p, 0)))
+            .is_some_and(|name| name.eq_ignore_ascii_case(material::NAME));
         let read_there = named
             && match on {
                 On::Part(_) => true,
@@ -624,7 +633,7 @@ impl<'a> Reader<'a> {
         name: &str,
     ) -> Result<Option<Arc<str>>, Reason> {
         let own = self.ex.get(id).filter(|_| several).map_or("", item_name);
-        if blank(own) || own == name {
+        if self.trimmed(id, own).is_empty() || own == name {
             return Ok(None);
         }
         let own = self.values.short(own)?;
@@ -646,7 +655,7 @@ impl<'a> Reader<'a> {
                 Some(p) => text(p, 1),
                 None => text(property(e)?, 0),
             };
-            (!blank(name)).then_some((id, name))
+            (!self.trimmed(id, name).is_empty()).then_some((id, name))
         });
         let group = match group {
             Some((id, name)) => {
