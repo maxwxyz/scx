@@ -2,7 +2,7 @@ scx-step: complete PMI dimensions, read and written
 
 Part of #436. Closes #424.
 
-**Stacked** on `claude/step-pmi-tolerances` (#423), which contains #444 (named losses) and #445 (`scx-pmi-model`). Those land first.
+**Stacked** on #445 (`scx-pmi-model`), #444 (named losses) and `claude/step-pmi-tolerances` (#423, at 75a62043). Those land first. This branch contains all three, #444 up to 6391844b, and merges with each without a conflict. The tolerances branch does not have the later commits of #444 (after 271cc866) yet and conflicts with them in `pmi/losses.rs`; the merge commit 563eaece here has a resolution.
 
 A dimension used to keep its value, its deviations and whether it is basic or reference. Everything else a file says of it was dropped on import and could not be exported. Now the record has fields for it, the reader fills them and the writer writes them, following the CAx-IF recommended practice 4.1 (RP).
 
@@ -62,13 +62,13 @@ The test checks both the entity counts and what the dimensions hold.
 
 ## Checks
 
-At f8662300, with the NIST files present:
+At 563eaece, with the NIST files present:
 
-- `cargo test -p scx-pmi-model -p scx-step`, run in parts (library, every test program, documentation): 879 passed, 0 failed, 11 ignored. This includes `coil_groove_tip_chamfer` and `coil_groove_tip_feet`.
-- `cargo clippy -p scx-pmi-model -p scx-step --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
-- `cargo clippy --workspace --all-targets -- -D warnings`: clean at f8060a12, before the last changes inside `scx-step`.
-- Three files (a part with every kind of record, the same with validation properties, and one plain dimension) written by main at 3e3dc893 and by this branch are identical byte for byte.
+- `cargo test -p scx-pmi-model -p scx-step`, run in parts (library, every test program, documentation): 886 passed, 0 failed, 11 ignored. This includes `coil_groove_tip_chamfer` and `coil_groove_tip_feet`.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
+
+At f8662300, since which the writer has not changed: three files (a part with every kind of record, the same with validation properties, and one plain dimension) written by main at 3e3dc893 and by this branch are identical byte for byte.
+
+Six tests that #444 added take as their example of a loss something the records hold since #423. They now use one the records do not hold, and check the same thing.
 
 The generated API reference (`docs/api`) is not updated. `cargo xtask api --check` fails on main at 3e3dc893 with the same 109 unresolved links as here.
-
-The later commits of #444 (after 271cc866) are not merged here yet. They conflict in `pmi/losses.rs`, in the part on tolerances, with #423 as well.
