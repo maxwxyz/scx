@@ -360,12 +360,24 @@ fn random_bytes_come_back() {
             let packed = deflate(&bytes);
             assert_eq!(unpacked(&packed), bytes);
             // The bound `deflate` states: nine bits a byte, and ten for the block.
-            assert!(packed.len() <= length + length / 8 + 2, "{length} {kinds}");
+            assert!(
+                packed.len() <= length + length.div_ceil(8) + 2,
+                "{length} {kinds}"
+            );
             let packed = deflate_zlib(&bytes);
             let whole = inflate_zlib(&packed, length).unwrap();
             assert_eq!((whole.bytes, whole.used), (bytes, packed.len()));
         }
     }
+}
+
+/// Seven literals of nine bits and the block's ten are 73 bits: the bound `deflate` states, met.
+#[test]
+fn seven_bytes_grow_to_the_bound() {
+    let bytes = [144, 145, 146, 147, 148, 149, 150];
+    let packed = deflate(&bytes);
+    assert_eq!(packed.len(), 7 + 1 + 2);
+    assert_eq!(unpacked(&packed), bytes);
 }
 
 /// A repeat exactly as far back as a match reaches, and one byte further.

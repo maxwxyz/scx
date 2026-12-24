@@ -13,7 +13,7 @@ const HASH_BITS: u32 = 15;
 /// Packs `data` as raw Deflate data (RFC 1951).
 ///
 /// The same input gives the same bytes. Text gets smaller; bytes without repeats can grow, by an
-/// eighth and two bytes at the most.
+/// eighth, rounded up, and two bytes at the most.
 #[must_use]
 pub fn deflate(data: &[u8]) -> Vec<u8> {
     deflate_after(Vec::new(), data)
