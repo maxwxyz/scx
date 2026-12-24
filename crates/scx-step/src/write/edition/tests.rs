@@ -159,6 +159,20 @@ const fn need(record: Record, first: Ap242Edition) -> Need {
     }
 }
 
+/// The records `omitted` names with their causes, and the rest of it.
+fn split(omitted: &[(usize, Omitted)]) -> (Vec<(Record, PmiCause)>, Vec<Omitted>) {
+    let mut records = Vec::new();
+    let mut rest = Vec::new();
+    for (part, o) in omitted {
+        assert_eq!(*part, 0);
+        match o {
+            Omitted::Pmi { record, cause } => records.push((*record, cause.clone())),
+            o => rest.push(o.clone()),
+        }
+    }
+    (records, rest)
+}
+
 fn keep<T: Clone>(list: &[T], gone: impl Fn(usize) -> bool) -> Vec<T> {
     let kept = list.iter().enumerate().filter(|(k, _)| !gone(*k));
     kept.map(|(_, x)| x.clone()).collect()
@@ -191,9 +205,9 @@ fn the_lowest_edition_that_holds_everything_is_taken() {
     assert_eq!((w.edition, w.needing), (Ap242Edition::First, vec![]));
 
     let first = |_: &Pmi<On>, record| match record {
-        Record::Datum(1) => Some(Third),
-        Record::Tolerance(1) => Some(Second),
-        _ => Some(Ap242Edition::First),
+        Record::Datum(1) => Third,
+        Record::Tolerance(1) => Second,
+        _ => Ap242Edition::First,
     };
     let w = written(&parts, &default, &first).unwrap();
     assert_eq!(w.edition, Third);
@@ -212,42 +226,6 @@ fn the_lowest_edition_that_holds_everything_is_taken() {
     assert_eq!(file.text, same.text);
     let read = of_exchange(&file.exchange).protocol;
     assert_eq!(read, Protocol::Ap242(Some(Third)));
-}
-
-/// Where no edition holds a record, a write that names none is refused and says which records;
-/// it leaves nothing out of itself. In a named edition such a record is left out as any other
-/// it does not hold.
-#[test]
-fn a_record_no_edition_holds_refuses_the_file_unless_one_is_named() {
-    let b = block();
-    let parts = part(&b, pmi(&b));
-    let first = |_: &Pmi<On>, record| match record {
-        Record::Dimension(0) | Record::Tolerance(1) => None,
-        Record::Datum(0) => Some(Fourth),
-        _ => Some(Ap242Edition::First),
-    };
-    let error = written(&parts, &WriteOptions::default(), &first).unwrap_err();
-    let element = |record| Element::Pmi { part: 0, record };
-    let elements = vec![element(Record::Dimension(0)), element(Record::Tolerance(1))];
-    assert_eq!(*error, WriteError::NoEdition { elements });
-    assert_eq!(error.name(), "step_write_no_edition");
-    assert_eq!(
-        error.to_string(),
-        "no edition of AP242 holds 2 of the records to write"
-    );
-
-    let w = written(&parts, &named(Fourth), &first).unwrap();
-    let cause = PmiCause::Edition { first: None };
-    assert_eq!(cause.to_string(), "no edition of AP242 holds it");
-    let left = |record| {
-        let cause = cause.clone();
-        (0, Omitted::Pmi { record, cause })
-    };
-    assert_eq!(
-        w.omitted,
-        [left(Record::Dimension(0)), left(Record::Tolerance(1))]
-    );
-    assert_eq!(w.needing, [need(Record::Datum(0), Fourth)]);
 }
 
 /// Each record in turn needs edition 3. In edition 2 it is left out with what rests on it, each
@@ -294,25 +272,30 @@ fn a_named_edition_leaves_out_what_it_does_not_hold_and_what_rests_on_it() {
         ),
         (Record::Tolerance(0), vec![]),
     ];
-    let own = PmiCause::Edition { first: Some(Third) };
+    let own = PmiCause::Edition { first: Third };
     assert_eq!(own.name(), "step_pmi_edition");
     assert_eq!(own.to_string(), "it needs edition 3 of AP242");
     for (record, resting) in cases {
-        let first = |_: &Pmi<On>, r| Some(if r == record { Third } else { Second });
+        let first = |_: &Pmi<On>, r| if r == record { Third } else { Second };
         let parts = part(&b, whole.clone());
         let w = written(&parts, &named(Second), &first).unwrap();
         assert_eq!(w.edition, Second);
         let mut left = vec![(record, own.clone())];
         left.extend(resting);
-        let got: Vec<_> = w
-            .omitted
-            .iter()
-            .map(|(part, o)| match o {
-                Omitted::Pmi { record, cause } if *part == 0 => (*record, cause.clone()),
-                _ => panic!("{record:?}: {o:?}"),
-            })
-            .collect();
+        let (got, rest) = split(&w.omitted);
         assert_eq!(got, left, "{record:?}");
+        // The set of A's targets that got smaller.
+        let written = match record {
+            Record::Datum(0) => Some(0),
+            Record::Target(_) => Some(1),
+            _ => None,
+        };
+        let set = written.map(|written| Omitted::TargetSet {
+            datum: "A".into(),
+            given: 2,
+            written,
+        });
+        assert_eq!(rest, Vec::from_iter(set), "{record:?}");
         // All the others need edition 2, but only those in the file are told of.
         let all = whole.datums.len()
             + whole.dimensions.len()
@@ -342,56 +325,77 @@ fn a_named_edition_leaves_out_what_it_does_not_hold_and_what_rests_on_it() {
     }
 }
 
-/// What the edition does not hold is left out whatever is asked for the records that do not
-/// write, and those are then dealt with among the rest: refused, or left out and listed after.
-/// Neither kind is told of as needing the edition.
+/// With the strict option nothing is left out, for whichever reason: a record the named edition
+/// does not hold refuses the file as one that does not write does.
 #[test]
-fn the_edition_and_the_records_that_do_not_write_are_two_questions() {
+fn the_strict_option_refuses_for_an_edition_too() {
+    let b = block();
+    let mut parts = part(&b, pmi(&b));
+    let first = |_: &Pmi<On>, r| if r == Record::Datum(1) { Third } else { Second };
+    let strict = |edition| named(edition).refusing_unwritable();
+    let refused = |record, cause| WriteError::Pmi {
+        part: 0,
+        record,
+        cause,
+    };
+    let error = written(&parts, &strict(Second), &first).unwrap_err();
+    let edition = refused(Record::Datum(1), PmiCause::Edition { first: Third });
+    assert_eq!(*error, edition);
+    assert_eq!(written(&parts, &strict(Third), &first).unwrap().omitted, []);
+    let lowest = WriteOptions::default().refusing_unwritable();
+    assert_eq!(written(&parts, &lowest, &first).unwrap().edition, Third);
+
+    parts[0].pmi.dimensions[1].value = 0.0;
+    let error = written(&parts, &strict(Second), &first).unwrap_err();
+    let cause = PmiCause::NotALength { value: 0.0 };
+    assert_eq!(*error, refused(Record::Dimension(1), cause));
+}
+
+/// Records left out for either reason are one list, in the order they are written in, and the
+/// file is byte for byte the one of the PMI without them.
+#[test]
+fn what_does_not_write_and_what_the_edition_does_not_hold_are_one_list() {
     let b = block();
     let mut whole = pmi(&b);
     whole.targets[0].id = String::new();
     whole.dimensions[1].value = 0.0;
-    let first = |_: &Pmi<On>, r| {
-        Some(match r {
-            Record::Datum(1) => Third,
-            _ => Second,
-        })
-    };
-    let parts = part(&b, whole.clone());
-    let left = |record, cause| (0, Omitted::Pmi { record, cause });
+    let first = |_: &Pmi<On>, r| if r == Record::Datum(1) { Third } else { Second };
     let lost = |letters: &str| PmiCause::DatumLeftOut {
         letters: letters.into(),
     };
-    let refuse = named(Second);
-    let error = written(&parts, &refuse, &first).unwrap_err();
-    let cause = PmiCause::NotALength { value: 0.0 };
-    let first_of_them = WriteError::Pmi {
-        part: 0,
-        record: Record::Dimension(1),
-        cause: cause.clone(),
-    };
-    assert_eq!(*error, first_of_them);
-    let w = written(&parts, &refuse.leaving_out_unwritable(), &first).unwrap();
-    let no_id = PmiCause::TargetId {
-        datum: "A".into(),
-        id: String::new(),
-    };
+    let a = || "A".to_owned();
+    let parts = part(&b, whole.clone());
+    let w = written(&parts, &named(Second), &first).unwrap();
+    let (left, rest) = split(&w.omitted);
     assert_eq!(
-        w.omitted,
+        left,
         [
-            left(Record::Datum(1), PmiCause::Edition { first: Some(Third) }),
-            left(Record::Tolerance(0), lost("B")),
-            left(Record::Tolerance(3), lost("B")),
-            left(Record::Dimension(1), cause),
-            left(Record::Target(0), no_id),
-            left(
-                Record::Tolerance(2),
-                PmiCause::DatumTargetLeftOut {
-                    letters: "A".into()
+            (Record::Datum(1), PmiCause::Edition { first: Third }),
+            (Record::Dimension(1), PmiCause::NotALength { value: 0.0 }),
+            (
+                Record::Target(0),
+                PmiCause::TargetId {
+                    datum: a(),
+                    id: String::new()
                 }
             ),
+            (
+                Record::Tolerance(0),
+                PmiCause::DatumTargetLeftOut { letters: a() }
+            ),
+            (
+                Record::Tolerance(2),
+                PmiCause::DatumTargetLeftOut { letters: a() }
+            ),
+            (Record::Tolerance(3), lost("B")),
         ]
     );
+    let set = Omitted::TargetSet {
+        datum: a(),
+        given: 2,
+        written: 1,
+    };
+    assert_eq!(rest, [set]);
     let kept = [
         Record::Datum(0),
         Record::Dimension(0),
@@ -402,6 +406,30 @@ fn the_edition_and_the_records_that_do_not_write_are_two_questions() {
     let by_hand = part(&b, without(&whole, &w.omitted));
     let by_hand = written(&by_hand, &named(Second), &real).unwrap();
     assert_eq!(w.into_parts().0.text, by_hand.into_parts().0.text);
+}
+
+/// The lowest edition is that of what can be written: neither a record that does not write nor
+/// one that goes because of it raises it.
+#[test]
+fn a_record_that_does_not_write_asks_for_no_edition() {
+    let b = block();
+    let mut whole = pmi(&b);
+    whole.datums[1].items.clear();
+    let first = |_: &Pmi<On>, r| match r {
+        // B, which names no face, and the tolerance to it.
+        Record::Datum(1) | Record::Tolerance(3) => Fourth,
+        Record::Tolerance(1) => Second,
+        _ => Ap242Edition::First,
+    };
+    let parts = part(&b, whole);
+    let w = written(&parts, &WriteOptions::default(), &first).unwrap();
+    assert_eq!(w.edition, Second);
+    assert_eq!(w.needing, [need(Record::Tolerance(1), Second)]);
+    let left: Vec<Record> = split(&w.omitted).0.into_iter().map(|l| l.0).collect();
+    assert_eq!(
+        left,
+        [Record::Datum(1), Record::Tolerance(0), Record::Tolerance(3)]
+    );
 }
 
 /// A part whose every record is left out has no PMI at all, and a whole sphere's seam that only
@@ -434,9 +462,11 @@ fn a_part_left_with_no_record_is_the_bare_part() {
         ..Pmi::default()
     };
     let parts = part(&ball, on_seam);
-    let first = |_: &Pmi<On>, _| Some(Third);
+    let first = |_: &Pmi<On>, _| Third;
     let w = written(&parts, &named(Second), &first).unwrap();
-    assert_eq!((w.omitted.len(), w.needing.len()), (1, 0));
+    let (left, rest) = split(&w.omitted);
+    assert_eq!((left.len(), w.needing.len()), (1, 0));
+    assert_eq!(rest, [Omitted::WholePmi { records: 1 }]);
     assert!(w.edges[0][0].is_empty());
     let bare = written(&part(&ball, Pmi::default()), &named(Second), &real).unwrap();
     assert_eq!(w.into_parts().0.text, bare.into_parts().0.text);
@@ -452,7 +482,7 @@ fn a_part_outside_the_tree_needs_no_edition() {
     let b = block();
     let [with] = part(&b, pmi(&b));
     let [bare] = part(&b, Pmi::default());
-    let w = written(&[bare, with], &WriteOptions::default(), &|_, _| None).unwrap();
+    let w = written(&[bare, with], &WriteOptions::default(), &|_, _| Fourth).unwrap();
     assert_eq!((w.edition, w.needing), (Ap242Edition::First, vec![]));
     assert_eq!(w.omitted, []);
 }

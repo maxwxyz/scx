@@ -1,90 +1,86 @@
 // Written for solidcorex. Apache-2.0.
-//! Which of the records of a part's PMI that the file's edition holds ([`super::records`]) write,
-//! decided for every record before the first is written: a record left out leaves no entity
-//! behind, and every one that does not write is named, not only the first. What hangs on one left
-//! out goes with it, as it does there.
+//! Which records of a part's PMI write in any edition, decided for every one of them before the
+//! first is written: a record left out leaves no entity behind, and every one that does not write
+//! is named, not only the first. What hangs on one left out goes with it ([`super::records`]).
 
 use std::collections::BTreeSet;
 
+use scx_brep::{Brep, FaceId};
+use scx_surface::Surface;
+
+use super::super::Body;
 use super::super::error::PmiCause;
-use super::Anchors;
-use super::records::{Check, Held, Lost, Records};
+use super::super::topology::{Named, writable};
+use super::records::{Check, Held, One};
 use crate::pmi::{
-    Datum, Dimension, Item, Limits, Measured, On, Qualifier, Record, Target, TargetKind,
-    TargetShape, Tolerance,
+    Datum, Dimension, Item, Limits, Measured, On, Pmi, Qualifier, Target, TargetKind, TargetShape,
+    Tolerance,
 };
 
-/// Checks every one of `records` for the part `at` names, in the order they are written: datums,
-/// then dimensions (a size may establish a datum), targets and tolerances. With `figures` a
-/// target must have an area or length its validation property can state.
-pub(super) fn check<'p>(at: &Anchors<'_>, records: &Records<'p>, figures: bool) -> Held<'p> {
-    let mut out = Held::default();
-    out.records.standard = records.standard;
+/// The records of `pmi`, on the part's `bodies`, that write, and why the others do not. With
+/// `figures` a target must have an area or length its validation property can state.
+pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) -> Held<'p> {
+    let mut out = Held::all(pmi);
+    if pmi.is_empty() {
+        return out;
+    }
+    let of_sizes = pmi.dimensions.iter().filter_map(|d| d.datum.as_deref());
     let mut seen = Seen {
-        at,
+        bodies: bodies.iter().map(|b| (b.body, writable(b.body))).collect(),
         figures,
+        given: pmi
+            .datums
+            .iter()
+            .map(|d| d.letters.as_str())
+            .chain(of_sizes)
+            .collect(),
         datums: BTreeSet::new(),
-        lost: Lost::default(),
         targets: BTreeSet::new(),
     };
-    for &(k, d) in &records.datums {
-        match seen.datum(d) {
-            Ok(()) => out.records.datums.push((k, d)),
-            Err(cause) => {
-                seen.lost.datums.insert(&d.letters);
-                out.left.push((Record::Datum(k), cause));
-            }
-        }
-    }
-    for &(k, d) in &records.dimensions {
-        match seen.dimension(d) {
-            Ok(()) => out.records.dimensions.push((k, d)),
-            Err(cause) => {
-                seen.lost.datums.extend(d.datum.as_deref());
-                out.left.push((Record::Dimension(k), cause));
-            }
-        }
-    }
-    for &(k, t) in &records.targets {
-        match seen.target(t) {
-            Ok(()) => out.records.targets.push((k, t)),
-            Err(cause) => {
-                seen.lost.reduced.insert(&t.datum);
-                out.left.push((Record::Target(k), cause));
-            }
-        }
-    }
-    for &(k, t) in &records.tolerances {
-        match seen.tolerance(t) {
-            Ok(()) => out.records.tolerances.push((k, t)),
-            Err(cause) => out.left.push((Record::Tolerance(k), cause)),
-        }
-    }
+    out.sift(|_, one| match one {
+        One::Datum(d) => seen.datum(d),
+        One::Dimension(d) => seen.dimension(d),
+        One::Target(t) => seen.target(t),
+        One::Tolerance(t) => seen.tolerance(t),
+    });
     out
 }
 
-/// What the records checked so far establish and lose.
+/// What the records are checked against, and what those checked so far establish.
 struct Seen<'a, 'p> {
-    at: &'a Anchors<'a>,
+    /// The part's bodies, with their edges and vertices that can have an entity.
+    bodies: Vec<(&'a Brep, Named)>,
     /// Whether a target's area or length is stated.
     figures: bool,
+    /// The letters of every datum given, one that does not write too.
+    given: BTreeSet<&'p str>,
     /// The letters of the datums that write.
     datums: BTreeSet<&'p str>,
-    /// The datums the records left out here take with them.
-    lost: Lost<'p>,
     /// The (datum letters, number) of each datum target that writes.
     targets: BTreeSet<(&'p str, &'p str)>,
 }
 
 impl<'p> Seen<'_, 'p> {
+    /// That `on` has an entity in the file: every face has, and the edges and vertices its
+    /// faces' loops run on.
+    fn item(&self, on: On) -> Check {
+        let not = || PmiCause::NotWritten { item: on };
+        let (b, named) = self.bodies.get(on.body).ok_or_else(not)?;
+        let written = match on.item {
+            Item::Face(f) => b.face(f).is_some(),
+            Item::Edge(e) => named.edges.contains(&e),
+            Item::Vertex(v) => named.vertices.contains(&v),
+            Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
+        };
+        if written { Ok(()) } else { Err(not()) }
+    }
+
     /// The items of a feature: at least one, each written.
     fn items(&self, items: &[On]) -> Check {
         if items.is_empty() {
             return Err(PmiCause::NoItems);
         }
-        items
-            .iter()
-            .try_for_each(|on| self.at.entities(*on).map(drop))
+        items.iter().try_for_each(|on| self.item(*on))
     }
 
     /// The items of a feature, or the lone centre of a cylinder face.
@@ -95,8 +91,23 @@ impl<'p> Seen<'_, 'p> {
                     body,
                     item: Item::Centre(face),
                 },
-            ] => self.at.cylinder(*body, *face).map(drop),
+            ] => self.cylinder(*body, *face),
             _ => self.items(items),
+        }
+    }
+
+    fn cylinder(&self, body: usize, face: FaceId) -> Check {
+        let on = On {
+            body,
+            item: Item::Face(face),
+        };
+        let (b, _) = self
+            .bodies
+            .get(body)
+            .ok_or(PmiCause::NotWritten { item: on })?;
+        match b.face(face).map(scx_brep::Face::surface) {
+            Some(Surface::Cylinder(_)) => Ok(()),
+            _ => Err(PmiCause::NotACylinder { item: on }),
         }
     }
 
@@ -110,10 +121,9 @@ impl<'p> Seen<'_, 'p> {
         Ok(())
     }
 
-    /// Whether the datum `letters` is in the file for another record to name.
-    fn written(&self, letters: &str) -> Check {
-        self.lost.datum(letters)?;
-        if !self.datums.contains(letters) {
+    /// That some record gives the datum `letters`, for another to name it.
+    fn known(&self, letters: &str) -> Check {
+        if !self.given.contains(letters) {
             return Err(PmiCause::UnknownDatum {
                 letters: letters.to_owned(),
             });
@@ -190,7 +200,7 @@ impl<'p> Seen<'_, 'p> {
         else {
             return Err(PmiCause::TargetGeometry);
         };
-        self.written(&t.datum)?;
+        self.known(&t.datum)?;
         let number = (t.datum.as_str(), t.id.as_str());
         if t.id.is_empty() || self.targets.contains(&number) {
             return Err(PmiCause::TargetId {
@@ -263,11 +273,8 @@ impl<'p> Seen<'_, 'p> {
                 return Err(PmiCause::Compartment);
             }
         }
-        for d in t.datums.iter().flat_map(|c| &c.0) {
-            self.written(&d.letters)?;
-            self.lost.whole(&d.letters)?;
-        }
-        Ok(())
+        let mut datums = t.datums.iter().flat_map(|c| &c.0);
+        datums.try_for_each(|d| self.known(&d.letters))
     }
 }
 

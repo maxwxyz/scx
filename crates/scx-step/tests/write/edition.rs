@@ -181,7 +181,7 @@ fn assembly(opts: &WriteOptions) -> Written {
 /// With no edition named the file is, byte for byte, the one the writer wrote before it knew of
 /// editions: `plate_pmi.step`, written at 3e3dc89396. Naming the first gives it too.
 #[test]
-fn a_file_with_no_edition_named_is_the_one_written_before_there_were_editions() {
+fn a_file_asked_for_no_edition_is_the_one_written_before_there_were_editions() {
     let before = include_str!("../data/plate_pmi.step");
     let default = WriteOptions::default();
     assert_eq!(default.edition, EditionChoice::LowestThatFits);

@@ -9,7 +9,6 @@ use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
 use scx_p21::protocol::Ap242Edition;
 
-use super::edition::Element;
 use crate::pmi::{Item, On, Record};
 
 /// A curve or surface kind that has no form in the file.
@@ -146,15 +145,13 @@ pub enum PmiCause {
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
     /// A datum target whose area or length is past the largest number, so that its validation
-    /// property (RP 4.1 §10.1.2) has no form. Only where such records are left out
-    /// ([`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut)): refused, it is the
-    /// exchange structure's error ([`WriteError::Exchange`]).
+    /// property (RP 4.1 §10.1.2) has no form. Not where no such properties are written.
     TargetExtent,
     /// The edition of AP242 asked for does not hold the record
     /// ([`EditionChoice::Named`](crate::write::EditionChoice::Named)).
     Edition {
-        /// The first edition that does; `None` where none does.
-        first: Option<Ap242Edition>,
+        /// The first edition that does.
+        first: Ap242Edition,
     },
     /// A reference to a datum whose own record was left out: to no datum, or to another, it
     /// would be a different requirement.
@@ -165,6 +162,12 @@ pub enum PmiCause {
     /// A frame's reference to a datum one of whose datum targets was left out: the targets
     /// left establish another datum.
     DatumTargetLeftOut {
+        /// The datum's letters.
+        letters: String,
+    },
+    /// A datum, or a size that establishes one, all of whose datum targets were left out:
+    /// without them the file would say that the whole feature is the datum.
+    NoTargetLeft {
         /// The datum's letters.
         letters: String,
     },
@@ -200,6 +203,7 @@ impl PmiCause {
             Self::Edition { .. } => "step_pmi_edition",
             Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
             Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
+            Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
         }
     }
 }
@@ -267,13 +271,18 @@ impl fmt::Display for PmiCause {
             Self::TargetExtent => {
                 f.write_str("the area or length of a datum target is not a finite number")
             }
-            Self::Edition { first: Some(first) } => {
+            Self::Edition { first } => {
                 write!(f, "it needs edition {} of AP242", first.number())
             }
-            Self::Edition { first: None } => f.write_str("no edition of AP242 holds it"),
             Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
             Self::DatumTargetLeftOut { letters } => {
                 write!(f, "a datum target of its datum `{letters}` was left out")
+            }
+            Self::NoTargetLeft { letters } => {
+                write!(
+                    f,
+                    "every datum target of the datum `{letters}` was left out"
+                )
             }
         }
     }
@@ -305,15 +314,9 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
-    /// No edition of AP242 holds everything given to write
-    /// ([`EditionChoice::LowestThatFits`](crate::write::EditionChoice::LowestThatFits)); nothing
-    /// is left out unasked.
-    NoEdition {
-        /// What none holds.
-        elements: Vec<Element>,
-    },
-    /// A part's semantic PMI does not write; nothing of the file is written. Not with
-    /// [`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut).
+    /// A part's semantic PMI does not write, and
+    /// [`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse) has it left out of no file:
+    /// nothing of the file is written.
     Pmi {
         /// The part.
         part: usize,
@@ -365,7 +368,6 @@ impl WriteError {
             }
             Self::Body { cause, .. } => cause.kind(),
             Self::Exchange(e) => e.kind(),
-            Self::NoEdition { .. } => ErrorKind::Unsupported,
         }
     }
 
@@ -378,7 +380,6 @@ impl WriteError {
             Self::Recursive => "step_write_recursive",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
-            Self::NoEdition { .. } => "step_write_no_edition",
             Self::Pmi { cause, .. } => cause.name(),
         }
     }
@@ -447,10 +448,6 @@ impl fmt::Display for WriteError {
                 write!(f, "body {body} of part {part}: {cause}")
             }
             Self::Exchange(_) => f.write_str("the exchange structure refused an instance"),
-            Self::NoEdition { elements } => {
-                let n = elements.len();
-                write!(f, "no edition of AP242 holds {n} of the records to write")
-            }
             Self::Pmi { part, record, .. } => {
                 let (what, k) = match record {
                     Record::Datum(k) => ("datum", k),
@@ -530,7 +527,8 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetExtent
             | Self::Edition { .. }
             | Self::DatumLeftOut { .. }
-            | Self::DatumTargetLeftOut { .. } => Vec::new(),
+            | Self::DatumTargetLeftOut { .. }
+            | Self::NoTargetLeft { .. } => Vec::new(),
         }
     }
 }
@@ -540,11 +538,9 @@ impl scx_brep::Located for WriteError {
         match self {
             Self::Body { cause, .. } => cause.loci(),
             Self::Pmi { cause, .. } => cause.loci(),
-            Self::Nothing
-            | Self::BadReference { .. }
-            | Self::Recursive
-            | Self::Exchange(..)
-            | Self::NoEdition { .. } => Vec::new(),
+            Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Exchange(..) => {
+                Vec::new()
+            }
         }
     }
 }

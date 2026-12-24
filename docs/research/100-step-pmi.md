@@ -425,13 +425,13 @@ catalogue: bug:step-pmi-applies-to-star and bug:step-pmi-datum-name.
 ## The editions of AP242 (12-24, #422)
 
 Which edition a file is in (the maintainers' decision of 12-24): with none named, the lowest that
-holds everything given to write, and where none does the write is refused with the records that fit
-none (`WriteError::NoEdition`); nothing is left out unasked. A named edition is taken, also where a
-lower one would do. What it does not hold is left out, with what would be wrong without it, and
-each is in `Written::omitted` with its cause (`PmiCause::Edition`, `DatumLeftOut`,
-`DatumTargetLeftOut`). `WriteOptions::edition` is that choice (`EditionChoice::LowestThatFits`,
-the default, or `Named`), `Written::edition` the edition taken and `Written::needing` what in the
-file edition 1 does not hold, with the first edition that does.
+holds everything that is written; nothing is left out to stay on a lower one. A named edition is
+taken, also where a lower one would do. What it does not hold is left out, with what would be wrong
+without it, and each is in `Written::omitted` with its cause (`PmiCause::Edition`, `DatumLeftOut`,
+`DatumTargetLeftOut`); never the shape, which is all in edition 1. What no edition has a form for is
+a record that does not write, whatever the edition. `WriteOptions::edition` is that choice
+(`EditionChoice::LowestThatFits`, the default, or `Named`), `Written::edition` the edition taken and
+`Written::needing` what in the file edition 1 does not hold, with the first edition that does.
 
 The edition is in the identifier in `FILE_SCHEMA` and the year of the
 `APPLICATION_PROTOCOL_DEFINITION` (`write/edition.rs`): `442 1 1 4` and 2014, `442 3 1 4` and 2020,
@@ -470,39 +470,42 @@ the file is byte for byte the one of the PMI without it.
 
 ## Records left out (12-24, #422)
 
-`WriteOptions::unwritable` says what a record that does not write does. `Refuse` is the default and
-as before: no file, and the first such record with its cause. With `LeaveOut` the file is written
-without it, and `Written::omitted` lists every such record (`Omitted::Pmi { record, cause }`, by
-part). Whether an application should ask for that is not decided. A fault in a body still refuses.
+A record that does not write is left out and listed, by default (`WriteOptions::unwritable`,
+`OnUnwritable::LeaveOut`; the maintainers' decision of 12-24). `Refuse` is the strict option: no
+file, and the first such record with its cause, also where it is only the named edition that does
+not hold it. A fault in a body refuses with either. `Written::omitted` has every record left out
+(`Omitted::Pmi { record, cause }`, by part), every set of datum targets that got smaller
+(`Omitted::TargetSet`) and, before them, that none of a part's PMI is in the file
+(`Omitted::WholePmi`). A caller that can hand on nothing but the file has to ask for `Refuse`.
 
-- **Checked first, then written.** `write/pmi/check.rs` decides every record before the first is
-  written, in the order they are written and with the causes in the order they were, so `Refuse`
-  gives the error it gave, and a record left out leaves no entity behind.
-- **What rests on it goes too.** A tolerance or a target whose datum was left out is listed with
-  `step_pmi_datum_left_out`, a size taking the datum it establishes with it. A tolerance to a datum
-  one of whose targets was left out goes with `step_pmi_datum_target_left_out`: the targets are what
-  establishes the datum (ISO 5459, ASME Y14.5), so with fewer it is another datum. The datum and its
-  other targets stay. Letters given twice count as left out for the frames that name them, since
-  which of the two was meant is not known. A composite tolerance is one record.
+- **Decided before the file is begun**, in two steps. `write/pmi/check.rs` finds what does not write
+  in any edition, with the causes in the order they were, so `Refuse` names the record it named.
+  What is left settles the edition, so a record that does not write never raises it; then what a
+  named edition does not hold goes (`write/pmi/records.rs`). A record left out leaves nothing
+  behind, a whole sphere's seam that only it was on included.
+- **Whether an item has an entity** is read off the body (`topology::writable`): every face, and the
+  edges and vertices its faces' loops run on, by the rule the write itself uses. The test
+  `a_record_on_any_edge_or_vertex_is_written_or_listed` holds the two together.
+- **What stays means what it meant.** A tolerance or a target whose datum was left out goes
+  (`step_pmi_datum_left_out`), a size taking the datum it establishes with it. A tolerance to a datum
+  one of whose targets was left out goes (`step_pmi_datum_target_left_out`): the targets are what
+  establishes the datum (ISO 5459, ASME Y14.5), so with fewer it is another datum. The datum stays
+  with the targets it has left, and the smaller set is listed; with none left it goes
+  (`step_pmi_no_target_left`), or the file would say that the whole feature is the datum. Letters
+  given twice count as left out for what names them, since which of the two was meant is not known. A
+  composite tolerance is one record.
 - **A target too large for its validation property** (a circle past about 1.5e154 mm, whose area is
-  no finite number) goes with `step_pmi_target_extent`. Without the properties it is written, and
-  `Refuse` gives the exchange structure's error, as before.
+  no finite number) goes with `step_pmi_target_extent`. Without the properties it is written.
 - **The counts** are of what is in the file. A part none of whose records write has no PMI at all.
-- **The edition is a question of its own.** What a named edition does not hold is left out before
-  this is asked, with either setting, and listed first; only the rest is checked here. So `Refuse`
-  does not refuse for an edition. The edition is settled before the bodies are written and these
-  records are checked after them: with none named, a record left out here would still raise it. None
-  can today, since no record needs a later one.
-- **`plan(parts, root, options, cx)`** gives the same list, the edition and what needs it, without a
-  file. It runs the write's own code up to the header and the text, so the two cannot differ; it
-  costs what the write does less those.
-
-One difference from a file made without those records: a whole sphere's seam that only a record left
-out is on is still written, since the bodies are written before the records are checked.
+- **`plan(parts, root, options, cx)`** gives the same list, the edition and what needs it before
+  anything is written. It is the write up to the header and the text, which cannot fail, so the two
+  cannot differ; it costs what the write does less those.
 
 Tests (`tests/write/left_out.rs`): for each way a record can fail (the cases of
 `pmi_that_cannot_be_written_refuses_the_whole_write`) the file is byte for byte the one of the PMI
-with the listed records taken out by hand, and the plan gives the same list.
+with the listed records taken out by hand, and the plan gives the same list. The two reasons
+together, and that a record which does not write asks for no edition, are in
+`src/write/edition/tests.rs`.
 
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.

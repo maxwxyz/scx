@@ -1,10 +1,9 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Ported from SolidCraft's
 // `kernel-solidcore` `step_out/pmi.rs` (`write_pmi`), written into the export's own section
 // in place of a re-parse of its text. Apache-2.0.
-//! One part's semantic PMI ([`crate::pmi`]), written after its representations: every record
-//! the file's edition holds ([`records`]) as given, or the whole write refused, or the records
-//! that do not write left out and listed ([`OnUnwritable`]). [`check`] says which do before any is
-//! written, so what is below writes records that passed it.
+//! One part's semantic PMI ([`crate::pmi`]), written after its representations: the records that
+//! go into the file, as given. [`records`] says which these are before the file is begun, by what
+//! [`check`] and the file's edition say of each, so what is below writes records that passed.
 
 mod check;
 mod records;
@@ -23,14 +22,15 @@ use scx_surface::Surface;
 
 use super::error::PmiCause;
 use super::topology::Named;
-use super::{OnUnwritable, WriteError, geometry, p42, r, refs, s};
+use super::{WriteError, geometry, p42, r, refs, s};
 use crate::pmi::counts::Count;
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Record,
     Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
 };
 
-pub(crate) use records::{First, Held, Records, first, held, needs};
+pub(crate) use check::check;
+pub(crate) use records::{First, Held, Records, first, needs};
 
 /// What one body of the part wrote.
 pub(crate) struct BodyOut<'a> {
@@ -123,11 +123,9 @@ pub(crate) struct Unstated {
     pub error: Option<MassError>,
 }
 
-/// What the part's PMI left out and its validation properties left out and owe.
+/// What the part's validation properties left out and owe.
 #[derive(Default)]
 pub(crate) struct Written {
-    /// The records that did not write, in the order the rest are written.
-    pub left: Vec<(Record, PmiCause)>,
     pub unstated: Vec<Unstated>,
     pub owed: Option<Owed>,
 }
@@ -155,13 +153,11 @@ fn logical(b: bool) -> Param {
 }
 
 /// Writes `records` for the part `at` names, with their validation properties if `validation`
-/// is given. A record that does not write refuses the whole with the first such record, or is
-/// left out, as `unwritable` says; a part none of whose records write has no PMI at all.
+/// is given.
 pub(crate) fn write(
     w: &mut Writer,
     at: &Anchors<'_>,
     records: &Records<'_>,
-    unwritable: OnUnwritable,
     validation: Option<Measure<'_>>,
 ) -> Result<Written, WriteError> {
     let fail = |(record, cause): Fail| WriteError::Pmi {
@@ -169,15 +165,6 @@ pub(crate) fn write(
         record,
         cause,
     };
-    // Refused, a target whose area is not finite fails where its property is written, with the
-    // exchange structure's own error.
-    let figures = validation.is_some() && unwritable == OnUnwritable::LeaveOut;
-    let Held { records, left } = check::check(at, records, figures);
-    if unwritable == OnUnwritable::Refuse
-        && let Some(first) = left.first()
-    {
-        return Err(fail(first.clone()));
-    }
     let counts = validation.is_some();
     let mut out = Out {
         w,
@@ -201,15 +188,12 @@ pub(crate) fn write(
     for &(k, t) in &records.tolerances {
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
     }
-    if !records.is_empty() {
-        out.context(records.standard)
+    out.context(records.standard)
+        .map_err(|e| e.into_write(fail))?;
+    if counts {
+        out.counts(records.counts())
             .map_err(|e| e.into_write(fail))?;
-        if counts {
-            out.counts(records.counts())
-                .map_err(|e| e.into_write(fail))?;
-        }
     }
-    out.done.left = left;
     Ok(out.done)
 }
 

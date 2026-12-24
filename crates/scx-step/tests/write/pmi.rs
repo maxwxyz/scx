@@ -319,7 +319,9 @@ fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
         children: Vec::new(),
         pmi,
     };
-    let opts = WriteOptions::default().without_validation();
+    let opts = WriteOptions::default()
+        .without_validation()
+        .refusing_unwritable();
     run(|cx| write(&[part], 0, &opts, cx))
 }
 
