@@ -201,7 +201,7 @@ impl ToleranceKind {
             .map_or("GEOMETRIC_TOLERANCE", |k| k.1)
     }
 
-    fn of(entity: &str) -> Option<Self> {
+    pub(crate) fn of(entity: &str) -> Option<Self> {
         KINDS.iter().find(|k| k.1 == entity).map(|k| k.0)
     }
 
@@ -1068,7 +1068,7 @@ fn push_new(out: &mut Vec<FileItem>, item: FileItem) {
 }
 
 /// The file's relations the records need, gathered once.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     ex: &'a Exchange,
     /// Each shape aspect's items, in file order.
     usages: BTreeMap<u64, Vec<u64>>,
@@ -1100,7 +1100,7 @@ struct Reader<'a> {
 type Why<T> = Result<T, Skip>;
 
 impl<'a> Reader<'a> {
-    fn new(ex: &'a Exchange) -> Self {
+    pub(crate) fn new(ex: &'a Exchange) -> Self {
         let mut r = Self {
             ex,
             usages: BTreeMap::new(),
@@ -1306,7 +1306,7 @@ impl<'a> Reader<'a> {
     /// The items of the shape aspect `aspect`, in file order, each once: those its usages
     /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
     /// geometric elements, a group, all around, between), those of its component aspects.
-    fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
+    pub(crate) fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
         let mut out = Vec::new();
         self.gather(aspect, &mut out, &mut BTreeSet::new())?;
         if out.is_empty() {

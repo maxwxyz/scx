@@ -56,6 +56,7 @@
 
 pub mod assemble;
 mod build;
+pub mod callouts;
 pub mod carriers;
 mod error;
 mod geom;

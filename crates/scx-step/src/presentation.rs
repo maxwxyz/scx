@@ -230,7 +230,12 @@ fn search<T>(
 
 /// The surface colour a style list reaches first, with its name in the file.
 fn colour(ex: &Exchange, styles: Option<&Param>) -> Option<([f64; 3], Option<String>)> {
-    search(ex, styles, not_surface, |e| match e.name() {
+    search(ex, styles, not_surface, colour_of)
+}
+
+/// The colour a colour entity gives, with its name in the file.
+fn colour_of(e: &scx_p21::Instance) -> Option<([f64; 3], Option<String>)> {
+    match e.name() {
         "COLOUR_RGB" => {
             let p = e.params();
             let c = |i: usize| p.get(i).and_then(Param::as_f64).map(|x| x.clamp(0.0, 1.0));
@@ -256,7 +261,47 @@ fn colour(ex: &Exchange, styles: Option<&Param>) -> Option<([f64; 3], Option<Str
             Some((rgb, (!named.is_empty()).then(|| named.to_owned())))
         }
         _ => None,
-    })
+    }
+}
+
+/// How a style list draws lines: the first colour it reaches, and the first `CURVE_STYLE`'s
+/// width, in the file's unit, and font.
+#[derive(Default)]
+pub(crate) struct Line {
+    pub(crate) colour: Option<[f64; 3]>,
+    pub(crate) width: Option<f64>,
+    pub(crate) font: Option<String>,
+}
+
+pub(crate) fn line(ex: &Exchange, styles: Option<&Param>) -> Line {
+    let curve = search(
+        ex,
+        styles,
+        |_| false,
+        |e| {
+            (e.name() == "CURVE_STYLE").then(|| {
+                let p = e.params();
+                let font = p
+                    .get(1)
+                    .and_then(Param::as_ref_id)
+                    .and_then(|f| ex.get(f))
+                    .and_then(|f| f.params().first())
+                    .and_then(Param::as_str)
+                    .map(str::to_owned);
+                let width = match p.get(2) {
+                    Some(Param::Typed { value, .. }) => value.as_f64(),
+                    p => p.and_then(Param::as_f64),
+                };
+                (width, font)
+            })
+        },
+    );
+    let (width, font) = curve.unwrap_or_default();
+    Line {
+        colour: search(ex, styles, |_| false, colour_of).map(|c| c.0),
+        width,
+        font,
+    }
 }
 
 /// The transparency in `[0, 1]` a style list reaches first (0 opaque).
