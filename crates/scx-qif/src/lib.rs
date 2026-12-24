@@ -1,0 +1,31 @@
+// Written for solidcorex. Apache-2.0.
+//! QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it
+//! and what was measured.
+//!
+//! - [`write`](write()): a header, the units (mm and radians) and one part with its surfaces, curves,
+//!   vertices, edges, loops, faces, shells and bodies.
+//! - [`Uuid`]: the persistent identifiers (`QPId`) of the document, the part and its entities.
+//!   The kernel makes none: the caller hands them in ([`Identified`]).
+//!
+//! The names and rules are the schemas' (`QIFDocument.xsd` 3.0.0 and what it includes, the
+//! DMSC's free publication). Where their text leaves a convention open, the module that depends
+//! on it says how it was settled.
+//!
+//! Modules, bottom to top: `uuid`, `time`, `error`, `write`.
+
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
+mod error;
+mod time;
+mod uuid;
+mod write;
+
+pub use error::QifError;
+pub use uuid::Uuid;
+pub use write::{Body, EntityId, Header, Identified, Part, Written, write};
+
+/// The namespace of every QIF 3 element.
+pub const NAMESPACE: &str = "http://qifstandards.org/xsd/qif3";
+
+/// The version of the schemas written (`versionQIF`).
+pub const VERSION: &str = "3.0.0";

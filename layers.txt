@@ -39,6 +39,7 @@ scx-blend
 scx-offset
 scx-step
 scx-iges
+scx-qif
 scx-frames
 scx-sheetmetal
 # Step 11 helpers (research 86 §8), in the plan's order.
