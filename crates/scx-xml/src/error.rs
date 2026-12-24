@@ -328,7 +328,7 @@ impl fmt::Display for Limit {
 
 impl std::error::Error for Limit {}
 
-/// Why a [`Writer`](crate::Writer) call was refused. The call wrote nothing.
+/// Why a [`Writer`](crate::Writer) call was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WriteError {

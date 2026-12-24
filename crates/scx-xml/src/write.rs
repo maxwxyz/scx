@@ -8,8 +8,8 @@ use crate::name::{Fault, Name, Scope, first_repeated};
 /// Writes one document as UTF-8, element by element.
 ///
 /// The output depends on the calls alone, so the same calls give the same bytes. What is
-/// written is well-formed and reads back as the same names, values and text. A call that is
-/// refused changes nothing.
+/// written is well-formed and reads back as the same names, values and text. A refused call adds
+/// nothing of its own to the document.
 ///
 /// ```
 /// use scx_xml::Writer;
@@ -185,9 +185,15 @@ impl Writer {
     /// Writes an element that holds only `text`.
     pub fn leaf(&mut self, name: &str, text: &str) -> Result<(), WriteError> {
         check(text)?;
+        let root_seen = self.root_seen;
         self.start(name)?;
-        self.text(text)?;
-        self.end()
+        let written = self.text(text).and_then(|()| self.end());
+        if written.is_err() {
+            // Only the name can still be at fault, before anything of the element is written.
+            self.tag = None;
+            self.root_seen = root_seen;
+        }
+        written
     }
 
     /// The document, ended with a line feed.

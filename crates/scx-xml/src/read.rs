@@ -387,6 +387,10 @@ impl<'a> Reader<'a> {
                 return self.exhaust(self.at, Limit::NameLength(self.limits.name));
             }
         }
+        if len == rest.len() {
+            // No document ends in a name: this one is cut off, so it is not judged.
+            return self.ended();
+        }
         self.at += len;
         Ok(rest.get(..len).unwrap_or_default())
     }
@@ -585,6 +589,9 @@ impl<'a> Reader<'a> {
     /// `name="value"` in the XML declaration, if `name` comes next: the value, and where the
     /// name is.
     fn pseudo_attribute(&mut self, name: &str) -> Result<Option<(&'a str, Position)>, XmlError> {
+        if name.starts_with(self.rest()) {
+            return self.ended();
+        }
         if !self.rest().starts_with(name) {
             return Ok(None);
         }
