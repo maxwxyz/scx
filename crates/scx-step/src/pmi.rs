@@ -1198,6 +1198,8 @@ struct Reader<'a> {
     definitions: BTreeMap<u64, Vec<u64>>,
     /// Tolerance zone or toleranced feature to the shape aspects of its affected planes.
     planes: BTreeMap<u64, Vec<u64>>,
+    /// Each zone form's and dimension value's name, without the blanks around it.
+    names: BTreeMap<u64, &'a str>,
     /// Each `composite` `GEOMETRIC_TOLERANCE_RELATIONSHIP` (RP 4.1 §6.9.9): the relationship,
     /// then its relating (upper) and related (lower) frames.
     composites: Vec<(u64, u64, u64)>,
@@ -1227,6 +1229,7 @@ impl<'a> Reader<'a> {
             zones: BTreeMap::new(),
             definitions: BTreeMap::new(),
             planes: BTreeMap::new(),
+            names: BTreeMap::new(),
             composites: Vec::new(),
             lowers: BTreeSet::new(),
             other_relationships: Vec::new(),
@@ -1323,6 +1326,7 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        r.names = losses::names(ex, &r.values);
         r
     }
 
@@ -1611,7 +1615,7 @@ impl<'a> Reader<'a> {
                     ]);
                 }
             } else if let Ok((v, label, false)) = self.measure(item) {
-                match label.as_str() {
+                match label {
                     "target length" => length = Some(v),
                     "target width" => width = Some(v),
                     "target diameter" => diameter = Some(v),
@@ -1660,7 +1664,7 @@ impl<'a> Reader<'a> {
 
     /// A measure's value in mm or radians, its representation item's name and whether it is a
     /// plane angle.
-    fn measure(&self, id: u64) -> Why<(f64, String, bool)> {
+    fn measure(&self, id: u64) -> Why<(f64, &'a str, bool)> {
         let e = self.get(id)?;
         let params = e
             .record("MEASURE_WITH_UNIT")
@@ -1682,8 +1686,7 @@ impl<'a> Reader<'a> {
             .record("REPRESENTATION_ITEM")
             .and_then(|p| p.first())
             .and_then(Param::as_str)
-            .unwrap_or("")
-            .to_owned();
+            .unwrap_or("");
         Ok((v * scale, label, name == "PLANE_ANGLE_MEASURE"))
     }
 

@@ -8,7 +8,7 @@
 //! (RP 4.1): dimension modifiers §5.3, zones §6.9.2, tolerance modifiers §6.9.3, datum reference
 //! modifiers §6.9.7.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
@@ -217,16 +217,6 @@ fn clip(text: &str) -> String {
     text.chars().take(MAX_TEXT).collect()
 }
 
-/// `text` without the blanks around it. One longer than any name is left as it is, so that many
-/// records sharing it do not go through it each.
-fn trim(text: &str) -> &str {
-    if text.len() > MAX_TEXT {
-        text
-    } else {
-        text.trim()
-    }
-}
-
 /// The entities of RP 4.1 that are records of their own and that the reader has no reading for,
 /// the most telling name of a complex instance first: a size as an angle, a size or a location
 /// along a path, and a geometric tolerance of no [`ToleranceKind`].
@@ -241,8 +231,12 @@ const UNREAD: [&str; 11] = [
     "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT",
     "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE",
     "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE",
-    "MODIFIED_GEOMETRIC_TOLERANCE",
+    MODIFIED,
 ];
+
+/// A tolerance with its material condition as older protocols have it: a record without a
+/// reading.
+const MODIFIED: &str = "MODIFIED_GEOMETRIC_TOLERANCE";
 
 /// The kind of `e`, where it is a record of a kind the reader has no reading for. Asked of what
 /// is no dimension and no tolerance the reader reads.
@@ -313,9 +307,25 @@ pub(super) fn material(modifiers: &[Param]) -> Option<Material> {
         .find_map(|m| word(m).and_then(Material::of))
 }
 
-/// A zone form's name (RP 4.1 Table 13) as the record's zone, and what that leaves out. A zone
-/// between lines or surfaces is a width. A form with no name, or named `unknown`, says that the
-/// zone is not known; nothing is lost by saying the same.
+/// The name of each zone form of `ex` and of each of the dimensions' `values`, without the blanks
+/// around it. Many records share one, so each is gone through once, here, and not for each.
+pub(super) fn names<'a>(ex: &'a Exchange, values: &BTreeMap<u64, u64>) -> BTreeMap<u64, &'a str> {
+    let forms = ex
+        .instances()
+        .filter_map(|(id, e)| Some((id, e.record("TOLERANCE_ZONE_FORM")?)));
+    let values: BTreeSet<u64> = values.values().copied().collect();
+    let values = values
+        .into_iter()
+        .filter_map(|id| Some((id, ex.get(id)?.params())));
+    forms
+        .chain(values)
+        .filter_map(|(id, p)| Some((id, p.first()?.as_str()?.trim())))
+        .collect()
+}
+
+/// A zone form's name (RP 4.1 Table 13), without blanks around it, as the record's zone, and
+/// what that leaves out. A zone between lines or surfaces is a width. A form with no name, or
+/// named `unknown`, says that the zone is not known; nothing is lost by saying the same.
 fn form(name: &str) -> (Zone, Option<Loss>) {
     const DIAMETER: [&str; 3] = [
         "cylindrical or circular",
@@ -337,7 +347,6 @@ fn form(name: &str) -> (Zone, Option<Loss>) {
         "between two non-equidistant complex lines or two non-parallel straight lines",
         "between two non-equidistant complex surfaces or two non-parallel planes",
     ];
-    let name = trim(name);
     let is = |names: &[&str]| names.iter().any(|n| n.eq_ignore_ascii_case(name));
     if is(&DIAMETER) {
         (Zone::Diameter, None)
@@ -376,8 +385,9 @@ impl Reader<'_> {
 
     fn form_name(&self, zone: u64) -> Option<&str> {
         let zone = zone_params(self.ex.get(zone)?)?;
-        let form = self.ex.get(zone.get(1)?.as_ref_id()?)?;
-        form.record("TOLERANCE_ZONE_FORM")?.first()?.as_str()
+        let form = zone.get(1)?.as_ref_id()?;
+        self.ex.get(form)?.record("TOLERANCE_ZONE_FORM")?;
+        self.names.get(&form).copied()
     }
 
     /// A length in mm; none for what is not one.
@@ -396,7 +406,8 @@ impl Reader<'_> {
         };
         if let Some(e) = self.ex.get(id) {
             let tolerance = e.records().iter().any(|r| {
-                TOLERANCE_RECORDS.contains(&r.name.as_str()) || ToleranceKind::of(&r.name).is_some()
+                let n = r.name.as_str();
+                TOLERANCE_RECORDS.contains(&n) || n == MODIFIED || ToleranceKind::of(n).is_some()
             });
             if tolerance {
                 self.tolerance_losses(id, e, &mut lost);
@@ -473,6 +484,8 @@ impl Reader<'_> {
                     });
                 }
                 n if TOLERANCE_RECORDS.contains(&n) || ToleranceKind::of(n).is_some() => {}
+                // A simple instance is skipped by this name.
+                MODIFIED if !e.is_complex() => {}
                 n => lost.push(Loss::Entity(clip(n))),
             }
         }
@@ -647,11 +660,15 @@ impl Reader<'_> {
                 lost.push(Loss::Entity(clip(n)));
             }
         }
-        let Some(rep) = self.values.get(&id).and_then(|r| self.ex.get(*r)) else {
+        let Some((value, rep)) = self
+            .values
+            .get(&id)
+            .and_then(|v| Some((v, self.ex.get(*v)?)))
+        else {
             return;
         };
-        if let Some(name) = rep.params().first().and_then(Param::as_str)
-            && !trim(name).is_empty()
+        if let Some(name) = self.names.get(value)
+            && !name.is_empty()
         {
             lost.push(Loss::TolerancePrinciple(clip(name)));
         }
@@ -674,13 +691,13 @@ impl Reader<'_> {
                 self.compound_losses(x, lost);
             } else {
                 match self.measure(item) {
-                    Ok((_, label, _)) if label == "nominal value" => {
+                    Ok((_, "nominal value", _)) => {
                         self.qualifier_losses(x, lost);
                     }
-                    Ok((v, label, _)) if label == "lower limit" => {
+                    Ok((v, "lower limit", _)) => {
                         (lower, range) = (Some(v).filter(|v| v.is_finite()), true);
                     }
-                    Ok((v, label, _)) if label == "upper limit" => {
+                    Ok((v, "upper limit", _)) => {
                         (upper, range) = (Some(v).filter(|v| v.is_finite()), true);
                     }
                     _ => lost.push(Loss::Entity(clip(x.name()))),
@@ -836,4 +853,35 @@ pub(super) fn notes_and_callouts(ex: &Exchange) -> Vec<Skipped> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Many records share a value whose label may be long: reading the value takes the label
+    /// from the file and no copy of it.
+    #[test]
+    fn the_label_of_a_value_is_the_files_own_text() {
+        let file = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(LENGTH_MEASURE(25.),#1)\
+REPRESENTATION_ITEM('projected length'));
+ENDSEC;
+END-ISO-10303-21;
+";
+        let ex = scx_p21::parse(file).unwrap().exchange;
+        let text = ex.get(2).unwrap().record("REPRESENTATION_ITEM").unwrap()[0]
+            .as_str()
+            .unwrap();
+        let (value, label, is_angle) = Reader::new(&ex).measure(2).unwrap();
+        assert_eq!((value, label.len(), is_angle), (25.0, text.len(), false));
+        assert_eq!(label.as_ptr(), text.as_ptr());
+    }
 }
