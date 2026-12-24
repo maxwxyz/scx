@@ -17,7 +17,7 @@ Part of #425. Stacked on `claude/step-symbol-texts`.
 
 **Checks** (e51025ac; the head 812d4835 adds only comments and documentation from the base)
 - `cargo test -p scx-step --test write` with the NIST corpus: 77 tests, passed.
-- Whole tests of `scx-step` and `scx-pmi-model`: **still running.** Everything has passed except `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, which have not finished.
+- Whole tests of `scx-step` and `scx-pmi-model`, with the NIST corpus: 865 passed, none failed, 11 ignored (none of them new). They include `coil_groove_tip_chamfer` and `coil_groove_tip_feet`.
 - `cargo clippy -p scx-step -p scx-pmi-model --all-targets -- -D warnings`: clean.
 - `cargo xtask headers`, `layers` and `conflicts`, `cargo fmt --check`: clean (812d4835).
-- `cargo clippy --workspace --all-targets`: not run yet.
+- `cargo clippy --workspace --all-targets`: **still running** (812d4835).

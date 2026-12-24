@@ -21,4 +21,4 @@ The recommended practices have no entity for a surface texture or a weld symbol,
 - `cargo test -p scx-step --test write` with the NIST corpus: 71 passed (b947a4c2).
 - `cargo clippy -p scx-step -p scx-pmi-model --all-targets -- -D warnings`: clean (b947a4c2).
 - After that commit only documentation and comments changed (head e52a20ff).
-- The whole tests of both crates run on the top of the stack, not on this branch alone; see the third pull request.
+- The whole tests of `scx-step` and `scx-pmi-model` ran on the top of the stack (e51025ac), which contains this branch, not on this branch alone: 865 passed, none failed, 11 ignored.

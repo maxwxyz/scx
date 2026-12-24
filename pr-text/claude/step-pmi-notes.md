@@ -22,4 +22,4 @@ In the file a note is a `PROPERTY_DEFINITION` named `semantic text` with one `DE
 - `cargo test -p scx-step --test write` with the NIST corpus: 67 passed (67c85831).
 - `cargo clippy -p scx-step -p scx-pmi-model --all-targets -- -D warnings`: clean (67c85831).
 - After that commit only documentation and comments changed, including the merge of the base (head 55f857f6).
-- The whole tests of both crates run on the top of the stack, not on this branch alone; see the third pull request.
+- The whole tests of `scx-step` and `scx-pmi-model` ran on the top of the stack (e51025ac), which contains this branch, not on this branch alone: 865 passed, none failed, 11 ignored.
