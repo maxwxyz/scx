@@ -515,6 +515,64 @@ fn drawn_pmi_reads_back_as_written() {
     );
 }
 
+/// The issue's square (#426): 10 mm across, drawn as a callout about a hole and shown in two
+/// views, reads back with its four corners, the hole's face and both views.
+#[test]
+fn a_square_about_a_hole_in_two_views_reads_back() {
+    let b = block_less_cylinder([80.0, 40.0, 10.0], [40.0, 15.0, -1.0], 6.0, 12.0);
+    let hole = cylinders(&b)[0].1;
+    let corners = [
+        p(35.0, 10.0, 20.0),
+        p(45.0, 10.0, 20.0),
+        p(45.0, 20.0, 20.0),
+        p(35.0, 20.0, 20.0),
+    ];
+    let mut round = corners.to_vec();
+    round.push(corners[0]);
+    let mut c = plain(
+        "Square",
+        "note",
+        vec![About::Items(vec![on(0, Item::Face(hole))])],
+    );
+    c.drawings = vec![drawing("note", vec![vec![line(&round)]])];
+    let drawn = Drawn {
+        part: 0,
+        planes: vec![Plane {
+            name: "Top".into(),
+            at: at([0.0, 0.0, 20.0]),
+            size: None,
+        }],
+        callouts: vec![c],
+        views: vec![view("One", vec![0]), view("Two", vec![0])],
+    };
+    let w = put(&b, Pmi::default(), &WriteOptions::default().drawing(drawn)).unwrap();
+    let faces = w.faces[0][0].clone();
+    let (ex, _) = read_back(&w.into_parts().0.text);
+    let (read, v) = back(&ex);
+    let [c] = &read.callouts[..] else {
+        panic!("{:?}", read.callouts)
+    };
+    assert_eq!(c.drawings[0].paths, [[line(&round)]]);
+    let [link] = c.links[..] else {
+        panic!("{:?}", c.links)
+    };
+    let hole: Vec<_> = faces
+        .iter()
+        .filter(|f| f.0 == hole)
+        .map(|f| FileItem::Face(f.1))
+        .collect();
+    assert_eq!(
+        (link.to, &read.aspects[&link.definition]),
+        (LinkTo::Geometry, &hole)
+    );
+    let shown: Vec<_> = v
+        .views
+        .iter()
+        .map(|x| (x.name.as_str(), &v.model(x.model).unwrap().callouts[..]))
+        .collect();
+    assert_eq!(shown, [("One", &[c.entity][..]), ("Two", &[c.entity][..])]);
+}
+
 /// A section written on a box keeps the half its normal points to in the file read back.
 #[test]
 fn a_written_section_leaves_the_side_given() {
