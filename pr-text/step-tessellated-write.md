@@ -28,7 +28,7 @@ New code is in `src/write/mesh.rs`. No new dependency: `scx-step` does not tesse
 
 ## Limits
 
-- Polylines, points and sets are not written.
+- Polylines, points and sets are not written. `Mesh::of_import` takes the first layer of a mesh that is on several.
 - The representation holds tessellated items only, as edition 1 of AP242 demands (section 4.1 of the practice). Validation properties for tessellated geometry are not written.
 - **`scx-p21` does not read some of these files back.** Its parser refuses a text of fewer than 4 bytes for each parameter, and a mesh of short coordinates is denser. Measured: flat grids of 10 x 10, 30 x 30 and 100 x 100 points with coordinates such as `10.` are refused, one of 300 x 300 points 0.1 mm apart is read. The files are valid; the same limit refuses such files by other programs. A test in `scx-p21` checks the exact number, so this pull request does not change it.
 

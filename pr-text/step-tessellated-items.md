@@ -18,6 +18,7 @@ Branch: `claude/step-tessellated-items`, stacked on `claude/step-tessellated-sol
 
 - `ProductTree::shapes` lists each part's shapes with representation, name (such as `LOD_1`) and `alternative`, which says that a `NAME_ATTRIBUTE('alternative shape representation', ...)` marks it. Each `PlacedBody` and `PlacedMesh` says which shape it is from.
 - `ProductTree::placed` has the bodies of the main shapes only, so nothing is counted twice. Exact bodies of alternatives are in the new `ProductTree::alternatives`. `ProductTree::meshes` has the meshes of both.
+- An alternative has all that the file lists in it. A body or mesh that the main shape lists too is in both, as a part is one shape or the other.
 
 New code is in `src/tessellated/{pieces,lines}.rs` and `src/shapes.rs`. No new dependency.
 
@@ -29,7 +30,7 @@ A file with exact alternatives used to place them all in `ProductTree::placed`, 
 
 - **One limit for the whole file here too**: 1,000,000 items of solids, shells, wires and sets, and 1,000,000 corners of polylines and points. Sets can hold each other, so a file of a few kB can describe a billion items. Each item is charged when it is reached, and memory for geometry is taken only after all counts are known.
 - **Sets nest 32 deep at most**, as assemblies do (`MAX_ASSEMBLY_DEPTH`). A set that holds itself is refused by the same limit, as `Malformed::Nesting`.
-- **An item listed beside the set that has it is not a mesh of its own**, as for the faces of a solid.
+- **An item listed beside the set that has it is not a mesh of its own**, as for the faces of a solid, also where the set has it in further sets. Where a `REPOSITIONED_TESSELLATED_ITEM` puts it at another place in the set, the file shows it twice, so both are read.
 - **An edge or vertex is read in a wire or set only**; alone in a representation it is `Unsupported`.
 - **`tessellated()` and `mesh()` still answer `Unsupported` for curves and points**: they promise a welded mesh.
 - **Where every shape of a part is marked an alternative, the first counts as the main one**, so that the part has a shape.
@@ -39,6 +40,7 @@ A file with exact alternatives used to place them all in `ProductTree::placed`, 
 
 - Cubic Bezier faces and edges stay `Unsupported`, and one in a set refuses the set by name.
 - Alternative part shapes with a `PRODUCT_DEFINITION` of their own (section 6 of the practice) are not told apart from other parts.
+- A layer or an `INVISIBILITY` that the file gives a single item inside a set is not in the mesh; `presentation()` has it.
 - Colours of curves are not read. The crate's `Presentation` has surface colours only.
 
 ## Checks
@@ -54,6 +56,11 @@ Further tests cover each item kind, nested placements in millimetres and inches,
 | `cargo xtask lint` | b22c1eaf | passed |
 | `cargo clippy -p scx-step --all-targets -- -D warnings` | 5a0c0c48 | passed |
 
-5c82af94 merges the review fixes of `claude/step-tessellated-solids`. They hold for wires, sets and alternatives here too.
+8fefcfc2 merges both review rounds of `claude/step-tessellated-solids` (their findings are listed there). The fixes hold for wires, sets and alternatives here too: main shapes, alternatives and meshes have a limit of 10,000 placements each, and none ends the others (test in 3e2cc192).
+
+Found by reading the whole change again for the same kinds of fault, each with a test that failed before:
+
+- a9dfe08f: an item in a set in a set beside it was a second mesh; an item that a set beside it puts elsewhere was dropped; two sets that have each other were both dropped with no word. The last two are read or refused by name now.
+- 7c96eefe: a body or mesh that the main shape and an alternative both list was missing from the alternative. This changes what the test `an_exact_alternative_is_kept_apart_from_the_placed_bodies` expects: the alternative has its copy and the shared body, not the copy alone.
 
 Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at 5c82af94.
