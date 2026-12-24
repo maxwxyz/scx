@@ -79,7 +79,6 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 | `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | b27bc6a4 | 871 passed, 7 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_chamfer` | b27bc6a4 | 2 passed, 3 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_feet` | b27bc6a4 | 2 passed, 1 ignored |
-| `cargo test -p scx-step --doc` | b27bc6a4 | passed |
 | `cargo test -p scx-p21` | b27bc6a4 | 120 passed |
 | `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` (with the format check) | b27bc6a4 | passed |
 | `cargo clippy --workspace --all-targets -- -D warnings` | b27bc6a4 | passed |
