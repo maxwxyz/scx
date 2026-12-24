@@ -6,7 +6,7 @@
 
 use scx_p21::exchange::Exchange;
 
-use super::{Stated, Target, products, read};
+use super::{OnOccurrence, Stated, Target, occurrences, products, read};
 
 /// A file of one part (`PRODUCT_DEFINITION` #12, its shape #13) with two solids (#20 and #22),
 /// lengths in millimetres, a kilogram (#2) and a metre (#3), and `entities` after them.
@@ -294,7 +294,7 @@ fn stated(target: Target, name: Option<&str>, density: Option<f64>) -> Stated {
 }
 
 /// A material on one occurrence, or on its shape, is that occurrence's alone: the part keeps its
-/// own and the other occurrence has none.
+/// own and the other occurrence has none. A second property adds what the first left out.
 #[test]
 fn a_material_on_one_occurrence_is_that_ones() {
     for of in ["#73", "#75"] {
@@ -304,14 +304,14 @@ fn a_material_on_one_occurrence_is_that_ones() {
                 + ASSEMBLY
                 + KG_PER_M3),
         );
-        assert_eq!(
-            read(&ex),
-            vec![
-                stated(Target::Definition(12), Some("Steel"), Some(7.85)),
-                stated(Target::Occurrence(73), Some("Brass"), Some(8.5)),
-            ],
-            "{of}"
-        );
+        let steel = stated(Target::Definition(12), Some("Steel"), Some(7.85));
+        assert_eq!(read(&ex), vec![steel], "{of}");
+        let brass = OnOccurrence {
+            occurrence: 73,
+            name: Some("Brass".into()),
+            density: Some(8.5),
+        };
+        assert_eq!(occurrences(&ex), vec![brass], "{of}");
     }
 }
 

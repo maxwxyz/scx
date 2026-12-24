@@ -15,9 +15,9 @@
 //! The name and the density usually come in two properties of the same definition. A property is
 //! of a part: its `PRODUCT_DEFINITION` or that definition's `PRODUCT_DEFINITION_SHAPE`; or of some
 //! of its solids: a `SHAPE_ASPECT` whose own shape (a `PROPERTY_DEFINITION` of the aspect) a
-//! `SHAPE_DEFINITION_REPRESENTATION` gives as a representation of those solids; or of one
-//! occurrence of a part: its `NEXT_ASSEMBLY_USAGE_OCCURRENCE` or that one's
-//! `PRODUCT_DEFINITION_SHAPE`.
+//! `SHAPE_DEFINITION_REPRESENTATION` gives as a representation of those solids. One of an
+//! occurrence, its `NEXT_ASSEMBLY_USAGE_OCCURRENCE` or that one's `PRODUCT_DEFINITION_SHAPE`, says
+//! nothing of the part, so [`read`] leaves it out and [`occurrences`] gives it.
 //!
 //! A material may also be a product of its own ([`products`]), which the part is made from: a
 //! `MAKE_FROM_USAGE_OPTION` from the part's `PRODUCT_DEFINITION` to the material's (the PDM schema
@@ -56,9 +56,6 @@ const CATEGORIES: [&str; 8] = [
 pub enum Target {
     /// A part: its `PRODUCT_DEFINITION` (entity id), every body of it.
     Definition(u64),
-    /// One occurrence of a part, its `NEXT_ASSEMBLY_USAGE_OCCURRENCE` (entity id), and no other:
-    /// there it goes before the part's own material.
-    Occurrence(u64),
     /// Some of a part's solids: the `PRODUCT_DEFINITION` whose shape the `SHAPE_ASPECT` is of
     /// (`None` when it is not of a part's shape), and the items (entity ids) the aspect's
     /// representations list. The material is theirs where that part holds them, not where
@@ -82,12 +79,23 @@ pub struct Stated {
     pub density: Option<f64>,
 }
 
+/// A material one occurrence of a part has, and no other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnOccurrence {
+    /// Its `NEXT_ASSEMBLY_USAGE_OCCURRENCE` (entity id), as [`Use::entity`](crate::Use::entity).
+    pub occurrence: u64,
+    /// The material's name; `None` when the file gives only a density.
+    pub name: Option<String>,
+    /// Its density in grams per cubic centimetre; `None` when the file gives only a name.
+    pub density: Option<f64>,
+}
+
 /// Every material the file states, one per target, in the order of the first
 /// `PROPERTY_DEFINITION_REPRESENTATION` of each; a target's name and density come from its first
 /// property that gives each. First means lowest id, over all DATA sections as one
 /// ([`Exchange::in_id_order`], the pin's one map): where the file is split, a section's place
 /// does not change which statement wins. The parts whose material is a product alone come last, in
-/// id order.
+/// id order. A material of one occurrence is not among these ([`occurrences`]).
 #[must_use]
 pub fn read(ex: &Exchange) -> Vec<Stated> {
     let all = ex.in_id_order();
@@ -138,6 +146,20 @@ pub fn products(ex: &Exchange) -> Vec<u64> {
     MadeFrom::new(ex, &all, &stated)
         .materials
         .into_iter()
+        .collect()
+}
+
+/// The materials the file states of one occurrence each, in the order [`read`] gives those of
+/// parts. There such a material goes before the part's own.
+#[must_use]
+pub fn occurrences(ex: &Exchange) -> Vec<OnOccurrence> {
+    stated_of(ex, &ex.in_id_order(), |of| occurrence(ex, of))
+        .into_iter()
+        .map(|(occurrence, name, density)| OnOccurrence {
+            occurrence,
+            name,
+            density,
+        })
         .collect()
 }
 
@@ -227,10 +249,43 @@ fn product_name(ex: &Exchange, definition: u64) -> Option<String> {
     named(1).or_else(|| named(0)).map(str::to_owned)
 }
 
-/// The materials that properties state, as [`read`] gives them.
+/// The materials that properties state of parts and their solids, as [`read`] gives them.
 fn properties(ex: &Exchange, all: &InIdOrder<'_>) -> Vec<Stated> {
     let aspects = aspect_items(ex, all);
-    let mut stated: Vec<Stated> = Vec::new();
+    let target = |of: u64| {
+        if let Some(definition) = part(ex, of) {
+            return Some(Target::Definition(definition));
+        }
+        let items = aspects.get(&of).filter(|items| !items.is_empty())?;
+        let definition = ex
+            .get(of)
+            .and_then(|e| e.record("SHAPE_ASPECT"))
+            .and_then(|a| a.get(2))
+            .and_then(Param::as_ref_id);
+        Some(Target::Items {
+            definition: definition.and_then(|d| part(ex, d)),
+            items: items.clone(),
+        })
+    };
+    stated_of(ex, all, target)
+        .into_iter()
+        .map(|(target, name, density)| Stated {
+            target,
+            name,
+            density,
+        })
+        .collect()
+}
+
+/// The materials that properties state of what `target` finds for a property's definition: each
+/// target once, with the first name and the first density given of it.
+fn stated_of<T: Clone + Ord>(
+    ex: &Exchange,
+    all: &InIdOrder<'_>,
+    target: impl Fn(u64) -> Option<T>,
+) -> Vec<(T, Option<String>, Option<f64>)> {
+    let mut stated: Vec<(T, Option<String>, Option<f64>)> = Vec::new();
+    let mut places: BTreeMap<T, usize> = BTreeMap::new();
     for (_, e) in all.iter() {
         let Some(link) = e.record("PROPERTY_DEFINITION_REPRESENTATION") else {
             continue;
@@ -257,23 +312,8 @@ fn properties(ex: &Exchange, all: &InIdOrder<'_>) -> Vec<Stated> {
         let Some(of) = p.get(2).and_then(Param::as_ref_id) else {
             continue;
         };
-        let of_product = part(ex, of).map(Target::Definition);
-        let target = match of_product.or_else(|| occurrence(ex, of).map(Target::Occurrence)) {
-            Some(target) => target,
-            None => match aspects.get(&of) {
-                Some(items) if !items.is_empty() => {
-                    let definition = ex
-                        .get(of)
-                        .and_then(|e| e.record("SHAPE_ASPECT"))
-                        .and_then(|a| a.get(2))
-                        .and_then(Param::as_ref_id);
-                    Target::Items {
-                        definition: definition.and_then(|d| part(ex, d)),
-                        items: items.clone(),
-                    }
-                }
-                _ => continue,
-            },
+        let Some(target) = target(of) else {
+            continue;
         };
         let Some(items) = ex.get(rep).and_then(representation_items) else {
             continue;
@@ -286,16 +326,15 @@ fn properties(ex: &Exchange, all: &InIdOrder<'_>) -> Vec<Stated> {
         if name.is_none() && density.is_none() {
             continue;
         }
-        match stated.iter_mut().find(|s| s.target == target) {
-            Some(s) => {
-                s.name = s.name.take().or(name);
-                s.density = s.density.or(density);
+        match places.get(&target).and_then(|&at| stated.get_mut(at)) {
+            Some((_, first_name, first_density)) => {
+                *first_name = first_name.take().or(name);
+                *first_density = first_density.or(density);
             }
-            None => stated.push(Stated {
-                target,
-                name,
-                density,
-            }),
+            None => {
+                places.insert(target.clone(), stated.len());
+                stated.push((target, name, density));
+            }
         }
     }
     stated

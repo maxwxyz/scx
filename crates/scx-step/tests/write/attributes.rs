@@ -785,14 +785,21 @@ fn an_occurrence_keeps_its_own_material() {
     let (steel, brass) = (of("Steel", 7.85), of("Brass", 8.5));
     let (_, ex) = file(&two_pins(&b, &steel, &brass), 0);
     let links = ids(&ex, "NEXT_ASSEMBLY_USAGE_OCCURRENCE");
-    let mut found = material::read(&ex);
-    found.sort_by(|a, b| a.target.cmp(&b.target));
-    let (names, densities): (Vec<_>, Vec<_>) =
-        found.iter().map(|m| (m.name.as_deref(), m.density)).unzip();
-    assert_eq!(names, [Some("Steel"), Some("Brass")]);
-    assert_eq!(densities, [Some(7.85), Some(8.5)]);
-    assert!(matches!(found[0].target, Target::Definition(_)));
-    assert_eq!(found[1].target, Target::Occurrence(links[1]));
+    let of_parts = material::read(&ex);
+    let [own] = &of_parts[..] else {
+        panic!("{of_parts:?}")
+    };
+    assert!(matches!(own.target, Target::Definition(_)));
+    assert_eq!(
+        (own.name.as_deref(), own.density),
+        (Some("Steel"), Some(7.85))
+    );
+    let on_second = material::OnOccurrence {
+        occurrence: links[1],
+        name: Some("Brass".into()),
+        density: Some(8.5),
+    };
+    assert_eq!(material::occurrences(&ex), [on_second]);
     assert_eq!(attributes_of(&ex), []);
 
     for density in [0.0, -1.0, f64::NAN, f64::INFINITY] {

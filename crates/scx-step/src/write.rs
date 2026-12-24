@@ -245,7 +245,8 @@ pub struct Body<'a> {
 /// part that is written has the same material; otherwise each body with a material has them on a
 /// `SHAPE_ASPECT` of the part's shape that its solids and surface model represent. A body with no
 /// material writes none of this. An occurrence's own ([`Child::material`]) is a property of its
-/// `NEXT_ASSEMBLY_USAGE_OCCURRENCE`. [`crate::material::read`] reads them back.
+/// `NEXT_ASSEMBLY_USAGE_OCCURRENCE`. [`crate::material::read`] and
+/// [`crate::material::occurrences`] read them back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     /// The material's name, written as both the id and the name of its

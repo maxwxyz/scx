@@ -16363,11 +16363,14 @@ an import.
 
 ## Materials that are products, and on one occurrence (12-24, scx#420)
 
-`material::read` left two forms out. Both are read now:
+`material::read` left two forms out. Both can be read now:
 
-- **On one occurrence.** A `material property` of a `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, or of its shape,
-  is `Target::Occurrence`. It goes before the part's own there and nowhere else. The attribute reader
-  lists it as a material, as it does a part's. `write::Child::material` writes it.
+- **On one occurrence.** `material::occurrences` gives the `material property` of a
+  `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, or of its shape. It goes before the part's own there and nowhere
+  else. `material::read` leaves it out as before, because its targets are parts and their solids, and
+  a caller that takes it for the part's would weigh every occurrence wrong. `write::Child::material`
+  writes it. Where the property also has a `GENERAL_PROPERTY`, the attribute reader still returns it as
+  an attribute of the occurrence.
 - **As a product.** A `MAKE_FROM_USAGE_OPTION` from a part to a material's product gives the part that
   material (PDM schema usage guide 4.3, section 4.5.3; composite materials practice 4.4, section
   3.1.3). Of several the lowest ranking counts. What a property states of the part itself goes before
