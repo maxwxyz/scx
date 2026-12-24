@@ -37,5 +37,6 @@ At `a037f9c9`:
 
 - All test programs of `scx-p21` and `scx-step`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 961 passed, 0 failed, 11 ignored (all marked so in the repository). No expected value was changed.
 - `cargo fmt -p scx-p21 -p scx-step -p scx-difftest -- --check`: clean.
+- `cargo clippy -p scx-p21 -p scx-step -p scx-difftest --all-targets -- -D warnings`: clean.
 
-Not finished when this text was written: Clippy on this commit, and `scx-difftest` `t_p21` (running on the stacked branch). Not run: the tests of the other crates.
+Not finished when this text was written: `scx-difftest` `t_p21` (running on the stacked branch). Not run: the tests of the other crates.
