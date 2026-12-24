@@ -94,6 +94,49 @@ fn an_indented_document_keeps_the_text_it_is_given() {
 }
 
 #[test]
+fn text_after_a_child_takes_the_indentation_back() {
+    let [compact, text] = both(|w| {
+        w.start("a")?;
+        w.start("p")?;
+        w.leaf("b", "")?;
+        w.start("c")?;
+        w.leaf("d", "")?;
+        w.end()?;
+        w.text("tail")?;
+        w.leaf("e", "")?;
+        w.end()?;
+        w.leaf("f", "")?;
+        w.end()
+    });
+    assert_eq!(compact, "<a><p><b/><c><d/></c>tail<e/></p><f/></a>\n");
+    // Only what holds no text of its own is laid out: `a` and `c`.
+    assert_eq!(
+        text,
+        "<a>\n  <p><b/><c>\n      <d/>\n    </c>tail<e/></p>\n  <f/>\n</a>\n"
+    );
+    // The text of `p` reads back as it was given.
+    let mut reader = Reader::new(&text);
+    let mut texts = Vec::new();
+    while let Some(event) = reader.next_event().unwrap() {
+        match event {
+            Event::Text(t) if reader.depth() == 2 => texts.push(t.text.into_owned()),
+            _ => {}
+        }
+    }
+    assert_eq!(texts, ["tail"]);
+}
+
+#[test]
+fn an_element_left_empty_by_a_refused_call_stays_empty() {
+    let [_, text] = both(|w| {
+        w.start("a")?;
+        assert!(w.leaf("p:b", "x").is_err());
+        w.end()
+    });
+    assert_eq!(text, "<a></a>\n");
+}
+
+#[test]
 fn calls_refused() {
     let mut w = Writer::new();
     assert_eq!(w.text("x"), Err(WriteError::OutsideRoot));

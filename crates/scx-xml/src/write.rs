@@ -8,8 +8,9 @@ use crate::name::{Fault, Name, Scope, first_repeated};
 /// Writes one document as UTF-8, element by element.
 ///
 /// The output depends on the calls alone, so the same calls give the same bytes. What is
-/// written is well-formed and reads back as the same names, values and text. A refused call adds
-/// nothing of its own to the document.
+/// written is well-formed and reads back as the same names, values and text; an indented document
+/// has white space besides, in elements given no text. A refused call adds nothing of its own to
+/// the document.
 ///
 /// ```
 /// use scx_xml::Writer;
@@ -45,6 +46,8 @@ struct Open {
     name: String,
     /// Holds text, so white space added to it would change it.
     text: bool,
+    /// Where the lines added to it start in the output: they go again when it is given text.
+    lines: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -76,7 +79,7 @@ impl Writer {
     }
 
     /// A writer that puts each element on its own line, two spaces deeper than its parent.
-    /// Inside an element that already holds text it adds nothing.
+    /// An element given text, before or after its children, gets no white space of its own.
     #[must_use]
     pub fn indented() -> Self {
         Self {
@@ -157,8 +160,10 @@ impl Writer {
             return Ok(());
         }
         self.complete_tag(false)?;
+        let line = self.line();
         if let Some(open) = self.open.last_mut() {
             open.text = true;
+            remove(&mut self.out, &std::mem::take(&mut open.lines), line.len());
         }
         escape(&mut self.out, text, false);
         Ok(())
@@ -173,8 +178,8 @@ impl Writer {
             return Err(WriteError::OutsideRoot);
         };
         self.scope.close();
-        if !open.text {
-            self.new_line();
+        if !open.lines.is_empty() {
+            self.out.push_str(&self.line());
         }
         self.out.push_str("</");
         self.out.push_str(&open.name);
@@ -223,8 +228,13 @@ impl Writer {
         let Some(tag) = self.tag.take() else {
             return Ok(());
         };
-        if !self.open.is_empty() && self.open.last().is_some_and(|parent| !parent.text) {
-            self.new_line();
+        let line = self.line();
+        if self.indented
+            && let Some(parent) = self.open.last_mut()
+            && !parent.text
+        {
+            parent.lines.push(self.out.len());
+            self.out.push_str(&line);
         }
         self.out.push('<');
         self.out.push_str(&tag.name);
@@ -242,6 +252,7 @@ impl Writer {
             self.open.push(Open {
                 name: tag.name,
                 text: false,
+                lines: Vec::new(),
             });
         }
         Ok(())
@@ -255,15 +266,29 @@ impl Writer {
         self.out.push('"');
     }
 
-    /// Starts a line for a tag inside the elements in `open`, in an indented document.
-    fn new_line(&mut self) {
+    /// The line end and indentation before a tag inside the elements in `open`.
+    fn line(&self) -> String {
         if self.indented {
-            self.out.push('\n');
-            for _ in &self.open {
-                self.out.push_str("  ");
-            }
+            format!("\n{}", "  ".repeat(self.open.len()))
+        } else {
+            String::new()
         }
     }
+}
+
+/// Takes the `len` bytes at each of `starts`, which ascend, out of `out`.
+fn remove(out: &mut String, starts: &[usize], len: usize) {
+    let Some(&first) = starts.first() else {
+        return;
+    };
+    let tail = out.split_off(first);
+    let mut from = 0;
+    for start in starts {
+        let start = start - first;
+        out.push_str(tail.get(from..start).unwrap_or_default());
+        from = start + len;
+    }
+    out.push_str(tail.get(from..).unwrap_or_default());
 }
 
 /// Enters `tag`'s declarations in `scope` and checks its names against them.
