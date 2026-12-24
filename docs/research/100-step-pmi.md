@@ -511,10 +511,10 @@ record holds and names the rest, so the two cannot drift apart.
   SØ. This narrows slice 12's reading, which made the names between lines or surfaces a `Width`:
   `Width` is now only a tolerance with no zone. The names Table 13 marks with a star break a rule
   of edition 1; the writer writes the name it is given.
-- **On the zone.** `projected` is a list, as stc_07 has zones with 2 and 4 projections, one for each hole;
-  the feature it projects from may have no item, as all of NIST's. `affected_planes` are a frame
-  or a line of two points (Figures 53 and 54). `non_uniform` is the zone definition. They need a
-  zone, so on a `Width` they are refused: name the form, if only as `Unknown`.
+- **On the zone.** `projected` is a list, as stc_07 has zones with 2 and 4 projections, one for
+  each hole; the feature a zone projects from may have no item, as ctc_04's. `affected_planes` are
+  a frame or a line of two points (Figures 53 and 54). `non_uniform` is the zone definition. They
+  need a zone, so on a `Width` they are refused: name the form, if only as `Unknown`.
 - **On the value.** `per_unit` (a length, square, circle or rectangle), `unequal_mm` (Ⓤ),
   `upper_limit_mm`.
 - **All over.** `all_over` is a tolerance on the `PRODUCT_DEFINITION_SHAPE` (RP 4.1 §6.3), with no
