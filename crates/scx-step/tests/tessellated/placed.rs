@@ -220,3 +220,17 @@ fn a_face_listed_beside_its_solid_is_one_mesh() {
     let data = loose(MM, "#20,#10,#21", &box_of_faces(|_| [0.; 3]));
     assert_eq!(only(&data).entity, 10);
 }
+
+#[test]
+fn a_face_another_representation_lists_alone_is_a_mesh_too() {
+    // The part's shape is the one face; a representation of no part has the whole solid.
+    let data = pair(MM, "TESSELLATED_SHAPE_REPRESENTATION('',(#20,#92),#2)")
+        + "#80=TESSELLATED_SHAPE_REPRESENTATION('',(#10,#21),#2);"
+        + &box_of_faces(|_| [0.; 3]);
+    let got = read(&data);
+    let ids: Vec<u64> = got.meshes.iter().map(|m| m.entity).collect();
+    assert_eq!(ids, [10, 20]);
+    let tree = &got.read.products;
+    assert_eq!(tree.placements_of_mesh(20).count(), 2);
+    assert_eq!(tree.placements_of_mesh(10).count(), 0);
+}
