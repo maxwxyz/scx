@@ -22,6 +22,7 @@ use std::fmt::Write as _;
 
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_check::{Scope, check};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin};
@@ -200,7 +201,8 @@ impl W {
     }
 }
 
-/// The file's one body, imported at the default options, or why it is not.
+/// The file's one body, imported at the default options and found sound, or why it is not. The
+/// body is checked for itself: what the reader notes of the way the file wrote it is no fault.
 fn imported(ex: &Exchange) -> Result<Built, String> {
     let doc = Document::default();
     let (settings, stop) = (Settings::new(), Stop::new());
@@ -213,19 +215,20 @@ fn imported(ex: &Exchange) -> Result<Built, String> {
             u.entity, u.why, u.why
         ));
     }
-    match (got.built.pop(), got.built.len()) {
-        (Some(b), 0) => Ok(b),
-        (_, n) => Err(format!("{n} more bodies")),
+    let (Some(b), 0) = (got.built.pop(), got.built.len()) else {
+        return Err("not one body".into());
+    };
+    let found = check(&b.body, &mut cx, Scope::Import).map_err(|e| e.to_string())?;
+    if !found.is_clean() {
+        return Err(format!("{found:?}"));
     }
+    Ok(b)
 }
 
 /// The number of faces of the file's one solid and its volume, or what is wrong with it.
 /// `volume` refuses a body that is inside out.
 fn solid(ex: &Exchange) -> Result<(usize, f64), String> {
     let b = imported(ex)?;
-    if !b.findings.list.is_empty() || !b.findings.undecided.is_empty() {
-        return Err(format!("{:?}", b.findings));
-    }
     if b.body.regions().filter(|r| r.is_solid()).count() != 1 {
         return Err("no solid of one region".into());
     }
