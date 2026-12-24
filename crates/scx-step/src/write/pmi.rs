@@ -4,6 +4,8 @@
 //! One part's semantic PMI ([`crate::pmi`]), written after its representations: every record
 //! as given, or the whole write refused.
 
+mod dimensions;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Scratch;
@@ -19,8 +21,8 @@ use super::error::PmiCause;
 use super::topology::Named;
 use super::{WriteError, geometry, p42, r, refs, s};
 use crate::pmi::{
-    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier,
-    Record, Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
+    Compartment, Datum, DatumRef, Item, Material, Measured, On, Pmi, Record, Standard, Target,
+    TargetKind, TargetShape, Tolerance, Zone,
 };
 
 /// What one body of the part wrote.
@@ -66,10 +68,12 @@ pub(crate) struct Unstated {
     pub error: Option<MassError>,
 }
 
-/// What the part's validation properties left out and owe.
+/// What of the part's PMI is not in the file, and what its validation properties owe.
 #[derive(Default)]
 pub(crate) struct Written {
     pub unstated: Vec<Unstated>,
+    /// The dimensioning standard, where RP 4.1 has no text to write it with.
+    pub standard: Option<Standard>,
     pub owed: Option<Owed>,
 }
 
@@ -134,7 +138,8 @@ pub(crate) fn write(
     for (k, t) in pmi.tolerances.iter().enumerate() {
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
     }
-    out.context(pmi.standard).map_err(|e| e.into_write(fail))?;
+    out.context(pmi.standard.as_ref())
+        .map_err(|e| e.into_write(fail))?;
     if counts {
         out.counts(pmi).map_err(|e| e.into_write(fail))?;
     }
@@ -145,12 +150,16 @@ pub(crate) fn write(
 /// entity to refer to even where it is a whole sphere's seam or that seam's end, which it
 /// otherwise leaves out.
 pub(crate) fn named(pmi: &Pmi<On>, body: usize) -> Named {
-    let measured = pmi.dimensions.iter().flat_map(|d| match &d.measured {
-        Measured::Size { items, .. } => items.iter().collect::<Vec<_>>(),
-        Measured::Pattern { features, .. } => features.iter().flatten().collect(),
-        Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
-            from.iter().chain(to).collect()
-        }
+    let measured = pmi.dimensions.iter().flat_map(|d| {
+        let mut items = match &d.measured {
+            Measured::Size { items, .. } => items.iter().collect::<Vec<_>>(),
+            Measured::Pattern { features, .. } => features.iter().flatten().collect(),
+            Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
+                from.iter().chain(to).collect()
+            }
+        };
+        items.extend(&d.path);
+        items
     });
     let targets = pmi.targets.iter().flat_map(|t| match &t.kind {
         TargetKind::Placed { on, .. } | TargetKind::Area(on) | TargetKind::Curve(on) => on,
@@ -414,155 +423,11 @@ impl Out<'_, '_, '_> {
         ]))?)
     }
 
-    fn dimension(&mut self, k: usize, d: &Dimension<On>) -> R<()> {
-        let rec = Record::Dimension(k);
-        let no = |c: PmiCause| E::Pmi((rec, c));
-        let angle = matches!(d.measured, Measured::Angle { .. });
-        if angle {
-            if !(d.value.is_finite() && d.value > 0.0 && d.value < core::f64::consts::TAU) {
-                return Err(no(PmiCause::NotAnAngle { value: d.value }));
-            }
-        } else if !(d.value.is_finite() && d.value > 0.0) {
-            return Err(no(PmiCause::NotALength { value: d.value }));
-        }
-        match (&d.limits, d.qualifier) {
-            (Some(_), Some(Qualifier::Theoretical)) => {
-                return Err(no(PmiCause::TheoreticalToleranced));
-            }
-            (Some(Limits::Deviations { upper, lower }), _)
-                if !(upper.is_finite() && lower.is_finite() && upper > lower) =>
-            {
-                return Err(no(PmiCause::Deviations {
-                    upper: *upper,
-                    lower: *lower,
-                }));
-            }
-            (Some(Limits::Fit { .. }), _) if angle => return Err(no(PmiCause::FitOnAngle)),
-            (Some(Limits::Fit { deviation, grade }), _) if !fit_class(deviation, grade) => {
-                return Err(no(PmiCause::NotAFit {
-                    class: format!("{deviation}{grade}"),
-                }));
-            }
-            _ => {}
-        }
-        if d.datum.is_some() && !matches!(d.measured, Measured::Size { .. }) {
-            return Err(no(PmiCause::DatumNotOnASize));
-        }
-        let dimension = match &d.measured {
-            Measured::Size { size, items } => match &d.datum {
-                None => {
-                    let aspect = self.aspect(rec, items)?;
-                    self.add("DIMENSIONAL_SIZE", vec![r(aspect), s(size.name())])?
-                }
-                // One entity is both the datum feature and the size; its `applies_to` is
-                // itself (WR1), so its id is the next one.
-                Some(letters) => {
-                    let me = self.w.len() as u64 + 1;
-                    let mut p = self.four("", true);
-                    p.extend([r(me), s(size.name())]);
-                    let feature = self.add("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE", p)?;
-                    debug_assert_eq!(feature, me);
-                    self.usages(rec, feature, items)?;
-                    let datum = self.datum_of(rec, letters, feature)?;
-                    self.element(rec, datum, items, None)?;
-                    feature
-                }
-            },
-            Measured::Pattern { size, features } => {
-                if features.len() < 2 {
-                    return Err(no(PmiCause::PatternTooSmall));
-                }
-                let p = vec![
-                    s(""),
-                    s("pattern of features"),
-                    r(self.at.pds),
-                    logical(true),
-                ];
-                let group = self.add("COMPOSITE_GROUP_SHAPE_ASPECT", p)?;
-                for items in features {
-                    let member = self.aspect(rec, items)?;
-                    self.relate(group, member)?;
-                }
-                self.add("DIMENSIONAL_SIZE", vec![r(group), s(size.name())])?
-            }
-            Measured::Distance { location, from, to } => {
-                let (from, to) = (self.aspect(rec, from)?, self.aspect(rec, to)?);
-                self.add(
-                    "DIMENSIONAL_LOCATION",
-                    vec![s(location.name()), s(""), r(from), r(to)],
-                )?
-            }
-            Measured::Angle { from, to } => {
-                let pick = match d.value.total_cmp(&core::f64::consts::PI) {
-                    core::cmp::Ordering::Less => "SMALL",
-                    core::cmp::Ordering::Equal => "EQUAL",
-                    core::cmp::Ordering::Greater => "LARGE",
-                };
-                let (from, to) = (self.aspect(rec, from)?, self.aspect(rec, to)?);
-                self.add(
-                    "ANGULAR_LOCATION",
-                    vec![
-                        s("angular location"),
-                        s(""),
-                        r(from),
-                        r(to),
-                        Param::Enum(pick.to_owned()),
-                    ],
-                )?
-            }
-        };
-        let affected: Vec<On> = match &d.measured {
-            Measured::Size { items, .. } => items.clone(),
-            Measured::Pattern { features, .. } => features.concat(),
-            Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
-                from.iter().chain(to).copied().collect()
-            }
-        };
-        self.element(rec, dimension, &affected, None)?;
-        let mut items = vec![self.measure_item(d.value, angle, "nominal value")?];
-        if let Some(q) = d.qualifier {
-            items.push(self.add(
-                "DESCRIPTIVE_REPRESENTATION_ITEM",
-                vec![s("dimensional note"), s(q.word())],
-            )?);
-        }
-        let ctx = self.at.ctx;
-        let shape = self.add(
-            "SHAPE_DIMENSION_REPRESENTATION",
-            vec![s(""), refs(&items), r(ctx)],
-        )?;
-        self.add(
-            "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION",
-            vec![r(dimension), r(shape)],
-        )?;
-        match &d.limits {
-            None => {}
-            Some(Limits::Deviations { upper, lower }) => {
-                let lower = self.measure_item(*lower, angle, "lower limit")?;
-                let upper = self.measure_item(*upper, angle, "upper limit")?;
-                let range = self.add("TOLERANCE_VALUE", vec![r(lower), r(upper)])?;
-                self.add("PLUS_MINUS_TOLERANCE", vec![r(range), r(dimension)])?;
-            }
-            Some(Limits::Fit { deviation, grade }) => {
-                let zone = if deviation.chars().all(|c| c.is_ascii_uppercase()) {
-                    "hole"
-                } else {
-                    "shaft"
-                };
-                let class = self.add(
-                    "LIMITS_AND_FITS",
-                    vec![s(deviation), s(zone), s(grade), s("")],
-                )?;
-                self.add("PLUS_MINUS_TOLERANCE", vec![r(class), r(dimension)])?;
-            }
-        }
-        Ok(())
-    }
-
     /// The part's geometric dimensioning and tolerancing context, an additional context of its
     /// product definition, and the dimensioning `standard` applied to it as a document
-    /// equivalent to the standard's product or edition (RP 4.1 §4, Figure 1).
-    fn context(&mut self, standard: Option<Standard>) -> R<()> {
+    /// equivalent to the standard's product or edition (RP 4.1 §4, Figure 1). One the practice
+    /// has no text for is left out and said.
+    fn context(&mut self, standard: Option<&Standard>) -> R<()> {
         // The part's own context, so that each part's document applies to its part only; the
         // rest is shared with an equal one written before.
         let app = self.shared(
@@ -584,6 +449,10 @@ impl Out<'_, '_, '_> {
         let Some(standard) = standard else {
             return Ok(());
         };
+        if matches!(standard, Standard::Other { .. }) {
+            self.done.standard = Some(standard.clone());
+            return Ok(());
+        }
         let product = self.shared(
             "PRODUCT",
             vec![

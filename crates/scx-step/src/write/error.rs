@@ -143,6 +143,25 @@ pub enum PmiCause {
     /// An `area` or `curve` datum target: its geometry is supplemental, which is not written
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
+    /// A dimension without a nominal value, which RP 4.1 §5.2.1 asks for.
+    NoValue,
+    /// Limits written as values that are not finite or not in order, or none of them.
+    Range {
+        /// The lower limit.
+        lower: Option<f64>,
+        /// The upper limit.
+        upper: Option<f64>,
+    },
+    /// A path of an angle: only a length is measured along one.
+    PathOfAnAngle,
+    /// A number format of a deviation the dimension does not have, one in a unit of another
+    /// kind, or the two deviations' in two units.
+    Format,
+    /// A dimension modifier without words, given twice, or with words that name something else.
+    Modifier {
+        /// Its words.
+        words: String,
+    },
 }
 
 impl PmiCause {
@@ -171,6 +190,11 @@ impl PmiCause {
             Self::TargetId { .. } => "step_pmi_target_id",
             Self::TargetMovable => "step_pmi_target_movable",
             Self::TargetGeometry => "step_pmi_target_geometry",
+            Self::NoValue => "step_pmi_no_value",
+            Self::Range { .. } => "step_pmi_range",
+            Self::PathOfAnAngle => "step_pmi_path_of_an_angle",
+            Self::Format => "step_pmi_format",
+            Self::Modifier { .. } => "step_pmi_modifier",
         }
     }
 }
@@ -234,6 +258,16 @@ impl fmt::Display for PmiCause {
             }
             Self::TargetGeometry => {
                 f.write_str("an area or curve datum target names geometry that is not written")
+            }
+            Self::NoValue => f.write_str("it has no nominal value"),
+            Self::Range { lower, upper } => write!(
+                f,
+                "{lower:?} and {upper:?} are not a lower and an upper limit"
+            ),
+            Self::PathOfAnAngle => f.write_str("an angle is not measured along a path"),
+            Self::Format => f.write_str("a number format does not fit the number it is of"),
+            Self::Modifier { words } => {
+                write!(f, "`{words}` is no dimension modifier, or is there twice")
             }
         }
     }
@@ -472,7 +506,12 @@ impl scx_brep::Located for PmiCause {
             | Self::Compartment
             | Self::TargetId { .. }
             | Self::TargetMovable
-            | Self::TargetGeometry => Vec::new(),
+            | Self::TargetGeometry
+            | Self::NoValue
+            | Self::Range { .. }
+            | Self::PathOfAnAngle
+            | Self::Format
+            | Self::Modifier { .. } => Vec::new(),
         }
     }
 }

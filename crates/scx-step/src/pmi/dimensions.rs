@@ -66,9 +66,13 @@ impl Reader<'_> {
             let size = Self::size(e, name)?;
             let items = self.items(id)?;
             (shape, Measured::Size { size, items })
-        } else if ["DIMENSIONAL_SIZE", "DIMENSIONAL_SIZE_WITH_PATH", "ANGULAR_SIZE"]
-            .iter()
-            .any(|n| e.has(n))
+        } else if [
+            "DIMENSIONAL_SIZE",
+            "DIMENSIONAL_SIZE_WITH_PATH",
+            "ANGULAR_SIZE",
+        ]
+        .iter()
+        .any(|n| e.has(n))
         {
             let p = e.record("DIMENSIONAL_SIZE").unwrap_or_else(|| e.params());
             let size = Self::size(e, p.get(1))?;

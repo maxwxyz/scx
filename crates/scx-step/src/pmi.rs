@@ -1165,7 +1165,11 @@ const MAX_COMPOSITE_DEPTH: usize = 16;
 fn other_standard(product: &str, edition: Option<&str>) -> Option<Standard> {
     let edition = edition.map(str::trim).filter(|e| !e.is_empty());
     let presentation = |s: &str| s.contains("Y14.41") || s.contains("ISO 16792");
-    if product.trim().is_empty() || [Some(product), edition].into_iter().flatten().any(presentation)
+    if product.trim().is_empty()
+        || [Some(product), edition]
+            .into_iter()
+            .flatten()
+            .any(presentation)
     {
         return None;
     }

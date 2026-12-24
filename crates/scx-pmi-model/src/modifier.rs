@@ -31,7 +31,7 @@ pub enum Modifier {
     CommonTolerance,
     FreeState,
     UnitedFeature,
-    /// Words that are not in the table, as the file has them. Not written.
+    /// Words that are not in the table, as the file has them.
     Other(String),
 }
 

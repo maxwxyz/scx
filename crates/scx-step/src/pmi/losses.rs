@@ -13,7 +13,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::Exchange;
 use std::collections::BTreeMap;
 
-use super::dimensions::{ENTITIES, MAX_NOTES, grouped, label, note};
+use super::dimensions::{ENTITIES, MAX_NOTES, grouped, label};
 use super::{
     Bound, COMPOSITES, Format, Material, Modifier, Principle, Qualifier, Read, Reader, Skip,
     Skipped, ToleranceKind, Zone,
@@ -170,8 +170,7 @@ pub(super) fn clip(text: &str) -> String {
 }
 
 /// The entities of RP 4.1 that are records of their own and that the reader has no reading for,
-/// the most telling name of a complex instance first: a size as an angle, a size or a location
-/// along a path, and a geometric tolerance of no [`ToleranceKind`].
+/// a geometric tolerance of no [`ToleranceKind`].
 const UNREAD: [&str; 8] = [
     "GEOMETRIC_TOLERANCE",
     "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE",

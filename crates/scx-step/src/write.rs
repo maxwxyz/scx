@@ -289,7 +289,7 @@ pub struct Written {
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
-    /// The parts whose validation properties are not written, and why.
+    /// The parts whose validation properties or dimensioning standard are not written, and why.
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -310,7 +310,8 @@ impl Written {
     }
 }
 
-/// Why a part's validation properties are not written.
+/// What of a part is not in the file: why its validation properties are not written, or its
+/// dimensioning standard.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Omitted {
@@ -328,6 +329,9 @@ pub enum Omitted {
         /// The integrator's refusal, if it refused.
         error: Option<MassError>,
     },
+    /// The dimensioning standard of its PMI is one RP 4.1 §4 has no text for: the records are
+    /// written, and the file names no standard for them.
+    Standard(crate::pmi::Standard),
 }
 
 fn s(text: &str) -> Param {
@@ -935,6 +939,8 @@ pub fn write(
             });
             let done = pmi::write(&mut w, &anchors, part_pmi, measure)?;
             out.pmi_owed = out.pmi_owed.or(done.owed);
+            let standard = done.standard.map(|s| (pi, Omitted::Standard(s)));
+            out.omitted.extend(standard);
             out.omitted.extend(done.unstated.into_iter().map(|u| {
                 (
                     pi,
