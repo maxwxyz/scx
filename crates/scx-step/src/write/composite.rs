@@ -1171,13 +1171,12 @@ impl Writing<'_, '_> {
             .collect();
         let mut total = Some(0.0);
         for p in plies.iter().copied() {
-            let a = match areas.get(&p) {
-                Some(a) => *a,
-                None => {
-                    let a = self.area(p, part, accuracy, out, cx);
-                    areas.insert(p, a);
-                    a
-                }
+            let a = if let Some(a) = areas.get(&p) {
+                *a
+            } else {
+                let a = self.area(p, part, accuracy, out, cx);
+                areas.insert(p, a);
+                a
             };
             total = total.zip(a).map(|(t, a)| t + a);
         }

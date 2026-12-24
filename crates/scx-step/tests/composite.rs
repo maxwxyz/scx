@@ -16,4 +16,6 @@
 mod composite {
     mod file;
     mod read;
+    mod validation;
+    mod write;
 }

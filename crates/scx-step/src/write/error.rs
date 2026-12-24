@@ -346,10 +346,13 @@ impl fmt::Display for CompositeCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Edition { asked } => {
-                write!(
-                    f,
-                    "plies are written in edition 4 of AP242, not in {asked:?}"
-                )
+                let asked = match asked {
+                    Ap242Edition::First => 1,
+                    Ap242Edition::Second => 2,
+                    Ap242Edition::Third => 3,
+                    Ap242Edition::Fourth => 4,
+                };
+                write!(f, "plies are written in edition 4 of AP242, not in {asked}")
             }
             Self::BadReference { ply } => write!(f, "ply {ply} names something that is not there"),
             Self::BadTable { table } => {
@@ -362,7 +365,7 @@ impl fmt::Display for CompositeCause {
             Self::NotANumber { value } => write!(f, "{value} is not a number it can have"),
             Self::Basis { rosette } => write!(f, "rosette {rosette} has no direction to write"),
             Self::Shape { ply } => write!(f, "a shape of ply {ply} has no form in the file"),
-            Self::Body { ply, cause } => write!(f, "a body of ply {ply}: {cause}"),
+            Self::Body { ply, .. } => write!(f, "a body of ply {ply} does not write"),
         }
     }
 }
@@ -554,7 +557,7 @@ impl fmt::Display for WriteError {
                 };
                 write!(f, "PMI {what} {k} of part {part} does not write")
             }
-            Self::Composite { cause } => write!(f, "composite layers: {cause}"),
+            Self::Composite { .. } => f.write_str("the layers of a composite part do not write"),
         }
     }
 }
@@ -574,6 +577,7 @@ impl std::error::Error for WriteError {
             Self::Exchange(e) => Some(e.as_ref()),
             Self::Body { cause, .. } => Some(cause),
             Self::Pmi { cause, .. } => Some(cause),
+            Self::Composite { cause } => Some(cause),
             _ => None,
         }
     }
@@ -626,11 +630,30 @@ impl scx_brep::Located for PmiCause {
     }
 }
 
+impl scx_brep::Located for CompositeCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Body { cause, .. } => cause.loci(),
+            Self::Edition { .. }
+            | Self::BadReference { .. }
+            | Self::BadTable { .. }
+            | Self::Mismatch { .. }
+            | Self::Zone { .. }
+            | Self::Repeated { .. }
+            | Self::Unused { .. }
+            | Self::NotANumber { .. }
+            | Self::Basis { .. }
+            | Self::Shape { .. } => Vec::new(),
+        }
+    }
+}
+
 impl scx_brep::Located for WriteError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Body { cause, .. } => cause.loci(),
             Self::Pmi { cause, .. } => cause.loci(),
+            Self::Composite { cause } => cause.loci(),
             Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Exchange(..) => {
                 Vec::new()
             }
