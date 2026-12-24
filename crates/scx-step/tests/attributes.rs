@@ -1677,3 +1677,33 @@ fn materials_that_share_a_long_list_are_looked_through_in_time() {
         assert!(read.left_out.iter().any(|l| l.reason == Reason::Material));
     }
 }
+
+/// the record of its supertype.
+#[test]
+fn a_complex_usage_names_its_items() {
+    let entities = "#40=SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=( GEOMETRIC_ITEM_SPECIFIC_USAGE() ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#40,#99,#30) );\n\
+         #42=( GEOMETRIC_ITEM_SPECIFIC_USAGE() \
+         ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#40,#99,SET_REPRESENTATION_ITEM((#32,#33))) );\n\
+         #43=SHAPE_ASPECT('','',#13,.T.);\n#44=PROPERTY_DEFINITION('','',#43);\n\
+         #45=( PROPERTY_DEFINITION_REPRESENTATION(#44,#46) SHAPE_DEFINITION_REPRESENTATION() );\n\
+         #46=SHAPE_REPRESENTATION('',(#31),#5);\n"
+        .to_owned()
+        + &attribute(100, "a", 40, &text("x"))
+        + &attribute(110, "a", 43, &text("x"));
+    let read = whole(&file(MM, &entities));
+    let items: Vec<&[Item]> = read
+        .iter()
+        .map(|a| match &a.on {
+            On::Shape { items, .. } => &**items,
+            on => panic!("{on:?}"),
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            &[Item::Face(30), Item::Edge(32), Item::Vertex(33)][..],
+            &[Item::Face(31)]
+        ]
+    );
+}
