@@ -889,3 +889,24 @@ fn damaged_structure_files_do_no_harm() {
     }
     assert!(read_some > 100, "{read_some}");
 }
+
+/// What a part says is looked at once, not at each of its uses: a long name against a file of
+/// two products (100,000 looks at 256 KiB), and a long list of files none of which was read.
+#[test]
+fn a_part_used_very_often_is_looked_at_once() {
+    let uses_of = |file: &str| uses(file, 90_000);
+    let mut named = uses_of("lib.stp");
+    named.parts[1].name = " ".repeat(1 << 18);
+    let mut library = uses("low.stp", 1);
+    library.instances[1].parent = None;
+    library.parts[1].external_files.clear();
+    let j = join_trees(&[("a.stp", named), ("lib.stp", library)]);
+    assert!(j.warnings.contains(&JoinWarning::SeveralProducts {
+        part: LEAF,
+        file: 1
+    }));
+    let mut listed = uses_of("none.stp");
+    listed.parts[1].external_files = vec![external("none.stp", false); 90_000];
+    let j = join_trees(&[("a.stp", listed)]);
+    assert_eq!(j.warnings, [JoinWarning::Missing { part: LEAF }]);
+}

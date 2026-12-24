@@ -374,13 +374,24 @@ struct Open {
     file: usize,
 }
 
+/// The file joined to a part.
+#[derive(Clone, Copy)]
+struct Choice {
+    /// The file, if one that the part names was read.
+    file: Option<usize>,
+    /// The top-level instance of it that is the part, if one is.
+    root: Option<usize>,
+    /// Whether any file the part names is stated to define its shape.
+    defined: bool,
+}
+
 struct Join<'a, W> {
     files: &'a [ReadFile<'a>],
     which: W,
     /// Each file's index, made when it is first joined.
     indexed: BTreeMap<usize, std::rc::Rc<Index<'a>>>,
-    /// The file joined to each part met.
-    chosen: BTreeMap<In, Option<usize>>,
+    /// What each part met says of its files.
+    chosen: BTreeMap<In, Choice>,
     said: BTreeSet<JoinWarning>,
     full: bool,
     out: Joined,
@@ -496,24 +507,31 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         }
     }
 
-    /// The file joined to `part`: of those read, the first that defines its shape, else the
-    /// first.
-    fn choose(&mut self, at: In, part: &Part) -> Option<usize> {
+    /// What `part` says of its files, found at its first use: of those read, the first that
+    /// defines its shape, else the first, and the product of it that is the part.
+    fn choose(&mut self, at: In, part: &Part) -> Choice {
         if let Some(&chosen) = self.chosen.get(&at) {
             return chosen;
         }
-        let mut chosen: Option<(bool, usize)> = None;
+        let mut file: Option<(bool, usize)> = None;
         for f in &part.external_files {
-            let Some(file) = (self.which)(at.file, f).filter(|i| *i < self.files.len()) else {
+            let Some(i) = (self.which)(at.file, f).filter(|i| *i < self.files.len()) else {
                 continue;
             };
-            if chosen.is_none_or(|(defines, _)| f.defines_shape && !defines) {
-                chosen = Some((f.defines_shape, file));
+            if file.is_none_or(|(defines, _)| f.defines_shape && !defines) {
+                file = Some((f.defines_shape, i));
             }
         }
-        let chosen = chosen.map(|c| c.1);
-        self.chosen.insert(at, chosen);
-        chosen
+        let file = file.map(|f| f.1);
+        let choice = Choice {
+            file,
+            root: file
+                .and_then(|f| self.index(f))
+                .and_then(|index| index.root(part)),
+            defined: part.external_files.iter().any(|f| f.defines_shape),
+        };
+        self.chosen.insert(at, choice);
+        choice
     }
 
     /// Joins the file `part` names to its instance `node`. `own` says whether the part has
@@ -529,10 +547,10 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         if part.external_files.is_empty() {
             return;
         }
-        let Some(file) = self.choose(at, part) else {
+        let choice = self.choose(at, part);
+        let Some(file) = choice.file else {
             // A drawing of an assembly that is all here is not missed.
-            let defined = part.external_files.iter().any(|f| f.defines_shape);
-            if !bodies && (!components || defined) {
+            if !bodies && (!components || choice.defined) {
                 self.say(JoinWarning::Missing { part: at });
             }
             return;
@@ -564,7 +582,7 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
             return;
         };
         open.push(Open { by: Some(at), file });
-        if let Some(root) = index.root(part) {
+        if let Some(root) = choice.root {
             if components && index.components.get(root) == Some(&true) {
                 self.say(JoinWarning::ComponentsLeftOut { part: at, file });
             }
