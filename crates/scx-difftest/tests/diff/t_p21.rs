@@ -1174,8 +1174,6 @@ fn compare_read(name: &str, text: &str, os: PinRead, c: &mut Corpus) {
         {
             let read = x::units::unit_factor(own, *id);
             let a = read.or_else(|| x::units::unit_factor(ex, *id));
-            // scx refuses the unit; the guess is the pin's defect, and is still compared.
-            c.pin_units.unknown_base += usize::from(read.is_none() && a.is_some());
             let kb: Option<(String, f64)> = p.units.get(id).cloned().flatten();
             let ka = a.map(|(k, f)| (format!("{k:?}"), f));
             let (same, near) = match (&ka, &kb) {
@@ -1185,6 +1183,9 @@ fn compare_read(name: &str, text: &str, os: PinRead, c: &mut Corpus) {
                 (None, None) => (true, true),
                 _ => (false, false),
             };
+            // scx refuses the unit: the pin's defect where the pin reads the guess, else a mismatch.
+            let guess = read.is_none() && a.is_some();
+            c.pin_units.unknown_base += usize::from(guess && (same || near));
             c.units.take(same, near, || {
                 format!("{name}: unit #{id}: scx {ka:?} pin {kb:?}")
             });
@@ -1433,13 +1434,16 @@ fn p21_units_of_no_stated_size() {
         // `#1` and `#3`, or `#4` and `#6`.
         let guesses = if (length, angle) == (MM, RAD) { 0 } else { 2 };
         assert_eq!(c.pin_units.unknown_base, guesses, "{name}");
-        // The guess is compared, not excused.
-        for id in [3, 6] {
+        // The guess is compared, not excused: another value is a mismatch and not counted as the
+        // pin's defect.
+        for (id, guess) in [(3, length != MM), (6, angle != RAD)] {
             let mut other = pin();
             other.units.get_mut(&id).unwrap().as_mut().unwrap().1 *= 2.0;
             let mut c = Corpus::default();
             compare_read(&name, &text, Ok(other), &mut c);
             assert_eq!(c.units.bad.len(), 1, "{name}: twice the size of #{id}");
+            let left = guesses - usize::from(guess);
+            assert_eq!(c.pin_units.unknown_base, left, "{name}: twice #{id}");
         }
     }
     assert!(
