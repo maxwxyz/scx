@@ -10,7 +10,7 @@ Branch `claude/step-pmi-losses`, head `271cc866b61f0ff717ceddb39014e440e800869e`
 
 ## What changes
 
-This only makes losses visible. Nothing more is kept than before, except two zone readings and the datum ids below.
+This only makes losses visible. Nothing more is kept than before, except the zone names and datum ids below, and Ⓜ or Ⓛ written without its list, as in the recommended practice's own examples.
 
 - `Read::partial`: one `Partial { entity, lost: Loss }` for each thing a record that was read does not hold, with its numbers where the file has them (a projected zone's length, a unit basis's size). The code is a new module, `src/pmi/losses.rs`.
 - `Skipped::lost`: the same for an entity that was skipped. `Read::losses()` runs over both.
@@ -25,7 +25,7 @@ This only makes losses visible. Nothing more is kept than before, except two zon
 ## Decisions
 
 - Losses on skipped entities are listed as well. In `stc_07` all 8 projected zones hang on tolerances that are skipped (a centre of several faces), so the counts of the issue only come out with them. They are in `Skipped::lost`, so `partial` stays a list of records that were read.
-- Four things the issue does not name turned up in the NIST files and are listed too: a dimension's limits given as a range of values (`ValueRange`), a value qualifier such as `maximum`, a tolerance principle such as `independency`, and any other record of a complex instance by its entity name (`Entity`).
+- Three things the issue does not name turned up in the NIST files and are listed too: a dimension's limits given as a range of values (`ValueRange`), a value qualifier such as `maximum`, and a tolerance principle such as `independency`. Any other record of a complex instance or zone definition is listed by its entity name (`Entity`); the NIST files have none.
 - A zone form named `unknown`, or with an empty name, is `Zone::Unknown` without an entry: the file says no more than that.
 - The lists are bounded, as records share zones and datum systems: 64 losses for a record, 200 characters for a text, and for a file as many losses as it has entities and 1024 more. What is past that is one `Loss::More` for each record.
 
@@ -60,11 +60,12 @@ The 17 AP242 files of the NIST PMI corpus, each file checked by `the_nist_files_
 
 No expected value of an existing test was changed. Expected datums gained the id of the `DATUM` in the file under test, and calls follow the new `on_bodies`.
 
-Run at `271cc866`:
+Run at `271cc866`, with the NIST files present:
 
-- `write` test binary, PMI tests, with the NIST files present: 41 passed, 0 failed.
-- `cargo test -p scx-step`, library unit tests: 152 passed, 0 failed.
+- PMI tests of the `write` test program: 41 passed, 0 failed.
+- Library unit tests of `scx-step`: 152 passed, 0 failed.
+- 24 of the 41 integration test programs of `scx-step` so far: no failure.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
-- `xtask lint-static` (conflicts, layers, headers, test programs): passed.
+- `cargo fmt --all -- --check` and `xtask lint-static` (conflicts, layers, headers, test programs): passed.
 
-Still running when this was written: the other test programs of `scx-step`. Not run: Clippy for the whole workspace, and any test of another crate.
+Still running when this was written: the other test programs of `scx-step`, among them the two long coil ones, and Clippy for the whole workspace. Not run: tests of any other crate.
