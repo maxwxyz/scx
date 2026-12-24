@@ -188,7 +188,7 @@ pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> (Vec<ListedMesh>, Hol
         .iter()
         .flat_map(|r| r.items.iter().copied())
         .collect();
-    let mut holders = Holders::new(&items);
+    let mut holders = Holders::new(ex, &items);
     let mut all = BTreeMap::new();
     for r in representations {
         let items: BTreeSet<u64> = r.items.iter().map(|(item, _)| *item).collect();

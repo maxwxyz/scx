@@ -6,7 +6,8 @@ use scx_mesh::{MeshError, MeshRefusal};
 use scx_num::vector3d::Vec3;
 use scx_step::ReadOptions;
 use scx_step::tessellated::{
-    Counted, MAX_ITEMS, Malformed, MeshKind, Reader, TessellatedError, TessellatedMesh, tessellated,
+    Counted, ImportedMesh, MAX_ITEMS, Malformed, MeshKind, Reader, TessellatedError,
+    TessellatedMesh, tessellated,
 };
 
 use crate::fixture::*;
@@ -230,6 +231,46 @@ fn a_face_has_the_look_of_the_nearest_item_that_has_one() {
 fn items_beside_the_set_that_has_them_are_not_meshes_of_their_own() {
     let data = loose(MM, "#11,#10,#50", &nested());
     assert_eq!(only(&data).entity, 10);
+}
+
+#[test]
+fn an_item_beside_a_set_that_has_it_deeper_is_not_a_mesh_of_its_own() {
+    // #10 has #12, which no representation lists, and that has the solid #11.
+    let data = box_of_faces(|_| [0.; 3]).replace("#10=", "#11=")
+        + "#10=TESSELLATED_GEOMETRIC_SET('',(#12));#12=TESSELLATED_GEOMETRIC_SET('',(#11));";
+    assert_eq!(only(&loose(MM, "#11,#10", &data)).entity, 10);
+    assert_eq!(only(&loose(MM, "#10,#21", &data)).entity, 10);
+}
+
+#[test]
+fn an_item_beside_a_set_that_puts_it_elsewhere_is_a_mesh_too() {
+    let data = format!(
+        "#10=(GEOMETRIC_REPRESENTATION_ITEM()REPOSITIONED_TESSELLATED_ITEM(#60)\
+         REPRESENTATION_ITEM('')TESSELLATED_GEOMETRIC_SET((#50))TESSELLATED_ITEM());\
+         #50=TRIANGULATED_SURFACE_SET('',#30,4,(),(),((1,2,3)));\
+         #60=AXIS2_PLACEMENT_3D('',#61,$,$);#61=CARTESIAN_POINT('',(0.,0.,1.));{SQUARE}"
+    );
+    let got = read(&loose(MM, "#50,#10", &data)).meshes;
+    let low = |m: &ImportedMesh| m.mesh.as_ref().unwrap().positions[0].z;
+    let got: Vec<_> = got.iter().map(|m| (m.entity, low(m))).collect();
+    assert_eq!(got, [(10, 1.), (50, 0.)]);
+}
+
+#[test]
+fn sets_that_have_each_other_are_refused_and_not_left_out() {
+    let data = "#40=TESSELLATED_GEOMETRIC_SET('',(#41));#41=TESSELLATED_GEOMETRIC_SET('',(#40));";
+    let got = read(&loose(MM, "#40,#41", data)).meshes;
+    assert_eq!(got.iter().map(|m| m.entity).collect::<Vec<_>>(), [40, 41]);
+    for m in got {
+        let refused = m.mesh.unwrap_err();
+        assert!(matches!(
+            refused,
+            TessellatedError::Malformed {
+                what: Malformed::Nesting,
+                ..
+            }
+        ));
+    }
 }
 
 #[test]
