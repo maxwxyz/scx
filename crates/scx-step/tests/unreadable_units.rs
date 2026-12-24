@@ -19,8 +19,8 @@ use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{Import, MissingUnits, ReadOptions, StepError, import};
 
 /// The length and plane angle units as scx writes them.
-const MM: &str = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )";
-const RAD: &str = "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )";
+const MM: &str = "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))";
+const RAD: &str = "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))";
 
 const LENGTH: MissingUnits = MissingUnits {
     length: true,
@@ -88,7 +88,7 @@ fn missing(text: &str) -> MissingUnits {
     let e = match read(text, &ReadOptions::default()) {
         Err(e) => e,
         Ok(i) => panic!(
-            "read as {} mm3 with the report {:?}\n{text}",
+            "read as {} mm3 with the report {:?}",
             volume_of(&i),
             i.read.report
         ),
