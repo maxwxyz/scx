@@ -56,6 +56,6 @@ At `e7a309231135794e8beed44e92e1fc274e8b80a8`:
 
 - `cargo test -p scx-step --test callouts --test tessellated` with the NIST PMI corpus: pass.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
-- Whole tests of `scx-step`: RUNNING on this commit, not finished. The commits before the checks above were added passed them.
+- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 879 passed, 0 failed, 11 ignored.
 
 The corpus test reads all 22 NIST files with PMI: every callout, plane, placeholder, leader line and link, against the files' entity counts. The drawings match 223 stated segment counts, 290 stated lengths and 41 stated areas (within 2e-5), and 20 stated polyline lengths of `ctc_05`, ten of them less the filling of leader ends that its writer leaves out. Without `SCX_CORPUS_CACHE` these tests say so and pass.

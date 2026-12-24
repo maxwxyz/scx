@@ -57,6 +57,6 @@ At `9b48adc9e7ce87cf650597bf2c998d725dd64919`:
 
 - `cargo test -p scx-step --test write --test views` with the NIST PMI corpus: pass.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo xtask lint`: clean.
-- Whole tests of `scx-step`: RUNNING on this commit, not finished. The commits before the checks above were added passed them.
+- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 900 passed, 0 failed, 11 ignored.
 
 A plate with every form of drawn PMI reads back as given. A section written on a box keeps the half its normal points to, both ways round. 31 broken inputs each give their cause and place, and are left out one by one when asked. The drawn PMI of the 22 NIST files is written again and reads back with the same lengths, areas and places.
