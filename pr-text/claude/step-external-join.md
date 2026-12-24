@@ -32,10 +32,18 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 Each case of the issue's table is a test: 6200 mm³ from two bolts and a plate, 200 mm³ with the plate's file missing, three levels in one file each, a loop, a structure in inches with a part in millimetres, and the round trip. The marked names are tested in the first PR.
 
+At `dc1270f8`, which adds only tests to `f71ecbb1`:
+
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- `colour_layer_material_and_pmi_come_back_on_their_parts_body` (new, in `tests/external_join.rs`) passes: a part with a colour, a face colour, a layer, a material and PMI with its standard is written as files, read and joined, and all of it is on that part's body, with none on the plain part beside it and none in the structure file.
+- The test programs `external_join` (19 tests), `external_files` (22 tests) and `write` (61 tests) pass.
+
 At `f71ecbb1`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 - `external_join` (new): 18 passed. `external_files`: 22 passed.
-- The whole `scx-step` tests: **still running at this commit.** At `9a5e5cb9`, before the last merge of the base branch: 872 passed, 0 failed, 11 ignored.
+- The whole `scx-step` tests: all 44 test programs passed, 876 passed, 0 failed, 11 ignored.
 
 Not run: `scx-difftest` tests, and the other crates' tests.
+
+final: dc1270f8
