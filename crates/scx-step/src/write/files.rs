@@ -14,7 +14,7 @@ use scx_p21::{P21Error, Writer};
 
 use super::{Part, WriteError, WriteOptions, Written, product_name, r, reached, refs, s, write};
 use crate::external::join::walked;
-use crate::external::{ExternalFile, Location};
+use crate::external::{ExternalFile, Location, device};
 use crate::pmi::Pmi;
 
 /// The practices followed, as their section 3 asks a file to say.
@@ -81,16 +81,7 @@ fn stem(name: &str) -> String {
         })
         .collect();
     let kept = kept.trim_matches([' ', '.']);
-    // Windows takes these for devices, whatever follows the first dot.
-    let device = kept.split('.').next().unwrap_or_default().trim();
-    let device = ["con", "prn", "aux", "nul"]
-        .iter()
-        .any(|d| device.eq_ignore_ascii_case(d))
-        || device.len() == 4
-            && device
-                .get(..3)
-                .is_some_and(|d| d.eq_ignore_ascii_case("com") || d.eq_ignore_ascii_case("lpt"));
-    if kept.is_empty() || device {
+    if kept.is_empty() || device(kept) {
         format!("_{kept}")
     } else {
         kept.to_owned()

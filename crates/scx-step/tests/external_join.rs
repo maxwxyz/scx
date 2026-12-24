@@ -524,7 +524,7 @@ fn file_names_that_cannot_be_used_are_refused() {
     };
     assert_eq!(try_names("a.stp", "b.stp"), Ok(()));
     for name in [
-        "", "../b.stp", "/b.stp", "c:b.stp", "A.stp", "./a.stp", "parts/",
+        "", "../b.stp", "/b.stp", "c:b.stp", "A.stp", "./a.stp", "parts/", "nul.stp",
     ] {
         assert_eq!(
             try_names("a.stp", name),

@@ -272,7 +272,7 @@ fn unescaped(text: &str) -> String {
 
 /// Whether Windows takes the step `step` of a path for a device: its name up to the first dot,
 /// less the spaces at its end, in any case.
-fn device(step: &str) -> bool {
+pub(crate) fn device(step: &str) -> bool {
     let name = step.split('.').next().unwrap_or_default().trim();
     let is = |n: &str| name.eq_ignore_ascii_case(n);
     if ["con", "prn", "aux", "nul", "conin$", "conout$"]
