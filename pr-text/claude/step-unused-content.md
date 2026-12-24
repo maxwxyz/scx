@@ -46,18 +46,20 @@ Steps 2 to 4 of the issue are not part of this change.
 
 Part of https://github.com/tangency-labs/scx/issues/427
 
+## Review findings
+
+- 5050313660: fixed in `57483c5b`. All 29 curve kinds of the table count as free curves where a shape representation lists them; a basis curve that is not listed stays unreported. A unit test keeps the two lists together.
+- 5050324719: fixed in `57483c5b`, the same fault.
+- 5050324720: fixed in `559bca11`. The items of a `GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION` are looked at.
+- 5050313666: fixed in `572ab640`. A ring that a record outside it holds counts with that record; a ring nothing holds still gives one record.
+- 5050324722: fixed in `b4d12b38`. `ASSEMBLY_COMPONENT_USAGE` is a known kind. It was the only entity name the readers take that the table lacked.
+
+Each has a test that fails without its fix.
+
 ## Checks
 
-Based on main `3e3dc893`, head `e469664b`. Main has moved to `b5333a66` since; the two new commits touch neither `scx-step` nor `scx-p21`, and the branch merges without conflicts.
+Based on main `3e3dc893`, head `b4d12b38`. The branch merges with main `b5333a66` without conflicts; the two commits since the base touch neither `scx-p21` nor `scx-step`.
 
-All on `e469664b`, with the NIST files in `SCX_CORPUS_CACHE`, all passed:
+Passed on `b4d12b38`: `cargo xtask lint`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo metadata --locked`, the script tests in `.github/scripts` (32).
 
-- `cargo xtask lint` (conflicts, format, Clippy, layers, headers)
-- `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test -p scx-step`, run in parts, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 848 passed, 0 failed, 11 ignored (none of the ignores is new). Among them `unused` (11 tests) and `write` (60 tests), which now also check that no file the writer wrote gives a group.
-- `cargo test -p scx-iges -p scx-cadir`: 89 passed, 0 failed
-- `cargo metadata --locked` and the script tests in `.github/scripts` (32)
-
-Not run: the tests of the other crates, and CI.
-
-`nist_ctc_01` is checked only where `SCX_CORPUS_CACHE` is set. Without the file the test says so and passes, as the other NIST tests do.
+STILL RUNNING on `b4d12b38`: all tests of `scx-p21`, `scx-step`, `scx-iges` and `scx-cadir`. This part gets their results, and the line "final", when they are done.
