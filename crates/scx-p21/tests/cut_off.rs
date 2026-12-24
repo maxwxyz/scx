@@ -11,8 +11,8 @@
     clippy::indexing_slicing
 )]
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use scx_p21::error::{Counted, Limit};
 use scx_p21::{
@@ -249,17 +249,16 @@ fn limits_and_a_stop_are_not_the_end() {
             limit: 100
         })
     ));
-    struct Second(Cell<u32>);
+    struct Second(AtomicU32);
     impl Progress for Second {
         fn stop(&self) -> bool {
-            self.0.set(self.0.get() + 1);
-            self.0.get() == 2
+            self.0.fetch_add(1, Ordering::Relaxed) == 1
         }
         fn read(&self, _: usize, _: usize) {}
     }
     let options = ParseOptions::default().taking_cut_off();
     assert_eq!(
-        parse_as(&text, &options, &Second(Cell::new(0))).unwrap_err(),
+        parse_as(&text, &options, &Second(AtomicU32::new(0))).unwrap_err(),
         P21Error::Cancelled
     );
     assert_eq!(cut(&text).unwrap().exchange.len(), 9000);
