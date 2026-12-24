@@ -240,9 +240,11 @@ impl<'a> Targets<'a> {
         let mut left = vec![id];
         while let Some(at) = left.pop() {
             look()?;
-            let before = items.len();
+            // Whether it names items, those listed before among them.
+            let mut own = false;
             for &item in aspects.usages.get(&at).into_iter().flatten() {
                 look()?;
+                own = true;
                 list(&mut items, item);
             }
             for rep in aspects.shapes.get(&at).into_iter().flatten() {
@@ -254,10 +256,11 @@ impl<'a> Targets<'a> {
                     .and_then(Param::as_list);
                 for item in named.unwrap_or(&[]).iter().filter_map(Param::as_ref_id) {
                     look()?;
+                    own = true;
                     list(&mut items, item);
                 }
             }
-            if items.len() == before && ex.get(at).is_some_and(is_composite) {
+            if !own && ex.get(at).is_some_and(is_composite) {
                 // Last in, first out: pushed in reverse, they are read in the file's order.
                 for &part in aspects.related.get(&at).into_iter().flatten().rev() {
                     look()?;

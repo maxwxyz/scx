@@ -1273,3 +1273,25 @@ fn an_item_named_through_its_oriented_use_is_listed_once() {
         ]
     );
 }
+
+/// only one that names none is made of those it relates to.
+#[test]
+fn an_aspect_with_items_of_its_own_is_not_made_of_others() {
+    let entities = "#40=COMPOSITE_GROUP_SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=SHAPE_ASPECT('','',#13,.T.);\n#42=COMPOSITE_GROUP_SHAPE_ASPECT('','',#13,.T.);\n\
+         #43=SHAPE_ASPECT('','',#13,.T.);\n\
+         #44=SHAPE_ASPECT_RELATIONSHIP('','',#40,#41);\n#45=SHAPE_ASPECT_RELATIONSHIP('','',#40,#42);\n\
+         #46=SHAPE_ASPECT_RELATIONSHIP('','',#42,#43);\n\
+         #47=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#41,#99,#30);\n\
+         #48=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#99,#30);\n\
+         #49=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#43,#99,#31);\n"
+        .to_owned()
+        + &attribute(100, "a", 40, &text("x"));
+    let read = whole(&file(MM, &entities));
+    let expected = On::Shape {
+        definition: Some(PART),
+        aspect: 40,
+        items: [Item::Face(30)].as_slice().into(),
+    };
+    assert_eq!(read[0].on, expected);
+}
