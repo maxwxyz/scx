@@ -1141,3 +1141,344 @@ fn every_nist_association_is_read_or_listed_with_its_reason() {
     }
     assert_eq!((total, counted), (611, 25));
 }
+
+/// none, as geometry has them.
+#[test]
+fn a_contexts_unit_without_a_size_is_not_a_millimetre() {
+    const SMOOT: &str = "( CONTEXT_DEPENDENT_UNIT('smoot') LENGTH_UNIT() NAMED_UNIT(#9) );\n\
+         #9=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)";
+    let entities = attribute(
+        100,
+        "a",
+        PART,
+        "VALUE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.))",
+    ) + &attribute(
+        110,
+        "b",
+        PART,
+        "VALUE_REPRESENTATION_ITEM('',PLANE_ANGLE_MEASURE(2.))",
+    );
+    let values = |ex: &Exchange| -> Vec<Value> { whole(ex).into_iter().map(|a| a.value).collect() };
+    let smoot = measure(Quantity::Length, 2.0, Unit::Named("smoot".into()));
+    let degrees = measure(Quantity::Angle, 2.0 * 0.017_453_292_5, Unit::Radian);
+    assert_eq!(values(&file(SMOOT, &entities)), [smoot, degrees]);
+
+    // Contexts of their own: #80 names a turn without a size, #81 two lengths that differ, #82 a
+    // millimetre twice.
+    let context = |at: u64, units: &str| {
+        format!(
+            "#{at}=( GLOBAL_UNIT_ASSIGNED_CONTEXT(({units})) REPRESENTATION_CONTEXT('','') );\n"
+        )
+    };
+    let own = |at: u64, item: &str, context: u64| {
+        attribute(at, "a", PART, item).replace("),#5);", &format!("),#{context});"))
+    };
+    let entities = context(80, "#83")
+        + &context(81, "#1,#3")
+        + &context(82, "#3,#84")
+        + "#83=( CONTEXT_DEPENDENT_UNIT('turn') NAMED_UNIT(#85) PLANE_ANGLE_UNIT() );\n\
+           #84=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n\
+           #85=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n"
+        + &own(
+            100,
+            "VALUE_REPRESENTATION_ITEM('',PLANE_ANGLE_MEASURE(2.))",
+            80,
+        )
+        + &own(110, "VALUE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.))", 81)
+        + &own(120, "VALUE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.))", 82);
+    assert_eq!(
+        values(&file(INCH, &entities)),
+        [
+            measure(Quantity::Angle, 2.0, Unit::Named("turn".into())),
+            measure(Quantity::Length, 2.0, Unit::Missing),
+            measure(Quantity::Length, 2.0, Unit::Millimetre),
+        ]
+    );
+}
+
+/// with a value that is no name and no density it stays an attribute.
+#[test]
+fn a_material_no_reader_gives_is_an_attribute() {
+    let entities = "#40=SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#30);\n\
+         #42=SHAPE_ASPECT('','',#13,.T.);\n#43=PROPERTY_DEFINITION('shape for property','',#42);\n\
+         #44=SHAPE_DEFINITION_REPRESENTATION(#43,#45);\n#45=SHAPE_REPRESENTATION('',(#20),#5);\n"
+        .to_owned()
+        + &attribute(100, "material property", 40, &text("1.4301"))
+        + &attribute(110, "material property", 42, &text("1.4301"))
+        + &attribute(
+            120,
+            "material property",
+            PART,
+            "MEASURE_REPRESENTATION_ITEM('hardness',NUMERIC_MEASURE(60.),#50)",
+        )
+        + "#50=( CONTEXT_DEPENDENT_UNIT('HRC') NAMED_UNIT(#51) );\n\
+           #51=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n"
+        + &attribute(130, "coating", PART, &text("ZnNi"))
+            .replace("PROPERTY('','coating'", "PROPERTY('','material property'")
+        + &attribute(140, "material property", PART, &text("1.4301"));
+    let ex = file(MM, &entities);
+    let read = all(&ex);
+    let found: Vec<(u64, &str, &Value)> = read
+        .attributes
+        .iter()
+        .map(|a| (a.entity, &*a.name, &a.value))
+        .collect();
+    let hardness = measure(Quantity::Number, 60.0, Unit::Named("HRC".into()));
+    assert_eq!(
+        found,
+        [
+            (105, "material property", &is("1.4301")),
+            (125, "material property", &hardness),
+            (135, "material property", &is("ZnNi")),
+        ]
+    );
+    assert_eq!(
+        reasons(&read.left_out),
+        [(115, Reason::Material), (145, Reason::Material)]
+    );
+    // The two that are listed are what the material reader gives.
+    let materials = scx_step::material::read(&ex);
+    let names: Vec<Option<&str>> = materials.iter().map(|m| m.name.as_deref()).collect();
+    assert_eq!(names, [Some("1.4301"), Some("1.4301")]);
+}
+
+/// names them.
+#[test]
+fn an_item_named_through_its_oriented_use_is_listed_once() {
+    let entities = "#40=SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#30);\n\
+         #42=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#50);\n\
+         #43=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#40,#99,SET_REPRESENTATION_ITEM((#52,#32,#53)));\n\
+         #44=SHAPE_ASPECT('','',#13,.T.);\n#45=SHAPE_DEFINITION_REPRESENTATION(#44,#46);\n\
+         #46=SHAPE_REPRESENTATION('',(#51,#31,#30),#5);\n\
+         #50=ORIENTED_FACE('',*,#30,.T.);\n#51=ORIENTED_FACE('',*,#31,.F.);\n\
+         #52=ORIENTED_EDGE('',*,*,#32,.T.);\n#53=ORIENTED_EDGE('',*,*,#32,.F.);\n"
+        .to_owned()
+        + &attribute(100, "a", 40, &text("x"))
+        + &attribute(110, "a", 44, &text("x"));
+    let read = whole(&file(MM, &entities));
+    let items: Vec<&[Item]> = read
+        .iter()
+        .map(|a| match &a.on {
+            On::Shape { items, .. } => &**items,
+            on => panic!("{on:?}"),
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            &[Item::Face(30), Item::Edge(32)][..],
+            &[Item::Face(31), Item::Face(30)]
+        ]
+    );
+}
+
+/// only one that names none is made of those it relates to.
+#[test]
+fn an_aspect_with_items_of_its_own_is_not_made_of_others() {
+    let entities = "#40=COMPOSITE_GROUP_SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=SHAPE_ASPECT('','',#13,.T.);\n#42=COMPOSITE_GROUP_SHAPE_ASPECT('','',#13,.T.);\n\
+         #43=SHAPE_ASPECT('','',#13,.T.);\n\
+         #44=SHAPE_ASPECT_RELATIONSHIP('','',#40,#41);\n#45=SHAPE_ASPECT_RELATIONSHIP('','',#40,#42);\n\
+         #46=SHAPE_ASPECT_RELATIONSHIP('','',#42,#43);\n\
+         #47=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#41,#99,#30);\n\
+         #48=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#99,#30);\n\
+         #49=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#43,#99,#31);\n"
+        .to_owned()
+        + &attribute(100, "a", 40, &text("x"));
+    let read = whole(&file(MM, &entities));
+    let expected = On::Shape {
+        definition: Some(PART),
+        aspect: 40,
+        items: [Item::Face(30)].as_slice().into(),
+    };
+    assert_eq!(read[0].on, expected);
+}
+
+/// itself.
+#[test]
+fn a_size_that_is_a_datum_feature_is_of_its_part() {
+    let entities = "#40=( DATUM_FEATURE() DIMENSIONAL_SIZE(#40,'diameter') \
+         DIMENSIONAL_SIZE_WITH_DATUM_FEATURE() SHAPE_ASPECT('','',#13,.T.) );\n\
+         #41=DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('','',#13,.T.,#41,'diameter');\n"
+        .to_owned()
+        + &attribute(100, "a", 40, &text("x"))
+        + &attribute(110, "a", 41, &text("x"));
+    let read = whole(&file(MM, &entities));
+    let on: Vec<&On> = read.iter().map(|a| &a.on).collect();
+    let pmi = |entity| On::Pmi {
+        definition: Some(PART),
+        entity,
+    };
+    assert_eq!(on, [&pmi(40), &pmi(41)]);
+}
+
+/// stopped in and all of those after it, or every one where its name is too long.
+#[test]
+fn values_left_out_are_counted_one_by_one() {
+    let item = |id: u64| format!("#{id}=INTEGER_REPRESENTATION_ITEM('',{id}.);\n");
+    let entities = "#100=GENERAL_PROPERTY('','name',$);\n#101=PROPERTY_DEFINITION('','',#12);\n\
+         #102=GENERAL_PROPERTY_ASSOCIATION('','',#100,#101);\n\
+         #103=PROPERTY_DEFINITION_REPRESENTATION(#101,#105);\n\
+         #104=PROPERTY_DEFINITION_REPRESENTATION(#101,#106);\n\
+         #105=REPRESENTATION('',(#110,#111,#112),#5);\n\
+         #106=REPRESENTATION('',(#113,#114,#115),#5);\n"
+        .to_owned()
+        + &(110..116).map(item).collect::<String>();
+    let ex = file(MM, &entities);
+    let one = Limits {
+        attributes: 1,
+        ..Limits::default()
+    };
+    let short = Limits {
+        text_bytes: 3,
+        ..Limits::default()
+    };
+    for (limits, attributes, left) in [
+        (one, 1, (5, Reason::TooMany)),
+        (short, 0, (6, Reason::TooLong { bytes: 4 })),
+    ] {
+        let read = read(&ex, &limits);
+        assert_eq!(read.attributes.len(), attributes);
+        let found: Vec<(usize, Reason)> =
+            read.left_out.iter().map(|l| (l.values, l.reason)).collect();
+        assert_eq!(found, [left]);
+    }
+}
+
+/// A unit that has no name but its kind is under the limit of a text as any other name is.
+#[test]
+fn a_units_kind_is_under_the_limit_of_a_text() {
+    let ex = file(
+        MM,
+        &(attribute(
+            100,
+            "a",
+            PART,
+            "MEASURE_REPRESENTATION_ITEM('',NUMERIC_MEASURE(2.),#40)",
+        ) + "#40=( NAMED_UNIT(*) SOLID_ANGLE_UNIT() );\n"),
+    );
+    let bytes = "solid angle unit".len();
+    let read = |text_bytes| {
+        read(
+            &ex,
+            &Limits {
+                text_bytes,
+                ..Limits::default()
+            },
+        )
+    };
+    let named = measure(
+        Quantity::Number,
+        2.0,
+        Unit::Named("solid angle unit".into()),
+    );
+    assert_eq!(read(bytes).attributes[0].value, named);
+    let short = read(bytes - 1);
+    assert_eq!(short.attributes, []);
+    assert_eq!(reasons(&short.left_out), [(105, Reason::TooLong { bytes })]);
+}
+
+/// has a reader of its own do not hide it.
+#[test]
+fn spaces_are_no_name() {
+    let spaces = " ".repeat(129);
+    let padded = format!("semantic text{spaces}");
+    let entities = attribute(100, &spaces, PART, &text("x"))
+        // The property's name where the general one has none.
+        + &attribute(110, "coating", PART, &text("ZnNi"))
+            .replace("PROPERTY('','coating'", &format!("PROPERTY('','{spaces}'"))
+        + &alone(120, &spaces, PART, "x")
+        + &attribute(130, &padded, 13, &text("Deburr"))
+        + &attribute(140, "b", PART, &format!("DESCRIPTIVE_REPRESENTATION_ITEM('{spaces}','x')"));
+    let read = all(&file(MM, &entities));
+    let found: Vec<(u64, &str)> = read
+        .attributes
+        .iter()
+        .map(|a| (a.entity, &*a.name))
+        .collect();
+    assert_eq!(found, [(105, ""), (115, "coating"), (145, "b")]);
+    assert_eq!(reasons(&read.left_out), [(135, Reason::Note)]);
+}
+
+/// How many attributes share a text in the files of [`sharing`]: with a text of a mebibyte that is
+/// looked through for each of them, a file takes half a minute and more.
+const SHARING: usize = 20_000;
+
+/// A file of `entities` and [`SHARING`] attributes on `#target`, all of the one general property
+/// `name` with the one value `item`.
+fn sharing(entities: &str, target: u64, name: &str, item: &str) -> Exchange {
+    let mut all = format!(
+        "{entities}#50=GENERAL_PROPERTY('','{name}',$);\n\
+         #51=PROPERTY_DEFINITION_REPRESENTATION(#50,#52);\n\
+         #52=REPRESENTATION('',(#53),#5);\n#53={item};\n"
+    );
+    all.extend((1000..).step_by(2).take(SHARING).map(|at: u64| {
+        format!(
+            "#{at}=PROPERTY_DEFINITION('','',#{target});\n\
+             #{}=GENERAL_PROPERTY_ASSOCIATION('','',#50,#{at});\n",
+            at + 1
+        )
+    }));
+    file(MM, &all)
+}
+
+/// [`all`], which takes no longer than a file of this size may.
+#[allow(clippy::disallowed_types)] // the bound reads the wall clock; no result depends on it
+fn in_time(ex: &Exchange) -> Read {
+    let start = std::time::Instant::now();
+    let read = all(ex);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    read
+}
+
+/// A name of a mebibyte of spaces that many attributes share is looked through once.
+#[test]
+fn a_shared_name_of_spaces_is_looked_through_once() {
+    let ex = sharing("", PART, &" ".repeat(1 << 20), &text("x"));
+    let read = in_time(&ex);
+    assert_eq!(read.attributes.len(), 256);
+    assert!(read.attributes.iter().all(|a| a.name.is_empty()));
+    assert!(read.left_out.iter().all(|l| l.reason == Reason::TooMany));
+}
+
+/// A shape aspect's description that many attributes share is looked through once, whether it is
+/// one of a set that is not read, of a note or of neither.
+#[test]
+fn a_shared_description_is_looked_through_once() {
+    let spaces = " ".repeat(1 << 20);
+    for (description, name, reason) in [
+        ("catia geometric set", "a", Some(Reason::GeometricSet)),
+        ("note", "", Some(Reason::Note)),
+        ("", "", None),
+    ] {
+        let aspect = format!("#40=SHAPE_ASPECT('','{spaces}{description}',#13,.T.);\n");
+        let read = in_time(&sharing(&aspect, 40, name, &text("x")));
+        let listed = if reason.is_some() {
+            SHARING
+        } else {
+            SHARING - 256
+        };
+        assert_eq!(read.left_out.len(), listed);
+        let reason = reason.unwrap_or(Reason::TooMany);
+        assert!(read.left_out.iter().all(|l| l.reason == reason));
+    }
+}
+
+/// A unit's label that many attributes share is looked through once, also where it is too long to
+/// be a name.
+#[test]
+fn a_shared_label_that_is_too_long_is_looked_through_once() {
+    let unit = format!(
+        "#41=( CONTEXT_DEPENDENT_UNIT('{}{}') NAMED_UNIT(*) );\n",
+        " ".repeat(1 << 20),
+        "x".repeat(4097)
+    );
+    let item = "MEASURE_REPRESENTATION_ITEM('',NUMERIC_MEASURE(1.),#41)";
+    let read = in_time(&sharing(&unit, PART, "a", item));
+    assert_eq!(read.left_out.len(), SHARING);
+    let reason = Reason::TooLong { bytes: 4097 };
+    assert!(read.left_out.iter().all(|l| l.reason == reason));
+}

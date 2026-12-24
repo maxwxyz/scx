@@ -25,8 +25,10 @@
 //!   unusably, is [`World::Unplaced`] with its cause; nothing is placed by guess.
 //!
 //! - **User attributes** ([`attributes`]) are what a writer added to a part, an occurrence, its
-//!   geometry or its PMI under a name of its own, typed and with their units; what is not
-//!   returned is listed with its reason.
+//!   geometry or its PMI under a name of its own, typed and with their units. Each
+//!   `GENERAL_PROPERTY_ASSOCIATION` that is not returned is listed with its reason. A property
+//!   without one is taken only where it is named, on a part, with one text, and is not listed
+//!   where it is not.
 //!
 //! - **The build** ([`build`], [`import`]) makes a [`Built`] body of planes, quadrics and tori
 //!   bounded by lines and conics: draft, then each enclosed gap past the file's uncertainty

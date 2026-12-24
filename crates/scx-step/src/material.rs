@@ -28,7 +28,11 @@ use scx_p21::product::representation_params;
 use scx_p21::units;
 
 /// The name every material property carries.
-const NAME: &str = "material property";
+pub(crate) const NAME: &str = "material property";
+
+/// The most elements of a unit [`is_given`] takes for a density's: a density has a mass and one
+/// to three lengths.
+const MAX_ELEMENTS: usize = 8;
 
 /// What a material property is about.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -137,6 +141,17 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
     stated
 }
 
+/// Whether item `#id` gives a material's name or its density as [`read`] takes them.
+pub(crate) fn is_given(ex: &Exchange, id: u64) -> bool {
+    let short = |unit| {
+        ex.get(unit)
+            .and_then(|e| e.record("DERIVED_UNIT")?.first()?.as_list())
+            .is_some_and(|elements| elements.len() <= MAX_ELEMENTS)
+    };
+    material_name(ex, id).is_some()
+        || measure(ex, id).is_some_and(|(_, unit)| short(unit)) && density_of(ex, id).is_some()
+}
+
 /// The items (entity ids) representation `e` lists; `None` when it is not a representation.
 fn representation_items(e: &scx_p21::exchange::Instance) -> Option<Vec<u64>> {
     let p = representation_params(e)?;
@@ -223,6 +238,14 @@ fn material_name(ex: &Exchange, id: u64) -> Option<String> {
 /// The density item `#id` gives, in grams per cubic centimetre: a `MEASURE_REPRESENTATION_ITEM`
 /// whose unit is a density ([`grams_per_cm3`]) and whose value is a finite number above 0.
 fn density_of(ex: &Exchange, id: u64) -> Option<f64> {
+    let (value, unit) = measure(ex, id)?;
+    let (above, below) = grams_per_cm3(ex, unit)?;
+    let v = value.as_f64()? * above / below;
+    (v.is_finite() && v > 0.0).then_some(v)
+}
+
+/// The value and the unit of `MEASURE_REPRESENTATION_ITEM` `#id`.
+fn measure(ex: &Exchange, id: u64) -> Option<(&Param, u64)> {
     let e = ex.get(id)?;
     let item = e.record("MEASURE_REPRESENTATION_ITEM")?;
     // A simple item is (name, value, unit); a complex one keeps its value and unit in
@@ -233,9 +256,7 @@ fn density_of(ex: &Exchange, id: u64) -> Option<f64> {
     } else {
         (item.get(1), item.get(2))
     };
-    let (above, below) = grams_per_cm3(ex, unit?.as_ref_id()?)?;
-    let v = value?.as_f64()? * above / below;
-    (v.is_finite() && v > 0.0).then_some(v)
+    Some((value?, unit?.as_ref_id()?))
 }
 
 /// Grams per cubic centimetre in unit `#id`, as a quotient (above, below): a `DERIVED_UNIT` of one
