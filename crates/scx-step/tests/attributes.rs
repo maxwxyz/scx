@@ -1536,3 +1536,144 @@ fn a_unit_with_an_undefined_prefix_has_no_size() {
         .collect();
     assert_eq!(found, expected);
 }
+
+/// A property with another one stays an attribute, whole; one that says the same again is given.
+#[test]
+fn a_material_value_the_material_reader_discards_is_an_attribute() {
+    let density = |value: &str| {
+        format!("MEASURE_REPRESENTATION_ITEM('density',POSITIVE_RATIO_MEASURE({value}),#60)")
+    };
+    let entities = "#60=DERIVED_UNIT((#61,#62));\n#61=DERIVED_UNIT_ELEMENT(#63,1.);\n\
+         #62=DERIVED_UNIT_ELEMENT(#64,-3.);\n#63=( MASS_UNIT() NAMED_UNIT(*) SI_UNIT(.KILO.,.GRAM.) );\n\
+         #64=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.) );\n\
+         #40=PRODUCT_DEFINITION('','',#11,$);\n"
+        .to_owned()
+        // The part: another name and another density are not given, the same ones are.
+        + &attribute(100, "material property", PART, &text("steel"))
+        + &attribute(110, "material property", PART, &density("7850."))
+        + &attribute(120, "material property", 13, &text("1.4301"))
+        + &attribute(130, "material property", PART, &density("7900."))
+        + &attribute(140, "material property", 13, &text("steel"))
+        + &attribute(150, "material property", PART, &density("7850."))
+        // Another part, with two names in one representation.
+        + &attribute(160, "material property", 40, &text("steel"))
+            .replace("(#163)", "(#163,#168)")
+        + &format!("#168={};\n", text("aluminium"))
+        // Two aspects of the same solid are one target.
+        + "#41=SHAPE_ASPECT('','',#13,.T.);\n#42=PROPERTY_DEFINITION('','',#41);\n\
+           #43=SHAPE_DEFINITION_REPRESENTATION(#42,#44);\n#44=SHAPE_REPRESENTATION('',(#20),#5);\n\
+           #45=SHAPE_ASPECT('','',#13,.T.);\n#46=PROPERTY_DEFINITION('','',#45);\n\
+           #47=SHAPE_DEFINITION_REPRESENTATION(#46,#48);\n#48=SHAPE_REPRESENTATION('',(#20,#20),#5);\n"
+        + &attribute(170, "material property", 41, &text("brass"))
+        + &attribute(180, "material property", 45, &text("CW614N"));
+    let ex = file(MM, &entities);
+    let read = all(&ex);
+    let found: Vec<(u64, &Value)> = read
+        .attributes
+        .iter()
+        .map(|a| (a.entity, &a.value))
+        .collect();
+    let ratio = |value| {
+        let unit = Unit::Named("kilogram metre^-3".into());
+        measure(Quantity::Ratio, value, unit)
+    };
+    assert_eq!(
+        found,
+        [
+            (125, &is("1.4301")),
+            (135, &ratio(7900.0)),
+            (165, &is("steel")),
+            (165, &is("aluminium")),
+            (185, &is("CW614N")),
+        ]
+    );
+    let given = [105, 115, 145, 155, 175].map(|id| (id, Reason::Material));
+    assert_eq!(reasons(&read.left_out), given);
+    // What is listed as a material is what its reader gives.
+    let materials: Vec<(Option<String>, Option<f64>)> = scx_step::material::read(&ex)
+        .into_iter()
+        .map(|m| (m.name, m.density))
+        .collect();
+    let name = |name: &str| Some(name.to_owned());
+    assert_eq!(
+        materials,
+        [
+            (name("steel"), Some(7.85)),
+            (name("steel"), None),
+            (name("brass"), None)
+        ]
+    );
+}
+
+/// does not follow, stays an attribute, though it is found on the aspect.
+#[test]
+fn a_material_on_a_target_its_reader_does_not_follow_is_an_attribute() {
+    let entities = "#40=SHAPE_ASPECT('','',#13,.T.);\n#41=PROPERTY_DEFINITION('','',#40);\n\
+         #42=SHAPE_DEFINITION_REPRESENTATION(#41,#43);\n#43=SHAPE_REPRESENTATION('',(#20),#5);\n\
+         #44=PRODUCT_DEFINITION_SHAPE('','',#40);\n"
+        .to_owned()
+        + &attribute(100, "material property", 44, &text("steel"));
+    let ex = file(MM, &entities);
+    assert_eq!(scx_step::material::read(&ex), []);
+    let read = whole(&ex);
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].value, is("steel"));
+    let On::Shape { aspect, items, .. } = &read[0].on else {
+        panic!("{:?}", read[0].on)
+    };
+    assert_eq!((*aspect, &**items), (40, &[Item::Body(20)][..]));
+}
+
+/// looked through no more often than the file has entities.
+#[test]
+fn materials_that_share_a_long_list_are_looked_through_in_time() {
+    let many = |from: u64| (from..).take(SHARING);
+    let list: Vec<String> = many(100_000).map(|id| format!("#{id}")).collect();
+    let list = list.join(",");
+    let items = |entity: &str| -> String {
+        let one = |id| format!("#{id}={entity};\n");
+        many(100_000).map(one).collect()
+    };
+    let property = |at: u64, of: u64| {
+        format!(
+            "#{at}=PROPERTY_DEFINITION('material property','',#{of});\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{at},#51);\n\
+             #{}=GENERAL_PROPERTY_ASSOCIATION('','',#50,#{at});\n",
+            at + 1,
+            at + 2
+        )
+    };
+    let general = "#50=GENERAL_PROPERTY('','material property',$);\n";
+    // Of the one part, each with the same values.
+    let mut values = format!("{general}#51=REPRESENTATION('',({list}),#5);\n") + &items(&text("x"));
+    values.extend(
+        (200_000..)
+            .step_by(10)
+            .take(SHARING)
+            .map(|at| property(at, PART)),
+    );
+    // Each of an aspect of its own, all of the same solids.
+    let mut solids = format!(
+        "{general}#51=REPRESENTATION('',(#52),#5);\n#52={};\n#53=SHAPE_REPRESENTATION('',({list}),#5);\n",
+        text("x")
+    ) + &items("MANIFOLD_SOLID_BREP('',#21)");
+    solids.extend((200_000..).step_by(10).take(SHARING).map(|at| {
+        format!(
+            "#{}=SHAPE_ASPECT('','',#13,.T.);\n#{}=PROPERTY_DEFINITION('','',#{});\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#53);\n",
+            at + 5,
+            at + 6,
+            at + 5,
+            at + 7,
+            at + 6
+        ) + &property(at, at + 5)
+    }));
+    for entities in [values, solids] {
+        let read = in_time(&file(MM, &entities));
+        let named: BTreeSet<u64> = (read.attributes.iter().map(|a| a.entity))
+            .chain(read.left_out.iter().map(|l| l.entity))
+            .collect();
+        assert_eq!(named.len(), SHARING);
+        assert!(read.left_out.iter().any(|l| l.reason == Reason::Material));
+    }
+}
