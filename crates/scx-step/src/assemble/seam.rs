@@ -22,6 +22,9 @@
 //!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]);
 //!   on a sphere or a ring torus one at no pole bounds nothing and is left out first
 //!   ([`Note::PointsLeftOut`](crate::import::Note::PointsLeftOut)).
+//! - **Sides.** A loop on a sphere or a ring torus bounds a patch and, run the other way, all
+//!   the rest. Which of the two the face is, `sides` reads from the edges it runs out and back,
+//!   from its loops together and from the faces beside it, before a seam is laid.
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::{
