@@ -19,6 +19,7 @@ use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_p21::part42::read::MAX_GEOM_DEPTH;
 use scx_p21::{Exchange, parse};
 use scx_step::{BuildError, Built, Note, ReadOptions, build, read};
 
@@ -61,6 +62,17 @@ impl W {
         let (o, d) = (self.xyz("CARTESIAN_POINT", o), self.xyz("DIRECTION", along));
         let v = self.add(format!("VECTOR('',#{d},1.)"));
         self.add(format!("LINE('',#{o},#{v})"))
+    }
+    /// `curve` under a `TRIMMED_CURVE` (`k` even) or a `SURFACE_CURVE`.
+    fn wrap(&mut self, curve: u64, k: usize) -> u64 {
+        self.add(if k % 2 == 0 {
+            format!(
+                "TRIMMED_CURVE('',#{curve},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(0.)),.T.,\
+                 .PARAMETER.)"
+            )
+        } else {
+            format!("SURFACE_CURVE('',#{curve},(),.CURVE_3D.)")
+        })
     }
     fn edge(&mut self, from: u64, to: u64, curve: u64) -> u64 {
         self.add(format!("EDGE_CURVE('',#{from},#{to},#{curve},.T.)"))
@@ -129,6 +141,10 @@ enum On {
     SurfaceCurve,
     /// The `LINE` as the basis of a `TRIMMED_CURVE`.
     Trimmed,
+    /// The `LINE` under so many curves, a `TRIMMED_CURVE` and a `SURFACE_CURVE` in turn.
+    Wrapped(usize),
+    /// Two curves that wrap each other, and no `LINE`.
+    Ring,
 }
 
 /// The edges too many at the block's first corner.
@@ -167,10 +183,12 @@ fn block(extra: Extra) -> (Exchange, Vec<(u64, [u64; 2])>) {
             let curve = match extra.on {
                 On::Line | On::NoDirection => line,
                 On::SurfaceCurve => w.add(format!("SURFACE_CURVE('',#{line},(),.CURVE_3D.)")),
-                On::Trimmed => w.add(format!(
-                    "TRIMMED_CURVE('',#{line},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(0.)),.T.,\
-                     .PARAMETER.)"
-                )),
+                On::Trimmed => w.wrap(line, 0),
+                On::Wrapped(depth) => (0..depth).fold(line, |c, k| w.wrap(c, k)),
+                On::Ring => {
+                    let inner = w.wrap(w.n + 2, 0);
+                    w.wrap(inner, 1)
+                }
             };
             (w.edge(ends[0], ends[1], curve), ends)
         })
@@ -313,6 +331,23 @@ fn the_line_is_known_however_it_is_written() {
     for on in [On::NoDirection, On::SurfaceCurve, On::Trimmed] {
         for twin in [None, Some(0.0)] {
             is_the_block(Extra { twin, on, ..ONE });
+        }
+    }
+}
+
+/// The line is found under as many curves as the reader follows and no further, and curves that
+/// wrap each other are none: both are refused by the edge they are under or a curve of it.
+#[test]
+fn the_line_is_known_as_deep_as_the_reader_reads() {
+    for twin in [None, Some(0.0)] {
+        for depth in [2, 8, 9, MAX_GEOM_DEPTH] {
+            let on = On::Wrapped(depth);
+            is_the_block(Extra { twin, on, ..ONE });
+        }
+        for on in [On::Wrapped(MAX_GEOM_DEPTH + 1), On::Ring] {
+            let (ex, _) = block(Extra { twin, on, ..ONE });
+            let e = built(&ex).expect_err("no line within the reader's depth");
+            assert!(e.to_string().contains("deep"), "{on:?}: {e}");
         }
     }
 }

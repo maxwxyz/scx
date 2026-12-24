@@ -7810,6 +7810,71 @@ fn a_sliver_beside_a_face_of_no_size_is_left_out_with_it() {
     }
 }
 
+/// The box with its corners 0 and 7 cut off, `sizes` wide, each cut one triangle or, where
+/// `parted`, two that share the line from its first corner to the middle of its opposite side.
+/// The cuts are the last faces, the one at corner 0 before the one at corner 7 or, where not
+/// `first`, after it. A line from a point to itself has the direction `still`.
+fn box_with_two_corners_cut(sizes: [f64; 2], parted: bool, first: bool, still: V) -> Exchange {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    for (c, size, way) in [(0, sizes[0], 1.0), (7, sizes[1], -1.0)] {
+        let cut: [V; 3] = std::array::from_fn(|k| {
+            let mut p = box_corner(c);
+            p[k] += way * size;
+            p
+        });
+        points.extend(cut);
+        points.push(std::array::from_fn(|k| 0.5 * (cut[1][k] + cut[2][k])));
+    }
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let (s6, s2) = (6f64.sqrt(), 2f64.sqrt());
+    let (u, v) = ([1.0 / s6, 1.0 / s6, -2.0 / s6], [1.0 / s2, -1.0 / s2, 0.0]);
+    // Points 8 to 11 cut corner 0 and 12 to 15 corner 7: on x, on y, on z and the middle.
+    let mut faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![8, 9, 2, 3, 1], y, x),
+        (vec![4, 5, 13, 12, 6], x, y),
+        (vec![8, 1, 5, 4, 10], x, z),
+        (vec![2, 6, 12, 14, 3], z, x),
+    ];
+    let (low, high) = if parted {
+        faces.push((vec![10, 4, 6, 2, 9, 11], z, y));
+        faces.push((vec![1, 3, 14, 15, 13, 5], y, z));
+        (
+            vec![vec![8, 10, 11], vec![8, 11, 9]],
+            vec![vec![12, 13, 15], vec![12, 15, 14]],
+        )
+    } else {
+        faces.push((vec![10, 4, 6, 2, 9], z, y));
+        faces.push((vec![1, 3, 14, 13, 5], y, z));
+        (vec![vec![9, 8, 10]], vec![vec![12, 13, 14]])
+    };
+    let low: Vec<_> = low.into_iter().map(|l| (l, u, v)).collect();
+    let high: Vec<_> = high.into_iter().map(|l| (l, v, u)).collect();
+    let cuts = if first { [low, high] } else { [high, low] };
+    faces.extend(cuts.into_iter().flatten());
+    planar_solid_along(&points, &faces, 1e-6, still)
+}
+
+/// Faces of no size in one shell do not hold each other back: each is left out whatever else is
+/// one and wherever the file lists it, be its edges lines from a point to itself or shorter than
+/// the zone, and where two share an edge. The box is the box.
+#[test]
+fn faces_of_no_size_are_left_out_in_any_order() {
+    for sizes in [[0.0, 0.0], [0.0, 1e-7], [1e-7, 0.0], [1e-7, 1e-7]] {
+        for (parted, first) in [(false, true), (false, false), (true, true), (true, false)] {
+            for still in [[0.0, 0.0, 1.0], [0.0; 3]] {
+                let what = format!("{sizes:?}, parted {parted}, first {first}, along {still:?}");
+                let ex = box_with_two_corners_cut(sizes, parted, first, still);
+                let s = try_built(&ex).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{what}: {:?}", s.notes);
+                let cuts = if parted { 4 } else { 2 };
+                assert_eq!(slivers_dropped(&s), vec![0; cuts], "{what}: {:?}", s.notes);
+                assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
+                near(vol(&s), 6000.0);
+            }
+        }
+    }
+}
+
 /// A face of two pairs of coincident long edges and no width (an L out and back) is left out,
 /// each pair made one edge: the box is the box.
 #[test]
