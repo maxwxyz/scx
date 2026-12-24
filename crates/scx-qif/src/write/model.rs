@@ -25,7 +25,7 @@ use scx_brep::{
 use scx_num::frame::Sense;
 use scx_step::write::{BodyCause, geometry as step, layout, sheet};
 
-use super::geometry::{self, Curve, Reach, Shape, V3};
+use super::geometry::{self, Curve, Reach, Shape, Sweep, V3};
 use super::{Body, EntityId, Identified};
 use crate::error::QifError;
 use crate::uuid::Uuid;
@@ -76,6 +76,9 @@ pub(super) struct FaceOut {
     pub loops: Vec<u32>,
     pub has_outer: bool,
     pub turned: bool,
+    /// Whether it bounds a solid.
+    pub solid: bool,
+    pub sweep: Sweep,
 }
 
 pub(super) struct ShellOut {
@@ -167,7 +170,7 @@ pub(super) fn add(
     let mut budget = cx.budget();
     let items = layout(body.body, &mut budget, cx.stop).map_err(|c| source.fail(c))?;
     for (outer, voids) in items.solids {
-        let mut item = Item::new(m, ids, &source);
+        let mut item = Item::new(m, ids, &source, true);
         item.shell(Some(outer), &solid_faces(outer), true, "OUTER")?;
         for v in voids {
             item.shell(Some(v), &solid_faces(v), true, "INNER")?;
@@ -175,7 +178,7 @@ pub(super) fn add(
         item.finish("SOLID", Some(Entity::Region(outer.region().id())))?;
     }
     if !items.sheets.is_empty() || !items.pieces.is_empty() {
-        let mut item = Item::new(m, ids, &source);
+        let mut item = Item::new(m, ids, &source, false);
         for s in items.sheets {
             item.shell(Some(s), &sheet_faces(s), false, "UNKNOWN")?;
         }
@@ -227,17 +230,20 @@ struct Item<'m, 's> {
     source: &'s Source<'s>,
     vertices: BTreeMap<VertexId, u32>,
     edges: BTreeMap<EdgeId, u32>,
+    /// Whether its faces bound material.
+    solid: bool,
     out: BodyOut,
 }
 
 impl<'m, 's> Item<'m, 's> {
-    fn new(m: &'m mut Model, ids: &'m mut Ids, source: &'s Source<'s>) -> Self {
+    fn new(m: &'m mut Model, ids: &'m mut Ids, source: &'s Source<'s>, solid: bool) -> Self {
         Self {
             m,
             ids,
             source,
             vertices: BTreeMap::new(),
             edges: BTreeMap::new(),
+            solid,
             out: BodyOut {
                 label: source.name.to_owned(),
                 form: "UNDEFINED",
@@ -334,6 +340,11 @@ impl<'m, 's> Item<'m, 's> {
         }
         has_outer &= !loops.is_empty();
         let shape = geometry::surface(face.surface(), &reach).map_err(unwritable)?;
+        let sweep = face
+            .uv_extent()
+            .or_else(|| face.uv_box())
+            .map(|uv| geometry::sweep(face.surface(), &shape, uv))
+            .unwrap_or_default();
         let surface = self.ids.next()?;
         self.m.surfaces.push((surface, shape));
         let mut written = Vec::with_capacity(loops.len());
@@ -358,6 +369,8 @@ impl<'m, 's> Item<'m, 's> {
                 loops: written,
                 has_outer,
                 turned: natural_out != agrees,
+                solid: self.solid,
+                sweep,
             },
         });
         Ok(id)

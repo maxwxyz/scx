@@ -2,11 +2,17 @@
 //! The writer.
 
 mod document;
+mod element;
+mod feature;
 mod geometry;
 mod model;
+mod requirements;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity};
+use scx_pmi_model::dimension::{Location, Size};
+use scx_pmi_model::part::{Pmi, Record};
+use scx_step::pmi::On;
 use scx_step::write::Provenance;
 
 use crate::error::QifError;
@@ -79,6 +85,8 @@ pub struct Part<'a> {
     pub version: &'a str,
     /// Its bodies.
     pub bodies: Vec<Body<'a>>,
+    /// What is required of it.
+    pub requirements: Requirements,
 }
 
 impl<'a> Part<'a> {
@@ -91,7 +99,15 @@ impl<'a> Part<'a> {
             number: "",
             version: "",
             bodies,
+            requirements: Requirements::new(),
         }
+    }
+
+    /// This part with what is required of it.
+    #[must_use]
+    pub fn requiring(mut self, requirements: Requirements) -> Self {
+        self.requirements = requirements;
+        self
     }
 
     /// This part with its persistent identifier.
@@ -108,6 +124,71 @@ impl<'a> Part<'a> {
         self.version = version;
         self
     }
+}
+
+/// What is required of a part: its PMI, on items of its bodies as `scx-step` names them, so the
+/// same records go into a STEP and a QIF file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Requirements {
+    /// The datums, dimensions, tolerances and datum targets.
+    pub pmi: Pmi<On>,
+    /// The designators and identifiers of the records that have one, each record once.
+    pub marks: Vec<Mark>,
+}
+
+impl Requirements {
+    /// None.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            pmi: Pmi {
+                standard: None,
+                datums: Vec::new(),
+                dimensions: Vec::new(),
+                tolerances: Vec::new(),
+                targets: Vec::new(),
+            },
+            marks: Vec::new(),
+        }
+    }
+}
+
+/// How others name a requirement: the number in its balloon and its persistent identifier,
+/// which measured results refer to it by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    /// The record of [`Requirements::pmi`].
+    pub record: Record,
+    /// Its designator (`12`), for a dimension or tolerance. An empty one is written as the
+    /// characteristic's place in the document, since QIF has no identifier without one.
+    pub designator: String,
+    /// Its persistent identifier.
+    pub uuid: Option<Uuid>,
+}
+
+/// Why a requirement is not in the document: QIF has no element for it, or for a part of it
+/// without which it would say something else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Omission {
+    /// A size QIF has no characteristic for: those of a torus.
+    Size(Size),
+    /// A distance that is not measured straight, or to a side of a circular feature.
+    Location(Location),
+    /// An ISO 286 class on anything but a diameter.
+    Fit,
+    /// A material modifier on a kind of tolerance that has none in QIF.
+    Material,
+    /// A zone shape the kind of tolerance does not have in QIF.
+    Zone,
+    /// Datums on a form tolerance.
+    Datums,
+    /// Frames under a frame that are not QIF's composite segments: of another kind, on other
+    /// items, more than one below a frame, or too many.
+    Composite,
+    /// A datum target that is not a placed shape, an area of faces, or one straight or
+    /// circular edge.
+    Target,
 }
 
 /// A body of a part.
@@ -176,6 +257,11 @@ pub struct Written {
     /// The entities with an identifier that is not in the document, because QIF has no element
     /// for them: a collapsed edge, a region without material, and what only those use.
     pub unwritten: Vec<(usize, Entity)>,
+    /// Every requirement written and its number: a datum's definition, a datum target, and for
+    /// a dimension or tolerance its characteristic's nominal.
+    pub requirements: Vec<(Record, u32)>,
+    /// The requirements that are not in the document, and why.
+    pub omitted: Vec<(Record, Omission)>,
 }
 
 impl Written {
@@ -208,7 +294,8 @@ impl Written {
 /// write: a shell of wires or lone vertices, a surface or curve with no form here (a procedural
 /// surface, a torus that meets itself, a parabola or hyperbola), or a value that is not finite;
 /// [`QifError::NoSuchEntity`] and [`QifError::TwoIdentifiers`] for a wrong list of identifiers;
-/// [`QifError::Time`] and [`QifError::Text`] for text the document cannot hold.
+/// [`QifError::Requirement`] for a requirement that is wrong in itself or on an item that is not
+/// written; [`QifError::Time`] and [`QifError::Text`] for text the document cannot hold.
 pub fn write(
     document: &Uuid,
     header: &Header,
@@ -235,6 +322,7 @@ pub fn write(
     if model.faces.is_empty() {
         return Err(QifError::Nothing);
     }
+    let sections = requirements::sections(&model, &mut ids, &part.requirements)?;
     let text = document::document(&document::Document {
         uuid: document,
         header,
@@ -243,6 +331,7 @@ pub fn write(
         part_id,
         id_max: ids.max(),
         model: &model,
+        requirements: &sections,
     })?;
     let unwritten = unwritten(part, &model.entities);
     Ok(Written {
@@ -250,6 +339,8 @@ pub fn write(
         provenance,
         entities: model.entities,
         unwritten,
+        requirements: sections.numbers,
+        omitted: sections.omitted,
     })
 }
 

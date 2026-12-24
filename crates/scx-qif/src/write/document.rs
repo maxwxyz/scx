@@ -5,8 +5,10 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_xml::{WriteError, Writer};
 
+use super::element::El;
 use super::geometry::{Axes, Curve, Shape, V3};
 use super::model::{BodyOut, EdgeOut, FaceOut, LoopOut, Marked, Model, ShellOut, VertexOut};
+use super::requirements::Sections;
 use super::{Header, Part};
 use crate::uuid::Uuid;
 use crate::{NAMESPACE, VERSION};
@@ -14,7 +16,7 @@ use crate::{NAMESPACE, VERSION};
 type R = Result<(), WriteError>;
 
 /// The name of the attribute that holds an entity's persistent identifier.
-const PERSISTENT_ID: &str = "PersistentId";
+pub(super) const PERSISTENT_ID: &str = "PersistentId";
 
 /// What a document says.
 pub(super) struct Document<'a> {
@@ -26,6 +28,7 @@ pub(super) struct Document<'a> {
     pub part_id: u32,
     pub id_max: u32,
     pub model: &'a Model,
+    pub requirements: &'a Sections,
 }
 
 /// The text of `d`.
@@ -42,13 +45,21 @@ pub(super) fn document(d: &Document<'_>) -> Result<String, WriteError> {
         })?;
     }
     x.element("Header", &[], |x| header(x, d))?;
+    let r = d.requirements;
+    x.tree(r.standards.as_ref())?;
     x.element("FileUnits", &[], |x| {
         x.element("PrimaryUnits", &[], |x| {
             unit(x, "AngularUnit", "radian", "radian", None)?;
             unit(x, "LinearUnit", "meter", "mm", Some("0.001"))
         })
     })?;
+    for e in [&r.datums, &r.targets, &r.frames] {
+        x.tree(e.as_ref())?;
+    }
     x.element("Product", &[], |x| product(x, d))?;
+    for e in [&r.features, &r.zones, &r.characteristics] {
+        x.tree(e.as_ref())?;
+    }
     x.0.end()?;
     x.0.finish()
 }
@@ -123,6 +134,9 @@ fn part(x: &mut Xml, d: &Document<'_>) -> R {
         }
         x.some("ModelNumber", p.number)?;
         x.some("Version", p.version)?;
+        for e in &d.requirements.of_part {
+            x.tree(Some(e))?;
+        }
         let bodies: Vec<u32> = d.model.bodies.iter().map(|b| b.id).collect();
         x.ids("BodyIds", &bodies)
     })
@@ -356,12 +370,21 @@ fn real(x: f64) -> String {
     }
 }
 
-fn list(xs: &[f64]) -> String {
+/// The shortest text without an exponent that reads back as `x` (`xs:decimal`).
+pub(super) fn decimal(x: f64) -> String {
+    if x == 0.0 {
+        "0".to_owned()
+    } else {
+        x.to_string()
+    }
+}
+
+pub(super) fn list(xs: &[f64]) -> String {
     let texts: Vec<String> = xs.iter().map(|x| real(*x)).collect();
     texts.join(" ")
 }
 
-fn vector(v: V3) -> String {
+pub(super) fn vector(v: V3) -> String {
     list(&v)
 }
 
@@ -380,6 +403,20 @@ impl Xml {
             self.0.attribute(n, v)?;
         }
         inside(self)?;
+        self.0.end()
+    }
+
+    /// `e` and everything in it.
+    fn tree(&mut self, e: Option<&El>) -> R {
+        let Some(e) = e else { return Ok(()) };
+        self.0.start(&e.name)?;
+        for (n, v) in &e.given {
+            self.0.attribute(n, v)?;
+        }
+        self.0.text(&e.text)?;
+        for c in &e.children {
+            self.tree(Some(c))?;
+        }
         self.0.end()
     }
 

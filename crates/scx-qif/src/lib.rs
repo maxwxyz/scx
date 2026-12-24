@@ -4,6 +4,8 @@
 //!
 //! - [`write`](write()): a header, the units (mm and radians) and one part with its surfaces, curves,
 //!   vertices, edges, loops, faces, shells and bodies.
+//! - [`Requirements`]: the part's PMI (`scx-pmi-model`, on `scx-step`'s items) as features, datums,
+//!   datum targets and characteristics with their designators and identifiers.
 //! - [`Uuid`]: the persistent identifiers (`QPId`) of the document, the part and its entities.
 //!   The kernel makes none: the caller hands them in ([`Identified`]).
 //!
@@ -31,9 +33,11 @@ mod time;
 mod uuid;
 mod write;
 
-pub use error::QifError;
+pub use error::{QifError, RequirementCause};
 pub use uuid::Uuid;
-pub use write::{Body, EntityId, Header, Identified, Part, Written, write};
+pub use write::{
+    Body, EntityId, Header, Identified, Mark, Omission, Part, Requirements, Written, write,
+};
 
 /// The namespace of every QIF 3 element.
 pub const NAMESPACE: &str = "http://qifstandards.org/xsd/qif3";

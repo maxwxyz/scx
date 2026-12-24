@@ -1,0 +1,649 @@
+// Written for solidcorex. Apache-2.0.
+//! What a requirement is about, as QIF's features: the shape and place of the faces, edges and
+//! vertices it names, each with the numbers of those (`EntityInternalIds`).
+//!
+//! - A face is the feature of its surface: a plane with its normal out of the material, a
+//!   cylinder, cone, sphere or torus, internal where the material is outside it (`INTERNAL`, a
+//!   hole). One that does not go all the way round has its `Sweep`; below half a turn it is the
+//!   schema's segment type (`CylindricalSegment...`). Any other surface is `OtherSurface`.
+//! - An edge is a line or circle, or `OtherCurve`; a vertex is a point.
+//! - Faces that go on in each other, such as the halves of a hole's cylinder, are one feature.
+//!   Different items that a requirement takes together are a `Group` of their features.
+//! - A feature is stated once and referred to by every requirement on the same items.
+
+use core::f64::consts::{PI, TAU};
+use std::collections::BTreeMap;
+
+use scx_brep::Entity;
+use scx_step::pmi::{Item, On};
+
+use super::document::{decimal, list, vector};
+use super::element::El;
+use super::geometry::{Curve, Shape, Sweep, V3, along, cross, distance, dot, minus};
+use super::model::{Ids, Model};
+use crate::error::{QifError, RequirementCause};
+
+/// What went wrong with one record.
+#[derive(Debug)]
+pub(super) enum Fault {
+    Record(RequirementCause),
+    Document(QifError),
+}
+
+impl From<RequirementCause> for Fault {
+    fn from(c: RequirementCause) -> Self {
+        Self::Record(c)
+    }
+}
+
+impl From<QifError> for Fault {
+    fn from(e: QifError) -> Self {
+        Self::Document(e)
+    }
+}
+
+/// Two lengths nearer than this (mm) are the same place or size, two unit vectors nearer than
+/// this the same direction.
+const SAME: f64 = 1e-6;
+
+/// The shape and place of one item.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Form {
+    Plane {
+        at: V3,
+        normal: V3,
+    },
+    Cylinder {
+        round: Round,
+        length: f64,
+    },
+    Cone {
+        round: Round,
+        /// From the axis to the side, radians; the axis points to the wide end.
+        half_angle: f64,
+        length: f64,
+    },
+    Sphere {
+        round: Round,
+        latitude: Option<[f64; 2]>,
+    },
+    Torus {
+        round: Round,
+        minor: f64,
+        latitude: Option<[f64; 2]>,
+    },
+    Line {
+        ends: [V3; 2],
+    },
+    Circle {
+        centre: V3,
+        normal: V3,
+        diameter: f64,
+    },
+    Point(V3),
+    OtherSurface,
+    OtherCurve,
+}
+
+/// What the round surfaces share: where, how big, on which side the material is, and how far
+/// round they go (`None`: all the way).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Round {
+    at: V3,
+    axis: V3,
+    /// Where the turn starts.
+    from: V3,
+    diameter: f64,
+    side: &'static str,
+    turn: Option<[f64; 2]>,
+}
+
+impl Round {
+    /// Whether `o` is the same surface on the same side; `on_axis` where the places may differ
+    /// along the axis.
+    fn same(&self, o: &Self, on_axis: bool) -> bool {
+        let d = minus(o.at, self.at);
+        let off = if on_axis {
+            distance(d, along([0.0; 3], self.axis, dot(d, self.axis)))
+        } else {
+            distance(d, [0.0; 3])
+        };
+        self.side == o.side
+            && (self.diameter - o.diameter).abs() < SAME
+            && dot(self.axis, o.axis).abs() > 1.0 - SAME * SAME
+            && off < SAME
+    }
+}
+
+impl Form {
+    /// Whether two faces are pieces of one round feature.
+    fn joins(&self, o: &Self) -> bool {
+        match (self, o) {
+            (Self::Cylinder { round: a, .. }, Self::Cylinder { round: b, .. }) => a.same(b, true),
+            (
+                Self::Cone {
+                    round: a,
+                    half_angle: p,
+                    ..
+                },
+                Self::Cone {
+                    round: b,
+                    half_angle: q,
+                    ..
+                },
+            ) => a.same(b, false) && (p - q).abs() < SAME && dot(a.axis, b.axis) > 0.0,
+            (Self::Sphere { round: a, .. }, Self::Sphere { round: b, .. }) => a.same(b, false),
+            (
+                Self::Torus {
+                    round: a, minor: p, ..
+                },
+                Self::Torus {
+                    round: b, minor: q, ..
+                },
+            ) => a.same(b, false) && (p - q).abs() < SAME,
+            _ => false,
+        }
+    }
+
+    fn round(&self) -> Option<&Round> {
+        match self {
+            Self::Cylinder { round, .. }
+            | Self::Cone { round, .. }
+            | Self::Sphere { round, .. }
+            | Self::Torus { round, .. } => Some(round),
+            _ => None,
+        }
+    }
+
+    /// The form of `pieces` that join: the first one's, all the way round where they add up to
+    /// that; `None` for pieces that leave a gap no one sweep states.
+    fn joined(pieces: &[Self]) -> Option<Self> {
+        let first = *pieces.first()?;
+        if pieces.len() == 1 {
+            return Some(first);
+        }
+        let turned: f64 = pieces
+            .iter()
+            .map(|p| p.round().and_then(|r| r.turn).map_or(TAU, |[a, b]| b - a))
+            .sum();
+        let mut out = first;
+        match &mut out {
+            Self::Cylinder { round, length } if turned > TAU - SAME => {
+                // The pieces may lie one above the other: the length is theirs together.
+                let (at, axis) = (round.at, round.axis);
+                let mut span = [0.0, *length];
+                for p in pieces {
+                    if let Self::Cylinder { round: r, length } = p {
+                        let from = dot(minus(r.at, at), axis);
+                        let to = from + length * dot(r.axis, axis);
+                        span = [span[0].min(from).min(to), span[1].max(from).max(to)];
+                    }
+                }
+                round.at = along(at, axis, span[0]);
+                *length = span[1] - span[0];
+                round.turn = None;
+                Some(out)
+            }
+            Self::Cone { round, length, .. } if turned > TAU - SAME => {
+                for p in pieces {
+                    if let Self::Cone { length: l, .. } = p {
+                        *length = length.max(*l);
+                    }
+                }
+                round.turn = None;
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The features of a document, each stated once.
+pub(super) struct Features<'m> {
+    model: &'m Model,
+    /// The numbers of what each item was written as: two for a face between two solids.
+    numbers: BTreeMap<(usize, Entity), Vec<u32>>,
+    faces: BTreeMap<u32, usize>,
+    edges: BTreeMap<u32, usize>,
+    vertices: BTreeMap<u32, usize>,
+    surfaces: BTreeMap<u32, usize>,
+    curves: BTreeMap<u32, usize>,
+    points: BTreeMap<u32, usize>,
+    /// The feature of each set of items, by the items in order.
+    known: BTreeMap<Vec<On>, u32>,
+    pub definitions: Vec<El>,
+    pub nominals: Vec<El>,
+    /// The number of each nominal.
+    pub ids: Vec<u32>,
+}
+
+fn index<T>(of: &[T], id: impl Fn(&T) -> u32) -> BTreeMap<u32, usize> {
+    of.iter().enumerate().map(|(k, t)| (id(t), k)).collect()
+}
+
+impl<'m> Features<'m> {
+    pub fn new(model: &'m Model) -> Self {
+        let mut numbers: BTreeMap<_, Vec<u32>> = BTreeMap::new();
+        for e in &model.entities {
+            numbers.entry((e.body, e.entity)).or_default().push(e.id);
+        }
+        Self {
+            model,
+            numbers,
+            faces: index(&model.faces, |f| f.id),
+            edges: index(&model.edges, |e| e.id),
+            vertices: index(&model.vertices, |v| v.id),
+            surfaces: index(&model.surfaces, |s| s.0),
+            curves: index(&model.curves, |c| c.0),
+            points: index(&model.points, |p| p.0),
+            known: BTreeMap::new(),
+            definitions: Vec::new(),
+            nominals: Vec::new(),
+            ids: Vec::new(),
+        }
+    }
+
+    /// The numbers `on` was written under, at least one.
+    pub fn written(&self, on: On) -> Result<&[u32], Fault> {
+        let entity = match on.item {
+            Item::Face(f) | Item::Centre(f) => Entity::Face(f),
+            Item::Edge(e) => Entity::Edge(e),
+            Item::Vertex(v) => Entity::Vertex(v),
+        };
+        self.numbers
+            .get(&(on.body, entity))
+            .map(Vec::as_slice)
+            .ok_or_else(|| RequirementCause::NotWritten { on }.into())
+    }
+
+    /// The shape and place of `on`.
+    pub fn form(&self, on: On) -> Result<Form, Fault> {
+        let missing = || Fault::from(RequirementCause::NotWritten { on });
+        let id = *self.written(on)?.first().ok_or_else(missing)?;
+        let m = self.model;
+        match on.item {
+            Item::Face(_) | Item::Centre(_) => {
+                let f = self
+                    .faces
+                    .get(&id)
+                    .and_then(|k| m.faces.get(*k))
+                    .ok_or_else(missing)?;
+                let s = self
+                    .surfaces
+                    .get(&f.what.surface)
+                    .and_then(|k| m.surfaces.get(*k))
+                    .ok_or_else(missing)?;
+                Ok(face_form(&s.1, f.what.turned, f.what.solid, &f.what.sweep))
+            }
+            Item::Edge(_) => {
+                let c = self
+                    .edges
+                    .get(&id)
+                    .and_then(|k| m.edges.get(*k))
+                    .and_then(|e| self.curves.get(&e.what.curve))
+                    .and_then(|k| m.curves.get(*k))
+                    .ok_or_else(missing)?;
+                Ok(match &c.1 {
+                    Curve::Segment { ends } => Form::Line { ends: *ends },
+                    Curve::Arc {
+                        radius,
+                        frame,
+                        domain: [a, b],
+                    } if b - a > TAU - SAME => Form::Circle {
+                        centre: frame.origin,
+                        normal: frame.z,
+                        diameter: 2.0 * radius,
+                    },
+                    _ => Form::OtherCurve,
+                })
+            }
+            Item::Vertex(_) => {
+                let p = self
+                    .vertices
+                    .get(&id)
+                    .and_then(|k| m.vertices.get(*k))
+                    .and_then(|v| self.points.get(&v.what.point))
+                    .and_then(|k| m.points.get(*k))
+                    .ok_or_else(missing)?;
+                Ok(Form::Point(p.1))
+            }
+        }
+    }
+
+    /// The feature of `items` taken together.
+    pub fn one(&mut self, ids: &mut Ids, items: &[On]) -> Result<u32, Fault> {
+        let each = self.each(ids, items)?;
+        match each.as_slice() {
+            [one] => Ok(*one),
+            _ => {
+                let key = key(items);
+                if let Some(id) = self.known.get(&key) {
+                    return Ok(*id);
+                }
+                let definition = El::new("GroupFeatureDefinition");
+                let group = El::ids("FeatureNominalIds", &each);
+                self.state(ids, key, definition, "GroupFeatureNominal", |n| {
+                    n.maybe(group)
+                })
+            }
+        }
+    }
+
+    /// The features of `items`, in the order of their first items: one for each item, or for
+    /// items that join.
+    pub fn each(&mut self, ids: &mut Ids, items: &[On]) -> Result<Vec<u32>, Fault> {
+        let mut parts: Vec<(Vec<On>, Vec<Form>)> = Vec::new();
+        for on in key(items) {
+            let form = self.form(on)?;
+            match parts
+                .iter_mut()
+                .find(|(_, f)| f.first().is_some_and(|f| f.joins(&form)))
+            {
+                Some((on_all, forms)) => {
+                    on_all.push(on);
+                    forms.push(form);
+                }
+                None => parts.push((vec![on], vec![form])),
+            }
+        }
+        if parts.is_empty() {
+            return Err(RequirementCause::NoItems.into());
+        }
+        let mut out = Vec::new();
+        for (on, forms) in parts {
+            match Form::joined(&forms) {
+                Some(form) => out.push(self.feature(ids, on, &form)?),
+                None => {
+                    for (on, form) in on.into_iter().zip(&forms) {
+                        out.push(self.feature(ids, vec![on], form)?);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn feature(&mut self, ids: &mut Ids, on: Vec<On>, form: &Form) -> Result<u32, Fault> {
+        if let Some(id) = self.known.get(&on) {
+            return Ok(*id);
+        }
+        let mut entities = Vec::new();
+        for o in &on {
+            entities.extend_from_slice(self.written(*o)?);
+        }
+        let (name, size, place) = states(form);
+        let entities = El::ids("EntityInternalIds", &entities);
+        self.state(
+            ids,
+            on,
+            El::new(format!("{name}FeatureDefinition")).all(size),
+            &format!("{name}FeatureNominal"),
+            |n| n.maybe(entities).all(place),
+        )
+    }
+
+    fn state(
+        &mut self,
+        ids: &mut Ids,
+        key: Vec<On>,
+        definition: El,
+        nominal: &str,
+        rest: impl FnOnce(El) -> El,
+    ) -> Result<u32, Fault> {
+        let (d, n) = (ids.next()?, ids.next()?);
+        self.definitions.push(definition.id(d));
+        let e = El::new(nominal)
+            .id(n)
+            .child(El::number("FeatureDefinitionId", d));
+        self.nominals.push(rest(e));
+        self.ids.push(n);
+        self.known.insert(key, n);
+        Ok(n)
+    }
+}
+
+/// `items` in order, each once, a cylinder's axis as the cylinder: a feature's place is its axis.
+fn key(items: &[On]) -> Vec<On> {
+    let mut all: Vec<On> = items
+        .iter()
+        .map(|on| On {
+            body: on.body,
+            item: match on.item {
+                Item::Centre(f) => Item::Face(f),
+                item => item,
+            },
+        })
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// `turned` as the model has it: the material is on the side the surface's own normal points
+/// to. A sheet has no material.
+fn face_form(s: &Shape, turned: bool, solid: bool, sweep: &Sweep) -> Form {
+    let side = match (solid, turned) {
+        (false, _) => "NOT_APPLICABLE",
+        (true, true) => "INTERNAL",
+        (true, false) => "EXTERNAL",
+    };
+    let round = |f: &super::geometry::Axes, diameter: f64| Round {
+        at: f.origin,
+        axis: f.z,
+        from: f.x,
+        diameter,
+        side,
+        turn: sweep.longitude,
+    };
+    match s {
+        Shape::Plane { frame, .. } => Form::Plane {
+            at: frame.origin,
+            normal: if turned {
+                frame.z.map(|x| 0.0 - x)
+            } else {
+                frame.z
+            },
+        },
+        Shape::Cylinder {
+            frame,
+            diameter,
+            length,
+        } => Form::Cylinder {
+            round: round(frame, *diameter),
+            length: *length,
+        },
+        Shape::Cone {
+            frame,
+            diameters: [bottom, top],
+            length,
+        } => Form::Cone {
+            round: round(frame, *bottom),
+            half_angle: scx_num::fmath::atan2((top - bottom) / 2.0, *length),
+            length: *length,
+        },
+        Shape::Sphere { frame, diameter } => Form::Sphere {
+            round: round(frame, *diameter),
+            latitude: sweep.latitude,
+        },
+        Shape::Torus {
+            frame,
+            major,
+            minor,
+        } => Form::Torus {
+            round: round(frame, *major),
+            minor: *minor,
+            latitude: sweep.latitude,
+        },
+        Shape::Nurbs { .. } => Form::OtherSurface,
+    }
+}
+
+/// The schema's name of a form (before `FeatureDefinition` and `FeatureNominal`), what its
+/// definition says and what its nominal says after the entities.
+fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
+    let point = |name: &str, p: V3| El::leaf(name, vector(p));
+    let length = |name: &str, x: f64| El::leaf(name, decimal(x));
+    let axis = |r: &Round| {
+        El::new("Axis")
+            .child(point("AxisPoint", r.at))
+            .child(point("Direction", r.axis))
+    };
+    let sweep = |r: &Round| {
+        r.turn.map(|t| {
+            El::new("Sweep")
+                .child(point("DirBeg", r.from))
+                .child(El::leaf("DomainAngle", list(&t)))
+        })
+    };
+    let globe = |r: &Round, latitude: Option<[f64; 2]>, all: [f64; 2]| {
+        (r.turn.is_some() || latitude.is_some()).then(|| {
+            El::new("LatitudeLongitudeSweep")
+                .child(point("DirMeridianPrime", r.from))
+                .child(El::leaf("DomainLatitude", list(&latitude.unwrap_or(all))))
+                .child(El::leaf(
+                    "DomainLongitude",
+                    list(&r.turn.unwrap_or([0.0, TAU])),
+                ))
+        })
+    };
+    let side = |r: &Round| El::leaf("InternalExternal", r.side);
+    let part = |r: &Round| r.turn.is_some_and(|[a, b]| b - a < PI);
+    match form {
+        Form::Plane { at, normal } => (
+            "Plane",
+            Vec::new(),
+            vec![point("Location", *at), point("Normal", *normal)],
+        ),
+        Form::Cylinder { round, length: l } => (
+            if part(round) {
+                "CylindricalSegment"
+            } else {
+                "Cylinder"
+            },
+            vec![
+                side(round),
+                length("Diameter", round.diameter),
+                length("Length", *l),
+            ],
+            [Some(axis(round)), sweep(round)]
+                .into_iter()
+                .flatten()
+                .collect(),
+        ),
+        Form::Cone {
+            round,
+            half_angle,
+            length: l,
+        } => (
+            if part(round) {
+                "ConicalSegment"
+            } else {
+                "Cone"
+            },
+            vec![
+                side(round),
+                length("Diameter", round.diameter),
+                El::leaf("HalfAngle", decimal(*half_angle)),
+                length("LargeEndDistance", *l),
+                length("SmallEndDistance", 0.0),
+            ],
+            [Some(axis(round)), sweep(round)]
+                .into_iter()
+                .flatten()
+                .collect(),
+        ),
+        Form::Sphere { round, latitude } => {
+            let whole = [-PI / 2.0, PI / 2.0];
+            let globe =
+                globe(round, *latitude, whole).map(|g| g.child(point("DirNorthPole", round.axis)));
+            (
+                if part(round) || globe.is_some() && latitude.is_some() {
+                    "SphericalSegment"
+                } else {
+                    "Sphere"
+                },
+                vec![side(round), length("Diameter", round.diameter)],
+                [Some(point("Location", round.at)), globe]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            )
+        }
+        Form::Torus {
+            round,
+            minor,
+            latitude,
+        } => {
+            let globe = globe(round, *latitude, [-PI, PI]);
+            (
+                if globe.is_some() {
+                    "ToroidalSegment"
+                } else {
+                    "Torus"
+                },
+                vec![
+                    side(round),
+                    length("MinorDiameter", *minor),
+                    length("MajorDiameter", round.diameter),
+                ],
+                [
+                    Some(point("Location", round.at)),
+                    Some(point("AxisVector", round.axis)),
+                    globe,
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            )
+        }
+        Form::Line { ends: [a, b] } => {
+            let d = minus(*b, *a);
+            let l = distance(*a, *b);
+            (
+                "Line",
+                Vec::new(),
+                vec![
+                    point("Location", *a),
+                    point("Direction", d.map(|x| x / l)),
+                    length("Length", l),
+                ],
+            )
+        }
+        Form::Circle {
+            centre,
+            normal,
+            diameter,
+        } => (
+            "Circle",
+            vec![
+                El::leaf("InternalExternal", "NOT_APPLICABLE"),
+                length("Diameter", *diameter),
+            ],
+            vec![point("Location", *centre), point("Normal", *normal)],
+        ),
+        Form::Point(p) => ("Point", Vec::new(), vec![point("Location", *p)]),
+        Form::OtherSurface => ("OtherSurface", Vec::new(), Vec::new()),
+        Form::OtherCurve => ("OtherCurve", Vec::new(), Vec::new()),
+    }
+}
+
+/// Whether a distance between `a` and `b` runs along one direction, and which: a plane's
+/// normal, or square to two parallel axes.
+pub(super) fn direction(a: &Form, b: &Form) -> Option<V3> {
+    match (a, b) {
+        (Form::Plane { normal: n, .. }, Form::Plane { normal: m, .. }) => {
+            (dot(*n, *m).abs() > 1.0 - SAME * SAME).then_some(*n)
+        }
+        (Form::Plane { normal: n, .. }, _) | (_, Form::Plane { normal: n, .. }) => Some(*n),
+        (Form::Cylinder { round: a, .. }, Form::Cylinder { round: b, .. }) => {
+            if distance(cross(a.axis, b.axis), [0.0; 3]) > SAME {
+                return None;
+            }
+            let d = minus(b.at, a.at);
+            let square = along(d, a.axis, -dot(d, a.axis));
+            let l = distance(square, [0.0; 3]);
+            (l > SAME).then(|| square.map(|x| x / l))
+        }
+        _ => None,
+    }
+}
