@@ -26,4 +26,18 @@ Also added, because the issue asks for them and the first version lacked them: i
 
 Found while looking for the same kinds of fault, all in `6d52c438`: a complex `DESCRIPTIVE_REPRESENTATION_ITEM` (the data format) and a complex product version were not read, and a reference written the other way round was read only from a definition, not from a version or a product. `a189382d` only satisfies Clippy.
 
-**final:** `a189382d` (whole `scx-step` tests: all 43 test programs passed, 854 passed, 0 failed, 11 ignored)
+Head of this round: `a189382d` (whole `scx-step` tests: all 43 test programs passed, 854 passed, 0 failed, 11 ignored)
+
+## Third round, checked against `a189382d`
+
+Each new test failed before its fix.
+
+- **5050599178**: Fixed in `6dd7156a`. A plain `PROPERTY_DEFINITION` now makes a representation a part's shape only through a `SHAPE_DEFINITION_REPRESENTATION`, for a property of the part and for one of its shape. Test: `an_ordinary_propertys_representation_is_no_shape`.
+- **5050658734**: Fixed in `a60ebb3b`. The ownership index now uses the same plain relationships as the walk of the bodies (`plain_links`, shared with `Walk::closure`), so joined representations are one shape; one joined with a transformation is not. Test: `a_representation_joined_to_a_parts_shape_is_that_shape`.
+- **5050658741**: Fixed in `14e3093b`. A managed document's files are found through both forms, given to its definition, its version or its product, and are the referring part's, never the document's own. Tests: `a_managed_document_given_its_files_by_reference` and `references_to_a_documents_many_definitions_are_bounded`.
+- **5050658749**: Fixed in `0e7102c8`. Device names are marked with the new `Mark::Device` in any folder, in any case and with any extension, and on every system alike, so a file reads the same everywhere. Test: `every_way_out_of_the_folder_is_marked`.
+- **5050490099**: Already fixed in `6d52c438`: the inherited name is read from `REPRESENTATION_ITEM`, and the value is the descriptive record's own. Test: `complex_instances_are_read_as_simple_ones`.
+
+Found with it, in `0e7102c8`: every percent-encoded ASCII character is undone before a location is checked, not only the four that mattered so far, so `%4eUL.stp` and an encoded control character are marked too.
+
+**final:** `0e7102c8` (whole `scx-step` tests still running at this commit)

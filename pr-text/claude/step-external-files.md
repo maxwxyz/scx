@@ -15,11 +15,12 @@ An assembly is often sent as a structure file that holds the products and placem
 
 `external::named` gives each file of an assembly once, with the parts that name it and how often they are used.
 
-**No file is opened.** `ExternalFile::location()` returns either `Location::Below(text)` or `Location::Marked { text, why }`. `../../x.stp` comes back unchanged and marked `Climbs`. Absolute paths, drives, servers, home folders, addresses, percent-encoded steps up, control characters and empty names are marked too.
+**No file is opened.** `ExternalFile::location()` returns either `Location::Below(text)` or `Location::Marked { text, why }`. `../../x.stp` comes back unchanged and marked `Climbs`. Absolute paths, drives, servers, home folders, addresses, percent-encoded steps up, Windows device names (`NUL.stp`), control characters and empty names are marked too, the same on every system.
 
 ## Decisions
 
 - Any `..` step is marked, also one that would stay inside the folder: links make a check on the text alone unsafe.
+- Representations joined by plain relationships count as one shape, by the rule the bodies are placed with.
 - Printouts (`'physical'`) and documents with only a title are not listed.
 - The practices' own example in section 6.2 swaps the two ends of the document reference; both orders are read.
 - A read follows at most 100,000 references and keeps at most 16 MiB of their text. Past that the rest is left out with `ImportWarning::ExternalFilesLeftOut`, never given half read.
@@ -38,10 +39,11 @@ An assembly is often sent as a structure file that holds the products and placem
 
 ## Checks
 
-At `a189382d`:
+At `0e7102c8`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
-- `cargo fmt --all --check`, `cargo xtask lint-static` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `external_files` (new): 18 passed.
-- The whole `scx-step` tests: all 43 test programs passed, 854 passed, 0 failed, 11 ignored.
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- `external_files` (new): 22 passed.
+- The whole `scx-p21` tests: 120 passed, 0 failed.
+- The whole `scx-step` tests: **still running at this commit.**
 
 Not run: `scx-difftest` tests, and the other crates' tests.
