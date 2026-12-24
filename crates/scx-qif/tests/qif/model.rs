@@ -7,6 +7,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_brep::{Brep, Entity};
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_qif::{Body, Header, Identified, Part, QifError, Uuid, Written, write};
 
 use crate::bodies::{self, V, all, block, run};
@@ -135,7 +136,8 @@ fn curve_point(c: &Node, t: f64) -> V {
             c.at("Normal").point(),
         );
         let y = cross(z, x);
-        [0, 1, 2].map(|i| o[i] + a * t.cos() * x[i] + b * t.sin() * y[i])
+        let (sin, cos) = fmath::sin_cos(t);
+        [0, 1, 2].map(|i| o[i] + a * cos * x[i] + b * sin * y[i])
     };
     match c.name.as_str() {
         "Segment13Core" => {
@@ -149,7 +151,7 @@ fn curve_point(c: &Node, t: f64) -> V {
             let points: Vec<V> = points.chunks(3).map(|p| p.try_into().unwrap()).collect();
             let weights = c
                 .find("Weights")
-                .map_or(vec![1.0; points.len()], Node::numbers);
+                .map_or_else(|| vec![1.0; points.len()], Node::numbers);
             de_boor(
                 c.at("Order").number() as usize,
                 &c.at("Knots").numbers(),
