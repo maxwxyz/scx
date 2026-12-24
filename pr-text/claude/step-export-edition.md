@@ -42,8 +42,9 @@ The new code is in `src/write/edition.rs`; `src/write.rs` only calls it. `docs/r
 
 On `141cee0c`, based on `main` at `3e3dc89396`:
 
-- `cargo fmt --all -- --check`: clean.
-- All 42 test programs of `scx-step` (library and `tests/`): 41 finished, 837 tests passed, 0 failed, 8 ignored (all marked so on `main`). `coil_groove_tip_chamfer`, which takes over 11 minutes, was still running when this was written.
+- `cargo xtask lint` (format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
+- All 42 test programs of `scx-step` (library and `tests/`): 839 tests passed, 0 failed, 11 ignored (all marked so on `main`). The crate has no doctests.
+- `cargo test -p scx-iges -p scx-cadir -p scx-cadir-model`: 95 passed, 0 failed.
 - By hand, with a script that is not part of this PR: the 169 entity names the writer can use are in the published EXPRESS schemas of all four editions with the same attributes in the same order. Each instance of the plate and the assembly file has the number of parameters its entity has there.
 
-Not run on this commit yet: Clippy, `cargo xtask lint`, the doctests, and the tests of the crates that use `scx-step`.
+Not run: the tests of the other crates that use `scx-step` (`scx-rig`, `scx-bench`, `scx-difftest`); the last two build without warnings under Clippy.
