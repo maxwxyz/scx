@@ -166034,13 +166034,17 @@ Body by body, 2,160 operations (45 degree, flat and steep chamfers, depths 1e-5 
   the corners themselves are farther apart than the resolution, the place is on the curve and records both.
 - **A lens with a chain on one side** (`build::lens::chain_lens`). A chamfer's face between its rim and the curve is thinner than the resolution
   where the lens is thin. It was collapsed only as two edges; where the other chamfer's edge cuts the curve, one side is a chain, and the
-  check found it (`EdgeAlongChain`, 200 bodies). Same test, same bar, the chain kept. The lens ends on the curve, the part named as taken out.
-  This holds for any face of a result, not only at a chamfer.
+  check found it (`EdgeAlongChain`, 200 bodies). Same test, the chain kept. The lens ends on the curve, the part named as taken out.
+  This holds for any face of a result, not only at a chamfer. The bar is each pair's own: the one edge and an edge of the chain by the
+  wider of their two reaches, a corner of the chain by the narrower of those either side of it, so one loose edge lends nothing to the
+  rest. The one edge is cut at the chain's corners and each part made one with the edge beside it: every edge and corner of the
+  chain has it in its history and takes on a mark it carried, and a `ChainedLensDropped` warning for each edge names the two.
 - **The check** (`scx_check::loops`, `stored`): a run of one edge beside another is told from a contact by how much more the gap opens than
   the coordinates' rounding. That rounding was bounded for lines, circles, ellipses and NURBS curves only; two chamfers cross in a
   hyperbola, and 7 clean bodies became undecided. Hyperbolas and parabolas have the bound now.
 - **Left open**: 236 of the 2,160 are right and undecided: common parts and differences 1e-5 deep, where two edges stand exactly the resolution apart,
   and thin common parts whose rim and curve, or whose two walls at the rim, the check cannot tell apart. None was clean on main.
 - **Tests.** `seam_in_lens::two_chamfers_at_one_level_close_the_lens_on_each_other`, a row for each way the edges meet the curve, with closed-form volumes;
+  `lens_chain`, thin faces of an operand, with loose edges, marks and history;
   scx-check `loops_cross::a_touch_is_no_overlap_wherever_an_open_conic_is_split`.
 - sampled: none. retries: none. No pin function was ported. Cost not measured.

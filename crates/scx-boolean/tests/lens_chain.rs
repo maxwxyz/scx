@@ -20,8 +20,8 @@ use std::sync::Arc;
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, Operand,
-    Origin, RegionId, ShellRecord, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, Origin,
+    RegionId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_check::Contacts;
 use scx_curve::{Curve, Line};
@@ -308,7 +308,7 @@ fn the_edge_a_chain_replaces_is_in_the_history_of_all_of_it() {
             let of = |x: Entity, o: &Origin| match (*o, x) {
                 (Origin::Edge(e), Entity::Edge(x)) => first && e == x,
                 (Origin::Vertex(v), Entity::Vertex(x)) => first && v == x,
-                (Origin::Operand(Operand::B, e), x) => !first && e == x,
+                (Origin::Operand(_, e), x) => !first && e == x,
                 _ => false,
             };
             // every edge and vertex of the result with `x` in its history
