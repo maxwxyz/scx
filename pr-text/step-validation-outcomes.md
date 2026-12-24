@@ -2,9 +2,9 @@ scx-step: every validation value a STEP file states gets an answer: matches, dif
 
 Part of #428 (point 1).
 
-not final yet: the whole tests are running on `fecc33e5f53bc8b83c3c387e5858288c0bd1e7c7`
+not final yet: the whole tests are running on `d9ad128d1f210fac2c4433d4e1946ab6ff77d381`
 
-Base: `main` (`3e3dc893`). Head: `claude/step-validation-outcomes`, `fecc33e5`. The first of a stack; `claude/step-validation-assembly` follows on it.
+Base: `main` (`3e3dc893`). Head: `claude/step-validation-outcomes`, `d9ad128d`. The first of a stack; `claude/step-validation-assembly` follows on it.
 
 ## What changes and why
 
@@ -30,7 +30,7 @@ The walk of the properties is now bounded (four steps for each entity of the fil
 
 ## Decisions
 
-- A value in a unit whose size the file does not state is never compared. `compare` says `NotChecked` and names the unit, or the context for a centre; `read` gives no figure. #437 and `claude/step-unknown-si-prefix` make the units of the geometry follow the same rule. The affected area and the curve length of a PMI element (`pmi::elements`) are read in the units geometry is read in, as on `main`, and change with those two.
+- A value in a unit whose size the file does not state is never compared. `compare` says `NotChecked` and names the unit, or the context for a centre; `read` gives no figure. #437 and `claude/step-unknown-si-prefix` make the units of the geometry follow the same rule. The area and the curve length a PMI element states (`pmi::elements`) are validation values too and go by the rule: in such a unit they are no figures. On `main` they were read as if the unit were a millimetre.
 - Values of names scx does not compare are answered once for each name and property, a cloud of sampling points once.
 - A wetted area stands for the surface area when it is decided what a file does not state (figure 21 of the practice).
 - `Measured::shells` now says what it always had to be: the shells of the body's solid regions. `Brep::shells` also counts the outside region's, and a caller that passes those gets no wetted area compared. The adapter in `tests/sc_b18_step.rs` counted that way and is corrected; SolidCraft's own should be looked at.
@@ -58,13 +58,13 @@ The next two were reproduced on `7c2d9e86`.
 - 5050352796: valid, fixed in `af73b1b7`. The bound of six elements for a derived unit is gone, for `read`, `check`, `compare`, the affected area of a PMI element and `unit_name`. The finding proposes to keep it in `compare` with a reason of its own. That would be a second rule for units again, and the bound is not needed: a unit is gone through once for each file, so many values that name a long one cost no more than its length. Test: `a_unit_of_many_elements_is_sized`.
 - 5050352803: valid, fixed in `8315835c`. An item is answered for once in each representation, and no longer once for each part. A point stated in millimetres and again in inches gives `Matches` and `Differs`; it gave `Matches` alone. An item a representation lists twice, or that two properties have through one representation, still has one answer. `read` is as on `main`: it gives an item of a part once, so `check` sees such a point only as the first property has it. Test: `an_item_two_properties_share_is_compared_for_each`.
 
-The next three were reported on `7c2d9e86` and `8315835c`, and are fixed in `3bd8159c`.
+The next three were reported on `7c2d9e86` and `8315835c`, and are fixed in `3bd8159c` and `d9ad128d`.
 
 - 5050456772: valid. `read` took note of a centre before it knew whether the context gives it a size, so a second property that gives one was passed over, and `check` did not see a centre that is off. It is now read from the first property that has a size. Test: `a_centre_is_read_from_the_property_that_gives_it_a_size`; it failed before.
-- 5050456779: valid. The strict rule had reached the affected area of a PMI element, which this pull request is not about. It is read as on `main` again: `scale` takes the function that sizes a length, and `pmi::elements` gives it the one geometry uses. Test: `an_area_of_a_pmi_element_is_read_as_before`; it fails with the strict rule.
+- 5050456779: the finding is right that the affected area of a PMI element follows the strict rule and that this was not said. It is meant so, and is now written down and tested: the maintainers asked for one rule, by which a length whose size the file does not state gives no number. The curve length beside it goes by the same rule now, so `pmi::elements` no longer uses `unit_factor`. No test of `main` expected another value. Test: `a_pmi_elements_figures_need_a_unit_with_a_size`.
 - 5050522541: valid. A centre or a volume in a metre of an unknown SI prefix could match. The fix is one condition in `scx_p21`, on the strict path alone, so a density (`material`) in such a unit is not read either. A mass of an unknown prefix (`grams`) is left to `claude/step-unknown-si-prefix`. Tests: `a_value_in_a_unit_of_an_unknown_prefix_is_not_checked` and, in `units.rs`, `an_unknown_prefix_has_no_strict_size`; both failed before.
 
-`a2959430` and `fecc33e5` after it change a doc comment and two tests, so that both merge with #437 and `claude/step-unknown-si-prefix`.
+`a2959430` and `fecc33e5` change a doc comment and tests, so that this branch merges with #437 and `claude/step-unknown-si-prefix`.
 
 ## Additions the maintainer asked for
 
@@ -73,13 +73,12 @@ The next three were reported on `7c2d9e86` and `8315835c`, and are fixed in `3bd
 
 ## Checks
 
-On `fecc33e5`:
+On `d9ad128d`:
 
 - `cargo clippy -p scx-step -p scx-p21 --all-targets -- -D warnings`: passed.
-- `cargo xtask lint` and `cargo metadata --locked`: passed.
-- Whole tests of `scx-step` and `scx-p21`: RUNNING
+- `cargo xtask lint`, `cargo metadata --locked` and the whole tests of `scx-step` and `scx-p21`: RUNNING
 
-Together with `claude/step-unknown-si-prefix` (`6eaf5dc7`, which has #437 in it), in a trial merge that was not pushed and had no conflicts: `validation_outcomes` 22 (with the NIST files), `validation` 9, `sc_b18_step` 60, `unreadable_units` 4, `unknown_prefix` 2, `synthetic` 20, `write` 60 and the whole tests of `scx-p21` passed, 0 failed; 15 of the last are the unit tests of `units.rs`.
+Together with `claude/step-unknown-si-prefix` (`9277a0b7`, which has #437 in it), in a trial merge that was not pushed and had no conflicts: `validation_outcomes` 22 (with the NIST files), `validation` 9, `sc_b18_step` 60, `unreadable_units` 4, `unknown_prefix` 2, `synthetic` 20, `write` 60 and the whole tests of `scx-p21` passed, 0 failed; 15 of the last are the unit tests of `units.rs`.
 
 Together with #437 alone (`bf737660`), the same way, on `a2959430`: `validation_outcomes` 22, `validation` 9, `sc_b18_step` 60, `unreadable_units` 4, `write` 60 and the whole tests of `scx-p21` passed, 0 failed.
 
