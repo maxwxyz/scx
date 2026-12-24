@@ -56,6 +56,13 @@ The cases of the existing refusal test moved into a function that both tests use
 
 ## Checks run
 
-On the head, `0a393338`: `cargo test -p scx-step --test write -- pmi::`: 44 passed, 0 failed.
+On the head, `0a393338`, based on `main` at `3e3dc89396`:
 
-The whole tests of `scx-step`, `cargo xtask lint` and the tests of the crates that use `scx-step` are running on the head while this is written. Until this text says otherwise, treat them as not run. They all passed on `23aac30a`, before the two fixes.
+- `cargo xtask lint` (format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
+- All 42 test programs of `scx-step` (library and `tests/`): 849 tests passed, 0 failed, 11 ignored (all marked so on `main`). The crate has no doctests.
+- `cargo test -p scx-iges -p scx-cadir -p scx-cadir-model`: 95 passed, 0 failed.
+- `cargo test -p scx-rig`: 100 passed, 0 failed.
+
+`main` has moved to `b5333a66` since. Those commits do not touch `scx-step` or `scx-p21`, and the branch merges without conflict; the tests were not repeated on the merge.
+
+Not run: the tests of `scx-difftest`, which uses `scx-step` too (it passes Clippy), and `scx-bench`, which was not built.
