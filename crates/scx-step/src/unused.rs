@@ -13,17 +13,19 @@
 //!
 //! Four things the kind does not say are looked up. A body is unused where the read neither
 //! took nor skipped it (its representation belongs to no product). What a constructive
-//! geometry representation lists is construction geometry, and a curve a shape representation
-//! lists by itself is a free curve, also where PMI names it: the PMI read gives its entity id,
-//! nothing gives its shape. A document that stands for a product is read as that product.
+//! geometry representation lists is construction geometry, and a curve or surface a shape
+//! representation lists by itself is a free one, also where PMI names it: the PMI read gives
+//! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
+//! document that stands for a product is read as that product.
 //!
 //! **A record is counted once, as the outermost thing it belongs to**, of whatever group. A
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
 //! three annotations and three curve sets ([`Kinds::held`]).
 //!
 //! What is not told: a property without a `GENERAL_PROPERTY` (its values may be read as
-//! validation or material, by name), a placement among construction geometry (every such list
-//! has its origin's), and the links themselves.
+//! validation or material, by name), a point a shape representation lists (a centroid for
+//! validation is given so), a placement among construction geometry (every such list has its
+//! origin's), and the links themselves.
 
 mod kinds;
 
@@ -83,11 +85,47 @@ const CURVES: [&str; 38] = [
     "UNIFORM_CURVE",
 ];
 
+/// The surfaces of [`KNOWN`] (ISO 10303-42 `surface` and its subtypes) and the faces and shells
+/// they are the shape of, which a shape representation may list by themselves.
+const SURFACES: [&str; 31] = [
+    "ADVANCED_FACE",
+    "BEZIER_SURFACE",
+    "BOUNDED_SURFACE",
+    "B_SPLINE_SURFACE",
+    "B_SPLINE_SURFACE_WITH_KNOTS",
+    "CLOSED_SHELL",
+    "CONICAL_SURFACE",
+    "CURVE_BOUNDED_SURFACE",
+    "CYLINDRICAL_SURFACE",
+    "DEGENERATE_TOROIDAL_SURFACE",
+    "ELEMENTARY_SURFACE",
+    "FACE",
+    "FACE_SURFACE",
+    "OFFSET_SURFACE",
+    "OPEN_SHELL",
+    "ORIENTED_CLOSED_SHELL",
+    "ORIENTED_FACE",
+    "ORIENTED_OPEN_SHELL",
+    "PLANE",
+    "QUASI_UNIFORM_SURFACE",
+    "RATIONAL_B_SPLINE_SURFACE",
+    "RECTANGULAR_COMPOSITE_SURFACE",
+    "RECTANGULAR_TRIMMED_SURFACE",
+    "SPHERICAL_SURFACE",
+    "SURFACE",
+    "SURFACE_OF_LINEAR_EXTRUSION",
+    "SURFACE_OF_REVOLUTION",
+    "SURFACE_REPLICA",
+    "SWEPT_SURFACE",
+    "TOROIDAL_SURFACE",
+    "UNIFORM_SURFACE",
+];
+
 /// The one shape representation of [`KNOWN`] that lists curves and does not end as the others.
 const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 
 /// The records that only place others or join them to one curve, edge set, face or surface:
-/// what holds one holds what stands in it, as with [`CURVES`].
+/// what holds one holds what stands in it, as with [`CURVES`] and [`SURFACES`].
 const THROUGH: [&str; 11] = [
     "COMPOSITE_CURVE_SEGMENT",
     "CONNECTED_EDGE_SET",
@@ -109,6 +147,8 @@ enum Group<'a> {
     Bodies,
     /// What a constructive geometry representation lists.
     Construction,
+    /// Surfaces a shape representation lists by themselves.
+    Surfaces,
     /// [`GROUPS`]' entry of this index.
     Table(usize),
     /// A kind neither table names.
@@ -120,6 +160,7 @@ impl<'a> Group<'a> {
         match self {
             Self::Bodies => "bodies",
             Self::Construction => "construction geometry",
+            Self::Surfaces => "surfaces",
             Self::Table(i) => GROUPS.get(i).map_or("", |(name, _)| name),
             Self::Kind(name) => name,
         }
@@ -138,10 +179,12 @@ pub(crate) fn warnings(ex: &Exchange, taken: &BTreeSet<u64>) -> Vec<ImportWarnin
         }
     }
     let held = kinds.held(&unused);
+    let used = kinds.used(taken);
     // Each group's number of records and the first of them.
     let mut groups: BTreeMap<Group<'_>, (usize, u64)> = BTreeMap::new();
     for (id, group) in unused {
-        if !held.contains(&id) {
+        // Construction geometry a body is made of too is not read as construction geometry.
+        if !held.contains(&id) && (group == Group::Construction || !used.contains(&id)) {
             groups.entry(group).or_insert((0, id)).0 += 1;
         }
     }
@@ -232,6 +275,8 @@ impl<'a> Kinds<'a> {
                     && is(&CURVES)
                 {
                     self.placed.entry(id).or_insert(Group::Table(curves));
+                } else if is(&SURFACES) {
+                    self.placed.entry(id).or_insert(Group::Surfaces);
                 }
             }
         }
@@ -267,6 +312,7 @@ impl<'a> Kinds<'a> {
             let name = r.name.as_str();
             THROUGH.contains(&name)
                 || CURVES.contains(&name)
+                || SURFACES.contains(&name)
                 || match self.table.get(name) {
                     Some(group) => group.is_some(),
                     None => !LINKS.iter().any(|l| name.ends_with(l)),
@@ -290,6 +336,15 @@ impl<'a> Kinds<'a> {
         // a later, so what is still outside is what no other holds.
         let (_, outside) = self.walk(holders.map(|(id, _)| *id));
         self.walk(outside.into_iter().rev()).0
+    }
+
+    /// What the bodies `taken` are made of, where the file lists curves or surfaces by
+    /// themselves that may be among it.
+    fn used(&self, taken: &BTreeSet<u64>) -> HashSet<u64, FixedState> {
+        if self.placed.values().all(|g| *g == Group::Construction) {
+            return HashSet::with_hasher(FixedState);
+        }
+        self.walk(taken.iter().copied()).0
     }
 
     /// From each of `starts` in turn, down what it holds: the records held, and the starts that
@@ -353,11 +408,11 @@ fn refs(p: &Param) -> impl Iterator<Item = u64> {
 mod tests {
     use super::*;
 
-    /// Every known kind whose name ends as a curve's is one of [`CURVES`], but for the
-    /// points and the style that end so too.
+    /// Every known kind whose name ends as a curve's or a surface's is one of [`CURVES`] or
+    /// [`SURFACES`], but for the points, the style and the curve on a surface that end so too.
     #[test]
-    fn the_curves_are_all_there() {
-        for kinds in [&CURVES[..], &THROUGH] {
+    fn the_curves_and_surfaces_are_all_there() {
+        for kinds in [&CURVES[..], &SURFACES, &THROUGH] {
             assert!(kinds.is_sorted());
             assert!(kinds.iter().all(|k| KNOWN.contains(k)));
         }
@@ -373,6 +428,10 @@ mod tests {
                 "POINT_ON_CURVE",
                 "SURFACE_STYLE_SEGMENTATION_CURVE",
             ]
+        );
+        assert_eq!(
+            named("SURFACE", &SURFACES),
+            ["COMPOSITE_CURVE_ON_SURFACE", "POINT_ON_SURFACE"]
         );
     }
 }

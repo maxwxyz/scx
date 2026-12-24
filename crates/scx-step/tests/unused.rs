@@ -18,7 +18,7 @@ use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_p21::{Exchange, parse};
+use scx_p21::{Exchange, Param, parse};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{ImportReport, ImportWarning, MAX_UNUSED, ReadOptions, SolidOrSheet, import, read};
 
@@ -228,6 +228,106 @@ fn a_listed_curve_of_any_kind_is_a_free_curve() {
         assert_eq!(groups(&got), [("curves", 1, 40)], "{curve}");
         assert_eq!(groups(&report(&part("#18", &records))), [], "{curve}");
     }
+}
+
+/// A surface a shape representation lists by itself, or a face or shell, is reported, and not
+/// where it only serves one that is, or a body that was read.
+#[test]
+fn a_listed_surface_is_reported() {
+    let square = "3,3,((#15,#16,#17,#15),(#15,#16,#17,#15),(#15,#16,#17,#15),(#15,#16,#17,#15)),\
+                  .UNSPECIFIED.,.F.,.F.,.F.";
+    for surface in [
+        "PLANE('',#18)".to_owned(),
+        "CYLINDRICAL_SURFACE('',#18,5.)".to_owned(),
+        "RECTANGULAR_TRIMMED_SURFACE('',#30,0.,1.,0.,1.,.T.,.T.)".to_owned(),
+        "OFFSET_SURFACE('',#30,1.,.F.)".to_owned(),
+        "SURFACE_OF_LINEAR_EXTRUSION('',#31,#32)".to_owned(),
+        format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',{square},(4,4),(4,4),(0.,1.),(0.,1.),.UNSPECIFIED.)"
+        ),
+        format!("BEZIER_SURFACE('',{square})"),
+        "FACE_SURFACE('',(),#30,.T.)".to_owned(),
+        "OPEN_SHELL('',(#41));\n#41=FACE_SURFACE('',(),#30,.T.)".to_owned(),
+    ] {
+        let records = format!(
+            "#30=PLANE('',#18);
+#31=POLYLINE('',(#15,#16));
+#32=VECTOR('',#33,1.);
+#33=DIRECTION('',(0.,0.,1.));
+#40={surface};"
+        );
+        let got = report(&part("#18,#40", &records));
+        assert!(got.warnings.contains(&ImportWarning::NoBodies));
+        assert_eq!(groups(&got), [("surfaces", 1, 40)], "{surface}");
+    }
+    // Listed beside what holds it, it counts with that.
+    let held = "#30=PLANE('',#18);
+#31=FACE_SURFACE('',(),#30,.T.);
+#32=CONNECTED_FACE_SET('',(#31));
+#33=FACE_BASED_SURFACE_MODEL('',(#32));";
+    assert_eq!(
+        groups(&report(&part("#30,#33", held))),
+        [("surface models", 1, 33)]
+    );
+}
+
+/// The surface, the curve and the face of a body that was read are used, also where the file
+/// lists them by themselves beside it; as construction geometry they are not. Those of a body
+/// that was not read count with it.
+#[test]
+fn what_a_read_body_carries_is_used() {
+    let plain = block();
+    let ex = exchange(&plain);
+    let first = |name: &str| ex.instances().find(|(_, e)| e.name() == name).unwrap().0;
+    let face = first("ADVANCED_FACE");
+    let plane = ex.get(face).unwrap().params()[2].as_ref_id().unwrap();
+    // An edge's curve of that face.
+    let part_of = |id: u64, at: usize| match &ex.get(id).unwrap().params()[at] {
+        Param::List(items) => items[0].as_ref_id().unwrap(),
+        one => one.as_ref_id().unwrap(),
+    };
+    let edge = part_of(part_of(part_of(part_of(face, 1), 1), 1), 3);
+    let curve = part_of(edge, 3);
+    let shape = the(&ex, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let context = ex.get(shape).unwrap().params()[2].as_ref_id().unwrap();
+    let list = |kind: &str, items: &[u64]| {
+        let items: Vec<String> = items.iter().map(|i| format!("#{i}")).collect();
+        let record = format!("#9001={kind}('',({}),#{context});", items.join(","));
+        exchange(&with(&plain, &record))
+    };
+    let listed = list("SHAPE_REPRESENTATION", &[plane, curve, face]);
+    let got = read(&listed, &ReadOptions::default()).unwrap();
+    assert_eq!(got.bodies.len(), 1);
+    assert_eq!(groups(&got.report), []);
+
+    // The plane and the curve; then the face that holds both.
+    let sketch = "CONSTRUCTIVE_GEOMETRY_REPRESENTATION";
+    for (items, count, first) in [
+        (&[plane, curve][..], 2, plane.min(curve)),
+        (&[plane, curve, face], 1, face),
+    ] {
+        let got = read(&list(sketch, items), &ReadOptions::default()).unwrap();
+        assert_eq!(
+            groups(&got.report),
+            [("construction geometry", count, first)]
+        );
+    }
+
+    // A second body, which no representation lists, is not read: its surface, listed by itself,
+    // counts with it.
+    let loose = format!(
+        "#9001=CARTESIAN_POINT('',(0.,0.,50.));
+#9002=AXIS2_PLACEMENT_3D('',#9001,$,$);
+#9003=PLANE('',#9002);
+#9004=FACE_SURFACE('',(),#9003,.T.);
+#9005=CLOSED_SHELL('',(#9004));
+#9006=MANIFOLD_SOLID_BREP('second',#9005);
+#9007=SHAPE_REPRESENTATION('',(#9003),#{context});"
+    );
+    assert_eq!(
+        groups(&report(&with(&plain, &loose))),
+        [("bodies", 1, 9006)]
+    );
 }
 
 /// The two-dimensional wireframe representation is a shape representation, though its name
