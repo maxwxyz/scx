@@ -1,0 +1,392 @@
+// Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
+//! Text notes (CAx-IF recommended practice 4.1 §7.4): written, read back, counted, refused, and
+//! read from files in the forms other systems write.
+
+use super::pmi::{every_kind, export, named, nist_dir, on, on_file};
+use super::*;
+use scx_step::pmi::counts::{self, Count};
+use scx_step::pmi::{
+    FileItem, Item, Line, Note, NoteOn, On, Pmi, Record, Skip, Skipped, on_bodies, read as read_pmi,
+};
+use scx_step::write::PmiCause;
+
+/// Every record of `every_kind` with a note on it, notes on the part, a face, an edge and a face,
+/// a vertex and a cylinder's centre, and one of named and of blank lines.
+fn every_note() -> (Vec<Brep>, Pmi<On>) {
+    let (bodies, mut pmi) = every_kind();
+    let face = |b: usize, k: usize| on(b, Item::Face(bodies[b].faces().nth(k).unwrap().id()));
+    let edge = on(0, Item::Edge(bodies[0].edges().next().unwrap().id()));
+    let vertex = on(0, Item::Vertex(bodies[0].vertices().next().unwrap().id()));
+    let round = bodies[1]
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let mut notes = vec![
+        Note::new(
+            "NOTES (UNLESS OTHERWISE SPECIFIED):\n\n1. IT'S 5° \\w ±0,1 – ⌴ 😀",
+            NoteOn::Part,
+        ),
+        Note::new("F1.2", NoteOn::Items(vec![face(0, 0)])),
+        Note::new("2 SURFACES", NoteOn::Items(vec![face(0, 1), face(1, 0)])),
+        Note::new("EDGE AND FACE", NoteOn::Items(vec![edge, face(0, 2)])),
+        Note::new("CORNER", NoteOn::Items(vec![vertex])),
+        Note::new("AXIS", NoteOn::Items(vec![on(1, Item::Centre(round))])),
+        Note {
+            lines: vec![
+                Line {
+                    name: "Text.1".into(),
+                    text: "one\ntwo".into(),
+                },
+                Line::default(),
+                Line {
+                    name: "Text.1".into(),
+                    text: " ".into(),
+                },
+            ],
+            on: NoteOn::Part,
+        },
+    ];
+    let records = (0..pmi.datums.len())
+        .map(Record::Datum)
+        .chain((0..pmi.dimensions.len()).map(Record::Dimension))
+        .chain((0..pmi.tolerances.len()).map(Record::Tolerance));
+    notes.extend(records.map(|r| Note::new(&format!("{r:?}"), NoteOn::Record(r))));
+    pmi.notes = notes;
+    (bodies, pmi)
+}
+
+/// What is written reads back as given, on the same items and records, and comes back on the
+/// imported bodies.
+#[test]
+fn notes_read_back_as_they_were_written() {
+    let (bodies, pmi) = every_note();
+    let w = export(&bodies, pmi.clone()).unwrap();
+    let text = w.clone().into_parts().0.text;
+    let (ex, imp) = read_back(&text);
+    let got = read_pmi(&ex);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(got.parts.len(), 1);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+    let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
+    assert_eq!(left, vec![]);
+    assert_eq!(back.notes.len(), pmi.notes.len());
+    for (a, b) in back.notes.iter().zip(&pmi.notes) {
+        assert_eq!(a.lines, b.lines);
+        if let NoteOn::Part | NoteOn::Record(_) = b.on {
+            assert_eq!(a.on, b.on);
+        }
+    }
+    // Figure 77: one property for each note, one text for each line, nothing of an attribute.
+    let of = |kind: &str| named(&ex, kind).len();
+    let lines: usize = pmi.notes.iter().map(|n| n.lines.len()).sum();
+    let semantic = named(&ex, "PROPERTY_DEFINITION")
+        .iter()
+        .filter(|(_, e)| e.params()[0].as_str() == Some("semantic text"))
+        .count();
+    assert_eq!(semantic, pmi.notes.len());
+    let qualified = pmi.dimensions.iter().filter(|d| d.qualifier.is_some());
+    assert_eq!(
+        of("DESCRIPTIVE_REPRESENTATION_ITEM"),
+        lines + qualified.count()
+    );
+    assert_eq!(of("GENERAL_PROPERTY"), 0);
+    assert_eq!(of("GENERAL_PROPERTY_ASSOCIATION"), 0);
+}
+
+/// A part with notes alone, and a note left out with what it is on when that did not come in.
+#[test]
+fn a_part_may_have_notes_alone() {
+    let (bodies, mut pmi) = every_note();
+    pmi = Pmi {
+        notes: pmi.notes[..2].to_vec(),
+        ..Pmi::default()
+    };
+    assert!(!pmi.is_empty());
+    let w = export(&bodies, pmi.clone()).unwrap();
+    let got = read_pmi(&parse(&w.clone().into_parts().0.text).unwrap().exchange);
+    assert_eq!((got.parts.len(), got.skipped), (1, vec![]));
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+    let (none, left) = on_bodies(&got.parts[0].pmi, &[]);
+    assert_eq!(none.notes, [Note::new(&pmi.notes[0].text(), NoteOn::Part)]);
+    let NoteOn::Items(items) = &got.parts[0].pmi.notes[1].on else {
+        panic!()
+    };
+    assert_eq!(left, [(Record::Note(1), items[0])]);
+}
+
+/// A part with notes states Table 17's four counts, each what the file has; one without states
+/// none of them.
+#[test]
+fn a_part_with_notes_states_their_counts() {
+    let (bodies, pmi) = every_note();
+    let write_it = |pmi: Pmi<On>| {
+        let part = Part {
+            name: "Part",
+            part_number: "",
+            revision: "",
+            bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+            children: Vec::new(),
+            pmi,
+        };
+        let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+        w.into_parts().0.text
+    };
+    let text = write_it(pmi.clone());
+    let ex = parse(&text).unwrap().exchange;
+    let got = read_pmi(&ex);
+    assert_eq!(counts::check(&ex, &got), []);
+    let stated: Vec<(Count, u64)> = counts::stated(&ex)
+        .iter()
+        .map(|s| (s.count, s.value))
+        .filter(|s| Count::OF_NOTES.contains(&s.0))
+        .collect();
+    let records = pmi.datums.len() + pmi.dimensions.len() + pmi.tolerances.len();
+    assert_eq!(
+        stated,
+        [
+            (Count::Notes, pmi.notes.len() as u64),
+            (Count::NotesOnPart, 2),
+            (Count::NotesOnGeometry, 5),
+            (Count::NotesOnPmi, records as u64),
+        ]
+    );
+    // A note the reader skips is the mismatch, and accounts for it.
+    let lost = text.replacen("'','F1.2'", "'',''", 1);
+    assert_ne!(lost, text);
+    let ex = parse(&lost).unwrap().exchange;
+    let got = read_pmi(&ex);
+    assert!(matches!(
+        got.skipped[..],
+        [Skipped {
+            why: Skip::NoText,
+            ..
+        }]
+    ));
+    let found = counts::check(&ex, &got);
+    assert_eq!(found[0].count, Count::Notes);
+    assert!(found[0].accounted());
+
+    let plain = write_it(Pmi {
+        notes: Vec::new(),
+        ..pmi
+    });
+    assert!(!plain.contains("semantic text"));
+}
+
+/// A note that cannot be written refuses the whole file, naming the note and why.
+#[test]
+fn a_note_that_cannot_be_written_refuses_the_write() {
+    let (bodies, good) = every_note();
+    let refused = |note: Note<On>| {
+        let mut pmi = good.clone();
+        pmi.notes = vec![good.notes[0].clone(), note];
+        match export(&bodies, pmi) {
+            Err(WriteError::Pmi { record, cause, .. }) => (record, cause.name()),
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+    };
+    let empty = Note {
+        lines: Vec::new(),
+        on: NoteOn::Part,
+    };
+    let at = Record::Note(1);
+    assert_eq!(refused(empty), (at, PmiCause::NoteText.name()));
+    assert_eq!(
+        refused(Note::new("\n", NoteOn::Part)),
+        (at, "step_pmi_note_text")
+    );
+    assert_eq!(
+        refused(Note::new("x", NoteOn::Items(Vec::new()))),
+        (at, "step_pmi_no_items")
+    );
+    for of in [Record::Datum(99), Record::Note(0)] {
+        assert_eq!(
+            refused(Note::new("x", NoteOn::Record(of))),
+            (at, "step_pmi_note_record")
+        );
+    }
+}
+
+/// The forms other systems write: a note on the part itself, on an aspect without geometry, on a
+/// group, on the lower frame of a composite tolerance, of several lines and with another case of
+/// the property's name; and each that cannot be read skipped with its cause.
+#[test]
+fn notes_in_other_systems_forms_are_read_or_skipped_with_a_cause() {
+    let (bodies, _) = every_kind();
+    let w = export(&bodies, Pmi::default()).unwrap();
+    let text = w.into_parts().0.text;
+    let ex = parse(&text).unwrap().exchange;
+    let pds = named(&ex, "PRODUCT_DEFINITION_SHAPE")[0].0;
+    let pd = named(&ex, "PRODUCT_DEFINITION")[0].0;
+    let rep = named(&ex, "ADVANCED_BREP_SHAPE_REPRESENTATION")[0].0;
+    let faces: Vec<u64> = named(&ex, "ADVANCED_FACE").iter().map(|f| f.0).collect();
+    let (f0, f1) = (faces[0], faces[1]);
+    let mm = named(&ex, "LENGTH_UNIT")[0].0;
+    let note = |id: u64, on: u64, items: &str| {
+        format!(
+            "#{id}=PROPERTY_DEFINITION('Semantic Text ',$,#{on});\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#{});\n\
+             #{}=REPRESENTATION('',({items}),$);\n",
+            id + 1,
+            id + 2,
+            id + 2
+        )
+    };
+    let more = format!(
+        "#90001=DESCRIPTIVE_REPRESENTATION_ITEM('Text.1','one');\n\
+         #90002=(DESCRIPTIVE_REPRESENTATION_ITEM('two') REPRESENTATION_ITEM('Text.2'));\n\
+         #90003=SHAPE_ASPECT('','NOTE',#{pds},.T.);\n\
+         #90004=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+         #90005=GEOMETRIC_ITEM_SPECIFIC_USAGE('',$,#90004,#{rep},#{f0});\n\
+         #90006=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+         #90007=GEOMETRIC_ITEM_SPECIFIC_USAGE('',$,#90006,#{rep},#{f1});\n\
+         #90008=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#{pds},.T.);\n\
+         #90009=SHAPE_ASPECT_RELATIONSHIP('',$,#90008,#90004);\n\
+         #90010=SHAPE_ASPECT_RELATIONSHIP('',$,#90008,#90006);\n\
+         #90011=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#{mm});\n\
+         #90012=SURFACE_PROFILE_TOLERANCE('up','',#90011,#90004);\n\
+         #90013=SURFACE_PROFILE_TOLERANCE('low','',#90011,#90004);\n\
+         #90014=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',#90012,#90013);\n\
+         #90015=DESCRIPTIVE_REPRESENTATION_ITEM('','');\n"
+    ) + &note(90100, pd, "#90001,#90002")
+        + &note(90110, 90003, "#90001")
+        + &note(90120, 90008, "#90001")
+        + &note(90130, 90013, "#90001")
+        + &note(90140, pds, "#90015")
+        + &note(90150, rep, "#90001")
+        + &note(90160, 99999, "#90001")
+        + &note(90170, pds, "#99999")
+        + "#90180=PROPERTY_DEFINITION('semantic text',$,#90003);\n";
+    let at = text.rfind("ENDSEC;").unwrap();
+    let text = format!("{}{more}{}", &text[..at], &text[at..]);
+    let got = read_pmi(&parse(&text).unwrap().exchange);
+    let [part] = &got.parts[..] else {
+        panic!("{got:?}")
+    };
+    assert_eq!(part.shape, pds);
+    let notes: Vec<_> = part
+        .pmi
+        .notes
+        .iter()
+        .map(|n| (n.text(), n.on.clone()))
+        .collect();
+    let one = || "one".to_owned();
+    assert_eq!(
+        notes,
+        [
+            ("one\ntwo".to_owned(), NoteOn::Part),
+            (one(), NoteOn::Part),
+            (
+                one(),
+                NoteOn::Items(vec![FileItem::Face(f0), FileItem::Face(f1)])
+            ),
+            (one(), NoteOn::Record(Record::Tolerance(0))),
+        ]
+    );
+    assert_eq!(part.pmi.notes[0].lines[1].name, "Text.2");
+    let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+    assert_eq!(
+        skipped,
+        [
+            (90140, &Skip::NoText),
+            (90150, &Skip::NotePlace { entity: rep }),
+            (90160, &Skip::Broken),
+            (90170, &Skip::Broken),
+            (90180, &Skip::NoText),
+        ]
+    );
+}
+
+/// A small file whose many notes share one long text or one large feature gives only a few times
+/// what it holds; the notes past that are skipped, each listed.
+#[test]
+fn notes_that_share_their_text_do_not_multiply_it() {
+    let (bodies, _) = every_kind();
+    let text = export(&bodies, Pmi::default()).unwrap().into_parts().0.text;
+    let pds = named(&parse(&text).unwrap().exchange, "PRODUCT_DEFINITION_SHAPE")[0].0;
+    let long = "x".repeat(100_000);
+    let mut more = format!(
+        "#90001=DESCRIPTIVE_REPRESENTATION_ITEM('','{long}');\n#90002=REPRESENTATION('',(#90001),$);\n"
+    );
+    for k in 0..1000 {
+        let id = 91_000 + 2 * k;
+        more += &format!(
+            "#{id}=PROPERTY_DEFINITION('semantic text',$,#{pds});\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#90002);\n",
+            id + 1
+        );
+    }
+    let at = text.rfind("ENDSEC;").unwrap();
+    let text = format!("{}{more}{}", &text[..at], &text[at..]);
+    let got = read_pmi(&parse(&text).unwrap().exchange);
+    let notes = &got.parts[0].pmi.notes;
+    assert_eq!(notes.len(), 4);
+    assert_eq!(notes.len() + got.skipped.len(), 1000);
+    assert!(got.skipped.iter().all(|s| s.why == Skip::TooManyNotes));
+}
+
+/// The 17 NIST AP242 files (US Government works, fetched by `cargo xtask corpus fetch nist-pmi`,
+/// never committed) hold 96 notes: each is read, with every line and character the file gives.
+/// Without `SCX_CORPUS_CACHE` the test says so and passes.
+#[test]
+fn every_note_of_the_nist_files_is_read() {
+    let Some(dir) = nist_dir() else { return };
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "stp"))
+        .filter(|p| p.to_string_lossy().contains("ap242"))
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 17, "{files:?}");
+    let (mut census, mut read) = (0, 0);
+    let mut on_what = [0; 3];
+    for file in files {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&file).unwrap();
+        let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
+        // The file's own notes and their texts, by the entity graph alone.
+        let mut want: Vec<Vec<String>> = Vec::new();
+        for (id, e) in ex.instances() {
+            if e.name() != "PROPERTY_DEFINITION" || e.params()[0].as_str() != Some("semantic text")
+            {
+                continue;
+            }
+            let link = named(&ex, "PROPERTY_DEFINITION_REPRESENTATION")
+                .into_iter()
+                .find(|(_, l)| rid(&l.params()[0]) == id)
+                .unwrap()
+                .1;
+            let rep = get(&ex, rid(&link.params()[1]));
+            let items = rep.params()[1].as_list().unwrap();
+            want.push(
+                items
+                    .iter()
+                    .map(|i| get(&ex, rid(i)).params()[1].as_str().unwrap().to_owned())
+                    .collect(),
+            );
+        }
+        let got = read_pmi(&ex);
+        let notes: Vec<_> = got.parts.iter().flat_map(|p| &p.pmi.notes).collect();
+        let mut texts: Vec<Vec<String>> = notes
+            .iter()
+            .map(|n| n.lines.iter().map(|l| l.text.clone()).collect())
+            .collect();
+        for n in &notes {
+            on_what[match n.on {
+                NoteOn::Part => 0,
+                NoteOn::Items(_) => 1,
+                NoteOn::Record(_) => 2,
+            }] += 1;
+        }
+        census += want.len();
+        read += texts.len();
+        want.sort();
+        texts.sort();
+        assert_eq!(texts, want, "{name}");
+        eprintln!("{name}: {} notes", texts.len());
+    }
+    eprintln!("on part, items, records: {on_what:?}");
+    assert_eq!((census, read), (96, 96));
+}

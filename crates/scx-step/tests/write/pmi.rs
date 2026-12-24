@@ -66,7 +66,7 @@ fn vertex(b: &Brep, at: V) -> VertexId {
         .id()
 }
 
-fn on(body: usize, item: Item) -> On {
+pub(super) fn on(body: usize, item: Item) -> On {
     On { body, item }
 }
 
@@ -135,7 +135,7 @@ fn dim(
 /// tolerances with zones and modifiers, a size of two like features, distances between faces,
 /// edges, a vertex and a centre, an angle, a basic and a reference dimension, and a fit (the
 /// pin's `every_kind`).
-fn every_kind() -> (Vec<Brep>, Pmi<On>) {
+pub(super) fn every_kind() -> (Vec<Brep>, Pmi<On>) {
     let b = block([0.0; 3], [40.0, 30.0, 10.0]);
     let pins = [pin(60.0), pin(80.0)];
     let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
@@ -299,7 +299,7 @@ fn every_kind() -> (Vec<Brep>, Pmi<On>) {
 }
 
 /// Writes `bodies` as one part with `pmi`.
-fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
+pub(super) fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
     let names = ["Block", "Pin", "Pin 2", "Body"];
     let bodies: Vec<Body<'_>> = bodies
         .iter()
@@ -319,7 +319,7 @@ fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
 }
 
 /// `pmi` on the file's entities the write gave for each item.
-fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
+pub(super) fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
     let (got, left) = pmi.map(|o: &On| -> Result<Vec<FileItem>, ()> {
         Ok(match o.item {
             Item::Face(f) => w.faces[0][o.body]
@@ -348,7 +348,7 @@ fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
     got
 }
 
-fn named<'e>(ex: &'e Exchange, kind: &str) -> Vec<(u64, &'e Instance)> {
+pub(super) fn named<'e>(ex: &'e Exchange, kind: &str) -> Vec<(u64, &'e Instance)> {
     ex.instances().filter(|(_, e)| e.has(kind)).collect()
 }
 
@@ -2011,7 +2011,7 @@ fn nist_files_read_the_standard_they_apply() {
 }
 
 /// The NIST PMI files' folder under `SCX_CORPUS_CACHE`, if it is there.
-fn nist_dir() -> Option<std::path::PathBuf> {
+pub(super) fn nist_dir() -> Option<std::path::PathBuf> {
     let dir = std::path::PathBuf::from(std::env::var_os("SCX_CORPUS_CACHE")?)
         .join("nist-pmi/NIST-PMI-STEP-Files");
     if dir.is_dir() {

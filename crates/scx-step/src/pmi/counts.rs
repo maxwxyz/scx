@@ -131,8 +131,9 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
         let Some((shape, kinds)) = reader.kinds_and_shape(s.entity, e) else {
             continue;
         };
-        // A composite relationship is no element of its own: its frames are.
-        let element = !kinds.contains(&Count::CompositeTolerances);
+        // A composite relationship is no element of its own: its frames are. Nor is a note.
+        let element =
+            !kinds.contains(&Count::CompositeTolerances) && !kinds.contains(&Count::Notes);
         for kind in kinds.iter().chain(element.then_some(&Count::Elements)) {
             *skipped.entry((shape, *kind)).or_default() += 1;
         }
@@ -145,11 +146,12 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
             .iter()
             .find(|p| p.shape == s.shape)
             .map_or(&empty, |p| &p.pmi);
-        let found = pmi.counts();
-        let figure = match s.count {
-            Count::DatumFeatures => found.iter().find(|c| c.0 == Count::Datums),
-            c => found.iter().find(|f| f.0 == c),
+        let (found, notes) = (pmi.counts(), pmi.note_counts());
+        let of = match s.count {
+            Count::DatumFeatures => Count::Datums,
+            c => c,
         };
+        let figure = found.iter().chain(&notes).find(|f| f.0 == of);
         let read_n = figure.map_or(0, |f| f.1);
         if read_n != s.value {
             out.push(Mismatch {
@@ -176,6 +178,12 @@ impl Reader<'_> {
         let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
         if e.has("PLACED_DATUM_TARGET_FEATURE") || e.has("DATUM_TARGET") {
             Some((aspect_shape(Some(id)), &[Count::DatumTargets]))
+        } else if let Some(p) = e.record("PROPERTY_DEFINITION") {
+            // A note: on the part's shape itself, or on an aspect of it.
+            let on = at(p, 2)?;
+            let part = self.ex.get(on)?.has("PRODUCT_DEFINITION_SHAPE");
+            let shape = if part { on } else { aspect_shape(Some(on)) };
+            Some((shape, &[Count::Notes]))
         } else if e.name() == "GEOMETRIC_TOLERANCE_RELATIONSHIP" {
             // Only a composite one is counted; the part is the upper frame's.
             let upper = self.composites.iter().find(|c| c.0 == id)?.1;
