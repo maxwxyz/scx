@@ -320,6 +320,16 @@ fn a_cut_at_the_deepest_nesting_and_the_last_part_is_taken() {
     }
 }
 
+/// The references of the whole text count, those of the header and of a section's own
+/// parameters as those of its instances.
+#[test]
+fn references_outside_the_instances_count() {
+    let text = "ISO-10303-21;HEADER;ODD_HEADER_RECORD(#7,(#1,T(#8)));ENDSEC;\
+                DATA('a',(#7,#9));#1=PADDED_RECORD(#7);#2=B(";
+    let early = cut(text).unwrap().exchange.ends_early.unwrap();
+    assert_eq!((early.references, early.records), (5, 3));
+}
+
 /// With no whole instance before the end there is nothing to take.
 #[test]
 fn a_file_with_no_whole_record_is_refused() {

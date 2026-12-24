@@ -320,8 +320,8 @@ struct Lexer<'a> {
     ended: Option<usize>,
 }
 
-/// How many references of `ex`'s instances name an instance it does not have, and how many
-/// different instances those are.
+/// How many references of `ex` (its instances, its header records, its sections' parameters)
+/// name an instance it does not have, and how many different instances those are.
 fn missing(ex: &Exchange) -> (usize, usize) {
     let mut have = HashSet::with_hasher(FixedState);
     have.extend(ex.instances().map(|(id, _)| id));
@@ -330,8 +330,18 @@ fn missing(ex: &Exchange) -> (usize, usize) {
     // The parser nests no deeper than `MAX_DEPTH`; a list of the values still to look at needs
     // no recursion at all.
     let mut open: Vec<&Param> = Vec::new();
-    for (_, e) in ex.instances() {
-        open.extend(e.records().iter().flat_map(|r| &r.params));
+    let header = ex.header.records.iter().flat_map(|r| &r.params);
+    let sections = ex
+        .sections
+        .iter()
+        .filter_map(|s| s.params.as_ref())
+        .flatten();
+    let instances = ex
+        .instances()
+        .flat_map(|(_, e)| e.records())
+        .flat_map(|r| &r.params);
+    for param in header.chain(sections).chain(instances) {
+        open.push(param);
         while let Some(p) = open.pop() {
             match p {
                 Param::Ref(id) if !have.contains(id) => {

@@ -380,8 +380,9 @@ impl DataSection {
 pub struct EndsEarly {
     /// The line it ends on, counted from 1.
     pub line: usize,
-    /// How many references in the records read name an instance the text does not have.
-    /// Counted across the whole text: a reference the file got wrong by itself counts too.
+    /// How many references in what was read name an instance the text does not have. Counted
+    /// across the whole text, its header and section parameters included: a reference the file
+    /// got wrong by itself counts too.
     pub references: usize,
     /// How many different instances those references name.
     pub records: usize,
