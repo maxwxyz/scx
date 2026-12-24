@@ -20,7 +20,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_p21::part42::read::MAX_GEOM_DEPTH;
-use scx_p21::{Exchange, parse};
+use scx_p21::{Exchange, Limit, P21Error, parse};
 use scx_step::{BuildError, Built, Note, ReadOptions, build, read};
 
 type V = [f64; 3];
@@ -335,8 +335,20 @@ fn the_line_is_known_however_it_is_written() {
     }
 }
 
-/// The line is found under as many curves as the reader follows and no further, and curves that
-/// wrap each other are none: both are refused by the edge they are under or a curve of it.
+/// Whether the reader refused `e`'s curve as nested past its depth.
+fn is_too_deep(e: &BuildError) -> bool {
+    let BuildError::Malformed(e) = e else {
+        return false;
+    };
+    let mut e: &P21Error = e;
+    while let P21Error::Within { source, .. } = e {
+        e = source;
+    }
+    matches!(e, P21Error::Exhausted(Limit::TooDeep { limit, .. }) if *limit == MAX_GEOM_DEPTH)
+}
+
+/// The line is found under as many curves as the reader follows and no further. One deeper, or
+/// under curves that wrap each other, the edge stays and the reader refuses its curve.
 #[test]
 fn the_line_is_known_as_deep_as_the_reader_reads() {
     for twin in [None, Some(0.0)] {
@@ -347,7 +359,7 @@ fn the_line_is_known_as_deep_as_the_reader_reads() {
         for on in [On::Wrapped(MAX_GEOM_DEPTH + 1), On::Ring] {
             let (ex, _) = block(Extra { twin, on, ..ONE });
             let e = built(&ex).expect_err("no line within the reader's depth");
-            assert!(e.to_string().contains("deep"), "{on:?}: {e}");
+            assert!(is_too_deep(&e), "{on:?}: {e:?}");
         }
     }
 }

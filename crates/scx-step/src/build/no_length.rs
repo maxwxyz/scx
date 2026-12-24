@@ -18,25 +18,23 @@
 
 use std::collections::BTreeSet;
 
+use scx_p21::part42::read::MAX_GEOM_DEPTH;
 use scx_p21::{Exchange, Param};
 
 use super::{Reading, each_edge_loop};
 use crate::ImportedBody;
 use crate::import::Note;
 
-/// How many curves may wrap an edge's `LINE` (a trimmed curve in a surface curve is two): a
-/// reference that leads back to itself ends here.
-const MAX_WRAPS: usize = 8;
-
 /// Whether the `EDGE_CURVE` `edge` lies on a `LINE`, bare or as the 3D curve of a surface curve
-/// or the basis of a trimmed one. Read from the entities' names alone: the direction of a line
-/// under an edge of no length is often none.
+/// or the basis of a trimmed one, under as many of them as the reader follows
+/// ([`MAX_GEOM_DEPTH`]; a reference that leads back to itself ends there). Read from the
+/// entities' names alone: the direction of a line under an edge of no length is often none.
 pub(super) fn on_line(ex: &Exchange, edge: u64) -> bool {
     let curve = |id: u64, record: &str, at: usize| -> Option<u64> {
         ex.get(id)?.record(record)?.get(at)?.as_ref_id()
     };
     let mut at = curve(edge, "EDGE_CURVE", 3);
-    for _ in 0..=MAX_WRAPS {
+    for _ in 0..=MAX_GEOM_DEPTH {
         let Some(id) = at else { return false };
         let Some(e) = ex.get(id) else { return false };
         if e.record("LINE").is_some() {
