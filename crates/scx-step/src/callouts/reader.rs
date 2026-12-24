@@ -15,7 +15,7 @@ use super::{
     Callout, Drawing, Link, LinkTo, Look, MAX_ITEMS, MAX_POINTS, Plane, Read, Skip, Skipped,
 };
 use crate::ReadOptions;
-use crate::pmi::{Reader as PmiReader, ToleranceKind};
+use crate::pmi::{Reader as PmiReader, Skip as PmiSkip, ToleranceKind};
 
 /// Longest chain of references followed from a PMI record to its part.
 const MAX_STEPS: usize = 8;
@@ -83,7 +83,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
             .flatten();
         let mut callout = Callout {
             entity: c.entity,
-            name: ex.get(c.entity).map(name).unwrap_or_default(),
+            name: ex.get(c.entity).map_or_else(String::new, name),
             shape: links
                 .iter()
                 .find_map(|l| shape_of(ex, l.definition))
@@ -251,7 +251,8 @@ impl<'a> Graph<'a> {
         for (id, e) in ex.instances() {
             let p = e.params();
             let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
-            if let Some(rep) = representation_params(e) {
+            let shape_link = e.name() == "SHAPE_DEFINITION_REPRESENTATION";
+            if let Some(rep) = representation_params(e).filter(|_| !shape_link) {
                 let context = rep.get(2).and_then(Param::as_ref_id);
                 let model = e.has("DRAUGHTING_MODEL");
                 if model {
@@ -375,7 +376,7 @@ impl<'a> Graph<'a> {
             }
         }
         let names = |a: u64, b: u64| {
-            let of = |i: u64| self.ex.get(i).map(name).unwrap_or_default();
+            let of = |i: u64| self.ex.get(i).map_or_else(String::new, name);
             let a = of(a);
             !a.is_empty() && a == of(b)
         };
@@ -708,13 +709,15 @@ fn drawing(
 
 /// The items of the shape aspects the links name, each aspect once.
 fn aspects(ex: &Exchange, out: &mut Read) {
-    let named: BTreeSet<u64> = out
+    // Whether each has to name something: a datum's own aspect leaves that to its feature.
+    let named: BTreeMap<u64, bool> = out
         .callouts
         .iter()
         .flat_map(|c| &c.links)
         .filter_map(|l| match l.to {
-            LinkTo::Datum | LinkTo::DatumTarget | LinkTo::Geometry => Some(l.definition),
-            LinkTo::Component { aspect } => Some(aspect),
+            LinkTo::Datum | LinkTo::DatumTarget => Some((l.definition, false)),
+            LinkTo::Geometry => Some((l.definition, true)),
+            LinkTo::Component { aspect } => Some((aspect, true)),
             _ => None,
         })
         .collect();
@@ -723,15 +726,19 @@ fn aspects(ex: &Exchange, out: &mut Read) {
     }
     let pmi = PmiReader::new(ex);
     let mut left = MAX_ITEMS;
-    for aspect in named {
+    for (aspect, needed) in named {
         let items = pmi
             .items(aspect)
-            .map_err(|_| Skip::NoItems)
+            .map_err(|why| match why {
+                PmiSkip::NotAnItem { entity } => Skip::NotAnItem(entity),
+                _ => Skip::NoItems,
+            })
             .and_then(|items| take(&mut left, items.len()).map(|()| items));
         match items {
             Ok(items) => {
                 out.aspects.insert(aspect, items);
             }
+            Err(Skip::NoItems) if !needed => {}
             Err(why) => out.skipped.push(Skipped {
                 entity: aspect,
                 why,

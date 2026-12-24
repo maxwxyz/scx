@@ -25,8 +25,9 @@ pub struct Placeholder {
     /// The box the annotation's text fits in, without its leader lines.
     pub extent: Option<Extent>,
     /// The distance from a line of its text to the next, mm (`line_spacing`; the practice's
-    /// text calls it the character height, and it is not that height).
-    pub line_spacing: f64,
+    /// text calls it the character height, and it is not that height); none where the file gives
+    /// no positive length, as NIST's `ctc_02` does for its notes.
+    pub line_spacing: Option<f64>,
     /// Points without a stated meaning; files of practice 4.0.7 and before put the ends and
     /// bends of leader lines here.
     pub points: Vec<Point3>,
@@ -59,8 +60,8 @@ pub struct Leader {
     pub entity: u64,
     /// What it runs between.
     pub end: LeaderEnd,
-    /// Its points, two or more: from the annotation (or, for an auxiliary line, from free
-    /// space) to its end.
+    /// Its points: from the annotation (or, for an auxiliary line, from free space) to its end.
+    /// The schema asks for two or more; NIST's `stc_08` has lines of one, the end alone.
     pub points: Vec<LeaderPoint>,
 }
 
@@ -175,8 +176,7 @@ pub(super) fn placeholder(
         .get(4)
         .and_then(measure)
         .map(|v| v * len)
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .ok_or(Skip::Broken)?;
+        .filter(|v| v.is_finite() && *v > 0.0);
     let mut leaders = Vec::new();
     for l in p.get(5).and_then(Param::as_list).unwrap_or(&[]) {
         let Some(l) = l.as_ref_id() else {
@@ -250,7 +250,7 @@ fn leader(ex: &Exchange, len: f64, id: u64, left: &mut usize) -> Result<Leader, 
         other => return Err(Skip::Point(other.to_owned())),
     };
     let list = p.get(1).and_then(Param::as_list).ok_or(Skip::Broken)?;
-    if list.len() < 2 {
+    if list.is_empty() {
         return Err(Skip::Broken);
     }
     take(left, list.len())?;

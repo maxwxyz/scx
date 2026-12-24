@@ -1,0 +1,194 @@
+// Written for solidcorex. Apache-2.0.
+//! The NIST PMI files (US Government works, fetched by `cargo xtask corpus fetch nist-pmi`, never
+//! committed). Without `SCX_CORPUS_CACHE`, or the files, the tests say so and pass.
+
+use super::*;
+
+/// The files of the corpus with PMI, by name.
+pub(super) fn files() -> Vec<(String, Exchange)> {
+    let Some(dir) = std::env::var_os("SCX_CORPUS_CACHE").map(std::path::PathBuf::from) else {
+        eprintln!("SCX_CORPUS_CACHE not set: the NIST PMI files are not read");
+        return Vec::new();
+    };
+    let dir = dir.join("nist-pmi/NIST-PMI-STEP-Files");
+    let mut paths = Vec::new();
+    for d in [dir.join("AP203 with PMI"), dir] {
+        let Ok(list) = std::fs::read_dir(&d) else {
+            eprintln!("{} is not there: not read", d.display());
+            continue;
+        };
+        let mut found: Vec<_> = list
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "stp"))
+            .collect();
+        found.sort();
+        paths.extend(found);
+    }
+    paths
+        .into_iter()
+        .map(|p| {
+            let bytes = std::fs::read(&p).unwrap();
+            let ex = scx_p21::parse(&String::from_utf8_lossy(&bytes))
+                .unwrap()
+                .exchange;
+            let name = p.file_stem().unwrap().to_string_lossy().into_owned();
+            (name.trim_start_matches("nist_").to_owned(), ex)
+        })
+        .collect()
+}
+
+/// Of every file: its callouts, annotation planes, placeholders, leader lines and links. The
+/// numbers are the files' own entity counts, taken from their text; the files say twice how
+/// many annotations they have, and [`stated`] checks that too.
+const COUNTS: [(&str, [usize; 5]); 22] = [
+    ("ctc_01_asme1_ap203", [21, 21, 0, 0, 64]),
+    ("ctc_02_asme1_ap203", [46, 46, 0, 0, 89]),
+    ("ctc_03_asme1_ap203", [29, 29, 0, 0, 67]),
+    ("ctc_04_asme1_ap203", [23, 23, 0, 0, 177]),
+    ("ctc_05_asme1_ap203", [22, 22, 0, 0, 35]),
+    ("ctc_01_asme1_ap242-e1", [23, 23, 0, 0, 46]),
+    ("ctc_02_asme1_ap242-e2", [46, 46, 46, 0, 138]),
+    ("ctc_03_asme1_ap242-e2", [29, 29, 29, 0, 87]),
+    ("ctc_04_asme1_ap242-e1", [27, 27, 0, 0, 56]),
+    ("ctc_05_asme1_ap242-e1", [22, 7, 0, 0, 46]),
+    ("ftc_06_asme1_ap242-e2", [67, 67, 67, 0, 134]),
+    ("ftc_07_asme1_ap242-e2", [53, 53, 0, 0, 117]),
+    ("ftc_08_asme1_ap242-e1-tg", [60, 8, 0, 0, 212]),
+    ("ftc_08_asme1_ap242-e2", [52, 52, 0, 0, 119]),
+    ("ftc_09_asme1_ap242-e1", [62, 7, 0, 0, 128]),
+    ("ftc_10_asme1_ap242-e2", [91, 91, 0, 0, 190]),
+    ("ftc_11_asme1_ap242-e2", [14, 14, 0, 0, 32]),
+    ("stc_06_asme1_ap242-e3", [82, 82, 41, 44, 180]),
+    ("stc_07_asme1_ap242-e3", [102, 17, 60, 69, 315]),
+    ("stc_08_asme1_ap242-e3", [44, 44, 44, 37, 88]),
+    ("stc_09_asme1_ap242-e3", [58, 58, 0, 0, 136]),
+    ("stc_10_asme1_ap242-e2", [68, 68, 68, 0, 141]),
+];
+
+#[test]
+fn every_nist_callout_plane_placeholder_and_link_is_read() {
+    let mut wrong = Vec::new();
+    for ((name, ex), (want_name, want)) in files().into_iter().zip(COUNTS) {
+        assert_eq!(name, want_name);
+        let r = read(&ex, &ReadOptions::default());
+        let mut whys: BTreeMap<String, usize> = BTreeMap::new();
+        for s in &r.skipped {
+            let why = format!("{:?}", s.why);
+            let why = why.split('(').next().unwrap().to_owned();
+            *whys.entry(why).or_default() += 1;
+        }
+        let holders = r.callouts.iter().flat_map(|c| &c.placeholders);
+        let got = [
+            r.callouts.len(),
+            r.planes.len(),
+            holders.clone().count(),
+            holders.map(|p| p.leaders.len()).sum(),
+            r.callouts.iter().map(|c| c.links.len()).sum(),
+        ];
+        eprintln!("{name}: {got:?} skipped {whys:?}");
+        if got != want {
+            wrong.push((name.clone(), got, want));
+        }
+        // Every callout is some part's (`ftc_09` is an assembly) and is shown. Every link's
+        // placeholder is its callout's.
+        for c in &r.callouts {
+            assert!(c.shape.is_some(), "{name} #{}", c.entity);
+            assert!(!c.models.is_empty(), "{name} #{}", c.entity);
+            for p in c.links.iter().filter_map(|l| l.placeholder) {
+                assert!(c.placeholders.iter().any(|x| x.entity == p), "{name} #{p}");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The measure a callout's (or its occurrence's) `pmi validation property` gives under `item`,
+/// in millimetres, by callout.
+fn stated(ex: &Exchange, r: &Read, item: &str) -> Vec<(u64, f64)> {
+    let at = |id: u64, k: usize| ex.get(id)?.params().get(k)?.as_ref_id();
+    let mut out = Vec::new();
+    for (_, e) in ex.instances() {
+        if e.name() != "PROPERTY_DEFINITION_REPRESENTATION" {
+            continue;
+        }
+        let link = |k: usize| e.params().get(k).and_then(Param::as_ref_id).unwrap();
+        // The property's definition is a `CHARACTERIZED_ITEM_WITHIN_REPRESENTATION` of the callout.
+        let Some(on) = at(link(0), 2).and_then(|d| at(d, 2)) else {
+            continue;
+        };
+        let callout = r
+            .callouts
+            .iter()
+            .find(|c| c.entity == on || c.drawings.iter().any(|d| d.entity == on));
+        let Some(callout) = callout else { continue };
+        let Some(items) = ex.get(link(1)).and_then(|r| r.params().get(1)?.as_list()) else {
+            continue;
+        };
+        for i in items
+            .iter()
+            .filter_map(Param::as_ref_id)
+            .filter_map(|i| ex.get(i))
+        {
+            if str_at(i, 0) == item {
+                let v = match &i.params()[1] {
+                    Param::Typed { value, .. } => value.as_f64().unwrap(),
+                    p => p.as_f64().unwrap(),
+                };
+                let unit = i.params()[2].as_ref_id().unwrap();
+                let mm = scx_p21::units::unit_factor(ex, unit).unwrap().1;
+                out.push((callout.entity, v * mm));
+            }
+        }
+    }
+    out
+}
+
+/// The lengths of the lines `ctc_05` draws its callouts with are the ones it states: of ten
+/// callouts exactly. The figures of the other ten leave out what fills a leader line's end, which
+/// the practice does not ask for: of seven, the ten rings round one centre that fill a dot, and
+/// without them the figure is exact; of three, a part of an arrowhead's hatching, the same
+/// length of each.
+#[test]
+fn nist_polylines_are_as_long_as_the_file_says() {
+    const DOTS: [u64; 7] = [271, 272, 273, 274, 276, 277, 278];
+    const ARROWS: [u64; 3] = [275, 279, 280];
+    for (name, ex) in files() {
+        let r = read(&ex, &ReadOptions::default());
+        let figures = stated(&ex, &r, "polyline curve length");
+        let ctc_05 = name == "ctc_05_asme1_ap242-e1";
+        assert_eq!(figures.len(), if ctc_05 { 20 } else { 0 }, "{name}");
+        for (id, mm) in figures {
+            let c = r.callout(id).unwrap();
+            assert!(drawn(c));
+            let whole: f64 = c.drawings.iter().map(Drawing::length).sum();
+            let circles: Vec<_> = c
+                .drawings
+                .iter()
+                .flat_map(|d| d.paths.iter().flatten())
+                .filter_map(|s| match s {
+                    Stroke::Arc(a) if a.sweep == TAU => Some(a),
+                    _ => None,
+                })
+                .collect();
+            let rings: f64 = circles
+                .iter()
+                .filter(|a| {
+                    let same = |b: &&&Arc| a.at.origin().distance(b.at.origin()) < 1e-9;
+                    circles.iter().filter(same).count() > 2
+                })
+                .map(|a| TAU * a.radius)
+                .sum();
+            let left_out = whole - mm;
+            if DOTS.contains(&id) {
+                assert!(
+                    rings > 1.0 && (left_out - rings).abs() < 1e-10 * mm,
+                    "#{id}: {left_out} {rings} {circles:?}"
+                );
+            } else if ARROWS.contains(&id) {
+                assert!((left_out - 16.4077).abs() < 1e-3, "#{id}: {left_out}");
+            } else {
+                assert!(left_out.abs() < 1e-10 * mm, "#{id}: {whole} for {mm}");
+            }
+        }
+    }
+}

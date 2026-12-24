@@ -235,8 +235,11 @@ pub enum Skip {
     Point(String),
     /// A link to something that is no callout, or a relation of something that is none.
     NoCallout,
-    /// The aspect names nothing that can be highlighted.
+    /// The aspect names no geometry: a callout may be about none, as a note is.
     NoItems,
+    /// The aspect names something that is not a face, an edge, a vertex or supplemental
+    /// geometry, such as a tessellated face: its entity.
+    NotAnItem(u64),
     /// It has more points or items than the budget of the read has left.
     TooMuch,
     /// An entity is missing, or is not what its place needs.
