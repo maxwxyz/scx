@@ -27,6 +27,18 @@ use scx_p21::{Exchange, parse};
 use scx_step::{Built, Note, ReadOptions, import};
 
 type V = [f64; 3];
+/// A wall's name and surface, whether the surface's own normal points out, its rims' semi-axes
+/// and heights, and the volume between them.
+type Wall = (
+    &'static str,
+    Box<dyn Fn(&mut W) -> u64>,
+    bool,
+    [f64; 2],
+    [f64; 2],
+    f64,
+);
+/// Writes a surface over another one (its entity), and gives its entity.
+type Over<'a> = &'a dyn Fn(&mut W, u64) -> u64;
 
 const X: V = [1.0, 0.0, 0.0];
 const Y: V = [0.0, 1.0, 0.0];
@@ -354,8 +366,7 @@ fn a_wall_between_two_rims_is_the_band_however_they_wind() {
     let frame = (O, Z, X);
     let oval = [[3.0, 2.0, 0.0, 1.0], [3.0, 2.0, 2.0, 1.0]];
     let (low, middle) = ([0.0, 2.0], [-3.0, 3.0]);
-    type Wall = Box<dyn Fn(&mut W) -> u64>;
-    let walls: Vec<(&str, Wall, bool, [f64; 2], [f64; 2], f64)> = vec![
+    let walls: Vec<Wall> = vec![
         (
             "a round spline",
             Box::new(|w| wall_net(w, &[[3.0, 3.0, 0.0, 1.0], [3.0, 3.0, 2.0, 1.0]], false)),
@@ -544,7 +555,7 @@ fn an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal() {
         w.add(format!("SURFACE_REPLICA('',#{trimmed},#{op})"))
     };
     let mut missed = Vec::new();
-    let carriers: [(&str, &dyn Fn(&mut W, u64) -> u64, f64); 5] = [
+    let carriers: [(&str, Over<'_>, f64); 5] = [
         ("a trimmed surface", &|_, trimmed| trimmed, 0.0),
         ("its offset", &offset, 1.0),
         ("its replica", &replica, 0.0),
