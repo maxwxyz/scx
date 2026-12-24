@@ -141,12 +141,12 @@ pub enum Why {
     Unit {
         /// The unit (entity id; [`unit_name`](super::unit_name) has its name): the measure's own,
         /// or for a point the representation context, which has no single length unit or one of
-        /// no stated size. `None`:
-        /// the file names no unit.
+        /// no stated size. `None`: the file names no unit.
         unit: Option<u64>,
     },
     /// What the file writes there is not a value of this kind: another measure, no number, one
-    /// that is not finite, a reference to nothing.
+    /// that is not finite, a reference to nothing, or for a representation something in its list of
+    /// items that is no reference.
     Unreadable {
         /// The entity that does not read.
         entity: u64,

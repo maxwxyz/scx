@@ -109,12 +109,13 @@ impl Comparison<'_> {
             .of
             .and_then(|of| part(self.ex, of))
             .map_or(On::Other(property.of), On::Part);
-        let Some(items) = property.items else {
-            let why = Why::Unreadable {
+        let unreadable = Outcome::NotChecked {
+            why: Why::Unreadable {
                 entity: property.representation.unwrap_or(property.id),
-            };
-            let by = Some((property.id, None));
-            self.answer(on, Kind::Other, by, Outcome::NotChecked { why });
+            },
+        };
+        let Some(items) = property.items else {
+            self.answer(on, Kind::Other, Some((property.id, None)), unreadable);
             return;
         };
         // The values of names this crate does not compare are said once for each name, and a
@@ -127,11 +128,17 @@ impl Comparison<'_> {
             return;
         }
         let mut names: BTreeSet<&str> = BTreeSet::new();
+        let mut all_refer = true;
         for item in items {
             if !walk.step() {
                 return;
             }
             let Some(item) = item.as_ref_id() else {
+                // The representation lists something that is no item: said once for it.
+                if all_refer {
+                    self.answer(on, Kind::Other, Some((property.id, None)), unreadable);
+                }
+                all_refer = false;
                 continue;
             };
             if !seen.insert((on, item)) {

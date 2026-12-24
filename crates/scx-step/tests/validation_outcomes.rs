@@ -230,6 +230,25 @@ fn a_centre_in_a_context_without_a_sized_length_is_not_checked() {
     assert_eq!(stated, Value::Point([25.4; 3]));
 }
 
+/// What a representation lists that is no reference is no value anybody could read: it is said
+/// once, by the representation, beside the values that read.
+#[test]
+fn an_item_that_is_no_reference_is_not_passed_over() {
+    let (parts, measured) = bodies();
+    let centre = "#102=CARTESIAN_POINT('centre point',(5.,5.,5.));\n";
+    let ex = part(&property(13, 5, "$,#102,3.,'centre point'", centre));
+    let report = compare(&ex, &Found::new(&parts, &measured));
+    let unreadable = not(Why::Unreadable { entity: 101 });
+    assert_eq!(
+        stated(&report),
+        [
+            (On::Part(12), Kind::Other, unreadable),
+            (On::Part(12), Kind::Centre, Outcome::Matches),
+        ]
+    );
+    assert_eq!(report.outcome(), unreadable);
+}
+
 /// What does not read as a value of its name is not checked, and the entity is named.
 #[test]
 fn a_value_that_does_not_read_is_not_checked() {
