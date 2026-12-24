@@ -296,7 +296,7 @@ const DEFINITION: &str = "external definition";
 const PROPERTY: &str = "document property";
 
 /// The data format `rep` states: its descriptive item `data format`.
-fn format<'a>(ex: &'a Exchange, rep: u64) -> Option<&'a str> {
+fn format(ex: &Exchange, rep: u64) -> Option<&str> {
     let items = representation_params(ex.get(rep)?)?.get(1)?.as_list()?;
     items
         .iter()
@@ -337,18 +337,19 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
             defining.insert(*d);
         }
     }
+    // Each representation is read once, however many properties share it.
+    let mut stated: BTreeMap<u64, Option<&str>> = BTreeMap::new();
     for (property, rep) in &records.represented {
         if let Some((PROPERTY, d)) = records.properties.get(property)
-            && let Some(f) = format(ex, *rep)
+            && let Some(f) = *stated.entry(*rep).or_insert_with(|| format(ex, *rep))
         {
             formats.entry(*d).or_insert(f);
         }
     }
     // The definitions that are documents, not parts: their files are the parts' they are given to.
-    let documents: BTreeSet<u64> = records
-        .versions
-        .values()
-        .flatten()
+    let versions: BTreeSet<u64> = records.versions.values().flatten().copied().collect();
+    let documents: BTreeSet<u64> = versions
+        .iter()
         .filter_map(|v| below.get(v))
         .flatten()
         .copied()
@@ -372,6 +373,9 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
             continue;
         }
         for d in docs.iter().filter_map(Param::as_ref_id) {
+            if fill.full {
+                break;
+            }
             fill.document(d, at, &below, &files_of, parts);
         }
     }
@@ -386,6 +390,9 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
             let one = [to];
             let to = below.get(&to).map_or(&one[..], Vec::as_slice);
             for at in to.iter().filter_map(|t| part_of.get(t)) {
+                if fill.full {
+                    break;
+                }
                 fill.document(d, *at, &below, &files_of, parts);
             }
         }
@@ -419,19 +426,21 @@ impl Fill<'_> {
         parts: &mut [Part],
     ) {
         self.file(d, at, parts);
-        let versions = self.records.versions.get(&d);
-        for definition in versions
-            .into_iter()
-            .flatten()
-            .filter_map(|v| below.get(v))
-            .flatten()
-        {
+        for version in self.records.versions.get(&d).into_iter().flatten() {
             if !self.step() {
                 return;
             }
-            let files = files_of.get(definition).copied().unwrap_or(&[]);
-            for f in files.iter().filter_map(Param::as_ref_id) {
-                self.file(f, at, parts);
+            for definition in below.get(version).into_iter().flatten() {
+                if !self.step() {
+                    return;
+                }
+                let files = files_of.get(definition).copied().unwrap_or(&[]);
+                for f in files.iter().filter_map(Param::as_ref_id) {
+                    if self.full {
+                        return;
+                    }
+                    self.file(f, at, parts);
+                }
             }
         }
     }

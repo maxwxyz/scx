@@ -1,0 +1,304 @@
+// Written for solidcorex (issue #430).
+//! The external files of a part, on small synthetic files written after the CAx-IF recommended
+//! practices for external references (3.1, sections 5.2, 6.1 and 6.2): the two ways a document
+//! is given to a part, where its name is looked for, managed documents, names that lead out of
+//! the folder, and files built to ask for very many.
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use scx_p21::parse;
+use scx_step::external::{ExternalFile, Location, MAX_EXTERNAL_FILES, Mark};
+use scx_step::{ImportWarning, Imported, ReadOptions, read};
+
+fn read_data(data: &str) -> Imported {
+    let text = format!(
+        "ISO-10303-21;\nHEADER;FILE_DESCRIPTION(('t'),'2;1');\
+         FILE_NAME('t','',(''),(''),'','','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n\
+         #8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');\n\
+         #9=APPLICATION_CONTEXT('');\n{data}\nENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    let parsed = parse(&text).unwrap_or_else(|e| panic!("{}\n{text}", e.one_line()));
+    read(&parsed.exchange, &ReadOptions::default()).unwrap()
+}
+
+/// Product `#k`, its version `#k+1` and its definition `#k+2`.
+fn part(k: u64) -> String {
+    format!(
+        "#{k}=PRODUCT('p{k}','part {k}','',());\n\
+         #{}=PRODUCT_DEFINITION_FORMATION('','',#{k});\n\
+         #{}=PRODUCT_DEFINITION('design','',#{},#8);\n",
+        k + 1,
+        k + 2,
+        k + 1
+    )
+}
+
+/// The file `#k` named `name` in `folder`.
+fn file(k: u64, name: &str, folder: &str) -> String {
+    format!(
+        "#{k}=DOCUMENT_FILE('id of {k}','',$,#{},'',$);\n#{}=DOCUMENT_TYPE('geometry');\n\
+         #{}=APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT('{name}',#{},#{},(#{k}));\n\
+         #{}=IDENTIFICATION_ROLE('external document id and location',$);\n\
+         #{}=EXTERNAL_SOURCE(IDENTIFIER('{folder}'));\n",
+        k + 1,
+        k + 1,
+        k + 2,
+        k + 3,
+        k + 4,
+        k + 3,
+        k + 4
+    )
+}
+
+fn files(i: &Imported, definition: u64) -> &[ExternalFile] {
+    &i.products
+        .parts
+        .iter()
+        .find(|p| p.definition == definition)
+        .unwrap()
+        .external_files
+}
+
+fn left_out(i: &Imported) -> bool {
+    i.report
+        .warnings
+        .iter()
+        .any(|w| matches!(w, ImportWarning::ExternalFilesLeftOut { .. }))
+}
+
+/// The practices' section 6.1, with a format property and the statement that the file is the
+/// shape. The file is given in both of the ways files are given, and listed once.
+#[test]
+fn a_part_lists_the_file_that_defines_it() {
+    let i = read_data(&format!(
+        "{}{}{}\
+         #20=PRODUCT_DEFINITION_FORMATION('','',#10);\n\
+         #21=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('d','',#20,#8,(#40));\n\
+         #60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#21));\n\
+         #61=PROPERTY_DEFINITION('external definition',$,#40);\n\
+         #62=PROPERTY_DEFINITION('document property','',#40);\n\
+         #63=PROPERTY_DEFINITION_REPRESENTATION(#62,#64);\n\
+         #64=REPRESENTATION('document format',(#65),#9);\n\
+         #65=DESCRIPTIVE_REPRESENTATION_ITEM('data format','STEP AP242');\n",
+        part(10),
+        part(30),
+        file(40, "part1.stp", "./part_dir/"),
+    ));
+    assert_eq!(
+        files(&i, 21),
+        [ExternalFile {
+            document: 40,
+            name: "part1.stp".into(),
+            folder: "./part_dir/".into(),
+            kind: "geometry".into(),
+            format: "STEP AP242".into(),
+            defines_shape: true,
+        }]
+    );
+    assert_eq!(
+        files(&i, 21)[0].location(),
+        Location::Below("./part_dir/part1.stp".into())
+    );
+    // The other part, and the product's other definition, have none.
+    assert!(files(&i, 32).is_empty());
+    assert!(files(&i, 12).is_empty());
+    assert!(!left_out(&i));
+}
+
+/// A document given to a product version or to a product is all its definitions'.
+#[test]
+fn a_document_of_a_product_or_its_version_is_its_definitions() {
+    let i = read_data(&format!(
+        "{}{}{}{}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#11,#20));\n\
+         #61=CC_DESIGN_SPECIFICATION_REFERENCE(#50,'',(#12));\n",
+        part(10),
+        part(20),
+        file(40, "a.stp", ""),
+        file(50, "b.stp", ""),
+    ));
+    let names = |d| -> Vec<_> { files(&i, d).iter().map(|f| f.name.clone()).collect() };
+    assert_eq!(names(12), ["a.stp", "b.stp"]);
+    assert_eq!(names(22), ["a.stp"]);
+}
+
+/// Section 5.2.3.1: the assigned id, else the source's text, else the document's own id.
+#[test]
+fn a_file_name_is_looked_for_where_the_practices_say() {
+    let i = read_data(&format!(
+        "{}{}{}#50=DOCUMENT_FILE('c.stp','',$,#51,'',$);\n#51=DOCUMENT_TYPE('drawing');\n\
+         #60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n\
+         #61=APPLIED_DOCUMENT_REFERENCE(#45,'',(#12));\n\
+         #62=APPLIED_DOCUMENT_REFERENCE(#50,'',(#12));\n",
+        part(10),
+        file(40, "a.stp", "x"),
+        file(45, "", "y/b.stp"),
+    ));
+    let at: Vec<_> = files(&i, 12)
+        .iter()
+        .map(|f| f.location().text().to_owned())
+        .collect();
+    assert_eq!(at, ["x/a.stp", "y/b.stp", "c.stp"]);
+    assert_eq!(files(&i, 12)[2].kind, "drawing");
+    assert!(!files(&i, 12)[2].defines_shape);
+}
+
+/// Section 6.2: the reference is to a managed document, whose version's definition lists the
+/// file. The practices' example writes the reference's ends the other way round.
+#[test]
+fn a_managed_documents_files_are_the_parts() {
+    for reference in ["(#50,'equivalence',(#12))", "(#12,'equivalence',(#50))"] {
+        let i = read_data(&format!(
+            "{}{}{}#50=DOCUMENT('','','',#41);\n\
+             #60=APPLIED_DOCUMENT_REFERENCE{reference};\n\
+             #61=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#50,#31);\n\
+             #62=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('d','',#31,#8,(#40));\n",
+            part(10),
+            part(30),
+            file(40, "part2.stp", ""),
+        ));
+        assert_eq!(files(&i, 12).len(), 1, "{reference}");
+        assert_eq!(files(&i, 12)[0].name, "part2.stp");
+        // The document's own product is not a part the file defines.
+        assert!(files(&i, 62).is_empty());
+    }
+}
+
+/// A printout, a title and a reference to nothing are no files.
+#[test]
+fn what_is_no_file_is_not_listed() {
+    let i = read_data(&format!(
+        "{}{}#46=DOCUMENT_REPRESENTATION_TYPE('physical',#40);\n\
+         #50=DOCUMENT('ISO 2768','','',#41);\n\
+         #60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n\
+         #61=APPLIED_DOCUMENT_REFERENCE(#50,'',(#12));\n\
+         #62=APPLIED_DOCUMENT_REFERENCE(#99,'',(#12,#98));\n\
+         #63=APPLIED_DOCUMENT_REFERENCE($,'',$);\n\
+         #64=APPLIED_DOCUMENT_REFERENCE();\n",
+        part(10),
+        file(40, "cabinet 3", ""),
+    ));
+    assert!(files(&i, 12).is_empty());
+}
+
+/// A name that leads out of the folder comes back as it is written, and marked.
+#[test]
+fn a_name_that_leaves_the_folder_is_marked_text() {
+    let i = read_data(&format!(
+        "{}{}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n",
+        part(10),
+        file(40, "../../x.stp", ""),
+    ));
+    assert_eq!(files(&i, 12)[0].name, "../../x.stp");
+    assert_eq!(
+        files(&i, 12)[0].location(),
+        Location::Marked {
+            text: "../../x.stp".into(),
+            why: Mark::Climbs,
+        }
+    );
+}
+
+#[test]
+fn every_way_out_of_the_folder_is_marked() {
+    let at = |folder: &str, name: &str| ExternalFile {
+        document: 1,
+        name: name.into(),
+        folder: folder.into(),
+        kind: String::new(),
+        format: String::new(),
+        defines_shape: false,
+    };
+    for (folder, name, why) in [
+        ("", "", Mark::Unnamed),
+        ("parts/", " ", Mark::Unnamed),
+        ("", "..", Mark::Climbs),
+        ("..", "x.stp", Mark::Climbs),
+        ("a/../../", "x.stp", Mark::Climbs),
+        ("", "a\\..\\..\\x.stp", Mark::Climbs),
+        ("", ".. /x.stp", Mark::Climbs),
+        ("", "%2E%2e/x.stp", Mark::Climbs),
+        ("", "..%2fx.stp", Mark::Climbs),
+        ("", "/etc/x.stp", Mark::Absolute),
+        // Joined as paths, the folder is dropped and the root stays.
+        ("parts", "/etc/x.stp", Mark::Absolute),
+        ("", "\\\\server\\share\\x.stp", Mark::Absolute),
+        ("", "C:\\x.stp", Mark::Absolute),
+        ("parts", "c:x.stp", Mark::Absolute),
+        ("~", "x.stp", Mark::Absolute),
+        ("", "https://example.com/x.stp", Mark::Address),
+        ("file:", "x.stp", Mark::Address),
+        ("", "a\nb.stp", Mark::Odd),
+        ("", "a b:c.stp", Mark::Odd),
+    ] {
+        let l = at(folder, name).location();
+        assert_eq!(l.mark(), Some(why), "{folder:?} {name:?}");
+        assert!(l.text().contains(name), "{folder:?} {name:?}");
+    }
+    for (folder, name, text) in [
+        ("", "x.stp", "x.stp"),
+        ("parts", "x.stp", "parts/x.stp"),
+        ("parts\\", "x.stp", "parts\\x.stp"),
+        ("./parts/", "x..y.stp", "./parts/x..y.stp"),
+        ("", "Größe 5.stp", "Größe 5.stp"),
+    ] {
+        assert_eq!(at(folder, name).location(), Location::Below(text.into()));
+    }
+}
+
+/// `n` documents given to `n` parts by one list each are `n * n` files from `2 n` records.
+#[test]
+fn a_small_file_that_asks_for_very_many_is_cut_and_says_so() {
+    let n: u64 = 400;
+    assert!((n * n) as usize > MAX_EXTERNAL_FILES);
+    let parts: String = (0..n).map(|k| part(1_000 + 10 * k)).collect();
+    let items: Vec<_> = (0..n).map(|k| format!("#{}", 1_002 + 10 * k)).collect();
+    let items = items.join(",");
+    let docs: String = (0..n)
+        .map(|k| {
+            let d = 10_000 + 10 * k;
+            format!(
+                "#{d}=DOCUMENT_FILE('f{k}','',$,$,'',$);\n\
+                 #{}=APPLIED_DOCUMENT_REFERENCE(#{d},'',({items}));\n",
+                d + 1
+            )
+        })
+        .collect();
+    let i = read_data(&format!("{parts}{docs}"));
+    let given: usize = i
+        .products
+        .parts
+        .iter()
+        .map(|p| p.external_files.len())
+        .sum();
+    assert_eq!(given, MAX_EXTERNAL_FILES);
+    assert!(left_out(&i));
+}
+
+/// One long name shared by many parts is not copied for each without end.
+#[test]
+fn a_long_name_shared_by_many_parts_is_cut_and_says_so() {
+    let n: u64 = 64;
+    let name = "n".repeat(1 << 20);
+    let parts: String = (0..n).map(|k| part(1_000 + 10 * k)).collect();
+    let items: Vec<_> = (0..n).map(|k| format!("#{}", 1_002 + 10 * k)).collect();
+    let i = read_data(&format!(
+        "{parts}{}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',({}));\n",
+        file(40, &name, ""),
+        items.join(",")
+    ));
+    let bytes: usize = i
+        .products
+        .parts
+        .iter()
+        .flat_map(|p| &p.external_files)
+        .map(|f| f.name.len())
+        .sum();
+    assert!(bytes > 0 && bytes <= scx_step::external::MAX_EXTERNAL_TEXT);
+    assert!(left_out(&i));
+}
