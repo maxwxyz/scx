@@ -1354,6 +1354,19 @@ pub enum WarningKind {
         /// The edge made one with it.
         gone: EdgeId,
     },
+    /// The face was a lens with a chain of edges on one side: bounded by the edge `gone` and by
+    /// two or more others end to end between its two vertices, `gone` within the reach of each
+    /// of them along the part beside it, so no face at the resolution. It is left out and
+    /// `gone` cut at the chain's inner vertices, each part made one with the edge of the chain
+    /// beside it, and the faces either side meet along the chain (the Boolean's PF7022). One
+    /// warning for each edge of the chain, end to end, all on the one face and naming the one
+    /// `gone`: together they are the edges it became.
+    ChainedLensDropped {
+        /// The edge of the chain a part of `gone` was made one with.
+        kept: EdgeId,
+        /// The edge cut and made one with the chain.
+        gone: EdgeId,
+    },
     /// The face was a strip: bounded by one edge, `kept`, and a run of edges between its two
     /// vertices that `onto` alone bounds besides, every point of it within their reaches of
     /// the surface of `onto`, so no face at the resolution. It is left out and the run's
@@ -1964,7 +1977,7 @@ pub enum Removal {
     Closed,
     /// A face no wider than the edges either side of it reach is made one of them, the faces
     /// beside it meeting along it ([`WarningKind::LensDropped`],
-    /// [`WarningKind::StripDropped`], which name it). Also the neck a union's two solids would
+    /// [`WarningKind::ChainedLensDropped`], [`WarningKind::StripDropped`], which name it). Also the neck a union's two solids would
     /// be joined through, thinner than the resolution where their walls overlap: its edges are
     /// made one point or line, and the solids meet there without being joined (PF3435,
     /// PF6251). Also the part of a round past a crease between two end faces, thinner than the

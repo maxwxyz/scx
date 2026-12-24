@@ -66,18 +66,29 @@ const LONGEST_CHAIN: usize = 8;
 /// strip's run for a strip).
 struct Collapse {
     face: FaceId,
-    /// The edge kept, or the chain of them a lens has on one side ([`chain_lens`]), end to end, each
-    /// with the certified upper bound on how far it lies from the surface of `across`.
-    kept: Vec<(EdgeId, f64)>,
+    /// The edge kept, or the chain of them a lens has on one side ([`chain_lens`]), end to end.
+    kept: Vec<Kept>,
     gone: Vec<EdgeId>,
+    /// Where the one edge gone is cut for a chain, on its curve: at the feet of the chain's inner
+    /// vertices, in the order of `kept`, rising or falling.
+    cuts: Vec<f64>,
     /// The face that takes `kept` in the place of `gone`.
     across: FaceId,
     /// Whether the face is a strip ([`crevice`]) rather than a lens ([`lens`]).
     strip: bool,
-    /// How far the face's points may lie from where the collapse puts them: the wider reach
-    /// a lens's edges run alongside each other within, a strip's proved spread.
+}
+
+/// An edge a collapse keeps, and the part of the face beside it.
+#[derive(Clone, Copy)]
+struct Kept {
+    edge: EdgeId,
+    /// A certified upper bound on how far the edge lies from the surface of [`Collapse::across`].
+    far: f64,
+    /// How far the points of the face beside the edge may lie from where the collapse puts them: the
+    /// wider reach of the edge and the one gone, which run alongside each other within it, or a strip's
+    /// proved spread.
     width: f64,
-    /// An upper bound on the face's area, in mm² (infinite where none is found).
+    /// An upper bound on the area of that part, in mm² (infinite where none is found).
     area: f64,
 }
 
@@ -186,16 +197,24 @@ pub(crate) fn lenses(
             },
         };
         let (across, strip) = (c.across, c.strip);
-        let carried = moved.after(&c);
-        if carried > Moves::cap(&c, &reaches) {
+        let carried: Vec<(EdgeId, f64)> = c
+            .kept
+            .iter()
+            .map(|k| (k.edge, moved.after(&c, k)))
+            .collect();
+        if c.kept
+            .iter()
+            .zip(&carried)
+            .any(|(k, &(_, by))| by > Moves::cap(&c, k, &reaches))
+        {
             return Err(refused_as(m, c.face, across, |faces| {
                 BooleanRefusal::CollapsedPastResolution { faces }
             }));
         }
         if collapse(m, &c, doc, budget, stop, &mut out, &mut raised)? {
             collapsed.insert(c.face, across);
-            for &(kept, _) in &c.kept {
-                moved.of.insert(kept, carried);
+            for (kept, by) in carried {
+                moved.of.insert(kept, by);
                 let kept = m.draft.edge(kept).ok_or_else(super::defect)?;
                 todo.extend(kept.adjacency().fins.iter().map(|x| x.face));
             }
@@ -264,26 +283,25 @@ struct Moves {
 }
 
 impl Moves {
-    /// How far collapse `c` leaves geometry carried onto its kept edge: what its gone edges
-    /// already carried plus the collapse's own width, or what the kept edge already carried
-    /// if more. One collapse alone carries its width, under the pair's reach.
-    fn after(&self, c: &Collapse) -> f64 {
+    /// How far collapse `c` leaves geometry carried onto the edge `k` it keeps: what its gone edges
+    /// already carried plus the width of the face beside `k`, or what `k` already carried if more. One
+    /// collapse alone carries its width, under the pair's reach.
+    fn after(&self, c: &Collapse, k: &Kept) -> f64 {
         let on = |e: &EdgeId| self.of.get(e).copied().unwrap_or(0.0);
         let gone = c.gone.iter().map(on).fold(0.0, f64::max);
-        let kept = c.kept.iter().map(|(e, _)| on(e)).fold(0.0, f64::max);
-        (gone + c.width).max(kept)
+        (gone + k.width).max(on(&k.edge))
     }
 
-    /// The farthest a chain may carry geometry onto `c`'s kept edge: twice the largest
-    /// reach, before the op, of the edges it joins (each at least the resolution's zone):
-    /// the ruling's "small multiple" of the coincidence, as for merged points
-    /// (`points::spread`).
-    fn cap(c: &Collapse, reaches: &Reaches) -> f64 {
-        let kept = c.kept.iter().map(|(e, _)| e);
-        let reach = kept
-            .chain(&c.gone)
+    /// The farthest a chain of collapses may carry geometry onto the edge `k` that `c` keeps: twice the
+    /// largest reach, before the op, of `k` and the edges made one with it (each at least the
+    /// resolution's zone), never another kept edge's: the ruling's "small multiple" of the
+    /// coincidence, as for merged points (`points::spread`).
+    fn cap(c: &Collapse, k: &Kept, reaches: &Reaches) -> f64 {
+        let reach = c
+            .gone
+            .iter()
             .map(|&e| reaches.reach(e))
-            .fold(reaches.zone, f64::max);
+            .fold(reaches.reach(k.edge).max(reaches.zone), f64::max);
         2.0 * reach
     }
 }
@@ -932,7 +950,7 @@ fn collapse(
     // the writer fits its pcurve within it (D10's third part); the face kept, it is put
     // back as it was. Decided from the certified gap up front, not on a refusal.
     let mut before = Vec::with_capacity(c.kept.len());
-    for &(e, far) in &c.kept {
+    for &Kept { edge: e, far, .. } in &c.kept {
         let was = m.draft.edge(e).ok_or_else(defect)?.geometry();
         let was = was.accuracy.clone();
         let reach = was.as_ref().map_or(zone, |r| r.acc.length().mm().max(zone));
@@ -982,7 +1000,7 @@ fn collapse(
         return Err(refused(m, c.face, c.across));
     }
     let Some((written, fitted)) = written else {
-        for (&(e, _), was) in c.kept.iter().zip(before) {
+        for (&Kept { edge: e, .. }, was) in c.kept.iter().zip(before) {
             m.draft.edge_mut(e).ok_or_else(defect)?.accuracy = was;
         }
         return Ok(false);
@@ -995,7 +1013,7 @@ fn collapse(
             }
         })
         .ok_or_else(defect)?;
-    let &(first, _) = c.kept.first().ok_or_else(defect)?;
+    let &Kept { edge: first, .. } = c.kept.first().ok_or_else(defect)?;
     if c.strip {
         // The run's edges bounded the strip and `across` alone, and now neither; the
         // vertices between them bound nothing else.
@@ -1012,11 +1030,12 @@ fn collapse(
             }
         }
     } else {
-        for &e in &c.gone {
-            m.draft.merge_edge(e, first).ok_or_else(defect)?;
-        }
+        let &[gone] = c.gone.as_slice() else {
+            return Err(defect());
+        };
+        merge_by_piece(m, gone, &c.cuts, &kept)?;
     }
-    for (&(e, far), before) in c.kept.iter().zip(&before) {
+    for (&Kept { edge: e, far, .. }, before) in c.kept.iter().zip(&before) {
         let far = fitted
             .iter()
             .filter(|u| u.edge == e)
@@ -1043,17 +1062,24 @@ fn collapse(
             });
         }
     }
-    let kind = match (c.strip, c.gone.as_slice()) {
-        (false, &[gone]) => WarningKind::LensDropped { kept: first, gone },
-        _ => WarningKind::StripDropped {
+    let mut named = |kind| {
+        out.push(Warning {
+            entity: Entity::Face(c.face),
+            kind,
+        });
+    };
+    match (c.strip, c.gone.as_slice(), c.kept.as_slice()) {
+        (false, &[gone], [_]) => named(WarningKind::LensDropped { kept: first, gone }),
+        (false, &[gone], chain) => {
+            for k in chain {
+                named(WarningKind::ChainedLensDropped { kept: k.edge, gone });
+            }
+        }
+        _ => named(WarningKind::StripDropped {
             kept: first,
             onto: c.across,
-        },
-    };
-    out.push(Warning {
-        entity: Entity::Face(c.face),
-        kind,
-    });
+        }),
+    }
     // The removal named as the 12-12 sub-resolution ruling has it (PF3698): the face left
     // out, with the record below.
     out.push(Warning {
@@ -1064,11 +1090,53 @@ fn collapse(
     });
     m.draft.note_removed(Removed {
         how: Removal::Collapsed,
-        area: c.area,
-        bound: c.area * c.width.max(zone),
+        area: c.kept.iter().map(|k| k.area).sum(),
+        bound: c.kept.iter().map(|k| k.area * k.width.max(zone)).sum(),
         owed: None,
     });
     Ok(true)
+}
+
+/// Makes the edge `gone`, which nothing uses any more, one with the chain `kept` it ran along: cut at
+/// `cuts` ([`Collapse::cuts`]), each piece merged into the chain's edge beside it and each cut into the
+/// chain's vertex there. So every edge and inner vertex of the chain has `gone` in its history, and takes
+/// on a mark `gone` carries ([`scx_brep::Draft::merge_edge`]). One edge kept takes it whole.
+fn merge_by_piece(
+    m: &mut Imprint,
+    gone: EdgeId,
+    cuts: &[f64],
+    kept: &[(EdgeId, Sense)],
+) -> Result<(), BooleanError> {
+    let defect = super::defect;
+    if cuts.len() + 1 != kept.len() {
+        return Err(defect());
+    }
+    // the vertex each edge of the chain but the last ends at
+    let mut joints = Vec::with_capacity(cuts.len());
+    for (&(e, sense), &t) in kept.iter().zip(cuts) {
+        let [a, b] = m.draft.edge(e).ok_or_else(defect)?.geometry().ends;
+        joints.push((t, if sense == Sense::Forward { b } else { a }));
+    }
+    let mut chain: Vec<EdgeId> = kept.iter().map(|&(e, _)| e).collect();
+    // along the curve of `gone`, whichever way the chain runs
+    if let (Some(first), Some(last)) = (cuts.first(), cuts.last())
+        && first > last
+    {
+        joints.reverse();
+        chain.reverse();
+    }
+    // from its end back, so that what is left of `gone` still holds the cuts before
+    while let Some((t, v)) = joints.pop() {
+        let (cut, piece) = m.draft.split_edge(gone, t).map_err(|_| defect())?;
+        let onto = chain.pop().ok_or_else(defect)?;
+        m.draft.merge_edge(piece, onto).ok_or_else(defect)?;
+        m.draft.merge_vertex(cut, v).ok_or_else(defect)?;
+    }
+    let &[onto] = chain.as_slice() else {
+        return Err(defect());
+    };
+    m.draft.merge_edge(gone, onto).ok_or_else(defect)?;
+    Ok(())
 }
 
 /// Whether `c.across`, written again with `c.kept` in the place of the run (`written`, the
@@ -1117,7 +1185,12 @@ fn covers(
         return Ok(false);
     };
     // a strip is kept along one edge
-    let &[(kept, far)] = c.kept.as_slice() else {
+    let &[
+        Kept {
+            edge: kept, far, ..
+        },
+    ] = c.kept.as_slice()
+    else {
         return Ok(false);
     };
     let Some(UseGeom::Pcurve { curve, interval }) =
@@ -1310,12 +1383,16 @@ fn lens(
     let area = longest(&ra).max(longest(&rb)) * tol * (1.0 + gamma(4));
     Some(Collapse {
         face: f,
-        kept: vec![(kept, far)],
+        kept: vec![Kept {
+            edge: kept,
+            far,
+            width: tol,
+            area,
+        }],
         gone: vec![gone],
+        cuts: Vec::new(),
         across,
         strip: false,
-        width: tol,
-        area,
     })
 }
 
@@ -1332,20 +1409,20 @@ type Joined = (Vec<(EdgeId, Sense)>, [VertexId; 2]);
 
 /// The edges of `kept`, each with the sense it runs in from the first vertex to the last where they
 /// are joined end to end in their order, and those two vertices.
-fn end_to_end(m: &Imprint, kept: &[(EdgeId, f64)]) -> Option<Joined> {
+fn end_to_end(m: &Imprint, kept: &[Kept]) -> Option<Joined> {
     let ends = |e: EdgeId| Some(m.draft.edge(e)?.geometry().ends);
-    let [(first, _), rest @ ..] = kept else {
+    let [first, rest @ ..] = kept else {
         return None;
     };
-    let [mut from, at] = ends(*first)?;
-    if let Some(&(next, _)) = rest.first()
-        && !ends(next)?.contains(&at)
+    let [mut from, at] = ends(first.edge)?;
+    if let Some(next) = rest.first()
+        && !ends(next.edge)?.contains(&at)
     {
         from = at;
     }
     let start = from;
     let mut out = Vec::with_capacity(kept.len());
-    for &(e, _) in kept {
+    for &Kept { edge: e, .. } in kept {
         let [a, b] = ends(e)?;
         let (sense, to) = match (a == from, b == from) {
             (true, _) => (Sense::Forward, b),
@@ -1361,8 +1438,11 @@ fn end_to_end(m: &Imprint, kept: &[(EdgeId, f64)]) -> Option<Joined> {
 /// How face `f` collapses, where it is a lens with a chain of edges on one side (PF7022): as [`lens`]
 /// reads two edges, one edge and the chain of the loop's others, end to end between the same two
 /// vertices. Cut at the feet of the chain's inner vertices, the one edge runs alongside each edge of the
-/// chain within the widest of all their reaches, and each edge of the chain lies strictly within it of
-/// the face across the one. The chain is kept: what meets it from beyond at an inner vertex (a chamfer's
+/// chain within the wider of the two's own reaches, and that edge lies strictly within the same of the
+/// face across the one; an inner vertex stands within the narrower of those either side of it. So how
+/// loose an edge is says nothing of the chain past its ends, and a chain of two is taken wherever the
+/// check would read it as the one edge held twice (its bar is the wider of the one's reach and the
+/// narrower of the two's). The chain is kept: what meets it from beyond at an inner vertex (a chamfer's
 /// own edge where a lens closes past its rim) stays where it is, and the face across the one edge runs
 /// along the chain. The check reads the two sides, kept apart, as one edge held twice
 /// (`EdgeAlongChain`). `None` keeps the face.
@@ -1406,11 +1486,6 @@ fn chain_lens(
         .iter()
         .map(|u| run(u.edge))
         .collect::<Option<Vec<_>>>()?;
-    let tol = lp
-        .uses
-        .iter()
-        .map(|u| reaches.reach(u.edge))
-        .fold(0.0, f64::max);
     'one: for (i, one) in lp.uses.iter().enumerate() {
         let (Some(whole), Some(&onto)) = (runs.get(i), across.get(i)) else {
             return None;
@@ -1420,12 +1495,17 @@ fn chain_lens(
         if others.iter().any(|&k| across.get(k) == Some(&onto)) {
             continue;
         }
+        let own = reaches.reach(one.edge);
+        let mut within = Vec::with_capacity(n - 1);
+        for &k in &others {
+            within.push(own.max(reaches.reach(lp.uses.get(k)?.edge)));
+        }
         // the feet on the one of the chain's inner vertices, in its own direction
         let [s, t] = whole.over();
         let over = Extent1d::new(s, t)?;
         let forward = one.sense == Sense::Forward;
         let mut cuts = vec![if forward { t } else { s }];
-        for &k in others.iter().take(n - 2) {
+        for (&k, tols) in others.iter().zip(within.windows(2)) {
             let (u, r) = (lp.uses.get(k)?, runs.get(k)?);
             let [a, b] = r.over();
             let end = if u.sense == Sense::Forward { b } else { a };
@@ -1441,7 +1521,7 @@ fn chain_lens(
             } else {
                 foot.at > last
             };
-            if foot.distance > tol || !on {
+            if tols.iter().any(|&tol| foot.distance > tol) || !on {
                 continue 'one;
             }
             cuts.push(foot.at);
@@ -1449,7 +1529,7 @@ fn chain_lens(
         cuts.push(if forward { s } else { t });
         let mut kept = Vec::with_capacity(n - 1);
         let surface = m.draft.face(onto)?.surface();
-        for (&k, cut) in others.iter().zip(cuts.windows(2)) {
+        for ((&k, &tol), cut) in others.iter().zip(&within).zip(cuts.windows(2)) {
             let (u, r) = (lp.uses.get(k)?, runs.get(k)?);
             let &[x, y] = cut else {
                 return None;
@@ -1472,23 +1552,22 @@ fn chain_lens(
                 stop,
             );
             match gap {
-                Ok(gap) if gap.upper() < tol => kept.push((u.edge, gap.upper())),
+                Ok(gap) if gap.upper() < tol => kept.push(Kept {
+                    edge: u.edge,
+                    far: gap.upper(),
+                    width: tol,
+                    area: longest(&piece).max(longest(r)) * tol * (1.0 + gamma(4)),
+                }),
                 _ => continue 'one,
             }
         }
-        let chain: f64 = others
-            .iter()
-            .filter_map(|&k| runs.get(k))
-            .map(longest)
-            .sum();
         return Some(Collapse {
             face: f,
             kept,
             gone: vec![one.edge],
+            cuts: cuts.get(1..n - 1)?.to_vec(),
             across: onto,
             strip: false,
-            width: tol,
-            area: longest(whole).max(chain) * tol * (1.0 + gamma(8)),
         });
     }
     None
@@ -1773,12 +1852,16 @@ fn crevice(
         (1, &[kept], &[(_, far)]) if uses.len() >= 3 && edges.len() == uses.len() => {
             Some(Collapse {
                 face: f,
-                kept: vec![(kept.edge, far)],
+                kept: vec![Kept {
+                    edge: kept.edge,
+                    far,
+                    width: spread,
+                    area,
+                }],
                 gone: near.iter().map(|u| u.edge).collect(),
+                cuts: Vec::new(),
                 across,
                 strip: true,
-                width: spread,
-                area,
             })
         }
         _ => None,

@@ -80,6 +80,7 @@ mod join;
 mod join_slit;
 mod leaning_gap;
 mod leaning_rims;
+mod lens_chain;
 mod lens_near_pole;
 mod lens_widths;
 mod like_features;
