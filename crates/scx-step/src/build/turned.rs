@@ -12,17 +12,17 @@
 //! A body sewn from faces built one by one is oriented by the stitch, which notes no shell: there
 //! the pair is read from the way its faces point.
 //!
-//! Two such shells keep their notes, since no side was taken against what the file says:
+//! Two such pairs keep their notes, since no side was taken against what the file says:
 //!
-//! - A face with no rim, every edge of it used twice by itself, is the whole surface whichever
-//!   way its loop runs: it has no other side to be on.
+//! - A face with its own seam, an edge it runs out and back, lies where the seam does whichever
+//!   way its loop runs: a whole ring, or a length of a bent rod ([`Assembled::seamed`]).
 //! - Where every face of the shell was turned over, one on a surface where a loop has one good way
 //!   among them, the file runs all its loops the wrong way round. Turned with their shell, the
 //!   faces all have the sense the file gives them (the pin's dome, #25090).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
+use scx_brep::{Brep, FaceId, FaceSide};
 use scx_check::Finding;
 use scx_surface::Surface;
 
@@ -57,6 +57,7 @@ pub(super) fn turned_sides(
         at.entry(entity).or_default().push(face);
     }
     let natural: BTreeMap<u64, bool> = parts.natural.iter().copied().collect();
+    let seamed: BTreeSet<u64> = parts.seamed.iter().copied().collect();
     let mut found = Vec::new();
     // The faces and shells whose notes the findings take the place of.
     let mut said: [BTreeSet<u64>; 2] = Default::default();
@@ -66,12 +67,12 @@ pub(super) fn turned_sides(
             .iter()
             .filter(|f| faces.contains(&f.entity))
             .filter_map(|f| Some((f.entity, *at.get(&f.entity)?.first()?)))
-            .filter(|&(_, face)| has_side(built, face))
+            .filter(|(e, face)| !seamed.contains(e) && on_closed(built, *face))
             .collect();
         let closed = |f: &FacePlan| {
             at.get(&f.entity)
-                .and_then(|ids| built.face(*ids.first()?))
-                .is_some_and(|f| closes(&f.record().surface))
+                .and_then(|ids| ids.first())
+                .is_some_and(|&id| on_closed(built, id))
         };
         let throughout =
             s.faces.iter().all(|f| faces.contains(&f.entity)) && !s.faces.iter().all(closed);
@@ -124,28 +125,9 @@ fn turned_over(
         })
 }
 
-/// Whether a loop on `surface` bounds a face run either way: a sphere or a torus.
-const fn closes(surface: &Surface) -> bool {
-    matches!(surface, Surface::Sphere(_) | Surface::Torus(_))
-}
-
-/// Whether `face` lies on a sphere or a torus and has a rim: an edge it uses once.
-fn has_side(built: &Brep, face: FaceId) -> bool {
-    let Some(face) = built.face(face) else {
-        return false;
-    };
-    let rec = face.record();
-    if !closes(&rec.surface) {
-        return false;
-    }
-    let mut uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
-    for u in rec.loops.iter().flat_map(|l| &l.uses) {
-        *uses.entry(u.edge).or_default() += 1;
-    }
-    let curved = |e| {
-        built
-            .edge(e)
-            .is_some_and(|e| !matches!(e.shape(), EdgeShape::Collapsed))
-    };
-    uses.into_iter().any(|(e, n)| n == 1 && curved(e))
+/// Whether `face` lies on a sphere or a torus, where a loop bounds a face run either way.
+fn on_closed(built: &Brep, face: FaceId) -> bool {
+    built
+        .face(face)
+        .is_some_and(|f| matches!(f.record().surface, Surface::Sphere(_) | Surface::Torus(_)))
 }

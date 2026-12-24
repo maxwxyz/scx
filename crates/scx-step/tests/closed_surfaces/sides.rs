@@ -1465,6 +1465,49 @@ fn a_ball_sewn_on_the_wrong_side_is_a_finding() {
     }
 }
 
+/// A quarter turn of a rod of radius 1 bent round 5, its round face written with its own seam and
+/// its loop run the wrong way round, its two flat ends right. The face is where its seam is, so
+/// it is the rod, with the two notes and no finding (after the pin's
+/// `a_bent_rod_whose_torus_faces_are_all_turned_is_the_rod`, #34575).
+#[test]
+fn a_bent_rod_run_the_wrong_way_round_is_no_finding() {
+    let side = UP.cross(ACROSS);
+    let mut p = Part::new();
+    let ends = [ACROSS, side].map(|d| p.vertex(d * 6.0));
+    let along = [side, ACROSS * -1.0];
+    let [first, last] = [0, 1].map(|i| {
+        let d = [ACROSS, side][i];
+        p.arc([ends[i]; 2], (d * 5.0, along[i], d), 1.0)
+    });
+    let seam = p.arc(ends, (Vec3::default(), UP, ACROSS), 6.0);
+    // Right would be the seam out, the last section back, the seam back, the first section out.
+    let b = p.round(
+        &[(first, false), (seam, true), (last, true), (seam, false)],
+        true,
+    );
+    let a = p.axes(Vec3::default(), UP, ACROSS);
+    let ring = p.add(&format!("TOROIDAL_SURFACE('',#{a},5.,1.)"));
+    p.face(&[b], ring, true);
+    let round = u64::from(p.faces[0]);
+    for (section, way, d, forward) in [
+        (first, along[0] * -1.0, ACROSS, false),
+        (last, along[1], side, true),
+    ] {
+        let plane = p.plane(d * 5.0, way, d);
+        let b = p.marked(section, forward, true);
+        p.face(&[b], plane, true);
+    }
+    let b = read_with("rod", &p.file(1e-5), &ReadOptions::default());
+    let (v, _) = measured(&b.body);
+    assert!((v - 2.5 * PI * PI).abs() < millionth(v), "{v}");
+    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    assert!(
+        matches!(b.notes[..], [Note::TurnedFace { face: f }, Note::TurnedShell { .. }] if f == round),
+        "{:?}",
+        b.notes
+    );
+}
+
 /// A whole ring bounded by its own two seams, its loop run the wrong way round: the face and its
 /// shell are turned over, but it has no rim and so no other side to be on. It is the ring of
 /// radii 20 and 5 with the two notes, and no finding.

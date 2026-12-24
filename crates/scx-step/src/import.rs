@@ -502,9 +502,9 @@ pub enum Note {
         edge: u64,
     },
     /// Every face of the shell pointed into the volume: the certified volume sign turned
-    /// them. Where a face of it on a sphere or a torus was turned over before, the two are the
-    /// finding [`FaceAndShellTurned`](scx_check::Finding::FaceAndShellTurned) in place of
-    /// their notes.
+    /// them. Where a face of it on a sphere or a torus was turned over before, but not every
+    /// face of it, the two are the finding
+    /// [`FaceAndShellTurned`](scx_check::Finding::FaceAndShellTurned) in place of their notes.
     TurnedShell {
         /// The shell.
         shell: u64,

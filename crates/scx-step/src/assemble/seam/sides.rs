@@ -152,11 +152,12 @@ impl Assembler<'_> {
         let Some((rims, seams)) = rims_of(&f.loops) else {
             return Ok(false);
         };
+        let (entity, natural) = (f.entity, f.natural);
         // Bounded by seams alone it is the whole surface, whichever way they run.
         if rims.is_empty() {
+            self.seamed.push(entity);
             return Ok(false);
         }
-        let (entity, natural) = (f.entity, f.natural);
         let gone: BTreeSet<EdgeId> = seams.iter().copied().collect();
         // As the face's sense says, then as the other sense would have it: a file with a wrong
         // sense says the side by its seams all the same.
@@ -170,12 +171,15 @@ impl Assembler<'_> {
             };
             let nat = about(&rims);
             let stands = if matches!(surface, Surface::Sphere(_)) {
-                self.stands_on_sphere(&surface, &nat, &seams, work)?
+                Some(self.stands_on_sphere(&surface, &nat, &seams, work)?)
             } else {
                 let whole = self.faces.get(fi).map(|f| about(&f.loops));
                 self.stands_on_ring(&surface, &nat, &whole.unwrap_or_default(), work)?
             };
-            if stands {
+            if stands != Some(false) {
+                if stands.is_some() {
+                    self.seamed.push(entity);
+                }
                 return Ok(false);
             }
             // An edge another face uses too is no seam of this one.
@@ -329,7 +333,7 @@ impl Assembler<'_> {
 
     /// Whether a face on a ring torus with the loops `whole` (about the natural normal), its
     /// rims `rims`, is bounded in uv as written: a rim winds round the ring, or its loops bound a
-    /// region and no two rims are each a patch of their own. `true` where that does not show, so
+    /// region and no two rims are each a patch of their own. `None` where that does not show, and
     /// the face stays as read.
     fn stands_on_ring(
         &self,
@@ -337,26 +341,25 @@ impl Assembler<'_> {
         rims: &[Loop],
         whole: &[Loop],
         work: &mut Work<'_>,
-    ) -> Result<bool> {
+    ) -> Result<Option<bool>> {
         // Beside a rim that winds round the ring the patches have one side only. Asked first: it
         // spares every rounded edge that runs round, its two rims and its seam, the search below.
         for l in rims {
             let patch = |x: Lifted| x.turns == [0, 0];
             if !self.lift(l, surface, &[], work).is_some_and(patch) {
-                return Ok(true);
+                return Ok(Some(true));
             }
         }
         match self.region(surface, whole, work)? {
-            None => return Ok(true),
-            Some(false) => return Ok(false),
             Some(true) => {}
+            other => return Ok(other),
         }
         let mut patches = 0_usize;
         for l in rims {
             let patch = self.region(surface, core::slice::from_ref(l), work)? == Some(true);
             patches += usize::from(patch);
         }
-        Ok(patches < 2)
+        Ok(Some(patches < 2))
     }
 
     /// The face on `sphere` round `rims` (about the natural normal) that `seams` lie in:
