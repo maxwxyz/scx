@@ -99,7 +99,10 @@ impl Kind {
 
     /// Whether its values are points.
     pub(super) const fn is_point(self) -> bool {
-        matches!(self, Self::Centre | Self::SheetCentre | Self::NotionalCentre)
+        matches!(
+            self,
+            Self::Centre | Self::SheetCentre | Self::NotionalCentre
+        )
     }
 
     /// The unit its values are given in here.

@@ -19,8 +19,10 @@ use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Exchange;
+use scx_planar::{Region, Segment};
 use scx_step::validation::{self, Found, Measured, PartBodies, PartItem, Report};
 use scx_step::write::{Part, WriteOptions, write};
 use scx_step::{Import, ReadOptions, SolidOrSheet, import};
@@ -50,6 +52,18 @@ pub fn at(o: [f64; 3]) -> Frame {
 /// A block with a corner at the origin.
 pub fn block(size: [f64; 3]) -> Brep {
     run(|cx| scx_make::block(&at([0.0; 3]), size.map(Length::from_mm), cx))
+        .unwrap()
+        .body
+}
+
+/// A rectangular sheet of one face, `size` from the origin of `on` along its x and y.
+pub fn sheet(on: &Frame, size: [f64; 2]) -> Brep {
+    let [w, h] = size;
+    let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|[x, y]| Point2::new(x, y));
+    let next = [corners[1], corners[2], corners[3], corners[0]];
+    let sides = corners.iter().zip(next).map(|(&a, b)| Segment::line(a, b));
+    let region = |cx: &Cx<'_>| Region::new(sides.collect(), vec![], cx.doc.resolution()).unwrap();
+    run(|cx| scx_make::sheet(&[region(cx)], on, cx))
         .unwrap()
         .body
 }

@@ -200,8 +200,8 @@ impl<'a> Placed<'a> {
             n += 1.0;
             match self.local(c) {
                 Ok(local) => {
-                    origins = origins + local.translation_part();
-                    diagonals = diagonals + local.apply_vec(Vec3::new(1.0, 1.0, 1.0));
+                    origins += local.translation_part();
+                    diagonals += local.apply_vec(Vec3::new(1.0, 1.0, 1.0));
                 }
                 Err(why) => fault = fault.or(Some(why)),
             }
@@ -292,7 +292,10 @@ impl<'a> Placed<'a> {
     /// The sum of instance `i` in the frame it is placed in.
     fn moved(&self, i: usize, sums: &[Totals]) -> Totals {
         let Some(&Totals::Known(sum)) = sums.get(i) else {
-            return sums.get(i).copied().unwrap_or(Totals::Unknown(Why::NotRead));
+            return sums
+                .get(i)
+                .copied()
+                .unwrap_or(Totals::Unknown(Why::NotRead));
         };
         // Nothing there: where it is does not matter.
         if !sum.any {

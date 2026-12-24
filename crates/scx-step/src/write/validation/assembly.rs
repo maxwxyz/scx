@@ -192,7 +192,7 @@ fn structure(
     let (mut n, mut sum) = (0.0, Vec3::ZERO);
     for c in children {
         n += 1.0;
-        sum = sum + (c.placement.to_world(Point3::new(10.0, 10.0, 10.0)) - Point3::ORIGIN);
+        sum += c.placement.to_world(Point3::new(10.0, 10.0, 10.0)) - Point3::ORIGIN;
     }
     let count = "number of children";
     let item = w.add_distinct(Instance::simple(

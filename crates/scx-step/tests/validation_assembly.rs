@@ -13,13 +13,13 @@ use std::collections::BTreeMap;
 use scx_num::frame::Frame;
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
-use scx_step::{ProductTree, World};
 use scx_step::validation::{Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
 use scx_step::write::{Body, Child, Part, WriteOptions};
+use scx_step::{ProductTree, World};
 
 mod validation_files;
 
-use validation_files::{Opened, at, block, file, frame, open, plate};
+use validation_files::{Opened, at, block, file, frame, open, plate, run, sheet};
 
 /// A cube of 20 mm with a corner at its origin (its centre at (10, 10, 10)), placed at each of
 /// `frames`: the text of the file.
@@ -118,7 +118,10 @@ fn a_row_of_four_blocks_states_its_children_and_its_notional_centroid() {
     let opened = open(&cubes(&row(false), &WriteOptions::default()));
     let notional = points(&opened.ex, "notional solids centroid");
     assert_eq!(notional.len(), 1);
-    assert!(near(notional[0], [160.0, 10.0, 10.0], 1e-12), "{notional:?}");
+    assert!(
+        near(notional[0], [160.0, 10.0, 10.0], 1e-12),
+        "{notional:?}"
+    );
     // The cube's own, then its four places.
     let centroids = points(&opened.ex, "centroid");
     assert_eq!(centroids.len(), 5);
@@ -150,7 +153,10 @@ fn a_turned_block_moves_the_notional_centroid() {
     let opened = open(&cubes(&row(true), &WriteOptions::default()));
     let notional = points(&opened.ex, "notional solids centroid");
     assert_eq!(notional.len(), 1);
-    assert!(near(notional[0], [155.0, 10.0, 10.0], 1e-12), "{notional:?}");
+    assert!(
+        near(notional[0], [155.0, 10.0, 10.0], 1e-12),
+        "{notional:?}"
+    );
     let report = opened.compare();
     assert!(
         report.answers.iter().all(|a| a.outcome == Outcome::Matches),
@@ -349,7 +355,10 @@ fn an_assembly_in_an_assembly_has_values_of_its_own() {
     let one = |start: &str, want: [f64; 3]| {
         let found = find(start);
         assert_eq!(found.len(), 1, "{start}: {stated:?}");
-        assert!(near(found[0], want, 1e-6), "{start}: {found:?}, not {want:?}");
+        assert!(
+            near(found[0], want, 1e-6),
+            "{start}: {found:?}, not {want:?}"
+        );
     };
     one("centroid of instance pair ", [-y, x, z + 50.0]);
     one("centroid of instance lone ", [10.0, 210.0, 10.0]);
@@ -485,10 +494,8 @@ fn what_keeps_a_value_of_an_assembly_from_being_checked_is_said() {
     };
     let point = "CARTESIAN_POINT('centre point',(30.,10.,10.))";
     // The second occurrence has no relationship that places it.
-    let unplaced = pair(MM, "40.", &stating(ASSEMBLY, 13, point)).replace(
-        "#52=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#53,#51);\n",
-        "",
-    );
+    let unplaced = pair(MM, "40.", &stating(ASSEMBLY, 13, point))
+        .replace("#52=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#53,#51);\n", "");
     assert_eq!(not(&unplaced), Why::Unplaced { occurrence: 50 });
     // The parts are read and have no body; a pin is no assembly.
     let centre = stating(GEOMETRIC, 51, point);
@@ -555,14 +562,12 @@ fn the_places_alone_ask_for_a_body() {
         .unwrap()
         .trim_end_matches(");")
         .to_owned();
-    let kept: String = text
+    let end = format!(",{own});");
+    let kept: Vec<&str> = text
         .lines()
-        .filter(|l| {
-            !(l.contains("'geometric validation property'") && l.ends_with(&format!(",{own});")))
-        })
-        .map(|l| format!("{l}\n"))
+        .filter(|l| !(l.contains("'geometric validation property'") && l.ends_with(&end)))
         .collect();
-    let opened = open(&kept);
+    let opened = open(&kept.join("\n"));
     let tree = &opened.import.read.products;
     assert_eq!(needed(&opened.ex, &opened.parts, Some(tree)), [0]);
     assert_eq!(needed(&opened.ex, &opened.parts, None), [0_usize; 0]);
@@ -632,4 +637,122 @@ fn a_file_without_validation_properties_has_none_of_its_assembly() {
     assert!(!text.contains("validation property"));
     let report = open(&text).compare();
     assert_eq!(report.outcome(), Outcome::NotStated);
+}
+
+/// A part's sheets have figures of their own, beside its solids'. A sheet 30 x 20 lies at z = 5
+/// and has the area 600 and the centre (15, 10, 5). Placed a quarter turned about z at
+/// (100, 0, 0), its centre is at (100 - 10, 15, 5).
+#[test]
+fn sheets_have_an_area_and_a_centre_of_their_own() {
+    let (cube, flat) = (block([20.0; 3]), sheet(&at([0.0, 0.0, 5.0]), [30.0, 20.0]));
+    for with_cube in [false, true] {
+        let mut bodies = vec![Body::new("flat", &flat)];
+        if with_cube {
+            bodies.push(Body::new("cube", &cube));
+        }
+        let turned = frame([100.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+        let parts = [
+            Part {
+                name: "part",
+                bodies,
+                ..Part::default()
+            },
+            Part {
+                name: "root",
+                children: vec![Child {
+                    part: 0,
+                    placement: turned,
+                    name: "",
+                }],
+                ..Part::default()
+            },
+        ];
+        let opened = open(&file(&parts, &WriteOptions::default()));
+        let sheets = points(&opened.ex, "independent surface centroid");
+        assert_eq!(sheets.len(), 2);
+        assert!(near(sheets[0], [15.0, 10.0, 5.0], 1e-9), "{sheets:?}");
+        assert!(near(sheets[1], [90.0, 15.0, 5.0], 1e-9), "{sheets:?}");
+        let areas: Vec<(String, f64)> = opened
+            .ex
+            .instances()
+            .filter_map(|(_, e)| {
+                let item = e.record("MEASURE_REPRESENTATION_ITEM")?;
+                let name = item[0].as_str().filter(|n| n.contains("area"))?;
+                let Param::Typed { value, .. } = &item[1] else {
+                    return None;
+                };
+                Some((name.to_owned(), value.as_f64()?))
+            })
+            .collect();
+        let mut want = vec![("independent surface area measure", 600.0)];
+        if with_cube {
+            want.insert(0, ("surface area measure", 2400.0));
+        }
+        assert_eq!(areas.len(), want.len(), "{areas:?}");
+        for ((name, area), (want_name, want)) in areas.iter().zip(want) {
+            assert_eq!(name, want_name);
+            assert!((area - want).abs() < 1e-9 * want, "{areas:?}");
+        }
+        let report = opened.compare();
+        assert!(
+            report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+            "{report:#?}"
+        );
+        // Of the part: its sheet's two values and its cube's three. Of the root: two. Of the
+        // placed part: a centre of each kind.
+        let kinds = if with_cube { 2 + 3 + 2 + 2 } else { 2 + 2 + 1 };
+        assert_eq!(report.answers.len(), kinds);
+    }
+}
+
+/// One body with solids and a sheet: two unit cubes that meet along an edge, and a unit sheet
+/// from that edge. The areas are stated apart, 12 and 1; the sheet's centre, which is not
+/// integrated apart from the cubes', is not stated, of the part and of it placed.
+#[test]
+fn a_body_of_solids_and_a_sheet_states_both_areas() {
+    let a = block([1.0; 3]);
+    let b = run(|cx| {
+        let one = scx_num::units::Length::from_mm(1.0);
+        scx_make::block(&at([1.0, 1.0, 0.0]), [one; 3], cx)
+    })
+    .unwrap()
+    .body;
+    let on = frame([1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let union = scx_boolean::BooleanOp::Union;
+    let two = run(|cx| scx_boolean::boolean(&a, &b, union, cx))
+        .unwrap()
+        .body;
+    let body = run(|cx| scx_boolean::boolean(&two, &sheet(&on, [1.0, 1.0]), union, cx))
+        .unwrap()
+        .body;
+    let parts = [
+        Part {
+            name: "touch",
+            bodies: vec![Body::new("touch", &body)],
+            ..Part::default()
+        },
+        Part {
+            name: "root",
+            children: vec![Child {
+                part: 0,
+                placement: at([5.0, 0.0, 0.0]),
+                name: "",
+            }],
+            ..Part::default()
+        },
+    ];
+    let report = open(&file(&parts, &WriteOptions::default())).compare();
+    let missing: Vec<Kind> = report
+        .answers
+        .iter()
+        .filter(|a| a.outcome != Outcome::Matches)
+        .map(|a| {
+            assert_eq!(a.outcome, Outcome::NotStated, "{report:#?}");
+            a.kind
+        })
+        .collect();
+    assert_eq!(missing, [Kind::SheetCentre]);
+    assert_eq!(of_kind(&report, Kind::Area).len(), 1);
+    assert_eq!(of_kind(&report, Kind::SheetArea).len(), 1);
+    assert_eq!(placed(&report), [Outcome::Matches]);
 }

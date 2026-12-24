@@ -93,14 +93,8 @@ pub(crate) fn totals(
         if b.faces().all(bare) {
             any_sheet = true;
             sheets += m.area;
-            sheet_first =
-                sheet_first.map(|[x, y, z]| {
-                    [
-                        x + m.area_first.x,
-                        y + m.area_first.y,
-                        z + m.area_first.z,
-                    ]
-                });
+            sheet_first = sheet_first
+                .map(|[x, y, z]| [x + m.area_first.x, y + m.area_first.y, z + m.area_first.z]);
         } else {
             for f in b.faces().filter(|&f| bare(f)) {
                 any_sheet = true;

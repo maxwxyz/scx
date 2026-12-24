@@ -82,13 +82,13 @@ struct Comparison<'a> {
 impl<'a> Comparison<'a> {
     fn answer(&mut self, on: On, kind: Kind, by: Option<(u64, Option<u64>)>, outcome: Outcome) {
         let name = match on {
-            On::Part(id) | On::Occurrence(id) => Arc::clone(self.names.entry(id).or_insert_with(
-                || {
+            On::Part(id) | On::Occurrence(id) => {
+                Arc::clone(self.names.entry(id).or_insert_with(|| {
                     let part = self.parts.get(&id).map(|p| p.name.as_str());
                     let name = part.or_else(|| self.placed.as_ref()?.name(id));
                     Arc::from(name.unwrap_or_default().trim())
-                },
-            )),
+                }))
+            }
             On::Other(_) => Arc::default(),
         };
         self.answers.push(Answer {
