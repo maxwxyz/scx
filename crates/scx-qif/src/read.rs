@@ -18,7 +18,7 @@ mod results;
 mod tree;
 mod units;
 
-pub use document::{MAX_WORK, Unread};
+pub use document::Unread;
 pub use error::{Malformed, ReadError};
 pub use model::{Model, ModelBody, NotRead, model};
 pub use results::{

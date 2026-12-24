@@ -6,12 +6,8 @@ use std::collections::BTreeMap;
 
 use scx_step::{BuildError, StepError};
 
-use super::tree::{At, id, number};
+use super::tree::{At, Work, id, number};
 use super::units::Units;
-
-/// The most numbers, items and references a reader follows for one document. A model may name
-/// one large spline from many faces, so its work is not bounded by its size alone.
-pub const MAX_WORK: usize = 1 << 26;
 
 /// Why something in a document is not read.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,7 +35,7 @@ pub enum Unread {
     Shared(u32),
     /// It names no item of a body that is read.
     NoItems,
-    /// It is beyond [`MAX_WORK`].
+    /// The document's references ask for more than [`MAX_WORK`](super::MAX_WORK) steps.
     Limit,
     /// The STEP reader, which builds the bodies, refuses it.
     Refused(Box<StepError>),
@@ -60,36 +56,37 @@ pub(super) type V3 = [f64; 3];
 pub(super) struct Document<'t, 'a> {
     pub by_id: BTreeMap<u32, At<'t, 'a>>,
     pub units: Units,
-    work: usize,
+    work: Work,
 }
 
 impl<'t, 'a> Document<'t, 'a> {
-    pub const fn new(by_id: BTreeMap<u32, At<'t, 'a>>, units: Units) -> Self {
+    pub fn new(by_id: BTreeMap<u32, At<'t, 'a>>, units: Units) -> Self {
         Self {
             by_id,
             units,
-            work: 0,
+            work: Work::default(),
         }
     }
 
     /// Counts `n` more of the work.
     pub fn spend(&mut self, n: usize) -> R<()> {
-        self.work = self.work.saturating_add(n);
-        if self.work > MAX_WORK {
-            Err(Unread::Limit)
-        } else {
-            Ok(())
-        }
+        self.work.spend(n).ok_or(Unread::Limit)
+    }
+
+    /// The element with the number `id`. Looking through it counts, however often.
+    pub fn at(&mut self, id: u32) -> R<At<'t, 'a>> {
+        let e = *self.by_id.get(&id).ok_or(Unread::Reference(id))?;
+        self.work.visit(e).ok_or(Unread::Limit)?;
+        Ok(e)
     }
 
     /// The element the number `r` holds names, an own one of this document.
-    pub fn follow(&self, r: At<'t, 'a>) -> R<At<'t, 'a>> {
-        let id = reference(r)?;
-        self.by_id.get(&id).copied().ok_or(Unread::Reference(id))
+    pub fn follow(&mut self, r: At<'t, 'a>) -> R<At<'t, 'a>> {
+        self.at(reference(r)?)
     }
 
     /// The element `of/name/Id` names.
-    pub fn named(&self, of: At<'t, 'a>, name: &'static str) -> R<At<'t, 'a>> {
+    pub fn named(&mut self, of: At<'t, 'a>, name: &'static str) -> R<At<'t, 'a>> {
         self.follow(need(need(of, name)?, "Id")?)
     }
 
@@ -242,15 +239,6 @@ pub(super) fn moved(p: V3, d: V3, h: f64) -> V3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A document that names the same numbers again and again comes to an end.
-    #[test]
-    fn the_work_of_a_document_is_bounded() {
-        let mut d = Document::new(BTreeMap::new(), Units::default());
-        assert_eq!(d.spend(MAX_WORK), Ok(()));
-        assert_eq!(d.spend(1), Err(Unread::Limit));
-        assert_eq!(d.spend(usize::MAX), Err(Unread::Limit));
-    }
 
     #[test]
     fn a_direction_is_a_unit_vector_however_long_it_was() {

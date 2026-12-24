@@ -70,6 +70,10 @@ struct Work<'d, 't, 'a> {
     items: BTreeMap<u32, Vec<On>>,
     /// The letters of each datum read, by its definition's number.
     letters: BTreeMap<u32, String>,
+    /// Those letters.
+    taken: BTreeSet<String>,
+    /// The letters of the datum that lists each target, by the target's number.
+    listed: BTreeMap<u32, String>,
     skipped: Vec<NotRead>,
 }
 
@@ -90,6 +94,8 @@ pub(super) fn read<'t, 'a>(d: &mut Document<'t, 'a>, root: At<'t, 'a>, out: &mut
         d,
         items,
         letters: BTreeMap::new(),
+        taken: BTreeSet::new(),
+        listed: BTreeMap::new(),
         skipped: Vec::new(),
     };
     let list = |path: &[&str]| -> Vec<At<'t, 'a>> {
@@ -105,7 +111,7 @@ pub(super) fn read<'t, 'a>(d: &mut Document<'t, 'a>, root: At<'t, 'a>, out: &mut
         }
     }
     for e in list(&["DatumTargetDefinitions"]) {
-        let read = w.target(e, root);
+        let read = w.target(e);
         if let Some((target, uuid)) = w.keep(e, read) {
             let record = Record::Target(r.pmi.targets.len());
             note(&mut out.numbers, &mut r.marks, record, e, None, uuid);
@@ -225,7 +231,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             }
             let members = self.d.list(f, "FeatureNominalIds")?;
             for m in members.iter().rev() {
-                open.push(*self.d.by_id.get(m).ok_or(Unread::Reference(*m))?);
+                open.push(self.d.at(*m)?);
             }
         }
         self.d.spend(out.len())?;
@@ -242,7 +248,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         let ids = self.d.list(of, "FeatureNominalIds")?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            let f = *self.d.by_id.get(&id).ok_or(Unread::Reference(id))?;
+            let f = self.d.at(id)?;
             out.push(self.feature(f)?);
         }
         if out.is_empty() {
@@ -254,11 +260,14 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     fn datum(&mut self, e: At<'t, 'a>) -> R<(Datum<On>, Option<Uuid>)> {
         let id = e.id().map_err(|_| Unread::Number)?;
         let letters = need(e, "DatumLabel")?.text().to_owned();
-        if letters.is_empty() || self.letters.values().any(|l| *l == letters) {
+        if letters.is_empty() || !self.taken.insert(letters.clone()) {
             return Err(Unread::Kind(letters));
         }
         // Frames may name a datum whose feature is not read.
         self.letters.insert(id, letters.clone());
+        for t in self.d.list(e, "DatumTargetIds")? {
+            self.listed.insert(t, letters.clone());
+        }
         let items = self.features(e)?.into_iter().flatten().collect();
         Ok((Datum { letters, items }, persistent(e)?))
     }
@@ -381,8 +390,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             let [a, b] = ids.as_slice() else {
                 return Err(Unread::Missing("FeatureNominalPairs"));
             };
-            let at = |id: &u32| self.d.by_id.get(id).copied().ok_or(Unread::Reference(*id));
-            [at(a)?, at(b)?]
+            [self.d.at(*a)?, self.d.at(*b)?]
         };
         let distance = n.name().starts_with("Distance");
         let mut out = [Vec::new(), Vec::new()];
@@ -543,24 +551,15 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         })
     }
 
-    fn target(&mut self, e: At<'t, 'a>, root: At<'t, 'a>) -> R<(Target<On>, Option<Uuid>)> {
+    fn target(&mut self, e: At<'t, 'a>) -> R<(Target<On>, Option<Uuid>)> {
         let id = e.id().map_err(|_| Unread::Number)?;
         let label = need(e, "DatumTargetLabel")?.text();
         // The datum that lists the target, or else the one its label begins with.
-        let mut datum = None;
-        for d in root
-            .child("DatumDefinitions")
-            .into_iter()
-            .flat_map(At::children)
-        {
-            if self.d.list(d, "DatumTargetIds")?.contains(&id) {
-                datum = d.id().ok().and_then(|d| self.letters.get(&d)).cloned();
-            }
-        }
+        let datum = self.listed.get(&id).cloned();
         let datum = datum
             .or_else(|| {
                 let letters = label.trim_end_matches(|c: char| c.is_ascii_digit());
-                self.letters.values().find(|l| *l == letters).cloned()
+                self.taken.get(letters).cloned()
             })
             .ok_or(Unread::NoItems)?;
         let own = label.strip_prefix(datum.as_str()).unwrap_or(label);
@@ -684,7 +683,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     }
 
     /// The standard the characteristics follow, if it is one a part can state.
-    fn standard(&self, root: At<'t, 'a>) -> Option<Standard> {
+    fn standard(&mut self, root: At<'t, 'a>) -> Option<Standard> {
         let id = root.find(&["Characteristics", "FormalStandardId"])?;
         let s = self.d.follow(id).ok().filter(|s| s.name() == "Standard")?;
         let organization = s.find(&["Organization", "StandardsOrganizationEnum"])?;

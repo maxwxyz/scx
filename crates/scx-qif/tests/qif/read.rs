@@ -829,3 +829,34 @@ fn other_ways_to_state_a_requirement_are_the_same_requirement() {
         assert_eq!(m.skipped[0].element, "PositionCharacteristicNominal");
     }
 }
+
+/// Many requirements on one element of many children end: what is followed counts, and what is
+/// beyond the bound is named.
+#[test]
+fn many_requirements_on_one_large_definition_end() {
+    let body = bodies::plate();
+    let mut r = requirements(&body);
+    r.marks.clear();
+    r.pmi.datums.clear();
+    r.pmi.targets.clear();
+    r.pmi.tolerances.clear();
+    r.pmi.dimensions.truncate(1);
+    let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(r);
+    let text = text_of(&part).0;
+    // The definition gets twenty thousand empty children, the nominal ten thousand copies.
+    let filler = "<Description/>".repeat(20_000);
+    let text = text.replacen("<Tolerance>", &format!("{filler}<Tolerance>"), 1);
+    let from = text.find("<DiameterCharacteristicNominal ").unwrap();
+    let end = "</DiameterCharacteristicNominal>";
+    let to = from + text[from..].find(end).unwrap() + end.len();
+    let one = &text[from..to];
+    let id = one.split('"').nth(1).unwrap();
+    let many: String = (100_000..110_000)
+        .map(|n| one.replacen(&format!("\"{id}\""), &format!("\"{n}\""), 1))
+        .collect();
+    let m = read(&format!("{}{many}{}", &text[..to], &text[to..]));
+    let dimensions = m.requirements.pmi.dimensions.len();
+    assert!(dimensions > 1000 && dimensions < 10_000, "{dimensions}");
+    assert_eq!(dimensions + m.skipped.len(), 10_001);
+    assert!(m.skipped.iter().all(|s| s.why == Unread::Limit));
+}

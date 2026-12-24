@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Entity, FaceId};
+use scx_brep::{Entity, FaceId, ShellId};
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
@@ -104,6 +104,7 @@ pub struct NotRead {
 pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model, ReadError> {
     let text = scx_xml::decode(bytes)?;
     let mut passed_over: Vec<String> = Vec::new();
+    let mut named: BTreeSet<String> = BTreeSet::new();
     let tree = Tree::read(&text, |parent, name| {
         let keep = match parent {
             "QIFDocument" => matches!(
@@ -135,7 +136,7 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
             name,
             "Version" | "Header" | "Attributes" | "Curve12Set" | "FeatureDefinitions"
         );
-        if !keep && !expected && !passed_over.iter().any(|p| p == name) {
+        if !keep && !expected && named.insert(name.to_owned()) {
             passed_over.push(name.to_owned());
         }
         keep
@@ -147,7 +148,7 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
         .uuid()?;
     let mut d = Document::new(tree.by_id()?, Units::read(root, opts.assume_units)?);
     let mut skipped = Vec::new();
-    let part = the_part(&d, root, &mut skipped);
+    let part = the_part(&mut d, root, &mut skipped);
     let text = |path: &[&str]| {
         part.and_then(|p| p.find(path))
             .map_or_else(String::new, |e| e.text().to_owned())
@@ -194,7 +195,7 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
 /// The document's part: the one `RootPart` names, or else the first. Others are named as not
 /// read.
 fn the_part<'t, 'a>(
-    d: &Document<'t, 'a>,
+    d: &mut Document<'t, 'a>,
     root: At<'t, 'a>,
     skipped: &mut Vec<NotRead>,
 ) -> Option<At<'t, 'a>> {
@@ -344,12 +345,12 @@ fn body<'t, 'a>(
 
 /// The element `id` of the kind `kind`, which no other uses.
 fn own<'t, 'a>(
-    d: &Document<'t, 'a>,
+    d: &mut Document<'t, 'a>,
     id: u32,
     kind: &str,
     used: &mut BTreeSet<u32>,
 ) -> R<At<'t, 'a>> {
-    let e = d.by_id.get(&id).copied().ok_or(Unread::Reference(id))?;
+    let e = d.at(id)?;
     if e.name() != kind {
         return Err(if e.name().starts_with(kind) {
             // A mesh of its kind (`FaceMesh`, `LoopMesh`).
@@ -517,7 +518,7 @@ impl<'t, 'a> Restated<'t, 'a> {
         Ok(step)
     }
 
-    fn vertex(&mut self, d: &Document<'t, 'a>, v: At<'t, 'a>) -> R<u64> {
+    fn vertex(&mut self, d: &mut Document<'t, 'a>, v: At<'t, 'a>) -> R<u64> {
         let id = v.id().map_err(|_| Unread::Number)?;
         if let Some(k) = self.vertices.get(&id) {
             return Ok(*k);
@@ -527,7 +528,8 @@ impl<'t, 'a> Restated<'t, 'a> {
         }
         self.mark(v);
         self.tolerate(d, v)?;
-        let p = d.point(need(d.named(v, "Point")?, "XYZ")?)?;
+        let p = d.named(v, "Point")?;
+        let p = d.point(need(p, "XYZ")?)?;
         let p = p42::point(&mut self.w, p).map_err(refused)?;
         let step = self.simple("VERTEX_POINT", vec![text(""), Param::Ref(p)])?;
         self.vertices.insert(id, step);
@@ -587,21 +589,29 @@ impl<'t, 'a> Restated<'t, 'a> {
             .iter()
             .filter_map(|(step, f)| Some((*faces.get(step)?, *f)))
             .collect();
+        let mut holds: BTreeMap<FaceId, ShellId> = BTreeMap::new();
+        for r in b
+            .regions()
+            .filter(|r| r.is_solid())
+            .chain(b.regions().filter(|r| !r.is_solid()))
+        {
+            for s in r.shells() {
+                for (f, _) in s.faces() {
+                    holds.entry(f.id()).or_insert_with(|| s.id());
+                }
+            }
+        }
         for s in shells {
             let first = d
                 .by_id
                 .get(&s)
                 .and_then(|s| s.child("FaceIds")?.children().next())
                 .and_then(|f| super::tree::id(f.text()));
-            let found = first.and_then(|f| of_face.get(&f)).and_then(|f| {
-                b.regions()
-                    .filter(|r| r.is_solid())
-                    .chain(b.regions().filter(|r| !r.is_solid()))
-                    .flat_map(scx_brep::Region::shells)
-                    .find(|s| s.faces().any(|(g, _)| g.id() == *f))
-            });
+            let found = first
+                .and_then(|f| of_face.get(&f))
+                .and_then(|f| holds.get(f));
             if let Some(shell) = found {
-                add(Entity::Shell(shell.id()), s);
+                add(Entity::Shell(*shell), s);
             }
         }
         if let Some(r) = b.regions().find(|r| r.is_solid()) {
