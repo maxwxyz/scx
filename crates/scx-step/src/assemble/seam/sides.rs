@@ -1,0 +1,729 @@
+// Written for solidcorex. Apache-2.0.
+//! Which side of its rims a face on a closed surface, a sphere or a ring torus, is on
+//! (scx#417).
+//!
+//! Anywhere else a loop run the wrong way round bounds nothing, so the face's sense is wrong
+//! and is turned. On a sphere or a ring a rim bounds a patch and, run the other way, all the
+//! rest: both are good faces, both close the shell, and one is wrong. The rest has no seam the
+//! surface could be written by in uv, so left as read it comes in as the patch turned over.
+//! What the file says settles it, in this order:
+//!
+//! - **Edges the face runs out and back.** Such an edge lies in the face, whatever way anything
+//!   is turned, so the face is on its side of every rim. Two kinds are written alike. A seam that
+//!   runs to the poles of the surface as the file places it belongs to the surface, and bounds
+//!   the face in uv with the rims; a face so written stands as read. A seam that joins rim to
+//!   rim, or runs on from one into the face and ends there, belongs to the loop: another program
+//!   needed one bound where ISO 10303-42 allows several. It says the side and is then left out
+//!   ([`Note::SeamsLeftOut`]), and the face gets a seam of its surface ([`Assembler::joined_rims`]).
+//! - **Two rims or more, each run round the rest.** The other side of them all would be a patch
+//!   apart from a patch, and no face is in two pieces ([`Assembler::sphere_outside`]).
+//! - **The faces beside a single rim** ([`Assembler::settled_beside`]). A face whose own loops
+//!   are proved the right way round, and which runs the edges it shares against this one as two
+//!   faces of a shell do, says that the rim is written the right way too. Where the two are
+//!   tangent along the edge it says more: a solid runs on smoothly there and does not fold back on
+//!   itself, so the sense of this face is seen as well.
+//!
+//! With nothing said the face stands as read, as it did.
+//!
+//! Which way a rim runs is read from its exact pcurves about an axis no rim meets, so neither the
+//! way the file's axes point nor where it starts a loop changes the answer. A face beside is
+//! read with its edges as far off it as they are proved to lie: a plane written a hair off its rim
+//! says what it would say on it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use scx_brep::{
+    Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, LoopRecord, ShellId, UvSide, VertexId,
+    VertexRecord,
+};
+use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Proofs, Reads, Recorded};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::{Sphere, Surface};
+
+use super::round_slit::{MAX_SLIT_POINTS, SLIT_SHARES};
+use super::{Assembler, Lifted, Result, Seam, Work, poles};
+use crate::assemble::{FaceIn, Reach, reversed};
+use crate::import::{BuildError, Note};
+
+/// The sine of the angle up to which two faces are tangent along an edge: far past what a file
+/// rounds a fillet's tangency to, far short of a crease anyone draws.
+const TANGENT: f64 = 1e-2;
+
+/// A loop's uses.
+type Loop = Vec<(EdgeId, Sense)>;
+
+/// The rims of `loops` and the edges the loops run out and back along: each of those two uses
+/// is cut out and what it joined is joined past it, so a loop that runs along seams between
+/// rims falls into the rims, wherever it starts. `None` where no edge is used so, or one is used
+/// more often or twice the same way.
+fn rims_of(loops: &[Loop]) -> Option<(Vec<Loop>, Vec<EdgeId>)> {
+    let uses: Vec<(EdgeId, Sense)> = loops.iter().flatten().copied().collect();
+    let mut next: Vec<usize> = Vec::with_capacity(uses.len());
+    for l in loops {
+        let first = next.len();
+        next.extend((1..=l.len()).map(|i| first + i % l.len()));
+    }
+    let mut at: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    let mut back: Vec<Option<usize>> = vec![None; uses.len()];
+    let mut seams = Vec::new();
+    for (i, &(e, s)) in uses.iter().enumerate() {
+        let Some(&j) = at.get(&e) else {
+            at.insert(e, i);
+            continue;
+        };
+        let (&(_, other), slot) = (uses.get(j)?, back.get_mut(j)?);
+        if other == s || slot.replace(i).is_some() {
+            return None;
+        }
+        *back.get_mut(i)? = Some(j);
+        seams.push(e);
+    }
+    if seams.is_empty() {
+        return None;
+    }
+    let mut seen = vec![false; uses.len()];
+    let mut rims = Vec::new();
+    for start in 0..uses.len() {
+        if back.get(start)?.is_some() || *seen.get(start)? {
+            continue;
+        }
+        let mut rim = Vec::new();
+        let mut i = start;
+        // Every use is passed at most once: the walk is one cycle of a permutation.
+        while !core::mem::replace(seen.get_mut(i)?, true) {
+            rim.push(*uses.get(i)?);
+            i = *next.get(i)?;
+            while let Some(j) = *back.get(i)? {
+                i = *next.get(j)?;
+            }
+        }
+        rims.push(rim);
+    }
+    Some((rims, seams))
+}
+
+/// How a face is closed once its side is known.
+enum Rest {
+    /// On the sphere seated so, by this seam.
+    Seamed(Surface, Seam),
+    /// On the sphere seated with its axis through a rim's patch: the seam pass closes it there.
+    Seated(Surface),
+    /// By a ring's own two seams through this point of it.
+    Boxed(Point2),
+}
+
+/// Whether `surface` is a ring torus, closed both ways with no pole.
+fn ring(surface: &Surface) -> bool {
+    matches!(surface, Surface::Torus(t) if t.pole().is_none())
+}
+
+/// `loops`, each run the other way.
+fn turned(loops: &[Loop]) -> Vec<Loop> {
+    loops.iter().map(|l| reversed(l)).collect()
+}
+
+impl Assembler<'_> {
+    /// Closes face `fi`, on a sphere or a ring torus, round its rims where its loops run seams
+    /// that are not the surface's own (module docs). Returns whether it was such a face; `false`
+    /// leaves it as read.
+    pub(super) fn joined_rims(&mut self, fi: usize, work: &mut Work<'_>) -> Result<bool> {
+        let Some(f) = self.faces.get(fi) else {
+            return Ok(false);
+        };
+        let surface = f.surface.clone();
+        if !(matches!(surface, Surface::Sphere(_)) || ring(&surface)) || !f.points.is_empty() {
+            return Ok(false);
+        }
+        let Some((rims, seams)) = rims_of(&f.loops) else {
+            return Ok(false);
+        };
+        // Bounded by seams alone it is the whole surface, whichever way they run.
+        if rims.is_empty() {
+            return Ok(false);
+        }
+        let (entity, natural) = (f.entity, f.natural);
+        let gone: BTreeSet<EdgeId> = seams.iter().copied().collect();
+        // As the face's sense says, then as the other sense would have it: a file with a wrong
+        // sense says the side by its seams all the same.
+        for turn in [false, true] {
+            let about = |loops: &[Loop]| {
+                if natural == turn {
+                    turned(loops)
+                } else {
+                    loops.to_vec()
+                }
+            };
+            let nat = about(&rims);
+            let stands = match &surface {
+                Surface::Sphere(_) => self.stands_on_sphere(&surface, &nat, &seams, work)?,
+                _ => {
+                    let whole = self.faces.get(fi).map(|f| about(&f.loops));
+                    self.stands_on_ring(&surface, &nat, &whole.unwrap_or_default(), work)?
+                }
+            };
+            if stands {
+                return Ok(false);
+            }
+            // An edge another face uses too is no seam of this one.
+            if !turn && self.uses_of(&gone, work)?.values().any(|&n| n != 2) {
+                return Ok(false);
+            }
+            let rest = match &surface {
+                Surface::Sphere(s) => self.round_seams(s, &nat, &seams, entity, work)?,
+                _ => self.off_patches(&surface, &nat, &seams, work)?,
+            };
+            let Some(rest) = rest else { continue };
+            if let Some(f) = self.faces.get_mut(fi) {
+                f.loops = rims;
+                f.given.clear();
+                f.natural = natural != turn;
+                if let Rest::Seamed(s, _) | Rest::Seated(s) = &rest {
+                    f.surface = s.clone();
+                }
+            }
+            if turn {
+                self.notes.push(Note::TurnedFace { face: entity });
+            }
+            self.notes.push(Note::SeamsLeftOut {
+                face: entity,
+                edges: gone.len(),
+            });
+            match rest {
+                Rest::Seamed(_, seam) => {
+                    self.add_seam(fi, entity, seam)?;
+                    self.leave_out(&gone, work)?;
+                }
+                Rest::Seated(_) => {
+                    self.leave_out(&gone, work)?;
+                    self.seam_face(fi, work)?;
+                }
+                Rest::Boxed(at) => {
+                    self.leave_out(&gone, work)?;
+                    self.box_ring(fi, entity, &surface, at)?;
+                }
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Whether a face on a sphere with `rims` (about the natural normal) and `seams` is bounded
+    /// in uv as the file places the sphere. The poles say it: `u` is every angle at once at a
+    /// pole, so a face that holds one must have it on its loop, where a collapsed edge spans the
+    /// turn. Each pole must be at an end of a seam and in no rim's patch, or in one rim's patch
+    /// alone (in two, the rims contradict each other). `false` too where a rim runs through a
+    /// pole or does not lift: nothing is known by this frame.
+    fn stands_on_sphere(
+        &self,
+        surface: &Surface,
+        rims: &[Loop],
+        seams: &[EdgeId],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        let ps = poles(surface);
+        // The rims with the lower pole, and with the upper, in their patch.
+        let (mut low, mut high) = (0_usize, 0_usize);
+        for l in rims {
+            if self.through_a_pole(l, surface) {
+                return Ok(false);
+            }
+            let Some(x) = self.lift(l, surface, &ps, work) else {
+                return Ok(false);
+            };
+            // The face lies left of its rim: above one that runs with `u`.
+            let (below, above) = match x.turns {
+                [1, 0] => (true, false),
+                [-1, 0] => (false, true),
+                [0, 0] => match self.region(surface, core::slice::from_ref(l), work)? {
+                    Some(patch) => (patch, patch),
+                    None => return Ok(false),
+                },
+                _ => return Ok(false),
+            };
+            low += usize::from(below);
+            high += usize::from(above);
+        }
+        let reach = self.allowance();
+        let reached = |p: Point3| {
+            seams
+                .iter()
+                .filter_map(|&e| self.edge_in(e))
+                .flat_map(|e| e.ends)
+                .filter_map(|v| self.point_of(v))
+                .any(|q| (q - p).length() <= reach)
+        };
+        Ok(ps
+            .iter()
+            .zip([low, high])
+            .all(|(p, rims)| rims == usize::from(!reached(p.point))))
+    }
+
+    /// Whether a face on a ring torus with the loops `whole` (about the natural normal), its
+    /// rims `rims`, is bounded in uv as written: its loops bound a region, and no two rims
+    /// each a patch of their own. `true` where that does not show, so the face stays as read.
+    fn stands_on_ring(
+        &self,
+        surface: &Surface,
+        rims: &[Loop],
+        whole: &[Loop],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        match self.region(surface, whole, work)? {
+            None => return Ok(true),
+            Some(false) => return Ok(false),
+            Some(true) => {}
+        }
+        let mut patches = 0_usize;
+        for l in rims {
+            let patch = self.region(surface, core::slice::from_ref(l), work)? == Some(true);
+            patches += usize::from(patch);
+        }
+        Ok(patches < 2)
+    }
+
+    /// The face on `sphere` round `rims` (about the natural normal) that `seams` lie in:
+    /// seated with its upper pole on a seam, where every rim must run round the rest or be the
+    /// one rim that bounds the cap about that pole ([`Self::seat_at`], which places its seam
+    /// too). Where no meridian from such a point is clear of all the rims, about an axis through
+    /// one rim's patch. `None` where the seams are not on the left of every rim.
+    fn round_seams(
+        &mut self,
+        sphere: &Sphere,
+        rims: &[Loop],
+        seams: &[EdgeId],
+        entity: u64,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Rest>> {
+        let points = self.points_along(seams);
+        if let Some((seated, seam)) = self.seat_at(sphere, points, rims, entity, work)? {
+            return Ok(Some(Rest::Seamed(seated, seam)));
+        }
+        if rims.len() < 2 {
+            return Ok(None);
+        }
+        for i in 0..rims.len() {
+            if let Some(seated) = self.seated_in(sphere, rims, i, work)? {
+                return Ok(Some(Rest::Seated(seated)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `sphere` seated with its upper pole in the patch of rim `i` of `rims` (about the natural
+    /// normal), where every other rim runs round the rest about that axis; `None` where that is
+    /// not so. The pole is at the middle of the rim's points, and must be on the rim's right.
+    fn seated_in(
+        &self,
+        sphere: &Sphere,
+        rims: &[Loop],
+        i: usize,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Surface>> {
+        let surface = Surface::Sphere(*sphere);
+        let Some(rim) = rims.get(i) else {
+            return Ok(None);
+        };
+        let Some(lifted) = self.lift(rim, &surface, &poles(&surface), work) else {
+            return Ok(None);
+        };
+        let centre = sphere.frame().origin();
+        let mut sum = Vec3::default();
+        let mut n = 0.0;
+        for u in &lifted.uses {
+            let Some(e) = self.edge_in(u.edge) else {
+                return Ok(None);
+            };
+            for &t in &u.ts {
+                sum += e.curve.point(t) - centre;
+                n += 1.0;
+            }
+        }
+        let start = lifted.uses.first().and_then(|u| self.point_of(u.start));
+        let Some(seated) = start
+            .and_then(|p| Frame::new(centre, sum * (1.0 / n), p - centre))
+            .and_then(|f| Sphere::new(f, sphere.radius(), sphere.sense()).ok())
+            .map(Surface::Sphere)
+        else {
+            return Ok(None);
+        };
+        let ps = poles(&seated);
+        for (j, l) in rims.iter().enumerate() {
+            let Some(x) = self.lift(l, &seated, &ps, work) else {
+                return Ok(None);
+            };
+            let settled = if j == i {
+                x.turns == [-1, 0]
+            } else {
+                x.turns == [0, 0]
+                    && !self.through_a_pole(l, &seated)
+                    && self.clockwise(&seated, l, work)?
+            };
+            if !settled {
+                return Ok(None);
+            }
+        }
+        Ok(Some(seated))
+    }
+
+    /// The face on the ring torus `surface` that is all of it but the patches of `rims` (about
+    /// the natural normal), closed by the ring's two seams clear of them ([`Self::ring_clear`]):
+    /// every rim runs clockwise, and `seams` lie off every patch. `None` where that is not so.
+    fn off_patches(
+        &self,
+        surface: &Surface,
+        rims: &[Loop],
+        seams: &[EdgeId],
+        work: &mut Work<'_>,
+    ) -> Result<Option<Rest>> {
+        let Surface::Torus(torus) = surface else {
+            return Ok(None);
+        };
+        let sides = [ShellId::from_raw(0); 2];
+        let mut holes = Vec::with_capacity(rims.len());
+        let mut lifted: Vec<Lifted> = Vec::with_capacity(rims.len());
+        for l in rims {
+            let hole = self
+                .written(surface, core::slice::from_ref(l), work)?
+                .map(|r| FaceRecord::new(surface.clone(), sides, r))
+                .filter(|r| r.is_bounded_region() == Some(false));
+            let (Some(hole), Some(x)) = (hole, self.lift(l, surface, &[], work)) else {
+                return Ok(None);
+            };
+            holes.push(hole);
+            lifted.push(x);
+        }
+        // One rim run round the rest is a patch turned over as well as it is the rest: a point
+        // of a seam off the patch tells them apart.
+        let mut off = rims.len() > 1;
+        for p in self.points_along(seams) {
+            let Some(uv) = self.nearest(surface, p, work) else {
+                continue;
+            };
+            let at: Vec<_> = holes.iter().map(|h| h.contains_uv(uv)).collect();
+            if at.contains(&Some(UvSide::Outside)) {
+                return Ok(None);
+            }
+            off |= at.iter().all(|&s| s == Some(UvSide::Inside));
+        }
+        Ok(off
+            .then(|| self.ring_clear(torus, &lifted))
+            .flatten()
+            .map(Rest::Boxed))
+    }
+
+    /// The records of `loops` on `surface` where an edge lies off it by more than the exact
+    /// writer takes: as the body's records are written once its gaps are recorded, each edge
+    /// within its proved gap and each corner within its edges' ends, but on a draft of these
+    /// loops alone, since the gap pass has not run yet. Read for the way the loops run and for
+    /// nothing else.
+    pub(super) fn projected(
+        &self,
+        surface: &Surface,
+        loops: &[Loop],
+        work: &mut Work<'_>,
+    ) -> Result<Option<Vec<LoopRecord>>> {
+        let zone = self.doc.resolution().zone().mm();
+        let recorded = |upper: f64, claim: Claim| {
+            let bound = Length::from_mm(upper);
+            Accuracy::new(bound).filter(|_| upper > zone).map(|acc| {
+                Arc::new(Recorded {
+                    acc,
+                    basis: Basis::Certified(Cert {
+                        claim,
+                        bound,
+                        method: Method::Interval,
+                        reads: Reads::NONE,
+                    }),
+                })
+            })
+        };
+        let mut draft = Draft::new();
+        let mut corners: BTreeMap<VertexId, (VertexId, f64)> = BTreeMap::new();
+        let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+        for &(e, _) in loops.iter().flatten() {
+            if edges.contains_key(&e) {
+                continue;
+            }
+            let Some(x) = self.edge_in(e) else {
+                return Ok(None);
+            };
+            let (gap, _) = Self::edge_gap(
+                Reach::document(zone),
+                x.entity,
+                (x.id, &x.curve, x.interval),
+                surface,
+                work.budget,
+                work.stop,
+            )?;
+            let mut ends = x.ends;
+            let at = [
+                (EdgeEnd::Start, x.interval.min()),
+                (EdgeEnd::End, x.interval.max()),
+            ];
+            for (v, (end, t)) in ends.iter_mut().zip(at) {
+                let Some(p) = self.point_of(*v) else {
+                    return Ok(None);
+                };
+                let off = (x.curve.point(t) - p).length();
+                let (id, worst) = match corners.get(v) {
+                    Some(&c) => c,
+                    None => (draft.add_vertex(VertexRecord::new(p))?, 0.0),
+                };
+                if off > worst
+                    && let Some(vx) = draft.vertex_mut(id)
+                {
+                    vx.accuracy = recorded(off, Claim::EndsAtVertex(end));
+                }
+                corners.insert(*v, (id, off.max(worst)));
+                *v = id;
+            }
+            let mut edge = EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: x.curve.clone(),
+                    interval: x.interval,
+                },
+                ends,
+            );
+            edge.accuracy = gap.and_then(|g| recorded(g, Claim::CurveOnSurfaces));
+            edges.insert(e, draft.add_edge(edge)?);
+        }
+        let about: Vec<Loop> = loops
+            .iter()
+            .map(|l| {
+                l.iter()
+                    .filter_map(|(e, s)| edges.get(e).map(|&e| (e, *s)))
+                    .collect()
+            })
+            .collect();
+        let written = draft.fitted_loops(
+            surface,
+            &about,
+            &[],
+            self.doc,
+            Proofs::Prove,
+            work.budget,
+            work.stop,
+        );
+        Ok(written.ok().map(|(records, _)| records))
+    }
+
+    /// A few points along each of `seams`, its middle first.
+    pub(super) fn points_along(&self, seams: &[EdgeId]) -> Vec<Point3> {
+        seams
+            .iter()
+            .filter_map(|&e| self.edge_in(e))
+            .flat_map(|e| {
+                let (lo, hi) = (e.interval.min(), e.interval.max());
+                SLIT_SHARES.map(|s| e.curve.point(lo + (hi - lo) * s))
+            })
+            .take(MAX_SLIT_POINTS)
+            .collect()
+    }
+
+    /// The point of `surface` nearest `p`, in uv.
+    fn nearest(&self, surface: &Surface, p: Point3, work: &mut Work<'_>) -> Option<Point2> {
+        surface
+            .invert(p, None, None, work.budget, work.stop)
+            .ok()
+            .map(|i| i.into_foot().at)
+    }
+
+    /// Closes face `fi`, on a sphere, its loops `nat` (about the natural normal) winding round
+    /// neither pole, where it is the outside of them all (the pin's `complete_sphere_outside`,
+    /// #15046, #25090, for one loop). Returns whether it was; `false` leaves it as read.
+    ///
+    /// A loop that winds round neither the axis nor a pole encloses a patch, and run clockwise
+    /// about the sphere's outward normal it bounds all the rest of the sphere: a ball written as
+    /// two faces sharing one loop, a cap and the rest round it, has the rest so, and read as the
+    /// cap turned over it comes in with both faces on the cap. One loop is taken so only where
+    /// the faces beside it settle its way round ([`Self::settled_beside`]). Two or more, each
+    /// run so, settle it themselves (module docs).
+    ///
+    /// Two or more loops off the poles are left where they are, a meridian clear of them the
+    /// face's seam. Otherwise the sphere is turned about its centre (the same surface): the axis
+    /// towards one loop's mean point, so the upper pole is inside its patch, and the x axis
+    /// through its first vertex ([`Self::seated_in`]). The loop then runs once round the new
+    /// axis the way `u` falls: the face holds the lower pole and the seam pass gives it its seam
+    /// there.
+    pub(super) fn sphere_outside(
+        &mut self,
+        fi: usize,
+        entity: u64,
+        surface: &Surface,
+        nat: &[Loop],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        let Surface::Sphere(sphere) = surface else {
+            return Ok(false);
+        };
+        let several = nat.len() > 1;
+        if several {
+            let mut off = true;
+            for l in nat {
+                let through = self.through_a_pole(l, surface);
+                if !through && !self.clockwise(surface, l, work)? {
+                    return Ok(false);
+                }
+                off &= !through;
+            }
+            if off
+                && let Some(u) = self.clear_meridian(surface, nat, &[])
+                && let Some(seam) = self.whole_sphere(surface, &mut Vec::new(), u)?
+            {
+                self.add_seam(fi, entity, seam)?;
+                return Ok(true);
+            }
+        }
+        for i in 0..nat.len() {
+            let Some(seated) = self.seated_in(sphere, nat, i, work)? else {
+                continue;
+            };
+            if !several {
+                let centre = sphere.frame().origin();
+                let (radius, reach) = (sphere.radius().mm(), self.allowance());
+                let same = |g: &Surface| {
+                    matches!(g, Surface::Sphere(o)
+                        if (o.frame().origin() - centre).length() <= reach
+                            && (o.radius().mm() - radius).abs() <= reach)
+                };
+                if !self.settled_beside(fi, same, work)? {
+                    work.open.push(fi);
+                    return Ok(false);
+                }
+            }
+            if let Some(f) = self.faces.get_mut(fi) {
+                f.surface = seated;
+                f.given.clear();
+            }
+            self.seam_face(fi, work)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// The faces beside face `fi` settle its loops' way round (the pin's `patch_beside`, which
+    /// asks planes alone): one lies on a surface `same` takes for face `fi`'s and faces the same
+    /// way; or one is proved the right way round itself ([`Self::way`]) and runs every edge it
+    /// shares with face `fi` against it, as two faces of a closed shell run an edge they share,
+    /// and none that is tangent to face `fi` there faces the other way ([`Self::beside`]).
+    pub(super) fn settled_beside(
+        &self,
+        fi: usize,
+        same: impl Fn(&Surface) -> bool,
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        let Some(f) = self.faces.get(fi) else {
+            return Ok(false);
+        };
+        let mine: BTreeMap<EdgeId, Sense> = f.loops.iter().flatten().copied().collect();
+        let mut near = Vec::new();
+        for (gi, g) in self.faces.iter().enumerate() {
+            if gi == fi || !g.loops.iter().flatten().any(|(e, _)| mine.contains_key(e)) {
+                continue;
+            }
+            if g.natural == f.natural && same(&g.surface) {
+                return Ok(true);
+            }
+            near.push(g);
+        }
+        let mut settled = false;
+        for g in near {
+            match self.beside(f, g, &mine, work)? {
+                Some(false) => return Ok(false),
+                said => settled |= said.is_some(),
+            }
+        }
+        Ok(settled)
+    }
+
+    /// What face `g` says of face `f`, whose uses are `mine`: `Some(true)` that `f` is the right
+    /// way round as read, `Some(false)` that its sense is wrong, `None` nothing. It speaks where
+    /// its own loops are proved the right way round and run against `f`'s on every edge they
+    /// share. Where the two surfaces are tangent along such an edge a solid runs on from one to
+    /// the other, so their normals agree there; opposed, one of them would fold back along the
+    /// other. Where they meet at an angle that shows nothing, and `f`'s sense is taken as `g`'s
+    /// is, except from another closed surface, whose side is no better known.
+    fn beside(
+        &self,
+        f: &FaceIn,
+        g: &FaceIn,
+        mine: &BTreeMap<EdgeId, Sense>,
+        work: &mut Work<'_>,
+    ) -> Result<Option<bool>> {
+        let shared: Vec<(EdgeId, Sense)> = g
+            .loops
+            .iter()
+            .flatten()
+            .filter(|(e, _)| mine.contains_key(e))
+            .copied()
+            .collect();
+        let against = shared.iter().all(|(e, s)| mine.get(e) != Some(s));
+        if !against || self.way(g, work)? != Some(true) {
+            return Ok(None);
+        }
+        let mut tangent = false;
+        for &(e, _) in &shared {
+            let Some(p) = self.edge_in(e).map(|x| x.curve.point(x.interval.mid())) else {
+                continue;
+            };
+            let (Some(a), Some(b)) = (self.outward(f, p, work), self.outward(g, p, work)) else {
+                continue;
+            };
+            if a.cross(b).length() > TANGENT {
+                continue;
+            }
+            if a.dot(b) < 0.0 {
+                return Ok(Some(false));
+            }
+            tangent = true;
+        }
+        let open = !matches!(g.surface, Surface::Sphere(_) | Surface::Torus(_));
+        Ok((tangent || open).then_some(true))
+    }
+
+    /// The normal of face `f` at the point of its surface nearest `p`.
+    fn outward(&self, f: &FaceIn, p: Point3, work: &mut Work<'_>) -> Option<Vec3> {
+        let at = self.nearest(&f.surface, p, work)?;
+        let n = f.surface.normal(at, [Approach::Above; 2])?.as_vec();
+        Some(if f.natural { n } else { -n })
+    }
+
+    /// Whether face `g`, on an analytic surface, has its loops the right way round: about its
+    /// surface's natural normal they bound a region ([`FaceRecord::is_bounded_region`], the
+    /// certified signed area), or all the surface but one. Its edges are taken on the surface
+    /// first, then as far off it as they are proved to lie: a plane written a hair off its rim
+    /// has a loop as good as one on it. `None` for loops the writer cannot place (a wall whose
+    /// rims have no seam yet), or whose sign does not show.
+    fn way(&self, g: &FaceIn, work: &mut Work<'_>) -> Result<Option<bool>> {
+        if !matches!(
+            g.surface,
+            Surface::Plane(_)
+                | Surface::Cylinder(_)
+                | Surface::Cone(_)
+                | Surface::Sphere(_)
+                | Surface::Torus(_)
+        ) {
+            return Ok(None);
+        }
+        let about = if g.natural {
+            g.loops.clone()
+        } else {
+            turned(&g.loops)
+        };
+        if let Ok(records) = self.draft.exact_loops(&g.surface, &about, self.doc) {
+            let sides = [ShellId::from_raw(0); 2];
+            return Ok(FaceRecord::new(g.surface.clone(), sides, records).is_bounded_region());
+        }
+        match self.region(&g.surface, &about, work) {
+            // A gap too wide to prove leaves this face with nothing to say: the gap pass names
+            // it, with its edge.
+            Err(BuildError::Gap { .. } | BuildError::Undecided { .. }) => Ok(None),
+            region => region,
+        }
+    }
+}

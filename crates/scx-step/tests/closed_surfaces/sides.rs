@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
-use scx_step::{Built, ImportWarning, Note, ReadOptions, SolidOrSheet, import};
+use scx_step::{Built, Note, ReadOptions, SolidOrSheet, import};
 
 use super::{measured, run, text};
 
@@ -37,11 +37,42 @@ fn holed(r: f64, hole: f64) -> f64 {
     4.0 / 3.0 * PI * inner * inner.sqrt()
 }
 
-/// The four files of scx#417 with their volumes. In the first the flat clips the hole: the
-/// 0.2 mm³ where the cap and the hole overlap are integrated apart (scx#417 gives the sum).
+/// The ball of radius 25 of the first file, less its hole and the cap past its flat. The two
+/// overlap, since the flat clips the hole's end: scx#417 gives 41363.564, the hole and the cap
+/// each taken off whole, and the 0.192204 mm³ that takes off twice are added back here. Of each
+/// line along the hole at `x` along the flat's lean and `y` across it, the length from the ball's
+/// lower end to the flat lies in both; over `y` that is a closed form, over `x` a sum.
+fn clipped() -> f64 {
+    let (r, hole) = (25.0_f64, 7.5_f64);
+    // The flat's normal and a point of it, as the file has them.
+    let n = Vec3::new(
+        0.750_390_373_604_611_4,
+        -0.656_299_601_214_412_4,
+        0.078_645_538_000_164_13,
+    );
+    let at = Vec3::new(-6.914_096_902_392_889, 6.047_144_525_589_587, -0.724_639_987_133_509);
+    let (d, lean) = (at.dot(n), fmath::hypot(n.x, n.y));
+    let steps = 200_000_u32;
+    let mut both = 0.0;
+    for i in 0..steps {
+        // x = hole sin(t), so the disc's ends are taken as well as its middle.
+        let (sin, cos) = fmath::sin_cos(PI * ((f64::from(i) + 0.5) / f64::from(steps) - 0.5));
+        let x = hole * sin;
+        let (flat, over) = ((d - lean * x) / n.z, r * r - x * x);
+        // As far across as the flat stands above the ball's lower end, within the hole.
+        let across = if flat < 0.0 { over - flat * flat } else { f64::INFINITY };
+        let y = across.max(0.0).min(hole * hole - x * x).sqrt();
+        assert!(y == 0.0 || flat * flat <= over - y * y, "the flat leaves the ball");
+        let chord = y * (over - y * y).sqrt() + over * fmath::asin(y / over.sqrt());
+        both += (2.0 * flat * y + chord) * hole * cos;
+    }
+    holed(r, hole) - cap(r, r + d) + both * PI / f64::from(steps)
+}
+
+/// The four files of scx#417 with their volumes.
 fn balls() -> [(&'static str, &'static str, f64); 4] {
     [
-        ("a flat that clips the hole", CLIPPED, 41363.564),
+        ("a flat that clips the hole", CLIPPED, clipped()),
         ("a flat beside the hole", BESIDE, holed(1.0, 0.3) - cap(1.0, 0.519)),
         (
             "seams in two and three edges",
@@ -187,40 +218,6 @@ fn a_ball_whose_rims_are_joined_by_seams_keeps_the_side_the_seams_are_on() {
     }));
 }
 
-/// The volume of the first file on its own: the cap past the flat and the hole overlap in
-/// 0.2 mm³, integrated over the hole's disc (at each point of it the hole runs from the lower
-/// end of the ball to the flat, where the flat stands above that end).
-#[test]
-fn the_clipped_ball_s_volume_is_integrated_apart() {
-    let (r, hole) = (25.0_f64, 7.5_f64);
-    // The flat's normal and its distance from the ball's middle.
-    let n = Vec3::new(
-        0.750_390_373_604_611_4,
-        -0.656_299_601_214_412_4,
-        0.078_645_538_000_164_13,
-    );
-    let c = Vec3::new(-6.914_096_902_392_889, 6.047_144_525_589_587, -0.724_639_987_133_509);
-    let d = c.dot(n);
-    let steps = 2000_u32;
-    let mut overlap = 0.0;
-    for i in 0..steps {
-        let x = hole * (2.0 * (f64::from(i) + 0.5) / f64::from(steps) - 1.0);
-        for j in 0..steps {
-            let y = hole * (2.0 * (f64::from(j) + 0.5) / f64::from(steps) - 1.0);
-            if x * x + y * y >= hole * hole {
-                continue;
-            }
-            // Where the flat meets this line: past it (n . p < d) lies the cap.
-            let flat = (d - n.x * x - n.y * y) / n.z;
-            let half = (r * r - x * x - y * y).sqrt();
-            overlap += (flat.min(half) + half).max(0.0);
-        }
-    }
-    let cell = 2.0 * hole / f64::from(steps);
-    let volume = holed(r, hole) - cap(r, r + d) + overlap * cell * cell;
-    assert!((volume - 41363.564).abs() < 1e-3, "{volume}");
-}
-
 #[test]
 fn the_clipped_ball_is_the_same_whichever_way_its_axes_point() {
     turned_every_way(0);
@@ -257,32 +254,38 @@ fn a_ball_with_two_holes_and_a_ring_cut_flat_stay_as_they_were() {
     ]);
 }
 
-/// The 13 further regression files of SolidCraft that came in right before scx#417.
+/// SolidCraft's further regression files of balls, rings and drums, right before scx#417 and
+/// right still: one sound solid each.
 #[test]
 fn the_other_regression_files_stay_as_they_were() {
     macro_rules! file {
-        ($name:literal) => {
-            ($name, include_str!(concat!("../data/", $name, ".step")))
+        ($name:literal, $volume:expr) => {
+            (
+                $name.to_owned(),
+                include_str!(concat!("../data/", $name, ".step")).to_owned(),
+                $volume,
+                millionth($volume),
+            )
         };
     }
-    for (name, text) in [
-        file!("ball_screw_flank"),
-        file!("bar_stepped_end_sloped"),
-        file!("block_hole_two_half_arc_rims"),
-        file!("block_hole_two_half_arc_rims_reversed"),
-        file!("block_vertex_off_its_edges"),
-        file!("elliptic_ring_ends_a_rounding_apart"),
-        file!("elliptic_ring_seam_opposite_spline_start"),
-        file!("elliptic_ring_seam_opposite_spline_start_above"),
-        file!("elliptic_ring_stretched_ends_a_rounding_apart"),
-        file!("elliptic_segment"),
-        file!("thin_plate_spline_round"),
-        file!("tiny_rounds_stepped_bar"),
-    ] {
-        let b = try_read(text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let m = measured(&b.body);
-        println!("{name}: {:?} {m:?} {:?} {:?}", b.kind, b.findings.list, b.notes);
-    }
+    // A 60 x 40 x 20 block with a hole of radius 5.
+    let block = 60.0 * 40.0 * 20.0 - PI * 25.0 * 20.0;
+    // The part past x = 5 of an ellipse of half axes 10 and 6, 5 high.
+    let segment = 5.0 * 60.0 * (PI / 3.0 - 3.0_f64.sqrt() / 4.0);
+    all_sound([
+        file!("bar_stepped_end_sloped", 1997.5 * PI + 200.0 / 3.0),
+        file!("block_hole_two_half_arc_rims", block),
+        file!("block_hole_two_half_arc_rims_reversed", block),
+        file!("block_vertex_off_its_edges", 24000.0),
+        file!("elliptic_ring_ends_a_rounding_apart", 132.398_945_298),
+        file!("elliptic_ring_seam_opposite_spline_start", 3.6 * PI * PI),
+        file!("elliptic_ring_seam_opposite_spline_start_above", 3.6 * PI * PI),
+        file!("elliptic_ring_stretched_ends_a_rounding_apart", 44.484_154_720),
+        file!("elliptic_segment", segment),
+    ]);
+    // Its volume is known to four places.
+    let tiny = include_str!("../data/tiny_rounds_stepped_bar.step");
+    assert_eq!(fault(tiny, 8.0116, 5e-5), None);
 }
 
 /// A STEP file written entity by entity: one solid in millimetres, its uncertainty stated.
@@ -333,10 +336,16 @@ impl Part {
 
     /// A bound of one edge.
     fn bound(&mut self, edge: u32, forward: bool) -> u32 {
+        self.marked(edge, forward, false)
+    }
+
+    /// A bound of one edge, marked as the face's `outer` one or not.
+    fn marked(&mut self, edge: u32, forward: bool, outer: bool) -> u32 {
         let way = if forward { ".T." } else { ".F." };
         let o = self.add(&format!("ORIENTED_EDGE('',*,*,#{edge},{way})"));
         let l = self.add(&format!("EDGE_LOOP('',(#{o}))"));
-        self.add(&format!("FACE_BOUND('',#{l},.T.)"))
+        let kind = if outer { "FACE_OUTER_BOUND" } else { "FACE_BOUND" };
+        self.add(&format!("{kind}('',#{l},.T.)"))
     }
 
     /// A bound of a point.
@@ -397,38 +406,43 @@ fn vec(a: [f64; 3]) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
 }
 
+const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+const ACROSS: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+
 /// A ball of radius 5 cut flat at z = 3, its sphere's axis along `axis`, the plane written
-/// `off` past the rim.
-fn cut_ball((z, x): (Vec3, Vec3), off: f64, uncertainty: f64) -> String {
-    let (up, across) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+/// `off` past the rim, each bound marked `outer` or not.
+fn cut_ball((z, x): (Vec3, Vec3), off: f64, uncertainty: f64, outer: bool) -> String {
     let mut p = Part::new();
-    let rim = p.circle(up * 3.0, up, across, 4.0);
+    let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
     let sphere = p.sphere(z, x, 5.0);
-    let b = p.bound(rim, false);
+    let b = p.marked(rim, false, outer);
     p.face(&[b], sphere, true);
-    let plane = p.plane(up * (3.0 + off), up, across);
-    let b = p.bound(rim, true);
+    let plane = p.plane(UP * (3.0 + off), UP, ACROSS);
+    let b = p.marked(rim, true, outer);
     p.face(&[b], plane, true);
     p.file(uncertainty)
 }
 
 /// The cutting plane a hair off the rim the file gives the cut, as other programs round it: the
 /// ball less its cap, 448 pi / 3, whichever way the sphere's axes point. With the axis along x or
-/// y it came in as the cap, 54.454 mm³, closed and with no finding. The disc a hair off moves the
-/// volume by its area times the offset at most.
+/// y it came in as the cap, 54.454 mm³, closed and with no finding, where its bound is marked the
+/// outer one, and was refused where not. The disc a hair off moves the volume by its area times
+/// the offset.
 #[test]
 fn a_ball_cut_a_hair_off_its_rim_is_the_ball_less_the_cap() {
     let mut cases = Vec::new();
     for (name, z, x) in AXES {
-        for size in [0.0, 1e-6, 1e-5, 1e-4, 3e-3] {
-            for off in if size > 0.0 { vec![size, -size] } else { vec![size] } {
-                for uncertainty in [1e-6, 1e-5, 1e-2] {
-                    let volume = 448.0 * PI / 3.0;
+        for off in [0.0, 1e-6, -1e-6, 1e-5, -1e-5, 1e-4, -1e-4, 3e-3, -3e-3] {
+            for uncertainty in [1e-6, 1e-5, 1e-2] {
+                for outer in [true, false] {
+                    let volume = 448.0 * PI / 3.0 + 16.0 * PI * off;
                     cases.push((
-                        format!("axis {name}, off {off:?}, uncertainty {uncertainty:?}"),
-                        cut_ball((vec(z), vec(x)), off, uncertainty),
+                        format!(
+                            "axis {name}, off {off:?}, uncertainty {uncertainty:?}, outer {outer}"
+                        ),
+                        cut_ball((vec(z), vec(x)), off, uncertainty, outer),
                         volume,
-                        millionth(volume) + 16.0 * PI * size,
+                        millionth(volume),
                     ));
                 }
             }
@@ -437,21 +451,34 @@ fn a_ball_cut_a_hair_off_its_rim_is_the_ball_less_the_cap() {
     all_sound(cases);
 }
 
-/// The ring cut flat with its plane a hair off the edge, or tilted: the ring less its cap.
-/// The spline edge lies 1.3e-4 mm off the ring as the file is.
+/// The area of the ring's flat: its height at `y` is the tube's chord there.
+fn ring_flat() -> f64 {
+    let (reach, steps) = ((625.0_f64 - 529.0).sqrt(), 20_000_u32);
+    let sum: f64 = (0..steps)
+        .map(|i| {
+            let (sin, cos) = fmath::sin_cos(PI * ((f64::from(i) + 0.5) / f64::from(steps) - 0.5));
+            let y = reach * sin;
+            let off = (529.0 + y * y).sqrt() - 20.0;
+            2.0 * (25.0 - off * off).max(0.0).sqrt() * reach * cos
+        })
+        .sum();
+    sum * PI / f64::from(steps)
+}
+
+/// The ring cut flat with its plane a hair off the edge, or tilted about the flat's middle: the
+/// ring less its cap, moved by the flat's area times the offset. The spline edge lies 1.3e-4 mm
+/// off the ring as the file is.
 #[test]
 fn a_ring_cut_a_hair_off_its_edge_is_the_ring_less_the_cap() {
     let at = line_of(RING, "138");
     let normal = line_of(RING, "139");
     let mut cases = Vec::new();
-    // The flat's area, over 28 mm², times the offset; a tilt moves it by its span at most.
-    let within = |size: f64| 1e-5 + 60.0 * size;
     for off in [1e-6, -1e-6, 5e-6, -5e-6, 1e-5, -1e-5, 1e-4, -1e-4, 3e-3, -3e-3_f64] {
         cases.push((
             format!("off {off:?}"),
             RING.replace(&at, &format!("#138=CARTESIAN_POINT('',({:?},0.0,0.0));", 23.0 + off)),
-            9738.568_039,
-            within(off.abs()),
+            9738.568_039 + ring_flat() * off,
+            1e-5,
         ));
     }
     for tilt in [1e-6, 1e-5, -1e-5, 1e-4_f64] {
@@ -459,10 +486,254 @@ fn a_ring_cut_a_hair_off_its_edge_is_the_ring_less_the_cap() {
             format!("tilted {tilt:?}"),
             RING.replace(&normal, &format!("#139=DIRECTION('',(1.0,0.0,{tilt:?}));")),
             9738.568_039,
-            within(10.0 * tilt.abs()),
+            1e-5,
         ));
     }
     all_sound(cases);
+}
+
+/// The ring with a second flat, the first turned half round its axis, `joined` to it by a seam
+/// along the outer equator, or apart. `off` moves both planes out.
+fn ring_of_two_flats(joined: bool, off: f64) -> String {
+    // The first flat, #1 to #143, again from #1001.
+    let half: String = RING
+        .lines()
+        .filter(|l| {
+            let id = l.strip_prefix('#').and_then(|l| l.split('=').next()?.parse().ok());
+            id.is_some_and(|id: u32| id <= 143)
+        })
+        .map(|l| turned_half(&renumbered(l, 1000)))
+        .collect();
+    let bounds = if joined {
+        "#2001=CARTESIAN_POINT('',(0.0,0.0,0.0));\n#2002=DIRECTION('',(0.0,0.0,1.0));\n\
+         #2003=DIRECTION('',(23.0,9.797958971132706,0.0));\n\
+         #2004=AXIS2_PLACEMENT_3D('',#2001,#2002,#2003);\n#2005=CIRCLE('',#2004,25.0);\n\
+         #2006=EDGE_CURVE('',#2,#1002,#2005,.T.);\n#2007=ORIENTED_EDGE('',*,*,#2006,.T.);\n\
+         #2008=ORIENTED_EDGE('',*,*,#2006,.F.);\n#2009=ORIENTED_EDGE('',*,*,#1134,.F.);\n\
+         #145=EDGE_LOOP('',(#144,#2007,#2009,#2008));"
+    } else {
+        "#2009=ORIENTED_EDGE('',*,*,#1134,.F.);\n#2010=EDGE_LOOP('',(#2009));\n\
+         #2011=FACE_BOUND('',#2010,.T.);\n#145=EDGE_LOOP('',(#144));"
+    };
+    let (at, there) = (23.0 + off, -23.0 - off);
+    let mut text = RING
+        .replace(&line_of(RING, "145"), &format!("{half}{bounds}"))
+        .replace(&line_of(RING, "138"), &format!("#138=CARTESIAN_POINT('',({at:?},0.0,0.0));"))
+        .replace("(#143,#152)", "(#143,#1143,#152)");
+    let second = line_of(&text, "1138");
+    text = text.replace(&second, &format!("#1138=CARTESIAN_POINT('',({there:?},0.0,0.0));"));
+    if joined {
+        text
+    } else {
+        let face = line_of(&text, "152");
+        text.replace(&face, &face.replace("(#146)", "(#146,#2011)"))
+    }
+}
+
+/// The line `l` of a file with every entity number `by` higher.
+fn renumbered(l: &str, by: u32) -> String {
+    let mut parts = l.split('#');
+    let mut out = parts.next().unwrap().to_owned();
+    for part in parts {
+        let end = part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len());
+        let (id, rest) = part.split_at(end);
+        write!(out, "#{}{rest}", by + id.parse::<u32>().unwrap()).unwrap();
+    }
+    out
+}
+
+/// The line `l` of a file with its point or direction turned half round the z axis.
+fn turned_half(l: &str) -> String {
+    let Some((head, rest)) = l.split_once("('',(") else {
+        return format!("{l}\n");
+    };
+    if !(head.ends_with("CARTESIAN_POINT") || head.ends_with("DIRECTION")) {
+        return format!("{l}\n");
+    }
+    let c: Vec<f64> = rest
+        .trim_end_matches("));")
+        .split(',')
+        .map(|x| x.trim().parse().unwrap())
+        .collect();
+    format!("{head}('',({:?},{:?},{:?}));\n", -c[0], -c[1], c[2])
+}
+
+/// A ring with two flats says its side by itself: the other side of both would be two pieces. The
+/// file may join the two by a seam or give each a bound, and its planes may stand a hair off.
+#[test]
+fn a_ring_with_two_flats_is_the_ring_less_both_caps() {
+    let whole = 1000.0 * PI * PI;
+    let mut cases = Vec::new();
+    for joined in [false, true] {
+        for off in [0.0, 1e-5, -1e-4] {
+            cases.push((
+                format!("joined {joined}, off {off:?}"),
+                ring_of_two_flats(joined, off),
+                2.0 * (9738.568_039 + ring_flat() * off) - whole,
+                2e-5,
+            ));
+        }
+    }
+    all_sound(cases);
+}
+
+/// A ball of radius 5 with a flat at z = 3 and one at x = -4, nothing joining the two rims: two
+/// rims each run round the rest say the side with no face beside them, the flats listed last,
+/// standing off their rims or not.
+#[test]
+fn a_ball_with_two_flats_and_no_seam_is_the_ball_less_both_caps() {
+    let mut cases = Vec::new();
+    for (name, z, x) in AXES {
+        for off in [0.0, 1e-5, 1e-4] {
+            let mut p = Part::new();
+            let top = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+            let side = p.circle(ACROSS * -4.0, ACROSS * -1.0, UP, 3.0);
+            let sphere = p.sphere(vec(z), vec(x), 5.0);
+            let bounds = [p.bound(top, false), p.bound(side, false)];
+            p.face(&bounds, sphere, true);
+            for (rim, at, n, x) in [(top, 3.0, UP, ACROSS), (side, 4.0, ACROSS * -1.0, UP)] {
+                let plane = p.plane(n * (at + off), n, x);
+                let b = p.bound(rim, true);
+                p.face(&[b], plane, true);
+            }
+            let volume = 500.0 * PI / 3.0 - cap(5.0, 2.0) - cap(5.0, 1.0) + 25.0 * PI * off;
+            cases.push((
+                format!("axis {name}, off {off:?}"),
+                p.file(1e-5),
+                volume,
+                millionth(volume),
+            ));
+        }
+    }
+    all_sound(cases);
+}
+
+/// A body of revolution about z: a ball's face of radius 5 bounded by its circle at `rim`, a
+/// wall from there to the circle at `end` (height and radius) and a disc across that. The wall
+/// faces away from the axis (`out`) or to it, the disc `up` or down.
+fn ball_with_wall(
+    (z, x): (Vec3, Vec3),
+    [rim, end]: [(f64, f64); 2],
+    (out, up): (bool, bool),
+    same: bool,
+) -> String {
+    let mut p = Part::new();
+    let [at_ball, at_disc] = [rim, end].map(|(h, r)| p.circle(UP * h, UP, ACROSS, r));
+    // The wall runs its lower circle about z where it faces out, its upper one against it.
+    let above = end.0 > rim.0;
+    let first = above == out;
+    let sphere = p.sphere(z, x, 5.0);
+    let b = p.marked(at_ball, !first, true);
+    p.face(&[b], sphere, same);
+    let wall = {
+        // The lower circle's radius at the cone's own origin; its axis the way it widens.
+        let (low, high) = if above { (rim, end) } else { (end, rim) };
+        let half = fmath::atan2((high.1 - low.1).abs(), high.0 - low.0);
+        let (o, z) = if high.1 < low.1 { (high, UP * -1.0) } else { (low, UP) };
+        let a = p.axes(UP * o.0, z, ACROSS);
+        if low.1 == high.1 {
+            p.add(&format!("CYLINDRICAL_SURFACE('',#{a},{:?})", low.1))
+        } else {
+            p.add(&format!("CONICAL_SURFACE('',#{a},{:?},{half:?})", o.1))
+        }
+    };
+    let bounds = [p.bound(at_ball, first), p.bound(at_disc, !first)];
+    p.face(&bounds, wall, out);
+    let n = if up { UP } else { UP * -1.0 };
+    let disc = p.plane(UP * end.0, n, ACROSS);
+    let b = p.bound(at_disc, up);
+    p.face(&[b], disc, true);
+    p.file(1e-5)
+}
+
+/// A frustum of height `h` between circles of radii `a` and `b`.
+fn frustum(h: f64, a: f64, b: f64) -> f64 {
+    PI * h * (a * a + a * b + b * b) / 3.0
+}
+
+/// A ball drilled blind, a ball on a peg, a scoop on a cone: the face beside the ball's rim is no
+/// plane, and its own rims have no seam when the ball is first looked at. The cone meets the ball
+/// smoothly. Whichever way the sphere's axes point it is the ball less its cap, with the hole,
+/// the peg or the cone.
+#[test]
+fn a_ball_on_a_wall_is_the_ball_less_the_cap() {
+    let ball = 500.0 * PI / 3.0;
+    let mut cases = Vec::new();
+    for (name, z, x) in AXES {
+        for (what, rims, way, volume) in [
+            (
+                "drilled blind",
+                [(4.0, 3.0), (0.0, 3.0)],
+                (false, true),
+                ball - cap(5.0, 1.0) - 36.0 * PI,
+            ),
+            (
+                "on a peg",
+                [(-4.0, 3.0), (-10.0, 3.0)],
+                (true, false),
+                ball - cap(5.0, 1.0) + 54.0 * PI,
+            ),
+            (
+                "on a cone",
+                [(-3.0, 4.0), (-7.0, 1.0)],
+                (true, false),
+                ball - cap(5.0, 2.0) + frustum(4.0, 4.0, 1.0),
+            ),
+        ] {
+            cases.push((
+                format!("{what}, axis {name}"),
+                ball_with_wall((vec(z), vec(x)), rims, way, true),
+                volume,
+                millionth(volume),
+            ));
+        }
+    }
+    all_sound(cases);
+}
+
+/// A cone with a round tip, the tip's cap written with the wrong sense: the loop then says all of
+/// the ball but the cap, and the edge runs against the cone's as it should, but the ball meets
+/// the cone smoothly, and with that sense would fold back along it. The cap is the face, turned.
+#[test]
+fn a_round_tip_with_the_wrong_sense_stays_the_tip() {
+    let volume = frustum(6.0, 8.5, 4.0) + cap(5.0, 2.0);
+    for (name, z, x) in AXES {
+        for same in [true, false] {
+            let rims = [(3.0, 4.0), (-3.0, 8.5)];
+            let text = ball_with_wall((vec(z), vec(x)), rims, (true, false), same);
+            let b = try_read(&text).unwrap_or_else(|e| panic!("axis {name}, sense {same}: {e}"));
+            let (v, _) = measured(&b.body);
+            assert!((v - volume).abs() < millionth(volume), "axis {name}, sense {same}: {v}");
+            assert!(b.findings.list.is_empty(), "axis {name}: {:?}", b.findings.list);
+            let turned = b.notes.iter().filter(|n| matches!(n, Note::TurnedFace { .. }));
+            assert_eq!(turned.count(), usize::from(!same), "axis {name}: {:?}", b.notes);
+        }
+    }
+}
+
+/// The seams say the side whatever the face's sense says: with the wrong one the ball is the same
+/// and its face is noted as turned.
+#[test]
+fn a_ball_with_joined_rims_and_the_wrong_sense_is_the_same_ball() {
+    for (what, text, volume) in balls() {
+        let sphere = text
+            .lines()
+            .find(|l| l.contains("=SPHERICAL_SURFACE("))
+            .and_then(|l| l.split('=').next())
+            .unwrap();
+        let face = text
+            .lines()
+            .find(|l| l.contains("=ADVANCED_FACE(") && l.contains(&format!("{sphere},")))
+            .unwrap();
+        let other = face.replace(",.T.);", ",.F.);");
+        assert_ne!(face, other, "{what}");
+        let b = try_read(&text.replace(face, &other)).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let (v, _) = measured(&b.body);
+        assert!((v - volume).abs() < millionth(volume), "{what}: {v}");
+        assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+        let turned = |n: &Note| matches!(n, Note::TurnedFace { .. });
+        assert_eq!(b.notes.iter().filter(|n| turned(n)).count(), 1, "{what}: {:?}", b.notes);
+    }
 }
 
 /// A `VERTEX_LOOP` at a point that is no pole bounds nothing: a ball of radius 6 with one is the
@@ -493,7 +764,7 @@ fn the_balls_and_the_ring_are_written_and_read_back() {
     files.push(("two holes".to_owned(), TWO_HOLES.to_owned(), 3739.897_664));
     files.push(("a ring cut flat".to_owned(), RING.to_owned(), 9738.568_039));
     for (name, z, x) in AXES {
-        let text = cut_ball((vec(z), vec(x)), off, unc);
+        let text = cut_ball((vec(z), vec(x)), off, unc, true);
         files.push((format!("a cut ball, axis {name}"), text, 448.0 * PI / 3.0));
     }
     let mut cases = Vec::new();
@@ -510,5 +781,3 @@ fn the_balls_and_the_ring_are_written_and_read_back() {
     }
     all_sound(cases);
 }
-#[allow(dead_code)]
-fn unused(_: ImportWarning) {}

@@ -719,6 +719,16 @@ pub enum Note {
         /// The number of edges left out.
         edges: usize,
     },
+    /// Edges the face, on a sphere or a ring torus, runs out and back along between its rims, or
+    /// from one into the face, are no seam of its surface: they lie in the face, said which side
+    /// of the rims it is, and were left out with the vertices only they used. The face has a seam
+    /// of its surface instead, no edge of the file.
+    SeamsLeftOut {
+        /// The face.
+        face: u64,
+        /// The number of edges left out.
+        edges: usize,
+    },
     /// A slit the file marks as a sphere face's outer bound, beside other loops, is no clear
     /// seam: not one half meridian between the sphere's poles, or one another loop of the
     /// face crosses. It encloses nothing, so it lost the mark and was read as an inner slit

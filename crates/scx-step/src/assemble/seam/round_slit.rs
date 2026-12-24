@@ -35,7 +35,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, FaceRecord, ShellId, VertexId};
+use scx_brep::{EdgeId, FaceRecord, LoopRecord, PcurveWriteError, ShellId, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::UnitVec3;
@@ -49,11 +49,11 @@ use crate::import::{BuildError, Note, Waits};
 
 /// The most points along a face's slits tried for the upper pole (the pin's
 /// `MAX_SLIT_POINTS`).
-const MAX_SLIT_POINTS: usize = 12;
+pub(super) const MAX_SLIT_POINTS: usize = 12;
 
 /// Where along each slit edge, as a share of its interval, the upper pole is tried, in the
 /// pin's order.
-const SLIT_SHARES: [f64; 3] = [0.5, 0.25, 0.75];
+pub(super) const SLIT_SHARES: [f64; 3] = [0.5, 0.25, 0.75];
 
 impl Assembler<'_> {
     /// Seam face `fi` (on `surface`, its loops `nat` about the natural normal, none winding
@@ -138,15 +138,22 @@ impl Assembler<'_> {
                 return Ok(None);
             }
         }
-        let mut points: Vec<Point3> = Vec::new();
-        for &e in slit.iter().take(MAX_SLIT_POINTS) {
-            let Some(x) = self.edge_in(e) else { continue };
-            let (lo, hi) = (x.interval.min(), x.interval.max());
-            points.extend(SLIT_SHARES.map(|s| x.curve.point(lo + (hi - lo) * s)));
-        }
+        self.seat_at(sphere, self.points_along(slit), rims, entity, work)
+    }
+
+    /// [`Self::seat_on_slit`] at the first of `points` that settles the face, whatever its rims
+    /// do about the file's own axis.
+    pub(super) fn seat_at(
+        &mut self,
+        sphere: &Sphere,
+        points: Vec<Point3>,
+        rims: &[Vec<(EdgeId, Sense)>],
+        entity: u64,
+        work: &mut Work<'_>,
+    ) -> Result<Option<(Surface, Seam)>> {
         let frame = sphere.frame();
         let centre = frame.origin();
-        for at in points.into_iter().take(MAX_SLIT_POINTS) {
+        for at in points {
             // Its upper pole at the point; any x axis square to it, the file's own where it is
             // farthest from it.
             let Some(up) = (at - centre).normalized().map(UnitVec3::as_vec) else {
@@ -419,7 +426,7 @@ impl Assembler<'_> {
 
     /// The number of uses in every face's loops of each edge of `of`: one scan of the body's
     /// loops, charged to the work's budget, after a check of its stop.
-    fn uses_of(
+    pub(super) fn uses_of(
         &self,
         of: &BTreeSet<EdgeId>,
         work: &mut Work<'_>,
@@ -441,7 +448,7 @@ impl Assembler<'_> {
 
     /// Whether loop `l` has a vertex at a pole of `surface` or an edge through one
     /// ([`through_pole`]).
-    fn through_a_pole(&self, l: &[(EdgeId, Sense)], surface: &Surface) -> bool {
+    pub(super) fn through_a_pole(&self, l: &[(EdgeId, Sense)], surface: &Surface) -> bool {
         let ps: Vec<Point3> = poles(surface).iter().map(|p| p.point).collect();
         let reach = self.allowance();
         l.iter().any(|&(e, s)| {
@@ -458,25 +465,50 @@ impl Assembler<'_> {
     /// Whether loop `l` (about the natural normal) runs clockwise on `surface`, round a patch
     /// it holds as a hole: judged on its exact pcurves as the reader judges every face
     /// ([`FaceRecord::is_bounded_region`]). `false` where they are not written.
-    fn clockwise(
+    pub(super) fn clockwise(
         &self,
         surface: &Surface,
         l: &[(EdgeId, Sense)],
         work: &mut Work<'_>,
     ) -> Result<bool> {
-        let one = [l.to_vec()];
-        let near = self.near_proofs(surface, &one, work)?;
-        let Ok(written) = self
-            .draft
-            .exact_loops_proved(surface, &one, &near, self.doc)
-        else {
-            return Ok(false);
-        };
+        Ok(self.region(surface, &[l.to_vec()], work)? == Some(false))
+    }
+
+    /// Whether `loops` (about the natural normal of `surface`) bound a region from outside
+    /// ([`FaceRecord::is_bounded_region`]); `None` where their pcurves are not written or the
+    /// sign does not show.
+    pub(super) fn region(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        work: &mut Work<'_>,
+    ) -> Result<Option<bool>> {
         let sides = [ShellId::from_raw(0); 2];
-        Ok(
-            FaceRecord::new(surface.clone(), sides, written.records).is_bounded_region()
-                == Some(false),
-        )
+        Ok(self.written(surface, loops, work)?.and_then(|records| {
+            FaceRecord::new(surface.clone(), sides, records).is_bounded_region()
+        }))
+    }
+
+    /// The records of `loops` on `surface`: with exact pcurves, each edge taken as far off the
+    /// surface as it is proved to lie ([`Self::near_proofs`]), or where an edge lies past that
+    /// writer's reach its projection's ([`Self::projected`]). `None` where neither places them.
+    pub(super) fn written(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        work: &mut Work<'_>,
+    ) -> Result<Option<Vec<LoopRecord>>> {
+        let near = self.near_proofs(surface, loops, work)?;
+        match self
+            .draft
+            .exact_loops_proved(surface, loops, &near, self.doc)
+        {
+            Ok(w) => Ok(Some(w.records)),
+            Err(PcurveWriteError::OffSurface { .. } | PcurveWriteError::NeedsFit { .. }) => {
+                self.projected(surface, loops, work)
+            }
+            Err(_) => Ok(None),
+        }
     }
 
     /// Leave the slit edges `gone` out of face `fi` and of the body, with the vertices only
@@ -488,6 +520,22 @@ impl Assembler<'_> {
         if gone.is_empty() {
             return Ok(());
         }
+        self.leave_out(gone, work)?;
+        if let Some(f) = self.faces.get(fi) {
+            self.notes.push(Note::SlitDropped {
+                face: f.entity,
+                edges: gone.len(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Leave the edges `gone` out of the body, and the vertices only they used ([`Self::drop_slit`]).
+    pub(super) fn leave_out(
+        &mut self,
+        gone: &BTreeSet<EdgeId>,
+        work: &mut Work<'_>,
+    ) -> Result<()> {
         let loops: usize = self
             .faces
             .iter()
@@ -544,12 +592,6 @@ impl Assembler<'_> {
             self.vertices.retain(|x| !freed.contains(&x.1));
             self.vertex_at.retain(|_, s| !freed.contains(&s.0));
             self.local.retain(|s| !freed.contains(&s.0));
-        }
-        if let Some(f) = self.faces.get(fi) {
-            self.notes.push(Note::SlitDropped {
-                face: f.entity,
-                edges: gone.len(),
-            });
         }
         Ok(())
     }
