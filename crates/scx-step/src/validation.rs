@@ -233,8 +233,9 @@ impl Walk {
 
 /// Every figure the file's geometric validation properties state for its parts, in the order of
 /// their `PROPERTY_DEFINITION_REPRESENTATION`s and, within one, of the representation's items;
-/// an item a part's properties list again is read once. A file whose properties list more than
-/// four times as many items as it has entities is read to there ([`compare`] says so).
+/// an item a part's properties list again is read once, from the first that gives it a size. A
+/// file whose properties list more than four times as many items as it has entities is read to
+/// there ([`compare`] says so).
 #[must_use]
 pub fn read(ex: &Exchange) -> Vec<Stated> {
     let mut stated = Vec::new();
@@ -252,10 +253,11 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
             let Some(item) = item.as_ref_id() else {
                 continue;
             };
-            if !seen.insert((definition, item)) {
+            if seen.contains(&(definition, item)) {
                 continue;
             }
             if let Ok(quantity) = quantity(ex, item, p.length, &mut scales) {
+                seen.insert((definition, item));
                 stated.push(Stated {
                     property: p.id,
                     definition,
@@ -361,7 +363,7 @@ fn quantity<'e>(
             .and_then(|u| {
                 *scales
                     .entry((u, dimension))
-                    .or_insert_with(|| scale(ex, u, dimension))
+                    .or_insert_with(|| scale(ex, u, dimension, length_mm))
             })
             .ok_or(Unread::Unit(kind, unit))?;
     if v.is_finite() {
@@ -381,15 +383,21 @@ fn elements(ex: &Exchange, id: u64) -> Option<&[Param]> {
 
 /// The cubic or square millimetres in unit `#id`: a derived unit (`DERIVED_UNIT`, `AREA_UNIT`,
 /// `VOLUME_UNIT`) of length units whose whole-number exponents add up to `dimension`. `None` for
-/// any other unit, or one of a length whose size the file does not state ([`length_mm`]).
-pub(crate) fn scale(ex: &Exchange, id: u64, dimension: i64) -> Option<f64> {
+/// any other unit, or one of a length that `length` gives no millimetres for: [`length_mm`] for
+/// the values compared here, which takes no length whose size the file does not state.
+pub(crate) fn scale(
+    ex: &Exchange,
+    id: u64,
+    dimension: i64,
+    length: fn(&Exchange, u64) -> Option<f64>,
+) -> Option<f64> {
     let mut scale = 1.0;
     let mut sum = 0;
     for element in elements(ex, id)? {
         let p = ex
             .get(element.as_ref_id()?)?
             .record("DERIVED_UNIT_ELEMENT")?;
-        let mm = length_mm(ex, p.first()?.as_ref_id()?)?;
+        let mm = length(ex, p.first()?.as_ref_id()?)?;
         let exponent = p
             .get(1)?
             .as_i64()
