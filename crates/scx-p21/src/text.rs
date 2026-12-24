@@ -432,7 +432,7 @@ mod tests {
         assert_eq!(long_name("CRTPNT".into()), "CARTESIAN_POINT");
         assert_eq!(long_name("CMCRSG".into()), "COMPOSITE_CURVE_SEGMENT");
         assert_eq!(long_name("CARTESIAN_POINT".into()), "CARTESIAN_POINT");
-        // scx#292: in every block's or cylinder's file, and not among the 36 names read before.
+        // scx#292: names in a block's or a cylinder's file that the 36 pairs before did not have.
         assert_eq!(
             long_name("ABSR".into()),
             "ADVANCED_BREP_SHAPE_REPRESENTATION"

@@ -149,12 +149,16 @@ fn renamed(text: &str, mut short: impl FnMut(&str) -> String) -> String {
 
 /// `text` with every entity name short.
 fn all_short(text: &str) -> String {
-    renamed(text, |name| {
+    let short = renamed(text, |name| {
         let pair = NAMES.iter().find(|(_, long)| *long == name);
         pair.unwrap_or_else(|| panic!("{name} is not in NAMES"))
             .0
             .to_owned()
-    })
+    });
+    for (_, long) in NAMES.iter().filter(|(short, long)| short != long) {
+        assert!(!short.contains(&format!("{long}(")), "{long} is left");
+    }
+    short
 }
 
 fn read(text: &str) -> Import {
