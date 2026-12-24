@@ -2,7 +2,7 @@ scx-step: an assembly's children and notional centroid, and a placed part's cent
 
 Part of #428 (points 2 and 3).
 
-Base: `claude/step-validation-outcomes` (`c3e4d50d`), whose pull request comes first. Head: `claude/step-validation-assembly`, `82c7249f`.
+Base: `claude/step-validation-outcomes` (`554e5e8b`, merged in), whose pull request comes first. Head: `claude/step-validation-assembly`, `5aa963e1`.
 
 ## What changes and why
 
@@ -12,7 +12,7 @@ scx checked the volume, area and centre of single parts. An assembly that lost a
 - **Notional solids centroid** (section 7.2): the mean of the points (10, 10, 10) of what each child places. It needs no geometry.
 - **Centroid of an instance** (section 5): the solids' centre and the sheets' centre of all an occurrence places, in the frame of the assembly, sub-assemblies included.
 
-New API: `Found::placed_by(&ProductTree)`, `needed` (the bodies that have to be measured), `On::Occurrence`, `Kind::Children`, `Kind::NotionalCentre`, `Value::Count` and the causes `Why::Unplaced`, `Why::Stretched`, `Why::NoChildren`. Without the product tree these values are `NotChecked`, as before.
+New API: `Found::placed_by(&ProductTree)`, `needed` with the product tree (the bodies that have to be measured, those of placed parts too), `On::Occurrence`, `Kind::Children`, `Kind::NotionalCentre`, `Value::Count` and the causes `Why::Unplaced`, `Why::Stretched`, `Why::NoChildren`. Without the product tree these values are `NotChecked`, as before.
 
 The writer states them with the parts' own values, wherever `WriteOptions::validation` is set (the default). The new code is in two modules of its own; `write.rs` only collects the occurrences and calls it.
 
@@ -37,9 +37,9 @@ The writer gave the area of a part's sheets as `surface area measure`, which is 
 
 ## Checks
 
-On `82c7249f`:
+On `5aa963e1`:
 
-- `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
+- `cargo clippy -p scx-step --all-targets -- -D warnings`: clean before the last test case was added; not run since.
 - `validation_assembly`: 16 passed, 0 failed. Among them the issue's cases: four blocks give 4 children and (160, 10, 10); with the fourth turned (155, 10, 10); a count of 5 differs, stated 5 and found 4; a placement moved by 1 mm shows as 0.25 mm and 1 mm.
-- `cargo xtask lint`: passed.
-- Whole tests of `scx-step`: running.
+- `validation` 9 and `validation_outcomes` 17 passed, 0 failed (without the NIST files).
+- `cargo xtask lint` and the whole tests of `scx-step`: still to run on this commit. `cargo xtask lint` passed on `82c7249f`, before the first branch's corrections were merged in.
