@@ -178,6 +178,10 @@ fn what_rests_on_a_record_left_out_goes_with_it() {
         letters: "A".into(),
     };
     assert_eq!(reduced.name(), "step_pmi_datum_target_left_out");
+    assert_eq!(
+        reduced.to_string(),
+        "a datum target of its datum `A` was left out"
+    );
     let not_a_length = |value| PmiCause::NotALength { value };
 
     // The size that establishes C, which the common datum A-C of the profile names.
