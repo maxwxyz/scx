@@ -956,12 +956,12 @@ fn transformation(
     let written_2 = reference(op, p, 3)?;
     // Some exporters write the items the other way round from the representations
     // (`transform_item_1` listed in `rep_2`); where the items live decides.
-    // Both items listed in the one representation (the assembly's, say) say nothing about the
-    // order: one item's evidence for swapping is met by the other's for the written order, so
-    // the items are read as ISO writes them, `transform_item_1` in `rep_1`.
-    let only_in = |r: usize, o: usize, item: u64| sides.only_in(r, o, item);
-    let for_swap = only_in(rep_2, rep_1, written_1) || only_in(rep_1, rep_2, written_2);
-    let for_written = only_in(rep_1, rep_2, written_1) || only_in(rep_2, rep_1, written_2);
+    // Both items listed on the one side (the assembly's, say) say nothing about the order: one
+    // item's evidence for swapping is met by the other's for the written order, so the items
+    // are read as ISO writes them, `transform_item_1` in `rep_1`.
+    let for_swap = sides.only_in(rep_2, rep_1, written_1) || sides.only_in(rep_1, rep_2, written_2);
+    let for_written =
+        sides.only_in(rep_1, rep_2, written_1) || sides.only_in(rep_2, rep_1, written_2);
     let swapped = for_swap && !for_written;
     let (item_1, item_2) = if swapped {
         (written_2, written_1)

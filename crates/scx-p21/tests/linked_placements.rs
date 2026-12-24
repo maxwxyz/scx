@@ -128,9 +128,11 @@ fn items_listed_two_links_away() {
         &(rep(160, &[])
             + &rep(161, &[])
             + &rep(1620, &[3, 2])
-            + &rep(170, &[101, 1])
+            + &rep(170, &[])
+            + &rep(171, &[101, 1])
             + &plain(180, 1620, 161)
-            + &plain(181, 160, 161)),
+            + &plain(181, 160, 161)
+            + &plain(182, 171, 170)),
     );
 }
 
@@ -203,7 +205,7 @@ fn a_placing_relationship_joins_no_sides() {
 }
 
 /// Where a plain link joins the two sides themselves, the representations the relationship
-/// names are asked alone.
+/// names are asked alone, as they were before links counted.
 #[test]
 fn sides_linked_to_each_other_are_asked_alone() {
     stands_at_50(&(rep(160, &[3, 2]) + &rep(170, &[101, 1]) + &plain(180, 160, 170)));
