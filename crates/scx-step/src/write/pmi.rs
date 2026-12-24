@@ -330,12 +330,30 @@ impl Out<'_, '_, '_> {
         self.element(rec, datum, &d.items, None)
     }
 
-    /// A shape aspect of `items`, or the centre of symmetry of a lone centre.
+    /// A shape aspect of `items`, the centre of symmetry of a lone centre, or the group of
+    /// several centres and nothing else (a pattern of holes by their axes): a composite aspect of
+    /// each one's (RP 4.1 §6.4).
     fn aspect(&mut self, rec: Record, items: &[On]) -> R<u64> {
         if let [On { body, item }] = items
             && let Some(faces) = centre::faces(item)
         {
             return self.centre(rec, *body, faces);
+        }
+        if centre::only(items) {
+            let mut centres = Vec::with_capacity(items.len());
+            for On { body, item } in items {
+                let faces = centre::faces(item).unwrap_or(&[]);
+                centres.push(self.centre(rec, *body, faces)?);
+            }
+            let mut p = self.four("", false);
+            if let Some(description) = p.get_mut(1) {
+                *description = s("multiple elements");
+            }
+            let group = self.add("COMPOSITE_GROUP_SHAPE_ASPECT", p)?;
+            for centre in centres {
+                self.relate(group, centre)?;
+            }
+            return Ok(group);
         }
         let p = self.four("", true);
         let aspect = self.add("SHAPE_ASPECT", p)?;

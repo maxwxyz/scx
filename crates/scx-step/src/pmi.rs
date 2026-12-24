@@ -25,8 +25,13 @@
 //!   named by its references (UR1 is name and shape); equal systems are one; a common datum
 //!   (`A-B`) is a compartment whose base is a `COMMON_DATUM_LIST` of datum reference elements
 //!   (RP 4.1 §6.9.8);
-//! - a diameter or spherical zone is a `TOLERANCE_ZONE` with its `TOLERANCE_ZONE_FORM`; Ⓜ and
-//!   Ⓛ are `GEOMETRIC_TOLERANCE_WITH_MODIFIERS` and simple datum reference modifiers;
+//! - a zone that is no plain width is a `TOLERANCE_ZONE` with its `TOLERANCE_ZONE_FORM`; its
+//!   projections and that it is not uniform are zone definitions, the planes it lies by shape
+//!   aspects related to it (RP 4.1 §6.9.2);
+//! - Ⓜ, Ⓛ and the other modifiers are `GEOMETRIC_TOLERANCE_WITH_MODIFIERS` and simple datum
+//!   reference modifiers (§6.9.3, §6.9.7), a value per unit, an unequal disposition and an upper
+//!   limit records of the tolerance beside them (§6.9.4-6);
+//! - a tolerance all over is on the `PRODUCT_DEFINITION_SHAPE` itself (§6.3);
 //! - a size is a `DIMENSIONAL_SIZE`, a distance a `DIMENSIONAL_LOCATION`, an angle an
 //!   `ANGULAR_LOCATION`; the nominal value is a `SHAPE_DIMENSION_REPRESENTATION`, deviations a
 //!   `PLUS_MINUS_TOLERANCE` of a `TOLERANCE_VALUE` and an ISO 286 class one of a
@@ -36,7 +41,8 @@
 //! - a distance from a hole's centre ends on a `CENTRE_OF_SYMMETRY` derived from its cylinder
 //!   face, not product definitional, and identified with the cylinder's axis, an
 //!   `AXIS1_PLACEMENT` in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` related to the face's
-//!   representation (RP 4.1 §5.1.4). It reads back as the centre of that face;
+//!   representation (RP 4.1 §5.1.4). It reads back as the centre of that face; a centre of
+//!   several faces derives from one aspect of them all, its geometry an axis or a middle `PLANE`;
 //! - a size whose feature is a datum feature is one `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE`
 //!   whose `applies_to` is itself (WR1).
 
@@ -72,10 +78,11 @@ pub enum Item {
     Edge(EdgeId),
     /// A vertex.
     Vertex(VertexId),
-    /// The axis of a cylinder face (a hole or boss seen end on); alone in its feature.
+    /// The axis of a cylinder face (a hole or boss seen end on); in its feature with other
+    /// centres only.
     Centre(FaceId),
     /// The one centre of two faces or more together, in the file's order: the axis of a hole in
-    /// halves, the middle plane of a slot's two sides. Alone in its feature.
+    /// halves, the middle plane of a slot's two sides. In its feature with other centres only.
     CentreOf(Vec<FaceId>),
 }
 

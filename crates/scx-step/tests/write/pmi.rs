@@ -1660,10 +1660,10 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         ("ctc_04", [8, 9, 7, 0]),
         ("ctc_05", [2, 6, 10, 2]),
         ("ftc_06", [6, 24, 27, 6]),
-        ("ftc_07", [5, 17, 26, 0]),
+        ("ftc_07", [5, 17, 27, 0]),
         ("ftc_08", [11, 10, 33, 0]),
         ("ftc_09", [8, 22, 31, 0]),
-        ("ftc_10", [11, 26, 39, 4]),
+        ("ftc_10", [11, 26, 40, 4]),
         ("ftc_11", [2, 6, 4, 0]),
         ("stc_06", [6, 17, 25, 0]),
         ("stc_07", [3, 45, 22, 0]),
@@ -2300,9 +2300,9 @@ fn the_counts_the_nist_files_state_are_checked_against_what_is_read() {
             .collect::<Vec<_>>()
     };
     assert_eq!(only(&of("stc_06").2), []);
-    // The files that state composite tolerances agree with the relationships read, but stc_07,
-    // whose figure is short the 2 relationships of frames it skips (a centre of two faces).
-    for short in ["ctc_04", "ftc_06", "ftc_07", "stc_06", "stc_08"] {
+    // The files that state composite tolerances agree with the relationships read, stc_07 with
+    // those of its frames on a centre of two faces too.
+    for short in ["ctc_04", "ftc_06", "ftc_07", "stc_06", "stc_07", "stc_08"] {
         assert!(
             of(short)
                 .2
@@ -2317,13 +2317,6 @@ fn the_counts_the_nist_files_state_are_checked_against_what_is_read() {
             .iter()
             .all(|r| r.2.iter().all(|m| m.count != Count::DatumTargets))
     );
-    let stc_07: Vec<_> = of("stc_07")
-        .2
-        .iter()
-        .filter(|m| m.count == Count::CompositeTolerances)
-        .collect();
-    assert_eq!(stc_07.len(), 1);
-    assert!(stc_07[0].accounted());
     assert!(of("ctc_03").2.iter().all(counts::Mismatch::accounted));
     // Six of the 16 files state no PMI count at all.
     assert_eq!(report.iter().filter(|r| r.1 == 0).count(), 6);

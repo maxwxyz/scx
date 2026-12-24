@@ -72,8 +72,7 @@ impl Out<'_, '_, '_> {
         if t.all_over {
             return Ok(self.at.pds);
         }
-        let of_a_centre = matches!(t.items.as_slice(), [on] if centre::faces(&on.item).is_some());
-        if t.modifiers.contains(&ToleranceModifier::CircleA) && !of_a_centre {
+        if t.modifiers.contains(&ToleranceModifier::CircleA) && !centre::only(&t.items) {
             // Ⓐ is of the feature's derived element, which is not product definitional
             // (`geometric_tolerance_with_modifiers` WR1).
             let p = self.four("", false);

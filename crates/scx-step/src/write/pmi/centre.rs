@@ -22,6 +22,11 @@ pub(super) fn faces(item: &Item) -> Option<&[FaceId]> {
     }
 }
 
+/// Whether `items` are centres, one or more, and nothing else.
+pub(super) fn only(items: &[On]) -> bool {
+    !items.is_empty() && items.iter().all(|on| faces(&on.item).is_some())
+}
+
 /// What the centre of some faces is.
 enum Centre {
     /// Cylinders about one axis, the z of the frame.

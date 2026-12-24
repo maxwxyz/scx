@@ -3,7 +3,8 @@
 Status: 12-10, slices 1 and 2 built (area-step-pmi-1-1, finished on area-step-pmi-2-1); slice 3
 (area-step-pmi-3-1) reads the NIST structures the census skipped; slice 4 (area-step-pmi-3-2) adds
 common datums; slice 5 (area-step-pmi-3-3) the dimensioning standard (ruling Q4); slice 6 (area-step-pmi-3-4) the
-part-level validation properties; slice 12 (12-24) names what the reader does not keep. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
+part-level validation properties; slice 12 (12-24) names what the reader does not keep;
+slice 13 (12-24) completes the geometric tolerances. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
 
 ## What and where from
 
@@ -486,8 +487,62 @@ angle selection of an `ANGULAR_LOCATION`, the general tolerances of a file (RP 4
 the qualification of a limit (`MEASURE_QUALIFICATION`), and annotations outside a callout (the
 tessellated ones of the ftc_08 `-tg` file).
 
+## Slice 13: complete geometric tolerances, read and written (12-24, scx issue 423)
+
+Everything slice 12 names of a tolerance has its place in the record now. The types are in
+`scx-pmi-model`, a module for each group; the reading is `pmi/tolerance.rs`, the writing
+`write/pmi/tolerance.rs` and `write/pmi/centre.rs`. `losses.rs` asks the reading functions what a
+record holds and names the rest, so the two cannot drift apart.
+
+- **Modifiers.** `Tolerance::modifiers` and `DatumRef::modifiers` are sets that take the place of
+  `material`: the 34 of RP 4.1 Table 14 (`ToleranceModifier`), the 22 of Table 15
+  (`DatumModifier`), one with a value (`DATUM_REFERENCE_MODIFIER_WITH_VALUE`, 4 kinds), and
+  `Other(word)` for a word of neither, written back as it is. `material()` gives Ⓜ or Ⓛ. Two
+  words of Table 14 are not the schema's (`..._WITHOUT_CONTRAINT`, `TOTAL_RANGE_DEVIATION`): the
+  schema's are written, both are read. Ⓐ is written on an aspect that is not product definitional
+  (`geometric_tolerance_with_modifiers` WR1).
+- **Zones.** `Zone` has a value for each name of Table 13 and `Named` for any other, so a name
+  reads and writes as itself; `is_diameter()` and `is_spherical_diameter()` say which are Ø and
+  SØ. This narrows slice 12's reading, which made the names between lines or surfaces a `Width`:
+  `Width` is now only a tolerance with no zone. The names Table 13 marks with a star break a rule
+  of edition 1; the writer writes the name it is given.
+- **On the zone.** `projected` is a list, as stc_07 has zones with 2 and 4 projections, one for each hole;
+  the feature it projects from may have no item, as all of NIST's. `affected_planes` are a frame
+  or a line of two points (Figures 53 and 54). `non_uniform` is the zone definition. They need a
+  zone, so on a `Width` they are refused: name the form, if only as `Unknown`.
+- **On the value.** `per_unit` (a length, square, circle or rectangle), `unequal_mm` (Ⓤ),
+  `upper_limit_mm`.
+- **All over.** `all_over` is a tolerance on the `PRODUCT_DEFINITION_SHAPE` (RP 4.1 §6.3), with no
+  items. ftc_07 #13917 and ftc_10 #18511 are such; they were skipped as `NoItems`.
+- **Contradictions.** `Tolerance::contradiction` finds what excludes itself (Ⓜ with Ⓛ, a modifier
+  twice, an upper limit without a material condition or not above the value, a size that is
+  none). The writer refuses with it (`PmiCause::Contradiction`), the reader skips the tolerance
+  with it (`Skip::Contradiction`): what was read can be written.
+- **A centre of several faces** is an item of its own, `CentreOf(faces)`, which replaces the skip
+  that ruling Q-b kept: it is one centre of the faces together, not one of each. It reads from one
+  feature of several faces, a composite one, or a relationship to each (before, the last of
+  several relationships was taken for the whole). Written, cylinders about one axis have that
+  axis and faces on two parallel planes the plane half way, held to the body's resolution at the
+  faces' corners; any others refuse (`step_pmi_no_centre`). Several centres and nothing else are one feature too
+  (stc_07 tolerances a pattern of holes by their axes), written as a composite group of each one's
+  aspect; a centre beside a face still refuses. `Item`, `On` and `FileItem` are not
+  `Copy` any more, as the item has a list.
+- **Bounds.** A record holds 64 modifiers, projections and planes at most and words of 200 bytes;
+  what is past that is a `Loss`, as are the parts that cannot be read whole.
+
+NIST: tolerances 348 -> 360 of 362 (10 on a centre of two faces, 2 all over; what is left are
+ftc_06 and stc_08, one without an item each), datums 102 of 102, targets 21 of 21. The rows of
+slice 12's table for modifiers, projected zones, unit basis and disposition are empty: the
+records hold the 24, 27, 5 and 3. `the_nist_files_tolerances_hold_what_they_say_and_write_again`
+checks these, the issue's eleven named values, and that every tolerance of the 17 files, put on a
+face of a block, is written and reads back equal.
+
+Not held, and named as a loss: `PROJECTED_ZONE_DEFINITION_WITH_OFFSET`'s offset, runout,
+directed and oriented zones, cylindrical and spherical unit areas (edition 3). Skipped as before:
+a common datum with a modifier of the compartment's own. Neither held nor named: a tolerance's
+description text.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
-- A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.
-- Records for what slice 12 names: the value ranges first, then modifiers, zones, unit basis and
-  notes.
+- Group against union.
+- Records for what slice 12 names of dimensions, the value ranges first, and for notes.

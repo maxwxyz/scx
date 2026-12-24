@@ -733,6 +733,26 @@ fn a_centre_of_several_faces_is_written_with_its_plane_or_axis() {
     assert_eq!(faces.len(), 2);
     returned(&imp.built[0].body, &pmi);
 
+    // A feature of two centres is a group of them; one of a centre and a face is none.
+    let mut two = of(walls.clone());
+    two.tolerances[0].modifiers = vec![ToleranceModifier::CircleA];
+    let first = on(0, Item::Centre(walls[0]));
+    two.tolerances[0].items.push(first);
+    let ex = returned(&b, &two);
+    let (group, e) = named(&ex, "COMPOSITE_GROUP_SHAPE_ASPECT")[0];
+    assert_eq!(e.params()[1].as_str(), Some("multiple elements"));
+    let members: Vec<_> = named(&ex, "SHAPE_ASPECT_RELATIONSHIP")
+        .into_iter()
+        .filter(|r| rid(&r.1.params()[2]) == group)
+        .map(|r| kind(&ex, rid(&r.1.params()[3])))
+        .collect();
+    assert_eq!(members, ["CENTRE_OF_SYMMETRY"; 2]);
+    two.tolerances[0].items[1].item = Item::Face(walls[0]);
+    match export(std::slice::from_ref(&b), two) {
+        Err(WriteError::Pmi { cause, .. }) => assert_eq!(cause, PmiCause::CentreNotAlone),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+
     let none = [
         vec![walls[0], plane(&b, 0, 0.0)],
         vec![plane(&b, 0, 0.0), plane(&b, 1, 0.0)],
@@ -746,8 +766,49 @@ fn a_centre_of_several_faces_is_written_with_its_plane_or_axis() {
     }
 }
 
-/// `a` as it is without the file's entities, which another file does not have.
+/// With validation properties on, a tolerance on the centre of two faces states the area of both,
+/// and one all over, which names no face, its datum references alone.
+#[test]
+fn a_centre_of_two_faces_states_the_area_of_both() {
+    let (b, _) = plain();
+    let sides = vec![plane(&b, 0, 0.0), plane(&b, 0, 40.0)];
+    let part = Part {
+        name: "Part",
+        part_number: "",
+        revision: "",
+        bodies: vec![Body::new("Body", &b)],
+        children: Vec::new(),
+        pmi: Pmi {
+            tolerances: vec![
+                Tolerance {
+                    items: vec![on(0, Item::CentreOf(sides))],
+                    ..position()
+                },
+                Tolerance {
+                    all_over: true,
+                    ..Tolerance::new(ToleranceKind::SurfaceProfile, 0.8, vec![])
+                },
+            ],
+            ..Pmi::default()
+        },
+    };
+    let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+    let stated = elements::stated(&w.into_parts().0.exchange);
+    let [centre, over] = stated.as_slice() else {
+        panic!("{stated:?}")
+    };
+    assert!((centre.area.unwrap() - 600.0).abs() < 1e-6);
+    assert_eq!((over.area, over.length), (None, None));
+    assert_eq!(over.datum_references.as_deref(), Some("none"));
+}
+
+/// `t` on the block's top face alone, once for each item list that has some, and without the
+/// file's entities, which another file does not have.
 fn bare(mut t: Tolerance<On>) -> Tolerance<On> {
+    let projected = t.projected.iter_mut().map(|p| &mut p.from);
+    for items in projected.chain([&mut t.items]) {
+        items.truncate(1);
+    }
     for d in t.datums.iter_mut().flat_map(|c| &mut c.0) {
         d.entity = None;
     }
@@ -785,12 +846,13 @@ fn the_nist_files_tolerances_hold_what_they_say_and_write_again() {
                 sums[1] += t.projected.len();
                 sums[2] += usize::from(t.per_unit.is_some());
                 sums[3] += usize::from(t.unequal_mm.is_some());
-                centres += t
-                    .items
-                    .iter()
-                    .filter(|i| matches!(i, FileItem::CentreOf(f) if f.len() == 2))
-                    .count();
+                let of_two = |i: &FileItem| matches!(i, FileItem::CentreOf(f) if f.len() == 2);
+                centres += usize::from(!t.items.is_empty() && t.items.iter().all(of_two));
                 frames.push((name.clone(), t.clone()));
+            }
+            // A part of dimensions alone has nothing to write here.
+            if part.pmi.tolerances.is_empty() {
+                continue;
             }
             // Each tolerance on a face of the block, with a datum for every letter.
             let (on_block, left) = part.pmi.map(|_| Ok::<_, ()>(vec![top.clone()]));
@@ -823,25 +885,16 @@ fn the_nist_files_tolerances_hold_what_they_say_and_write_again() {
             let (again, left) = first_on_bodies(&again, &imp.built);
             assert_eq!(left, vec![]);
             let again: Vec<_> = again.tolerances.into_iter().map(bare).collect();
-            for (a, b) in again
-                .iter()
-                .flat_map(|t| t.frames())
-                .zip(pmi.tolerances.iter().flat_map(|t| t.frames()))
-            {
-                let on_top = Tolerance {
-                    items: b.items.clone(),
-                    projected: b.projected.clone(),
-                    ..a.clone()
-                };
-                assert_eq!(a.projected.len(), b.projected.len());
-                assert_eq!(on_top, *b, "{name}");
-            }
-            assert_eq!(again.len(), pmi.tolerances.len());
+            assert_eq!(again, pmi.tolerances, "{name}");
         }
     }
     // The issue's sums: 24 modifiers but Ⓜ and Ⓛ, 27 projected zones, 5 units, 3 shifts.
     assert_eq!(sums, [24, 27, 5, 3]);
+    // The ten of stc_07 that no record held (`CentreNotOfOneFace`), some of them of a group of
+    // holes.
     assert_eq!(centres, 10);
+    // ftc_07 #13917 and ftc_10 #18511 are on the part's shape.
+    assert_eq!(frames.iter().filter(|f| f.1.all_over).count(), 2);
     // The issue's own cases, by the names their entities have in the files.
     let of = |file: &str, kind: ToleranceKind, name: &str| {
         let mut found = frames

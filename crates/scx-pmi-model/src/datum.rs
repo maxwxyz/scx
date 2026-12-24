@@ -1,4 +1,4 @@
-// Moved from scx-step's `pmi.rs` (docs/research/100-step-pmi.md). Apache-2.0.
+// Written for solidcorex (docs/research/100-step-pmi.md); moved from scx-step's `pmi.rs`. Apache-2.0.
 //! Datums: a datum feature with its letters, and what a datum system refers to.
 
 use crate::datum_modifier::DatumModifier;

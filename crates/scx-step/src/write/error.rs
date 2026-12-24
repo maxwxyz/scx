@@ -79,7 +79,7 @@ pub enum PmiCause {
         /// The face.
         item: On,
     },
-    /// A centre among other items: it is alone in its feature.
+    /// A centre among other items: a feature has centres alone or none.
     CentreNotAlone,
     /// A feature with no item.
     NoItems,
@@ -213,7 +213,9 @@ impl fmt::Display for PmiCause {
                 item_word(&item.item),
                 item.body
             ),
-            Self::CentreNotAlone => f.write_str("a centre is alone in its feature"),
+            Self::CentreNotAlone => {
+                f.write_str("a centre is in one feature with something that is none")
+            }
             Self::NoItems => f.write_str("a feature names no face, edge or vertex"),
             Self::Letters { letters } => write!(f, "datum `{letters}` is empty or repeated"),
             Self::UnknownDatum { letters } => write!(f, "no datum `{letters}` is written"),
