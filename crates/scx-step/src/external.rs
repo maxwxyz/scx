@@ -258,6 +258,10 @@ struct Records<'a> {
     /// Each document's name and folder, and whether their role says that this is what they are:
     /// the first that does, else the first with no role.
     located: BTreeMap<u64, (bool, &'a str, &'a str)>,
+    /// The roles and the sources' texts met: many records may share one, and its text may be
+    /// long, so each is read once.
+    roles: BTreeMap<u64, Role>,
+    sources: BTreeMap<u64, &'a str>,
     /// Each document's version: the first given.
     revised: BTreeMap<u64, &'a str>,
     /// The products, versions or definitions that are a document
@@ -290,20 +294,39 @@ fn inherited<'a>(e: &'a Instance, name: &str, p: &'a [Param]) -> &'a [Param] {
     e.record(name).unwrap_or(p)
 }
 
-/// Whether an identification in the role `role` says where a file is: `Some(true)` for the role
-/// of section 5.2.3.2, also as section 6.2's example misspells it, and those of section 6.3.6.1
-/// for a digital file; `Some(false)` for no role; `None` for any other identification, such as
-/// a number in a data management system.
-fn locates(role: &str) -> Option<bool> {
-    let role = role.trim().to_ascii_lowercase();
-    match role.as_str() {
-        "" => Some(false),
-        "external document id and location"
-        | "exernal document id and location"
-        | "url"
-        | "ftp"
-        | "technical data package" => Some(true),
-        _ => None,
+/// What an `IDENTIFICATION_ROLE` says an identification is.
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    /// Nothing: no role, or a blank one.
+    Unsaid,
+    /// Where a digital file is: the role of section 5.2.3.2, also as section 6.2's example
+    /// misspells it, and those of section 6.3.6.1.
+    Location,
+    /// The version of a file (section 5.2.2.2).
+    Version,
+    /// Anything else, such as a number in a data management system.
+    Other,
+}
+
+impl Role {
+    fn of(name: &str) -> Self {
+        let name = name.trim();
+        let is = |names: &[&str]| names.iter().any(|n| name.eq_ignore_ascii_case(n));
+        if name.is_empty() {
+            Self::Unsaid
+        } else if is(&[
+            "external document id and location",
+            "exernal document id and location",
+            "url",
+            "ftp",
+            "technical data package",
+        ]) {
+            Self::Location
+        } else if is(&["version"]) {
+            Self::Version
+        } else {
+            Self::Other
+        }
     }
 }
 
@@ -321,6 +344,24 @@ impl<'a> Records<'a> {
             }
         }
         out
+    }
+
+    /// The role the identification with the attributes `own` is in.
+    fn role(&mut self, ex: &'a Exchange, own: &[Param]) -> Role {
+        let Some(r) = id(own, 1) else {
+            return Role::Unsaid;
+        };
+        *self.roles.entry(r).or_insert_with(|| {
+            Role::of(of(ex, r, "IDENTIFICATION_ROLE").map_or("", |r| text(r, 0)))
+        })
+    }
+
+    /// The text of the `EXTERNAL_SOURCE` `s`, empty where it is blank.
+    fn source(&mut self, ex: &'a Exchange, s: u64) -> &'a str {
+        self.sources.entry(s).or_insert_with(|| {
+            let source = text(of(ex, s, "EXTERNAL_SOURCE").unwrap_or(&[]), 0);
+            if source.trim().is_empty() { "" } else { source }
+        })
     }
 
     fn record(&mut self, ex: &'a Exchange, e: u64, i: &'a Instance, name: &str, p: &'a [Param]) {
@@ -341,21 +382,21 @@ impl<'a> Records<'a> {
             }
             "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT" => {
                 let own = inherited(i, "IDENTIFICATION_ASSIGNMENT", p);
-                let role = id(own, 1).and_then(|r| of(ex, r, "IDENTIFICATION_ROLE"));
-                let Some(stated) = locates(role.map_or("", |r| text(r, 0))) else {
-                    return;
+                let stated = match self.role(ex, own) {
+                    Role::Unsaid => false,
+                    Role::Location => true,
+                    Role::Version | Role::Other => return,
                 };
                 // The source is the one attribute of the record between the two.
                 let source = i
                     .record("EXTERNAL_IDENTIFICATION_ASSIGNMENT")
                     .map_or_else(|| id(p, 2), |r| id(r, 0));
-                let folder =
-                    source.map_or("", |s| text(of(ex, s, "EXTERNAL_SOURCE").unwrap_or(&[]), 0));
+                let folder = source.map_or("", |s| self.source(ex, s));
                 let (name, folder) = match text(own, 0) {
                     n if n.trim().is_empty() => (folder, ""),
                     n => (n, folder),
                 };
-                if name.trim().is_empty() {
+                if name.is_empty() {
                     return;
                 }
                 let items = p.last().and_then(Param::as_list).unwrap_or(&[]);
@@ -369,8 +410,7 @@ impl<'a> Records<'a> {
             }
             "APPLIED_IDENTIFICATION_ASSIGNMENT" => {
                 let own = inherited(i, "IDENTIFICATION_ASSIGNMENT", p);
-                let role = id(own, 1).and_then(|r| of(ex, r, "IDENTIFICATION_ROLE"));
-                if !role.is_some_and(|r| text(r, 0).trim().eq_ignore_ascii_case("version")) {
+                if self.role(ex, own) != Role::Version {
                     return;
                 }
                 let version = text(own, 0);

@@ -515,3 +515,40 @@ fn a_file_is_named_once_with_its_users() {
         ]
     );
 }
+
+/// A long blank text that many identifications share, as their role or as their source, is looked
+/// at once: 20,000 looks at 256 KiB would be 5e9 characters, and seconds.
+#[test]
+fn a_long_text_shared_by_many_records_is_read_once() {
+    let blank = " ".repeat(1 << 18);
+    let assigned = |kind: &str, name: &str, rest: &str| -> String {
+        (0..20_000)
+            .map(|k| format!("#{}={kind}('{name}',#51,{rest}(#99));\n", 1_000 + k))
+            .collect()
+    };
+    for (role, source, many) in [
+        (
+            &*blank,
+            "",
+            assigned("APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT", "x", "#52,"),
+        ),
+        (
+            &*blank,
+            "",
+            assigned("APPLIED_IDENTIFICATION_ASSIGNMENT", "x", ""),
+        ),
+        (
+            "",
+            &*blank,
+            assigned("APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT", "", "#52,"),
+        ),
+    ] {
+        let i = read_data(&format!(
+            "{}{}#51=IDENTIFICATION_ROLE('{role}',$);\n#52=EXTERNAL_SOURCE('{source}');\n\
+             #60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n{many}",
+            part(10),
+            file(40, "a.stp", ""),
+        ));
+        assert_eq!(files(&i, 12)[0].name, "a.stp");
+    }
+}
