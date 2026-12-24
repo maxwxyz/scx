@@ -2,7 +2,7 @@ scx-step: every validation value a STEP file states gets an answer: matches, dif
 
 Part of #428 (point 1).
 
-not final yet: the whole tests are running on `d9ad128d1f210fac2c4433d4e1946ab6ff77d381`
+final: `d9ad128d1f210fac2c4433d4e1946ab6ff77d381`
 
 Base: `main` (`3e3dc893`). Head: `claude/step-validation-outcomes`, `d9ad128d`. The first of a stack; `claude/step-validation-assembly` follows on it.
 
@@ -76,7 +76,9 @@ The next three were reported on `7c2d9e86` and `8315835c`, and are fixed in `3bd
 On `d9ad128d`:
 
 - `cargo clippy -p scx-step -p scx-p21 --all-targets -- -D warnings`: passed.
-- `cargo xtask lint`, `cargo metadata --locked` and the whole tests of `scx-step` and `scx-p21`: RUNNING
+- `cargo xtask lint` and `cargo metadata --locked`: passed.
+- Whole tests of `scx-step` with the 33 NIST PMI files: 858 passed, 0 failed, 11 ignored (those the crate marks so), in 43 test programs. The crate has no doc tests.
+- Whole tests of `scx-p21`: 121 passed, 0 failed.
 
 Together with `claude/step-unknown-si-prefix` (`9277a0b7`, which has #437 in it), in a trial merge that was not pushed and had no conflicts: `validation_outcomes` 22 (with the NIST files), `validation` 9, `sc_b18_step` 60, `unreadable_units` 4, `unknown_prefix` 2, `synthetic` 20, `write` 60 and the whole tests of `scx-p21` passed, 0 failed; 15 of the last are the unit tests of `units.rs`.
 
