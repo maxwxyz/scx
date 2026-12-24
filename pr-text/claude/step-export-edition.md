@@ -74,7 +74,7 @@ If you want the strict reading, these properties would report edition 2. Then ev
 - For a datum, a size, a size that establishes a datum, a datum target and a composite tolerance in turn: in a lower named edition the record and what rests on it are left out with their causes, and the file is byte for byte the one of the PMI without them. In the same or a higher edition everything is written.
 - A part with no record left is the bare part. A part outside the tree does not raise the edition.
 
-One test changed what it compares: `a_file_asked_for_no_edition_is_the_one_written_before_there_were_editions` compared the options for "none named" and "edition 1", which are now two choices. It is now `a_file_with_no_edition_named_is_the_one_written_before_there_were_editions` and compares both files with the reference file. The reference file is unchanged.
+One test changed what it compares: `a_file_asked_for_no_edition_is_the_one_written_before_there_were_editions` compared the options for "none named" and "edition 1", which are now two choices. It now compares both files with the reference file. The reference file is unchanged.
 
 ## Checks run
 
