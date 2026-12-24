@@ -23,9 +23,9 @@ fn product(pd: u64, name: &str) -> String {
     )
 }
 
-/// The box #10 as the part `Block`, whose representation #90 (`90_args`) lists `items`, used
-/// twice by the assembly `Pair`: at the origin, and turned a quarter about Z and moved to
-/// (100, 0, 0). The assembly is in millimetres, the part in `unit`.
+/// The box #10 as the part `Block`, whose shape is `representation` (#90), used twice by the
+/// assembly `Pair`: at the origin, and turned a quarter about Z and moved to (100, 0, 0). The
+/// assembly is in millimetres, the part in `unit`.
 fn pair(unit: &str, representation: &str) -> String {
     let mut t = context(unit);
     t += "#8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');#9=APPLICATION_CONTEXT('');";
