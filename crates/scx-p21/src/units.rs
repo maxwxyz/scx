@@ -764,6 +764,58 @@ mod tests {
         assert_eq!(unit_factor(&ex, 3), Some((UnitKind::Other, 0.45359237)));
     }
 
+    /// A prefix STEP does not define leaves the size unstated (scx#292): of the unit itself, of a
+    /// conversion of it, and of a mass. The length unit a context names is still read as if it had
+    /// none, and reported (`unknown_prefix`).
+    #[test]
+    fn an_undefined_si_prefix_states_no_size() {
+        let ex = parse(
+            "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));\
+             #2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);\
+             #3=(CONVERSION_BASED_UNIT('INCH',#2)LENGTH_UNIT()NAMED_UNIT(*));\
+             #4=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.BOGUS.,.RADIAN.));\
+             #5=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.5),#4);\
+             #6=(CONVERSION_BASED_UNIT('HALF',#5)NAMED_UNIT(*)PLANE_ANGLE_UNIT());\
+             #7=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.GRAM.));\
+             #8=MASS_MEASURE_WITH_UNIT(MASS_MEASURE(453.59237),#7);\
+             #9=(CONVERSION_BASED_UNIT('POUND',#8)MASS_UNIT()NAMED_UNIT(*));\
+             #10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT('MILLI',.METRE.));\
+             #11=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(*,.METRE.));",
+        );
+        for id in [1, 3, 4, 6, 10, 11] {
+            assert_eq!(unit_factor(&ex, id), None, "#{id}");
+            assert_eq!(factor(&ex, id, 0, true), None, "#{id}");
+        }
+        assert_eq!((grams(&ex, 7), grams(&ex, 9)), (None, None));
+        let read = |listed: &str, uncertainty: &str| {
+            let c = ctx(
+                &format!(
+                    "{MM}#4=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.BOGUS.,.RADIAN.));\
+                     #5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));\
+                     #6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#5);\
+                     #7=(CONVERSION_BASED_UNIT('INCH',#6)LENGTH_UNIT()NAMED_UNIT(*));\
+                     #20=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.5),{uncertainty},'d','');"
+                ),
+                listed,
+                "#20",
+            );
+            (c.length, c.angle, c.unknown_prefix, c.distances)
+        };
+        let mm = Unit::Named(1.0);
+        let none = Unit::Missing;
+        // The angle, and the length as a conversion: missing, as any unit of no stated size.
+        assert_eq!(
+            read("#1,#4", "#1"),
+            (mm, none, None, vec![(0.5, Some(1.0))])
+        );
+        assert_eq!(read("#7", "#7"), (none, none, None, vec![(0.5, None)]));
+        // The uncertainty's unit alone: it is in the context's length unit.
+        assert_eq!(read("#1", "#5"), (mm, none, None, vec![(0.5, None)]));
+        // The context's own length unit: read as a metre, and named.
+        let metre = Unit::Named(1000.0);
+        assert_eq!(read("#5", "#5"), (metre, none, Some(5), vec![(0.5, None)]));
+    }
+
     #[test]
     fn two_different_units_conflict() {
         let c = ctx(
