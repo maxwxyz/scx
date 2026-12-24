@@ -175,7 +175,13 @@ fn representations_linked_in_a_ring() {
     // A ring of 20000, the placement listed half way round.
     const N: u64 = 20_000;
     let mut ring = rep(160, &[]) + &part;
-    let id = |k: u64| if k % N == 0 { 160 } else { 1000 + k % N };
+    let id = |k: u64| {
+        if k.is_multiple_of(N) {
+            160
+        } else {
+            1000 + k % N
+        }
+    };
     for k in 0..N {
         if k > 0 {
             ring += &rep(id(k), if k == N / 2 { &[2] } else { &[] });
