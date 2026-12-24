@@ -1,11 +1,11 @@
-// Written for solidcorex (docs/research/100-step-pmi.md, slice 13). Apache-2.0.
+// Written for solidcorex (docs/research/100-step-pmi.md, slice 14). Apache-2.0.
 //! What a dimension says beside its value and deviations (RP 4.1 §5.1.6 to §5.4), written and
 //! read back, read from files written by hand, and counted in the NIST files. The numbers are
 //! those of scx issue 424.
 
 use super::*;
 use scx_step::pmi::{
-    AngleSide, Bound, Format, Formats, Limit, Loss, Modifier, Principle, Range, Unit,
+    AngleSide, Bound, DimensionModifier, Format, Formats, Limit, Loss, Principle, Range, Unit,
 };
 use scx_step::write::Omitted;
 
@@ -58,19 +58,19 @@ fn near(got: Option<f64>, want: f64) {
 #[test]
 fn every_modifier_of_the_table_writes_and_reads_back() {
     let (bodies, side) = block_and_pin();
-    let with = |modifiers: Vec<Modifier>| Dimension {
+    let with = |modifiers: Vec<DimensionModifier>| Dimension {
         modifiers,
         ..size(Size::Diameter, vec![side], 10.0)
     };
-    let mut dimensions: Vec<_> = Modifier::all().map(|m| with(vec![m])).collect();
+    let mut dimensions: Vec<_> = DimensionModifier::all().map(|m| with(vec![m])).collect();
     assert_eq!(dimensions.len(), 24);
     let three = [
-        Modifier::Statistical,
-        Modifier::ControlledRadius,
-        Modifier::ContinuousFeature,
+        DimensionModifier::Statistical,
+        DimensionModifier::ControlledRadius,
+        DimensionModifier::ContinuousFeature,
     ];
     dimensions.push(with(three.to_vec()));
-    dimensions.push(with(vec![Modifier::Other("per agreement".into())]));
+    dimensions.push(with(vec![DimensionModifier::Other("per agreement".into())]));
     let (ex, got) = there_and_back(&bodies, &of(dimensions));
     assert_eq!(got[24].modifiers, three);
     let compounds = named(&ex, "COMPOUND_REPRESENTATION_ITEM");
@@ -457,7 +457,7 @@ DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#166,#169);
 TOLERANCE_VALUE(#171,#172);
 PLUS_MINUS_TOLERANCE(#173,#166);";
 
-/// A plain dimension is the same entities as before slice 13, in the same order: the lines are
+/// A plain dimension is the same entities as before slice 14, in the same order: the lines are
 /// those the writer gave at 3e3dc893.
 #[test]
 fn a_plain_dimension_is_written_as_before() {
@@ -507,11 +507,13 @@ fn a_dimension_that_cannot_be_written_says_why() {
         upper,
         lower,
     };
-    let modifier = |words: &str| PmiCause::Modifier {
+    let modifier = |words: &str| PmiCause::DimensionModifier {
         words: words.into(),
     };
-    let words = |list: &[&str]| -> Vec<Modifier> {
-        list.iter().map(|w| Modifier::Other((*w).into())).collect()
+    let words = |list: &[&str]| -> Vec<DimensionModifier> {
+        list.iter()
+            .map(|w| DimensionModifier::Other((*w).into()))
+            .collect()
     };
     let with = |change: &dyn Fn(&mut Dimension<On>)| {
         let mut d = plain.clone();
@@ -545,7 +547,7 @@ fn a_dimension_that_cannot_be_written_says_why() {
         (with(&|d| d.modifiers = words(&[""])), modifier("")),
         (with(&|d| d.modifiers = words(&["statistical"])), modifier("statistical")),
         (with(&|d| d.modifiers = words(&["theoretical"])), modifier("theoretical")),
-        (with(&|d| d.modifiers = vec![Modifier::Square; 2]), modifier("square")),
+        (with(&|d| d.modifiers = vec![DimensionModifier::Square; 2]), modifier("square")),
     ];
     for (d, want) in cases {
         let e = export(&bodies, of(vec![plain.clone(), d])).unwrap_err();
@@ -830,7 +832,7 @@ fn the_nist_dimensions_have_their_modifiers_formats_and_limits() {
             *a += b;
         }
     }
-    // 262 before slice 13, the five without a value and the one angle of one feature.
+    // 262 before slice 14, the five without a value and the one angle of one feature.
     let want = Tally {
         read: 268,
         angles: 1,
@@ -846,13 +848,13 @@ fn the_nist_dimensions_have_their_modifiers_formats_and_limits() {
     assert_eq!(all, want);
     assert_eq!((entities, designed), ([334, 9], 2));
     let want = [
-        ("ctc_05", Modifier::Statistical),
-        ("ftc_06", Modifier::ControlledRadius),
-        ("ftc_07", Modifier::Statistical),
-        ("stc_06", Modifier::ControlledRadius),
-        ("stc_07", Modifier::ContinuousFeature),
-        ("stc_07", Modifier::ContinuousFeature),
-        ("stc_07", Modifier::Statistical),
+        ("ctc_05", DimensionModifier::Statistical),
+        ("ftc_06", DimensionModifier::ControlledRadius),
+        ("ftc_07", DimensionModifier::Statistical),
+        ("stc_06", DimensionModifier::ControlledRadius),
+        ("stc_07", DimensionModifier::ContinuousFeature),
+        ("stc_07", DimensionModifier::ContinuousFeature),
+        ("stc_07", DimensionModifier::Statistical),
     ];
     let want: Vec<_> = want.map(|(f, m)| (f.to_owned(), m)).to_vec();
     assert_eq!(modifiers, want);

@@ -62,8 +62,8 @@ pub use losses::{Loss, Partial};
 
 /// The records themselves, plain data: scx-pmi-model's, re-exported so paths are unchanged.
 pub use scx_pmi_model::{
-    AngleSide, Bound, Compartment, Datum, DatumRef, Dimension, Format, Formats, Limit, Limits,
-    Location, Material, Measured, Modifier, Pmi, Principle, Qualifier, Range, Record, Size,
+    AngleSide, Bound, Compartment, Datum, DatumRef, Dimension, DimensionModifier, Format, Formats,
+    Limit, Limits, Location, Material, Measured, Pmi, Principle, Qualifier, Range, Record, Size,
     Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, Unit, Zone,
 };
 

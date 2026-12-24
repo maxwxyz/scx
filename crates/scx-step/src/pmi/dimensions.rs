@@ -1,4 +1,4 @@
-// Written for solidcorex (docs/research/100-step-pmi.md, slice 13); the reading of what is
+// Written for solidcorex (docs/research/100-step-pmi.md, slice 14); the reading of what is
 // measured moved from `pmi.rs`. Apache-2.0.
 //! Reading a dimension: what it measures, and what its `SHAPE_DIMENSION_REPRESENTATION` and its
 //! `PLUS_MINUS_TOLERANCE` say of its value (RP 4.1 §5.1 to §5.4). What the record has no field
@@ -6,8 +6,8 @@
 
 use scx_p21::exchange::{Instance, Param};
 use scx_pmi_model::{
-    AngleSide, Bound, Dimension, Format, Formats, Limit, Limits, Location, Measured, Modifier,
-    Principle, Qualifier, Range, Size, Unit,
+    AngleSide, Bound, Dimension, DimensionModifier, Format, Formats, Limit, Limits, Location,
+    Measured, Principle, Qualifier, Range, Size, Unit,
 };
 
 use super::losses::{clip, members};
@@ -335,10 +335,10 @@ impl Reader<'_> {
     }
 
     /// The modifiers of a dimension's value items: the notes that are not of Table 7, each once.
-    pub(super) fn modifiers(&self, items: &[Param]) -> Vec<Modifier> {
+    pub(super) fn modifiers(&self, items: &[Param]) -> Vec<DimensionModifier> {
         let mut modifiers = Vec::new();
         for words in self.notes(items).into_iter().take(MAX_NOTES) {
-            let modifier = Modifier::of(&clip(words));
+            let modifier = DimensionModifier::of(&clip(words));
             if !words.trim().is_empty()
                 && Qualifier::of(words).is_none()
                 && !modifiers.contains(&modifier)

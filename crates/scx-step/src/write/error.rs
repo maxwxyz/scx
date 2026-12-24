@@ -158,7 +158,7 @@ pub enum PmiCause {
     /// kind, or the two deviations' in two units.
     Format,
     /// A dimension modifier without words, given twice, or with words that name something else.
-    Modifier {
+    DimensionModifier {
         /// Its words.
         words: String,
     },
@@ -194,7 +194,7 @@ impl PmiCause {
             Self::Range { .. } => "step_pmi_range",
             Self::PathOfAnAngle => "step_pmi_path_of_an_angle",
             Self::Format => "step_pmi_format",
-            Self::Modifier { .. } => "step_pmi_modifier",
+            Self::DimensionModifier { .. } => "step_pmi_dimension_modifier",
         }
     }
 }
@@ -266,7 +266,7 @@ impl fmt::Display for PmiCause {
             ),
             Self::PathOfAnAngle => f.write_str("an angle is not measured along a path"),
             Self::Format => f.write_str("a number format does not fit the number it is of"),
-            Self::Modifier { words } => {
+            Self::DimensionModifier { words } => {
                 write!(f, "`{words}` is no dimension modifier, or is there twice")
             }
         }
@@ -511,7 +511,7 @@ impl scx_brep::Located for PmiCause {
             | Self::Range { .. }
             | Self::PathOfAnAngle
             | Self::Format
-            | Self::Modifier { .. } => Vec::new(),
+            | Self::DimensionModifier { .. } => Vec::new(),
         }
     }
 }

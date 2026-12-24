@@ -3,7 +3,7 @@
 Status: 12-10, slices 1 and 2 built (area-step-pmi-1-1, finished on area-step-pmi-2-1); slice 3
 (area-step-pmi-3-1) reads the NIST structures the census skipped; slice 4 (area-step-pmi-3-2) adds
 common datums; slice 5 (area-step-pmi-3-3) the dimensioning standard (ruling Q4); slice 6 (area-step-pmi-3-4) the
-part-level validation properties; slice 12 (12-24) names what the reader does not keep; slice 13 (12-24) keeps what a dimension says. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
+part-level validation properties; slice 12 (12-24) names what the reader does not keep; slice 14 (12-24) keeps what a dimension says. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
 
 ## What and where from
 
@@ -491,10 +491,10 @@ angle selection of an `ANGULAR_LOCATION`, the general tolerances of a file (RP 4
 the qualification of a limit (`MEASURE_QUALIFICATION`), and annotations outside a callout (the
 tessellated ones of the ftc_08 `-tg` file).
 
-## Slice 13: what a dimension says beside its value (12-24, scx issue 424)
+## Slice 14: what a dimension says beside its value (12-24, scx issue 424)
 
 The records have fields for it, the reader fills them and the writer writes them, by RP 4.1. The
-types are in scx-pmi-model (`dimension`, `modifier`, `format`), the code in `pmi/dimensions.rs` and
+types are in scx-pmi-model (`dimension`, `dimension_modifier`, `format`), the code in `pmi/dimensions.rs` and
 `write/pmi/dimensions.rs`.
 
 | field | what | RP 4.1 | in the file |
@@ -531,7 +531,7 @@ Decisions:
 - **A class in one word** (`'G6','hole',''`, NIST ftc_10) reads as `G` and `6`; before, such a
   record could not be written again.
 - More refusals: `step_pmi_range`, `step_pmi_path_of_an_angle`, `step_pmi_format`,
-  `step_pmi_modifier`.
+  `step_pmi_dimension_modifier`.
 
 What this takes off slice 12's lists: the dimension modifiers, value ranges, `maximum`, `minimum`
 and `average`, the two principles, and the three entities `ANGULAR_SIZE` and `..._WITH_PATH`. New

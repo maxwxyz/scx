@@ -1,8 +1,8 @@
 // Written for solidcorex (docs/research/100-step-pmi.md); moved from scx-step's `pmi.rs`. Apache-2.0.
 //! Dimensions: sizes, distances and angles with their limits.
 
+use crate::dimension_modifier::{DimensionModifier, Principle};
 use crate::format::Format;
-use crate::modifier::{Modifier, Principle};
 
 /// Which of the two angles of one feature an [`Size::Angle`] is: an `ANGULAR_SIZE`'s
 /// `angle_selection` (RP 4.1 §5.1.6). The value is the angle meant whatever this says; over a
@@ -333,7 +333,7 @@ pub struct Dimension<I> {
     /// Basic or reference; none for a plain dimension.
     pub qualifier: Option<Qualifier>,
     /// Its modifiers, each once, in their order.
-    pub modifiers: Vec<Modifier>,
+    pub modifiers: Vec<DimensionModifier>,
     /// The letters of the datum a size's feature establishes: the size is then one
     /// `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE` and frames may name the letters.
     pub datum: Option<String>,

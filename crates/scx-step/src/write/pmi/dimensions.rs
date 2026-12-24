@@ -1,4 +1,4 @@
-// Written for solidcorex (docs/research/100-step-pmi.md, slice 13); the entities of what is
+// Written for solidcorex (docs/research/100-step-pmi.md, slice 14); the entities of what is
 // measured moved from `write/pmi.rs`. Apache-2.0.
 //! Writing a dimension: its entity, and what its representation, its tolerance and their
 //! qualifiers say of its value (RP 4.1 §5.1 to §5.4).
@@ -7,8 +7,8 @@ use scx_p21::exchange::{Instance, Param, Record as P21Record};
 
 use super::{E, Out, PmiCause, R, WriteError, logical, r, real, refs, s};
 use crate::pmi::{
-    AngleSide, Bound, Dimension, Format, Limits, Measured, Modifier, On, Qualifier, Range, Record,
-    Size, Unit,
+    AngleSide, Bound, Dimension, DimensionModifier, Format, Limits, Measured, On, Qualifier, Range,
+    Record, Size, Unit,
 };
 
 /// Whether the values of `d` can be written, before any entity of it is.
@@ -57,9 +57,9 @@ pub(super) fn check(d: &Dimension<On>) -> Result<(), PmiCause> {
     for (k, m) in d.modifiers.iter().enumerate() {
         // Words that would read back as another modifier or as a qualifier say another thing.
         let words = m.words();
-        let same = Modifier::of(words) == *m && Qualifier::of(words).is_none();
+        let same = DimensionModifier::of(words) == *m && Qualifier::of(words).is_none();
         if words.is_empty() || !same || d.modifiers.iter().take(k).any(|n| n == m) {
-            return Err(PmiCause::Modifier {
+            return Err(PmiCause::DimensionModifier {
                 words: words.to_owned(),
             });
         }
@@ -107,7 +107,7 @@ impl Out<'_, '_, '_> {
         let rec = Record::Dimension(k);
         let no = |c: PmiCause| E::Pmi((rec, c));
         check(d).map_err(no)?;
-        let value = d.value.ok_or(no(PmiCause::NoValue))?;
+        let value = d.value.ok_or_else(|| no(PmiCause::NoValue))?;
         let dimension = self.measured(rec, d, value)?;
         let mut affected: Vec<On> = match &d.measured {
             Measured::Size { items, .. } => items.clone(),

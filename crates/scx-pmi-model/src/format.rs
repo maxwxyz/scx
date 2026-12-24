@@ -1,4 +1,4 @@
-// Written for solidcorex (docs/research/100-step-pmi.md, slice 13). Apache-2.0.
+// Written for solidcorex (docs/research/100-step-pmi.md, slice 14). Apache-2.0.
 //! How a dimension's numbers are shown: the digits of RP 4.1 §5.4 and the unit they count in.
 
 /// A unit a number is shown in, other than the millimetre and the radian the records hold.

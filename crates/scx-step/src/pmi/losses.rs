@@ -15,8 +15,8 @@ use scx_p21::exchange::{Instance, Param};
 
 use super::dimensions::{ENTITIES, MAX_NOTES, grouped, label};
 use super::{
-    Bound, COMPOSITES, Format, Material, Modifier, Principle, Qualifier, Read, Reader, Skip,
-    Skipped, ToleranceKind, Zone,
+    Bound, COMPOSITES, DimensionModifier, Format, Material, Principle, Qualifier, Read, Reader,
+    Skip, Skipped, ToleranceKind, Zone,
 };
 
 /// Something the file says of a record that the record does not hold. Lengths are millimetres,
@@ -77,7 +77,7 @@ pub enum Loss {
     },
     /// A note of a dimension without words, or a second one of RP 4.1 Table 7. A modifier the
     /// record holds, one that is not of Table 8 by its words
-    /// ([`Modifier::Other`](super::Modifier::Other)).
+    /// ([`DimensionModifier::Other`](super::DimensionModifier::Other)).
     DimensionNote(String),
     /// A qualifier of a dimension's nominal value beside the [`Bound`](super::Bound) the record
     /// holds (RP 4.1 Table 6: `maximum`, `minimum`, `average`), or any of a deviation or a limit
@@ -609,7 +609,7 @@ impl Reader<'_> {
         for note in notes.iter().take(MAX_NOTES) {
             let kept = match Qualifier::of(note) {
                 Some(q) => held == Some(q),
-                None => modifiers.contains(&Modifier::of(&clip(note))),
+                None => modifiers.contains(&DimensionModifier::of(&clip(note))),
             };
             if !kept {
                 lost.push(Loss::DimensionNote(clip(note)));
