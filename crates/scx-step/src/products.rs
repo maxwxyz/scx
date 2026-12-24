@@ -20,8 +20,9 @@
 //! kernel walk `node` and `rep_bodies`, `step_in/mod.rs`): an assembly use that cycles or nests
 //! too deep, instances past [`MAX_VISITS`], a chain of mapped items past
 //! [`MAX_ASSEMBLY_DEPTH`], a mapped item that cannot be read or whose placement is not finite,
-//! and bodies placed past [`MAX_PLACED`]. Each is an [`ImportWarning`]; the bodies the file
-//! lists are still read, placed or not.
+//! bodies placed past [`MAX_PLACED`], and meshes placed past
+//! [`MAX_PLACED_MESHES`](tessellated::MAX_PLACED_MESHES). Each is an [`ImportWarning`]; the
+//! bodies and meshes the file lists are still read, placed or not.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -32,8 +33,8 @@ use scx_p21::P21Error;
 use scx_p21::error::{EntityCause, Limit};
 use scx_p21::part42::geom::Placement;
 use scx_p21::product::{
-    BodyKind, Definition, Frame, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence, Operator,
-    ProductStructure, Transformation,
+    BodyKind, Definition, Frame, Item, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence,
+    Operator, ProductStructure, Transformation,
 };
 use scx_p21::units::UnitsFault;
 
@@ -45,6 +46,10 @@ use crate::tessellated::{self, Holders, PlacedMesh};
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
 /// rest are left out ([`ImportWarning::BodiesLeftOut`]).
 pub const MAX_PLACED: usize = 10_000;
+
+/// The most bodies, meshes and mapped items the walk looks at, over all the uses of all
+/// representations: a hundred for each of [`MAX_VISITS`]. Those past a limit are looked at too.
+const MAX_LOOKED_AT: usize = 100 * MAX_VISITS;
 
 /// A product (`PRODUCT_DEFINITION` with its `PRODUCT`): a part or an assembly, defined once.
 #[derive(Clone, Debug, PartialEq)]
@@ -221,8 +226,8 @@ pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 /// that lists it, a mesh in those of the representation `meshes` gives it, so an instance
 /// placed through another representation with a different length unit is scaled by the ratio.
 /// `holders` tells which of the meshes are faces that a solid placed with them has.
-pub(crate) fn tree(
-    ps: &ProductStructure,
+pub(crate) fn tree<'a>(
+    ps: &'a ProductStructure,
     lengths: &Lengths,
     meshes: &BTreeMap<u64, u64>,
     holders: &mut Holders,
@@ -243,6 +248,7 @@ pub(crate) fn tree(
             )
             .collect(),
         visits: 0,
+        looked_at: 0,
         full: false,
         no_bodies: false,
         no_meshes: meshes.is_empty(),
@@ -278,12 +284,23 @@ pub(crate) fn tree(
         }
     }
     reach.no_bodies = read_in.is_empty();
+    let walked = |item: &&Item| match item.kind {
+        ItemKind::Body(_) | ItemKind::Mapped { .. } | ItemKind::Unread(_) => true,
+        _ => meshes.contains_key(&item.entity),
+    };
+    let items = |items: &'a [Item]| {
+        let mut seen = BTreeSet::new();
+        let walked = items.iter().filter(walked);
+        walked.filter(|item| seen.insert(item.entity)).collect()
+    };
+    let items = ps.representations.iter().map(|r| items(&r.items)).collect();
     let walk = Walk {
         ps,
         plain,
         lengths,
         read_in,
         meshes,
+        items,
     };
     // A template product is the shape the others' mapped items copy, not a part of its own.
     // perf: a file of two or more roots and no assembly usage pays a walk of each root's
@@ -378,8 +395,10 @@ type Had = Option<Rc<BTreeSet<u64>>>;
 struct Reach<'a> {
     /// Representations walked, across the whole tree (the pin's `visits`).
     visits: usize,
-    /// Whether [`MAX_VISITS`] has been met, or no body and no mesh can be placed any more:
-    /// nothing more is walked.
+    /// Their bodies, meshes and mapped items looked at.
+    looked_at: usize,
+    /// Whether [`MAX_VISITS`] or [`MAX_LOOKED_AT`] has been met, or no body and no mesh can be
+    /// placed any more: nothing more is walked.
     full: bool,
     /// Whether no more bodies can be placed: the file has none, or [`MAX_PLACED`] are.
     no_bodies: bool,
@@ -409,11 +428,14 @@ impl Reach<'_> {
         if let Some(known) = self.known.get(&key) {
             return known.clone();
         }
-        let items = reps.iter().filter_map(|&r| ps.representations.get(r));
-        let listed = items
-            .flat_map(|r| r.items.iter().map(|i| i.entity))
-            .collect();
-        let had = self.holders.had(&listed);
+        let items = || {
+            let reps = reps.iter().filter_map(|&r| ps.representations.get(r));
+            reps.flat_map(|r| &r.items)
+        };
+        if !self.holders.take(items().count()) {
+            return None;
+        }
+        let had = self.holders.had(&items().map(|i| i.entity).collect());
         let had = (!had.is_empty()).then(|| Rc::new(had));
         self.known.insert(key, had.clone());
         had
@@ -593,6 +615,8 @@ struct Walk<'a> {
     read_in: BTreeMap<u64, u64>,
     /// The representation each mesh of the file is read in.
     meshes: &'a BTreeMap<u64, u64>,
+    /// The bodies, meshes and mapped items of each representation, each once.
+    items: Vec<Vec<&'a Item>>,
 }
 
 impl Walk<'_> {
@@ -806,8 +830,9 @@ impl Walk<'_> {
     /// Lists the bodies of representation `rep`, placed by `world`, and those of the
     /// representations its mapped items place. What cannot be walked is left out and said in
     /// `reach` (the pin's `rep_bodies`): a chain of mapped items past [`MAX_ASSEMBLY_DEPTH`],
-    /// walks past [`MAX_VISITS`], bodies past [`MAX_PLACED`], a mapped item that cannot be read
-    /// or whose placement is not finite.
+    /// walks past [`MAX_VISITS`], items past [`MAX_LOOKED_AT`], bodies past [`MAX_PLACED`],
+    /// meshes past [`tessellated::MAX_PLACED_MESHES`], a mapped item that cannot be read or
+    /// whose placement is not finite.
     #[allow(clippy::too_many_arguments)]
     fn rep(
         &self,
@@ -845,8 +870,22 @@ impl Walk<'_> {
             ))));
             return;
         }
-        for item in &r.items {
+        for item in self.items.get(rep).map_or(&[][..], Vec::as_slice) {
+            reach.looked_at += 1;
+            if reach.looked_at > MAX_LOOKED_AT {
+                reach.full = true;
+                reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
+                    Limit::TooManyInstances {
+                        id: r.entity,
+                        limit: MAX_LOOKED_AT,
+                    },
+                ))));
+            }
+            if reach.full {
+                return;
+            }
             match &item.kind {
+                ItemKind::Body(_) if reach.no_bodies => {}
                 ItemKind::Body(kind) => {
                     let key = (item.entity, via.clone());
                     if reach.seen.contains(&key) {
@@ -856,10 +895,7 @@ impl Walk<'_> {
                         reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
                         reach.no_bodies = true;
                         // The meshes have a limit of their own.
-                        if reach.no_meshes {
-                            reach.full = true;
-                            return;
-                        }
+                        reach.full |= reach.no_meshes;
                         continue;
                     }
                     reach.seen.insert(key);
@@ -910,21 +946,17 @@ impl Walk<'_> {
                     item: item.entity,
                     why: MappedFault::Unread(why.clone()),
                 }),
-                // Other items hold no body: a mesh, else a placement, a curve set, ...
+                // A mesh: `items` has no other item that holds no body.
                 _ => {
-                    let read_in = self.meshes.get(&item.entity);
                     let had = reach.had.as_ref();
-                    if read_in.is_some() && !had.is_some_and(|had| had.contains(&item.entity)) {
+                    if !reach.no_meshes && !had.is_some_and(|had| had.contains(&item.entity)) {
                         reach.place_mesh(PlacedMesh {
                             mesh: item.entity,
                             representation: r.entity,
                             instance,
                             mapped_by: via.clone(),
-                            world: self.sized(read_in, r.entity, world),
+                            world: self.sized(self.meshes.get(&item.entity), r.entity, world),
                         });
-                        if reach.full {
-                            return;
-                        }
                     }
                 }
             }

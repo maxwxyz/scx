@@ -87,6 +87,14 @@ impl Holders {
         self
     }
 
+    /// Takes `n` of the look-ups there are left, and says whether they suffice.
+    pub(crate) fn take(&mut self, n: usize) -> bool {
+        let enough = n <= self.left;
+        self.short |= !enough;
+        self.left = self.left.saturating_sub(n);
+        enough
+    }
+
     /// Whether no solid or shell has a face the file lists too.
     pub(crate) fn is_empty(&self) -> bool {
         self.of.is_empty()

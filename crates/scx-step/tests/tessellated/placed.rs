@@ -507,3 +507,50 @@ fn a_body_listed_twice_takes_one_of_the_places_there_are() {
     let left = |w: &ImportWarning| matches!(w, ImportWarning::BodiesLeftOut { .. });
     assert!(!got.report.warnings.iter().any(left));
 }
+
+#[test]
+fn a_part_of_many_bodies_used_many_times_is_walked_to_a_limit_and_says_so() {
+    // The parts #400, #420, ... each use the next one twice: 100,000 instances, all of one
+    // shape, a mesh and then 2,000 bodies. The mesh is placed until 10,000,000 items are met.
+    let bodies: String = (10_000..12_000)
+        .map(|id| format!("#{id}=MANIFOLD_SOLID_BREP('',#51);"))
+        .collect();
+    let mut data = block(&format!(
+        "TESSELLATED_SHAPE_REPRESENTATION('',(#10,#10,{}),#2)",
+        ids(10_000, 12_000)
+    )) + &box_of_faces(|_| [0.; 3])
+        + "#51=CLOSED_SHELL('',());"
+        + &bodies;
+    for part in (400..740).step_by(20) {
+        data += &product(part, "Side");
+        data += &format!(
+            "#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#90);",
+            part + 8,
+            part + 4
+        );
+    }
+    for part in (400..720).step_by(20) {
+        for uses in [part + 9, part + 10] {
+            data += &format!(
+                "#{uses}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{part},#{},$);",
+                part + 20
+            );
+        }
+    }
+    let got = scx_step::read(&exchange(&data), &ReadOptions::default()).unwrap();
+    assert_eq!(got.products.instances.len(), 100_000);
+    assert_eq!(got.products.placed.len(), 10_000);
+    assert_eq!(got.products.meshes.len(), 10_000_000_usize.div_ceil(2_001));
+    let said: Vec<_> = got
+        .report
+        .warnings
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    for left in [
+        "more than 10000 bodies: the rest are left out",
+        "assembly: some components were left out: #90: expands to more than 10000000 instances",
+    ] {
+        assert!(said.iter().any(|w| w == left), "{said:?}");
+    }
+}
