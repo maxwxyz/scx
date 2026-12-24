@@ -170,10 +170,7 @@ fn records(text: &str) -> (String, Vec<&str>) {
 #[test]
 fn a_file_cut_in_the_middle_never_gives_a_solid_with_faces_missing() {
     let lenient = ReadOptions::default()
-        .assuming_units(Units {
-            len: 1.0,
-            angle: 1.0,
-        })
+        .assuming_units(Units::default())
         .closing_gaps()
         .healing()
         .keeping_refused_as_surfaces();
