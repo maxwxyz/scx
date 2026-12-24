@@ -16322,8 +16322,8 @@ an import.
 
 - **Accounted for.** Every `GENERAL_PROPERTY_ASSOCIATION` ends as an attribute or as a `LeftOut`. In
   the 17 NIST AP242 files that is 611: 367 attributes, 56 notes, 184 of one part past the limit
-  (stc_06 has 440 on one part) and 4 on a CATIA geometric set, which section 6.3 of the practice tells
-  other systems to ignore.
+  (stc_06 has 440 on one part) and 4 on a geometric set the writing program keeps for itself, which
+  section 6.3 of the practice tells other systems to ignore.
 - **A `PROPERTY_DEFINITION` alone** is an attribute only where it is named, on a part, and says one
   text. The practice names the general property as what tells an attribute from other properties
   (section 5.3), so a looser rule would return validation figures and shape properties.

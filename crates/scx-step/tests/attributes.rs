@@ -630,7 +630,7 @@ fn what_cannot_be_read_is_listed_with_its_reason() {
              #173=PROPERTY_DEFINITION_REPRESENTATION(#172,#179);\n"
         + &gpa(180, "#182") + "#182=PROPERTY_DEFINITION('','',#12);\n\
              #183=PROPERTY_DEFINITION_REPRESENTATION(#182,#184);\n#184=REPRESENTATION('',(#189),#5);\n"
-        // On something else, on nothing, and on a set of CATIA's own.
+        // On something else, on nothing, and on a set the writing program keeps for itself.
         + &attribute(190, "product", 10, &text("x"))
         + &gpa(200, "#202") + "#202=PROPERTY_DEFINITION('','',$);\n"
         + &attribute(210, "set", 40, &text("x"))
@@ -1014,7 +1014,7 @@ fn cycles_end() {
 }
 
 /// Of each NIST AP242 file: its associations, the attributes read, the notes, those over the
-/// part's limit and those on a geometric set of CATIA's own.
+/// part's limit and those on a geometric set the writing program keeps for itself.
 const NIST: [(&str, [usize; 5]); 17] = [
     ("ctc_01", [5, 3, 2, 0, 0]),
     ("ctc_02", [5, 3, 2, 0, 0]),
