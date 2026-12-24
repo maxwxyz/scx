@@ -8,6 +8,7 @@
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 
+use scx_check::Finding;
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
 use scx_step::{Built, Note, ReadOptions, SolidOrSheet, import};
@@ -1093,6 +1094,127 @@ fn a_cut_ball_with_a_point_on_it_is_the_cut_ball() {
             assert_eq!(out, noted, "{what}");
         }
     }
+}
+
+/// The one body `text` reads to under `opts`.
+fn read_with(what: &str, text: &str, opts: &ReadOptions) -> Built {
+    let ex = scx_p21::parse(text).unwrap().exchange;
+    let mut imp = run(|cx| import(&ex, opts, cx)).unwrap();
+    assert!(imp.unbuilt.is_empty(), "{what}: {:?}", imp.unbuilt);
+    assert_eq!(imp.built.len(), 1, "{what}");
+    imp.built.pop().unwrap()
+}
+
+/// Asserts `b` is the cap that was cut off the ball, with the one finding that its `face` and
+/// its shell were turned over, and no note that says the same.
+fn found_turned(what: &str, b: &Built, face: u64) {
+    let (v, _) = measured(&b.body);
+    assert!((v - cap(5.0, 2.0)).abs() < 1e-3, "{what}: {v}");
+    let &(_, id) = b.faces.iter().find(|(entity, _)| *entity == face).unwrap();
+    assert_eq!(
+        b.findings.list,
+        [Finding::FaceAndShellTurned { face: id }],
+        "{what}"
+    );
+    let said = |n: &Note| match *n {
+        Note::TurnedFace { face: f } => f == face,
+        Note::TurnedShell { .. } => true,
+        _ => false,
+    };
+    assert!(!b.notes.iter().any(said), "{what}: {:?}", b.notes);
+}
+
+/// A ball cut flat whose flat is written with the wrong sense: the file contradicts itself, the
+/// ball's side is not settled, and it comes in as the cap, closed. The ball's face and the shell
+/// were both turned over for it, and that is a finding, no longer two notes. It stays one where
+/// the import heals.
+#[test]
+fn a_ball_taken_on_the_wrong_side_is_a_finding() {
+    for (name, z, x) in [AXES[0], AXES[1]] {
+        let mut p = Part::new();
+        let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+        let sphere = p.sphere(vec(z), vec(x), 5.0);
+        let b = p.marked(rim, false, true);
+        p.face(&[b], sphere, true);
+        let ball = u64::from(p.faces[0]);
+        let plane = p.plane(UP * 3.0, UP, ACROSS);
+        let b = p.marked(rim, true, true);
+        p.face(&[b], plane, false);
+        let text = p.file(1e-5);
+        for (how, opts) in [
+            ("read", ReadOptions::default()),
+            ("read and healed", ReadOptions::default().healing()),
+        ] {
+            let what = format!("axis {name}, {how}");
+            found_turned(&what, &read_with(&what, &text, &opts), ball);
+        }
+    }
+}
+
+/// The ball cut flat with a circle of its own for each face, which only a read that closes gaps
+/// joins. Its faces are built one by one, with none beside them to settle the side, and the
+/// stitch turns what it sews without a note. Along x and y that is the cap, and a finding; along
+/// z the ball stands as written.
+#[test]
+fn a_ball_sewn_on_the_wrong_side_is_a_finding() {
+    for (name, z, x) in AXES {
+        for off in [0.0, 1e-5] {
+            let what = format!("axis {name}, off {off:?}");
+            let mut p = Part::new();
+            let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+            let sphere = p.sphere(vec(z), vec(x), 5.0);
+            let b = p.marked(rim, false, true);
+            p.face(&[b], sphere, true);
+            let ball = u64::from(p.faces[0]);
+            let at = UP * (3.0 + off);
+            let rim = p.circle(at, UP, ACROSS, 4.0);
+            let plane = p.plane(at, UP, ACROSS);
+            let b = p.marked(rim, true, true);
+            p.face(&[b], plane, true);
+            let b = read_with(&what, &p.file(1e-3), &ReadOptions::default().closing_gaps());
+            assert!(b.stitch.is_some(), "{what}");
+            if name == "z" {
+                let (v, _) = measured(&b.body);
+                assert!((v - 448.0 * PI / 3.0).abs() < 1e-3, "{what}: {v}");
+                assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+            } else {
+                found_turned(&what, &b, ball);
+            }
+        }
+    }
+}
+
+/// A whole ring bounded by its own two seams, its loop run the wrong way round: the face and its
+/// shell are turned over, but it has no rim and so no other side to be on. It is the ring of
+/// radii 20 and 5 with the two notes, and no finding.
+#[test]
+fn a_whole_ring_run_the_wrong_way_round_is_no_finding() {
+    let mut p = Part::new();
+    let v = p.vertex(ACROSS * 25.0);
+    let circle = |p: &mut Part, o: Vec3, z: Vec3, r: f64| {
+        let a = p.axes(o, z, ACROSS);
+        let c = p.add(&format!("CIRCLE('',#{a},{r:?})"));
+        p.add(&format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)"))
+    };
+    let round = circle(&mut p, Vec3::default(), UP, 25.0);
+    let tube = circle(&mut p, ACROSS * 20.0, Vec3::new(0.0, -1.0, 0.0), 5.0);
+    let uses = [(tube, ".T."), (round, ".T."), (tube, ".F."), (round, ".F.")]
+        .map(|(e, way)| format!("#{}", p.add(&format!("ORIENTED_EDGE('',*,*,#{e},{way})"))));
+    let l = p.add(&format!("EDGE_LOOP('',({}))", uses.join(",")));
+    let b = p.add(&format!("FACE_OUTER_BOUND('',#{l},.T.)"));
+    let a = p.axes(Vec3::default(), UP, ACROSS);
+    let ring = p.add(&format!("TOROIDAL_SURFACE('',#{a},20.,5.)"));
+    p.face(&[b], ring, true);
+    let face = u64::from(p.faces[0]);
+    let b = read_with("ring", &p.file(1e-5), &ReadOptions::default());
+    let (v, _) = measured(&b.body);
+    assert!((v - 1000.0 * PI * PI).abs() < millionth(v), "{v}");
+    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    assert!(
+        matches!(b.notes[..], [Note::TurnedFace { face: f }, Note::TurnedShell { .. }] if f == face),
+        "{:?}",
+        b.notes
+    );
 }
 
 /// Each body of scx#417 written and read back is the same body.
