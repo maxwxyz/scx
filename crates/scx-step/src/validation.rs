@@ -38,6 +38,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{cbrt, powi};
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
@@ -48,6 +49,7 @@ mod assembly;
 mod compare;
 mod items;
 mod limits;
+mod meshes;
 mod outcome;
 
 pub use compare::{Found, compare, needed, unit_name};
@@ -57,7 +59,7 @@ pub use limits::{Limits, Near};
 pub use outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 
 pub(crate) use assembly::{NAME as ASSEMBLY, NOTIONAL_NAME};
-
+pub(crate) use meshes::{NAME as TESSELLATED, Sizes};
 /// The name every geometric validation property carries.
 const NAME: &str = "geometric validation property";
 
@@ -298,7 +300,7 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
             if !seen.insert((definition, item)) {
                 continue;
             }
-            let figure = figure(ex, item, p.length).ok();
+            let figure = figure(ex, item, p.length, &Kind::GEOMETRIC).ok();
             if let Some(quantity) = figure.and_then(Quantity::of) {
                 stated.push(Stated {
                     property: p.id,
@@ -402,14 +404,22 @@ fn point(e: &Instance, kind: Kind, length: Option<f64>) -> Result<[f64; 3], Unre
 }
 
 /// The figure validation item `#id` states, scaled to millimetres (`length`: the millimetres in
-/// its representation context's length unit, [`stated_length`]).
-fn figure(ex: &Exchange, id: u64, length: Option<f64>) -> Result<Figure, Unread<'_>> {
+/// its representation context's length unit, [`stated_length`]). It is one of `kinds`.
+fn figure<'e>(
+    ex: &'e Exchange,
+    id: u64,
+    length: Option<f64>,
+    kinds: &[Kind],
+) -> Result<Figure, Unread<'e>> {
     let e = ex.get(id).ok_or(Unread::Value(Kind::Other))?;
     let name = item_name(e);
-    let kind = Kind::of(name).ok_or(Unread::Name(name))?;
+    let kind = Kind::of(name, kinds).ok_or(Unread::Name(name))?;
     let bad = || Unread::Value(kind);
     if kind.is_point() {
         return Ok((kind, Value::Point(point(e, kind, length)?)));
+    }
+    if kind.is_count() {
+        return Ok((kind, Value::Count(count(e).ok_or_else(bad)?)));
     }
     let item = e.record("MEASURE_REPRESENTATION_ITEM").ok_or_else(bad)?;
     // A simple item is (name, value, unit); a complex one keeps its value and unit in
@@ -422,14 +432,16 @@ fn figure(ex: &Exchange, id: u64, length: Option<f64>) -> Result<Figure, Unread<
     };
     let (measure, dimension) = match kind {
         Kind::Volume => ("VOLUME_MEASURE", 3),
-        Kind::Area | Kind::WettedArea | Kind::SheetArea => ("AREA_MEASURE", 2),
-        Kind::Length => ("LENGTH_MEASURE", 1),
+        Kind::Area | Kind::WettedArea | Kind::SheetArea | Kind::MeshArea => ("AREA_MEASURE", 2),
+        Kind::Length | Kind::CurveLength => ("LENGTH_MEASURE", 1),
         _ => return Err(bad()),
     };
     let Some(Param::Typed { name, value }) = value else {
         return Err(bad());
     };
-    let value = value.as_f64().filter(|_| name == measure).ok_or_else(bad)?;
+    // The practice's name of a length's type, and the one the schema has for lengths over 0.
+    let named = name == measure || dimension == 1 && name == "POSITIVE_LENGTH_MEASURE";
+    let value = value.as_f64().filter(|_| named).ok_or_else(bad)?;
     let unit = unit.and_then(Param::as_ref_id);
     let v = value
         * unit
@@ -443,6 +455,20 @@ fn figure(ex: &Exchange, id: u64, length: Option<f64>) -> Result<Figure, Unread<
     } else {
         Err(bad())
     }
+}
+
+/// The count item `e` states: an `INTEGER_REPRESENTATION_ITEM`, whose value is a real number in
+/// the file (`4.`), or a `VALUE_REPRESENTATION_ITEM` of a `COUNT_MEASURE`.
+fn count(e: &Instance) -> Option<u64> {
+    let count = if let Some(item) = e.record("INTEGER_REPRESENTATION_ITEM") {
+        item.get(1)
+    } else {
+        match e.record("VALUE_REPRESENTATION_ITEM")?.get(1) {
+            Some(Param::Typed { name, value }) if name == "COUNT_MEASURE" => Some(&**value),
+            _ => None,
+        }
+    };
+    u64::try_from(count?.as_i64()?).ok()
 }
 
 /// The elements of derived unit `#id`, when it is one.
@@ -773,6 +799,18 @@ fn scalar(stated: f64, measured: f64, limit: f64) -> Judged {
     }
 }
 
+/// A count against what was built.
+fn counted(stated: u64, found: u64) -> Judged {
+    if stated == found {
+        Judged::Matches
+    } else {
+        Judged::Off {
+            stated: Value::Count(stated),
+            found: Value::Count(found),
+        }
+    }
+}
+
 /// How far apart two points are.
 fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
     a.iter()
@@ -780,6 +818,36 @@ fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
         .map(|(a, b)| (a - b) * (a - b))
         .sum::<f64>()
         .sqrt()
+}
+
+/// The space diagonal of a box.
+fn diagonal(b: Extent3d) -> f64 {
+    let [low, high] = corners(b);
+    apart(low, high)
+}
+
+/// The least and the greatest corner of a box.
+pub(crate) fn corners(b: Extent3d) -> [[f64; 3]; 2] {
+    [
+        [b.x_min(), b.y_min(), b.z_min()],
+        [b.x_max(), b.y_max(), b.z_max()],
+    ]
+}
+
+/// A box against what was built: the farther of its two corners counts (the practice's section
+/// 4.13.2).
+fn judged_box(stated: [[f64; 3]; 2], found: Extent3d, near: Near) -> Judged {
+    let ends = Value::Box(corners(found));
+    let stated = Value::Box(stated);
+    let holds = |d: f64| near.holds(d, diagonal(found));
+    if stated.distance(ends).is_some_and(holds) {
+        Judged::Matches
+    } else {
+        Judged::Off {
+            stated,
+            found: ends,
+        }
+    }
 }
 
 /// A centre against the bodies', `weighted / w`, by what is near for their `size` (nothing to

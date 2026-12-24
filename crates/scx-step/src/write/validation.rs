@@ -2,7 +2,8 @@
 //! Geometric validation properties (CAx-IF recommended practice): the volume, surface area and
 //! centroid of a part, written beside its shape so a reader can check what it built, and read
 //! back by [`crate::validation::read`]. What an assembly states of its structure and of the
-//! parts it places is in [`assembly`], what single bodies, faces and edges state in [`items`].
+//! parts it places is in [`assembly`], what single bodies, faces and edges state in [`items`],
+//! what its meshes do in [`meshes`].
 //!
 //! A property is a `PROPERTY_DEFINITION` named `geometric validation property` on the part's
 //! `PRODUCT_DEFINITION_SHAPE`, with a `PROPERTY_DEFINITION_REPRESENTATION` to a
@@ -34,6 +35,7 @@ use scx_p21::{P21Error, Writer};
 
 pub(crate) mod assembly;
 pub(crate) mod items;
+pub(crate) mod meshes;
 
 /// The name every geometric validation property carries.
 const GEOMETRIC: &str = "geometric validation property";
@@ -249,12 +251,17 @@ fn value_of(
 
 /// The item that states an area (mm²), of sheets or of solids.
 fn area_item(w: &mut Writer, sheets: bool, area: f64) -> Result<u64, P21Error> {
-    let unit = derived(w, "AREA_UNIT", 2.0)?;
     let name = if sheets {
         "independent surface area measure"
     } else {
         "surface area measure"
     };
+    measure_item(w, name, area)
+}
+
+/// The item named `name` that states an area (mm²).
+fn measure_item(w: &mut Writer, name: &str, area: f64) -> Result<u64, P21Error> {
+    let unit = derived(w, "AREA_UNIT", 2.0)?;
     w.add_distinct(Instance::simple(
         "MEASURE_REPRESENTATION_ITEM",
         vec![

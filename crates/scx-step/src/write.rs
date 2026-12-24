@@ -75,6 +75,7 @@ pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
 pub use validation::Validation;
 pub use validation::items::ItemValidation;
+pub use validation::meshes::MeshValidation;
 
 use topology::Fault;
 
@@ -127,8 +128,8 @@ pub struct WriteOptions {
     pub uncertainty: ContextUncertainty,
     /// The accuracy the validation properties are measured at; `None` writes none.
     pub validation: Option<RelAccuracy>,
-    /// Which bodies, faces and edges have validation properties of their own, beside their
-    /// part's, at the same accuracy; none by default, and none without [`Self::validation`].
+    /// Which bodies, faces, edges and meshes have validation properties of their own, beside
+    /// their part's, at the same accuracy; none by default, and none without [`Self::validation`].
     pub item_validation: ItemValidation,
     /// What a PMI record that does not write does: refuses the file, by default, or is left
     /// out of it.
@@ -369,6 +370,8 @@ pub struct Written {
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
+    /// Those of its meshes, one per part with a mesh.
+    pub mesh_validation: Vec<MeshValidation>,
     /// What is not in the file, each with the index of its part and why. A part's PMI records
     /// come first, in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), then its validation properties.
@@ -847,6 +850,7 @@ fn instances(
         meshes: Vec::new(),
         accuracies: Vec::new(),
         validation: Vec::new(),
+        mesh_validation: Vec::new(),
         omitted: Vec::new(),
         pmi_owed: None,
     };
@@ -1042,7 +1046,7 @@ fn instances(
                 doc: *cx.doc,
             },
         )?;
-        out.meshes.extend(meshes.items);
+        out.meshes.extend(&meshes.items);
         styled.extend(meshes.styled);
         for (layer, item) in meshes.layers {
             on_layer(&mut layers, layer, &[item]);
@@ -1157,6 +1161,19 @@ fn instances(
             };
             let left = items.write(&mut w, cx)?;
             out.omitted.extend(left.into_iter().map(|o| (pi, o)));
+        }
+        if opts.validation.is_some() {
+            let meshes = validation::meshes::Meshes {
+                part: pi,
+                name: &name,
+                all: &opts.meshes,
+                items: &meshes.items,
+                rep: meshes.rep,
+                each: opts.item_validation.meshes,
+                pds,
+                ctx,
+            };
+            out.mesh_validation.extend(meshes.write(&mut w)?);
         }
     }
     if !products.is_empty() {

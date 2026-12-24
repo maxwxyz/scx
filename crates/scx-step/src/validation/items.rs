@@ -25,6 +25,7 @@ use scx_p21::product::representation_params;
 use super::outcome::Why;
 use super::{NAME, Walk, properties};
 use crate::Built;
+use crate::tessellated::is_item;
 
 /// The kinds of item that are a body of a part.
 const BODIES: [&str; 5] = [
@@ -79,6 +80,8 @@ pub(super) enum Group {
     Faces(BTreeSet<u64>),
     /// Edges.
     Edges(BTreeSet<u64>),
+    /// Tessellated items.
+    Meshes(BTreeSet<u64>),
 }
 
 /// What the aspects of a file name: the parameters that hold the items, not yet looked at.
@@ -122,8 +125,12 @@ impl<'e> Aspects<'e> {
 
     /// What aspect `#aspect` names; `Err`: nothing, or something no value is compared for.
     pub(super) fn group(&self, ex: &Exchange, aspect: u64, walk: &mut Walk) -> Result<Group, Why> {
-        let (mut bodies, mut faces, mut edges) =
-            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let (mut bodies, mut faces, mut edges, mut meshes) = (
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+        );
         let named = self.0.get(&aspect).map_or(&[][..], Vec::as_slice);
         for items in named {
             let list = items
@@ -144,6 +151,8 @@ impl<'e> Aspects<'e> {
                     faces.insert(id);
                 } else if any(&["EDGE_CURVE"]) {
                     edges.insert(id);
+                } else if is_item(e) {
+                    meshes.insert(id);
                 } else if let Some(shell) = ["OPEN_SHELL", "CLOSED_SHELL"]
                     .into_iter()
                     .find_map(|n| e.record(n))
@@ -163,12 +172,15 @@ impl<'e> Aspects<'e> {
         }
         // The first of each kind; one kind alone is a group.
         let first = |s: &BTreeSet<u64>| s.first().copied();
-        match (first(&bodies), first(&faces), first(&edges)) {
-            (Some(_), None, None) => Ok(Group::Bodies(bodies)),
-            (None, Some(_), None) => Ok(Group::Faces(faces)),
-            (None, None, Some(_)) => Ok(Group::Edges(edges)),
-            (None, None, None) => Err(Why::NoItem),
-            (_, _, Some(item)) | (_, Some(item), None) => Err(Why::Item { item }),
+        match (first(&bodies), first(&faces), first(&edges), first(&meshes)) {
+            (Some(_), None, None, None) => Ok(Group::Bodies(bodies)),
+            (None, Some(_), None, None) => Ok(Group::Faces(faces)),
+            (None, None, Some(_), None) => Ok(Group::Edges(edges)),
+            (None, None, None, Some(_)) => Ok(Group::Meshes(meshes)),
+            (None, None, None, None) => Err(Why::NoItem),
+            (_, _, _, Some(item)) | (_, _, Some(item), None) | (_, Some(item), None, None) => {
+                Err(Why::Item { item })
+            }
         }
     }
 }
@@ -204,7 +216,7 @@ pub fn measure_items(
         match aspects.group(ex, of, &mut walk) {
             Ok(Group::Faces(more)) => faces.extend(more),
             Ok(Group::Edges(more)) => edges.extend(more),
-            Ok(Group::Bodies(_)) | Err(_) => {}
+            Ok(Group::Bodies(_) | Group::Meshes(_)) | Err(_) => {}
         }
     }
     if faces.is_empty() && edges.is_empty() {
