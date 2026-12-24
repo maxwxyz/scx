@@ -161,6 +161,9 @@ fn off_by_in(pieces: usize, two: [(&Brep, f64); 2], lens: f64, op: BooleanOp) ->
     judged(pieces, two, lens, op, &Allowed::default())
 }
 
+/// Whether what the check leaves open on the body is one that a row allows.
+type Open<'a> = &'a dyn Fn(&Brep, &Undecided) -> bool;
+
 /// What a row of its own may leave, each named by the caller for that row alone.
 #[derive(Default)]
 struct Allowed<'a> {
@@ -170,7 +173,7 @@ struct Allowed<'a> {
     unions: bool,
     /// What the check may leave open, beside the arcs a lens exactly the resolution deep has
     /// ([`at_the_zone_alone`]); nothing it finds against the body is ever allowed.
-    open: Option<&'a dyn Fn(&Brep, &Undecided) -> bool>,
+    open: Option<Open<'a>>,
     /// Whether not even those arcs may be left open: the lens is deeper than the resolution.
     deeper: bool,
 }
@@ -1764,11 +1767,22 @@ fn an_edge_given_another_wall_states_how_far_it_stands_off_it() {
 }
 
 /// A chamfer's rim and the curve the lens closes on, where the two chamfers cross, beside each other on
-/// that chamfer within the resolution, are not told apart to the end of the shorter one.
-fn rim_beside_the_curve(body: &Brep, u: &Undecided, rods: [Rod; 2]) -> bool {
+/// that chamfer within the resolution, are not told apart to the end of the shorter one. Each chamfer
+/// narrows by `slope` over the height past its rim. The curve is known by where it runs, on both all along
+/// (a chamfer's own seam is on one): the face of the other may be the one taken out.
+fn rim_beside_the_curve(body: &Brep, u: &Undecided, rods: [Rod; 2], slope: f64) -> bool {
     let closing = |e| {
-        !on_circle(body.edge(e).unwrap())
-            && sides(body, e).is_some_and(|s| one_each(s, rods, |f, r| on_chamfer_of(body, f, r)))
+        let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+            return false;
+        };
+        let (from, over) = (interval.min(), interval.max() - interval.min());
+        (0..=8).all(|k| {
+            let at = curve.point(from + over * f64::from(k) / 8.0);
+            rods.iter().all(|r| {
+                let radius = r.r - slope * (at.z - r.z - r.h);
+                (fmath::hypot(at.x - r.x, at.y) - radius).abs() < 1e-9
+            })
+        })
     };
     let Undecided::LoopsCross {
         face,
@@ -1825,7 +1839,7 @@ fn two_chamfers_at_one_level_close_the_lens_on_each_other() {
                 for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
                     let near = |body: &Brep, u: &Undecided| {
                         walls_tangent_at_the_rim(body, u, [p, q])
-                            || rim_beside_the_curve(body, u, [p, q])
+                            || rim_beside_the_curve(body, u, [p, q], (5.0 - top) / rise)
                     };
                     let allowed = Allowed {
                         sliver: op != BooleanOp::Union,
