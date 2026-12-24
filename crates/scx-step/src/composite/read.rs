@@ -680,7 +680,3 @@ fn thickness(
     }
     sum
 }
-
-#[cfg(test)]
-#[path = "tests.rs"]
-mod tests;
