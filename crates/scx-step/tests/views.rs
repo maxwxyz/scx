@@ -5,6 +5,8 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::fmt::Write as _;
+
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -14,7 +16,8 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Exchange;
-use scx_step::callouts::{self, Shows};
+use scx_step::callouts::{self, Callout, Shows};
+use scx_step::views::counts::{Count, Mismatch, On};
 use scx_step::views::{
     MAX_SECTION_PARTS, Projection, Section, Setup, Skip, Skipped, Views, counts, read,
 };
@@ -369,7 +372,11 @@ fn views_models_and_their_figures() {
     );
     assert_eq!((o[0].item, &o[0].path[..]), (14, &[216, 217][..]));
     assert_eq!(
-        drawn.callouts.iter().map(|c| c.shows()).collect::<Vec<_>>(),
+        drawn
+            .callouts
+            .iter()
+            .map(Callout::shows)
+            .collect::<Vec<_>>(),
         [
             Shows::Tolerance,
             Shows::Datum,
@@ -382,7 +389,6 @@ fn views_models_and_their_figures() {
     let stated = counts::stated(&ex, &ReadOptions::default());
     assert_eq!(stated.len(), 8);
     let bad = counts::check(&stated, &drawn, &v);
-    use counts::{Count, Mismatch, On};
     let [a, b, c, d] = &bad[..] else {
         panic!("{bad:?}")
     };
@@ -432,7 +438,11 @@ fn a_section_made_to_be_endless_is_left_out() {
         };
         let next = if level == 9 { 5100 } else { id + 1 };
         let list = vec![format!("#{next}"); 10].join(",");
-        deep += &format!("#{id}=CAMERA_MODEL_D3_MULTI_CLIPPING_{kind}('',({list}));\n");
+        writeln!(
+            deep,
+            "#{id}=CAMERA_MODEL_D3_MULTI_CLIPPING_{kind}('',({list}));"
+        )
+        .unwrap();
     }
     deep += &plane(5100, 4.0, false);
     assert!(10usize.pow(10) > MAX_SECTION_PARTS);
@@ -461,12 +471,14 @@ fn a_section_made_to_be_endless_is_left_out() {
 fn shared_names_take_letters() {
     let mut s = String::new();
     for k in 0..30 {
-        s += &format!(
-            "#{}=DRAUGHTING_MODEL('m',(#{}),#5);\n#{}=CAMERA_MODEL_D3('v',#20,#22);\n",
+        writeln!(
+            s,
+            "#{}=DRAUGHTING_MODEL('m',(#{}),#5);\n#{}=CAMERA_MODEL_D3('v',#20,#22);",
             100 + 2 * k,
             101 + 2 * k,
             101 + 2 * k
-        );
+        )
+        .unwrap();
     }
     s += "#200=DRAUGHTING_MODEL('',(#201),#5);\n#201=CAMERA_MODEL_D3('v m_B',#20,#22);\n";
     let (_, v) = views(&file(&s));

@@ -2,7 +2,7 @@
 //! The views of the NIST PMI files. Without `SCX_CORPUS_CACHE`, or the files, the tests say so
 //! and pass.
 
-use scx_step::views::counts::{Count, Figure, Mismatch, On, check, stated};
+use scx_step::views::counts::{Figure, check, stated};
 
 use super::files::files;
 use super::*;
