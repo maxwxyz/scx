@@ -7875,6 +7875,55 @@ fn faces_of_no_size_are_left_out_in_any_order() {
     }
 }
 
+/// A hole of no size in the box's top, three lines of 1e-7 mm or none, closed by a face of no
+/// size: that face goes, but the top is no sliver and its hole is left without an edge. The body
+/// is refused by an edge of the hole, not built as if the file had none.
+#[test]
+fn a_hole_of_no_size_is_refused_by_its_edge() {
+    for size in [0.0, 1e-7] {
+        let mut w = W::default();
+        let corners = [[0.0, 0.0], [size, 0.0], [0.0, size]].map(|[x, y]| [5.0 + x, 5.0 + y, 30.0]);
+        let vs = corners.map(|p| (w.vertex(p), p));
+        let rim: Vec<u64> = (0..3)
+            .map(|k| {
+                let (a, z) = (vs[k], vs[(k + 1) % 3]);
+                let (o, d) = (w.pt(a.1), w.dir([1.0, 0.0, 0.0]));
+                if size == 0.0 {
+                    let v = w.add(format!("VECTOR('',#{d},1.)"));
+                    let l = w.add(format!("LINE('',#{o},#{v})"));
+                    w.add(format!("EDGE_CURVE('',#{},#{},#{l},.T.)", a.0, z.0))
+                } else {
+                    w.line_edge(a, z, true)
+                }
+            })
+            .collect();
+        let mut faces = box_faces(
+            &mut w,
+            [0.0; 3],
+            [10.0, 20.0, 30.0],
+            BoxStyle::default(),
+            &mut |w, sign| {
+                if sign < 0.0 {
+                    return Vec::new();
+                }
+                let oes: Vec<u64> = rim.iter().rev().map(|&e| w.oe(e, false)).collect();
+                vec![w.bound(&oes, false, true)]
+            },
+        );
+        let oes: Vec<u64> = rim.iter().map(|&e| w.oe(e, true)).collect();
+        let bound = w.bound(&oes, true, true);
+        let lid = w.plane(corners[0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        faces.push(w.face(&[bound], lid, true));
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
+        let e = try_built(&w.file_in(&[solid], 1e-6, false)).expect_err("a hole with no edge");
+        assert!(
+            matches!(e, BuildError::Degenerate { edge } if rim.contains(&edge)),
+            "{size}: {e:?}"
+        );
+    }
+}
+
 /// A face of two pairs of coincident long edges and no width (an L out and back) is left out,
 /// each pair made one edge: the box is the box.
 #[test]
