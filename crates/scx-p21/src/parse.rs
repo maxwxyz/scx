@@ -664,13 +664,11 @@ impl Lexer<'_> {
         while self.peek().is_some_and(|c| c.is_ascii_digit()) {
             self.i += 1;
         }
-        match id_of(self.s.get(st..self.i).unwrap_or(&[])) {
-            Some(id) => Ok(id),
-            None => {
-                let mendable = self.i == st && self.peek().is_none();
-                self.fail_at_end(mendable, Syntax::BadReference)
-            }
+        if let Some(id) = id_of(self.s.get(st..self.i).unwrap_or(&[])) {
+            return Ok(id);
         }
+        let mendable = self.i == st && self.peek().is_none();
+        self.fail_at_end(mendable, Syntax::BadReference)
     }
 
     /// Whether the byte at or after `j`, past blanks and `/* */` comments, can follow a
