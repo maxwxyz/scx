@@ -13,6 +13,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
 use super::{Part, WriteError, WriteOptions, Written, product_name, r, reached, refs, s, write};
+use crate::external::join::walked;
 use crate::external::{ExternalFile, Location};
 
 /// The practices followed, as their section 3 asks a file to say.
@@ -148,7 +149,7 @@ pub fn write_files(
             format: String::new(),
             defines_shape: true,
         };
-        matches!(at.location(), Location::Below(_)) && taken.insert(name.to_lowercase())
+        matches!(at.location(), Location::Below(_)) && taken.insert(walked("", name).to_lowercase())
     };
     if !plain(&names.structure) {
         return Err(WriteError::FileName { part: None });
@@ -187,14 +188,22 @@ pub fn write_files(
             written,
         });
     }
+    // A part with no file keeps what it has, so that a fault in it is refused as `write` does.
     let bare: Vec<Part<'_>> = parts
         .iter()
-        .map(|p| Part {
-            name: p.name,
-            part_number: p.part_number,
-            revision: p.revision,
-            children: p.children.clone(),
-            ..Part::default()
+        .enumerate()
+        .map(|(pi, p)| {
+            if external.contains_key(&pi) {
+                Part {
+                    name: p.name,
+                    part_number: p.part_number,
+                    revision: p.revision,
+                    children: p.children.clone(),
+                    ..Part::default()
+                }
+            } else {
+                p.clone()
+            }
         })
         .collect();
     let mut own = opts.clone().named(&names.structure);

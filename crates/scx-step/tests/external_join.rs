@@ -365,7 +365,9 @@ fn file_names_that_cannot_be_used_are_refused() {
         run(|cx| write_files(&parts, 0, &names, &WriteOptions::default(), cx)).map(|_| ())
     };
     assert_eq!(try_names("a.stp", "b.stp"), Ok(()));
-    for name in ["", "../b.stp", "/b.stp", "c:b.stp", "A.stp", "parts/"] {
+    for name in [
+        "", "../b.stp", "/b.stp", "c:b.stp", "A.stp", "./a.stp", "parts/",
+    ] {
         assert_eq!(
             try_names("a.stp", name),
             Err(WriteError::FileName { part: Some(1) }),
@@ -661,4 +663,70 @@ fn files_built_to_grow_without_end_are_cut_and_say_so() {
     assert_eq!(j.bodies.len(), scx_step::MAX_PLACED);
     assert_eq!(j.warnings, [JoinWarning::BodiesLeftOut]);
     assert_eq!(join(&[], 0), Joined::default());
+}
+
+/// Structure files with references and records damaged at random are read and joined or refused,
+/// and what is joined points into the files.
+#[test]
+fn damaged_structure_files_do_no_harm() {
+    let [plate, brick, pin] = solids();
+    let parts = assembly(&plate, &brick, &pin);
+    let names = FileNames::of_parts("root.stp", &parts);
+    let text = split(&parts, &names).structure.into_parts().0.text;
+    let lines: Vec<&str> = text.lines().collect();
+    let first = lines.iter().position(|l| *l == "DATA;").unwrap() + 1;
+    let count = lines.len() - first - 2;
+    let mut state = 430_u64;
+    let mut random = |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % n
+    };
+    let leaves = [leaf("Brick/1"), leaf("Pin")];
+    let mut read_some = 0;
+    for _ in 0..500 {
+        let mut damaged: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+        for _ in 0..=random(6) {
+            let at = first + random(count);
+            let line = &mut damaged[at];
+            match random(3) {
+                // Another entity in place of one it names.
+                0 => {
+                    if let Some(r) = line.rfind('#').filter(|r| *r > 0) {
+                        let end = line[r + 1..]
+                            .find(|c: char| !c.is_ascii_digit())
+                            .map_or(line.len(), |e| r + 1 + e);
+                        line.replace_range(r + 1..end, &(1 + random(count)).to_string());
+                    }
+                }
+                1 => line.clear(),
+                _ => *line = line.replace("''", "$"),
+            }
+        }
+        let Ok(parsed) = parse(&damaged.join("\n")) else {
+            continue;
+        };
+        let Ok(read) = scx_step::read(&parsed.exchange, &ReadOptions::default()) else {
+            continue;
+        };
+        read_some += 1;
+        let files = [
+            ("root.stp", &read.products),
+            ("Brick_1.stp", &leaves[0]),
+            ("Pin.stp", &read.products),
+        ]
+        .map(|(name, products)| ReadFile { name, products });
+        let j = join(&files, 0);
+        for (at, i) in j.instances.iter().enumerate() {
+            assert!(i.parent.is_none_or(|p| p < at));
+            let tree = files[i.instance.file].products;
+            assert!(i.instance.index < tree.instances.len());
+        }
+        for b in &j.bodies {
+            assert!(b.instance < j.instances.len());
+            assert!(b.body.index < files[b.body.file].products.placed.len());
+        }
+    }
+    assert!(read_some > 100, "{read_some}");
 }

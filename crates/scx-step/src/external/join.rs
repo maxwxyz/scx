@@ -238,7 +238,7 @@ pub fn by_name<'a>(
 
 /// `path` from `folder`, its steps taken: `a/b` and `../c.stp` are `a/c.stp`. A path from a root
 /// stays one, and a step up past the start is kept.
-fn walked(folder: &str, path: &str) -> String {
+pub(crate) fn walked(folder: &str, path: &str) -> String {
     let rooted = path.starts_with(['/', '\\']);
     let folder = if rooted { "" } else { folder };
     let mut steps: Vec<&str> = Vec::new();
