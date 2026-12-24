@@ -4,7 +4,7 @@ Part of #428 (points 2 and 3).
 
 Base: `claude/step-validation-outcomes` (`d9ad128d`, merged in), whose pull request comes first. Head: `claude/step-validation-assembly`.
 
-not final yet: the whole tests are running on `18d82809717fed25290e55385c2b1a9a62aba104`
+final: `18d82809717fed25290e55385c2b1a9a62aba104`
 
 ## What changes and why
 
@@ -31,6 +31,8 @@ The writer gave the area of a part's sheets as `surface area measure`, which is 
 - Volume, area and centre stated of an assembly itself stay `NotChecked`: whether the file means all it places or its own bodies alone is not said.
 - A placement that does not scale every direction alike gives no area, so its values are `NotChecked` (`Why::Stretched`).
 
+- There is one rule for units, the one of `d9ad128d`: the area and the curve length a PMI element states are sized by `length_mm` alone. `pmi/elements.rs` is the same file as in the first pull request, and nothing here sizes them another way.
+
 ## Limits
 
 - A file with assemblies grows by eight entities for each assembly and four for each occurrence.
@@ -39,9 +41,10 @@ The writer gave the area of a part's sheets as `surface area measure`, which is 
 
 ## Checks
 
-On `18d82809` (RUNNING):
+On `18d82809`:
 
 - `cargo xtask lint` and `cargo metadata --locked`: passed.
-- The whole tests of `scx-step` with the 33 NIST PMI files: 871 passed, 0 failed, 11 ignored, in 44 test programs. The crate has no doc tests that run.
+- Whole tests of `scx-step` with the 33 NIST PMI files: 874 passed, 0 failed, 11 ignored (those the crate marks so), in 44 test programs. The crate has no doc tests.
+- Whole tests of `scx-p21`: 121 passed, 0 failed.
 - `validation_assembly`, 16 of these, has the issue's cases: four blocks give 4 children and (160, 10, 10); with the fourth turned (155, 10, 10); a count of 5 differs, stated 5 and found 4; a placement moved by 1 mm shows as 0.25 mm and 1 mm.
 - No value of the NIST files that matches on `main` differs.
