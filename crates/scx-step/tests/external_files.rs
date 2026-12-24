@@ -576,3 +576,77 @@ fn a_long_text_shared_by_many_records_is_read_once() {
         assert_eq!(files(&i, 12)[0].name, "a.stp");
     }
 }
+
+/// A file is not given with a flag the limit kept from being decided: it is left out and said.
+#[test]
+fn a_file_whose_shape_is_not_decided_within_the_limit_is_left_out() {
+    // `looks` references to nothing take a step each. The document defines two shapes, #72 of
+    // the other part and #82 of this one, which has a third.
+    let after = |looks: usize| {
+        let nothing = vec!["#12"; looks].join(",");
+        let tied: String = (0..3)
+            .map(|k| {
+                let (rep, of) = (72 + 10 * k, [22, 12, 12][k]);
+                let tie = if k < 2 {
+                    format!(
+                        "#{}=PROPERTY_DEFINITION_REPRESENTATION(#61,#{rep});\n",
+                        62 + k
+                    )
+                } else {
+                    String::new()
+                };
+                format!(
+                    "#{}=PRODUCT_DEFINITION_SHAPE('','',#{of});\n\
+                     #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{rep});\n\
+                     #{rep}=SHAPE_REPRESENTATION('',(),#9);\n{tie}",
+                    rep - 2,
+                    rep - 1,
+                    rep - 2
+                )
+            })
+            .collect();
+        read_data(&format!(
+            "{}{}{}{tied}#58=APPLIED_DOCUMENT_REFERENCE(#999,'',({nothing}));\n\
+             #60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n\
+             #61=PROPERTY_DEFINITION('external definition',$,#40);\n",
+            part(10),
+            part(20),
+            file(40, "a.stp", ""),
+        ))
+    };
+    // One step for the file and one for the shape that is not this part's.
+    let i = after(MAX_EXTERNAL_FILES - 2);
+    assert!(files(&i, 12)[0].defines_shape && !left_out(&i));
+    let i = after(MAX_EXTERNAL_FILES - 1);
+    assert!(files(&i, 12).is_empty() && left_out(&i));
+}
+
+/// A document tied to very many shapes, this part's last, costs one look for a part of one shape.
+#[test]
+fn a_part_of_one_shape_is_found_among_very_many() {
+    let n = MAX_EXTERNAL_FILES as u64 + 10;
+    let others: String = (0..n)
+        .map(|k| {
+            let at = 1_000 + 2 * k;
+            format!(
+                "#{at}=PROPERTY_DEFINITION_REPRESENTATION(#61,#{});\n\
+                 #{}=PROPERTY_DEFINITION_REPRESENTATION(#70,#{at});\n",
+                at,
+                at + 1
+            )
+        })
+        .collect();
+    let i = read_data(&format!(
+        "{}{}{}{others}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n\
+         #61=PROPERTY_DEFINITION('external definition',$,#40);\n\
+         #70=PRODUCT_DEFINITION_SHAPE('','',#22);\n\
+         #80=PRODUCT_DEFINITION_SHAPE('','',#12);\n\
+         #900001=PROPERTY_DEFINITION_REPRESENTATION(#61,#900003);\n\
+         #900002=SHAPE_DEFINITION_REPRESENTATION(#80,#900003);\n\
+         #900003=SHAPE_REPRESENTATION('',(),#9);\n",
+        part(10),
+        part(20),
+        file(40, "a.stp", ""),
+    ));
+    assert!(files(&i, 12)[0].defines_shape && !left_out(&i));
+}

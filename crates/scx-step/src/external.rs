@@ -27,6 +27,7 @@
 //! is not read here.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
@@ -487,16 +488,16 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
     }
     let mut formats: BTreeMap<u64, &str> = BTreeMap::new();
     // The shapes each document is stated to define, and the definitions' own shapes.
-    let mut defining: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut defining: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     for (name, d) in records.properties.values() {
         if *name == DEFINITION {
             defining.entry(*d).or_default();
         }
     }
-    let mut shapes: BTreeSet<(u64, u64)> = BTreeSet::new();
+    let mut shapes: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     for (property, rep) in &records.represented {
         if let Some((DEFINITION, d)) = records.properties.get(property) {
-            defining.entry(*d).or_default().push(*rep);
+            defining.entry(*d).or_default().insert(*rep);
             continue;
         }
         // The property is of the part, or of the part's shape. The product reader takes a plain
@@ -513,12 +514,13 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
             .filter(of_part)
             .or_else(|| first.and_then(of_what).filter(of_part));
         if let Some(definition) = part {
-            shapes.insert((*rep, definition));
+            shapes.entry(definition).or_default().insert(*rep);
         }
     }
     // A shape of no part does not say whose the document is.
+    let of_parts: BTreeSet<u64> = shapes.values().flatten().copied().collect();
     for reps in defining.values_mut() {
-        reps.retain(|r| shapes.range((*r, 0)..=(*r, u64::MAX)).next().is_some());
+        reps.retain(|r| of_parts.contains(r));
     }
     // Each representation is read once, however many properties share it.
     let mut stated: BTreeMap<u64, Option<&str>> = BTreeMap::new();
@@ -549,8 +551,8 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
         ex,
         records: &records,
         formats,
-        defining,
-        shapes,
+        defining: defining.into_iter().map(|(d, r)| (d, r.into())).collect(),
+        shapes: shapes.into_iter().map(|(d, r)| (d, r.into())).collect(),
         given: BTreeSet::new(),
         steps: 0,
         bytes: 0,
@@ -605,9 +607,9 @@ struct Fill<'a> {
     records: &'a Records<'a>,
     formats: BTreeMap<u64, &'a str>,
     /// The parts' shapes each document is stated to define; empty: it does not say whose.
-    defining: BTreeMap<u64, Vec<u64>>,
-    /// Each shape and a definition it is the shape of.
-    shapes: BTreeSet<(u64, u64)>,
+    defining: BTreeMap<u64, Rc<BTreeSet<u64>>>,
+    /// Each part's own shapes, by its definition.
+    shapes: BTreeMap<u64, Rc<BTreeSet<u64>>>,
     /// The (part, document) pairs given.
     given: BTreeSet<(usize, u64)>,
     steps: usize,
@@ -653,20 +655,31 @@ impl Fill<'_> {
         !self.full
     }
 
-    /// Whether the document `d` is stated to define the shape of `definition`. A document with
-    /// several shapes is looked through for each of its parts, so each look is a step.
-    fn defines(&mut self, d: u64, definition: u64) -> bool {
-        let count = self.defining.get(&d).map(Vec::len);
-        for k in 0..count.unwrap_or_default() {
-            let rep = self.defining.get(&d).and_then(|reps| reps.get(k));
-            if rep.is_some_and(|r| self.shapes.contains(&(*r, definition))) {
-                return true;
+    /// Whether the document `d` is stated to define the shape of `definition`; `None` where the
+    /// limit is met before that is known. The shorter of the document's shapes and the part's is
+    /// looked through for each of the document's parts, so each look is a step.
+    fn defines(&mut self, d: u64, definition: u64) -> Option<bool> {
+        let Some(stated) = self.defining.get(&d).cloned() else {
+            return Some(false);
+        };
+        if stated.is_empty() {
+            return Some(true);
+        }
+        let own = self.shapes.get(&definition).cloned().unwrap_or_default();
+        let (few, many) = if own.len() < stated.len() {
+            (own, stated)
+        } else {
+            (stated, own)
+        };
+        for rep in few.iter() {
+            if many.contains(rep) {
+                return Some(true);
             }
             if !self.step() {
-                return false;
+                return None;
             }
         }
-        count == Some(0)
+        Some(false)
     }
 
     /// Gives the part at `at` the file `d`, if `d` is one.
@@ -701,7 +714,10 @@ impl Fill<'_> {
             return;
         }
         if let Some(part) = parts.get_mut(at) {
-            let defines_shape = self.defines(d, part.definition);
+            // A file whose look at the shapes was cut short is left out, not given half read.
+            let Some(defines_shape) = self.defines(d, part.definition) else {
+                return;
+            };
             self.bytes += bytes;
             self.given.insert((at, d));
             part.external_files.push(ExternalFile {
