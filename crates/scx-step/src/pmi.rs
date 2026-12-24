@@ -51,7 +51,10 @@ pub mod counts;
 pub mod elements;
 
 /// The records themselves, plain data: scx-pmi-model's, re-exported so paths are unchanged.
-pub use scx_pmi_model::*;
+pub use scx_pmi_model::{
+    Compartment, Datum, DatumRef, Dimension, Limits, Location, Material, Measured, Pmi, Qualifier,
+    Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, Zone,
+};
 
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -11,13 +11,15 @@
 //! - [`dimension`]: [`Dimension`], what it [`Measured`] and its [`Limits`];
 //! - [`target`]: datum [`Target`]s;
 //! - [`standard`]: the dimensioning [`Standard`];
-//! - [`part`]: [`Pmi`], one part's records together.
+//! - [`part`]: [`Pmi`], one part's records together;
+//! - [`counts`]: how many records of each kind a part has.
 //!
 //! Each group of fields has a module of its own; a new group goes in a new one. scx-step
 //! re-exports everything, so `scx_step::pmi` paths are unchanged.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+pub mod counts;
 pub mod datum;
 pub mod dimension;
 pub mod part;
