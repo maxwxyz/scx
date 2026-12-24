@@ -443,7 +443,11 @@ pub fn intersect_within_under(
     let ask = |rule: Rule, budget: &mut Budget| {
         within_by([a, b], [ae, be], acc, (res, within), rule, budget, stop).map_err(Refusal::from)
     };
-    march_cert(proofs, budget, ask)
+    march_cert(
+        asked_under(proofs, [a, b], [ae, be], res, within),
+        budget,
+        ask,
+    )
 }
 
 /// Whether [`intersect`] answers the pair `a`, `b` in closed form wherever its general
@@ -677,7 +681,11 @@ pub fn intersect_crossing_under(
         )
         .map_err(Refusal::from)
     };
-    march_cert(proofs, budget, ask)
+    march_cert(
+        asked_under(proofs, [a, b], [ae, be], res, within),
+        budget,
+        ask,
+    )
 }
 
 /// [`intersect_crossing_under`], each surface's cells over its extent, their box tree, its
@@ -725,7 +733,29 @@ pub fn intersect_crossing_kept<'s>(
         )
         .map_err(Refusal::from)
     };
-    march_cert(proofs, &mut (budget, &mut kept.store), ask)
+    march_cert(
+        asked_under(proofs, [a, b], [ae, be], res, within),
+        &mut (budget, &mut kept.store),
+        ask,
+    )
+}
+
+/// The proofs the march is asked under: the caller's, and [`Proofs::Prove`] for two tori the
+/// mirrored form answers (the `mirror_rings` module, PF8508). Nothing is marched there and each
+/// span is proved, so there is no sampled arm to take and no debt to record.
+fn asked_under(
+    proofs: Proofs,
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    res: Resolution,
+    within: Length,
+) -> Proofs {
+    let bar = within.mm().min(res.approx().mm());
+    if mirror_rings::takes(a, ae, b, be, res.zone().mm(), bar) {
+        Proofs::Prove
+    } else {
+        proofs
+    }
 }
 
 /// The one fork of the decision site [`DecisionSite::MarchCert`] (rows PF3302, PF3784): `ask`
