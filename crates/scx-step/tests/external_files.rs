@@ -250,6 +250,14 @@ fn every_way_out_of_the_folder_is_marked() {
         ("~alice", "x.stp", Mark::Absolute),
         ("", "https://example.com/x.stp", Mark::Address),
         ("file:", "x.stp", Mark::Address),
+        ("", "NUL.stp", Mark::Device),
+        ("", "con", Mark::Device),
+        ("parts", "COM1.step", Mark::Device),
+        ("", "parts/lpt9 .x.stp", Mark::Device),
+        ("", "com\u{b2}.stp", Mark::Device),
+        ("", "CONIN$", Mark::Device),
+        ("aux", "x.stp", Mark::Device),
+        ("", "%4eUL.stp", Mark::Device),
         ("", "a\nb.stp", Mark::Odd),
         ("", "a b:c.stp", Mark::Odd),
     ] {
@@ -263,6 +271,11 @@ fn every_way_out_of_the_folder_is_marked() {
         ("parts\\", "x.stp", "parts\\x.stp"),
         ("./parts/", "x..y.stp", "./parts/x..y.stp"),
         ("parts", "x~1.stp", "parts/x~1.stp"),
+        ("", "null.stp", "null.stp"),
+        ("", "COM10.stp", "COM10.stp"),
+        ("", "x.nul.stp", "x.nul.stp"),
+        ("", "comb.stp", "comb.stp"),
+        ("console", "100%.stp", "console/100%.stp"),
         ("", "Größe 5.stp", "Größe 5.stp"),
     ] {
         assert_eq!(at(folder, name).location(), Location::Below(text.into()));

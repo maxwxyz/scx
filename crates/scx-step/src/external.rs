@@ -116,6 +116,9 @@ pub enum Mark {
     Absolute,
     /// It has a step up (`..`), also one written `%2e%2e`.
     Climbs,
+    /// A step of it is a device's name to Windows (`NUL`, `COM1`), which opens the device in any
+    /// folder and with any extension. Marked on every system, so that a file reads the same.
+    Device,
 }
 
 impl Mark {
@@ -128,6 +131,7 @@ impl Mark {
             Self::Address => "step_external_address",
             Self::Absolute => "step_external_absolute",
             Self::Climbs => "step_external_climbs",
+            Self::Device => "step_external_device",
         }
     }
 }
@@ -205,17 +209,12 @@ pub fn named(tree: &ProductTree) -> Vec<Named<'_>> {
 
 /// What makes `text` something other than a relative path without a step up.
 fn mark(text: &str) -> Option<Mark> {
-    // A reader of addresses undoes these escapes before it walks the path.
-    let plain = text
-        .to_ascii_lowercase()
-        .replace("%2e", ".")
-        .replace("%2f", "/")
-        .replace("%5c", "\\")
-        .replace("%3a", ":");
-    let plain = plain.trim();
-    if text.chars().any(char::is_control) {
+    // A reader of addresses undoes the escapes before it walks the path.
+    let plain = unescaped(text);
+    if text.chars().chain(plain.chars()).any(char::is_control) {
         return Some(Mark::Odd);
     }
+    let plain = plain.trim();
     if plain.starts_with(['/', '\\']) {
         return Some(Mark::Absolute);
     }
@@ -236,9 +235,53 @@ fn mark(text: &str) -> Option<Mark> {
         return Some(Mark::Absolute);
     }
     // Some systems drop the dots and spaces a step ends with, so `.. ` and `...` climb too.
-    steps
-        .any(|s| s.trim().len() >= 2 && s.chars().all(|c| c == '.' || c.is_whitespace()))
-        .then_some(Mark::Climbs)
+    let climbs = |s: &str| s.trim().len() >= 2 && s.chars().all(|c| c == '.' || c.is_whitespace());
+    if steps.clone().any(climbs) {
+        return Some(Mark::Climbs);
+    }
+    steps.any(device).then_some(Mark::Device)
+}
+
+/// `text` with its escapes of ASCII characters (`%2e`) undone.
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('%') {
+        out.push_str(before);
+        let c = after
+            .get(..2)
+            .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| u8::from_str_radix(h, 16).ok())
+            .filter(u8::is_ascii);
+        rest = if let Some(c) = c {
+            out.push(char::from(c));
+            after.get(2..).unwrap_or_default()
+        } else {
+            out.push('%');
+            after
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether Windows takes the step `step` of a path for a device: its name up to the first dot,
+/// less the spaces at its end, in any case.
+fn device(step: &str) -> bool {
+    let name = step.split('.').next().unwrap_or_default().trim();
+    let is = |n: &str| name.eq_ignore_ascii_case(n);
+    if ["con", "prn", "aux", "nul", "conin$", "conout$"]
+        .into_iter()
+        .any(is)
+    {
+        return true;
+    }
+    // COM and LPT with one digit, a superscript one too.
+    let mut chars = name.chars();
+    let number = chars.next_back();
+    let port = chars.as_str();
+    (port.eq_ignore_ascii_case("com") || port.eq_ignore_ascii_case("lpt"))
+        && number.is_some_and(|c| c.is_ascii_digit() || matches!(c, '\u{b9}' | '\u{b2}' | '\u{b3}'))
 }
 
 /// A record that gives documents to parts.
