@@ -628,6 +628,21 @@ fn a_document_that_is_a_product_is_used() {
         groups(&report(&part("#18", records))),
         [("documents", 1, 35)]
     );
+    // Also where it is written as one of the more special documents.
+    let standard = "#31=DOCUMENT('ISO 16792','','',#30);";
+    for special in [
+        "#31=DOCUMENT_FILE('ISO 16792','','',#30,'',$);",
+        "#31=DOCUMENT_WITH_CLASS('ISO 16792','','',#30,'');",
+        "#31=(CHARACTERIZED_OBJECT('','')DOCUMENT('ISO 16792','','',#30)DOCUMENT_FILE());",
+    ] {
+        let records = records.replace(standard, special);
+        assert!(records.contains(special));
+        assert_eq!(
+            groups(&report(&part("#18", &records))),
+            [("documents", 1, 35)],
+            "{special}"
+        );
+    }
 }
 
 /// A body no product's representation lists is not read, and the import says so.

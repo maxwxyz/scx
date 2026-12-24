@@ -247,11 +247,14 @@ impl<'a> Kinds<'a> {
 
     /// Fills [`Self::placed`] and [`Self::products`], in one pass over the file.
     fn place(&mut self) {
-        let curves = GROUPS.iter().position(|(name, _)| *name == "curves");
+        let group = |name| GROUPS.iter().position(|(group, _)| *group == name);
+        let (curves, documents) = (group("curves"), group("documents"));
         for (_, e) in self.ex.instances() {
             if e.name() == "DOCUMENT_PRODUCT_EQUIVALENCE" {
                 let document = e.params().get(2).and_then(Param::as_ref_id);
-                let is = |d: &u64| self.ex.get(*d).is_some_and(|e| e.has("DOCUMENT"));
+                // Any kind of document: the PMI read asks for none.
+                let of = |r: &Record| self.table.get(r.name.as_str()) == Some(&documents);
+                let is = |d: &u64| self.ex.get(*d).is_some_and(|e| e.records().iter().any(of));
                 self.products.extend(document.filter(is));
                 continue;
             }
