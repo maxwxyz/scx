@@ -218,3 +218,32 @@ fn a_file_cut_in_the_middle_never_gives_a_solid_with_faces_missing() {
         }
     }
 }
+
+/// A closed shell no solid lists is material in a file that has its end, also where the file
+/// breaks off in a signature after that: no record is missing then. Without the end keyword
+/// the solid may be, and the shell is a surface.
+#[test]
+fn a_loose_shell_is_material_unless_the_end_keyword_is_missing() {
+    let text = written(&plate());
+    let (head, lines) = records(&text);
+    let solid = lines
+        .iter()
+        .position(|l| l.contains("MANIFOLD_SOLID_BREP("))
+        .unwrap();
+    let short = format!("{head}{}\n", lines[..solid].join("\n"));
+    let opts = ReadOptions::default().assuming_units(Units::default());
+    for (end, material) in [
+        ("ENDSEC;\nEND-ISO-10303-21;\n", true),
+        ("ENDSEC;\nEND-ISO-10303-21;\nSIGNATURE;abc", true),
+        ("ENDSEC;\nEND-ISO-10303-21;\n/* and", true),
+        ("ENDSEC;\nEND-ISO-10303-21", false),
+        ("", false),
+    ] {
+        let ex = taking_cut_off(&format!("{short}{end}")).unwrap();
+        let got = run(|cx| import(&ex, &opts, cx)).unwrap();
+        assert_eq!(got.built.len(), 1, "{end}: {:?}", got.unbuilt);
+        let b = &got.built[0].body;
+        assert_eq!(b.faces().len(), PLATE.0, "{end}");
+        assert_eq!(has_material(b), material, "{end}");
+    }
+}

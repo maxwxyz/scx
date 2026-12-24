@@ -865,7 +865,8 @@ pub enum Warning {
         /// The page letter, `B` to `I` (ISO 8859-2 to -9).
         page: char,
     },
-    /// Text after `END-ISO-10303-21;` that is not a SIGNATURE section was ignored.
+    /// Text after `END-ISO-10303-21;` that is not a SIGNATURE section, or not a whole one
+    /// ([`crate::ParseOptions::cut_off`]), was ignored.
     TextAfterEnd {
         /// Where it starts.
         line: usize,

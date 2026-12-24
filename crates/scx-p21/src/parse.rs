@@ -36,8 +36,8 @@
 // `Unwatched`'s `read` and `stop` (the `Progress` that never stops) take the place of the pin's
 // constant limits and `Option<&dyn Progress>`. A file without its end is read as far as its
 // records are whole where the caller asks (`ParseOptions`, `parse_as`, `number_of`,
-// `Lexer::fail_at_end`, `Lexer::missing_end`, `Lexer::at_end`, `Lexer::whole_so_far`,
-// `missing`); the pin refuses it, as `parse` does.
+// `Lexer::fail_at_end`, `Lexer::missing_end`, `Lexer::at_end`, `Lexer::is_cut_short`,
+// `Lexer::whole_so_far`, `missing`); the pin refuses it, as `parse` does.
 //! Reading an exchange structure (ISO 10303-21:2016 §5 to §11).
 //!
 //! Input is hostile: the text's size, the instance, record and parameter counts, the
@@ -227,6 +227,9 @@ pub struct ParseOptions {
     /// [`Exchange::ends_early`] says that the text ended early and how much of what its records
     /// name is missing; whether that is still a part is the caller's to decide. A whole text
     /// reads the same with the option and without.
+    ///
+    /// After `END-ISO-10303-21;` no record can be missing: a signature or comment the text ends
+    /// within is then ignored ([`Warning::TextAfterEnd`]) and the text does not end early.
     pub cut_off: bool,
 }
 
@@ -313,7 +316,7 @@ struct Lexer<'a> {
     /// it. Every refusal says so where it is made ([`Lexer::fail`], [`Lexer::fail_at_end`],
     /// [`Lexer::missing_end`]).
     mendable: bool,
-    /// The line the text ended early on, once it did.
+    /// The line the text ended early on, once it did: before its end keyword.
     ended: Option<usize>,
 }
 
@@ -433,11 +436,17 @@ impl Lexer<'_> {
         matches!(self.s.get(self.i..), Some(b"" | b"/"))
     }
 
+    /// Whether the text's end is all that is wrong where `e` was met, and the caller takes a
+    /// text cut short ([`ParseOptions::cut_off`]).
+    fn is_cut_short(&self, e: &P21Error) -> bool {
+        self.cut_off && self.mendable && matches!(e, P21Error::Refused(_))
+    }
+
     /// `read`, or `None` where the text ended within it and the caller takes the records before
     /// that ([`ParseOptions::cut_off`]).
     fn whole_so_far<T>(&mut self, read: Result<T, P21Error>) -> Result<Option<T>, P21Error> {
         match read {
-            Err(P21Error::Refused(_)) if self.cut_off && self.mendable => {
+            Err(e) if self.is_cut_short(&e) => {
                 self.i = self.s.len();
                 self.ended = Some(self.line());
                 Ok(None)
@@ -1067,24 +1076,37 @@ impl Lexer<'_> {
                 }
             }
         }
-        // Signature sections follow the end keyword (§14).
         loop {
-            let skipped = self.ws();
-            self.whole_so_far(skipped)?;
-            if self.peek().is_none() {
-                return Ok(ex);
+            match self.signature() {
+                Ok(Some(text)) => ex.signatures.push(text),
+                Ok(None) => break,
+                // Every record is read, so the text did not end early: what it ends within is
+                // text after the end.
+                Err(e) if self.is_cut_short(&e) => break,
+                Err(e) => return Err(e),
             }
-            let at = self.i;
-            if self.section_keyword().as_deref() == Ok("SIGNATURE") {
-                let read = self.raw_section("SIGNATURE");
-                ex.signatures.extend(self.whole_so_far(read)?);
-                continue;
-            }
-            self.i = at;
+        }
+        if self.peek().is_some() {
             let line = self.line();
             self.warnings.push(Warning::TextAfterEnd { line });
-            return Ok(ex);
         }
+        Ok(ex)
+    }
+
+    /// The next SIGNATURE section after the end keyword (§14), or `None` where the text ends or
+    /// goes on with something else. That, or a section that does not read, is left unread.
+    fn signature(&mut self) -> Result<Option<String>, P21Error> {
+        self.ws()?;
+        let at = self.i;
+        if self.section_keyword().as_deref() == Ok("SIGNATURE") {
+            let read = self.raw_section("SIGNATURE");
+            if read.is_err() {
+                self.i = at;
+            }
+            return read.map(Some);
+        }
+        self.i = at;
+        Ok(None)
     }
 }
 

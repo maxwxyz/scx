@@ -297,8 +297,6 @@ fn a_cut_after_the_data_keeps_it() {
         "ENDSEC;REFERENCE;#5=<x",
         "ENDSEC;END-ISO-10303-2",
         "ENDSEC;END-ISO-10303-21",
-        "ENDSEC;END-ISO-10303-21;SIGNATURE;abc",
-        "ENDSEC;END-ISO-10303-21;/* and",
     ] {
         let text = format!("ISO-10303-21;DATA;#1=A();{tail}");
         assert!(parse(&text).is_err(), "{tail}");
@@ -306,6 +304,30 @@ fn a_cut_after_the_data_keeps_it() {
         assert_eq!(ids(&got.exchange), [1], "{tail}");
         assert!(got.exchange.ends_early.is_some(), "{tail}");
         assert!(got.exchange.reference.is_none() && got.exchange.signatures.is_empty());
+    }
+}
+
+/// After the end keyword no record can be missing: a signature or a comment the file ends
+/// within is text after the end, and the file does not end early.
+#[test]
+fn a_cut_after_the_end_keyword_is_no_early_end() {
+    let whole = "ISO-10303-21;\nDATA;\n#1=A(#2);\nENDSEC;\nEND-ISO-10303-21;\n";
+    let signed = format!("{whole}SIGNATURE;ab;ENDSEC;\n");
+    for (before, line) in [(whole, 6), (signed.as_str(), 7)] {
+        for tail in [
+            "SIGNATURE;abc",
+            "SIGNATURE",
+            "SIGNATURE;'x",
+            "/* and",
+            "/* a */ /*",
+        ] {
+            let text = format!("{before}{tail}");
+            assert!(parse(&text).is_err(), "{tail}");
+            let got = cut(&text).unwrap();
+            assert_eq!(got.exchange.ends_early, None, "{tail}");
+            assert_eq!(got.warnings, [Warning::TextAfterEnd { line }], "{tail}");
+            assert_eq!(got.exchange, parse(before).unwrap().exchange, "{tail}");
+        }
     }
 }
 
