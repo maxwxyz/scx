@@ -50,6 +50,19 @@ Each has a test that fails without its fix. `a9c28ede` changes only the form of 
 
 ## Checks
 
-Based on main `3e3dc893`, head `a9c28ede`. The branch merges with main `b5333a66` without conflicts; the two commits since the base touch neither `scx-p21` nor `scx-step`.
+final: `a9c28eded3eae945330953b10b9a29ad30a82f35`
 
-STILL RUNNING on `a9c28ede`: `cargo xtask lint`, workspace Clippy, and all tests of `scx-p21`, `scx-step`, `scx-iges` and `scx-cadir`. This part gets its results, and the line "final", when they are done.
+Based on main `3e3dc893`. The branch merges with main `b5333a66` without conflicts; the two commits since the base touch neither `scx-p21` nor `scx-step`.
+
+All on `a9c28ede`, with the NIST files in `SCX_CORPUS_CACHE`, all passed:
+
+- `cargo xtask lint` (conflicts, format, Clippy, layers, headers)
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test -p scx-p21`: 131 passed, 0 failed. Among them `cut_off` (11 tests). One cuts a file after every byte and compares the records and the missing references with the list the file is made of. Another tries every text of up to three grammar characters at the end of a file and takes exactly those that some ending makes whole.
+- `cargo test -p scx-step`, run in parts, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 839 passed, 0 failed, 11 ignored (none of the ignores is new)
+- `cargo test -p scx-iges -p scx-cadir`: 89 passed, 0 failed
+- `cargo metadata --locked` and the script tests in `.github/scripts` (32)
+
+`scx-step --test cut_off` holds the checks of the issue. A 40 x 24 x 10 plate with a 6 mm hole and without its last two lines gives 7 faces and 9317.257 mm³ with 0 missing records. That plate and a block with a cavity, cut within every record and in both record orders, never give a solid with faces missing.
+
+Not run: the tests of the other crates, and CI.

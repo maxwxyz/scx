@@ -58,8 +58,21 @@ Each has a test that fails without its fix.
 
 ## Checks
 
-Based on main `3e3dc893`, head `b4d12b38`. The branch merges with main `b5333a66` without conflicts; the two commits since the base touch neither `scx-p21` nor `scx-step`.
+final: `b4d12b387f3734128376ed5888f2953ffda368ed`
 
-Passed on `b4d12b38`: `cargo xtask lint`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo metadata --locked`, the script tests in `.github/scripts` (32).
+Based on main `3e3dc893`. The branch merges with main `b5333a66` without conflicts; the two commits since the base touch neither `scx-p21` nor `scx-step`.
 
-STILL RUNNING on `b4d12b38`: all tests of `scx-p21`, `scx-step`, `scx-iges` and `scx-cadir`. This part gets their results, and the line "final", when they are done.
+All on `b4d12b38`, with the NIST files in `SCX_CORPUS_CACHE`, all passed:
+
+- `cargo xtask lint` (conflicts, format, Clippy, layers, headers)
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test -p scx-step`, run in parts, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 853 passed, 0 failed, 11 ignored (none of the ignores is new). Among them `unused` (15 tests) and `write` (60 tests), which also check that no file the writer wrote gives a group.
+- `cargo test -p scx-p21`: 120 passed, 0 failed
+- `cargo test -p scx-iges -p scx-cadir`: 89 passed, 0 failed
+- `cargo metadata --locked` and the script tests in `.github/scripts` (32)
+
+The review fixes change no group of the 33 NIST files or of the 123 STEP files in the repository.
+
+Not run: the tests of the other crates, and CI.
+
+`nist_ctc_01` is checked only where `SCX_CORPUS_CACHE` is set. Without the file the test says so and passes, as the other NIST tests do.
