@@ -451,9 +451,19 @@ const ACROSS: Vec3 = Vec3::new(1.0, 0.0, 0.0);
 
 /// A ball of radius 5 cut flat at z = 3, its sphere's axis along `axis`, the plane written
 /// `off` past the rim, each bound marked `outer` or not.
-fn cut_ball((z, x): (Vec3, Vec3), off: f64, uncertainty: f64, outer: bool) -> String {
+fn cut_ball(axes: (Vec3, Vec3), off: f64, uncertainty: f64, outer: bool) -> String {
+    cut_ball_at(axes, (off, 4.0), uncertainty, outer)
+}
+
+/// [`cut_ball`] with a rim of radius `rim`, which lies on the ball where that is 4.
+fn cut_ball_at(
+    (z, x): (Vec3, Vec3),
+    (off, rim): (f64, f64),
+    uncertainty: f64,
+    outer: bool,
+) -> String {
     let mut p = Part::new();
-    let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+    let rim = p.circle(UP * 3.0, UP, ACROSS, rim);
     let sphere = p.sphere(z, x, 5.0);
     let b = p.marked(rim, false, outer);
     p.face(&[b], sphere, true);
@@ -485,6 +495,27 @@ fn a_ball_cut_a_hair_off_its_rim_is_the_ball_less_the_cap() {
                         millionth(volume),
                     ));
                 }
+            }
+        }
+    }
+    all_sound(cases);
+}
+
+/// The same ball with its rim a hair wider or narrower than the ball is there, on the plane and
+/// off the ball or off both: the side does not change. The gap is closed by a strip as wide as it.
+#[test]
+fn a_ball_whose_rim_lies_a_hair_off_it_is_the_ball_less_the_cap() {
+    let mut cases = Vec::new();
+    for (name, z, x) in AXES {
+        for wide in [1e-5, -1e-5, 1e-4, -1e-4, 3e-3, -3e-3] {
+            for off in [0.0, 1e-4] {
+                let volume = 448.0 * PI / 3.0 + 16.0 * PI * off;
+                cases.push((
+                    format!("axis {name}, {wide:?} wide, off {off:?}"),
+                    cut_ball_at((vec(z), vec(x)), (off, 4.0 + wide), 1e-5, true),
+                    volume,
+                    millionth(volume),
+                ));
             }
         }
     }

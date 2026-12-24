@@ -264,8 +264,9 @@ impl Assembler<'_> {
     }
 
     /// Whether a face on a ring torus with the loops `whole` (about the natural normal), its
-    /// rims `rims`, is bounded in uv as written: its loops bound a region, and no two rims
-    /// each a patch of their own. `true` where that does not show, so the face stays as read.
+    /// rims `rims`, is bounded in uv as written: a rim winds round the ring, or its loops bound a
+    /// region and no two rims are each a patch of their own. `true` where that does not show, so
+    /// the face stays as read.
     fn stands_on_ring(
         &self,
         surface: &Surface,
@@ -273,6 +274,14 @@ impl Assembler<'_> {
         whole: &[Loop],
         work: &mut Work<'_>,
     ) -> Result<bool> {
+        // Beside a rim that winds round the ring the patches have one side only. Asked first: it
+        // spares every rounded edge that runs round, its two rims and its seam, the search below.
+        for l in rims {
+            let patch = |x: Lifted| x.turns == [0, 0];
+            if !self.lift(l, surface, &[], work).is_some_and(patch) {
+                return Ok(true);
+            }
+        }
         match self.region(surface, whole, work)? {
             None => return Ok(true),
             Some(false) => return Ok(false),

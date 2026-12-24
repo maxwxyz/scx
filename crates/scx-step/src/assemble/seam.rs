@@ -1739,18 +1739,8 @@ impl Assembler<'_> {
         if torus.pole().is_some() || nat.is_empty() {
             return Ok(None);
         }
-        let sides = [ShellId::from_raw(0); 2];
-        let near = self.near_proofs(surface, nat, work)?;
         for l in nat {
-            let Ok(written) =
-                self.draft
-                    .exact_loops_proved(surface, core::slice::from_ref(l), &near, self.doc)
-            else {
-                return Ok(None);
-            };
-            if FaceRecord::new(surface.clone(), sides, written.records).is_bounded_region()
-                != Some(false)
-            {
+            if !self.clockwise(surface, l, work)? {
                 return Ok(None);
             }
         }
