@@ -18,6 +18,11 @@ use scx_step::pmi::{
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
 
+#[path = "drawn.rs"]
+mod drawn;
+#[path = "edition.rs"]
+mod edition;
+
 /// The face of `b` on the plane `axis = v`.
 fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
     b.faces()

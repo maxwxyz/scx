@@ -360,9 +360,23 @@ fn tally<'a>(callouts: impl Iterator<Item = &'a Callout>) -> BTreeMap<Count, u64
     out
 }
 
-/// The views and annotations of each part. AP242 edition 3 files give one annotation as a callout
-/// that is drawn and, of the same name, one or more with its placeholder (NIST `stc_06` and
-/// `stc_07`): those are not counted beside the first.
+/// How many annotations the callouts of a part are, each given as its name and whether it has a
+/// placeholder. AP242 edition 3 files give one annotation as a callout that is drawn and, of the
+/// same name, one or more with its placeholder (NIST `stc_06` and `stc_07`): those are not
+/// counted beside the first. The writer counts by it too.
+pub(crate) fn annotations<'a>(callouts: impl Iterator<Item = (&'a str, bool)>) -> u64 {
+    // Of each name: the callouts that are drawn alone, and those with a placeholder.
+    let mut of: BTreeMap<&str, [u64; 2]> = BTreeMap::new();
+    for (name, placeholder) in callouts {
+        let [plain, placed] = of.entry(name).or_default();
+        *(if placeholder { placed } else { plain }) += 1;
+    }
+    of.into_values()
+        .map(|[plain, placed]| if plain > 0 { plain } else { placed })
+        .sum()
+}
+
+/// The views and annotations of each part.
 fn by_part(drawn: &callouts::Read, views: &Views) -> BTreeMap<(u64, Count), u64> {
     let mut out: BTreeMap<(u64, Count), u64> = BTreeMap::new();
     for v in &views.views {
@@ -370,21 +384,16 @@ fn by_part(drawn: &callouts::Read, views: &Views) -> BTreeMap<(u64, Count), u64>
             *out.entry((part, Count::Views)).or_default() += 1;
         }
     }
-    // Of each part and name: the callouts that are drawn alone, and those with a placeholder.
-    let mut of: BTreeMap<(u64, &str), [u64; 2]> = BTreeMap::new();
+    let mut of: BTreeMap<u64, Vec<(&str, bool)>> = BTreeMap::new();
     for c in &drawn.callouts {
         if let Some(part) = c.shape {
-            let [plain, placed] = of.entry((part, &c.name)).or_default();
-            *(if c.placeholders.is_empty() {
-                plain
-            } else {
-                placed
-            }) += 1;
+            let one = (c.name.as_str(), !c.placeholders.is_empty());
+            of.entry(part).or_default().push(one);
         }
     }
-    for ((part, _), [plain, placed]) in of {
-        *out.entry((part, Count::Annotations)).or_default() +=
-            if plain > 0 { plain } else { placed };
+    for (part, callouts) in of {
+        let n = annotations(callouts.into_iter());
+        out.insert((part, Count::Annotations), n);
     }
     out
 }

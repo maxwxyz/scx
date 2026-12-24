@@ -1,0 +1,1013 @@
+// Written for solidcorex. Apache-2.0.
+//! The drawn PMI a file is written with (`WriteOptions::drawn`): written and read back by
+//! `scx_step::callouts` and `scx_step::views`, checked in the file's own graph, refused piece by
+//! piece, and the drawings of the NIST files written once more.
+
+use std::collections::BTreeSet;
+
+use scx_p21::protocol::Ap242Edition;
+use scx_step::callouts::{
+    self, Arc, Drawing, Extent, LeaderEnd, LinkTo, Look, Role, Stroke, Symbol, Triangles,
+};
+use scx_step::pmi::Record;
+use scx_step::views::{self, Camera, Projection, Section, Setup, View as ViewRead, Window, counts};
+use scx_step::write::drawn::{
+    About, Callout, DrawnCause, Leader, LeaderTo, Piece, Placeholder, Plane, View,
+};
+use scx_step::write::{Drawn, Omitted};
+
+#[path = "../callouts/files.rs"]
+mod files;
+
+use super::edition::plate;
+use super::*;
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn drawing(presents: &str, paths: Vec<Vec<Stroke>>) -> Drawing {
+    Drawing {
+        entity: 0,
+        presents: presents.into(),
+        paths,
+        filled: false,
+        triangles: Triangles::default(),
+        look: Look::default(),
+    }
+}
+
+fn line(points: &[Point3]) -> Stroke {
+    Stroke::Line(points.to_vec())
+}
+
+/// A callout of one line on the first plane.
+fn plain(name: &str, presents: &str, about: Vec<About>) -> Callout {
+    Callout {
+        name: name.into(),
+        plane: 0,
+        drawings: vec![drawing(
+            presents,
+            vec![vec![line(&[p(0.0, 0.0, 20.0), p(10.0, 0.0, 20.0)])]],
+        )],
+        placeholder: None,
+        about,
+        related: vec![],
+    }
+}
+
+/// A camera that looks down on the plate from 100 mm.
+fn camera() -> Camera {
+    Camera {
+        at: frame([40.0, 20.0, 110.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]),
+        setup: Setup::Practice,
+        projection: Projection::Parallel,
+        point: Point3::ORIGIN,
+        distance: 100.0,
+        window: Window {
+            corner: [-60.0, -45.0],
+            size: [120.0, 90.0],
+        },
+        front: None,
+        back: None,
+        sides: false,
+    }
+}
+
+fn view(name: &str, callouts: Vec<usize>) -> View {
+    View {
+        name: name.into(),
+        default: false,
+        callouts,
+        at: camera(),
+        section: None,
+    }
+}
+
+/// The plate of the edition tests with drawn PMI of every form: a drawing of a line, an arc and
+/// a composite curve; a filled one; a tessellated one; a placeholder with each leader line; links
+/// to a record of each kind, to items and to the part; and views with and without a section.
+fn everything() -> (Brep, Pmi<On>, Drawn) {
+    let (b, pmi) = plate();
+    let top = on(0, Item::Face(plane(&b, 2, 10.0)));
+    let side = on(0, Item::Face(plane(&b, 0, 0.0)));
+    let edge = on(0, Item::Edge(b.edges().next().unwrap().id()));
+    let arc = |start: f64, sweep: f64| {
+        Stroke::Arc(Arc {
+            at: at([5.0, 5.0, 20.0]),
+            radius: 5.0,
+            start,
+            sweep,
+        })
+    };
+    let mut position = drawing(
+        "position",
+        vec![
+            vec![line(&[
+                p(0.0, 0.0, 20.0),
+                p(10.0, 0.0, 20.0),
+                p(10.0, 4.0, 20.0),
+            ])],
+            vec![arc(0.0, TAU)],
+            vec![arc(1.0, 4.0)],
+            vec![line(&[p(0.0, 5.0, 20.0), p(10.0, 5.0, 20.0)]), arc(0.0, PI)],
+        ],
+    );
+    position.look = Look {
+        colour: Some([1.0, 0.5, 0.0]),
+        width: Some(0.25),
+        font: Some("dashed".into()),
+    };
+    let mut filled = drawing(
+        "position",
+        vec![vec![line(&[
+            p(0.0, 0.0, 20.0),
+            p(2.0, 0.0, 20.0),
+            p(0.0, 2.0, 20.0),
+            p(0.0, 0.0, 20.0),
+        ])]],
+    );
+    filled.filled = true;
+    filled.look.colour = Some([0.0, 0.0, 1.0]);
+    let mut mesh = drawing(
+        "flatness",
+        vec![vec![
+            line(&[p(0.0, 0.0, 30.0), p(3.0, 0.0, 30.0)]),
+            line(&[p(3.0, 0.0, 30.0), p(3.0, 4.0, 30.0)]),
+        ]],
+    );
+    mesh.triangles = Triangles {
+        points: vec![
+            p(0.0, 0.0, 30.0),
+            p(3.0, 0.0, 30.0),
+            p(0.0, 4.0, 30.0),
+            p(3.0, 4.0, 30.0),
+        ],
+        triangles: vec![[0, 1, 2], [2, 1, 3]],
+    };
+    mesh.look.colour = Some([0.25, 0.25, 0.25]);
+    let placeholder = Placeholder {
+        presents: "position".into(),
+        role: Role::Gps,
+        at: at([0.0, 2.0, 20.0]),
+        extent: Some(Extent {
+            at: at([0.0, 0.0, 20.0]),
+            size: [10.0, 4.0],
+        }),
+        line_spacing: 7.0,
+        leaders: vec![
+            Leader {
+                to: LeaderTo::Face(top),
+                points: vec![
+                    (p(0.0, 0.0, 20.0), Symbol::None),
+                    (p(0.0, 0.0, 10.0), Symbol::Arrow),
+                ],
+            },
+            Leader {
+                to: LeaderTo::Annotation,
+                points: vec![
+                    (p(0.0, 0.0, 20.0), Symbol::Dot),
+                    (p(5.0, 0.0, 20.0), Symbol::Triangle),
+                ],
+            },
+            Leader {
+                to: LeaderTo::Beside(0, side),
+                points: vec![
+                    (p(-9.0, 0.0, 5.0), Symbol::Circle),
+                    (p(0.0, 0.0, 5.0), Symbol::Arrow),
+                ],
+            },
+        ],
+    };
+    let callouts = vec![
+        Callout {
+            name: "Position.1".into(),
+            plane: 0,
+            drawings: vec![position, filled],
+            placeholder: Some(placeholder),
+            about: vec![
+                About::Record(Record::Tolerance(0)),
+                About::Record(Record::Datum(0)),
+                About::Items(vec![top, side, edge]),
+            ],
+            related: vec![2, 0],
+        },
+        Callout {
+            name: "Flatness.1".into(),
+            plane: 1,
+            drawings: vec![mesh],
+            placeholder: None,
+            about: vec![About::Record(Record::Tolerance(1))],
+            related: vec![],
+        },
+        plain(
+            "Datum A",
+            "datum",
+            vec![
+                About::Record(Record::Datum(0)),
+                About::Record(Record::Datum(0)),
+            ],
+        ),
+        plain(
+            "Width",
+            "linear dimension",
+            vec![About::Record(Record::Dimension(2))],
+        ),
+        plain(
+            "Bore",
+            "diameter dimension",
+            vec![About::Record(Record::Dimension(0))],
+        ),
+        plain(
+            "Target",
+            "datum target",
+            vec![About::Record(Record::Target(1))],
+        ),
+        plain("Note", "note", vec![About::Part]),
+    ];
+    let planes = vec![
+        Plane {
+            name: "Top".into(),
+            at: at([0.0, 0.0, 20.0]),
+            size: None,
+        },
+        Plane {
+            name: "Above".into(),
+            at: at([0.0, 0.0, 30.0]),
+            size: Some([80.0, 40.0]),
+        },
+        Plane {
+            name: "Empty".into(),
+            at: at([0.0, 0.0, 40.0]),
+            size: None,
+        },
+    ];
+    let mut cut = view("Section A-A", vec![1, 0]);
+    cut.default = true;
+    cut.section = Some(Section::Plane(frame(
+        [40.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    )));
+    let drawn = Drawn {
+        part: 0,
+        planes,
+        callouts,
+        views: vec![view("All", (0..7).collect()), cut],
+    };
+    (b, pmi, drawn)
+}
+
+fn third() -> WriteOptions {
+    WriteOptions::default().in_edition(Ap242Edition::Third)
+}
+
+fn put(b: &Brep, pmi: Pmi<On>, opts: &WriteOptions) -> Result<Written, WriteError> {
+    let part = Part {
+        name: "Plate",
+        part_number: "",
+        revision: "",
+        bodies: vec![Body::new("Plate", b)],
+        children: vec![],
+        pmi,
+    };
+    run(|cx| write(&[part], 0, opts, cx))
+}
+
+fn back(ex: &Exchange) -> (callouts::Read, views::Views) {
+    let opts = ReadOptions::default();
+    let drawn = callouts::read(ex, &opts);
+    let v = views::read(ex, &opts, &drawn);
+    assert!(drawn.skipped.is_empty(), "{:?}", drawn.skipped);
+    assert!(v.skipped.is_empty(), "{:?}", v.skipped);
+    let bad = counts::check(&counts::stated(ex, &opts), &drawn, &v);
+    assert!(bad.is_empty(), "{bad:?}");
+    (drawn, v)
+}
+
+/// The same strokes, to the last places of an angle.
+fn same(a: &[Vec<Stroke>], b: &[Vec<Stroke>]) {
+    assert_eq!(a.len(), b.len());
+    for (a, b) in a.iter().zip(b) {
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(b) {
+            match (a, b) {
+                (Stroke::Line(a), Stroke::Line(b)) => assert_eq!(a, b),
+                (Stroke::Arc(a), Stroke::Arc(b)) => {
+                    assert_eq!((a.at, a.radius, a.start), (b.at, b.radius, b.start));
+                    assert!((a.sweep - b.sweep).abs() < 1e-14 * TAU, "{a:?} {b:?}");
+                }
+                _ => panic!("{a:?} {b:?}"),
+            }
+        }
+    }
+}
+
+/// Everything written reads back as given, on the entities the write says, and the file still
+/// imports as the plate with its PMI and no mesh.
+#[test]
+fn drawn_pmi_reads_back_as_written() {
+    let (b, pmi, given) = everything();
+    let w = put(&b, pmi.clone(), &third().drawing(given.clone())).unwrap();
+    assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+    let faces = w.faces[0][0].clone();
+    let (ex, imp) = read_back(&w.clone().into_parts().0.text);
+    assert_eq!(imp.built.len(), 1);
+    assert!(imp.meshes.is_empty(), "{:?}", imp.meshes);
+    let (read, v) = back(&ex);
+    assert_eq!(read.callouts.len(), 7);
+    let face = |on: On| match on.item {
+        Item::Face(f) => faces.iter().find(|x| x.0 == f).unwrap().1,
+        _ => panic!(),
+    };
+    let id = |name: &str| read.callouts.iter().find(|c| c.name == name).unwrap();
+    for c in &given.callouts {
+        let got = id(&c.name);
+        assert!(got.shape.is_some() && !got.hidden);
+        assert_eq!(got.drawings.len(), c.drawings.len());
+        for (g, d) in got.drawings.iter().zip(&c.drawings) {
+            assert_eq!(
+                (&g.presents, g.filled, &g.triangles),
+                (&d.presents, d.filled, &d.triangles)
+            );
+            assert_eq!((g.look.colour, g.look.width), (d.look.colour, d.look.width));
+            if d.triangles.triangles.is_empty() {
+                same(&g.paths, &d.paths);
+            } else {
+                // The strokes of a path are one strip.
+                assert_eq!(
+                    g.paths,
+                    [[line(&[
+                        p(0.0, 0.0, 30.0),
+                        p(3.0, 0.0, 30.0),
+                        p(3.0, 4.0, 30.0)
+                    ])]]
+                );
+            }
+        }
+    }
+    assert_eq!(
+        id("Position.1").drawings[0].look.font.as_deref(),
+        Some("dashed")
+    );
+    // The planes, their sizes and what is on them.
+    let planes: Vec<_> = read
+        .planes
+        .iter()
+        .map(|p| (p.name.as_str(), p.at, p.size, p.callouts.len()))
+        .collect();
+    let want: Vec<_> = given
+        .planes
+        .iter()
+        .zip([6, 1, 0])
+        .map(|(p, n)| (p.name.as_str(), p.at, p.size, n))
+        .collect();
+    assert_eq!(planes, want);
+    // The placeholder.
+    let first = id("Position.1");
+    let (got, was) = (
+        &first.placeholders[0],
+        given.callouts[0].placeholder.as_ref().unwrap(),
+    );
+    assert_eq!(
+        (got.at, got.extent, got.line_spacing, got.role),
+        (was.at, was.extent, Some(7.0), was.role)
+    );
+    let ends: Vec<_> = got
+        .leaders
+        .iter()
+        .map(|l| {
+            (
+                l.end,
+                l.points
+                    .iter()
+                    .map(|p| (p.at, p.symbol))
+                    .collect::<Vec<_>>(),
+                l.points[1].face,
+            )
+        })
+        .collect();
+    let (LeaderTo::Face(top), LeaderTo::Beside(_, side)) = (was.leaders[0].to, was.leaders[2].to)
+    else {
+        panic!()
+    };
+    assert_eq!(
+        ends[0],
+        (
+            LeaderEnd::Model,
+            was.leaders[0].points.clone(),
+            Some(face(top))
+        )
+    );
+    assert_eq!(
+        ends[1],
+        (LeaderEnd::Annotation, was.leaders[1].points.clone(), None)
+    );
+    assert_eq!(
+        ends[2],
+        (
+            LeaderEnd::Auxiliary(got.leaders[0].entity),
+            was.leaders[2].points.clone(),
+            Some(face(side))
+        )
+    );
+    // The links, by what their definitions are in the file.
+    let links = |name: &str| -> Vec<(LinkTo, String, bool)> {
+        id(name)
+            .links
+            .iter()
+            .map(|l| {
+                let e = ex.get(l.definition).unwrap();
+                let kind = e
+                    .records()
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .find(|n| {
+                        n.ends_with("_TOLERANCE")
+                            && !n.starts_with("GEOMETRIC")
+                            && !n.starts_with("MODIFIED")
+                    })
+                    .unwrap_or_else(|| e.name());
+                (l.to, kind.to_owned(), l.placeholder.is_some())
+            })
+            .collect()
+    };
+    let one = |to, kind: &str, placed| (to, kind.to_owned(), placed);
+    assert_eq!(
+        links("Position.1"),
+        [
+            one(LinkTo::Tolerance, "POSITION_TOLERANCE", true),
+            one(LinkTo::Datum, "DATUM_FEATURE", false),
+            one(LinkTo::Geometry, "SHAPE_ASPECT", false),
+        ]
+    );
+    assert_eq!(
+        links("Flatness.1"),
+        [one(LinkTo::Tolerance, "FLATNESS_TOLERANCE", false)]
+    );
+    // Given twice, linked once.
+    assert_eq!(
+        links("Datum A"),
+        [one(LinkTo::Datum, "DATUM_FEATURE", false)]
+    );
+    assert_eq!(
+        links("Width"),
+        [one(LinkTo::Dimension, "DIMENSIONAL_LOCATION", false)]
+    );
+    assert_eq!(
+        links("Bore"),
+        [one(
+            LinkTo::Dimension,
+            "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
+            false
+        )]
+    );
+    assert_eq!(
+        links("Target"),
+        [one(
+            LinkTo::DatumTarget,
+            "PLACED_DATUM_TARGET_FEATURE",
+            false
+        )]
+    );
+    assert_eq!(
+        links("Note"),
+        [one(LinkTo::Part, "PRODUCT_DEFINITION_SHAPE", false)]
+    );
+    assert_eq!(read.aspects[&first.links[2].definition].len(), 3);
+    assert_eq!(first.related, [id("Datum A").entity]);
+    // The views.
+    let got: Vec<_> = v
+        .views
+        .iter()
+        .map(|x| {
+            (
+                x.name.as_str(),
+                x.default,
+                x.at,
+                x.section.clone(),
+                v.model(x.model).unwrap().callouts.len(),
+            )
+        })
+        .collect();
+    let want: Vec<_> = given
+        .views
+        .iter()
+        .map(|x| {
+            (
+                x.name.as_str(),
+                x.default,
+                x.at,
+                x.section.clone(),
+                x.callouts.len(),
+            )
+        })
+        .collect();
+    assert_eq!(got, want);
+    let global: Vec<_> = v.models.iter().filter(|m| m.global).collect();
+    assert_eq!(
+        (
+            global.len(),
+            global[0].callouts.len(),
+            global[0].representations.len()
+        ),
+        (1, 7, 1)
+    );
+}
+
+/// A section written on a box keeps the half its normal points to in the file read back.
+#[test]
+fn a_written_section_leaves_the_side_given() {
+    let b = block([0.0; 3], [10.0, 20.0, 30.0]);
+    for z in [1.0, -1.0] {
+        let mut v = view("cut", vec![]);
+        v.section = Some(Section::Plane(frame(
+            [4.0, 0.0, 0.0],
+            [z, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        )));
+        let drawn = Drawn {
+            views: vec![v],
+            ..Drawn::default()
+        };
+        let w = put(&b, Pmi::default(), &WriteOptions::default().drawing(drawn)).unwrap();
+        let (ex, imp) = read_back(&w.into_parts().0.text);
+        let (_, v) = back(&ex);
+        let halves = [
+            ([-1.0, -1.0, -1.0], [5.0, 22.0, 32.0]),
+            ([4.0, -1.0, -1.0], [7.0, 22.0, 32.0]),
+        ]
+        .map(|(o, size)| {
+            run(|cx| {
+                boolean(
+                    &imp.built[0].body,
+                    &block(o, size),
+                    BooleanOp::Intersect,
+                    cx,
+                )
+            })
+            .unwrap()
+            .body
+        });
+        let kept: Vec<f64> = halves
+            .iter()
+            .map(measure)
+            .filter(|(vol, _, m)| v.views[0].keeps(p(m[0] / vol, m[1] / vol, m[2] / vol)))
+            .map(|m| m.0)
+            .collect();
+        assert_eq!(kept.len(), 1);
+        close(kept[0], if z > 0.0 { 3600.0 } else { 2400.0 }, 1e-9);
+    }
+}
+
+/// Nested unions and intersections come out as the file may have them (two elements or more, a
+/// union only of planes and intersections, and the other way round) and keep the same points.
+#[test]
+fn a_nested_section_keeps_the_same_points() {
+    let on = |z: V, o: V| Section::Plane(frame(o, z, [z[1], z[2], z[0]]));
+    let [x, y, z] = [
+        on([1.0, 0.0, 0.0], [4.0, 0.0, 0.0]),
+        on([0.0, 1.0, 0.0], [0.0, 4.0, 0.0]),
+        on([0.0, 0.0, 1.0], [0.0, 0.0, 4.0]),
+    ];
+    let cases = [
+        Section::Union(vec![x.clone()]),
+        Section::Union(vec![Section::Union(vec![x.clone(), y.clone()]), z.clone()]),
+        Section::Intersection(vec![
+            x.clone(),
+            Section::Intersection(vec![y.clone(), Section::Union(vec![z.clone(), x.clone()])]),
+        ]),
+        Section::Union(vec![
+            Section::Intersection(vec![x, y]),
+            Section::Union(vec![Section::Intersection(vec![z])]),
+        ]),
+    ];
+    let b = block([0.0; 3], [8.0; 3]);
+    for s in cases {
+        let mut v = view("cut", vec![]);
+        v.section = Some(s.clone());
+        let drawn = Drawn {
+            views: vec![v],
+            ..Drawn::default()
+        };
+        let w = put(&b, Pmi::default(), &WriteOptions::default().drawing(drawn)).unwrap();
+        let ex = w.into_parts().0.exchange;
+        for (_, e) in ex.instances() {
+            let (inner, least) = match e.name() {
+                "CAMERA_MODEL_D3_MULTI_CLIPPING" => (3, 1),
+                n if n.starts_with("CAMERA_MODEL_D3_MULTI_CLIPPING_") => (1, 2),
+                _ => continue,
+            };
+            let of = e.params()[inner].as_list().unwrap();
+            assert!(of.len() >= least, "{e:?}");
+            for i in of {
+                let i = ex.get(i.as_ref_id().unwrap()).unwrap().name();
+                let intersects = e.name() != "CAMERA_MODEL_D3_MULTI_CLIPPING_UNION";
+                let other = if intersects {
+                    "_UNION"
+                } else {
+                    "_INTERSECTION"
+                };
+                assert!(i == "PLANE" || i.ends_with(other), "{} in {}", i, e.name());
+            }
+        }
+        let (_, v) = back(&ex);
+        for k in 0..8 {
+            let at = [1, 2, 4].map(|bit| if k & bit != 0 { 5.0 } else { 3.0 });
+            let at = p(at[0], at[1], at[2]);
+            assert_eq!(v.views[0].keeps(at), s.keeps(at), "{s:?} {at:?}");
+        }
+    }
+}
+
+/// In the first edition a view has its name on the camera and no `MODEL_GEOMETRIC_VIEW`; a
+/// placeholder and a default view say which edition they need. A file with no drawn PMI has
+/// nothing of all this.
+#[test]
+fn each_piece_needs_the_edition_it_came_with() {
+    let (b, pmi, mut drawn) = everything();
+    let refused = |drawn: &Drawn, edition| {
+        put(
+            &b,
+            pmi.clone(),
+            &WriteOptions::default()
+                .in_edition(edition)
+                .drawing(drawn.clone()),
+        )
+        .unwrap_err()
+    };
+    let needs = |piece, needs| WriteError::Drawn {
+        part: 0,
+        piece,
+        cause: DrawnCause::Edition { needs },
+    };
+    for early in [Ap242Edition::First, Ap242Edition::Second] {
+        assert_eq!(
+            refused(&drawn, early),
+            needs(Piece::Callout(0), Ap242Edition::Third)
+        );
+    }
+    drawn.callouts[0].placeholder = None;
+    assert_eq!(
+        refused(&drawn, Ap242Edition::First),
+        needs(Piece::View(1), Ap242Edition::Second)
+    );
+    drawn.views[1].default = false;
+    let w = put(
+        &b,
+        pmi.clone(),
+        &WriteOptions::default().drawing(drawn.clone()),
+    )
+    .unwrap();
+    let ex = w.into_parts().0.exchange;
+    let (_, v) = back(&ex);
+    let names: Vec<_> = v
+        .views
+        .iter()
+        .map(|v| (v.entity, v.name.as_str()))
+        .collect();
+    assert_eq!(names, [(None, "All"), (None, "Section A-A")]);
+    let w = put(
+        &b,
+        pmi.clone(),
+        &WriteOptions::default()
+            .in_edition(Ap242Edition::Second)
+            .drawing(drawn),
+    )
+    .unwrap();
+    let (_, v) = back(&w.into_parts().0.exchange);
+    assert!(v.views.iter().all(|v: &ViewRead| v.entity.is_some()));
+    let empty = put(
+        &b,
+        pmi.clone(),
+        &WriteOptions::default().drawing(Drawn::default()),
+    )
+    .unwrap();
+    let none = put(&b, pmi.clone(), &WriteOptions::default()).unwrap();
+    assert_eq!(empty.into_parts().0.text, none.into_parts().0.text);
+}
+
+/// Each way a piece can be wrong refuses the whole file with the piece and its cause; asked to
+/// leave out what does not write, the write lists it and writes the rest.
+#[test]
+fn what_does_not_write_refuses_the_file_or_is_left_out() {
+    type Break = fn(&mut Drawn);
+    let cases: Vec<(&str, Piece, Break)> = vec![
+        ("number", Piece::Plane(1), |d| {
+            d.planes[1].size = Some([0.0, 1.0])
+        }),
+        ("missing", Piece::Callout(1), |d| d.callouts[1].plane = 3),
+        ("missing", Piece::Callout(1), |d| {
+            d.callouts[1].related = vec![7]
+        }),
+        ("missing", Piece::Callout(1), |d| {
+            d.callouts[1].about = vec![About::Record(Record::Datum(9))]
+        }),
+        ("missing", Piece::View(0), |d| d.views[0].callouts = vec![7]),
+        ("empty", Piece::Callout(1), |d| {
+            d.callouts[1].drawings.clear()
+        }),
+        ("empty", Piece::Callout(1), |d| {
+            d.callouts[1].drawings = vec![drawing("", vec![])]
+        }),
+        ("empty", Piece::Callout(1), |d| {
+            d.callouts[1].drawings = vec![drawing("", vec![vec![]])]
+        }),
+        ("number", Piece::Callout(2), |d| {
+            d.callouts[2].drawings[0].paths =
+                vec![vec![line(&[p(f64::NAN, 0.0, 0.0), p(1.0, 0.0, 0.0)])]]
+        }),
+        ("number", Piece::Callout(2), |d| {
+            d.callouts[2].drawings[0].look.width = Some(0.0)
+        }),
+        ("stroke", Piece::Callout(2), |d| {
+            d.callouts[2].drawings[0].paths = vec![vec![line(&[p(0.0, 0.0, 0.0)])]]
+        }),
+        ("stroke", Piece::Callout(0), |d| {
+            d.callouts[0].drawings[0].paths = vec![vec![Stroke::Arc(Arc {
+                at: at([0.0; 3]),
+                radius: 1.0,
+                start: 0.0,
+                sweep: 7.0,
+            })]]
+        }),
+        ("gap", Piece::Callout(1), |d| {
+            d.callouts[1].drawings[0].paths[0].swap(0, 1)
+        }),
+        ("gap", Piece::Callout(0), |d| {
+            d.callouts[0].drawings[1].paths =
+                vec![vec![line(&[p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0)])]]
+        }),
+        ("tessellated", Piece::Callout(1), |d| {
+            d.callouts[1].drawings[0].filled = true
+        }),
+        ("triangle", Piece::Callout(1), |d| {
+            d.callouts[1].drawings[0].triangles.triangles[0][0] = 4
+        }),
+        ("colour", Piece::Callout(1), |d| {
+            d.callouts[1].drawings[0].look.colour = Some([2.0, 0.0, 0.0])
+        }),
+        ("font", Piece::Callout(1), |d| {
+            d.callouts[1].drawings[0].look.font = Some("wavy".into())
+        }),
+        ("needs_record", Piece::Callout(0), |d| {
+            d.callouts[0].about.drain(..2);
+        }),
+        ("leader", Piece::Callout(0), |d| {
+            d.callouts[0].placeholder.as_mut().unwrap().leaders[0]
+                .points
+                .truncate(1)
+        }),
+        ("leader", Piece::Callout(0), |d| {
+            d.callouts[0]
+                .placeholder
+                .as_mut()
+                .unwrap()
+                .leaders
+                .swap(0, 2)
+        }),
+        ("number", Piece::Callout(0), |d| {
+            d.callouts[0].placeholder.as_mut().unwrap().line_spacing = 0.0
+        }),
+        ("items", Piece::Callout(0), |d| {
+            d.callouts[0].about.push(About::Items(vec![]))
+        }),
+        ("items", Piece::Callout(0), |d| {
+            if let About::Items(i) = &mut d.callouts[0].about[2] {
+                i[0].body = 3;
+            }
+        }),
+        ("view_name", Piece::View(0), |d| {
+            d.views[0].name = " ".into()
+        }),
+        ("view_name", Piece::View(1), |d| {
+            d.views[1].name = "All".into()
+        }),
+        ("two_defaults", Piece::View(1), |d| {
+            d.views[0].default = true
+        }),
+        ("camera", Piece::View(0), |d| {
+            d.views[0].at.setup = Setup::Part46
+        }),
+        ("camera", Piece::View(0), |d| {
+            d.views[0].at.point = p(1.0, 0.0, 0.0)
+        }),
+        ("number", Piece::View(0), |d| d.views[0].at.distance = 0.0),
+        ("section", Piece::View(1), |d| {
+            d.views[1].section = Some(Section::Union(vec![]))
+        }),
+    ];
+    let (b, pmi, good) = everything();
+    let mut seen = BTreeSet::new();
+    for (name, piece, spoil) in cases {
+        let mut d = good.clone();
+        spoil(&mut d);
+        let e = put(&b, pmi.clone(), &third().drawing(d.clone())).unwrap_err();
+        let WriteError::Drawn {
+            part: 0, piece: at, ..
+        } = &e
+        else {
+            panic!("{e:?}")
+        };
+        assert_eq!(
+            (e.name(), *at),
+            (format!("step_drawn_{name}").as_str(), piece),
+            "{e}"
+        );
+        assert!(!e.one_line().to_string().is_empty());
+        seen.insert(name);
+        // Left out, with what stands on it, and listed; the rest is there and counted right.
+        let w = put(&b, pmi.clone(), &third().drawing(d).leaving_out_drawn()).unwrap();
+        let out: Vec<_> = w
+            .omitted
+            .iter()
+            .map(|(_, o)| match o {
+                Omitted::Drawn { piece, .. } => *piece,
+                o => panic!("{o:?}"),
+            })
+            .collect();
+        assert_eq!(out[0], piece, "{name}");
+        let stands = usize::from(matches!(piece, Piece::Plane(_)));
+        assert_eq!(out.len(), 1 + stands, "{name} {out:?}");
+        let (read, v) = back(&w.into_parts().0.exchange);
+        let is = |f: fn(&Piece) -> bool| out.iter().filter(|p| f(p)).count();
+        assert_eq!(
+            read.callouts.len(),
+            7 - is(|p| matches!(p, Piece::Callout(_)))
+        );
+        assert_eq!(v.views.len(), 2 - is(|p| matches!(p, Piece::View(_))));
+    }
+    assert_eq!(seen.len(), 16);
+    // A part that is not there, or drawn twice.
+    for d in [
+        vec![Drawn {
+            part: 1,
+            ..Drawn::default()
+        }],
+        vec![Drawn::default(), Drawn::default()],
+    ] {
+        let mut opts = third();
+        opts.drawn = d;
+        assert_eq!(
+            put(&b, pmi.clone(), &opts).unwrap_err().name(),
+            "step_write_drawn_part"
+        );
+    }
+}
+
+/// Two parts with drawn PMI in one file: a global model each, no two models of one name, and
+/// each callout and view of its own part.
+#[test]
+fn each_part_has_its_own_global_model() {
+    let b = block([0.0; 3], [8.0; 3]);
+    let part = |child: Option<usize>| Part {
+        name: "Part",
+        bodies: vec![Body::new("b", &b)],
+        children: child
+            .into_iter()
+            .map(|part| Child {
+                part,
+                placement: at([20.0, 0.0, 0.0]),
+                name: "",
+            })
+            .collect(),
+        ..Part::default()
+    };
+    let drawn = |part, name: &str| Drawn {
+        part,
+        planes: vec![Plane {
+            name: String::new(),
+            at: at([0.0; 3]),
+            size: None,
+        }],
+        callouts: vec![plain("c", "note", vec![About::Part])],
+        views: vec![view(name, vec![0])],
+    };
+    // The second part's view wants the name its global model would take.
+    let opts = WriteOptions::default()
+        .drawing(drawn(0, "One"))
+        .drawing(drawn(1, "Part"));
+    let w = run(|cx| write(&[part(Some(1)), part(None)], 0, &opts, cx)).unwrap();
+    let (read, v) = back(&w.into_parts().0.exchange);
+    let names: Vec<_> = v
+        .models
+        .iter()
+        .map(|m| (m.name.as_str(), m.global))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("", true),
+            ("One", false),
+            ("Part (2)", true),
+            ("Part", false)
+        ]
+    );
+    let shapes: Vec<_> = read.callouts.iter().map(|c| c.shape).collect();
+    assert!(shapes[0].is_some() && shapes[1].is_some() && shapes[0] != shapes[1]);
+    assert_eq!(
+        v.models.iter().map(|m| m.shape).collect::<Vec<_>>(),
+        [shapes[0], shapes[0], shapes[1], shapes[1]]
+    );
+    // The assembly shows its own geometry and, through its representation, its child.
+    assert_eq!(v.models[0].representations.len(), 2);
+    assert_eq!(v.models[2].representations.len(), 1);
+}
+
+/// The drawings, planes, placeholders and views of the NIST files, written once more on a block,
+/// read back with the same lengths, areas and places.
+#[test]
+fn the_drawn_pmi_of_the_nist_files_writes_again() {
+    let b = block([0.0; 3], [8.0; 3]);
+    for (name, ex) in files::files() {
+        let opts = ReadOptions::default();
+        let read = callouts::read(&ex, &opts);
+        let v = views::read(&ex, &opts, &read);
+        let planes: Vec<_> = read
+            .planes
+            .iter()
+            .map(|p| Plane {
+                name: p.name.clone(),
+                at: p.at,
+                size: p.size,
+            })
+            .collect();
+        let place = |c: u64| read.callouts.iter().position(|x| x.entity == c).unwrap();
+        let callouts: Vec<_> = read
+            .callouts
+            .iter()
+            .map(|c| Callout {
+                name: c.name.clone(),
+                plane: read
+                    .planes
+                    .iter()
+                    .position(|p| Some(&p.entity) == c.planes.first())
+                    .unwrap_or(0),
+                drawings: c.drawings.clone(),
+                // Text: the records are not written here.
+                placeholder: c.placeholders.first().map(|p| Placeholder {
+                    presents: p.presents.clone(),
+                    role: Role::Text,
+                    at: p.at,
+                    extent: p.extent,
+                    line_spacing: p.line_spacing.unwrap_or(1.0),
+                    leaders: vec![],
+                }),
+                about: vec![About::Part],
+                related: c.related.iter().map(|r| place(*r)).collect(),
+            })
+            .collect();
+        // The older camera setup has no distance: such views are not written here.
+        let names = v.unique_names();
+        let views: Vec<_> = v
+            .views
+            .iter()
+            .zip(names)
+            .filter(|(v, _)| v.at.setup == Setup::Practice)
+            .map(|(x, name)| View {
+                name,
+                default: x.default,
+                callouts: v
+                    .model(x.model)
+                    .unwrap()
+                    .callouts
+                    .iter()
+                    .map(|c| place(*c))
+                    .collect(),
+                at: x.at,
+                section: x.section.clone(),
+            })
+            .collect();
+        let given = Drawn {
+            part: 0,
+            planes,
+            callouts,
+            views,
+        };
+        let w = put(&b, Pmi::default(), &third().drawing(given.clone()))
+            .unwrap_or_else(|e| panic!("{name}: {}", e.one_line()));
+        let (again, v) = back(&w.into_parts().0.exchange);
+        assert_eq!(
+            (again.callouts.len(), again.planes.len(), v.views.len()),
+            (given.callouts.len(), given.planes.len(), given.views.len()),
+            "{name}"
+        );
+        for (a, c) in again.callouts.iter().zip(&given.callouts) {
+            assert_eq!((&a.name, a.drawings.len()), (&c.name, c.drawings.len()));
+            for (a, d) in a.drawings.iter().zip(&c.drawings) {
+                close(a.length(), d.length(), 1e-12);
+                close(a.triangles.area(), d.triangles.area(), 1e-12);
+                assert_eq!(a.paths.len(), d.paths.len());
+            }
+        }
+        for (a, x) in v.views.iter().zip(&given.views) {
+            assert_eq!((&a.name, a.default), (&x.name, x.default), "{name}");
+            // A frame's axes are made unit vectors again: the last place may differ.
+            let far = p(1e3, 2e3, 3e3);
+            let off = a.at.at.to_world(far).distance(x.at.at.to_world(far));
+            assert!(off < 1e-9, "{name} {off}");
+            assert_eq!((a.at.distance, a.at.window), (x.at.distance, x.at.window));
+            assert_eq!(a.section, x.section, "{name}");
+        }
+    }
+}

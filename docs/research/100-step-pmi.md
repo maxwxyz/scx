@@ -483,6 +483,56 @@ settled by the files: all 33 mappings are stated out of the view reference syste
 annotation given as a drawn callout and, of the same name, as a placeholder is one annotation
 (stc_06, stc_07).
 
+## The editions of AP242 (12-24, #422)
+
+`WriteOptions::edition` states the edition a file is in; edition 1 stays the default, and which
+one SolidCraft should ask for is not decided. It sets the identifier in `FILE_SCHEMA` and the year
+of the `APPLICATION_PROTOCOL_DEFINITION` (`write/edition.rs`): `442 1 1 4` and 2014, `442 3 1 4`
+and 2020, `442 4 1 4` and 2022, `442 7 1 4` and 2025.
+
+Nothing else has to change, because the writer has no entity that edition 1 lacks. Checked against
+the four long forms (MBx-IF's `ap242_is_mim_lf_v1.36`, `ap242ed2_mim_lf_v1.101` and
+`ap242ed3_mim_lf_v1.152`, and ISO/TS 10303-442 ed-7's `mim_lf.exp`): of the names in `write.rs`,
+`write/`, the tolerance kinds and `scx-p21`'s `part42::write`, 169 are entities, and each is in all
+four with the same attributes in the same order. Two attributes have a wider type from edition 2 on
+(`styled_item.styles` may be empty, `representation_relationship.rep_1` and `rep_2` may be a
+reference), which what is written fits as it did. The schemas' rules were not evaluated.
+
+Not written today, so nothing asks for a later edition yet: persistent identifiers (edition 4) and
+placeholders for drawn PMI (edition 3). A record that needs one compares `WriteOptions::edition` and
+refuses with a cause of its own.
+
+Tests (`tests/write/edition.rs`): the four files of an assembly with every kind of PMI differ in
+those two lines only and `Protocol` reads the edition back; every entity in them is on the list
+read off edition 1; and with no edition asked for the file is byte for byte the one written at
+3e3dc89396 (`tests/data/plate_pmi.step`).
+
+## Slice 14: writing drawn PMI (12-24, #426)
+
+`WriteOptions::drawn` takes the drawn PMI of a part (`scx_step::write::drawn`): annotation planes,
+callouts with drawings and placeholders, their links to the part's records, items or whole shape,
+and saved views with sections. It is an option as the face names are, not a field of `Part`, so
+no caller's `Part` changes; with none given a file is the same to the byte.
+
+- **All or nothing, unless asked.** Every plane, callout and view is checked before the first is
+  written; one that fails refuses the file with its place and one of 17 causes, or with
+  `leaving_out_drawn` is left out, with the callouts on a plane that fails, and listed.
+- **Editions.** A placeholder needs edition 3 (RP 4.1 §7.2.2), a default view edition 2; both are
+  refused in an earlier one. `MODEL_GEOMETRIC_VIEW` is written from edition 2 on; in edition 1 the
+  view's name is on the camera, as before practice 4.0.12.
+- **The schema before the practice's examples**, as in slice 5: an annotation plane has a fill area
+  style or, on a box, a curve style (WR3), not a null style; the mapped shape has no style (WR2 of
+  `DRAUGHTING_MODEL`); a placeholder for a datum is linked to the `DATUM`
+  (`md_pmi_name_and_type_correlation`), a drawing to the datum feature; model names are unique
+  in the file (UR1); nested unions and intersections are flattened to two elements or more.
+- **Polylines or triangles** are the caller's choice for each drawing: one with triangles is
+  tessellated with its lines. The practice asks for one of the two in a file.
+- **Stated:** the numbers of annotations and views, those of each view by kind, and the scale. Not
+  the camera's mapping: the practice's text and the files that state it disagree (slice 13).
+
+Tests: `tests/write/drawn.rs`; among them the drawn PMI of the 22 NIST files written again and
+read back with the same lengths, areas and places.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.

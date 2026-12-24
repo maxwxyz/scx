@@ -193,6 +193,15 @@ pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> Vec<ListedMesh> {
             }
         }
     }
+    // What a callout is drawn with is no mesh of the part, where a representation lists it for
+    // its unit (RP 4.1 §8.2).
+    for (_, e) in ex.instances() {
+        if e.name() == "TESSELLATED_ANNOTATION_OCCURRENCE"
+            && let Some(drawn) = e.params().get(2).and_then(Param::as_ref_id)
+        {
+            all.remove(&drawn);
+        }
+    }
     all.into_iter()
         .filter_map(|(entity, (representation, context))| {
             let e = ex.get(entity)?;

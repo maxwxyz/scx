@@ -28,9 +28,17 @@
 //!   characters each ([`Provenance::lines`]), that a reader gives back ([`Provenance::read`]).
 //!   A certified body's file is unchanged.
 //!
+//! - **The edition.** A file is in edition 1 of AP242 unless [`WriteOptions::edition`] asks for
+//!   a later one, which changes the schema's identifier and the protocol's year alone.
+//!
+//! - **Drawn PMI** ([`WriteOptions::drawn`], [`drawn`]): annotation planes, callouts,
+//!   placeholders and saved views.
+//!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
 
+pub mod drawn;
+mod edition;
 mod error;
 pub mod geometry;
 mod pmi;
@@ -49,10 +57,12 @@ use scx_num::frame::Frame;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::geom::Placement;
 use scx_p21::part42::write as p42;
+use scx_p21::protocol::Ap242Edition;
 use scx_p21::{P21Error, Writer};
 
 use crate::pmi::{On, Pmi};
 
+pub use drawn::Drawn;
 pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
@@ -85,6 +95,10 @@ pub struct WriteOptions {
     pub file_name: FileName,
     /// The `FILE_DESCRIPTION` lines.
     pub description: Vec<String>,
+    /// The edition of AP242 the file states; the first by default, which every reader knows.
+    /// It changes the identifier in `FILE_SCHEMA` and the year of the
+    /// `APPLICATION_PROTOCOL_DEFINITION`, nothing else.
+    pub edition: Ap242Edition,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
     /// The accuracy the validation properties are measured at; `None` writes none.
@@ -92,6 +106,13 @@ pub struct WriteOptions {
     /// The names the `ADVANCED_FACE`s are written with; a face given none, or an empty one,
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
+    /// The drawn PMI of the parts, at most one of each. What of it does not write refuses the
+    /// whole file ([`WriteError::Drawn`]), unless [`WriteOptions::leave_out_drawn`] says
+    /// otherwise.
+    pub drawn: Vec<Drawn>,
+    /// Whether a plane, callout or view that does not write is left out and listed in
+    /// [`Written::omitted`]; false by default.
+    pub leave_out_drawn: bool,
 }
 
 /// The name of one face of one body of one part, for its `ADVANCED_FACE`.
@@ -112,9 +133,12 @@ impl Default for WriteOptions {
         Self {
             file_name: FileName::default(),
             description: Vec::new(),
+            edition: Ap242Edition::First,
             uncertainty: ContextUncertainty::default(),
             validation: RelAccuracy::new(1e-6).ok(),
             face_names: Vec::new(),
+            drawn: Vec::new(),
+            leave_out_drawn: false,
         }
     }
 }
@@ -124,6 +148,13 @@ impl WriteOptions {
     #[must_use]
     pub fn without_validation(mut self) -> Self {
         self.validation = None;
+        self
+    }
+
+    /// These options with the file in `edition` of AP242.
+    #[must_use]
+    pub fn in_edition(mut self, edition: Ap242Edition) -> Self {
+        self.edition = edition;
         self
     }
 
@@ -138,6 +169,20 @@ impl WriteOptions {
     #[must_use]
     pub fn naming_faces(mut self, names: impl IntoIterator<Item = FaceName>) -> Self {
         self.face_names.extend(names);
+        self
+    }
+
+    /// These options with the drawn PMI `drawn` of one part.
+    #[must_use]
+    pub fn drawing(mut self, drawn: Drawn) -> Self {
+        self.drawn.push(drawn);
+        self
+    }
+
+    /// These options with what of the drawn PMI does not write left out and listed.
+    #[must_use]
+    pub fn leaving_out_drawn(mut self) -> Self {
+        self.leave_out_drawn = true;
         self
     }
 
@@ -327,6 +372,13 @@ pub enum Omitted {
         record: crate::pmi::Record,
         /// The integrator's refusal, if it refused.
         error: Option<MassError>,
+    },
+    /// A piece of the part's drawn PMI, left out as [`WriteOptions::leave_out_drawn`] asks.
+    Drawn {
+        /// The piece.
+        piece: drawn::Piece,
+        /// Why it does not write.
+        cause: drawn::DrawnCause,
     },
 }
 
@@ -646,7 +698,7 @@ pub fn write(
         vec![
             s("international standard"),
             s("ap242_managed_model_based_3d_engineering"),
-            Param::Int(2014),
+            Param::Int(edition::year(opts.edition)),
             r(app),
         ],
     ))?;
@@ -696,6 +748,15 @@ pub fn write(
     let mut products = Vec::new();
     let mut styled: Vec<u64> = Vec::new();
     let mut layers: Vec<(&str, Vec<u64>)> = Vec::new();
+    // The draughting models so far: their names are unique in a file (UR1).
+    let mut models: BTreeSet<String> = BTreeSet::new();
+    let written = |part: usize| reach.get(part).copied().unwrap_or(false);
+    let mut drawn_parts = BTreeSet::new();
+    for d in &opts.drawn {
+        if !written(d.part) || !drawn_parts.insert(d.part) {
+            return Err(WriteError::DrawnPart { part: d.part });
+        }
+    }
     // The density unit, written with the first material.
     let mut density_unit: Option<u64> = None;
     for &pi in &order {
@@ -747,7 +808,10 @@ pub fn write(
                     .get(&(pi, bi, f))
                     .map_or_else(String::new, |n| (*n).to_owned())
             };
-            let named = pmi::named(&p.pmi, bi);
+            let mut named = pmi::named(&p.pmi, bi);
+            for d in opts.drawn.iter().filter(|d| d.part == pi) {
+                drawn::name(&mut named, d, bi);
+            }
             let written = topology::body(
                 &mut w,
                 b.body,
@@ -895,7 +959,8 @@ pub fn write(
                 material_property(&mut w, &mut density_unit, aspect, m, ctx)?;
             }
         }
-        if !p.pmi.is_empty() {
+        let drawn = opts.drawn.iter().find(|d| d.part == pi);
+        if !p.pmi.is_empty() || drawn.is_some() {
             let part_pmi = &p.pmi;
             let (faces, edges, vertices) = (
                 out.faces.get(pi).map_or(&[][..], Vec::as_slice),
@@ -933,8 +998,34 @@ pub fn write(
                 budget: &mut budget,
                 stop: cx.stop,
             });
-            let done = pmi::write(&mut w, &anchors, part_pmi, measure)?;
+            let done = if part_pmi.is_empty() {
+                pmi::Written::default()
+            } else {
+                pmi::write(&mut w, &anchors, part_pmi, measure)?
+            };
             out.pmi_owed = out.pmi_owed.or(done.owed);
+            if let Some(drawn) = drawn {
+                // An assembly is shown whole, through its own representation; a part alone by
+                // its geometry.
+                let assembly = (!p.children.is_empty()).then_some(srep);
+                let context = drawn::Context {
+                    at: &anchors,
+                    records: &done.records,
+                    shown: reps.iter().flatten().copied().chain(assembly).collect(),
+                    origin,
+                    edition: opts.edition,
+                    zone,
+                    global: drawn::global_name(&name, &opts.drawn, &mut models),
+                    counts: opts.validation.is_some(),
+                    leave_out: opts.leave_out_drawn,
+                };
+                let left_out = drawn::write(&mut w, &context, drawn, &mut models)?;
+                out.omitted.extend(
+                    left_out
+                        .into_iter()
+                        .map(|(piece, cause)| (pi, Omitted::Drawn { piece, cause })),
+                );
+            }
             out.omitted.extend(done.unstated.into_iter().map(|u| {
                 (
                     pi,
@@ -1048,8 +1139,8 @@ pub fn write(
         description: lines,
         implementation_level: "2;1".to_owned(),
     };
-    let schema = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }";
-    let header = Header::new(&description, &opts.file_name, &[schema.to_owned()]);
+    let schema = edition::schema(opts.edition);
+    let header = Header::new(&description, &opts.file_name, &[schema]);
     out.file.exchange = Exchange::new(header, w.finish(None));
     out.file.text = scx_p21::write(&out.file.exchange)?;
     Ok(out)

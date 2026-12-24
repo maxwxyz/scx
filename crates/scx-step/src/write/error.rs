@@ -8,6 +8,7 @@ use scx_mass::MassError;
 use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
 
+use super::drawn::{DrawnCause, Piece};
 use crate::pmi::{Item, On, Record};
 
 /// A curve or surface kind that has no form in the file.
@@ -274,6 +275,20 @@ pub enum WriteError {
         /// Why.
         cause: PmiCause,
     },
+    /// Drawn PMI of a part the root does not reach, or of one that has some already.
+    DrawnPart {
+        /// The part.
+        part: usize,
+    },
+    /// A piece of a part's drawn PMI does not write; nothing of the file is written.
+    Drawn {
+        /// The part.
+        part: usize,
+        /// The piece.
+        piece: Piece,
+        /// Why.
+        cause: DrawnCause,
+    },
 }
 
 impl BodyCause {
@@ -312,9 +327,12 @@ impl WriteError {
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Pmi { .. } => {
-                ErrorKind::Refused
-            }
+            Self::Nothing
+            | Self::BadReference { .. }
+            | Self::Recursive
+            | Self::DrawnPart { .. }
+            | Self::Pmi { .. } => ErrorKind::Refused,
+            Self::Drawn { cause, .. } => cause.kind(),
             Self::Body { cause, .. } => cause.kind(),
             Self::Exchange(e) => e.kind(),
         }
@@ -326,10 +344,12 @@ impl WriteError {
         match self {
             Self::Nothing => "step_write_nothing",
             Self::BadReference { .. } => "step_write_bad_reference",
+            Self::DrawnPart { .. } => "step_write_drawn_part",
             Self::Recursive => "step_write_recursive",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Pmi { cause, .. } => cause.name(),
+            Self::Drawn { cause, .. } => cause.name(),
         }
     }
 
@@ -392,11 +412,22 @@ impl fmt::Display for WriteError {
         match self {
             Self::Nothing => f.write_str("nothing to write"),
             Self::BadReference { part } => write!(f, "part {part} has a child that is not a part"),
+            Self::DrawnPart { part } => {
+                write!(f, "part {part} is not written, or has drawn PMI twice")
+            }
             Self::Recursive => f.write_str("the part tree contains a part inside itself"),
             Self::Body { part, body, cause } => {
                 write!(f, "body {body} of part {part}: {cause}")
             }
             Self::Exchange(_) => f.write_str("the exchange structure refused an instance"),
+            Self::Drawn { part, piece, .. } => {
+                let (what, k) = match piece {
+                    Piece::Plane(k) => ("annotation plane", k),
+                    Piece::Callout(k) => ("callout", k),
+                    Piece::View(k) => ("saved view", k),
+                };
+                write!(f, "{what} {k} of part {part} does not write")
+            }
             Self::Pmi { part, record, .. } => {
                 let (what, k) = match record {
                     Record::Datum(k) => ("datum", k),
@@ -425,6 +456,7 @@ impl std::error::Error for WriteError {
             Self::Exchange(e) => Some(e.as_ref()),
             Self::Body { cause, .. } => Some(cause),
             Self::Pmi { cause, .. } => Some(cause),
+            Self::Drawn { cause, .. } => Some(cause),
             _ => None,
         }
     }
@@ -482,9 +514,12 @@ impl scx_brep::Located for WriteError {
         match self {
             Self::Body { cause, .. } => cause.loci(),
             Self::Pmi { cause, .. } => cause.loci(),
-            Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Exchange(..) => {
-                Vec::new()
-            }
+            Self::Drawn { cause, .. } => cause.loci(),
+            Self::Nothing
+            | Self::BadReference { .. }
+            | Self::DrawnPart { .. }
+            | Self::Recursive
+            | Self::Exchange(..) => Vec::new(),
         }
     }
 }
