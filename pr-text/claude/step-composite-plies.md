@@ -15,14 +15,15 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Decisions
 
-- **Whether SolidCraft will hold this data is still open** in tangency-labs/solidcraft#36640, which #435 asks to wait for. This prepares the kernel side now.
+- The kernel side stands on its own. Whether and how SolidCraft shows the data is decided later (tangency-labs/solidcraft#36640).
 - Plies, rosettes and materials are lists that tables point into, because zones share plies. The issue sketches them nested in the table.
 - A sequence is as thick as its thickest entry, since plies in one sequence lie side by side. Four plies in three sequences are 0.375 mm, not 0.5 mm.
 - A ply that is also a component of an assembly stays a part.
 - Stock materials used only by layers are left out of the parts too, also ones no ply uses, by the practice's categories.
-- Nothing is guessed: two different thicknesses for one ply, or a geometry context without units, give no value and an `unread` entry.
+- Nothing is guessed: two different thicknesses for one ply, a missing unit, or a unit with an SI prefix STEP does not define give no value and an `unread` entry. This is stricter than the geometry of a part, which reads such a prefix as none and warns.
 - `Composites::fibre` gives a direction only for a basis by placement; for the others it depends on the point.
-- Hostile input: at most 1,000,000 links are followed over all tables; past that a table is a fault.
+- Limits: 1,000,000 links through the tables' chains, as many steps to what plies share, and as many shape items, each counted apart. A table past the first is a fault; what the other two leave out is `UnreadKind::TooMany`. A zone is charged for its own occurrences alone.
+- Subtypes are read as what they are: `LAID_` and `DRAPED_ORIENTATION_ANGLE`, the subtypes of `SHAPE_ASPECT`, and complex instances.
 
 ## Limits
 
@@ -31,13 +32,16 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 - Limited length or area indicators, courses, sectors and tessellated ply shapes are not read.
 - `docs/api` is not regenerated: it is already behind on `main`, and doing so rewrites 47 files.
 
+- A stock material's density comes from the existing `material::read`, which still reads an unknown SI prefix as none.
+
 ## Checks
 
-Run at dcd66fa9:
+Run at e55f762452ed41a78994d0671a5bd0e88b16704f:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 859 tests passed, 0 failed, 11 ignored. The crate has no doctests.
-- `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
-- `cargo fmt --check -p scx-step`: clean.
-- `cargo xtask lint-static`: passed at 0bf94f50, the commit before.
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
+- `cargo test -p scx-p21`: STILL RUNNING.
+- `cargo xtask lint`: STILL RUNNING.
 
-The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. Two more drop or bend each record of a file in turn, and bound many tables over one long chain.
+The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
+
+`tests/composite/review.rs` holds what a review of the whole diff found: units of no size, subtypes, shared records that cost a square of the file, and limits that left something out unsaid. Of its 14 tests, 11 failed before the fixes; the other three guard two DATA sections in either order, deeply nested laminates, and a table past its limit.
