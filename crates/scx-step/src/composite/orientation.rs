@@ -186,14 +186,16 @@ fn of_curve(ex: &Exchange, graph: &Graph<'_>, id: u64, e: &Instance) -> (f64, bo
     )
 }
 
-/// The value of the first of `found` whose name has `word`, else of the only one.
-pub(super) fn one_of<T: Copy>(found: &[(String, T)], word: &str) -> Option<T> {
-    let named = found.iter().find(|(n, _)| n.contains(word));
-    let only = || match found {
-        [only] => Some(only),
-        _ => None,
-    };
-    named.or_else(only).map(|f| f.1)
+/// The one value of `found`: of those whose name has `word`, else of all. `None` where they
+/// differ.
+pub(super) fn one_of<T: Copy + PartialEq>(found: &[(String, T)], word: &str) -> Option<T> {
+    let any = found.iter().any(|(n, _)| n.contains(word));
+    let mut values = found
+        .iter()
+        .filter(|(n, _)| !any || n.contains(word))
+        .map(|f| f.1);
+    let first = values.next()?;
+    values.all(|v| v == first).then_some(first)
 }
 
 /// The value of a `BOOLEAN_REPRESENTATION_ITEM`.

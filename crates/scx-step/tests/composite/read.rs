@@ -567,6 +567,38 @@ fn a_ply_as_curves_and_flat() {
     assert_eq!(c.unread[0].entity, text);
 }
 
+#[test]
+fn two_thicknesses_are_no_thickness() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    p.file.thickness(p.plies[0], 0.125, 1);
+    assert_eq!(p.file.composites().plies[0].thickness, Some(0.125));
+    p.file.thickness(p.plies[0], 0.2, 1);
+    let c = p.file.composites();
+    assert_eq!((c.plies[0].thickness, c.tables[0].thickness), (None, None));
+    assert_eq!(c.unread[0].entity, p.plies[0]);
+    assert_eq!(c.unread[0].what, UnreadKind::Thickness);
+}
+
+/// Without a unit the geometry is not read; a stated thickness has its own.
+#[test]
+fn a_context_without_units() {
+    let p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let text = p
+        .file
+        .whole()
+        .replace("GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#10,#3))", "");
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    let c = scx_step::composite::read(&ex, &ReadOptions::default());
+    assert_eq!(c.rosettes[0].basis, Basis::Unread);
+    assert!(c.plies[0].shapes[0].bodies.is_empty());
+    assert!(c.tables[0].base_surface.is_none());
+    assert_eq!(c.plies[0].thickness, Some(0.125));
+    let assumed = scx_p21::units::Units { len: 1.0, ang: 1.0 };
+    let c = scx_step::composite::read(&ex, &ReadOptions::default().assuming_units(assumed));
+    assert_eq!(c.unread, []);
+    assert_eq!(c.plies[0].shapes[0].bodies.len(), 1);
+}
+
 /// A ply's shape that is said to lie on the part's must not join the part.
 #[test]
 fn a_ply_founded_on_the_parts_shape_stays_out_of_it() {
