@@ -5,7 +5,7 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 12 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-pmi-model`](scx-pmi-model.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md), [`scx-xml`](scx-xml.md) · **Public items:** 51 (51 with a doc comment)
+**Layer:** 12 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-pmi-model`](scx-pmi-model.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md), [`scx-xml`](scx-xml.md) · **Public items:** 52 (52 with a doc comment)
 
 ### Entry-point functions
 
@@ -77,6 +77,7 @@
 | `scx_qif::NAMESPACE` | `const NAMESPACE: &str` | [lib.rs](../../crates/scx-qif/src/lib.rs) | The namespace of every QIF 3 element. |
 | `scx_qif::VERSION` | `const VERSION: &str` | [lib.rs](../../crates/scx-qif/src/lib.rs) | The version of the schemas written (`versionQIF`). |
 | `scx_qif::read::MAX_ELEMENTS` | `const MAX_ELEMENTS: usize` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | The most elements a reader keeps of one document. The largest of the DMSC's sample models, 3 MB, has under a hundred thousand. |
+| `scx_qif::read::MAX_WORK` | `const MAX_WORK: usize` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | The most steps a reader takes to follow what a document refers to. Many references may name one large element, so that work is not bounded by the document's size. |
 
 ### Public modules
 
@@ -103,6 +104,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::Uuid` | `Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Written` | `Written` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::read::MAX_ELEMENTS` | `MAX_ELEMENTS` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::MAX_WORK` | `MAX_WORK` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Malformed` | `Malformed` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Measurement` | `Measurement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Quantity` | `Quantity` | [units.rs](../../crates/scx-qif/src/read/units.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
