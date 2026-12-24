@@ -38,6 +38,16 @@ New code is in `src/tessellated/{facets,item,placed,soup}.rs`. No new dependency
 - In the NIST file the shell #25216 is read, but no part lists it as its shape, so it has no placement.
 - `scx-p21` refuses any file with fewer than 4 bytes for each parameter. A file made up almost only of small meshes with coordinates rounded to 0.1 mm comes to 3.0 to 3.5 (measured on generated grids of 10 x 10 and 30 x 30) and is refused before this code sees it. That limit bounds the parser's memory and is not touched here.
 
+## Review findings
+
+All five were reproduced with a test that failed at 58568504. Each has a commit of its own with that test.
+
+- 5050500050 (duplicate meshes use up the placement limit): fixed in fc106fb6. A mesh an instance has already is passed over before the limit is looked at. `ProductTree::placed` has the same order of limit and duplicates for bodies; that is so on `main` and is not changed here.
+- 5050500056 (points counted list by list): fixed in 142e3ea4. All lists of an item that are not read yet are counted together before the first is read, so a refused item costs nothing.
+- 5050500063 (first representation in file order, not by id): fixed in bde6e6af, for files with several DATA sections. `ListedMesh::representation` and `tessellated()` both use the id order now.
+- 5050500066 (faces come back as meshes when the search budget is spent): fixed in f62ba66a. Each solid and shell is looked into once, whatever lists it. A limit of 2,000,000 look-ups remains for files where many solids have one face and many representations list it; past it such a face counts as part of the solid beside it. A face listed with no solid or shell beside it is always a mesh.
+- 5050500075 (`INVISIBILITY` on the new forms of representation): fixed in efee7a0e. It holds for bodies too: a representation written as a complex instance hides them now, which it did not on `main`. A `DRAUGHTING_MODEL` is treated as before.
+
 ## Checks
 
 NIST `nist_ftc_08_asme1_ap242-e1-tg.stp`, against numbers an independent script read from the file: solid #11436 has 272 faces and 3,388 triangles, is closed, and has a volume of 503,280.820 mm3 and an area of 191,437.912 mm2. The test reads the file only where `SCX_CORPUS_CACHE` is set.
@@ -46,6 +56,7 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 
 | Check | Commit | Result |
 |---|---|---|
+| `cargo test -p scx-step --test tessellated --test extras --test sc_b19_step`, with the NIST file | efee7a0e | 30 + 5 + 61 passed |
 | `cargo fmt --all --check` | 1c52796a | passed |
 | `cargo clippy -p scx-step -p scx-p21 --all-targets -- -D warnings` | f0ceaf51 | passed |
 | `cargo test -p scx-step --test tessellated`, with the NIST file | 58568504 | 24 passed |
@@ -60,3 +71,5 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 This pull request ignores no test: every ignored one is ignored on `main` too.
 
 In the first run of `--lib` and the test files three tests of `tests/write/pmi.rs` failed, as the corpus folder held one of the 16 NIST files they count. With all files fetched (`cargo xtask corpus fetch nist-pmi`) the same binary of `--test write` passes all 60.
+
+Still running, not a result yet: Clippy, lint and the whole tests of `scx-step` and `scx-p21` at efee7a0e.
