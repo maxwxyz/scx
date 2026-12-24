@@ -866,11 +866,25 @@ pub struct PartPmi {
     pub pmi: Pmi<FileItem>,
 }
 
+/// Which entity of the file a record was read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// The datum's `DATUM_FEATURE`, the dimension, the tolerance (the top frame of a composite
+    /// one) or the datum target.
+    pub entity: u64,
+    /// The part's `PRODUCT_DEFINITION_SHAPE` ([`PartPmi::shape`]).
+    pub shape: u64,
+    /// The record in that part's PMI.
+    pub record: Record,
+}
+
 /// What [`read`] finds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Read {
     /// Each part with PMI, in the order of its shape's id.
     pub parts: Vec<PartPmi>,
+    /// Where each record of `parts` is in the file, in the file's order.
+    pub sources: Vec<Source>,
     /// What was not read.
     pub skipped: Vec<Skipped>,
 }
@@ -882,13 +896,23 @@ pub fn read(ex: &Exchange) -> Read {
     let r = Reader::new(ex);
     let mut parts: BTreeMap<u64, Pmi<FileItem>> = BTreeMap::new();
     let mut skipped = Vec::new();
+    let mut sources = Vec::new();
     let mut done = Done::default();
     let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
     for (id, e) in ex.instances() {
         let is = |n: &str| e.has(n);
         if is("DATUM_FEATURE") && !is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             match r.datum(id) {
-                Ok(d) => parts.entry(shape_of(id)).or_default().datums.push(d),
+                Ok(d) => {
+                    let shape = shape_of(id);
+                    let of = &mut parts.entry(shape).or_default().datums;
+                    sources.push(Source {
+                        entity: id,
+                        shape,
+                        record: Record::Datum(of.len()),
+                    });
+                    of.push(d);
+                }
                 Err(why) => skipped.push(Skipped { entity: id, why }),
             }
         } else if is("DIMENSIONAL_SIZE")
@@ -898,12 +922,28 @@ pub fn read(ex: &Exchange) -> Read {
             || is("ANGULAR_LOCATION")
         {
             match r.dimension(id, e) {
-                Ok((shape, d)) => parts.entry(shape).or_default().dimensions.push(d),
+                Ok((shape, d)) => {
+                    let of = &mut parts.entry(shape).or_default().dimensions;
+                    sources.push(Source {
+                        entity: id,
+                        shape,
+                        record: Record::Dimension(of.len()),
+                    });
+                    of.push(d);
+                }
                 Err(why) => skipped.push(Skipped { entity: id, why }),
             }
         } else if is("PLACED_DATUM_TARGET_FEATURE") || is("DATUM_TARGET") {
             match r.target(id, e) {
-                Ok((shape, t)) => parts.entry(shape).or_default().targets.push(t),
+                Ok((shape, t)) => {
+                    let of = &mut parts.entry(shape).or_default().targets;
+                    sources.push(Source {
+                        entity: id,
+                        shape,
+                        record: Record::Target(of.len()),
+                    });
+                    of.push(t);
+                }
                 Err(why) => skipped.push(Skipped { entity: id, why }),
             }
         } else if let Some(kind) = e.records().iter().find_map(|x| ToleranceKind::of(&x.name)) {
@@ -915,7 +955,13 @@ pub fn read(ex: &Exchange) -> Read {
                 Ok((shape, mut t)) => {
                     done.frames.insert(id);
                     r.lower_frames(id, &mut t, 0, &mut done, &mut skipped);
-                    parts.entry(shape).or_default().tolerances.push(t);
+                    let of = &mut parts.entry(shape).or_default().tolerances;
+                    sources.push(Source {
+                        entity: id,
+                        shape,
+                        record: Record::Tolerance(of.len()),
+                    });
+                    of.push(t);
                 }
                 Err(why) => {
                     r.skip_frames(id, &why, &mut done, &mut skipped);
@@ -961,8 +1007,32 @@ pub fn read(ex: &Exchange) -> Read {
             .into_iter()
             .map(|(shape, pmi)| PartPmi { shape, pmi })
             .collect(),
+        sources,
         skipped,
     }
+}
+
+/// Whether `e` is an entity of a PMI record, read by [`read`] or not: a datum or its feature, a
+/// dimension, a tolerance or a datum target.
+pub(crate) fn is_record(e: &Instance) -> bool {
+    const OTHERS: [&str; 13] = [
+        "DATUM",
+        "DATUM_FEATURE",
+        "DATUM_TARGET",
+        "PLACED_DATUM_TARGET_FEATURE",
+        "ANGULAR_LOCATION",
+        "ANGULAR_SIZE",
+        "DIMENSIONAL_LOCATION",
+        "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE",
+        "DIMENSIONAL_SIZE",
+        "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
+        "DIMENSIONAL_SIZE_WITH_PATH",
+        "DIRECTED_DIMENSIONAL_LOCATION",
+        "GEOMETRIC_TOLERANCE",
+    ];
+    e.records()
+        .iter()
+        .any(|r| OTHERS.contains(&r.name.as_str()) || ToleranceKind::of(&r.name).is_some())
 }
 
 /// `pmi` on the imported bodies `built` (an [`Import`](crate::Import)'s `built`): each file
@@ -1038,7 +1108,7 @@ const COMPOSITES: [&str; 7] = [
 
 /// The geometric representation items a usage may name as supplemental geometry (RP 4.1 §6.8)
 /// or, for a feature of a whole body, as its solid.
-const SUPPLEMENTAL: [&str; 19] = [
+pub(crate) const SUPPLEMENTAL: [&str; 19] = [
     "CARTESIAN_POINT",
     "LINE",
     "CIRCLE",

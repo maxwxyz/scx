@@ -62,6 +62,7 @@ mod geom;
 #[cfg(test)]
 mod geom_truth;
 mod heal;
+pub mod ids;
 mod import;
 pub mod material;
 pub mod pmi;
