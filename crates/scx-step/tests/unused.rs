@@ -230,6 +230,18 @@ fn a_listed_curve_of_any_kind_is_a_free_curve() {
     }
 }
 
+/// The two-dimensional wireframe representation is a shape representation, though its name
+/// does not end as the others' do: the curves it lists are free curves.
+#[test]
+fn a_curve_of_a_2d_wireframe_is_a_free_curve() {
+    let records = "#30=CARTESIAN_POINT('',(0.,0.));
+#31=CARTESIAN_POINT('',(9.,0.));
+#32=POLYLINE('',(#30,#31));
+#33=(GEOMETRIC_REPRESENTATION_CONTEXT(2)GLOBAL_UNIT_ASSIGNED_CONTEXT((#10,#11,#12))REPRESENTATION_CONTEXT('',''));
+#34=GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION('',(#32),#33);";
+    assert_eq!(groups(&report(&part("#18", records))), [("curves", 1, 32)]);
+}
+
 /// Kinds without a group are given by name, in the order of their first record, at most
 /// [`MAX_UNUSED`] of them, and past that the totals; the named groups come first.
 #[test]

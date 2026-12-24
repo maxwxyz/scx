@@ -74,6 +74,9 @@ const CURVES: [&str; 29] = [
     "UNIFORM_CURVE",
 ];
 
+/// The one shape representation of [`KNOWN`] that lists curves and does not end as the others.
+const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
+
 /// The records that only place another: what holds one holds what it places.
 const THROUGH: [&str; 3] = [
     "MAPPED_ITEM",
@@ -189,7 +192,8 @@ impl<'a> Kinds<'a> {
                 continue;
             }
             let construction = e.has("CONSTRUCTIVE_GEOMETRY_REPRESENTATION");
-            let shape = |r: &Record| r.name.ends_with("SHAPE_REPRESENTATION");
+            let shape =
+                |r: &Record| r.name.ends_with("SHAPE_REPRESENTATION") || r.name == WIREFRAME_2D;
             if !construction && !e.records().iter().any(shape) {
                 continue;
             }
