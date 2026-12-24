@@ -33,6 +33,8 @@ use std::sync::Arc;
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 
+use crate::material;
+
 mod target;
 mod value;
 
@@ -142,7 +144,7 @@ pub enum Reason {
     Note,
     /// It is a validation property.
     Validation,
-    /// It is a part's material.
+    /// It is a material, which [`crate::material::read`] gives.
     Material,
 }
 
@@ -204,6 +206,7 @@ pub fn read(ex: &Exchange, limits: &Limits) -> Read {
         links: &links,
         taken: BTreeMap::new(),
         looks: ex.len(),
+        materials: BTreeMap::new(),
         out: Read::default(),
     };
     for (id, e) in all.iter() {
@@ -277,9 +280,9 @@ fn property(e: &Instance) -> Option<&[Param]> {
         .or_else(|| e.record("PRODUCT_DEFINITION_SHAPE"))
 }
 
-/// Where else a property named `name` is read, if it is; one of a material only where
-/// [`crate::material`] reads it, on a part or its geometry.
-fn elsewhere(name: &str, on: Option<&On>) -> Option<Reason> {
+/// Where else a property named `name` is read, if it is and whatever it is on: a material is not
+/// ([`Reader::is_material`]).
+fn elsewhere(name: &str) -> Option<Reason> {
     // A longer name is none of these: many attributes may share one long name.
     if name.len() > MAX_KNOWN_NAME {
         return None;
@@ -289,8 +292,6 @@ fn elsewhere(name: &str, on: Option<&On>) -> Option<Reason> {
         Some(Reason::Note)
     } else if name.ends_with("validation property") {
         Some(Reason::Validation)
-    } else if name == "material property" && matches!(on, Some(On::Part(_) | On::Shape { .. })) {
-        Some(Reason::Material)
     } else {
         None
     }
@@ -320,6 +321,8 @@ struct Reader<'a> {
     /// The representations and items that may still be read. Attributes with a value each of
     /// their own need fewer than the file has entities.
     looks: usize,
+    /// Whether [`crate::material::read`] takes the item, for each asked about.
+    materials: BTreeMap<u64, bool>,
     out: Read,
 }
 
@@ -358,12 +361,14 @@ impl<'a> Reader<'a> {
         let place = [general, own]
             .into_iter()
             .flatten()
-            .find_map(|(_, name)| elsewhere(name, on.as_ref().ok()));
+            .find_map(|(_, name)| elsewhere(name));
+        let material = on.as_ref().is_ok_and(|on| self.is_material(property, on));
         let unnamed_note = blank(name.1) && of.is_some_and(|of| self.targets.is_note(of));
         let heads = &self.links.heads;
         let group = self.representations(&found).is_empty()
             && (heads.contains(&property) || found.general.is_some_and(|g| heads.contains(&g)));
         let none = place
+            .or_else(|| material.then_some(Reason::Material))
             .or_else(|| unnamed_note.then_some(Reason::Note))
             .or_else(|| group.then_some(Reason::Group));
         match (none, on) {
@@ -408,7 +413,7 @@ impl<'a> Reader<'a> {
         let Some(Ok(on @ On::Part(part))) = reference(p, 2).map(|of| self.targets.on(of)) else {
             return;
         };
-        if elsewhere(name, Some(&on)).is_some() {
+        if elsewhere(name).is_some() || self.is_material(id, &on) {
             return;
         }
         // The part number a writer gives a second time, to say it was given
@@ -421,6 +426,55 @@ impl<'a> Reader<'a> {
             return;
         }
         self.take(&found, &on);
+    }
+
+    /// Whether [`crate::material::read`] gives every value of property `#property`, which is on
+    /// `on`: a `material property` of a part, or of the items an aspect represents, whose values
+    /// are names and densities. Any other would be lost there.
+    fn is_material(&mut self, property: u64, on: &On) -> bool {
+        let ex = self.ex;
+        let named = ex
+            .get(property)
+            .and_then(|e| e.record("PROPERTY_DEFINITION"))
+            .map(|p| text(p, 0))
+            .is_some_and(|n| {
+                n.len() <= MAX_KNOWN_NAME && n.trim().eq_ignore_ascii_case(material::NAME)
+            });
+        let read_there = named
+            && match on {
+                On::Part(_) => true,
+                On::Shape { aspect, .. } => self.targets.is_represented(*aspect),
+                On::Occurrence(_) | On::Pmi { .. } => false,
+            };
+        let links = self.links;
+        let reps = links.values.get(&property).filter(|_| read_there);
+        let mut any = false;
+        for &rep in reps.into_iter().flatten() {
+            let items = ex
+                .get(rep)
+                .and_then(representation_params)
+                .and_then(|p| p.get(1)?.as_list());
+            let (Some(left), Some(items)) = (self.looks.checked_sub(1), items) else {
+                return false;
+            };
+            self.looks = left;
+            for item in items {
+                // Out of looks, it is an attribute that is listed as such.
+                let (Some(left), Some(item)) = (self.looks.checked_sub(1), item.as_ref_id()) else {
+                    return false;
+                };
+                self.looks = left;
+                let given = self
+                    .materials
+                    .entry(item)
+                    .or_insert_with(|| material::is_given(ex, item));
+                if !*given {
+                    return false;
+                }
+                any = true;
+            }
+        }
+        any
     }
 
     /// The representations of the values of `found`: its property's or, for an attribute whose

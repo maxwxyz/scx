@@ -1195,3 +1195,50 @@ fn a_contexts_unit_without_a_size_is_not_a_millimetre() {
         ]
     );
 }
+
+/// with a value that is no name and no density it stays an attribute.
+#[test]
+fn a_material_no_reader_gives_is_an_attribute() {
+    let entities = "#40=SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#30);\n\
+         #42=SHAPE_ASPECT('','',#13,.T.);\n#43=PROPERTY_DEFINITION('shape for property','',#42);\n\
+         #44=SHAPE_DEFINITION_REPRESENTATION(#43,#45);\n#45=SHAPE_REPRESENTATION('',(#20),#5);\n"
+        .to_owned()
+        + &attribute(100, "material property", 40, &text("1.4301"))
+        + &attribute(110, "material property", 42, &text("1.4301"))
+        + &attribute(
+            120,
+            "material property",
+            PART,
+            "MEASURE_REPRESENTATION_ITEM('hardness',NUMERIC_MEASURE(60.),#50)",
+        )
+        + "#50=( CONTEXT_DEPENDENT_UNIT('HRC') NAMED_UNIT(#51) );\n\
+           #51=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n"
+        + &attribute(130, "coating", PART, &text("ZnNi"))
+            .replace("PROPERTY('','coating'", "PROPERTY('','material property'")
+        + &attribute(140, "material property", PART, &text("1.4301"));
+    let ex = file(MM, &entities);
+    let read = all(&ex);
+    let found: Vec<(u64, &str, &Value)> = read
+        .attributes
+        .iter()
+        .map(|a| (a.entity, &*a.name, &a.value))
+        .collect();
+    let hardness = measure(Quantity::Number, 60.0, Unit::Named("HRC".into()));
+    assert_eq!(
+        found,
+        [
+            (105, "material property", &is("1.4301")),
+            (125, "material property", &hardness),
+            (135, "material property", &is("ZnNi")),
+        ]
+    );
+    assert_eq!(
+        reasons(&read.left_out),
+        [(115, Reason::Material), (145, Reason::Material)]
+    );
+    // The two that are listed are what the material reader gives.
+    let materials = scx_step::material::read(&ex);
+    let names: Vec<Option<&str>> = materials.iter().map(|m| m.name.as_deref()).collect();
+    assert_eq!(names, [Some("1.4301"), Some("1.4301")]);
+}
