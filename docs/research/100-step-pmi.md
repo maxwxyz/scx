@@ -464,9 +464,10 @@ Tests: in `tests/write/edition.rs` a bare block and an assembly with every kind 
 edition 1 with none named, and in the one that is; the four files of the assembly differ in those
 two lines only and `Protocol` reads the edition back; every entity in them is on the list read off
 edition 1; and with none named the file is byte for byte the one written at 3e3dc89396
-(`tests/data/plate_pmi.step`). As no record needs a later edition, `src/write/edition/tests.rs`
-says itself which one does and runs the whole write: what is left out, with which cause, and that
-the file is byte for byte the one of the PMI without it.
+(`tests/data/plate_pmi.step`). `the_assembly_reads_back_as_given` reads that assembly back whole:
+places, bodies, colours, layer, materials, part number and PMI. As no record needs a later edition,
+`src/write/edition/tests.rs` says itself which one does and runs the whole write: what is left out,
+with which cause, and that the file is byte for byte the one of the PMI without it.
 
 ## Records left out (12-24, #422)
 
