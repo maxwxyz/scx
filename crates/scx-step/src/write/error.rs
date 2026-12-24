@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use scx_brep::Entity;
+use scx_brep::{Entity, FaceId};
 use scx_mass::MassError;
 use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;

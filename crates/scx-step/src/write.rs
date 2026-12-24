@@ -237,7 +237,7 @@ pub struct Child<'a> {
     pub attributes: Vec<Attribute<'a>>,
 }
 
-impl<'a> Child<'a> {
+impl Child<'_> {
     /// The part `part` placed at `placement`, with the default name, no reference designator and
     /// no attributes.
     #[must_use]
@@ -936,6 +936,7 @@ pub fn write(
                 material_property(&mut w, &mut density_unit, aspect, m, ctx)?;
             }
         }
+        let [solid_rep, sheet_rep] = reps;
         attributes.on(&mut w, pi, Element::Part(d), &p.attributes)?;
         for (bi, b) in p.bodies.iter().enumerate() {
             let faces = out.faces.get(pi).and_then(|v| v.get(bi));
@@ -945,7 +946,7 @@ pub fn write(
                 let mut ids: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
                 for &(_, id) in faces.into_iter().flatten().filter(|x| x.0 == face) {
                     let sheet = from.is_some_and(|from| id >= from);
-                    if let Some(rep) = reps[usize::from(sheet)] {
+                    if let Some(rep) = if sheet { sheet_rep } else { solid_rep } {
                         ids.entry(rep).or_default().push(id);
                     }
                 }
@@ -980,8 +981,8 @@ pub fn write(
                 mm: unit_ids[0],
                 rad: unit_ids[1],
                 ctx,
-                solid_rep: reps[0],
-                sheet_rep: reps[1],
+                solid_rep,
+                sheet_rep,
                 bodies: &bodies,
             };
             let mut budget = cx.budget();
