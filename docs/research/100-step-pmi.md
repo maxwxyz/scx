@@ -404,6 +404,38 @@ Tests: `datum_targets_of_every_shape_are_written_with_their_placement_and_read_b
 `pmi_that_cannot_be_written_refuses_the_whole_write`, and the NIST census and counts tests
 check the targets.
 
+## Slice 12: text notes (12-24, issue 425)
+
+RP 4.1 §7.4, Figure 77. `Pmi::notes: Vec<Note<I>>`; a `Note` is its lines, each with the name of
+the variable that holds it and its text, and a `NoteOn`: the part, items, or another record.
+
+- **Written** as a `PROPERTY_DEFINITION` named `semantic text` on the part's shape, on a shape
+  aspect of the items or on the record's entity (a datum's `DATUM_FEATURE`), with one
+  `REPRESENTATION` of one `DESCRIPTIVE_REPRESENTATION_ITEM` for each line. No `GENERAL_PROPERTY`:
+  the figure has none, and with one the property is a user attribute to a reader that does not
+  know the name. Refused: a note with no text (`step_pmi_note_text`), on a record the part does
+  not have or on a note (`step_pmi_note_record`).
+- **Read** from the name, in any case. A property of a datum feature, dimension, tolerance or
+  datum target that is read is on that record (of a frame below another, on the uppermost);
+  one of any other shape aspect is on its items. An aspect the file gives no items is a note of
+  the whole part, which is how four of NIST's systems write their general notes. The lines are
+  the file's: NX parts them by lines of `/n`, others put a whole note in one line. New skips:
+  `NoText`, `NotePlace`, and `TooManyNotes` past the lines and characters read, which are at most
+  four times what the file holds (or 65536), so that notes sharing one long text do not multiply
+  it.
+- **Carried** by `Pmi::map`: a note on a record keeps to it when its index moves, and is left out
+  with the record's own refusal when the record is.
+- **Counted** (§7.4.3, Table 17) by `Pmi::note_counts`, stated beside the counts of Table 22 for
+  a part that has a note, all four then. A part without one states what it did before. A note is
+  no semantic PMI element (§10.1.1).
+
+All 96 notes of the 17 NIST AP242 files read, every line of them. stc_08 states its 3 notes as
+"on PMI" though each is on a plain shape aspect, so `check` lists that figure and "on geometry".
+ctc_01 has two texts more, in properties without a name on an aspect described `NOTE`: they are
+not the practice's form and are not read as notes.
+
+Tests: `crates/scx-step/tests/write/notes.rs`, and the unit tests of `scx-pmi-model`'s `part`.
+
 ## PF6652 as built (12-22): a hole centre's axis
 
 A distance from a hole's centre ended on a `CENTRE_OF_SYMMETRY` that only said which face it
