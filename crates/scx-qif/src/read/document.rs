@@ -218,7 +218,7 @@ pub(super) fn direction(e: At<'_, '_>) -> R<V3> {
 pub(super) fn unit(v: V3) -> Option<V3> {
     // Scaled first, so that no square overflows or vanishes.
     let size = v.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-    if size == 0.0 || !size.is_finite() {
+    if size == 0.0 || !v.iter().all(|x| x.is_finite()) {
         return None;
     }
     let [x, y, z] = v.map(|x| x / size);
@@ -237,4 +237,26 @@ pub(super) fn cross(a: V3, b: V3) -> V3 {
 /// `p + h d`.
 pub(super) fn moved(p: V3, d: V3, h: f64) -> V3 {
     [p[0] + h * d[0], p[1] + h * d[1], p[2] + h * d[2]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A document that names the same numbers again and again comes to an end.
+    #[test]
+    fn the_work_of_a_document_is_bounded() {
+        let mut d = Document::new(BTreeMap::new(), Units::default());
+        assert_eq!(d.spend(MAX_WORK), Ok(()));
+        assert_eq!(d.spend(1), Err(Unread::Limit));
+        assert_eq!(d.spend(usize::MAX), Err(Unread::Limit));
+    }
+
+    #[test]
+    fn a_direction_is_a_unit_vector_however_long_it_was() {
+        assert_eq!(unit([0.0, 1e300, 0.0]), Some([0.0, 1.0, 0.0]));
+        assert_eq!(unit([1e-300, 0.0, 0.0]), Some([1.0, 0.0, 0.0]));
+        assert_eq!(unit([0.0; 3]), None);
+        assert_eq!(unit([f64::NAN, 1.0, 0.0]), None);
+    }
 }

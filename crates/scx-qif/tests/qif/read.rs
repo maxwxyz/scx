@@ -18,11 +18,12 @@ use scx_pmi_model::tolerance::{Tolerance, ToleranceKind, Zone};
 use scx_qif::read::{Model, ReadError, Unread, model};
 use scx_qif::{Body, EntityId, Header, Identified, Mark, Part, Requirements, Uuid, write};
 use scx_step::pmi::{Item, On};
-use scx_step::{ReadOptions, SolidOrSheet};
+use scx_step::{Built, Note, ReadOptions, SolidOrSheet};
 use scx_surface::Surface;
 
 use crate::bodies::{self, V, all, block, edge_at, frame, run};
 use crate::model::{certified, document, uuid};
+use crate::tree::Node;
 
 fn read(text: &str) -> Model {
     run(|cx| model(text.as_bytes(), &ReadOptions::default(), cx)).unwrap()
@@ -46,6 +47,31 @@ fn vol(b: &Brep) -> f64 {
         .value
 }
 
+/// Whether two documents have the same elements with the same text, numbers to 1e-12 of the
+/// models' size (about 10 mm).
+fn same_but_rounding(name: &str, a: &str, b: &str) {
+    let split = |t: &str| -> Vec<String> {
+        t.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
+            .map(str::to_owned)
+            .collect()
+    };
+    let (a, b) = (split(a), split(b));
+    assert_eq!(a.len(), b.len(), "{name}");
+    for (x, y) in a.iter().zip(&b) {
+        if x != y {
+            let (p, q): (f64, f64) = (x.parse().unwrap(), y.parse().unwrap());
+            assert!((p - q).abs() < 1e-11, "{name}: {x} {y}");
+        }
+    }
+}
+
+/// The build took the document as it is: no finding, and nothing healed, such as a face whose
+/// side contradicts its loops.
+fn as_written(name: &str, built: &Built) {
+    assert!(built.findings.list.is_empty(), "{name}");
+    assert_eq!(built.notes, [], "{name}");
+}
+
 /// The volume of each solid of [`all`], from its measures.
 fn truth(name: &str) -> f64 {
     match name {
@@ -57,8 +83,8 @@ fn truth(name: &str) -> f64 {
         "torus" => 2.0 * PI * PI * 5.0 * 1.5 * 1.5,
         // The hole's cylinder and the corner outside the round are missing.
         "plate" => 12000.0 - 160.0 * PI - 10.0 * (25.0 - 25.0 * PI / 4.0),
-        // The cutting plane meets the axis at z = 20.
-        "mitred" => vol(&bodies::mitred()),
+        // The plane z = 20 + y takes the wedge where y < 0 off the top: 2 r^3 / 3.
+        "mitred" => 180.0 * PI - 18.0,
         "hollow" => 1000.0 - 64.0,
         other => panic!("{other}"),
     }
@@ -78,7 +104,7 @@ fn bodies_come_back_to_their_volumes() {
             panic!("{name}: {} bodies", m.bodies.len())
         };
         assert_eq!(b.name, name);
-        assert!(b.built.findings.list.is_empty(), "{name}");
+        as_written(name, &b.built);
         assert_eq!(b.built.body.faces().count(), body.faces().count(), "{name}");
         if form == "SHEET" {
             assert_eq!(b.built.kind, SolidOrSheet::Sheet);
@@ -90,7 +116,7 @@ fn bodies_come_back_to_their_volumes() {
         // Reading and writing settle: what is read writes a document that reads the same.
         let again = plain(name, &b.built.body);
         let twice = read(&again);
-        assert_eq!(plain(name, &twice.bodies[0].built.body), again, "{name}");
+        same_but_rounding(name, &plain(name, &twice.bodies[0].built.body), &again);
     }
 }
 
@@ -375,6 +401,13 @@ fn numbered(pmi: &Pmi<On>, entities: &[EntityId]) -> Pmi<(bool, u32)> {
         numbers.get(&e).map(|n| vec![(axis, *n)]).ok_or(e)
     });
     assert_eq!(left, []);
+    let mut out = out;
+    // The faces of one size are a set: its order says nothing.
+    for d in &mut out.dimensions {
+        if let Measured::Size { items, .. } = &mut d.measured {
+            items.sort_unstable();
+        }
+    }
     out
 }
 
@@ -466,8 +499,8 @@ fn a_model_in_inches_comes_in_millimetres() {
     assert!((vol(&m.bodies[0].built.body) - 6000.0).abs() < 1e-3);
 }
 
-/// The other ways the schema has to state the same solids: a sphere without loops, a surface
-/// whose normal is turned by its parameters, and a shell turned as a whole.
+/// The other ways the schema has to state the same solids: a sphere without loops, and a shell
+/// turned as a whole.
 #[test]
 fn other_ways_to_state_a_solid_are_the_same_solid() {
     let ball = plain("ball", &bodies::ball(&bodies::tilted(), 2.5));
@@ -477,7 +510,6 @@ fn other_ways_to_state_a_solid_are_the_same_solid() {
     let v = vol(&read(&bare).bodies[0].built.body);
     assert!((v - truth("ball")).abs() < 1e-7 * v, "{v}");
 
-    // `turnedV` turns the normal: the face says the other side, its loops run the other way.
     let pin = plain("cylinder", &bodies::cylinder(&bodies::tilted(), 2.0, 5.0));
     let shell = pin.find("<Shell ").unwrap();
     let turned = |text: &str| {
@@ -493,7 +525,54 @@ fn other_ways_to_state_a_solid_are_the_same_solid() {
         turned(&pin[faces..shell]),
         pin[shell..].replacen("<Shell ", "<Shell turned=\"true\" ", 1)
     );
-    let v = vol(&read(&all).bodies[0].built.body);
+    let m = read(&all);
+    as_written("turned shell", &m.bodies[0].built);
+    let v = vol(&m.bodies[0].built.body);
+    assert!((v - truth("cylinder")).abs() < 1e-7 * v, "{v}");
+}
+
+/// `turnedV` turns a surface's own normal over: the face then says the other side, and its loop
+/// runs the other way round.
+#[test]
+fn a_surface_turned_by_its_parameters_is_the_same_solid() {
+    let pin = plain("cylinder", &bodies::cylinder(&bodies::tilted(), 2.0, 5.0));
+    let root = Node::read(&pin);
+    let wall = root.named("Cylinder23")[0].id();
+    let faces = root.named("Face");
+    let face = faces
+        .iter()
+        .find(|f| f.at("Surface").ids() == [wall])
+        .unwrap();
+    let mut text = pin.replacen("<Cylinder23Core>", "<Cylinder23Core turnedV=\"true\">", 1);
+    // Without the rest the face contradicts its loop, which the build sees and heals.
+    let half = read(&text);
+    let healed = |n: &Note| matches!(n, Note::TurnedFace { .. });
+    assert!(half.bodies[0].built.notes.iter().any(healed));
+    let tag = format!("<Face id=\"{}\" turned=\"false\"", face.id());
+    assert!(text.contains(&tag));
+    text = text.replacen(&tag, &tag.replace("false", "true"), 1);
+    for l in face.at("LoopIds").ids() {
+        let from = text.find(&format!("<Loop id=\"{l}\"")).unwrap();
+        let from = from + text[from..].find("<CoEdge>").unwrap();
+        let to = from + text[from..].find("</CoEdges>").unwrap();
+        let mut uses: Vec<String> = text[from..to]
+            .split_inclusive("</CoEdge>")
+            .filter(|u| u.contains("<CoEdge>"))
+            .map(|u| {
+                if u.contains("turned=\"true\"") {
+                    u.replace("turned=\"true\"", "turned=\"false\"")
+                } else {
+                    u.replace("turned=\"false\"", "turned=\"true\"")
+                }
+            })
+            .collect();
+        uses.reverse();
+        text.replace_range(from..to, &uses.concat());
+    }
+    let m = read(&text);
+    assert_eq!(m.skipped, []);
+    as_written("turnedV", &m.bodies[0].built);
+    let v = vol(&m.bodies[0].built.body);
     assert!((v - truth("cylinder")).abs() < 1e-7 * v, "{v}");
 }
 
@@ -548,16 +627,23 @@ fn what_cannot_be_read_is_named_and_the_rest_is_read() {
     assert_eq!(m.skipped[0].why, Unread::Binary);
 }
 
-/// Ten thousand faces on one large spline would copy it ten thousand times. Each body reads it
-/// once.
+/// A spline whose numbers do not fit together is refused before anything is made of them.
 #[test]
-fn one_surface_named_by_many_faces_is_read_once() {
+fn a_spline_that_does_not_fit_together_is_refused() {
     let text = plain("patch", &bodies::patch());
-    let m = read(&text);
-    assert_eq!(m.bodies.len(), 1);
-    // A knot vector that does not fit its points is refused before any memory is asked for.
-    let wrong = text.replacen("<OrderV>2", "<OrderV>4000000000", 1);
-    assert_eq!(read(&wrong).skipped[0].why, Unread::Spline);
+    for (from, to) in [
+        ("<OrderV>2", "<OrderV>4000000000"),
+        ("<OrderV>2", "<OrderV>1"),
+        ("<OrderU>3", "<OrderU>2"),
+        (">0 0 1 1</KnotsV>", ">0 1 0 1</KnotsV>"),
+        (">0 0 1 1</KnotsV>", ">0 0 1</KnotsV>"),
+        (">1 2 1 1 2 1</Weights>", ">1 2 1 1 -2 1</Weights>"),
+        (">1 2 1 1 2 1</Weights>", ">1 2 1 1 2</Weights>"),
+    ] {
+        assert!(text.contains(from), "{from}");
+        let m = read(&text.replacen(from, to, 1));
+        assert_eq!(m.skipped[0].why, Unread::Spline, "{to}");
+    }
 }
 
 /// No damage makes the reader panic, and a document cut off is refused.
@@ -638,4 +724,108 @@ fn what_is_no_model_is_refused_by_name() {
     assert!(m.bodies.is_empty() && m.uuid.is_none());
     assert_eq!(m.passed_over, ["Rules"]);
     assert_eq!(Uuid::new(document().as_str()).unwrap(), m.document);
+}
+
+/// A cone stated from its wide end, which this crate never writes, is the same cone.
+#[test]
+fn a_cone_that_narrows_along_its_axis_is_the_same_cone() {
+    let text = plain("frustum", &bodies::cone(&bodies::tilted(), [3.0, 1.0], 4.0));
+    let root = Node::read(&text);
+    let c = root.named("Cone23Core")[0];
+    let number = |n: &str| c.at(n).number();
+    let (o, z) = (
+        c.at("Axis/AxisPoint").point(),
+        c.at("Axis/Direction").point(),
+    );
+    let far = [0, 1, 2].map(|i| o[i] + number("Length") * z[i]);
+    let list = |v: V| format!("{} {} {}", v[0], v[1], v[2]);
+    let mut turned = text.clone();
+    for (name, own, new) in [
+        ("AxisPoint", &c.at("Axis/AxisPoint").text, list(far)),
+        (
+            "Direction",
+            &c.at("Axis/Direction").text,
+            list(z.map(|x| -x)),
+        ),
+        (
+            "DiameterBottom",
+            &c.at("DiameterBottom").text,
+            c.at("DiameterTop").text.clone(),
+        ),
+        (
+            "DiameterTop",
+            &c.at("DiameterTop").text,
+            c.at("DiameterBottom").text.clone(),
+        ),
+    ] {
+        let from = format!("<{name}>{own}</{name}>");
+        assert!(turned.contains(&from), "{from}");
+        turned = turned.replacen(&from, &format!("<{name}>{new}</{name}>"), 1);
+    }
+    let m = read(&turned);
+    as_written("narrowing", &m.bodies[0].built);
+    let v = vol(&m.bodies[0].built.body);
+    assert!((v - truth("frustum")).abs() < 1e-7 * v, "{v}");
+}
+
+/// Limits come as deviations from the target, a unit of a value's own is followed, and what a
+/// record has no place for is named beside it.
+#[test]
+fn other_ways_to_state_a_requirement_are_the_same_requirement() {
+    let body = bodies::plate();
+    let mut r = requirements(&body);
+    r.marks.clear();
+    r.pmi.dimensions.truncate(1);
+    r.pmi
+        .tolerances
+        .retain(|t| t.kind == ToleranceKind::Position);
+    r.pmi.targets.clear();
+    let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(r);
+    let text = text_of(&part).0;
+    let change = |all: &[(&str, &str)]| {
+        let mut t = text.clone();
+        for (from, to) in all {
+            assert!(t.contains(from), "{from}");
+            t = t.replacen(from, to, 1);
+        }
+        read(&t)
+    };
+    let deviations = |m: &Model| match m.requirements.pmi.dimensions[0].limits {
+        Some(Limits::Deviations { upper, lower }) => (upper, lower),
+        ref other => panic!("{other:?}"),
+    };
+    let m = change(&[
+        ("<MaxValue>0.05", "<MaxValue>8.05"),
+        ("<MinValue>-0.02", "<MinValue>7.98"),
+        ("<DefinedAsLimit>false", "<DefinedAsLimit>true"),
+    ]);
+    let (upper, lower) = deviations(&m);
+    assert!((upper - 0.05).abs() < 1e-12 && (lower + 0.02).abs() < 1e-12);
+
+    let m = change(&[(
+        "<MaterialCondition>MAXIMUM</MaterialCondition>",
+        "<MaterialCondition>MAXIMUM</MaterialCondition>\
+         <ProjectedToleranceZoneValue>5</ProjectedToleranceZoneValue>",
+    )]);
+    assert_eq!(m.requirements.pmi.tolerances.len(), 1);
+    assert_eq!(m.skipped.len(), 1);
+    assert_eq!(m.skipped[0].element, "ProjectedToleranceZoneValue");
+
+    // What says something else than any record can is not read at all.
+    for (from, to) in [
+        (
+            "<MaterialCondition>MAXIMUM",
+            "<MaterialCondition>MAXIMUM_RPR",
+        ),
+        ("<ToleranceValue>0.1", "<ToleranceValue>-0.1"),
+        (
+            "<ToleranceValue>0.1",
+            "<ToleranceValue linearUnit=\"inch\">0.1",
+        ),
+    ] {
+        let m = change(&[(from, to)]);
+        assert!(m.requirements.pmi.tolerances.is_empty(), "{to}");
+        assert_eq!(m.requirements.pmi.dimensions.len(), 1);
+        assert_eq!(m.skipped[0].element, "PositionCharacteristicNominal");
+    }
 }
