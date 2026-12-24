@@ -45,6 +45,13 @@ Rules that follow, until Brett says otherwise:
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 
+### File formats with terms of their own
+
+- **JT** (issue 432): `scx-jt` is written from Siemens' *JT File Format Reference*, version 10.6,
+  revision D, whose page ii asks for a copyright notice, forbids copying the document and grants no
+  patent rights. The notice is in `NOTICE` and in the crate's documentation. A maintainer has yet to
+  accept the terms (issue 436, decision 6). How the crate keeps to them is in `research/113-jt.md`.
+
 ### Other kernels read for technique (research 60, 66)
 
 Other kernels are read for ideas, never copied. Only permissively licensed code is read; copyleft kernels

@@ -16,12 +16,14 @@
 //!   colours, units and properties, and lists every segment that was not read.
 //! - [`Bytes`] reads values in the file's byte order.
 //!
+//! What the reference leaves open, and what is done about it, is in `docs/research/113-jt.md`.
+//!
 //! Input is hostile: nothing is allocated from a count read out of the file before the count is
 //! checked against the bytes left, and the counts, the depth and the unpacked size are capped by
 //! [`Limits`]. A refusal is a [`JtError`], never a panic. Section numbers (§) are the
 //! reference's.
 //!
-//! Modules, bottom to top: `guid`, `error`, `limits`, `bytes`, `packed`, `file`, `element`,
+//! Modules, bottom to top: `hash`, `guid`, `error`, `limits`, `bytes`, `packed`, `file`, `element`,
 //! `kinds`, `unit`, `graph`, `structure`.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
@@ -32,6 +34,7 @@ pub mod error;
 pub mod file;
 mod graph;
 pub mod guid;
+pub mod hash;
 mod kinds;
 pub mod limits;
 pub mod packed;

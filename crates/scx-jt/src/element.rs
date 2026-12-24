@@ -4,8 +4,8 @@
 //! The reference says in one place that an element's length counts its object data, and in
 //! another that a reader which has read the type identifier skips the length and one byte
 //! more, which counts the object's number as well. A length may also count the whole header.
-//! So a segment is walked by each [`Counts`] in turn, and the one by which its elements add up to
-//! its size is taken: no two can both add up.
+//! So a segment is walked by each [`Counts`] in turn, and the first by which its elements add up
+//! to its size is taken.
 
 use crate::bytes::Bytes;
 use crate::error::{JtError, Limit, Refusal};
