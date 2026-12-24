@@ -264,26 +264,28 @@ impl<'a> Comparison<'a> {
             };
             stated.insert((a.on, kind));
         }
-        let mut wanted: BTreeSet<(On, Kind)> = BTreeSet::new();
+        let mut wanted: Vec<(u64, &[Kind])> = Vec::new();
         for (&definition, part) in &self.parts {
             if part.assembly {
                 continue;
             }
-            for i in &part.items {
-                let kinds = if solid(self.ex, i.item) {
-                    &[Kind::Volume, Kind::Area, Kind::Centre][..]
-                } else {
-                    &[Kind::SheetArea, Kind::SheetCentre]
-                };
-                wanted.extend(kinds.iter().map(|&k| (On::Part(definition), k)));
+            if part.items.iter().any(|i| solid(self.ex, i.item)) {
+                wanted.push((definition, &[Kind::Volume, Kind::Area, Kind::Centre]));
+            }
+            if part.items.iter().any(|i| !solid(self.ex, i.item)) {
+                wanted.push((definition, &[Kind::SheetArea, Kind::SheetCentre]));
             }
         }
         for definition in self.placed.iter().flat_map(Placed::assemblies) {
-            let on = On::Part(definition);
-            wanted.extend([(on, Kind::Children), (on, Kind::NotionalCentre)]);
+            wanted.push((definition, &[Kind::Children, Kind::NotionalCentre]));
         }
-        for (on, kind) in wanted.difference(&stated) {
-            self.answer(*on, *kind, None, Outcome::NotStated);
+        for (definition, kinds) in wanted {
+            let on = On::Part(definition);
+            for &kind in kinds {
+                if !stated.contains(&(on, kind)) {
+                    self.answer(on, kind, None, Outcome::NotStated);
+                }
+            }
         }
     }
 }

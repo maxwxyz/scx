@@ -156,6 +156,8 @@ pub fn open(text: &str) -> Opened {
 
 impl Opened {
     pub fn compare(&self) -> Report {
-        validation::compare(&self.ex, &Found::new(&self.parts, &self.measured))
+        let found = Found::new(&self.parts, &self.measured);
+        let tree = &self.import.read.products;
+        validation::compare(&self.ex, &found.placed_by(tree))
     }
 }

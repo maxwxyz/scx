@@ -1,0 +1,635 @@
+// Written for solidcorex. Apache-2.0.
+//! What a file states of its assemblies and of the parts placed in them
+//! ([`scx_step::validation::compare`]): the number of children, the notional solids centroid and
+//! the centroid of a placed part, compared with the placements read, and written.
+//!
+//! The rows of blocks stand on the x axis; every expected value is worked out in the test's
+//! documentation from where they are.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use std::collections::BTreeMap;
+
+use scx_num::frame::Frame;
+use scx_p21::Exchange;
+use scx_p21::exchange::Param;
+use scx_step::{ProductTree, World};
+use scx_step::validation::{Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
+use scx_step::write::{Body, Child, Part, WriteOptions};
+
+mod validation_files;
+
+use validation_files::{Opened, at, block, file, frame, open, plate};
+
+/// A cube of 20 mm with a corner at its origin (its centre at (10, 10, 10)), placed at each of
+/// `frames`: the text of the file.
+fn cubes(frames: &[Frame], opts: &WriteOptions) -> String {
+    let cube = block([20.0; 3]);
+    let children = frames
+        .iter()
+        .map(|&placement| Child {
+            part: 0,
+            placement,
+            name: "",
+        })
+        .collect();
+    let parts = [
+        Part {
+            name: "cube",
+            bodies: vec![Body::new("cube", &cube)],
+            ..Part::default()
+        },
+        Part {
+            name: "row",
+            children,
+            ..Part::default()
+        },
+    ];
+    file(&parts, opts)
+}
+
+/// Four cubes at x = 0, 100, 200 and 300, the last turned `turned`.
+fn row(turned: bool) -> [Frame; 4] {
+    let last = if turned {
+        frame([300.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0])
+    } else {
+        at([300.0, 0.0, 0.0])
+    };
+    let [a, b, c] = [0.0, 100.0, 200.0].map(|x| at([x, 0.0, 0.0]));
+    [a, b, c, last]
+}
+
+/// The answers of the kind `kind` that say something else than that the value is not stated.
+fn of_kind(report: &Report, kind: Kind) -> Vec<(On, Outcome)> {
+    report
+        .answers
+        .iter()
+        .filter(|a| a.kind == kind && a.outcome != Outcome::NotStated)
+        .map(|a| (a.on, a.outcome))
+        .collect()
+}
+
+/// The answers for the centres of placed parts.
+fn placed(report: &Report) -> Vec<Outcome> {
+    of_kind(report, Kind::Centre)
+        .into_iter()
+        .filter(|(on, _)| matches!(on, On::Occurrence(_)))
+        .map(|(_, outcome)| outcome)
+        .collect()
+}
+
+fn near(a: [f64; 3], b: [f64; 3], eps: f64) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= eps)
+}
+
+/// The points of the file's `CARTESIAN_POINT`s that a representation named `name` lists.
+fn points(ex: &Exchange, name: &str) -> Vec<[f64; 3]> {
+    let mut out = Vec::new();
+    for (_, e) in ex.instances() {
+        let Some(r) = e.record("REPRESENTATION") else {
+            continue;
+        };
+        if r[0].as_str() != Some(name) {
+            continue;
+        }
+        for item in r[1].as_list().unwrap() {
+            let point = ex.get(item.as_ref_id().unwrap()).unwrap();
+            let c = point.record("CARTESIAN_POINT").unwrap()[1]
+                .as_list()
+                .unwrap();
+            out.push([0, 1, 2].map(|i| c[i].as_f64().unwrap()));
+        }
+    }
+    out
+}
+
+/// `text` with `from`, which it has once, replaced.
+fn replaced(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    text.replace(from, to)
+}
+
+/// Four cubes in a row: 4 children, and the mean of the points (10, 10, 10), (110, 10, 10),
+/// (210, 10, 10) and (310, 10, 10) is (160, 10, 10). The cubes' own centres stand there too, so
+/// the placed parts' centroids are these four points. The file states them, and read back every
+/// value matches.
+#[test]
+fn a_row_of_four_blocks_states_its_children_and_its_notional_centroid() {
+    let opened = open(&cubes(&row(false), &WriteOptions::default()));
+    let notional = points(&opened.ex, "notional solids centroid");
+    assert_eq!(notional.len(), 1);
+    assert!(near(notional[0], [160.0, 10.0, 10.0], 1e-12), "{notional:?}");
+    // The cube's own, then its four places.
+    let centroids = points(&opened.ex, "centroid");
+    assert_eq!(centroids.len(), 5);
+    for (c, x) in centroids[1..].iter().zip([10.0, 110.0, 210.0, 310.0]) {
+        assert!(near(*c, [x, 10.0, 10.0], 1e-9), "{c:?}");
+    }
+    // The count is a real number in the file.
+    let text = cubes(&row(false), &WriteOptions::default());
+    assert_eq!(
+        text.matches("=INTEGER_REPRESENTATION_ITEM('number of children',4.)")
+            .count(),
+        1
+    );
+    let report = opened.compare();
+    assert_eq!(report.outcome(), Outcome::Matches);
+    assert!(
+        report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+        "{report:?}"
+    );
+    assert_eq!(of_kind(&report, Kind::Children).len(), 1);
+    assert_eq!(of_kind(&report, Kind::NotionalCentre).len(), 1);
+    assert_eq!(placed(&report).len(), 4);
+}
+
+/// The fourth cube turned a quarter about its own z: its (10, 10, 10) goes to (290, 10, 10), and
+/// the mean of 10, 110, 210 and 290 is 155.
+#[test]
+fn a_turned_block_moves_the_notional_centroid() {
+    let opened = open(&cubes(&row(true), &WriteOptions::default()));
+    let notional = points(&opened.ex, "notional solids centroid");
+    assert_eq!(notional.len(), 1);
+    assert!(near(notional[0], [155.0, 10.0, 10.0], 1e-12), "{notional:?}");
+    let report = opened.compare();
+    assert!(
+        report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+        "{report:?}"
+    );
+    // The file of the row not turned, with the fourth placement of this one: 5 mm off, and the
+    // fourth cube's centre 20 mm.
+    let stated = replaced(
+        &cubes(&row(true), &WriteOptions::default()),
+        "'centre point',(155.,10.,10.)",
+        "'centre point',(160.,10.,10.)",
+    );
+    let report = open(&stated).compare();
+    let [(_, Outcome::Differs { stated, found })] = of_kind(&report, Kind::NotionalCentre)[..]
+    else {
+        panic!("{report:?}")
+    };
+    assert_eq!(stated, Value::Point([160.0, 10.0, 10.0]));
+    assert!((stated.distance(found).unwrap() - 5.0).abs() < 1e-9);
+}
+
+/// A count of 5 for four children differs, stated 5 and found 4. An integer, a real number and
+/// the older form's count read alike; a count that is no whole number, or below 0, does not read.
+#[test]
+fn a_wrong_number_of_children_differs() {
+    let text = cubes(&row(false), &WriteOptions::default());
+    let item = "INTEGER_REPRESENTATION_ITEM('number of children',4.)";
+    let outcome = |to: &str| {
+        let report = open(&replaced(&text, item, to)).compare();
+        let [(On::Part(_), outcome)] = of_kind(&report, Kind::Children)[..] else {
+            panic!("{report:?}")
+        };
+        outcome
+    };
+    let five = Outcome::Differs {
+        stated: Value::Count(5),
+        found: Value::Count(4),
+    };
+    for (n, want) in [("5.", five), ("5", five), ("4", Outcome::Matches)] {
+        let integer = format!("INTEGER_REPRESENTATION_ITEM('number of children',{n})");
+        assert_eq!(outcome(&integer), want, "{integer}");
+        let count = format!("VALUE_REPRESENTATION_ITEM('number of children',COUNT_MEASURE({n}))");
+        assert_eq!(outcome(&count), want, "{count}");
+    }
+    for to in [
+        "INTEGER_REPRESENTATION_ITEM('number of children',4.5)",
+        "INTEGER_REPRESENTATION_ITEM('number of children',-4.)",
+        "INTEGER_REPRESENTATION_ITEM('number of children','4')",
+        "VALUE_REPRESENTATION_ITEM('number of children',LENGTH_MEASURE(4.))",
+        "DESCRIPTIVE_REPRESENTATION_ITEM('number of children','4')",
+    ] {
+        assert!(
+            matches!(
+                outcome(to),
+                Outcome::NotChecked {
+                    why: Why::Unreadable { .. }
+                }
+            ),
+            "{to}"
+        );
+    }
+    let report = open(&replaced(&text, item, &item.replace("4.", "5."))).compare();
+    let words: Vec<String> = report.answers.iter().map(ToString::to_string).collect();
+    assert!(
+        words.contains(
+            &"part 'row': the file states its number of children as 5; it imported as 4".to_owned()
+        ),
+        "{words:#?}"
+    );
+}
+
+/// The third cube's placement moved by 1 mm along y: the mean of four moves by a quarter of a
+/// millimetre, the cube's own centre in the row by the whole. Nothing else changes.
+#[test]
+fn a_part_moved_by_a_millimetre_shows() {
+    // The placement's point is the only one at (200, 0, 0): no cube has a corner there.
+    let text = cubes(&row(false), &WriteOptions::default());
+    let moved = replaced(&text, "('',(200.,0.,0.))", "('',(200.,1.,0.))");
+    let report = open(&moved).compare();
+    let differing: Vec<_> = report
+        .answers
+        .iter()
+        .filter(|a| a.outcome != Outcome::Matches)
+        .collect();
+    let [a, b] = differing[..] else {
+        panic!("{report:?}")
+    };
+    let off = |outcome: Outcome| match outcome {
+        Outcome::Differs { stated, found } => stated.distance(found).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((a.kind, &*a.name), (Kind::Centre, "cube:3"));
+    assert!(matches!(a.on, On::Occurrence(_)));
+    assert!((off(a.outcome) - 1.0).abs() < 1e-9);
+    assert_eq!((b.kind, &*b.name), (Kind::NotionalCentre, "row"));
+    assert!((off(b.outcome) - 0.25).abs() < 1e-9);
+    assert_eq!(
+        a.to_string(),
+        "placed part 'cube:3': the file states its centre as (210.0000, 10.0000, 10.0000) mm; it imported as (210.0000, 11.0000, 10.0000) mm, 1.0000 mm away"
+    );
+}
+
+/// The digits a file writes do not make a difference: a centroid written to seven digits, and
+/// one a ten-thousandth of a millimetre off, match; one off by a hundredth differs.
+#[test]
+fn the_notional_centroid_is_compared_closely() {
+    let text = cubes(&row(false), &WriteOptions::default());
+    let outcome = |x: &str| {
+        let to = format!("'notional',({x},10.,10.)");
+        // The item's own name does not matter: the representation says what it is.
+        let to = to.replace("notional", "");
+        let text = replaced(&text, "'centre point',(160.,10.,10.)", &to);
+        let report = open(&text).compare();
+        let [(_, outcome)] = of_kind(&report, Kind::NotionalCentre)[..] else {
+            panic!("{report:?}")
+        };
+        outcome
+    };
+    assert_eq!(outcome("160.0001"), Outcome::Matches);
+    assert_eq!(outcome("159.9999"), Outcome::Matches);
+    assert!(matches!(outcome("160.01"), Outcome::Differs { .. }));
+}
+
+/// An assembly in an assembly. A pair holds a cube of 20 mm at x = 0 and the plate 40 x 30 x 12
+/// (whose centre is (20, 15, 6)) at x = 100, lifted by 10; the root holds the pair turned a
+/// quarter about z at (0, 0, 50), and a cube at (0, 200, 0). Worked out by hand, with
+/// `v = 14400 - 216 pi` the plate's volume:
+/// - the pair's centroid is `(8000 (10, 10, 10) + v (120, 15, 16)) / (8000 + v)`;
+/// - a quarter turn takes (x, y) to (-y, x), so in the root it is `(-y, x, z + 50)`;
+/// - the pair's notional centroid is the mean of (10, 10, 10) and (110, 10, 20): (60, 10, 15);
+/// - the root's is the mean of (-10, 10, 60) and (10, 210, 10): (0, 110, 35).
+#[test]
+fn an_assembly_in_an_assembly_has_values_of_its_own() {
+    let (cube, plate) = (block([20.0; 3]), plate());
+    let child = |part, placement, name| Child {
+        part,
+        placement,
+        name,
+    };
+    let part = |name, body| Part {
+        name,
+        bodies: vec![Body::new(name, body)],
+        ..Part::default()
+    };
+    let turned = frame([0.0, 0.0, 50.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    let parts = [
+        part("cube", &cube),
+        part("plate", &plate),
+        Part {
+            name: "pair",
+            children: vec![
+                child(0, at([0.0; 3]), "left"),
+                child(1, at([100.0, 0.0, 10.0]), "right"),
+            ],
+            ..Part::default()
+        },
+        Part {
+            name: "root",
+            children: vec![
+                child(2, turned, "pair"),
+                child(0, at([0.0, 200.0, 0.0]), "lone"),
+            ],
+            ..Part::default()
+        },
+    ];
+    let opened = open(&file(&parts, &WriteOptions::default()));
+    let v = 14400.0 - 216.0 * std::f64::consts::PI;
+    let pair = |a: f64, b: f64| (8000.0 * a + v * b) / (8000.0 + v);
+    let (x, y, z) = (pair(10.0, 120.0), pair(10.0, 15.0), pair(10.0, 16.0));
+    let mut stated: BTreeMap<String, [f64; 3]> = BTreeMap::new();
+    for (_, e) in opened.ex.instances() {
+        let Some(link) = e.record("PROPERTY_DEFINITION_REPRESENTATION") else {
+            continue;
+        };
+        let get = |p: &Param| opened.ex.get(p.as_ref_id().unwrap()).unwrap();
+        let what = get(&link[0]).params()[1].as_str().unwrap();
+        let item = get(&get(&link[1]).params()[1].as_list().unwrap()[0]);
+        if let Some(c) = item.record("CARTESIAN_POINT") {
+            let c = c[1].as_list().unwrap();
+            let of = get(&get(&link[0]).params()[2]).params()[2]
+                .as_ref_id()
+                .unwrap();
+            // Two assemblies have a notional centroid each: the first written is the root's or
+            // the pair's by the definition it is of.
+            let key = format!("{what} #{of}");
+            stated.insert(key, [0, 1, 2].map(|i| c[i].as_f64().unwrap()));
+        }
+    }
+    let find = |start: &str| -> Vec<[f64; 3]> {
+        stated
+            .iter()
+            .filter(|(k, _)| k.starts_with(start))
+            .map(|(_, c)| *c)
+            .collect()
+    };
+    let one = |start: &str, want: [f64; 3]| {
+        let found = find(start);
+        assert_eq!(found.len(), 1, "{start}: {stated:?}");
+        assert!(near(found[0], want, 1e-6), "{start}: {found:?}, not {want:?}");
+    };
+    one("centroid of instance pair ", [-y, x, z + 50.0]);
+    one("centroid of instance lone ", [10.0, 210.0, 10.0]);
+    one("centroid of instance left ", [10.0, 10.0, 10.0]);
+    one("centroid of instance right ", [120.0, 15.0, 16.0]);
+    let notional = find("notional solids centroid ");
+    assert_eq!(notional.len(), 2);
+    for want in [[60.0, 10.0, 15.0], [0.0, 110.0, 35.0]] {
+        assert!(
+            notional.iter().any(|c| near(*c, want, 1e-9)),
+            "{notional:?} without {want:?}"
+        );
+    }
+    let report = opened.compare();
+    assert!(
+        report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+        "{report:?}"
+    );
+    // Volume, area and centre of two parts, two values of two assemblies, four placed parts.
+    assert_eq!(report.answers.len(), 6 + 4 + 4);
+}
+
+/// A file in which only what the reader makes of the placements is written by hand: an assembly
+/// (#12, its shape #13) of a part (#22) used twice, by #40 at the origin and by #50 at
+/// (`x`, 0, 0), in the length unit `unit` (#1), and `entities` after them.
+fn pair(unit: &str, x: &str, entities: &str) -> String {
+    format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('t','',(''),(''),'','','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{unit}\
+         #5=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1)) REPRESENTATION_CONTEXT('','3D') );\n\
+         #10=PRODUCT('pair','pair','',());\n#11=PRODUCT_DEFINITION_FORMATION('','',#10);\n\
+         #12=PRODUCT_DEFINITION('design','',#11,$);\n#13=PRODUCT_DEFINITION_SHAPE('','',#12);\n\
+         #14=SHAPE_REPRESENTATION('',(#30,#31),#5);\n#15=SHAPE_DEFINITION_REPRESENTATION(#13,#14);\n\
+         #20=PRODUCT('pin','pin','',());\n#21=PRODUCT_DEFINITION_FORMATION('','',#20);\n\
+         #22=PRODUCT_DEFINITION('design','',#21,$);\n#23=PRODUCT_DEFINITION_SHAPE('','',#22);\n\
+         #24=SHAPE_REPRESENTATION('',(#30),#5);\n#25=SHAPE_DEFINITION_REPRESENTATION(#23,#24);\n\
+         #30=AXIS2_PLACEMENT_3D('',#32,$,$);\n#31=AXIS2_PLACEMENT_3D('',#33,$,$);\n\
+         #32=CARTESIAN_POINT('',(0.,0.,0.));\n#33=CARTESIAN_POINT('',({x},0.,0.));\n\
+         #40=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','first','',#12,#22,$);\n\
+         #41=PRODUCT_DEFINITION_SHAPE('','',#40);\n\
+         #42=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#43,#41);\n\
+         #43=( REPRESENTATION_RELATIONSHIP('','',#24,#14) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#44) SHAPE_REPRESENTATION_RELATIONSHIP() );\n\
+         #44=ITEM_DEFINED_TRANSFORMATION('','',#30,#30);\n\
+         #50=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','second','',#12,#22,$);\n\
+         #51=PRODUCT_DEFINITION_SHAPE('','',#50);\n\
+         #52=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#53,#51);\n\
+         #53=( REPRESENTATION_RELATIONSHIP('','',#24,#14) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#54) SHAPE_REPRESENTATION_RELATIONSHIP() );\n\
+         #54=ITEM_DEFINED_TRANSFORMATION('','',#30,#31);\n\
+         {entities}ENDSEC;\nEND-ISO-10303-21;\n"
+    )
+}
+
+const MM: &str = "#1=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n";
+const INCH: &str = "#1=( CONVERSION_BASED_UNIT('INCH',#2) LENGTH_UNIT() NAMED_UNIT(#4) );\n\
+                    #2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#3);\n\
+                    #3=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n\
+                    #4=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
+
+/// A property #100 named `family` of `#target` with the item `item` (#102) in context #5.
+fn stating(family: &str, target: u64, item: &str) -> String {
+    format!(
+        "#100=PROPERTY_DEFINITION('{family}','',#{target});\n#101=REPRESENTATION('',(#102),#5);\n\
+         #102={item};\n#103=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n"
+    )
+}
+
+/// The one value `text` states, and its outcome.
+fn stated(text: &str) -> (On, Kind, Outcome) {
+    let report = open(text).compare();
+    let mut answers = report
+        .answers
+        .iter()
+        .filter(|a| a.outcome != Outcome::NotStated);
+    let answer = answers.next().unwrap();
+    assert!(answers.next().is_none(), "{report:?}");
+    (answer.on, answer.kind, answer.outcome)
+}
+
+const ASSEMBLY: &str = "assembly validation property";
+const GEOMETRIC: &str = "geometric validation property";
+
+/// The parts have no geometry, and their structure is checked all the same: two children, and a
+/// notional centroid between (10, 10, 10) and (50, 10, 10). The number may be stated on the
+/// definition's shape too.
+#[test]
+fn structure_is_checked_without_geometry() {
+    let count = "INTEGER_REPRESENTATION_ITEM('number of children',2.)";
+    let point = "CARTESIAN_POINT('centre point',(30.,10.,10.))";
+    for (target, item, kind) in [
+        (12, count, Kind::Children),
+        (13, count, Kind::Children),
+        (13, point, Kind::NotionalCentre),
+        (12, point, Kind::NotionalCentre),
+    ] {
+        let text = pair(MM, "40.", &stating(ASSEMBLY, target, item));
+        assert_eq!(stated(&text), (On::Part(12), kind, Outcome::Matches));
+    }
+    // What a file does not state of its assembly is said, of the assembly alone.
+    let report = open(&pair(MM, "40.", "")).compare();
+    let missing: Vec<_> = report
+        .answers
+        .iter()
+        .map(|a| (a.on, &*a.name, a.kind, a.outcome))
+        .collect();
+    let of = |kind| (On::Part(12), "pair", kind, Outcome::NotStated);
+    assert_eq!(missing, [of(Kind::Children), of(Kind::NotionalCentre)]);
+}
+
+/// A file in inches: the second part stands at 2 in = 50.8 mm. With 10 mm for the notional
+/// solid's centre the mean is (35.4, 10, 10) mm, with 10 in it is (11, 10, 10) in. The practice
+/// does not say which, so both are right, and a mean of neither is not.
+#[test]
+fn a_file_in_inches_may_mean_either_ten() {
+    let outcome = |x: f64, yz: f64| {
+        let item = format!("CARTESIAN_POINT('centre point',({x:?},{yz:?},{yz:?}))");
+        stated(&pair(INCH, "2.", &stating(ASSEMBLY, 13, &item))).2
+    };
+    assert_eq!(outcome(35.4 / 25.4, 10.0 / 25.4), Outcome::Matches);
+    assert_eq!(outcome(11.0, 10.0), Outcome::Matches);
+    let Outcome::Differs { stated, found } = outcome(12.0, 10.0) else {
+        panic!()
+    };
+    assert_eq!(stated, Value::Point([12.0 * 25.4, 254.0, 254.0]));
+    assert!((stated.distance(found).unwrap() - 25.4).abs() < 1e-9);
+}
+
+/// What keeps a value of an assembly or of a placed part from being checked is said.
+#[test]
+fn what_keeps_a_value_of_an_assembly_from_being_checked_is_said() {
+    let not = |text: &str| match stated(text).2 {
+        Outcome::NotChecked { why } => why,
+        other => panic!("{other:?}"),
+    };
+    let point = "CARTESIAN_POINT('centre point',(30.,10.,10.))";
+    // The second occurrence has no relationship that places it.
+    let unplaced = pair(MM, "40.", &stating(ASSEMBLY, 13, point)).replace(
+        "#52=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#53,#51);\n",
+        "",
+    );
+    assert_eq!(not(&unplaced), Why::Unplaced { occurrence: 50 });
+    // The parts are read and have no body; a pin is no assembly.
+    let centre = stating(GEOMETRIC, 51, point);
+    assert_eq!(not(&pair(MM, "40.", &centre)), Why::NoBodies);
+    let pin = stating(ASSEMBLY, 23, point);
+    assert_eq!(not(&pair(MM, "40.", &pin)), Why::NoChildren);
+    let other = stating(ASSEMBLY, 51, point);
+    let (on, _, outcome) = stated(&pair(MM, "40.", &other));
+    assert_eq!(on, On::Occurrence(50));
+    assert_eq!(
+        outcome,
+        Outcome::NotChecked {
+            why: Why::NotOfAPart
+        }
+    );
+    let named = stating(ASSEMBLY, 13, "CARTESIAN_POINT('pole',(30.,10.,10.))");
+    assert_eq!(not(&pair(MM, "40.", &named)), Why::Unsupported);
+    // Without the placements, nothing of an assembly or a placed part is.
+    for (family, target) in [(ASSEMBLY, 13), (GEOMETRIC, 51)] {
+        let opened = open(&pair(MM, "40.", &stating(family, target, point)));
+        let found = Found::new(&opened.parts, &opened.measured);
+        let report = scx_step::validation::compare(&opened.ex, &found);
+        let why = Why::NotRead;
+        assert_eq!(report.outcome(), Outcome::NotChecked { why });
+    }
+}
+
+/// A placed part whose body did not come in, or was not measured, is not checked, and neither is
+/// an assembly's instance above it; [`needed`] names the bodies that have to be measured.
+#[test]
+fn a_placed_parts_centre_needs_its_bodies() {
+    let mut opened = open(&cubes(&row(false), &WriteOptions::default()));
+    let tree = &opened.import.read.products;
+    assert_eq!(needed(&opened.ex, &opened.parts, Some(tree)), [0]);
+    let item = opened
+        .parts
+        .iter()
+        .find_map(|p| p.items.first())
+        .unwrap()
+        .item;
+    let outcomes = |opened: &Opened, why| {
+        let why = Why::Bodies { why, item };
+        assert_eq!(placed(&opened.compare()), [Outcome::NotChecked { why }; 4]);
+    };
+    opened.measured.clear();
+    outcomes(&opened, Unchecked::Unmeasured);
+    for p in &mut opened.parts {
+        for i in &mut p.items {
+            i.body = None;
+        }
+    }
+    outcomes(&opened, Unchecked::NotImported);
+}
+
+/// [`needed`] with the cube's own values taken out of the file: the places alone ask for it, and
+/// only when the placements are given.
+#[test]
+fn the_places_alone_ask_for_a_body() {
+    let text = cubes(&row(false), &WriteOptions::default());
+    let own = text
+        .lines()
+        .find(|l| l.contains("'volume of cube'"))
+        .and_then(|l| l.split(',').nth(2))
+        .unwrap()
+        .trim_end_matches(");")
+        .to_owned();
+    let kept: String = text
+        .lines()
+        .filter(|l| {
+            !(l.contains("'geometric validation property'") && l.ends_with(&format!(",{own});")))
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let opened = open(&kept);
+    let tree = &opened.import.read.products;
+    assert_eq!(needed(&opened.ex, &opened.parts, Some(tree)), [0]);
+    assert_eq!(needed(&opened.ex, &opened.parts, None), [0_usize; 0]);
+    assert_eq!(placed(&opened.compare()), [Outcome::Matches; 4]);
+}
+
+/// A tree made by hand, whose placements scale: twice as big everywhere, a centre moves with it;
+/// twice as long along one axis, the area there is not known and nothing is said of it.
+#[test]
+fn a_placement_that_stretches_is_not_checked() {
+    use scx_num::math::Affine;
+    use scx_num::vector3d::{Point3, Vec3};
+    let mut opened = open(&cubes(&[at([0.0; 3])], &WriteOptions::default()));
+    let mut with = |x: f64, yz: f64| {
+        let tree = &mut opened.import.read.products;
+        let map = Affine::from_axes(
+            Vec3::new(x, 0.0, 0.0),
+            Vec3::new(0.0, yz, 0.0),
+            Vec3::new(0.0, 0.0, yz),
+            Point3::ORIGIN,
+        );
+        for i in &mut tree.instances {
+            if i.parent.is_some() {
+                i.world = World::Placed(map);
+            }
+        }
+        placed(&opened.compare())
+    };
+    let differs = with(2.0, 2.0);
+    let [Outcome::Differs { stated, found }] = differs[..] else {
+        panic!("{differs:?}")
+    };
+    assert_eq!(
+        found,
+        Value::Point([20.0; 3]),
+        "the cube of 40 mm's centre, not {stated}"
+    );
+    let stretched = with(2.0, 1.0);
+    assert!(
+        matches!(
+            stretched[..],
+            [Outcome::NotChecked {
+                why: Why::Stretched { .. }
+            }]
+        ),
+        "{stretched:?}"
+    );
+}
+
+/// A tree made by hand that goes round in circles is walked once.
+#[test]
+fn a_tree_made_by_hand_that_goes_round_is_walked_once() {
+    let mut opened = open(&cubes(&row(false), &WriteOptions::default()));
+    let tree: &mut ProductTree = &mut opened.import.read.products;
+    let last = tree.instances.len() - 1;
+    for i in &mut tree.instances {
+        i.parent = Some(last);
+    }
+    let report = opened.compare();
+    assert!(!matches!(report.outcome(), Outcome::Matches), "{report:?}");
+}
+
+/// Without validation properties a file has none of an assembly's either.
+#[test]
+fn a_file_without_validation_properties_has_none_of_its_assembly() {
+    let text = cubes(&row(false), &WriteOptions::default().without_validation());
+    assert!(!text.contains("validation property"));
+    let report = open(&text).compare();
+    assert_eq!(report.outcome(), Outcome::NotStated);
+}
