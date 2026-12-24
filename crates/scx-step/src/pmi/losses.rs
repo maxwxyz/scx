@@ -550,7 +550,8 @@ impl Reader<'_> {
     fn dimension_losses(&self, id: u64, e: &Instance, lost: &mut Lost) {
         for r in e.records() {
             let n = r.name.as_str();
-            if !DIMENSION_RECORDS.contains(&n) && !COMPOSITES.contains(&n) {
+            // A simple instance's one record is its kind, which is read or skipped by name.
+            if e.is_complex() && !DIMENSION_RECORDS.contains(&n) && !COMPOSITES.contains(&n) {
                 lost.push(Loss::Entity(clip(n)));
             }
         }

@@ -500,10 +500,25 @@ fn what_is_listed_is_bounded_by_the_file() {
     assert!(past > 250, "{past}");
 }
 
-/// The NIST PMI files say what their own entities have of each thing the records do not hold,
-/// one by one; the records read of them stay, and so does what was skipped before
-/// (`every_nist_pmi_entity_is_read_or_skipped_with_a_cause` counts both). The figures are from
-/// the files' text (issue #421). Without `SCX_CORPUS_CACHE` (or the files) the test passes.
+/// The figures of one NIST file.
+#[derive(Debug, Default, PartialEq)]
+struct Figures {
+    /// Tolerance modifiers but the material ones, projected zones, unit bases, dispositions.
+    tolerances: [usize; 4],
+    /// Dimension modifiers, value ranges, value qualifiers, tolerance principles.
+    dimensions: [usize; 4],
+    /// Notes and drawn callouts.
+    counted: [usize; 2],
+    /// Skipped for a kind without a record, a centre of several faces, no value, no items.
+    skipped: [usize; 4],
+}
+
+/// The 17 AP242 files of the NIST PMI corpus say what their own entities have of each thing the
+/// records do not hold, one by one, and nothing else. The figures of the tolerances, the
+/// dimension modifiers, the notes and the callouts are those of issue #421, counted from the
+/// files' text; what was skipped before is skipped still, and the records read stay (their
+/// numbers are `every_nist_pmi_entity_is_read_or_skipped_with_a_cause`'s, summed here).
+/// Without `SCX_CORPUS_CACHE` (or the files) the test says so and passes.
 #[test]
 fn the_nist_files_say_what_the_records_do_not_hold() {
     let Some(dir) = nist_dir() else { return };
@@ -514,17 +529,136 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
         .filter(|p| p.to_string_lossy().contains("ap242"))
         .collect();
     files.sort();
-    for file in files {
+    #[rustfmt::skip]
+    const WANT: [(&str, [usize; 4], [usize; 4], [usize; 2], [usize; 4]); 17] = [
+        ("ctc_01", [0, 0, 0, 0], [0, 2, 0, 0], [0, 23], [0, 0, 4, 0]),
+        ("ctc_02", [0, 0, 0, 3], [0, 0, 0, 0], [2, 46], [0, 0, 0, 0]),
+        ("ctc_03", [0, 0, 1, 0], [0, 0, 0, 0], [0, 29], [0, 0, 1, 0]),
+        ("ctc_04", [0, 1, 0, 0], [0, 0, 0, 0], [4, 27], [1, 0, 0, 0]),
+        ("ctc_05", [0, 0, 0, 0], [1, 0, 0, 0], [0, 22], [0, 0, 0, 0]),
+        ("ftc_06", [0, 0, 0, 0], [1, 0, 0, 0], [7, 67], [0, 0, 0, 1]),
+        ("ftc_07", [1, 4, 1, 0], [1, 1, 0, 0], [15, 53], [0, 0, 0, 1]),
+        // The model with its drawn PMI as triangles alone.
+        ("ftc_08_asme1_ap242-e1-tg", [0, 0, 0, 0], [0, 0, 0, 0], [0, 0], [0, 0, 0, 0]),
+        ("ftc_08_asme1_ap242-e2", [8, 0, 0, 0], [0, 0, 0, 0], [11, 52], [0, 0, 0, 0]),
+        ("ftc_09", [2, 4, 0, 0], [0, 0, 0, 0], [3, 62], [0, 0, 0, 0]),
+        ("ftc_10", [0, 3, 1, 0], [0, 0, 0, 0], [18, 91], [0, 0, 0, 1]),
+        ("ftc_11", [4, 0, 0, 0], [0, 0, 3, 0], [6, 14], [0, 0, 0, 0]),
+        ("stc_06", [0, 0, 0, 0], [1, 0, 0, 0], [1, 82], [0, 0, 0, 0]),
+        ("stc_07", [1, 8, 1, 0], [3, 32, 0, 4], [4, 102], [0, 12, 0, 0]),
+        ("stc_08", [8, 0, 0, 0], [0, 0, 0, 0], [3, 44], [0, 0, 0, 1]),
+        ("stc_09", [0, 4, 0, 0], [0, 0, 0, 0], [3, 58], [0, 0, 0, 0]),
+        ("stc_10", [0, 3, 1, 0], [0, 0, 0, 0], [19, 68], [0, 0, 0, 0]),
+    ];
+    assert_eq!(files.len(), WANT.len(), "{files:?}");
+    let mut words = std::collections::BTreeMap::<String, usize>::new();
+    let mut kept = [0; 4];
+    let mut all = Vec::new();
+    for (file, (short, tolerances, dimensions, counted, skipped)) in files.iter().zip(WANT) {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        let bytes = std::fs::read(&file).unwrap();
+        assert!(name.contains(short), "{name} {short}");
+        let bytes = std::fs::read(file).unwrap();
         let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
         let got = read_pmi(&ex);
-        eprintln!("== {name}");
+        let mut found = Figures::default();
+        for (entity, loss) in got.losses() {
+            match loss {
+                Loss::Modifier(word) => {
+                    found.tolerances[0] += 1;
+                    *words.entry(word.clone()).or_default() += 1;
+                }
+                Loss::ProjectedZone { length_mm, .. } => {
+                    found.tolerances[1] += 1;
+                    assert!(length_mm.is_some(), "{name} #{entity}");
+                }
+                Loss::UnitBasis { size_mm, .. } => {
+                    found.tolerances[2] += 1;
+                    assert!(size_mm.is_some(), "{name} #{entity}");
+                }
+                Loss::Disposition { displacement_mm } => {
+                    found.tolerances[3] += 1;
+                    assert!(displacement_mm.is_some(), "{name} #{entity}");
+                }
+                Loss::DimensionNote(word) => {
+                    found.dimensions[0] += 1;
+                    *words.entry(word.clone()).or_default() += 1;
+                }
+                Loss::ValueRange { lower, upper } => {
+                    found.dimensions[1] += 1;
+                    assert!(lower < upper, "{name} #{entity} {loss:?}");
+                }
+                Loss::ValueQualifier(_) => found.dimensions[2] += 1,
+                Loss::TolerancePrinciple(_) => found.dimensions[3] += 1,
+                other => panic!("{name} #{entity} {other:?}"),
+            }
+        }
         for s in &got.skipped {
-            eprintln!("   skip {s:?}");
+            match &s.why {
+                Skip::Notes(n) => found.counted[0] += n,
+                Skip::Callouts(n) => found.counted[1] += n,
+                Skip::Kind(_) => found.skipped[0] += 1,
+                Skip::CentreNotOfOneFace => found.skipped[1] += 1,
+                Skip::NoValue => found.skipped[2] += 1,
+                Skip::NoItems => found.skipped[3] += 1,
+                other => panic!("{name} #{} {other:?}", s.entity),
+            }
         }
-        for (id, l) in got.losses() {
-            eprintln!("   #{id} {l:?}");
+        let want = Figures {
+            tolerances,
+            dimensions,
+            counted,
+            skipped,
+        };
+        assert_eq!(found, want, "{name}");
+        for p in &got.parts {
+            kept[0] += p.pmi.datums.len();
+            kept[1] += p.pmi.dimensions.len();
+            kept[2] += p
+                .pmi
+                .tolerances
+                .iter()
+                .map(|t| t.frames().len())
+                .sum::<usize>();
+            kept[3] += p.pmi.targets.len();
         }
+        all.push((short, got));
     }
+    assert_eq!(kept, [102, 262, 348, 21]);
+    let words: Vec<(&str, usize)> = words.iter().map(|(w, n)| (w.as_str(), *n)).collect();
+    assert_eq!(
+        words,
+        [
+            ("FREE_STATE", 14),
+            ("SEPARATE_REQUIREMENT", 2),
+            ("STATISTICAL_TOLERANCE", 2),
+            ("TANGENT_PLANE", 6),
+            ("continuous feature", 2),
+            ("controlled radius", 2),
+            ("statistical", 3),
+        ]
+    );
+    // Three read against the files' own lines: the zone of ctc_04's #18891 projects by 50 mm
+    // (#18897), its #19921 is a size as an angle, and ftc_07's flatness #14257 holds for each
+    // circle of 1 inch.
+    let of = |short: &str| &all.iter().find(|f| f.0 == short).unwrap().1;
+    let projected = Loss::ProjectedZone {
+        definition: 18897,
+        length_mm: Some(50.0),
+    };
+    assert_eq!(of("ctc_04").partial, vec![lost(18891, projected)]);
+    let angular = |s: &&Skipped| matches!(s.why, Skip::Kind(_));
+    assert_eq!(
+        of("ctc_04").skipped.iter().find(angular),
+        Some(&Skipped {
+            entity: 19921,
+            why: Skip::Kind("ANGULAR_SIZE".into()),
+            lost: vec![],
+        })
+    );
+    let circle = Loss::UnitBasis {
+        size_mm: Some(25.4),
+        area: Some("CIRCULAR".into()),
+        second_mm: None,
+    };
+    assert!(of("ftc_07").partial.contains(&lost(14257, circle)));
 }

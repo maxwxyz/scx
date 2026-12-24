@@ -919,8 +919,7 @@ pub struct Read {
 
 /// The semantic PMI of `ex`, each part's on its own entities. A file with none reads as none;
 /// what this reader does not understand is listed in [`Read::skipped`] and the rest is read,
-/// with what a record does not hold in [`Read::partial`]. Where both are empty the parts are
-/// all the semantic PMI the file has.
+/// with what a record does not hold in [`Read::partial`].
 #[must_use]
 pub fn read(ex: &Exchange) -> Read {
     let r = Reader::new(ex);
