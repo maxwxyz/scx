@@ -1,8 +1,8 @@
 scx-step: read the persistent identifiers of AP242 edition 4
 
-Final at e683209a.
+Final at ac62501c.
 
-Part of #429. Base: `main`. The writer is stacked on this one (`claude/step-ids-write`).
+Part of #429. This builds on #444: `claude/step-pmi-losses` is merged in at c8154b07, so #444 has to land first. What this PR adds is the difference to that branch. The writer is stacked on this one (`claude/step-ids-write`).
 
 AP242 edition 4 gives products, versions, faces, edges and PMI records UUIDs that last from one version of a design to the next. `scx-step` passed over them. The new module `scx_step::ids` reads them.
 
@@ -13,8 +13,10 @@ AP242 edition 4 gives products, versions, faces, edges and PMI records UUIDs tha
 - `scx_p21::product` makes `occurrence_kind` public and gains `is_definition` for this.
 - `UUID_RELATIONSHIP` is returned as the file gives it, with its role and direction.
 - `ids::on_bodies` carries faces and edges onto the imported bodies.
-- `pmi::Read::sources` is new: the file entity each PMI record was read from, with one entry for every frame of a composite tolerance. It joins an identifier with its record.
+- Each PMI record says which entity of the file it is: `Dimension::entity`, `Tolerance::entity`, `Target::entity`, and `Datum::feature` for the `DATUM_FEATURE` beside the `DATUM` that #444 brings. The frames below a composite tolerance say their own. `Pmi::find` gives the record of an entity, which joins an identifier with its record.
 - What is not taken is said in a note: text that is no UUID, a missing entity, a repeated UUID, an unknown role.
+
+**Public API.** `Datum`, `Dimension`, `Tolerance` and `Target` have a new field each. It is `None` for PMI that is made and not read, and the writer does not use it.
 
 ## Decisions
 
@@ -31,9 +33,11 @@ No public test file we know of holds a UUID, so the tests write their own files.
 
 ## Review findings
 
+- The maintainers' point on `Read::sources` (24 December): correct. The places named other records once `on_bodies` had left one out. Shown first by a test in which the first of three tolerances has no place on the body and the identifier is on the last: the old place pointed past the end of the list. `sources` is gone, and each record keeps its own entity instead (d5d0be93). #444 has such an id for datums only, so the other records and the lower frames get theirs here.
+- Supplemental geometry named by an `ITEM_IDENTIFIED_REPRESENTATION_USAGE`: correct, fixed in b893a3ce. One item in such a set is that geometry, several are a feature.
 - 5050391617 (simple spline subtypes read as another entity): correct, fixed in b87120d5. The fix also covers the other simple curve and surface types the geometry reader knows, such as cones, spheres and tori.
 - 5050393231 (comments in the ANCHOR section): correct in both directions, fixed in ecc30220.
-- 5050393235 (UUID on a lower frame of a composite tolerance): correct, fixed in 4edfc13b. Each frame read has a `Source`, and `Source::frame` says which of the record's frames it is, so the identifier can be joined instead of only noted.
+- 5050393235 (UUID on a lower frame of a composite tolerance): correct. Each frame read now says its own entity, so the identifier can be joined instead of only noted (d5d0be93, in place of 4edfc13b).
 
 - 5050525734 (UUID on a `FACE_SURFACE`): correct, fixed in e0bddded. Also covered: `ORIENTED_FACE`, `ORIENTED_EDGE` and `SEAM_EDGE`, which the build reads through.
 - 5050525740 (`ASSEMBLY_COMPONENT_USAGE` and `SPECIFIED_HIGHER_USAGE_OCCURRENCE`): correct, fixed in c0e1b385. The shape of such an occurrence was even given as a product. The shape of something that is neither a definition nor an occurrence is now another entity.
@@ -43,9 +47,11 @@ No public test file we know of holds a UUID, so the tests write their own files.
 
 ## Checks
 
-At e683209a:
+At ac62501c, with `SCX_CORPUS_CACHE` set and the NIST PMI files read:
 
-- `cargo xtask lint` (format, Clippy with `-D warnings`, layers, headers): passed.
-- Every `scx-step` test program, unit tests included: 854 passed, 0 failed, 11 ignored (none of them added here).
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed.
+- Every `scx-step` test program, unit tests included: 876 passed, 0 failed, 11 ignored (none of them added here).
 - `cargo test -p scx-p21`: 120 passed, 0 failed.
-- `tests/ids.rs` has 18 of these tests, among them one for each finding.
+- `tests/ids.rs` has 20 of these tests, among them one for each finding.
+
+No expected value of an existing test was changed. Expected records gained the ids their entities have in the file under test.
