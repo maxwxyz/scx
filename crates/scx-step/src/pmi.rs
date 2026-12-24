@@ -930,7 +930,9 @@ pub fn read(ex: &Exchange) -> Read {
         ..Done::default()
     };
     let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
-    for (id, e) in ex.instances() {
+    // Of an id two DATA sections define the first, as a reference to it finds it.
+    let all = ex.in_id_order();
+    for (id, e) in all.iter() {
         let is = |n: &str| e.has(n);
         if is("DATUM_FEATURE") && !is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             match r.datum(id) {
@@ -1215,7 +1217,7 @@ impl<'a> Reader<'a> {
             shapes: BTreeMap::new(),
             target_features: BTreeMap::new(),
         };
-        for (id, e) in ex.instances() {
+        for (id, e) in ex.in_id_order().iter() {
             let p = e.params();
             let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
             match e.name() {

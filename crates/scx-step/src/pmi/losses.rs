@@ -321,8 +321,9 @@ pub(super) fn material(modifiers: &[Param]) -> Option<Material> {
 /// The name of each zone form of `ex` and of each of the dimensions' `values`, without the blanks
 /// around it. Many records share one, so each is gone through once, here, and not for each.
 pub(super) fn names<'a>(ex: &'a Exchange, values: &BTreeMap<u64, u64>) -> BTreeMap<u64, &'a str> {
-    let forms = ex
-        .instances()
+    let all = ex.in_id_order();
+    let forms = all
+        .iter()
         .filter_map(|(id, e)| Some((id, e.record("TOLERANCE_ZONE_FORM")?)));
     let values: BTreeSet<u64> = values.values().copied().collect();
     let values = values
@@ -440,7 +441,7 @@ impl Reader<'_> {
     pub(super) fn duplicate_letters(&self, room: &mut Room) -> Vec<Partial> {
         let mut first: BTreeMap<(Option<u64>, &str), u64> = BTreeMap::new();
         let mut out = Vec::new();
-        for (id, _) in self.ex.instances() {
+        for (id, _) in self.ex.in_id_order().iter() {
             let Some(letters) = self.datum_letters(id) else {
                 continue;
             };
@@ -840,7 +841,7 @@ pub(super) fn notes_and_callouts(ex: &Exchange) -> Vec<Skipped> {
         }
         *n += 1;
     };
-    for (id, e) in ex.instances() {
+    for (id, e) in ex.in_id_order().iter() {
         let note = e
             .record("PROPERTY_DEFINITION")
             .and_then(|p| p.first())
