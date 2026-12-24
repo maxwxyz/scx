@@ -23,7 +23,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
 use super::outcome::Why;
-use super::{NAME, Walk, properties, stated_length};
+use super::{NAME, Walk, properties};
 use crate::Built;
 
 /// The kinds of item that are a body of a part.
@@ -196,10 +196,7 @@ pub fn measure_items(
     let mut aspects = None;
     let mut walk = Walk::new(ex);
     let mut seen = BTreeSet::new();
-    for of in properties(ex, NAME, stated_length)
-        .iter()
-        .filter_map(|p| p.of)
-    {
+    for of in properties(ex, NAME).iter().filter_map(|p| p.of) {
         if !is_aspect(ex, of) || !seen.insert(of) {
             continue;
         }

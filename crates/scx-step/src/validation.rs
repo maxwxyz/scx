@@ -26,13 +26,14 @@
 //! `assembly validation property` has an assembly's `number of children` and its
 //! `notional solids centroid`.
 //!
-//! [`read`] takes a part's values and passes over the rest, and over a figure in a unit that
-//! cannot be read. A centre whose context names no single length unit is one of those: nothing
-//! defaults to millimetres (the pin reads it in millimetres). [`compare`] says of each value it
-//! cannot compare that it was not checked. Each kind of value has its own limit there
-//! ([`Limits`]), the practice's unless the caller gives another. Nothing here fails, and nothing here
-//! is on the import's path: a caller that wants the check measures the bodies [`needed`] names,
-//! and what [`Found`] takes besides them, and calls [`compare`].
+//! [`read`] takes a part's values and passes over the rest, and over a figure in a unit whose
+//! size the file does not state (a `CONTEXT_DEPENDENT_UNIT`). A centre whose context names no
+//! single length unit of a stated size is one of those: nothing defaults to millimetres (the pin
+//! reads it in millimetres). [`compare`] says of each value it cannot compare that it was not
+//! checked. Each kind of value has its own limit there ([`Limits`]), the practice's unless the
+//! caller gives another. Nothing here fails, and nothing here is on the import's path: a caller
+//! that wants the check measures the bodies [`needed`] names, and what [`Found`] takes besides
+//! them, and calls [`compare`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -41,7 +42,7 @@ use scx_num::fmath::{cbrt, powi};
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
-use scx_p21::units::{UnitKind, context, length_mm, unit_factor};
+use scx_p21::units::length_mm;
 
 mod assembly;
 mod compare;
@@ -174,8 +175,7 @@ struct Property<'e> {
     items: Option<&'e [Param]>,
     /// The representation's context (entity id).
     context: Option<u64>,
-    /// The millimetres in the context's length unit, when it names one ([`properties`]'s
-    /// `length` says so).
+    /// The millimetres in the context's length unit ([`stated_length`]).
     length: Option<f64>,
 }
 
@@ -187,12 +187,6 @@ impl Property<'_> {
             .iter()
             .any(|n| self.name.trim().eq_ignore_ascii_case(n))
     }
-}
-
-/// The millimetres in the length unit of representation context `#id`, as the reader of geometry
-/// takes it: a unit whose size the file does not state is one.
-fn geometry_length(ex: &Exchange, id: u64) -> Option<f64> {
-    context(ex, id).length.named()
 }
 
 /// The millimetres in the length unit of representation context `#id`, when it names one length
@@ -213,13 +207,8 @@ fn stated_length(ex: &Exchange, id: u64) -> Option<f64> {
 }
 
 /// The file's properties named `wanted`, in the order of their
-/// `PROPERTY_DEFINITION_REPRESENTATION`s, with the millimetres `length` gives for each one's
-/// context.
-fn properties<'e>(
-    ex: &'e Exchange,
-    wanted: &str,
-    length: fn(&Exchange, u64) -> Option<f64>,
-) -> Vec<Property<'e>> {
+/// `PROPERTY_DEFINITION_REPRESENTATION`s.
+fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
     let mut lengths: BTreeMap<u64, Option<f64>> = BTreeMap::new();
     let mut out = Vec::new();
     for (_, e) in ex.instances() {
@@ -248,7 +237,8 @@ fn properties<'e>(
             name: r.first().and_then(Param::as_str).unwrap_or(""),
             items: r.get(1).and_then(Param::as_list),
             context: context_id,
-            length: context_id.and_then(|c| *lengths.entry(c).or_insert_with(|| length(ex, c))),
+            length: context_id
+                .and_then(|c| *lengths.entry(c).or_insert_with(|| stated_length(ex, c))),
         });
     }
     out
@@ -294,7 +284,7 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
     let mut stated = Vec::new();
     let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
     let mut walk = Walk::new(ex);
-    for p in properties(ex, NAME, geometry_length) {
+    for p in properties(ex, NAME) {
         let Some(definition) = p.of.and_then(|t| part(ex, t)) else {
             continue;
         };
@@ -308,7 +298,7 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
             if !seen.insert((definition, item)) {
                 continue;
             }
-            let figure = figure(ex, item, p.length, geometry_mm).ok();
+            let figure = figure(ex, item, p.length).ok();
             if let Some(quantity) = figure.and_then(Quantity::of) {
                 stated.push(Stated {
                     property: p.id,
@@ -412,13 +402,8 @@ fn point(e: &Instance, kind: Kind, length: Option<f64>) -> Result<[f64; 3], Unre
 }
 
 /// The figure validation item `#id` states, scaled to millimetres (`length`: the millimetres in
-/// its representation context's length unit, when it names one; `mm`: those in a length unit).
-fn figure(
-    ex: &Exchange,
-    id: u64,
-    length: Option<f64>,
-    mm: fn(&Exchange, u64) -> Option<f64>,
-) -> Result<Figure, Unread<'_>> {
+/// its representation context's length unit, [`stated_length`]).
+fn figure(ex: &Exchange, id: u64, length: Option<f64>) -> Result<Figure, Unread<'_>> {
     let e = ex.get(id).ok_or(Unread::Value(Kind::Other))?;
     let name = item_name(e);
     let kind = Kind::of(name).ok_or(Unread::Name(name))?;
@@ -449,23 +434,14 @@ fn figure(
     let v = value
         * unit
             .and_then(|u| match dimension {
-                1 => mm(ex, u),
-                _ => scale_by(ex, u, dimension, mm),
+                1 => length_mm(ex, u),
+                _ => scale(ex, u, dimension),
             })
             .ok_or(Unread::Unit(kind, unit))?;
     if v.is_finite() {
         Ok((kind, Value::Number(v)))
     } else {
         Err(bad())
-    }
-}
-
-/// The millimetres in length unit `#id`, as the reader of geometry takes it: a unit whose size
-/// the file does not state is one.
-fn geometry_mm(ex: &Exchange, id: u64) -> Option<f64> {
-    match unit_factor(ex, id)? {
-        (UnitKind::Length, mm) => Some(mm),
-        _ => None,
     }
 }
 
@@ -480,25 +456,15 @@ fn elements(ex: &Exchange, id: u64) -> Option<&[Param]> {
 
 /// The cubic or square millimetres in unit `#id`: a derived unit (`DERIVED_UNIT`, `AREA_UNIT`,
 /// `VOLUME_UNIT`) of length units whose whole-number exponents add up to `dimension`. `None` for
-/// any other unit.
+/// any other unit, or one of a length whose size the file does not state ([`length_mm`]).
 pub(crate) fn scale(ex: &Exchange, id: u64, dimension: i64) -> Option<f64> {
-    scale_by(ex, id, dimension, geometry_mm)
-}
-
-/// [`scale`], with `mm` the millimetres in a length unit.
-fn scale_by(
-    ex: &Exchange,
-    id: u64,
-    dimension: i64,
-    mm: fn(&Exchange, u64) -> Option<f64>,
-) -> Option<f64> {
     let mut scale = 1.0;
     let mut sum = 0;
     for element in elements(ex, id)? {
         let p = ex
             .get(element.as_ref_id()?)?
             .record("DERIVED_UNIT_ELEMENT")?;
-        let mm = mm(ex, p.first()?.as_ref_id()?)?;
+        let mm = length_mm(ex, p.first()?.as_ref_id()?)?;
         let exponent = p
             .get(1)?
             .as_i64()
