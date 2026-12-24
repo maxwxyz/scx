@@ -178,7 +178,8 @@ fn mark(text: &str) -> Option<Mark> {
             _ => Mark::Odd,
         });
     }
-    if steps.clone().next().is_some_and(|s| s.trim() == "~") {
+    // `~` and `~name` are home folders to a shell.
+    if plain.starts_with('~') {
         return Some(Mark::Absolute);
     }
     // Some systems drop the dots and spaces a step ends with, so `.. ` and `...` climb too.

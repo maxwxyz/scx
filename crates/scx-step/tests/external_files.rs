@@ -237,6 +237,9 @@ fn every_way_out_of_the_folder_is_marked() {
         ("", "C:\\x.stp", Mark::Absolute),
         ("parts", "c:x.stp", Mark::Absolute),
         ("~", "x.stp", Mark::Absolute),
+        ("", "~/x.stp", Mark::Absolute),
+        ("", "~alice/x.stp", Mark::Absolute),
+        ("~alice", "x.stp", Mark::Absolute),
         ("", "https://example.com/x.stp", Mark::Address),
         ("file:", "x.stp", Mark::Address),
         ("", "a\nb.stp", Mark::Odd),
@@ -251,6 +254,7 @@ fn every_way_out_of_the_folder_is_marked() {
         ("parts", "x.stp", "parts/x.stp"),
         ("parts\\", "x.stp", "parts\\x.stp"),
         ("./parts/", "x..y.stp", "./parts/x..y.stp"),
+        ("parts", "x~1.stp", "parts/x~1.stp"),
         ("", "Größe 5.stp", "Größe 5.stp"),
     ] {
         assert_eq!(at(folder, name).location(), Location::Below(text.into()));
