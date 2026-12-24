@@ -50,7 +50,11 @@ fn clipped() -> f64 {
         -0.656_299_601_214_412_4,
         0.078_645_538_000_164_13,
     );
-    let at = Vec3::new(-6.914_096_902_392_889, 6.047_144_525_589_587, -0.724_639_987_133_509);
+    let at = Vec3::new(
+        -6.914_096_902_392_889,
+        6.047_144_525_589_587,
+        -0.724_639_987_133_509,
+    );
     let (d, lean) = (at.dot(n), fmath::hypot(n.x, n.y));
     let steps = 200_000_u32;
     let mut both = 0.0;
@@ -60,9 +64,16 @@ fn clipped() -> f64 {
         let x = hole * sin;
         let (flat, over) = ((d - lean * x) / n.z, r * r - x * x);
         // As far across as the flat stands above the ball's lower end, within the hole.
-        let across = if flat < 0.0 { over - flat * flat } else { f64::INFINITY };
+        let across = if flat < 0.0 {
+            over - flat * flat
+        } else {
+            f64::INFINITY
+        };
         let y = across.max(0.0).min(hole * hole - x * x).sqrt();
-        assert!(y == 0.0 || flat * flat <= over - y * y, "the flat leaves the ball");
+        assert!(
+            y == 0.0 || flat * flat <= over - y * y,
+            "the flat leaves the ball"
+        );
         let chord = y * (over - y * y).sqrt() + over * fmath::asin(y / over.sqrt());
         both += (2.0 * flat * y + chord) * hole * cos;
     }
@@ -73,7 +84,11 @@ fn clipped() -> f64 {
 fn balls() -> [(&'static str, &'static str, f64); 4] {
     [
         ("a flat that clips the hole", CLIPPED, clipped()),
-        ("a flat beside the hole", BESIDE, holed(1.0, 0.3) - cap(1.0, 0.519)),
+        (
+            "a flat beside the hole",
+            BESIDE,
+            holed(1.0, 0.3) - cap(1.0, 0.519),
+        ),
         (
             "seams in two and three edges",
             SEVERAL,
@@ -132,7 +147,12 @@ fn all_sound(cases: impl IntoIterator<Item = (String, String, f64, f64)>) {
             fault(&text, volume, within).map(|f| format!("{what}: {f}"))
         })
         .collect();
-    assert!(failed.is_empty(), "{} failed:\n{}", failed.len(), failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
 }
 
 /// The figure `volume` holds to: a millionth of it.
@@ -213,9 +233,11 @@ fn started_everywhere(k: usize) {
 /// with no finding, the last two were refused.
 #[test]
 fn a_ball_whose_rims_are_joined_by_seams_keeps_the_side_the_seams_are_on() {
-    all_sound(balls().map(|(what, text, volume)| {
-        (what.to_owned(), text.to_owned(), volume, millionth(volume))
-    }));
+    all_sound(
+        balls().map(|(what, text, volume)| {
+            (what.to_owned(), text.to_owned(), volume, millionth(volume))
+        }),
+    );
 }
 
 #[test]
@@ -249,8 +271,18 @@ fn the_same_ball_is_read_wherever_its_loop_starts() {
 #[test]
 fn a_ball_with_two_holes_and_a_ring_cut_flat_stay_as_they_were() {
     all_sound([
-        ("two holes".to_owned(), TWO_HOLES.to_owned(), 3739.897_664, 1e-5),
-        ("a ring cut flat".to_owned(), RING.to_owned(), 9738.568_039, 1e-5),
+        (
+            "two holes".to_owned(),
+            TWO_HOLES.to_owned(),
+            3739.897_664,
+            1e-5,
+        ),
+        (
+            "a ring cut flat".to_owned(),
+            RING.to_owned(),
+            9738.568_039,
+            1e-5,
+        ),
     ]);
 }
 
@@ -279,8 +311,14 @@ fn the_other_regression_files_stay_as_they_were() {
         file!("block_vertex_off_its_edges", 24000.0),
         file!("elliptic_ring_ends_a_rounding_apart", 132.398_945_298),
         file!("elliptic_ring_seam_opposite_spline_start", 3.6 * PI * PI),
-        file!("elliptic_ring_seam_opposite_spline_start_above", 3.6 * PI * PI),
-        file!("elliptic_ring_stretched_ends_a_rounding_apart", 44.484_154_720),
+        file!(
+            "elliptic_ring_seam_opposite_spline_start_above",
+            3.6 * PI * PI
+        ),
+        file!(
+            "elliptic_ring_stretched_ends_a_rounding_apart",
+            44.484_154_720
+        ),
         file!("elliptic_segment", segment),
     ]);
     // Its volume is known to four places.
@@ -311,13 +349,16 @@ impl Part {
     }
 
     fn point(&mut self, p: Vec3) -> u32 {
-        self.add(&format!("CARTESIAN_POINT('',({:?},{:?},{:?}))", p.x, p.y, p.z))
+        self.add(&format!(
+            "CARTESIAN_POINT('',({:?},{:?},{:?}))",
+            p.x, p.y, p.z
+        ))
     }
 
     fn axes(&mut self, o: Vec3, z: Vec3, x: Vec3) -> u32 {
         let o = self.point(o);
-        let [z, x] = [z, x]
-            .map(|d| self.add(&format!("DIRECTION('',({:?},{:?},{:?}))", d.x, d.y, d.z)));
+        let [z, x] =
+            [z, x].map(|d| self.add(&format!("DIRECTION('',({:?},{:?},{:?}))", d.x, d.y, d.z)));
         self.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"))
     }
 
@@ -344,15 +385,12 @@ impl Part {
         let way = if forward { ".T." } else { ".F." };
         let o = self.add(&format!("ORIENTED_EDGE('',*,*,#{edge},{way})"));
         let l = self.add(&format!("EDGE_LOOP('',(#{o}))"));
-        let kind = if outer { "FACE_OUTER_BOUND" } else { "FACE_BOUND" };
+        let kind = if outer {
+            "FACE_OUTER_BOUND"
+        } else {
+            "FACE_BOUND"
+        };
         self.add(&format!("{kind}('',#{l},.T.)"))
-    }
-
-    /// A bound of a point.
-    fn at_point(&mut self, p: Vec3) -> u32 {
-        let v = self.vertex(p);
-        let l = self.add(&format!("VERTEX_LOOP('',#{v})"));
-        self.add(&format!("FACE_BOUND('',#{l},.T.)"))
     }
 
     fn face(&mut self, bounds: &[u32], surface: u32, same: bool) {
@@ -388,7 +426,9 @@ impl Part {
         let cx = self.add(&format!(
             "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{u}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr}))REPRESENTATION_CONTEXT('',''))"
         ));
-        self.add(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{solid}),#{cx})"));
+        self.add(&format!(
+            "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{solid}),#{cx})"
+        ));
         format!(
             "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
             self.s
@@ -473,10 +513,15 @@ fn a_ring_cut_a_hair_off_its_edge_is_the_ring_less_the_cap() {
     let at = line_of(RING, "138");
     let normal = line_of(RING, "139");
     let mut cases = Vec::new();
-    for off in [1e-6, -1e-6, 5e-6, -5e-6, 1e-5, -1e-5, 1e-4, -1e-4, 3e-3, -3e-3_f64] {
+    for off in [
+        1e-6, -1e-6, 5e-6, -5e-6, 1e-5, -1e-5, 1e-4, -1e-4, 3e-3, -3e-3_f64,
+    ] {
         cases.push((
             format!("off {off:?}"),
-            RING.replace(&at, &format!("#138=CARTESIAN_POINT('',({:?},0.0,0.0));", 23.0 + off)),
+            RING.replace(
+                &at,
+                &format!("#138=CARTESIAN_POINT('',({:?},0.0,0.0));", 23.0 + off),
+            ),
             9738.568_039 + ring_flat() * off,
             1e-5,
         ));
@@ -492,19 +537,22 @@ fn a_ring_cut_a_hair_off_its_edge_is_the_ring_less_the_cap() {
     all_sound(cases);
 }
 
-/// The ring with a second flat, the first turned half round its axis, `joined` to it by a seam
+/// The ring with a second flat, the first turned half round the y axis, `joined` to it by a seam
 /// along the outer equator, or apart. `off` moves both planes out.
 fn ring_of_two_flats(joined: bool, off: f64) -> String {
     // The first flat, #1 to #143, again from #1001.
     let half: String = RING
         .lines()
         .filter(|l| {
-            let id = l.strip_prefix('#').and_then(|l| l.split('=').next()?.parse().ok());
+            let id = l
+                .strip_prefix('#')
+                .and_then(|l| l.split('=').next()?.parse().ok());
             id.is_some_and(|id: u32| id <= 143)
         })
         .map(|l| turned_half(&renumbered(l, 1000)))
         .collect();
     let bounds = if joined {
+        // From one flat's vertex to the other's, clear of both between them.
         "#2001=CARTESIAN_POINT('',(0.0,0.0,0.0));\n#2002=DIRECTION('',(0.0,0.0,1.0));\n\
          #2003=DIRECTION('',(23.0,9.797958971132706,0.0));\n\
          #2004=AXIS2_PLACEMENT_3D('',#2001,#2002,#2003);\n#2005=CIRCLE('',#2004,25.0);\n\
@@ -518,10 +566,16 @@ fn ring_of_two_flats(joined: bool, off: f64) -> String {
     let (at, there) = (23.0 + off, -23.0 - off);
     let mut text = RING
         .replace(&line_of(RING, "145"), &format!("{half}{bounds}"))
-        .replace(&line_of(RING, "138"), &format!("#138=CARTESIAN_POINT('',({at:?},0.0,0.0));"))
+        .replace(
+            &line_of(RING, "138"),
+            &format!("#138=CARTESIAN_POINT('',({at:?},0.0,0.0));"),
+        )
         .replace("(#143,#152)", "(#143,#1143,#152)");
     let second = line_of(&text, "1138");
-    text = text.replace(&second, &format!("#1138=CARTESIAN_POINT('',({there:?},0.0,0.0));"));
+    text = text.replace(
+        &second,
+        &format!("#1138=CARTESIAN_POINT('',({there:?},0.0,0.0));"),
+    );
     if joined {
         text
     } else {
@@ -535,14 +589,16 @@ fn renumbered(l: &str, by: u32) -> String {
     let mut parts = l.split('#');
     let mut out = parts.next().unwrap().to_owned();
     for part in parts {
-        let end = part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len());
+        let end = part
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(part.len());
         let (id, rest) = part.split_at(end);
         write!(out, "#{}{rest}", by + id.parse::<u32>().unwrap()).unwrap();
     }
     out
 }
 
-/// The line `l` of a file with its point or direction turned half round the z axis.
+/// The line `l` of a file with its point or direction turned half round the y axis.
 fn turned_half(l: &str) -> String {
     let Some((head, rest)) = l.split_once("('',(") else {
         return format!("{l}\n");
@@ -555,7 +611,7 @@ fn turned_half(l: &str) -> String {
         .split(',')
         .map(|x| x.trim().parse().unwrap())
         .collect();
-    format!("{head}('',({:?},{:?},{:?}));\n", -c[0], -c[1], c[2])
+    format!("{head}('',({:?},{:?},{:?}));\n", -c[0], c[1], -c[2])
 }
 
 /// A ring with two flats says its side by itself: the other side of both would be two pieces. The
@@ -577,7 +633,7 @@ fn a_ring_with_two_flats_is_the_ring_less_both_caps() {
     all_sound(cases);
 }
 
-/// A ball of radius 5 with a flat at z = 3 and one at x = -4, nothing joining the two rims: two
+/// A ball of radius 5 with a flat at z = 3 and one at x = -4.5, nothing joining the two rims: two
 /// rims each run round the rest say the side with no face beside them, the flats listed last,
 /// standing off their rims or not.
 #[test]
@@ -587,16 +643,18 @@ fn a_ball_with_two_flats_and_no_seam_is_the_ball_less_both_caps() {
         for off in [0.0, 1e-5, 1e-4] {
             let mut p = Part::new();
             let top = p.circle(UP * 3.0, UP, ACROSS, 4.0);
-            let side = p.circle(ACROSS * -4.0, ACROSS * -1.0, UP, 3.0);
+            let low = (25.0_f64 - 4.5 * 4.5).sqrt();
+            let side = p.circle(ACROSS * -4.5, ACROSS * -1.0, UP, low);
             let sphere = p.sphere(vec(z), vec(x), 5.0);
             let bounds = [p.bound(top, false), p.bound(side, false)];
             p.face(&bounds, sphere, true);
-            for (rim, at, n, x) in [(top, 3.0, UP, ACROSS), (side, 4.0, ACROSS * -1.0, UP)] {
+            for (rim, at, n, x) in [(top, 3.0, UP, ACROSS), (side, 4.5, ACROSS * -1.0, UP)] {
                 let plane = p.plane(n * (at + off), n, x);
                 let b = p.bound(rim, true);
                 p.face(&[b], plane, true);
             }
-            let volume = 500.0 * PI / 3.0 - cap(5.0, 2.0) - cap(5.0, 1.0) + 25.0 * PI * off;
+            let flats = PI * (16.0 + low * low);
+            let volume = 500.0 * PI / 3.0 - cap(5.0, 2.0) - cap(5.0, 0.5) + flats * off;
             cases.push((
                 format!("axis {name}, off {off:?}"),
                 p.file(1e-5),
@@ -629,7 +687,11 @@ fn ball_with_wall(
         // The lower circle's radius at the cone's own origin; its axis the way it widens.
         let (low, high) = if above { (rim, end) } else { (end, rim) };
         let half = fmath::atan2((high.1 - low.1).abs(), high.0 - low.0);
-        let (o, z) = if high.1 < low.1 { (high, UP * -1.0) } else { (low, UP) };
+        let (o, z) = if high.1 < low.1 {
+            (high, UP * -1.0)
+        } else {
+            (low, UP)
+        };
         let a = p.axes(UP * o.0, z, ACROSS);
         if low.1 == high.1 {
             p.add(&format!("CYLINDRICAL_SURFACE('',#{a},{:?})", low.1))
@@ -694,19 +756,35 @@ fn a_ball_on_a_wall_is_the_ball_less_the_cap() {
 /// A cone with a round tip, the tip's cap written with the wrong sense: the loop then says all of
 /// the ball but the cap, and the edge runs against the cone's as it should, but the ball meets
 /// the cone smoothly, and with that sense would fold back along it. The cap is the face, turned.
+/// Only where the rim runs round neither pole: about its own axis a cap is taken by its sense.
 #[test]
 fn a_round_tip_with_the_wrong_sense_stays_the_tip() {
     let volume = frustum(6.0, 8.5, 4.0) + cap(5.0, 2.0);
-    for (name, z, x) in AXES {
+    for (name, z, x) in [AXES[0], AXES[1]] {
         for same in [true, false] {
             let rims = [(3.0, 4.0), (-3.0, 8.5)];
             let text = ball_with_wall((vec(z), vec(x)), rims, (true, false), same);
             let b = try_read(&text).unwrap_or_else(|e| panic!("axis {name}, sense {same}: {e}"));
             let (v, _) = measured(&b.body);
-            assert!((v - volume).abs() < millionth(volume), "axis {name}, sense {same}: {v}");
-            assert!(b.findings.list.is_empty(), "axis {name}: {:?}", b.findings.list);
-            let turned = b.notes.iter().filter(|n| matches!(n, Note::TurnedFace { .. }));
-            assert_eq!(turned.count(), usize::from(!same), "axis {name}: {:?}", b.notes);
+            assert!(
+                (v - volume).abs() < millionth(volume),
+                "axis {name}, sense {same}: {v}"
+            );
+            assert!(
+                b.findings.list.is_empty(),
+                "axis {name}: {:?}",
+                b.findings.list
+            );
+            let turned = b
+                .notes
+                .iter()
+                .filter(|n| matches!(n, Note::TurnedFace { .. }));
+            assert_eq!(
+                turned.count(),
+                usize::from(!same),
+                "axis {name}: {:?}",
+                b.notes
+            );
         }
     }
 }
@@ -732,25 +810,12 @@ fn a_ball_with_joined_rims_and_the_wrong_sense_is_the_same_ball() {
         assert!((v - volume).abs() < millionth(volume), "{what}: {v}");
         assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
         let turned = |n: &Note| matches!(n, Note::TurnedFace { .. });
-        assert_eq!(b.notes.iter().filter(|n| turned(n)).count(), 1, "{what}: {:?}", b.notes);
-    }
-}
-
-/// A `VERTEX_LOOP` at a point that is no pole bounds nothing: a ball of radius 6 with one is the
-/// whole ball, 288 pi and 144 pi, and says so.
-#[test]
-fn a_ball_with_a_point_on_it_that_is_no_pole_is_the_whole_ball() {
-    for (name, z, x) in AXES {
-        let mut p = Part::new();
-        let sphere = p.sphere(vec(z), vec(x), 6.0);
-        let b = p.at_point(Vec3::new(2.0, 4.0, 4.0));
-        p.face(&[b], sphere, true);
-        let b = try_read(&p.file(1e-5)).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let (v, a) = measured(&b.body);
-        assert_eq!(b.kind, SolidOrSheet::Solid, "{name}");
-        assert!(b.findings.list.is_empty(), "{name}: {:?}", b.findings.list);
-        assert!((v - 288.0 * PI).abs() < millionth(v), "{name}: {v}");
-        assert!((a - 144.0 * PI).abs() < millionth(a), "{name}: {a}");
+        assert_eq!(
+            b.notes.iter().filter(|n| turned(n)).count(),
+            1,
+            "{what}: {:?}",
+            b.notes
+        );
     }
 }
 

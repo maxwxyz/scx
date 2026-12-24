@@ -531,11 +531,7 @@ impl Assembler<'_> {
     }
 
     /// Leave the edges `gone` out of the body, and the vertices only they used ([`Self::drop_slit`]).
-    pub(super) fn leave_out(
-        &mut self,
-        gone: &BTreeSet<EdgeId>,
-        work: &mut Work<'_>,
-    ) -> Result<()> {
+    pub(super) fn leave_out(&mut self, gone: &BTreeSet<EdgeId>, work: &mut Work<'_>) -> Result<()> {
         let loops: usize = self
             .faces
             .iter()

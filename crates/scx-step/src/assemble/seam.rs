@@ -1797,7 +1797,8 @@ impl Assembler<'_> {
     fn box_ring(&mut self, fi: usize, entity: u64, surface: &Surface, at: Point2) -> Result<()> {
         let lp = self.torus_box(entity, surface, at)?;
         if let Some(f) = self.faces.get_mut(fi) {
-            f.loops.insert(0, if f.natural { lp } else { reversed(&lp) });
+            f.loops
+                .insert(0, if f.natural { lp } else { reversed(&lp) });
         }
         Ok(())
     }
