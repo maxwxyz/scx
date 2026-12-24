@@ -28,20 +28,24 @@ Part of #418 (step 4).
 - The comparison covers the files of solidcore's tests and says nothing about others.
 - Contexts for each accuracy are not written. scx writes one context and lists the entities that are worse.
 
-**Base.** `main` (3e3dc893), not stacked. Merges without conflict with the branches for #417 and for the other parts of #418.
+**Base.** `main` (3e3dc893), not stacked. Merges without conflict with the branches for #417 and for the other parts of #418. All of them merged locally (with `step-turned-shell-finding` at ddff4703): this branch's tests pass there.
 
 ## Checks
 
+On 758a8983 (the last commit changes `tests/rims_and_slits.rs` alone: it checks the body itself instead of the reader's list of findings, to which #417 adds one that is no fault of the body):
+
+- `cargo test -p scx-step --test rims_and_slits`: 7 passed, 0 failed.
+- `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
+
 On 3a711aa2:
 
-- `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
 - `cargo test -p scx-iges -p scx-cadir`, which use the writer: 89 passed, 0 failed.
-- `cargo xtask pin-ledger --check` with the pin at c72e97cac7: fails on main as well, on rows of other crates. Of `solidcore-step`, 19 rows name a target that does not exist on main and 10 here. None of the 10 was changed on this branch.
+- `cargo xtask pin-ledger --check` with the pin at c72e97cac7: fails on main as well, on rows of other crates. Of `solidcore-step`, 20 rows are named on main and 11 here. None of the 11 was changed on this branch.
 
-On db81ff13 (since then only docs and the opening comment of one test file have changed):
+On db81ff13 (since then only docs and `tests/rims_and_slits.rs` have changed):
 
 - `cargo test -p scx-step`: all 43 test programs pass, the two long coil tests included. 845 tests passed, 0 failed, 11 ignored (none of them touched by this branch).
 - Counter check, the new tests on the sources of 3e3dc893: `a_wall_between_two_rims_is_the_band_however_they_wind`, `an_ellipsoid_bounded_by_a_point_at_its_pole_is_whole`, `an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest`, `an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal` and `write colours_and_layers_round_trip_through_the_reader` fail. The other three tests of `rims_and_slits` pass there too: they are cases for ledger rows where scx was right already.
 - Not run: `scx-difftest` and `scx-epoch`.
 
-final: 3a711aa2
+final: 758a8983
