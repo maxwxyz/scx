@@ -1,5 +1,7 @@
 # PR 444: the review findings
 
+Status: final. Head `c8154b07`, nothing more is pushed to the branch.
+
 The review has eleven findings, not nine: nine on the code, which are six different faults, and two on the research note. Each was first checked against `271cc866`. All eleven apply. For each of the six faults a test failed at `271cc866` and passes now. The fixes are seven commits on `claude/step-pmi-losses`, `271cc866..6391844b`, without a rebase.
 
 | Finding | Result | Commit | Test (in `tests/write/losses.rs`) |
@@ -30,6 +32,6 @@ All three apply. For each a test failed at `6391844b` and passes now. Three comm
 - **5050395666**: Fixed in `ed473c40`. A simple `MODIFIED_GEOMETRIC_TOLERANCE` is taken for a tolerance when its losses are collected, so its projected zone is in `Skipped::lost` with the length. Test: `the_zone_of_a_simple_tolerance_without_a_record_is_said_with_it`.
 - **5050395693**: Fixed in `c8154b07`. `Reader::measure` returns the label as the file's own text and copies nothing, for every caller. 4000 tolerances on one zone length with a 4 MiB label went from 1.77 s to 12 ms in the test build. Test: `the_label_of_a_value_is_the_files_own_text`.
 
-## Checks
+## Checks at `c8154b07`
 
-At `c8154b07` the PMI tests, format and Clippy for the workspace passed. The whole tests of `scx-step` are running.
+`cargo test -p scx-step -j 4 --no-fail-fast` with the NIST files: 856 passed, 0 failed, 11 ignored (all ignored before the PR). Clippy for the workspace, format and `xtask lint-static` passed. Tests of other crates were not run.
