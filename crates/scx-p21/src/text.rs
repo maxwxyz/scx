@@ -20,71 +20,30 @@
 // and counted). `string` became `encode`: it writes a control character as `\X\hh` (it was
 // dropped, so the text did not read back) and a run of non-ASCII characters as one `\X2\` or
 // `\X4\` group. `keyword_ok` and `enumeration_ok` are new: the writer checks names against
-// §5.4.
+// §5.4. `SHORT_NAMES`, 36 of the short names, is now all of ISO's list, in `short_names.rs`
+// (scx#292).
 // `hex`, `binary_ok` and `RealText::write_str` are new helpers of those. The tests are new:
 // `dec`, `enc`, `decodes_each_directive`, `unknown_and_broken_directives_are_kept_as_written`,
 // `code_pages_switch_s_and_other_pages_are_reported`, `unterminated_runs_decode_in_linear_time`,
 // `encodes_so_that_decoding_gives_it_back`, `reals_are_shortest_with_a_point_and_capital_e`,
 // `names_follow_the_grammar`, `short_names_read_long`.
 //! Part 21's text tokens: decoding and encoding strings (ISO 10303-21:2016 §6.4.3), writing
-//! reals (§6.4.2), and the AP203 short entity names (§12.2.11).
+//! reals (§6.4.2), and the short entity names (§12.2.11).
 
 use core::fmt::Write as _;
 
 use crate::error::Unwritable;
+use crate::short_names;
 
-/// Part 21 short entity names (the short-name form ISO 10303-21 allows, which some AP203
-/// writers use) of the entities a B-rep, its representation, product and units are read
-/// from, with their long names, as ISO's short-names file gives them
-/// (<http://standards.iso.org/iso/10303/tech/short_names/short-names.txt>).
-const SHORT_NAMES: [(&str, &str); 36] = [
-    ("A2PL3D", "AXIS2_PLACEMENT_3D"),
-    ("ADVFC", "ADVANCED_FACE"),
-    ("BSCWK", "B_SPLINE_CURVE_WITH_KNOTS"),
-    ("BSSWK", "B_SPLINE_SURFACE_WITH_KNOTS"),
-    ("CLSSHL", "CLOSED_SHELL"),
-    ("CMCRSG", "COMPOSITE_CURVE_SEGMENT"),
-    ("CMPCRV", "COMPOSITE_CURVE"),
-    ("CNBSUN", "CONVERSION_BASED_UNIT"),
-    ("CRTPNT", "CARTESIAN_POINT"),
-    ("DMNEXP", "DIMENSIONAL_EXPONENTS"),
-    ("DRCTN", "DIRECTION"),
-    ("EDGCRV", "EDGE_CURVE"),
-    ("EDGLP", "EDGE_LOOP"),
-    ("FBSR", "FACETED_BREP_SHAPE_REPRESENTATION"),
-    ("FCBND", "FACE_BOUND"),
-    ("FCOTBN", "FACE_OUTER_BOUND"),
-    ("FCSRF", "FACE_SURFACE"),
-    ("FCTBR", "FACETED_BREP"),
-    ("GMRPCN", "GEOMETRIC_REPRESENTATION_CONTEXT"),
-    ("GMTST", "GEOMETRIC_SET"),
-    ("LMWU", "LENGTH_MEASURE_WITH_UNIT"),
-    ("LNGUNT", "LENGTH_UNIT"),
-    ("MNSLBR", "MANIFOLD_SOLID_BREP"),
-    ("NMDUNT", "NAMED_UNIT"),
-    ("ORNEDG", "ORIENTED_EDGE"),
-    ("PAMWU", "PLANE_ANGLE_MEASURE_WITH_UNIT"),
-    ("PLYLP", "POLY_LOOP"),
-    ("PRDCT", "PRODUCT"),
-    ("PRDDFN", "PRODUCT_DEFINITION"),
-    ("PRDFSH", "PRODUCT_DEFINITION_SHAPE"),
-    ("SHDFRP", "SHAPE_DEFINITION_REPRESENTATION"),
-    ("SHPRPR", "SHAPE_REPRESENTATION"),
-    ("SHRPRL", "SHAPE_REPRESENTATION_RELATIONSHIP"),
-    ("TRMCRV", "TRIMMED_CURVE"),
-    ("UMWU", "UNCERTAINTY_MEASURE_WITH_UNIT"),
-    ("VRTPNT", "VERTEX_POINT"),
-];
-
-/// An entity name as its long form where it is one of [`SHORT_NAMES`].
+/// An entity name as its long form where it is a short one ([`short_names`]).
 pub(crate) fn long_name(name: String) -> String {
-    // Every short name is at most six letters: a longer name is never looked up.
-    if name.len() > 6 {
+    if name.len() > short_names::LONGEST {
         return name;
     }
-    match SHORT_NAMES.iter().find(|(short, _)| *short == name) {
-        Some((_, long)) => (*long).to_string(),
-        None => name,
+    match short_names::long(&name) {
+        // Forty entities, `LINE` one of them, are their own short names.
+        Some(long) if long != name => long.to_string(),
+        _ => name,
     }
 }
 
@@ -468,5 +427,17 @@ mod tests {
         assert_eq!(long_name("CRTPNT".into()), "CARTESIAN_POINT");
         assert_eq!(long_name("CMCRSG".into()), "COMPOSITE_CURVE_SEGMENT");
         assert_eq!(long_name("CARTESIAN_POINT".into()), "CARTESIAN_POINT");
+        // scx#292: four of the names a block or a cylinder is written with that were not read.
+        assert_eq!(
+            long_name("ABSR".into()),
+            "ADVANCED_BREP_SHAPE_REPRESENTATION"
+        );
+        assert_eq!(long_name("GUAC".into()), "GLOBAL_UNIT_ASSIGNED_CONTEXT");
+        assert_eq!(long_name("CYLSRF".into()), "CYLINDRICAL_SURFACE");
+        assert_eq!(long_name("SUNT".into()), "SI_UNIT");
+        // Its own short name, and names no entity has.
+        assert_eq!(long_name("LINE".into()), "LINE");
+        assert_eq!(long_name("WIBBLE".into()), "WIBBLE");
+        assert_eq!(long_name(String::new()), "");
     }
 }
