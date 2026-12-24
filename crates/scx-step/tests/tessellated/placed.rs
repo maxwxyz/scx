@@ -1,0 +1,222 @@
+// Written for solidcorex. Apache-2.0.
+//! Where the product tree puts the meshes, and how they look.
+
+use scx_num::vector3d::Point3;
+use scx_step::ImportWarning;
+
+use crate::fixture::*;
+
+/// The product `name`: its `PRODUCT_DEFINITION` is #`pd`, its `PRODUCT_DEFINITION_SHAPE`
+/// #`pd + 4`.
+fn product(pd: u64, name: &str) -> String {
+    format!(
+        "#{}=PRODUCT('{name}','{name}','',(#{}));#{}=PRODUCT_CONTEXT('',#9,'mechanical');\
+         #{}=PRODUCT_DEFINITION_FORMATION('','',#{});#{pd}=PRODUCT_DEFINITION('design','',#{},#8);\
+         #{}=PRODUCT_DEFINITION_SHAPE('','',#{pd});",
+        pd + 1,
+        pd + 2,
+        pd + 2,
+        pd + 3,
+        pd + 1,
+        pd + 3,
+        pd + 4
+    )
+}
+
+/// The box #10 as the part `Block`, whose representation #90 (`90_args`) lists `items`, used
+/// twice by the assembly `Pair`: at the origin, and turned a quarter about Z and moved to
+/// (100, 0, 0). The assembly is in millimetres, the part in `unit`.
+fn pair(unit: &str, representation: &str) -> String {
+    let mut t = context(unit);
+    t += "#8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');#9=APPLICATION_CONTEXT('');";
+    t += "#201=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\
+          #202=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#201,#3))\
+          REPRESENTATION_CONTEXT('',''));";
+    t += &product(300, "Block");
+    t += &product(400, "Pair");
+    t += &format!("#90={representation};#91=SHAPE_DEFINITION_REPRESENTATION(#304,#90);");
+    t += "#92=AXIS2_PLACEMENT_3D('',#93,$,$);#93=CARTESIAN_POINT('',(0.,0.,0.));\
+          #490=SHAPE_REPRESENTATION('',(#92,#494),#202);#491=SHAPE_DEFINITION_REPRESENTATION(#404,#490);\
+          #494=AXIS2_PLACEMENT_3D('',#495,#496,#497);#495=CARTESIAN_POINT('',(100.,0.,0.));\
+          #496=DIRECTION('',(0.,0.,1.));#497=DIRECTION('',(0.,1.,0.));";
+    for (k, to) in [(0_u64, 92_u64), (1, 494)] {
+        let n = 600 + k * 10;
+        t += &format!(
+            "#{n}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('{k}','Block:{k}','',#400,#300,$);\
+             #{}=PRODUCT_DEFINITION_SHAPE('','',#{n});#{}=ITEM_DEFINED_TRANSFORMATION('','',#92,#{to});\
+             #{}=(REPRESENTATION_RELATIONSHIP('','',#90,#490)\
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{})SHAPE_REPRESENTATION_RELATIONSHIP());\
+             #{}=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{},#{});",
+            n + 1,
+            n + 2,
+            n + 3,
+            n + 2,
+            n + 4,
+            n + 3,
+            n + 1
+        );
+    }
+    t
+}
+
+const LISTS_THE_BOX: &str = "TESSELLATED_SHAPE_REPRESENTATION('',(#10,#92),#2)";
+
+/// The box of the mesh #10 of `data` in the world, at each of its placements.
+fn boxes(data: &str) -> Vec<[[f64; 3]; 2]> {
+    let got = read(data);
+    assert_eq!(got.meshes.len(), 1);
+    let mesh = got.meshes[0].mesh.as_ref().unwrap();
+    let tree = &got.read.products;
+    tree.placements_of_mesh(10)
+        .map(|p| {
+            let part = &tree.parts[tree.instances[p.instance].part];
+            assert_eq!((part.name.as_str(), p.representation), ("Block", 90));
+            let world = p.world.placed().unwrap();
+            let at: Vec<Point3> = mesh.positions.iter().map(|&q| world.apply(q)).collect();
+            let ends = |pick: fn(f64, f64) -> f64, from: f64| {
+                at.iter().fold([from; 3], |e, q| {
+                    [pick(e[0], q.x), pick(e[1], q.y), pick(e[2], q.z)]
+                })
+            };
+            [
+                ends(f64::min, f64::INFINITY),
+                ends(f64::max, f64::NEG_INFINITY),
+            ]
+        })
+        .collect()
+}
+
+#[track_caller]
+fn same_boxes(got: &[[[f64; 3]; 2]], want: &[[[f64; 3]; 2]]) {
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (g, w) in got
+        .iter()
+        .flatten()
+        .flatten()
+        .zip(want.iter().flatten().flatten())
+    {
+        near(*g, *w, 1e-9);
+    }
+}
+
+#[test]
+fn a_part_used_twice_places_its_mesh_twice() {
+    let data = format!("{}{}", pair(MM, LISTS_THE_BOX), box_of_faces(|_| [0.; 3]));
+    same_boxes(
+        &boxes(&data),
+        &[
+            [[0., 0., 0.], [1., 2., 3.]],
+            [[98., 0., 0.], [100., 1., 3.]],
+        ],
+    );
+    // Read once, placed twice, and nothing left out.
+    let got = read(&data);
+    assert_eq!(got.meshes.len(), 1);
+    assert_eq!(got.read.products.meshes_of(1).count(), 1);
+    assert_eq!(got.read.products.meshes_of(2).count(), 1);
+    let said = &got.read.report.warnings;
+    let left: Vec<_> = said
+        .iter()
+        .filter(|w| !matches!(w, ImportWarning::Protocol(_)))
+        .collect();
+    assert_eq!(left, [&ImportWarning::OnlyMeshes { meshes: 1 }]);
+}
+
+#[test]
+fn a_part_in_inches_is_placed_in_a_millimetre_assembly() {
+    let data = format!("{}{}", pair(INCH, LISTS_THE_BOX), box_of_faces(|_| [0.; 3]));
+    same_boxes(
+        &boxes(&data),
+        &[
+            [[0., 0., 0.], [25.4, 50.8, 76.2]],
+            [[49.2, 0., 0.], [100., 25.4, 76.2]],
+        ],
+    );
+}
+
+#[test]
+fn a_representation_written_as_its_second_edition_subtype_or_complex_lists_its_mesh() {
+    for rep in [
+        "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS('',(#10,#92),#2,\
+         (CHORDAL_DEVIATION(0.1)))",
+        "(REPRESENTATION('',(#10,#92),#2)SHAPE_REPRESENTATION()TESSELLATED_SHAPE_REPRESENTATION())",
+        "SHAPE_REPRESENTATION('',(#92,#10),#2)",
+    ] {
+        let data = format!("{}{}", pair(MM, rep), box_of_faces(|_| [0.; 3]));
+        assert_eq!(boxes(&data).len(), 2, "{rep}");
+    }
+}
+
+#[test]
+fn a_mesh_reached_through_two_representations_of_one_shape_is_placed_once() {
+    // The part's shape is #95, which has only the axes; #90 with the mesh is the same shape.
+    let data = pair(MM, LISTS_THE_BOX).replace(
+        "SHAPE_DEFINITION_REPRESENTATION(#304,#90)",
+        "SHAPE_DEFINITION_REPRESENTATION(#304,#95)",
+    ) + "#95=SHAPE_REPRESENTATION('',(#92),#2);\
+         #96=SHAPE_REPRESENTATION_RELATIONSHIP('','',#95,#90);\
+         #97=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#2);\
+         #98=SHAPE_REPRESENTATION_RELATIONSHIP('','',#95,#97);"
+        + &box_of_faces(|_| [0.; 3]);
+    let got = read(&data);
+    assert_eq!(got.meshes.len(), 1);
+    assert_eq!(got.read.products.meshes.len(), 2, "one for each use");
+}
+
+/// The colour `name` for `item`, from the entity #`n` on.
+fn styled(n: u64, item: u64, name: &str, rgb: &str) -> String {
+    format!(
+        "#{n}=STYLED_ITEM('',(#{}),#{item});#{}=PRESENTATION_STYLE_ASSIGNMENT((#{}));\
+         #{}=SURFACE_STYLE_USAGE(.BOTH.,#{});#{}=SURFACE_SIDE_STYLE('',(#{}));\
+         #{}=SURFACE_STYLE_FILL_AREA(#{});#{}=FILL_AREA_STYLE('',(#{}));\
+         #{}=FILL_AREA_STYLE_COLOUR('',#{});#{}=COLOUR_RGB('{name}',{rgb});",
+        n + 1,
+        n + 1,
+        n + 2,
+        n + 2,
+        n + 3,
+        n + 3,
+        n + 4,
+        n + 4,
+        n + 5,
+        n + 5,
+        n + 6,
+        n + 6,
+        n + 7,
+        n + 7
+    )
+}
+
+#[test]
+fn a_mesh_has_its_colours_layers_and_visibility() {
+    // The solid is steel, its face #21 red, and #22 stands for the exact face #800, which is
+    // green. The solid is on two layers and hidden by an invisibility of the second.
+    let data = loose(MM, "#10", &box_of_faces(|_| [0.; 3])).replace(
+        "TRIANGULATED_FACE('side 2',#32,4,(),$,",
+        "TRIANGULATED_FACE('side 2',#32,4,(),#800,",
+    ) + &styled(700, 10, "steel", "0.2,0.4,0.6")
+        + &styled(720, 21, "red", "1.,0.,0.")
+        + &styled(740, 800, "green", "0.,1.,0.")
+        + "#800=ADVANCED_FACE('',(),#801,.T.);#801=PLANE('',$);\
+           #810=PRESENTATION_LAYER_ASSIGNMENT('Meshes','',(#10,#10));\
+           #811=PRESENTATION_LAYER_ASSIGNMENT('Hidden','',(#700));\
+           #812=INVISIBILITY((#811));";
+    let got = only(&data);
+    let name = |s: &Option<std::sync::Arc<scx_step::presentation::Style>>| {
+        s.as_ref().and_then(|s| s.name.clone()).unwrap_or_default()
+    };
+    assert_eq!(name(&got.style), "steel");
+    assert_eq!(got.style.as_ref().unwrap().colour, [0.2, 0.4, 0.6]);
+    let layers: Vec<&str> = got.layers.iter().map(|l| &**l).collect();
+    assert_eq!(layers, ["Meshes", "Hidden"]);
+    assert!(got.invisible);
+    let m = got.mesh.unwrap();
+    let faces: Vec<String> = m.faces.iter().map(|f| name(&f.style)).collect();
+    assert_eq!(faces, ["", "red", "green", "", "", ""]);
+}
+
+#[test]
+fn a_face_listed_beside_its_solid_is_one_mesh() {
+    let data = loose(MM, "#20,#10,#21", &box_of_faces(|_| [0.; 3]));
+    assert_eq!(only(&data).entity, 10);
+}

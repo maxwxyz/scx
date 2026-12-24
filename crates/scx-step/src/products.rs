@@ -38,6 +38,7 @@ use scx_p21::units::UnitsFault;
 
 use crate::error::StepError;
 use crate::report::{ImportWarning, MappedFault};
+use crate::tessellated::{self, PlacedMesh};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
@@ -185,6 +186,9 @@ pub struct ProductTree {
     pub instances: Vec<Instance>,
     /// Every body of every instance, with its placement. A body used `n` times is `n` entries.
     pub placed: Vec<PlacedBody>,
+    /// Every mesh of every instance, with its placement, in the order of
+    /// [`ProductTree::placed`]. A shape the file gives both exactly and as a mesh is in both.
+    pub meshes: Vec<PlacedMesh>,
 }
 
 impl ProductTree {
@@ -206,17 +210,18 @@ type Result<T> = core::result::Result<T, StepError>;
 /// representation walks; past it every root is read.
 const TEMPLATE_WORK: usize = 1 << 16;
 
-/// Length factors (millimetres per file unit) of the representations that list a body, or the
-/// fault of the context that has none.
+/// Length factors (millimetres per file unit) of the representations that list a body or a
+/// mesh, or the fault of the context that has none.
 pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 
-/// Expand `ps`. `lengths` has the length factor of each representation that lists a body: a
-/// body is read in the units of the first representation (in id order) that lists it, so an
-/// instance placed through another representation with a different length unit is scaled by
-/// the ratio.
+/// Expand `ps`. `lengths` has the length factor of each representation that lists a body or
+/// one of `meshes`: a body is read in the units of the first representation (in id order)
+/// that lists it, a mesh in those of the representation `meshes` gives it, so an instance
+/// placed through another representation with a different length unit is scaled by the ratio.
 pub(crate) fn tree(
     ps: &ProductStructure,
     lengths: &Lengths,
+    meshes: &BTreeMap<u64, u64>,
 ) -> Result<(ProductTree, Vec<ImportWarning>)> {
     let expanded = ps.instances();
     let nodes = expanded.nodes;
@@ -265,6 +270,7 @@ pub(crate) fn tree(
         plain,
         lengths,
         read_in,
+        meshes,
     };
     // A template product is the shape the others' mapped items copy, not a part of its own.
     // perf: a file of two or more roots and no assembly usage pays a walk of each root's
@@ -315,7 +321,7 @@ pub(crate) fn tree(
             .collect();
         reps.sort_unstable();
         reps.dedup();
-        let from = placed.len();
+        let (from, meshes_from) = (placed.len(), reach.meshes.len());
         for rep in reps {
             walk.rep(
                 rep,
@@ -335,6 +341,7 @@ pub(crate) fn tree(
             at += 1;
             keep
         });
+        tessellated::once_each(&mut reach.meshes, meshes_from);
         instances.push(Instance {
             part: node.definition,
             by: used.map(|o| Use {
@@ -352,6 +359,7 @@ pub(crate) fn tree(
             parts,
             instances,
             placed,
+            meshes: reach.meshes,
         },
         reach.warnings,
     ))
@@ -366,9 +374,20 @@ struct Reach {
     full: bool,
     /// What was left out, in the order met, each said once.
     warnings: Vec<ImportWarning>,
+    /// The meshes placed.
+    meshes: Vec<PlacedMesh>,
 }
 
 impl Reach {
+    fn place_mesh(&mut self, mesh: PlacedMesh) {
+        let limit = tessellated::MAX_PLACED_MESHES;
+        if self.meshes.len() < limit {
+            self.meshes.push(mesh);
+        } else {
+            self.say(ImportWarning::MeshesLeftOut { limit });
+        }
+    }
+
     fn say(&mut self, w: ImportWarning) {
         if !self.warnings.contains(&w) {
             self.warnings.push(w);
@@ -523,6 +542,8 @@ struct Walk<'a> {
     lengths: &'a Lengths,
     /// The representation each body is read in (the first, in id order, that lists it).
     read_in: BTreeMap<u64, u64>,
+    /// The representation each mesh of the file is read in.
+    meshes: &'a BTreeMap<u64, u64>,
 }
 
 impl Walk<'_> {
@@ -789,7 +810,7 @@ impl Walk<'_> {
                         representation: r.entity,
                         instance,
                         mapped_by: via.clone(),
-                        world: self.sized(item.entity, r.entity, world),
+                        world: self.sized(self.read_in.get(&item.entity), r.entity, world),
                     });
                 }
                 ItemKind::Mapped { map, target } => {
@@ -826,19 +847,30 @@ impl Walk<'_> {
                     item: item.entity,
                     why: MappedFault::Unread(why.clone()),
                 }),
-                // Other items (placements, curve sets, ...) hold no body.
-                _ => {}
+                // Other items hold no body: a mesh, else a placement, a curve set, ...
+                _ => {
+                    let read_in = self.meshes.get(&item.entity);
+                    if read_in.is_some() {
+                        reach.place_mesh(PlacedMesh {
+                            mesh: item.entity,
+                            representation: r.entity,
+                            instance,
+                            mapped_by: via.clone(),
+                            world: self.sized(read_in, r.entity, world),
+                        });
+                    }
+                }
             }
         }
     }
 
-    /// `world` for a body listed by `rep`, scaled when the body was read in a representation
-    /// with another length unit.
-    fn sized(&self, body: u64, rep: u64, world: &World) -> World {
+    /// `world` for a body or mesh listed by `rep`, scaled when it was read in a
+    /// representation (`read_in`) with another length unit.
+    fn sized(&self, read_in: Option<&u64>, rep: u64, world: &World) -> World {
         let World::Placed(w) = world else {
             return *world;
         };
-        let Some(&first) = self.read_in.get(&body) else {
+        let Some(&first) = read_in else {
             return *world;
         };
         if first == rep {
