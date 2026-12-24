@@ -536,7 +536,7 @@ fn a_sphere_states_the_box_about_it() {
     assert_eq!(corners.len(), 2);
     for (corner, want) in corners.iter().zip([[-9.0, -8.0, -7.0], [11.0, 12.0, 13.0]]) {
         for (a, b) in corner.iter().zip(want) {
-            assert!((a - b).abs() < 1e-4, "{corners:?}");
+            assert!((a - b).abs() < 1e-9, "{corners:?}");
         }
     }
     let boxes: Vec<Outcome> = stated(&opened.compare())
