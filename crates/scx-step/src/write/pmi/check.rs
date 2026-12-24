@@ -10,11 +10,11 @@
 //! [`PmiCause::DatumTargetLeftOut`]. Where letters are given twice, the datum a frame means is
 //! not known, so the frames that name them go too, though one of the two is written.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use super::super::error::PmiCause;
 use super::Anchors;
+use crate::pmi::counts::{self, Count};
 use crate::pmi::{
     Datum, Dimension, Item, Limits, Measured, On, Pmi, Qualifier, Record, Target, TargetKind,
     TargetShape, Tolerance,
@@ -31,22 +31,26 @@ pub(super) struct Checked<'p> {
     pub left: Vec<(Record, PmiCause)>,
 }
 
-impl<'p> Checked<'p> {
-    /// The records of `pmi`, which these are of, that write.
-    pub fn kept(&self, pmi: &'p Pmi<On>) -> Cow<'p, Pmi<On>> {
-        fn all<T: Clone>(records: &[(usize, &T)]) -> Vec<T> {
-            records.iter().map(|r| r.1.clone()).collect()
-        }
-        if self.left.is_empty() {
-            return Cow::Borrowed(pmi);
-        }
-        Cow::Owned(Pmi {
-            standard: pmi.standard,
-            datums: all(&self.datums),
-            dimensions: all(&self.dimensions),
-            tolerances: all(&self.tolerances),
-            targets: all(&self.targets),
-        })
+impl Checked<'_> {
+    /// Whether no record writes.
+    pub fn is_empty(&self) -> bool {
+        self.datums.is_empty()
+            && self.dimensions.is_empty()
+            && self.targets.is_empty()
+            && self.tolerances.is_empty()
+    }
+
+    /// The counts of the records that write ([`Pmi::counts`]), read off them where they are: a
+    /// copy of a composite tolerance recurses into its frames.
+    pub fn counts(&self) -> [(Count, u64); 7] {
+        let dimensions: Vec<_> = self.dimensions.iter().map(|r| r.1).collect();
+        let tolerances: Vec<_> = self.tolerances.iter().map(|r| r.1).collect();
+        counts::of_records(
+            self.datums.len(),
+            &dimensions,
+            &tolerances,
+            self.targets.len(),
+        )
     }
 }
 

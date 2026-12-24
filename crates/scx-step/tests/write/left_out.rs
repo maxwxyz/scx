@@ -409,3 +409,62 @@ fn a_fault_in_a_body_refuses_the_file_with_either_setting() {
         assert_eq!(run(|cx| plan(&parts, 0, &opts, cx)).unwrap_err(), error);
     }
 }
+
+/// A composite tolerance nested past what a recursion over its frames has stack for is written
+/// beside a record left out as it is without that record: the writer sweeps the frames and
+/// copies none of them.
+#[test]
+fn a_deep_composite_tolerance_stays_when_another_record_is_left_out() {
+    const DEPTH: usize = 50_000;
+    let b = [block([0.0; 3], [40.0, 30.0, 10.0])];
+    let top = on(0, Item::Face(plane(&b[0], 2, 10.0)));
+    let frame = || {
+        tol(
+            ToleranceKind::Flatness,
+            "",
+            0.1,
+            Zone::Width,
+            None,
+            vec![],
+            vec![top],
+        )
+    };
+    let mut deep = frame();
+    for _ in 1..DEPTH {
+        let mut upper = frame();
+        upper.lower.push(deep);
+        deep = upper;
+    }
+    let mut parts = [one_part(&b, &Pmi::default())];
+    parts[0].pmi.tolerances.push(deep);
+    // Without the properties, which would measure the face once for each frame.
+    let mut refuse = WriteOptions::default();
+    refuse.validation = None;
+    let leave = refuse.clone().leaving_out_unwritable();
+    let whole = run(|cx| write(&parts, 0, &refuse, cx)).unwrap();
+
+    parts[0].pmi.dimensions.push(dim(
+        Measured::Size {
+            size: Size::Diameter,
+            items: vec![top],
+        },
+        0.0,
+        None,
+        None,
+        None,
+    ));
+    let left = [pmi_left(
+        Record::Dimension(0),
+        PmiCause::NotALength { value: 0.0 },
+    )];
+    let w = run(|cx| write(&parts, 0, &leave, cx)).unwrap();
+    assert_eq!(w.omitted, left);
+    assert!(text(w) == text(whole));
+    assert_eq!(run(|cx| plan(&parts, 0, &leave, cx)).unwrap(), left);
+
+    // Taken apart frame by frame: dropping the nest whole recurses into it.
+    let mut frames = core::mem::take(&mut parts[0].pmi.tolerances);
+    while let Some(mut t) = frames.pop() {
+        frames.append(&mut t.lower);
+    }
+}
