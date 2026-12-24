@@ -276,6 +276,30 @@ fn identifiers_in_the_anchor_section_alone_give_none_and_one_note() {
     assert_eq!(got.notes, [Note::AnchorSection { uuids: 2 }]);
 }
 
+/// The section is kept as text, comments and all: a name in a comment is no anchor, an
+/// apostrophe there opens no string, and neither does one in a name; a resource that is an
+/// anchor's value names nothing.
+#[test]
+fn only_the_names_of_anchors_are_counted() {
+    for (anchors, uuids) in [
+        (format!("/* <{A}> */<name>=#20;"), 0),
+        (format!("/* don't */<{A}>=#20;"), 1),
+        (format!("<it's>=#20;/* ; */<{A}> /* ' */ = #22;"), 1),
+        (format!("<a>='/*';<{A}>='it''s; <{B}>';<b>='*/';"), 1),
+        (format!("<name>=<{A}>;<{B}>=(#20,<{D}>);"), 1),
+        (format!("<name>=\"0AB\"; <{A}>=$;"), 1),
+    ] {
+        let text = file(&format!("ANCHOR;\n{anchors}\nENDSEC;\n"), PART);
+        let notes = read(&parse(&text).unwrap().exchange).notes;
+        let want: &[Note] = if uuids == 0 {
+            &[]
+        } else {
+            &[Note::AnchorSection { uuids }]
+        };
+        assert_eq!(notes, want, "{anchors}");
+    }
+}
+
 #[test]
 fn what_is_not_taken_is_said() {
     let short = &A[..35];
