@@ -232,9 +232,17 @@ fn size(f: f64) -> bool {
     f.is_finite() && f > 0.0
 }
 
-/// The factor of an SI prefix (`$` or an unknown prefix: 1).
+/// The factor of an SI prefix (`$` or an unknown prefix: 1), as geometry reads it.
 fn si_prefix(p: Option<&Param>) -> f64 {
     p.and_then(prefix_factor).unwrap_or(1.0)
+}
+
+/// The factor of an SI prefix (`$`: 1) where it is stated: `None` for one STEP does not define.
+fn stated_prefix(p: Option<&Param>) -> Option<f64> {
+    match p {
+        None | Some(Param::Unset) => Some(1.0),
+        Some(p) => prefix_factor(p),
+    }
 }
 
 /// Whether unit `#id`'s `SI_UNIT` names a prefix (not `$`) that STEP does not define: one
@@ -291,9 +299,10 @@ pub fn unit_factor(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
 /// The millimetres in length unit `#id`, when its size is stated: an `SI_UNIT` of the metre with
 /// its prefix, or a `CONVERSION_BASED_UNIT` of such a length (the pin's `units::length_mm`, #25702).
 /// `None` for a unit that is not a length, or one whose size is not stated (a
-/// `CONTEXT_DEPENDENT_UNIT`, a `LENGTH_UNIT` whose `SI_UNIT` names another base, a conversion to
-/// either), which [`unit_factor`] may still take as 1 so that geometry reads. A quantity that is
-/// not geometry, such as a density, never guesses a size.
+/// `CONTEXT_DEPENDENT_UNIT`, a `LENGTH_UNIT` whose `SI_UNIT` names another base or a prefix STEP
+/// does not define, a conversion to any of these), which [`unit_factor`] may still take as 1, or as
+/// without its prefix, so that geometry reads. A quantity that is not geometry, such as a density,
+/// never guesses a size.
 #[must_use]
 pub fn length_mm(ex: &Exchange, id: u64) -> Option<f64> {
     match factor(ex, id, 0, true)? {
@@ -336,7 +345,8 @@ fn in_si(ex: &Exchange, id: u64, kind: (&str, &str), depth: usize) -> Option<f64
         .get(id)
         .filter(|e| e.has(kind.0) && depth <= MAX_CONVERSION_DEPTH)?;
     if let Some(si) = e.record("SI_UNIT") {
-        return (si.get(1).and_then(Param::as_enum) == Some(kind.1)).then(|| si_prefix(si.first()));
+        return stated_prefix(si.first())
+            .filter(|_| si.get(1).and_then(Param::as_enum) == Some(kind.1));
     }
     let cb = e.record("CONVERSION_BASED_UNIT")?;
     let mp = measure_record(ex.get(cb.get(1)?.as_ref_id()?)?)?;
@@ -355,10 +365,10 @@ fn measure_record(m: &Instance) -> Option<&[Param]> {
 
 /// [`unit_factor`]; `strict` ([`length_mm`]): `None`, rather than 1, for a unit whose size is not
 /// stated, for an `SI_UNIT` whose base is not its kind's (the metre for a length, the radian for
-/// an angle), and for a conversion to a unit of another kind; and a conversion factor read from
-/// its measure record wherever a complex factor lists it (the pin's `factor(.., strict)`). Not
-/// strict, a complex factor is read from its first record, as geometry always has: reading it
-/// otherwise would change the size of existing imports.
+/// an angle) or whose prefix STEP does not define, and for a conversion to a unit of another kind;
+/// and a conversion factor read from its measure record wherever a complex factor lists it (the
+/// pin's `factor(.., strict)`). Not strict, a complex factor is read from its first record, as
+/// geometry always has: reading it otherwise would change the size of existing imports.
 fn factor(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<(UnitKind, f64)> {
     if depth > MAX_CONVERSION_DEPTH {
         return None;
@@ -385,7 +395,12 @@ fn factor(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<(UnitKin
         if strict && of != kind {
             return None;
         }
-        return Some((kind, si_prefix(si.first()) * base));
+        let prefix = if strict {
+            stated_prefix(si.first())?
+        } else {
+            si_prefix(si.first())
+        };
+        return Some((kind, prefix * base));
     }
     if let Some(cb) = e.record("CONVERSION_BASED_UNIT") {
         let m = ex.get(cb.get(1)?.as_ref_id()?)?;
@@ -971,6 +986,44 @@ mod tests {
         assert_eq!(angle_rad(&ex, 3), Some(0.0174532925));
         for id in [4, 5, 6, 99] {
             assert_eq!(angle_rad(&ex, id), None, "#{id}");
+        }
+    }
+
+    /// A prefix STEP does not define leaves the size of a length, an angle, a mass and a time
+    /// unstated, also of a unit converted to one of these. Geometry reads such a length as if it
+    /// had no prefix, as before.
+    #[test]
+    fn a_prefix_step_does_not_define_states_no_size() {
+        for prefix in [".KILOO.", "'MILLI'", "1.", "*"] {
+            let ex = parse(&format!(
+                "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT({prefix},.METRE.));\
+                 #2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);\
+                 #3=(CONVERSION_BASED_UNIT('INCH',#2)LENGTH_UNIT()NAMED_UNIT(*));\
+                 #4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(12.),#3);\
+                 #5=(CONVERSION_BASED_UNIT('FOOT',#4)LENGTH_UNIT()NAMED_UNIT(*));\
+                 #6=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT({prefix},.RADIAN.));\
+                 #7=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.5),#6);\
+                 #8=(CONVERSION_BASED_UNIT('HALF',#7)NAMED_UNIT(*)PLANE_ANGLE_UNIT());\
+                 #9=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT({prefix},.GRAM.));\
+                 #10=MASS_MEASURE_WITH_UNIT(MASS_MEASURE(453.59237),#9);\
+                 #11=(CONVERSION_BASED_UNIT('POUND',#10)MASS_UNIT()NAMED_UNIT(*));\
+                 #12=(NAMED_UNIT(*)SI_UNIT({prefix},.SECOND.)TIME_UNIT());\
+                 #13=TIME_MEASURE_WITH_UNIT(TIME_MEASURE(60.),#12);\
+                 #14=(CONVERSION_BASED_UNIT('MINUTE',#13)NAMED_UNIT(*)TIME_UNIT());",
+            ));
+            for id in [1, 3, 5] {
+                assert_eq!(length_mm(&ex, id), None, "#{id} {prefix}");
+            }
+            for id in [6, 8] {
+                assert_eq!(angle_rad(&ex, id), None, "#{id} {prefix}");
+            }
+            assert_eq!((grams(&ex, 9), grams(&ex, 11)), (None, None), "{prefix}");
+            assert_eq!(
+                (seconds(&ex, 12), seconds(&ex, 14)),
+                (None, None),
+                "{prefix}"
+            );
+            assert_eq!(unit_factor(&ex, 1), Some((UnitKind::Length, 1000.0)));
         }
     }
 }

@@ -489,7 +489,7 @@ fn unit_name(ex: &Exchange, id: u64, most: usize) -> Result<String, Reason> {
 ///
 /// # Errors
 /// [`Reason::TooLong`] past `most` bytes.
-fn stated_name(e: &Instance, most: usize) -> Result<String, Reason> {
+fn stated_name<'a>(e: &'a Instance, most: usize) -> Result<String, Reason> {
     let label = |n: &str| {
         let name = e.record(n)?.first()?.as_str()?.trim();
         (!name.is_empty()).then_some(name)
@@ -506,7 +506,9 @@ fn stated_name(e: &Instance, most: usize) -> Result<String, Reason> {
         .iter()
         .find(|r| r.name == "SI_UNIT" || r.name.starts_with("SI_") && r.name.ends_with("_UNIT"))
     {
-        for part in si.params.iter().filter_map(Param::as_enum).take(2) {
+        // A prefix given as a text is none STEP knows; the name says it all the same.
+        let part = |p: &'a Param| p.as_enum().or_else(|| p.as_str());
+        for part in si.params.iter().filter_map(part).take(2) {
             if out.len() + part.len() > most {
                 return Err(Reason::TooLong {
                     bytes: out.len() + part.len(),
