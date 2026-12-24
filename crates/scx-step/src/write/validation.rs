@@ -14,14 +14,14 @@
 //! millimetres, like every coordinate. [`crate::validation::read`] reads them back.
 //!
 //! The part's box is the two `bounding box corner point`s of one representation, in the same
-//! context (the practice's section 4.11): the tight box of its bodies
-//! ([`scx_bodyq::tight_body_box`]).
+//! context (the practice's section 4.11): the tight box of its bodies, by the values their points
+//! reach ([`scx_bodyq::tight_body_boxes`]).
 //!
 //! The values come from [`scx_mass::mass`] at the accuracy the caller asks for, and are written
 //! only where the integrator's own estimate is within it; otherwise the part is listed in
 //! [`Written::omitted`](super::Written::omitted) with the cause.
 
-use scx_bodyq::{BodyqError, tight_body_box};
+use scx_bodyq::{BodyqError, tight_body_boxes};
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{Brep, Face, FaceSide};
 use scx_mass::{MassError, MassSpec, RelAccuracy, face_area, mass};
@@ -130,22 +130,46 @@ pub(crate) fn totals(
     })
 }
 
+/// How far the largest value a search reached may be from the certified one to be the box's, in
+/// millimetres. The certified box is grown by the body's zone and accuracy, and a file that
+/// states it has a point past the part. A value farther from it may be short of a bulge that the
+/// search could not prove to be in the face, and the certified one is stated.
+const REACHED: f64 = 1e-3;
+
 /// The box about a part's bodies; `None` when they have no face.
 pub(crate) fn bounds(
     bodies: &[&Brep],
     cx: &mut Cx<'_>,
 ) -> Result<Option<[[f64; 3]; 2]>, BodyqError> {
-    let mut all: Option<Extent3d> = None;
-    for b in bodies.iter().filter(|b| b.faces().len() > 0) {
-        let one = tight_body_box(b, cx)?;
-        all = Some(all.map_or(one, |all| all.union(one)));
-    }
-    Ok(all.map(|b| {
-        [
+    let corners = |b: Extent3d| {
+        (
             [b.x_min(), b.y_min(), b.z_min()],
             [b.x_max(), b.y_max(), b.z_max()],
-        ]
-    }))
+        )
+    };
+    let side = |reached: f64, certified: f64| {
+        if (reached - certified).abs() <= REACHED {
+            reached
+        } else {
+            certified
+        }
+    };
+    let mut all: Option<[[f64; 3]; 2]> = None;
+    for b in bodies.iter().filter(|b| b.faces().len() > 0) {
+        let one = tight_body_boxes(b, cx)?;
+        let (inner, outer) = (corners(one.inner), corners(one.outer));
+        let low = by_axis(inner.0, outer.0, side);
+        let high = by_axis(inner.1, outer.1, side);
+        all = Some(all.map_or([low, high], |[l, h]| {
+            [by_axis(l, low, f64::min), by_axis(h, high, f64::max)]
+        }));
+    }
+    Ok(all)
+}
+
+/// `f` of `a` and `b` on each axis.
+fn by_axis([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3], f: fn(f64, f64) -> f64) -> [f64; 3] {
+    [f(ax, bx), f(ay, by), f(az, bz)]
 }
 
 /// Whether the estimate is within `accuracy` of the value: what "proved" means for a number the
