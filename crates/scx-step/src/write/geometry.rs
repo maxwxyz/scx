@@ -11,7 +11,7 @@
 use scx_curve::Curve;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_p21::part42::geom::{
     self as g, BSplineCurve, BSplineSurface, CurveForm, KnotSpec, Logical, Placement, SurfaceForm,
     Vector,
@@ -81,6 +81,41 @@ fn closed_flag(full: &[f64], degree: usize, points: &[[f64; 3]]) -> Logical {
     } else {
         Logical::Unknown
     }
+}
+
+/// `[u_closed, v_closed]` of a surface, by [`closed_flag`]'s measure (the pin's
+/// `BSplineSurface::closure`): closed where the bound on how far its two ends are from each other
+/// ([`NurbsSurface::cut_gap`]) is within it. Open where a corner of the net, clamped both ways a
+/// point of the surface, is not at the corner across. Anything else is written `.U.`.
+fn closed_flags(n: &NurbsSurface<3>) -> [Logical; 2] {
+    let net = n.points();
+    let size = net
+        .rows()
+        .flatten()
+        .flatten()
+        .fold(1.0_f64, |m, x| m.max(x.abs()));
+    let reach = 1e-12 * size;
+    let (row, col) = (net.nrows().saturating_sub(1), net.ncols().saturating_sub(1));
+    let clamped = [ParamAxis::U, ParamAxis::V]
+        .iter()
+        .all(|&axis| n.knot_vector(axis).is_clamped());
+    let apart = |[(i, j), (k, l)]: [(usize, usize); 2]| {
+        let corners = net.get(i, j).zip(net.get(k, l));
+        corners.is_some_and(|(&a, &b)| Point3::from(a).distance(Point3::from(b)) > reach)
+    };
+    [
+        (ParamAxis::U, [[(0, 0), (row, 0)], [(0, col), (row, col)]]),
+        (ParamAxis::V, [[(0, 0), (0, col)], [(row, 0), (row, col)]]),
+    ]
+    .map(|(axis, across)| {
+        if n.cut_gap(axis).is_some_and(|gap| gap <= reach) {
+            Logical::True
+        } else if clamped && across.into_iter().any(apart) {
+            Logical::False
+        } else {
+            Logical::Unknown
+        }
+    })
 }
 
 /// The STEP curve of an edge's curve, over the same parameter.
@@ -203,6 +238,7 @@ pub fn surface(s: &Surface) -> Result<g::Surface, Unwritable> {
             let (ud, vd) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
             let (uk, um) = distinct(n.knots(ParamAxis::U));
             let (vk, vm) = distinct(n.knots(ParamAxis::V));
+            let [u_closed, v_closed] = closed_flags(n);
             g::Surface::BSpline(Box::new(BSplineSurface {
                 u_degree: ud,
                 v_degree: vd,
@@ -213,8 +249,8 @@ pub fn surface(s: &Surface) -> Result<g::Surface, Unwritable> {
                 v_knots: vk,
                 v_multiplicities: vm,
                 form: SurfaceForm::Unspecified,
-                u_closed: Logical::Unknown,
-                v_closed: Logical::Unknown,
+                u_closed,
+                v_closed,
                 self_intersect: Logical::Unknown,
                 knot_spec: KnotSpec::Unspecified,
             }))
@@ -244,7 +280,7 @@ mod tests {
     use std::sync::Arc;
 
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::Net;
     use scx_p21::exchange::Header;
     use scx_p21::part42::read::Reader;
     use scx_p21::units::Units;
@@ -286,6 +322,90 @@ mod tests {
         assert_eq!(b.multiplicities, vec![3, 1, 3]);
         // Clamped, starting and ending at different points: not closed.
         assert_eq!(b.closed, Logical::False);
+    }
+
+    /// A profile `(radius, height, weight)` of one Bézier piece turned about z, the angle first or
+    /// (`swapped`) second.
+    fn turned(profile: &[[f64; 3]], swapped: bool) -> NurbsSurface<3> {
+        const HALF: f64 = core::f64::consts::FRAC_1_SQRT_2;
+        let around: [[f64; 2]; 9] = [
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [-1.0, -1.0],
+            [0.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 0.0],
+        ];
+        let round = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let round = KnotVector::new(2, round).unwrap();
+        let up = [vec![0.0; profile.len()], vec![1.0; profile.len()]].concat();
+        let up = KnotVector::new(profile.len() - 1, up).unwrap();
+        let point = |i: usize, j: usize| {
+            let ([x, y], [r, z, w]) = (around[i], profile[j]);
+            ([r * x, r * y, z], w * if i % 2 == 1 { HALF } else { 1.0 })
+        };
+        let (n, m) = (around.len(), profile.len());
+        let (rows, cols) = if swapped { (m, n) } else { (n, m) };
+        let (points, weights) = (0..rows * cols)
+            .map(|k| (k / cols, k % cols))
+            .map(|(i, j)| if swapped { point(j, i) } else { point(i, j) })
+            .unzip();
+        let (u, v) = if swapped { (up, round) } else { (round, up) };
+        let (points, weights) = (
+            Net::new(rows, cols, points).unwrap(),
+            Net::new(rows, cols, weights).unwrap(),
+        );
+        NurbsSurface::new(u, v, points, Some(weights)).unwrap()
+    }
+
+    /// A spline surface says where it is closed (the pin's
+    /// `exported_spline_surfaces_say_where_they_are_closed`, #34070): a band and a cone round
+    /// their axis alone, a ring round it and a lens from the axis out and back both ways, an open
+    /// patch nowhere; one whose knots are not clamped does not say.
+    #[test]
+    fn a_spline_surface_is_written_closed_where_its_ends_meet() {
+        use Logical::{False as Open, True as Closed, Unknown};
+
+        let flags = |n: NurbsSurface<3>| {
+            let written = surface(&Surface::Nurbs(Arc::new(n))).unwrap();
+            let (ex, id) = through(|w| p42::surface(w, &written).unwrap());
+            let read = Reader::new(&ex, MM).surface(id).unwrap();
+            let g::Surface::BSpline(b) = &*read else {
+                panic!("{read:?}")
+            };
+            [b.u_closed, b.v_closed]
+        };
+        let band = [[3.0, 0.0, 1.0], [3.0, 5.0, 1.0]];
+        assert_eq!(flags(turned(&band, false)), [Closed, Open]);
+        assert_eq!(flags(turned(&band, true)), [Open, Closed]);
+        let cone = [[0.0, 5.0, 1.0], [3.0, 0.0, 1.0]];
+        assert_eq!(flags(turned(&cone, false)), [Closed, Open]);
+        let lens = [[0.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 0.0, 1.0]];
+        assert_eq!(flags(turned(&lens, false)), [Closed, Closed]);
+        let ring = [
+            [4.0, 0.0, 1.0],
+            [6.0, 0.0, 1.0],
+            [6.0, 3.0, 1.0],
+            [4.0, 0.0, 1.0],
+        ];
+        assert_eq!(flags(turned(&ring, false)), [Closed, Closed]);
+        let ruled = |u: KnotVector, rim: &[[f64; 2]]| {
+            let points = rim
+                .iter()
+                .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+                .collect();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            NurbsSurface::new(u, v, Net::new(rim.len(), 2, points).unwrap(), None).unwrap()
+        };
+        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        assert_eq!(flags(ruled(line, &[[0.0, 0.0], [1.0, 0.0]])), [Open, Open]);
+        let uniform = KnotVector::new(3, (0..=10).map(f64::from).collect()).unwrap();
+        let square = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+        let wrapped: Vec<[f64; 2]> = square.iter().chain(&square[..3]).copied().collect();
+        assert_eq!(flags(ruled(uniform, &wrapped)), [Unknown, Unknown]);
     }
 
     /// An ellipse whose semi-axis along the frame's y is the longer is written with the longer
