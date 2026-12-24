@@ -8571,6 +8571,43 @@ fn pairs<'o>(
             added.push(end.point.clone());
             made.push(end);
         }
+        // The mirror plane of two rounds cuts their seams too (PF8508).
+        // perf: a torus pair the mirrored form answers; closed form, two roots a seam.
+        if let (Surface::Torus(_), Surface::Torus(_)) = (sa, sb)
+            && !found_here.curves.is_empty()
+            && scx_ssi::general::in_closed_form(sa, &ua, sb, &ub, res, res.approx())
+        {
+            for at in mirrored_seams(ops, &of, reach) {
+                let points = [found.points.as_slice(), added.as_slice()];
+                if near.iter().any(|&i| {
+                    merged(points, i).is_some_and(|m| m.at.distance(at.p) <= reach + m.gap)
+                }) {
+                    continue;
+                }
+                let end = match at.end {
+                    Some(v) => vertex_end(&of, at.k, v, reach, budget, stop)?,
+                    None => edge_end(
+                        ops,
+                        &ix,
+                        points,
+                        &of,
+                        (at.p, None, 0.0),
+                        worst,
+                        budget,
+                        stop,
+                    )?,
+                };
+                let Some(end) = end else {
+                    continue;
+                };
+                beside.extend(end.spans.iter().copied());
+                let i = found.points.len() + added.len();
+                ix.add(i, &end.point);
+                near.push(i);
+                added.push(end.point.clone());
+                made.push(end);
+            }
+        }
         for (((((c, closed), given), sampled), stated), defs) in found_here
             .curves
             .iter()
@@ -13512,6 +13549,127 @@ pub(crate) fn shares_edge(p: &Point, q: &Point) -> bool {
                 .any(|b| matches!(*b, On::Edge { edge: e, .. } if e == edge))
         })
     })
+}
+
+/// Where the mirror plane of two tori cuts a seam of one of their faces ([`mirrored_seams`]).
+struct SeamCut {
+    /// Whose seam: 0 or 1 of the pair.
+    k: usize,
+    /// The place, on the seam.
+    p: Point3,
+    /// The seam's end there and its place, where the cut is within the reach of it.
+    end: Option<(VertexId, Point3)>,
+}
+
+/// Where two rounds of one size that mirror each other are cut in their mirror plane (row PF8508),
+/// the places that plane cuts the seams of their faces at, in closed form: a seam is a circle about
+/// the tube, both of whose uses are the face's.
+///
+/// Two rounds that only just cross stay within the resolution of each other for a tenth of a
+/// millimetre about their line, so stage 2 reads a seam that runs there as lying on the other
+/// face, with no point where the line crosses it. Uncut there, the line runs over the seam, and
+/// the face's loop winds round it. A place is on both faces' surfaces, being on the one and in
+/// the plane; whether the other face holds it is the caller's to read.
+fn mirrored_seams(ops: Operands<'_>, of: &[Of<'_>; 2], reach: f64) -> Vec<SeamCut> {
+    let [Surface::Torus(a), Surface::Torus(b)] = [of[0].face.surface(), of[1].face.surface()]
+    else {
+        return Vec::new();
+    };
+    let (oa, ob) = (a.frame().origin(), b.frame().origin());
+    let Some(n) = (ob - oa).normalized() else {
+        return Vec::new();
+    };
+    let n = n.as_vec();
+    let half = 0.5 * (ob - oa).length();
+    let mut out = Vec::new();
+    for (k, o) in of.iter().enumerate() {
+        let mut uses: Vec<EdgeId> = o
+            .face
+            .loops()
+            .flat_map(|l| l.uses().map(|u| u.record().edge))
+            .collect();
+        uses.sort_unstable();
+        let body = ops.of(o.side);
+        for [e, _] in uses.array_windows::<2>().filter(|[a, b]| a == b) {
+            let Some(edge) = body.edge(*e) else {
+                continue;
+            };
+            let EdgeShape::Curve {
+                curve: Curve::Circle(circle),
+                interval,
+            } = edge.shape()
+            else {
+                continue;
+            };
+            let c = circle.frame().origin();
+            let (u, v) = (circle.point(0.0) - c, circle.point(0.5 * PI) - c);
+            let (x, y) = (n.dot(u), n.dot(v));
+            let (h, off) = (fmath::hypot(x, y), half - n.dot(c - oa));
+            if !(h > 0.0 && off.abs() <= h) {
+                continue;
+            }
+            let (mid, w) = (fmath::atan2(y, x), fmath::acos(off / h));
+            // a root just before the seam's start is at that end
+            let slack = reach / circle.radius().mm();
+            for t in [mid - w, mid + w] {
+                let from = interval.min() - slack;
+                let t = t + ((from - t) / TAU).ceil() * TAU;
+                if t > interval.max() + slack {
+                    continue;
+                }
+                let p = circle.point(t);
+                let end = edge.ends().into_iter().find_map(|v| {
+                    let at = body.vertex(v)?.point();
+                    (at.distance(p) <= reach).then_some((v, at))
+                });
+                out.push(SeamCut { k, p, end });
+            }
+        }
+    }
+    out
+}
+
+/// The merged point at the end `v` of a seam of the `k`th face of the pair, on the other face
+/// ([`mirrored_seams`]); `None` where that face does not hold it.
+fn vertex_end(
+    of: &[Of<'_>; 2],
+    k: usize,
+    (v, place): (VertexId, Point3),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeEnd>, BooleanError> {
+    let [oa, ob] = *of;
+    let other = if k == 0 { ob } else { oa };
+    if !near_face(other.face, other.side, place, reach, budget, stop)? {
+        return Ok(None);
+    }
+    let foot = face_foot(other.face, other.side, place, budget, stop)?;
+    let mut on: [Vec<On>; 2] = [Vec::new(), Vec::new()];
+    let [first, second] = &mut on;
+    let (own, across) = if k == 0 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    own.push(On::Vertex(v));
+    across.push(On::Face {
+        face: other.face.id(),
+        uv: foot.uv,
+    });
+    Ok(Some(EdgeEnd {
+        point: Point {
+            at: place,
+            anchor: None,
+            gap: foot.distance,
+            on,
+            tangent: false,
+            banded: false,
+            crossed: 0.0,
+        },
+        spans: Vec::new(),
+        faces: [oa.face.id(), ob.face.id()],
+    }))
 }
 
 /// A kept piece's open end made a merged point of its own on a boundary edge ([`edge_end`]).
