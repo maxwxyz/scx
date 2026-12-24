@@ -41,7 +41,7 @@ const MAX_ACCURACY: f64 = 0.05;
 pub struct Model {
     /// The document's identifier (`QPId`).
     pub document: Uuid,
-    /// The part's name.
+    /// The part's name (`Header`), or else its `label`.
     pub name: String,
     /// Its persistent identifier.
     pub uuid: Option<Uuid>,
@@ -154,7 +154,10 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
     };
     let mut out = Model {
         document,
-        name: text(&["Header", "Name"]),
+        name: Some(text(&["Header", "Name"]))
+            .filter(|n| !n.is_empty())
+            .or_else(|| Some(part?.given("label")?.to_owned()))
+            .unwrap_or_default(),
         uuid: part
             .and_then(|p| p.child("UUID"))
             .map(At::uuid)
@@ -325,7 +328,7 @@ fn body<'t, 'a>(
         .map(|()| std::mem::take(&mut x.w))
         .map(|w| Exchange::new(header(), w.finish(None)))
         .map_err(refused)?;
-    let mut opts = opts.clone();
+    let mut opts = *opts;
     if sheet {
         opts.closed_models = ClosedModels::Surfaces;
     }

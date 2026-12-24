@@ -483,7 +483,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             below = vec![t];
         }
         let mut t = self.one_frame(n, d, kind, items, below)?;
-        t.name = n.child("Name").map_or("", At::text).to_owned();
+        n.child("Name").map_or("", At::text).clone_into(&mut t.name);
         Ok(t)
     }
 
@@ -663,13 +663,15 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         };
         let vec = |v: V3| Vec3::new(v[0], v[1], v[2]);
         // Where nothing says the length direction, any one across the normal.
-        let x = x.unwrap_or(if n[0].abs() < 0.9 {
-            [1.0, 0.0, 0.0]
-        } else {
-            [0.0, 1.0, 0.0]
+        let x = x.unwrap_or_else(|| {
+            if n[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            }
         });
         let at = Frame::new(Point3::new(origin[0], origin[1], origin[2]), vec(n), vec(x))
-            .map_err(|_| Unread::Degenerate)?;
+            .ok_or(Unread::Degenerate)?;
         Ok(TargetKind::Placed {
             shape,
             at,

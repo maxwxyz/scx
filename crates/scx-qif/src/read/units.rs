@@ -78,7 +78,7 @@ impl Units {
     pub fn length(&self, name: Option<&str>) -> Option<f64> {
         match name {
             Some(name) => self.lengths.named.get(name).copied(),
-            None => self.lengths.primary.or(self.assumed.map(|a| a.len)),
+            None => self.lengths.primary.or_else(|| self.assumed.map(|a| a.len)),
         }
     }
 
