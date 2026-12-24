@@ -4,11 +4,12 @@
 //! from the public EXPRESS definitions of the entities and the CAx-IF Recommended Practices
 //! for 3D Tessellated Geometry 1.1.
 //!
-//! - **What is read**: `TRIANGULATED_SURFACE_SET`, `TRIANGULATED_FACE` and
-//!   `COMPLEX_TRIANGULATED_FACE` (strips and fans), and `TESSELLATED_SHELL` and
+//! - **What is read**: `TRIANGULATED_SURFACE_SET`, `TRIANGULATED_FACE` and their `COMPLEX_`
+//!   forms (strips and fans), and `TESSELLATED_SHELL` and
 //!   `TESSELLATED_SOLID` of such faces. Every other tessellated item is
 //!   [`TessellatedError::Unsupported`]. A shell's or solid's tessellated edges and vertices
-//!   repeat points of its faces and are not read.
+//!   repeat points of its faces and are not read. Line strips are read where a callout is
+//!   drawn with them ([`crate::callouts`]).
 //! - **[`TessellatedMesh`]** is the result: the file's points and triangles, the face of each
 //!   triangle, and whether they weld into a closed mesh. [`import`](crate::import) gives them
 //!   beside the bodies ([`Import::meshes`](crate::Import::meshes), [`ImportedMesh`]) with
@@ -31,7 +32,7 @@ use scx_p21::{Exchange, Instance, Param};
 
 use crate::ReadOptions;
 
-mod facets;
+pub(crate) mod facets;
 mod item;
 mod placed;
 mod soup;

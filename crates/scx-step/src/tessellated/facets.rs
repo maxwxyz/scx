@@ -5,7 +5,7 @@
 //! A face's triangles index couples of a point and a normal (`1..=pnmax`); `pnindex` gives
 //! each couple's point, and with an empty one couple `i` is point `i`. Triangles are written
 //! one by one (`TRIANGULATED_FACE`, `TRIANGULATED_SURFACE_SET`) or as strips and fans
-//! (`COMPLEX_TRIANGULATED_FACE`). Of a strip `p1, p2, p3, ...` triangle `j` is `pj, pj+1, pj+2`
+//! (`COMPLEX_TRIANGULATED_FACE`, `COMPLEX_TRIANGULATED_SURFACE_SET`). Of a strip `p1, p2, p3, ...` triangle `j` is `pj, pj+1, pj+2`
 //! for an odd `j` and `pj, pj+2, pj+1` for an even one, of a fan `p1, pj+1, pj+2`, so all of
 //! one strip or fan face one way.
 //!
@@ -56,21 +56,21 @@ struct Checked {
 }
 
 /// A face (or surface set) as the file writes it: its counts agree, its lists are not read.
-struct Written<'a> {
+pub(crate) struct Written<'a> {
     /// The `COORDINATES_LIST` and how many points it has.
-    list: u64,
+    pub(crate) list: u64,
     listed: usize,
     /// How many couples of a point and a normal the triangles index (`pnmax`).
-    couples: usize,
+    pub(crate) couples: usize,
     normals: &'a [Param],
     link: Option<u64>,
     /// `pnindex`.
     points: &'a [Param],
-    facets: Facets<'a>,
+    pub(crate) facets: Facets<'a>,
 }
 
 /// How a face's triangles are written.
-enum Facets<'a> {
+pub(crate) enum Facets<'a> {
     Triangles(&'a [Param]),
     Strips {
         strips: &'a [Param],
@@ -80,7 +80,7 @@ enum Facets<'a> {
 
 impl Facets<'_> {
     /// Calls `f` with the couples (0-based, below `couples`) of each triangle, in order.
-    fn each(
+    pub(crate) fn each(
         &self,
         couples: usize,
         mut f: impl FnMut([usize; 3]),
@@ -125,7 +125,7 @@ impl Facets<'_> {
 }
 
 /// The points of `COORDINATES_LIST` `id`, as many as it says.
-fn coordinates(ex: &Exchange, id: u64) -> Option<Result<&[Param]>> {
+pub(crate) fn coordinates(ex: &Exchange, id: u64) -> Option<Result<&[Param]>> {
     let e = ex
         .get(id)
         .filter(|c| !c.is_complex() && c.name() == "COORDINATES_LIST")?;
@@ -147,7 +147,7 @@ fn coordinates(ex: &Exchange, id: u64) -> Option<Result<&[Param]>> {
 
 impl<'a> Written<'a> {
     /// Face or surface set `id`, its counts checked against each other.
-    fn of(ex: &'a Exchange, id: u64, e: &'a Instance) -> Result<Self> {
+    pub(crate) fn of(ex: &'a Exchange, id: u64, e: &'a Instance) -> Result<Self> {
         let bad = |what| TessellatedError::Malformed { entity: id, what };
         // Where the attributes after the normals start: a face has its geometric link there.
         let (linked, in_strips) = match e.name() {
@@ -155,6 +155,7 @@ impl<'a> Written<'a> {
             "TRIANGULATED_SURFACE_SET" => (false, false),
             "TRIANGULATED_FACE" => (true, false),
             "COMPLEX_TRIANGULATED_FACE" => (true, true),
+            "COMPLEX_TRIANGULATED_SURFACE_SET" => (false, true),
             _ => return Err(unsupported(id, e)),
         };
         let p = e.params();
@@ -202,7 +203,7 @@ impl<'a> Written<'a> {
     }
 
     /// The point of couple `i`, 0-based in the coordinates list.
-    fn point(&self, i: usize) -> Option<usize> {
+    pub(crate) fn point(&self, i: usize) -> Option<usize> {
         if self.points.is_empty() {
             (i < self.listed).then_some(i)
         } else {
@@ -449,7 +450,7 @@ impl<'a> Reader<'a> {
 }
 
 /// A point of a coordinates list, in millimetres.
-fn point(p: &Param, mm: f64) -> Option<Point3> {
+pub(crate) fn point(p: &Param, mm: f64) -> Option<Point3> {
     let [x, y, z] = p.as_list()? else {
         return None;
     };

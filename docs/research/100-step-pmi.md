@@ -422,6 +422,37 @@ Test: `a_distance_from_a_holes_centre_ends_on_the_axis_its_centre_is_identified_
 the origin and on one turned and moved off it. Two of the pin's faults in the same writer are in the
 catalogue: bug:step-pmi-applies-to-star and bug:step-pmi-datum-name.
 
+## Slice 12: the PMI a file draws (12-24, #426)
+
+`scx_step::callouts` reads the graphic presentation RP 4.1 §7-9 describes, beside the semantic
+records of `scx_step::pmi`: each callout (`DRAUGHTING_CALLOUT`, or in AP203 and AP214 files the
+annotation occurrence that stands for one), what it is drawn with, the annotation planes it lies
+on, its links and its placeholders. It is not on the import's path: a caller asks for it.
+
+- **What is drawn.** Polylines, circles, trimmed circles and lines and composite curves of them
+  (arcs stay arcs), the boundaries of filled areas, and tessellated line strips and triangles where
+  their placement puts them. Characters, symbols and pictures are not read (§7.1 puts them on
+  hold) and are listed.
+- **Links** name the PMI record, shape aspect, property or part by the file's entity id
+  (`Link::definition`). The items of a linked aspect come from the same walk `pmi::read` uses.
+- **A callout's part** is the one its links lead to; a callout with no such link belongs to the one
+  part whose shape has its representation's context, and to none where several have.
+- **Placeholders** keep edition 3's leader lines with their symbols and faces.
+- **Not guessed.** A representation with no units draws nothing unless the caller assumes them.
+- **Bounds.** A file may name one curve, point list or aspect any number of times, so points,
+  triangles and items each have a budget for the whole read, asked before memory is taken.
+
+Found on the way: the walk from an aspect to its items was recursive, so a chain of 200 000
+composite aspects overflowed the stack of `pmi::read`; it is a loop now, with the same order.
+
+**Census** (`tests/callouts/corpus.rs`, the 22 NIST files with PMI): every callout, plane,
+placeholder, leader line and link is read, against the files' entity counts. The drawings are
+checked against figures the files state: 223 numbers of segments (equal), 290 tessellated lengths
+and 41 areas (within 2e-5, the rounding of the files' coordinates), 20 polyline lengths of ctc_05
+(exact, but for the filling of ten leader ends that its writer leaves out). What the files get
+wrong and is read all the same: a line spacing of 0 (ctc_02, 17), a leader line of one point
+(stc_08, 14; the schema asks for two).
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.

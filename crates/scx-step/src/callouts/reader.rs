@@ -10,9 +10,11 @@ use scx_p21::product::representation_params;
 use scx_p21::units::UnitsFault;
 
 use super::placeholder::{boxed, frame, placeholder};
-use super::strokes::{path, take};
+use super::strokes::path;
+use super::tessellated::{Tessellation, tessellation};
 use super::{
-    Callout, Drawing, Link, LinkTo, Look, MAX_ITEMS, MAX_POINTS, Plane, Read, Skip, Skipped,
+    Budget, Callout, Drawing, Link, LinkTo, Look, MAX_ITEMS, MAX_POINTS, MAX_TRIANGLES, Plane,
+    Read, Skip, Skipped,
 };
 use crate::ReadOptions;
 use crate::pmi::{Reader as PmiReader, Skip as PmiSkip, ToleranceKind};
@@ -39,7 +41,10 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
         opts,
         by_context: BTreeMap::new(),
     };
-    let mut points = MAX_POINTS;
+    let mut left = Budget {
+        points: MAX_POINTS,
+        triangles: MAX_TRIANGLES,
+    };
     planes(&g, &groups, &owner, &mut readers, &mut out);
     let mut links = links(&g, &groups, &owner, &mut out.skipped);
     let mut related: BTreeMap<usize, BTreeSet<u64>> = BTreeMap::new();
@@ -102,7 +107,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
         match readers.get(context) {
             Ok(p42) => {
                 for &id in &c.contents {
-                    occurrence(ex, p42, id, &mut points, &mut callout, &mut out.skipped);
+                    occurrence(ex, p42, id, &mut left, &mut callout, &mut out.skipped);
                 }
             }
             Err(fault) => out.skipped.push(Skipped {
@@ -627,7 +632,7 @@ fn occurrence(
     ex: &Exchange,
     p42: &mut P42<'_>,
     id: u64,
-    left: &mut usize,
+    left: &mut Budget,
     c: &mut Callout,
     skipped: &mut Vec<Skipped>,
 ) {
@@ -636,7 +641,7 @@ fn occurrence(
         match occurrence_kind(e) {
             Some(Occurrence::Placeholder) => {
                 c.placeholders
-                    .push(placeholder(ex, p42, id, left, skipped)?);
+                    .push(placeholder(ex, p42, id, &mut left.points, skipped)?);
             }
             Some(Occurrence::Drawn) => {
                 c.drawings.push(drawing(ex, p42, id, e, left, skipped)?);
@@ -655,7 +660,7 @@ fn drawing(
     p42: &mut P42<'_>,
     id: u64,
     e: &Instance,
-    left: &mut usize,
+    left: &mut Budget,
     skipped: &mut Vec<Skipped>,
 ) -> Result<Drawing, Skip> {
     let (styles, item) = styled(e);
@@ -669,6 +674,7 @@ fn drawing(
         }
     };
     let filled = set.has("ANNOTATION_FILL_AREA");
+    let mut tessellated = Tessellation::default();
     let curves: Vec<u64> = if filled {
         refs(own("ANNOTATION_FILL_AREA")).collect()
     } else if set.has("GEOMETRIC_CURVE_SET") || set.has("GEOMETRIC_SET") {
@@ -678,14 +684,15 @@ fn drawing(
         .iter()
         .any(|r| crate::tessellated::is_name(&r.name))
     {
-        return Err(Skip::Content(set.name().to_owned()));
+        tessellation(ex, p42, item, left, &mut tessellated, skipped);
+        Vec::new()
     } else {
         // An `ANNOTATION_CURVE_OCCURRENCE` may be of one curve.
         vec![item]
     };
-    let mut paths = Vec::new();
+    let mut paths = tessellated.paths;
     for c in curves {
-        match path(ex, p42, c, left) {
+        match path(ex, p42, c, &mut left.points) {
             Ok(p) => paths.push(p),
             Err(why) => skipped.push(Skipped { entity: c, why }),
         }
@@ -696,6 +703,7 @@ fn drawing(
         presents: name(set),
         paths,
         filled,
+        triangles: tessellated.triangles,
         look: Look {
             colour: line.colour,
             width: line
@@ -727,13 +735,12 @@ fn aspects(ex: &Exchange, out: &mut Read) {
     let pmi = PmiReader::new(ex);
     let mut left = MAX_ITEMS;
     for (aspect, needed) in named {
-        let items = pmi
-            .items(aspect)
-            .map_err(|why| match why {
-                PmiSkip::NotAnItem { entity } => Skip::NotAnItem(entity),
-                _ => Skip::NoItems,
-            })
-            .and_then(|items| take(&mut left, items.len()).map(|()| items));
+        let items = match pmi.items_within(aspect, &mut left) {
+            None => Err(Skip::TooMuch),
+            Some(Ok(items)) => Ok(items),
+            Some(Err(PmiSkip::NotAnItem { entity })) => Err(Skip::NotAnItem(entity)),
+            Some(Err(_)) => Err(Skip::NoItems),
+        };
         match items {
             Ok(items) => {
                 out.aspects.insert(aspect, items);

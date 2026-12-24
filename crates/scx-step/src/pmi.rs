@@ -1060,10 +1060,18 @@ const SUPPLEMENTAL: [&str; 19] = [
     "BREP_WITH_VOIDS",
 ];
 
-/// Push `item` unless `out` has it.
-fn push_new(out: &mut Vec<FileItem>, item: FileItem) {
-    if !out.contains(&item) {
-        out.push(item);
+/// Items in the order they are found, each once.
+#[derive(Default)]
+struct Items {
+    list: Vec<FileItem>,
+    seen: BTreeSet<FileItem>,
+}
+
+impl Items {
+    fn push(&mut self, item: FileItem) {
+        if self.seen.insert(item) {
+            self.list.push(item);
+        }
     }
 }
 
@@ -1306,19 +1314,38 @@ impl<'a> Reader<'a> {
     /// The items of the shape aspect `aspect`, in file order, each once: those its usages
     /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
     /// geometric elements, a group, all around, between), those of its component aspects.
-    pub(crate) fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
-        let mut out = Vec::new();
-        self.gather(aspect, &mut out, &mut BTreeSet::new())?;
-        if out.is_empty() {
-            return Err(Skip::NoItems);
-        }
-        Ok(out)
+    fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
+        let mut all = usize::MAX;
+        self.items_within(aspect, &mut all)
+            .unwrap_or(Err(Skip::NoItems))
     }
 
-    fn gather(&self, aspect: u64, out: &mut Vec<FileItem>, seen: &mut BTreeSet<u64>) -> Why<()> {
-        if !seen.insert(aspect) {
-            return Ok(());
+    /// [`Reader::items`], each aspect followed and each item found taken from `left`; `None`
+    /// where it runs out.
+    pub(crate) fn items_within(&self, aspect: u64, left: &mut usize) -> Option<Why<Vec<FileItem>>> {
+        let mut out = Items::default();
+        // The aspects still to gather, the next last: a file may nest them as deep as it likes.
+        let mut todo = vec![aspect];
+        let mut seen = BTreeSet::new();
+        while let Some(next) = todo.pop() {
+            if seen.insert(next) {
+                let before = out.list.len();
+                if let Err(why) = self.gather(next, &mut out, &mut todo) {
+                    return Some(Err(why));
+                }
+                *left = left.checked_sub(1 + out.list.len() - before)?;
+            }
         }
+        Some(if out.list.is_empty() {
+            Err(Skip::NoItems)
+        } else {
+            Ok(out.list)
+        })
+    }
+
+    /// The items `aspect` itself names into `out`, or its components onto `todo`, the first
+    /// last.
+    fn gather(&self, aspect: u64, out: &mut Items, todo: &mut Vec<u64>) -> Why<()> {
         let e = self.get(aspect)?;
         if e.has("CENTRE_OF_SYMMETRY") {
             let source = self
@@ -1327,7 +1354,7 @@ impl<'a> Reader<'a> {
                 .ok_or(Skip::CentreNotOfOneFace)?;
             return match self.usages.get(source).map(Vec::as_slice) {
                 Some([face]) if self.get(*face)?.name() == "ADVANCED_FACE" => {
-                    push_new(out, FileItem::Centre(*face));
+                    out.push(FileItem::Centre(*face));
                     Ok(())
                 }
                 _ => Err(Skip::CentreNotOfOneFace),
@@ -1335,15 +1362,13 @@ impl<'a> Reader<'a> {
         }
         if let Some(list) = self.usages.get(&aspect) {
             for &id in list {
-                push_new(out, self.item(id)?);
+                out.push(self.item(id)?);
             }
             return Ok(());
         }
         let parts = self.components(aspect);
         if !parts.is_empty() && COMPOSITES.iter().any(|n| e.has(n)) {
-            for m in parts {
-                self.gather(m, out, seen)?;
-            }
+            todo.extend(parts.into_iter().rev());
             return Ok(());
         }
         // A datum feature with neither: some writers name its items on the `DATUM` it
@@ -1354,11 +1379,11 @@ impl<'a> Reader<'a> {
                     && let Some(list) = self.usages.get(d)
                 {
                     for &id in list {
-                        push_new(out, self.item(id)?);
+                        out.push(self.item(id)?);
                     }
                 }
             }
-            if !out.is_empty() {
+            if !out.list.is_empty() {
                 return Ok(());
             }
         }

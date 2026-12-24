@@ -14,7 +14,9 @@
 //!   `ANNOTATION_OCCURRENCE_RELATIONSHIP`s are one callout (§8.3);
 //! - its lines are the polylines, circles, arcs and composite curves of a
 //!   `GEOMETRIC_CURVE_SET`, or the boundaries of an `ANNOTATION_FILL_AREA` (§8.1.1-2). Arcs are
-//!   kept as arcs;
+//!   kept as arcs. In AP242 it may be tessellated instead (§8.2): the line strips and triangles
+//!   of a `TESSELLATED_GEOMETRIC_SET`, moved to where a `REPOSITIONED_TESSELLATED_ITEM` puts
+//!   them;
 //! - its plane is a `PLANE` or a `PLANAR_BOX` (§9.1), whose x axis is the reading direction and
 //!   whose z axis points to the reader;
 //! - a `DRAUGHTING_MODEL_ITEM_ASSOCIATION` links it to a PMI record, a shape aspect or the whole
@@ -29,7 +31,8 @@
 //!
 //! A file's lists are untrusted: what one curve set or aspect names can be named again by any
 //! number of others, so all the callouts of a read share one budget of points
-//! ([`MAX_POINTS`]) and one of linked items ([`MAX_ITEMS`]), asked before memory is taken.
+//! ([`MAX_POINTS`]), one of triangles ([`MAX_TRIANGLES`]) and one of linked items
+//! ([`MAX_ITEMS`]), asked before memory is taken.
 
 use std::collections::BTreeMap;
 
@@ -42,6 +45,7 @@ use crate::pmi::FileItem;
 mod placeholder;
 mod reader;
 mod strokes;
+mod tessellated;
 
 pub use placeholder::{Extent, Leader, LeaderEnd, LeaderPoint, Placeholder, Role, Symbol};
 pub use reader::read;
@@ -50,7 +54,10 @@ pub use strokes::{Arc, Stroke, length};
 /// Most points the drawings, placeholders and leader lines of one file have together, a point
 /// shared by several drawings once for each.
 pub const MAX_POINTS: usize = 4_000_000;
-/// Most faces, edges and vertices the shape aspects of one file's callouts name together.
+/// Most triangles the drawings of one file have together.
+pub const MAX_TRIANGLES: usize = 8_000_000;
+/// Most faces, edges and vertices the shape aspects of one file's callouts name together, each
+/// aspect followed on the way to them counted as one.
 pub const MAX_ITEMS: usize = 1_000_000;
 
 /// The drawn PMI of a file.
@@ -121,15 +128,46 @@ pub struct Drawing {
     /// Whether the paths bound filled areas (an `ANNOTATION_FILL_AREA`): a point is filled
     /// where an odd number of boundaries go round it.
     pub filled: bool,
-    /// How its lines look.
+    /// Its filled areas as triangles, of a tessellated drawing; empty where it has none.
+    pub triangles: Triangles,
+    /// How its lines look, and its triangles.
     pub look: Look,
 }
 
 impl Drawing {
-    /// The total length of its paths, mm: the `polyline curve length` of §10.2.3.1.1.
+    /// The total length of its paths, mm: the `polyline curve length` of §10.2.3.1.1, or the
+    /// `tessellated curve length` of §10.2.3.2.2.
     #[must_use]
     pub fn length(&self) -> f64 {
         self.paths.iter().map(|p| length(p)).sum()
+    }
+}
+
+/// Filled areas as triangles.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Triangles {
+    /// The corners.
+    pub points: Vec<Point3>,
+    /// Each triangle's corners, as places in `points`. One that a strip has with a corner twice
+    /// is left out.
+    pub triangles: Vec<[u32; 3]>,
+}
+
+impl Triangles {
+    /// The corners of each triangle.
+    pub fn corners(&self) -> impl Iterator<Item = [Point3; 3]> + '_ {
+        self.triangles.iter().filter_map(|t| {
+            let [a, b, c] = t.map(|i| self.points.get(i as usize).copied());
+            Some([a?, b?, c?])
+        })
+    }
+
+    /// The area of the triangles, mm²: the `tessellated surface area` of §10.2.3.2.5.
+    #[must_use]
+    pub fn area(&self) -> f64 {
+        self.corners()
+            .map(|[a, b, c]| 0.5 * (b - a).cross(c - a).length())
+            .sum()
     }
 }
 
@@ -244,6 +282,12 @@ pub enum Skip {
     TooMuch,
     /// An entity is missing, or is not what its place needs.
     Broken,
+}
+
+/// What the drawings of a read may still take.
+struct Budget {
+    points: usize,
+    triangles: usize,
 }
 
 /// The points of a leader line or a placeholder, as points of the kernel.

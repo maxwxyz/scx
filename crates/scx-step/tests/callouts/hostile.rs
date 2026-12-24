@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Files made to be costly or broken: each reads within the budgets and says what it left out.
 
+use std::fmt::Write as _;
+
 use super::*;
 
 /// A polyline of `n` points named by `m` curve sets, each a callout: `n · m` points from
@@ -15,19 +17,18 @@ fn shared(n: usize, m: usize) -> Exchange {
     for k in 0..m {
         let id = 1000 + 3 * k;
         shown.push(format!("#{id}"));
-        s.push_str(&format!(
+        write!(
+            s,
             "#{id}=DRAUGHTING_CALLOUT('c',(#{}));\n#{}=ANNOTATION_CURVE_OCCURRENCE('c',(),#{});\n\
              #{}=GEOMETRIC_CURVE_SET('note',(#105));\n",
             id + 1,
             id + 1,
             id + 2,
             id + 2
-        ));
+        )
+        .unwrap();
     }
-    s.push_str(&format!(
-        "#100=DRAUGHTING_MODEL('',({}),#5);\n",
-        shown.join(",")
-    ));
+    writeln!(s, "#100=DRAUGHTING_MODEL('',({}),#5);", shown.join(",")).unwrap();
     file(AP242, MM, &s)
 }
 
@@ -70,14 +71,110 @@ fn composite_curves_of_composite_curves_end() {
         let (curve, segment) = (200 + 10 * level, 201 + 10 * level);
         let next = if level == 6 { 121 } else { curve + 10 };
         let list = vec![format!("#{segment}"); 40].join(",");
-        s.push_str(&format!(
+        write!(
+            s,
             "#{curve}=COMPOSITE_CURVE('',({list}),.F.);\n\
              #{segment}=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{next});\n"
-        ));
+        )
+        .unwrap();
     }
     let (p, r) = paths("#200", &s);
     assert!(p.is_empty());
     assert_eq!(why(&r), [(200, &Skip::TooMuch)]);
+}
+
+/// A strip and a triangle that name a point the list does not have, a list that says more points
+/// than it gives, and a set that holds itself: each is listed, and what is right is read.
+#[test]
+fn tessellated_sets_with_wrong_indices_are_listed() {
+    let text = |set: &str, more: &str| {
+        format!(
+            "#100=DRAUGHTING_MODEL('',(#101),#5);\n#101=DRAUGHTING_CALLOUT('c',(#102));\n\
+             #102=TESSELLATED_ANNOTATION_OCCURRENCE('c',(),#103);\n#103=TESSELLATED_GEOMETRIC_SET('note',({set}));\n\
+             #110=COORDINATES_LIST('',3,((0.,0.,0.),(3.,0.,0.),(0.,4.,0.)));\n\
+             #111=TESSELLATED_CURVE_SET('',#110,((1,2)));\n{more}"
+        )
+    };
+    for more in [
+        "#112=TESSELLATED_CURVE_SET('',#110,((1,2),(3,4)));\n",
+        "#112=TESSELLATED_CURVE_SET('',#110,((1,0)));\n",
+        "#112=TESSELLATED_CURVE_SET('',#110,((1)));\n",
+        "#112=TESSELLATED_CURVE_SET('',#111,((1,2)));\n",
+        "#112=TESSELLATED_CURVE_SET('',#113,((1,2)));\n#113=COORDINATES_LIST('',900000000,((0.,0.,0.)));\n",
+        "#112=COMPLEX_TRIANGULATED_SURFACE_SET('',#110,3,(),(),((1,2,4)),());\n",
+        "#112=COMPLEX_TRIANGULATED_SURFACE_SET('',#110,900000000,(),(),((1,2,3)),());\n",
+        "#112=TRIANGULATED_SURFACE_SET('',#110,3,(),(1,2,9),((1,2,3)));\n",
+    ] {
+        let r = read(
+            &file(AP242, MM, &text("#111,#112", more)),
+            &ReadOptions::default(),
+        );
+        assert_eq!(why(&r), [(112, &Skip::Broken)], "{more}");
+        let d = &r.callouts[0].drawings[0];
+        assert!((d.length() - 3.0).abs() < 1e-15 && d.triangles.triangles.is_empty());
+    }
+    let r = read(
+        &file(AP242, MM, &text("#103,#111", "")),
+        &ReadOptions::default(),
+    );
+    assert_eq!(why(&r), [(103, &Skip::TooMuch)]);
+}
+
+/// A chain of composite aspects as long as a file cares to write, linked at many places, and an
+/// aspect with very many faces: the depth costs no stack, the number no more than itself, and
+/// what the links repeat stops at the budget.
+#[test]
+fn long_chains_and_long_lists_of_aspects_end() {
+    let link = "#100=DRAUGHTING_MODEL('',(#101),#5);\n#101=DRAUGHTING_CALLOUT('c',(#102));\n\
+         #102=ANNOTATION_CURVE_OCCURRENCE('c',(),#103);\n#103=POLYLINE('',(#104,#104));\n\
+         #104=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #105=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#1000,#100,#101);\n";
+    let n = 200_000;
+    let mut s = link.to_owned();
+    for k in 0..n {
+        let id = 1000 + 2 * k;
+        writeln!(s, "#{id}=COMPOSITE_SHAPE_ASPECT('',$,#13,.T.);").unwrap();
+        writeln!(
+            s,
+            "#{}=SHAPE_ASPECT_RELATIONSHIP('',$,#{id},#{});",
+            id + 1,
+            id + 2
+        )
+        .unwrap();
+    }
+    let r = read(&file(AP242, MM, &s), &ReadOptions::default());
+    assert_eq!(r.callouts[0].shape, Some(13));
+    assert_eq!(why(&r), [(1000, &Skip::NoItems)]);
+    // 40 links to the first 40 aspects of the chain: five are followed within the budget.
+    for k in 1..40 {
+        let id = 1_000_000 + k;
+        let of = 1000 + 2 * k;
+        writeln!(
+            s,
+            "#{id}=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#{of},#100,#101);"
+        )
+        .unwrap();
+    }
+    let r = read(&file(AP242, MM, &s), &ReadOptions::default());
+    let out = r.skipped.iter().filter(|s| s.why == Skip::TooMuch).count();
+    assert_eq!((r.skipped.len(), out), (40, 40 - MAX_ITEMS / n));
+    // One aspect of `n` faces, each named twice.
+    let mut s = link.to_owned();
+    s.push_str("#1000=SHAPE_ASPECT('',$,#13,.T.);\n");
+    for k in 0..n {
+        let id = 2000 + 3 * k;
+        writeln!(s, "#{id}=ADVANCED_FACE('',(),$,.T.);").unwrap();
+        for usage in [id + 1, id + 2] {
+            writeln!(
+                s,
+                "#{usage}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#1000,#20,#{id});"
+            )
+            .unwrap();
+        }
+    }
+    let r = read(&file(AP242, MM, &s), &ReadOptions::default());
+    assert!(r.skipped.is_empty());
+    assert_eq!(r.aspects[&1000].len(), n);
 }
 
 /// Every reference and number of a small file, one after another, replaced by something wrong:

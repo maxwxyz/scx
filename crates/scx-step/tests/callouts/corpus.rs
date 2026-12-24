@@ -102,6 +102,26 @@ fn every_nist_callout_plane_placeholder_and_link_is_read() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The millimetres, or square millimetres, of the unit of a measure; 1 for a count.
+fn per_unit(ex: &Exchange, unit: Option<&Param>) -> f64 {
+    let Some(unit) = unit.and_then(Param::as_ref_id) else {
+        return 1.0;
+    };
+    let e = ex.get(unit).unwrap();
+    let elements = e.record("DERIVED_UNIT").and_then(|p| p.first()?.as_list());
+    let Some(elements) = elements else {
+        return scx_p21::units::unit_factor(ex, unit).unwrap().1;
+    };
+    elements
+        .iter()
+        .map(|x| {
+            let p = ex.get(x.as_ref_id().unwrap()).unwrap().params();
+            let mm = scx_p21::units::unit_factor(ex, p[0].as_ref_id().unwrap()).unwrap();
+            scx_num::fmath::powi(mm.1, p[1].as_f64().unwrap() as i32)
+        })
+        .product()
+}
+
 /// The measure a callout's (or its occurrence's) `pmi validation property` gives under `item`,
 /// in millimetres, by callout.
 fn stated(ex: &Exchange, r: &Read, item: &str) -> Vec<(u64, f64)> {
@@ -134,9 +154,7 @@ fn stated(ex: &Exchange, r: &Read, item: &str) -> Vec<(u64, f64)> {
                     Param::Typed { value, .. } => value.as_f64().unwrap(),
                     p => p.as_f64().unwrap(),
                 };
-                let unit = i.params()[2].as_ref_id().unwrap();
-                let mm = scx_p21::units::unit_factor(ex, unit).unwrap().1;
-                out.push((callout.entity, v * mm));
+                out.push((callout.entity, v * per_unit(ex, i.params().get(2))));
             }
         }
     }
@@ -191,4 +209,63 @@ fn nist_polylines_are_as_long_as_the_file_says() {
             }
         }
     }
+}
+
+/// What the tessellated drawings of a callout are by the figures files state of them: the
+/// segments, the length of the lines, the area of the triangles.
+fn measured(c: &Callout) -> [f64; 3] {
+    let lines = || {
+        let strokes = c.drawings.iter().flat_map(|d| d.paths.iter().flatten());
+        strokes.map(|s| match s {
+            Stroke::Line(l) => l.len() - 1,
+            Stroke::Arc(_) => panic!("an arc in a tessellated drawing"),
+        })
+    };
+    [
+        lines().sum::<usize>() as f64,
+        c.drawings.iter().map(Drawing::length).sum(),
+        c.drawings.iter().map(|d| d.triangles.area()).sum(),
+    ]
+}
+
+/// The tessellated drawings of seven files have the segments, the length and the area their
+/// validation properties state, and every drawing of every file reads whole.
+#[test]
+fn nist_tessellated_drawings_measure_what_the_files_say() {
+    let mut compared = [0; 3];
+    for (name, ex) in files() {
+        let r = read(&ex, &ReadOptions::default());
+        for s in &r.skipped {
+            assert!(
+                matches!(s.why, Skip::NoItems | Skip::NotAnItem(_)),
+                "{name} {s:?}"
+            );
+        }
+        for d in r.callouts.iter().flat_map(|c| &c.drawings) {
+            assert!(!d.paths.is_empty() || !d.triangles.triangles.is_empty());
+        }
+        for (k, item) in [
+            "number of segments",
+            "tessellated curve length",
+            "tessellated surface area",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (id, want) in stated(&ex, &r, item) {
+                let got = measured(r.callout(id).unwrap())[k];
+                compared[k] += 1;
+                // The figures are of coordinates that the files round to five digits or so.
+                let near = if k == 0 { 0.0 } else { 2e-5 * want };
+                assert!(
+                    (got - want).abs() <= near,
+                    "{name} #{id} {item}: {got} for {want}"
+                );
+            }
+        }
+    }
+    assert!(
+        compared == [223, 290, 41] || compared == [0; 3],
+        "{compared:?}"
+    );
 }

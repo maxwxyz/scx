@@ -13,7 +13,8 @@ use scx_num::vector3d::Point3;
 use scx_p21::exchange::{Exchange, Param};
 use scx_step::ReadOptions;
 use scx_step::callouts::{
-    Arc, Callout, Drawing, LeaderEnd, LinkTo, MAX_POINTS, Read, Role, Skip, Stroke, Symbol, read,
+    Arc, Callout, Drawing, LeaderEnd, LinkTo, MAX_ITEMS, MAX_POINTS, Read, Role, Skip, Stroke,
+    Symbol, read,
 };
 use scx_step::pmi::FileItem;
 
@@ -229,6 +230,49 @@ fn a_composite_curve_is_one_path_in_its_sense() {
     near(first.1, [12.0, 0.0, 0.0]);
     near(second.0, [12.0, 0.0, 0.0]);
     near(second.1, [0.0, 0.0, 0.0]);
+}
+
+/// A tessellated drawing in inches: a strip of 3-4-5 lines, a strip of triangles that is a
+/// 3 x 4 rectangle with a jump of no area in it, moved with their set to stand on the
+/// x-z plane at y = 10; and a triangle in a set inside the set.
+#[test]
+fn a_tessellated_drawing_is_where_it_is_repositioned_to() {
+    let ex = file(
+        AP242,
+        INCH,
+        "#100=DRAUGHTING_MODEL('',(#101),#5);\n#101=DRAUGHTING_CALLOUT('c',(#102));\n\
+         #102=TESSELLATED_ANNOTATION_OCCURRENCE('c',(),#103);\n\
+         #103=(GEOMETRIC_REPRESENTATION_ITEM()REPOSITIONED_TESSELLATED_ITEM(#104)REPRESENTATION_ITEM('position')\
+         TESSELLATED_GEOMETRIC_SET((#110,#111,#112))TESSELLATED_ITEM());\n\
+         #104=AXIS2_PLACEMENT_3D('',#105,#106,#107);\n#105=CARTESIAN_POINT('',(0.,10.,0.));\n\
+         #106=DIRECTION('',(0.,-1.,0.));\n#107=DIRECTION('',(1.,0.,0.));\n\
+         #108=COORDINATES_LIST('',5,((0.,0.,0.),(3.,0.,0.),(0.,4.,0.),(3.,4.,0.),(9.,9.,9.)));\n\
+         #110=TESSELLATED_CURVE_SET('',#108,((1,2,3),(4,3)));\n\
+         #111=COMPLEX_TRIANGULATED_SURFACE_SET('',#108,5,(),(),((1,2,3,3,2,4)),());\n\
+         #112=TESSELLATED_GEOMETRIC_SET('',(#113));\n\
+         #113=TRIANGULATED_SURFACE_SET('',#108,4,(),(1,2,4,3),((1,2,3)));\n",
+    );
+    let r = read(&ex, &ReadOptions::default());
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    let d = &r.callouts[0].drawings[0];
+    assert_eq!(d.presents, "position");
+    assert_eq!(d.paths.len(), 2);
+    assert!((d.length() - 25.4 * (3.0 + 5.0 + 3.0)).abs() < 1e-12);
+    let Stroke::Line(l) = &d.paths[0][0] else {
+        panic!()
+    };
+    near(l[2], [0.0, 254.0, 101.6]);
+    // Two triangles of the strip (its two of no area left out) and the one listed: 12 + 6.
+    assert_eq!(d.triangles.triangles.len(), 3);
+    assert!((d.triangles.area() - 25.4 * 25.4 * 18.0).abs() < 1e-9);
+    // The strip uses four points and the listed triangle three.
+    assert_eq!(d.triangles.points.len(), 7);
+    assert!(
+        d.triangles
+            .points
+            .iter()
+            .all(|p| (p.y - 254.0).abs() < 1e-12)
+    );
 }
 
 /// What an annotation is not drawn with is listed with its type, and the rest of the set is
