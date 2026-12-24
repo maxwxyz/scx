@@ -5,7 +5,7 @@
 //! starts the loop, and with the cut a hair off the edge it is given. Every volume is a closed
 //! form, or a figure integrated on its own.
 
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::fmt::Write as _;
 
 use scx_check::Finding;
@@ -383,9 +383,42 @@ impl Part {
 
     /// A bound of one edge, marked as the face's `outer` one or not.
     fn marked(&mut self, edge: u32, forward: bool, outer: bool) -> u32 {
-        let way = if forward { ".T." } else { ".F." };
-        let o = self.add(&format!("ORIENTED_EDGE('',*,*,#{edge},{way})"));
-        let l = self.add(&format!("EDGE_LOOP('',(#{o}))"));
+        self.round(&[(edge, forward)], outer)
+    }
+
+    /// An arc about `z` between two vertices, on the circle whose angle starts at `x`.
+    fn arc(&mut self, ends: [u32; 2], (o, z, x): (Vec3, Vec3, Vec3), r: f64) -> u32 {
+        let a = self.axes(o, z, x);
+        let c = self.add(&format!("CIRCLE('',#{a},{r:?})"));
+        self.between(ends, c)
+    }
+
+    fn line(&mut self, ends: [u32; 2], from: Vec3, to: Vec3) -> u32 {
+        let o = self.point(from);
+        let d = to - from;
+        let d = self.add(&format!("DIRECTION('',({:?},{:?},{:?}))", d.x, d.y, d.z));
+        let v = self.add(&format!("VECTOR('',#{d},1.)"));
+        let l = self.add(&format!("LINE('',#{o},#{v})"));
+        self.between(ends, l)
+    }
+
+    fn between(&mut self, [a, b]: [u32; 2], curve: u32) -> u32 {
+        self.add(&format!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)"))
+    }
+
+    /// A bound of `uses`, each an edge and whether it is run forward.
+    fn round(&mut self, uses: &[(u32, bool)], outer: bool) -> u32 {
+        let uses: Vec<String> = uses
+            .iter()
+            .map(|&(e, forward)| {
+                let way = if forward { ".T." } else { ".F." };
+                format!(
+                    "#{}",
+                    self.add(&format!("ORIENTED_EDGE('',*,*,#{e},{way})"))
+                )
+            })
+            .collect();
+        let l = self.add(&format!("EDGE_LOOP('',({}))", uses.join(",")));
         let kind = if outer {
             "FACE_OUTER_BOUND"
         } else {
@@ -700,6 +733,186 @@ fn a_ball_with_two_flats_and_no_seam_is_the_ball_less_both_caps() {
             let volume = 500.0 * PI / 3.0 - cap(5.0, 2.0) - cap(5.0, 0.5) + flats * off;
             cases.push((
                 format!("axis {name}, off {off:?}"),
+                p.file(1e-5),
+                volume,
+                millionth(volume),
+            ));
+        }
+    }
+    all_sound(cases);
+}
+
+/// A ball of radius 5 cut by six planes 4.4 from its middle, each across from another and none
+/// square to an axis of the file but where the sphere is turned to them: about an axis through
+/// one flat the other pole lies in the flat across, and three of the spheres have no meridian
+/// clear of all six rims (after the pin's `a_ball_between_flats_is_the_ball_less_their_caps`,
+/// #34324).
+#[test]
+fn a_ball_cut_flat_like_a_die_is_the_ball_less_six_caps() {
+    let volume = 500.0 * PI / 3.0 - 6.0 * cap(5.0, 0.6);
+    let r = f64::sqrt(25.0 - 4.4 * 4.4);
+    let flats = [[1.0, 1.0, 1.0], [1.0, -1.0, 0.0], [1.0, 1.0, -2.0]].map(|d| {
+        let d = vec(d);
+        d * (1.0 / d.length())
+    });
+    let askew = (
+        "askew",
+        [2.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0],
+        [-FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.0],
+    );
+    let mut cases = Vec::new();
+    for (name, z, x) in AXES.into_iter().chain([askew]) {
+        for marked in [false, true] {
+            let mut p = Part::new();
+            let mut bounds = Vec::new();
+            for (i, d) in flats.into_iter().enumerate() {
+                let x = flats[(i + 1) % 3];
+                for n in [d, d * -1.0] {
+                    let rim = p.circle(n * 4.4, n, x, r);
+                    let plane = p.plane(n * 4.4, n, x);
+                    let b = p.marked(rim, true, true);
+                    p.face(&[b], plane, true);
+                    bounds.push(p.marked(rim, false, marked && bounds.is_empty()));
+                }
+            }
+            let sphere = p.sphere(vec(z), vec(x), 5.0);
+            p.face(&bounds, sphere, true);
+            cases.push((
+                format!("axis {name}, marked {marked}"),
+                p.file(1e-5),
+                volume,
+                millionth(volume),
+            ));
+        }
+    }
+    all_sound(cases);
+}
+
+/// A pocket bent like a C in a ball of radius 5, from 30 to 50 degrees off z and all round it but
+/// for a quarter turn, down to radius 3. The middle of its rim lies beside it, on the ball. Along
+/// its sides are cones to the ball's middle, at its ends planes through it (after the pin's
+/// `a_ball_round_a_c_shaped_rim_is_the_ball_less_the_pocket`, #34324).
+fn ball_with_bent_pocket((z, x): (Vec3, Vec3), outer: bool) -> String {
+    let off = [30.0, 50.0].map(f64::to_radians);
+    let turn = [45.0, 315.0].map(f64::to_radians);
+    let along = |t: f64| ACROSS * fmath::cos(t) + UP.cross(ACROSS) * fmath::sin(t);
+    let at = |r: f64, p: f64, t: f64| UP * (r * fmath::cos(p)) + along(t) * (r * fmath::sin(p));
+    let mut p = Part::new();
+    // At the ball and at the floor: the vertices, the arcs round z and those down the ends.
+    let [top, floor] = [5.0, 3.0].map(|r| {
+        let v = off.map(|o| turn.map(|t| p.vertex(at(r, o, t))));
+        let round = [0, 1].map(|i| {
+            let o = UP * (r * fmath::cos(off[i]));
+            p.arc(v[i], (o, UP, ACROSS), r * fmath::sin(off[i]))
+        });
+        let down = [0, 1].map(|j| {
+            let z = UP.cross(along(turn[j]));
+            p.arc([v[0][j], v[1][j]], (Vec3::default(), z, UP), r)
+        });
+        (v, round, down)
+    });
+    let edges = [0, 1].map(|i| {
+        [0, 1].map(|j| {
+            let [from, to] = [3.0, 5.0].map(|r| at(r, off[i], turn[j]));
+            p.line([floor.0[i][j], top.0[i][j]], from, to)
+        })
+    });
+    let patch = |(_, round, down): &([[u32; 2]; 2], [u32; 2], [u32; 2])| {
+        [
+            (down[0], true),
+            (round[1], true),
+            (down[1], false),
+            (round[0], false),
+        ]
+    };
+    let back = |uses: [(u32, bool); 4]| {
+        let [a, b, c, d] = uses.map(|(e, forward)| (e, !forward));
+        [d, c, b, a]
+    };
+    let sphere = p.sphere(z, x, 5.0);
+    let b = p.round(&back(patch(&top)), outer);
+    p.face(&[b], sphere, true);
+    let sphere = p.sphere(UP, ACROSS, 3.0);
+    let b = p.round(&patch(&floor), true);
+    p.face(&[b], sphere, true);
+    for i in [0, 1] {
+        let uses = [
+            (floor.1[i], true),
+            (edges[i][1], true),
+            (top.1[i], false),
+            (edges[i][0], false),
+        ];
+        // The inner cone's own normal points into the pocket, the outer one's away from it.
+        let out = i == 0;
+        let b = p.round(&if out { uses } else { back(uses) }, true);
+        let a = p.axes(UP * (3.0 * fmath::cos(off[i])), UP, ACROSS);
+        let r = 3.0 * fmath::sin(off[i]);
+        let cone = p.add(&format!("CONICAL_SURFACE('',#{a},{r:?},{:?})", off[i]));
+        p.face(&[b], cone, out);
+    }
+    for j in [0, 1] {
+        let uses = [
+            (floor.2[j], true),
+            (edges[1][j], true),
+            (top.2[j], false),
+            (edges[0][j], false),
+        ];
+        let round = UP.cross(along(turn[j]));
+        let (n, uses) = if j == 0 {
+            (round, back(uses))
+        } else {
+            (round * -1.0, uses)
+        };
+        let b = p.round(&uses, true);
+        let plane = p.plane(Vec3::default(), n, UP);
+        p.face(&[b], plane, true);
+    }
+    p.file(1e-5)
+}
+
+#[test]
+fn a_ball_round_a_bent_pocket_is_the_ball_less_the_pocket() {
+    let [near, far] = [30.0, 50.0].map(|d| fmath::cos(f64::to_radians(d)));
+    let volume = 500.0 * PI / 3.0 - 1.5 * PI * (near - far) * (125.0 - 27.0) / 3.0;
+    let mut cases = Vec::new();
+    for (z, x) in directions() {
+        for outer in [false, true] {
+            cases.push((
+                format!("axis {z:?}, marked {outer}"),
+                ball_with_bent_pocket((z, x), outer),
+                volume,
+                millionth(volume),
+            ));
+        }
+    }
+    all_sound(cases);
+}
+
+/// A ball standing on a round plate of radius 7: the flat beside its rim has it for a hole.
+#[test]
+fn a_ball_on_a_plate_is_the_ball_less_the_cap() {
+    let volume = 500.0 * PI / 3.0 - cap(5.0, 1.0) + 98.0 * PI;
+    let mut cases = Vec::new();
+    for (name, z, x) in AXES {
+        for outer in [false, true] {
+            let mut p = Part::new();
+            let rim = p.circle(UP * 4.0, UP, ACROSS, 3.0);
+            let [low, high] = [4.0, 6.0].map(|h| p.circle(UP * h, UP, ACROSS, 7.0));
+            let sphere = p.sphere(vec(z), vec(x), 5.0);
+            let b = p.marked(rim, false, outer);
+            p.face(&[b], sphere, true);
+            let plane = p.plane(UP * 4.0, UP * -1.0, ACROSS);
+            let bounds = [p.marked(low, false, true), p.bound(rim, true)];
+            p.face(&bounds, plane, true);
+            let a = p.axes(UP * 4.0, UP, ACROSS);
+            let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},7.)"));
+            let bounds = [p.bound(low, true), p.bound(high, false)];
+            p.face(&bounds, wall, true);
+            let plane = p.plane(UP * 6.0, UP, ACROSS);
+            let b = p.marked(high, true, true);
+            p.face(&[b], plane, true);
+            cases.push((
+                format!("axis {name}, marked {outer}"),
                 p.file(1e-5),
                 volume,
                 millionth(volume),
