@@ -56,6 +56,7 @@ mod lens;
 mod local;
 mod loops;
 mod march;
+mod mirror_rings;
 pub(crate) use march::node_direction;
 mod near;
 mod net;
@@ -467,6 +468,7 @@ pub fn in_closed_form(
     let stored = tube::stored(a, b);
     tube::tangent(a, ae, b, be, (res.approx().mm(), stored), bar).is_some()
         || ring_pair::tangent(a, b, stored, bar)
+        || mirror_rings::takes(a, ae, b, be, res.zone().mm(), bar)
 }
 
 /// [`intersect`], and where that refuses two NURBS patches, the pin's boundary-curve step (row
@@ -1261,6 +1263,11 @@ fn intersect_here(
     if ring_pair::tangent(a, b, stored, bar)
         && let Some(t) = ring_pair::closed(a, ae, b, be, stored, bar)?
     {
+        return Ok(t);
+    }
+    // Two ring tori that mirror each other (PF8508): cut in the mirror plane, however nearly they
+    // touch along it, where the extents are proved to hold no other crossing.
+    if let Some(t) = mirror_rings::closed(a, ae, b, be, res.zone().mm(), bar)? {
         return Ok(t);
     }
     let near = (res.approx().mm(), stored);
