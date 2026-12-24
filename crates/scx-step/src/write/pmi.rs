@@ -23,6 +23,7 @@ use scx_surface::Surface;
 use super::error::PmiCause;
 use super::topology::Named;
 use super::{OnUnwritable, WriteError, geometry, p42, r, refs, s};
+use crate::pmi::counts::Count;
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Record,
     Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
@@ -165,13 +166,15 @@ pub(crate) fn write(
         record,
         cause,
     };
-    let checked = check::check(at, pmi);
+    // Refused, a target whose area is not finite fails where its property is written, with the
+    // exchange structure's own error.
+    let figures = validation.is_some() && unwritable == OnUnwritable::LeaveOut;
+    let checked = check::check(at, pmi, figures);
     if unwritable == OnUnwritable::Refuse
         && let Some(first) = checked.left.first()
     {
         return Err(fail(first.clone()));
     }
-    let kept = checked.kept(pmi);
     let counts = validation.is_some();
     let mut out = Out {
         w,
@@ -195,10 +198,11 @@ pub(crate) fn write(
     for &(k, t) in &checked.tolerances {
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
     }
-    if !kept.is_empty() {
-        out.context(kept.standard).map_err(|e| e.into_write(fail))?;
+    if !checked.is_empty() {
+        out.context(pmi.standard).map_err(|e| e.into_write(fail))?;
         if counts {
-            out.counts(&kept).map_err(|e| e.into_write(fail))?;
+            out.counts(checked.counts())
+                .map_err(|e| e.into_write(fail))?;
         }
     }
     out.done.left = checked.left;
@@ -596,8 +600,7 @@ impl Out<'_, '_, '_> {
     /// The part's semantic PMI validation properties (RP 4.1 §10.1.1): the number of its
     /// records and of each PMI type of Table 22, every one given (0 for none), combined in one
     /// property (§10.3). An integer representation item's value is written as a real (§10.1).
-    fn counts(&mut self, pmi: &Pmi<On>) -> R<()> {
-        let counts = pmi.counts();
+    fn counts(&mut self, counts: [(Count, u64); 7]) -> R<()> {
         let mut items = Vec::with_capacity(counts.len());
         for (count, n) in counts {
             let value = Param::Real(f64::from(u32::try_from(n).unwrap_or(u32::MAX)));
