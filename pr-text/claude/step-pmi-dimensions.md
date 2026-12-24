@@ -69,6 +69,6 @@ At f8662300, with the NIST files present:
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean at f8060a12, before the last changes inside `scx-step`.
 - Three files (a part with every kind of record, the same with validation properties, and one plain dimension) written by main at 3e3dc893 and by this branch are identical byte for byte.
 
-The generated API reference (`docs/api`) is not updated; `cargo xtask api --check` reports it as stale.
+The generated API reference (`docs/api`) is not updated. `cargo xtask api --check` fails on main at 3e3dc893 with the same 109 unresolved links as here.
 
 The later commits of #444 (after 271cc866) are not merged here yet. They conflict in `pmi/losses.rs`, in the part on tolerances, with #423 as well.
