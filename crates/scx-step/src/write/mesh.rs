@@ -255,7 +255,7 @@ pub(super) fn any(meshes: &[Mesh], reach: &[bool]) -> bool {
 pub(super) fn check(meshes: &[Mesh], parts: &[Part<'_>]) -> Result<(), WriteError> {
     let (mut points, mut triangles, mut faces) = (0_usize, 0_usize, 0_usize);
     for (k, m) in meshes.iter().enumerate() {
-        let look = || {
+        let mut look = || {
             let part = parts.get(m.part).ok_or(MeshCause::NotAPart)?;
             if m.body.is_some_and(|b| b >= part.bodies.len()) {
                 return Err(MeshCause::NotItsBody);
@@ -373,7 +373,7 @@ fn one(
     for f in &m.faces {
         let link = match f.face {
             None => Param::Unset,
-            Some(id) => r(*exact.get(&id).ok_or_else(|| WriteError::Mesh {
+            Some(id) => r(*exact.get(&id).ok_or(WriteError::Mesh {
                 mesh: k,
                 cause: MeshCause::NotItsFace {
                     at: Entity::Face(id),

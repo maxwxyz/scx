@@ -40,6 +40,8 @@ use scx_step::write::{
 };
 use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
 
+#[path = "write/mesh.rs"]
+mod mesh;
 #[path = "write/pmi.rs"]
 mod pmi;
 
