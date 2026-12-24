@@ -73,6 +73,15 @@ pub enum Item {
     Other(u64),
 }
 
+impl Item {
+    /// Its entity.
+    const fn id(self) -> u64 {
+        let (Self::Face(id) | Self::Edge(id) | Self::Vertex(id) | Self::Body(id) | Self::Other(id)) =
+            self;
+        id
+    }
+}
+
 /// How the file's shape aspects name their items.
 #[derive(Default)]
 struct Aspects {
@@ -217,7 +226,16 @@ impl<'a> Targets<'a> {
             None => Err(Reason::Shared),
         };
         let mut items = Vec::new();
+        // Each item with the oriented uses it was named through.
         let mut listed = BTreeSet::new();
+        let mut list = |items: &mut Vec<Item>, id| {
+            if listed.insert(id) {
+                let item = kind(ex, id);
+                if item.id() == id || listed.insert(item.id()) {
+                    items.push(item);
+                }
+            }
+        };
         let mut seen = BTreeSet::from([id]);
         let mut left = vec![id];
         while let Some(at) = left.pop() {
@@ -225,22 +243,18 @@ impl<'a> Targets<'a> {
             let before = items.len();
             for &item in aspects.usages.get(&at).into_iter().flatten() {
                 look()?;
-                if listed.insert(item) {
-                    items.push(kind(ex, item));
-                }
+                list(&mut items, item);
             }
             for rep in aspects.shapes.get(&at).into_iter().flatten() {
                 look()?;
-                let list = ex
+                let named = ex
                     .get(*rep)
                     .and_then(representation_params)
                     .and_then(|p| p.get(1))
                     .and_then(Param::as_list);
-                for item in list.unwrap_or(&[]).iter().filter_map(Param::as_ref_id) {
+                for item in named.unwrap_or(&[]).iter().filter_map(Param::as_ref_id) {
                     look()?;
-                    if listed.insert(item) {
-                        items.push(kind(ex, item));
-                    }
+                    list(&mut items, item);
                 }
             }
             if items.len() == before && ex.get(at).is_some_and(is_composite) {

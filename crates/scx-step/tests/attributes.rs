@@ -1242,3 +1242,34 @@ fn a_material_no_reader_gives_is_an_attribute() {
     let names: Vec<Option<&str>> = materials.iter().map(|m| m.name.as_deref()).collect();
     assert_eq!(names, [Some("1.4301"), Some("1.4301")]);
 }
+
+/// names them.
+#[test]
+fn an_item_named_through_its_oriented_use_is_listed_once() {
+    let entities = "#40=SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#30);\n\
+         #42=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#50);\n\
+         #43=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#40,#99,SET_REPRESENTATION_ITEM((#52,#32,#53)));\n\
+         #44=SHAPE_ASPECT('','',#13,.T.);\n#45=SHAPE_DEFINITION_REPRESENTATION(#44,#46);\n\
+         #46=SHAPE_REPRESENTATION('',(#51,#31,#30),#5);\n\
+         #50=ORIENTED_FACE('',*,#30,.T.);\n#51=ORIENTED_FACE('',*,#31,.F.);\n\
+         #52=ORIENTED_EDGE('',*,*,#32,.T.);\n#53=ORIENTED_EDGE('',*,*,#32,.F.);\n"
+        .to_owned()
+        + &attribute(100, "a", 40, &text("x"))
+        + &attribute(110, "a", 44, &text("x"));
+    let read = whole(&file(MM, &entities));
+    let items: Vec<&[Item]> = read
+        .iter()
+        .map(|a| match &a.on {
+            On::Shape { items, .. } => &**items,
+            on => panic!("{on:?}"),
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            &[Item::Face(30), Item::Edge(32)][..],
+            &[Item::Face(31), Item::Face(30)]
+        ]
+    );
+}
