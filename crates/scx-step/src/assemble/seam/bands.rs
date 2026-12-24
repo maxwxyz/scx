@@ -687,7 +687,8 @@ mod tests {
             Net::new(9, 2, net.concat()).unwrap(),
             Some(Net::new(9, 2, weights.collect()).unwrap()),
         )
-        .unwrap();
+        .unwrap()
+        .with_periods();
         // A rim's height, its rise towards -x over the semi-axis 3, and where its vertex is.
         let level = |z: f64| (z, 0.0, 0.0);
         let touching = (1.0, 1.0, PI / 16.0);
@@ -727,14 +728,18 @@ mod tests {
                 assert_eq!(
                     read(&[level(0.0), level(2.0)]),
                     (true, vec![Note::RimTurned { face: 7 }]),
-                    "apart, forward {forward}"
+                    "apart, semi-axis {y}, forward {forward}"
                 );
                 for (what, rims) in [
                     ("touching", vec![level(0.0), touching]),
                     ("within the allowance", vec![level(0.0), level(half)]),
                     ("a third", vec![level(0.0), level(2.0), level(1.0)]),
                 ] {
-                    assert_eq!(read(&rims), (false, vec![]), "{what}, forward {forward}");
+                    assert_eq!(
+                        read(&rims),
+                        (false, vec![]),
+                        "{what}, semi-axis {y}, forward {forward}"
+                    );
                 }
             }
         }

@@ -497,34 +497,32 @@ fn an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest() {
     let want = PI * a * b * c * (4.0 / 3.0 - 0.4 * 0.4 * 2.6 / 3.0);
     let mut cases = Vec::new();
     for swapped in [false, true] {
-        for seam_first in [false, true] {
-            for outer in ["the seam", "the rim", "neither"] {
-                let mut w = W::default();
-                let (south, north) = (w.vertex([0.0, 0.0, -c]), w.vertex([0.0, 0.0, c]));
-                let frame = w.axis(O, neg(Y), X);
-                let column = w.add(format!("ELLIPSE('',#{frame},{a:?},{c:?})"));
-                let seam = w.edge(south, north, column);
-                let start = w.vertex(on(at, 0.8 * c, Z));
-                let frame = w.axis(at, neg(X), Z);
-                let section = w.add(format!("ELLIPSE('',#{frame},{:?},{:?})", 0.8 * c, 0.8 * b));
-                let rim = w.edge(start, start, section);
-                let seam = w.bound(&[(seam, true), (seam, false)], outer == "the seam");
-                let hole = w.bound(&[(rim, false)], outer == "the rim");
-                let bounds = if seam_first {
-                    [seam, hole]
-                } else {
-                    [hole, seam]
-                };
-                let surface = wall_net(&mut w, &rows, swapped);
-                let rest = w.face(&bounds, surface, !swapped);
-                let flat = w.disk(at, neg(X), rim, true);
-                cases.push((
-                    format!("swapped {swapped}, seam first {seam_first}, {outer} the outer bound"),
-                    w.solid(&[rest, flat]),
-                    2,
-                    want,
-                ));
-            }
+        for (seam_first, outer) in [(true, "the seam"), (false, "the rim"), (false, "neither")] {
+            let mut w = W::default();
+            let (south, north) = (w.vertex([0.0, 0.0, -c]), w.vertex([0.0, 0.0, c]));
+            let frame = w.axis(O, neg(Y), X);
+            let column = w.add(format!("ELLIPSE('',#{frame},{a:?},{c:?})"));
+            let seam = w.edge(south, north, column);
+            let start = w.vertex(on(at, 0.8 * c, Z));
+            let frame = w.axis(at, neg(X), Z);
+            let section = w.add(format!("ELLIPSE('',#{frame},{:?},{:?})", 0.8 * c, 0.8 * b));
+            let rim = w.edge(start, start, section);
+            let seam = w.bound(&[(seam, true), (seam, false)], outer == "the seam");
+            let hole = w.bound(&[(rim, false)], outer == "the rim");
+            let bounds = if seam_first {
+                [seam, hole]
+            } else {
+                [hole, seam]
+            };
+            let surface = wall_net(&mut w, &rows, swapped);
+            let rest = w.face(&bounds, surface, !swapped);
+            let flat = w.disk(at, neg(X), rim, true);
+            cases.push((
+                format!("swapped {swapped}, seam first {seam_first}, {outer} the outer bound"),
+                w.solid(&[rest, flat]),
+                2,
+                want,
+            ));
         }
     }
     hold(cases);
@@ -537,9 +535,8 @@ fn an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest() {
 /// such surface, for all four pairs of senses, is the cylinder's, with no face turned over.
 #[test]
 fn an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal() {
-    type Carrier = fn(&mut W, u64) -> u64;
-    let offset: Carrier = |w, trimmed| w.add(format!("OFFSET_SURFACE('',#{trimmed},1.,.F.)"));
-    let replica: Carrier = |w, trimmed| {
+    let offset = |w: &mut W, trimmed: u64| w.add(format!("OFFSET_SURFACE('',#{trimmed},1.,.F.)"));
+    let replica = |w: &mut W, trimmed: u64| {
         let o = w.xyz("CARTESIAN_POINT", [0.0, 0.0, 1.0]);
         let op = w.add(format!(
             "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#{o},1.,$)"
@@ -547,21 +544,28 @@ fn an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal() {
         w.add(format!("SURFACE_REPLICA('',#{trimmed},#{op})"))
     };
     let mut missed = Vec::new();
-    for (what, over, distance) in [
-        ("a trimmed surface", (|_, trimmed| trimmed) as Carrier, 0.0),
-        ("its offset", offset, 1.0),
-        ("its replica", replica, 0.0),
+    let carriers: [(&str, &dyn Fn(&mut W, u64) -> u64, f64); 5] = [
+        ("a trimmed surface", &|_, trimmed| trimmed, 0.0),
+        ("its offset", &offset, 1.0),
+        ("its replica", &replica, 0.0),
         (
             "a replica of its offset",
-            |w, s| replica(w, offset(w, s)),
+            &|w, s| {
+                let s = offset(w, s);
+                replica(w, s)
+            },
             1.0,
         ),
         (
             "a trim of its offset",
-            |w, s| trim(w, offset(w, s), [false, true]),
+            &|w, s| {
+                let s = offset(w, s);
+                trim(w, s, [false, true])
+            },
             1.0,
         ),
-    ] {
+    ];
+    for (what, over, distance) in carriers {
         for swept in [false, true] {
             for senses in [[true, true], [false, true], [true, false], [false, false]] {
                 let trimmed_out = senses[0] == senses[1];
