@@ -532,3 +532,279 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
     assert_eq!(kept, [102, 268, 360, 21]);
     assert!(words.is_empty(), "{words:?}");
 }
+
+/// What records share is gone through for each of them only as long as the work stays within 16
+/// times the losses the file may have. A record past that has one [`Loss::More`], so nothing is
+/// left out in silence.
+#[test]
+fn lists_that_many_records_share_are_not_gone_through_for_each() {
+    const MANY: usize = 1000;
+    let ids = |first: usize| (first..first + MANY).map(|i| format!("#{i}"));
+    let list = |of: &str| vec![of; MANY].join(",");
+    let lines = |entity: &dyn Fn(usize) -> String| -> String { (0..MANY).map(entity).collect() };
+    let tolerances = lines(&|i| {
+        format!(
+            "#{}=PERPENDICULARITY_TOLERANCE('','',#40,#20,(#42));\n",
+            1000 + i
+        )
+    });
+    let sizes = lines(&|i| {
+        let (size, value) = (1000 + i, 3000 + i);
+        format!(
+            "#{size}=DIMENSIONAL_SIZE(#20,'diameter');\n\
+#{value}=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#{size},#60);\n"
+        )
+    });
+    let zoned = format!("(#43,{}),#44", ids(1000).collect::<Vec<_>>().join(","));
+    let material = "SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)";
+    let cases = [
+        (
+            "(#43),#44",
+            zoned,
+            lines(&|i| format!("#{}=NON_UNIFORM_ZONE_DEFINITION(#45,());\n", 2000 + i))
+                + &tolerances,
+        ),
+        (
+            "",
+            String::new(),
+            lines(&|i| {
+                format!(
+                    "#{}=SHAPE_ASPECT_RELATIONSHIP('affected plane association',$,#20,#22);\n",
+                    2000 + i
+                )
+            }) + &tolerances,
+        ),
+        (material, list(material), tolerances.clone()),
+        ("(#41)", format!("({})", list("#41")), tolerances),
+        (
+            "",
+            String::new(),
+            format!(
+                "#60=SHAPE_DIMENSION_REPRESENTATION('',(#51,{}),$);
+#61=DESCRIPTIVE_REPRESENTATION_ITEM('','x');\n{sizes}",
+                list("#61")
+            ),
+        ),
+        (
+            "",
+            String::new(),
+            format!(
+                "#60=SHAPE_DIMENSION_REPRESENTATION('',(#51,#62),$);
+#61=DESCRIPTIVE_REPRESENTATION_ITEM('','x');
+#62=COMPOUND_REPRESENTATION_ITEM('',({}));\n{sizes}",
+                list("#61")
+            ),
+        ),
+    ];
+    for (old, new, more) in cases {
+        let got = changed(old, &new, &more);
+        assert_eq!(got.skipped, vec![], "{old}");
+        let entities = |text: &str| text.lines().filter(|l| l.starts_with('#')).count();
+        let most = 16 * (entities(TEXT) + entities(&more) + 1024);
+        let cut: Vec<u64> = got
+            .partial
+            .iter()
+            .filter(|p| p.lost == Loss::More)
+            .map(|p| p.entity)
+            .collect();
+        let whole = (1000..2000).filter(|id| !cut.contains(id)).count();
+        assert!(
+            whole > 0 && whole * MANY <= most,
+            "{old}: {whole} of {most}"
+        );
+    }
+}
+
+/// Many tolerances on one zone and one datum system, as a drawing has them, each have their
+/// entries: here a projection from a feature the file does not have, which no record holds.
+#[test]
+fn many_records_on_what_a_drawing_shares_have_each_loss() {
+    let ids: Vec<u64> = (1000..3000).collect();
+    let refs: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+    let more: String = ids
+        .iter()
+        .map(|id| format!("#{id}=PERPENDICULARITY_TOLERANCE('','',#40,#20,(#42));\n"))
+        .collect();
+    let got = changed(
+        "(#43),#44",
+        &format!("(#43,{}),#44", refs.join(",")),
+        &format!("{more}#60=PROJECTED_ZONE_DEFINITION(#45,(),#99,#6);"),
+    );
+    let want: Vec<Partial> = std::iter::once(43)
+        .chain(ids)
+        .map(|id| {
+            lost(
+                id,
+                Loss::ProjectedZone {
+                    definition: 60,
+                    length_mm: Some(25.0),
+                },
+            )
+        })
+        .collect();
+    assert_eq!(got.partial, want);
+}
+
+/// A projected zone with an offset is one projected zone, with its length, and one entry for the
+/// offset, whether the definition is a complex instance (each record with its own attributes) or
+/// a simple one. The feature it projects from is missing, so no record holds it.
+#[test]
+fn a_projected_zone_with_an_offset_is_one_projected_zone() {
+    let want = [
+        lost(
+            43,
+            Loss::ProjectedZone {
+                definition: 60,
+                length_mm: Some(25.0),
+            },
+        ),
+        lost(
+            43,
+            Loss::Entity("PROJECTED_ZONE_DEFINITION_WITH_OFFSET".into()),
+        ),
+    ];
+    for more in [
+        "#60=(PROJECTED_ZONE_DEFINITION(#99,#6)PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#7)\
+TOLERANCE_ZONE_DEFINITION(#45,()));",
+        "#60=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#99,#6,#7);",
+    ] {
+        let got = changed("", "", more);
+        assert_eq!(got.skipped, vec![], "{more}");
+        assert_eq!(got.partial, want, "{more}");
+    }
+}
+
+/// A second datum of the same letters counts among the losses a file may have: past them it is
+/// one [`Loss::More`] for each datum, as for any other record.
+#[test]
+fn datums_of_the_same_letters_are_within_the_bound_of_the_file() {
+    let words: Vec<String> = (0..114)
+        .map(|k| format!("SIMPLE_DATUM_REFERENCE_MODIFIER(.W{k}.)"))
+        .collect();
+    let mut more: Vec<String> = (100..400)
+        .map(|k| format!("#{k}=PERPENDICULARITY_TOLERANCE('','',#40,#20,(#42));"))
+        .collect();
+    more.extend((400..500).map(|k| format!("#{k}=DATUM('',$,#1,.F.,'A');")));
+    let got = changed(
+        "SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)",
+        &words.join(","),
+        &more.join("\n"),
+    );
+    let entities = TEXT.lines().filter(|l| l.starts_with('#')).count() + more.len();
+    let named = got.partial.iter().filter(|p| p.lost != Loss::More).count();
+    assert!(named <= entities + 1024, "{named} of {entities}");
+    let datums: Vec<_> = got.partial.iter().filter(|p| p.entity >= 400).collect();
+    assert_eq!(datums.len(), 100);
+    assert_eq!(datums[99].lost, Loss::More);
+}
+
+/// What `#60`, a tolerance without a kind added to [`TEXT`], is skipped with: its kind and its
+/// losses.
+fn bare(entity: &str) -> (Skip, Vec<Loss>) {
+    let got = changed("", "", &format!("#60={entity};"));
+    assert_eq!(got.partial, vec![], "{entity}");
+    let [skipped] = &got.skipped[..] else {
+        panic!("{entity}: {:?}", got.skipped);
+    };
+    assert_eq!(skipped.entity, 60, "{entity}");
+    (skipped.why.clone(), skipped.lost.clone())
+}
+
+/// A modifier whose word is longer than a record keeps.
+fn long() -> String {
+    "W".repeat(300)
+}
+
+/// The modifiers of a simple instance come after the four attributes it inherits, those of a
+/// complex one first in their record.
+#[test]
+fn the_modifiers_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
+    let past = vec![Loss::Modifier("W".repeat(200))];
+    let kind = "GEOMETRIC_TOLERANCE_WITH_MODIFIERS";
+    let long = long();
+    assert_eq!(
+        bare(&format!("{kind}('bare','',#40,#20,(.{long}.))")),
+        (Skip::Kind(kind.into()), past.clone())
+    );
+    assert_eq!(
+        bare(&format!(
+            "(GEOMETRIC_TOLERANCE('bare','',#40,#20){kind}((.{long}.)))"
+        )),
+        (Skip::Kind("GEOMETRIC_TOLERANCE".into()), past)
+    );
+}
+
+/// The unit basis, the disposition and the maximum tolerance of a simple instance come after
+/// what it inherits: the four attributes of a tolerance, and those of its unit or modifiers.
+#[test]
+fn the_sizes_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
+    let long = long();
+    let unit = |area: Option<&str>, second_mm| Loss::UnitBasis {
+        size_mm: Some(25.0),
+        area: area.map(str::to_owned),
+        second_mm,
+    };
+    let cases = [
+        (
+            "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT",
+            "#6",
+            vec![unit(None, None)],
+        ),
+        (
+            "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT",
+            "#6,.CIRCULAR.,$",
+            vec![unit(Some("CIRCULAR"), None)],
+        ),
+        (
+            "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT",
+            "#6,.RECTANGULAR.,#7",
+            vec![unit(Some("RECTANGULAR"), Some(12.0))],
+        ),
+        (
+            "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE",
+            "#6",
+            vec![Loss::Disposition {
+                displacement_mm: Some(25.0),
+            }],
+        ),
+        (
+            "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE",
+            &format!("(.MAXIMUM_MATERIAL_REQUIREMENT.,.{long}.),#6"),
+            vec![
+                Loss::Modifier("W".repeat(200)),
+                Loss::MaximumTolerance {
+                    value_mm: Some(25.0),
+                },
+            ],
+        ),
+    ];
+    for (kind, own, want) in cases {
+        assert_eq!(
+            bare(&format!("{kind}('bare','',#40,#20,{own})")),
+            (Skip::Kind(kind.into()), want),
+            "{kind} {own}"
+        );
+    }
+}
+
+/// The datum systems of a simple instance come after the four attributes it inherits, so the
+/// modifiers of their references are said with it.
+#[test]
+fn the_datum_systems_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
+    let kind = "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE";
+    let system = "#61=DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,#32,\
+(#63));
+#63=DATUM_REFERENCE_MODIFIER_WITH_VALUE(.DISTANCE.,$);
+#62=DATUM_SYSTEM('A',$,#1,.F.,(#61))";
+    let moved = Loss::DatumModifier {
+        letters: "A".into(),
+        word: "DISTANCE".into(),
+        value_mm: None,
+    };
+    for entity in [
+        format!("{kind}('bare','',#40,#20,(#62));\n{system}"),
+        format!("(GEOMETRIC_TOLERANCE('bare','',#40,#20){kind}((#62)));\n{system}"),
+    ] {
+        assert_eq!(bare(&entity).1, vec![moved.clone()], "{entity}");
+    }
+}

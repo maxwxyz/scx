@@ -25,7 +25,8 @@ pub(super) const ENTITIES: [&str; 8] = [
     "ANGULAR_LOCATION",
 ];
 
-/// The most notes of one dimension, and qualifiers of one value, that are looked at: more than
+/// The most notes of one dimension, and qualifiers of one value, that are looked at for its
+/// record: more than
 /// Tables 6 to 8 have. Dimensions share both, so without a bound a file could ask for the product
 /// of two of its counts.
 pub(super) const MAX_NOTES: usize = 64;
@@ -266,8 +267,7 @@ impl Reader<'_> {
     }
 
     /// What qualifies the measure `id` (RP 4.1 §5.2.2, §5.4): the qualifiers of its own record,
-    /// or those a `MEASURE_QUALIFICATION` gives a measure that is no representation item, up to
-    /// [`MAX_NOTES`] and one more.
+    /// or those a `MEASURE_QUALIFICATION` gives a measure that is no representation item.
     pub(super) fn qualifiers(&self, id: u64) -> impl Iterator<Item = &Instance> {
         let own = self
             .ex
@@ -280,12 +280,12 @@ impl Reader<'_> {
             .filter_map(Param::as_ref_id)
             .chain(given.copied())
             .filter_map(|q| self.ex.get(q))
-            .take(MAX_NOTES + 1)
     }
 
     /// The first bound among the qualifiers of the nominal value `id`.
     pub(super) fn bound(&self, id: u64) -> Option<Bound> {
         self.qualifiers(id)
+            .take(MAX_NOTES)
             .filter(|q| q.name() == "TYPE_QUALIFIER")
             .find_map(|q| Bound::of(q.params().first()?.as_str()?))
     }
@@ -296,6 +296,7 @@ impl Reader<'_> {
     pub(super) fn format(&self, id: u64) -> Option<Format> {
         let mut format = self
             .qualifiers(id)
+            .take(MAX_NOTES)
             .filter(|q| q.name() == "VALUE_FORMAT_TYPE_QUALIFIER")
             .find_map(|q| Format::of(q.params().first()?.as_str()?))?;
         let (value, unit) = self.measured(id)?;
@@ -313,34 +314,38 @@ impl Reader<'_> {
     }
 
     /// The notes among a dimension's value items, those a `COMPOUND_REPRESENTATION_ITEM` groups
-    /// in its place (RP 4.1 §5.3), up to [`MAX_NOTES`] and one more.
-    pub(super) fn notes(&self, items: &[Param]) -> Vec<&str> {
-        let mut notes = Vec::new();
-        for x in items.iter().filter_map(|i| self.ex.get(i.as_ref_id()?)) {
-            let room = (MAX_NOTES + 1).saturating_sub(notes.len());
-            if x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM" {
-                notes.extend(core::iter::once(note(x)).take(room));
-            } else if x.name() == "COMPOUND_REPRESENTATION_ITEM" {
-                let grouped = grouped(x)
-                    .iter()
-                    .take(room)
-                    .filter_map(|m| self.ex.get(m.as_ref_id()?))
-                    .filter(|x| x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM");
-                notes.extend(grouped.map(note));
-            }
-        }
-        notes
+    /// in its place (RP 4.1 §5.3).
+    pub(super) fn notes<'s>(&'s self, items: &'s [Param]) -> impl Iterator<Item = &'s str> {
+        let entity = |i: &Param| self.ex.get(i.as_ref_id()?);
+        items
+            .iter()
+            .filter_map(entity)
+            .flat_map(move |x| {
+                let grouped = if x.name() == "COMPOUND_REPRESENTATION_ITEM" {
+                    grouped(x)
+                } else {
+                    &[]
+                };
+                core::iter::once(x).chain(grouped.iter().filter_map(entity))
+            })
+            .filter(|x| x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM")
+            .map(note)
     }
 
-    /// The qualifier the record holds of a dimension's value items: the last of Table 7.
+    /// The qualifier the record holds of a dimension's value items: the last of Table 7 among
+    /// the first [`MAX_NOTES`] notes.
     pub(super) fn qualifier(&self, items: &[Param]) -> Option<Qualifier> {
-        self.notes(items).into_iter().rev().find_map(Qualifier::of)
+        self.notes(items)
+            .take(MAX_NOTES)
+            .filter_map(Qualifier::of)
+            .last()
     }
 
-    /// The modifiers of a dimension's value items: the notes that are not of Table 7, each once.
+    /// The modifiers of a dimension's value items: those of the first [`MAX_NOTES`]
+    /// notes that are not of Table 7, each once.
     pub(super) fn modifiers(&self, items: &[Param]) -> Vec<DimensionModifier> {
         let mut modifiers = Vec::new();
-        for words in self.notes(items).into_iter().take(MAX_NOTES) {
+        for words in self.notes(items).take(MAX_NOTES) {
             let modifier = DimensionModifier::of(&clip(words));
             if !words.trim().is_empty()
                 && Qualifier::of(words).is_none()

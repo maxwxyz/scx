@@ -218,7 +218,7 @@ pub fn read(ex: &Exchange) -> Read {
     let mut parts: BTreeMap<u64, Pmi<FileItem>> = BTreeMap::new();
     let mut skipped = Vec::new();
     let mut done = Done {
-        room: ex.instances().count().saturating_add(ROOM),
+        room: losses::Room::new(ex.instances().count()),
         ..Done::default()
     };
     let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
@@ -281,7 +281,7 @@ pub fn read(ex: &Exchange) -> Read {
         lost: Vec::new(),
     }));
     skipped.extend(losses::notes_and_callouts(ex));
-    done.partial.extend(r.duplicate_letters());
+    done.partial.extend(r.duplicate_letters(&mut done.room));
     if !parts.is_empty() {
         let standards = r.standards();
         for (&shape, pmi) in &mut parts {
@@ -1113,11 +1113,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The datum systems of the tolerance `e`: a simple instance of a kind with datums carries
-    /// them after the inherited four, a complex one in its datum reference record.
+    /// The datum systems of the tolerance `e`: a simple instance of a kind with datums, or of
+    /// the datum reference entity itself, carries them after the inherited four, a complex one
+    /// in its datum reference record.
     fn systems(e: &Instance) -> Option<&Param> {
         match e.record("GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE") {
-            Some(p) => p.first(),
+            Some(p) => p.get(if e.is_complex() { 0 } else { 4 }),
             None if !e.is_complex() => e.params().get(4).filter(|p| p.as_list().is_some()),
             None => None,
         }
@@ -1222,17 +1223,13 @@ impl<'a> Reader<'a> {
 struct Done {
     /// The losses of the records read.
     partial: Vec<Partial>,
-    /// How many losses more are listed.
-    room: usize,
+    /// How many losses more are listed, and looked for.
+    room: losses::Room,
     /// The frames read or skipped.
     frames: BTreeSet<u64>,
     /// The relationships read or skipped.
     relationships: BTreeSet<u64>,
 }
-
-/// How many losses a read lists beside one for each entity of the file. Records share zones and
-/// datum systems, so what a few entities say could otherwise be listed for each of many.
-const ROOM: usize = 1024;
 
 /// The most frames below one another that are read: a chain longer than any drawing's.
 const MAX_COMPOSITE_DEPTH: usize = 16;

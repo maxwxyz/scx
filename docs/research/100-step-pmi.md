@@ -443,7 +443,10 @@ and leaves out is named. The code is `pmi/losses.rs`.
   that has no reading here (`RUNOUT_ZONE_DEFINITION`).
 - **`Skipped::lost`.** The same of an entity that was skipped. In stc_07 the four tolerances with
   its 8 projected zones are all skipped (a centre of several faces): the zones would be lost
-  with them. `Read::losses` gives both lists, so a count of it is the file's count.
+  with them. `Read::losses` gives both lists. An entry is a loss of a record and not an entity of
+  the file: a projected zone of two tolerances is two entries, and past a bound (below)
+  `Loss::More` stands for what is not listed. A count of entries is a count of the file's entities
+  only where neither happens, as in the NIST files, whose zones have one tolerance each.
 - **More skips.** `Skip::Kind` names a dimension or tolerance the reader has no record for:
   `ANGULAR_SIZE`, `DIMENSIONAL_SIZE_WITH_PATH`, `DIMENSIONAL_LOCATION_WITH_PATH`, a
   `GEOMETRIC_TOLERANCE` of no kind (a frame below another too, `Broken` before).
@@ -451,8 +454,10 @@ and leaves out is named. The code is `pmi/losses.rs`.
   `Skip::Callouts(n)` its drawn callouts, one entry each with the first one's id.
 - **Zone names (RP 4.1 Table 13).** `within a circle` and `within a cylinder` are Ø, `within a
   sphere` SØ, the names between lines or surfaces a width. Any other name was a width before, which
-  is wrong for a cone: it is `Zone::Unknown` and one `Loss::ZoneForm`. A form named `unknown`, or
-  with no name, is `Zone::Unknown` with no entry, as the file says no more. The writer writes
+  is wrong for a cone: it is `Zone::Unknown` and one `Loss::ZoneForm`. The names of zones that
+  are not of one width give a `Loss::NonUniformZone` instead: `non uniform` is `Zone::Unknown`,
+  the two between non-equidistant lines or surfaces are a width. A form named `unknown`, or with
+  no name, is `Zone::Unknown` with no entry, as the file says no more. The writer writes
   `Zone::Unknown` as `unknown`.
 - **Datums by entity.** `Datum::entity` is the file's `DATUM`; `DatumRef::entity`,
   `Dimension::datum_entity` and `Target::datum_entity` name it. Two datums of a part with the
@@ -462,7 +467,9 @@ and leaves out is named. The code is `pmi/losses.rs`.
   left out of it, and both lists.
 - **Bounds.** Records share zones and datum systems, so the lists could grow with the product of
   two counts of a file. A record lists 64 losses, a text 200 characters, a file as many losses as
-  it has entities and 1024 more; what is past that is one `Loss::More` for each record.
+  it has entities and 1024 more; what is past that is one `Loss::More` for each record. The work
+  is bounded too: a read looks at 16 times as many members of the lists that records share, so
+  4000 tolerances on one zone of 4000 definitions are not 16 million looks.
 
 What the 17 AP242 files of NIST have, all named now
 (`the_nist_files_say_what_the_records_do_not_hold` checks each file):

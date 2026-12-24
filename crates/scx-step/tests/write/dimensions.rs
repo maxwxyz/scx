@@ -667,11 +667,15 @@ fn what_a_dimension_says_past_its_fields_is_an_entry() {
     );
     let (d, lost) = said("('',(#51),$)", "('',(#51,#61),$)", &compound);
     assert_eq!(d.modifiers.len(), 64);
-    assert_eq!(lost, [Loss::More]);
+    let mut past: Vec<Loss> = (164..228)
+        .map(|k| Loss::DimensionNote(format!("w{k}")))
+        .collect();
+    past.push(Loss::More);
+    assert_eq!(lost, past);
     let ids = vec!["#60"; 300].join(",");
     let (d, lost) = said("ITEM((#60))", &format!("ITEM(({ids}))"), "");
     assert_eq!(d.formats.value, Some(inches(2, 2)));
-    assert_eq!(lost, [Loss::More]);
+    assert_eq!(lost, []);
 }
 
 /// A standard RP 4.1 §4 does not name reads as its text; the writer has no agreed text for it, so
