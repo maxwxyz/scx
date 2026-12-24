@@ -1,6 +1,6 @@
 scx-p21: a unit with an SI prefix STEP does not define has no stated size
 
-Status: not final, the long tests are still running.
+Status: final, head `6eaf5dc7219ed3b93912c7ee8f01cfd844b9931c`.
 
 Part of https://github.com/tangency-labs/scx/issues/292. Fixes finding 5050522541 on https://github.com/tangency-labs/scx/pull/447 and the scx half of `step-si-prefix-unknown-enum-is-one` in `docs/12-solidcore-bugs.md` (PF5701).
 
@@ -47,6 +47,15 @@ Finding 5050522541, in a local merge with #447 (`8315835c`), not pushed: a volum
 
 At `e159ab98` (the head only adds a doc comment in `report.rs`):
 
+- All test programs of `scx-p21` and `scx-step`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 964 passed, 0 failed, 11 ignored (all marked so in the repository). No expected value was changed.
 - `cargo test -p scx-difftest --test diff t_p21`: 9 passed.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 
-Not finished when this text was written: all tests of `scx-p21` and `scx-step`, `cargo xtask lint`, Clippy over the workspace. Not run: the tests of the other crates.
+At the head `6eaf5dc7`:
+
+- `cargo xtask lint`: passed (without a pin checkout, so the header records were not compared).
+- `unknown_prefix`, `unreadable_units` and `synthetic` of `scx-step` again: 26 passed, 0 failed, 1 ignored.
+
+The resolution of the conflict with #460 was tried in a local merge: the 16 unit tests of `units.rs` pass there.
+
+Not run: the tests of the other crates.
