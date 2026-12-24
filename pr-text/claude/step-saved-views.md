@@ -33,7 +33,7 @@ At `896b02924c431757dd6ef3eae73de27d6f506a38`:
 
 - `cargo test -p scx-step --test callouts --test views` with the NIST PMI corpus: pass.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
-- Whole tests of `scx-step`: NOT RUN YET.
+- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 884 passed, 0 failed, 11 ignored.
 
 The half box: a 10 x 20 x 30 box written by scx, with a section at x = 4, is cut in two; the half the view keeps has volume 3600 with the normal along x, and 2400 with it turned round.
 
