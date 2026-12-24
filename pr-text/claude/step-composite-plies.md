@@ -31,17 +31,18 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 - The practice names no property for a ply's thickness. The reader takes the length whose item, representation or property is named `thickness`, else the only one.
 - Limited length or area indicators, courses, sectors and tessellated ply shapes are not read.
 - `docs/api` is not regenerated: it is already behind on `main`, and doing so rewrites 47 files.
-
 - A stock material's density comes from the existing `material::read`, which still reads an unknown SI prefix as none.
 
 ## Checks
 
 Run at e55f762452ed41a78994d0671a5bd0e88b16704f:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
-- `cargo test -p scx-p21`: STILL RUNNING.
-- `cargo xtask lint`: STILL RUNNING.
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 873 passed, 0 failed, 11 ignored. The crate has no doctests.
+- `cargo test -p scx-p21`: 120 passed, 0 failed.
+- `cargo xtask lint`: passed.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
 `tests/composite/review.rs` holds what a review of the whole diff found: units of no size, subtypes, shared records that cost a square of the file, and limits that left something out unsaid. Of its 14 tests, 11 failed before the fixes; the other three guard two DATA sections in either order, deeply nested laminates, and a table past its limit.
+
+final: e55f762452ed41a78994d0671a5bd0e88b16704f

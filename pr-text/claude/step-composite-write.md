@@ -11,7 +11,7 @@ Part of #435 (second of two). Base: `claude/step-composite-plies`, which has to 
 
 ## Decisions
 
-- **Whether SolidCraft will hold this data is still open** in tangency-labs/solidcraft#36640. The input type `write::composite::Composite` names no choice of any application.
+- The kernel side stands on its own. Whether and how SolidCraft shows the data is decided later (tangency-labs/solidcraft#36640).
 - Most of these entities are in edition 3's schema as well. Edition 3 is refused all the same, because the practice is written for edition 4 and #435 asks for it.
 - A layered part that would not read back as given is refused with a typed cause: two zones of one name, a ply twice in one chain, a piece in two plies, a ply in no table.
 - The practice leaves open how a shared ply counts. Here each ply, core and material counts once however many tables use it, a core is not a ply, and a nested laminate's plies count for its own part.
@@ -26,6 +26,8 @@ Part of #435 (second of two). Base: `claude/step-composite-plies`, which has to 
 - A read `Composites` is not converted to the writer's input; the caller builds the sheets and names them.
 
 ## Checks
+
+NOT READY: this branch does not have the review fixes of `claude/step-composite-plies` (e55f7624) yet. It follows after that PR and #439.
 
 Run at 8e38dc9f:
 
