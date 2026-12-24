@@ -133,6 +133,10 @@ pub struct WriteOptions {
     pub face_names: Vec<FaceName>,
     /// The meshes the parts are written with as tessellated geometry; none by default. One of a
     /// part the root does not reach is left out with the part.
+    ///
+    /// The parser of `scx-p21` refuses a text of fewer than four bytes for each parameter, and a
+    /// mesh of short coordinates (`10.`) is less than that. A file that holds little else is
+    /// written, but this crate does not read it back.
     pub meshes: Vec<Mesh>,
 }
 
