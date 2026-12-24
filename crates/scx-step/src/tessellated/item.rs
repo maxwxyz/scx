@@ -145,15 +145,15 @@ fn faces_of(e: &Instance) -> &[Param] {
 
 /// The file's representations of shapes in id order, each with its context and the tessellated
 /// items it lists.
-fn representations(
-    ex: &Exchange,
-) -> impl Iterator<Item = (u64, Option<u64>, Vec<(u64, &Instance)>)> {
-    ex.instances().filter_map(|(id, e)| {
+fn representations(ex: &Exchange) -> Vec<(u64, Option<u64>, Vec<(u64, &Instance)>)> {
+    let all = ex.in_id_order();
+    let read = |(id, e)| {
         let (listed, context) = shape_representation(e)?;
         let ids = listed.iter().filter_map(Param::as_ref_id);
         let items = ids.filter_map(|item| Some((item, ex.get(item).filter(|e| is_item(e))?)));
         Some((id, context, items.collect()))
-    })
+    };
+    all.iter().filter_map(read).collect()
 }
 
 /// Every tessellated item the file's representations of shapes list: item -> the first

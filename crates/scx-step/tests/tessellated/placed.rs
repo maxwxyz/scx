@@ -1,8 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! Where the product tree puts the meshes, and how they look.
 
+use scx_brep::Document;
 use scx_num::vector3d::Point3;
-use scx_step::ImportWarning;
+use scx_step::tessellated::tessellated;
+use scx_step::{ImportWarning, ReadOptions};
 
 use crate::fixture::*;
 
@@ -277,4 +279,24 @@ fn a_mesh_listed_twice_takes_one_of_the_places_there_are() {
     let said = &got.read.report.warnings;
     let left = |w: &ImportWarning| matches!(w, ImportWarning::MeshesLeftOut { .. });
     assert!(!said.iter().any(left), "{said:?}");
+}
+
+#[test]
+fn a_mesh_is_read_in_the_first_representation_by_id_whatever_section_it_is_in() {
+    // #90 comes first in the file and names no units; #80, in a second section, is in inches.
+    let data = context(INCH)
+        + "#90=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#91);\
+           #91=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));"
+        + &box_of_faces(|_| [0.; 3])
+        + "ENDSEC;DATA;#80=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#2);";
+    let got = only(&data);
+    assert_eq!(got.representation, 80);
+    near(volume(&got.mesh.unwrap()), 6.0 * 25.4_f64.powi(3), 1e-6);
+    let welded = tessellated(
+        &exchange(&data),
+        &ReadOptions::default(),
+        &Document::default(),
+    );
+    assert_eq!((welded.len(), welded[0].representation), (1, 80));
+    assert!(welded[0].mesh.is_ok());
 }
