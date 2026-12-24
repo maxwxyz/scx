@@ -161,6 +161,13 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
+    /// The file lists tessellated faces beside so many solids and shells that not all were
+    /// looked through ([`MAX_LOOK_UPS`](crate::tessellated::MAX_LOOK_UPS)). Nothing is left out
+    /// for it, but a face can be a mesh of its own beside the solid that has it.
+    FacesNotCompared {
+        /// The limit met.
+        limit: usize,
+    },
 }
 
 /// Why a mapped item places nothing ([`ImportWarning::MappedItemLeftOut`]).
@@ -249,6 +256,11 @@ impl core::fmt::Display for ImportWarning {
             Self::MeshesLeftOut { limit } => {
                 write!(f, "more than {limit} meshes: the rest are left out")
             }
+            Self::FacesNotCompared { limit } => write!(
+                f,
+                "more than {limit} look-ups for the solids tessellated faces belong to: some may \
+                 be listed twice"
+            ),
         }
     }
 }

@@ -32,6 +32,7 @@ use scx_p21::{Exchange, Instance, Param};
 use crate::ReadOptions;
 
 mod facets;
+mod held;
 mod item;
 mod placed;
 mod soup;
@@ -41,6 +42,9 @@ pub use item::{ImportedMesh, ListedMesh, MeshKind, read};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
 pub use soup::{GivenNormals, TessellatedFace, TessellatedMesh};
 
+/// Most times the solids and shells listed beside a face are looked through for one that has
+/// it, over the whole file. A file that lists a face beside its one solid takes one each time.
+pub const MAX_LOOK_UPS: usize = 2_000_000;
 /// Most points the coordinates lists of one file have, all that are read together (the pin's
 /// bound).
 pub const MAX_VERTICES: usize = 1_000_000;

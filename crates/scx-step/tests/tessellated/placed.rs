@@ -352,3 +352,59 @@ fn a_representation_that_is_invisible_hides_its_meshes_however_it_is_written() {
         );
     }
 }
+
+#[test]
+fn a_face_beside_a_solid_that_does_not_have_it_is_a_mesh_after_many_look_ups() {
+    // Two faces of 1,500 solids: #1000 beside the last of them in 1,500 representations, and
+    // then #1001 beside the solid #11 alone, which has another face.
+    let mut data = context(MM) + &triangles(3);
+    for id in 2_000..3_500 {
+        data += &format!("#{id}=TESSELLATED_SOLID('',(#1000,#1001),$);");
+    }
+    for id in 4_000..5_500 {
+        data += &format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',(#1000,#3499),#2);");
+    }
+    data += &format!(
+        "#6000=TESSELLATED_SHAPE_REPRESENTATION('',({}),#2);\
+         #6001=TESSELLATED_SHAPE_REPRESENTATION('',(#1001,#11),#2);\
+         #6002=TESSELLATED_SHAPE_REPRESENTATION('',(#1002,#11),#2);\
+         #11=TESSELLATED_SOLID('',(#1002),$);",
+        ids(2_000, 3_500)
+    );
+    let got = read(&data);
+    let first = got.meshes.iter().map(|m| (m.entity, m.representation));
+    let first: Vec<_> = first.take(3).collect();
+    assert_eq!(first, [(11, 6_001), (1_001, 6_001), (2_000, 6_000)]);
+}
+
+#[test]
+fn a_file_with_too_many_faces_to_look_through_leaves_none_out_and_says_so() {
+    // The faces #1000 on, all of them of each of the solids #3000 on, stand beside the solids
+    // #5000 on, which have another. Finding that no one has them takes 1,000,000 look-ups for
+    // each representation.
+    let shared = ids(1_000, 2_000);
+    let mut data = context(MM) + &triangles(1_001);
+    for id in 3_000..4_000 {
+        data += &format!("#{id}=TESSELLATED_SOLID('',({shared}),$);");
+    }
+    for id in 5_000..6_000 {
+        data += &format!("#{id}=TESSELLATED_SOLID('',(#2000),$);");
+    }
+    let (some, others) = (ids(3_000, 4_000), ids(5_000, 6_000));
+    data += &format!(
+        "#7000=TESSELLATED_SHAPE_REPRESENTATION('',({some}),#2);\
+         #7001=TESSELLATED_SHAPE_REPRESENTATION('',(#2000),#2);"
+    );
+    for (reps, short) in [(2, false), (3, true)] {
+        let mut data = data.clone();
+        for id in 8_000..8_000 + reps {
+            data += &format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',({shared},{others}),#2);");
+        }
+        let got = scx_step::read(&exchange(&data), &ReadOptions::default()).unwrap();
+        assert_eq!(got.meshes.len(), 3_001);
+        let limit = 2_000_000;
+        let said = &got.report.warnings;
+        let says = said.contains(&ImportWarning::FacesNotCompared { limit });
+        assert_eq!(says, short, "{reps}: {said:?}");
+    }
+}
