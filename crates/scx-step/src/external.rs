@@ -107,7 +107,7 @@ impl Location {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mark {
-    /// It names no file.
+    /// It names no file: it is blank, or a folder (`parts/`, `.`).
     Unnamed,
     /// It holds a control character, or a colon that is neither a drive's nor a scheme's.
     Odd,
@@ -152,11 +152,10 @@ impl ExternalFile {
         } else {
             format!("{folder}/{name}")
         };
-        let why = if name.trim().is_empty() {
-            Some(Mark::Unnamed)
-        } else {
-            [name, folder, text.as_str()].into_iter().find_map(mark)
-        };
+        let why = [name, folder, text.as_str()]
+            .into_iter()
+            .find_map(mark)
+            .or_else(|| is_folder(name).then_some(Mark::Unnamed));
         match why {
             Some(why) => Location::Marked { text, why },
             None => Location::Below(text),
@@ -206,6 +205,14 @@ pub fn named(tree: &ProductTree) -> Vec<Named<'_>> {
         }
     }
     out
+}
+
+/// Whether `name` ends in no file's name: it is blank, or its last step is nothing or a `.`.
+fn is_folder(name: &str) -> bool {
+    let name = unescaped(name);
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    last.trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .is_empty()
 }
 
 /// What makes `text` something other than a relative path without a step up.

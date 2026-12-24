@@ -231,6 +231,11 @@ fn every_way_out_of_the_folder_is_marked() {
     for (folder, name, why) in [
         ("", "", Mark::Unnamed),
         ("parts/", " ", Mark::Unnamed),
+        ("", ".", Mark::Unnamed),
+        ("", "parts/", Mark::Unnamed),
+        ("parts", "./", Mark::Unnamed),
+        ("", "parts\\. ", Mark::Unnamed),
+        ("", "parts%2f", Mark::Unnamed),
         ("", "..", Mark::Climbs),
         ("..", "x.stp", Mark::Climbs),
         ("a/../../", "x.stp", Mark::Climbs),
