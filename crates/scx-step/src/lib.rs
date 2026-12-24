@@ -37,6 +37,13 @@
 //!   in it: shared topology over made geometry, gaps, pcurves, orientation. The build feeds it
 //!   from the file's entities; `scx-cadir` feeds it from its neutral model (86 §9 Q7).
 //!
+//! - **Meshes** ([`tessellated`]) are read apart from the bodies: a file's tessellated solids,
+//!   shells, faces, surface, curve and point sets are [`Import::meshes`], each with the exact
+//!   geometry it stands for where the file ties them, and are placed by the product tree
+//!   ([`PlacedMesh`]). A mesh is never made a body.
+//! - **Alternative shapes** of a part ([`PartShape`]), such as a coarser `LOD_1`, are kept
+//!   apart from its main shape: [`ProductTree::placed`] has the main shape's bodies only.
+//!
 //! `scx-step` never heals. The raises the build makes to enclosed gaps are recorded
 //! ([`ImportReport::raised`]); gap closing is `scx-stitch`'s and is requested with
 //! [`ReadOptions::closing_gaps`] ([`build_closing_gaps`]): a body the file's topology leaves
@@ -69,6 +76,7 @@ pub mod presentation;
 mod products;
 mod read;
 mod report;
+mod shapes;
 mod skeleton;
 pub mod tessellated;
 pub mod units;
@@ -86,5 +94,7 @@ pub use read::{ClosedModels, Imported, ImportedBody, ProvedTo, ReadOptions, Soli
 pub use report::{
     AssumedUnits, GapKind, ImportReport, ImportWarning, MappedFault, Raise, SkipReason, Skipped,
 };
+pub use shapes::PartShape;
 pub use skeleton::{FacePlan, ShellPlan, ShellRole};
+pub use tessellated::{ImportedMesh, ListedMesh, PlacedMesh};
 pub use units::{MissingUnits, Resolved, Uncertainty};

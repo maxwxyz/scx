@@ -95,6 +95,12 @@ pub enum ImportWarning {
     /// The file lists no body that this crate reads or skips, and holds none outside every
     /// representation.
     NoBodies,
+    /// The file lists no body that this crate reads or skips, only tessellated geometry
+    /// ([`Import::meshes`](crate::Import::meshes)).
+    OnlyMeshes {
+        /// How many ([`Imported::meshes`](crate::Imported::meshes)).
+        meshes: usize,
+    },
     /// A context lists several different uncertainties; the largest was taken.
     SeveralUncertainties {
         /// The representation (entity id) whose context it is; `None` for the file's unlisted
@@ -149,6 +155,12 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
+    /// The tree placed [`MAX_PLACED_MESHES`](crate::tessellated::MAX_PLACED_MESHES) meshes;
+    /// the rest are left out. The bodies are placed all the same.
+    MeshesLeftOut {
+        /// The limit met.
+        limit: usize,
+    },
 }
 
 /// Why a mapped item places nothing ([`ImportWarning::MappedItemLeftOut`]).
@@ -167,6 +179,12 @@ impl core::fmt::Display for ImportWarning {
         match self {
             Self::Protocol(doubt) => write!(f, "{doubt}"),
             Self::NoBodies => f.write_str("the file lists no body"),
+            Self::OnlyMeshes { meshes } => {
+                write!(
+                    f,
+                    "the file lists no body, only tessellated geometry ({meshes})"
+                )
+            }
             Self::SeveralUncertainties {
                 representation: Some(r),
             } => write!(
@@ -227,6 +245,9 @@ impl core::fmt::Display for ImportWarning {
             ),
             Self::BodiesLeftOut { limit } => {
                 write!(f, "more than {limit} bodies: the rest are left out")
+            }
+            Self::MeshesLeftOut { limit } => {
+                write!(f, "more than {limit} meshes: the rest are left out")
             }
         }
     }

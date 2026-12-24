@@ -1,38 +1,74 @@
 // Written for solidcorex. Apache-2.0.
-//! AP242 tessellated geometry (PT29, the pin's `step_in/tessellated.rs`): each
-//! `TRIANGULATED_SURFACE_SET` a representation lists, read as a [`TriMesh`] in millimetres
-//! (its representation's units), welded exactly (`scx_mesh::weld`). The read is from the
-//! public EXPRESS definitions of `TRIANGULATED_SURFACE_SET` and `COORDINATES_LIST`.
+//! AP242 tessellated geometry (PT29, the pin's `step_in/tessellated.rs`): the meshes a file's
+//! representations list, in millimetres (each in its representation's units). The read is
+//! from the public EXPRESS definitions of the entities and the CAx-IF Recommended Practices
+//! for 3D Tessellated Geometry 1.1.
 //!
-//! Every other tessellated item (`TRIANGULATED_FACE`, `COMPLEX_TRIANGULATED_SURFACE_SET`,
-//! `TESSELLATED_SHELL`, `TESSELLATED_SOLID`, ...) needs its own topology decoding and is
-//! [`TessellatedError::Unsupported`], as in the pin. A file's counts and indices are
-//! untrusted: each is checked against the file's own counts and the caps here.
+//! - **What is read**: `TRIANGULATED_SURFACE_SET` and `TRIANGULATED_FACE`, and their `COMPLEX_`
+//!   forms (strips and fans); `TESSELLATED_SHELL` and `TESSELLATED_SOLID` of such faces;
+//!   `TESSELLATED_CURVE_SET`, `TESSELLATED_POINT_SET` and `TESSELLATED_WIRE`; and
+//!   `TESSELLATED_GEOMETRIC_SET` of any of these, each placed where a
+//!   `REPOSITIONED_TESSELLATED_ITEM` puts it. Cubic Bézier faces and edges and any other item
+//!   are [`TessellatedError::Unsupported`]. A shell's or solid's tessellated edges and vertices
+//!   repeat points of its faces and are not read.
+//! - **[`TessellatedMesh`]** is the result: the file's points and triangles, the face of each
+//!   triangle, whether they weld into a closed mesh, and the polylines and lone points.
+//!   [`Reader`] reads one by its entity id. [`import`](crate::import) gives them
+//!   beside the bodies ([`Import::meshes`](crate::Import::meshes), [`ImportedMesh`]) with
+//!   names, colours, layers and the exact geometry they stand for; the product tree places
+//!   them ([`ProductTree::meshes`](crate::ProductTree::meshes), [`PlacedMesh`]).
+//! - **[`tessellated`]** gives each item as a manifold [`TriMesh`], where it is one.
+//!
+//! A file's counts and indices are untrusted: each is checked against the file's own counts,
+//! and all the items of a read share one budget of points and triangles, asked before memory
+//! is taken.
 
 use core::fmt;
-use std::collections::BTreeMap;
 
 use scx_brep::Document;
-use scx_mesh::{MeshError, TriMesh, Weld, weld};
-use scx_num::vector3d::Point3;
+use scx_mesh::{MeshError, TriMesh};
+use scx_num::error::ErrorKind;
 use scx_p21::units::{MissingUnits, Unit, UnitsFault, context};
 use scx_p21::{Exchange, Instance, Param};
 
 use crate::ReadOptions;
 
-/// Most coordinates one set lists (the pin's bound).
+mod facets;
+mod item;
+mod lines;
+mod pieces;
+mod placed;
+mod soup;
+
+pub use facets::Reader;
+pub(crate) use item::listed;
+pub use item::{ImportedMesh, ListedMesh, MeshKind, read};
+pub(crate) use placed::once_each;
+pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
+pub(crate) use soup::found_closed;
+pub use soup::{
+    GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
+};
+
+/// Most points the coordinates lists of one file have, all that are read together (the pin's
+/// bound).
 pub const MAX_VERTICES: usize = 1_000_000;
-/// Most triangles one set lists (the pin's bound).
+/// Most triangles the items of one file have, all together (the pin's bound).
 pub const MAX_TRIANGLES: usize = 2_000_000;
+/// Most corners the polylines of the items of one file have, with the points of its point sets,
+/// all together: as many as it may have points.
+pub const MAX_CORNERS: usize = MAX_VERTICES;
+/// Most items the solids, shells, wires and sets of one file list, all together: as many as it
+/// may have points. An item counts for each time it is reached.
+pub const MAX_ITEMS: usize = MAX_VERTICES;
 /// Coordinates at or past this magnitude (mm) are refused (the pin's bound).
-const MAX_COORDINATE: f64 = 1e9;
+pub(crate) const MAX_COORDINATE: f64 = 1e9;
 
 /// Why a tessellated item gave no mesh.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum TessellatedError {
-    /// A tessellated item other than a `TRIANGULATED_SURFACE_SET`, or one written as a
-    /// complex instance: its entity type.
+    /// A tessellated item of a type that is not read, or not where it is: its entity type.
     Unsupported {
         /// The item.
         entity: u64,
@@ -41,10 +77,22 @@ pub enum TessellatedError {
     },
     /// The item's data is not what its entity needs: which part is wrong.
     Malformed {
-        /// The item (or its `COORDINATES_LIST`).
+        /// The item, or the face or `COORDINATES_LIST` of it that is wrong.
         entity: u64,
         /// What is wrong.
         what: Malformed,
+    },
+    /// The item has more of something than the budget of the read still has
+    /// ([`MAX_VERTICES`], [`MAX_TRIANGLES`], [`MAX_CORNERS`], [`MAX_ITEMS`]). None were read.
+    TooMany {
+        /// The item, or the `COORDINATES_LIST` or set of it.
+        entity: u64,
+        /// Of what.
+        what: Counted,
+        /// How many it has.
+        count: usize,
+        /// How many the budget had left.
+        left: usize,
     },
     /// The representation's units do not read.
     Units {
@@ -60,6 +108,24 @@ pub enum TessellatedError {
         /// The weld's refusal.
         cause: MeshError,
     },
+    /// The caller's stop was set before the item was read.
+    Cancelled {
+        /// The item.
+        entity: u64,
+    },
+}
+
+/// What a read's budget counts ([`TessellatedError::TooMany`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counted {
+    /// The points of coordinates lists.
+    Points,
+    /// Triangles.
+    Triangles,
+    /// The corners of polylines and the points of point sets.
+    Corners,
+    /// The items of solids, shells, wires and sets.
+    Items,
 }
 
 /// What is wrong with a tessellated item's data.
@@ -82,10 +148,20 @@ pub enum Malformed {
     IndexCount,
     /// An index names no point.
     Index,
-    /// No triangles, or more than the cap.
+    /// No triangles.
     TriangleCount,
     /// A triangle is not three indices.
     Triangle,
+    /// A triangle strip or fan is not a list of three indices or more.
+    Strip,
+    /// A polyline is not a list of two indices or more, or a curve or point set is empty.
+    Run,
+    /// An item of a shell, solid, wire or set is not an entity of the file.
+    Item,
+    /// The placement of a repositioned item is not an `AXIS2_PLACEMENT_3D` that reads.
+    Placement,
+    /// Sets are in each other too deep, or one holds itself.
+    Nesting,
 }
 
 impl fmt::Display for Malformed {
@@ -99,21 +175,40 @@ impl fmt::Display for Malformed {
             Self::NormalCount => "the normals are neither none, one nor the stated count",
             Self::IndexCount => "the normal indices are not as many as stated",
             Self::Index => "an index names no point",
-            Self::TriangleCount => "there are no triangles, or more than the cap",
+            Self::TriangleCount => "there are no triangles",
             Self::Triangle => "a triangle is not three indices",
+            Self::Strip => "a triangle strip or fan is not three indices or more",
+            Self::Run => "a polyline is not two indices or more, or there are none",
+            Self::Item => "it or an item of it is not in the file",
+            Self::Placement => "its placement does not read",
+            Self::Nesting => "its sets are nested too deep, or one holds itself",
         })
     }
 }
 
 impl TessellatedError {
+    /// What the caller can do about it.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Unsupported { .. } => ErrorKind::Unsupported,
+            Self::Malformed { .. } | Self::Units { .. } => ErrorKind::Refused,
+            Self::TooMany { .. } => ErrorKind::Exhausted,
+            Self::Mesh { cause, .. } => cause.kind(),
+            Self::Cancelled { .. } => ErrorKind::Cancelled,
+        }
+    }
+
     /// A stable name for the cause.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Unsupported { .. } => "tessellated_unsupported",
             Self::Malformed { .. } => "tessellated_malformed",
+            Self::TooMany { .. } => "tessellated_too_many",
             Self::Units { .. } => "tessellated_units",
             Self::Mesh { .. } => "tessellated_mesh",
+            Self::Cancelled { .. } => "tessellated_cancelled",
         }
     }
 }
@@ -125,6 +220,21 @@ impl fmt::Display for TessellatedError {
                 write!(f, "#{entity}: tessellated geometry {kind} is not read")
             }
             Self::Malformed { entity, what } => write!(f, "#{entity}: malformed ({what})"),
+            Self::TooMany {
+                entity,
+                what,
+                count,
+                left,
+            } => write!(
+                f,
+                "#{entity}: {count} {}, more than the {left} the read's limit leaves",
+                match what {
+                    Counted::Points => "points",
+                    Counted::Triangles => "triangles",
+                    Counted::Corners => "corners of polylines and points",
+                    Counted::Items => "items",
+                }
+            ),
             Self::Units {
                 representation,
                 fault,
@@ -137,6 +247,7 @@ impl fmt::Display for TessellatedError {
                 }
             ),
             Self::Mesh { entity, cause } => write!(f, "#{entity}: {cause}"),
+            Self::Cancelled { entity } => write!(f, "#{entity}: cancelled"),
         }
     }
 }
@@ -161,7 +272,7 @@ pub struct Tessellated {
 #[must_use]
 pub fn is_name(name: &str) -> bool {
     (name.contains("TESSELLATED") || name.contains("TRIANGULATED"))
-        && !name.ends_with("REPRESENTATION")
+        && !name.contains("REPRESENTATION")
 }
 
 pub(crate) fn is_item(e: &Instance) -> bool {
@@ -169,48 +280,23 @@ pub(crate) fn is_item(e: &Instance) -> bool {
 }
 
 /// Every tessellated item the file's representations list, by entity id, each read as a mesh
-/// in millimetres within `doc` (welded exactly), or why not. A representation's units are
-/// its context's, `opts`'s assumed units where it names none.
+/// in millimetres within `doc` (welded exactly, [`TessellatedMesh::weld`]), or why not. A
+/// representation's units are its context's, `opts`'s assumed units where it names none.
 #[must_use]
 pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tessellated> {
-    // Item -> (representation, context): the first representation listing it.
-    let mut items: BTreeMap<u64, (u64, Option<u64>)> = BTreeMap::new();
-    for (id, e) in ex.instances() {
-        if !e.name().ends_with("REPRESENTATION") || e.is_complex() {
-            continue;
-        }
-        let p = e.params();
-        let Some(list) = p.get(1).and_then(Param::as_list) else {
-            continue;
-        };
-        let ctx = p.get(2).and_then(Param::as_ref_id);
-        for item in list.iter().filter_map(Param::as_ref_id) {
-            if ex.get(item).is_some_and(is_item) {
-                items.entry(item).or_insert((id, ctx));
-            }
-        }
-    }
-    items
+    let mut reader = Reader::new(ex);
+    item::items(ex)
         .into_iter()
-        .map(|(entity, (representation, ctx))| {
-            let name = ex
-                .get(entity)
-                .and_then(|e| e.params().first())
-                .and_then(Param::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let mesh = length(ex, ctx, opts)
+        .map(|(entity, (representation, ctx))| Tessellated {
+            entity,
+            name: ex.get(entity).map_or("", item::name_of).to_owned(),
+            representation,
+            mesh: length(ex, ctx, opts)
                 .map_err(|fault| TessellatedError::Units {
                     representation,
                     fault,
                 })
-                .and_then(|len| mesh(ex, entity, len, doc));
-            Tessellated {
-                entity,
-                name,
-                representation,
-                mesh,
-            }
+                .and_then(|mm| welded(&mut reader, entity, mm, *doc)),
         })
         .collect()
 }
@@ -222,99 +308,47 @@ pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tes
 ///
 /// [`TessellatedError`] as its variants say.
 pub fn mesh(ex: &Exchange, id: u64, len: f64, doc: &Document) -> Result<TriMesh, TessellatedError> {
-    let bad = |what| TessellatedError::Malformed { entity: id, what };
-    let e = ex.get(id).ok_or_else(|| bad(Malformed::List))?;
-    if e.is_complex() || e.name() != "TRIANGULATED_SURFACE_SET" {
-        return Err(TessellatedError::Unsupported {
-            entity: id,
-            kind: e.name().to_owned(),
-        });
+    welded(&mut Reader::new(ex), id, len, *doc)
+}
+
+/// Item `id` as `reader` reads it, welded. One that has no triangles is no mesh.
+fn welded(
+    reader: &mut Reader<'_>,
+    id: u64,
+    mm: f64,
+    doc: Document,
+) -> Result<TriMesh, TessellatedError> {
+    let soup = reader.soup(id, mm)?;
+    if soup.triangles.is_empty()
+        && let Some(e) = reader.ex.get(id)
+    {
+        return Err(unsupported(id, e));
     }
-    let p = e.params();
-    let cid = p
-        .get(1)
-        .and_then(Param::as_ref_id)
-        .ok_or_else(|| bad(Malformed::Coordinates))?;
-    let coords = ex
-        .get(cid)
-        .filter(|c| !c.is_complex() && c.name() == "COORDINATES_LIST")
-        .ok_or_else(|| bad(Malformed::Coordinates))?;
-    let cbad = |what| TessellatedError::Malformed { entity: cid, what };
-    let cp = coords.params();
-    let npoints = count(cp.get(1), MAX_VERTICES).ok_or_else(|| cbad(Malformed::Count))?;
-    let points = cp
-        .get(2)
-        .and_then(Param::as_list)
-        .ok_or_else(|| cbad(Malformed::List))?;
-    if points.len() != npoints {
-        return Err(cbad(Malformed::PointCount));
+    soup.weld(&doc)
+        .map_err(|cause| TessellatedError::Mesh { entity: id, cause })
+}
+
+/// The entity type of `e`, for a refusal: cut at 64 characters, longer than any name of the
+/// schemas, as the file could write one of any length and list it often.
+fn kind_name(e: &Instance) -> String {
+    e.name().chars().take(64).collect()
+}
+
+/// Item `id`, `e`, is of a type that is not read.
+fn unsupported(id: u64, e: &Instance) -> TessellatedError {
+    TessellatedError::Unsupported {
+        entity: id,
+        kind: kind_name(e),
     }
-    let pnmax = count(p.get(2), MAX_VERTICES).ok_or_else(|| bad(Malformed::Count))?;
-    let normals = p
-        .get(3)
-        .and_then(Param::as_list)
-        .ok_or_else(|| bad(Malformed::List))?;
-    if !normals.is_empty() && normals.len() != 1 && normals.len() != pnmax {
-        return Err(bad(Malformed::NormalCount));
-    }
-    let pnindex = p
-        .get(4)
-        .and_then(Param::as_list)
-        .ok_or_else(|| bad(Malformed::List))?;
-    if (pnindex.is_empty() && pnmax != npoints) || (!pnindex.is_empty() && pnindex.len() != pnmax) {
-        return Err(bad(Malformed::IndexCount));
-    }
-    let facets = p
-        .get(5)
-        .and_then(Param::as_list)
-        .ok_or_else(|| bad(Malformed::List))?;
-    if facets.is_empty() || facets.len() > MAX_TRIANGLES {
-        return Err(bad(Malformed::TriangleCount));
-    }
-    let mut positions = Vec::with_capacity(npoints);
-    for point in points {
-        let xyz = point.as_list().ok_or_else(|| cbad(Malformed::Coordinate))?;
-        let [x, y, z] = xyz else {
-            return Err(cbad(Malformed::Coordinate));
-        };
-        let n = |q: &Param| q.as_f64().map(|v| v * len);
-        let (Some(x), Some(y), Some(z)) = (n(x), n(y), n(z)) else {
-            return Err(cbad(Malformed::Coordinate));
-        };
-        if [x, y, z]
-            .iter()
-            .any(|v| v.is_nan() || v.abs() >= MAX_COORDINATE)
-        {
-            return Err(cbad(Malformed::Coordinate));
-        }
-        positions.push(Point3::new(x, y, z));
-    }
-    let positions: Vec<Point3> = if pnindex.is_empty() {
-        positions
-    } else {
-        pnindex
-            .iter()
-            .map(|q| index(q, npoints).and_then(|i| positions.get(i).copied()))
-            .collect::<Option<_>>()
-            .ok_or_else(|| bad(Malformed::Index))?
-    };
-    let mut soup = Vec::with_capacity(facets.len());
-    for facet in facets {
-        let Some([a, b, c]) = facet.as_list() else {
-            return Err(bad(Malformed::Triangle));
-        };
-        let corner = |q: &Param| index(q, pnmax).and_then(|i| positions.get(i).copied());
-        let (Some(a), Some(b), Some(c)) = (corner(a), corner(b), corner(c)) else {
-            return Err(bad(Malformed::Index));
-        };
-        soup.push([a, b, c]);
-    }
-    weld(&soup, Weld::Exact, doc).map_err(|cause| TessellatedError::Mesh { entity: id, cause })
 }
 
 /// Millimetres per length unit of context `ctx`: its own, else `opts`'s assumed one. Only
 /// the length unit is needed (a mesh has no angles).
-fn length(ex: &Exchange, ctx: Option<u64>, opts: &ReadOptions) -> Result<f64, UnitsFault> {
+pub(crate) fn length(
+    ex: &Exchange,
+    ctx: Option<u64>,
+    opts: &ReadOptions,
+) -> Result<f64, UnitsFault> {
     let fault = MissingUnits {
         length: true,
         angle: false,
@@ -345,7 +379,11 @@ impl scx_brep::Located for TessellatedError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Mesh { cause, .. } => cause.loci(),
-            Self::Unsupported { .. } | Self::Malformed { .. } | Self::Units { .. } => Vec::new(),
+            Self::Unsupported { .. }
+            | Self::Malformed { .. }
+            | Self::TooMany { .. }
+            | Self::Units { .. }
+            | Self::Cancelled { .. } => Vec::new(),
         }
     }
 }

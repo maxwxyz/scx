@@ -8,6 +8,7 @@ use scx_mass::MassError;
 use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
 
+use super::mesh::MeshCause;
 use crate::pmi::{Item, On, Record};
 
 /// A curve or surface kind that has no form in the file.
@@ -143,6 +144,19 @@ pub enum PmiCause {
     /// An `area` or `curve` datum target: its geometry is supplemental, which is not written
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
+    /// A reference to a datum whose own record was left out
+    /// ([`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut)): to no datum, or to
+    /// another, it would be a different requirement.
+    DatumLeftOut {
+        /// The letters.
+        letters: String,
+    },
+    /// A frame's reference to a datum one of whose datum targets was left out: the targets
+    /// left establish another datum.
+    DatumTargetLeftOut {
+        /// The datum's letters.
+        letters: String,
+    },
 }
 
 impl PmiCause {
@@ -171,6 +185,8 @@ impl PmiCause {
             Self::TargetId { .. } => "step_pmi_target_id",
             Self::TargetMovable => "step_pmi_target_movable",
             Self::TargetGeometry => "step_pmi_target_geometry",
+            Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
+            Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
         }
     }
 }
@@ -235,6 +251,10 @@ impl fmt::Display for PmiCause {
             Self::TargetGeometry => {
                 f.write_str("an area or curve datum target names geometry that is not written")
             }
+            Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
+            Self::DatumTargetLeftOut { letters } => {
+                write!(f, "a datum target of its datum `{letters}` was left out")
+            }
         }
     }
 }
@@ -265,7 +285,16 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
-    /// A part's semantic PMI does not write; nothing of the file is written.
+    /// A mesh ([`WriteOptions::meshes`](crate::write::WriteOptions::meshes)) that does not
+    /// write; nothing of the file is written.
+    Mesh {
+        /// The mesh, by its index there.
+        mesh: usize,
+        /// Why.
+        cause: MeshCause,
+    },
+    /// A part's semantic PMI does not write; nothing of the file is written. Not with
+    /// [`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut).
     Pmi {
         /// The part.
         part: usize,
@@ -317,6 +346,7 @@ impl WriteError {
             }
             Self::Body { cause, .. } => cause.kind(),
             Self::Exchange(e) => e.kind(),
+            Self::Mesh { cause, .. } => cause.kind(),
         }
     }
 
@@ -329,6 +359,7 @@ impl WriteError {
             Self::Recursive => "step_write_recursive",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
+            Self::Mesh { cause, .. } => cause.name(),
             Self::Pmi { cause, .. } => cause.name(),
         }
     }
@@ -397,6 +428,7 @@ impl fmt::Display for WriteError {
                 write!(f, "body {body} of part {part}: {cause}")
             }
             Self::Exchange(_) => f.write_str("the exchange structure refused an instance"),
+            Self::Mesh { mesh, .. } => write!(f, "mesh {mesh} does not write"),
             Self::Pmi { part, record, .. } => {
                 let (what, k) = match record {
                     Record::Datum(k) => ("datum", k),
@@ -425,6 +457,7 @@ impl std::error::Error for WriteError {
             Self::Exchange(e) => Some(e.as_ref()),
             Self::Body { cause, .. } => Some(cause),
             Self::Pmi { cause, .. } => Some(cause),
+            Self::Mesh { cause, .. } => Some(cause),
             _ => None,
         }
     }
@@ -472,7 +505,9 @@ impl scx_brep::Located for PmiCause {
             | Self::Compartment
             | Self::TargetId { .. }
             | Self::TargetMovable
-            | Self::TargetGeometry => Vec::new(),
+            | Self::TargetGeometry
+            | Self::DatumLeftOut { .. }
+            | Self::DatumTargetLeftOut { .. } => Vec::new(),
         }
     }
 }
@@ -482,6 +517,7 @@ impl scx_brep::Located for WriteError {
         match self {
             Self::Body { cause, .. } => cause.loci(),
             Self::Pmi { cause, .. } => cause.loci(),
+            Self::Mesh { cause, .. } => cause.loci(),
             Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Exchange(..) => {
                 Vec::new()
             }
