@@ -8,7 +8,6 @@ use std::sync::Arc;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::cbrt;
 use scx_p21::Exchange;
-use scx_p21::units::length_mm;
 
 use super::assembly::{self, Placed};
 use super::items::{self, Aspects, Group};
@@ -16,7 +15,7 @@ use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
     Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Totals, Unchecked,
     Unread, Walk, apart, figure, is_definition, judged, properties, scalar, shape_of, solid,
-    stated_length, totals,
+    totals,
 };
 use crate::presentation::presentation;
 use crate::products::ProductTree;
@@ -449,7 +448,7 @@ impl<'a> Comparison<'a> {
             let read = if structure {
                 self.structural(on, property, item)
             } else {
-                match figure(self.ex, item, property.length, length_mm) {
+                match figure(self.ex, item, property.length) {
                     Ok((Kind::BoundingBox, Value::Point(corner))) => {
                         corners.push(Ok(corner));
                         continue;
@@ -629,8 +628,8 @@ pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
 /// The bodies [`compare`] needs measured, in index order: those of the parts `ex` has a geometric
 /// validation property of, whatever is in it, those it has one of by themselves, and with `tree`
 /// those of the parts in and below each occurrence it has one of. `parts` and `tree` are what
-/// [`Found`] is given. ([`covered`](super::covered) goes by the figures [`read`](super::read)
-/// gives, which has none for some units `compare` can size.)
+/// [`Found`] is given. ([`covered`](super::covered) says which [`check`](super::check) needs, by
+/// the figures [`read`](super::read) gives.)
 #[must_use]
 pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -> Vec<usize> {
     let none = BTreeMap::new();
@@ -641,7 +640,7 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
     let (mut definitions, mut occurrences) = (BTreeSet::new(), Vec::new());
     let mut bodies: BTreeSet<usize> = BTreeSet::new();
     let mut aspects: BTreeSet<u64> = BTreeSet::new();
-    for property in properties(ex, NAME, stated_length) {
+    for property in properties(ex, NAME) {
         match property.of.and_then(|of| shape_of(ex, of)) {
             // An assembly's own bodies are only looked at where an occurrence places it, or a
             // value names them.
@@ -680,8 +679,7 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
 /// The parts and the totals of the geometric ones are [`check`](super::check)'s; what `check`
 /// passes over in silence is an answer here. A measure in a unit whose size the file does not
 /// state (a `CONTEXT_DEPENDENT_UNIT`), or a point in a context of such a length, is
-/// [`Outcome::NotChecked`], where [`read`](super::read) takes the unit as a millimetre, as the
-/// reader of geometry does.
+/// [`Outcome::NotChecked`].
 ///
 /// Each kind of value has a limit of its own ([`Limits`], [`Found::within`]). They are wider by
 /// default than `check`'s one, so a value can match here that `check` has a mismatch for. A
@@ -709,7 +707,7 @@ pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
     let mut walk = Walk::new(ex);
     for (name, structure) in [(NAME, false), (assembly::NAME, true)] {
         let mut seen = BTreeSet::new();
-        for property in properties(ex, name, stated_length) {
+        for property in properties(ex, name) {
             c.property(&property, structure, &mut seen, &mut walk);
             if walk.over() {
                 break;
