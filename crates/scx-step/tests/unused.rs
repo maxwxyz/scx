@@ -198,6 +198,38 @@ fn a_curve_listed_by_itself_counts_once() {
     );
 }
 
+/// A curve of any kind is a free curve where a shape representation lists it, and none where it
+/// only serves one that is: a basis, a parent, a surface curve's own.
+#[test]
+fn a_listed_curve_of_any_kind_is_a_free_curve() {
+    let bspline = "3,(#15,#16,#17,#15),.UNSPECIFIED.,.F.,.F.";
+    for curve in [
+        "OFFSET_CURVE_3D('',#30,1.,.F.,#31)".to_owned(),
+        "TRIMMED_CURVE('',#30,(#15),(#16),.T.,.CARTESIAN.)".to_owned(),
+        "CURVE_REPLICA('',#30,#32)".to_owned(),
+        "SURFACE_CURVE('',#30,(#33),.CURVE_3D.)".to_owned(),
+        "INTERSECTION_CURVE('',#30,(#33,#33),.CURVE_3D.)".to_owned(),
+        format!("BEZIER_CURVE('',{bspline})"),
+        format!("UNIFORM_CURVE('',{bspline})"),
+        format!("QUASI_UNIFORM_CURVE('',{bspline})"),
+        "(BEZIER_CURVE()BOUNDED_CURVE()B_SPLINE_CURVE(3,(#15,#16,#17,#15),.UNSPECIFIED.,.F.,.F.)\
+         CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,1.,1.,1.))\
+         REPRESENTATION_ITEM(''))"
+            .to_owned(),
+    ] {
+        let records = format!(
+            "#30=POLYLINE('',(#15,#16));
+#31=DIRECTION('',(0.,0.,1.));
+#32=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#15,1.,$);
+#33=PLANE('',#18);
+#40={curve};"
+        );
+        let got = report(&part("#18,#40", &records));
+        assert_eq!(groups(&got), [("curves", 1, 40)], "{curve}");
+        assert_eq!(groups(&report(&part("#18", &records))), [], "{curve}");
+    }
+}
+
 /// Kinds without a group are given by name, in the order of their first record, at most
 /// [`MAX_UNUSED`] of them, and past that the totals; the named groups come first.
 #[test]

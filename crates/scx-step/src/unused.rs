@@ -40,20 +40,38 @@ use kinds::{GROUPS, KNOWN, LINKS};
 /// The most groups an import names; past it, [`ImportWarning::UnusedInAll`] gives the totals.
 pub const MAX_UNUSED: usize = 100;
 
-/// The curves of [`KNOWN`], which a shape representation may list by themselves.
-const CURVES: [&str; 12] = [
+/// The curves of [`KNOWN`] (ISO 10303-42 `curve` and its subtypes), which a shape
+/// representation may list by themselves.
+const CURVES: [&str; 29] = [
+    "BEZIER_CURVE",
+    "BOUNDARY_CURVE",
     "BOUNDED_CURVE",
+    "BOUNDED_PCURVE",
+    "BOUNDED_SURFACE_CURVE",
     "B_SPLINE_CURVE",
     "B_SPLINE_CURVE_WITH_KNOTS",
     "CIRCLE",
     "COMPOSITE_CURVE",
+    "COMPOSITE_CURVE_ON_SURFACE",
+    "CONIC",
+    "CURVE",
     "CURVE_REPLICA",
     "ELLIPSE",
     "HYPERBOLA",
+    "INTERSECTION_CURVE",
     "LINE",
+    "OFFSET_CURVE_2D",
+    "OFFSET_CURVE_3D",
+    "OUTER_BOUNDARY_CURVE",
     "PARABOLA",
+    "PCURVE",
     "POLYLINE",
+    "QUASI_UNIFORM_CURVE",
+    "RATIONAL_B_SPLINE_CURVE",
+    "SEAM_CURVE",
+    "SURFACE_CURVE",
     "TRIMMED_CURVE",
+    "UNIFORM_CURVE",
 ];
 
 /// The records that only place another: what holds one holds what it places.
@@ -292,4 +310,32 @@ fn refs(p: &Param) -> impl Iterator<Item = u64> {
         }
         None
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every known kind whose name ends as a curve's is one of [`CURVES`], but for the edge, the
+    /// points and the style that end so too.
+    #[test]
+    fn the_curves_are_all_there() {
+        assert!(CURVES.is_sorted());
+        assert!(CURVES.iter().all(|c| KNOWN.contains(c)));
+        let named: Vec<&str> = KNOWN
+            .iter()
+            .filter(|k| k.ends_with("CURVE") && !CURVES.contains(k))
+            .copied()
+            .collect();
+        assert_eq!(
+            named,
+            [
+                "DEGENERATE_PCURVE",
+                "EDGE_CURVE",
+                "EVALUATED_DEGENERATE_PCURVE",
+                "POINT_ON_CURVE",
+                "SURFACE_STYLE_SEGMENTATION_CURVE",
+            ]
+        );
+    }
 }
