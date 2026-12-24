@@ -36,11 +36,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
             owner.entry(*id).or_insert(k);
         }
     }
-    let mut readers = Readers {
-        ex,
-        opts,
-        by_context: BTreeMap::new(),
-    };
+    let mut readers = Readers::new(ex, opts);
     let mut left = Budget {
         points: MAX_POINTS,
         triangles: MAX_TRIANGLES,
@@ -180,13 +176,25 @@ fn is_callout(e: &Instance) -> bool {
 
 /// The name of a representation item: a simple instance's first attribute, a complex one's
 /// `REPRESENTATION_ITEM`.
-pub(super) fn name(e: &Instance) -> String {
+pub(crate) fn name(e: &Instance) -> String {
     let p = if e.is_complex() {
         e.record("REPRESENTATION_ITEM").unwrap_or(&[])
     } else {
         e.params()
     };
     p.first().and_then(Param::as_str).unwrap_or("").to_owned()
+}
+
+/// Whether `id` is the shape of a part, and not of a shape aspect or an occurrence.
+pub(crate) fn is_part(ex: &Exchange, id: u64) -> bool {
+    ex.get(id).is_some_and(|s| {
+        s.has("PRODUCT_DEFINITION_SHAPE")
+            && s.params()
+                .get(2)
+                .and_then(Param::as_ref_id)
+                .and_then(|d| ex.get(d))
+                .is_some_and(|d| d.name().starts_with("PRODUCT_DEFINITION"))
+    })
 }
 
 /// The styles and the item of a styled item: a simple instance's second and third attribute, a
@@ -200,7 +208,8 @@ fn styled(e: &Instance) -> (Option<&Param>, Option<u64>) {
     (p.first(), p.get(1).and_then(Param::as_ref_id))
 }
 
-fn refs(p: Option<&Param>) -> impl Iterator<Item = u64> + '_ {
+/// The references of a list.
+pub(crate) fn refs(p: Option<&Param>) -> impl Iterator<Item = u64> + '_ {
     p.and_then(Param::as_list)
         .unwrap_or(&[])
         .iter()
@@ -311,16 +320,7 @@ impl<'a> Graph<'a> {
                         }
                     }
                     "SHAPE_DEFINITION_REPRESENTATION" => {
-                        let part = at(0).filter(|s| {
-                            ex.get(*s).is_some_and(|s| {
-                                s.has("PRODUCT_DEFINITION_SHAPE")
-                                    && s.params()
-                                        .get(2)
-                                        .and_then(Param::as_ref_id)
-                                        .and_then(|d| ex.get(d))
-                                        .is_some_and(|d| d.name().starts_with("PRODUCT_DEFINITION"))
-                            })
-                        });
+                        let part = at(0).filter(|s| is_part(ex, *s));
                         let context = at(1)
                             .and_then(|r| ex.get(r))
                             .and_then(representation_params)
@@ -423,14 +423,22 @@ fn root(lower: &mut BTreeMap<u64, u64>, mut id: u64) -> Option<u64> {
 }
 
 /// The part 42 readers of the file's contexts, each made once.
-struct Readers<'a> {
+pub(crate) struct Readers<'a> {
     ex: &'a Exchange,
     opts: &'a ReadOptions,
     by_context: BTreeMap<Option<u64>, Result<P42<'a>, UnitsFault>>,
 }
 
 impl<'a> Readers<'a> {
-    fn get(&mut self, context: Option<u64>) -> Result<&mut P42<'a>, UnitsFault> {
+    pub(crate) fn new(ex: &'a Exchange, opts: &'a ReadOptions) -> Self {
+        Self {
+            ex,
+            opts,
+            by_context: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn get(&mut self, context: Option<u64>) -> Result<&mut P42<'a>, UnitsFault> {
         let (ex, opts) = (self.ex, self.opts);
         self.by_context
             .entry(context)

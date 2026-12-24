@@ -20,6 +20,8 @@ use scx_step::pmi::FileItem;
 
 #[path = "callouts/corpus.rs"]
 mod corpus;
+#[path = "callouts/files.rs"]
+mod files;
 #[path = "callouts/hostile.rs"]
 mod hostile;
 

@@ -48,7 +48,9 @@ mod strokes;
 mod tessellated;
 
 pub use placeholder::{Extent, Leader, LeaderEnd, LeaderPoint, Placeholder, Role, Symbol};
+pub(crate) use placeholder::{boxed, frame, measure};
 pub use reader::read;
+pub(crate) use reader::{Readers, is_part, name, refs};
 pub use strokes::{Arc, Stroke, length};
 
 /// Most points the drawings, placeholders and leader lines of one file have together, a point
@@ -113,6 +115,50 @@ pub struct Callout {
     pub related: Vec<u64>,
     /// Whether an `INVISIBILITY` of the file hides it or all of its contents.
     pub hidden: bool,
+}
+
+/// What a callout shows, by the four groups of RP 4.1 Table 18.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Shows {
+    /// A geometric tolerance, or the general tolerance.
+    Tolerance,
+    /// A dimension.
+    Dimension,
+    /// A datum or a datum target.
+    Datum,
+    /// A note, a label, a surface or weld symbol, or a name the table does not have.
+    Other,
+}
+
+impl Shows {
+    /// The group of the name `presents` ([`Drawing::presents`], [`Placeholder::presents`]).
+    #[must_use]
+    pub fn of(presents: &str) -> Self {
+        match presents {
+            "angularity" | "circular runout" | "circularity" | "coaxiality" | "concentricity"
+            | "cylindricity" | "flatness" | "parallelism" | "perpendicularity" | "position"
+            | "profile of line" | "profile of surface" | "roundness" | "straightness"
+            | "symmetry" | "total runout" | "general tolerance" => Self::Tolerance,
+            "linear dimension" | "radial dimension" | "diameter dimension"
+            | "angular dimension" | "ordinate dimension" | "curve dimension"
+            | "general dimension" => Self::Dimension,
+            "datum" | "datum target" => Self::Datum,
+            _ => Self::Other,
+        }
+    }
+}
+
+impl Callout {
+    /// What it shows: by the first name one of its drawings or placeholders gives.
+    #[must_use]
+    pub fn shows(&self) -> Shows {
+        let drawn = self.drawings.iter().map(|d| &d.presents);
+        let placed = self.placeholders.iter().map(|p| &p.presents);
+        drawn
+            .chain(placed)
+            .find(|p| !p.is_empty())
+            .map_or(Shows::Other, |p| Shows::of(p))
+    }
 }
 
 /// One annotation occurrence of a callout: lines or areas of one look.
