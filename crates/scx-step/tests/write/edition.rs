@@ -1,0 +1,294 @@
+// Written for solidcorex. Apache-2.0.
+//! The edition of AP242 a file states, and what of a file it changes: the identifier in
+//! `FILE_SCHEMA` and the year of the `APPLICATION_PROTOCOL_DEFINITION`, nothing else.
+
+use super::*;
+use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
+use scx_step::write::Material as Substance;
+
+/// The plate every test here writes: 80 x 40 x 10 with a hole of diameter 12 through it at
+/// (40, 15), and PMI on it of every kind a designer gives such a part: datums on a face and on
+/// the hole's size, datum targets, a fit, deviations, a basic distance to the hole's centre, a
+/// composite position, a common datum and a form tolerance.
+pub(super) fn plate() -> (Brep, Pmi<On>) {
+    let b = block_less_cylinder([80.0, 40.0, 10.0], [40.0, 15.0, -1.0], 6.0, 12.0);
+    let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
+    let hole = cylinders(&b)[0].1;
+    let wall = on(0, Item::Face(hole));
+    let datum = |letters: &str, item| Datum {
+        letters: letters.into(),
+        items: vec![item],
+    };
+    let distance = |from, to| Measured::Distance {
+        location: Location::Linear,
+        from: vec![from],
+        to: vec![to],
+    };
+    let mut position = tol(
+        ToleranceKind::Position,
+        "F1",
+        0.2,
+        Zone::Diameter,
+        Some(Material::Maximum),
+        vec![to("A", None), to("B", None)],
+        vec![wall],
+    );
+    position.lower = vec![tol(
+        ToleranceKind::Position,
+        "F1.1",
+        0.05,
+        Zone::Diameter,
+        None,
+        vec![to("A", None)],
+        vec![wall],
+    )];
+    let mut pmi = Pmi {
+        standard: Some(Standard::Asme2009),
+        datums: vec![datum("A", face(2, 0.0)), datum("B", face(1, 0.0))],
+        dimensions: vec![
+            dim(
+                Measured::Size {
+                    size: Size::Diameter,
+                    items: vec![wall],
+                },
+                12.0,
+                Some(Limits::Fit {
+                    deviation: "H".into(),
+                    grade: "7".into(),
+                }),
+                None,
+                Some("C"),
+            ),
+            dim(
+                distance(on(0, Item::Centre(hole)), face(0, 0.0)),
+                40.0,
+                None,
+                Some(Qualifier::Theoretical),
+                None,
+            ),
+            dim(
+                distance(face(2, 0.0), face(2, 10.0)),
+                10.0,
+                Some(Limits::Deviations {
+                    upper: 0.1,
+                    lower: -0.05,
+                }),
+                None,
+                None,
+            ),
+        ],
+        tolerances: vec![
+            position,
+            tol(
+                ToleranceKind::Flatness,
+                "F2",
+                0.02,
+                Zone::Width,
+                None,
+                vec![],
+                vec![face(2, 0.0)],
+            ),
+            tol(
+                ToleranceKind::SurfaceProfile,
+                "F3",
+                0.1,
+                Zone::Width,
+                None,
+                vec![Compartment(vec![one("A", None), one("C", None)])],
+                vec![face(1, 40.0)],
+            ),
+        ],
+        targets: vec![],
+    };
+    pmi.targets = vec![
+        target(&pmi, "A", "1", TargetShape::Point),
+        target(&pmi, "A", "2", TargetShape::Circle { diameter: 4.0 }),
+    ];
+    (b, pmi)
+}
+
+/// The text of the plate's file with `opts` and no validation properties, whose figures are
+/// the mass integrals' and not the writer's.
+pub(super) fn plate_text(opts: WriteOptions) -> String {
+    let (b, pmi) = plate();
+    let part = Part {
+        name: "Plate",
+        part_number: "P-100",
+        revision: "B",
+        bodies: vec![Body::new("Plate", &b)],
+        children: vec![],
+        pmi,
+    };
+    let opts = opts.without_validation();
+    let w = run(|cx| write(&[part], 0, &opts, cx)).unwrap();
+    w.into_parts().0.text
+}
+
+/// An assembly of the plate, placed twice, and of the block and pins of `every_kind`, with
+/// colours, a layer, materials, a part number and a revision: every record the writer has for a
+/// product, its structure, its looks, its PMI and its validation properties.
+fn assembly(opts: &WriteOptions) -> Written {
+    let (plate, plate_pmi) = plate();
+    let (bodies, pmi) = every_kind();
+    let red = Colour::new([1.0, 0.0, 0.0], 0.25, "Signal").unwrap();
+    let green = [(
+        cylinders(&plate)[0].1,
+        Colour::opaque([0.0, 0.5, 0.0]).unwrap(),
+    )];
+    let steel = Substance {
+        name: "Steel".into(),
+        density: 7.85,
+    };
+    let part = |name, bodies, children, pmi| Part {
+        name,
+        part_number: "",
+        revision: "",
+        bodies,
+        children,
+        pmi,
+    };
+    let child = |part, x| Child {
+        part,
+        placement: at([x, 0.0, 0.0]),
+        name: "",
+    };
+    let mut coloured = Body::new("Plate", &plate);
+    (coloured.colour, coloured.faces) = (Some(&red), &green);
+    (coloured.layer, coloured.material) = ("Plates", Some(&steel));
+    let mut pins: Vec<Body<'_>> = bodies.iter().map(|b| Body::new("Body", b)).collect();
+    pins[1].material = Some(&steel);
+    let mut parts = vec![
+        part(
+            "Assembly",
+            vec![],
+            vec![child(1, 0.0), child(1, 100.0), child(2, 200.0)],
+            Pmi::default(),
+        ),
+        part("Plate", vec![coloured], vec![], plate_pmi),
+        part("Pins", pins, vec![], pmi),
+    ];
+    (parts[1].part_number, parts[1].revision) = ("P-100", "B");
+    run(|cx| write(&parts, 0, opts, cx)).unwrap()
+}
+
+/// With no edition asked for the file is, byte for byte, the one the writer wrote before it
+/// knew of editions: `plate_pmi.step`, written at 3e3dc89396.
+#[test]
+fn a_file_asked_for_no_edition_is_the_one_written_before_there_were_editions() {
+    let before = include_str!("../data/plate_pmi.step");
+    assert_eq!(plate_text(WriteOptions::default()), before);
+    let first = WriteOptions::default().in_edition(Ap242Edition::First);
+    assert_eq!(first, WriteOptions::default());
+}
+
+/// In each edition the file is the first edition's but for two lines: the schema with the
+/// edition's identifier and the protocol with its year. The reader takes the edition from the
+/// first. The identifiers are those of ISO's long forms as MBx-IF lists them, the years those
+/// ISO 10303-242 was published in.
+#[test]
+fn the_editions_differ_in_the_schema_line_and_the_protocol_record_only() {
+    let first = assembly(&WriteOptions::default()).into_parts().0.text;
+    let schema = |id: &str| {
+        format!(
+            "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 {id} \
+             }}'));"
+        )
+    };
+    let protocol = |year: &str| {
+        format!(
+            "#2=APPLICATION_PROTOCOL_DEFINITION('international standard',\
+             'ap242_managed_model_based_3d_engineering',{year},#1);"
+        )
+    };
+    let was = [schema("1 1 4"), protocol("2014")];
+    for line in &was {
+        assert_eq!(first.lines().filter(|l| l == line).count(), 1, "{line}");
+    }
+    for (edition, id, year) in [
+        (Ap242Edition::First, "1 1 4", "2014"),
+        (Ap242Edition::Second, "3 1 4", "2020"),
+        (Ap242Edition::Third, "4 1 4", "2022"),
+        (Ap242Edition::Fourth, "7 1 4", "2025"),
+    ] {
+        let w = assembly(&WriteOptions::default().in_edition(edition));
+        let file = w.into_parts().0;
+        let expected = first
+            .replace(&was[0], &schema(id))
+            .replace(&was[1], &protocol(year));
+        assert!(file.text == expected, "edition {}", edition.number());
+        let read = of_exchange(&parse(&file.text).unwrap().exchange);
+        assert_eq!(read.protocol, Protocol::Ap242(Some(edition)));
+        assert_eq!(read.doubt, None);
+    }
+}
+
+/// The entities the writer has a form for, all in the long form of edition 1
+/// (`ap242_is_mim_lf_v1.36.exp`) and in those of editions 2 to 4 with the same attributes in the
+/// same order.
+const IN_EVERY_EDITION: &str = "
+    ADVANCED_BREP_SHAPE_REPRESENTATION ADVANCED_FACE ANGULARITY_TOLERANCE ANGULAR_LOCATION
+    APPLICATION_CONTEXT APPLICATION_PROTOCOL_DEFINITION APPLIED_DOCUMENT_REFERENCE AREA_UNIT
+    AXIS1_PLACEMENT AXIS2_PLACEMENT_2D AXIS2_PLACEMENT_3D BOUNDED_CURVE BOUNDED_SURFACE
+    BOUNDED_SURFACE_CURVE BREP_WITH_VOIDS B_SPLINE_CURVE B_SPLINE_CURVE_WITH_KNOTS
+    B_SPLINE_SURFACE B_SPLINE_SURFACE_WITH_KNOTS CARTESIAN_POINT
+    CARTESIAN_TRANSFORMATION_OPERATOR_3D CENTRE_OF_SYMMETRY CIRCLE CIRCULAR_RUNOUT_TOLERANCE
+    CLOSED_SHELL COAXIALITY_TOLERANCE COLOUR_RGB COMPOSITE_GROUP_SHAPE_ASPECT
+    CONCENTRICITY_TOLERANCE CONICAL_SURFACE CONSTRUCTIVE_GEOMETRY_REPRESENTATION
+    CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP CONTEXT_DEPENDENT_SHAPE_REPRESENTATION CURVE
+    CURVE_REPLICA CYLINDRICAL_SURFACE CYLINDRICITY_TOLERANCE DATUM DATUM_FEATURE
+    DATUM_REFERENCE_COMPARTMENT DATUM_REFERENCE_ELEMENT DATUM_SYSTEM DEFINITIONAL_REPRESENTATION
+    DEGENERATE_TOROIDAL_SURFACE DERIVED_UNIT DERIVED_UNIT_ELEMENT DESCRIPTIVE_REPRESENTATION_ITEM
+    DIMENSIONAL_CHARACTERISTIC_REPRESENTATION DIMENSIONAL_LOCATION DIMENSIONAL_SIZE
+    DIMENSIONAL_SIZE_WITH_DATUM_FEATURE DIRECTION DOCUMENT DOCUMENT_PRODUCT_EQUIVALENCE
+    DOCUMENT_TYPE EDGE_CURVE EDGE_LOOP ELLIPSE FACE_BOUND FACE_OUTER_BOUND
+    FEATURE_FOR_DATUM_TARGET_RELATIONSHIP FILL_AREA_STYLE FILL_AREA_STYLE_COLOUR
+    FLATNESS_TOLERANCE GEOMETRIC_ITEM_SPECIFIC_USAGE GEOMETRIC_REPRESENTATION_CONTEXT
+    GEOMETRIC_REPRESENTATION_ITEM GEOMETRIC_TOLERANCE GEOMETRIC_TOLERANCE_RELATIONSHIP
+    GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE GEOMETRIC_TOLERANCE_WITH_MODIFIERS
+    GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT GLOBAL_UNIT_ASSIGNED_CONTEXT HYPERBOLA
+    INTEGER_REPRESENTATION_ITEM INTERSECTION_CURVE ITEM_DEFINED_TRANSFORMATION
+    ITEM_IDENTIFIED_REPRESENTATION_USAGE LENGTH_MEASURE_WITH_UNIT LENGTH_UNIT LIMITS_AND_FITS LINE
+    LINE_PROFILE_TOLERANCE MANIFOLD_SOLID_BREP MANIFOLD_SURFACE_SHAPE_REPRESENTATION MASS_UNIT
+    MEASURE_REPRESENTATION_ITEM MEASURE_WITH_UNIT
+    MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION NAMED_UNIT
+    NEXT_ASSEMBLY_USAGE_OCCURRENCE OBJECT_ROLE OFFSET_CURVE_3D OFFSET_SURFACE OPEN_SHELL
+    ORIENTED_CLOSED_SHELL ORIENTED_EDGE PARABOLA PARALLELISM_TOLERANCE
+    PARAMETRIC_REPRESENTATION_CONTEXT PCURVE PERPENDICULARITY_TOLERANCE
+    PLACED_DATUM_TARGET_FEATURE PLANE PLANE_ANGLE_MEASURE_WITH_UNIT PLANE_ANGLE_UNIT
+    PLUS_MINUS_TOLERANCE POLYLINE POSITION_TOLERANCE PRESENTATION_LAYER_ASSIGNMENT
+    PRESENTATION_STYLE_ASSIGNMENT PRODUCT PRODUCT_CONTEXT PRODUCT_DEFINITION
+    PRODUCT_DEFINITION_CONTEXT PRODUCT_DEFINITION_CONTEXT_ASSOCIATION
+    PRODUCT_DEFINITION_CONTEXT_ROLE PRODUCT_DEFINITION_FORMATION PRODUCT_DEFINITION_SHAPE
+    PRODUCT_RELATED_PRODUCT_CATEGORY PROPERTY_DEFINITION PROPERTY_DEFINITION_REPRESENTATION
+    RATIONAL_B_SPLINE_CURVE RATIONAL_B_SPLINE_SURFACE RECTANGULAR_TRIMMED_SURFACE REPRESENTATION
+    REPRESENTATION_CONTEXT REPRESENTATION_ITEM REPRESENTATION_RELATIONSHIP
+    REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION ROLE_ASSOCIATION ROUNDNESS_TOLERANCE
+    SEAM_CURVE SHAPE_ASPECT SHAPE_ASPECT_DERIVING_RELATIONSHIP SHAPE_ASPECT_RELATIONSHIP
+    SHAPE_DEFINITION_REPRESENTATION SHAPE_DIMENSION_REPRESENTATION SHAPE_REPRESENTATION
+    SHAPE_REPRESENTATION_RELATIONSHIP SHAPE_REPRESENTATION_WITH_PARAMETERS
+    SHELL_BASED_SURFACE_MODEL SI_UNIT SOLID_ANGLE_UNIT SPHERICAL_SURFACE STRAIGHTNESS_TOLERANCE
+    STYLED_ITEM SURFACE SURFACE_CURVE SURFACE_OF_LINEAR_EXTRUSION SURFACE_OF_REVOLUTION
+    SURFACE_PROFILE_TOLERANCE SURFACE_REPLICA SURFACE_SIDE_STYLE SURFACE_STYLE_FILL_AREA
+    SURFACE_STYLE_TRANSPARENT SURFACE_STYLE_USAGE SYMMETRY_TOLERANCE TOLERANCE_VALUE
+    TOLERANCE_ZONE TOLERANCE_ZONE_FORM TOROIDAL_SURFACE TOTAL_RUNOUT_TOLERANCE TRIMMED_CURVE
+    UNCERTAINTY_MEASURE_WITH_UNIT VECTOR VERTEX_LOOP VERTEX_POINT VOLUME_UNIT
+";
+
+/// Nothing the writer writes for the assembly is an entity edition 1 lacks, whatever edition the
+/// file states. A name missing here is to be looked up in the four schemas: one only a later
+/// edition has must not be written into an earlier one.
+#[test]
+fn every_entity_written_is_one_of_the_first_edition() {
+    let known: Vec<&str> = IN_EVERY_EDITION.split_ascii_whitespace().collect();
+    let file = assembly(&WriteOptions::default()).into_parts().0;
+    let mut unknown: Vec<&str> = file
+        .exchange
+        .instances()
+        .flat_map(|(_, e)| e.records())
+        .map(|r| r.name.as_str())
+        .filter(|n| !known.contains(n))
+        .collect();
+    unknown.sort_unstable();
+    unknown.dedup();
+    assert_eq!(unknown, [""; 0]);
+}
