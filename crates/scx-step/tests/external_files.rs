@@ -13,7 +13,7 @@
 )]
 
 use scx_p21::parse;
-use scx_step::external::{ExternalFile, Location, MAX_EXTERNAL_FILES, Mark};
+use scx_step::external::{ExternalFile, Location, MAX_EXTERNAL_FILES, Mark, named};
 use scx_step::{ImportWarning, Imported, ReadOptions, read};
 
 fn read_data(data: &str) -> Imported {
@@ -85,7 +85,11 @@ fn a_part_lists_the_file_that_defines_it() {
          #62=PROPERTY_DEFINITION('document property','',#40);\n\
          #63=PROPERTY_DEFINITION_REPRESENTATION(#62,#64);\n\
          #64=REPRESENTATION('document format',(#65),#9);\n\
-         #65=DESCRIPTIVE_REPRESENTATION_ITEM('data format','STEP AP242');\n",
+         #65=DESCRIPTIVE_REPRESENTATION_ITEM('data format','STEP AP242');\n\
+         #66=APPLIED_IDENTIFICATION_ASSIGNMENT('7',#67,(#40));\n\
+         #67=IDENTIFICATION_ROLE('owner',$);\n\
+         #68=APPLIED_IDENTIFICATION_ASSIGNMENT('B',#69,(#40));\n\
+         #69=IDENTIFICATION_ROLE('version',$);\n",
         part(10),
         part(30),
         file(40, "part1.stp", "./part_dir/"),
@@ -94,6 +98,8 @@ fn a_part_lists_the_file_that_defines_it() {
         files(&i, 21),
         [ExternalFile {
             document: 40,
+            id: "id of 40".into(),
+            version: "B".into(),
             name: "part1.stp".into(),
             folder: "./part_dir/".into(),
             kind: "geometry".into(),
@@ -152,20 +158,26 @@ fn a_file_name_is_looked_for_where_the_practices_say() {
 /// file. The practices' example writes the reference's ends the other way round.
 #[test]
 fn a_managed_documents_files_are_the_parts() {
-    for reference in ["(#50,'equivalence',(#12))", "(#12,'equivalence',(#50))"] {
+    // The equivalence may name the document's product, its version or its definition.
+    for (reference, is) in [
+        ("(#50,'equivalence',(#12))", 31),
+        ("(#12,'equivalence',(#50))", 31),
+        ("(#50,'equivalence',(#12))", 30),
+        ("(#50,'equivalence',(#12))", 62),
+    ] {
         let i = read_data(&format!(
             "{}{}{}#50=DOCUMENT('','','',#41);\n\
              #60=APPLIED_DOCUMENT_REFERENCE{reference};\n\
-             #61=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#50,#31);\n\
+             #61=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#50,#{is});\n\
              #62=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('d','',#31,#8,(#40));\n",
             part(10),
             part(30),
             file(40, "part2.stp", ""),
         ));
-        assert_eq!(files(&i, 12).len(), 1, "{reference}");
+        assert_eq!(files(&i, 12).len(), 1, "{reference} {is}");
         assert_eq!(files(&i, 12)[0].name, "part2.stp");
         // The document's own product is not a part the file defines.
-        assert!(files(&i, 62).is_empty());
+        assert!(files(&i, 62).is_empty(), "{is}");
     }
 }
 
@@ -208,6 +220,8 @@ fn a_name_that_leaves_the_folder_is_marked_text() {
 fn every_way_out_of_the_folder_is_marked() {
     let at = |folder: &str, name: &str| ExternalFile {
         document: 1,
+        id: String::new(),
+        version: String::new(),
         name: name.into(),
         folder: folder.into(),
         kind: String::new(),
@@ -231,6 +245,9 @@ fn every_way_out_of_the_folder_is_marked() {
         ("", "C:\\x.stp", Mark::Absolute),
         ("parts", "c:x.stp", Mark::Absolute),
         ("~", "x.stp", Mark::Absolute),
+        ("", "~/x.stp", Mark::Absolute),
+        ("", "~alice/x.stp", Mark::Absolute),
+        ("~alice", "x.stp", Mark::Absolute),
         ("", "https://example.com/x.stp", Mark::Address),
         ("file:", "x.stp", Mark::Address),
         ("", "a\nb.stp", Mark::Odd),
@@ -245,6 +262,7 @@ fn every_way_out_of_the_folder_is_marked() {
         ("parts", "x.stp", "parts/x.stp"),
         ("parts\\", "x.stp", "parts\\x.stp"),
         ("./parts/", "x..y.stp", "./parts/x..y.stp"),
+        ("parts", "x~1.stp", "parts/x~1.stp"),
         ("", "Größe 5.stp", "Größe 5.stp"),
     ] {
         assert_eq!(at(folder, name).location(), Location::Below(text.into()));
@@ -301,4 +319,199 @@ fn a_long_name_shared_by_many_parts_is_cut_and_says_so() {
         .sum();
     assert!(bytes > 0 && bytes <= scx_step::external::MAX_EXTERNAL_TEXT);
     assert!(left_out(&i));
+}
+
+/// A managed document whose list of files is long and names none is not gone through again for
+/// each reference to it: 30,000 references to 100,000 entries would be 3e9 steps, and seconds.
+#[test]
+fn a_long_list_that_names_no_file_is_read_once() {
+    let unset = "$,".repeat(100_000);
+    let references: String = (0..30_000)
+        .map(|k| format!("#{}=APPLIED_DOCUMENT_REFERENCE(#50,'',(#12));\n", 1_000 + k))
+        .collect();
+    let i = read_data(&format!(
+        "{}{}{}#50=DOCUMENT('','','',#41);\n\
+         #61=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#50,#31);\n\
+         #62=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('d','',#31,#8,({unset}#40));\n\
+         {references}",
+        part(10),
+        part(30),
+        file(40, "part2.stp", ""),
+    ));
+    assert_eq!(files(&i, 12).len(), 1);
+}
+
+/// Only an identification that says where the file is names it: not its number in a data
+/// management system, whichever of the two comes first.
+#[test]
+fn an_identification_in_another_role_is_no_file_name() {
+    let numbered = |k: u64, role: &str| {
+        format!(
+            "#{k}=APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT('PDM-4711',#{},#{},(#40));\n\
+             #{}={role};\n#{}=EXTERNAL_SOURCE(IDENTIFIER('PDM'));\n",
+            k + 1,
+            k + 2,
+            k + 1,
+            k + 2
+        )
+    };
+    let reference = "#90=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n";
+    let located = file(40, "real.stp", "parts/");
+    let at = |data: String| {
+        let i = read_data(&format!("{}{data}{reference}", part(10)));
+        files(&i, 12)[0].location().text().to_owned()
+    };
+    for k in [30, 60] {
+        for role in [
+            "IDENTIFICATION_ROLE('PDM number',$)",
+            "CARTESIAN_POINT('',$)",
+        ] {
+            assert_eq!(
+                at(numbered(k, role) + &located),
+                "parts/real.stp",
+                "{k} {role}"
+            );
+        }
+    }
+    // With no location, the document's own id is the name.
+    let bare = "#40=DOCUMENT_FILE('own.stp','',$,$,'',$);\n";
+    let number = numbered(30, "IDENTIFICATION_ROLE('PDM number',$)");
+    assert_eq!(at(number + bare), "own.stp");
+    // An identification with no role is taken, and so are the practices' other roles.
+    for role in ["", "URL", "exernal document id and location"] {
+        let role = format!("IDENTIFICATION_ROLE('{role}',$)");
+        assert_eq!(at(numbered(30, &role) + bare), "PDM/PDM-4711");
+    }
+}
+
+/// Files are listed in entity order of the records that give them, whatever their form.
+#[test]
+fn files_come_in_the_order_of_the_records_that_give_them() {
+    let listed = |k: u64| {
+        format!(
+            "#20=PRODUCT_DEFINITION_FORMATION('','',#10);\n\
+             #{k}=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('d','',#20,#8,(#40));\n"
+        )
+    };
+    for (list, first, last) in [
+        (25, "listed.stp", "given.stp"),
+        (70, "given.stp", "listed.stp"),
+    ] {
+        // Written last to first: the entity ids count, not the lines.
+        let i = read_data(&format!(
+            "#60=APPLIED_DOCUMENT_REFERENCE(#50,'',(#{list}));\n{}{}{}{}",
+            listed(list),
+            file(40, "listed.stp", ""),
+            file(50, "given.stp", ""),
+            part(10),
+        ));
+        let names: Vec<_> = files(&i, list).iter().map(|f| &f.name).collect();
+        assert_eq!(names, [first, last]);
+    }
+}
+
+/// The same records written as complex instances, each record with its own attributes only.
+#[test]
+fn complex_instances_are_read_as_simple_ones() {
+    let i = read_data(&format!(
+        "{}#40=(DOCUMENT('id of 40','','',#41)DOCUMENT_FILE());\n\
+         #41=DOCUMENT_TYPE('geometry');\n\
+         #42=(APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT((#40))\
+         EXTERNAL_IDENTIFICATION_ASSIGNMENT(#44)IDENTIFICATION_ASSIGNMENT('a.stp',#43));\n\
+         #43=IDENTIFICATION_ROLE('external document id and location',$);\n\
+         #44=EXTERNAL_SOURCE(IDENTIFIER('parts/'));\n\
+         #60=(APPLIED_DOCUMENT_REFERENCE((#12))DOCUMENT_REFERENCE(#40,''));\n",
+        part(10),
+    ));
+    let [f] = files(&i, 12) else {
+        panic!("{:?}", files(&i, 12))
+    };
+    assert_eq!(f.location(), Location::Below("parts/a.stp".into()));
+    assert_eq!(f.kind, "geometry");
+}
+
+/// A document two parts share defines the shape of the one whose shape it is tied to; tied to
+/// none, it is both parts'.
+#[test]
+fn a_shared_document_defines_the_shape_it_is_tied_to() {
+    let shape = |k: u64, definition: u64| {
+        format!(
+            "#{k}=PRODUCT_DEFINITION_SHAPE('','',#{definition});\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{k},#{});\n\
+             #{}=SHAPE_REPRESENTATION('',(),#9);\n",
+            k + 1,
+            k + 2,
+            k + 2
+        )
+    };
+    let flags = |tie: &str| {
+        let i = read_data(&format!(
+            "{}{}{}{}{}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12,#22));\n\
+             #61=PROPERTY_DEFINITION('external definition',$,#40);\n{tie}",
+            part(10),
+            part(20),
+            file(40, "a.stp", ""),
+            shape(70, 12),
+            shape(80, 22),
+        ));
+        [12, 22].map(|d| files(&i, d)[0].defines_shape)
+    };
+    assert_eq!(flags(""), [true, true]);
+    for kind in ["PROPERTY", "SHAPE"] {
+        let tie = |rep| format!("#62={kind}_DEFINITION_REPRESENTATION(#61,#{rep});\n");
+        assert_eq!(flags(&tie(72)), [true, false]);
+        assert_eq!(flags(&tie(82)), [false, true]);
+        assert_eq!(flags(&tie(99)), [true, true]);
+    }
+}
+
+/// The issue's first case: two uses of `bolt.stp` and one of `plate.stp` are two files, the
+/// bolt's with two users. A second part that names the bolt's file, through a document of its
+/// own, is one more user of the same entry.
+#[test]
+fn a_file_is_named_once_with_its_users() {
+    let used = |k: u64, child: u64| {
+        format!("#{k}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u{k}','','',#12,#{child},$);\n")
+    };
+    let given =
+        |k: u64, d: u64, to: &str| format!("#{k}=APPLIED_DOCUMENT_REFERENCE(#{d},'',({to}));\n");
+    let assembly = [
+        part(10),
+        part(20),
+        part(30),
+        file(40, "bolt.stp", ""),
+        file(50, "plate.stp", ""),
+        used(71, 22),
+        used(72, 22),
+        used(73, 32),
+        given(61, 40, "#22"),
+        given(62, 50, "#32"),
+    ]
+    .concat();
+    let users = |i: &Imported| -> Vec<_> {
+        named(&i.products)
+            .into_iter()
+            .map(|n| (n.file.name.clone(), n.parts, n.uses))
+            .collect()
+    };
+    assert_eq!(
+        users(&read_data(&assembly)),
+        [
+            ("bolt.stp".to_owned(), vec![1], 2),
+            ("plate.stp".to_owned(), vec![2], 1)
+        ]
+    );
+    let more = [
+        file(80, "bolt.stp", ""),
+        given(63, 80, "#32"),
+        given(64, 80, "#22"),
+    ]
+    .concat();
+    assert_eq!(
+        users(&read_data(&(assembly + &more))),
+        [
+            ("bolt.stp".to_owned(), vec![1, 2], 3),
+            ("plate.stp".to_owned(), vec![2], 1)
+        ]
+    );
 }

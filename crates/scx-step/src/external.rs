@@ -12,8 +12,11 @@
 //! - its name and folder, an `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` and its
 //!   `EXTERNAL_SOURCE`; with none, or an empty name, the source's text and then the document's
 //!   own id stand for the name (the practices' section 5.2.3.1);
+//! - its version, an `APPLIED_IDENTIFICATION_ASSIGNMENT` in the role `version` (section 5.2.2);
 //! - a managed document (section 6.2): the part's reference is to a `DOCUMENT` that a
 //!   `DOCUMENT_PRODUCT_EQUIVALENCE` makes a product, whose definition lists the files.
+//!
+//! [`named`] gives each file of a whole assembly once, with the parts that name it.
 //!
 //! **Nothing here opens a file.** The names are text a stranger wrote. [`ExternalFile::location`]
 //! gives the text unchanged, and says when following it would leave the folder of the file that
@@ -33,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 
-use crate::products::Part;
+use crate::products::{Part, ProductTree};
 use crate::report::ImportWarning;
 
 /// The most references to external files one read follows: past it the rest are left out
@@ -50,6 +53,10 @@ pub const MAX_EXTERNAL_TEXT: usize = 1 << 24;
 pub struct ExternalFile {
     /// The `DOCUMENT_FILE` (entity id).
     pub document: u64,
+    /// The document's own id, which often repeats the name.
+    pub id: String,
+    /// The version of the file, not of the part; empty: not said.
+    pub version: String,
     /// The file's name.
     pub name: String,
     /// The folder or address it is in, relative to the file that names it; empty: the same
@@ -59,8 +66,9 @@ pub struct ExternalFile {
     pub kind: String,
     /// The data format the file states for it (`STEP AP242`, ...); empty: not said.
     pub format: String,
-    /// Whether the file says that this document is the part's shape (a property
-    /// `external definition` of the document), not only something about the part.
+    /// Whether the file says that this document is the part's shape, not only something about
+    /// the part: a property `external definition` of the document, whose representation is this
+    /// part's shape or no part's.
     pub defines_shape: bool,
 }
 
@@ -155,6 +163,50 @@ impl ExternalFile {
     }
 }
 
+/// A file a product tree names, once, with who uses it ([`named`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named<'a> {
+    /// The file, as the first part that names it has it.
+    pub file: &'a ExternalFile,
+    /// The parts that name it (indices into [`ProductTree::parts`]), in order.
+    pub parts: Vec<usize>,
+    /// How many instances those parts have in the assembly.
+    pub uses: usize,
+}
+
+/// The files `tree` names, each location once, in the order first met: what a caller has to
+/// find. Two locations are one file where their texts are the same ([`Location::text`]).
+#[must_use]
+pub fn named(tree: &ProductTree) -> Vec<Named<'_>> {
+    let mut uses = vec![0_usize; tree.parts.len()];
+    for i in &tree.instances {
+        if let Some(n) = uses.get_mut(i.part) {
+            *n += 1;
+        }
+    }
+    let mut out: Vec<Named<'_>> = Vec::new();
+    let mut at: BTreeMap<String, usize> = BTreeMap::new();
+    for ((p, part), uses) in tree.parts.iter().enumerate().zip(uses) {
+        for file in &part.external_files {
+            let new = out.len();
+            let k = *at.entry(file.location().text().to_owned()).or_insert(new);
+            if k == new {
+                out.push(Named {
+                    file,
+                    parts: Vec::new(),
+                    uses: 0,
+                });
+            }
+            // A part may name one file through two documents.
+            if let Some(n) = out.get_mut(k).filter(|n| n.parts.last() != Some(&p)) {
+                n.parts.push(p);
+                n.uses += uses;
+            }
+        }
+    }
+    out
+}
+
 /// What makes `text` something other than a relative path without a step up.
 fn mark(text: &str) -> Option<Mark> {
     // A reader of addresses undoes these escapes before it walks the path.
@@ -183,7 +235,8 @@ fn mark(text: &str) -> Option<Mark> {
             _ => Mark::Odd,
         });
     }
-    if steps.clone().next().is_some_and(|s| s.trim() == "~") {
+    // `~` and `~name` are home folders to a shell.
+    if plain.starts_with('~') {
         return Some(Mark::Absolute);
     }
     // Some systems drop the dots and spaces a step ends with, so `.. ` and `...` climb too.
@@ -192,16 +245,28 @@ fn mark(text: &str) -> Option<Mark> {
         .then_some(Mark::Climbs)
 }
 
+/// A record that gives documents to parts.
+enum Given<'a> {
+    /// A definition and the documents it lists.
+    Listed(u64, &'a [Param]),
+    /// A document and the items it is given to.
+    Reference(u64, &'a [Param]),
+}
+
 /// The records about documents, by the entity they are about.
 #[derive(Default)]
 struct Records<'a> {
     /// Each definition's own list of documents (`PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`).
     listed: Vec<(u64, &'a [Param])>,
-    /// Each reference's document and the items it is given to.
-    references: Vec<(u64, &'a [Param])>,
-    /// Each document's name and folder: the first that names it.
-    located: BTreeMap<u64, (&'a str, &'a str)>,
-    /// The product versions that are a document (`DOCUMENT_PRODUCT_EQUIVALENCE`), by document.
+    /// What gives documents to parts, of both forms, in the order of the records.
+    given: Vec<Given<'a>>,
+    /// Each document's name and folder, and whether their role says that this is what they are:
+    /// the first that does, else the first with no role.
+    located: BTreeMap<u64, (bool, &'a str, &'a str)>,
+    /// Each document's version: the first given.
+    revised: BTreeMap<u64, &'a str>,
+    /// The products, versions or definitions that are a document
+    /// (`DOCUMENT_PRODUCT_EQUIVALENCE`), by document.
     versions: BTreeMap<u64, Vec<u64>>,
     /// The documents stated to be physical.
     physical: BTreeSet<u64>,
@@ -224,6 +289,29 @@ fn text(p: &[Param], at: usize) -> &str {
     p.and_then(Param::as_str).unwrap_or_default()
 }
 
+/// The attributes `e` has from its supertype `name`: a complex instance keeps them in a record of
+/// that name, a simple one before its own, in `p`.
+fn inherited<'a>(e: &'a Instance, name: &str, p: &'a [Param]) -> &'a [Param] {
+    e.record(name).unwrap_or(p)
+}
+
+/// Whether an identification in the role `role` says where a file is: `Some(true)` for the role
+/// of section 5.2.3.2, also as section 6.2's example misspells it, and those of section 6.3.6.1
+/// for a digital file; `Some(false)` for no role; `None` for any other identification, such as
+/// a number in a data management system.
+fn locates(role: &str) -> Option<bool> {
+    let role = role.trim().to_ascii_lowercase();
+    match role.as_str() {
+        "" => Some(false),
+        "external document id and location"
+        | "exernal document id and location"
+        | "url"
+        | "ftp"
+        | "technical data package" => Some(true),
+        _ => None,
+    }
+}
+
 /// The record of `e` called `name`: a simple instance's, or a complex one's part.
 fn of<'a>(ex: &'a Exchange, e: u64, name: &str) -> Option<&'a [Param]> {
     ex.get(e).and_then(|i| i.record(name))
@@ -240,33 +328,60 @@ impl<'a> Records<'a> {
         out
     }
 
-    fn record(&mut self, ex: &'a Exchange, e: u64, i: &Instance, name: &str, p: &'a [Param]) {
+    fn record(&mut self, ex: &'a Exchange, e: u64, i: &'a Instance, name: &str, p: &'a [Param]) {
         match name {
             "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => {
                 // A complex instance keeps the inherited attributes in a record of their own.
                 let at = if i.is_complex() { 0 } else { 4 };
                 if let Some(list) = p.get(at).and_then(Param::as_list) {
                     self.listed.push((e, list));
+                    self.given.push(Given::Listed(e, list));
                 }
             }
             "APPLIED_DOCUMENT_REFERENCE" | "CC_DESIGN_SPECIFICATION_REFERENCE" => {
-                if let (Some(d), Some(items)) = (id(p, 0), p.last().and_then(Param::as_list)) {
-                    self.references.push((d, items));
+                let d = id(inherited(i, "DOCUMENT_REFERENCE", p), 0);
+                if let (Some(d), Some(items)) = (d, p.last().and_then(Param::as_list)) {
+                    self.given.push(Given::Reference(d, items));
                 }
             }
             "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT" => {
+                let own = inherited(i, "IDENTIFICATION_ASSIGNMENT", p);
+                let role = id(own, 1).and_then(|r| of(ex, r, "IDENTIFICATION_ROLE"));
+                let Some(stated) = locates(role.map_or("", |r| text(r, 0))) else {
+                    return;
+                };
+                // The source is the one attribute of the record between the two.
+                let source = i
+                    .record("EXTERNAL_IDENTIFICATION_ASSIGNMENT")
+                    .map_or_else(|| id(p, 2), |r| id(r, 0));
                 let folder =
-                    id(p, 2).map_or("", |s| text(of(ex, s, "EXTERNAL_SOURCE").unwrap_or(&[]), 0));
-                let (name, folder) = match text(p, 0) {
+                    source.map_or("", |s| text(of(ex, s, "EXTERNAL_SOURCE").unwrap_or(&[]), 0));
+                let (name, folder) = match text(own, 0) {
                     n if n.trim().is_empty() => (folder, ""),
                     n => (n, folder),
                 };
                 if name.trim().is_empty() {
                     return;
                 }
-                let items = p.get(3).and_then(Param::as_list).unwrap_or(&[]);
+                let items = p.last().and_then(Param::as_list).unwrap_or(&[]);
                 for d in items.iter().filter_map(Param::as_ref_id) {
-                    self.located.entry(d).or_insert((name, folder));
+                    let at = (stated, name, folder);
+                    let known = self.located.entry(d).or_insert(at);
+                    if stated && !known.0 {
+                        *known = at;
+                    }
+                }
+            }
+            "APPLIED_IDENTIFICATION_ASSIGNMENT" => {
+                let own = inherited(i, "IDENTIFICATION_ASSIGNMENT", p);
+                let role = id(own, 1).and_then(|r| of(ex, r, "IDENTIFICATION_ROLE"));
+                if !role.is_some_and(|r| text(r, 0).trim().eq_ignore_ascii_case("version")) {
+                    return;
+                }
+                let version = text(own, 0);
+                let items = p.last().and_then(Param::as_list).unwrap_or(&[]);
+                for d in items.iter().filter_map(Param::as_ref_id) {
+                    self.revised.entry(d).or_insert(version);
                 }
             }
             "DOCUMENT_PRODUCT_EQUIVALENCE" => {
@@ -285,7 +400,7 @@ impl<'a> Records<'a> {
                     self.properties.insert(e, (name, d));
                 }
             }
-            "PROPERTY_DEFINITION_REPRESENTATION" => {
+            "PROPERTY_DEFINITION_REPRESENTATION" | "SHAPE_DEFINITION_REPRESENTATION" => {
                 if let (Some(property), Some(rep)) = (id(p, 0), id(p, 1)) {
                     self.represented.push((property, rep));
                 }
@@ -312,10 +427,10 @@ fn format(ex: &Exchange, rep: u64) -> Option<&str> {
 }
 
 /// Gives each part of `parts` the external files the file names for it, in the order of the
-/// records; `Some` where the limits left some out.
+/// records that give them (by entity id, as everything a read lists); `Some` where the limits left some out.
 pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
     let records = Records::new(ex);
-    if records.listed.is_empty() && records.references.is_empty() {
+    if records.given.is_empty() {
         return None;
     }
     let mut part_of: BTreeMap<u64, usize> = BTreeMap::new();
@@ -336,11 +451,26 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
         }
     }
     let mut formats: BTreeMap<u64, &str> = BTreeMap::new();
-    let mut defining: BTreeSet<u64> = BTreeSet::new();
+    // The shapes each document is stated to define, and the definitions' own shapes.
+    let mut defining: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for (name, d) in records.properties.values() {
         if *name == DEFINITION {
-            defining.insert(*d);
+            defining.entry(*d).or_default();
         }
+    }
+    let mut shapes: BTreeSet<(u64, u64)> = BTreeSet::new();
+    for (property, rep) in &records.represented {
+        if let Some((DEFINITION, d)) = records.properties.get(property) {
+            defining.entry(*d).or_default().push(*rep);
+        } else if let Some(p) = of(ex, *property, "PRODUCT_DEFINITION_SHAPE")
+            && let Some(definition) = id(p, 2).filter(|d| part_of.contains_key(d))
+        {
+            shapes.insert((*rep, definition));
+        }
+    }
+    // A shape of no part does not say whose the document is.
+    for reps in defining.values_mut() {
+        reps.retain(|r| shapes.range((*r, 0)..=(*r, u64::MAX)).next().is_some());
     }
     // Each representation is read once, however many properties share it.
     let mut stated: BTreeMap<u64, Option<&str>> = BTreeMap::new();
@@ -353,52 +483,67 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
     }
     // The definitions that are documents, not parts: their files are the parts' they are given to.
     let versions: BTreeSet<u64> = records.versions.values().flatten().copied().collect();
-    let documents: BTreeSet<u64> = versions
+    let mut documents: BTreeSet<u64> = versions
         .iter()
         .filter_map(|v| below.get(v))
         .flatten()
         .copied()
         .collect();
-    let files_of: BTreeMap<u64, &[Param]> = records.listed.iter().copied().collect();
+    // An equivalence may also name a definition itself.
+    documents.extend(versions);
+    // Only what names an entity, once: a list may be gone through for each reference to it.
+    let files_of: BTreeMap<u64, Vec<u64>> = records
+        .listed
+        .iter()
+        .map(|(e, docs)| (*e, docs.iter().filter_map(Param::as_ref_id).collect()))
+        .collect();
     let mut fill = Fill {
         ex,
         records: &records,
         formats,
         defining,
+        shapes,
         given: BTreeSet::new(),
         steps: 0,
         bytes: 0,
         full: false,
     };
-    for (definition, docs) in &records.listed {
-        let Some(&at) = part_of.get(definition) else {
-            continue;
-        };
-        if documents.contains(definition) {
-            continue;
+    for given in &records.given {
+        if fill.full {
+            break;
         }
-        for d in docs.iter().filter_map(Param::as_ref_id) {
-            if fill.full {
-                break;
-            }
-            fill.document(d, at, &below, &files_of, parts);
-        }
-    }
-    for (first, items) in &records.references {
-        for item in items.iter().filter_map(Param::as_ref_id) {
-            // The practices' own section 6.2 writes the two ends the other way round.
-            let (d, to) = if part_of.contains_key(first) {
-                (item, *first)
-            } else {
-                (*first, item)
-            };
-            let one = [to];
-            let to = below.get(&to).map_or(&one[..], Vec::as_slice);
-            for at in to.iter().filter_map(|t| part_of.get(t)) {
-                if fill.full {
-                    break;
+        match given {
+            Given::Listed(definition, docs) => {
+                let Some(&at) = part_of.get(definition) else {
+                    continue;
+                };
+                if documents.contains(definition) {
+                    continue;
                 }
-                fill.document(d, *at, &below, &files_of, parts);
+                for d in docs.iter().filter_map(Param::as_ref_id) {
+                    if fill.full {
+                        break;
+                    }
+                    fill.document(d, at, &below, &files_of, parts);
+                }
+            }
+            Given::Reference(first, items) => {
+                for item in items.iter().filter_map(Param::as_ref_id) {
+                    // The practices' own section 6.2 writes the two ends the other way round.
+                    let (d, to) = if part_of.contains_key(first) {
+                        (item, *first)
+                    } else {
+                        (*first, item)
+                    };
+                    let one = [to];
+                    let to = below.get(&to).map_or(&one[..], Vec::as_slice);
+                    for at in to.iter().filter_map(|t| part_of.get(t)) {
+                        if fill.full {
+                            break;
+                        }
+                        fill.document(d, *at, &below, &files_of, parts);
+                    }
+                }
             }
         }
     }
@@ -411,7 +556,10 @@ struct Fill<'a> {
     ex: &'a Exchange,
     records: &'a Records<'a>,
     formats: BTreeMap<u64, &'a str>,
-    defining: BTreeSet<u64>,
+    /// The parts' shapes each document is stated to define; empty: it does not say whose.
+    defining: BTreeMap<u64, Vec<u64>>,
+    /// Each shape and a definition it is the shape of.
+    shapes: BTreeSet<(u64, u64)>,
     /// The (part, document) pairs given.
     given: BTreeSet<(usize, u64)>,
     steps: usize,
@@ -427,7 +575,7 @@ impl Fill<'_> {
         d: u64,
         at: usize,
         below: &BTreeMap<u64, Vec<u64>>,
-        files_of: &BTreeMap<u64, &[Param]>,
+        files_of: &BTreeMap<u64, Vec<u64>>,
         parts: &mut [Part],
     ) {
         self.file(d, at, parts);
@@ -435,12 +583,12 @@ impl Fill<'_> {
             if !self.step() {
                 return;
             }
-            for definition in below.get(version).into_iter().flatten() {
+            let one = [*version];
+            for definition in below.get(version).map_or(&one[..], Vec::as_slice) {
                 if !self.step() {
                     return;
                 }
-                let files = files_of.get(definition).copied().unwrap_or(&[]);
-                for f in files.iter().filter_map(Param::as_ref_id) {
+                for &f in files_of.get(definition).into_iter().flatten() {
                     if self.full {
                         return;
                     }
@@ -457,6 +605,22 @@ impl Fill<'_> {
         !self.full
     }
 
+    /// Whether the document `d` is stated to define the shape of `definition`. A document with
+    /// several shapes is looked through for each of its parts, so each look is a step.
+    fn defines(&mut self, d: u64, definition: u64) -> bool {
+        let count = self.defining.get(&d).map(Vec::len);
+        for k in 0..count.unwrap_or_default() {
+            let rep = self.defining.get(&d).and_then(|reps| reps.get(k));
+            if rep.is_some_and(|r| self.shapes.contains(&(*r, definition))) {
+                return true;
+            }
+            if !self.step() {
+                return false;
+            }
+        }
+        count == Some(0)
+    }
+
     /// Gives the part at `at` the file `d`, if `d` is one.
     fn file(&mut self, d: u64, at: usize, parts: &mut [Part]) {
         if !self.step() || self.records.physical.contains(&d) {
@@ -467,7 +631,7 @@ impl Fill<'_> {
         let own = e.record("DOCUMENT").or_else(|| e.record("DOCUMENT_FILE"));
         let Some(own) = own else { return };
         let (name, folder) = match self.records.located.get(&d) {
-            Some(&found) => found,
+            Some(&(_, name, folder)) => (name, folder),
             // A document that is not a file and is located nowhere is only a title.
             None if e.has("DOCUMENT_FILE") => (text(own, 0), ""),
             None => return,
@@ -479,21 +643,28 @@ impl Fill<'_> {
             text(of(self.ex, k, "DOCUMENT_TYPE").unwrap_or(&[]), 0)
         });
         let format = self.formats.get(&d).copied().unwrap_or_default();
-        let bytes = name.len() + folder.len() + kind.len() + format.len();
+        let version = self.records.revised.get(&d).copied().unwrap_or_default();
+        let bytes = [text(own, 0), version, name, folder, kind, format]
+            .iter()
+            .map(|t| t.len())
+            .sum::<usize>();
         if self.bytes + bytes > MAX_EXTERNAL_TEXT {
             self.full = true;
             return;
         }
         if let Some(part) = parts.get_mut(at) {
+            let defines_shape = self.defines(d, part.definition);
             self.bytes += bytes;
             self.given.insert((at, d));
             part.external_files.push(ExternalFile {
                 document: d,
+                id: text(own, 0).to_owned(),
+                version: version.to_owned(),
                 name: name.to_owned(),
                 folder: folder.to_owned(),
                 kind: kind.to_owned(),
                 format: format.to_owned(),
-                defines_shape: self.defining.contains(&d),
+                defines_shape,
             });
         }
     }

@@ -60,8 +60,8 @@ pub struct Part {
     pub part_number: String,
     /// The `PRODUCT_DEFINITION_FORMATION`'s id, its revision as the file gives it (empty: none).
     pub revision: String,
-    /// The files outside this one the file names for it, in the order of their records
-    /// ([`crate::external`]).
+    /// The files outside this one the file names for it, in entity order of the records that
+    /// give them to it ([`crate::external`]).
     pub external_files: Vec<ExternalFile>,
 }
 
