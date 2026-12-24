@@ -198,7 +198,8 @@ pub struct ProductTree {
     /// `n` entries.
     pub placed: Vec<PlacedBody>,
     /// The bodies of the shapes the file marks alternatives ([`PartShape::alternative`]), placed
-    /// likewise: the parts of [`ProductTree::placed`] once more.
+    /// likewise: the parts of [`ProductTree::placed`] once more, with the same body where an
+    /// alternative and the main shape both list it.
     pub alternatives: Vec<PlacedBody>,
     /// Every mesh of every instance, with its placement, in the order of
     /// [`ProductTree::placed`], the alternatives of an instance after its main shape. A shape
@@ -359,10 +360,11 @@ pub(crate) fn tree<'a>(
             _ => World::Placed(Affine::IDENTITY),
         };
         let instance = instances.len();
-        // One shape written in several representations lists its body in each: one placement.
-        reach.seen.clear();
         let all = shapes::given(ps, definition, &walk.plain, alternatives);
         for same in all.chunk_by(|a, b| a.shape() == b.shape()) {
+            // One shape written in several representations lists its body in each: one
+            // placement. An alternative has its own, whatever the main shape has.
+            reach.seen.clear();
             let reps: Vec<usize> = same.iter().map(|g| g.rep).collect();
             let of = same.first().and_then(|g| g.shape());
             reach.had = reach.had_among(ps, Shape::Part(node.definition, of), &reps);
@@ -439,7 +441,8 @@ struct Reach<'a> {
     warnings: Vec<ImportWarning>,
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
-    /// The body or mesh and the mapped items of each placed in the instance being walked.
+    /// The body or mesh and the mapped items of each placed in the shape of the instance being
+    /// walked.
     seen: BTreeSet<(u64, Vec<u64>)>,
     /// The part being walked and the representation of its shape.
     of: (usize, Given),

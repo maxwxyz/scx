@@ -134,7 +134,8 @@ fn a_mesh_of_the_main_shape_is_no_alternative() {
 
 #[test]
 fn an_exact_alternative_is_kept_apart_from_the_placed_bodies() {
-    // The alternative has a copy of the body, and the body itself, which is the main shape's.
+    // The alternative has a copy of the body, and the body itself, which is the main shape's
+    // too. It has both, as the part is one shape or the other.
     let copy = CYLINDER.replace(
         "#1000=MANIFOLD_SOLID_BREP('Peg'",
         "#1100=MANIFOLD_SOLID_BREP('Copy'",
@@ -148,10 +149,27 @@ fn an_exact_alternative_is_kept_apart_from_the_placed_bodies() {
     let tree = &got.read.products;
     let bodies = |of: &[PlacedBody]| of.iter().map(|p| p.body).collect::<Vec<_>>();
     assert_eq!(bodies(&tree.placed), [1_000, 1_000]);
-    assert_eq!(bodies(&tree.alternatives), [1_100, 1_100]);
-    near(volumes(&got, &tree.alternatives)[1], 3_000.0 * PI, 1e-5);
+    assert_eq!(bodies(&tree.alternatives), [1_100, 1_000, 1_100, 1_000]);
+    near(volumes(&got, &tree.alternatives)[2], 3_000.0 * PI, 1e-5);
     let shape = &tree.shapes[tree.alternatives[0].shape];
     assert_eq!((&*shape.name, shape.alternative), ("Simplified", true));
+}
+
+#[test]
+fn a_mesh_of_the_main_shape_and_an_alternative_is_in_both() {
+    // #90 has the exact body and its mesh, `LOD_1` the mesh alone, and `LOD_2` one face of it.
+    let exact = "TESSELLATED_SHAPE_REPRESENTATION('Peg',(#92,#1000,#10,#20),#2)";
+    let more = "#83=TESSELLATED_SHAPE_REPRESENTATION('LOD_2',(#20),#2);\
+        #84=SHAPE_DEFINITION_REPRESENTATION(#304,#83);\
+        #85=NAME_ATTRIBUTE('alternative shape representation',#84);";
+    let data = format!("{}{CYLINDER}{HEXAGON}{COARSE}{MARK}{more}", pair(MM, exact));
+    let got = read(&data);
+    let tree = &got.read.products;
+    let placed = tree.meshes_of(1).map(|p| (p.mesh, p.representation));
+    assert_eq!(placed.collect::<Vec<_>>(), [(10, 90), (10, 80), (20, 83)]);
+    assert_eq!((tree.placed.len(), tree.meshes.len()), (2, 6));
+    let want = [(90, "Peg", false), (80, "LOD_1", true), (83, "LOD_2", true)];
+    assert_eq!(shapes(&got), want);
 }
 
 #[test]
