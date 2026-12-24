@@ -360,13 +360,15 @@ fn a_percentage_table() {
     f.made_from(part, table);
     f.thickness(table, 2.0, 1);
     for (i, share) in [50.0, 25.0, 25.0].into_iter().enumerate() {
-        let (_, d) = f.product(&format!("p{i}"), "percentage_ply");
+        // On the part's own formation, as the practice's figure 11 draws it.
+        let d = f.definition("PRODUCT_DEFINITION", &format!("p{i}"), "", formation);
         f.uses(table, d);
         let m = f.add(format!(
             "MEASURE_REPRESENTATION_ITEM('percentage',RATIO_MEASURE({share:?}),#3)"
         ));
         let rep = f.add(format!("REPRESENTATION('',(#{m}),#4)"));
-        f.property("percentage", d, rep);
+        let p = f.add(format!("MATERIAL_PROPERTY('percentage','',#{d})"));
+        f.add(format!("MATERIAL_PROPERTY_REPRESENTATION(#{p},#{rep},$)"));
     }
     let c = f.composites();
     let t = &c.tables[0];
@@ -374,6 +376,9 @@ fn a_percentage_table() {
     assert_eq!(t.thickness, Some(2.0));
     let shares: Vec<_> = c.entries(t).filter_map(|p| p.percentage).collect();
     assert_eq!(shares, [50.0, 25.0, 25.0]);
+    assert_eq!(names(&c, t), ["p0", "p1", "p2"]);
+    assert_eq!(t.part, Some(part));
+    assert_eq!(f.imported().products.parts.len(), 1);
     assert!(c.plies.iter().all(|p| p.kind == PlyKind::Percentage));
 }
 

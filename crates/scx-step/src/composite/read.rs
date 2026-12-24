@@ -410,6 +410,13 @@ impl Reading<'_> {
         if material.is_none() && self.stated.contains_key(&d) {
             material = Some(self.material(d));
         }
+        // A percentage ply is a definition of the part's own product: its name is its own.
+        let own = self.ex.get(d).map_or("", |e| text(definition(e), 0));
+        let name = if percentage && !own.is_empty() {
+            own.to_owned()
+        } else {
+            name
+        };
         let kind = if percentage || role == Some(Role::PercentagePly) {
             PlyKind::Percentage
         } else if is("processed core") {
