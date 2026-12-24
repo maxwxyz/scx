@@ -265,6 +265,19 @@ relationships that lead back to where they start.
   identifier with its record.
 - **Not read:** identifiers in the ANCHOR section (one note says how many), `ID_ATTRIBUTE`, and
   `HASH_BASED_V5_UUID_ATTRIBUTE`, all as the practice asks.
+- **Writing (`WriteOptions::ids`).** The caller hands in each UUID, its kind and what it stands on
+  in the caller's terms (a part's product or version, a face or an edge of a body, a PMI record),
+  and the relationships. They are written last, so every other entity keeps its number, with the
+  practice's line in `FILE_DESCRIPTION` (§3). A datum's goes on its `DATUM_FEATURE` (or on the size
+  that is one), a composite tolerance's on its top frame. No identifier is made or hashed here.
+- **All or nothing.** What does not write refuses the file (`WriteError::Id`): an edition before the
+  fourth, text that is no UUID, a UUID twice (whatever its case), a vertex, a face's centre, nothing,
+  something the file does not have, a circle of relationships. With none handed in the file is the
+  same bytes as before.
+- **Not written yet:** ordered lists (`UUID_LIST_ITEM`), and identifiers on assembly occurrences,
+  supplemental geometry, user-defined attributes and the lower frames of a composite tolerance. The
+  practice also wants `-` as the revision of a part that has none (§4.3.1); the revision is written
+  as given.
 
 ## Slice 6: semantic PMI validation properties (12-10, area-step-pmi-3-4)
 
@@ -456,9 +469,9 @@ four with the same attributes in the same order. Two attributes have a wider typ
 (`styled_item.styles` may be empty, `representation_relationship.rep_1` and `rep_2` may be a
 reference), which what is written fits as it did. The schemas' rules were not evaluated.
 
-Not written today, so nothing asks for a later edition yet: persistent identifiers (edition 4) and
-placeholders for drawn PMI (edition 3). A record that needs one compares `WriteOptions::edition` and
-refuses with a cause of its own.
+Persistent identifiers need edition 4 and refuse an earlier one (above). Not written today:
+placeholders for drawn PMI (edition 3). A record that needs a later edition compares
+`WriteOptions::edition` and refuses with a cause of its own.
 
 Tests (`tests/write/edition.rs`): the four files of an assembly with every kind of PMI differ in
 those two lines only and `Protocol` reads the edition back; every entity in them is on the list

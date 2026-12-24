@@ -8,7 +8,7 @@
 //! form of edition 1, and has the same attributes in the same order in editions 2, 3 and 4
 //! (docs/research/100-step-pmi.md, "The editions of AP242"). A record that a later edition
 //! brought has to compare the edition asked for ([`Ap242Edition`] is ordered) and refuse with a
-//! cause of its own where it is too early; nothing written today is such a record.
+//! cause of its own where it is too early, as the persistent identifiers do ([`super::Ids`]).
 
 use scx_p21::protocol::Ap242Edition;
 
