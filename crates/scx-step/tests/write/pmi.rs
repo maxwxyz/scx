@@ -1363,12 +1363,12 @@ fn pmi_that_cannot_be_written_refuses_the_whole_write() {
             "step_pmi_not_a_length",
         ),
         (
-            Box::new(|p| p.dimensions[2].value = -1.0),
+            Box::new(|p| p.dimensions[2].value = Some(-1.0)),
             Record::Dimension(2),
             "step_pmi_not_a_length",
         ),
         (
-            Box::new(|p| p.dimensions[5].value = 7.0),
+            Box::new(|p| p.dimensions[5].value = Some(7.0)),
             Record::Dimension(5),
             "step_pmi_not_an_angle",
         ),
@@ -1968,14 +1968,14 @@ fn each_part_reads_back_its_own_dimensioning_standard() {
             .collect(),
         pmi: Pmi::default(),
     }];
-    for (k, &standard) in standards.iter().enumerate() {
+    for (k, standard) in standards.iter().enumerate() {
         parts.push(Part {
             name: ["A", "B", "C", "D"][k],
             part_number: "",
             revision: "",
             bodies: vec![Body::new("Block", &b)],
             children: vec![],
-            pmi: pmi(standard),
+            pmi: pmi(standard.clone()),
         });
     }
     let opts = WriteOptions::default().without_validation();
@@ -2035,7 +2035,7 @@ fn each_part_reads_back_its_own_dimensioning_standard() {
     }
     let got = read_pmi(ex);
     assert_eq!(got.skipped, vec![]);
-    let read: Vec<Option<Standard>> = got.parts.iter().map(|p| p.pmi.standard).collect();
+    let read: Vec<Option<Standard>> = got.parts.iter().map(|p| p.pmi.standard.clone()).collect();
     assert_eq!(read, standards);
 }
 

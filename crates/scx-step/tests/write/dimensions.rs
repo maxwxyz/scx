@@ -231,9 +231,7 @@ fn a_value_shown_in_inches_is_written_in_inches() {
     let unit = inch[0].0;
     let value = |id: u64| {
         let e = get(&ex, id);
-        let p = e
-            .record("MEASURE_WITH_UNIT")
-            .unwrap_or_else(|| e.params());
+        let p = e.record("MEASURE_WITH_UNIT").unwrap_or_else(|| e.params());
         let Param::Typed { value, .. } = &p[0] else {
             panic!("{e:?}")
         };
@@ -434,12 +432,30 @@ fn paths_ranges_principles_and_datum_angles_read_back() {
     let moved = on_bodies(&got, &imp.built);
     assert_eq!(moved.parts[0].left, vec![]);
     let path = &moved.parts[0].pmi.dimensions[0].path;
-    assert!(matches!(path[..], [On { item: Item::Edge(_), .. }]));
+    assert!(matches!(
+        path[..],
+        [On {
+            item: Item::Edge(_),
+            ..
+        }]
+    ));
     for name in ["DIMENSIONAL_SIZE_WITH_PATH", "ANGULAR_SIZE"] {
         assert_eq!(named(&ex, name).len(), 2, "{name}");
     }
     assert_eq!(named(&ex, "DIMENSIONAL_LOCATION_WITH_PATH").len(), 1);
 }
+
+/// The lines of a plain dimension at 3e3dc893, without their ids.
+const BEFORE: &str = "\
+DIMENSIONAL_SIZE(#164,'diameter');
+(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(10.),#5)REPRESENTATION_ITEM('nominal value'));
+DESCRIPTIVE_REPRESENTATION_ITEM('dimensional note','auxiliary');
+SHAPE_DIMENSION_REPRESENTATION('',(#167,#168),#9);
+DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#166,#169);
+(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(-0.05),#5)REPRESENTATION_ITEM('lower limit'));
+(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#5)REPRESENTATION_ITEM('upper limit'));
+TOLERANCE_VALUE(#171,#172);
+PLUS_MINUS_TOLERANCE(#173,#166);";
 
 /// A plain dimension is the same entities as before slice 13, in the same order: the lines are
 /// those the writer gave at 3e3dc893.
@@ -471,7 +487,12 @@ fn a_dimension_that_cannot_be_written_says_why() {
     let (bodies, side) = block_and_pin();
     let plain = size(Size::Diameter, vec![side], 10.0);
     let edge = on(0, Item::Edge(bodies[0].edges().next().unwrap().id()));
-    let limit = |value| Some(Limit { value, format: None });
+    let limit = |value| {
+        Some(Limit {
+            value,
+            format: None,
+        })
+    };
     let two = Some(Format::new(1, 2));
     let degrees = Some(Format {
         unit: Some(Unit::Degree),
@@ -546,20 +567,30 @@ fn a_dimension_without_a_value_keeps_its_limits() {
     let d = only(&got);
     assert_eq!((d.value, d.extremes()), (None, (None, None)));
     assert!(matches!(d.limits, Some(Limits::Deviations { .. })));
-    let got = inch_file("REPRESENTATION_ITEM('nominal", "REPRESENTATION_ITEM('upper", "");
+    let got = inch_file(
+        "REPRESENTATION_ITEM('nominal",
+        "REPRESENTATION_ITEM('upper",
+        "",
+    );
     assert_eq!(got.parts[0].pmi.dimensions[0].value, None);
     let got = inch_file("'nominal value'", "'upper limit'", "");
     let d = only(&got);
     near(d.extremes().1, 254.0);
     assert_eq!(d.value, None);
     for (old, new) in [
-        ("MEASURE_WITH_UNIT(LENGTH_MEASURE(10.),#7)", "MEASURE_WITH_UNIT(LENGTH_MEASURE(10.),#99)"),
+        (
+            "MEASURE_WITH_UNIT(LENGTH_MEASURE(10.),#7)",
+            "MEASURE_WITH_UNIT(LENGTH_MEASURE(10.),#99)",
+        ),
         ("(LENGTH_MEASURE(10.),#7)", "(PLANE_ANGLE_MEASURE(10.),#3)"),
     ] {
         let got = inch_file(old, new, "");
         assert_eq!(got.parts, vec![]);
         assert_eq!(got.skipped.len(), 1);
-        assert_eq!((got.skipped[0].entity, &got.skipped[0].why), (50, &Skip::NoValue));
+        assert_eq!(
+            (got.skipped[0].entity, &got.skipped[0].why),
+            (50, &Skip::NoValue)
+        );
     }
 }
 
@@ -670,7 +701,11 @@ fn another_standard_is_text_and_is_not_written() {
     };
     let read = |list: &[(&str, &str)]| {
         let shape = "PRODUCT_DEFINITION_SHAPE('','',$)";
-        let got = inch_file(shape, "PRODUCT_DEFINITION_SHAPE('','',#80)", &documents(list));
+        let got = inch_file(
+            shape,
+            "PRODUCT_DEFINITION_SHAPE('','',#80)",
+            &documents(list),
+        );
         got.parts[0].pmi.standard.clone()
     };
     let new = ("ASME Y14.5", "ASME Y14.5-2018");
