@@ -34,14 +34,13 @@ New code is in `src/write/mesh.rs`. No new dependency: `scx-step` does not tesse
 
 ## Checks
 
-Tests in `tests/write/mesh.rs` write a file and read it back: a cylinder beside its exact body with every link, corner and normal compared, a box alone and used twice in an assembly, open meshes, a sheet, colours and layers written from a mesh that was read, and each refusal.
+Tests in `tests/write/mesh.rs` write a file and read it back: a cylinder beside its exact body with every link, corner and normal compared, a box alone and used twice in an assembly, open meshes, a sheet, colours and layers written from a mesh that was read, and each refusal. The solid of the NIST file `nist_ftc_08_asme1_ap242-e1-tg.stp` (272 faces, 3,388 triangles), written and read again, has the same corners to the bit, the same normals within 1e-14, and the same names and colours.
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --test write mesh::` | cf8a0dfd | 10 passed |
-| `cargo clippy -p scx-step --all-targets -- -D warnings` | cf8a0dfd | passed |
-| `cargo fmt --all --check` | 54d0ab17 | passed |
-
-54d0ab17 adds a doc comment to cf8a0dfd and nothing else.
+| `cargo test -p scx-step --test write` | fa8db13d | 81 passed |
+| `cargo test -p scx-step --test tessellated`, with the NIST file | d6270869 | 46 passed |
+| `cargo clippy -p scx-step --all-targets -- -D warnings` | d6270869 | passed |
+| `cargo fmt --all --check` | d6270869 | passed |
 
 Still running, not a result yet: the whole tests of `scx-step` and `scx-p21`, and `cargo xtask lint` with the workspace Clippy.
