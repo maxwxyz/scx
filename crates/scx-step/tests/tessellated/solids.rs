@@ -364,6 +364,31 @@ fn the_points_of_all_lists_together_have_a_limit() {
 }
 
 #[test]
+fn a_solid_of_too_many_points_leaves_them_to_the_next() {
+    // Two lists of 500,001 points in one solid are too many, and neither is read; the face
+    // after it has 500,000 of its own, which are not.
+    let mut data = String::from("#10=TESSELLATED_SOLID('',(#20,#21),$);");
+    for (k, n) in [500_001, 500_001, 500_000].into_iter().enumerate() {
+        let points = vec!["(0. ,0. ,1. )"; n].join(" , ");
+        data += &format!(
+            "#2{k}=TRIANGULATED_FACE('',#3{k},{n},(),$,(),((1,2,3)));\
+             #3{k}=COORDINATES_LIST('',{n},({points}));"
+        );
+    }
+    let got = read(&loose(MM, "#10,#22", &data)).meshes;
+    assert_eq!(
+        got[0].mesh,
+        Err(TessellatedError::TooMany {
+            entity: 10,
+            what: Counted::Points,
+            count: 1_000_002,
+            left: 1_000_000
+        })
+    );
+    assert_eq!(got[1].mesh.as_ref().unwrap().triangles.len(), 1);
+}
+
+#[test]
 fn a_file_of_meshes_only_says_so() {
     let got = read(&loose(MM, "#10", &box_of_faces(|_| [0.; 3])));
     let said = &got.read.report.warnings;

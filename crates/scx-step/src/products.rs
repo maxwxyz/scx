@@ -332,7 +332,8 @@ pub(crate) fn tree(
             _ => World::Placed(Affine::IDENTITY),
         };
         let instance = instances.len();
-        let from = (placed.len(), others.len(), reach.meshes.len());
+        let from = (placed.len(), others.len());
+        reach.seen.clear();
         for given in shapes::given(ps, definition, &walk.plain, alternatives) {
             reach.of = (node.definition, given);
             let out = if given.alternative {
@@ -364,7 +365,6 @@ pub(crate) fn tree(
         if others.len() > from.1 {
             once_each(&mut others, from.1);
         }
-        tessellated::once_each(&mut reach.meshes, from.2);
         instances.push(Instance {
             part: node.definition,
             by: used.map(|o| Use {
@@ -401,6 +401,8 @@ struct Reach {
     warnings: Vec<ImportWarning>,
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
+    /// The mesh and mapped items of each placed in the instance being walked.
+    seen: BTreeSet<(u64, Vec<u64>)>,
     /// The part being walked and the representation of its shape.
     of: (usize, Given),
     shapes: Shapes,
@@ -412,9 +414,16 @@ impl Reach {
         self.shapes.place(ps, self.of.0, self.of.1)
     }
 
+    /// Places `mesh`, once in an instance: a shape written in several representations can list
+    /// it in each.
     fn place_mesh(&mut self, mesh: PlacedMesh) {
         let limit = tessellated::MAX_PLACED_MESHES;
+        let key = (mesh.mesh, mesh.mapped_by.clone());
+        if self.seen.contains(&key) {
+            return;
+        }
         if self.meshes.len() < limit {
+            self.seen.insert(key);
             self.meshes.push(mesh);
         } else {
             self.say(ImportWarning::MeshesLeftOut { limit });
