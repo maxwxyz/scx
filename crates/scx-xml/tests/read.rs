@@ -738,6 +738,46 @@ fn encodings_refused() {
     }
 }
 
+#[test]
+fn a_declared_byte_order_is_the_one_of_the_bytes() {
+    let little: fn(u16) -> [u8; 2] = u16::to_le_bytes;
+    let big: fn(u16) -> [u8; 2] = u16::to_be_bytes;
+    for mark in ["", "\u{FEFF}"] {
+        let bytes = |name: &str, unit| {
+            let text = format!("{mark}<?xml version='1.0' encoding='{name}'?><a/>");
+            utf16(&text, unit)
+        };
+        // The plain name fits either order.
+        for (name, unit) in [
+            ("UTF-16LE", little),
+            ("utf-16be", big),
+            ("UTF-16", little),
+            ("UTF-16", big),
+        ] {
+            assert!(decode(&bytes(name, unit)).is_ok(), "{name}");
+        }
+        for (name, unit) in [("UTF-16BE", little), ("UTF-16LE", big)] {
+            let at = Position {
+                line: 1,
+                column: 21,
+            };
+            let cause = Refusal::EncodingMismatch {
+                declared: name.into(),
+                found: Encoding::Utf16,
+            };
+            let message = cause.to_string();
+            assert_eq!(
+                decode(&bytes(name, unit)),
+                Err(XmlError::Refused { at, cause })
+            );
+            assert_eq!(
+                message,
+                format!("the document declares {name} but is in the other byte order")
+            );
+        }
+    }
+}
+
 // ---- errors ----
 
 #[test]

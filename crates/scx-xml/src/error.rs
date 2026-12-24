@@ -139,7 +139,8 @@ impl fmt::Display for Encoding {
 pub enum Refusal {
     /// The bytes are not valid in the encoding they are in.
     InvalidBytes(Encoding),
-    /// The declaration names one encoding and the bytes are in another (§4.3.3).
+    /// The declaration names one encoding and the bytes are in another (§4.3.3), or one byte
+    /// order of UTF-16 and they are in the other.
     EncodingMismatch {
         /// The name declared.
         declared: String,
@@ -221,6 +222,14 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidBytes(e) => write!(f, "the bytes are not valid {e}"),
+            // Of the names of UTF-16 only one that gives a byte order can be at odds with it.
+            Self::EncodingMismatch {
+                declared,
+                found: Encoding::Utf16,
+            } if !declared.eq_ignore_ascii_case("UTF-8") => write!(
+                f,
+                "the document declares {declared} but is in the other byte order"
+            ),
             Self::EncodingMismatch { declared, found } => {
                 write!(f, "the document declares {declared} but is in {found}")
             }
