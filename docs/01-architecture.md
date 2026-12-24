@@ -146,6 +146,7 @@ These are not core. The feature families among them (07 §10, research 89) depen
 | `scx-frames` | structural frame members, gussets, end trims, tube copes, section corners | make |
 | `scx-weld` | weld symbols, and bead bodies laid along joints | blend |
 | `scx-fabrication` | fabrication features: dogbone corner relief and finger joints (planned FC1: tab and slot, plate contact, machinability) | boolean, make, bodyq, mass, check |
+| `scx-flate` | Deflate and zlib data (RFC 1951, RFC 1950) unpacked under a caller's limit and packed; a base crate for the readers of packed file formats | std |
 | `scx-cadir` | the CADIR neutral model read into bodies | brep, stitch |
 | `scx-import-sc` | opens designs saved by solidcore: decodes their records and heals on load, as the pin's reader does. `scx-record` reads only its own exact form | stitch, record |
 | `scx-testkit` | fixtures built in code, property generators, oracles, determinism harnesses, `assert_kept`; a dev-dependency only | brep, bodyq, check, record |

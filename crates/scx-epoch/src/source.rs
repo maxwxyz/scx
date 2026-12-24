@@ -27,6 +27,7 @@ pub const KERNEL_CRATES: &[&str] = &[
     "scx-epoch",
     "scx-fabrication",
     "scx-fates",
+    "scx-flate",
     "scx-forms",
     "scx-forms-clearance",
     "scx-forms-model",

@@ -1,0 +1,15 @@
+# Written for solidcorex.
+[package]
+name = "scx-flate"
+description = "Deflate (RFC 1951) and zlib (RFC 1950) data unpacked under a caller's limit and packed with the fixed codes, on the standard library alone"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# No dependency, not even scx-num: a file reader of any crate can take it alone.
+[dependencies]
+
+[lints]
+workspace = true
