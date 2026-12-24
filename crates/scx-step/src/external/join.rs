@@ -358,7 +358,8 @@ impl<'a> Index<'a> {
         if let [one] = self.roots[..] {
             return Some(one);
         }
-        let find = |by: &BTreeMap<&str, Option<usize>>, key: &str| by.get(key.trim())?.as_ref().copied();
+        let find =
+            |by: &BTreeMap<&str, Option<usize>>, key: &str| by.get(key.trim())?.as_ref().copied();
         find(&self.by_number, &part.part_number).or_else(|| find(&self.by_name, &part.name))
     }
 }
@@ -420,7 +421,11 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
             return;
         };
         let members = index.below.get(&root.index).map_or(&[][..], Vec::as_slice);
-        let members = if deep { members } else { members.get(..1).unwrap_or(&[]) };
+        let members = if deep {
+            members
+        } else {
+            members.get(..1).unwrap_or(&[])
+        };
         let mut nodes: BTreeMap<usize, usize> = BTreeMap::from([(root.index, node)]);
         for &m in members {
             let Some(instance) = tree.instances.get(m) else {
@@ -531,10 +536,9 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         if open.len() > MAX_ASSEMBLY_DEPTH {
             return self.say(JoinWarning::TooDeep { part: at, file });
         }
-        let (Some(tree), Some(index)) = (
-            self.files.get(file).map(|f| f.products),
-            self.index(file),
-        ) else {
+        let (Some(tree), Some(index)) =
+            (self.files.get(file).map(|f| f.products), self.index(file))
+        else {
             return;
         };
         if index.roots.is_empty() {

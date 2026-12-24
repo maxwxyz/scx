@@ -1,0 +1,664 @@
+// Written for solidcorex (issue #430).
+//! An assembly in several files: written as a structure file and one file per part, read back
+//! and joined, it is the assembly written as one file (closed-form volumes, the frames given);
+//! and what cannot be joined (a file not read, files that name each other, trees built to grow
+//! without end) is said, with the rest kept.
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::f64::consts::PI;
+
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::Stop;
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::parse;
+use scx_p21::product::{BodyKind, MAX_VISITS};
+use scx_step::external::ExternalFile;
+use scx_step::external::join::{In, JoinWarning, Joined, Place, ReadFile, join, join_with};
+use scx_step::write::{
+    Body, Child, FileNames, Files, Part, WriteError, WriteOptions, write, write_files,
+};
+use scx_step::{
+    Import, Instance, PlacedBody, ProductTree, ReadOptions, Unplaced, Use, World, import,
+};
+
+type V = [f64; 3];
+
+fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn frame(o: V, z: V, x: V) -> Frame {
+    let v = |a: V| Vec3::new(a[0], a[1], a[2]);
+    Frame::new(Point3::new(o[0], o[1], o[2]), v(z), v(x)).unwrap()
+}
+
+fn at(o: V) -> Frame {
+    frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+}
+
+fn block(size: V) -> Brep {
+    let doc = Document::default();
+    scx_make::block(
+        &at([0.0; 3]),
+        size.map(Length::from_mm),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+fn cylinder(r: f64, h: f64) -> Brep {
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    scx_make::cylinder(&at([0.0; 3]), mm(r), mm(h), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+fn volume(b: &Brep) -> f64 {
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    run(|cx| mass(b, &spec, cx.scratch, &mut cx.budget(), cx.stop).unwrap()).volume
+}
+
+fn import_text(text: &str) -> Import {
+    let ex = parse(text).unwrap().exchange;
+    run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap()
+}
+
+/// A body's volume, and where its frame's origin, x and y directions go.
+type Stands = (f64, [Point3; 3]);
+
+fn stands(i: &Import, body: u64, place: &Affine) -> Stands {
+    let built = i.built.iter().find(|b| b.entity == body).unwrap();
+    let to = |p: V| place.apply(Point3::new(p[0], p[1], p[2]));
+    (
+        volume(&built.body),
+        [to([0.0; 3]), to([1.0, 0.0, 0.0]), to([0.0, 1.0, 0.0])],
+    )
+}
+
+fn assert_same(mut a: Vec<Stands>, mut b: Vec<Stands>) {
+    let key = |s: &Stands| [s.0, s.1[0].x, s.1[0].y, s.1[0].z].map(|v| (v * 1e6).round());
+    let order = |a: &Stands, b: &Stands| key(a).partial_cmp(&key(b)).unwrap();
+    a.sort_by(order);
+    b.sort_by(order);
+    assert_eq!(a.len(), b.len());
+    for (a, b) in a.iter().zip(&b) {
+        assert!((a.0 - b.0).abs() <= 1e-9 * b.0, "{} vs {}", a.0, b.0);
+        for (p, q) in a.1.iter().zip(&b.1) {
+            assert!((*p - *q).length() < 1e-9, "{p:?} vs {q:?}");
+        }
+    }
+}
+
+fn child(part: usize, placement: Frame) -> Child<'static> {
+    Child {
+        part,
+        placement,
+        name: "",
+    }
+}
+
+/// A root with a plate of its own, a sub-assembly used twice (turned once) and a brick; the
+/// sub-assembly holds the brick and a pin.
+fn assembly<'a>(plate: &'a Brep, brick: &'a Brep, pin: &'a Brep) -> Vec<Part<'a>> {
+    let (y, z) = ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    vec![
+        Part {
+            name: "Root",
+            part_number: "A-1",
+            bodies: vec![Body::new("plate", plate)],
+            children: vec![
+                child(1, frame([10.0, 0.0, 5.0], z, y)),
+                child(1, at([0.0, 40.0, 0.0])),
+                child(2, frame([0.0, 0.0, 70.0], y, z)),
+            ],
+            ..Part::default()
+        },
+        Part {
+            name: "Sub",
+            children: vec![
+                child(2, at([1.0, 2.0, 3.0])),
+                child(3, frame([4.0, 5.0, 6.0], y, z)),
+            ],
+            ..Part::default()
+        },
+        Part {
+            name: "Brick/1",
+            part_number: "B-7",
+            revision: "C",
+            bodies: vec![Body::new("brick", brick)],
+            ..Part::default()
+        },
+        Part {
+            name: "Pin",
+            bodies: vec![Body::new("pin", pin)],
+            ..Part::default()
+        },
+    ]
+}
+
+const PLATE: V = [50.0, 60.0, 2.0];
+const BRICK: V = [1.0, 2.0, 3.0];
+
+fn solids() -> [Brep; 3] {
+    [block(PLATE), block(BRICK), cylinder(0.5, 8.0)]
+}
+
+fn split(parts: &[Part<'_>], names: &FileNames) -> Files {
+    run(|cx| write_files(parts, 0, names, &WriteOptions::default(), cx)).unwrap()
+}
+
+/// Every file of `f`, read: the structure file first.
+fn read_all(f: &Files, names: &FileNames) -> Vec<(String, Import)> {
+    let text = |w: &scx_step::write::Written| w.clone().into_parts().0.text;
+    std::iter::once((names.structure.clone(), import_text(&text(&f.structure))))
+        .chain(
+            f.parts
+                .iter()
+                .map(|p| (p.name.clone(), import_text(&text(&p.written)))),
+        )
+        .collect()
+}
+
+fn joined(read: &[(String, Import)]) -> Joined {
+    let files: Vec<_> = read
+        .iter()
+        .map(|(name, i)| ReadFile {
+            name,
+            products: &i.read.products,
+        })
+        .collect();
+    join(&files, 0)
+}
+
+fn joined_stands(read: &[(String, Import)], j: &Joined) -> Vec<Stands> {
+    j.bodies
+        .iter()
+        .map(|b| {
+            let i = &read[b.body.file].1;
+            let entity = i.read.products.placed[b.body.index].body;
+            stands(i, entity, b.place.placed().unwrap())
+        })
+        .collect()
+}
+
+/// The assembly in several files is the assembly in one: the same instances, and every body
+/// with its closed-form volume where the single file has it.
+#[test]
+fn an_assembly_in_several_files_is_the_one_written_as_one() {
+    let [plate, brick, pin] = solids();
+    let parts = assembly(&plate, &brick, &pin);
+    let one = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
+    let one = import_text(&one.into_parts().0.text);
+    let expected: Vec<Stands> = one
+        .read
+        .products
+        .placed
+        .iter()
+        .map(|p| stands(&one, p.body, p.world.placed().unwrap()))
+        .collect();
+
+    let names = FileNames::of_parts("root.stp", &parts);
+    assert_eq!(
+        names.parts,
+        ["Root-2.stp", "Sub.stp", "Brick_1.stp", "Pin.stp"]
+    );
+    let read = read_all(&split(&parts, &names), &names);
+    let j = joined(&read);
+    assert_eq!(j.warnings, []);
+    assert_eq!(j.instances.len(), one.read.products.instances.len());
+
+    let got = joined_stands(&read, &j);
+    let mut volumes: Vec<f64> = got.iter().map(|s| s.0).collect();
+    volumes.sort_by(f64::total_cmp);
+    let (b, p) = (BRICK.iter().product::<f64>(), PI * 0.25 * 8.0);
+    let truth = [b, b, b, p, p, PLATE.iter().product()];
+    assert_eq!(volumes.len(), truth.len());
+    let mut truth = truth.to_vec();
+    truth.sort_by(f64::total_cmp);
+    for (v, t) in volumes.iter().zip(&truth) {
+        assert!((v - t).abs() <= 1e-9 * t, "{v} vs {t}");
+    }
+    assert_same(got, expected);
+
+    // A brick's place by hand: the sub-assembly turned a quarter about z at (10, 0, 5), the
+    // brick in it at (1, 2, 3): (10 - 2, 0 + 1, 5 + 3).
+    let hand = Point3::new(8.0, 1.0, 8.0);
+    assert!(j.bodies.iter().any(|b| {
+        (b.place.placed().unwrap().apply(Point3::new(0.0, 0.0, 0.0)) - hand).length() < 1e-9
+    }));
+}
+
+/// The structure file holds no body and names each part's file as the practices say.
+#[test]
+fn the_structure_file_has_no_body_and_names_the_files() {
+    let [plate, brick, pin] = solids();
+    let parts = assembly(&plate, &brick, &pin);
+    let mut names = FileNames::of_parts("root.stp", &parts);
+    names.parts[2] = "parts/brick.stp".into();
+    let f = split(&parts, &names);
+    let files: Vec<_> = f.parts.iter().map(|p| (p.part, p.name.as_str())).collect();
+    assert_eq!(
+        files,
+        [(0, "Root-2.stp"), (2, "parts/brick.stp"), (3, "Pin.stp")]
+    );
+    let file = f.structure.clone().into_parts().0;
+    assert_eq!(parse(&file.text).unwrap().exchange, file.exchange);
+    let about = file.exchange.header.file_description().unwrap();
+    assert_eq!(
+        about.description,
+        ["CAx-IF Rec.Pracs.---External (Element) References---3.1---2014-01-20"]
+    );
+    assert_eq!(file.exchange.header.file_name().unwrap().name, "root.stp");
+
+    let i = import_text(&file.text);
+    assert!(i.built.is_empty() && i.read.products.placed.is_empty());
+    let brick = &i.read.products.parts[2];
+    assert_eq!(
+        (brick.part_number.as_str(), brick.revision.as_str()),
+        ("B-7", "C")
+    );
+    let [named] = &brick.external_files[..] else {
+        panic!("{brick:?}")
+    };
+    assert_eq!(
+        (named.folder.as_str(), named.name.as_str()),
+        ("parts/", "brick.stp")
+    );
+    assert_eq!(
+        (named.kind.as_str(), named.format.as_str()),
+        ("geometry", "STEP AP242")
+    );
+    assert!(named.defines_shape);
+    assert!(i.read.products.parts[1].external_files.is_empty());
+}
+
+/// A file that was not read leaves its part in the assembly, placed and empty.
+#[test]
+fn a_missing_file_is_said_and_the_rest_is_joined() {
+    let [plate, brick, pin] = solids();
+    let parts = assembly(&plate, &brick, &pin);
+    let names = FileNames::of_parts("root.stp", &parts);
+    let mut read = read_all(&split(&parts, &names), &names);
+    let all = joined(&read);
+    read.retain(|(name, _)| name != "Brick_1.stp");
+    let j = joined(&read);
+    assert_eq!(
+        j.warnings,
+        [JoinWarning::Missing {
+            part: In { file: 0, index: 2 }
+        }]
+    );
+    let places = |j: &Joined| j.instances.iter().map(|i| i.place).collect::<Vec<_>>();
+    assert_eq!(places(&j), places(&all));
+    assert_eq!(j.bodies.len(), all.bodies.len() - 3);
+}
+
+fn brick_named<'a>(name: &'a str, root: &'a str, brick: &'a Brep) -> [Part<'a>; 2] {
+    [
+        Part {
+            name: root,
+            children: vec![child(1, at([1.0, 0.0, 0.0]))],
+            ..Part::default()
+        },
+        Part {
+            name,
+            bodies: vec![Body::new("brick", brick)],
+            ..Part::default()
+        },
+    ]
+}
+
+/// `a.stp` uses the assembly of `b.stp`, which uses that of `a.stp`.
+#[test]
+fn two_files_that_name_each_other_end_and_say_so() {
+    let brick = block(BRICK);
+    let structure = |own: &str, other: &str| {
+        let names = FileNames {
+            structure: own.into(),
+            parts: vec![String::new(), other.into()],
+        };
+        let f = split(&brick_named(other, own, &brick), &names);
+        import_text(&f.structure.into_parts().0.text)
+    };
+    let read = [
+        ("a.stp".to_owned(), structure("a.stp", "b.stp")),
+        ("b.stp".to_owned(), structure("b.stp", "a.stp")),
+    ];
+    let j = joined(&read);
+    let part = In { file: 1, index: 1 };
+    assert_eq!(j.warnings, [JoinWarning::Loop { part, file: 0 }]);
+    // a, b in it, and the a that b names, which is not opened again.
+    assert_eq!(j.instances.len(), 3);
+    assert_eq!(j.instances[1].defined_by, [In { file: 1, index: 0 }]);
+    assert_eq!(
+        j.instances[2].place.placed().unwrap().apply(Point3::ORIGIN),
+        Point3::new(2.0, 0.0, 0.0)
+    );
+    assert!(j.bodies.is_empty());
+}
+
+#[test]
+fn file_names_that_cannot_be_used_are_refused() {
+    let brick = block(BRICK);
+    let parts = brick_named("brick", "root", &brick);
+    let try_names = |structure: &str, part: &str| {
+        let names = FileNames {
+            structure: structure.into(),
+            parts: vec![String::new(), part.into()],
+        };
+        run(|cx| write_files(&parts, 0, &names, &WriteOptions::default(), cx)).map(|_| ())
+    };
+    assert_eq!(try_names("a.stp", "b.stp"), Ok(()));
+    for name in ["", "../b.stp", "/b.stp", "c:b.stp", "A.stp", "parts/"] {
+        assert_eq!(
+            try_names("a.stp", name),
+            Err(WriteError::FileName { part: Some(1) }),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        try_names("", "b.stp"),
+        Err(WriteError::FileName { part: None })
+    );
+}
+
+#[test]
+fn file_names_are_made_from_any_part_names() {
+    let named = |name| Part {
+        name,
+        ..Part::default()
+    };
+    let parts = [
+        named("Bolt"),
+        named("bolt"),
+        named("Bolt-2"),
+        named("../../x"),
+        named("a:b*c"),
+        named("nul"),
+        named("COM1.x"),
+        named(""),
+        named(".."),
+        named("Größe"),
+    ];
+    assert_eq!(
+        FileNames::of_parts("a.stp", &parts).parts,
+        [
+            "Bolt.stp",
+            "bolt-2.stp",
+            "Bolt-2-2.stp",
+            "_.._x.stp",
+            "a_b_c.stp",
+            "_nul.stp",
+            "_COM1.x.stp",
+            "Part.stp",
+            "_.stp",
+            "Größe.stp"
+        ]
+    );
+}
+
+// Trees built by hand, for what a writer does not write.
+
+fn part(name: &str, files: &[&str]) -> scx_step::Part {
+    scx_step::Part {
+        definition: 1,
+        id: String::new(),
+        name: name.into(),
+        description: String::new(),
+        part_number: String::new(),
+        revision: String::new(),
+        external_files: files.iter().map(|f| external(f, true)).collect(),
+    }
+}
+
+fn external(name: &str, defines_shape: bool) -> ExternalFile {
+    ExternalFile {
+        document: 9,
+        name: name.into(),
+        folder: String::new(),
+        kind: String::new(),
+        format: String::new(),
+        defines_shape,
+    }
+}
+
+/// An instance of `part` in `parent`, moved by `x`.
+fn used(part: usize, parent: Option<usize>, x: f64) -> Instance {
+    Instance {
+        part,
+        by: parent.map(|_| Use {
+            entity: 5,
+            id: String::new(),
+            name: String::new(),
+            reference_designator: None,
+        }),
+        parent,
+        world: World::Placed(at([x, 0.0, 0.0]).to_affine()),
+    }
+}
+
+fn body(instance: usize) -> PlacedBody {
+    PlacedBody {
+        body: 7,
+        kind: BodyKind::ManifoldSolidBrep,
+        representation: 6,
+        instance,
+        mapped_by: Vec::new(),
+        world: World::Placed(Affine::IDENTITY),
+    }
+}
+
+/// A file of one part with one body.
+fn leaf(name: &str) -> ProductTree {
+    ProductTree {
+        parts: vec![part(name, &[])],
+        instances: vec![used(0, None, 0.0)],
+        placed: vec![body(0)],
+    }
+}
+
+/// A file whose root uses, `times` over, one part defined by `file`.
+fn uses(file: &str, times: usize) -> ProductTree {
+    ProductTree {
+        parts: vec![part("root", &[]), part("leaf", &[file])],
+        instances: std::iter::once(used(0, None, 0.0))
+            .chain((0..times).map(|_| used(1, Some(0), 1.0)))
+            .collect(),
+        placed: vec![],
+    }
+}
+
+fn join_trees(files: &[(&str, ProductTree)]) -> Joined {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, products)| ReadFile { name, products })
+        .collect();
+    join(&files, 0)
+}
+
+const LEAF: In = In { file: 0, index: 1 };
+
+/// A location that leads out of the folder is found only where the caller read a file of just
+/// that name; a name is taken from the folder of the file that states it.
+#[test]
+fn a_name_is_matched_from_the_folder_of_its_file() {
+    let missing = [JoinWarning::Missing { part: LEAF }];
+    for (main, names, read, found) in [
+        ("a.stp", "../../x.stp", "x.stp", false),
+        ("a.stp", "../../x.stp", "../../x.stp", true),
+        ("a.stp", "./parts\\x.stp", "parts/x.stp", true),
+        ("sub/a.stp", "x.stp", "sub/x.stp", true),
+        ("sub/a.stp", "x.stp", "x.stp", false),
+        ("sub/a.stp", "../x.stp", "x.stp", true),
+        ("a.stp", "X.stp", "x.stp", false),
+        ("a.stp", "/x.stp", "x.stp", false),
+    ] {
+        let j = join_trees(&[(main, uses(names, 1)), (read, leaf("leaf"))]);
+        assert_eq!(j.bodies.len(), usize::from(found), "{main} {names} {read}");
+        assert_eq!(j.warnings, if found { &[][..] } else { &missing });
+    }
+    // Two files of one name: which is meant is not known.
+    let j = join_trees(&[
+        ("a.stp", uses("x.stp", 1)),
+        ("x.stp", leaf("leaf")),
+        ("./x.stp", leaf("leaf")),
+    ]);
+    assert_eq!(j.warnings, missing);
+}
+
+#[test]
+fn the_product_of_a_file_with_several_is_found_by_number_then_name() {
+    let mut library = ProductTree {
+        parts: vec![part("nut", &[]), part("leaf", &[]), part("doc", &[])],
+        instances: (0..3).map(|p| used(p, None, 0.0)).collect(),
+        placed: vec![body(0), body(1)],
+    };
+    let mut main = uses("lib.stp", 1);
+    let j = join_trees(&[("a.stp", main.clone()), ("lib.stp", library.clone())]);
+    assert_eq!(j.instances[1].defined_by, [In { file: 1, index: 1 }]);
+    assert_eq!((j.bodies.len(), j.warnings.len()), (1, 0));
+    // The part number goes before the name.
+    main.parts[1].part_number = "N-1".into();
+    library.parts[0].part_number = "N-1".into();
+    let j = join_trees(&[("a.stp", main), ("lib.stp", library.clone())]);
+    assert_eq!(j.instances[1].defined_by, [In { file: 1, index: 0 }]);
+    // Neither known: both products that hold something are the part's components.
+    library.parts[1].name = "washer".into();
+    let j = join_trees(&[("a.stp", uses("lib.stp", 1)), ("lib.stp", library)]);
+    assert_eq!(
+        j.warnings,
+        [JoinWarning::SeveralProducts {
+            part: LEAF,
+            file: 1
+        }]
+    );
+    let parents: Vec<_> = j.instances.iter().map(|i| i.parent).collect();
+    assert_eq!(parents, [None, Some(0), Some(1), Some(1)]);
+    assert_eq!(j.bodies.len(), 2);
+}
+
+/// What a part has in its own file is not joined to it a second time.
+#[test]
+fn bodies_and_components_do_not_stand_twice() {
+    let mut main = uses("x.stp", 1);
+    main.placed.push(body(1));
+    let j = join_trees(&[("a.stp", main), ("x.stp", leaf("leaf"))]);
+    assert_eq!(j.bodies.len(), 1);
+    assert_eq!(
+        j.warnings,
+        [JoinWarning::OwnBodies {
+            part: LEAF,
+            file: 1
+        }]
+    );
+    // The main file's root has a component and names the file of the whole assembly, which
+    // has it too, beside a body of the root's own.
+    let main = ProductTree {
+        parts: vec![part("root", &["x.stp"]), part("leaf", &[])],
+        instances: vec![used(0, None, 0.0), used(1, Some(0), 1.0)],
+        placed: vec![body(1)],
+    };
+    let mut whole = main.clone();
+    whole.parts[0].external_files.clear();
+    whole.placed.insert(0, body(0));
+    let j = join_trees(&[("a.stp", main), ("x.stp", whole)]);
+    assert_eq!((j.instances.len(), j.bodies.len()), (2, 2));
+    assert_eq!(
+        j.warnings,
+        [JoinWarning::ComponentsLeftOut {
+            part: In { file: 0, index: 0 },
+            file: 1
+        }]
+    );
+}
+
+/// Of a drawing and a model, both read, the model that says it is the shape is joined.
+#[test]
+fn the_file_that_defines_the_shape_goes_first() {
+    let mut main = uses("model.stp", 2);
+    main.parts[1]
+        .external_files
+        .insert(0, external("sheet.stp", false));
+    let (sheet, model) = (leaf("sheet"), leaf("leaf"));
+    let files = [
+        ("a.stp", &main),
+        ("sheet.stp", &sheet),
+        ("model.stp", &model),
+    ]
+    .map(|(name, products)| ReadFile { name, products });
+    assert!(join(&files, 0).bodies.iter().all(|b| b.body.file == 2));
+    // The caller's own rule is asked once for each file named, however often it is used.
+    let mut asked = 0;
+    let j = join_with(&files, 0, |from, f| {
+        asked += 1;
+        assert_eq!(from, 0);
+        (f.name == "sheet.stp").then_some(1)
+    });
+    assert_eq!(asked, 2);
+    assert!(j.bodies.iter().all(|b| b.body.file == 1));
+    // An index past the list is a file not read.
+    let j = join_with(&files, 0, |_, _| Some(3));
+    assert_eq!(j.warnings, [JoinWarning::Missing { part: LEAF }]);
+}
+
+/// A part placed nowhere keeps its joined body, with the cause and the file it is in.
+#[test]
+fn a_part_without_a_placement_keeps_its_joined_body() {
+    let mut main = uses("x.stp", 1);
+    let why = Unplaced::NoRelationship { occurrence: 5 };
+    main.instances[1].world = World::Unplaced(why);
+    let j = join_trees(&[("a.stp", main), ("x.stp", leaf("leaf"))]);
+    assert_eq!(j.bodies.len(), 1);
+    assert_eq!(j.bodies[0].place, Place::Unplaced { file: 0, why });
+}
+
+/// Files that each use the next one ten times are 10^n instances from n small files; and a
+/// chain of files ends where a chain of sub-assemblies does.
+#[test]
+fn files_built_to_grow_without_end_are_cut_and_say_so() {
+    let chain = |n: usize, times| -> Vec<(String, ProductTree)> {
+        (0..n)
+            .map(|k| (format!("{k}.stp"), uses(&format!("{}.stp", k + 1), times)))
+            .collect()
+    };
+    let run = |files: &[(String, ProductTree)]| {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(name, products)| ReadFile { name, products })
+            .collect();
+        join(&files, 0)
+    };
+    let j = run(&chain(12, 10));
+    assert_eq!(j.instances.len(), MAX_VISITS);
+    assert!(j.warnings.contains(&JoinWarning::InstancesLeftOut));
+    let j = run(&chain(40, 1));
+    assert_eq!(
+        j.warnings,
+        [JoinWarning::TooDeep {
+            part: In { file: 32, index: 1 },
+            file: 33
+        }]
+    );
+    let mut many = chain(5, 10);
+    many.push(("5.stp".into(), leaf("leaf")));
+    let j = run(&many);
+    assert_eq!(j.bodies.len(), scx_step::MAX_PLACED);
+    assert_eq!(j.warnings, [JoinWarning::BodiesLeftOut]);
+    assert_eq!(join(&[], 0), Joined::default());
+}

@@ -85,9 +85,9 @@ fn stem(name: &str) -> String {
         .iter()
         .any(|d| device.eq_ignore_ascii_case(d))
         || device.len() == 4
-            && device.get(..3).is_some_and(|d| {
-                d.eq_ignore_ascii_case("com") || d.eq_ignore_ascii_case("lpt")
-            });
+            && device
+                .get(..3)
+                .is_some_and(|d| d.eq_ignore_ascii_case("com") || d.eq_ignore_ascii_case("lpt"));
     if kept.is_empty() || device {
         format!("_{kept}")
     } else {
@@ -245,10 +245,7 @@ pub(super) fn reference(
         "DOCUMENT_FILE",
         vec![s(name), s(""), Param::Unset, r(kind), s(""), Param::Unset],
     )?;
-    add(
-        "DOCUMENT_REPRESENTATION_TYPE",
-        vec![s("digital"), r(file)],
-    )?;
+    add("DOCUMENT_REPRESENTATION_TYPE", vec![s("digital"), r(file)])?;
     let given = add(
         "APPLIED_DOCUMENT_REFERENCE",
         vec![r(file), s(""), refs(&[d])],
