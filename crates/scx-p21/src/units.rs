@@ -10,7 +10,8 @@
 // Changed in solidcorex (research 74 §23): a unit the context does not name is `Unit::Missing`
 // and two different ones `Unit::Conflicting`, not millimetres and radians; the uncertainty is the
 // largest the context states, with a flag when it states several. A length or plane angle unit
-// whose size no record states has no factor, not 1 (scx#292).
+// whose size no record states has no factor, not 1 (scx#292), and neither has a unit whose SI
+// prefix STEP does not define; the length unit a context names keeps the pin's reading of it.
 //
 // A unit is a factor: millimetres per file length unit, radians per file plane angle unit. An
 // SI unit is its prefix times its base (`METRE` = 1000 mm, `RADIAN` = 1 rad); a
@@ -173,9 +174,10 @@ pub struct Context {
     /// Each `UNCERTAINTY_MEASURE_WITH_UNIT` the context lists with a readable value: the value
     /// and the factor of its unit (`None` when it names none that reads).
     pub distances: Vec<(f64, Option<f64>)>,
-    /// The last length unit the context lists whose `SI_UNIT` names a prefix STEP does not
+    /// The last length unit the context lists whose own `SI_UNIT` names a prefix STEP does not
     /// define (read as no prefix, as the pin reads it; the pin's `units::length_unit_note`,
-    /// #34933, says so, and so does the importer's warning).
+    /// #34933, says so, and so does the importer's warning). Any other unit with such a prefix, a
+    /// conversion of this one included, has no stated size.
     pub unknown_prefix: Option<u64>,
 }
 
@@ -233,18 +235,39 @@ fn size(f: f64) -> bool {
     f.is_finite() && f > 0.0
 }
 
-/// The factor of an SI prefix (`$` or an unknown prefix: 1).
-fn si_prefix(p: Option<&Param>) -> f64 {
-    p.and_then(prefix_factor).unwrap_or(1.0)
+/// The factor of an SI prefix (`$`: 1); `None` for one STEP does not define, which leaves the
+/// unit's size unstated.
+fn si_prefix(p: Option<&Param>) -> Option<f64> {
+    match p {
+        None | Some(Param::Unset) => Some(1.0),
+        Some(p) => prefix_factor(p),
+    }
 }
 
-/// Whether unit `#id`'s `SI_UNIT` names a prefix (not `$`) that STEP does not define: one
-/// [`si_prefix`] reads as none.
+/// Whether unit `#id`'s `SI_UNIT` names a prefix (not `$`) that STEP does not define.
 fn unknown_prefix(ex: &Exchange, id: u64) -> bool {
     ex.get(id)
         .and_then(|e| e.record("SI_UNIT"))
-        .and_then(<[Param]>::first)
-        .is_some_and(|p| !matches!(p, Param::Unset) && prefix_factor(p).is_none())
+        .is_some_and(|si| si_prefix(si.first()).is_none())
+}
+
+/// Length unit `#id` read as if it had no prefix, where its own `SI_UNIT` names one STEP does not
+/// define: how [`context`] reads the length unit it lists, and says so
+/// ([`Context::unknown_prefix`]).
+fn unprefixed_length(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
+    let e = ex.get(id).filter(|e| kind_of(e) == UnitKind::Length)?;
+    let (_, base) = si_base(e.record("SI_UNIT")?)?;
+    unknown_prefix(ex, id).then_some((UnitKind::Length, base))
+}
+
+/// What the base unit of an `SI_UNIT` measures, and its size in this reader's units; `None` for a
+/// base it does not know (a steradian, a gram, ...).
+fn si_base(si: &[Param]) -> Option<(UnitKind, f64)> {
+    match si.get(1).and_then(Param::as_enum)? {
+        "METRE" => Some((UnitKind::Length, 1000.0)),
+        "RADIAN" => Some((UnitKind::Angle, 1.0)),
+        _ => None,
+    }
 }
 
 /// The factor of an SI prefix STEP defines; `None` for any other parameter.
@@ -284,9 +307,9 @@ pub enum UnitKind {
 /// A unit's kind and size: millimetres for lengths, radians for plane angles (1 for anything
 /// else whose size is not stated; nobody reads it). `None` when `#id` is not an entity, is a
 /// length or plane angle whose size is not stated (an `SI_UNIT` whose base is not `METRE` or
-/// `RADIAN`, a unit with neither an `SI_UNIT` nor a `CONVERSION_BASED_UNIT` record, a conversion
-/// of either), or is a `CONVERSION_BASED_UNIT` whose measure cannot be read or is not finite and
-/// positive.
+/// `RADIAN` or whose prefix STEP does not define, a unit with neither an `SI_UNIT` nor a
+/// `CONVERSION_BASED_UNIT` record, a conversion of any of these), or is a `CONVERSION_BASED_UNIT`
+/// whose measure cannot be read or is not finite and positive.
 pub fn unit_factor(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
     factor(ex, id, 0, false)
 }
@@ -294,9 +317,10 @@ pub fn unit_factor(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
 /// The millimetres in length unit `#id`, when its size is stated: an `SI_UNIT` of the metre with
 /// its prefix, or a `CONVERSION_BASED_UNIT` of such a length (the pin's `units::length_mm`, #25702).
 /// `None` for a unit that is not a length, or one whose size is not stated (a
-/// `CONTEXT_DEPENDENT_UNIT`, a `LENGTH_UNIT` whose `SI_UNIT` names another base, a conversion to
-/// either). Of these [`unit_factor`] still reads the length whose `SI_UNIT` names the radian, at
-/// that base's 1; a quantity that is not geometry, such as a density, does not.
+/// `CONTEXT_DEPENDENT_UNIT`, a `LENGTH_UNIT` whose `SI_UNIT` names another base or a prefix STEP
+/// does not define, a conversion to any of these). Of these [`unit_factor`] still reads the length
+/// whose `SI_UNIT` names the radian, at that base's 1; a quantity that is not geometry, such as a
+/// density, does not.
 #[must_use]
 pub fn length_mm(ex: &Exchange, id: u64) -> Option<f64> {
     match factor(ex, id, 0, true)? {
@@ -321,7 +345,9 @@ fn grams_at(ex: &Exchange, id: u64, depth: usize) -> Option<f64> {
         .get(id)
         .filter(|e| e.has("MASS_UNIT") && depth <= MAX_CONVERSION_DEPTH)?;
     if let Some(si) = e.record("SI_UNIT") {
-        return (si.get(1).and_then(Param::as_enum) == Some("GRAM")).then(|| si_prefix(si.first()));
+        return (si.get(1).and_then(Param::as_enum) == Some("GRAM"))
+            .then(|| si_prefix(si.first()))
+            .flatten();
     }
     let cb = e.record("CONVERSION_BASED_UNIT")?;
     let mp = measure_record(ex.get(cb.get(1)?.as_ref_id()?)?)?;
@@ -365,7 +391,8 @@ struct Reading {
     kind: UnitKind,
     factor: f64,
     /// Whether `factor` comes from the file alone. Not so where a unit, or the one it is a
-    /// conversion of, says nothing this reader knows of its size: a 1 stands for that.
+    /// conversion of, says nothing this reader knows of its size, or of its prefix: a 1 stands
+    /// for that.
     stated: bool,
 }
 
@@ -382,21 +409,19 @@ fn reading(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<Reading
         stated: false,
     };
     if let Some(si) = e.record("SI_UNIT") {
-        let (of, base) = match si.get(1).and_then(Param::as_enum) {
-            Some("METRE") => (UnitKind::Length, 1000.0),
-            Some("RADIAN") => (UnitKind::Angle, 1.0),
-            // A base this reader does not know: a steradian, a gram, ...
-            _ => return Some(unstated),
+        let Some((of, base)) = si_base(si) else {
+            return Some(unstated);
         };
         // A length unit naming the radian (or an angle unit naming the metre) has no size a
         // quantity can trust; geometry reads the base's size.
         if strict && of != kind {
             return None;
         }
+        let prefix = si_prefix(si.first());
         return Some(Reading {
             kind,
-            factor: si_prefix(si.first()) * base,
-            stated: true,
+            factor: prefix.unwrap_or(1.0) * base,
+            stated: prefix.is_some(),
         });
     }
     if let Some(cb) = e.record("CONVERSION_BASED_UNIT") {
@@ -444,7 +469,7 @@ pub fn context(ex: &Exchange, id: u64) -> Context {
             if ex.get(uid).is_some_and(|u| u.has("LENGTH_UNIT")) {
                 c.unknown_prefix = unknown_prefix(ex, uid).then_some(uid);
             }
-            match unit_factor(ex, uid) {
+            match unit_factor(ex, uid).or_else(|| unprefixed_length(ex, uid)) {
                 Some((UnitKind::Length, f)) if size(f) => c.length.name(f),
                 Some((UnitKind::Angle, f)) if size(f) => c.angle.name(f),
                 _ => {}
@@ -780,8 +805,11 @@ mod tests {
              #8=MASS_MEASURE_WITH_UNIT(MASS_MEASURE(453.59237),#7);\
              #9=(CONVERSION_BASED_UNIT('POUND',#8)MASS_UNIT()NAMED_UNIT(*));\
              #10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT('MILLI',.METRE.));\
-             #11=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(*,.METRE.));",
+             #11=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(*,.METRE.));\
+             #12=(NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));",
         );
+        // Of no kind this reader reads a size of.
+        assert_eq!(unit_factor(&ex, 12), Some((UnitKind::Other, 1000.0)));
         for id in [1, 3, 4, 6, 10, 11] {
             assert_eq!(unit_factor(&ex, id), None, "#{id}");
             assert_eq!(factor(&ex, id, 0, true), None, "#{id}");

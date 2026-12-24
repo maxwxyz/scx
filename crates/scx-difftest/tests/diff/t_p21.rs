@@ -868,8 +868,9 @@ struct PinUnits {
 
 /// The exchange with a size for every unit whose size no record states: the one the pin takes it
 /// for, 1 mm for a length and 1 rad for a plane angle. That is an `SI_UNIT` whose base is neither
-/// METRE nor RADIAN, or neither an `SI_UNIT` nor a conversion (scx#292). scx refuses such a unit, and
-/// a conversion of one; from this exchange it reads what the pin does in all that is in the unit.
+/// METRE nor RADIAN, or neither an `SI_UNIT` nor a conversion (scx#292). A prefix STEP does not define
+/// the pin takes for none. scx refuses such a unit, and a conversion of one; from this exchange it
+/// reads what the pin does in all that is in the unit.
 fn guessed(ex: &x::Exchange) -> x::Exchange {
     let mut ex = ex.clone();
     for s in &mut ex.sections {
@@ -884,28 +885,38 @@ fn guessed(ex: &x::Exchange) -> x::Exchange {
 /// The unit `e` of no stated size with the pin's; `None` for anything else.
 fn guessed_unit(e: &x::Instance) -> Option<x::Instance> {
     let unit = |r: &x::Record| r.name.ends_with("_UNIT") && !r.name.ends_with("_WITH_UNIT");
-    let stated = match e.record("SI_UNIT") {
-        Some(si) => matches!(
-            si.get(1).and_then(x::Param::as_enum),
-            Some("METRE" | "RADIAN")
-        ),
+    let si = e.record("SI_UNIT");
+    let base = si.and_then(|p| p.get(1)?.as_enum());
+    let known = matches!(base, Some("METRE" | "RADIAN"));
+    let prefix = si.and_then(<[x::Param]>::first);
+    let stated = match prefix {
+        Some(p) => known && (*p == x::Param::Unset || p.as_enum().is_some_and(is_si_prefix)),
         None => e.has("CONVERSION_BASED_UNIT"),
     };
     if stated || !e.records().iter().any(unit) {
         return None;
     }
-    let one = if e.has("PLANE_ANGLE_UNIT") && !e.has("LENGTH_UNIT") {
-        vec![x::Param::Unset, x::Param::Enum("RADIAN".into())]
-    } else {
-        vec![
-            x::Param::Enum("MILLI".into()),
-            x::Param::Enum("METRE".into()),
-        ]
+    let name = |n: &str| x::Param::Enum(n.into());
+    let one = match base {
+        Some(base) if known => vec![x::Param::Unset, name(base)],
+        _ if e.has("PLANE_ANGLE_UNIT") && !e.has("LENGTH_UNIT") => {
+            vec![x::Param::Unset, name("RADIAN")]
+        }
+        _ => vec![name("MILLI"), name("METRE")],
     };
     let mut records = e.records().to_vec();
     records.retain(|r| r.name != "SI_UNIT");
     records.push(x::Record::new("SI_UNIT", one));
     Some(x::Instance::Complex(records))
+}
+
+/// Whether ISO 10303-41's `si_prefix` has `name`.
+fn is_si_prefix(name: &str) -> bool {
+    [
+        "EXA", "PETA", "TERA", "GIGA", "MEGA", "KILO", "HECTO", "DECA", "DECI", "CENTI", "MILLI",
+        "MICRO", "NANO", "PICO", "FEMTO", "ATTO",
+    ]
+    .contains(&name)
 }
 
 /// The unit the pin reads where scx reads `u`: the file's, or the pin's default (millimetres,
@@ -1317,8 +1328,8 @@ fn small_part(length: &str, angle: &str, listed: &str, uncertainty_in: &str) -> 
 }
 
 /// What the pin reads of `text`, written out as its corpus record has no such file. It takes a unit
-/// of no stated size for 1 mm or 1 rad, so all that is read in one it reads as scx reads `stated`,
-/// the same part with that size stated; `context` is `#9`'s length unit, angle unit and
+/// of no stated size for 1 mm or 1 rad and an undefined SI prefix for none, so all that is read in
+/// one it reads as scx reads `stated`, the same part with that size stated; `context` is `#9`'s length unit, angle unit and
 /// uncertainty, given as numbers.
 fn pin_of(text: &str, stated: &str, context: (f64, f64, Option<f64>)) -> PinFile {
     let canon = canon_x(&x::parse(text).unwrap());
@@ -1356,6 +1367,7 @@ fn pin_of(text: &str, stated: &str, context: (f64, f64, Option<f64>)) -> PinFile
 
 const MM: &str = "SI_UNIT(.MILLI.,.METRE.)";
 const RAD: &str = "SI_UNIT($,.RADIAN.)";
+const BOGUS: &str = "SI_UNIT(.BOGUS.,.METRE.)";
 
 /// Every mismatch the comparison finds, by category.
 fn mismatches(c: &Corpus) -> Vec<String> {
@@ -1380,6 +1392,7 @@ fn mismatches(c: &Corpus) -> Vec<String> {
 fn p21_units_of_no_stated_size() {
     let deg = 0.0174532925;
     let (wibble, turn) = ("WIBBLE_UNIT(.MILLI.,.METRE.)", "SI_UNIT($,.TURN.)");
+    let bogus = "SI_UNIT(.BOGUS.,.RADIAN.)";
     let mut bad = Vec::new();
     // The sizes of `#1` and `#4`, the units listed, the uncertainty's unit; the pin's context.
     for (length, angle, listed, unc, context) in [
@@ -1392,6 +1405,11 @@ fn p21_units_of_no_stated_size() {
         (MM, wibble, "#3,#4", "#3", (25.4, 1.0, Some(12.7))),
         (MM, wibble, "#3,#6", "#3", (25.4, deg, Some(12.7))),
         (MM, turn, "#3,#6", "#3", (25.4, deg, Some(12.7))),
+        // A prefix STEP does not define.
+        (BOGUS, RAD, "#1,#6", "#1", (1000.0, deg, Some(500.0))),
+        (BOGUS, RAD, "#3,#6", "#3", (25400.0, deg, Some(12700.0))),
+        (MM, bogus, "#3,#4", "#3", (25.4, 1.0, Some(12.7))),
+        (MM, bogus, "#3,#6", "#3", (25.4, deg, Some(12.7))),
         // Only the uncertainty's.
         (wibble, RAD, "#7,#6", "#3", (1000.0, deg, Some(12.7))),
         // Beside one that reads: the pin keeps the last.
@@ -1401,7 +1419,12 @@ fn p21_units_of_no_stated_size() {
         let text = small_part(length, angle, listed, unc);
         // The unit that the pin reads the geometry in, alone.
         let last = listed.replace("#7,#3", "#3").replace("#3,#7", "#7");
-        let stated = small_part(MM, RAD, &last, unc);
+        let size = if length == BOGUS {
+            "SI_UNIT($,.METRE.)"
+        } else {
+            MM
+        };
+        let stated = small_part(size, RAD, &last, unc);
         let name = format!("{length} {angle} {listed} {unc}");
         let pin = || pin_of(&text, &stated, context);
         let mut c = Corpus::default();
