@@ -187,13 +187,21 @@ fn mark(text: &str) -> Option<Mark> {
         .then_some(Mark::Climbs)
 }
 
+/// A record that gives documents to parts.
+enum Given<'a> {
+    /// A definition and the documents it lists.
+    Listed(u64, &'a [Param]),
+    /// A document and the items it is given to.
+    Reference(u64, &'a [Param]),
+}
+
 /// The records about documents, by the entity they are about.
 #[derive(Default)]
 struct Records<'a> {
     /// Each definition's own list of documents (`PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`).
     listed: Vec<(u64, &'a [Param])>,
-    /// Each reference's document and the items it is given to.
-    references: Vec<(u64, &'a [Param])>,
+    /// What gives documents to parts, of both forms, in the order of the records.
+    given: Vec<Given<'a>>,
     /// Each document's name and folder, and whether their role says that this is what they are:
     /// the first that does, else the first with no role.
     located: BTreeMap<u64, (bool, &'a str, &'a str)>,
@@ -261,11 +269,12 @@ impl<'a> Records<'a> {
                 let at = if i.is_complex() { 0 } else { 4 };
                 if let Some(list) = p.get(at).and_then(Param::as_list) {
                     self.listed.push((e, list));
+                    self.given.push(Given::Listed(e, list));
                 }
             }
             "APPLIED_DOCUMENT_REFERENCE" | "CC_DESIGN_SPECIFICATION_REFERENCE" => {
                 if let (Some(d), Some(items)) = (id(p, 0), p.last().and_then(Param::as_list)) {
-                    self.references.push((d, items));
+                    self.given.push(Given::Reference(d, items));
                 }
             }
             "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT" => {
@@ -334,10 +343,10 @@ fn format(ex: &Exchange, rep: u64) -> Option<&str> {
 }
 
 /// Gives each part of `parts` the external files the file names for it, in the order of the
-/// records; `Some` where the limits left some out.
+/// records that give them (by entity id, as everything a read lists); `Some` where the limits left some out.
 pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
     let records = Records::new(ex);
-    if records.listed.is_empty() && records.references.is_empty() {
+    if records.given.is_empty() {
         return None;
     }
     let mut part_of: BTreeMap<u64, usize> = BTreeMap::new();
@@ -399,35 +408,42 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
         bytes: 0,
         full: false,
     };
-    for (definition, docs) in &records.listed {
-        let Some(&at) = part_of.get(definition) else {
-            continue;
-        };
-        if documents.contains(definition) {
-            continue;
+    for given in &records.given {
+        if fill.full {
+            break;
         }
-        for d in docs.iter().filter_map(Param::as_ref_id) {
-            if fill.full {
-                break;
-            }
-            fill.document(d, at, &below, &files_of, parts);
-        }
-    }
-    for (first, items) in &records.references {
-        for item in items.iter().filter_map(Param::as_ref_id) {
-            // The practices' own section 6.2 writes the two ends the other way round.
-            let (d, to) = if part_of.contains_key(first) {
-                (item, *first)
-            } else {
-                (*first, item)
-            };
-            let one = [to];
-            let to = below.get(&to).map_or(&one[..], Vec::as_slice);
-            for at in to.iter().filter_map(|t| part_of.get(t)) {
-                if fill.full {
-                    break;
+        match given {
+            Given::Listed(definition, docs) => {
+                let Some(&at) = part_of.get(definition) else {
+                    continue;
+                };
+                if documents.contains(definition) {
+                    continue;
                 }
-                fill.document(d, *at, &below, &files_of, parts);
+                for d in docs.iter().filter_map(Param::as_ref_id) {
+                    if fill.full {
+                        break;
+                    }
+                    fill.document(d, at, &below, &files_of, parts);
+                }
+            }
+            Given::Reference(first, items) => {
+                for item in items.iter().filter_map(Param::as_ref_id) {
+                    // The practices' own section 6.2 writes the two ends the other way round.
+                    let (d, to) = if part_of.contains_key(first) {
+                        (item, *first)
+                    } else {
+                        (*first, item)
+                    };
+                    let one = [to];
+                    let to = below.get(&to).map_or(&one[..], Vec::as_slice);
+                    for at in to.iter().filter_map(|t| part_of.get(t)) {
+                        if fill.full {
+                            break;
+                        }
+                        fill.document(d, *at, &below, &files_of, parts);
+                    }
+                }
             }
         }
     }

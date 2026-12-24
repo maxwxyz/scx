@@ -371,3 +371,29 @@ fn an_identification_in_another_role_is_no_file_name() {
         assert_eq!(at(numbered(30, &role) + bare), "PDM/PDM-4711");
     }
 }
+
+/// Files are listed in entity order of the records that give them, whatever their form.
+#[test]
+fn files_come_in_the_order_of_the_records_that_give_them() {
+    let listed = |k: u64| {
+        format!(
+            "#20=PRODUCT_DEFINITION_FORMATION('','',#10);\n\
+             #{k}=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('d','',#20,#8,(#40));\n"
+        )
+    };
+    for (list, first, last) in [
+        (25, "listed.stp", "given.stp"),
+        (70, "given.stp", "listed.stp"),
+    ] {
+        // Written last to first: the entity ids count, not the lines.
+        let i = read_data(&format!(
+            "#60=APPLIED_DOCUMENT_REFERENCE(#50,'',(#{list}));\n{}{}{}{}",
+            listed(list),
+            file(40, "listed.stp", ""),
+            file(50, "given.stp", ""),
+            part(10),
+        ));
+        let names: Vec<_> = files(&i, list).iter().map(|f| &f.name).collect();
+        assert_eq!(names, [first, last]);
+    }
+}
