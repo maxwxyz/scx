@@ -148,6 +148,7 @@ These are not core. The feature families among them (07 §10, research 89) depen
 | `scx-fabrication` | fabrication features: dogbone corner relief and finger joints (planned FC1: tab and slot, plate contact, machinability) | boolean, make, bodyq, mass, check |
 | `scx-cadir` | the CADIR neutral model read into bodies | brep, stitch |
 | `scx-import-sc` | opens designs saved by solidcore: decodes their records and heals on load, as the pin's reader does. `scx-record` reads only its own exact form | stitch, record |
+| `scx-xml` | XML 1.0 with namespaces as a bounded stream of events, and its writer, for formats written in XML (QIF, 3MF); a document type is refused | std |
 | `scx-testkit` | fixtures built in code, property generators, oracles, determinism harnesses, `assert_kept`; a dev-dependency only | brep, bodyq, check, record |
 | `scx-difftest` | differential tests against the pinned solidcore, and a converter between pin records and `Brep`. The only crate that links the pin; never published | everything ported |
 

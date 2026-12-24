@@ -515,6 +515,9 @@ impl<'a> Reader<'a> {
         if rest.starts_with("<?") {
             return Ok(Markup::Instruction);
         }
+        if rest == "<" {
+            return self.ended();
+        }
         if !rest.starts_with("<!") {
             return Ok(Markup::Start);
         }

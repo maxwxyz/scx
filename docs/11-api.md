@@ -64,6 +64,7 @@ need: a crate pulls in only the crates below it ([01 §1.4](01-architecture.md#1
 | Facets for display or export; hidden lines | [`scx-tess`](api/scx-tess.md), [`scx-hlr`](api/scx-hlr.md) |
 | Meshes into bodies, STL | [`scx-mesh`](api/scx-mesh.md) |
 | STEP read and write (Part 21 text in [`scx-p21`](api/scx-p21.md)) | [`scx-step`](api/scx-step.md) |
+| XML read as a bounded stream of events, and written | [`scx-xml`](api/scx-xml.md) |
 | Save and load bodies exactly | [`scx-record`](api/scx-record.md) |
 | Open designs saved by solidcore; the CADIR neutral model | [`scx-import-sc`](api/scx-import-sc.md), [`scx-cadir`](api/scx-cadir.md) |
 | Features (hole, pocket, pattern, gear, emboss, fill, helix, hatch lines); frames; welds; naming across edits | [`scx-prismatic`](api/scx-prismatic.md), [`scx-gears`](api/scx-gears.md), [`scx-plastic`](api/scx-plastic.md), [`scx-surfacing`](api/scx-surfacing.md), [`scx-paths`](api/scx-paths.md), [`scx-drawing`](api/scx-drawing.md), [`scx-frames`](api/scx-frames.md), [`scx-weld`](api/scx-weld.md), [`scx-fates`](api/scx-fates.md) |
