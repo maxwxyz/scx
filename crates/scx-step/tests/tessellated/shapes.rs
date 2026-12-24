@@ -7,10 +7,10 @@ use core::f64::consts::PI;
 use scx_brep::op::Scratch;
 use scx_mass::{RelAccuracy, volume as body_volume};
 use scx_num::budget::{Budget, Stop};
-use scx_step::{Import, PlacedBody};
+use scx_step::{Import, ImportWarning, PlacedBody};
 
 use crate::fixture::*;
-use crate::placed::pair;
+use crate::placed::{ids, mapped_bodies, pair, placements, two_parts};
 
 /// The cylinder #1000 of diameter 20 and height 30 at the origin: its wall between the two
 /// rims, closed along a seam, and its two ends.
@@ -134,7 +134,8 @@ fn a_mesh_of_the_main_shape_is_no_alternative() {
 
 #[test]
 fn an_exact_alternative_is_kept_apart_from_the_placed_bodies() {
-    // The alternative has a copy of the body, and the body itself, which is the main shape's.
+    // The alternative has a copy of the body, and the body itself, which is the main shape's
+    // too. It has both, as the part is one shape or the other.
     let copy = CYLINDER.replace(
         "#1000=MANIFOLD_SOLID_BREP('Peg'",
         "#1100=MANIFOLD_SOLID_BREP('Copy'",
@@ -148,10 +149,27 @@ fn an_exact_alternative_is_kept_apart_from_the_placed_bodies() {
     let tree = &got.read.products;
     let bodies = |of: &[PlacedBody]| of.iter().map(|p| p.body).collect::<Vec<_>>();
     assert_eq!(bodies(&tree.placed), [1_000, 1_000]);
-    assert_eq!(bodies(&tree.alternatives), [1_100, 1_100]);
-    near(volumes(&got, &tree.alternatives)[1], 3_000.0 * PI, 1e-5);
+    assert_eq!(bodies(&tree.alternatives), [1_100, 1_000, 1_100, 1_000]);
+    near(volumes(&got, &tree.alternatives)[2], 3_000.0 * PI, 1e-5);
     let shape = &tree.shapes[tree.alternatives[0].shape];
     assert_eq!((&*shape.name, shape.alternative), ("Simplified", true));
+}
+
+#[test]
+fn a_mesh_of_the_main_shape_and_an_alternative_is_in_both() {
+    // #90 has the exact body and its mesh, `LOD_1` the mesh alone, and `LOD_2` one face of it.
+    let exact = "TESSELLATED_SHAPE_REPRESENTATION('Peg',(#92,#1000,#10,#20),#2)";
+    let more = "#83=TESSELLATED_SHAPE_REPRESENTATION('LOD_2',(#20),#2);\
+        #84=SHAPE_DEFINITION_REPRESENTATION(#304,#83);\
+        #85=NAME_ATTRIBUTE('alternative shape representation',#84);";
+    let data = format!("{}{CYLINDER}{HEXAGON}{COARSE}{MARK}{more}", pair(MM, exact));
+    let got = read(&data);
+    let tree = &got.read.products;
+    let placed = tree.meshes_of(1).map(|p| (p.mesh, p.representation));
+    assert_eq!(placed.collect::<Vec<_>>(), [(10, 90), (10, 80), (20, 83)]);
+    assert_eq!((tree.placed.len(), tree.meshes.len()), (2, 6));
+    let want = [(90, "Peg", false), (80, "LOD_1", true), (83, "LOD_2", true)];
+    assert_eq!(shapes(&got), want);
 }
 
 #[test]
@@ -174,5 +192,33 @@ fn a_mark_on_another_name_or_thing_marks_nothing() {
     ] {
         let got = peg(&format!("{COARSE}{mark}"));
         assert!(shapes(&got).iter().all(|s| !s.2), "{mark}");
+    }
+}
+
+#[test]
+fn the_limits_of_main_shapes_alternatives_and_meshes_are_apart() {
+    // `Block` has 10,001 bodies in its main shape #90 or in the alternative #80, and one in the
+    // other. `Side` after it has one body and one mesh.
+    let many = ids(10_000, 20_001);
+    let alternative = |items: &str| {
+        format!(
+            "#80=SHAPE_REPRESENTATION('',({items},#92),#2);\
+             #81=SHAPE_DEFINITION_REPRESENTATION(#304,#80);{MARK}{}",
+            mapped_bodies(10_001)
+        )
+    };
+    for (data, placed, others) in [
+        (two_parts(&many, "#50,#20") + &alternative("#50"), 10_000, 1),
+        (two_parts("#50", "#50,#20") + &alternative(&many), 2, 10_000),
+    ] {
+        let got = read(&data).read;
+        let tree = &got.products;
+        assert_eq!(
+            (tree.placed.len(), tree.alternatives.len()),
+            (placed, others)
+        );
+        let limit = ImportWarning::BodiesLeftOut { limit: 10_000 };
+        assert!(got.report.warnings.contains(&limit));
+        assert_eq!(placements(&data), [(20, 95)]);
     }
 }
