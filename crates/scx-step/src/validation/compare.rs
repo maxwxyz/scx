@@ -11,7 +11,7 @@ use scx_p21::units::length_mm;
 use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
     Judged, Measured, NAME, PartBodies, Property, Quantity, Totals, Unread, Walk, judged, part,
-    quantity, solid, totals,
+    properties, quantity, solid, stated_length, totals,
 };
 
 /// What the caller built from a file, for [`compare`].
@@ -228,8 +228,9 @@ pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
 ///
 /// The parts, the totals and the limits are [`check`](super::check)'s, which gives the same
 /// differences; what `check` passes over in silence is a [`Outcome::NotChecked`] here. A measure
-/// in a unit whose size the file does not state (a `CONTEXT_DEPENDENT_UNIT`) is one of those,
-/// where [`read`](super::read) takes the unit as a millimetre, as the reader of geometry does.
+/// in a unit whose size the file does not state (a `CONTEXT_DEPENDENT_UNIT`), or a centre in a
+/// context of such a length, is one of those, where [`read`](super::read) takes the unit as a
+/// millimetre, as the reader of geometry does.
 #[must_use]
 pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
     let mut parts: BTreeMap<u64, (&PartBodies, Arc<str>)> = BTreeMap::new();
@@ -247,7 +248,7 @@ pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
     };
     let mut walk = Walk::new(ex);
     let mut seen = BTreeSet::new();
-    for property in super::properties(ex, NAME) {
+    for property in properties(ex, NAME, stated_length) {
         c.property(&property, &mut seen, &mut walk);
         if walk.over() {
             let why = Why::TooMany;

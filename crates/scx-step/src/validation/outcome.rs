@@ -140,7 +140,8 @@ pub enum Why {
     /// The file gives it in a unit whose size this reader does not know, or in none.
     Unit {
         /// The unit (entity id; [`unit_name`](super::unit_name) has its name): the measure's own,
-        /// or for a point the representation context that has no single length unit. `None`:
+        /// or for a point the representation context, which has no single length unit or one of
+        /// no stated size. `None`:
         /// the file names no unit.
         unit: Option<u64>,
     },

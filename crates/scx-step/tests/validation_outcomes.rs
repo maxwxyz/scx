@@ -187,6 +187,49 @@ fn a_value_in_a_unit_without_a_size_is_not_checked() {
     assert_eq!(outcome(5, centre), Outcome::Matches);
 }
 
+/// A centre in a context whose length has no size the file states is not checked, though its
+/// numbers are the bodies' in millimetres: [`read`] takes such a length as one, as the reader of
+/// geometry does, and a comparison must not. One in a context of two lengths that differ is not
+/// checked either; one in inches is, in inches.
+#[test]
+fn a_centre_in_a_context_without_a_sized_length_is_not_checked() {
+    let units = "#105=( CONTEXT_DEPENDENT_UNIT('SPAN') LENGTH_UNIT() NAMED_UNIT(#106) );\n\
+                 #106=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n\
+                 #107=( CONVERSION_BASED_UNIT('INCH',#108) LENGTH_UNIT() NAMED_UNIT(#106) );\n\
+                 #108=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);\n";
+    let context = |lengths: &str| {
+        format!(
+            "{units}#7=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT(({lengths})) REPRESENTATION_CONTEXT('','3D') );\n"
+        )
+    };
+    let centre = "#102=CARTESIAN_POINT('centre point',(5.,5.,5.));\n";
+    let sheets = "#102=CARTESIAN_POINT('surface centre point',(5.,5.,0.));\n";
+    for defined in [centre, sheets] {
+        for lengths in ["#105", "#1,#105", "#1,#107"] {
+            let defined = format!("{defined}{}", context(lengths));
+            let why = not(Why::Unit { unit: Some(7) });
+            assert_eq!(outcome(7, &defined), why, "{defined}");
+        }
+        let millimetres = format!("{defined}{}", context("#1"));
+        assert_eq!(outcome(7, &millimetres), Outcome::Matches);
+    }
+    let old = read(&part(&property(
+        13,
+        7,
+        "#102",
+        &format!("{centre}{}", context("#105")),
+    )));
+    assert_eq!(old.len(), 1, "read keeps its own rule");
+    let inches = format!(
+        "#102=CARTESIAN_POINT('centre point',(1.,1.,1.));\n{}",
+        context("#107")
+    );
+    let Outcome::Differs { stated, .. } = outcome(7, &inches) else {
+        panic!("an inch is 25.4 mm")
+    };
+    assert_eq!(stated, Value::Point([25.4; 3]));
+}
+
 /// What does not read as a value of its name is not checked, and the entity is named.
 #[test]
 fn a_value_that_does_not_read_is_not_checked() {
