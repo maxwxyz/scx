@@ -707,9 +707,15 @@ mod tests {
                         let frame =
                             Frame::new(Point3::new(0.0, 0.0, z), Vec3::new(rise, 0.0, 3.0), long);
                         let [a, b] = [long.length(), y].map(Length::from_mm);
-                        let rim = Ellipse::new(frame.unwrap(), a, b, Sense::Forward).unwrap();
+                        let rim = if a == b {
+                            circle(z, y)
+                        } else {
+                            Curve::Ellipse(
+                                Ellipse::new(frame.unwrap(), a, b, Sense::Forward).unwrap(),
+                            )
+                        };
                         bounds.push(BoundSpec {
-                            uses: vec![edge(&mut asm, key, Curve::Ellipse(rim), [v, v], forward)],
+                            uses: vec![edge(&mut asm, key, rim, [v, v], forward)],
                             outer: false,
                             pcurves: Vec::new(),
                         });

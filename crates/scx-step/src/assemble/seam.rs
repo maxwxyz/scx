@@ -1531,14 +1531,15 @@ impl Assembler<'_> {
         }
         let mut wound = false;
         let seam = match *winding.as_slice() {
-            [] if nat.is_empty() && points.is_empty() => {
-                return match &surface {
-                    Surface::Torus(t) if t.pole().is_none() => {
-                        self.whole_torus(fi, entity, &surface)
-                    }
-                    _ => Ok(()),
-                };
-            }
+            [] if nat.is_empty() && points.is_empty() => match &surface {
+                Surface::Torus(t) if t.pole().is_none() => {
+                    return self.whole_torus(fi, entity, &surface);
+                }
+                _ => match self.whole_spline(&surface, &ps, &mut points)? {
+                    None => return Ok(()),
+                    seam => seam,
+                },
+            },
             [] if points.is_empty() => {
                 // A sphere face with a slit among its bounds: the slit, which lies on the face,
                 // says which side of the other loops the face is (the pin's
@@ -1570,6 +1571,17 @@ impl Assembler<'_> {
             }
             [] if nat.is_empty() && matches!(surface, Surface::Sphere(_)) => {
                 self.whole_sphere(&surface, &mut points, 0.0)?
+            }
+            // So is a spline closed round u with a pole at either end, as OpenCASCADE writes an
+            // ellipsoid (the pin's `whole_spline`): its seam its first column.
+            [] if nat.is_empty()
+                && matches!(surface, Surface::Nurbs(_))
+                && self.at_poles(&points, &ps) =>
+            {
+                match self.whole_spline(&surface, &ps, &mut points)? {
+                    None => return wait(Waits::VertexLoop),
+                    seam => seam,
+                }
             }
             // A sphere less holes that all miss its seam, as OpenCASCADE writes a ball with
             // holes: a `VERTEX_LOOP` at a pole and one loop per rim, none winding round the
@@ -2043,6 +2055,42 @@ impl Assembler<'_> {
             return Ok(None);
         };
         let [south, north] = s.poles();
+        let Some((curve, interval)) = seam_curve(
+            surface,
+            Point2 { x: u, y: south.v },
+            Point2 { x: u, y: north.v },
+        ) else {
+            return Ok(None);
+        };
+        let va = self.pole_vertex(south.point, points)?;
+        let vb = self.pole_vertex(north.point, points)?;
+        Ok(Some(Seam {
+            a: None,
+            va,
+            b: None,
+            vb,
+            curve,
+            interval,
+            owed: None,
+        }))
+    }
+
+    /// A NURBS surface closed round `u` alone with a pole at each end of `v` (its `ps`), whole:
+    /// its first column from the one to the other. `None` for any other surface, and where the
+    /// two poles are one point within the allowance, which bounds nothing.
+    fn whole_spline(
+        &mut self,
+        surface: &Surface,
+        ps: &[Pole],
+        points: &mut Vec<VertexId>,
+    ) -> Result<Option<Seam>> {
+        let (Surface::Nurbs(n), [south, north]) = (surface, ps) else {
+            return Ok(None);
+        };
+        if (south.point - north.point).length() <= self.allowance() {
+            return Ok(None);
+        }
+        let u = n.knot_vector(ParamAxis::U).ends().0;
         let Some((curve, interval)) = seam_curve(
             surface,
             Point2 { x: u, y: south.v },
