@@ -40,4 +40,4 @@ Each new test failed before its fix.
 
 Found with it, in `0e7102c8`: every percent-encoded ASCII character is undone before a location is checked, not only the four that mattered so far, so `%4eUL.stp` and an encoded control character are marked too.
 
-**final:** `0e7102c8` (whole `scx-step` tests still running at this commit)
+**final:** `0e7102c8` (whole `scx-step` tests with the corpus: all 43 test programs passed, 858 passed, 0 failed, 11 ignored; `scx-p21`: 120 passed; `cargo xtask lint` passes)

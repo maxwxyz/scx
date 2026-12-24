@@ -44,6 +44,6 @@ At `0e7102c8`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad`
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 - `external_files` (new): 22 passed.
 - The whole `scx-p21` tests: 120 passed, 0 failed.
-- The whole `scx-step` tests: **still running at this commit.**
+- The whole `scx-step` tests: all 43 test programs passed, 858 passed, 0 failed, 11 ignored. The corpus tests read the 16 NIST AP242 files and drew the 480 MFCAD files.
 
 Not run: `scx-difftest` tests, and the other crates' tests.
