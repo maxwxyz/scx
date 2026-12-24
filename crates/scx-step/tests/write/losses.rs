@@ -1029,3 +1029,61 @@ fn an_id_defined_twice_is_its_first_definition() {
         assert_eq!(again(second), whole, "{second}");
     }
 }
+
+/// Datum systems, compartments and elements written as complex instances, or with one member
+/// and no list around it, are those of the simple instances: the datums are read and the
+/// modifiers the record does not hold are said.
+#[test]
+fn a_datum_system_is_the_same_in_each_way_it_is_written() {
+    let system = "DATUM_SYSTEM('A(M)',$,#1,.F.,(#41))";
+    let whole = changed("", "", "");
+    for (old, new) in [
+        (system, "(DATUM_SYSTEM((#41))SHAPE_ASPECT('A(M)',$,#1,.F.))"),
+        (
+            system,
+            "(CHARACTERIZED_OBJECT($,$)DATUM_SYSTEM((#41))SHAPE_ASPECT('A(M)',$,#1,.F.))",
+        ),
+        (system, "DATUM_SYSTEM('A(M)',$,#1,.F.,#41)"),
+        ("REFERENCE((#42))", "REFERENCE(#42)"),
+    ] {
+        assert_eq!(changed(old, new, ""), whole, "{new}");
+    }
+    let moved = "(SIMPLE_DATUM_REFERENCE_MODIFIER(.TRANSLATION.))";
+    let held = "(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))";
+    let compartment = format!("DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,#32,{held})");
+    let complex = |kind: &str, base: &str, modifiers: &str| {
+        format!("({kind}()GENERAL_DATUM_REFERENCE({base},{modifiers})SHAPE_ASPECT('',$,#1,.F.))")
+    };
+    let kind = "DATUM_REFERENCE_COMPARTMENT";
+    assert_eq!(
+        changed(&compartment, &complex(kind, "#32", held), ""),
+        whole
+    );
+    let translation = lost(
+        43,
+        Loss::DatumModifier {
+            letters: "A".into(),
+            word: "TRANSLATION".into(),
+            value_mm: None,
+        },
+    );
+    let got = changed(&compartment, &complex(kind, "#32", moved), "");
+    assert_eq!(
+        (&got.skipped, &got.partial),
+        (&vec![], &vec![translation.clone()])
+    );
+    let got = changed(
+        &compartment,
+        &complex(kind, "COMMON_DATUM_LIST((#60,#61))", "$"),
+        &format!(
+            "#60={};\n#61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,$);",
+            complex("DATUM_REFERENCE_ELEMENT", "#32", moved)
+        ),
+    );
+    assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![translation]));
+    let a = ("A".to_owned(), Some(32));
+    assert_eq!(referred(&got), [[a.clone(), a]]);
+    // The one datum system of a simple tolerance, without its list.
+    let got = changed("", "", "#60=PERPENDICULARITY_TOLERANCE('','',#40,#20,#42);");
+    assert_eq!(got.parts[0].pmi.tolerances[2].datums.len(), 1);
+}

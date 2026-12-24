@@ -1376,7 +1376,8 @@ impl<'a> Reader<'a> {
     /// The datum a datum reference compartment or element `r` names, with its material
     /// modifier.
     fn datum_ref(&self, r: &Instance) -> Why<DatumRef> {
-        let datum = r.params().get(4).and_then(Param::as_ref_id);
+        let reference = losses::reference(r);
+        let datum = reference.first().and_then(Param::as_ref_id);
         // A `COMMON_DATUM` is a datum of two others and none of its own letters.
         let one = |d: &u64| !self.ex.get(*d).is_some_and(|d| d.has("COMMON_DATUM"));
         let letters = datum
@@ -1387,7 +1388,7 @@ impl<'a> Reader<'a> {
         Ok(DatumRef {
             letters,
             entity: datum,
-            material: losses::material(losses::members(r.params().get(5))),
+            material: losses::material(losses::members(reference.get(1))),
         })
     }
 
@@ -1825,24 +1826,18 @@ impl<'a> Reader<'a> {
         let shape = self.shape(aspect).ok_or(Skip::Broken)?;
         let items = self.items(aspect)?;
         let mut datums = Vec::new();
-        for system in Self::systems(e)
-            .and_then(Param::as_list)
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(Param::as_ref_id)
-        {
+        let systems = losses::members(Self::systems(e)).iter();
+        for system in systems.filter_map(Param::as_ref_id) {
             let s = self.get(system)?;
-            if s.name() != "DATUM_SYSTEM" {
-                return Err(Skip::DatumReference);
-            }
-            let compartments = s.params().get(4).and_then(Param::as_list).unwrap_or(&[]);
+            let compartments = losses::compartments(s).ok_or(Skip::DatumReference)?;
             for c in compartments.iter().filter_map(Param::as_ref_id) {
                 let c = self.get(c)?;
+                let reference = losses::reference(c);
                 // One datum, or a common datum: a `COMMON_DATUM_LIST` of datum reference
                 // elements, each on one datum, with no modifier of the compartment's own.
-                let compartment = match c.params().get(4) {
+                let compartment = match reference.first() {
                     Some(Param::Typed { name, value }) if name == "COMMON_DATUM_LIST" => {
-                        if !matches!(c.params().get(5), None | Some(Param::Unset)) {
+                        if !matches!(reference.get(1), None | Some(Param::Unset)) {
                             return Err(Skip::DatumReference);
                         }
                         let elements = value.as_list().ok_or(Skip::DatumReference)?;
@@ -1881,7 +1876,7 @@ impl<'a> Reader<'a> {
     fn systems(e: &Instance) -> Option<&Param> {
         match e.record("GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE") {
             Some(p) => p.get(if e.is_complex() { 0 } else { 4 }),
-            None if !e.is_complex() => e.params().get(4).filter(|p| p.as_list().is_some()),
+            None if ToleranceKind::of(e.name()).is_some() && !e.is_complex() => e.params().get(4),
             None => None,
         }
     }

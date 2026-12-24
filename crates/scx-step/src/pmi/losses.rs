@@ -281,6 +281,18 @@ pub(super) fn attributes<'e>(e: &'e Instance, name: &str, inherited: usize) -> &
     own.unwrap_or(&[])
 }
 
+/// The compartments of the datum system `e`; none for any other entity.
+pub(super) fn compartments(e: &Instance) -> Option<&[Param]> {
+    let system = "DATUM_SYSTEM";
+    e.has(system)
+        .then(|| members(attributes(e, system, 4).first()))
+}
+
+/// What the datum reference compartment or element `e` refers to, then its modifiers.
+pub(super) fn reference(e: &Instance) -> &[Param] {
+    attributes(e, "GENERAL_DATUM_REFERENCE", 4)
+}
+
 /// The members of a set attribute: a list's, or the one value some files write without the list
 /// (RP 4.1's own examples do).
 pub(super) fn members(p: Option<&Param>) -> &[Param] {
@@ -525,16 +537,15 @@ impl Reader<'_> {
     fn datum_losses(&self, e: &Instance, lost: &mut Lost) {
         let entity = |r: &Param| self.ex.get(r.as_ref_id()?);
         for system in members(Self::systems(e)).iter().filter_map(entity) {
-            if system.name() != "DATUM_SYSTEM" {
+            let Some(compartments) = compartments(system) else {
                 continue;
-            }
-            let compartments = members(system.params().get(4));
+            };
             if !lost.visit(compartments.len()) {
                 return;
             }
             for c in compartments.iter().filter_map(entity) {
                 self.reference_losses(c, lost);
-                if let Some(Param::Typed { name, value }) = c.params().get(4)
+                if let Some(Param::Typed { name, value }) = reference(c).first()
                     && name == "COMMON_DATUM_LIST"
                 {
                     let elements = members(Some(&**value));
@@ -553,15 +564,15 @@ impl Reader<'_> {
     }
 
     /// The modifiers of one datum reference compartment or element.
-    fn reference_losses(&self, reference: &Instance, lost: &mut Lost) {
-        let modifiers = members(reference.params().get(5));
+    fn reference_losses(&self, e: &Instance, lost: &mut Lost) {
+        let reference = reference(e);
+        let modifiers = members(reference.get(1));
         if modifiers.is_empty() || !lost.visit(modifiers.len()) {
             return;
         }
         let held = material(modifiers);
         let letters = reference
-            .params()
-            .get(4)
+            .first()
             .and_then(Param::as_ref_id)
             .and_then(|d| self.datum_letters(d))
             .map_or_else(String::new, clip);
