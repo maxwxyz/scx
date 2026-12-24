@@ -212,13 +212,14 @@ impl<'a> Values<'a> {
         let unread = Reason::Unread { entity: item };
         let written = value.as_f64().ok_or(unread)?;
         let quantity = match value {
-            Param::Typed { name, .. } => match quantity(name) {
-                Some(quantity) => quantity,
-                None => {
+            Param::Typed { name, .. } => {
+                if let Some(quantity) = quantity(name) {
+                    quantity
+                } else {
                     let name = self.short(name)?;
                     Quantity::Other(self.text(item, Held::Type, name))
                 }
-            },
+            }
             _ => unit.map_or(Quantity::Number, |u| quantity_of_unit(ex, u)),
         };
         let converted = unit.and_then(|id| match quantity {
@@ -247,12 +248,12 @@ impl<'a> Values<'a> {
 
     /// Unit `#id` by its name.
     fn unit(&mut self, id: u64) -> Result<Unit, Reason> {
-        let name = match self.names.get(&id) {
-            Some(name) => Arc::clone(name),
-            None => {
-                let name = unit_name(self.ex, id, self.text_bytes)?;
-                Arc::clone(self.names.entry(id).or_insert_with(|| name.into()))
-            }
+        let name = if let Some(name) = self.names.get(&id) {
+            Arc::clone(name)
+        } else {
+            let name: Arc<str> = unit_name(self.ex, id, self.text_bytes)?.into();
+            self.names.insert(id, Arc::clone(&name));
+            name
         };
         Ok(if name.is_empty() {
             Unit::Missing
@@ -442,7 +443,8 @@ fn unit_name(ex: &Exchange, id: u64, most: usize) -> Result<String, Reason> {
             }
         }
         if exponent != 1 && !out.is_empty() {
-            out.push_str(&format!("^{exponent}"));
+            out.push('^');
+            out.push_str(&exponent.to_string());
         }
     }
     Ok(out)

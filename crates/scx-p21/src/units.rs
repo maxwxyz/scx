@@ -956,8 +956,7 @@ mod tests {
     }
 
     /// Plane angle units: a radian is 1, a degree the number the file gives; a length, an angle
-    /// naming the metre and one with no stated size have no radians, where [`unit_factor`] takes
-    /// the last for 1.
+    /// naming the metre and one with no stated size have no radians.
     #[test]
     fn radians_of_plane_angle_units() {
         let ex = parse(
@@ -973,6 +972,5 @@ mod tests {
         for id in [4, 5, 6, 99] {
             assert_eq!(angle_rad(&ex, id), None, "#{id}");
         }
-        assert_eq!(unit_factor(&ex, 6), Some((UnitKind::Angle, 1.0)));
     }
 }

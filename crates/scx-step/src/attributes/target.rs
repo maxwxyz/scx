@@ -340,8 +340,9 @@ fn is_pmi(e: &Instance) -> bool {
     })
 }
 
-/// The attributes of shape aspect `e` (name, description, of_shape, product_definitional): a
-/// simple instance's own, whichever subtype it is, a complex one's `SHAPE_ASPECT` record.
+/// The attributes of shape aspect `e` (its name, its description, the shape it is of, and one
+/// more): a simple instance's own, whichever subtype it is, a complex one's `SHAPE_ASPECT`
+/// record.
 fn aspect(e: &Instance) -> Option<&[Param]> {
     e.record("SHAPE_ASPECT").or_else(|| {
         (!e.is_complex()

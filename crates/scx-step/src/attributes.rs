@@ -349,28 +349,25 @@ impl<'a> Reader<'a> {
             general: general.map(|(of, _)| of),
         };
         let of = reference(p, 2);
-        let (on, fault) = match of.map(|of| self.targets.on(of)) {
-            Some(Ok(on)) => (Some(on), None),
-            Some(Err(reason)) => (None, Some(reason)),
-            None => (None, Some(Reason::NotOnAPart { entity: property })),
+        let on = match of {
+            Some(of) => self.targets.on(of),
+            None => Err(Reason::NotOnAPart { entity: property }),
         };
         let place = [general, own]
             .into_iter()
             .flatten()
-            .find_map(|(_, name)| elsewhere(name, on.as_ref()));
+            .find_map(|(_, name)| elsewhere(name, on.as_ref().ok()));
         let unnamed_note = blank(name.1) && of.is_some_and(|of| self.targets.is_note(of));
         let heads = &self.links.heads;
         let group = self.representations(&found).is_empty()
             && (heads.contains(&property) || found.general.is_some_and(|g| heads.contains(&g)));
-        let reason = place
-            .or(unnamed_note.then_some(Reason::Note))
-            .or(group.then_some(Reason::Group))
-            .or(fault);
-        match (on, reason) {
-            (Some(on), None) => self.take(&found, &on),
-            (on, Some(reason)) => self.leave(id, name, on, 1, reason),
-            // Without a target there is a fault.
-            (None, None) => {}
+        let none = place
+            .or_else(|| unnamed_note.then_some(Reason::Note))
+            .or_else(|| group.then_some(Reason::Group));
+        match (none, on) {
+            (Some(reason), on) => self.leave(id, name, on.ok(), 1, reason),
+            (None, Err(reason)) => self.leave(id, name, None, 1, reason),
+            (None, Ok(on)) => self.take(&found, &on),
         }
     }
 
@@ -396,7 +393,7 @@ impl<'a> Reader<'a> {
         else {
             return;
         };
-        let Some(p21_text) = item
+        let Some(said) = item
             .as_ref_id()
             .and_then(|item| self.ex.get(item))
             .filter(|e| e.has("DESCRIPTIVE_REPRESENTATION_ITEM"))
@@ -415,7 +412,7 @@ impl<'a> Reader<'a> {
         // The part number a writer gives a second time, to say it was given
         // ([`crate::write::Part::part_number`]).
         let again = |number| {
-            value::own(p21_text, "DESCRIPTIVE_REPRESENTATION_ITEM")
+            value::own(said, "DESCRIPTIVE_REPRESENTATION_ITEM")
                 .is_some_and(|p| text(p, 0) == number)
         };
         if name == "part_number" && self.targets.part_number(part).is_some_and(again) {
@@ -493,20 +490,17 @@ impl<'a> Reader<'a> {
                 }
                 self.looks -= 1;
                 listed += 1;
+                let several = items.len() > 1 || reps.len() > 1;
                 let value = match item.as_ref_id() {
-                    Some(item) => self.values.read(item, reference(p, 2)),
+                    Some(item) => self
+                        .values
+                        .read(item, reference(p, 2))
+                        .and_then(|value| Ok((value, self.component(item, several, &name)?))),
                     None => Err(Reason::Unread { entity: rep }),
                 };
                 match value {
                     Err(reason) => leave(self, 1, reason),
-                    Ok(value) => {
-                        let several = items.len() > 1 || reps.len() > 1;
-                        let component = item
-                            .as_ref_id()
-                            .filter(|_| several)
-                            .and_then(|id| Some((id, item_name(ex.get(id)?))))
-                            .filter(|(_, n)| !blank(n) && *n != &*name)
-                            .map(|(id, n)| self.values.text(id, Held::Name, n));
+                    Ok((value, component)) => {
                         *self.taken.entry(on.holder()).or_default() += 1;
                         self.out.attributes.push(Attribute {
                             name: Arc::clone(&name),
@@ -525,9 +519,23 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The name of the value item `#id` gives, one of `several` of the attribute `name`.
+    fn component(
+        &mut self,
+        id: u64,
+        several: bool,
+        name: &str,
+    ) -> Result<Option<Arc<str>>, Reason> {
+        let own = self.ex.get(id).filter(|_| several).map_or("", item_name);
+        if blank(own) || own == name {
+            return Ok(None);
+        }
+        let own = self.values.short(own)?;
+        Ok(Some(self.values.text(id, Held::Name, own)))
+    }
+
     /// The names of `found` and of the group it is in: the one its property is in, or the one
     /// its general property is.
-    #[expect(clippy::type_complexity, reason = "a name and an optional one")]
     fn names(&mut self, found: &Found<'a>) -> Result<(Arc<str>, Option<Arc<str>>), Reason> {
         let ex = self.ex;
         let (of, name) = found.name;
