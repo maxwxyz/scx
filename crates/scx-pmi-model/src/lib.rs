@@ -10,6 +10,7 @@
 //! - [`tolerance`]: [`Tolerance`], its [`ToleranceKind`] and [`Zone`];
 //! - [`dimension`]: [`Dimension`], what it [`Measured`] and its [`Limits`];
 //! - [`target`]: datum [`Target`]s;
+//! - [`general`]: [`General`] tolerances;
 //! - [`note`]: text [`Note`]s;
 //! - [`standard`]: the dimensioning [`Standard`];
 //! - [`symbol`]: surface texture and weld [`Symbol`]s as text;
@@ -24,6 +25,7 @@
 pub mod counts;
 pub mod datum;
 pub mod dimension;
+pub mod general;
 pub mod note;
 pub mod part;
 pub mod standard;
@@ -33,6 +35,7 @@ pub mod tolerance;
 
 pub use datum::{Compartment, Datum, DatumRef, Material};
 pub use dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
+pub use general::{Allowed, Applies, Cell, General};
 pub use note::{Line, Note, NoteOn};
 pub use part::{Pmi, Record};
 pub use standard::Standard;

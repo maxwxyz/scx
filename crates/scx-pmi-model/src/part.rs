@@ -3,6 +3,7 @@
 
 use crate::datum::Datum;
 use crate::dimension::{Dimension, Measured};
+use crate::general::General;
 use crate::note::{Note, NoteOn};
 use crate::standard::Standard;
 use crate::target::{Target, TargetKind};
@@ -23,6 +24,11 @@ pub struct Pmi<I> {
     pub targets: Vec<Target<I>>,
     /// Its text notes.
     pub notes: Vec<Note<I>>,
+    /// The general tolerances of its dimensions.
+    pub general: Vec<General>,
+    /// The geometric tolerances of the whole part (all over): as [`Self::tolerances`], but with
+    /// no items.
+    pub overall: Vec<Tolerance<I>>,
 }
 
 impl<I> Default for Pmi<I> {
@@ -34,6 +40,8 @@ impl<I> Default for Pmi<I> {
             tolerances: Vec::new(),
             targets: Vec::new(),
             notes: Vec::new(),
+            general: Vec::new(),
+            overall: Vec::new(),
         }
     }
 }
@@ -51,6 +59,10 @@ pub enum Record {
     Target(usize),
     /// A text note.
     Note(usize),
+    /// A general tolerance.
+    General(usize),
+    /// A geometric tolerance of the whole part.
+    Overall(usize),
 }
 
 impl<I> Pmi<I> {
@@ -62,6 +74,8 @@ impl<I> Pmi<I> {
             && self.tolerances.is_empty()
             && self.targets.is_empty()
             && self.notes.is_empty()
+            && self.general.is_empty()
+            && self.overall.is_empty()
     }
 
     /// Each record with each item replaced by what `f` makes of it (none, one or several);
@@ -75,6 +89,7 @@ impl<I> Pmi<I> {
     ) -> (Pmi<J>, Vec<(Record, X)>) {
         let mut out = Pmi {
             standard: self.standard,
+            general: self.general.clone(),
             ..Pmi::default()
         };
         let mut left = Vec::new();
@@ -160,6 +175,12 @@ impl<I> Pmi<I> {
                 Err(x) => left.push((Record::Target(k), x)),
             }
         }
+        for (k, t) in self.overall.iter().enumerate() {
+            match t.map(&mut all) {
+                Ok(t) => out.overall.push(t),
+                Err(x) => left.push((Record::Overall(k), x)),
+            }
+        }
         let moved = Moved::new(&left);
         for (k, n) in self.notes.iter().enumerate() {
             let on = match &n.on {
@@ -207,7 +228,8 @@ impl<X: Clone> Moved<X> {
             Record::Dimension(k) => Record::Dimension(k - gone(Record::Dimension(0))),
             Record::Tolerance(k) => Record::Tolerance(k - gone(Record::Tolerance(0))),
             Record::Target(k) => Record::Target(k - gone(Record::Target(0))),
-            Record::Note(_) => record,
+            Record::Overall(k) => Record::Overall(k - gone(Record::Overall(0))),
+            Record::Note(_) | Record::General(_) => record,
         })
     }
 }

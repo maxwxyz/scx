@@ -209,10 +209,7 @@ impl Reader<'_> {
         let other = || Skip::NotePlace { entity: definition };
         if e.name() == "PRODUCT_DEFINITION_SHAPE" {
             // A shape of an occurrence of a part is none of a part.
-            let of = e.params().get(2).and_then(Param::as_ref_id);
-            let part = of
-                .and_then(|p| self.ex.get(p))
-                .is_some_and(|p| PARTS.contains(&p.name()));
+            let part = self.is_part_shape(definition);
             return part.then_some((definition, NoteOn::Part)).ok_or_else(other);
         }
         if let Some(&shape) = notes.shapes.get(&definition)

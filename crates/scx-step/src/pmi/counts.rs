@@ -174,16 +174,23 @@ impl Reader<'_> {
         const SIZE: &[Count] = &[Count::Sizes];
         // A size on a datum feature is both.
         const SIZE_DATUM: &[Count] = &[Count::Sizes, Count::Datums, Count::DatumFeatures];
-        let aspect_shape = |a: Option<u64>| a.and_then(|a| self.shape(a)).unwrap_or(0);
+        let aspect_shape = |a: Option<u64>| {
+            a.map_or(0, |a| {
+                if self.is_part_shape(a) {
+                    a
+                } else {
+                    self.shape(a).unwrap_or(0)
+                }
+            })
+        };
         let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
         if e.has("PLACED_DATUM_TARGET_FEATURE") || e.has("DATUM_TARGET") {
             Some((aspect_shape(Some(id)), &[Count::DatumTargets]))
         } else if let Some(p) = e.record("PROPERTY_DEFINITION") {
-            // A note: on the part's shape itself, or on an aspect of it.
-            let on = at(p, 2)?;
-            let part = self.ex.get(on)?.has("PRODUCT_DEFINITION_SHAPE");
-            let shape = if part { on } else { aspect_shape(Some(on)) };
-            Some((shape, &[Count::Notes]))
+            // A note, or a general tolerance, which is in no count.
+            let name = p.first().and_then(Param::as_str).unwrap_or("").trim();
+            name.eq_ignore_ascii_case(super::NOTE_PROPERTY)
+                .then(|| (aspect_shape(at(p, 2)), &[Count::Notes][..]))
         } else if e.name() == "GEOMETRIC_TOLERANCE_RELATIONSHIP" {
             // Only a composite one is counted; the part is the upper frame's.
             let upper = self.composites.iter().find(|c| c.0 == id)?.1;

@@ -23,6 +23,7 @@ use crate::pmi::{
     Qualifier, Record, Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
 };
 
+mod general;
 mod notes;
 
 /// What one body of the part wrote.
@@ -137,7 +138,15 @@ pub(crate) fn write(
         out.target(k, t).map_err(|e| e.into_write(fail))?;
     }
     for (k, t) in pmi.tolerances.iter().enumerate() {
-        out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
+        out.tolerance(Record::Tolerance(k), t)
+            .map_err(|e| e.into_write(fail))?;
+    }
+    for (k, t) in pmi.overall.iter().enumerate() {
+        out.tolerance(Record::Overall(k), t)
+            .map_err(|e| e.into_write(fail))?;
+    }
+    for (k, g) in pmi.general.iter().enumerate() {
+        out.general(k, g).map_err(|e| e.into_write(fail))?;
     }
     for (k, n) in pmi.notes.iter().enumerate() {
         out.note(k, n).map_err(|e| e.into_write(fail))?;
@@ -163,7 +172,7 @@ pub(crate) fn named(pmi: &Pmi<On>, body: usize) -> Named {
     let targets = pmi.targets.iter().flat_map(|t| match &t.kind {
         TargetKind::Placed { on, .. } | TargetKind::Area(on) | TargetKind::Curve(on) => on,
     });
-    let mut frames: Vec<&Tolerance<On>> = pmi.tolerances.iter().collect();
+    let mut frames: Vec<&Tolerance<On>> = pmi.tolerances.iter().chain(&pmi.overall).collect();
     let mut toleranced = Vec::new();
     while let Some(t) = frames.pop() {
         toleranced.extend(&t.items);
@@ -599,14 +608,14 @@ impl Out<'_, '_, '_> {
         let Some(standard) = standard else {
             return Ok(());
         };
+        self.document(standard.product(), standard.edition(), gdt)
+    }
+
+    /// Applies the standard `product`, or its `edition`, to `on` as a mandatory document.
+    fn document(&mut self, product_id: &str, edition: Option<&str>, on: u64) -> R<()> {
         let product = self.shared(
             "PRODUCT",
-            vec![
-                s(standard.product()),
-                s(""),
-                Param::Unset,
-                refs(&[self.at.pctx]),
-            ],
+            vec![s(product_id), s(""), Param::Unset, refs(&[self.at.pctx])],
         )?;
         self.shared(
             "PRODUCT_RELATED_PRODUCT_CATEGORY",
@@ -614,7 +623,7 @@ impl Out<'_, '_, '_> {
         )?;
         // ISO's document is its product; ASME's an edition, a formation of it. The document's
         // type follows (document_product_equivalence WR2, WR3).
-        let (related, kind) = match standard.edition() {
+        let (related, kind) = match edition {
             Some(edition) => (
                 self.shared(
                     "PRODUCT_DEFINITION_FORMATION",
@@ -626,7 +635,7 @@ impl Out<'_, '_, '_> {
         };
         let kind = self.shared("DOCUMENT_TYPE", vec![s(kind)])?;
         // Named by its edition or product, so that two standards are two documents.
-        let id = standard.edition().unwrap_or_else(|| standard.product());
+        let id = edition.unwrap_or(product_id);
         let document = self.shared("DOCUMENT", vec![s(id), s(""), Param::Unset, r(kind)])?;
         self.shared(
             "DOCUMENT_PRODUCT_EQUIVALENCE",
@@ -634,7 +643,7 @@ impl Out<'_, '_, '_> {
         )?;
         let applied = self.add(
             "APPLIED_DOCUMENT_REFERENCE",
-            vec![r(document), s(""), refs(&[gdt])],
+            vec![r(document), s(""), refs(&[on])],
         )?;
         let mandatory = self.shared("OBJECT_ROLE", vec![s("mandatory"), Param::Unset])?;
         self.add("ROLE_ASSOCIATION", vec![r(mandatory), r(applied)])?;
@@ -848,8 +857,10 @@ impl Out<'_, '_, '_> {
 
     /// A geometric tolerance and the frames below it (RP 4.1 §6.9.9): each frame is a
     /// tolerance of its own, related to the frame above by a `composite` relationship.
-    fn tolerance(&mut self, k: usize, t: &Tolerance<On>) -> R<()> {
-        let rec = Record::Tolerance(k);
+    fn tolerance(&mut self, rec: Record, t: &Tolerance<On>) -> R<()> {
+        if matches!(rec, Record::Overall(_)) && !t.items.is_empty() {
+            return Err(E::Pmi((rec, PmiCause::OverallItems)));
+        }
         let upper = self.frame(rec, t)?;
         self.entities.insert(rec, upper);
         // Each frame is written before its frames below, so a relationship names both.
@@ -882,7 +893,11 @@ impl Out<'_, '_, '_> {
         if !(t.value_mm.is_finite() && t.value_mm >= 0.0) {
             return Err(no(PmiCause::NotALength { value: t.value_mm }));
         }
-        let aspect = self.aspect(rec, &t.items)?;
+        // One of the whole part is on its shape itself (RP 4.1 §6.3).
+        let aspect = match rec {
+            Record::Overall(_) if t.items.is_empty() => self.at.pds,
+            _ => self.aspect(rec, &t.items)?,
+        };
         let mm = self.at.mm;
         let magnitude = self.add(
             "LENGTH_MEASURE_WITH_UNIT",

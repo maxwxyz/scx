@@ -147,6 +147,13 @@ pub enum PmiCause {
     NoteText,
     /// A text note on a record the part does not have, or on another note.
     NoteRecord,
+    /// A general tolerance with no standard, class or value.
+    GeneralEmpty,
+    /// A value of a general tolerance whose sizes or deviations are not finite and in order, or
+    /// that has no deviations where they are needed.
+    GeneralCell,
+    /// A tolerance of the whole part given items.
+    OverallItems,
 }
 
 impl PmiCause {
@@ -177,6 +184,9 @@ impl PmiCause {
             Self::TargetGeometry => "step_pmi_target_geometry",
             Self::NoteText => "step_pmi_note_text",
             Self::NoteRecord => "step_pmi_note_record",
+            Self::GeneralEmpty => "step_pmi_general_empty",
+            Self::GeneralCell => "step_pmi_general_cell",
+            Self::OverallItems => "step_pmi_overall_items",
         }
     }
 }
@@ -243,6 +253,11 @@ impl fmt::Display for PmiCause {
             }
             Self::NoteText => f.write_str("a note has no text"),
             Self::NoteRecord => f.write_str("a note is on a record the part does not have"),
+            Self::GeneralEmpty => f.write_str("a general tolerance says nothing"),
+            Self::GeneralCell => {
+                f.write_str("a general tolerance's sizes or deviations are not a range")
+            }
+            Self::OverallItems => f.write_str("a tolerance of the whole part names items"),
         }
     }
 }
@@ -412,6 +427,8 @@ impl fmt::Display for WriteError {
                     Record::Tolerance(k) => ("tolerance", k),
                     Record::Target(k) => ("datum target", k),
                     Record::Note(k) => ("note", k),
+                    Record::General(k) => ("general tolerance", k),
+                    Record::Overall(k) => ("tolerance of the whole part", k),
                 };
                 write!(f, "PMI {what} {k} of part {part} does not write")
             }
@@ -483,7 +500,10 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetMovable
             | Self::TargetGeometry
             | Self::NoteText
-            | Self::NoteRecord => Vec::new(),
+            | Self::NoteRecord
+            | Self::GeneralEmpty
+            | Self::GeneralCell
+            | Self::OverallItems => Vec::new(),
         }
     }
 }

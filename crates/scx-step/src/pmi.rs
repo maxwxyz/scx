@@ -40,7 +40,10 @@
 //!   whose `applies_to` is itself (WR1);
 //! - a text note is a `PROPERTY_DEFINITION` named `semantic text` on the part's shape, a shape
 //!   aspect or a record's entity, its lines `DESCRIPTIVE_REPRESENTATION_ITEM`s (RP 4.1 §7.4). A surface texture or a weld is such a note
-//!   of its text ([`Symbol`]).
+//!   of its text ([`Symbol`]);
+//! - a geometric tolerance of the whole part is one on its `PRODUCT_DEFINITION_SHAPE` (RP 4.1
+//!   §6.3); the general tolerances of its dimensions are a `default tolerances` representation
+//!   and its `DEFAULT_TOLERANCE_TABLE` (RP 4.1 §4.1, ISO/TS 10303-1052).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,15 +55,16 @@ use crate::import::Built;
 
 pub mod counts;
 pub mod elements;
+pub(crate) mod general;
 mod notes;
 pub(crate) use notes::PROPERTY as NOTE_PROPERTY;
 pub mod symbols;
 
 /// The records themselves, plain data: scx-pmi-model's, re-exported so paths are unchanged.
 pub use scx_pmi_model::{
-    Compartment, Datum, DatumRef, Dimension, Limits, Line, Location, Material, Measured, Note,
-    NoteOn, Pmi, Qualifier, Record, Size, Standard, Symbol, SymbolError, Target, TargetKind,
-    TargetShape, Tolerance, ToleranceKind, Zone,
+    Allowed, Applies, Cell, Compartment, Datum, DatumRef, Dimension, General, Limits, Line,
+    Location, Material, Measured, Note, NoteOn, Pmi, Qualifier, Record, Size, Standard, Symbol,
+    SymbolError, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, Zone,
 };
 
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
@@ -153,6 +157,9 @@ pub enum Skip {
     /// A text note past the lines and characters read of a file, which count each time several
     /// notes share them.
     TooManyNotes,
+    /// A general tolerance past the values read of a file, which count each time several parts
+    /// share them.
+    TooManyTolerances,
 }
 
 /// An entity the reader left out, and why.
@@ -236,9 +243,14 @@ pub fn read(ex: &Exchange) -> Read {
                 Ok((shape, mut t)) => {
                     done.frames.insert(id);
                     r.lower_frames(id, &mut t, 0, &mut done, &mut skipped);
-                    let tolerances = &mut parts.entry(shape).or_default().tolerances;
-                    on.put(id, shape, Record::Tolerance(tolerances.len()));
-                    tolerances.push(t);
+                    let part = parts.entry(shape).or_default();
+                    if t.items.is_empty() {
+                        on.put(id, shape, Record::Overall(part.overall.len()));
+                        part.overall.push(t);
+                    } else {
+                        on.put(id, shape, Record::Tolerance(part.tolerances.len()));
+                        part.tolerances.push(t);
+                    }
                 }
                 Err(why) => {
                     r.skip_frames(id, &why, &mut done, &mut skipped);
@@ -269,6 +281,7 @@ pub fn read(ex: &Exchange) -> Read {
             why: Skip::ToleranceRelationship,
         });
     }
+    r.general(&mut parts, &mut skipped);
     r.notes(&on, &mut parts, &mut skipped);
     if !parts.is_empty() {
         let standards = r.standards();
@@ -625,6 +638,25 @@ impl<'a> Reader<'a> {
     /// The `of_shape` of the shape aspect `id`.
     fn shape(&self, id: u64) -> Option<u64> {
         self.aspect(id)?.get(2)?.as_ref_id()
+    }
+
+    /// Whether `id` is the shape of a part, not of an occurrence of one.
+    fn is_part_shape(&self, id: u64) -> bool {
+        let part = |id: u64| {
+            self.ex.get(id).is_some_and(|e| {
+                matches!(
+                    e.name(),
+                    "PRODUCT_DEFINITION" | "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"
+                )
+            })
+        };
+        self.ex.get(id).is_some_and(|e| {
+            e.name() == "PRODUCT_DEFINITION_SHAPE"
+                && e.params()
+                    .get(2)
+                    .and_then(Param::as_ref_id)
+                    .is_some_and(part)
+        })
     }
 
     /// The items of the shape aspect `aspect`, in file order, each once: those its usages
@@ -1046,8 +1078,12 @@ impl<'a> Reader<'a> {
             return Err(Skip::NoMagnitude);
         }
         let aspect = gt.get(3).and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
-        let shape = self.shape(aspect).ok_or(Skip::Broken)?;
-        let items = self.items(aspect)?;
+        // On the part's shape itself: a tolerance of the whole part (RP 4.1 §6.3), without items.
+        let (shape, items) = if self.is_part_shape(aspect) {
+            (aspect, Vec::new())
+        } else {
+            (self.shape(aspect).ok_or(Skip::Broken)?, self.items(aspect)?)
+        };
         // The datum system: a simple instance of a kind with datums carries it after the
         // inherited four; a complex one in its datum reference record.
         let system = match e.record("GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE") {
@@ -1138,7 +1174,12 @@ impl<'a> Reader<'a> {
                 continue;
             }
             done.relationships.insert(rel);
-            let read = if depth >= MAX_COMPOSITE_DEPTH || done.frames.contains(&lower) {
+            // Below a tolerance of a feature, one of the whole part is no refinement of it.
+            let wider = !t.items.is_empty()
+                && self
+                    .toleranced(lower)
+                    .is_some_and(|on| self.is_part_shape(on));
+            let read = if depth >= MAX_COMPOSITE_DEPTH || done.frames.contains(&lower) || wider {
                 Err(Skip::ToleranceRelationship)
             } else {
                 self.frame(lower, depth + 1, done, skipped)
@@ -1154,6 +1195,15 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+    }
+
+    /// What the tolerance `id` is on.
+    fn toleranced(&self, id: u64) -> Option<u64> {
+        let e = self.ex.get(id)?;
+        let p = e
+            .record("GEOMETRIC_TOLERANCE")
+            .unwrap_or_else(|| e.params());
+        p.get(3)?.as_ref_id()
     }
 
     /// The frame `id` with the frames below it; `Err` with its own cause where it is not read.

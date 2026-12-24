@@ -95,7 +95,8 @@ impl<I> Pmi<I> {
     pub fn counts(&self) -> [(Count, u64); 7] {
         use crate::dimension::Measured::{Angle, Distance};
         let n = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
-        let frames: usize = self.tolerances.iter().map(|t| t.frames().len()).sum();
+        let tolerances = || self.tolerances.iter().chain(&self.overall);
+        let frames: usize = tolerances().map(|t| t.frames().len()).sum();
         let locations = self
             .dimensions
             .iter()
@@ -112,10 +113,7 @@ impl<I> Pmi<I> {
             (Count::Locations, n(locations)),
             (Count::Sizes, n(self.dimensions.len() - locations)),
             (Count::Tolerances, n(frames)),
-            (
-                Count::CompositeTolerances,
-                n(frames - self.tolerances.len()),
-            ),
+            (Count::CompositeTolerances, n(frames - tolerances().count())),
             (Count::Datums, n(datums)),
             (Count::DatumTargets, n(self.targets.len())),
         ]
