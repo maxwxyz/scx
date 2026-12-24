@@ -35,6 +35,6 @@ At `641ba79f`:
 
 - `cargo fmt --all --check`, `cargo xtask lint-static` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 - `external_files` (new): 9 passed.
-- The whole `scx-step` tests: **still running at this commit.** At the parent commit `99d859a4`, which differs only in the position of a doc paragraph, an enum variant and its match arm, all 43 test programs passed: 845 passed, 0 failed, 11 ignored.
+- The whole `scx-step` tests: all 43 test programs passed, 845 passed, 0 failed, 11 ignored. `cargo test -p scx-step --doc` holds no doc test.
 
 Not run: `scx-difftest` tests, and the other crates' tests.
