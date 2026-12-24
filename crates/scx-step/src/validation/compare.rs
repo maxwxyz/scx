@@ -16,7 +16,7 @@ use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
     Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Totals, Unchecked,
     Unread, Walk, apart, figure, is_definition, judged, properties, scalar, shape_of, solid,
-    totals,
+    stated_length, totals,
 };
 use crate::presentation::presentation;
 use crate::products::ProductTree;
@@ -409,12 +409,13 @@ impl<'a> Comparison<'a> {
                 .or_else(|| shape_of(self.ex, of))
         };
         let on = property.of.and_then(of).unwrap_or(On::Other(property.of));
-        let Some(items) = property.items else {
-            let why = Why::Unreadable {
+        let unreadable = Outcome::NotChecked {
+            why: Why::Unreadable {
                 entity: property.representation.unwrap_or(property.id),
-            };
-            let by = Some((property.id, None));
-            self.answer(on, Kind::Other, by, Outcome::NotChecked { why });
+            },
+        };
+        let Some(items) = property.items else {
+            self.answer(on, Kind::Other, Some((property.id, None)), unreadable);
             return;
         };
         // The values of names this crate does not compare are said once for each name, and a
@@ -429,11 +430,17 @@ impl<'a> Comparison<'a> {
         let mut names: BTreeSet<&str> = BTreeSet::new();
         // The corners of a box, which are compared together.
         let mut corners: Vec<Result<[f64; 3], Why>> = Vec::new();
+        let mut all_refer = true;
         for item in items {
             if !walk.step() {
                 return;
             }
             let Some(item) = item.as_ref_id() else {
+                // The representation lists something that is no item: said once for it.
+                if all_refer {
+                    self.answer(on, Kind::Other, Some((property.id, None)), unreadable);
+                }
+                all_refer = false;
                 continue;
             };
             if !seen.insert((on, item)) {
@@ -619,9 +626,11 @@ pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
     })
 }
 
-/// The bodies [`compare`] needs measured, in index order: those of the parts `ex` states a
-/// geometric value of, those it states one of by themselves, and with `tree` those of the parts
-/// in and below each occurrence it states one of. `parts` and `tree` are what [`Found`] is given.
+/// The bodies [`compare`] needs measured, in index order: those of the parts `ex` has a geometric
+/// validation property of, whatever is in it, those it has one of by themselves, and with `tree`
+/// those of the parts in and below each occurrence it has one of. `parts` and `tree` are what
+/// [`Found`] is given. ([`covered`](super::covered) goes by the figures [`read`](super::read)
+/// gives, which has none for some units `compare` can size.)
 #[must_use]
 pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -> Vec<usize> {
     let none = BTreeMap::new();
@@ -632,7 +641,7 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
     let (mut definitions, mut occurrences) = (BTreeSet::new(), Vec::new());
     let mut bodies: BTreeSet<usize> = BTreeSet::new();
     let mut aspects: BTreeSet<u64> = BTreeSet::new();
-    for property in properties(ex, NAME) {
+    for property in properties(ex, NAME, stated_length) {
         match property.of.and_then(|of| shape_of(ex, of)) {
             // An assembly's own bodies are only looked at where an occurrence places it, or a
             // value names them.
@@ -670,8 +679,9 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
 ///
 /// The parts and the totals of the geometric ones are [`check`](super::check)'s; what `check`
 /// passes over in silence is an answer here. A measure in a unit whose size the file does not
-/// state (a `CONTEXT_DEPENDENT_UNIT`) is [`Outcome::NotChecked`], where [`read`](super::read)
-/// takes the unit as a millimetre, as the reader of geometry does.
+/// state (a `CONTEXT_DEPENDENT_UNIT`), or a point in a context of such a length, is
+/// [`Outcome::NotChecked`], where [`read`](super::read) takes the unit as a millimetre, as the
+/// reader of geometry does.
 ///
 /// Each kind of value has a limit of its own ([`Limits`], [`Found::within`]). They are wider by
 /// default than `check`'s one, so a value can match here that `check` has a mismatch for. A
@@ -689,13 +699,17 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
 ///   the ones the practice asks for (section 4.11);
 /// - the figures of some of a part's bodies, the area of faces and the length of edges
 ///   ([`Found::sizes`]): the values of [`On::Aspect`]. A centre of faces or edges is not checked.
+///
+/// A file whose properties list more than four times as many items as it has entities is compared
+/// to there: the last answer is then a [`Why::TooMany`] of the file, and no value is said not to
+/// be stated.
 #[must_use]
 pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
     let mut c = Comparison::new(ex, *found);
     let mut walk = Walk::new(ex);
     for (name, structure) in [(NAME, false), (assembly::NAME, true)] {
         let mut seen = BTreeSet::new();
-        for property in properties(ex, name) {
+        for property in properties(ex, name, stated_length) {
             c.property(&property, structure, &mut seen, &mut walk);
             if walk.over() {
                 break;
@@ -706,7 +720,9 @@ pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
         let why = Why::TooMany;
         let outcome = Outcome::NotChecked { why };
         c.answer(On::Other(None), Kind::Other, None, outcome);
+    } else {
+        // Cut off, the walk may not have come to where a value is stated.
+        c.not_stated();
     }
-    c.not_stated();
     Report { answers: c.answers }
 }

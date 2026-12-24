@@ -511,6 +511,11 @@ fn what_keeps_a_value_of_an_assembly_from_being_checked_is_said() {
             why: Why::NotOfAPart
         }
     );
+    // A length nobody states the size of: the reader takes it as a millimetre, which would match.
+    let span = "#1=( CONTEXT_DEPENDENT_UNIT('SPAN') LENGTH_UNIT() NAMED_UNIT(#2) );\n\
+                #2=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
+    let spans = pair(span, "40.", &stating(ASSEMBLY, 13, point));
+    assert_eq!(not(&spans), Why::Unit { unit: Some(5) });
     let named = stating(ASSEMBLY, 13, "CARTESIAN_POINT('pole',(30.,10.,10.))");
     assert_eq!(not(&pair(MM, "40.", &named)), Why::Unsupported);
     // Without the placements, nothing of an assembly or a placed part is.

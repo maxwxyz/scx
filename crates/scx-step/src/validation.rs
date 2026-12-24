@@ -24,7 +24,7 @@
 //! whose context names no single length unit is one of those: nothing defaults to millimetres
 //! (the pin reads it in millimetres). [`compare`] says of each that it was not checked. Nothing
 //! here fails, and nothing here is on the import's path: a caller that wants the check measures
-//! the bodies [`covered`] names and calls [`compare`].
+//! the bodies [`needed`] names and calls [`compare`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -33,7 +33,7 @@ use scx_num::fmath::{cbrt, powi};
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
-use scx_p21::units::{UnitKind, context, unit_factor};
+use scx_p21::units::{UnitKind, context, length_mm, unit_factor};
 
 mod assembly;
 mod compare;
@@ -166,7 +166,8 @@ struct Property<'e> {
     items: Option<&'e [Param]>,
     /// The representation's context (entity id).
     context: Option<u64>,
-    /// The millimetres in the context's length unit, when it names one.
+    /// The millimetres in the context's length unit, when it names one ([`properties`]'s
+    /// `length` says so).
     length: Option<f64>,
 }
 
@@ -180,9 +181,37 @@ impl Property<'_> {
     }
 }
 
+/// The millimetres in the length unit of representation context `#id`, as the reader of geometry
+/// takes it: a unit whose size the file does not state is one.
+fn geometry_length(ex: &Exchange, id: u64) -> Option<f64> {
+    context(ex, id).length.named()
+}
+
+/// The millimetres in the length unit of representation context `#id`, when it names one length
+/// and the file states its size ([`length_mm`]).
+fn stated_length(ex: &Exchange, id: u64) -> Option<f64> {
+    let units = ex
+        .get(id)?
+        .record("GLOBAL_UNIT_ASSIGNED_CONTEXT")?
+        .first()?
+        .as_list()?;
+    let mut lengths = units
+        .iter()
+        .filter_map(Param::as_ref_id)
+        .filter(|&unit| ex.get(unit).is_some_and(|u| u.has("LENGTH_UNIT")))
+        .map(|unit| length_mm(ex, unit));
+    let mm = lengths.next()??;
+    lengths.all(|other| other == Some(mm)).then_some(mm)
+}
+
 /// The file's properties named `wanted`, in the order of their
-/// `PROPERTY_DEFINITION_REPRESENTATION`s.
-fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
+/// `PROPERTY_DEFINITION_REPRESENTATION`s, with the millimetres `length` gives for each one's
+/// context.
+fn properties<'e>(
+    ex: &'e Exchange,
+    wanted: &str,
+    length: fn(&Exchange, u64) -> Option<f64>,
+) -> Vec<Property<'e>> {
     let mut lengths: BTreeMap<u64, Option<f64>> = BTreeMap::new();
     let mut out = Vec::new();
     for (_, e) in ex.instances() {
@@ -211,11 +240,7 @@ fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
             name: r.first().and_then(Param::as_str).unwrap_or(""),
             items: r.get(1).and_then(Param::as_list),
             context: context_id,
-            length: context_id.and_then(|c| {
-                *lengths
-                    .entry(c)
-                    .or_insert_with(|| context(ex, c).length.named())
-            }),
+            length: context_id.and_then(|c| *lengths.entry(c).or_insert_with(|| length(ex, c))),
         });
     }
     out
@@ -261,7 +286,7 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
     let mut stated = Vec::new();
     let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
     let mut walk = Walk::new(ex);
-    for p in properties(ex, NAME) {
+    for p in properties(ex, NAME, geometry_length) {
         let Some(definition) = p.of.and_then(|t| part(ex, t)) else {
             continue;
         };
@@ -530,7 +555,7 @@ fn checked<'p>(stated: &[Stated], parts: &'p [PartBodies]) -> BTreeMap<u64, &'p 
 }
 
 /// The bodies [`check`] needs measured for `stated`: those of the parts its figures are about,
-/// in index order.
+/// in index order. ([`needed`] says which [`compare`] does.)
 #[must_use]
 pub fn covered(stated: &[Stated], parts: &[PartBodies]) -> Vec<usize> {
     let bodies: BTreeSet<usize> = checked(stated, parts)
@@ -621,6 +646,10 @@ fn totals<'p>(
 ) -> Totals {
     let (mut sum, mut unmeasured, mut opened) = (Sum::NONE, None, None);
     for i in items {
+        // A body of the other kind has no part in these totals, whatever became of it.
+        if solid(ex, i.item) == sheets {
+            continue;
+        }
         let Some(k) = i.body else {
             return bodies(Unchecked::NotImported, i.item);
         };
@@ -633,20 +662,18 @@ fn totals<'p>(
             unmeasured = unmeasured.or(Some(i.item));
             continue;
         };
-        match (solid(ex, i.item), sheets) {
-            (true, false) if !m.closed => opened = opened.or(Some(i.item)),
-            (true, false) | (false, true) => {
-                sum = sum.and(&Sum {
-                    volume: m.volume,
-                    area: m.area,
-                    by_volume: m.centroid.map(|c| c * m.volume),
-                    by_area: m.centroid.map(|c| c * m.area),
-                    single_shells: m.shells <= 1,
-                    any: true,
-                });
-            }
-            _ => {}
+        if !sheets && !m.closed {
+            opened = opened.or(Some(i.item));
+            continue;
         }
+        sum = sum.and(&Sum {
+            volume: m.volume,
+            area: m.area,
+            by_volume: m.centroid.map(|c| c * m.volume),
+            by_area: m.centroid.map(|c| c * m.area),
+            single_shells: m.shells <= 1,
+            any: true,
+        });
     }
     if let Some(item) = unmeasured {
         bodies(Unchecked::Unmeasured, item)
@@ -829,9 +856,10 @@ fn judged(
 }
 
 /// A [`Mismatch`] for each figure in `stated` that the bodies of `parts` do not match, and for
-/// each one that could not be checked because a body item of its part did not come in, could not
-/// be measured, or (a solid) came in open. A figure not compared for another reason is passed
-/// over here; [`compare`] has an answer for every one.
+/// each one that could not be checked because a body item of its part, of the kind it is of (a
+/// solid, or a sheet), did not come in, could not be measured, or (a solid) came in open. A
+/// figure not compared for another reason is passed over here; [`compare`] has an answer for
+/// every one.
 ///
 /// A part is checked at the first of `parts` that is its definition; an assembly is not
 /// ([`covered`] says which bodies that needs). `measured` holds the bodies measured in their

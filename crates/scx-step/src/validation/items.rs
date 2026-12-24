@@ -23,7 +23,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
 use super::outcome::Why;
-use super::{NAME, Walk, properties};
+use super::{NAME, Walk, properties, stated_length};
 use crate::Built;
 
 /// The kinds of item that are a body of a part.
@@ -133,9 +133,9 @@ impl<'e> Aspects<'e> {
                 if !walk.step() {
                     return Err(Why::TooMany);
                 }
-                let Some(id) = item.as_ref_id() else {
-                    continue;
-                };
+                // What is no reference is an item nobody knows, and the total of the rest is not
+                // the value.
+                let id = item.as_ref_id().ok_or(Why::Unreadable { entity: aspect })?;
                 let e = ex.get(id).ok_or(Why::Item { item: id })?;
                 let any = |kinds: &[&str]| kinds.iter().any(|k| e.has(k));
                 if any(&BODIES) {
@@ -153,7 +153,7 @@ impl<'e> Aspects<'e> {
                         if !walk.step() {
                             return Err(Why::TooMany);
                         }
-                        faces.extend(face(ex, item));
+                        faces.insert(face(ex, item).ok_or(Why::Unreadable { entity: id })?);
                     }
                 } else if !any(&["AXIS2_PLACEMENT_3D"]) {
                     // The origin a representation lists beside its items is none of them.
@@ -196,7 +196,10 @@ pub fn measure_items(
     let mut aspects = None;
     let mut walk = Walk::new(ex);
     let mut seen = BTreeSet::new();
-    for of in properties(ex, NAME).iter().filter_map(|p| p.of) {
+    for of in properties(ex, NAME, stated_length)
+        .iter()
+        .filter_map(|p| p.of)
+    {
         if !is_aspect(ex, of) || !seen.insert(of) {
             continue;
         }

@@ -11,8 +11,8 @@ use std::f64::consts::PI;
 
 use scx_p21::Exchange;
 use scx_step::validation::{
-    Answer, Found, Kind, Limits, Measured, On, Outcome, PartBodies, PartItem, Report, Unchecked,
-    Value, Why, check, compare, read, unit_name,
+    Answer, Finding, Found, Kind, Limits, Measured, On, Outcome, PartBodies, PartItem, Report,
+    Unchecked, Value, Why, check, compare, covered, needed, read, unit_name,
 };
 use scx_step::write::{Body, Part, WriteOptions};
 
@@ -196,6 +196,68 @@ fn a_value_in_a_unit_without_a_size_is_not_checked() {
     assert_eq!(outcome(5, centre), Outcome::Matches);
 }
 
+/// A centre in a context whose length has no size the file states is not checked, though its
+/// numbers are the bodies' in millimetres: [`read`] takes such a length as one, as the reader of
+/// geometry does, and a comparison must not. One in a context of two lengths that differ is not
+/// checked either; one in inches is, in inches.
+#[test]
+fn a_centre_in_a_context_without_a_sized_length_is_not_checked() {
+    let units = "#105=( CONTEXT_DEPENDENT_UNIT('SPAN') LENGTH_UNIT() NAMED_UNIT(#106) );\n\
+                 #106=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n\
+                 #107=( CONVERSION_BASED_UNIT('INCH',#108) LENGTH_UNIT() NAMED_UNIT(#106) );\n\
+                 #108=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);\n";
+    let context = |lengths: &str| {
+        format!(
+            "{units}#7=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT(({lengths})) REPRESENTATION_CONTEXT('','3D') );\n"
+        )
+    };
+    let centre = "#102=CARTESIAN_POINT('centre point',(5.,5.,5.));\n";
+    let sheets = "#102=CARTESIAN_POINT('surface centre point',(5.,5.,0.));\n";
+    for defined in [centre, sheets] {
+        for lengths in ["#105", "#1,#105", "#1,#107"] {
+            let defined = format!("{defined}{}", context(lengths));
+            let why = not(Why::Unit { unit: Some(7) });
+            assert_eq!(outcome(7, &defined), why, "{defined}");
+        }
+        let millimetres = format!("{defined}{}", context("#1"));
+        assert_eq!(outcome(7, &millimetres), Outcome::Matches);
+    }
+    let old = read(&part(&property(
+        13,
+        7,
+        "#102",
+        &format!("{centre}{}", context("#105")),
+    )));
+    assert_eq!(old.len(), 1, "read keeps its own rule");
+    let inches = format!(
+        "#102=CARTESIAN_POINT('centre point',(1.,1.,1.));\n{}",
+        context("#107")
+    );
+    let Outcome::Differs { stated, .. } = outcome(7, &inches) else {
+        panic!("an inch is 25.4 mm")
+    };
+    assert_eq!(stated, Value::Point([25.4; 3]));
+}
+
+/// What a representation lists that is no reference is no value anybody could read: it is said
+/// once, by the representation, beside the values that read.
+#[test]
+fn an_item_that_is_no_reference_is_not_passed_over() {
+    let (parts, measured) = bodies();
+    let centre = "#102=CARTESIAN_POINT('centre point',(5.,5.,5.));\n";
+    let ex = part(&property(13, 5, "$,#102,3.,'centre point'", centre));
+    let report = compare(&ex, &Found::new(&parts, &measured));
+    let unreadable = not(Why::Unreadable { entity: 101 });
+    assert_eq!(
+        stated(&report),
+        [
+            (On::Part(12), Kind::Other, unreadable),
+            (On::Part(12), Kind::Centre, Outcome::Matches),
+        ]
+    );
+    assert_eq!(report.outcome(), unreadable);
+}
+
 /// What does not read as a value of its name is not checked, and the entity is named.
 #[test]
 fn a_value_that_does_not_read_is_not_checked() {
@@ -306,6 +368,63 @@ fn what_was_built_can_keep_a_value_from_being_checked() {
     assert_eq!(because(volume, |p, _| p.definition = 99), Why::NotRead);
 }
 
+/// A body keeps only the values of its own kind from being checked: with the sheet not come in,
+/// or not measured, the solid's volume is compared, and with the solid so, the sheet's area.
+/// [`check`] adds up the same bodies, so it too says that the volume differs.
+#[test]
+fn a_body_keeps_only_its_own_kinds_values_from_being_checked() {
+    let volume = |v: &str| {
+        format!("#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE({v}),#40);\n")
+    };
+    let area = "#102=MEASURE_REPRESENTATION_ITEM('independent surface area measure',AREA_MEASURE(100.),#42);\n";
+    for (missing, defined) in [(1, volume("1000.")), (0, area.to_owned())] {
+        let ex = part(&property(13, 5, "#102", &defined));
+        let ([mut absent], mut unmeasured) = bodies();
+        let (whole, measured) = bodies();
+        absent.items[missing].body = None;
+        unmeasured.remove(&missing);
+        for (parts, measured) in [(&[absent], &measured), (&whole, &unmeasured)] {
+            let report = compare(&ex, &Found::new(parts, measured));
+            let [(_, _, outcome)] = stated(&report)[..] else {
+                panic!("{report:?}")
+            };
+            assert_eq!(outcome, Outcome::Matches, "body {missing}");
+            assert_eq!(check(&ex, &read(&ex), parts, measured), []);
+        }
+    }
+    let ex = part(&property(13, 5, "#102", &volume("1100.")));
+    let (parts, mut measured) = bodies();
+    measured.remove(&1);
+    let [wrong] = &check(&ex, &read(&ex), &parts, &measured)[..] else {
+        panic!("the volume differs")
+    };
+    assert!(matches!(wrong.finding, Finding::Differs { .. }));
+}
+
+/// The bodies to measure are those of every part the file has a property of, and not only where
+/// [`read`] gives a figure: it reads no unit converted by a complex measure, which the comparison
+/// does. Neither an assembly's bodies nor those of a part nothing is stated of are among them.
+#[test]
+fn the_bodies_a_comparison_needs_are_those_of_the_parts_with_a_property() {
+    let volume = "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#103);\n\
+                  #103=DERIVED_UNIT((#104));\n#104=DERIVED_UNIT_ELEMENT(#105,3.);\n\
+                  #105=( CONVERSION_BASED_UNIT('MILLIMETRE',#106) LENGTH_UNIT() NAMED_UNIT(#107) );\n\
+                  #106=( LENGTH_MEASURE_WITH_UNIT() MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#1) );\n\
+                  #107=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
+    let ex = part(&property(13, 5, "#102", volume));
+    let (mut parts, measured) = bodies();
+    assert_eq!(covered(&read(&ex), &parts), [0_usize; 0]);
+    assert_eq!(needed(&ex, &parts, None), [0, 1]);
+    assert_eq!(outcome(5, volume), Outcome::Matches);
+    let twice = [parts[0].clone(), parts[0].clone()];
+    assert_eq!(needed(&ex, &twice, None), [0, 1]);
+    assert_eq!(needed(&part(""), &parts, None), [0_usize; 0]);
+    parts[0].assembly = true;
+    assert_eq!(needed(&ex, &parts, None), [0_usize; 0]);
+    let nothing = compare(&ex, &Found::new(&parts, &measured));
+    assert_eq!(nothing.outcome(), not(Why::Assembly));
+}
+
 /// A file that states none of the values is not stated, whole and value by value; one that states
 /// some is judged by those, and still says which are missing (a wetted area stands for the
 /// surface area).
@@ -371,6 +490,7 @@ fn a_file_is_judged_by_its_worst_value() {
 
 /// Properties that each list every item of the file ask for a number of steps that grows with
 /// the square of its size: the comparison stops and says so, and [`read`] stops with it.
+/// What it did not come to, here the volume after them all, is not said to be missing.
 #[test]
 fn a_file_that_lists_its_items_over_and_over_is_cut_off() {
     use std::fmt::Write as _;
@@ -397,10 +517,20 @@ fn a_file_that_lists_its_items_over_and_over_is_cut_off() {
         )
         .unwrap();
     }
+    writeln!(
+        entities,
+        "#20000=PROPERTY_DEFINITION('geometric validation property','',#13);\n\
+         #20001=REPRESENTATION('',(#20003),#5);\n\
+         #20002=PROPERTY_DEFINITION_REPRESENTATION(#20000,#20001);\n\
+         #20003=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#40);"
+    )
+    .unwrap();
     let ex = part(&entities);
     let (parts, measured) = bodies();
     let report = compare(&ex, &Found::new(&parts, &measured));
     assert_eq!(report.outcome(), not(Why::TooMany));
+    let missing = |a: &&Answer| a.outcome == Outcome::NotStated;
+    assert_eq!(report.answers.iter().find(missing), None);
     assert_eq!(read(&ex).len(), 2000);
 }
 
