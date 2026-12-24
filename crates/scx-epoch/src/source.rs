@@ -67,6 +67,7 @@ pub const KERNEL_CRATES: &[&str] = &[
     "scx-tess-model",
     "scx-threads",
     "scx-weld",
+    "scx-xml",
 ];
 
 /// The workspace members no client body is computed with: the test oracles, the differential

@@ -4,6 +4,7 @@ scx-num
 scx-cadir-model
 scx-profile
 scx-nurbs
+scx-xml
 scx-p21
 scx-algo
 scx-interchange
@@ -105,6 +106,7 @@ scx-algo
 scx-curve
 scx-surface
 scx-planar
+scx-xml
 scx-p21
 scx-interchange
 scx-cadir-model
