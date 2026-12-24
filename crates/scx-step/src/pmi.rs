@@ -39,7 +39,8 @@
 //! - a size whose feature is a datum feature is one `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE`
 //!   whose `applies_to` is itself (WR1);
 //! - a text note is a `PROPERTY_DEFINITION` named `semantic text` on the part's shape, a shape
-//!   aspect or a record's entity, its lines `DESCRIPTIVE_REPRESENTATION_ITEM`s (RP 4.1 §7.4).
+//!   aspect or a record's entity, its lines `DESCRIPTIVE_REPRESENTATION_ITEM`s (RP 4.1 §7.4). A surface texture or a weld is such a note
+//!   of its text ([`Symbol`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,12 +54,13 @@ pub mod counts;
 pub mod elements;
 mod notes;
 pub(crate) use notes::PROPERTY as NOTE_PROPERTY;
+pub mod symbols;
 
 /// The records themselves, plain data: scx-pmi-model's, re-exported so paths are unchanged.
 pub use scx_pmi_model::{
     Compartment, Datum, DatumRef, Dimension, Limits, Line, Location, Material, Measured, Note,
-    NoteOn, Pmi, Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance,
-    ToleranceKind, Zone,
+    NoteOn, Pmi, Qualifier, Record, Size, Standard, Symbol, SymbolError, Target, TargetKind,
+    TargetShape, Tolerance, ToleranceKind, Zone,
 };
 
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.

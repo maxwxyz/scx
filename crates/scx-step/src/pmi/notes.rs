@@ -45,7 +45,7 @@ impl Records {
 }
 
 /// What may still be read for the notes of a file.
-struct Budget {
+pub(super) struct Budget {
     /// Lines and items.
     entries: usize,
     /// Bytes of text.
@@ -67,7 +67,7 @@ impl Budget {
         }
     }
 
-    fn take(&mut self, entries: usize, bytes: usize) -> Why<()> {
+    pub(super) fn take(&mut self, entries: usize, bytes: usize) -> Why<()> {
         let left = |have: usize, n: usize| have.checked_sub(n).ok_or(Skip::TooManyNotes);
         self.entries = left(self.entries, entries)?;
         self.bytes = left(self.bytes, bytes)?;
@@ -76,9 +76,9 @@ impl Budget {
 }
 
 /// What a file relates to its notes, gathered once.
-struct Notes<'a> {
+pub(super) struct Notes<'a> {
     /// Each property's representations, in file order.
-    representations: BTreeMap<u64, Vec<u64>>,
+    pub(super) representations: BTreeMap<u64, Vec<u64>>,
     /// Each part's (`PRODUCT_DEFINITION`) shape.
     shapes: BTreeMap<u64, u64>,
     /// Each frame below another to the one above it.
@@ -86,7 +86,7 @@ struct Notes<'a> {
     /// The items of each aspect a note was on.
     items: BTreeMap<u64, Why<Vec<FileItem>>>,
     on: &'a Records,
-    budget: Budget,
+    pub(super) budget: Budget,
 }
 
 impl Reader<'_> {
@@ -112,6 +112,17 @@ impl Reader<'_> {
         if found.is_empty() {
             return;
         }
+        let mut notes = self.gather_notes(on);
+        for (id, definition) in found {
+            match self.note(id, definition, &mut notes) {
+                Ok((shape, note)) => parts.entry(shape).or_default().notes.push(note),
+                Err(why) => skipped.push(Skipped { entity: id, why }),
+            }
+        }
+    }
+
+    /// What the file relates to its notes, the records `on` being read.
+    pub(super) fn gather_notes<'a>(&self, on: &'a Records) -> Notes<'a> {
         let mut notes = Notes {
             representations: BTreeMap::new(),
             shapes: BTreeMap::new(),
@@ -132,12 +143,7 @@ impl Reader<'_> {
                 notes.shapes.entry(part).or_insert(id);
             }
         }
-        for (id, definition) in found {
-            match self.note(id, definition, &mut notes) {
-                Ok((shape, note)) => parts.entry(shape).or_default().notes.push(note),
-                Err(why) => skipped.push(Skipped { entity: id, why }),
-            }
-        }
+        notes
     }
 
     /// The note that property `id` of `definition` is, and its part's shape.
@@ -194,7 +200,11 @@ impl Reader<'_> {
     }
 
     /// The part's shape and what of the part the entity `definition` is.
-    fn note_on(&self, definition: u64, notes: &mut Notes<'_>) -> Why<(u64, NoteOn<FileItem>)> {
+    pub(super) fn note_on(
+        &self,
+        definition: u64,
+        notes: &mut Notes<'_>,
+    ) -> Why<(u64, NoteOn<FileItem>)> {
         let e = self.get(definition)?;
         let other = || Skip::NotePlace { entity: definition };
         if e.name() == "PRODUCT_DEFINITION_SHAPE" {

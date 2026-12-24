@@ -44,6 +44,8 @@ use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
 mod notes;
 #[path = "write/pmi.rs"]
 mod pmi;
+#[path = "write/symbols.rs"]
+mod symbols;
 
 type V = [f64; 3];
 

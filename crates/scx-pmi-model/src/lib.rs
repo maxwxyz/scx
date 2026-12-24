@@ -12,6 +12,7 @@
 //! - [`target`]: datum [`Target`]s;
 //! - [`note`]: text [`Note`]s;
 //! - [`standard`]: the dimensioning [`Standard`];
+//! - [`symbol`]: surface texture and weld [`Symbol`]s as text;
 //! - [`part`]: [`Pmi`], one part's records together;
 //! - [`counts`]: how many records of each kind a part has.
 //!
@@ -26,6 +27,7 @@ pub mod dimension;
 pub mod note;
 pub mod part;
 pub mod standard;
+pub mod symbol;
 pub mod target;
 pub mod tolerance;
 
@@ -34,5 +36,6 @@ pub use dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
 pub use note::{Line, Note, NoteOn};
 pub use part::{Pmi, Record};
 pub use standard::Standard;
+pub use symbol::{Symbol, SymbolError};
 pub use target::{Target, TargetKind, TargetShape};
 pub use tolerance::{Tolerance, ToleranceKind, Zone};
