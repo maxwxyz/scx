@@ -25,7 +25,7 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 - **4,096 bytes is for each text, name or unit name**, not for the part's texts together. The issue can be read either way; SolidCraft's reader has it for each text.
 - **An occurrence has its own 256.** Attributes on faces and PMI records count with their part.
 - **A `PROPERTY_DEFINITION` alone is an attribute only where it is named, on a part, and says one text.** Nothing else marks it, and a looser rule would return validation figures and shape properties.
-- **Attributes on a CATIA geometric set are listed, not returned.** Section 6.3 of the practice tells other systems to ignore them.
+- **Attributes on a geometric set the writing program keeps for itself are listed, not returned.** Section 6.3 of the practice tells other systems to ignore them.
 - **A shared value is read at most as often as the file has entities**, so that a small file cannot ask for a very large result.
 - **A material on one occurrence stays an attribute** until point 9 of the issue is done.
 
@@ -38,7 +38,7 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 
 `crates/scx-step/tests/attributes.rs`, 19 tests. The small files are written in the test, so no data file is added.
 
-- All 611 associations of the 17 NIST AP242 files end as an attribute or as an entry with a reason: 367 attributes, 56 PMI notes, 184 past the limit of one part and 4 on a CATIA geometric set. The expected numbers for each file come from a separate script that does not use this code. The test also compares with the counts the files state about themselves. It reads the files from `SCX_CORPUS_CACHE` and passes without them.
+- All 611 associations of the 17 NIST AP242 files end as an attribute or as an entry with a reason: 367 attributes, 56 PMI notes, 184 past the limit of one part and 4 on a geometric set the writing program keeps for itself. The expected numbers for each file come from a separate script that does not use this code. The test also compares with the counts the files state about themselves. It reads the files from `SCX_CORPUS_CACHE` and passes without them.
 - The three attributes of `nist_ctc_01` by name, value and target.
 - 0.02 in as 0.508 mm, and every other kind of measure with its unit.
 - 257 attributes give 256 and one listed. The same for a text of more than 4,096 bytes.
@@ -49,10 +49,10 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 
 ## Checks run
 
-Head `0b17a93f`, based on `main` at `3e3dc89396`.
+Head `e56fd7ee`, based on `main` at `3e3dc89396`. The two commits after `ae2fe28a` change the form of `tests/attributes.rs` for Clippy (`0b17a93f`) and the wording of a message, three comments and the note (`e56fd7ee`).
 
-- Whole tests of `scx-p21` and `scx-step` on `ae2fe28a`, with `SCX_CORPUS_CACHE` set: `scx-p21` 122 passed; `scx-step` 855 passed in 43 test programs (the library and all 42 of `tests/`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them), 11 ignored, all marked so on `main`. 0 failed. After that commit only `tests/attributes.rs` changed (its form, for Clippy).
-- `cargo test -p scx-step --test attributes` on `0b17a93f`: 19 passed, the 17 NIST files among them.
-- `cargo clippy -p scx-p21 -p scx-step --all-targets -- -D warnings` on `0b17a93f`: clean.
+- Whole tests of `scx-p21` and `scx-step` on `ae2fe28a`, with `SCX_CORPUS_CACHE` set: `scx-p21` 122 passed; `scx-step` 855 passed in 43 test programs (the library and all 42 of `tests/`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them), 11 ignored, all marked so on `main`. 0 failed.
+- `cargo test -p scx-step --test attributes` on `e56fd7ee`: 19 passed, the 17 NIST files among them.
+- `cargo fmt --all --check` and `cargo clippy -p scx-step --all-targets -- -D warnings` on `e56fd7ee`: clean.
 - `cargo xtask lint` on `0b17a93f` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings` on `0b17a93f`: clean.
