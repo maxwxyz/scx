@@ -27,6 +27,10 @@
 //!
 //! With nothing said the face stands as read, as it did.
 //!
+//! A sphere whose face is all but its rims' patches is then turned about its centre so that a seam
+//! from pole to pole, or from a rim to a pole or the rim across, runs clear of them
+//! ([`Assembler::seated_in_any`], [`Assembler::beside_patches`]).
+//!
 //! Which way a rim runs is read from its exact pcurves about an axis no rim meets, so neither the
 //! way the file's axes point nor where it starts a loop changes the answer. A face beside is
 //! read with its edges as far off it as they are proved to lie: a plane written a hair off its rim
