@@ -2074,11 +2074,12 @@ fn a_closed_spline_edge_between_two_vertices_at_one_point_is_its_one_vertex_edge
     );
 }
 
-/// The pin's `a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge`
-/// (PF1122): a LINE edge between two vertices at one point is the closed LINE edge on one
-/// vertex, refused as that is: joining its ends never makes an edge of no length.
+/// A LINE edge between two vertices at one point, or from a vertex to itself, has no length: it
+/// is left out of the loop and noted, and the unit square is the unit square (issue 418). It
+/// was refused as a closed LINE edge until then (PF1122), as the pin refuses the one on a
+/// single vertex.
 #[test]
-fn a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge() {
+fn a_line_edge_between_two_vertices_at_one_point_is_left_out_of_its_loop() {
     for twin_ends in [false, true] {
         let mut w = W::default();
         let q = |x: f64, y: f64| [x, y, 0.0];
@@ -2102,10 +2103,13 @@ fn a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge() {
         let face = w.face(&[bound], plane, true);
         let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
         let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-        let e = try_built(&w.file(&[model])).unwrap_err();
+        let one = built(&w.file(&[model]));
+        near(sheet_area(&one), 1.0);
+        assert_eq!(one.body.edges().len(), 4, "twin ends {twin_ends}");
         assert!(
-            matches!(e, BuildError::Degenerate { edge } if edge == closed),
-            "twin ends {twin_ends}: {e:?}"
+            matches!(*one.notes, [Note::EdgeCollapsed { edge, .. }] if edge == closed),
+            "twin ends {twin_ends}: {:?}",
+            one.notes
         );
     }
 }
