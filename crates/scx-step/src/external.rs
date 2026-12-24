@@ -455,17 +455,13 @@ const PROPERTY: &str = "document property";
 /// The data format `rep` states: its descriptive item `data format`.
 fn format(ex: &Exchange, rep: u64) -> Option<&str> {
     let items = representation_params(ex.get(rep)?)?.get(1)?.as_list()?;
-    items
-        .iter()
-        .filter_map(Param::as_ref_id)
-        .filter_map(|i| {
-            let e = ex.get(i)?;
-            let own = e.record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
-            // The value is the item's last attribute, after the name it inherits.
-            let name = text(inherited(e, "REPRESENTATION_ITEM", own), 0);
-            (name == "data format").then(|| text(own, own.len().saturating_sub(1)))
-        })
-        .next()
+    items.iter().filter_map(Param::as_ref_id).find_map(|i| {
+        let e = ex.get(i)?;
+        let own = e.record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
+        // The value is the item's last attribute, after the name it inherits.
+        let name = text(inherited(e, "REPRESENTATION_ITEM", own), 0);
+        (name == "data format").then(|| text(own, own.len().saturating_sub(1)))
+    })
 }
 
 /// Gives each part of `parts` the external files the file names for it, in the order of the
