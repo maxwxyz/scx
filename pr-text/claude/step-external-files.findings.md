@@ -1,0 +1,15 @@
+Review findings of PR 450 (branch `claude/step-external-files`), checked against the code at `641ba79f`. For answering the threads, not part of the PR text.
+
+- **5050323934** (Runtime of repeated scans): Fixed in `0ec46998`. Reproduced: 30,000 references to a list of 100,000 `$` entries took 2.5 s for the test program, now 0.07 s. Each list is filtered once. Test: `a_long_list_that_names_no_file_is_read_once`.
+- **5050297529** (Role of the identification): Fixed in `6bccf85e`. The role is read; a location wins over an identification with no role, and any other role is ignored. Test: `an_identification_in_another_role_is_no_file_name`.
+- **5050323923** (Role of the identification (same)): Fixed in `6bccf85e`. The accepted roles are those of 3.1, sections 5.2.3.2 and 6.3.6.1, for digital files.
+- **5050297530** (Equivalence to a definition): Fixed in `22631bd4`, in both the exclusion set and the expansion. Test: `a_managed_documents_files_are_the_parts`, now for product, version and definition.
+- **5050323928** (Equivalence to a definition (same)): Fixed in `22631bd4`.
+- **5050297534** (Order across both forms): Fixed in `8296ef13`: one stream of both forms. Test: `files_come_in_the_order_of_the_records_that_give_them`.
+- **5050323926** (Order across both forms (same)): Fixed in `8296ef13`.
+- **5050323912** (Physical file order): Not changed. `scx-p21` keeps instances sorted by id by design, and all it and `scx-step` list is in entity id order. The documentation was wrong to suggest otherwise; it now says entity order, in `8296ef13`, and the test writes the records out of order to pin it.
+- **5050323906** (`~alice/model.stp`): Fixed in `f0f3af35`: a leading `~` is marked `Absolute`. A plain name that starts with `~` is marked too, which is the safe side. Test: `every_way_out_of_the_folder_is_marked`.
+- **5050323916** (Complex document references): Fixed in `c71998d6`, also for complex identification assignments, which had the same fault. Test: `complex_instances_are_read_as_simple_ones`.
+- **5050323941** (`defines_shape` of a shared document): Fixed in `496fc8ce`: the flag is set for the part whose shape the property is tied to, or for every part when it is tied to none. Test: `a_shared_document_defines_the_shape_it_is_tied_to`.
+
+Also added, because the issue asks for them and the first version lacked them: id and version (`32176032`) and each file once with its users (`2cd1f4ea`). `37569ee1` only satisfies Clippy.

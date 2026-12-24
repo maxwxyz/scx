@@ -1,6 +1,6 @@
 scx-step: join external files into one assembly, and write one file per part
 
-Part of #430. Base: `claude/step-external-files` (stacked; that PR lands first).
+Closes #430. Base: `claude/step-external-files` (stacked; that PR lands first).
 
 ## What changes and why
 
@@ -11,7 +11,7 @@ Part of #430. Base: `claude/step-external-files` (stacked; that PR lands first).
 What cannot be joined is left out and reported once per part, and the rest is kept:
 
 - a file that was not read: the part stays in the tree, placed and empty;
-- files that name each other;
+- files that name each other, directly or through others: every name of the loop is reported;
 - files nested deeper than 32, or more than 100,000 instances or 10,000 bodies, the limits a single file already has.
 
 ## Decisions
@@ -30,11 +30,12 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 ## Checks
 
-At `ed038f2b`:
+Each case of the issue's table is a test: 6200 mm³ from two bolts and a plate, 200 mm³ with the plate's file missing, three levels in one file each, a loop, a structure in inches with a part in millimetres, and the round trip. The marked names are tested in the first PR.
 
-- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `external_join` (new): 13 passed. `external_files`: 9 passed.
-- The whole `scx-step` tests, at `0b36e0ce`: all 44 test programs passed, 858 passed, 0 failed, 11 ignored. The one commit after it changes only the new test file (rerun at the tip, above) and two doc links.
-- `cargo xtask lint-static` passes.
+At `d06cdf42`:
+
+- `cargo fmt --all --check`, `cargo xtask lint-static` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- `external_join` (new): 17 passed. `external_files`: 15 passed.
+- The whole `scx-step` tests: **still running at this commit.**
 
 Not run: `scx-difftest` tests, and the other crates' tests.
