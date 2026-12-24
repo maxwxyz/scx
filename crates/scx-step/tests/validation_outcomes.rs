@@ -676,7 +676,7 @@ fn no_nist_value_that_matched_differs() {
     }
     assert_eq!(files.len(), 33, "{files:?}");
     files.sort();
-    let mut seen = 0;
+    let (mut seen, mut items, mut boxes) = (0, 0, 0);
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
         if read(&scx_p21::parse(&text).unwrap().exchange).is_empty() {
@@ -685,9 +685,17 @@ fn no_nist_value_that_matched_differs() {
         let name = f.file_stem().unwrap().to_string_lossy();
         let report = open(&text).compare();
         let of_parts = |a: &&Answer| matches!(a.on, On::Part(_));
-        for a in report.answers.iter().filter(of_parts) {
+        for a in &report.answers {
             eprintln!("{name}: {a}");
+            assert!(!matches!(a.outcome, Outcome::Differs { .. }), "{name}: {a}");
         }
+        items += report
+            .answers
+            .iter()
+            .filter(|a| matches!(a.on, On::Aspect(_)) && a.outcome == Outcome::Matches)
+            .count();
+        let boxed = |a: &&Answer| a.kind == Kind::BoundingBox && a.outcome == Outcome::Matches;
+        boxes += report.answers.iter().filter(boxed).count();
         for (_, kinds) in MATCHED.iter().filter(|m| m.0 == name) {
             for kind in *kinds {
                 let a = report
@@ -701,4 +709,5 @@ fn no_nist_value_that_matched_differs() {
         }
     }
     assert_eq!(seen, 37);
+    eprintln!("{items} values of items match, {boxes} boxes");
 }
