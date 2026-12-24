@@ -26,6 +26,8 @@
 //!
 //! - **External files** ([`external`]) are the files a part of the structure is defined by
 //!   elsewhere, as text: the kernel opens none of them.
+//!   [`external::join`] puts files the caller has read into one assembly, and
+//!   [`write::write_files`] writes an assembly that way.
 //!
 //! - **The build** ([`build`], [`import`]) makes a [`Built`] body of planes, quadrics and tori
 //!   bounded by lines and conics: draft, then each enclosed gap past the file's uncertainty
