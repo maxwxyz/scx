@@ -23,7 +23,6 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::Param;
 use scx_p21::{Exchange, parse};
-use scx_step::pmi::Pmi;
 use scx_step::write::{Body, Child, Part, WriteOptions, write};
 use scx_step::{ReadOptions, import};
 

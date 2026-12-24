@@ -34,8 +34,13 @@ fn length(value: f64) -> Value {
 /// The file of `parts`, the root `parts[root]`, as [`write`] gives it and as it is parsed again.
 fn file(parts: &[Part<'_>], root: usize) -> (Written, Exchange) {
     let w = run(|cx| write(parts, root, &WriteOptions::default(), cx)).unwrap();
-    let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
+    let ex = parse(&text_of(&w)).unwrap().exchange;
     (w, ex)
+}
+
+/// The text of a written file.
+fn text_of(w: &Written) -> String {
+    w.clone().into_parts().0.text
 }
 
 /// Every attribute of `ex`, which leaves none out: what it is on, its name, value and group.
@@ -67,15 +72,18 @@ fn ids(ex: &Exchange, kind: &str) -> Vec<u64> {
         .collect()
 }
 
+/// Counts with their names.
+type Stated = Vec<(String, f64)>;
+
 /// Each group of counts in `ex`, by the property they are of: `(the property's name, what it is
 /// of, [(name, count)])`.
-fn stated(ex: &Exchange) -> Vec<(String, u64, Vec<(String, f64)>)> {
+fn stated(ex: &Exchange) -> Vec<(String, u64, Stated)> {
     let mut out = Vec::new();
     for id in ids(ex, "PROPERTY_DEFINITION_REPRESENTATION") {
         let p = get(ex, id).params();
         let property = get(ex, rid(&p[0])).params();
         let items = get(ex, rid(&p[1])).params()[1].as_list().unwrap();
-        let counts: Vec<(String, f64)> = items
+        let counts: Stated = items
             .iter()
             .map(|i| get(ex, rid(i)))
             .filter(|e| e.has("INTEGER_REPRESENTATION_ITEM"))
@@ -112,8 +120,8 @@ fn a_part_keeps_its_description_and_its_attributes() {
     let (w, ex) = file(&[part], 0);
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
-    let [part] = &imp.read.parts[..] else {
-        panic!("{:?}", imp.read.parts)
+    let [part] = &imp.read.products.parts[..] else {
+        panic!("{:?}", imp.read.products.parts)
     };
     assert_eq!(
         (&*part.part_number, &*part.revision, &*part.name),
@@ -144,11 +152,9 @@ fn a_part_keeps_its_description_and_its_attributes() {
         assert_eq!(own.params()[0].as_str(), Some(a.name));
     }
     assert!(
-        w.file
-            .text
-            .contains("DESCRIPTIVE_REPRESENTATION_ITEM('','ZnNi')"),
+        text_of(&w).contains("DESCRIPTIVE_REPRESENTATION_ITEM('','ZnNi')"),
         "{}",
-        w.file.text
+        text_of(&w)
     );
     let measures = ids(&ex, "MEASURE_REPRESENTATION_ITEM");
     let thickness = measures
@@ -241,12 +247,10 @@ fn every_kind_of_value_is_read_back_as_given() {
         let p = get(&ex, *id).params();
         p[1].as_f64() == Some(-3.0) && scx_p21::units::length_mm(&ex, rid(&p[0])) == Some(10.0)
     });
-    assert!(gram_per_cc, "{}", w.file.text);
-    assert!(w.file.text.contains("INTEGER_REPRESENTATION_ITEM('',-12.)"));
+    assert!(gram_per_cc, "{}", text_of(&w));
+    assert!(text_of(&w).contains("INTEGER_REPRESENTATION_ITEM('',-12.)"));
     assert!(
-        w.file
-            .text
-            .contains("INTEGER_REPRESENTATION_ITEM('',9007199254740993)"),
+        text_of(&w).contains("INTEGER_REPRESENTATION_ITEM('',9007199254740993)"),
         "a number a real does not hold stays whole"
     );
 }
@@ -289,13 +293,12 @@ fn each_occurrence_keeps_its_designator_and_its_attributes() {
         .map(|id| get(&ex, *id).params()[5].as_str())
         .collect();
     assert_eq!(designators, [Some("R1"), Some("R2"), None]);
-    let read: Vec<&str> = imp
-        .read
-        .occurrences
-        .iter()
-        .map(|o| &*o.reference_designator)
+    let uses = imp.read.products.instances.iter();
+    let read: Vec<Option<&str>> = uses
+        .filter_map(|i| i.by.as_ref())
+        .map(|by| by.reference_designator.as_deref())
         .collect();
-    assert_eq!(read, ["R1", "R2", ""]);
+    assert_eq!(read, [Some("R1"), Some("R2"), None]);
 
     let resistor = ids(&ex, "PRODUCT_DEFINITION")
         .into_iter()
@@ -410,7 +413,7 @@ fn a_face_keeps_its_attributes() {
         assert_eq!(w.attributes[0].1.face, list.len());
         // The aspects are the shape's own, no PMI and no material.
         assert!(material::read(&ex).is_empty());
-        assert_eq!(scx_step::pmi::read(&ex).pmi.datums, []);
+        assert!(scx_step::pmi::read(&ex).parts.is_empty());
     }
 }
 
@@ -452,7 +455,7 @@ fn a_group_holds_its_attributes() {
         ]
     );
     assert_eq!(w.attributes[0].1.groups, 3);
-    let mut members: Vec<(String, f64)> = stated(&ex)
+    let mut members: Stated = stated(&ex)
         .into_iter()
         .filter(|(name, ..)| name != "attribute validation property")
         .map(|(name, _, counts)| {
@@ -530,7 +533,7 @@ fn the_file_states_the_numbers_of_its_attributes() {
         .into_iter()
         .zip(counts)
         .map(|(name, n)| (name.to_owned(), n as f64))
-        .collect::<Vec<_>>()
+        .collect::<Stated>()
     };
     let product = |id: u64| {
         let formation = get(&ex, rid(&get(&ex, id).params()[2])).params();
@@ -566,7 +569,7 @@ fn the_file_states_the_numbers_of_its_attributes() {
     for kind in ["GENERAL_PROPERTY", "GENERAL_PROPERTY_ASSOCIATION"] {
         assert_eq!(ids(&ex, kind), []);
     }
-    assert!(!w.file.text.contains("user attributes"));
+    assert!(!text_of(&w).contains("user attributes"));
 }
 
 /// An attribute the file cannot state refuses the whole file with its cause or, where the caller
@@ -691,7 +694,7 @@ fn refused_or_listed(parts: &[Part<'_>], without: &[Part<'_>], name: &str, cause
     assert_eq!(w.omitted, [(0, listed)]);
     assert_eq!(run(|cx| plan(parts, 0, &opts, cx)).unwrap(), w.omitted);
     let plain = run(|cx| write(without, 0, &opts, cx)).unwrap();
-    assert_eq!(w.file.text, plain.file.text);
+    assert_eq!(text_of(&w), text_of(&plain));
 }
 
 /// The attributes of the parts of the 17 NIST AP242 files, written on a block, are read back the
