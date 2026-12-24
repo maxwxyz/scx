@@ -161,7 +161,7 @@ fn a_wrong_value_differs_with_what_was_built() {
 /// A volume in a unit this reader cannot size is not checked, whichever way the unit fails, and
 /// the unit is named: a derived unit of a length nobody states the size of, a unit that is no
 /// product of lengths, one of another power, none at all. A centre in a context without a
-/// length unit is not either.
+/// length unit is not either. [`read`] gives none of them.
 #[test]
 fn a_value_in_a_unit_without_a_size_is_not_checked() {
     let volume = |unit: &str, defined: &str| {
@@ -175,6 +175,7 @@ fn a_value_in_a_unit_without_a_size_is_not_checked() {
                 #106=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
     assert_eq!(outcome(5, &volume("#103", span)), by(Some(103)));
     let ex = part(&property(13, 5, "#102", &volume("#103", span)));
+    assert_eq!(read(&ex), []);
     assert_eq!(unit_name(&ex, 103), Some("SPAN"));
     assert_eq!(unit_name(&ex, 40), None, "a millimetre has no name");
     let barrel = "#103=( CONTEXT_DEPENDENT_UNIT('BARREL') NAMED_UNIT(#106) VOLUME_UNIT() );\n\
@@ -188,9 +189,9 @@ fn a_value_in_a_unit_without_a_size_is_not_checked() {
 }
 
 /// A centre in a context whose length has no size the file states is not checked, though its
-/// numbers are the bodies' in millimetres: [`read`] takes such a length as one, as the reader of
-/// geometry does, and a comparison must not. One in a context of two lengths that differ is not
-/// checked either; one in inches is, in inches.
+/// numbers are the bodies' in millimetres, and [`read`] gives none: nothing takes such a length
+/// as one. One in a context of two lengths that differ is not checked either; one in inches is,
+/// in inches.
 #[test]
 fn a_centre_in_a_context_without_a_sized_length_is_not_checked() {
     let units = "#105=( CONTEXT_DEPENDENT_UNIT('SPAN') LENGTH_UNIT() NAMED_UNIT(#106) );\n\
@@ -209,17 +210,12 @@ fn a_centre_in_a_context_without_a_sized_length_is_not_checked() {
             let defined = format!("{defined}{}", context(lengths));
             let why = not(Why::Unit { unit: Some(7) });
             assert_eq!(outcome(7, &defined), why, "{defined}");
+            let ex = part(&property(13, 7, "#102", &defined));
+            assert_eq!(read(&ex), [], "{defined}");
         }
         let millimetres = format!("{defined}{}", context("#1"));
         assert_eq!(outcome(7, &millimetres), Outcome::Matches);
     }
-    let old = read(&part(&property(
-        13,
-        7,
-        "#102",
-        &format!("{centre}{}", context("#105")),
-    )));
-    assert_eq!(old.len(), 1, "read keeps its own rule");
     let inches = format!(
         "#102=CARTESIAN_POINT('centre point',(1.,1.,1.));\n{}",
         context("#107")
@@ -392,9 +388,9 @@ fn a_body_keeps_only_its_own_kinds_values_from_being_checked() {
     assert!(matches!(wrong.finding, Finding::Differs { .. }));
 }
 
-/// The bodies to measure are those of every part the file has a property of, and not only where
-/// [`read`] gives a figure: it reads no unit converted by a complex measure, which the comparison
-/// does. Neither an assembly's bodies nor those of a part nothing is stated of are among them.
+/// The bodies to measure are those of every part the file has a property of, here in a unit
+/// converted by a complex measure, which [`read`] sizes as the comparison does. Neither an
+/// assembly's bodies nor those of a part nothing is stated of are among them.
 #[test]
 fn the_bodies_a_comparison_needs_are_those_of_the_parts_with_a_property() {
     let volume = "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#103);\n\
@@ -404,7 +400,7 @@ fn the_bodies_a_comparison_needs_are_those_of_the_parts_with_a_property() {
                   #107=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
     let ex = part(&property(13, 5, "#102", volume));
     let (mut parts, measured) = bodies();
-    assert_eq!(covered(&read(&ex), &parts), [0_usize; 0]);
+    assert_eq!(covered(&read(&ex), &parts), [0, 1]);
     assert_eq!(needed(&ex, &parts, None), [0, 1]);
     assert_eq!(outcome(5, volume), Outcome::Matches);
     let twice = [parts[0].clone(), parts[0].clone()];

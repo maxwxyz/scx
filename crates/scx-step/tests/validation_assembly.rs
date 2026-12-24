@@ -511,7 +511,7 @@ fn what_keeps_a_value_of_an_assembly_from_being_checked_is_said() {
             why: Why::NotOfAPart
         }
     );
-    // A length nobody states the size of: the reader takes it as a millimetre, which would match.
+    // A length nobody states the size of: read as a millimetre it would match.
     let span = "#1=( CONTEXT_DEPENDENT_UNIT('SPAN') LENGTH_UNIT() NAMED_UNIT(#2) );\n\
                 #2=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
     let spans = pair(span, "40.", &stating(ASSEMBLY, 13, point));
