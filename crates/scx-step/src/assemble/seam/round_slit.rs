@@ -491,7 +491,8 @@ impl Assembler<'_> {
 
     /// The records of `loops` on `surface`: with exact pcurves, each edge taken as far off the
     /// surface as it is proved to lie ([`Self::near_proofs`]), or where an edge lies past that
-    /// writer's reach its projection's ([`Self::projected`]). `None` where neither places them.
+    /// writer's reach or has no closed form its projection's ([`Self::projected`]). `None`
+    /// where neither places them.
     pub(super) fn written(
         &self,
         surface: &Surface,

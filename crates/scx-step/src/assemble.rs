@@ -1974,7 +1974,11 @@ impl<'a> Assembler<'a> {
         // loop meets the pole's line, a whole turn when the uses either side leave it at
         // the same `u` (a face bounded by its seam alone), which no gap would show.
         for lp in 0..face.loops.len() {
-            while let Some((at, v)) = Self::pole_joint(draft, doc, ends, face, lp) {
+            while let Some((at, v)) = face
+                .loops
+                .get(lp)
+                .and_then(|l| Self::pole_joint(draft, doc, ends, &face.surface, l))
+            {
                 let pole = Self::pole_edge(draft, &face.surface, v, doc, allowance).ok_or(
                     BuildError::Pcurve {
                         face: face.entity,
@@ -2239,16 +2243,16 @@ impl<'a> Assembler<'a> {
         out
     }
 
-    /// The first joint of loop `lp` (index of the use after it, and its vertex) at a pole of
-    /// the face's surface with no collapsed edge on either side.
+    /// The first joint of the loop `uses` (index of the use after it, and its vertex) at a pole
+    /// of the face's `surface` with no collapsed edge on either side.
     fn pole_joint(
         draft: &Draft,
         doc: Document,
         ends: &BTreeMap<EdgeId, [VertexId; 2]>,
-        face: &FaceIn,
-        lp: usize,
+        surface: &Surface,
+        uses: &[(EdgeId, Sense)],
     ) -> Option<(usize, VertexId)> {
-        let poles: Vec<Point3> = match &face.surface {
+        let poles: Vec<Point3> = match surface {
             Surface::Sphere(s) => s.poles().iter().map(|p| p.point).collect(),
             Surface::Cone(c) => vec![c.pole().point],
             Surface::Torus(t) => t.pole().map(|p| p.point).into_iter().collect(),
@@ -2259,7 +2263,6 @@ impl<'a> Assembler<'a> {
             },
             _ => return None,
         };
-        let uses = face.loops.get(lp)?;
         let collapsed = |e: EdgeId| !ends.contains_key(&e);
         let zone = doc.resolution().zone().mm();
         let n = uses.len();
