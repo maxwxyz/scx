@@ -829,7 +829,7 @@ impl Walk<'_> {
                 ItemKind::Body(kind) => {
                     if out.len() >= MAX_PLACED {
                         // The alternatives past it do not end the walk of the main shapes.
-                        reach.full = !reach.of.1.alternative;
+                        reach.full |= !reach.of.1.alternative;
                         reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
                         return;
                     }
