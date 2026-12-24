@@ -40,10 +40,10 @@ New code is in `src/tessellated/{facets,item,placed,soup}.rs`. No new dependency
 
 ## Review findings
 
-All five were reproduced with a test that failed at 58568504. Each has a commit of its own with that test.
+All five were reproduced with a test that failed at 58568504. Each has a commit of its own with that test, and fd040a80 has what Clippy asked for after them.
 
 - 5050500050 (duplicate meshes use up the placement limit): fixed in fc106fb6. A mesh an instance has already is passed over before the limit is looked at. `ProductTree::placed` has the same order of limit and duplicates for bodies; that is so on `main` and is not changed here.
-- 5050500056 (points counted list by list): fixed in 142e3ea4. All lists of an item that are not read yet are counted together before the first is read, so a refused item costs nothing.
+- 5050500056 (points counted list by list): fixed in 142e3ea4. All lists of an item that are not read yet are counted together before the first is read, so an item refused for its points uses up none of the limit.
 - 5050500063 (first representation in file order, not by id): fixed in bde6e6af, for files with several DATA sections. `ListedMesh::representation` and `tessellated()` both use the id order now.
 - 5050500066 (faces come back as meshes when the search budget is spent): fixed in f62ba66a. Each solid and shell is looked into once, whatever lists it. A limit of 2,000,000 look-ups remains for files where many solids have one face and many representations list it; past it such a face counts as part of the solid beside it. A face listed with no solid or shell beside it is always a mesh.
 - 5050500075 (`INVISIBILITY` on the new forms of representation): fixed in efee7a0e. It holds for bodies too: a representation written as a complex instance hides them now, which it did not on `main`. A `DRAUGHTING_MODEL` is treated as before.
@@ -57,6 +57,8 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 | Check | Commit | Result |
 |---|---|---|
 | `cargo test -p scx-step --test tessellated --test extras --test sc_b19_step`, with the NIST file | efee7a0e | 30 + 5 + 61 passed |
+| `cargo test -p scx-step --test tessellated` at each of the five commits | fc106fb6 to efee7a0e | passed |
+| `cargo clippy -p scx-step --all-targets -- -D warnings` | fd040a80 | passed |
 | `cargo fmt --all --check` | 1c52796a | passed |
 | `cargo clippy -p scx-step -p scx-p21 --all-targets -- -D warnings` | f0ceaf51 | passed |
 | `cargo test -p scx-step --test tessellated`, with the NIST file | 58568504 | 24 passed |
@@ -72,4 +74,4 @@ This pull request ignores no test: every ignored one is ignored on `main` too.
 
 In the first run of `--lib` and the test files three tests of `tests/write/pmi.rs` failed, as the corpus folder held one of the 16 NIST files they count. With all files fetched (`cargo xtask corpus fetch nist-pmi`) the same binary of `--test write` passes all 60.
 
-Still running, not a result yet: Clippy, lint and the whole tests of `scx-step` and `scx-p21` at efee7a0e.
+Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at fd040a80.

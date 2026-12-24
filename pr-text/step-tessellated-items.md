@@ -49,8 +49,11 @@ Further tests cover each item kind, nested placements in millimetres and inches,
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --test tessellated`, with the NIST file | 5846b70c | 45 passed |
-| `cargo test -p scx-step --test extras --test products --test sc_b19_step --test synthetic` | 5846b70c | 105 passed, 1 ignored (ignored on `main` too) |
+| `cargo test -p scx-step --test tessellated --test extras --test products`, with the NIST file | 5c82af94 | 51 + 5 + 19 passed |
+| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | b22c1eaf | 877 passed, 7 ignored |
+| `cargo xtask lint` | b22c1eaf | passed |
 | `cargo clippy -p scx-step --all-targets -- -D warnings` | 5a0c0c48 | passed |
 
-Still running, not a result yet: the whole tests of `scx-step` and `scx-p21`, and `cargo xtask lint` with the workspace Clippy.
+5c82af94 merges the review fixes of `claude/step-tessellated-solids`. They hold for wires, sets and alternatives here too.
+
+Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at 5c82af94.
