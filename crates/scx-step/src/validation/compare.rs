@@ -6,12 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_p21::Exchange;
-use scx_p21::units::length_mm;
 
 use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
     Judged, Measured, NAME, PartBodies, Property, Quantity, Totals, Unread, Walk, judged, part,
-    properties, quantity, solid, stated_length, totals,
+    properties, quantity, solid, totals,
 };
 
 /// What the caller built from a file, for [`compare`].
@@ -144,7 +143,7 @@ impl Comparison<'_> {
             if !seen.insert((on, item)) {
                 continue;
             }
-            let (kind, outcome) = match quantity(self.ex, item, property.length, length_mm) {
+            let (kind, outcome) = match quantity(self.ex, item, property.length) {
                 Ok(q) => (q.value().0, self.figure(on, q)),
                 Err(Unread::Name(name)) => {
                     if !names.insert(name) {
@@ -229,13 +228,13 @@ pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
 }
 
 /// The bodies [`compare`] needs measured, in index order: those of the parts `ex` has a geometric
-/// validation property of, whatever is in it. ([`covered`](super::covered) goes by the figures
-/// [`read`](super::read) gives, which has none for some units `compare` can size.)
+/// validation property of, whatever is in it. ([`covered`](super::covered) says which
+/// [`check`](super::check) needs, by the figures [`read`](super::read) gives.)
 #[must_use]
 pub fn needed(ex: &Exchange, parts: &[PartBodies]) -> Vec<usize> {
     let mut first = first_of_each(parts);
     let mut bodies: BTreeSet<usize> = BTreeSet::new();
-    for property in properties(ex, NAME, stated_length) {
+    for property in properties(ex, NAME) {
         // A part once: `first` has no more of it.
         let Some(part) = property
             .of
@@ -266,8 +265,7 @@ fn first_of_each(parts: &[PartBodies]) -> BTreeMap<u64, &PartBodies> {
 /// The parts, the totals and the limits are [`check`](super::check)'s, which gives the same
 /// differences; what `check` passes over in silence is a [`Outcome::NotChecked`] here. A measure
 /// in a unit whose size the file does not state (a `CONTEXT_DEPENDENT_UNIT`), or a centre in a
-/// context of such a length, is one of those, where [`read`](super::read) takes the unit as a
-/// millimetre, as the reader of geometry does.
+/// context of such a length, is one of those.
 ///
 /// A file whose properties list more than four times as many items as it has entities is compared
 /// to there: the last answer is then a [`Why::TooMany`] of the file, and no value is said not to
@@ -287,7 +285,7 @@ pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
     };
     let mut walk = Walk::new(ex);
     let mut seen = BTreeSet::new();
-    for property in properties(ex, NAME, stated_length) {
+    for property in properties(ex, NAME) {
         c.property(&property, &mut seen, &mut walk);
         if walk.over() {
             let why = Why::TooMany;
