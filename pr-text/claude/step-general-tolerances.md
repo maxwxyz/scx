@@ -27,9 +27,15 @@ Part of #425 (its third pull request). Stacked on `claude/step-symbol-texts`.
 - Another system's "unless otherwise specified" group has no mark, so it reads as an ordinary tolerance of its faces and is not checked.
 - No NIST file has a table of general tolerances, so files made in the tests check that part.
 
-**Checks that ran** (9c5c414f)
-- `cargo test -p scx-step --test write` with the NIST corpus: 80 passed.
-- `cargo clippy -p scx-step -p scx-pmi-model --all-targets -- -D warnings`: clean.
-- `cargo xtask headers`, `layers` and `conflicts`, `cargo fmt --check`: clean.
-- Whole tests of `scx-step` and `scx-pmi-model` on the top of the stack (9c5c414f), with the NIST corpus: 872 passed, none failed, 11 ignored (none of them new).
-- `cargo clippy --workspace --all-targets -- -D warnings` on the top of the stack (9c5c414f): clean.
+**Shared round trip (asked for in review)**
+
+`each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_back` in `crates/scx-step/tests/write/assembly.rs` covers all three pull requests (2480de1b). It has two parts of the same block, so only the file's structure tells their faces apart. Each part has its own notes, symbol and general tolerances, and the first is placed twice, once turned. Each part gets its own back, once: on its file entities, on its own imported body, and in a second file written from what came back.
+
+The test found a fault. `check_unspecified` held a part's general tolerance against every imported body, so in an assembly it reported the other part's faces as missing. It now takes the indices of the part's own bodies (50724bca).
+
+**Checks that ran**
+- On 2480de1b, the head:
+  - `cargo test -p scx-step --test write` with the NIST corpus: 81 passed.
+  - `cargo test -p scx-step --lib`: 152 passed. `cargo test -p scx-pmi-model`: 16 passed.
+  - `cargo xtask lint`: passed. `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- On 9c5c414f, before the last two commits: the whole tests of `scx-step` and `scx-pmi-model` with the NIST corpus, 872 passed, none failed, 11 ignored (none of them new). They were not repeated in whole, because the later change to the library is confined to `check_unspecified`, which only the `write` tests call.

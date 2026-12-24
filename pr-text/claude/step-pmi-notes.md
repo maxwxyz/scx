@@ -36,3 +36,4 @@ In the file a note is a `PROPERTY_DEFINITION` named `semantic text` with one `DE
 - `cargo clippy -p scx-step -p scx-pmi-model --all-targets -- -D warnings`: clean (6a5827bb).
 - Whole tests of `scx-step` and `scx-pmi-model` on the top of the stack (9c5c414f), with the NIST corpus: 872 passed, none failed, 11 ignored (none of them new).
 - `cargo clippy --workspace --all-targets -- -D warnings` on the top of the stack (9c5c414f): clean.
+- The shared round trip over an assembly, asked for in review, is on the top of the stack (2480de1b): `each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_back`, passed. It needed no change on this branch.
