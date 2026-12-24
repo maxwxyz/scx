@@ -48,16 +48,16 @@ Part of https://github.com/tangency-labs/scx/issues/427
 
 ## Checks
 
-Based on main `3e3dc893`, head `e469664b`. All on `e469664b`, with the NIST files in `SCX_CORPUS_CACHE`. Status 2026-12-24 21:15 UTC.
+Based on main `3e3dc893`, head `e469664b`. Main has moved to `b5333a66` since; the two new commits touch neither `scx-step` nor `scx-p21`, and the branch merges without conflicts.
 
-Passed:
+All on `e469664b`, with the NIST files in `SCX_CORPUS_CACHE`, all passed:
 
 - `cargo xtask lint` (conflicts, format, Clippy, layers, headers)
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test -p scx-step`, everything but the two `coil_groove_tip` tests: 844 passed, 0 failed, 7 ignored (ignored on main too). Among them `unused` (11 tests) and `write` (60 tests), which now also check that no file the writer wrote gives a group.
+- `cargo test -p scx-step`, run in parts, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 848 passed, 0 failed, 11 ignored (none of the ignores is new). Among them `unused` (11 tests) and `write` (60 tests), which now also check that no file the writer wrote gives a group.
 - `cargo test -p scx-iges -p scx-cadir`: 89 passed, 0 failed
 - `cargo metadata --locked` and the script tests in `.github/scripts` (32)
 
-Still running: `coil_groove_tip_chamfer` and `coil_groove_tip_feet`.
+Not run: the tests of the other crates, and CI.
 
 `nist_ctc_01` is checked only where `SCX_CORPUS_CACHE` is set. Without the file the test says so and passes, as the other NIST tests do.

@@ -39,13 +39,17 @@ Part of https://github.com/tangency-labs/scx/issues/427
 
 ## Checks
 
-Based on main `3e3dc893`, head `aafd5368`. Status 2026-12-24 21:15 UTC.
+Based on main `3e3dc893`, head `aafd5368`. Main has moved to `b5333a66` since; the two new commits touch neither `scx-p21` nor `scx-step`, and the branch merges without conflicts.
 
-Passed:
+All passed:
 
+- `cargo xtask lint` (conflicts, format, Clippy, layers, headers) on `aafd5368`
+- `cargo clippy --workspace --all-targets -- -D warnings` on `aafd5368`
 - `cargo test -p scx-p21` on `aafd5368`: 126 passed, 0 failed. Among them `cut_off` (6 tests), which cuts a file after every byte and compares the records and the missing references with the list the file is made of.
-- `cargo test -p scx-step --test cut_off` on `40d543c3`: 2 passed. A 40 x 24 x 10 plate with a 6 mm hole and without its last two lines gives 7 faces and 9317.257 mm³ with 0 missing records. That plate and a block with a cavity, cut within every record and in both record orders, never give a solid with faces missing. The second test fails without the change in `skeleton.rs` (6 faces in place of 12).
+- `cargo test -p scx-step` on `40d543c3`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 838 passed, 0 failed, 11 ignored (none of the ignores is new). `aafd5368` differs from `40d543c3` only in one test file of `scx-p21`.
+- The NIST tests of `scx-step --test write` on `aafd5368`, with the files in `SCX_CORPUS_CACHE`: 3 passed.
+- `cargo metadata --locked` and the script tests in `.github/scripts` (32) on `aafd5368`
 
-`aafd5368` differs from `40d543c3` only in one test of `scx-p21`.
+`scx-step --test cut_off` holds the checks of the issue. A 40 x 24 x 10 plate with a 6 mm hole and without its last two lines gives 7 faces and 9317.257 mm³ with 0 missing records. That plate and a block with a cavity, cut within every record and in both record orders, never give a solid with faces missing. This second test fails without the change in `skeleton.rs` (6 faces in place of 12).
 
-Still running: the whole `cargo test -p scx-step` on `40d543c3` (266 passed so far, none failed), and `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` on `aafd5368`.
+Not run: the tests of the other crates, and CI.
