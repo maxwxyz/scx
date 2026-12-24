@@ -1707,3 +1707,45 @@ fn a_complex_usage_names_its_items() {
         ]
     );
 }
+
+/// size. Without a size there is a unit only where the context names one.
+#[test]
+fn a_contexts_unit_is_the_one_with_a_stated_size() {
+    let conversion = |at: u64, name: &str, mm: &str| {
+        format!(
+            "#{at}=( CONVERSION_BASED_UNIT('{name}',#{}) LENGTH_UNIT() NAMED_UNIT(*) );\n\
+             #{}=( LENGTH_MEASURE_WITH_UNIT() MEASURE_WITH_UNIT(LENGTH_MEASURE({mm}),#1) );\n",
+            at + 1,
+            at + 1
+        )
+    };
+    let sizeless = |at: u64, name: &str| {
+        format!("#{at}=( CONTEXT_DEPENDENT_UNIT('{name}') LENGTH_UNIT() NAMED_UNIT(*) );\n")
+    };
+    let mut entities = conversion(40, "INCH", "25.4")
+        + &conversion(42, "FOOT", "304.8")
+        + &sizeless(44, "smoot")
+        + &sizeless(45, "cubit");
+    let cases = [
+        ("#40,#42", 2.0, Unit::Missing),
+        ("#40", 50.8, Unit::Millimetre),
+        ("#44,#40", 50.8, Unit::Millimetre),
+        ("#40,#44,#42", 2.0, Unit::Missing),
+        ("#44,#44", 2.0, Unit::Named("smoot".into())),
+        ("#44,#45", 2.0, Unit::Missing),
+    ];
+    for (k, (units, ..)) in (0..).zip(&cases) {
+        let (at, context) = (100 + 10 * k, 80 + k);
+        let item = "VALUE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.))";
+        entities.extend([
+            format!("#{context}=( GLOBAL_UNIT_ASSIGNED_CONTEXT(({units})) REPRESENTATION_CONTEXT('','') );\n"),
+            attribute(at, "a", PART, item).replace("),#5);", &format!("),#{context});")),
+        ]);
+    }
+    let found: Vec<Value> = whole(&file(MM, &entities))
+        .into_iter()
+        .map(|a| a.value)
+        .collect();
+    let expected = cases.map(|(_, value, unit)| measure(Quantity::Length, value, unit));
+    assert_eq!(found, expected);
+}
