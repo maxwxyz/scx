@@ -29,6 +29,7 @@ use scx_p21::exchange::{Exchange, Instance, Param};
 
 use crate::import::Built;
 use crate::pmi::{Item, On, SUPPLEMENTAL, is_record};
+use crate::skeleton;
 
 /// The characters of a UUID's text (`uuid`, `STRING(36) FIXED`).
 pub const UUID_LENGTH: usize = 36;
@@ -140,9 +141,11 @@ pub enum FileTarget {
     /// A use of a part in an assembly: a `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, or the
     /// `PRODUCT_DEFINITION_SHAPE` of one.
     Occurrence(u64),
-    /// An `ADVANCED_FACE`.
+    /// A face the import builds, by the id [`Built::faces`] lists it under: an `ADVANCED_FACE` or
+    /// `FACE_SURFACE`, or the one an `ORIENTED_FACE` wraps.
     Face(u64),
-    /// An `EDGE_CURVE`.
+    /// An edge the import builds, by the id [`Built::edges`] lists it under: an `EDGE_CURVE`, or
+    /// the one an `ORIENTED_EDGE` or `SEAM_EDGE` wraps.
     Edge(u64),
     /// Supplemental geometry (Figure 10).
     Geometry {
@@ -276,6 +279,7 @@ pub fn read(ex: &Exchange) -> Read {
         };
         let (named, mut steps) = p.get(1).map_or_default(items);
         let mut on = Vec::with_capacity(named.len());
+        let mut seen = BTreeSet::new();
         for (step, item) in named {
             let Some(x) = ex.get(item) else {
                 out.notes.push(Note::MissingItem { entity, item });
@@ -284,13 +288,17 @@ pub fn read(ex: &Exchange) -> Read {
                 }
                 continue;
             };
-            on.push(match supplemental.get(&item) {
+            let target = match supplemental.get(&item) {
                 Some(&Some(geometry)) => FileTarget::Geometry {
                     item: geometry,
                     aspect: Some(item),
                 },
                 _ => target(ex, item, x),
-            });
+            };
+            // A face and an oriented face of it are one item of a set.
+            if seen.insert(target) || !steps.is_empty() {
+                on.push(target);
+            }
         }
         if on.is_empty() {
             out.notes.push(Note::NoItems { entity });
@@ -420,10 +428,10 @@ fn items(p: &Param) -> (Vec<(usize, u64)>, Vec<usize>) {
 /// What the entity `e`, `#id`, is to an identifier.
 fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
     let has = |names: &[&str]| names.iter().any(|n| e.has(n));
-    if e.has("ADVANCED_FACE") {
-        FileTarget::Face(id)
-    } else if e.has("EDGE_CURVE") {
-        FileTarget::Edge(id)
+    if let Some(face) = skeleton::face_entity(ex, id, e) {
+        FileTarget::Face(face)
+    } else if let Some(edge) = skeleton::edge_entity(ex, id, e) {
+        FileTarget::Edge(edge)
     } else if e.has("PRODUCT_DEFINITION_SHAPE") {
         let of = e
             .record("PROPERTY_DEFINITION")
