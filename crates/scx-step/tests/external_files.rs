@@ -675,3 +675,59 @@ fn a_part_of_one_shape_is_found_among_very_many() {
     ));
     assert!(files(&i, 12)[0].defines_shape && !left_out(&i));
 }
+
+/// Two parts, #12 with the shape #72 and #22 with the shape #82, and a document given to both that
+/// is tied to `tie`: whose shape it defines, with the records `more`.
+fn tied(tie: u64, more: &str) -> [bool; 2] {
+    let shape = |k: u64, definition: u64| {
+        format!(
+            "#{k}=PRODUCT_DEFINITION_SHAPE('','',#{definition});\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{k},#{});\n\
+             #{}=SHAPE_REPRESENTATION('',(),#9);\n",
+            k + 1,
+            k + 2,
+            k + 2
+        )
+    };
+    let i = read_data(&format!(
+        "{}{}{}{}{}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12,#22));\n\
+         #61=PROPERTY_DEFINITION('external definition',$,#40);\n\
+         #62=PROPERTY_DEFINITION_REPRESENTATION(#61,#{tie});\n{more}",
+        part(10),
+        part(20),
+        file(40, "a.stp", ""),
+        shape(70, 12),
+        shape(80, 22),
+    ));
+    [12, 22].map(|d| files(&i, d)[0].defines_shape)
+}
+
+/// A part's mass, or a validation property of its shape, has a representation that is no shape:
+/// a document tied to it is tied to no part's shape.
+#[test]
+fn an_ordinary_propertys_representation_is_no_shape() {
+    for (property, link, first) in [
+        (
+            "PROPERTY_DEFINITION('mass','',#12)",
+            "PROPERTY",
+            [true, true],
+        ),
+        (
+            "PROPERTY_DEFINITION('volume','',#70)",
+            "PROPERTY",
+            [true, true],
+        ),
+        ("PROPERTY_DEFINITION('','',#12)", "SHAPE", [true, false]),
+        (
+            "PRODUCT_DEFINITION_SHAPE('','',#12)",
+            "PROPERTY",
+            [true, false],
+        ),
+    ] {
+        let more = format!(
+            "#90={property};\n#91={link}_DEFINITION_REPRESENTATION(#90,#92);\n\
+             #92=REPRESENTATION('',(),#9);\n"
+        );
+        assert_eq!(tied(92, &more), first, "{property} {link}");
+    }
+}

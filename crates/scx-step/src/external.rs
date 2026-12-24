@@ -272,8 +272,9 @@ struct Records<'a> {
     physical: BTreeSet<u64>,
     /// The properties of documents: the property, its name and the document.
     properties: BTreeMap<u64, (&'a str, u64)>,
-    /// The representations of properties: the property and its representation.
-    represented: Vec<(u64, u64)>,
+    /// The representations of properties: the property, its representation, and whether it is
+    /// one as a shape (a `SHAPE_DEFINITION_REPRESENTATION`).
+    represented: Vec<(u64, u64, bool)>,
 }
 
 fn id(p: &[Param], at: usize) -> Option<u64> {
@@ -439,7 +440,8 @@ impl<'a> Records<'a> {
             }
             "PROPERTY_DEFINITION_REPRESENTATION" | "SHAPE_DEFINITION_REPRESENTATION" => {
                 if let (Some(property), Some(rep)) = (id(p, 0), id(p, 1)) {
-                    self.represented.push((property, rep));
+                    let shape = i.has("SHAPE_DEFINITION_REPRESENTATION");
+                    self.represented.push((property, rep, shape));
                 }
             }
             _ => {}
@@ -502,19 +504,24 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
         }
     }
     let mut shapes: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-    for (property, rep) in &records.represented {
+    for (property, rep, shape) in &records.represented {
         if let Some((DEFINITION, d)) = records.properties.get(property) {
             defining.entry(*d).or_default().insert(*rep);
             continue;
         }
-        // The property is of the part, or of the part's shape. The product reader takes a plain
-        // PROPERTY_DEFINITION as it does a PRODUCT_DEFINITION_SHAPE, so this does too.
+        // Its PRODUCT_DEFINITION_SHAPE is the part's shape however it is linked. A plain
+        // PROPERTY_DEFINITION, of the part or of its shape, is a shape only where the link says
+        // so: any other property (a mass, a validation property) has a representation too.
+        let shape_of = |property| of(ex, property, "PRODUCT_DEFINITION_SHAPE");
         let of_what = |property| {
-            of(ex, property, "PRODUCT_DEFINITION_SHAPE")
+            shape_of(property)
                 .filter(|p| !p.is_empty())
                 .or_else(|| of(ex, property, "PROPERTY_DEFINITION"))
                 .and_then(|p| id(p, 2))
         };
+        if !shape && shape_of(*property).is_none() {
+            continue;
+        }
         let of_part = |d: &u64| part_of.contains_key(d);
         let first = of_what(*property);
         let part = first
@@ -531,7 +538,7 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
     }
     // Each representation is read once, however many properties share it.
     let mut stated: BTreeMap<u64, Option<&str>> = BTreeMap::new();
-    for (property, rep) in &records.represented {
+    for (property, rep, _) in &records.represented {
         if let Some((PROPERTY, d)) = records.properties.get(property)
             && let Some(f) = *stated.entry(*rep).or_insert_with(|| format(ex, *rep))
         {
