@@ -444,7 +444,7 @@ fn a_shared_document_defines_the_shape_it_is_tied_to() {
             k + 2
         )
     };
-    let flags = |tie: &str| {
+    let flags = |tie: &str, shape: &dyn Fn(u64, u64) -> String| {
         let i = read_data(&format!(
             "{}{}{}{}{}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12,#22));\n\
              #61=PROPERTY_DEFINITION('external definition',$,#40);\n{tie}",
@@ -456,12 +456,36 @@ fn a_shared_document_defines_the_shape_it_is_tied_to() {
         ));
         [12, 22].map(|d| files(&i, d)[0].defines_shape)
     };
-    assert_eq!(flags(""), [true, true]);
-    for kind in ["PROPERTY", "SHAPE"] {
+    assert_eq!(flags("", &shape), [true, true]);
+    // The shape of a part through a plain property, through a property of its shape, and as
+    // complex instances.
+    let plain = |k, d| shape(k, d).replace("PRODUCT_DEFINITION_SHAPE", "PROPERTY_DEFINITION");
+    let of_shape = |k: u64, d: u64| {
+        format!(
+            "#{}=PRODUCT_DEFINITION_SHAPE('','',#{d});\n{}",
+            k + 3,
+            plain(k, k + 3)
+        )
+    };
+    let complex = |k: u64, d: u64| {
+        format!(
+            "#{k}=(PRODUCT_DEFINITION_SHAPE()PROPERTY_DEFINITION('','',#{d}));\n\
+             #{}=(PROPERTY_DEFINITION_REPRESENTATION(#{k},#{})SHAPE_DEFINITION_REPRESENTATION());\n\
+             #{}=SHAPE_REPRESENTATION('',(),#9);\n",
+            k + 1,
+            k + 2,
+            k + 2
+        )
+    };
+    let forms: [&dyn Fn(u64, u64) -> String; 4] = [&shape, &plain, &of_shape, &complex];
+    for (kind, shape) in ["PROPERTY", "SHAPE"]
+        .into_iter()
+        .flat_map(|kind| forms.map(|form| (kind, form)))
+    {
         let tie = |rep| format!("#62={kind}_DEFINITION_REPRESENTATION(#61,#{rep});\n");
-        assert_eq!(flags(&tie(72)), [true, false]);
-        assert_eq!(flags(&tie(82)), [false, true]);
-        assert_eq!(flags(&tie(99)), [true, true]);
+        assert_eq!(flags(&tie(72), shape), [true, false]);
+        assert_eq!(flags(&tie(82), shape), [false, true]);
+        assert_eq!(flags(&tie(99), shape), [true, true]);
     }
 }
 

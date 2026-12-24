@@ -497,9 +497,22 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
     for (property, rep) in &records.represented {
         if let Some((DEFINITION, d)) = records.properties.get(property) {
             defining.entry(*d).or_default().push(*rep);
-        } else if let Some(p) = of(ex, *property, "PRODUCT_DEFINITION_SHAPE")
-            && let Some(definition) = id(p, 2).filter(|d| part_of.contains_key(d))
-        {
+            continue;
+        }
+        // The property is of the part, or of the part's shape. The product reader takes a plain
+        // PROPERTY_DEFINITION as it does a PRODUCT_DEFINITION_SHAPE, so this does too.
+        let of_what = |property| {
+            of(ex, property, "PRODUCT_DEFINITION_SHAPE")
+                .filter(|p| !p.is_empty())
+                .or_else(|| of(ex, property, "PROPERTY_DEFINITION"))
+                .and_then(|p| id(p, 2))
+        };
+        let of_part = |d: &u64| part_of.contains_key(d);
+        let first = of_what(*property);
+        let part = first
+            .filter(of_part)
+            .or_else(|| first.and_then(of_what).filter(of_part));
+        if let Some(definition) = part {
             shapes.insert((*rep, definition));
         }
     }
