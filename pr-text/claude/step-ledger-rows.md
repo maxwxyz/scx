@@ -1,0 +1,43 @@
+STEP: every ledger row has its case or its reason, and the faults that turned up are mended
+
+Part of #418 (step 4).
+
+**What was asked.** The ledger `docs/research/88-data/pin_fn_ledger.tsv` had 99 rows of solidcore's STEP reader and writer as "partial", "not ported" or "not looked at" (without the tessellated ones, which belong to #419). Each was to get a case that runs or a reason why scx does not need it.
+
+**How.** The 815 STEP files that solidcore's own STEP tests write were read by both readers and compared body by body: `docs/research/88-data/step_pin_comparison.md` has the method, the numbers and every difference. 97 rows are filled in from that and from the tests named in them. The other two (`patch_beside`, `complete_sphere_outside`) are rewritten on the branch for #417 and left alone here.
+
+**Faults found and mended here**
+
+1. A wall between two rims that the file winds the same way round was refused as `Seamless`, except on a cone. One rim is now turned, on a cylinder, a sphere's zone, a revolution and a spline too, with the note `RimTurned` that cones already had. Only where the two rims are proved apart and nothing else winds round the face. On a torus nothing is turned, because there are two regions between two rims.
+2. An ellipsoid as Open CASCADE writes it, one closed spline face bounded by a `VERTEX_LOOP` at its pole or by nothing, was refused. It gets its first column as seam. A point off the poles is still refused.
+3. The same ellipsoid with a hole, its seam written as a bound of its own and the hole marked as the outer bound, was refused with "turns the wrong way in uv". The seam is now taken as the outer bound, as on spheres and revolutions.
+4. An `OFFSET_SURFACE` or a `SURFACE_REPLICA` of a `RECTANGULAR_TRIMMED_SURFACE` whose senses differ kept the normal of the untrimmed surface, and the offset went to the wrong side (in solidcore's case a radius of 6 instead of 4, which refused the body). ISO 10303-42 4.4.39 turns the normal, and an offset runs along it.
+5. The writer: a transparency was an element of `SURFACE_SIDE_STYLE`. By ISO 10303-46 it belongs under `SURFACE_STYLE_RENDERING_WITH_PROPERTIES`, and readers that follow the schema did not find it. `u_closed` and `v_closed` of a written B-spline surface now say `.T.` or `.F.` where that is known, instead of always `.U.`.
+
+**Decisions to review**
+
+- `bands::tests::invalid_multi_band_loop_layouts_are_refused` had the layout "two rims of one side, apart" among the refused ones. That is what fault 1 asks to read, and solidcore changed its own test the same way. The layout is now two of one side on one circle.
+- Closed flags: `.T.` where the two ends of the surface meet within 1e-12 of its size, the measure the curves already use. solidcore takes the model's tolerance. A reader takes the flag as exact, so the tighter measure stays.
+- Two vertices written at one point stay two vertices, as decided with SP2. solidcore joins them. This refuses 5 of the 815 files.
+- Rows of cases 1 and 2 stay "partial" with a pointer to their tests, because those are pull requests of their own.
+- Rows for the side of a ball or ring face stay "partial" with a pointer to #417.
+
+**Limits**
+
+- An ellipsoid between flats with no seam in the file is still refused (`complete_revolved_outside`, next to #417).
+- The comparison covers the files of solidcore's tests and says nothing about others.
+- Contexts for each accuracy are not written. scx writes one context and lists the entities that are worse.
+
+**Base.** `main` (3e3dc893), not stacked. Merges without conflict with the branches for #417 and for the other parts of #418.
+
+## Checks
+
+On 3a711aa2:
+
+- `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
+- `cargo xtask pin-ledger --check` with the pin at c72e97cac7: fails on main as well, on rows of other crates. Of `solidcore-step`, 19 rows name a target that does not exist on main and 10 here. None of the 10 was changed on this branch.
+
+On db81ff13 (since then only docs and the opening comment of one test file have changed):
+
+- `cargo test -p scx-step`: 41 of the 43 test programs pass, 841 tests passed, 0 failed, 7 ignored. The two long ones, `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, are still running, and so are the tests of `scx-iges` and `scx-cadir`, which use the writer. Do not mark the PR ready before their results stand here.
+- Counter check, the new tests on the sources of 3e3dc893: `a_wall_between_two_rims_is_the_band_however_they_wind`, `an_ellipsoid_bounded_by_a_point_at_its_pole_is_whole`, `an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest`, `an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal` and `write colours_and_layers_round_trip_through_the_reader` fail. The other three tests of `rims_and_slits` pass there too: they are cases for ledger rows where scx was right already.
