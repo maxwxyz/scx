@@ -23,14 +23,19 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_p21::parse;
 use scx_p21::product::MAX_VISITS;
+use scx_p21::{Exchange, parse};
 use scx_step::external::join::{In, JoinWarning, Joined, Place, ReadFile, join, join_with};
 use scx_step::external::{ExternalFile, named};
+use scx_step::material;
+use scx_step::pmi::{self, Datum, Item, On, Pmi, Standard};
+use scx_step::presentation::presentation;
 use scx_step::write::{
-    Body, Child, FileNames, Files, Part, WriteError, WriteOptions, write, write_files,
+    Body, Child, Colour, FileNames, Files, Material, Part, WriteError, WriteOptions, write,
+    write_files,
 };
 use scx_step::{Import, Instance, PlacedBody, ProductTree, ReadOptions, Unplaced, World, import};
+use scx_surface::Surface;
 
 type V = [f64; 3];
 
@@ -909,4 +914,149 @@ fn a_part_used_very_often_is_looked_at_once() {
     listed.parts[1].external_files = vec![external("none.stp", false); 90_000];
     let j = join_trees(&[("a.stp", listed)]);
     assert_eq!(j.warnings, [JoinWarning::Missing { part: LEAF }]);
+}
+
+/// What a part's body carries comes back on that part's body, and nowhere else, when the assembly
+/// is written as files, read and joined: its colour, a face's own colour, its layer, its material
+/// and its PMI with the standard. Beside it stands a part of the same shape with none of these.
+#[test]
+fn colour_layer_material_and_pmi_come_back_on_their_parts_body() {
+    let brick = block(BRICK);
+    let top = |b: &Brep| {
+        let on_top = |f: &scx_brep::Face<'_>| match f.surface() {
+            Surface::Plane(p) => {
+                (p.frame().origin().z - BRICK[2]).abs() < 1e-9 && {
+                    (p.frame().z().z.abs() - 1.0).abs() < 1e-12
+                }
+            }
+            _ => false,
+        };
+        b.faces().find(on_top).unwrap().id()
+    };
+    let red = Colour::new([1.0, 0.0, 0.0], 0.25, "Signal").unwrap();
+    let green = [(top(&brick), Colour::opaque([0.0, 0.5, 0.0]).unwrap())];
+    let steel = Material {
+        name: "Steel".into(),
+        density: 7.85,
+    };
+    let datum = Datum {
+        letters: "A".into(),
+        items: vec![On {
+            body: 0,
+            item: Item::Face(top(&brick)),
+        }],
+    };
+    let parts = [
+        Part {
+            name: "asm",
+            children: vec![child(1, at([9.0, 0.0, 0.0])), child(2, at([0.0; 3]))],
+            ..Part::default()
+        },
+        Part {
+            name: "rich",
+            part_number: "R-1",
+            bodies: vec![Body {
+                colour: Some(&red),
+                faces: &green,
+                layer: "Rails",
+                material: Some(&steel),
+                ..Body::new("rich body", &brick)
+            }],
+            pmi: Pmi {
+                standard: Some(Standard::Iso1101),
+                datums: vec![datum.clone()],
+                ..Pmi::default()
+            },
+            ..Part::default()
+        },
+        Part {
+            name: "plain",
+            bodies: vec![Body::new("plain body", &brick)],
+            ..Part::default()
+        },
+    ];
+    let names = FileNames::of_parts("asm.stp", &parts);
+    let f = split(&parts, &names);
+    let read = read_all(&f, &names);
+    let exchanges: Vec<Exchange> = std::iter::once(&f.structure)
+        .chain(f.parts.iter().map(|p| &p.written))
+        .map(|w| w.clone().into_parts().0.exchange)
+        .collect();
+    let j = joined(&read);
+    // The standard is a document reference in the part's file, and is no file to look for.
+    assert_eq!(j.warnings, []);
+    assert_eq!(j.bodies.len(), 2);
+
+    let mut seen = Vec::new();
+    for body in &j.bodies {
+        let (file, ex) = (&read[body.body.file].1, &exchanges[body.body.file]);
+        let used = &j.instances[body.instance];
+        let user = &read[used.instance.file].1.read.products;
+        let name = &user.parts[user.instances[used.instance.index].part].name;
+        seen.push(name.as_str());
+        let entity = file.read.products.placed[body.body.index].body;
+        let built = file.built.iter().find(|b| b.entity == entity).unwrap();
+        let look = presentation(ex);
+        let pmi = pmi::read(ex);
+        assert_eq!(pmi.skipped, vec![]);
+        if name == "plain" {
+            assert!(look.styles.is_empty() && look.layers.is_empty());
+            assert!(material::read(ex).is_empty() && pmi.parts.is_empty());
+            continue;
+        }
+        assert_eq!(name, "rich");
+        let x = body.place.placed().unwrap().apply(Point3::ORIGIN).x;
+        assert!((x - 9.0).abs() < 1e-12);
+
+        let style = &look.styles[&entity];
+        assert_eq!(
+            (style.colour, style.name.as_deref(), style.opacity),
+            ([1.0, 0.0, 0.0], Some("Signal"), Some(0.25))
+        );
+        let own_top = top(&built.body);
+        let face = built.faces.iter().find(|f| f.1 == own_top).unwrap().0;
+        assert_eq!(look.styles[&face].colour, [0.0, 0.5, 0.0]);
+        assert_eq!(look.styles.len(), 2);
+
+        let [layer] = &look.layers[..] else {
+            panic!("{:?}", look.layers)
+        };
+        assert_eq!(
+            (layer.name.as_str(), &layer.items),
+            ("Rails", &vec![entity])
+        );
+
+        // The material is the part's, whose product the joined instance is defined by.
+        let [defined] = used.defined_by[..] else {
+            panic!("{used:?}")
+        };
+        assert_eq!(defined.file, body.body.file);
+        let tree = &file.read.products;
+        let part = &tree.parts[tree.instances[defined.index].part];
+        assert_eq!(part.part_number, "R-1");
+        assert_eq!(
+            material::read(ex),
+            [material::Stated {
+                target: material::Target::Definition(part.definition),
+                name: Some("Steel".into()),
+                density: Some(7.85),
+            }]
+        );
+
+        let [on_part] = &pmi.parts[..] else {
+            panic!("{:?}", pmi.parts)
+        };
+        assert_eq!(on_part.pmi.standard, Some(Standard::Iso1101));
+        let (back, lost) = pmi::on_bodies(&on_part.pmi, &file.built);
+        assert!(lost.is_empty());
+        let mut expected = datum.clone();
+        expected.items[0].item = Item::Face(own_top);
+        assert_eq!(back.datums, [expected]);
+    }
+    assert_eq!(seen, ["rich", "plain"]);
+    // The structure file repeats none of it.
+    let look = presentation(&exchanges[0]);
+    assert!(look.styles.is_empty() && look.layers.is_empty());
+    assert!(material::read(&exchanges[0]).is_empty());
+    assert!(pmi::read(&exchanges[0]).parts.is_empty());
 }
