@@ -861,8 +861,9 @@ struct PinUnits {
     last_wins: usize,
     /// A product read scx refuses for want of a length unit, which the pin reads in mm.
     refused: usize,
-    /// A length or plane angle `SI_UNIT` whose base is neither METRE nor RADIAN (scx `None`):
-    /// the pin reads it as factor 1.
+    /// A length or plane angle whose size no record states (scx `None`): an `SI_UNIT` whose base
+    /// is neither METRE nor RADIAN, or neither an `SI_UNIT` nor a conversion (scx#292). The pin
+    /// reads it as factor 1.
     unknown_base: usize,
 }
 
@@ -1102,10 +1103,10 @@ fn compare_file(name: &str, text: &str, c: &mut Corpus) {
             let a = x::units::unit_factor(ex, *id);
             let kb: Option<(String, f64)> = p.units.get(id).cloned().flatten();
             let ka = a.map(|(k, f)| (format!("{k:?}"), f));
-            // scx refuses an SI length/angle unit of an unknown base; the pin reads factor 1.
+            // scx refuses a length/angle unit of no stated size; the pin reads factor 1.
             let unknown_base = ka.is_none()
                 && kb.as_ref().is_some_and(|(k, f)| k != "Other" && *f == 1.0)
-                && e.record("SI_UNIT").is_some();
+                && (e.record("SI_UNIT").is_some() || e.record("CONVERSION_BASED_UNIT").is_none());
             let (same, near) = match (&ka, &kb) {
                 _ if unknown_base => {
                     c.pin_units.unknown_base += 1;
@@ -1262,7 +1263,7 @@ fn p21_corpus() {
         t.report(name);
     }
     println!(
-        "difftest t_p21::corpus_pin_units: pin defects: {} missing units read as mm/rad, {} conflicting units read as the last, {} several uncertainties read as the last, {} products read where scx refuses for want of a length unit, {} SI units of an unknown base read as factor 1",
+        "difftest t_p21::corpus_pin_units: pin defects: {} missing units read as mm/rad, {} conflicting units read as the last, {} several uncertainties read as the last, {} products read where scx refuses for want of a length unit, {} units of no stated size read as factor 1",
         c.pin_units.defaulted,
         c.pin_units.conflicting,
         c.pin_units.last_wins,

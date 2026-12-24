@@ -80,7 +80,10 @@ fn volume_of(i: &Import) -> f64 {
 }
 
 fn assert_volume(got: f64, want: f64) {
-    assert!((got - want).abs() <= 1e-9 * want, "{got} mm3 against {want}");
+    assert!(
+        (got - want).abs() <= 1e-9 * want,
+        "{got} mm3 against {want}"
+    );
 }
 
 /// What `text`'s import is refused for.
