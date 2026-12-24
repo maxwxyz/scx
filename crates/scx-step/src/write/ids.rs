@@ -407,17 +407,14 @@ fn walk(to: &[Vec<usize>], start: usize, seen: &mut [bool], mut leave: impl FnMu
         path.push((start, 0));
     }
     while let Some((u, k)) = path.last_mut() {
-        match to.get(*u).and_then(|v| v.get(*k)) {
-            Some(&v) => {
-                *k += 1;
-                if enter(v) {
-                    path.push((v, 0));
-                }
+        if let Some(&v) = to.get(*u).and_then(|v| v.get(*k)) {
+            *k += 1;
+            if enter(v) {
+                path.push((v, 0));
             }
-            None => {
-                leave(*u);
-                path.pop();
-            }
+        } else {
+            leave(*u);
+            path.pop();
         }
     }
 }
