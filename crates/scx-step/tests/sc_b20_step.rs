@@ -2952,11 +2952,13 @@ mod dimensions {
 
     fn dim(measured: Measured<On>, value: f64, limits: Option<Limits>) -> Dimension<On> {
         Dimension {
+            entity: None,
             measured,
             value,
             limits,
             qualifier: None,
             datum: None,
+            datum_entity: None,
         }
     }
 

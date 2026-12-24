@@ -156,16 +156,20 @@ fn a_frame_of_a_composite_tolerance_is_found_in_its_record() {
         let [FileTarget::Pmi(entity)] = id.on[..] else {
             panic!("{id:?}")
         };
-        let Some(source) = pmi.sources.iter().find(|s| s.entity == entity) else {
+        let part = &pmi.parts[0].pmi;
+        let Some(record) = part.find(entity) else {
             assert!(pmi.skipped.iter().any(|s| s.entity == entity), "{entity}");
             continue;
         };
-        let Record::Tolerance(k) = source.record else {
-            panic!("{source:?}")
-        };
-        let frame = pmi.parts[0].pmi.tolerances[k].frames()[source.frame];
-        assert_eq!(frame.name, entity.to_string());
-        found.push((entity, source.frame));
+        // The part's own #34 is the first.
+        assert_eq!(record, Record::Tolerance(1));
+        let frames = part.tolerances[1].frames();
+        let frame = frames
+            .iter()
+            .position(|f| f.entity == Some(entity))
+            .unwrap();
+        assert_eq!(frames[frame].name, entity.to_string());
+        found.push((entity, frame));
     }
     assert_eq!(found, [(60, 0), (62, 1), (63, 2), (64, 3)]);
 }
@@ -268,6 +272,38 @@ fn a_whole_body_of_any_kind_read_is_geometry() {
     }
 }
 
+/// An aspect names its geometry by a usage of one item or by one of a set: one item is that
+/// geometry, however it is named, and several are a feature.
+#[test]
+fn supplemental_geometry_is_found_by_either_usage() {
+    let one = FileTarget::Geometry {
+        item: 44,
+        aspect: Some(40),
+    };
+    let set = |items: &str| {
+        format!(
+            "ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#40,#43,SET_REPRESENTATION_ITEM(({items})))"
+        )
+    };
+    let single = "GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#43,#44)".to_owned();
+    for (usages, is) in [
+        (vec![single.clone()], one),
+        (vec![set("#44")], one),
+        (vec![set("#44,#44"), single.clone()], one),
+        (vec![set("#44,#91")], FileTarget::Aspect(40)),
+        (vec![single, set("#91")], FileTarget::Aspect(40)),
+        // A missing item is still a second one.
+        (vec![set("#44,#777")], FileTarget::Aspect(40)),
+    ] {
+        let mut data = PART.to_owned();
+        for (k, u) in usages.iter().enumerate() {
+            data += &format!("#{}={u};", 200 + k);
+        }
+        data += &format!("#100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#40)));");
+        assert_eq!(read(&exchange(&data)).identifiers[0].on, [is], "{usages:?}");
+    }
+}
+
 #[test]
 fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
     let ex = exchange(&format!(
@@ -277,9 +313,42 @@ fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
     let [FileTarget::Pmi(entity)] = read(&ex).identifiers[0].on[..] else {
         panic!()
     };
-    let sources = pmi::read(&ex).sources;
-    let source = sources.iter().find(|s| s.entity == entity).unwrap();
-    assert_eq!((source.shape, source.record), (7, Record::Datum(0)));
+    let part = &pmi::read(&ex).parts[0];
+    assert_eq!(
+        (part.shape, part.pmi.find(entity)),
+        (7, Some(Record::Datum(0)))
+    );
+    let ids = &part.pmi.datums[0];
+    assert_eq!((ids.feature, ids.entity), (Some(30), Some(31)));
+}
+
+/// The `DATUM` of a size that is its own datum feature is found in the size. One that only a
+/// datum target or a datum reference names is no record: those name the datum and are not it.
+#[test]
+fn a_datum_is_found_in_the_record_that_is_its_feature() {
+    let ex = exchange(&format!(
+        "{PART}#50=DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('',$,#7,.T.,#50,'diameter');\
+         #51=DATUM('',$,#7,.F.,'B');#52=SHAPE_ASPECT_RELATIONSHIP('',$,#50,#51);\
+         #53=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#50,#99,#20);#99=X();\
+         #54=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
+         MEASURE_WITH_UNIT(LENGTH_MEASURE(10.),#97)REPRESENTATION_ITEM('nominal value'));\
+         #55=SHAPE_DIMENSION_REPRESENTATION('',(#54),$);\
+         #56=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#50,#55);\
+         #60=DATUM('',$,#7,.F.,'C');#61=DATUM_TARGET('','area',#7,.T.,'1');\
+         #62=SHAPE_ASPECT_RELATIONSHIP('',$,#61,#60);\
+         #63=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#61,#99,#21);\
+         #64=DATUM_REFERENCE_COMPARTMENT('',$,#7,.F.,#60,$);#65=DATUM_SYSTEM('C',$,#7,.F.,(#64));\
+         #66=SHAPE_ASPECT('',$,#7,.T.);#67=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#66,#99,#20);\
+         #68=PARALLELISM_TOLERANCE('','',#93,#66,(#65));"
+    ));
+    let read = pmi::read(&ex);
+    let pmi = &read.parts[0].pmi;
+    assert_eq!(pmi.dimensions[0].datum_entity, Some(51));
+    assert_eq!(pmi.targets[0].datum_entity, Some(60));
+    assert_eq!(pmi.tolerances[0].datums[0].0[0].entity, Some(60));
+    let first = Some(Record::Dimension(0));
+    assert_eq!((pmi.find(50), pmi.find(51)), (first, first));
+    assert_eq!(pmi.find(60), None);
 }
 
 #[test]
@@ -517,6 +586,106 @@ fn identifiers_come_onto_the_imported_bodys_faces_and_edges() {
         })
         .collect();
     assert_eq!(file, [vec![f1, f2], vec![e]]);
+}
+
+/// A record that has no place on the bodies is left out, and the ones after it move up: the
+/// identifier of the last is still on the last.
+#[test]
+fn an_identifier_stays_on_its_record_when_an_earlier_one_is_left_out() {
+    use scx_step::pmi::{On, Pmi, Tolerance, ToleranceKind, Zone};
+    use scx_step::write::{Part, write};
+    let doc = Document::default();
+    let at = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let size = [20.0, 30.0, 10.0].map(Length::from_mm);
+    let block = scx_make::block(&at, size, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let tolerances = block.faces().take(3).enumerate().map(|(k, f)| Tolerance {
+        entity: None,
+        kind: ToleranceKind::Flatness,
+        name: format!("T{k}"),
+        value_mm: 0.1,
+        zone: Zone::Width,
+        material: None,
+        datums: vec![],
+        items: vec![On {
+            body: 0,
+            item: Item::Face(f.id()),
+        }],
+        lower: vec![],
+    });
+    let part = Part {
+        name: "p",
+        bodies: vec![Body::new("b", &block)],
+        pmi: Pmi {
+            tolerances: tolerances.collect(),
+            ..Pmi::default()
+        },
+        ..Part::default()
+    };
+    let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::default());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let opts = WriteOptions::default().without_validation();
+    let w = write(&[part], 0, &opts, &mut cx).unwrap();
+    let file = w.into_parts().0;
+    let id_of = |name: &str| {
+        let is = |p: &[scx_p21::Param]| p.first().and_then(scx_p21::Param::as_str) == Some(name);
+        let mut all = file.exchange.instances();
+        all.find(|(_, e)| e.name() == "FLATNESS_TOLERANCE" && is(e.params()))
+            .unwrap()
+            .0
+    };
+    let (first, last) = (id_of("T0"), id_of("T2"));
+    // The first tolerance is put on the plane of its face, which is no face of the body.
+    let get = |id: u64| file.exchange.get(id).unwrap().params();
+    let aspect = get(first)[3].as_ref_id().unwrap();
+    let usage = |e: &scx_p21::Instance| {
+        e.name() == "GEOMETRIC_ITEM_SPECIFIC_USAGE" && e.params()[2].as_ref_id() == Some(aspect)
+    };
+    let face = file
+        .exchange
+        .instances()
+        .find(|(_, e)| usage(e))
+        .unwrap()
+        .1
+        .params()[4]
+        .as_ref_id()
+        .unwrap();
+    let plane = get(face)[2].as_ref_id().unwrap();
+    let mut text = String::new();
+    for line in file.text.lines() {
+        if line.contains("GEOMETRIC_ITEM_SPECIFIC_USAGE") && line.contains(&format!("#{aspect},")) {
+            text += &line.replace(&format!("#{face})"), &format!("#{plane})"));
+        } else {
+            text += line;
+        }
+        text.push('\n');
+    }
+    let end = text.rfind("ENDSEC;").unwrap();
+    text.insert_str(
+        end,
+        &format!("#900001=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#{last})));\n"),
+    );
+    let ex = parse(&text).unwrap().exchange;
+    let built = import(&ex, &ReadOptions::default(), &mut cx).unwrap().built;
+    let [FileTarget::Pmi(entity)] = read(&ex).identifiers[0].on[..] else {
+        panic!()
+    };
+    let in_file = pmi::read(&ex);
+    assert_eq!(
+        in_file.parts[0].pmi.find(entity),
+        Some(Record::Tolerance(2))
+    );
+    let on = pmi::on_bodies(&in_file, &built).parts.remove(0);
+    assert_eq!(on.left.len(), 1);
+    assert_eq!(on.pmi.find(entity), Some(Record::Tolerance(1)));
+    assert_eq!(on.pmi.tolerances[1].name, "T2");
+    assert_eq!(on.pmi.find(first), None, "left out");
 }
 
 /// Files with characters changed: every one that still parses is read without a panic, and
