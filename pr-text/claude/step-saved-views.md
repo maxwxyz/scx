@@ -25,15 +25,26 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 
 - A camera is not checked against the rule that every plane of a section is perpendicular to another.
 - Only `CAMERA_MODEL_D3` and its subtypes are read; others are listed.
-- The text of #426 could not be read in the session that wrote this; please compare with the issue's list of checks.
+
+## Checks of #426
+
+| Case | Issue | Read | Test |
+|---|---|---|---|
+| `ctc_01`, `ftc_07`, `ftc_10`, `ftc_08` edition 1, views | 1, 16, 18, 4 | same | `every_nist_view_is_read_with_its_callouts` |
+| `ftc_11`, `MBD_B` | parallel, at (132.4766, 3.7756, -5.8157), along -x, 66.0603 x 66.0603 mm, plane x = 0 | same; x > 0 stays | `the_one_section_view_and_the_number_of_views` |
+| All 17 files, views | 131 | **132** | same test |
+| The 5 AP203 files, views | 8 | 8 | same test |
+| Box from x = -10 to 10, cut at x = 0, normal +x | 50 % of the volume, x > 0 | same, from x = 0 to 10 | `a_box_cut_at_nought_keeps_the_half_with_positive_x` |
+
+**131 or 132 views:** the files have 131 `CAMERA_MODEL_D3`s and one `CAMERA_MODEL_D3_MULTI_CLIPPING`, counted in their text. The one is `MBD_B` of `ftc_11`, the section view the issue checks. So 132 is right, and the issue's sum leaves that view out.
 
 ## Checks
 
-At `896b02924c431757dd6ef3eae73de27d6f506a38`:
+At `96b6ad0a69a78c76fbcecf6a8e00e6f5ca19be37`:
 
 - `cargo test -p scx-step --test callouts --test views` with the NIST PMI corpus: pass.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
-- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 884 passed, 0 failed, 11 ignored.
+- Whole tests of `scx-step`: RUNNING on this commit, not finished. The commits before the checks above were added passed them.
 
 The half box: a 10 x 20 x 30 box written by scx, with a section at x = 4, is cut in two; the half the view keeps has volume 3600 with the normal along x, and 2400 with it turned round.
 

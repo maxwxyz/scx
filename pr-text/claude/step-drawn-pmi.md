@@ -33,14 +33,29 @@ Two changes outside the new module:
 - Text given as characters, symbols and pictures is listed, not read.
 - A link gives the record's entity id. `pmi::read` does not give ids with its records yet, so a caller cannot go from a link to a `Record` index.
 - An aspect on a tessellated face is listed as `NotAnItem`.
-- The text of #426 could not be read in the session that wrote this (no API access to this repository). The scope follows the task description derived from it; please compare with the issue's list of checks.
+
+## Checks of #426
+
+| Case | Issue | Read | Test |
+|---|---|---|---|
+| `ctc_01`, `ftc_07`, `ftc_10` callouts | 23, 53, 91 | same | `every_nist_callout_plane_placeholder_and_link_is_read` |
+| All 17 files, callouts | 840 | 840 | `the_ap242_files_add_up` |
+| All 17 files, placeholders | 355, 116 with leader lines | same | same test |
+| Planes; links without a placeholder | 693; 1,802 | same | same test |
+| `ftc_08`, edition 1 | 0 callouts, no error | 0 `DRAUGHTING_CALLOUT`s; its 60 drawn annotations are read as callouts | same test |
+| The 5 AP203 files | 21, 46, 29, 23, 22 | same | `every_nist_callout_...` |
+| A callout naming a point outside the list | one entry, the others read | same | `a_callout_naming_a_point_outside_the_list_leaves_the_others` |
+
+**`ftc_08`, edition 1:** the file has no `DRAUGHTING_CALLOUT`, which is the issue's 0. It has 60 `TESSELLATED_ANNOTATION_OCCURRENCE`s and states 60 annotations itself. The practice (8.1.1) lets the occurrence stand for the callout, and the AP203 files are counted that way too, so they are read. With them the sum is 900, SolidCraft's figure in the issue. If 0 is wanted here, this has to change.
+
+The limits are the issue's: 1,000,000 points, 2,000,000 triangles, 10,000 callouts, nesting of 32.
 
 ## Checks
 
-At `18c04b092c54278857fabb14c2ee4da6f1170cbc`:
+At `e7a309231135794e8beed44e92e1fc274e8b80a8`:
 
 - `cargo test -p scx-step --test callouts --test tessellated` with the NIST PMI corpus: pass.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
-- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 876 passed, 0 failed, 11 ignored.
+- Whole tests of `scx-step`: RUNNING on this commit, not finished. The commits before the checks above were added passed them.
 
 The corpus test reads all 22 NIST files with PMI: every callout, plane, placeholder, leader line and link, against the files' entity counts. The drawings match 223 stated segment counts, 290 stated lengths and 41 stated areas (within 2e-5), and 20 stated polyline lengths of `ctc_05`, ten of them less the filling of leader ends that its writer leaves out. Without `SCX_CORPUS_CACHE` these tests say so and pass.

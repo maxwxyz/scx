@@ -33,14 +33,30 @@ Outside the writer: what a callout is drawn with is no longer listed among the p
 - The name of a placeholder's PMI kind is written as given. The schema ties some names to record types; a "linear dimension" for a distance between two features is one it does not list.
 - Hidden or restyled components of a view are read, not written.
 - The curve lengths and centroids of single callouts are not stated.
-- The text of #426 could not be read in the session that wrote this; please compare with the issue's list of checks before closing it.
+
+## Checks of #426
+
+| Case | Issue | Result | Test |
+|---|---|---|---|
+| One square of 10 mm as a callout, linked to a hole, in two views | written, read back with the same 4 corners, the link and both views | same | `a_square_about_a_hole_in_two_views_reads_back` |
+
+The other rows of the issue's table are in the two PRs below this one. All of them pass, with two notes: the 17 files have 132 views, not 131, and `ftc_08` in edition 1 has no `DRAUGHTING_CALLOUT` but 60 annotations that are read.
+
+## Left open of #426
+
+- **Arcs and filled polylines** are given as arcs and boundaries, not as polylines and triangles (item 1). The caller has to divide them.
+- **Records:** a link has the record's entity id, but `pmi::read` gives no ids with its records, so the two cannot be joined yet (item 1).
+- **Shown bodies** of a view are the entity ids of representations, not bodies (item 5).
+- **Assemblies:** a callout on a component gives the component's shape aspect, not the path to the placed instance. No test has callouts on placed parts (item 7).
+- **Callouts in no view** have no list of their own; they follow from the global model and the views (item 6).
+- **Counts per annotation** (curve length, centroid) are not checked by the library, only by the tests.
 
 ## Checks
 
-At `1a6a207eea52d802199599bbeb85533bc4d75ad0`:
+At `9b48adc9e7ce87cf650597bf2c998d725dd64919`:
 
 - `cargo test -p scx-step --test write --test views` with the NIST PMI corpus: pass.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo xtask lint`: clean.
-- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 894 passed, 0 failed, 11 ignored.
+- Whole tests of `scx-step`: RUNNING on this commit, not finished. The commits before the checks above were added passed them.
 
 A plate with every form of drawn PMI reads back as given. A section written on a box keeps the half its normal points to, both ways round. 31 broken inputs each give their cause and place, and are left out one by one when asked. The drawn PMI of the 22 NIST files is written again and reads back with the same lengths, areas and places.
