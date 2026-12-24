@@ -462,6 +462,9 @@ part). Whether an application should ask for that is not decided. A fault in a b
   establishes the datum (ISO 5459, ASME Y14.5), so with fewer it is another datum. The datum and its
   other targets stay. Letters given twice count as left out for the frames that name them, since
   which of the two was meant is not known. A composite tolerance is one record.
+- **A target too large for its validation property** (a circle past about 1.5e154 mm, whose area is
+  no finite number) goes with `step_pmi_target_extent`. Without the properties it is written, and
+  `Refuse` gives the exchange structure's error, as before.
 - **The counts** are of what is in the file. A part none of whose records write has no PMI at all.
 - **`plan(parts, root, options, cx)`** gives the same list without a file. It runs the write's own
   code up to the header and the text, so the two cannot differ; it costs what the write does less

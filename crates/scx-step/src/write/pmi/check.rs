@@ -55,11 +55,13 @@ impl Checked<'_> {
 }
 
 /// Checks every record of `pmi` for the part `at` names, in the order they are written: datums,
-/// then dimensions (a size may establish a datum), targets and tolerances.
-pub(super) fn check<'p>(at: &Anchors<'_>, pmi: &'p Pmi<On>) -> Checked<'p> {
+/// then dimensions (a size may establish a datum), targets and tolerances. With `figures` a
+/// target must have an area or length its validation property can state.
+pub(super) fn check<'p>(at: &Anchors<'_>, pmi: &'p Pmi<On>, figures: bool) -> Checked<'p> {
     let mut out = Checked::default();
     let mut seen = Seen {
         at,
+        figures,
         datums: BTreeSet::new(),
         lost: BTreeSet::new(),
         reduced: BTreeSet::new(),
@@ -104,6 +106,8 @@ pub(super) fn check<'p>(at: &Anchors<'_>, pmi: &'p Pmi<On>) -> Checked<'p> {
 /// What the records checked so far establish and lose.
 struct Seen<'a, 'p> {
     at: &'a Anchors<'a>,
+    /// Whether a target's area or length is stated.
+    figures: bool,
     /// The letters of the datums that write.
     datums: BTreeSet<&'p str>,
     /// The letters a record left out was to establish.
@@ -261,6 +265,10 @@ impl<'p> Seen<'_, 'p> {
         }
         if !on.is_empty() {
             self.feature(on)?;
+        }
+        let mut stated = [shape.area(), shape.length()].into_iter().flatten();
+        if self.figures && !stated.all(f64::is_finite) {
+            return Err(PmiCause::TargetExtent);
         }
         self.targets.insert(number);
         Ok(())

@@ -468,3 +468,52 @@ fn a_deep_composite_tolerance_stays_when_another_record_is_left_out() {
         frames.append(&mut t.lower);
     }
 }
+
+/// A target whose area or length is past the largest number: its validation property has no
+/// form for it, so with these properties the target is left out with what rests on it. It is
+/// refused as before where the options refuse, and written where no property is asked for.
+#[test]
+fn a_target_whose_area_or_length_is_not_finite_is_left_out() {
+    assert_eq!(PmiCause::TargetExtent.name(), "step_pmi_target_extent");
+    let (b, good) = plate();
+    let b = [b];
+    for shape in [
+        TargetShape::Circle { diameter: 1e200 },
+        TargetShape::Rectangle {
+            length: 1e200,
+            width: 1e200,
+        },
+        TargetShape::CircularCurve { diameter: 1e308 },
+    ] {
+        let mut pmi = good.clone();
+        pmi.targets[1] = target(&pmi, "A", "2", shape);
+
+        let error = refused(&b, &pmi).unwrap_err();
+        assert!(matches!(error, WriteError::Exchange(_)), "{error}");
+
+        let w = left_out(&b, &pmi);
+        let reduced = || PmiCause::DatumTargetLeftOut {
+            letters: "A".into(),
+        };
+        assert_eq!(
+            w.omitted,
+            [
+                pmi_left(Record::Target(1), PmiCause::TargetExtent),
+                pmi_left(Record::Tolerance(0), reduced()),
+                pmi_left(Record::Tolerance(2), reduced()),
+            ]
+        );
+        let by_hand = refused(&b, &without(&pmi, &w.omitted)).unwrap();
+        assert!(text(w.clone()) == text(by_hand));
+        let leave = WriteOptions::default().leaving_out_unwritable();
+        assert_eq!(planned(&b, &pmi, &leave), w.omitted);
+
+        let mut bare = WriteOptions::default();
+        bare.validation = None;
+        for opts in [bare.clone(), bare.leaving_out_unwritable()] {
+            let w = run(|cx| write(&[one_part(&b, &pmi)], 0, &opts, cx)).unwrap();
+            assert_eq!(w.omitted, []);
+            assert_eq!(reread(&w).targets.len(), 2);
+        }
+    }
+}

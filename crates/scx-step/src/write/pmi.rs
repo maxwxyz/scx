@@ -166,7 +166,10 @@ pub(crate) fn write(
         record,
         cause,
     };
-    let checked = check::check(at, pmi);
+    // Refused, a target whose area is not finite fails where its property is written, with the
+    // exchange structure's own error.
+    let figures = validation.is_some() && unwritable == OnUnwritable::LeaveOut;
+    let checked = check::check(at, pmi, figures);
     if unwritable == OnUnwritable::Refuse
         && let Some(first) = checked.left.first()
     {

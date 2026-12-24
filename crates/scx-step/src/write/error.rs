@@ -143,6 +143,11 @@ pub enum PmiCause {
     /// An `area` or `curve` datum target: its geometry is supplemental, which is not written
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
+    /// A datum target whose area or length is past the largest number, so that its validation
+    /// property (RP 4.1 §10.1.2) has no form. Only where such records are left out
+    /// ([`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut)): refused, it is the
+    /// exchange structure's error ([`WriteError::Exchange`]).
+    TargetExtent,
     /// A reference to a datum whose own record was left out
     /// ([`OnUnwritable::LeaveOut`](crate::write::OnUnwritable::LeaveOut)): to no datum, or to
     /// another, it would be a different requirement.
@@ -184,6 +189,7 @@ impl PmiCause {
             Self::TargetId { .. } => "step_pmi_target_id",
             Self::TargetMovable => "step_pmi_target_movable",
             Self::TargetGeometry => "step_pmi_target_geometry",
+            Self::TargetExtent => "step_pmi_target_extent",
             Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
             Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
         }
@@ -249,6 +255,9 @@ impl fmt::Display for PmiCause {
             }
             Self::TargetGeometry => {
                 f.write_str("an area or curve datum target names geometry that is not written")
+            }
+            Self::TargetExtent => {
+                f.write_str("the area or length of a datum target is not a finite number")
             }
             Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
             Self::DatumTargetLeftOut { letters } => {
@@ -493,6 +502,7 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetId { .. }
             | Self::TargetMovable
             | Self::TargetGeometry
+            | Self::TargetExtent
             | Self::DatumLeftOut { .. }
             | Self::DatumTargetLeftOut { .. } => Vec::new(),
         }
