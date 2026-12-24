@@ -39,14 +39,13 @@ Part of https://github.com/tangency-labs/scx/issues/427
 
 ## Checks
 
-Based on main `3e3dc893`, head `40d543c3`. Status 2026-12-24 21:00 UTC.
+Based on main `3e3dc893`, head `aafd5368`. Status 2026-12-24 21:15 UTC.
 
-Passed on `40d543c3`:
+Passed:
 
-- `cargo test -p scx-p21`: 126 passed, 0 failed. Among them `cut_off` (6 tests), which cuts a file after every byte and compares the records and the missing references with the list the file is made of.
-- `cargo test -p scx-step --test cut_off`: 2 passed. A 40 x 24 x 10 plate with a 6 mm hole and without its last two lines gives 7 faces and 9317.257 mm³ with 0 missing records. That plate and a block with a cavity, cut within every record and in both record orders, never give a solid with faces missing.
-- The second of these fails without the change in `skeleton.rs` (6 faces in place of 12).
+- `cargo test -p scx-p21` on `aafd5368`: 126 passed, 0 failed. Among them `cut_off` (6 tests), which cuts a file after every byte and compares the records and the missing references with the list the file is made of.
+- `cargo test -p scx-step --test cut_off` on `40d543c3`: 2 passed. A 40 x 24 x 10 plate with a 6 mm hole and without its last two lines gives 7 faces and 9317.257 mm³ with 0 missing records. That plate and a block with a cavity, cut within every record and in both record orders, never give a solid with faces missing. The second test fails without the change in `skeleton.rs` (6 faces in place of 12).
 
-Still running on `40d543c3`: the whole `cargo test -p scx-step`.
+`aafd5368` differs from `40d543c3` only in one test of `scx-p21`.
 
-Not run yet: `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`.
+Still running: the whole `cargo test -p scx-step` on `40d543c3` (266 passed so far, none failed), and `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` on `aafd5368`.
