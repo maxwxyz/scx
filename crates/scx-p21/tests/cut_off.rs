@@ -1,0 +1,266 @@
+// Written for solidcorex.
+//! A text without its end, read as far as its records are whole
+//! (`ParseOptions::taking_cut_off`). The truth is the list of pieces each text is put together
+//! from: which instances end before the cut, and which ids their references name.
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+
+use scx_p21::error::{Counted, Limit};
+use scx_p21::{
+    EndsEarly, Exchange, Limits, P21Error, ParseOptions, Parsed, Progress, Refusal, Syntax,
+    Unwatched, Warning, parse, parse_as, parse_with, write,
+};
+
+const HEAD: &str = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('a; b'),'2;1');\n\
+                    FILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('S'));\nENDSEC;\n";
+
+/// `text`, taken without its end.
+fn cut(text: &str) -> Result<Parsed, P21Error> {
+    parse_as(text, &ParseOptions::default().taking_cut_off(), &Unwatched)
+}
+
+/// The ids of `ex`, section by section.
+fn ids(ex: &Exchange) -> Vec<u64> {
+    ex.instances().map(|(id, _)| id).collect()
+}
+
+/// Every token of the grammar that a cut can fall in: a string with a semicolon and a doubled
+/// apostrophe, one with a lone apostrophe, escapes, a comment with a semicolon, numbers in each
+/// form, enumerations, a binary, typed and nested parameters, a complex instance and a
+/// user-defined name. Each with the ids it names.
+const RECORDS: [(u64, &str, &[u64]); 9] = [
+    (1, "#1=POINT('a;b''c',(1.,-2.5E-3,.5));", &[]),
+    (2, "#2=NAMED('Brut d'usinage',$,*);", &[]),
+    (3, "#3 = ESCAPED('\\X2\\00E4\\X0\\ \\S\\d', #1);", &[1]),
+    (4, "/* c; #9=X(); */ #4=FLAGS(.T.,.U_1.,\"0FA\",17);", &[]),
+    (
+        5,
+        "#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));",
+        &[],
+    ),
+    (6, "#6=!OWN((#1,(#2,#7)),T(#8));", &[1, 2, 7, 8]),
+    (7, "#7=LATE(#6,#6);", &[6, 6]),
+    (8, "#8=\nFOLDED(\n#7 /* ; */,\n'x'\n)\n;", &[7]),
+    (9, "#9=LAST(#1,#8);", &[1, 8]),
+];
+
+/// The count of references of the instances `read` that name none of them, and of the ids those
+/// name.
+fn dangling(read: &[u64]) -> (usize, usize) {
+    let named: Vec<u64> = RECORDS
+        .iter()
+        .filter(|(id, ..)| read.contains(id))
+        .flat_map(|(_, _, refs)| refs.iter().copied())
+        .filter(|r| !read.contains(r))
+        .collect();
+    (
+        named.len(),
+        named.iter().copied().collect::<BTreeSet<_>>().len(),
+    )
+}
+
+/// A file cut after each of its bytes gives the instances that end before the cut, no more and
+/// no fewer, and the count of what they name that is missing. With no whole instance it is
+/// refused, as every cut is without the option.
+#[test]
+fn a_file_cut_anywhere_gives_its_whole_records() {
+    let mut text = format!("{HEAD}DATA;\n");
+    let mut ends = Vec::new();
+    for (k, (id, record, _)) in RECORDS.iter().enumerate() {
+        if k == 6 {
+            // A second DATA section, with its parameters.
+            text.push_str("ENDSEC;\nDATA('two',('S'));\n");
+        }
+        text.push_str(record);
+        ends.push((text.len(), *id));
+        text.push('\n');
+    }
+    text.push_str("ENDSEC;\nEND-ISO-10303-21;");
+    let whole = text.len();
+    assert_eq!(cut(&text).unwrap(), parse(&text).unwrap());
+    assert_eq!(parse(&text).unwrap().exchange.ends_early, None);
+    for at in 0..whole {
+        let t = &text[..at];
+        assert!(parse(t).is_err(), "{at}: read without the option");
+        let read: Vec<u64> = ends
+            .iter()
+            .filter(|(end, _)| *end <= at)
+            .map(|(_, id)| *id)
+            .collect();
+        let got = cut(t);
+        if read.is_empty() {
+            let e = got.unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    P21Error::Refused(
+                        Refusal::MissingEnd | Refusal::NotStep | Refusal::Syntax { .. }
+                    )
+                ),
+                "{at}: {e:?}"
+            );
+            continue;
+        }
+        let got = got.unwrap_or_else(|e| panic!("{at}: {e:?} at {:?}", &t[t.len() - 9..]));
+        assert_eq!(ids(&got.exchange), read, "{at}");
+        let (references, records) = dangling(&read);
+        let early = EndsEarly {
+            line: t.matches('\n').count() + 1,
+            references,
+            records,
+        };
+        assert_eq!(got.exchange.ends_early, Some(early), "{at}");
+        assert_eq!(got.warnings, vec![Warning::EndsEarly(early)], "{at}");
+        // What is read is what the whole file gives for the same ids.
+        let full = parse(&text).unwrap().exchange;
+        for id in read {
+            assert_eq!(got.exchange.get(id), full.get(id), "{at} #{id}");
+        }
+    }
+}
+
+/// A file that lacks only its last two lines: every record is there and nothing is missing.
+#[test]
+fn a_file_without_its_last_lines_is_whole_but_for_them() {
+    let text = format!("{HEAD}DATA;\n#1=A(#2);\n#2=B();\n");
+    assert_eq!(
+        parse(&text).unwrap_err(),
+        P21Error::Refused(Refusal::MissingEnd)
+    );
+    assert_eq!(
+        parse_with(&text, Limits::default(), &Unwatched).unwrap_err(),
+        P21Error::Refused(Refusal::MissingEnd)
+    );
+    let got = cut(&text).unwrap();
+    assert_eq!(
+        got.exchange.ends_early,
+        Some(EndsEarly {
+            line: 10,
+            references: 0,
+            records: 0
+        })
+    );
+    assert_eq!(
+        got.warnings[0].to_string(),
+        "line 10: the file ends early; 0 reference(s) name 0 missing record(s)"
+    );
+    // Written out, it has its end.
+    let again = parse(&write(&got.exchange).unwrap()).unwrap().exchange;
+    assert_eq!(again.ends_early, None);
+    assert_eq!(again.sections, got.exchange.sections);
+}
+
+/// Only the end may be missing: what breaks the grammar before it is refused with the option
+/// as without, also where the file has no end either.
+#[test]
+fn an_error_before_the_end_is_refused_with_the_option_too() {
+    for (record, cause) in [
+        ("#2=A(1,,2);", Syntax::Unexpected(',')),
+        ("#2=A(T(1.,2.));", Syntax::TypedArity("T".to_owned())),
+        ("#2=A(.);", Syntax::BadNumber(".".to_owned())),
+        ("#2=A();junk;", Syntax::UnexpectedKeyword("JUNK".to_owned())),
+        ("#2=!;", Syntax::ExpectedKeyword),
+        ("#2=A(/);", Syntax::Unexpected('/')),
+        ("#=A();", Syntax::BadReference),
+    ] {
+        for end in ["ENDSEC;\nEND-ISO-10303-21;\n", "", "#3=B(#1"] {
+            let text = format!("{HEAD}DATA;\n#1=A();\n{record}\n{end}");
+            let e = cut(&text).unwrap_err();
+            assert_eq!(e, parse(&text).unwrap_err(), "{text}");
+            assert_eq!(
+                e,
+                P21Error::Refused(Refusal::Syntax {
+                    line: 9,
+                    cause: cause.clone()
+                }),
+                "{text}"
+            );
+        }
+    }
+}
+
+/// With no whole instance before the end there is nothing to take.
+#[test]
+fn a_file_with_no_whole_record_is_refused() {
+    for text in [
+        "ISO-10303-21;",
+        "ISO-10303-21;HEADER;FILE_NAME('",
+        "ISO-10303-21;ANCHOR;<a>=#1",
+        "ISO-10303-21;DATA",
+        "ISO-10303-21;DATA;",
+        "ISO-10303-21;DATA;#1=A(",
+        "ISO-10303-21;DATA;ENDSEC;",
+        "ISO-10303-21;DATA;/* #1=A();",
+    ] {
+        let e = cut(text).unwrap_err();
+        assert!(matches!(e, P21Error::Refused(_)), "{text}: {e:?}");
+    }
+    assert_eq!(
+        cut("garbage").unwrap_err(),
+        P21Error::Refused(Refusal::NotStep)
+    );
+}
+
+/// A file cut in a section after the data, or in what follows its end, keeps the data.
+#[test]
+fn a_cut_after_the_data_keeps_it() {
+    for tail in [
+        "ENDS",
+        "ENDSEC",
+        "ENDSEC;REFERENCE;#5=<x",
+        "ENDSEC;END-ISO-10303-2",
+        "ENDSEC;END-ISO-10303-21",
+        "ENDSEC;END-ISO-10303-21;SIGNATURE;abc",
+        "ENDSEC;END-ISO-10303-21;/* and",
+    ] {
+        let text = format!("ISO-10303-21;DATA;#1=A();{tail}");
+        assert!(parse(&text).is_err(), "{tail}");
+        let got = cut(&text).unwrap();
+        assert_eq!(ids(&got.exchange), [1], "{tail}");
+        assert!(got.exchange.ends_early.is_some(), "{tail}");
+        assert!(got.exchange.reference.is_none() && got.exchange.signatures.is_empty());
+    }
+}
+
+/// The limits and the watcher's stop hold for a file without its end, and neither is taken for
+/// the end.
+#[test]
+fn limits_and_a_stop_are_not_the_end() {
+    let data: String = (1..=9000)
+        .map(|i| format!("#{i}=PADDED_RECORD(1);"))
+        .collect();
+    let text = format!("ISO-10303-21;DATA;{data}#9001=A(");
+    let mut few = Limits::default();
+    few.instances = 100;
+    let options = ParseOptions::default().taking_cut_off().within(few);
+    assert!(matches!(
+        parse_as(&text, &options, &Unwatched).unwrap_err(),
+        P21Error::Exhausted(Limit::TooMany {
+            what: Counted::Instances,
+            limit: 100
+        })
+    ));
+    struct Second(Cell<u32>);
+    impl Progress for Second {
+        fn stop(&self) -> bool {
+            self.0.set(self.0.get() + 1);
+            self.0.get() == 2
+        }
+        fn read(&self, _: usize, _: usize) {}
+    }
+    let options = ParseOptions::default().taking_cut_off();
+    assert_eq!(
+        parse_as(&text, &options, &Second(Cell::new(0))).unwrap_err(),
+        P21Error::Cancelled
+    );
+    assert_eq!(cut(&text).unwrap().exchange.len(), 9000);
+}
