@@ -18,6 +18,8 @@
 mod pack;
 
 use pack::{Codec, Draw, Out, packet, spoil};
+use scx_num::fmath;
+
 use scx_jt::coding::hash::{hash16, hash32};
 use scx_jt::coding::normal::direction;
 use scx_jt::coding::packet::{Packets, Predictor};
@@ -96,7 +98,8 @@ fn every_codec_gives_back_what_its_encoder_took() {
 #[test]
 fn every_codec_holds_64_bits() {
     let mut d = Draw(9);
-    let mut wide: Vec<i64> = (0..300).map(|_| 1.5 + (d.next() % 50) as f64 / 7.0)
+    let mut wide: Vec<i64> = (0..300)
+        .map(|_| 1.5 + (d.next() % 50) as f64 / 7.0)
         .map(|x: f64| x.to_bits().cast_signed())
         .collect();
     wide.extend([0, 0, 0, -1, i64::MAX - 3]);
@@ -133,14 +136,11 @@ fn packets_written_by_hand() {
     // The reference's three prefixes (§10.3.2): four steps up, 111110; the same width, 0; two
     // steps down, 1001. After the bit for a changing width: 1 111110 (8 bits) 01100100 = 100,
     // 0 11111111 = -1, 1001 (4 bits) 0111 = 7. Together 32 bits.
-    let text = 0b1_111110_01100100_0_11111111_1001_0111_u64;
-    assert_eq!(
-        read(&by_hand(3, 1, 32, &[(text << 0) as u32])),
-        Ok(vec![100, -1, 7])
-    );
+    let text = 0b1111_1100_1100_1000_1111_1111_1001_0111_u32;
+    assert_eq!(read(&by_hand(3, 1, 32, &[text])), Ok(vec![100, -1, 7]));
     // A text not used up is refused.
     assert_eq!(
-        read(&by_hand(2, 1, 32, &[text as u32])),
+        read(&by_hand(2, 1, 32, &[text])),
         Err(CodingError::Damaged(Damage::BitLength))
     );
     // Codec 2 is not one.
@@ -152,11 +152,14 @@ fn packets_written_by_hand() {
 
 #[test]
 fn the_example_of_the_arithmetic_codec() {
-    // §10.3.3's numbers, each once in ten and 12 twice; its answer .2572167752 (Table 76) is
-    // written in base two, to 40 bits: any number from it up to .2572167756 decodes to them.
+    // §10.3.3's numbers, each once in ten and 12 twice, and its answer .2572167752 (Table 76)
+    // in base two. The answer is of exact arithmetic. Registers of 16 bits round each share down
+    // to a whole step, up to 2^-14 of the line: after four numbers that is a share of the next
+    // one, so only four can be asked of the exact answer. All ten are asked of a text made in
+    // such registers.
     let numbers = [2, 9, 12, 12, 0, 7, 1, 20, 5, 19];
     let table = [0, 1, 2, 5, 7, 9, 12, 19, 20];
-    let text = (0.257_216_775_4 * 2_f64.powi(40)) as u64;
+    let text = (0.257_216_775_4 * (1_u64 << 40) as f64) as u64;
     let mut out = Out::new(false);
     out.i32(10);
     out.u8(3);
@@ -176,6 +179,15 @@ fn the_example_of_the_arithmetic_codec() {
         out.u8((0..8).fold(0, |w, i| w << 1 | u8::from(c.get(i) == Some(&true))));
     }
     out.i32(0);
+    assert_eq!(read(&out.bytes).unwrap()[..4], numbers[..4]);
+
+    let mut out = Out::new(false);
+    pack::i32s(
+        &mut out,
+        &numbers,
+        false,
+        &Codec::Arithmetic(1, b(Codec::Stored)),
+    );
     assert_eq!(read(&out.bytes), Ok(numbers.to_vec()));
 }
 
@@ -183,7 +195,11 @@ fn the_example_of_the_arithmetic_codec() {
 fn predictors_add_up() {
     let mut out = Out::new(false);
     pack::i32s(&mut out, &[5, 1, -2, i32::MAX], false, &Codec::Stored);
-    let get = |p| packets(false).i32s(&mut Input::new(&out.bytes, false), p).unwrap();
+    let get = |p| {
+        packets(false)
+            .i32s(&mut Input::new(&out.bytes, false), p)
+            .unwrap()
+    };
     assert_eq!(get(Predictor::Null), [5, 1, -2, i32::MAX]);
     assert_eq!(get(Predictor::Lag1), [5, 6, 4, i32::MIN + 3]);
     assert_eq!(get(Predictor::Xor1), [5, 4, 4 ^ -2, 4 ^ -2 ^ i32::MAX]);
@@ -215,7 +231,12 @@ fn eight_packets_inside_one_another_and_no_more() {
 fn a_short_packet_of_many_values_stops_at_the_cap() {
     // One value with all of the line needs no bits: any count can be stated.
     let mut out = Out::new(false);
-    pack::i32s(&mut out, &[7; 100], false, &Codec::Arithmetic(1, b(Codec::Stored)));
+    pack::i32s(
+        &mut out,
+        &[7; 100],
+        false,
+        &Codec::Arithmetic(1, b(Codec::Stored)),
+    );
     let mut bytes = out.bytes;
     bytes[..4].copy_from_slice(&i32::MAX.to_le_bytes());
     assert_eq!(read(&bytes), Err(CodingError::TooLarge));
@@ -299,7 +320,7 @@ fn a_quantised_number_is_within_half_a_step() {
     for bits in [1, 2, 8, 12, 16, 24, 31, 32] {
         let q = quantiser(-20.5, 71.25, bits).unwrap();
         // The encoder's formula (§10.3.1), its answer held to the range.
-        let last = (2_f64.powi(bits.into()) - 1.0) as u32;
+        let last = ((1_u64 << bits) - 1) as u32;
         let code = |v: f64| ((v + 20.5) * (f64::from(last) / 91.75) + 0.5).min(last.into()) as u32;
         assert_eq!(q.value(0), Ok(-20.5));
         assert_eq!(q.value(last), Ok(71.25));
@@ -331,7 +352,9 @@ fn a_range_that_is_none_is_refused() {
 fn colours_from_both_models() {
     let mut out = Out::new(false);
     out.u8(1);
-    [8, 8, 8, 0].map(|b| out.u8(b));
+    for bits in [8, 8, 8, 0] {
+        out.u8(bits);
+    }
     let q = ColourQuantiser::read(&mut Input::new(&out.bytes, false)).unwrap();
     // Hue 2 of 6 is green: 85 of 255.
     assert_eq!(q.value(0x55_ff_ff), Ok([0.0, 1.0, 0.0, 0.0]));
@@ -389,7 +412,10 @@ fn normals_lie_in_the_sixth_and_eighth_their_code_names() {
                 4 => [y, x, z],
                 _ => [x, y, z],
             };
-            assert!(order.is_sorted_by(|a, b| a >= &(b - 1e-14)), "{code:#x} {n:?}");
+            assert!(
+                order.is_sorted_by(|a, b| a >= &(b - 1e-14)),
+                "{code:#x} {n:?}"
+            );
         }
         let eighth = code >> 15;
         for (i, v) in n.into_iter().enumerate() {
@@ -400,8 +426,11 @@ fn normals_lie_in_the_sixth_and_eighth_their_code_names() {
         }
     }
     // Deering gives 0.01 radian for 18 bits; an axis is met within one step.
-    let step = (1.0 / 3.0_f64.sqrt()).asin() / 64.0;
-    assert!(nearest.iter().all(|v| v.acos() <= 1.5 * step), "{nearest:?}");
+    let step = fmath::asin(1.0 / 3.0_f64.sqrt()) / 64.0;
+    assert!(
+        nearest.iter().all(|v| fmath::acos(*v) <= 1.5 * step),
+        "{nearest:?}"
+    );
     // The most bits fill a code; one more does not fit.
     assert!(direction(0xafff_ffff, 13).is_ok());
     assert!(direction(0, 14).is_err());

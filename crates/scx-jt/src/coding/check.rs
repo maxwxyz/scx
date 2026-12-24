@@ -143,7 +143,11 @@ mod tests {
     fn the_sums_of_the_published_examples() {
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
         assert_eq!(crc64(b"123456789"), 0x995d_c9bb_df19_39fa);
-        let hex = |d: [u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let hex = |d: [u8; 32]| {
+            let (high, low) = d.split_at(16);
+            let half = |b: &[u8]| b.iter().fold(0_u128, |n, &b| (n << 8) | u128::from(b));
+            format!("{:032x}{:032x}", half(high), half(low))
+        };
         assert_eq!(
             hex(sha256(b"abc")),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

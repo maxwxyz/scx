@@ -252,7 +252,13 @@ pub fn packet(out: &mut Out, v: &[i64], width: u32, plain: bool, codec: &Codec) 
                     .collect()
             };
             packet(out, &part(&|x| x >> low_bits), width, plain, high);
-            packet(out, &part(&|x| x & ((1 << low_bits) - 1)), width, plain, low);
+            packet(
+                out,
+                &part(&|x| x & ((1 << low_bits) - 1)),
+                width,
+                plain,
+                low,
+            );
         }
         Codec::Front(values, offsets) => {
             out.u8(5);
