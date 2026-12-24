@@ -48,7 +48,7 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 |---|---|---|
 | `cargo fmt --all --check` | 1c52796a | passed |
 | `cargo clippy -p scx-step -p scx-p21 --all-targets -- -D warnings` | f0ceaf51 | passed |
-| `cargo test -p scx-step --test tessellated`, with the NIST file | 0334be14 | 23 passed |
+| `cargo test -p scx-step --test tessellated`, with the NIST file | 58568504 | 24 passed |
 | `cargo test -p scx-step --test extras --test products --test sc_b19_step --test synthetic` | ef98a31e | 105 passed, 1 ignored (ignored on `main` too) |
 
-Still running, not a result yet: the whole tests of `scx-step` and `scx-p21` at 6061e9cd (1c52796a differs from it in two comments), and `cargo xtask lint` with the workspace Clippy.
+Still running, not a result yet: the whole tests of `scx-step` and `scx-p21` at 58568504, and `cargo xtask lint` with the workspace Clippy.

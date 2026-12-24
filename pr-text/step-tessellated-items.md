@@ -1,0 +1,55 @@
+scx-step: read tessellated curves, points, wires, sets and repositioned items, and a part's alternative shapes
+
+Part of [tangency-labs/scx#419](https://github.com/tangency-labs/scx/issues/419): points 5 and 6.
+
+Branch: `claude/step-tessellated-items`, stacked on `claude/step-tessellated-solids` (points 1 to 4), which has to land first. `claude/step-tessellated-write` (point 7) and `claude/step-drawn-pmi` (tangency-labs/scx#426) build on this one.
+
+## What changes
+
+**The other tessellated items (point 5)**
+
+- `TESSELLATED_CURVE_SET`, `TESSELLATED_POINT_SET`, `TESSELLATED_WIRE` with its edges and vertices, and `COMPLEX_TRIANGULATED_SURFACE_SET` are read.
+- `TESSELLATED_GEOMETRIC_SET` is read with everything in it, sets in sets too. A `REPOSITIONED_TESSELLATED_ITEM` puts its item where it says, and nested ones are composed. Points and normals come out placed.
+- `TessellatedMesh` gains `curves` and `points`. Each polyline and point set names its entity, the item that holds it and the exact edge or vertex it stands for.
+- A face without a look of its own or of its exact face takes that of the nearest solid, shell or set around it.
+- `tessellated::Reader` is public. It reads one item by its entity id, which the drawn PMI needs, as no shape's representation lists those items.
+
+**Alternative shapes (point 6)**, after the CAx-IF Recommended Practices for Alternative Shapes 1.0, section 5
+
+- `ProductTree::shapes` lists each part's shapes with representation, name (such as `LOD_1`) and `alternative`, which says that a `NAME_ATTRIBUTE('alternative shape representation', ...)` marks it. Each `PlacedBody` and `PlacedMesh` says which shape it is from.
+- `ProductTree::placed` has the bodies of the main shapes only, so nothing is counted twice. Exact bodies of alternatives are in the new `ProductTree::alternatives`. `ProductTree::meshes` has the meshes of both.
+
+New code is in `src/tessellated/{pieces,lines}.rs` and `src/shapes.rs`. No new dependency.
+
+## Behaviour that changes
+
+A file with exact alternatives used to place them all in `ProductTree::placed`, one on top of the other. They are in `alternatives` now. Files without the mark give the same bodies as before.
+
+## Decisions to check
+
+- **One limit for the whole file here too**: 1,000,000 items of solids, shells, wires and sets, and 1,000,000 corners of polylines and points. Sets can hold each other, so a file of a few kB can describe a billion items. Each item is charged when it is reached, and memory for geometry is taken only after all counts are known.
+- **Sets nest 32 deep at most**, as assemblies do (`MAX_ASSEMBLY_DEPTH`). A set that holds itself is refused by the same limit, as `Malformed::Nesting`.
+- **An item listed beside the set that has it is not a mesh of its own**, as for the faces of a solid.
+- **An edge or vertex is read in a wire or set only**; alone in a representation it is `Unsupported`.
+- **`tessellated()` and `mesh()` still answer `Unsupported` for curves and points**: they promise a welded mesh.
+- **Where every shape of a part is marked an alternative, the first counts as the main one**, so that the part has a shape.
+- **A second shape without the mark is not an alternative.** It belongs to the main shape, as before.
+
+## Limits
+
+- Cubic Bezier faces and edges stay `Unsupported`, and one in a set refuses the set by name.
+- Alternative part shapes with a `PRODUCT_DEFINITION` of their own (section 6 of the practice) are not told apart from other parts.
+- Colours of curves are not read. The crate's `Presentation` has surface colours only.
+
+## Checks
+
+The issue's case for point 6: a cylinder of diameter 20 and height 30, used twice, exact and as the mesh `LOD_1`. It gives 2 placed bodies of 3000 pi = 9424.778 mm3 each, 2 placed meshes, the name `LOD_1` and no body in `alternatives`.
+
+Further tests cover each item kind, nested placements in millimetres and inches, one item placed twice by two sets, exact alternatives, marks that point at the wrong thing, sets that hold themselves, 33 nested sets, 1,001,000 items out of a file under 200 kB, and the corner limit.
+
+| Check | Commit | Result |
+|---|---|---|
+| `cargo test -p scx-step --test tessellated`, with the NIST file | 5846b70c | 45 passed |
+| `cargo test -p scx-step --test extras --test products --test sc_b19_step --test synthetic` | 5846b70c | 105 passed, 1 ignored (ignored on `main` too) |
+
+Still running, not a result yet: Clippy, and the whole tests of `scx-step` and `scx-p21`.
