@@ -1424,6 +1424,7 @@ fn sharing(entities: &str, target: u64, name: &str, item: &str) -> Exchange {
 }
 
 /// [`all`], which takes no longer than a file of this size may.
+#[allow(clippy::disallowed_types)] // the bound reads the wall clock; no result depends on it
 fn in_time(ex: &Exchange) -> Read {
     let start = std::time::Instant::now();
     let read = all(ex);
