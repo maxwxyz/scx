@@ -119,7 +119,7 @@ pub struct LaminateTable {
     pub base_surface: Option<BaseSurface>,
     /// The table's other shapes: the resulting surface, a zone's boundary, an edge of part.
     pub shapes: Vec<Shape>,
-    /// Its basis directions (indices into [`Composites::rosettes`]), in entity order.
+    /// Its basis directions (indices into [`Composites::rosettes`]), ascending.
     pub rosettes: Vec<usize>,
 }
 
@@ -322,7 +322,8 @@ impl Composites {
     /// The table that is entity `#entity`.
     #[must_use]
     pub fn table(&self, entity: u64) -> Option<&LaminateTable> {
-        self.tables.iter().find(|t| t.entity == entity)
+        let at = self.tables.binary_search_by_key(&entity, |t| t.entity);
+        self.tables.get(at.ok()?)
     }
 
     /// The entries of `table`, layer by layer.
@@ -341,10 +342,10 @@ impl Composites {
         if let [only] = ply.orientations.as_slice() {
             return Some(only);
         }
-        let mut of_table = ply
-            .orientations
-            .iter()
-            .filter(|o| o.rosette.is_some_and(|r| table.rosettes.contains(&r)));
+        let mut of_table = ply.orientations.iter().filter(|o| {
+            o.rosette
+                .is_some_and(|r| table.rosettes.binary_search(&r).is_ok())
+        });
         of_table.next().filter(|_| of_table.next().is_none())
     }
 
