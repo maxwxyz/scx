@@ -1,0 +1,50 @@
+scx-p21: read every short entity name of ISO's list, and write none
+
+Closes https://github.com/tangency-labs/scx/issues/292 (together with its base, `claude/step-unknown-length-unit`).
+
+Branch `claude/step-short-names`, head `c0446f8cf22291e322560a65e5975f961adbb1d9`, stacked on `claude/step-unknown-length-unit` at `a037f9c98fecb00d3ef4d19548c8c79a51957f06`. That branch has to land first; it is based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`.
+
+## The fault
+
+ISO 10303-21 §12.2.11 lets a file write any entity by its short name. `crates/scx-p21/src/text.rs` knew 36 of them. Among the missing ones are `ABSR` (`ADVANCED_BREP_SHAPE_REPRESENTATION`), `GUAC` (`GLOBAL_UNIT_ASSIGNED_CONTEXT`), `CYLSRF` (`CYLINDRICAL_SURFACE`) and `SUNT` (`SI_UNIT`), so a plain block or cylinder written in short names was not imported.
+
+## What changes
+
+- New module `crates/scx-p21/src/short_names.rs` with all 2,407 pairs of ISO's public list, sorted and looked up by binary search. Its header records the address, date, size, SHA-256 and terms of the list. The 36 pairs in `text.rs` are gone.
+- `write` refuses an entity given by its short name (`Unwritable::ShortName`). It would read back under the long name, which breaks `parse(write(x)) == x`. That was already so for the 36 names, but the generated round trips never drew one; with the whole list they did (`SL`). The generator now draws another name in that case, and a new test pins the refusal. No crate in the repository writes a short name.
+- Research note 74 §23.8 records this.
+
+## Decisions
+
+- The whole list, not only the names a B-rep needs, so the next missing name does not cost another change.
+- A Rust table in a module of its own, no data file read at run time and no new dependency.
+- Forty entities, `LINE` for one, are their own short names. Those pairs stay in the table so that its count is ISO's.
+
+## For the maintainers to decide
+
+**Terms of the list.** The list itself carries no terms. The portal it is on says of its files: "You are permitted to use the electronic insert(s) available on this site, in their original format without any modifications for the purposes specified in their respective ISO standard(s)." This change takes the names and not the file, and the 36 earlier pairs cited the same source. Whether that is enough for the repository's licence policy is not settled here.
+
+## Limits
+
+- Only entity names are mapped. The names of typed parameters are read as written, as before.
+- `docs/04-decisions.md` is not edited.
+
+## Checks
+
+The fault first: with the 36 names (`a037f9c9`), all 4 tests in the new `crates/scx-step/tests/short_names.rs` fail (`WrongType` with `ABSR` found, `NoBodies`).
+
+The issue's table as tests, all passed at `32dfda24`. `c0446f8c` only adds an assertion to `short_names.rs`, that no long name is left in the renamed files, and has not been run again yet.
+
+| Case | Result |
+| --- | --- |
+| Block 20 x 30 x 10 mm, all names short | 6000 mm³, 6 faces |
+| The same numbers in metres | 6e12 mm³ |
+| Cylinder r 5, h 20, all names short | 1570.796 mm³, 3 faces |
+| `CRTPNT`, `MNSLBR`, `ADVFC`, `LNGUNT`, `NMDUNT`, `ABSR`, `GUAC`, `CYLSRF`, `SUNT`, each alone | same exchange and import as with the long name |
+| Length unit with an invented record name (`unreadable_units.rs`, base branch) | refused, `NoUnits` |
+
+- `the_table_is_isos_list` (ignored by default, needs a copy of the list) passed against the downloaded file.
+- `cargo test -p scx-p21`: all passed, run just before `32dfda24` was committed; a comment in `text.rs` is the only later change in that crate.
+- At `c0446f8c`: `cargo clippy -p scx-p21 -p scx-step --all-targets -- -D warnings` and `cargo fmt -p scx-p21 -p scx-step -p scx-difftest -- --check` are clean.
+
+Not finished when this text was written: all tests of `scx-p21` and `scx-step` at `c0446f8c`, `cargo xtask lint`, Clippy over the workspace, `scx-difftest` `t_p21`. Not run: the tests of the other crates.
