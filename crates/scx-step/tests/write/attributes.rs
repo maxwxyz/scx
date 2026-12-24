@@ -9,8 +9,8 @@ use scx_brep::FaceSide;
 use scx_num::error::ErrorKind;
 use scx_step::attributes::{self, Item, Limits, Measure, On, Quantity, Unit, Value};
 use scx_step::write::{
-    Attribute, AttributeCause, AttributeCounts, Body, Child, Omitted, Part, WriteError,
-    WriteOptions, Written, plan, write,
+    Attribute, AttributeCause, AttributeCounts, AttributePlace, Body, Child, Omitted, Part,
+    WriteError, WriteOptions, Written, plan, write,
 };
 
 use super::*;
@@ -572,10 +572,10 @@ fn the_file_states_the_numbers_of_its_attributes() {
     assert!(!text_of(&w).contains("user attributes"));
 }
 
-/// An attribute the file cannot state refuses the whole file with its cause or, where the caller
-/// asks for it, is left out and listed; the file is then the one without it.
+/// An attribute the file cannot state is left out and listed with its place and its cause, the
+/// file being the one without it, or, where the caller asks for it, refuses the whole file.
 #[test]
-fn an_attribute_that_cannot_be_written_is_refused_or_listed() {
+fn an_attribute_that_cannot_be_written_is_listed_or_refused() {
     let b = block([0.0; 3], [1.0; 3]);
     // A face of another body, of an id this one does not have.
     let many = block_less_cylinder([4.0; 3], [2.0, 2.0, -1.0], 1.0, 6.0);
@@ -626,15 +626,16 @@ fn an_attribute_that_cannot_be_written_is_refused_or_listed() {
             attributes,
             ..Part::default()
         };
-        refused_or_listed(
+        listed_or_refused(
             &[part(vec![good.clone(), bad.clone()])],
             &[part(vec![good.clone()])],
-            bad.name,
+            (AttributePlace::Part { index: 1 }, bad.name),
             cause,
         );
     }
 
-    let on_faces = [(no_face, good.clone())];
+    let face = b.faces().next().unwrap().id();
+    let on_faces = [(face, good.clone()), (no_face, good.clone())];
     let body = |face_attributes| Part {
         bodies: vec![Body {
             face_attributes,
@@ -642,10 +643,10 @@ fn an_attribute_that_cannot_be_written_is_refused_or_listed() {
         }],
         ..Part::default()
     };
-    refused_or_listed(
+    listed_or_refused(
         &[body(&on_faces)],
-        &[body(&[])],
-        "good",
+        &[body(&on_faces[..1])],
+        (AttributePlace::Face { body: 0, index: 1 }, "good"),
         AttributeCause::NotItsFace { face: no_face },
     );
 
@@ -653,10 +654,13 @@ fn an_attribute_that_cannot_be_written_is_refused_or_listed() {
     let assembly = |attributes| {
         [
             Part {
-                children: vec![Child {
-                    attributes,
-                    ..Child::new(1, at([0.0; 3]))
-                }],
+                children: vec![
+                    Child::new(1, at([5.0, 0.0, 0.0])),
+                    Child {
+                        attributes,
+                        ..Child::new(1, at([0.0; 3]))
+                    },
+                ],
                 ..Part::default()
             },
             Part {
@@ -665,36 +669,50 @@ fn an_attribute_that_cannot_be_written_is_refused_or_listed() {
             },
         ]
     };
-    refused_or_listed(
+    listed_or_refused(
         &assembly(vec![bad]),
         &assembly(vec![]),
-        "r",
+        (AttributePlace::Child { child: 1, index: 0 }, "r"),
         AttributeCause::NotFinite,
     );
 }
 
-/// `parts` is refused for the attribute `name` of part 0, or written as `without` and the
-/// attribute listed.
-fn refused_or_listed(parts: &[Part<'_>], without: &[Part<'_>], name: &str, cause: AttributeCause) {
-    let e = run(|cx| write(parts, 0, &WriteOptions::default(), cx)).unwrap_err();
-    let expected = WriteError::Attribute {
-        part: 0,
-        name: name.to_owned(),
-        cause,
-    };
-    assert_eq!(e, expected);
-    assert_eq!((e.kind(), e.name()), (ErrorKind::Refused, cause.name()));
-
-    let opts = WriteOptions::default().leaving_out_unwritable();
+/// `parts` is written as `without` and the attribute `name` at `at` in part 0 listed, before the
+/// write and after it, or refused for it.
+fn listed_or_refused(
+    parts: &[Part<'_>],
+    without: &[Part<'_>],
+    (at, name): (AttributePlace, &str),
+    cause: AttributeCause,
+) {
+    let name = name.to_owned();
+    let opts = WriteOptions::default();
     let w = run(|cx| write(parts, 0, &opts, cx)).unwrap();
     let listed = Omitted::Attribute {
-        name: name.to_owned(),
+        at,
+        name: name.clone(),
         cause,
     };
     assert_eq!(w.omitted, [(0, listed)]);
-    assert_eq!(run(|cx| plan(parts, 0, &opts, cx)).unwrap(), w.omitted);
+    let planned = run(|cx| plan(parts, 0, &opts, cx)).unwrap();
+    assert_eq!(planned.omitted, w.omitted);
     let plain = run(|cx| write(without, 0, &opts, cx)).unwrap();
     assert_eq!(text_of(&w), text_of(&plain));
+
+    let strict = opts.refusing_unwritable();
+    let expected = WriteError::Attribute {
+        part: 0,
+        at,
+        name,
+        cause,
+    };
+    for e in [
+        run(|cx| write(parts, 0, &strict, cx)).unwrap_err(),
+        run(|cx| plan(parts, 0, &strict, cx)).unwrap_err(),
+    ] {
+        assert_eq!(e, expected);
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Refused, cause.name()));
+    }
 }
 
 /// The attributes of the parts of the 17 NIST AP242 files, written on a block, are read back the
