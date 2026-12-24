@@ -274,13 +274,13 @@ fn a_ball_with_two_holes_and_a_ring_cut_flat_stay_as_they_were() {
         (
             "two holes".to_owned(),
             TWO_HOLES.to_owned(),
-            3739.897_664,
+            3_739.897_664,
             1e-5,
         ),
         (
             "a ring cut flat".to_owned(),
             RING.to_owned(),
-            9738.568_039,
+            9_738.568_039,
             1e-5,
         ),
     ]);
@@ -553,7 +553,7 @@ fn a_ring_cut_a_hair_off_its_edge_is_the_ring_less_the_cap() {
                 &at,
                 &format!("#138=CARTESIAN_POINT('',({:?},0.0,0.0));", 23.0 + off),
             ),
-            9738.568_039 + ring_flat() * off,
+            9_738.568_039 + ring_flat() * off,
             1e-5,
         ));
     }
@@ -561,7 +561,7 @@ fn a_ring_cut_a_hair_off_its_edge_is_the_ring_less_the_cap() {
         cases.push((
             format!("tilted {tilt:?}"),
             RING.replace(&normal, &format!("#139=DIRECTION('',(1.0,0.0,{tilt:?}));")),
-            9738.568_039,
+            9_738.568_039,
             1e-5,
         ));
     }
@@ -656,7 +656,7 @@ fn a_ring_with_two_flats_is_the_ring_less_both_caps() {
             cases.push((
                 format!("joined {joined}, off {off:?}"),
                 ring_of_two_flats(joined, off),
-                2.0 * (9738.568_039 + ring_flat() * off) - whole,
+                2.0 * (9_738.568_039 + ring_flat() * off) - whole,
                 2e-5,
             ));
         }
@@ -857,8 +857,8 @@ fn the_balls_and_the_ring_are_written_and_read_back() {
     let mut files: Vec<(String, String, f64)> = balls()
         .map(|(what, text, volume)| (what.to_owned(), text.to_owned(), volume))
         .into();
-    files.push(("two holes".to_owned(), TWO_HOLES.to_owned(), 3739.897_664));
-    files.push(("a ring cut flat".to_owned(), RING.to_owned(), 9738.568_039));
+    files.push(("two holes".to_owned(), TWO_HOLES.to_owned(), 3_739.897_664));
+    files.push(("a ring cut flat".to_owned(), RING.to_owned(), 9_738.568_039));
     for (name, z, x) in AXES {
         let text = cut_ball((vec(z), vec(x)), off, unc, true);
         files.push((format!("a cut ball, axis {name}"), text, 448.0 * PI / 3.0));

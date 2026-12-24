@@ -127,6 +127,14 @@ fn turned(loops: &[Loop]) -> Vec<Loop> {
     loops.iter().map(|l| reversed(l)).collect()
 }
 
+/// The point of `surface` nearest `p`, in uv.
+fn nearest(surface: &Surface, p: Point3, work: &mut Work<'_>) -> Option<Point2> {
+    surface
+        .invert(p, None, None, work.budget, work.stop)
+        .ok()
+        .map(|i| i.into_foot().at)
+}
+
 impl Assembler<'_> {
     /// Closes face `fi`, on a sphere or a ring torus, round its rims where its loops run seams
     /// that are not the surface's own (module docs). Returns whether it was such a face; `false`
@@ -159,12 +167,11 @@ impl Assembler<'_> {
                 }
             };
             let nat = about(&rims);
-            let stands = match &surface {
-                Surface::Sphere(_) => self.stands_on_sphere(&surface, &nat, &seams, work)?,
-                _ => {
-                    let whole = self.faces.get(fi).map(|f| about(&f.loops));
-                    self.stands_on_ring(&surface, &nat, &whole.unwrap_or_default(), work)?
-                }
+            let stands = if matches!(surface, Surface::Sphere(_)) {
+                self.stands_on_sphere(&surface, &nat, &seams, work)?
+            } else {
+                let whole = self.faces.get(fi).map(|f| about(&f.loops));
+                self.stands_on_ring(&surface, &nat, &whole.unwrap_or_default(), work)?
             };
             if stands {
                 return Ok(false);
@@ -410,7 +417,7 @@ impl Assembler<'_> {
         // of a seam off the patch tells them apart.
         let mut off = rims.len() > 1;
         for p in self.points_along(seams) {
-            let Some(uv) = self.nearest(surface, p, work) else {
+            let Some(uv) = nearest(surface, p, work) else {
                 continue;
             };
             let at: Vec<_> = holes.iter().map(|h| h.contains_uv(uv)).collect();
@@ -532,14 +539,6 @@ impl Assembler<'_> {
             })
             .take(MAX_SLIT_POINTS)
             .collect()
-    }
-
-    /// The point of `surface` nearest `p`, in uv.
-    fn nearest(&self, surface: &Surface, p: Point3, work: &mut Work<'_>) -> Option<Point2> {
-        surface
-            .invert(p, None, None, work.budget, work.stop)
-            .ok()
-            .map(|i| i.into_foot().at)
     }
 
     /// Closes face `fi`, on a sphere, its loops `nat` (about the natural normal) winding round
@@ -680,7 +679,7 @@ impl Assembler<'_> {
             let Some(p) = self.edge_in(e).map(|x| x.curve.point(x.interval.mid())) else {
                 continue;
             };
-            let (Some(a), Some(b)) = (self.outward(f, p, work), self.outward(g, p, work)) else {
+            let (Some(a), Some(b)) = (Self::outward(f, p, work), Self::outward(g, p, work)) else {
                 continue;
             };
             if a.cross(b).length() > TANGENT {
@@ -696,8 +695,8 @@ impl Assembler<'_> {
     }
 
     /// The normal of face `f` at the point of its surface nearest `p`.
-    fn outward(&self, f: &FaceIn, p: Point3, work: &mut Work<'_>) -> Option<Vec3> {
-        let at = self.nearest(&f.surface, p, work)?;
+    fn outward(f: &FaceIn, p: Point3, work: &mut Work<'_>) -> Option<Vec3> {
+        let at = nearest(&f.surface, p, work)?;
         let n = f.surface.normal(at, [Approach::Above; 2])?.as_vec();
         Some(if f.natural { n } else { -n })
     }
