@@ -36,9 +36,9 @@ A plain tolerance is still written as the same single instance.
 - Changed test expectations: the tests from #421 that listed these things as lost now expect them in the record, and the NIST read counts went up.
 
 **Checks**
-- All at b8f8b407, which differs from the head 75a62043 in a research note only.
-- `cargo fmt --all --check`, `cargo xtask lint-static`, `cargo xtask layers` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `cargo test -p scx-pmi-model -p scx-step -p scx-epoch -j 4 --no-fail-fast` with the NIST PMI corpus files: 868 passed, 0 failed, 11 ignored (they were ignored before).
+- At the head 13a9de52: `cargo fmt --all --check`, `cargo xtask lint-static`, `cargo xtask layers` and `cargo clippy --workspace --all-targets -- -D warnings` pass. `cargo test -p scx-step --test write` with the NIST PMI corpus files: 85 passed, 0 failed.
+- At b8f8b407, which differs from the head in one added test and a research note only: `cargo test -p scx-pmi-model -p scx-step -p scx-epoch -j 4 --no-fail-fast` with the NIST files: 868 passed, 0 failed, 11 ignored (they were ignored before).
+- Asked for in review: `parts_with_the_same_datum_letters_keep_their_own_datum_systems` in `crates/scx-step/tests/write/tolerances.rs`. Two parts with datum `A` and different modifiers, and a third with the first one's modifiers, each keep their own datum system, in the file and as read back. It passed without a change to the writer.
 - Among them: a written file for each modifier and zone name, the issue's eleven named NIST values, and all tolerances of the 17 files put on a face of a block, written and read back equal. The NIST tests pass without checking anything where `SCX_CORPUS_CACHE` is not set.
 - Not run: the tests of the other crates, and the crates that are workspaces of their own.
 
