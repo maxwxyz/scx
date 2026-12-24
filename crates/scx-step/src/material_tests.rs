@@ -336,7 +336,7 @@ fn made_from(id: u64, from: u64, ranking: i64) -> String {
 /// A part made from a product in a material's category has that material: the product's name (its
 /// id where it has none) and the density a property states of it.
 #[test]
-fn a_material_that_is_a_product_is_the_part_mades_from_it() {
+fn a_part_made_from_a_material_product_has_that_material() {
     for (name, category, read_as) in [
         ("Aluminium", "raw material", "Aluminium"),
         ("Aluminium", "Isotropic_Material", "Aluminium"),

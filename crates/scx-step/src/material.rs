@@ -134,7 +134,7 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
 }
 
 /// The products of the file that are materials and no parts, each its `PRODUCT_DEFINITION`, in id
-/// order. [`crate::read`] has each among its parts, as a file with nothing in it does.
+/// order. An import has each among its parts all the same, without a body.
 ///
 /// A material is in a category that says so (`raw material`, or one of the composite materials
 /// practice such as `isotropic_material`), or a part is made from it, it states a material
