@@ -869,13 +869,16 @@ pub struct PartPmi {
 /// Which entity of the file a record was read from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
-    /// The datum's `DATUM_FEATURE`, the dimension, the tolerance (the top frame of a composite
-    /// one) or the datum target.
+    /// The datum's `DATUM_FEATURE`, the dimension, the tolerance or the datum target.
     pub entity: u64,
     /// The part's `PRODUCT_DEFINITION_SHAPE` ([`PartPmi::shape`]).
     pub shape: u64,
     /// The record in that part's PMI.
     pub record: Record,
+    /// Of a composite tolerance, which of its [`frames`](Tolerance::frames) the entity is: each
+    /// frame is an entity of its own and has a source of its own. 0, the frame on top, for
+    /// every other record.
+    pub frame: usize,
 }
 
 /// What [`read`] finds.
@@ -884,6 +887,7 @@ pub struct Read {
     /// Each part with PMI, in the order of its shape's id.
     pub parts: Vec<PartPmi>,
     /// Where each record of `parts` is in the file, in the file's order.
+    /// The frames below a tolerance's follow it.
     pub sources: Vec<Source>,
     /// What was not read.
     pub skipped: Vec<Skipped>,
@@ -910,6 +914,7 @@ pub fn read(ex: &Exchange) -> Read {
                         entity: id,
                         shape,
                         record: Record::Datum(of.len()),
+                        frame: 0,
                     });
                     of.push(d);
                 }
@@ -928,6 +933,7 @@ pub fn read(ex: &Exchange) -> Read {
                         entity: id,
                         shape,
                         record: Record::Dimension(of.len()),
+                        frame: 0,
                     });
                     of.push(d);
                 }
@@ -941,6 +947,7 @@ pub fn read(ex: &Exchange) -> Read {
                         entity: id,
                         shape,
                         record: Record::Target(of.len()),
+                        frame: 0,
                     });
                     of.push(t);
                 }
@@ -956,11 +963,15 @@ pub fn read(ex: &Exchange) -> Read {
                     done.frames.insert(id);
                     r.lower_frames(id, &mut t, 0, &mut done, &mut skipped);
                     let of = &mut parts.entry(shape).or_default().tolerances;
-                    sources.push(Source {
-                        entity: id,
-                        shape,
-                        record: Record::Tolerance(of.len()),
-                    });
+                    let record = Record::Tolerance(of.len());
+                    sources.extend(done.frames_of(id).into_iter().enumerate().map(
+                        |(frame, entity)| Source {
+                            entity,
+                            shape,
+                            record,
+                            frame,
+                        },
+                    ));
                     of.push(t);
                 }
                 Err(why) => {
@@ -1890,7 +1901,10 @@ impl<'a> Reader<'a> {
                 self.frame(lower, depth + 1, done, skipped)
             };
             match read {
-                Ok(frame) => t.lower.push(frame),
+                Ok(frame) => {
+                    t.lower.push(frame);
+                    done.below.entry(id).or_default().push(lower);
+                }
                 Err(why) => {
                     skipped.push(Skipped {
                         entity: rel,
@@ -1953,6 +1967,22 @@ struct Done {
     frames: BTreeSet<u64>,
     /// The relationships read or skipped.
     relationships: BTreeSet<u64>,
+    /// The frames read below each frame, in the order of its [`Tolerance::lower`].
+    below: BTreeMap<u64, Vec<u64>>,
+}
+
+impl Done {
+    /// The entities of the frame `top` and every frame read below it, in the order of
+    /// [`Tolerance::frames`].
+    fn frames_of(&self, top: u64) -> Vec<u64> {
+        let mut out = vec![top];
+        let mut k = 0;
+        while let Some(at) = out.get(k) {
+            out.extend(self.below.get(at).into_iter().flatten());
+            k += 1;
+        }
+        out
+    }
 }
 
 /// The most frames below one another that are read: a chain longer than any drawing's.
