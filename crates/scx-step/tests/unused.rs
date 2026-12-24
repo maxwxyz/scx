@@ -362,6 +362,40 @@ fn a_ring_of_records_is_reported() {
     );
 }
 
+/// A ring that something outside it holds belongs to that, wherever it stands in the file and
+/// whichever of the ring's records it refers to; a holder further out holds both.
+#[test]
+fn a_ring_of_records_belongs_to_what_holds_it() {
+    let ring = "#30=GEOMETRIC_CURVE_SET('',(#31));
+#31=GEOMETRIC_CURVE_SET('',(#32));
+#32=GEOMETRIC_CURVE_SET('',(#30));";
+    for member in 30..=32 {
+        for holder in [29, 33] {
+            let one = format!("{ring}\n#{holder}=GEOMETRIC_CURVE_SET('',(#{member}));");
+            assert_eq!(
+                groups(&report(&part("#18", &one))),
+                [("curves", 1, holder)],
+                "#{holder} holds #{member}"
+            );
+            let two = format!("{one}\n#34=DRAUGHTING_CALLOUT('',(#{holder}));");
+            assert_eq!(
+                groups(&report(&part("#18", &two))),
+                [("drawn annotations", 1, 34)],
+                "#{holder} holds #{member}"
+            );
+        }
+    }
+    // Two holders of one ring count each, and a leaf they share with it hides neither.
+    let shared = format!(
+        "{ring}
+#33=GEOMETRIC_CURVE_SET('',(#31,#36));
+#34=GEOMETRIC_CURVE_SET('',(#32,#36));
+#35=GEOMETRIC_CURVE_SET('',(#36));
+#36=GEOMETRIC_CURVE_SET('',());"
+    );
+    assert_eq!(groups(&report(&part("#18", &shared))), [("curves", 3, 33)]);
+}
+
 /// What a constructive geometry representation lists is construction geometry, sets of
 /// curves included, but not its placements; what of it a set holds counts with the set.
 #[test]

@@ -257,36 +257,54 @@ impl<'a> Kinds<'a> {
     ///
     /// An unknown kind holds nothing by itself: what it refers to may be what it only points
     /// at. Nor does an attribute (`ID_ATTRIBUTE`), which names the record it refers to. Of
-    /// records that refer to one another in a ring, the first stays outside. A body belongs to
-    /// nothing: it is reported wherever it stands.
-    fn held(&self, unused: &[(u64, Group<'_>)]) -> BTreeSet<u64> {
+    /// records that refer to one another in a ring, the first stays outside, unless something
+    /// outside the ring holds it. A body belongs to nothing: it is reported wherever it stands.
+    fn held(&self, unused: &[(u64, Group<'a>)]) -> BTreeSet<u64> {
+        let names = |e: &Instance| e.name().ends_with("_ATTRIBUTE");
+        let holders: Vec<(u64, Group<'a>)> = unused
+            .iter()
+            .filter(|(id, group)| {
+                !matches!(group, Group::Kind(_) | Group::Bodies)
+                    && !self.ex.get(*id).is_none_or(names)
+            })
+            .copied()
+            .collect();
+        // In file order, a holder stays outside what the ones before it hold: the first of a
+        // ring, and whatever a later one holds. Those again from the last to the first: each is
+        // held if a later one reaches it, and none reaches a later one.
+        let (_, mut order) = self.walk(&holders);
+        order.reverse();
+        // What only one held here kept from being counted starts a walk of its own.
+        order.extend(holders);
+        self.walk(&order).0
+    }
+
+    /// From each of `holders` in turn, down what it holds: the records held, and the holders
+    /// that no earlier one holds.
+    fn walk(&self, holders: &[(u64, Group<'a>)]) -> (BTreeSet<u64>, Vec<(u64, Group<'a>)>) {
         let (mut held, mut walked) = (BTreeSet::new(), BTreeSet::new());
+        let mut outside = Vec::new();
         let mut open = Vec::new();
-        for (start, group) in unused {
-            let names = |e: &Instance| e.name().ends_with("_ATTRIBUTE");
-            if matches!(group, Group::Kind(_) | Group::Bodies)
-                || self.ex.get(*start).is_none_or(names)
-                || !walked.insert(*start)
-            {
+        for (start, group) in holders {
+            if !walked.insert(*start) {
                 continue;
             }
+            outside.push((*start, *group));
             open.push(*start);
             while let Some(id) = open.pop() {
                 let records = self.ex.get(id).map_or(&[][..], Instance::records);
                 for r in records.iter().flat_map(|r| &r.params).flat_map(refs) {
                     // A curve of a set may also be listed by itself, in the same group.
                     let listed = self.placed.get(&r) == Some(group);
-                    if r != *start
-                        && (listed || self.ex.get(r).is_some_and(|e| self.holds(e)))
-                        && held.insert(r)
-                        && walked.insert(r)
+                    if (listed || self.ex.get(r).is_some_and(|e| self.holds(e))) && walked.insert(r)
                     {
+                        held.insert(r);
                         open.push(r);
                     }
                 }
             }
         }
-        held
+        (held, outside)
     }
 }
 
