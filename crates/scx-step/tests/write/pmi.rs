@@ -19,7 +19,7 @@ use scx_step::write::PmiCause;
 use scx_surface::Surface;
 
 /// The face of `b` on the plane `axis = v`.
-fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
+pub(super) fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
     b.faces()
         .find(|f| match f.surface() {
             Surface::Plane(p) => {

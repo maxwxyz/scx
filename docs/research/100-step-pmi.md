@@ -501,7 +501,7 @@ and weld sign, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`
 - **"Unless otherwise specified"** (RP 4.1 §6.3). `Pmi::unspecified: Vec<Tolerance<I>>`: the
   writer collects the faces that no tolerance of `Pmi::tolerances` names into a
   `COMPOSITE_GROUP_SHAPE_ASPECT`, an aspect for each; items given are written as they are.
-  `check_unspecified` holds them against the imported bodies and reports a face that is missing
+  `check_unspecified` holds them against the part's imported bodies and reports a face that is missing
   or named twice. The practice leaves out a face with a tolerance *of the same type*; the issue,
   one with any, which is what is built: a box with a flatness on one face has a profile for the
   other 5. The practice gives the group no mark, so the writer names it `unless otherwise
@@ -513,7 +513,9 @@ The two NIST tolerances of a whole part read: ftc_07 (a profile of 0.06 in) and 
 In all 714 of 731 records read. No NIST file has a table of general tolerances, so files made in
 the tests check that part.
 
-Tests: `crates/scx-step/tests/write/general.rs`; the NIST census counts the tolerances of a whole
+Tests: `crates/scx-step/tests/write/general.rs`; for slices 12 to 14 together,
+`crates/scx-step/tests/write/assembly.rs` (two parts of one shape, one placed twice and turned,
+each with its own notes, symbol and general tolerances); the NIST census counts the tolerances of a whole
 part beside the others.
 
 ## PF6652 as built (12-22): a hole centre's axis
