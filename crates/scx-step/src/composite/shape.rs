@@ -9,11 +9,11 @@ use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::part42::geom::{Curve, P3, Placement, Surface};
 use scx_p21::part42::read::Reader;
 use scx_p21::product::body_kind;
-use scx_p21::units::{UnitKind, length_mm, unit_factor};
 use scx_p21::{DataSection, P21Error};
 
-use super::graph::{items, plain, representation, text};
+use super::graph::{aspect as aspect_of, items, plain, representation, text};
 use super::orientation::item_name;
+use super::unit::{angle, length, sized};
 use super::{Unread, UnreadKind};
 use crate::skeleton::{self, wrong};
 use crate::units;
@@ -142,6 +142,11 @@ impl<'a> Geometry<'a> {
         self.readers
             .entry(context)
             .or_insert_with(|| {
+                // A part's geometry takes a unit of no stated size for its base; a layer's is
+                // not read in one.
+                if context.is_some_and(|c| !sized(ex, c)) {
+                    return None;
+                }
                 let units = units::resolve(ex, context, assume).ok()?.units;
                 Some(Reader::new(ex, units))
             })
@@ -192,6 +197,7 @@ impl<'a> Geometry<'a> {
                 let e = self.get(s)?;
                 let p = e
                     .record("COMPOSITE_CURVE_SEGMENT")
+                    .or_else(|| e.record("REPARAMETRISED_COMPOSITE_CURVE_SEGMENT"))
                     .ok_or_else(|| wrong(e, s, "COMPOSITE_CURVE_SEGMENT"))?;
                 let curve = skeleton::reference(s, p, 2)?;
                 segments.push(Segment {
@@ -286,7 +292,7 @@ impl<'a> Geometry<'a> {
 
     /// The shape representation `rep` gives, of the aspect `aspect`, with the items of `more`
     /// (representations of the same shape). Every item is counted against `links`; past it the
-    /// shape ends there, and `None` says so.
+    /// shape ends there, and `unread` says so of its representation.
     pub fn shape(
         &mut self,
         aspect: Option<u64>,
@@ -297,7 +303,7 @@ impl<'a> Geometry<'a> {
     ) -> Option<Shape> {
         let e = self.ex.get(rep)?;
         let p = representation(e)?;
-        let of = aspect.and_then(|a| self.ex.get(a)?.record("SHAPE_ASPECT"));
+        let of = aspect.and_then(|a| aspect_of(self.ex, self.ex.get(a)?));
         let name = of.map_or_else(|| text(p, 0), |a| text(a, 0));
         let (kind, manufacturing) = if of.is_some() {
             shape_kind(name)
@@ -327,6 +333,7 @@ impl<'a> Geometry<'a> {
                 .and_then(Param::as_ref_id);
             for item in items(e) {
                 if !links.one() {
+                    unread.say(rep, UnreadKind::TooMany);
                     return Some(shape);
                 }
                 let set = self.ex.get(item).and_then(|e| {
@@ -341,6 +348,7 @@ impl<'a> Geometry<'a> {
                 };
                 for element in set.iter().filter_map(Param::as_ref_id) {
                     if !links.one() {
+                        unread.say(rep, UnreadKind::TooMany);
                         return Some(shape);
                     }
                     self.item(rep, context, element, &mut shape, unread);
@@ -384,8 +392,12 @@ impl<'a> Geometry<'a> {
                     .map_err(bad)?,
             );
         } else if e.has("MEASURE_REPRESENTATION_ITEM") {
-            to.length = to.length.or_else(|| length(self.ex, e));
-            to.angle = to.angle.or_else(|| angle(self.ex, e));
+            let (length, angle) = (length(self.ex, e), angle(self.ex, e));
+            if matches!(length, Some(Err(_))) || matches!(angle, Some(Err(_))) {
+                return Err(UnreadKind::Unit);
+            }
+            to.length = to.length.or_else(|| length?.ok());
+            to.angle = to.angle.or_else(|| angle?.ok());
         } else if is_surface(e) {
             to.surfaces
                 .push((id, self.surface(context, id).map_err(bad)?));
@@ -410,16 +422,16 @@ impl Links {
     }
 }
 
-/// What was not read, each entity said once.
+/// What was not read, each entity said once for each kind.
 #[derive(Default)]
 pub(super) struct Unsaid {
     pub unread: Vec<Unread>,
-    said: BTreeSet<u64>,
+    said: BTreeSet<(u64, &'static str)>,
 }
 
 impl Unsaid {
     pub fn say(&mut self, entity: u64, what: UnreadKind) {
-        if self.said.insert(entity) {
+        if self.said.insert((entity, what.name())) {
             self.unread.push(Unread { entity, what });
         }
     }
@@ -474,47 +486,6 @@ fn shape_kind(name: &str) -> (ShapeKind, bool) {
         _ => ShapeKind::Other,
     };
     (kind, manufacturing)
-}
-
-/// The name, measure type, value and unit of a `MEASURE_REPRESENTATION_ITEM`.
-pub(super) fn measure(e: &Instance) -> Option<(&str, &str, f64, Option<u64>)> {
-    // A complex item keeps its value and unit in MEASURE_WITH_UNIT; a CURVE_11 with an offset
-    // is one.
-    let own = e.record("MEASURE_REPRESENTATION_ITEM")?;
-    let (value, unit) = if e.is_complex() {
-        let m = e.record("MEASURE_WITH_UNIT")?;
-        (m.first(), m.get(1))
-    } else {
-        (own.get(1), own.get(2))
-    };
-    let Param::Typed { name, value } = value? else {
-        return None;
-    };
-    Some((
-        item_name(e),
-        name,
-        value.as_f64()?,
-        unit.and_then(Param::as_ref_id),
-    ))
-}
-
-/// The length (mm) a measure item states, in a unit whose size is stated.
-pub(super) fn length(ex: &Exchange, e: &Instance) -> Option<f64> {
-    let (_, kind, value, unit) = measure(e)?;
-    let mm = value * length_mm(ex, unit?).filter(|_| kind.ends_with("LENGTH_MEASURE"))?;
-    mm.is_finite().then_some(mm)
-}
-
-/// The plane angle (radians) a measure item states.
-pub(super) fn angle(ex: &Exchange, e: &Instance) -> Option<f64> {
-    let (_, kind, value, unit) = measure(e)?;
-    if !kind.ends_with("PLANE_ANGLE_MEASURE") {
-        return None;
-    }
-    let (UnitKind::Angle, factor) = unit_factor(ex, unit?)? else {
-        return None;
-    };
-    Some(value * factor).filter(|a| a.is_finite())
 }
 
 /// The placement or curve a complex instance is, as a simple instance: its own attributes after

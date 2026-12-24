@@ -5,19 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::Exchange;
 
-use super::graph::{Graph, Role, any_table, definition, items, plain, representation, role, text};
-use super::orientation::{self, Orientation, item_name, one_of};
-use super::shape::{Geometry, Links, Unsaid, angle, length, measure};
+use super::graph::{
+    Categories, Graph, Role, Usage, any_table, definition, items, plain, product_of,
+    representation, role, text,
+};
+use super::orientation::{self, Guides, Orientation, item_name};
+use super::shape::{Geometry, Links, Unsaid};
+use super::unit::{NoValue, Stated, angle, length, one_of, ratio};
 use super::{
     BaseSurface, Composites, Fault, LaminateTable, MAX_LINKS, Material, Ply, PlyKind, Sequence,
     Shape, ShapeKind, TableFault, TableKind, UnreadKind,
 };
 use crate::ReadOptions;
 use crate::material::{self, Target};
-
-/// How deep a laminate's thickness is followed through the laminates in it: as deep as an
-/// assembly.
-const MAX_NESTED: usize = scx_p21::product::MAX_ASSEMBLY_DEPTH;
 
 /// The composite data `ex` has: every table that can be followed with its plies, what cannot
 /// be followed, and what is not read ([`Composites`]). `opts` gives the units of a context that
@@ -35,7 +35,11 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Composites {
         ex,
         graph: &graph,
         geometry: Geometry::new(ex, opts),
+        zoned: zoned(ex, &graph),
         links: Links(MAX_LINKS),
+        steps: Links(MAX_LINKS),
+        items: Links(MAX_LINKS),
+        guides: Guides::new(),
         out: Composites::default(),
         unread: Unsaid::default(),
         plies: BTreeMap::new(),
@@ -94,6 +98,25 @@ fn stated_materials(ex: &Exchange) -> BTreeMap<u64, (Option<String>, Option<f64>
         .collect()
 }
 
+/// Every occurrence whose description is that of a thickness table, by the definition it leads
+/// on from and that description: a zone is not charged for the others' occurrences.
+fn zoned<'a>(ex: &'a Exchange, graph: &Graph<'a>) -> BTreeMap<(u64, &'a str), Vec<Usage<'a>>> {
+    let zones: BTreeSet<&str> = graph
+        .tables
+        .iter()
+        .filter(|t| t.1 == Role::Table(TableKind::Thickness))
+        .filter_map(|t| Some(text(definition(ex.get(t.0)?), 1)))
+        .filter(|z| !z.is_empty())
+        .collect();
+    let mut out: BTreeMap<(u64, &str), Vec<Usage<'_>>> = BTreeMap::new();
+    for (&from, used) in &graph.below {
+        for u in used.iter().filter(|u| zones.contains(u.description)) {
+            out.entry((from, u.description)).or_default().push(*u);
+        }
+    }
+    out
+}
+
 /// One layer as the chain gives it: its sequence, and the definitions in it.
 struct Layer {
     sequence: Option<u64>,
@@ -104,7 +127,13 @@ struct Reading<'a> {
     ex: &'a Exchange,
     graph: &'a Graph<'a>,
     geometry: Geometry<'a>,
+    /// The occurrences that carry the description of a zone, by where they lead on from.
+    zoned: BTreeMap<(u64, &'a str), Vec<Usage<'a>>>,
+    /// What the tables' chains, what plies share and what their shapes list may still take.
     links: Links,
+    steps: Links,
+    items: Links,
+    guides: Guides,
     out: Composites,
     unread: Unsaid,
     /// The index of each definition, basis and material read.
@@ -205,18 +234,20 @@ impl Reading<'_> {
     fn zone(&mut self, id: u64, chained: &mut BTreeSet<u64>) -> Result<Vec<Layer>, Fault> {
         let zone = self.ex.get(id).map_or("", |e| text(definition(e), 1));
         let graph = self.graph;
-        let marked = !zone.is_empty() && graph.used_by(id).iter().any(|u| u.description == zone);
+        let marked = self.zoned.contains_key(&(id, zone));
         let mut layers = Vec::new();
         let mut seen = BTreeSet::new();
         let mut at = id;
         loop {
             let mut next = None;
-            for u in graph.used_by(at) {
+            let used = if marked {
+                self.zoned.get(&(at, zone)).map_or(&[][..], Vec::as_slice)
+            } else {
+                graph.used_by(at)
+            };
+            for u in used {
                 if !self.links.one() {
                     return Err(Fault::TooMany);
-                }
-                if marked && u.description != zone {
-                    continue;
                 }
                 if next.is_some_and(|(_, n)| n != u.child) {
                     return Err(Fault::Branches { at });
@@ -313,21 +344,22 @@ impl Reading<'_> {
         let mut out = Vec::new();
         for (aspect, rep) in graph.shapes_of(d) {
             // A whole shape is often a frame, its bodies in a representation related to it.
-            let more: Vec<u64> = if aspect.is_none() {
-                graph
-                    .related
-                    .get(&rep)
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|r| !self.attached.contains(r) && self.links.one())
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let mut more = Vec::new();
+            for &r in graph.related.get(&rep).into_iter().flatten() {
+                if aspect.is_some() {
+                    break;
+                }
+                if !self.items.one() {
+                    self.unread.say(rep, UnreadKind::TooMany);
+                    break;
+                }
+                if !self.attached.contains(&r) {
+                    more.push(r);
+                }
+            }
             out.extend(
                 self.geometry
-                    .shape(aspect, rep, &more, &mut self.links, &mut self.unread),
+                    .shape(aspect, rep, &more, &mut self.items, &mut self.unread),
             );
         }
         out
@@ -339,7 +371,14 @@ impl Reading<'_> {
             return r;
         }
         let mut unread = Vec::new();
-        let read = orientation::rosette(self.ex, self.graph, &mut self.geometry, id, &mut unread);
+        let read = orientation::rosette(
+            self.ex,
+            self.graph,
+            &mut self.geometry,
+            &mut self.guides,
+            id,
+            &mut unread,
+        );
         for u in unread {
             self.unread.say(u.entity, u.what);
         }
@@ -352,20 +391,29 @@ impl Reading<'_> {
     }
 
     /// The measure items of the plain representations of `#d` that `value` reads, each with the
-    /// names it goes by. A shape's or an angle's are not among them.
+    /// names it goes by. A shape's or an angle's are not among them. One with no value is said.
     fn measures(
-        &self,
+        &mut self,
         d: u64,
-        value: impl Fn(&Exchange, &scx_p21::Instance) -> Option<f64>,
-    ) -> Vec<(String, f64)> {
+        value: impl Fn(&Exchange, &scx_p21::Instance) -> Stated<f64>,
+    ) -> Vec<(String, Result<f64, NoValue>)> {
+        let (ex, graph) = (self.ex, self.graph);
         let mut found = Vec::new();
-        for p in self.graph.properties_of(d) {
-            let Some(rep) = self.ex.get(p.representation) else {
+        for p in graph.properties_of(d) {
+            let Some(rep) = ex.get(p.representation) else {
                 continue;
             };
             let named = representation(rep).map_or("", |r| text(r, 0));
-            for item in items(rep).filter_map(|i| self.ex.get(i)) {
-                if let Some(v) = value(self.ex, item) {
+            for id in items(rep) {
+                if !self.steps.one() {
+                    self.unread.say(d, UnreadKind::TooMany);
+                    return Vec::new();
+                }
+                let Some(item) = ex.get(id) else { continue };
+                if let Some(v) = value(ex, item) {
+                    if v.is_err() {
+                        self.unread.say(id, UnreadKind::Unit);
+                    }
                     let names = format!("{} {named} {}", item_name(item), p.name);
                     found.push((names.to_ascii_lowercase(), v));
                 }
@@ -377,12 +425,14 @@ impl Reading<'_> {
     /// The thickness definition `#d` states (mm).
     fn thickness(&mut self, d: u64) -> Option<f64> {
         let mut found = self.measures(d, length);
-        found.retain(|(_, v)| *v >= 0.0);
-        let thickness = one_of(&found, "thickness");
-        if thickness.is_none() && !found.is_empty() {
+        for (_, v) in &mut found {
+            *v = v.and_then(|v| if v >= 0.0 { Ok(v) } else { Err(NoValue) });
+        }
+        let thickness = one_of(&found, "thickness")?;
+        if thickness.is_err() {
             self.unread.say(d, UnreadKind::Thickness);
         }
-        thickness
+        thickness.ok()
     }
 
     /// The index of the ply, core or laminate `#d`, read once.
@@ -392,9 +442,9 @@ impl Reading<'_> {
         }
         let graph = self.graph;
         let (product, name) = self.product(d);
-        let categories = self.categories(product);
+        let categories = product.and_then(|p| graph.categories.get(&p));
         let role = self.role(d);
-        let is = |n: &str| categories.iter().any(|c| c == n);
+        let is = |n: &str| categories.is_some_and(|c| c.is(n));
         let mut table = matches!(role, Some(Role::Table(_))).then_some(d);
         let mut material = None;
         for source in graph.sources(d) {
@@ -441,8 +491,11 @@ impl Reading<'_> {
         };
         let height = bevelled().filter(|_| kind == PlyKind::Core);
         let thickness = self.thickness(d).or(height);
-        let percentage =
-            one_of(&self.measures(d, ratio), "percentage").filter(|_| kind == PlyKind::Percentage);
+        let percentage = if kind == PlyKind::Percentage {
+            one_of(&self.measures(d, ratio), "percentage").and_then(Result::ok)
+        } else {
+            None
+        };
         let orientations = self.orientations(d);
         self.out.plies.push(Ply {
             definition: d,
@@ -476,10 +529,21 @@ impl Reading<'_> {
             else {
                 continue;
             };
-            let Some((name, angle)) = items(rep)
-                .filter_map(|i| self.ex.get(i))
-                .find_map(|e| Some((item_name(e), angle(self.ex, e)?)))
-            else {
+            let mut read = None;
+            for i in items(rep) {
+                if !self.steps.one() {
+                    self.unread.say(d, UnreadKind::TooMany);
+                    break;
+                }
+                let Some(e) = self.ex.get(i) else { continue };
+                match angle(self.ex, e) {
+                    Some(Ok(a)) => read = Some((item_name(e), a)),
+                    Some(Err(_)) => self.unread.say(i, UnreadKind::Unit),
+                    None => continue,
+                }
+                break;
+            }
+            let Some((name, angle)) = read else {
                 continue;
             };
             let name = if name.is_empty() {
@@ -500,7 +564,8 @@ impl Reading<'_> {
             let bases = graph.bases.get(&id).map_or(&[][..], Vec::as_slice);
             let mut any = false;
             for &basis in bases {
-                if !self.links.one() {
+                if !self.steps.one() {
+                    self.unread.say(d, UnreadKind::TooMany);
                     break;
                 }
                 if let Some(r) = self.rosette(basis) {
@@ -519,7 +584,7 @@ impl Reading<'_> {
     fn product(&self, d: u64) -> (Option<u64>, String) {
         let product = || {
             let formation = definition(self.ex.get(d)?).get(2)?.as_ref_id()?;
-            self.ex.get(formation)?.params().get(2)?.as_ref_id()
+            product_of(self.ex.get(formation)?)
         };
         let product = product();
         let p = product
@@ -533,15 +598,6 @@ impl Reading<'_> {
         (product, name.to_owned())
     }
 
-    fn categories(&self, product: Option<u64>) -> Vec<String> {
-        product
-            .and_then(|p| self.graph.categories.get(&p))
-            .into_iter()
-            .flatten()
-            .map(|c| plain(c))
-            .collect()
-    }
-
     /// The index of the material `#d`, read once.
     fn material(&mut self, d: u64) -> usize {
         if let Some(&m) = self.materials.get(&d) {
@@ -552,12 +608,9 @@ impl Reading<'_> {
         let id = product
             .and_then(|p| self.ex.get(p)?.record("PRODUCT"))
             .map_or("", |p| text(p, 0));
-        // The category that says which stock material it is, not that it is a part.
         let category = product
             .and_then(|p| self.graph.categories.get(&p))
-            .into_iter()
-            .flatten()
-            .find(|c| !matches!(plain(c).as_str(), "part" | "ply" | ""));
+            .and_then(|c: &Categories<'_>| c.material);
         // A ply that states its material as a property is not itself the material.
         let own = self.graph.sources(d).is_empty() && !self.graph.made_into.contains_key(&d);
         self.out.materials.push(Material {
@@ -567,7 +620,7 @@ impl Reading<'_> {
                 Some(s) if own || name.is_empty() => s,
                 _ => name,
             },
-            category: category.copied().unwrap_or("").to_owned(),
+            category: category.unwrap_or("").to_owned(),
             density,
         });
         let at = self.out.materials.len() - 1;
@@ -595,7 +648,8 @@ impl Reading<'_> {
                     next.pop();
                     continue;
                 };
-                if !self.links.one() {
+                if !self.steps.one() {
+                    self.unread.say(whole, UnreadKind::TooMany);
                     break;
                 }
                 if chained.contains(&u.entity) || !matches!(self.role(u.child), Some(Role::Plain)) {
@@ -616,74 +670,65 @@ impl Reading<'_> {
 
     /// The thickness of each table from those of its entries, and the result.
     fn finish(mut self) -> Composites {
-        let mut known = vec![Known::No; self.out.tables.len()];
-        for t in 0..self.out.tables.len() {
-            thickness(&self.out, t, 0, &mut known);
-        }
-        for (t, k) in self.out.tables.iter_mut().zip(known) {
-            t.thickness = match k {
-                Known::As(thickness) => thickness,
-                Known::No => None,
-            };
-        }
+        thicknesses(&mut self.out);
         self.out.unread = self.unread.unread;
         self.out.unread.sort_by_key(|u| u.entity);
         self.out
     }
 }
 
-/// The number a ratio measure states.
-fn ratio(_: &Exchange, e: &scx_p21::Instance) -> Option<f64> {
-    let (_, kind, value, _) = measure(e)?;
-    kind.ends_with("RATIO_MEASURE").then_some(value)
-}
-
-/// Whether a table's thickness is worked out, and to what.
-#[derive(Clone, Copy)]
-enum Known {
-    No,
-    As(Option<f64>),
-}
-
-/// The thickness of table `t` of `c`, kept in `known` once worked out. A table met again on its
-/// own way down has none.
-fn thickness(c: &Composites, t: usize, depth: usize, known: &mut [Known]) -> Option<f64> {
-    if let Some(Known::As(k)) = known.get(t) {
-        return *k;
-    }
-    let table = c.tables.get(t)?;
-    if let Some(k) = known.get_mut(t) {
-        *k = Known::As(None);
-    }
-    let layer = |s: &Sequence, known: &mut [Known]| {
-        let mut thickest = None;
-        for &p in &s.entries {
-            let p = c.plies.get(p)?;
-            let own = if let Some(of) = p.table.filter(|_| p.thickness.is_none()) {
-                let of = c.tables.binary_search_by_key(&of, |t| t.entity).ok()?;
-                if depth >= MAX_NESTED {
-                    return None;
-                }
-                thickness(c, of, depth + 1, known)?
-            } else {
-                p.thickness?
-            };
-            thickest = Some(thickest.map_or(own, |t: f64| t.max(own)));
+/// Gives each table of `c` its thickness, those a table's laminates are made from before it. A
+/// table that is a layer of itself, and one that has such a table, have none.
+fn thicknesses(c: &mut Composites) {
+    let table_of = |c: &Composites, p: usize| {
+        let of = c.plies.get(p).filter(|p| p.thickness.is_none())?.table?;
+        c.tables.binary_search_by_key(&of, |t| t.entity).ok()
+    };
+    // How many of its laminates' thicknesses each table waits for, and which wait for it.
+    let mut open = vec![0_usize; c.tables.len()];
+    let mut above: Vec<Vec<usize>> = vec![Vec::new(); c.tables.len()];
+    for (t, table) in c.tables.iter().enumerate() {
+        for &p in table.sequences.iter().flat_map(|s| &s.entries) {
+            if let Some(below) = table_of(c, p)
+                && let (Some(n), Some(a)) = (open.get_mut(t), above.get_mut(below))
+            {
+                *n += 1;
+                a.push(t);
+            }
         }
-        thickest
-    };
-    let sum = if table.kind == TableKind::Percentage {
-        table.thickness
-    } else if table.sequences.is_empty() {
-        None
-    } else {
-        table
-            .sequences
-            .iter()
-            .try_fold(0.0, |sum, s| Some(sum + layer(s, known)?))
-    };
-    if let Some(k) = known.get_mut(t) {
-        *k = Known::As(sum);
     }
-    sum
+    let mut ready: Vec<usize> = (0..open.len())
+        .filter(|&t| open.get(t) == Some(&0))
+        .collect();
+    while let Some(t) = ready.pop() {
+        if let Some(table) = c.tables.get(t)
+            && table.kind != TableKind::Percentage
+        {
+            let layer = |s: &Sequence| {
+                let mut thickest: Option<f64> = None;
+                for &p in &s.entries {
+                    let own = match table_of(c, p) {
+                        Some(of) => c.tables.get(of)?.thickness?,
+                        None => c.plies.get(p)?.thickness?,
+                    };
+                    thickest = Some(thickest.map_or(own, |t| t.max(own)));
+                }
+                thickest
+            };
+            let mut layers = table.sequences.iter();
+            let sum = layers.try_fold(0.0, |sum, s| Some(sum + layer(s)?));
+            let sum = sum.filter(|_| !table.sequences.is_empty());
+            if let Some(table) = c.tables.get_mut(t) {
+                table.thickness = sum;
+            }
+        }
+        for &a in above.get(t).into_iter().flatten() {
+            if let Some(n) = open.get_mut(a) {
+                *n -= 1;
+                if *n == 0 {
+                    ready.push(a);
+                }
+            }
+        }
+    }
 }

@@ -43,6 +43,13 @@ const DEFINITIONS: [&str; 2] = [
     "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
 ];
 
+/// The relationships of a ply's angle to its basis: `PLY_ORIENTATION_ANGLE` and its subtypes.
+const ORIENTED: [&str; 3] = [
+    "PLY_ORIENTATION_ANGLE",
+    "LAID_ORIENTATION_ANGLE",
+    "DRAPED_ORIENTATION_ANGLE",
+];
+
 /// The records that give a property its representation.
 const REPRESENTED: [&str; 4] = [
     "PROPERTY_DEFINITION_REPRESENTATION",
@@ -62,6 +69,53 @@ pub(super) enum Role {
     Plain,
     /// A `PERCENTAGE_PLY_DEFINITION`.
     PercentagePly,
+}
+
+/// The categories of the practice, as [`plain`] writes them: of a stock material (its section
+/// 3.1.3.1), and of a layer (3.1.2).
+const STOCK: [&str; 7] = [
+    "isotropic material",
+    "anisotropic material",
+    "filament assembly",
+    "discontinuous fiber assembly",
+    "braided assembly",
+    "woven assembly",
+    "stock core",
+];
+const LAYER: [&str; 4] = [
+    "processed core",
+    "filament laminate",
+    "ply laminate",
+    "composite assembly",
+];
+
+/// What the categories of a product say. A file can put one product in any number of them.
+#[derive(Debug, Default)]
+pub(super) struct Categories<'a> {
+    /// Those of a layer.
+    layer: BTreeSet<&'static str>,
+    /// It is in one of a stock material.
+    pub stock: bool,
+    /// As the file writes it, the first of a stock material, else the first that is not `part`
+    /// or `ply`.
+    pub material: Option<&'a str>,
+}
+
+impl<'a> Categories<'a> {
+    fn add(&mut self, name: &'a str) {
+        let plain = plain(name);
+        self.layer.extend(LAYER.iter().find(|n| **n == plain));
+        let stock = STOCK.contains(&plain.as_str());
+        let other = !matches!(plain.as_str(), "part" | "ply" | "");
+        if (stock && !self.stock) || (other && self.material.is_none()) {
+            self.material = Some(name);
+        }
+        self.stock |= stock;
+    }
+
+    pub fn is(&self, layer: &str) -> bool {
+        self.layer.contains(layer)
+    }
 }
 
 /// A `NEXT_ASSEMBLY_USAGE_OCCURRENCE`.
@@ -89,7 +143,7 @@ pub(super) struct Graph<'a> {
     pub made_from: BTreeMap<u64, Vec<(i64, u64)>>,
     /// The definitions made from each.
     pub made_into: BTreeMap<u64, Vec<u64>>,
-    /// The definitions of each formation.
+    /// The plain definitions of each formation.
     pub of_formation: BTreeMap<u64, Vec<u64>>,
     /// The properties of anything, shapes included.
     pub properties: BTreeMap<u64, Vec<Property<'a>>>,
@@ -98,7 +152,7 @@ pub(super) struct Graph<'a> {
     /// The `SHAPE_ASPECT`s of each shape.
     pub aspects: BTreeMap<u64, Vec<u64>>,
     /// The categories of each product.
-    pub categories: BTreeMap<u64, Vec<&'a str>>,
+    pub categories: BTreeMap<u64, Categories<'a>>,
     /// The bases (`REINFORCEMENT_ORIENTATION_BASIS`) of each ply angle representation.
     pub bases: BTreeMap<u64, Vec<u64>>,
     /// The representations that list each `CURVE_11`.
@@ -123,6 +177,32 @@ fn reference(p: &[Param], index: usize) -> Option<u64> {
 
 pub(super) fn text(p: &[Param], index: usize) -> &str {
     p.get(index).and_then(Param::as_str).unwrap_or("").trim()
+}
+
+/// The name, description and shape of a `SHAPE_ASPECT`. The schema has over a hundred subtypes,
+/// which a simple instance writes under its own name: one is told by its attributes, a name, a
+/// description, a shape and whether it is on the product.
+pub(super) fn aspect<'a>(ex: &Exchange, e: &'a Instance) -> Option<&'a [Param]> {
+    if let Some(p) = e.record("SHAPE_ASPECT") {
+        return Some(p);
+    }
+    let p = e.params();
+    let shape = ex.get(reference(p, 2)?)?;
+    let is = !e.is_complex()
+        && shape.has("PRODUCT_DEFINITION_SHAPE")
+        && p.first()?.as_str().is_some()
+        && p.get(3)?.as_enum().is_some();
+    is.then_some(p)
+}
+
+/// The product of a formation, simple or complex.
+pub(super) fn product_of(formation: &Instance) -> Option<u64> {
+    let p = if formation.is_complex() {
+        formation.record("PRODUCT_DEFINITION_FORMATION")?
+    } else {
+        formation.params()
+    };
+    reference(p, 2)
 }
 
 /// The name, items and context of a representation, the ones the practice adds included.
@@ -218,7 +298,9 @@ impl<'a> Graph<'a> {
             if matches!(role, Role::Table(_) | Role::OldTable(_) | Role::Smeared) {
                 self.tables.push((id, role));
             }
-            if let Some(f) = reference(definition(e), 2) {
+            if role == Role::Plain
+                && let Some(f) = reference(definition(e), 2)
+            {
                 self.of_formation.entry(f).or_default().push(id);
             }
         } else if let Some(p) = record(
@@ -260,17 +342,17 @@ impl<'a> Graph<'a> {
             };
             for product in products.and_then(Param::as_list).unwrap_or_default() {
                 if let Some(product) = product.as_ref_id() {
-                    self.categories.entry(product).or_default().push(text(p, 0));
+                    self.categories.entry(product).or_default().add(text(p, 0));
                 }
             }
-        } else if let Some(p) = record(e, "PLY_ORIENTATION_ANGLE", "REPRESENTATION_RELATIONSHIP") {
+        } else if let Some(p) = ORIENTED
+            .iter()
+            .find_map(|n| record(e, n, "REPRESENTATION_RELATIONSHIP"))
+        {
             if let (Some(basis), Some(angle)) = (reference(p, 2), reference(p, 3)) {
                 self.bases.entry(angle).or_default().push(basis);
             }
-        } else if let Some(p) = e
-            .record("SHAPE_ASPECT")
-            .filter(|_| !e.has("PROPERTY_DEFINITION"))
-        {
+        } else if let Some(p) = aspect(ex, e) {
             if let Some(shape) = reference(p, 2) {
                 self.aspects.entry(shape).or_default().push(id);
             }

@@ -8,21 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::Exchange;
 use scx_p21::product::{ItemKind, ProductStructure};
 
-use super::graph::{Graph, Role, any_table, plain, role};
+use super::graph::{Graph, Role, any_table, role};
 use super::read::part_of;
 use crate::report::ImportWarning;
-
-/// The categories of a stock material (the practice's section 3.1.3.1), as [`plain`] writes
-/// them.
-const STOCK: [&str; 7] = [
-    "isotropic material",
-    "anisotropic material",
-    "filament assembly",
-    "discontinuous fiber assembly",
-    "braided assembly",
-    "woven assembly",
-    "stock core",
-];
 
 /// What [`without_layers`] left out.
 #[derive(Debug, Default)]
@@ -43,6 +31,10 @@ pub(crate) fn without_layers(ex: &Exchange, ps: ProductStructure) -> (ProductStr
         return (ps, Layers::default());
     }
     let graph = Graph::new(ex);
+    if graph.tables.is_empty() {
+        // The table is in a section whose id an earlier one takes.
+        return (ps, Layers::default());
+    }
     let w = Walk { ex, graph: &graph };
     let (mut layers, loose) = w.layers(&ps);
     w.add_materials(&mut layers, &ps);
@@ -163,10 +155,7 @@ impl Walk<'_> {
             .filter(|d| {
                 let of = d.product.and_then(|p| ps.products.get(p));
                 let categories = of.and_then(|p| self.graph.categories.get(&p.entity));
-                let stock = categories
-                    .into_iter()
-                    .flatten()
-                    .any(|c| STOCK.contains(&plain(c).as_str()));
+                let stock = categories.is_some_and(|c| c.stock);
                 let made = made_into(d.entity);
                 (stock || !made.is_empty())
                     && !assembled.contains(&d.entity)
@@ -306,16 +295,15 @@ impl Walk<'_> {
                 Some(o)
             })
             .collect();
-        // An occurrence of a table or a sequence is a layer's, not one the assembly lacks.
+        // What a table, a sequence or a layer uses is no occurrence the assembly lacks; what a
+        // part uses is, whatever it names.
         let of_layers: BTreeSet<u64> = self
             .graph
             .below
             .iter()
             .flat_map(|(parent, used)| used.iter().map(move |u| (*parent, u)))
-            .filter(|(parent, u)| {
-                [*parent, u.child].iter().any(|d| {
-                    layers.contains(d) || !matches!(self.role(*d), Some(Role::Plain) | None)
-                })
+            .filter(|(parent, _)| {
+                layers.contains(parent) || !matches!(self.role(*parent), Some(Role::Plain) | None)
             })
             .map(|(_, u)| u.entity)
             .collect();

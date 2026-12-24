@@ -359,12 +359,13 @@ fn a_percentage_table() {
     let table = f.definition("PERCENTAGE_LAMINATE_TABLE", "", "", formation);
     f.made_from(part, table);
     f.thickness(table, 2.0, 1);
+    let one = f.add("(NAMED_UNIT(#11)RATIO_UNIT())");
     for (i, share) in [50.0, 25.0, 25.0].into_iter().enumerate() {
         // On the part's own formation, as the practice's figure 11 draws it.
         let d = f.definition("PRODUCT_DEFINITION", &format!("p{i}"), "", formation);
         f.uses(table, d);
         let m = f.add(format!(
-            "MEASURE_REPRESENTATION_ITEM('percentage',RATIO_MEASURE({share:?}),#3)"
+            "MEASURE_REPRESENTATION_ITEM('percentage',RATIO_MEASURE({share:?}),#{one})"
         ));
         let rep = f.add(format!("REPRESENTATION('',(#{m}),#4)"));
         let p = f.add(format!("MATERIAL_PROPERTY('percentage','',#{d})"));

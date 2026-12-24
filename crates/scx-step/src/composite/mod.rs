@@ -30,6 +30,7 @@ mod orientation;
 mod parts;
 mod read;
 mod shape;
+mod unit;
 
 use std::fmt;
 
@@ -42,9 +43,11 @@ pub(crate) use parts::without_layers;
 pub use read::read;
 pub use shape::{BaseSurface, Outline, Segment, Shape, ShapeKind};
 
-/// The most links one read follows through its chains, over all tables: a file whose tables
-/// share long chains can state far more layers than it has entities. A table past it is
-/// [`Fault::TooMany`].
+/// The most links one read follows through the chains of its tables, over all of them, and
+/// apart from those the most steps it takes to what plies share (their pieces, bases and
+/// values), and to the items of their shapes. A file whose tables or plies share long chains can
+/// state far more than it has entities. A table past the first is [`Fault::TooMany`]; what the
+/// other two leave out is said by [`UnreadKind::TooMany`].
 pub const MAX_LINKS: usize = 1_000_000;
 
 /// The composite data of a file.
@@ -162,7 +165,7 @@ pub struct Ply {
     /// Its thickness as the file states it (mm); a core's height where only its bevelled sheet
     /// states one. A laminate's is its table's ([`LaminateTable::thickness`]).
     pub thickness: Option<f64>,
-    /// The share of a percentage ply, as the file writes the number.
+    /// The share of a percentage ply: the number the file writes in a ratio unit, as it is.
     pub percentage: Option<f64>,
     /// Its fibre angles, each with the basis it is measured from: one, unless tables with bases
     /// of their own share the ply. [`Composites::orientation`] gives the one of a table.
@@ -300,12 +303,42 @@ pub enum UnreadKind {
     OtherMaterial,
     /// A ply that states several lengths and does not say which is its thickness.
     Thickness,
+    /// A measure whose unit does not say its size, or that has no number: it gives no value.
+    Unit,
+    /// A curve basis whose offset or sense is stated twice differently, or does not read: the
+    /// basis is not read without it.
+    CurveOffset,
+    /// More than [`MAX_LINKS`] steps in all to what the tables' plies share: what is left of
+    /// this ply's values, pieces or shapes is not read.
+    TooMany,
     /// The pieces of a ply lead back to one already listed; the list ends there.
     PiecesLoop,
     /// An item of a shape of a kind that is not read (its entity name).
     Item(String),
     /// An entity that cannot be read.
     Malformed(Box<P21Error>),
+}
+
+impl UnreadKind {
+    /// The stable name of the kind.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::OldTable(_) => "composite_old_table",
+            Self::Smeared => "composite_smeared",
+            Self::PointArray => "composite_point_array",
+            Self::UserDefined => "composite_user_defined",
+            Self::OtherBasis => "composite_other_basis",
+            Self::OtherMaterial => "composite_other_material",
+            Self::Thickness => "composite_thickness",
+            Self::Unit => "composite_unit",
+            Self::CurveOffset => "composite_curve_offset",
+            Self::TooMany => "composite_too_many",
+            Self::PiecesLoop => "composite_pieces_loop",
+            Self::Item(_) => "composite_item",
+            Self::Malformed(_) => "composite_malformed",
+        }
+    }
 }
 
 impl Composites {
