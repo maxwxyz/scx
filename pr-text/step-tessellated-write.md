@@ -2,7 +2,7 @@ scx-step: write meshes as tessellated solids and shells
 
 Closes [tangency-labs/scx#419](https://github.com/tangency-labs/scx/issues/419): point 7, the last one. Points 1 to 6 are in the two pull requests below this one.
 
-Branch: `claude/step-tessellated-write`, stacked on `claude/step-tessellated-items`, which is stacked on `claude/step-tessellated-solids`. `claude/step-export-omitted` (tangency-labs/scx#422), and `claude/step-export-edition` with it, is merged in, as both change `WriteOptions` and `Written`. All four have to land first.
+Branch: `claude/step-tessellated-write`, stacked on `claude/step-tessellated-items`, which is stacked on `claude/step-tessellated-solids`. `claude/step-export-omitted` (tangency-labs/scx#422) at a20d18af, and `claude/step-export-edition` with it, is merged in, as both change `WriteOptions` and `Written`. Meshes ask for no later edition of AP242: edition 1 has the entities they are written with. All four have to land first.
 
 ## What changes
 
@@ -40,8 +40,6 @@ Measured once, not kept as a test: a mesh of 1,000,000 points and 1,996,002 tria
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --test write --test tessellated`, with the NIST files | f0af4b14 | 81 + 52 passed |
-| `cargo clippy -p scx-step --all-targets -- -D warnings` | d6270869 | passed |
-| `cargo fmt --all --check` | d6270869 | passed |
+| `cargo test -p scx-step --test write --test tessellated`, with the NIST files | 1fb04cdd | 88 + 66 passed |
 
-Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at f0af4b14.
+Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at 1fb04cdd.

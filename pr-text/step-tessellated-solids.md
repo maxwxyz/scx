@@ -65,6 +65,7 @@ Second round, at fd040a80.
 - 5050534694 (`INVISIBILITY` on the new forms of representation): the same as 5050500075 and fixed by efee7a0e already. The test `a_representation_that_is_invisible_hides_its_meshes_however_it_is_written` has the edition 2 subtype and the complex instance.
 - 5050597949 (the limit of bodies ends the search for meshes): fixed in e8d36216. 18a72964 bounds the longer walk that follows from it.
 - 5050597957 (a face is dropped beside a solid that does not have it once the search budget is spent): fixed in 00ac4048. The look-up is exact and cheaper, and where the limit is met nothing is dropped and `FacesNotCompared` says so.
+- 5050639069 (standalone faces are dropped when the budget runs out): the same fault as 5050597957, reported at fd040a80 too, and fixed in 00ac4048. The test `a_face_beside_a_solid_that_does_not_have_it_is_a_mesh_after_many_look_ups` has the case of 1,500 solids and 1,500 representations it describes.
 
 Found by reading the whole change again for the same kinds of fault: c91a3112 and 18a72964, as above, and b27bc6a4: a coordinates list with a bad point used up the limit of points for the meshes after it.
 
@@ -80,6 +81,7 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 | `cargo test -p scx-step --test coil_groove_tip_chamfer` | b27bc6a4 | 2 passed, 3 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_feet` | b27bc6a4 | 2 passed, 1 ignored |
 | `cargo test -p scx-p21` | b27bc6a4 | 120 passed |
+| `cargo test -p scx-iges`, which reads its files through `scx_step::import` | b27bc6a4 | 41 passed |
 | `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` (with the format check) | b27bc6a4 | passed |
 | `cargo clippy --workspace --all-targets -- -D warnings` | b27bc6a4 | passed |
 
