@@ -980,10 +980,11 @@ pub fn build_body(
     })
 }
 
-/// Reads `ex`, builds each body it lists, once, and reads each mesh it lists. A body that cannot be built is
-/// [`Unbuilt`] with its cause, and the rest are built, until `cx.stop` is set: every body
-/// after that is [`BuildError::Cancelled`] without being started. The report's
-/// [`raised`](crate::ImportReport::raised) holds every built body's raises in entity order.
+/// Reads `ex`, builds each body it lists, once, and reads each mesh it lists. A body that
+/// cannot be built is [`Unbuilt`] with its cause, and the rest are built, until `cx.stop` is
+/// set: every body after that is [`BuildError::Cancelled`] without being started, and every mesh
+/// cancelled too. The report's [`raised`](crate::ImportReport::raised) holds every built body's
+/// raises in entity order.
 ///
 /// # Errors
 ///
