@@ -126,8 +126,8 @@ pub enum JoinWarning {
         /// The file.
         file: usize,
     },
-    /// The file is being joined already, further up: files that name each other. It is not
-    /// joined again.
+    /// The part's name for the file is one of a loop of files that name each other, each of
+    /// which is said. The one that would open a file a second time is not followed.
     Loop {
         /// The part that names it.
         part: In,
@@ -198,7 +198,10 @@ pub fn join_with(
         out: Joined::default(),
     };
     if let Some(file) = files.get(main) {
-        let mut open = vec![main];
+        let mut open = vec![Open {
+            by: None,
+            file: main,
+        }];
         for (root, i) in file.products.instances.iter().enumerate() {
             if i.parent.is_none() {
                 let at = In {
@@ -364,6 +367,13 @@ impl<'a> Index<'a> {
     }
 }
 
+/// A file being joined, and the part that names it (`None` for the main file).
+#[derive(Clone, Copy)]
+struct Open {
+    by: Option<In>,
+    file: usize,
+}
+
 struct Join<'a, W> {
     files: &'a [ReadFile<'a>],
     which: W,
@@ -413,7 +423,7 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
     /// Puts the top-level instance `root` and, `deep`, everything below it into the assembly:
     /// `root` is the instance `node` there, and the frame of its file is at `base`. `open` is
     /// the chain of files being joined, this one last.
-    fn expand(&mut self, root: In, node: usize, base: &Place, deep: bool, open: &mut Vec<usize>) {
+    fn expand(&mut self, root: In, node: usize, base: &Place, deep: bool, open: &mut Vec<Open>) {
         let Some(tree) = self.files.get(root.file).map(|f| f.products) else {
             return;
         };
@@ -514,7 +524,7 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         part: &Part,
         (bodies, components): (bool, bool),
         node: usize,
-        open: &mut Vec<usize>,
+        open: &mut Vec<Open>,
     ) {
         if part.external_files.is_empty() {
             return;
@@ -530,7 +540,13 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         if bodies {
             return self.say(JoinWarning::OwnBodies { part: at, file });
         }
-        if open.contains(&file) {
+        if let Some(first) = open.iter().position(|o| o.file == file) {
+            // Every name on the way round, this one last.
+            for o in open.iter().skip(first + 1) {
+                if let Some(part) = o.by {
+                    self.say(JoinWarning::Loop { part, file: o.file });
+                }
+            }
             return self.say(JoinWarning::Loop { part: at, file });
         }
         if open.len() > MAX_ASSEMBLY_DEPTH {
@@ -547,7 +563,7 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         let Some(base) = self.out.instances.get(node).map(|n| n.place) else {
             return;
         };
-        open.push(file);
+        open.push(Open { by: Some(at), file });
         if let Some(root) = index.root(part) {
             if components && index.components.get(root) == Some(&true) {
                 self.say(JoinWarning::ComponentsLeftOut { part: at, file });

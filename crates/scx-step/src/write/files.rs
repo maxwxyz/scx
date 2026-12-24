@@ -144,6 +144,8 @@ pub fn write_files(
         let (folder, file) = split(name);
         let at = ExternalFile {
             document: 0,
+            id: String::new(),
+            version: String::new(),
             name: file.to_owned(),
             folder: folder.to_owned(),
             kind: String::new(),

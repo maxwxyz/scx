@@ -25,8 +25,8 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::parse;
 use scx_p21::product::MAX_VISITS;
-use scx_step::external::ExternalFile;
 use scx_step::external::join::{In, JoinWarning, Joined, Place, ReadFile, join, join_with};
+use scx_step::external::{ExternalFile, named};
 use scx_step::write::{
     Body, Child, FileNames, Files, Part, WriteError, WriteOptions, write, write_files,
 };
@@ -340,8 +340,12 @@ fn two_files_that_name_each_other_end_and_say_so() {
         ("b.stp".to_owned(), structure("b.stp", "a.stp")),
     ];
     let j = joined(&read);
-    let part = In { file: 1, index: 1 };
-    assert_eq!(j.warnings, [JoinWarning::Loop { part, file: 0 }]);
+    let part = |file| In { file, index: 1 };
+    let both = [(0, 1), (1, 0)].map(|(from, file)| JoinWarning::Loop {
+        part: part(from),
+        file,
+    });
+    assert_eq!(j.warnings, both);
     // a, b in it, and the a that b names, which is not opened again.
     assert_eq!(j.instances.len(), 3);
     assert_eq!(j.instances[1].defined_by, [In { file: 1, index: 0 }]);
@@ -350,6 +354,161 @@ fn two_files_that_name_each_other_end_and_say_so() {
         Point3::new(2.0, 0.0, 0.0)
     );
     assert!(j.bodies.is_empty());
+}
+
+/// A file that names itself, and a loop that does not go through the main file: only the names
+/// that are part of the loop are said.
+#[test]
+fn a_loop_is_said_name_by_name() {
+    let link = |file, to| JoinWarning::Loop {
+        part: In { file, index: 1 },
+        file: to,
+    };
+    let j = join_trees(&[("a.stp", uses("a.stp", 1))]);
+    assert_eq!(j.warnings, [link(0, 0)]);
+    let j = join_trees(&[
+        ("a.stp", uses("b.stp", 1)),
+        ("b.stp", uses("c.stp", 1)),
+        ("c.stp", uses("b.stp", 1)),
+    ]);
+    assert_eq!(j.warnings, [link(1, 2), link(2, 1)]);
+}
+
+/// The issue's numbers: a bolt of 100 mm³ twice and a plate of 6000 mm³.
+#[test]
+fn two_bolts_and_a_plate_from_three_files() {
+    let (bolt, plate) = (block([4.0, 5.0, 5.0]), block([60.0, 50.0, 2.0]));
+    let with = |name, body| Part {
+        name,
+        bodies: vec![Body::new(name, body)],
+        ..Part::default()
+    };
+    let parts = [
+        Part {
+            name: "asm",
+            children: vec![
+                child(1, at([5.0, 0.0, 2.0])),
+                child(1, at([45.0, 0.0, 2.0])),
+                child(2, at([0.0; 3])),
+            ],
+            ..Part::default()
+        },
+        with("bolt", &bolt),
+        with("plate", &plate),
+    ];
+    let names = FileNames::of_parts("asm.stp", &parts);
+    let mut read = read_all(&split(&parts, &names), &names);
+    let files: Vec<_> = named(&read[0].1.read.products)
+        .iter()
+        .map(|n| (n.file.name.clone(), n.uses))
+        .collect();
+    assert_eq!(files, [("bolt.stp".into(), 2), ("plate.stp".into(), 1)]);
+    let total = |read: &[(String, Import)]| {
+        let j = joined(read);
+        let volume: f64 = joined_stands(read, &j).iter().map(|s| s.0).sum();
+        (volume, j)
+    };
+    let (volume, j) = total(&read);
+    assert!((volume - 6200.0).abs() < 1e-6, "{volume}");
+    assert_eq!((j.instances.len(), j.warnings.len()), (4, 0));
+    read.retain(|(name, _)| name != "plate.stp");
+    let (volume, j) = total(&read);
+    assert!((volume - 200.0).abs() < 1e-6, "{volume}");
+    let [JoinWarning::Missing { part }] = j.warnings[..] else {
+        panic!("{:?}", j.warnings)
+    };
+    let missing = &read[part.file].1.read.products.parts[part.index];
+    assert_eq!(missing.external_files[0].name, "plate.stp");
+}
+
+/// Three levels, each in a file of its own, stand as the same tree in one file does.
+#[test]
+fn an_assembly_with_one_file_per_level_stands_as_in_one_file() {
+    let brick = block(BRICK);
+    let (y, z) = ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let level = |name, children| Part {
+        name,
+        children,
+        ..Part::default()
+    };
+    let leaf = |name| Part {
+        name,
+        bodies: vec![Body::new("brick", &brick)],
+        ..Part::default()
+    };
+    let top = vec![
+        child(1, frame([10.0, 0.0, 5.0], z, y)),
+        child(1, frame([0.0, 9.0, 0.0], y, z)),
+    ];
+    let mid = vec![
+        child(2, at([1.0, 2.0, 3.0])),
+        child(2, frame([0.0, 0.0, 7.0], y, z)),
+    ];
+    let one = [
+        level("top", top.clone()),
+        level("mid", mid.clone()),
+        leaf("low"),
+    ];
+    let one = run(|cx| write(&one, 0, &WriteOptions::default(), cx)).unwrap();
+    let one = import_text(&one.into_parts().0.text);
+    let expected: Vec<Stands> = one
+        .read
+        .products
+        .placed
+        .iter()
+        .map(|p| stands(&one, p.body, p.world.placed().unwrap()))
+        .collect();
+    assert_eq!(expected.len(), 4);
+
+    let mid = mid.into_iter().map(|c| Child { part: 1, ..c }).collect();
+    let names = |structure: &str, part: &str| FileNames {
+        structure: structure.into(),
+        parts: vec![String::new(), part.into()],
+    };
+    let upper = split(
+        &[level("top", top), leaf("mid")],
+        &names("top.stp", "mid.stp"),
+    );
+    let lower_names = names("mid.stp", "low.stp");
+    let lower = split(&[level("mid", mid), leaf("low")], &lower_names);
+    let mut read = vec![(
+        "top.stp".to_owned(),
+        import_text(&upper.structure.into_parts().0.text),
+    )];
+    read.extend(read_all(&lower, &lower_names));
+    let j = joined(&read);
+    assert_eq!(j.warnings, []);
+    assert_eq!(j.instances.len(), one.read.products.instances.len());
+    assert_same(joined_stands(&read, &j), expected);
+}
+
+/// A structure file in inches and a part's file in millimetres are each read in their own unit.
+#[test]
+fn each_file_has_its_own_unit() {
+    let brick = block(BRICK);
+    let parts = brick_named("brick", "root", &brick);
+    let names = FileNames::of_parts("root.stp", &parts);
+    let f = split(&parts, &names);
+    let text = f.structure.clone().into_parts().0.text;
+    let unit = "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+    assert_eq!(text.matches(unit).count(), 1);
+    let inches = text.replace(
+        unit,
+        &format!(
+            "(CONVERSION_BASED_UNIT('INCH',#9001)LENGTH_UNIT()NAMED_UNIT(#9002));\n\
+             #9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9003);\n\
+             #9002=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n#9003={unit}"
+        ),
+    );
+    let mut read = read_all(&f, &names);
+    read[0].1 = import_text(&inches);
+    let j = joined(&read);
+    let [(volume, [origin, x, _])] = joined_stands(&read, &j)[..] else {
+        panic!("{:?}", j.bodies)
+    };
+    assert!((volume - 6.0).abs() < 1e-9, "{volume}");
+    assert!((origin - Point3::new(25.4, 0.0, 0.0)).length() < 1e-9);
+    assert!((x - Point3::new(26.4, 0.0, 0.0)).length() < 1e-9);
 }
 
 #[test]
@@ -438,6 +597,8 @@ fn part(name: &str, files: &[&str]) -> scx_step::Part {
 fn external(name: &str, defines_shape: bool) -> ExternalFile {
     ExternalFile {
         document: 9,
+        id: String::new(),
+        version: String::new(),
         name: name.into(),
         folder: String::new(),
         kind: String::new(),
