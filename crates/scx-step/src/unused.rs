@@ -14,8 +14,8 @@
 //! Four things the kind does not say are looked up. A body is unused where the read neither
 //! took nor skipped it (its representation belongs to no product). What a constructive
 //! geometry representation lists is construction geometry, and a curve a shape representation
-//! lists is a free curve, unless the PMI names it as the geometry of a feature. A document that
-//! stands for a product is read as that product.
+//! lists by itself is a free curve, also where PMI names it: the PMI read gives its entity id,
+//! nothing gives its shape. A document that stands for a product is read as that product.
 //!
 //! **A record is counted once, as the outermost thing it belongs to.** A callout holds its
 //! annotations and they their curves: that is one callout, not a callout, three annotations and
@@ -102,7 +102,7 @@ pub(crate) fn warnings(ex: &Exchange, taken: &BTreeSet<u64>) -> Vec<ImportWarnin
     // Each group's number of records and the first of them.
     let mut groups: BTreeMap<Group<'_>, (usize, u64)> = BTreeMap::new();
     for (id, group) in unused {
-        if group == Group::Bodies || !held.contains(&id) {
+        if !held.contains(&id) {
             groups.entry(group).or_insert((0, id)).0 += 1;
         }
     }
@@ -163,17 +163,12 @@ impl<'a> Kinds<'a> {
     /// Fills [`Self::placed`] and [`Self::products`], in one pass over the file.
     fn place(&mut self) {
         let curves = GROUPS.iter().position(|(name, _)| *name == "curves");
-        let mut named = BTreeSet::new();
         for (_, e) in self.ex.instances() {
-            match e.name() {
-                "DOCUMENT_PRODUCT_EQUIVALENCE" => {
-                    let document = e.params().get(2).and_then(Param::as_ref_id);
-                    self.products.extend(document);
-                }
-                "GEOMETRIC_ITEM_SPECIFIC_USAGE" | "ITEM_IDENTIFIED_REPRESENTATION_USAGE" => {
-                    named.extend(e.params().get(4).into_iter().flat_map(refs));
-                }
-                _ => {}
+            if e.name() == "DOCUMENT_PRODUCT_EQUIVALENCE" {
+                let document = e.params().get(2).and_then(Param::as_ref_id);
+                let is = |d: &u64| self.ex.get(*d).is_some_and(|e| e.has("DOCUMENT"));
+                self.products.extend(document.filter(is));
+                continue;
             }
             let construction = e.has("CONSTRUCTIVE_GEOMETRY_REPRESENTATION");
             let shape = |r: &Record| r.name.ends_with("SHAPE_REPRESENTATION");
@@ -198,7 +193,6 @@ impl<'a> Kinds<'a> {
                 }
             }
         }
-        self.placed.retain(|id, _| !named.contains(id));
     }
 
     /// The group `#id` is unused in, by itself: `None` where a reader takes it, or it only
@@ -241,7 +235,8 @@ impl<'a> Kinds<'a> {
     ///
     /// An unknown kind holds nothing by itself: what it refers to may be what it only points
     /// at. Nor does an attribute (`ID_ATTRIBUTE`), which names the record it refers to. Of
-    /// records that refer to one another in a ring, the first stays outside.
+    /// records that refer to one another in a ring, the first stays outside. A body belongs to
+    /// nothing: it is reported wherever it stands.
     fn held(&self, unused: &[(u64, Group<'_>)]) -> BTreeSet<u64> {
         let (mut held, mut walked) = (BTreeSet::new(), BTreeSet::new());
         let mut open = Vec::new();
@@ -257,8 +252,10 @@ impl<'a> Kinds<'a> {
             while let Some(id) = open.pop() {
                 let records = self.ex.get(id).map_or(&[][..], Instance::records);
                 for r in records.iter().flat_map(|r| &r.params).flat_map(refs) {
+                    // A curve of a set may also be listed by itself, in the same group.
+                    let listed = self.placed.get(&r) == Some(group);
                     if r != *start
-                        && self.ex.get(r).is_some_and(|e| self.holds(e))
+                        && (listed || self.ex.get(r).is_some_and(|e| self.holds(e)))
                         && held.insert(r)
                         && walked.insert(r)
                     {
