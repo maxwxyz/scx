@@ -2,11 +2,10 @@
 //! The edition of AP242 a file is written in: which one it is, and what the file says of it.
 //!
 //! **Which.** With [`EditionChoice::LowestThatFits`], the default, it is the lowest edition that
-//! holds everything given to write; nothing is left out for its sake, and where no edition holds
-//! it all the write is refused ([`WriteError::NoEdition`]). A named edition
+//! holds everything that is written; nothing is left out to stay on a lower one. A named edition
 //! ([`EditionChoice::Named`]) is taken as it is, also where a lower one would do; what it does
 //! not hold is left out, with what would be wrong without it, and each is listed with its cause
-//! in [`Written::omitted`](super::Written::omitted).
+//! in [`Written::omitted`](super::Written::omitted). Never the shape: all of it is in edition 1.
 //!
 //! It is settled before the first instance, since the second states the protocol's year. So
 //! whatever came with a later edition is reported to [`Needs::add`] first, with the first edition
@@ -27,7 +26,6 @@
 
 use scx_p21::protocol::Ap242Edition;
 
-use super::WriteError;
 use crate::pmi::Record;
 
 /// The schema's name, shared by every edition.
@@ -37,8 +35,7 @@ const NAME: &str = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EditionChoice {
-    /// The lowest that holds everything given to write. Nothing is left out for the edition's
-    /// sake: where none holds it all, the write is refused ([`WriteError::NoEdition`]).
+    /// The lowest that holds everything that is written: nothing is left out for its sake.
     #[default]
     LowestThatFits,
     /// This one, also where a lower one would do. What it does not hold is left out, with what
@@ -71,41 +68,29 @@ pub struct Need {
 
 /// What is given to write that edition 1 does not hold.
 #[derive(Debug, Default)]
-pub(super) struct Needs {
-    needs: Vec<Need>,
-    /// What no edition holds.
-    unheld: Vec<Element>,
-}
+pub(super) struct Needs(Vec<Need>);
 
 impl Needs {
-    /// `element` is given to write, and `first` is the first edition that holds it: `None`
-    /// where none of the four does.
-    pub fn add(&mut self, element: Element, first: impl Into<Option<Ap242Edition>>) {
-        match first.into() {
-            Some(Ap242Edition::First) => {}
-            Some(first) => self.needs.push(Need { element, first }),
-            None => self.unheld.push(element),
+    /// `element` is given to write, and `first` is the first edition that holds it.
+    pub fn add(&mut self, element: Element, first: Ap242Edition) {
+        if first > Ap242Edition::First {
+            self.0.push(Need { element, first });
         }
     }
 
     /// The edition the file is written in.
-    pub fn take(self, choice: EditionChoice) -> Result<Taken, WriteError> {
+    pub fn take(self, choice: EditionChoice) -> Taken {
         let edition = match choice {
             EditionChoice::Named(edition) => edition,
-            EditionChoice::LowestThatFits if !self.unheld.is_empty() => {
-                return Err(WriteError::NoEdition {
-                    elements: self.unheld,
-                });
-            }
             EditionChoice::LowestThatFits => {
-                let firsts = self.needs.iter().map(|n| n.first);
+                let firsts = self.0.iter().map(|n| n.first);
                 firsts.max().unwrap_or(Ap242Edition::First)
             }
         };
-        Ok(Taken {
+        Taken {
             edition,
-            needs: self.needs,
-        })
+            needs: self.0,
+        }
     }
 }
 
@@ -118,15 +103,15 @@ pub(super) struct Taken {
 
 impl Taken {
     /// Whether the file holds what `first` is the first edition to hold.
-    pub fn holds(&self, first: Option<Ap242Edition>) -> bool {
-        first.is_some_and(|f| f <= self.edition)
+    pub fn holds(&self, first: Ap242Edition) -> bool {
+        first <= self.edition
     }
 
     /// What is in the file that edition 1 does not hold: `left_out` says what is not in it,
     /// though its edition would hold it.
-    pub fn needing(self, left_out: impl Fn(Element) -> bool) -> Vec<Need> {
-        let mut needs = self.needs;
-        needs.retain(|n| n.first <= self.edition && !left_out(n.element));
+    pub fn needing(mut self, left_out: impl Fn(Element) -> bool) -> Vec<Need> {
+        let mut needs = core::mem::take(&mut self.needs);
+        needs.retain(|n| self.holds(n.first) && !left_out(n.element));
         needs
     }
 }

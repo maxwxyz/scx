@@ -28,8 +28,8 @@
 //!   characters each ([`Provenance::lines`]), that a reader gives back ([`Provenance::read`]).
 //!   A certified body's file is unchanged.
 //!
-//! - **The edition.** A file is in the lowest edition of AP242 that holds everything given to
-//!   write, or in the one [`WriteOptions::edition`] names, without what that one does not hold
+//! - **The edition.** A file is in the lowest edition of AP242 that holds everything that is
+//!   written, or in the one [`WriteOptions::edition`] names, without what that one does not hold
 //!   ([`Written::omitted`]). [`Written::edition`] says which it is and [`Written::needing`] what
 //!   needed it. It changes the schema's identifier and the protocol's year alone.
 //!
@@ -95,7 +95,7 @@ pub struct WriteOptions {
     /// The `FILE_DESCRIPTION` lines.
     pub description: Vec<String>,
     /// The edition of AP242 the file is written in: by default the lowest that holds everything
-    /// given to write, the first for most files, which every reader knows.
+    /// that is written, the first for most files, which every reader knows.
     pub edition: EditionChoice,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
@@ -614,8 +614,7 @@ fn loosest(b: &Brep) -> f64 {
 /// # Errors
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
-/// (a procedural surface, a shell of wires), an instance the exchange structure refuses, or, where
-/// the options name no edition, something no edition of AP242 holds.
+/// (a procedural surface, a shell of wires), or an instance the exchange structure refuses.
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
@@ -676,7 +675,7 @@ fn write_with(
             pmi::needs(pi, &p.pmi, first, &mut needs);
         }
     }
-    let taken = needs.take(opts.edition)?;
+    let taken = needs.take(opts.edition);
     let mut held: Vec<pmi::Held<'_>> = parts
         .iter()
         .map(|p| pmi::held(&p.pmi, first, &taken))

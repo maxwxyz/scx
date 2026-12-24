@@ -18,14 +18,13 @@ use super::super::error::PmiCause;
 use crate::pmi::counts::{self, Count};
 use crate::pmi::{Datum, Dimension, On, Pmi, Record, Standard, Target, Tolerance};
 
-/// The first edition of AP242 that holds a record of a part's PMI, `None` where none does.
-pub(crate) type First<'a> = &'a dyn Fn(&Pmi<On>, Record) -> Option<Ap242Edition>;
+/// The first edition of AP242 that holds a record of a part's PMI.
+pub(crate) type First<'a> = &'a dyn Fn(&Pmi<On>, Record) -> Ap242Edition;
 
 /// Edition 1 holds every record there is: a kind or a value a later one brought is told apart
 /// here. A composite tolerance is one record, so it needs what the latest of its frames does.
-#[allow(clippy::unnecessary_wraps)]
-pub(crate) const fn first(_: &Pmi<On>, _: Record) -> Option<Ap242Edition> {
-    Some(Ap242Edition::First)
+pub(crate) const fn first(_: &Pmi<On>, _: Record) -> Ap242Edition {
+    Ap242Edition::First
 }
 
 /// Reports each record of the PMI `pmi` of the part `part` with the edition it needs.
