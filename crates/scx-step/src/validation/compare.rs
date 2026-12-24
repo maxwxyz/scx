@@ -18,6 +18,7 @@ use super::{
     Unread, Walk, apart, figure, is_definition, judged, properties, scalar, shape_of, solid,
     totals,
 };
+use crate::presentation::presentation;
 use crate::products::ProductTree;
 
 /// What the caller built from a file, for [`compare`].
@@ -119,6 +120,8 @@ struct Comparison<'a> {
     named: BTreeMap<u64, Named>,
     /// The box about each definition's own bodies.
     boxed: BTreeMap<u64, Result<Extent3d, Why>>,
+    /// The items the file hides, once a part's box is asked for.
+    hidden: Option<BTreeSet<u64>>,
     /// The names of the parts, occurrences and aspects answered for.
     names: BTreeMap<u64, Arc<str>>,
     /// The totals of each definition's own solids (`false`) and sheets.
@@ -151,6 +154,7 @@ impl<'a> Comparison<'a> {
             aspects: None,
             named: BTreeMap::new(),
             boxed: BTreeMap::new(),
+            hidden: None,
             names: BTreeMap::new(),
             own: BTreeMap::new(),
             below: BTreeMap::new(),
@@ -290,6 +294,27 @@ impl<'a> Comparison<'a> {
         Ok(out)
     }
 
+    /// The box about definition `#definition`'s own `items`: those the file does not hide, as
+    /// the practice has it (section 4.11).
+    fn extent(&mut self, definition: u64, items: &'a [PartItem]) -> Result<Extent3d, Why> {
+        if let Some(extent) = self.boxed.get(&definition) {
+            return *extent;
+        }
+        let extent = if self.found.boxes.is_some() {
+            let ex = self.ex;
+            let hidden = self
+                .hidden
+                .get_or_insert_with(|| presentation(ex).invisible);
+            let shown: Vec<&PartItem> =
+                items.iter().filter(|i| !hidden.contains(&i.item)).collect();
+            self.boxed(shown)
+        } else {
+            Err(Why::NoBoxes)
+        };
+        self.boxed.insert(definition, extent);
+        extent
+    }
+
     /// The box about `items` of a part.
     fn boxed(&self, items: impl IntoIterator<Item = &'a PartItem>) -> Result<Extent3d, Why> {
         let boxes = self.found.boxes.ok_or(Why::NoBoxes)?;
@@ -316,11 +341,8 @@ impl<'a> Comparison<'a> {
                 if part.bodies.assembly {
                     return Judged::Skipped(Why::Assembly);
                 }
-                let extent = match self.boxed.get(&definition) {
-                    Some(extent) => *extent,
-                    None => self.boxed(&part.bodies.items),
-                };
-                self.boxed.insert(definition, extent);
+                let items = &part.bodies.items;
+                let extent = self.extent(definition, items);
                 (self.own(definition, sheets), extent)
             }
             On::Occurrence(occurrence) => (self.placed(occurrence, sheets), Err(Why::Unsupported)),
@@ -663,7 +685,8 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
 ///   ([`Found::placed_by`]);
 /// - the figures of a placed part: those of all it places, in the assembly's coordinates
 ///   ([`Found::placed_by`]);
-/// - a part's bounding box ([`Found::boxed`]);
+/// - a part's bounding box ([`Found::boxed`]): about the bodies the file does not hide, which are
+///   the ones the practice asks for (section 4.11);
 /// - the figures of some of a part's bodies, the area of faces and the length of edges
 ///   ([`Found::sizes`]): the values of [`On::Aspect`]. A centre of faces or edges is not checked.
 #[must_use]
