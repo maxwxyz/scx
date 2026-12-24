@@ -1087,3 +1087,47 @@ fn a_datum_system_is_the_same_in_each_way_it_is_written() {
     let got = changed("", "", "#60=PERPENDICULARITY_TOLERANCE('','',#40,#20,#42);");
     assert_eq!(got.parts[0].pmi.tolerances[2].datums.len(), 1);
 }
+
+/// A dimension's value and notes are the same in simple and in complex instances, and a
+/// qualifier that is no number of digits is said.
+#[test]
+fn a_dimensions_notes_are_the_same_in_each_way_they_are_written() {
+    let value = "SHAPE_DIMENSION_REPRESENTATION('',(#51),$)";
+    let noted = "SHAPE_DIMENSION_REPRESENTATION('',(#51,#60),$)";
+    let complex = "(CHARACTERIZED_OBJECT($,$)CHARACTERIZED_REPRESENTATION()\
+REPRESENTATION('',(#51,#60),$)SHAPE_DIMENSION_REPRESENTATION()SHAPE_REPRESENTATION())";
+    let simple_note = |text: &str| format!("DESCRIPTIVE_REPRESENTATION_ITEM('n','{text}')");
+    let complex_note =
+        |text: &str| format!("(DESCRIPTIVE_REPRESENTATION_ITEM('{text}')REPRESENTATION_ITEM('n'))");
+    for rep in [noted, complex] {
+        for note in [&simple_note as &dyn Fn(&str) -> String, &complex_note] {
+            let got = changed(value, rep, &format!("#60={};", note("theoretical")));
+            assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]), "{rep}");
+            let qualifier = got.parts[0].pmi.dimensions[0].qualifier;
+            assert_eq!(qualifier, Some(Qualifier::Theoretical), "{rep}");
+            let statistical = vec![lost(50, Loss::DimensionNote("statistical".into()))];
+            let got = changed(value, rep, &format!("#60={};", note("statistical")));
+            assert_eq!(got.partial, statistical, "{rep}");
+            for compound in [
+                "COMPOUND_REPRESENTATION_ITEM('',SET_REPRESENTATION_ITEM((#61)))",
+                "(COMPOUND_REPRESENTATION_ITEM(SET_REPRESENTATION_ITEM((#61)))REPRESENTATION_ITEM(''))",
+            ] {
+                let more = format!("#60={compound};\n#61={};", note("statistical"));
+                assert_eq!(
+                    changed(value, rep, &more).partial,
+                    statistical,
+                    "{compound}"
+                );
+            }
+        }
+    }
+    let nominal = "REPRESENTATION_ITEM('nominal value')";
+    let qualified = format!("QUALIFIED_REPRESENTATION_ITEM((#60,#61)){nominal}");
+    let got = changed(
+        nominal,
+        &qualified,
+        "#60=VALUE_FORMAT_TYPE_QUALIFIER('NR2 2.2');\n#61=STANDARD_UNCERTAINTY('','',0.1);",
+    );
+    let uncertain = Loss::Entity("STANDARD_UNCERTAINTY".into());
+    assert_eq!(got.partial, vec![lost(50, uncertain)]);
+}

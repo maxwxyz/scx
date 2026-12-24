@@ -293,6 +293,11 @@ pub(super) fn reference(e: &Instance) -> &[Param] {
     attributes(e, "GENERAL_DATUM_REFERENCE", 4)
 }
 
+/// The name of a dimension's value `e`, a representation, then its items.
+pub(super) fn representation(e: &Instance) -> &[Param] {
+    attributes(e, "REPRESENTATION", 0)
+}
+
 /// The members of a set attribute: a list's, or the one value some files write without the list
 /// (RP 4.1's own examples do).
 pub(super) fn members(p: Option<&Param>) -> &[Param] {
@@ -340,7 +345,7 @@ pub(super) fn names<'a>(ex: &'a Exchange, values: &BTreeMap<u64, u64>) -> BTreeM
     let values: BTreeSet<u64> = values.values().copied().collect();
     let values = values
         .into_iter()
-        .filter_map(|id| Some((id, ex.get(id)?.params())));
+        .filter_map(|id| Some((id, representation(ex.get(id)?))));
     forms
         .chain(values)
         .filter_map(|(id, p)| Some((id, p.first()?.as_str()?.trim())))
@@ -695,7 +700,7 @@ impl Reader<'_> {
         {
             lost.push(Loss::TolerancePrinciple(clip(name)));
         }
-        let items = members(rep.params().get(1));
+        let items = members(representation(rep).get(1));
         if !lost.visit(items.len()) {
             return;
         }
@@ -705,12 +710,11 @@ impl Reader<'_> {
             let Some(x) = self.ex.get(item) else {
                 continue;
             };
-            if x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM" {
-                let note = note(x);
+            if let Some(note) = note(x) {
                 if held.is_none() || Qualifier::of(note) != held {
                     lost.push(Loss::DimensionNote(clip(note)));
                 }
-            } else if x.name() == "COMPOUND_REPRESENTATION_ITEM" {
+            } else if x.has("COMPOUND_REPRESENTATION_ITEM") {
                 self.compound_losses(x, lost);
             } else {
                 match self.measure(item) {
@@ -737,7 +741,7 @@ impl Reader<'_> {
 
     /// The notes a `COMPOUND_REPRESENTATION_ITEM` groups (RP 4.1 §5.3, type 2 modifiers).
     fn compound_losses(&self, compound: &Instance, lost: &mut Lost) {
-        let element = match compound.params().get(1) {
+        let element = match attributes(compound, "COMPOUND_REPRESENTATION_ITEM", 1).first() {
             Some(Param::Typed { value, .. }) => Some(&**value),
             p => p,
         };
@@ -746,10 +750,9 @@ impl Reader<'_> {
             return;
         }
         for x in grouped.iter().filter_map(|m| self.ex.get(m.as_ref_id()?)) {
-            lost.push(if x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM" {
-                Loss::DimensionNote(clip(note(x)))
-            } else {
-                Loss::Entity(clip(x.name()))
+            lost.push(match note(x) {
+                Some(note) => Loss::DimensionNote(clip(note)),
+                None => Loss::Entity(clip(x.name())),
             });
             if lost.full() {
                 return;
@@ -757,8 +760,8 @@ impl Reader<'_> {
         }
     }
 
-    /// The type qualifiers of a nominal value (RP 4.1 §5.2.2). How many digits it is shown with
-    /// is no loss of the value.
+    /// The qualifiers of a nominal value (RP 4.1 §5.2.2). How many digits it is shown with is no
+    /// loss of the value.
     fn qualifier_losses(&self, value: &Instance, lost: &mut Lost) {
         let qualifiers = members(
             value
@@ -771,10 +774,15 @@ impl Reader<'_> {
         for q in qualifiers
             .iter()
             .filter_map(|q| self.ex.get(q.as_ref_id()?))
-            .filter(|q| q.name() == "TYPE_QUALIFIER")
         {
-            let name = q.params().first().and_then(Param::as_str).unwrap_or("");
-            lost.push(Loss::ValueQualifier(clip(name)));
+            lost.push(match q.name() {
+                "TYPE_QUALIFIER" => {
+                    let name = q.params().first().and_then(Param::as_str);
+                    Loss::ValueQualifier(clip(name.unwrap_or("")))
+                }
+                "PRECISION_QUALIFIER" | "VALUE_FORMAT_TYPE_QUALIFIER" => continue,
+                other => Loss::Entity(clip(other)),
+            });
             if lost.full() {
                 return;
             }
@@ -787,14 +795,15 @@ impl Reader<'_> {
             .iter()
             .rev()
             .filter_map(|i| self.ex.get(i.as_ref_id()?))
-            .filter(|x| x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM")
-            .find_map(|x| Qualifier::of(note(x)))
+            .find_map(|x| Qualifier::of(note(x)?))
     }
 }
 
-/// The text of a `DESCRIPTIVE_REPRESENTATION_ITEM`.
-fn note(item: &Instance) -> &str {
-    item.params().get(1).and_then(Param::as_str).unwrap_or("")
+/// The text of a `DESCRIPTIVE_REPRESENTATION_ITEM`; none for any other item.
+fn note(item: &Instance) -> Option<&str> {
+    let kind = "DESCRIPTIVE_REPRESENTATION_ITEM";
+    let text = || attributes(item, kind, 1).first()?.as_str();
+    item.has(kind).then(|| text().unwrap_or(""))
 }
 
 /// A `TOLERANCE_ZONE`'s own attributes, its tolerances and its form, whether the zone is that or

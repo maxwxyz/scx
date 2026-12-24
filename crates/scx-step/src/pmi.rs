@@ -1750,7 +1750,7 @@ impl<'a> Reader<'a> {
         let angle = matches!(measured, Measured::Angle { .. });
         let rep = self.values.get(&id).ok_or(Skip::NoValue)?;
         let mut value = None;
-        let items = losses::members(self.get(*rep)?.params().get(1));
+        let items = losses::members(losses::representation(self.get(*rep)?).get(1));
         for item in items.iter().filter_map(Param::as_ref_id) {
             self.get(item)?;
             if let Ok((v, name, is_angle)) = self.measure(item)
