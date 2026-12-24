@@ -5,9 +5,9 @@
 //! A face's triangles index couples of a point and a normal (`1..=pnmax`); `pnindex` gives
 //! each couple's point, and with an empty one couple `i` is point `i`. Triangles are written
 //! one by one (`TRIANGULATED_FACE`, `TRIANGULATED_SURFACE_SET`) or as strips and fans
-//! (`COMPLEX_TRIANGULATED_FACE`, `COMPLEX_TRIANGULATED_SURFACE_SET`). Of a strip `p1, p2, p3, ...` triangle `j` is `pj, pj+1, pj+2`
-//! for an odd `j` and `pj, pj+2, pj+1` for an even one, of a fan `p1, pj+1, pj+2`, so all of
-//! one strip or fan face one way.
+//! (`COMPLEX_TRIANGULATED_FACE`, `COMPLEX_TRIANGULATED_SURFACE_SET`). Of a strip
+//! `p1, p2, p3, ...` triangle `j` is `pj, pj+1, pj+2` for an odd `j` and `pj, pj+2, pj+1` for
+//! an even one, of a fan `p1, pj+1, pj+2`, so all of one strip or fan face one way.
 //!
 //! An item is read in two steps. The first finds its pieces ([`super::pieces`]), checks every
 //! list and index of each and counts its triangles, and takes no memory for them; a face many
@@ -352,15 +352,12 @@ impl<'a> Reader<'a> {
         let bad = |what| TessellatedError::Malformed { entity: id, what };
         let look = || {
             let e = self.ex.get(id).ok_or_else(|| bad(Malformed::Item))?;
-            let (list, triangles, corners) = match Lines::of(self.ex, id, e, piece.form) {
-                Some(lines) => {
-                    let lines = lines?;
-                    (lines.list, 0, lines.check().map_err(bad)?)
-                }
-                None => {
-                    let written = Written::of(self.ex, id, e)?;
-                    (written.list, written.check().map_err(bad)?, 0)
-                }
+            let lines = Lines::of(self.ex, id, e, piece.form).transpose()?;
+            let (list, triangles, corners) = if let Some(lines) = lines {
+                (lines.list, 0, lines.check().map_err(bad)?)
+            } else {
+                let written = Written::of(self.ex, id, e)?;
+                (written.list, written.check().map_err(bad)?, 0)
             };
             Ok(Checked {
                 name: name_of(e).into(),

@@ -132,13 +132,11 @@ impl Form {
     /// that one can have.
     const fn read_in(self, parent: Self) -> Option<bool> {
         match (parent, self) {
-            (_, Self::Other) => None,
             // A solid's and shell's edges and vertices repeat points of its faces.
             (Self::Solid | Self::Shell, Self::Edge | Self::Vertex | Self::CubicEdge) => Some(false),
-            (_, Self::CubicEdge) => None,
             (Self::Solid | Self::Shell, Self::Facets { .. })
-            | (Self::Wire, Self::Edge | Self::Vertex)
-            | (Self::Set, _) => Some(true),
+            | (Self::Wire, Self::Edge | Self::Vertex) => Some(true),
+            (Self::Set, form) if !matches!(form, Self::Other | Self::CubicEdge) => Some(true),
             _ => None,
         }
     }
