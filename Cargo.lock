@@ -882,6 +882,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-p21",
+ "scx-pmi-model",
  "scx-step",
  "scx-surface",
  "scx-xml",

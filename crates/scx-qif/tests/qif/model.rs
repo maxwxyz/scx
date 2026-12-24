@@ -15,23 +15,23 @@ use crate::tree::{Node, numbers};
 
 const DOCUMENT: &str = "0f0e5c2a-6f1b-4a57-9d0e-3b1c2d4e5f60";
 
-fn document() -> Uuid {
+pub fn document() -> Uuid {
     Uuid::new(DOCUMENT).unwrap()
 }
 
 /// The `k`-th identifier of a test.
-fn uuid(k: usize) -> Uuid {
+pub fn uuid(k: usize) -> Uuid {
     Uuid::new(format!("a0000000-0000-4000-8000-{k:012x}")).unwrap()
 }
 
-fn certified(w: Written) -> String {
+pub fn certified(w: Written) -> String {
     let (text, p) = w.into_parts();
     assert!(p.is_certified(), "{p:?}");
     text
 }
 
 /// `text`, left in the folder `SCX_QIF_OUT` names, if it is set.
-fn kept(name: &str, text: String) -> String {
+pub fn kept(name: &str, text: String) -> String {
     if let Some(dir) = std::env::var_os("SCX_QIF_OUT") {
         std::fs::write(
             std::path::Path::new(&dir).join(format!("{name}.qif")),

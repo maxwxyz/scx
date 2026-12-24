@@ -305,6 +305,20 @@ impl Work<'_, '_> {
     }
 
     fn dimension(&mut self, d: &Dimension<On>) -> Made<Result<Characteristic, Omission>> {
+        // Nothing is stated for a record before it is known to be written.
+        let on_diameter = matches!(
+            d.measured,
+            Measured::Size {
+                size: Size::Diameter,
+                ..
+            } | Measured::Pattern {
+                size: Size::Diameter,
+                ..
+            }
+        );
+        if matches!(d.limits, Some(Limits::Fit { .. })) && !on_diameter {
+            return Ok(Err(Omission::Fit));
+        }
         let features = |ids: Vec<u32>| El::ids("FeatureNominalIds", &ids);
         let (kind, on, mut nominal) = match &d.measured {
             Measured::Size { size: s, items } => {
@@ -384,9 +398,6 @@ impl Work<'_, '_> {
                     .child(El::leaf("DefinedAsLimit", "false"))
             }
             Some(Limits::Fit { deviation, grade }) => {
-                if kind != "Diameter" {
-                    return Ok(Err(Omission::Fit));
-                }
                 let hole = deviation.chars().all(char::is_uppercase);
                 let shaft = deviation.chars().all(char::is_lowercase);
                 let graded = !grade.is_empty() && grade.chars().all(|c| c.is_ascii_digit());
@@ -433,7 +444,6 @@ impl Work<'_, '_> {
         let value = |t: &Tolerance<On>| -> Made<El> {
             Ok(El::leaf("ToleranceValue", decimal(size(t.value_mm)?)))
         };
-        let features = self.features.each(self.ids, &t.items)?;
         let segments = match chain(t) {
             Ok(s) => s,
             Err(why) => return Ok(Err(why)),
@@ -443,6 +453,8 @@ impl Work<'_, '_> {
                 return Ok(Err(why));
             }
         }
+        // Nothing is stated for a record before it is known to be written.
+        let features = self.features.each(self.ids, &t.items)?;
         let condition = El::leaf("MaterialCondition", material(t.material));
         let v = value(t)?;
         let frame = self.frame(&t.datums)?;
@@ -620,7 +632,7 @@ impl Work<'_, '_> {
         Ok(Ok(id))
     }
 
-    fn finish(mut self, standard: Option<Standard>, out: &mut Sections) -> Result<(), QifError> {
+    fn finish(self, standard: Option<Standard>, out: &mut Sections) -> Result<(), QifError> {
         let datum_ids: Vec<u32> = self
             .letters
             .iter()
@@ -855,7 +867,7 @@ fn circle(centre: V3, diameter: f64, normal: V3) -> El {
 /// The kind of the feature zone of a placed target, and its shape.
 fn placed(shape: TargetShape, at: &Frame) -> Made<(&'static str, El)> {
     let o = point(at.origin());
-    let arr = |v: &scx_num::vector3d::UnitVec3| [v.x, v.y, v.z];
+    let arr = |v: scx_num::vector3d::UnitVec3| [v.x, v.y, v.z];
     let (x, z) = (arr(at.x()), arr(at.z()));
     let y = super::geometry::cross(z, x);
     Ok(match shape {
