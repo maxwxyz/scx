@@ -482,7 +482,7 @@ pub(crate) fn writable(b: &Brep) -> Named {
             out.vertices
                 .extend(lp.uses().next().map(|u| u.edge().ends()[0]));
         }
-        for edge in drawn.map(scx_brep::Use::edge) {
+        for edge in drawn.map(Use::edge) {
             out.edges.insert(edge.id());
             out.vertices.extend(edge.ends());
         }

@@ -541,7 +541,8 @@ fn the_entries_name_their_part_and_stand_beside_the_validation_properties() {
 fn the_plan_says_the_edition() {
     let (b, mut pmi) = plate();
     pmi.dimensions[1].value = 0.0;
-    let parts = [one_part(&[b], &pmi)];
+    let b = [b];
+    let parts = [one_part(&b, &pmi)];
     let leave = WriteOptions::default();
     let third = leave.clone().in_edition(Ap242Edition::Third);
     for (opts, edition) in [(leave, Ap242Edition::First), (third, Ap242Edition::Third)] {

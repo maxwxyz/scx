@@ -285,12 +285,12 @@ fn a_named_edition_leaves_out_what_it_does_not_hold_and_what_rests_on_it() {
         let (got, rest) = split(&w.omitted);
         assert_eq!(got, left, "{record:?}");
         // The set of A's targets that got smaller.
-        let written = match record {
+        let targets = match record {
             Record::Datum(0) => Some(0),
             Record::Target(_) => Some(1),
             _ => None,
         };
-        let set = written.map(|written| Omitted::TargetSet {
+        let set = targets.map(|written| Omitted::TargetSet {
             datum: "A".into(),
             given: 2,
             written,
