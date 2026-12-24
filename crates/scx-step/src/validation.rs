@@ -47,12 +47,15 @@ use scx_p21::product::representation_params;
 use scx_p21::units::length_mm;
 
 mod assembly;
+mod attributes;
 mod compare;
 mod items;
 mod limits;
 mod meshes;
 mod outcome;
+mod pmi;
 
+pub use attributes::AttributeCount;
 pub use compare::{Found, compare, needed, unit_name};
 pub use items::measure_items;
 pub(crate) use items::within;
@@ -213,6 +216,15 @@ fn stated_length(ex: &Exchange, id: u64) -> Option<f64> {
 /// The file's properties named `wanted`, in the order of their
 /// `PROPERTY_DEFINITION_REPRESENTATION`s.
 fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
+    properties_that(ex, |_, p| named(p.first(), wanted))
+}
+
+/// The file's properties that `wanted` picks by id and parameters, in the order of their
+/// `PROPERTY_DEFINITION_REPRESENTATION`s.
+fn properties_that(
+    ex: &Exchange,
+    wanted: impl Fn(u64, &[Param]) -> bool,
+) -> Vec<Property<'_>> {
     let mut lengths: BTreeMap<u64, Option<f64>> = BTreeMap::new();
     let mut out = Vec::new();
     for (_, e) in ex.instances() {
@@ -225,7 +237,7 @@ fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
         let Some(p) = ex.get(id).and_then(|e| e.record("PROPERTY_DEFINITION")) else {
             continue;
         };
-        if !named(p.first(), wanted) {
+        if !wanted(id, p) {
             continue;
         }
         let representation = link.get(1).and_then(Param::as_ref_id);
@@ -464,13 +476,18 @@ fn figure<'e>(
 }
 
 /// The count item `e` states: an `INTEGER_REPRESENTATION_ITEM`, whose value is a real number in
-/// the file (`4.`), or a `VALUE_REPRESENTATION_ITEM` of a `COUNT_MEASURE`.
+/// the file (`4.`), or a `VALUE_REPRESENTATION_ITEM` of a `COUNT_MEASURE` or, as older files
+/// write it, of a `NUMERIC_MEASURE`.
 fn count(e: &Instance) -> Option<u64> {
     let count = if let Some(item) = e.record("INTEGER_REPRESENTATION_ITEM") {
         item.get(1)
     } else {
         match e.record("VALUE_REPRESENTATION_ITEM")?.get(1) {
-            Some(Param::Typed { name, value }) if name == "COUNT_MEASURE" => Some(&**value),
+            Some(Param::Typed { name, value })
+                if matches!(name.as_str(), "COUNT_MEASURE" | "NUMERIC_MEASURE") =>
+            {
+                Some(&**value)
+            }
             _ => None,
         }
     };

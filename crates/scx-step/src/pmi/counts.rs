@@ -69,7 +69,8 @@ impl Count {
         }
     }
 
-    fn of(name: &str) -> Option<Self> {
+    /// The one a representation item named `name` states.
+    pub(crate) fn of(name: &str) -> Option<Self> {
         let all = [Self::DatumFeatures]
             .into_iter()
             .chain(Self::WRITTEN)
