@@ -292,6 +292,7 @@ impl<'a> Reader<'a> {
                 left: self.triangles,
             });
         }
+        self.afford(id, checked.iter().map(|(_, c)| c.list), mm)?;
         for (_, c) in &checked {
             self.load(c.list, mm)?;
         }
@@ -356,6 +357,31 @@ impl<'a> Reader<'a> {
             .and_then(|e| Written::of(self.ex, id, e)?.check(id, e));
         self.faces.insert(id, made.clone());
         made
+    }
+
+    /// Refuses item `id` where those of `lists` that are not read yet have more points together
+    /// than the budget has left, so that none is read for an item that is refused.
+    fn afford(&self, id: u64, lists: impl Iterator<Item = u64>, mm: f64) -> Result<()> {
+        let new: BTreeSet<u64> = lists
+            .filter(|&list| !self.lists.contains_key(&(list, mm.to_bits())))
+            .collect();
+        let mut count = 0_usize;
+        for &list in &new {
+            // One that is wrong is refused where it is read, in its turn.
+            if let Some(Ok(points)) = coordinates(self.ex, list) {
+                count = count.saturating_add(points.len());
+            }
+        }
+        if count <= self.points {
+            return Ok(());
+        }
+        let one = new.first().filter(|_| new.len() == 1);
+        Err(TessellatedError::TooMany {
+            entity: one.copied().unwrap_or(id),
+            what: Counted::Points,
+            count,
+            left: self.points,
+        })
     }
 
     /// Reads `COORDINATES_LIST` `id` at `mm` millimetres per unit into [`Reader::lists`],
