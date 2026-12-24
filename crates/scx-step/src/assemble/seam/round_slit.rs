@@ -570,17 +570,23 @@ impl Assembler<'_> {
             f.loops.retain(|l| !l.is_empty());
             f.given.retain(|g| !gone.contains(&g.0));
         }
+        self.free(ends);
+        Ok(())
+    }
+
+    /// Takes those of `vertices` that no edge and no face's point uses out of the body.
+    pub(super) fn free(&mut self, mut vertices: BTreeSet<VertexId>) {
         for e in &self.edges {
             for v in e.ends {
-                ends.remove(&v);
+                vertices.remove(&v);
             }
         }
         for f in &self.faces {
             for v in &f.points {
-                ends.remove(v);
+                vertices.remove(v);
             }
         }
-        let freed: BTreeSet<VertexId> = ends
+        let freed: BTreeSet<VertexId> = vertices
             .into_iter()
             .filter(|&v| self.draft.remove_vertex(v).is_some())
             .collect();
@@ -589,6 +595,5 @@ impl Assembler<'_> {
             self.vertex_at.retain(|_, s| !freed.contains(&s.0));
             self.local.retain(|s| !freed.contains(&s.0));
         }
-        Ok(())
     }
 }

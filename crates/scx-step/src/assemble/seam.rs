@@ -1407,6 +1407,7 @@ impl Assembler<'_> {
     }
 
     fn seam_face(&mut self, fi: usize, work: &mut Work<'_>) -> Result<()> {
+        self.leave_out_points(fi, work)?;
         if self.complete_slit(fi, work)? {
             return Ok(());
         }

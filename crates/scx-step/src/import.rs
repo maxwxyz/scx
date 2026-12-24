@@ -502,7 +502,9 @@ pub enum Note {
         edge: u64,
     },
     /// Every face of the shell pointed into the volume: the certified volume sign turned
-    /// them.
+    /// them. Where a face of it on a sphere or a torus was turned over before, the two are the
+    /// finding [`FaceAndShellTurned`](scx_check::Finding::FaceAndShellTurned) in place of
+    /// their notes.
     TurnedShell {
         /// The shell.
         shell: u64,
@@ -728,6 +730,14 @@ pub enum Note {
         face: u64,
         /// The number of edges left out.
         edges: usize,
+    },
+    /// Points the file bounds the face by, on a sphere or a ring torus (a `VERTEX_LOOP`), are at
+    /// no pole of its surface and bound nothing: they were left out with their vertices.
+    PointsLeftOut {
+        /// The face.
+        face: u64,
+        /// The number of points left out.
+        points: usize,
     },
     /// A slit the file marks as a sphere face's outer bound, beside other loops, is no clear
     /// seam: not one half meridian between the sphere's poles, or one another loop of the

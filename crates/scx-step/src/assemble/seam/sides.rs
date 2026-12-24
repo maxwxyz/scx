@@ -219,6 +219,52 @@ impl Assembler<'_> {
         Ok(false)
     }
 
+    /// Leaves out the points the file gives face `fi`, on a sphere or a ring torus, by a
+    /// `VERTEX_LOOP` that is at no pole ([`Note::PointsLeftOut`]), with the vertices only they
+    /// used. ISO 10303-42 has such a bound for the point a sphere's or a cone's parameters
+    /// run together in, where it stands for the pole. Anywhere else on these surfaces it bounds
+    /// nothing, and the face is what its other bounds say: all of the surface where there is
+    /// none. A point on the face's edges is on a loop already, and goes unnoted.
+    pub(super) fn leave_out_points(&mut self, fi: usize, work: &mut Work<'_>) -> Result<()> {
+        let Some(f) = self.faces.get(fi) else {
+            return Ok(());
+        };
+        if f.points.is_empty() || !(matches!(f.surface, Surface::Sphere(_)) || ring(&f.surface)) {
+            return Ok(());
+        }
+        let ps = poles(&f.surface);
+        let gone: BTreeSet<VertexId> = f
+            .points
+            .iter()
+            .copied()
+            .filter(|&v| !self.at_poles(&[v], &ps))
+            .collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let on: BTreeSet<VertexId> = f
+            .loops
+            .iter()
+            .flatten()
+            .filter_map(|&(e, _)| self.edge_in(e))
+            .flat_map(|e| e.ends)
+            .collect();
+        let (entity, points) = (f.entity, gone.difference(&on).count());
+        let uses: usize = self.faces.iter().map(|f| f.points.len()).sum();
+        work.charge(self.edges.len() + self.vertices.len() + uses)?;
+        if let Some(f) = self.faces.get_mut(fi) {
+            f.points.retain(|v| !gone.contains(v));
+        }
+        self.free(gone);
+        if points > 0 {
+            self.notes.push(Note::PointsLeftOut {
+                face: entity,
+                points,
+            });
+        }
+        Ok(())
+    }
+
     /// Whether a face on a sphere with `rims` (about the natural normal) and `seams` is bounded
     /// in uv as the file places the sphere. The poles say it: `u` is every angle at once at a
     /// pole, so a face that holds one must have it on its loop, where a collapsed edge spans the
