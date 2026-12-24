@@ -22,7 +22,7 @@ An assembly is often sent as a structure file that holds the products and placem
 - Any `..` step is marked, also one that would stay inside the folder: links make a check on the text alone unsafe.
 - Printouts (`'physical'`) and documents with only a title are not listed.
 - The practices' own example in section 6.2 swaps the two ends of the document reference; both orders are read.
-- A read follows at most 100,000 references and keeps at most 16 MiB of their text. Past that the rest is left out with `ImportWarning::ExternalFilesLeftOut`.
+- A read follows at most 100,000 references and keeps at most 16 MiB of their text. Past that the rest is left out with `ImportWarning::ExternalFilesLeftOut`, never given half read.
 
 - Only an identification whose role says it is a location gives a file name: the role of section 5.2.3.2, the digital ones of section 6.3.6.1 (`URL`, `FTP`, `Technical Data Package`), or no role at all. Other identifications, such as a PDM number, are ignored.
 - A document that several parts share defines the shape of the part its `external definition` is tied to. If it is tied to no part's shape, it counts for all of them.
@@ -38,10 +38,10 @@ An assembly is often sent as a structure file that holds the products and placem
 
 ## Checks
 
-At `37569ee1`:
+At `a189382d`:
 
 - `cargo fmt --all --check`, `cargo xtask lint-static` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `external_files` (new): 15 passed.
-- The whole `scx-step` tests: all 43 test programs passed, 851 passed, 0 failed, 11 ignored.
+- `external_files` (new): 18 passed.
+- The whole `scx-step` tests: **still running at this commit.**
 
 Not run: `scx-difftest` tests, and the other crates' tests.

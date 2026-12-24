@@ -32,10 +32,10 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 Each case of the issue's table is a test: 6200 mm³ from two bolts and a plate, 200 mm³ with the plate's file missing, three levels in one file each, a loop, a structure in inches with a part in millimetres, and the round trip. The marked names are tested in the first PR.
 
-At `d06cdf42`:
+At `9a5e5cb9`:
 
 - `cargo fmt --all --check`, `cargo xtask lint-static` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `external_join` (new): 17 passed. `external_files`: 15 passed.
-- The whole `scx-step` tests: **still running at this commit.**
+- `external_join` (new): 18 passed. `external_files`: 18 passed.
+- The whole `scx-step` tests: **still running at this commit.** At `d06cdf42`, before the last merge of the base branch: 868 passed, 0 failed, 11 ignored.
 
 Not run: `scx-difftest` tests, and the other crates' tests.
