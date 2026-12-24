@@ -71,7 +71,6 @@ fn near(a: V, b: V) -> bool {
 
 /// The elements of a document by number.
 struct Doc<'a> {
-    root: &'a Node,
     by_id: BTreeMap<u32, &'a Node>,
 }
 
@@ -83,7 +82,7 @@ impl<'a> Doc<'a> {
                 assert!(by_id.insert(n.id(), n).is_none(), "id {} twice", n.id());
             }
         }
-        Self { root, by_id }
+        Self { by_id }
     }
 
     /// The element a reference such as `Surface` names.

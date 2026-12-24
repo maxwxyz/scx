@@ -11,6 +11,17 @@
 //! DMSC's free publication). Where their text leaves a convention open, the module that depends
 //! on it says how it was settled.
 //!
+//! **Checking a document against the schemas.** They are not in this repository. The DMSC
+//! publishes them with the standard (qifstandards.org) under the Boost Software License 1.0 in
+//! `github.com/QualityInformationFramework/qif-community`; the unchanged files are
+//! `bindings/CPP-Kramer/schema/*.xsdOrig`. With the application schemas (`QIF*.xsd`) in
+//! `QIFApplications/`, the others in `QIFLibrary/` and the W3C's signature schema:
+//!
+//! ```text
+//! SCX_QIF_OUT=<folder> cargo test -p scx-qif
+//! xmllint --noout --schema QIFApplications/QIFDocument.xsd <folder>/*.qif
+//! ```
+//!
 //! Modules, bottom to top: `uuid`, `time`, `error`, `write`.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]

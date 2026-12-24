@@ -113,7 +113,7 @@ pub fn mitred() -> Brep {
     );
     let slope = frame([0.0, -10.0, 10.0], [0.0, -1.0, 1.0], [1.0, 0.0, 0.0]);
     let f = Frame::new(
-        *slope.origin() - *slope.x() * 20.0 - slope.y() * 10.0,
+        slope.origin() - *slope.x() * 20.0 - slope.y() * 10.0,
         *slope.z(),
         *slope.x(),
     )

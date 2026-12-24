@@ -872,6 +872,8 @@ dependencies = [
  "scx-curve",
  "scx-make",
  "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-p21",
  "scx-step",
  "scx-surface",

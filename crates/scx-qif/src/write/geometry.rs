@@ -152,8 +152,12 @@ pub(super) fn curve(edge: Edge<'_>, ends: [V3; 2]) -> Result<Option<Curve>, Unwr
     let EdgeShape::Curve { curve: c, interval } = &edge.geometry().shape else {
         return Ok(None);
     };
-    let domain = [interval.min(), interval.max()];
-    Ok(Some(match geometry::curve(c)? {
+    curve_over(c, [interval.min(), interval.max()], ends).map(Some)
+}
+
+/// `c` over `domain`, which ends at `ends`.
+fn curve_over(c: &scx_curve::Curve, domain: [f64; 2], ends: [V3; 2]) -> Result<Curve, Unwritable> {
+    Ok(match geometry::curve(c)? {
         g::Curve::Line { .. } => Curve::Segment { ends },
         g::Curve::Circle { position, radius } => Curve::Arc {
             radius,
@@ -188,7 +192,7 @@ pub(super) fn curve(edge: Edge<'_>, ends: [V3; 2]) -> Result<Option<Curve>, Unwr
         },
         // The schema's text does not say what a parabola's or hyperbola's A and B are.
         _ => return Err(Unwritable::Curve),
-    }))
+    })
 }
 
 /// The boundary of a face, for how far its surface has to reach. A height along an axis, or a
@@ -426,5 +430,82 @@ impl Shape {
                     && weights.as_ref().is_none_or(|w| finite(w))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+
+    use super::*;
+
+    /// An ellipse longer along its frame's y is stated from that axis, so its domain moves by a
+    /// quarter turn and its points stay the kernel's.
+    #[test]
+    fn a_tall_ellipse_keeps_its_points_over_its_domain() {
+        let frame = Frame::new(
+            Point3::new(1.0, 2.0, 3.0),
+            Vec3::new(0.0, 1.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for [a, b] in [[1.0, 3.0], [3.0, 1.0]] {
+                let own = scx_curve::Curve::Ellipse(
+                    scx_curve::Ellipse::new(frame, Length::from_mm(a), Length::from_mm(b), sense)
+                        .unwrap(),
+                );
+                let over = [0.25, 2.0];
+                let Curve::Ellipse {
+                    semi,
+                    frame: f,
+                    domain,
+                } = curve_over(&own, over, [[0.0; 3]; 2]).unwrap()
+                else {
+                    panic!("not an ellipse")
+                };
+                assert_eq!(semi, [3.0, 1.0]);
+                for (t, s) in over.into_iter().zip(domain) {
+                    let (sin, cos) = fmath::sin_cos(s);
+                    let (x, y, q) = (f.x, f.y(), point(own.point(t)));
+                    for i in 0..3 {
+                        let p = f.origin[i] + semi[0] * cos * x[i] + semi[1] * sin * y[i];
+                        assert!((p - q[i]).abs() < 1e-12, "{sense:?} {a} {b}: {p} {}", q[i]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The reach of an arc along a direction is exact: its top counts only if the arc has it.
+    #[test]
+    fn the_reach_of_an_arc_is_that_of_the_arc_and_not_of_its_circle() {
+        let arc = |domain| Reach {
+            points: Vec::new(),
+            curves: vec![Curve::Arc {
+                radius: 2.0,
+                frame: Axes {
+                    origin: [0.0; 3],
+                    z: [0.0, 0.0, 1.0],
+                    x: [1.0, 0.0, 0.0],
+                },
+                domain,
+            }],
+        };
+        let up = |r: Reach| r.along([0.0; 3], [0.0, 1.0, 0.0]).unwrap();
+        let near = |[a, b]: [f64; 2], [c, d]: [f64; 2]| {
+            assert!((a - c).abs() < 1e-12 && (b - d).abs() < 1e-12, "{a} {b}");
+        };
+        let sixth = core::f64::consts::FRAC_PI_6;
+        near(up(arc([0.0, sixth])), [0.0, 1.0]);
+        near(up(arc([sixth, 5.0 * sixth])), [1.0, 2.0]);
+        // The same arc a turn earlier, and one over the bottom.
+        near(up(arc([-11.0 * sixth, -7.0 * sixth])), [1.0, 2.0]);
+        near(up(arc([6.0 * sixth, 12.0 * sixth])), [-2.0, 0.0]);
+        assert_eq!(Reach::default().along([0.0; 3], [0.0, 1.0, 0.0]), None);
     }
 }
