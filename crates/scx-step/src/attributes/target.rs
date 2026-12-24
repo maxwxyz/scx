@@ -128,7 +128,10 @@ impl<'a> Targets<'a> {
                 });
             }
             let Some(p) = aspect(e) else { break };
-            if text(p, 1).trim().eq_ignore_ascii_case("catia geometric set") {
+            if text(p, 1)
+                .trim()
+                .eq_ignore_ascii_case("catia geometric set")
+            {
                 return Err(Reason::GeometricSet);
             }
             return Ok(On::Shape {
@@ -343,7 +346,7 @@ fn aspect(e: &Instance) -> Option<&[Param]> {
     e.record("SHAPE_ASPECT").or_else(|| {
         (!e.is_complex()
             && (e.name().ends_with("SHAPE_ASPECT") || e.name() == "CENTRE_OF_SYMMETRY"))
-        .then(|| e.params())
+            .then(|| e.params())
     })
 }
 

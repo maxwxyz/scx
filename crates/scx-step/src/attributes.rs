@@ -40,6 +40,9 @@ pub use target::{Item, On};
 use value::{Held, Values, item_name};
 pub use value::{Measure, Quantity, Unit, Value};
 
+/// The most bytes of a property's name that is compared with the names read elsewhere.
+const MAX_KNOWN_NAME: usize = 128;
+
 /// How much of a file's attributes [`read`] returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -259,6 +262,11 @@ fn text(p: &[Param], at: usize) -> &str {
     p.get(at).and_then(Param::as_str).unwrap_or("")
 }
 
+/// Whether `s` says nothing. A long text is not looked through: many attributes may share it.
+fn blank(s: &str) -> bool {
+    s.len() <= MAX_KNOWN_NAME && s.trim().is_empty()
+}
+
 /// The attributes (name, description, definition) of property `e`: a `PROPERTY_DEFINITION`, or
 /// its subtype for a part's shape.
 fn property(e: &Instance) -> Option<&[Param]> {
@@ -269,6 +277,10 @@ fn property(e: &Instance) -> Option<&[Param]> {
 /// Where else a property named `name` is read, if it is; one of a material only where
 /// [`crate::material`] reads it, on a part or its geometry.
 fn elsewhere(name: &str, on: Option<&On>) -> Option<Reason> {
+    // A longer name is none of these: many attributes may share one long name.
+    if name.len() > MAX_KNOWN_NAME {
+        return None;
+    }
     let name = name.trim().to_ascii_lowercase();
     if name == "semantic text" {
         Some(Reason::Note)
@@ -322,7 +334,7 @@ impl<'a> Reader<'a> {
         let name = [general, own]
             .into_iter()
             .flatten()
-            .find(|(_, name)| !name.trim().is_empty())
+            .find(|(_, name)| !blank(name))
             .unwrap_or((id, ""));
         let Some((property, p)) = property else {
             let entity = of.unwrap_or(id);
@@ -345,7 +357,7 @@ impl<'a> Reader<'a> {
             .into_iter()
             .flatten()
             .find_map(|(_, name)| elsewhere(name, on.as_ref()));
-        let unnamed_note = name.1.is_empty() && of.is_some_and(|of| self.targets.is_note(of));
+        let unnamed_note = blank(name.1) && of.is_some_and(|of| self.targets.is_note(of));
         let heads = &self.links.heads;
         let group = self.representations(&found).is_empty()
             && (heads.contains(&property) || found.general.is_some_and(|g| heads.contains(&g)));
@@ -390,7 +402,7 @@ impl<'a> Reader<'a> {
         else {
             return;
         };
-        if name.trim().is_empty() {
+        if blank(name) {
             return;
         }
         let Some(Ok(on @ On::Part(part))) = reference(p, 2).map(|of| self.targets.on(of)) else {
@@ -492,7 +504,7 @@ impl<'a> Reader<'a> {
                             .as_ref_id()
                             .filter(|_| several)
                             .and_then(|id| Some((id, item_name(ex.get(id)?))))
-                            .filter(|(_, n)| !n.trim().is_empty() && *n != &*name)
+                            .filter(|(_, n)| !blank(n) && *n != &*name)
                             .map(|(id, n)| self.values.text(id, Held::Name, n));
                         *self.taken.entry(on.holder()).or_default() += 1;
                         self.out.attributes.push(Attribute {
@@ -528,7 +540,7 @@ impl<'a> Reader<'a> {
                 Some(p) => text(p, 1),
                 None => text(property(e)?, 0),
             };
-            (!name.trim().is_empty()).then_some((id, name))
+            (!blank(name)).then_some((id, name))
         });
         let group = match group {
             Some((id, name)) => {
