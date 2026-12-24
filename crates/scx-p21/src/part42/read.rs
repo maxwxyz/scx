@@ -431,6 +431,10 @@ fn knots(f: Fields<'_>, mi: usize, ki: usize, n_ctrl: usize, degree: usize) -> R
         return refused(f, mi, InvalidValue::KnotCount);
     }
     let used = in_use(&mut m, n_ctrl, degree);
+    // What is left without an unused point has to be a spline still: more points than its degree.
+    if used.len() < n_ctrl && used.len() <= degree {
+        return refused(f, mi, InvalidValue::KnotVector);
+    }
     Ok((k, m, used))
 }
 

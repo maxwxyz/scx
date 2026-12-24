@@ -197,6 +197,72 @@ fn an_end_knot_once_too_often_needs_its_point() {
     );
 }
 
+/// Knots that fit the points listed, but leave no more of them than the degree once the unused
+/// one is out, are no spline: refused for their multiplicity, as they always were. One more is
+/// the shortest spline there is.
+#[test]
+fn as_few_points_as_the_degree_beside_the_unused_one_are_refused() {
+    for (points, multiplicities, knots) in [
+        ("#9,#1,#2,#3", "5,3", "0.,1."),
+        ("#1,#2,#3,#9", "3,5", "0.,1."),
+        ("#9,#1,#2,#3", "5,1,2", "0.,0.5,1."),
+    ] {
+        assert_eq!(
+            curve(&cubic(points, multiplicities, knots)),
+            Err(too_many_times()),
+            "{multiplicities}"
+        );
+    }
+    // Written in two parts neither of which is too many.
+    assert_eq!(
+        curve(&cubic("#9,#1,#2,#3", "3,2,3", "0.,0.,1.")),
+        Err(refused(EntityCause::Invalid(InvalidValue::KnotVector)))
+    );
+    for (points, multiplicities, count) in [
+        ("#9,#1,#2,#3,#4", "5,4", 1),
+        ("#9,#1,#2,#3,#4,#9", "5,5", 2),
+    ] {
+        let read = curve(&cubic(points, multiplicities, "0.,1.")).unwrap();
+        let (plain, _) = curve(&cubic("#1,#2,#3,#4", "4,4", "0.,1.")).unwrap();
+        assert_eq!(read, (plain, left(count)), "{multiplicities}");
+    }
+}
+
+/// The same in either direction of a surface, and for a curve in its parameters.
+#[test]
+fn a_surface_or_pcurve_left_too_few_points_is_refused() {
+    let too_many = |index: usize| {
+        refused(EntityCause::BadParam {
+            index,
+            expected: "knot multiplicities from 1 to the degree + 1",
+        })
+    };
+    for (u, v, index) in [
+        ("3,1", "2,2", 8),
+        ("1,3", "2,2", 8),
+        ("2,2", "3,1", 9),
+        ("2,2", "1,3", 9),
+    ] {
+        let read = surface(&format!(
+            "#20=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.,\
+             ({u}),({v}),(0.,1.),(0.,1.),.UNSPECIFIED.);"
+        ));
+        assert_eq!(read, Err(too_many(index)), "{u} {v}");
+    }
+    let ex = file(
+        "#10=DIRECTION('',(0.,0.,1.));#11=DIRECTION('',(1.,0.,0.));\
+         #12=AXIS2_PLACEMENT_3D('',#1,#10,#11);#13=PLANE('',#12);\
+         #14=CARTESIAN_POINT('',(0.,0.));#15=CARTESIAN_POINT('',(5.,1.));\
+         #20=B_SPLINE_CURVE_WITH_KNOTS('',1,(#14,#15),.UNSPECIFIED.,.F.,.F.,\
+         (3,1),(0.,1.),.UNSPECIFIED.);\
+         #21=DEFINITIONAL_REPRESENTATION('',(#20),#22);\
+         #22=(GEOMETRIC_REPRESENTATION_CONTEXT(2)PARAMETRIC_REPRESENTATION_CONTEXT()\
+         REPRESENTATION_CONTEXT('',''));#23=PCURVE('',#13,#21);",
+    );
+    let e = Reader::new(&ex, MM).pcurve(23).unwrap_err();
+    assert_eq!(e.innermost(), &too_many(6));
+}
+
 /// A net loses the unused row, the unused column or both, with their weights.
 #[test]
 fn a_surface_reads_without_the_rows_and_columns_nothing_uses() {
