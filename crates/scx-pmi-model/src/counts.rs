@@ -1,4 +1,4 @@
-// Moved from scx-step's `pmi/counts.rs` (docs/research/100-step-pmi.md). Apache-2.0.
+// Written for solidcorex (docs/research/100-step-pmi.md); moved from scx-step's `pmi.rs`. Apache-2.0.
 //! The semantic PMI counts of a part (CAx-IF recommended practice 4.1 §10.1.1, Table 22) and
 //! those of its text notes (§7.4.3, Table 17).
 
