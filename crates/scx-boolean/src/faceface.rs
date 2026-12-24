@@ -7819,6 +7819,22 @@ pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Result<Option<Accura
     }
 }
 
+/// What `face` reaches in its surface's parameters, or `uv`, a box that holds it, where no extent
+/// is found.
+fn reached(
+    face: Face<'_>,
+    uv: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Extent2d, BooleanError> {
+    match face.uv_enclosure_within(budget, stop) {
+        Ok(reach) => Ok(reach.unwrap_or(uv)),
+        Err(scx_curve::CurveError::Exhausted(x)) => Err(BooleanError::of_budget(x)),
+        Err(scx_curve::CurveError::Stopped) => Err(BooleanError::Cancelled),
+        Err(_) => Ok(uv),
+    }
+}
+
 /// [`stage`], the branch points made merged points into `added` (numbered after
 /// `found`'s).
 #[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
@@ -7908,20 +7924,20 @@ fn pairs<'o>(
         let (sa, sb) = (face_a.surface(), face_b.surface());
         // PF8508: two rounds beside one ball touch where their rims cross, and past a rim the whole
         // tori cross again. A uv box holds the pcurves' enclosures: 5e-5 mm past the rim of a
-        // round already cut along a line shorter than a tenth of a millimetre. So the two are asked
-        // over what the faces reach.
-        // perf: an extent search a torus face of such a pair, kept on the face; closed form where
-        // its pcurves are lines.
+        // round already cut along a line shorter than a tenth of a millimetre. So where the two
+        // meet in closed form over what the faces reach, and only there, they are asked over that.
+        // perf: an extent search a torus face of a mirrored pair the box is too wide for.
         if let (Surface::Torus(_), Surface::Torus(_)) = (sa, sb) {
-            for (face, box_) in [(face_a, &mut ua), (face_b, &mut ub)] {
-                match face.uv_enclosure_within(budget, stop) {
-                    Ok(reach) => *box_ = reach.unwrap_or(*box_),
-                    Err(scx_curve::CurveError::Exhausted(x)) => {
-                        return Err(BooleanError::of_budget(x));
-                    }
-                    Err(scx_curve::CurveError::Stopped) => return Err(BooleanError::Cancelled),
-                    // no extent found: the box holds the face all the same
-                    Err(_) => {}
+            let form = |a: &Extent2d, b: &Extent2d| {
+                scx_ssi::general::in_closed_form(sa, a, sb, b, res, res.approx())
+            };
+            if !form(&ua, &ub) {
+                let (na, nb) = (
+                    reached(face_a, ua, budget, stop)?,
+                    reached(face_b, ub, budget, stop)?,
+                );
+                if form(&na, &nb) {
+                    (ua, ub) = (na, nb);
                 }
             }
         }
