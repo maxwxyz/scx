@@ -126,7 +126,9 @@ impl<'e> Aspects<'e> {
             (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let named = self.0.get(&aspect).map_or(&[][..], Vec::as_slice);
         for items in named {
-            let list = items.as_list().unwrap_or(std::slice::from_ref(*items));
+            let list = items
+                .as_list()
+                .unwrap_or_else(|| std::slice::from_ref(*items));
             for item in list {
                 if !walk.step() {
                     return Err(Why::TooMany);

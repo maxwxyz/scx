@@ -22,7 +22,9 @@ use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 
 use super::outcome::{Kind, Value, Why};
-use super::{Judged, Limits, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point};
+use super::{
+    Judged, Limits, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point,
+};
 use crate::products::ProductTree;
 
 /// The name every assembly validation property carries.

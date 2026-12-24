@@ -2,7 +2,7 @@
 //! Geometric validation properties (CAx-IF recommended practice): the volume, surface area and
 //! centroid of a part, written beside its shape so a reader can check what it built, and read
 //! back by [`crate::validation::read`]. What an assembly states of its structure and of the
-//! parts it places is in [`assembly`].
+//! parts it places is in [`assembly`], what single bodies, faces and edges state in [`items`].
 //!
 //! A property is a `PROPERTY_DEFINITION` named `geometric validation property` on the part's
 //! `PRODUCT_DEFINITION_SHAPE`, with a `PROPERTY_DEFINITION_REPRESENTATION` to a
@@ -13,20 +13,27 @@
 //! `AREA_UNIT`), as the recommended practice spells them; the centroid is in the context's
 //! millimetres, like every coordinate. [`crate::validation::read`] reads them back.
 //!
+//! The part's box is the two `bounding box corner point`s of one representation, in the same
+//! context (the practice's section 4.11): the tight box of its bodies
+//! ([`scx_bodyq::tight_body_box`]).
+//!
 //! The values come from [`scx_mass::mass`] at the accuracy the caller asks for, and are written
 //! only where the integrator's own estimate is within it; otherwise the part is listed in
 //! [`Written::omitted`](super::Written::omitted) with the cause.
 
-use scx_brep::op::Scratch;
+use scx_bodyq::{BodyqError, tight_body_box};
+use scx_brep::op::{Cx, Scratch};
 use scx_brep::{Brep, Face, FaceSide};
 use scx_mass::{MassError, MassSpec, RelAccuracy, face_area, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
 
 pub(crate) mod assembly;
+pub(crate) mod items;
 
 /// The name every geometric validation property carries.
 const GEOMETRIC: &str = "geometric validation property";
@@ -48,6 +55,9 @@ pub struct Validation {
     /// The centroid of its sheets' area; `None` when it has none, or when one of its bodies has
     /// both sheets and solids (their centroids are not integrated apart).
     pub sheet_centroid: Option<[f64; 3]>,
+    /// The box about all its bodies, by its least and its greatest corner; `None` when it could
+    /// not be found ([`Omitted::Box`](super::Omitted::Box)).
+    pub bounding_box: Option<[[f64; 3]; 2]>,
     /// The integrator's error estimate of the volume.
     pub volume_error: f64,
     /// The integrator's error estimate of the area.
@@ -113,10 +123,29 @@ pub(crate) fn totals(
         sheet_centroid: sheet_first
             .filter(|_| any_sheet && sheets > 0.0)
             .map(|first| first.map(|x| x / sheets)),
+        bounding_box: None,
         volume_error,
         area_error,
         owed,
     })
+}
+
+/// The box about a part's bodies; `None` when they have no face.
+pub(crate) fn bounds(
+    bodies: &[&Brep],
+    cx: &mut Cx<'_>,
+) -> Result<Option<[[f64; 3]; 2]>, BodyqError> {
+    let mut all: Option<Extent3d> = None;
+    for b in bodies.iter().filter(|b| b.faces().len() > 0) {
+        let one = tight_body_box(b, cx)?;
+        all = Some(all.map_or(one, |all| all.union(one)));
+    }
+    Ok(all.map(|b| {
+        [
+            [b.x_min(), b.y_min(), b.z_min()],
+            [b.x_max(), b.y_max(), b.z_max()],
+        ]
+    }))
 }
 
 /// Whether the estimate is within `accuracy` of the value: what "proved" means for a number the
@@ -160,8 +189,8 @@ struct Property<'a> {
     description: &'a str,
     /// Its representation's name.
     name: &'a str,
-    /// The item that states it (entity id).
-    item: u64,
+    /// The items that state it (entity ids).
+    items: &'a [u64],
     /// The context of its units (entity id).
     ctx: u64,
 }
@@ -170,7 +199,11 @@ struct Property<'a> {
 fn property(w: &mut Writer, p: &Property<'_>) -> Result<(), P21Error> {
     let rep = w.add_distinct(Instance::simple(
         "REPRESENTATION",
-        vec![s(p.name), Param::List(vec![r(p.item)]), r(p.ctx)],
+        vec![
+            s(p.name),
+            Param::List(p.items.iter().map(|i| r(*i)).collect()),
+            r(p.ctx),
+        ],
     ))?;
     let pd = w.add_distinct(Instance::simple(
         "PROPERTY_DEFINITION",
@@ -194,7 +227,45 @@ fn point(w: &mut Writer, name: &str, c: [f64; 3]) -> Result<u64, P21Error> {
     ))
 }
 
-/// Writes `v` on the part's `PRODUCT_DEFINITION_SHAPE` `pds`, in the context `ctx`.
+/// Writes the geometric property `description` of `of`, whose representation `name` has `item`.
+fn value_of(
+    w: &mut Writer,
+    of: u64,
+    description: &str,
+    name: &str,
+    item: u64,
+    ctx: u64,
+) -> Result<(), P21Error> {
+    let p = Property {
+        family: GEOMETRIC,
+        of,
+        description,
+        name,
+        items: &[item],
+        ctx,
+    };
+    property(w, &p)
+}
+
+/// The item that states an area (mm²), of sheets or of solids.
+fn area_item(w: &mut Writer, sheets: bool, area: f64) -> Result<u64, P21Error> {
+    let unit = derived(w, "AREA_UNIT", 2.0)?;
+    let name = if sheets {
+        "independent surface area measure"
+    } else {
+        "surface area measure"
+    };
+    w.add_distinct(Instance::simple(
+        "MEASURE_REPRESENTATION_ITEM",
+        vec![
+            s(name),
+            Param::typed("AREA_MEASURE", Param::Real(area)),
+            r(unit),
+        ],
+    ))
+}
+
+/// Writes `v` of the part `name` on its `PRODUCT_DEFINITION_SHAPE` `pds`, in the context `ctx`.
 pub(crate) fn write(
     w: &mut Writer,
     v: &Validation,
@@ -202,27 +273,27 @@ pub(crate) fn write(
     pds: u64,
     ctx: u64,
 ) -> Result<(), P21Error> {
-    let state = |w: &mut Writer, what: &str, rep_name: &str, item: u64| {
+    state(w, v, name, pds, ctx)?;
+    if let Some([low, high]) = v.bounding_box {
+        let low = point(w, BOX_CORNER, low)?;
+        let high = point(w, BOX_CORNER, high)?;
         let p = Property {
             family: GEOMETRIC,
             of: pds,
-            description: &format!("{what} of {name}"),
-            name: rep_name,
-            item,
+            description: &format!("bounding box of {name}"),
+            name: "bounding box",
+            items: &[low, high],
             ctx,
         };
-        property(w, &p)
-    };
-    let area = |w: &mut Writer, name: &str, area: f64| {
-        let unit = derived(w, "AREA_UNIT", 2.0)?;
-        w.add_distinct(Instance::simple(
-            "MEASURE_REPRESENTATION_ITEM",
-            vec![
-                s(name),
-                Param::typed("AREA_MEASURE", Param::Real(area)),
-                r(unit),
-            ],
-        ))
+        property(w, &p)?;
+    }
+    Ok(())
+}
+
+/// Writes the totals of `v` on `of`, the shape of a part or some of it, `name` in words.
+fn state(w: &mut Writer, v: &Validation, name: &str, of: u64, ctx: u64) -> Result<(), P21Error> {
+    let state = |w: &mut Writer, what: &str, rep_name: &str, item: u64| {
+        value_of(w, of, &format!("{what} of {name}"), rep_name, item, ctx)
     };
     if let Some(volume) = v.volume {
         let unit = derived(w, "VOLUME_UNIT", 3.0)?;
@@ -238,7 +309,7 @@ pub(crate) fn write(
     }
     if v.volume.is_some() || v.sheet_area.is_none() {
         let solids = v.area - v.sheet_area.unwrap_or(0.0);
-        let item = area(w, "surface area measure", solids)?;
+        let item = area_item(w, false, solids)?;
         state(w, "area", "surface area", item)?;
     }
     if let Some(c) = v.centroid {
@@ -246,7 +317,7 @@ pub(crate) fn write(
         state(w, "centroid", "centroid", item)?;
     }
     if let Some(sheets) = v.sheet_area {
-        let item = area(w, "independent surface area measure", sheets)?;
+        let item = area_item(w, true, sheets)?;
         state(w, "sheet area", "independent surface area", item)?;
     }
     if let Some(c) = v.sheet_centroid {
@@ -255,6 +326,9 @@ pub(crate) fn write(
     }
     Ok(())
 }
+
+/// The name of each corner of a bounding box.
+const BOX_CORNER: &str = "bounding box corner point";
 
 /// The name of the representation of a sheet's centroid.
 const SHEET_CENTROID: &str = "independent surface centroid";

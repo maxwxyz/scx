@@ -43,6 +43,7 @@ mod outcome;
 
 pub use compare::{Found, compare, needed, unit_name};
 pub use items::measure_items;
+pub(crate) use items::within;
 pub use limits::{Limits, Near};
 pub use outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 

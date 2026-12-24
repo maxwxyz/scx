@@ -14,9 +14,9 @@ use super::assembly::{self, Placed};
 use super::items::{self, Aspects, Group};
 use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
-    Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Totals,
-    Unchecked, Unread, Walk, apart, figure, is_definition, judged, properties, scalar, shape_of,
-    solid, totals,
+    Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Totals, Unchecked,
+    Unread, Walk, apart, figure, is_definition, judged, properties, scalar, shape_of, solid,
+    totals,
 };
 use crate::products::ProductTree;
 
@@ -93,15 +93,15 @@ struct PartRead<'a> {
     items: BTreeMap<u64, Vec<&'a PartItem>>,
 }
 
-/// What an aspect names, ready to compare.
-#[derive(Clone)]
-enum Named<'a> {
-    /// Bodies of a part.
-    Bodies(Vec<&'a PartItem>),
-    /// Faces.
-    Faces(Arc<BTreeSet<u64>>),
-    /// Edges.
-    Edges(Arc<BTreeSet<u64>>),
+/// What the items an aspect names add up to.
+#[derive(Clone, Copy)]
+enum Named {
+    /// Bodies of a part: their solids, their sheets, and the box about them.
+    Bodies([Totals; 2], Result<Extent3d, Why>),
+    /// The area of faces, the first of which is `item`.
+    Faces { item: u64, area: Result<f64, Why> },
+    /// The length of edges, the first of which is `item`.
+    Edges { item: u64, length: Result<f64, Why> },
     /// Nothing any value is compared for.
     Not(Why),
 }
@@ -116,7 +116,9 @@ struct Comparison<'a> {
     /// What the file's aspects name, once one is asked for.
     aspects: Option<Aspects<'a>>,
     /// What each aspect answered for names.
-    named: BTreeMap<u64, Named<'a>>,
+    named: BTreeMap<u64, Named>,
+    /// The box about each definition's own bodies.
+    boxed: BTreeMap<u64, Result<Extent3d, Why>>,
     /// The names of the parts, occurrences and aspects answered for.
     names: BTreeMap<u64, Arc<str>>,
     /// The totals of each definition's own solids (`false`) and sheets.
@@ -148,6 +150,7 @@ impl<'a> Comparison<'a> {
             placed: found.tree.map(|tree| Placed::new(ex, tree)),
             aspects: None,
             named: BTreeMap::new(),
+            boxed: BTreeMap::new(),
             names: BTreeMap::new(),
             own: BTreeMap::new(),
             below: BTreeMap::new(),
@@ -206,33 +209,66 @@ impl<'a> Comparison<'a> {
     }
 
     /// What aspect `#aspect` names.
-    fn named(&mut self, aspect: u64, walk: &mut Walk) -> Named<'a> {
-        if let Some(named) = self.named.get(&aspect) {
-            return named.clone();
-        }
+    fn group(&mut self, aspect: u64, walk: &mut Walk) -> Result<Group, Why> {
         let ex = self.ex;
-        let named = self.aspects.get_or_insert_with(|| Aspects::new(ex));
-        let named = match named.group(ex, aspect, walk) {
-            Ok(Group::Faces(faces)) => Named::Faces(Arc::new(faces)),
-            Ok(Group::Edges(edges)) => Named::Edges(Arc::new(edges)),
-            Ok(Group::Bodies(ids)) => self.bodies(aspect, &ids, walk),
+        let aspects = self.aspects.get_or_insert_with(|| Aspects::new(ex));
+        aspects.group(ex, aspect, walk)
+    }
+
+    /// What the items aspect `#aspect` names add up to.
+    fn named(&mut self, aspect: u64, walk: &mut Walk) -> Named {
+        if let Some(named) = self.named.get(&aspect) {
+            return *named;
+        }
+        let first = |ids: &BTreeSet<u64>| ids.first().copied().unwrap_or(aspect);
+        let named = match self.group(aspect, walk) {
+            Ok(Group::Faces(ids)) => Named::Faces {
+                item: first(&ids),
+                area: self.size(&ids),
+            },
+            Ok(Group::Edges(ids)) => Named::Edges {
+                item: first(&ids),
+                length: self.size(&ids),
+            },
+            Ok(Group::Bodies(ids)) => match self.bodies(aspect, &ids, walk) {
+                Ok(items) => {
+                    let of = || items.iter().copied();
+                    let sum = |sheets| totals(self.ex, of(), sheets, self.found.measured);
+                    Named::Bodies([sum(false), sum(true)], self.boxed(of()))
+                }
+                Err(why) => Named::Not(why),
+            },
             Err(why) => Named::Not(why),
         };
-        self.named.insert(aspect, named.clone());
+        self.named.insert(aspect, named);
         named
+    }
+
+    /// The total size of the faces, or edges, `ids`.
+    fn size(&self, ids: &BTreeSet<u64>) -> Result<f64, Why> {
+        let mut total = 0.0;
+        for &item in ids {
+            let size = self.found.sizes.and_then(|sizes| sizes.get(&item));
+            let size = size.filter(|x| x.is_finite());
+            total += size.ok_or(Why::ItemUnmeasured { item })?;
+        }
+        Ok(total)
     }
 
     /// The body items `ids` of the part whose aspect `#aspect` is: a surface model is its shells
     /// where the caller read those.
-    fn bodies(&self, aspect: u64, ids: &BTreeSet<u64>, walk: &mut Walk) -> Named<'a> {
+    fn bodies(
+        &self,
+        aspect: u64,
+        ids: &BTreeSet<u64>,
+        walk: &mut Walk,
+    ) -> Result<Vec<&'a PartItem>, Why> {
         let shape = items::shape(self.ex, aspect).and_then(|shape| shape_of(self.ex, shape));
         let part = match shape {
             Some(On::Part(definition)) => self.parts.get(&definition),
-            _ => return Named::Not(Why::NotOfAPart),
+            _ => return Err(Why::NotOfAPart),
         };
-        let Some(part) = part else {
-            return Named::Not(Why::NotRead);
-        };
+        let part = part.ok_or(Why::NotRead)?;
         let mut out = Vec::new();
         for &id in ids {
             let shells = items::shells(self.ex, id);
@@ -242,16 +278,16 @@ impl<'a> Comparison<'a> {
             if out.len() == before {
                 for shell in shells {
                     if !walk.step() {
-                        return Named::Not(Why::TooMany);
+                        return Err(Why::TooMany);
                     }
                     out.extend(part.items.get(&shell).into_iter().flatten());
                 }
             }
             if out.len() == before {
-                return Named::Not(Why::Item { item: id });
+                return Err(Why::Item { item: id });
             }
         }
-        Named::Bodies(out)
+        Ok(out)
     }
 
     /// The box about `items` of a part.
@@ -260,8 +296,8 @@ impl<'a> Comparison<'a> {
         let mut all: Option<Extent3d> = None;
         for i in items {
             let bodies = |why| Why::Bodies { why, item: i.item };
-            let k = i.body.ok_or(bodies(Unchecked::NotImported))?;
-            let one = *boxes.get(&k).ok_or(bodies(Unchecked::Unmeasured))?;
+            let k = i.body.ok_or_else(|| bodies(Unchecked::NotImported))?;
+            let one = *boxes.get(&k).ok_or_else(|| bodies(Unchecked::Unmeasured))?;
             all = Some(all.map_or(one, |all| all.union(one)));
         }
         all.ok_or(Why::NoBodies)
@@ -280,27 +316,24 @@ impl<'a> Comparison<'a> {
                 if part.bodies.assembly {
                     return Judged::Skipped(Why::Assembly);
                 }
-                let extent = self.boxed(&part.bodies.items);
+                let extent = match self.boxed.get(&definition) {
+                    Some(extent) => *extent,
+                    None => self.boxed(&part.bodies.items),
+                };
+                self.boxed.insert(definition, extent);
                 (self.own(definition, sheets), extent)
             }
-            On::Occurrence(occurrence) => {
-                (self.placed(occurrence, sheets), Err(Why::Unsupported))
-            }
+            On::Occurrence(occurrence) => (self.placed(occurrence, sheets), Err(Why::Unsupported)),
             On::Aspect(aspect) => match self.named(aspect, walk) {
-                Named::Bodies(items) => {
-                    let of = items.iter().copied();
-                    let sum = totals(self.ex, of.clone(), sheets, self.found.measured);
-                    (sum, self.boxed(of))
+                Named::Bodies([solids, open], extent) => {
+                    (if sheets { open } else { solids }, extent)
                 }
-                Named::Faces(ids) if matches!(kind, Kind::Area | Kind::SheetArea) => {
-                    return self.sized(&ids, value, limits.area);
+                Named::Faces { item, area } => {
+                    let compared = matches!(kind, Kind::Area | Kind::SheetArea);
+                    return sized(item, value, compared, area, limits.area);
                 }
-                Named::Edges(ids) if kind == Kind::Length => {
-                    return self.sized(&ids, value, limits.length);
-                }
-                Named::Faces(ids) | Named::Edges(ids) => {
-                    let item = ids.first().copied().unwrap_or(aspect);
-                    return Judged::Skipped(Why::Item { item });
+                Named::Edges { item, length } => {
+                    return sized(item, value, kind == Kind::Length, length, limits.length);
                 }
                 Named::Not(why) => return Judged::Skipped(why),
             },
@@ -318,22 +351,6 @@ impl<'a> Comparison<'a> {
                 Err(_) => 3.0_f64.sqrt() * cbrt(sum.volume),
             }),
         }
-    }
-
-    /// The total size of the faces or edges `ids` against the file's `stated`.
-    fn sized(&self, ids: &BTreeSet<u64>, stated: Value, limit: f64) -> Judged {
-        let Value::Number(stated) = stated else {
-            return Judged::Skipped(Why::Unsupported);
-        };
-        let mut total = 0.0;
-        for &item in ids {
-            let size = self.found.sizes.and_then(|sizes| sizes.get(&item));
-            let Some(size) = size.filter(|x| x.is_finite()) else {
-                return Judged::Skipped(Why::ItemUnmeasured { item });
-            };
-            total += size;
-        }
-        scalar(stated, total, limit)
     }
 
     /// What item `#item` of an assembly's property says of `on`.
@@ -509,6 +526,16 @@ impl From<Judged> for Outcome {
     }
 }
 
+/// The file's `stated` against the total size of faces or edges, the first of which is `item`;
+/// `compared`: it is the value of them this crate compares.
+fn sized(item: u64, stated: Value, compared: bool, found: Result<f64, Why>, limit: f64) -> Judged {
+    match (stated, found) {
+        (Value::Number(stated), Ok(found)) if compared => scalar(stated, found, limit),
+        (Value::Number(_), Err(why)) if compared => Judged::Skipped(why),
+        _ => Judged::Skipped(Why::Item { item }),
+    }
+}
+
 /// The box two opposite corners give, by its least and its greatest.
 fn box_of(a: [f64; 3], b: [f64; 3]) -> [[f64; 3]; 2] {
     let ([ax, ay, az], [bx, by, bz]) = (a, b);
@@ -582,6 +609,7 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
     let mut walk = Walk::new(ex);
     let (mut definitions, mut occurrences) = (BTreeSet::new(), Vec::new());
     let mut bodies: BTreeSet<usize> = BTreeSet::new();
+    let mut aspects: BTreeSet<u64> = BTreeSet::new();
     for property in properties(ex, NAME) {
         match property.of.and_then(|of| shape_of(ex, of)) {
             // An assembly's own bodies are only looked at where an occurrence places it, or a
@@ -593,7 +621,11 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
             }
             Some(On::Occurrence(occurrence)) => occurrences.push(occurrence),
             Some(On::Aspect(aspect)) => {
-                if let Named::Bodies(items) = c.named(aspect, &mut walk) {
+                if !aspects.insert(aspect) {
+                    continue;
+                }
+                if let Ok(Group::Bodies(ids)) = c.group(aspect, &mut walk) {
+                    let items = c.bodies(aspect, &ids, &mut walk).unwrap_or_default();
                     bodies.extend(items.iter().filter_map(|i| i.body));
                 }
             }

@@ -168,7 +168,7 @@ pub(crate) fn write(
                     of: c.shape,
                     description: &format!("centroid of instance {}", c.name),
                     name,
-                    item,
+                    items: &[item],
                     ctx: ids.ctx,
                 };
                 property(w, &p)?;
@@ -204,7 +204,7 @@ fn structure(
         of: definition,
         description: count,
         name: count,
-        item,
+        items: &[item],
         ctx,
     };
     property(w, &p)?;
@@ -215,7 +215,7 @@ fn structure(
         of: shape,
         description: NOTIONAL_NAME,
         name: NOTIONAL_NAME,
-        item,
+        items: &[item],
         ctx,
     };
     property(w, &p)

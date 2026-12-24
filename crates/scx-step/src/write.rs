@@ -41,6 +41,7 @@ mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_bodyq::BodyqError;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, Entity, FaceId, VertexId};
 use scx_mass::{MassError, RelAccuracy};
@@ -58,6 +59,7 @@ pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
 pub use validation::Validation;
+pub use validation::items::ItemValidation;
 
 use topology::Fault;
 
@@ -89,6 +91,9 @@ pub struct WriteOptions {
     pub uncertainty: ContextUncertainty,
     /// The accuracy the validation properties are measured at; `None` writes none.
     pub validation: Option<RelAccuracy>,
+    /// Which bodies, faces and edges have validation properties of their own, beside their
+    /// part's, at the same accuracy; none by default, and none without [`Self::validation`].
+    pub item_validation: ItemValidation,
     /// The names the `ADVANCED_FACE`s are written with; a face given none, or an empty one,
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
@@ -114,6 +119,7 @@ impl Default for WriteOptions {
             description: Vec::new(),
             uncertainty: ContextUncertainty::default(),
             validation: RelAccuracy::new(1e-6).ok(),
+            item_validation: ItemValidation::default(),
             face_names: Vec::new(),
         }
     }
@@ -289,7 +295,7 @@ pub struct Written {
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
-    /// The parts whose validation properties are not written, and why.
+    /// The parts with validation properties that are not written, and why.
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -310,7 +316,7 @@ impl Written {
     }
 }
 
-/// Why a part's validation properties are not written.
+/// Why some of a part's validation properties are not written.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Omitted {
@@ -319,6 +325,18 @@ pub enum Omitted {
     /// They ran, and their error estimates are past the accuracy asked: the values (with
     /// their estimates) are here, and none is written.
     Inexact(Validation),
+    /// The part's bounding box was not found. Its other properties are written.
+    Box(BodyqError),
+    /// The properties of one item ([`WriteOptions::item_validation`]) are not written: the
+    /// integrator refused it, or its estimate is past the accuracy asked (`None`).
+    Item {
+        /// The body (its index in the part's).
+        body: usize,
+        /// Its face or edge; `None` for the body itself.
+        at: Option<Entity>,
+        /// The integrator's refusal, if it refused.
+        error: Option<MassError>,
+    },
     /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
     /// integrator refused a face or edge it names, or its estimate is past the accuracy asked
     /// (`None`). The record's other figures are written.
@@ -738,6 +756,7 @@ pub fn write(
         }
         let (mut solids, mut sheets) = (Vec::new(), Vec::new());
         let mut sheets_from: Vec<Option<u64>> = Vec::with_capacity(p.bodies.len());
+        let mut stated: Vec<validation::items::Written> = Vec::with_capacity(p.bodies.len());
         // Each written body's material and items, for its material property.
         let mut materials: Vec<(Option<&Material>, &str, Vec<u64>)> = Vec::new();
         for (bi, b) in p.bodies.iter().enumerate() {
@@ -802,6 +821,11 @@ pub fn write(
                 }
             }
             sheets_from.push(written.sheets_from);
+            stated.push(validation::items::Written {
+                solids: written.solids.clone(),
+                sheets: written.sheets.into_iter().chain(written.closed).collect(),
+                sheets_from: written.sheets_from,
+            });
             solids.extend(written.solids.iter().copied());
             sheets.extend(written.sheets.into_iter().chain(written.closed));
             let bad = |a: Option<f64>| a.filter(|a| *a > zone);
@@ -949,13 +973,32 @@ pub fn write(
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();
             let mut budget = cx.budget();
             match validation::totals(pi, &bodies, accuracy, cx.scratch, &mut budget, cx.stop) {
-                Ok(v) if validation::within(&v, accuracy) => {
+                Ok(mut v) if validation::within(&v, accuracy) => {
+                    match validation::bounds(&bodies, cx) {
+                        Ok(b) => v.bounding_box = b,
+                        Err(e) => out.omitted.push((pi, Omitted::Box(e))),
+                    }
                     validation::write(&mut w, &v, &name, pds, ctx)?;
                     out.validation.push(v);
                 }
                 Ok(v) => out.omitted.push((pi, Omitted::Inexact(v))),
                 Err(e) => out.omitted.push((pi, Omitted::Mass(e))),
             }
+            let items = validation::items::Items {
+                part: pi,
+                which: opts.item_validation,
+                accuracy,
+                bodies: &p.bodies,
+                written: &stated,
+                faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
+                edges: out.edges.get(pi).map_or(&[][..], Vec::as_slice),
+                reps,
+                pds,
+                ctx,
+                mm: unit_ids[0],
+            };
+            let left = items.write(&mut w, cx)?;
+            out.omitted.extend(left.into_iter().map(|o| (pi, o)));
         }
     }
     if !products.is_empty() {
