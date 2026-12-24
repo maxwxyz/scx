@@ -3,7 +3,7 @@
 Status: 12-10, slices 1 and 2 built (area-step-pmi-1-1, finished on area-step-pmi-2-1); slice 3
 (area-step-pmi-3-1) reads the NIST structures the census skipped; slice 4 (area-step-pmi-3-2) adds
 common datums; slice 5 (area-step-pmi-3-3) the dimensioning standard (ruling Q4); slice 6 (area-step-pmi-3-4) the
-part-level validation properties; slice 12 (12-24) names what the reader does not keep. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
+part-level validation properties; slice 12 (12-24) names what the reader does not keep; slice 13 (12-24) keeps what a dimension says. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
 
 ## What and where from
 
@@ -486,8 +486,64 @@ angle selection of an `ANGULAR_LOCATION`, the general tolerances of a file (RP 4
 the qualification of a limit (`MEASURE_QUALIFICATION`), and annotations outside a callout (the
 tessellated ones of the ftc_08 `-tg` file).
 
+## Slice 13: what a dimension says beside its value (12-24, scx issue 424)
+
+The records have fields for it, the reader fills them and the writer writes them, by RP 4.1. The
+types are in scx-pmi-model (`dimension`, `modifier`, `format`), the code in `pmi/dimensions.rs` and
+`write/pmi/dimensions.rs`.
+
+| field | what | RP 4.1 | in the file |
+|---|---|---|---|
+| `modifiers` | the 24 of Table 8, other words as text, in their order | §5.3 | notes in one `COMPOUND_REPRESENTATION_ITEM` named `modifiers` |
+| `Size::Angle(side)` | an angle of one feature, of a pattern of them, or of a datum feature | §5.1.6 | `ANGULAR_SIZE` |
+| `path` | what a size or a distance is measured along | §5.1.7 | `DIMENSIONAL_SIZE_WITH_PATH`, `DIMENSIONAL_LOCATION_WITH_PATH` |
+| `formats`, `Limit::format` | digits before and after the point, padding, sign, unit | §5.4 | `VALUE_FORMAT_TYPE_QUALIFIER` |
+| `bound` | the value is the maximum, the minimum or an average | §5.2.2 | `TYPE_QUALIFIER` |
+| `range` | the limits written as values | §5.2.4 | items `upper limit` and `lower limit` |
+| `principle` | independency or envelope, none for the standard's | §5.2.1 | the representation's name |
+| `value` | an `Option`: none where the file has none | §5.2.1 | |
+| `Standard::Other` | a standard the practice does not name | §4 | read only |
+
+`Dimension::extremes` gives the smallest and largest value whichever way a dimension states them.
+
+Decisions:
+- **An angle is a `Size`.** So a pattern of angles (`4X 30°`) and an angle that establishes a datum
+  need no variants of their own. The side is the file's; the value is the angle meant, 350° too.
+- **A format has its unit.** 0.425 in with three decimals is 10.795 mm, and three decimals of a
+  millimetre would say another thing. The format says `Inch`, and the writer writes that value in
+  inches: the number the file had, where one of 15 digits comes back as the value held. Without a
+  format, or with one in millimetres, values are written in millimetres and radians as before. The
+  digits do not round the value.
+- **Deviations with a format** are plain measures with a `MEASURE_QUALIFICATION`
+  (`measure_qualification` WR2 allows no representation item there; RP Figure 19). Without one
+  they stay the items they were, so what was written before keeps its bytes.
+- **No value.** A dimension without a nominal value is read with its limits. It does not write
+  (`step_pmi_no_value`), as the practice always asks for one. A nominal value that is no number of
+  the dimension's kind is still `Skip::NoValue`.
+- **Another standard** (ASME Y14.5-2018) reads as its text. The writer has no agreed text for it:
+  the part is written without a standard, as before, and `Omitted::Standard` says so. The two
+  presentation standards of Figure 2 read as none.
+- **A class in one word** (`'G6','hole',''`, NIST ftc_10) reads as `G` and `6`; before, such a
+  record could not be written again.
+- More refusals: `step_pmi_range`, `step_pmi_path_of_an_angle`, `step_pmi_format`,
+  `step_pmi_modifier`.
+
+What this takes off slice 12's lists: the dimension modifiers, value ranges, `maximum`, `minimum`
+and `average`, the two principles, and the three entities `ANGULAR_SIZE` and `..._WITH_PATH`. New
+on them: `Loss::NumberFormat` (a form not of Table 9, or in a unit scx has no name for) and the
+qualifiers of a deviation (`designed`, ctc_05, 2 dimensions).
+
+The 17 NIST files: 268 dimensions of 268 read (262 before; the five without a value and ctc_04's
+angle), 7 modifiers, 35 ranges, 3 bounds, 4 principles, 6 basic, 9 reference, 6 classes. Issue 424
+counts 334 number formats and 9 qualifiers. Those are the files' entities: 226 of the formats are of
+dimensions (some shared, 418 values in all) and the rest of tolerances; 6 of the qualifiers are
+`designed`, not of Table 6. `the_nist_dimensions_have_their_modifiers_formats_and_limits` checks each
+figure.
+
+Not read: the orientation of a distance (§5.1.3), the default decimal places of a part (§4.1) and
+the angle selection of an `ANGULAR_LOCATION`, which the writer derives from the value.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.
-- Records for what slice 12 names: the value ranges first, then modifiers, zones, unit basis and
-  notes.
+- Records for what slice 12 names of tolerances: modifiers, zones, unit basis; and notes.

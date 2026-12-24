@@ -18,6 +18,8 @@ use scx_step::pmi::{
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
 
+#[path = "dimensions.rs"]
+mod dimensions;
 #[path = "losses.rs"]
 mod losses;
 
@@ -126,12 +128,10 @@ fn dim(
     datum: Option<&str>,
 ) -> Dimension<On> {
     Dimension {
-        measured,
-        value,
         limits,
         qualifier,
         datum: datum.map(str::to_owned),
-        datum_entity: None,
+        ..Dimension::new(measured, value)
     }
 }
 
@@ -1617,8 +1617,11 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         "CIRCULAR_RUNOUT_TOLERANCE",
         "TOTAL_RUNOUT_TOLERANCE",
     ];
-    const DIMENSIONS: [&str; 5] = [
+    const DIMENSIONS: [&str; 8] = [
         "DIMENSIONAL_SIZE",
+        "DIMENSIONAL_SIZE_WITH_PATH",
+        "DIMENSIONAL_LOCATION_WITH_PATH",
+        "ANGULAR_SIZE",
         "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
         "DIMENSIONAL_LOCATION",
         "DIRECTED_DIMENSIONAL_LOCATION",
@@ -1647,12 +1650,12 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
     // What is read of each file (datums, dimensions, tolerances, datum targets), so a reading
     // lost shows.
     // The rest is skipped for a cause the record cannot hold: a centre derived from several
-    // faces, no value or no items in the file (research 100, slices 3-4, 7-9).
+    // faces or no items in the file (research 100, slices 3-4, 7-9).
     const READ: [(&str, [usize; 4]); 16] = [
-        ("ctc_01", [3, 8, 6, 0]),
+        ("ctc_01", [3, 12, 6, 0]),
         ("ctc_02", [6, 7, 22, 9]),
-        ("ctc_03", [6, 9, 13, 0]),
-        ("ctc_04", [8, 9, 7, 0]),
+        ("ctc_03", [6, 10, 13, 0]),
+        ("ctc_04", [8, 10, 7, 0]),
         ("ctc_05", [2, 6, 10, 2]),
         ("ftc_06", [6, 24, 27, 6]),
         ("ftc_07", [5, 17, 26, 0]),

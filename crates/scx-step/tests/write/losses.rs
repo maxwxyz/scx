@@ -136,24 +136,14 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
         (datum, "(#60,SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))",
             "#60=DATUM_REFERENCE_MODIFIER_WITH_VALUE(.CIRCULAR_OR_CYLINDRICAL.,#6);",
             lost(43, on_datum("CIRCULAR_OR_CYLINDRICAL", Some(25.0)))),
-        // A dimension's value (Tables 5 to 8).
-        (nominal, noted, "#60=DESCRIPTIVE_REPRESENTATION_ITEM('dimensional note','statistical');",
-            lost(50, Loss::DimensionNote(word("statistical")))),
-        (nominal, noted, "#60=COMPOUND_REPRESENTATION_ITEM('dimensional note',\
-            SET_REPRESENTATION_ITEM((#61)));\n\
-            #61=DESCRIPTIVE_REPRESENTATION_ITEM('controlled radius','controlled radius');",
-            lost(50, Loss::DimensionNote(word("controlled radius")))),
-        (nominal, "SHAPE_DIMENSION_REPRESENTATION('independency',(#51),$)", "",
-            lost(50, Loss::TolerancePrinciple(word("independency")))),
+        // A dimension's value: what its record has no field for (Tables 5 to 7).
+        (nominal, "SHAPE_DIMENSION_REPRESENTATION('some principle',(#51),$)", "",
+            lost(50, Loss::TolerancePrinciple(word("some principle")))),
         ("REPRESENTATION_ITEM('nominal value'));", "QUALIFIED_REPRESENTATION_ITEM((#60))\
-            REPRESENTATION_ITEM('nominal value'));", "#60=TYPE_QUALIFIER('maximum');",
-            lost(50, Loss::ValueQualifier(word("maximum")))),
-        (nominal, "SHAPE_DIMENSION_REPRESENTATION('',(#51,#60,#61),$)",
-            "#60=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
-            MEASURE_WITH_UNIT(LENGTH_MEASURE(9.5),#5)REPRESENTATION_ITEM('lower limit'));\n\
-            #61=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
-            MEASURE_WITH_UNIT(LENGTH_MEASURE(10.25),#5)REPRESENTATION_ITEM('upper limit'));",
-            lost(50, Loss::ValueRange { lower: Some(9.5), upper: Some(10.25) })),
+            REPRESENTATION_ITEM('nominal value'));", "#60=TYPE_QUALIFIER('designed');",
+            lost(50, Loss::ValueQualifier(word("designed")))),
+        (nominal, noted, "#60=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#5);",
+            lost(50, Loss::Entity(word("LENGTH_MEASURE_WITH_UNIT")))),
         // A second datum of the same letters.
         ("", "", "#60=DATUM('',$,#1,.F.,'A');",
             lost(60, Loss::DuplicateDatumLetters { letters: word("A"), first: 32 })),
@@ -184,18 +174,6 @@ fn each_entity_without_a_record_is_one_entry_with_its_kind() {
     let whole = changed("", "", "");
     let kind = |k: &str| Skip::Kind(k.to_owned());
     let cases = [
-        (
-            "#60=ANGULAR_SIZE(#20,'cone angle',.SMALL.);",
-            kind("ANGULAR_SIZE"),
-        ),
-        (
-            "#60=DIMENSIONAL_SIZE_WITH_PATH(#20,'curve length',#22);",
-            kind("DIMENSIONAL_SIZE_WITH_PATH"),
-        ),
-        (
-            "#60=DIMENSIONAL_LOCATION_WITH_PATH('curved distance','',#20,#22,#20);",
-            kind("DIMENSIONAL_LOCATION_WITH_PATH"),
-        ),
         (
             "#60=GEOMETRIC_TOLERANCE('bare','',#40,#20);",
             kind("GEOMETRIC_TOLERANCE"),
@@ -453,7 +431,7 @@ fn a_written_file_has_no_entry_and_the_entries_come_along_onto_the_bodies() {
     let read = changed(
         "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS",
         "((.FREE_STATE.))POS",
-        "#60=ANGULAR_SIZE(#20,'cone angle',.SMALL.);",
+        "#60=GEOMETRIC_TOLERANCE('bare','',#40,#20);",
     );
     assert_eq!((read.skipped.len(), read.partial.len()), (1, 1));
     let on = on_bodies(&read, &[]);
