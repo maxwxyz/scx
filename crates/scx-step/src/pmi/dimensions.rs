@@ -63,7 +63,7 @@ impl Reader<'_> {
                 (e.params().get(5), e.params().get(2))
             };
             let shape = shape.and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
-            let size = Self::size(e, name)?;
+            let size = Self::size_of(e, name)?;
             let items = self.items(id)?;
             (shape, Measured::Size { size, items })
         } else if [
@@ -75,7 +75,7 @@ impl Reader<'_> {
         .any(|n| e.has(n))
         {
             let p = e.record("DIMENSIONAL_SIZE").unwrap_or_else(|| e.params());
-            let size = Self::size(e, p.get(1))?;
+            let size = Self::size_of(e, p.get(1))?;
             let aspect = p.first().and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
             self.sized(size, aspect)?
         } else {
@@ -128,7 +128,7 @@ impl Reader<'_> {
     }
 
     /// The size of a dimension: the angle of an `ANGULAR_SIZE`, else the one of its name.
-    fn size(e: &Instance, name: Option<&Param>) -> Why<Size> {
+    fn size_of(e: &Instance, name: Option<&Param>) -> Why<Size> {
         if e.has("ANGULAR_SIZE") {
             let side = own(e, "ANGULAR_SIZE", 2).and_then(Param::as_enum);
             return side

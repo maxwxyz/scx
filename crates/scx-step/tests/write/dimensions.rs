@@ -60,7 +60,7 @@ fn every_modifier_of_the_table_writes_and_reads_back() {
     let (bodies, side) = block_and_pin();
     let with = |modifiers: Vec<DimensionModifier>| Dimension {
         modifiers,
-        ..size(Size::Diameter, vec![side], 10.0)
+        ..size(Size::Diameter, vec![side.clone()], 10.0)
     };
     let mut dimensions: Vec<_> = DimensionModifier::all().map(|m| with(vec![m])).collect();
     assert_eq!(dimensions.len(), 24);
@@ -105,7 +105,7 @@ fn a_toleranced_diameter_keeps_its_two_decimals() {
             upper: two,
             lower: two,
         },
-        ..size(Size::Diameter, vec![side], 10.0)
+        ..size(Size::Diameter, vec![side.clone()], 10.0)
     };
     let (ex, got) = there_and_back(&bodies, &of(vec![d]));
     assert_eq!(got[0].value, Some(10.0));
@@ -222,7 +222,7 @@ fn a_value_shown_in_inches_is_written_in_inches() {
             upper: Some(inches(0, 4)),
             lower: None,
         },
-        ..size(Size::Diameter, vec![side], 0.425 * 25.4)
+        ..size(Size::Diameter, vec![side.clone()], 0.425 * 25.4)
     };
     near(d.value, 10.795);
     let (ex, _) = there_and_back(&bodies, &of(vec![d]));
@@ -265,7 +265,7 @@ fn every_unit_reads_back_as_itself() {
                 value: Some(format),
                 ..Formats::default()
             },
-            ..size(measured, vec![side], 1.0)
+            ..size(measured, vec![side.clone()], 1.0)
         };
         let w = export(&bodies, of(vec![d])).unwrap();
         let (ex, _) = read_back(&w.into_parts().0.text);
@@ -282,7 +282,7 @@ fn a_maximum_radius_has_no_lower_limit() {
     let (bodies, side) = block_and_pin();
     let with = |bound| Dimension {
         bound: Some(bound),
-        ..size(Size::Radius, vec![side], 5.0)
+        ..size(Size::Radius, vec![side.clone()], 5.0)
     };
     let bounds = [Bound::Maximum, Bound::Minimum, Bound::Average];
     let (_, got) = there_and_back(&bodies, &of(bounds.map(with).to_vec()));
@@ -307,7 +307,7 @@ fn a_reflex_angle_stays_what_it_is() {
         }),
         ..Formats::default()
     };
-    let one = size(Size::Angle(AngleSide::Large), vec![side], angle);
+    let one = size(Size::Angle(AngleSide::Large), vec![side.clone()], angle);
     let face = |v| on(0, Item::Face(plane(&bodies[0], 0, v)));
     let two = Measured::Angle {
         from: vec![face(0.0)],
@@ -392,18 +392,18 @@ fn paths_ranges_principles_and_datum_angles_read_back() {
                 upper: 0.1,
                 lower: -0.05,
             }),
-            ..size(Size::Diameter, vec![side], 10.0)
+            ..size(Size::Diameter, vec![side.clone()], 10.0)
         },
         Dimension {
             range: Some(Range {
                 upper: None,
                 ..range
             }),
-            ..size(Size::Diameter, vec![side], 10.0)
+            ..size(Size::Diameter, vec![side.clone()], 10.0)
         },
         Dimension {
             datum: Some("A".into()),
-            ..size(small, vec![side], 1.0)
+            ..size(small, vec![side.clone()], 1.0)
         },
         Dimension {
             datum: Some("B".into()),
@@ -413,7 +413,7 @@ fn paths_ranges_principles_and_datum_angles_read_back() {
         Dimension::new(
             Measured::Pattern {
                 size: small,
-                features: vec![vec![face(0.0)], vec![side]],
+                features: vec![vec![face(0.0)], vec![side.clone()]],
             },
             1.0,
         ),
@@ -468,7 +468,7 @@ fn a_plain_dimension_is_written_as_before() {
             lower: -0.05,
         }),
         qualifier: Some(Qualifier::Auxiliary),
-        ..size(Size::Diameter, vec![side], 10.0)
+        ..size(Size::Diameter, vec![side.clone()], 10.0)
     };
     let text = export(&bodies, of(vec![d])).unwrap().into_parts().0.text;
     let tail: String = text
@@ -485,7 +485,7 @@ fn a_plain_dimension_is_written_as_before() {
 #[test]
 fn a_dimension_that_cannot_be_written_says_why() {
     let (bodies, side) = block_and_pin();
-    let plain = size(Size::Diameter, vec![side], 10.0);
+    let plain = size(Size::Diameter, vec![side.clone()], 10.0);
     let edge = on(0, Item::Edge(bodies[0].edges().next().unwrap().id()));
     let limit = |value| {
         Some(Limit {
@@ -534,9 +534,9 @@ fn a_dimension_that_cannot_be_written_says_why() {
             d.range = range(limit(9.9), limit(10.1));
         }), PmiCause::TheoreticalToleranced),
         (with(&|d| {
-            d.measured = Measured::Size { size: Size::Angle(AngleSide::Small), items: vec![side] };
+            d.measured = Measured::Size { size: Size::Angle(AngleSide::Small), items: vec![side.clone()] };
             d.value = Some(1.0);
-            d.path = vec![edge];
+            d.path = vec![edge.clone()];
         }), PmiCause::PathOfAnAngle),
         (with(&|d| d.formats = formats(None, two, None)), PmiCause::Format),
         (with(&|d| d.formats = formats(degrees, None, None)), PmiCause::Format),
@@ -721,7 +721,7 @@ fn another_standard_is_text_and_is_not_written() {
     assert_eq!(read(&[new, old]), Some(Standard::Asme2009));
 
     let (bodies, side) = block_and_pin();
-    let mut pmi = of(vec![size(Size::Diameter, vec![side], 10.0)]);
+    let mut pmi = of(vec![size(Size::Diameter, vec![side.clone()], 10.0)]);
     let without = export(&bodies, pmi.clone()).unwrap();
     assert_eq!(without.omitted, vec![]);
     pmi.standard = Some(other.clone());

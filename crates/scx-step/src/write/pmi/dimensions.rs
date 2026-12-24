@@ -113,10 +113,10 @@ impl Out<'_, '_, '_> {
             Measured::Size { items, .. } => items.clone(),
             Measured::Pattern { features, .. } => features.concat(),
             Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
-                from.iter().chain(to).copied().collect()
+                from.iter().chain(to).cloned().collect()
             }
         };
-        affected.extend(&d.path);
+        affected.extend(d.path.iter().cloned());
         self.element(rec, dimension, &affected, None)?;
         self.value(d, dimension, value)?;
         self.limits(d, dimension)

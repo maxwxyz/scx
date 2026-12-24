@@ -15,15 +15,17 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param, Record as P21Record};
-use scx_surface::Surface;
 
 use super::error::PmiCause;
 use super::topology::Named;
-use super::{WriteError, geometry, p42, r, refs, s};
+use super::{WriteError, r, refs, s};
 use crate::pmi::{
-    Compartment, Datum, DatumRef, Item, Material, Measured, On, Pmi, Record, Standard, Target,
-    TargetKind, TargetShape, Tolerance, Zone,
+    Compartment, Datum, DatumRef, Item, Measured, On, Pmi, Record, Standard, Target, TargetKind,
+    TargetShape, Tolerance,
 };
+
+mod centre;
+mod tolerance;
 
 /// What one body of the part wrote.
 pub(crate) struct BodyOut<'a> {
@@ -168,6 +170,7 @@ pub(crate) fn named(pmi: &Pmi<On>, body: usize) -> Named {
     let mut toleranced = Vec::new();
     while let Some(t) = frames.pop() {
         toleranced.extend(&t.items);
+        toleranced.extend(t.projected.iter().flat_map(|p| &p.from));
         frames.extend(&t.lower);
     }
     let datums = pmi.datums.iter().flat_map(|d| &d.items);
@@ -226,19 +229,19 @@ impl Out<'_, '_, '_> {
     }
 
     /// The written entities of `on` with their representations.
-    fn entities(&self, on: On) -> Result<Vec<(u64, u64)>, PmiCause> {
-        let not = || PmiCause::NotWritten { item: on };
+    fn entities(&self, on: &On) -> Result<Vec<(u64, u64)>, PmiCause> {
+        let not = || PmiCause::NotWritten { item: on.clone() };
         let b = self.at.bodies.get(on.body).ok_or_else(not)?;
-        let ids: Vec<u64> = match on.item {
-            Item::Face(f) => b.faces.iter().filter(|x| x.0 == f).map(|x| x.1).collect(),
-            Item::Edge(e) => b.edges.iter().filter(|x| x.0 == e).map(|x| x.1).collect(),
+        let ids: Vec<u64> = match &on.item {
+            Item::Face(f) => b.faces.iter().filter(|x| x.0 == *f).map(|x| x.1).collect(),
+            Item::Edge(e) => b.edges.iter().filter(|x| x.0 == *e).map(|x| x.1).collect(),
             Item::Vertex(v) => b
                 .vertices
                 .iter()
-                .filter(|x| x.0 == v)
+                .filter(|x| x.0 == *v)
                 .map(|x| x.1)
                 .collect(),
-            Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
+            Item::Centre(_) | Item::CentreOf(_) => return Err(PmiCause::CentreNotAlone),
         };
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
@@ -265,7 +268,7 @@ impl Out<'_, '_, '_> {
         }
         let mut by_rep: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for on in items {
-            for (rep, id) in self.entities(*on).map_err(|c| E::Pmi((rec, c)))? {
+            for (rep, id) in self.entities(on).map_err(|c| E::Pmi((rec, c)))? {
                 let v = by_rep.entry(rep).or_default();
                 if !v.contains(&id) {
                     v.push(id);
@@ -336,69 +339,35 @@ impl Out<'_, '_, '_> {
         self.element(rec, datum, &d.items, None)
     }
 
-    /// A shape aspect of `items`, or the centre of symmetry of a lone centre.
+    /// A shape aspect of `items`, the centre of symmetry of a lone centre, or the group of
+    /// several centres and nothing else (a pattern of holes by their axes): a composite aspect of
+    /// each one's (RP 4.1 §6.4).
     fn aspect(&mut self, rec: Record, items: &[On]) -> R<u64> {
-        if let [
-            On {
-                body,
-                item: Item::Centre(f),
-            },
-        ] = items
+        if let [On { body, item }] = items
+            && let Some(faces) = centre::faces(item)
         {
-            return self.centre(rec, *body, *f);
+            return self.centre(rec, *body, faces);
+        }
+        if centre::only(items) {
+            let mut centres = Vec::with_capacity(items.len());
+            for On { body, item } in items {
+                let faces = centre::faces(item).unwrap_or(&[]);
+                centres.push(self.centre(rec, *body, faces)?);
+            }
+            let mut p = self.four("", false);
+            if let Some(description) = p.get_mut(1) {
+                *description = s("multiple elements");
+            }
+            let group = self.add("COMPOSITE_GROUP_SHAPE_ASPECT", p)?;
+            for centre in centres {
+                self.relate(group, centre)?;
+            }
+            return Ok(group);
         }
         let p = self.four("", true);
         let aspect = self.add("SHAPE_ASPECT", p)?;
         self.usages(rec, aspect, items)?;
         Ok(aspect)
-    }
-
-    /// A cylinder face's centre of symmetry: derived from a shape aspect of the face, and
-    /// identified with the cylinder's axis, an `AXIS1_PLACEMENT` in a
-    /// `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` related to the face's representation (RP 4.1
-    /// §5.1.4; the pin's `write_pmi`).
-    fn centre(&mut self, rec: Record, body: usize, face: FaceId) -> R<u64> {
-        let on = On {
-            body,
-            item: Item::Face(face),
-        };
-        let b = self
-            .at
-            .bodies
-            .get(body)
-            .ok_or(E::Pmi((rec, PmiCause::NotWritten { item: on })))?;
-        let Some(Surface::Cylinder(c)) = b.brep.face(face).map(scx_brep::Face::surface) else {
-            return Err(E::Pmi((rec, PmiCause::NotACylinder { item: on })));
-        };
-        let axis = *c.frame();
-        let shape = self
-            .entities(on)
-            .ok()
-            .and_then(|e| e.first().map(|x| x.0))
-            .ok_or(E::Pmi((rec, PmiCause::NotWritten { item: on })))?;
-        let source = self.aspect(rec, &[on])?;
-        let p = self.four("", false);
-        let centre = self.add("CENTRE_OF_SYMMETRY", p)?;
-        self.add(
-            "SHAPE_ASPECT_DERIVING_RELATIONSHIP",
-            vec![s(""), Param::Unset, r(centre), r(source)],
-        )?;
-        let point = p42::point(self.w, geometry::pt(axis.origin()))?;
-        let along = p42::direction(self.w, geometry::arr(*axis.z()))?;
-        let line = self.add("AXIS1_PLACEMENT", vec![s("axis"), r(point), r(along)])?;
-        let supplemental = self.add(
-            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION",
-            vec![s("supplemental geometry"), refs(&[line]), r(self.at.ctx)],
-        )?;
-        self.add(
-            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP",
-            vec![s("supplemental geometry"), s(""), r(shape), r(supplemental)],
-        )?;
-        self.add(
-            "GEOMETRIC_ITEM_SPECIFIC_USAGE",
-            vec![s(""), Param::Unset, r(centre), r(supplemental), r(line)],
-        )?;
-        Ok(centre)
     }
 
     /// A length, or with `angle` a plane angle, as a representation item named `name`.
@@ -523,7 +492,7 @@ impl Out<'_, '_, '_> {
     }
 
     /// The `DATUM` of `d` and its modifiers, as a datum reference's base and modifiers.
-    fn datum_base(&self, rec: Record, d: &DatumRef) -> R<(Param, Param)> {
+    fn datum_base(&mut self, rec: Record, d: &DatumRef) -> R<(Param, Param)> {
         let datum = *self.datums.get(&d.letters).ok_or_else(|| {
             E::Pmi((
                 rec,
@@ -532,12 +501,7 @@ impl Out<'_, '_, '_> {
                 },
             ))
         })?;
-        let modifiers = d.material.map_or(Param::Unset, |m| {
-            Param::List(vec![Param::typed(
-                "SIMPLE_DATUM_REFERENCE_MODIFIER",
-                Param::Enum(m.word().to_owned()),
-            )])
-        });
+        let modifiers = self.datum_modifiers(&d.modifiers)?;
         Ok((r(datum), modifiers))
     }
 
@@ -558,11 +522,7 @@ impl Out<'_, '_, '_> {
             .iter()
             .map(|c| {
                 c.0.iter()
-                    .map(|d| match d.material {
-                        None => d.letters.clone(),
-                        Some(Material::Maximum) => format!("{}(M)", d.letters),
-                        Some(Material::Least) => format!("{}(L)", d.letters),
-                    })
+                    .map(tolerance::reference_name)
                     .collect::<Vec<_>>()
                     .join("-")
             })
@@ -718,6 +678,9 @@ impl Out<'_, '_, '_> {
     /// One frame: a geometric tolerance with its zone and validation property.
     fn frame(&mut self, rec: Record, t: &Tolerance<On>) -> R<u64> {
         let no = |c: PmiCause| E::Pmi((rec, c));
+        if let Some(c) = t.contradiction() {
+            return Err(no(PmiCause::Contradiction(c)));
+        }
         if t.datums.len() > 3 {
             return Err(no(PmiCause::TooManyDatums));
         }
@@ -730,12 +693,8 @@ impl Out<'_, '_, '_> {
         if !(t.value_mm.is_finite() && t.value_mm >= 0.0) {
             return Err(no(PmiCause::NotALength { value: t.value_mm }));
         }
-        let aspect = self.aspect(rec, &t.items)?;
-        let mm = self.at.mm;
-        let magnitude = self.add(
-            "LENGTH_MEASURE_WITH_UNIT",
-            vec![Param::typed("LENGTH_MEASURE", real(t.value_mm)), r(mm)],
-        )?;
+        let aspect = self.toleranced(rec, t)?;
+        let magnitude = self.length(t.value_mm)?;
         let system = if t.datums.is_empty() {
             None
         } else {
@@ -743,7 +702,8 @@ impl Out<'_, '_, '_> {
         };
         let base = vec![s(&t.name), s(""), r(magnitude), r(aspect)];
         // A simple instance when its records are one supertype chain; otherwise complex.
-        let tolerance = if t.material.is_none() && (system.is_none() || t.kind.needs_datums()) {
+        let beside = self.tolerance_records(t)?;
+        let tolerance = if beside.is_empty() && (system.is_none() || t.kind.needs_datums()) {
             let mut p = base;
             p.extend(system.map(|sys| refs(&[sys])));
             self.add(t.kind.entity(), p)?
@@ -758,26 +718,10 @@ impl Out<'_, '_, '_> {
                     vec![refs(&[sys])],
                 ));
             }
-            if let Some(m) = t.material {
-                records.push(P21Record::new(
-                    "GEOMETRIC_TOLERANCE_WITH_MODIFIERS",
-                    vec![Param::List(vec![Param::Enum(m.word().to_owned())])],
-                ));
-            }
+            records.extend(beside);
             self.w.add_distinct(Instance::complex(records))?
         };
-        let form = match t.zone {
-            Zone::Width => None,
-            Zone::Diameter => Some("cylindrical or circular"),
-            Zone::SphericalDiameter => Some("spherical"),
-            Zone::Unknown => Some("unknown"),
-        };
-        if let Some(form) = form {
-            let form = self.add("TOLERANCE_ZONE_FORM", vec![s(form)])?;
-            let mut p = self.four("", false);
-            p.extend([refs(&[tolerance]), r(form)]);
-            self.add("TOLERANCE_ZONE", p)?;
-        }
+        self.zone(rec, t, tolerance)?;
         let references = t
             .datums
             .iter()
@@ -816,9 +760,16 @@ impl Out<'_, '_, '_> {
             let Some(b) = self.at.bodies.get(on.body) else {
                 continue;
             };
-            match on.item {
-                Item::Face(f) | Item::Centre(f) => {
-                    if faces.insert((on.body, f)) {
+            match &on.item {
+                Item::Face(_) | Item::Centre(_) | Item::CentreOf(_) => {
+                    let named = match &on.item {
+                        Item::Face(f) => core::slice::from_ref(f),
+                        i => centre::faces(i).unwrap_or(&[]),
+                    };
+                    for &f in named {
+                        if !faces.insert((on.body, f)) {
+                            continue;
+                        }
                         let got = b
                             .brep
                             .face(f)
@@ -839,7 +790,7 @@ impl Out<'_, '_, '_> {
                         }
                     }
                 }
-                Item::Edge(e) => {
+                &Item::Edge(e) => {
                     if edges.insert((on.body, e)) {
                         let got = b
                             .brep

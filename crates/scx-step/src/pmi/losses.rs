@@ -14,9 +14,10 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 
 use super::dimensions::{ENTITIES, MAX_NOTES, grouped, label};
+use super::tolerance::{held_modifiers, projection_params};
 use super::{
-    Bound, COMPOSITES, DimensionModifier, Format, Material, Principle, Qualifier, Read, Reader,
-    Skip, Skipped, ToleranceKind, Zone,
+    Bound, COMPOSITES, DimensionModifier, Format, Principle, Qualifier, Read, Reader, Skip,
+    Skipped, ToleranceKind, ToleranceModifier, Zone,
 };
 
 /// Something the file says of a record that the record does not hold. Lengths are millimetres,
@@ -141,7 +142,7 @@ const MAX_LOSSES: usize = 64;
 
 /// The most characters kept of a word or a text of the file: more than any name of RP 4.1 has.
 /// Records share those too.
-const MAX_TEXT: usize = 200;
+pub(super) const MAX_TEXT: usize = 200;
 
 /// The losses of one record, each once.
 #[derive(Default)]
@@ -220,89 +221,23 @@ pub(super) fn modifiers(e: &Instance) -> &[Param] {
 }
 
 /// The word of a tolerance's or a datum reference's modifier; none for one that is not a word.
-fn word(modifier: &Param) -> Option<&str> {
+pub(super) fn word(modifier: &Param) -> Option<&str> {
     match modifier {
         Param::Typed { value, .. } => value.as_enum(),
         p => p.as_enum(),
     }
 }
 
-/// The material modifier the record holds: the first of `modifiers`.
-pub(super) fn material(modifiers: &[Param]) -> Option<Material> {
-    modifiers
-        .iter()
-        .find_map(|m| word(m).and_then(Material::of))
-}
-
-/// A zone form's name (RP 4.1 Table 13) as the record's zone, and what that leaves out. A zone
-/// between lines or surfaces is a width. A form with no name, or named `unknown`, says that the
-/// zone is not known; nothing is lost by saying the same.
-fn form(name: &str) -> (Zone, Option<Loss>) {
-    const DIAMETER: [&str; 3] = [
-        "cylindrical or circular",
-        "within a circle",
-        "within a cylinder",
-    ];
-    const SPHERICAL: [&str; 2] = ["spherical", "within a sphere"];
-    const WIDTH: [&str; 8] = [
-        "between two concentric circles",
-        "between two equidistant curves",
-        "between two coaxial cylinders",
-        "between two equidistant surfaces",
-        "between two parallel circles on a conical surface",
-        "between two parallel circles of the same diameter",
-        "between two equidistant complex lines or two parallel straight lines",
-        "between two equidistant complex surfaces or two parallel planes",
-    ];
-    const TAPERED: [&str; 2] = [
-        "between two non-equidistant complex lines or two non-parallel straight lines",
-        "between two non-equidistant complex surfaces or two non-parallel planes",
-    ];
-    let name = name.trim();
-    let is = |names: &[&str]| names.iter().any(|n| n.eq_ignore_ascii_case(name));
-    if is(&DIAMETER) {
-        (Zone::Diameter, None)
-    } else if is(&SPHERICAL) {
-        (Zone::SphericalDiameter, None)
-    } else if is(&WIDTH) {
-        (Zone::Width, None)
-    } else if is(&TAPERED) {
-        (Zone::Width, Some(Loss::NonUniformZone))
-    } else if is(&["non uniform"]) {
-        (Zone::Unknown, Some(Loss::NonUniformZone))
-    } else if is(&["", "unknown"]) {
-        (Zone::Unknown, None)
-    } else {
-        (Zone::Unknown, Some(Loss::ZoneForm(clip(name))))
-    }
-}
-
 impl Reader<'_> {
-    /// The zone of the tolerance `id`: that of its (last) `TOLERANCE_ZONE`, a width without one.
+    /// The zone of the tolerance `id`: that of its (last) `TOLERANCE_ZONE`, a width without one,
+    /// and not known where that has no form to read.
     pub(super) fn zone(&self, id: u64) -> Zone {
-        self.zones
-            .get(&id)
-            .and_then(|z| z.last())
-            .map_or(Zone::Width, |z| self.form(*z).0)
-    }
-
-    /// The form of the `TOLERANCE_ZONE` `zone`.
-    fn form(&self, zone: u64) -> (Zone, Option<Loss>) {
-        let name = self.form_name(zone);
-        name.map_or_else(
-            || (Zone::Unknown, Some(Loss::ZoneForm(String::new()))),
-            form,
-        )
-    }
-
-    fn form_name(&self, zone: u64) -> Option<&str> {
-        let zone = zone_params(self.ex.get(zone)?)?;
-        let form = self.ex.get(zone.get(1)?.as_ref_id()?)?;
-        form.record("TOLERANCE_ZONE_FORM")?.first()?.as_str()
+        self.held_zone(id)
+            .map_or(Zone::Width, |z| self.form(z).unwrap_or(Zone::Unknown))
     }
 
     /// A length in mm; none for what is not one.
-    fn length(&self, p: Option<&Param>) -> Option<f64> {
+    pub(super) fn length(&self, p: Option<&Param>) -> Option<f64> {
         let (v, _, is_angle) = self.measure(p?.as_ref_id()?).ok()?;
         (v.is_finite() && !is_angle).then_some(v)
     }
@@ -359,10 +294,10 @@ impl Reader<'_> {
     }
 
     fn tolerance_losses(&self, id: u64, e: &Instance, lost: &mut Lost) {
-        let held = material(modifiers(e));
+        let held = held_modifiers(e);
         for m in modifiers(e) {
             let word = word(m).unwrap_or("");
-            if held.is_none() || Material::of(word) != held {
+            if !held.contains(&ToleranceModifier::of(word)) {
                 lost.push(Loss::Modifier(clip(word)));
             }
             if lost.full() {
@@ -374,8 +309,10 @@ impl Reader<'_> {
                 let p = r.params.first();
                 match r.name.as_str() {
                     "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT" => {
-                        let area = e.record("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT");
-                        lost.push(self.unit_basis(p, area));
+                        if self.per_unit(e).is_none() {
+                            let area = e.record("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT");
+                            lost.push(self.unit_basis(p, area));
+                        }
                     }
                     // Named with its size above; alone it has none.
                     "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT" => {
@@ -383,13 +320,17 @@ impl Reader<'_> {
                             lost.push(self.unit_basis(None, Some(&r.params)));
                         }
                     }
-                    "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE" => lost.push(Loss::Disposition {
-                        displacement_mm: self.length(p),
-                    }),
+                    "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE" => {
+                        if self.unequal(e).is_none() {
+                            lost.push(Loss::Disposition {
+                                displacement_mm: None,
+                            });
+                        }
+                    }
                     "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE" => {
-                        lost.push(Loss::MaximumTolerance {
-                            value_mm: self.length(p),
-                        });
+                        if self.upper_limit(e).is_none() {
+                            lost.push(Loss::MaximumTolerance { value_mm: None });
+                        }
                     }
                     n if TOLERANCE_RECORDS.contains(&n) || ToleranceKind::of(n).is_some() => {}
                     n => lost.push(Loss::Entity(clip(n))),
@@ -404,7 +345,7 @@ impl Reader<'_> {
             .get(3)
             .and_then(Param::as_ref_id);
         if let Some(aspect) = toleranced {
-            self.plane_losses(aspect, lost);
+            self.plane_losses(aspect, &[], lost);
         }
     }
 
@@ -450,10 +391,10 @@ impl Reader<'_> {
     /// The modifiers of one datum reference compartment or element.
     fn reference_losses(&self, reference: &Instance, lost: &mut Lost) {
         let modifiers = members(reference.params().get(5));
-        let held = material(modifiers);
         if modifiers.is_empty() {
             return;
         }
+        let held = self.held_datum_modifiers(reference);
         let letters = reference
             .params()
             .get(4)
@@ -461,19 +402,18 @@ impl Reader<'_> {
             .and_then(|d| self.datum_letters(d))
             .map_or_else(String::new, clip);
         for m in modifiers {
-            let valued = m.as_ref_id().and_then(|m| self.ex.get(m));
-            let (word, value_mm) = match valued {
-                Some(v) => (
-                    v.params().first().and_then(Param::as_enum),
-                    self.length(v.params().get(1)),
-                ),
-                None => (word(m), None),
-            };
-            let word = word.unwrap_or("");
-            if valued.is_some() || held.is_none() || Material::of(word) != held {
+            if !self.datum_modifier(m).is_some_and(|m| held.contains(&m)) {
+                let valued = m.as_ref_id().and_then(|m| self.ex.get(m));
+                let (word, value_mm) = match valued {
+                    Some(v) => (
+                        v.params().first().and_then(Param::as_enum),
+                        self.length(v.params().get(1)),
+                    ),
+                    None => (word(m), None),
+                };
                 lost.push(Loss::DatumModifier {
                     letters: letters.clone(),
-                    word: clip(word),
+                    word: clip(word.unwrap_or("")),
                     value_mm,
                 });
             }
@@ -483,40 +423,47 @@ impl Reader<'_> {
         }
     }
 
-    /// What the zones of the tolerance `id` say beyond [`Reader::zone`].
+    /// What the zones of the tolerance `id` say beyond what its record holds of the one it holds.
     fn zone_losses(&self, id: u64, lost: &mut Lost) {
-        let held = self.zone(id);
+        let (held, shape) = (self.held_zone(id), self.zone(id));
         for &zone in self.zones.get(&id).map_or(&[][..], Vec::as_slice) {
-            let (shape, loss) = self.form(zone);
-            match loss {
-                Some(loss) => lost.push(loss),
-                None if shape != held => {
-                    lost.push(Loss::ZoneForm(clip(self.form_name(zone).unwrap_or(""))));
-                }
-                None => {}
+            let is_held = held == Some(zone);
+            if self.form(zone) != Some(shape.clone()) {
+                lost.push(Loss::ZoneForm(clip(self.form_name(zone).unwrap_or(""))));
             }
             for r in self.ex.get(zone).map_or(&[][..], Instance::records) {
                 if !matches!(r.name.as_str(), "TOLERANCE_ZONE" | "SHAPE_ASPECT") {
                     lost.push(Loss::Entity(clip(&r.name)));
                 }
             }
-            for &definition in self.definitions.get(&zone).map_or(&[][..], Vec::as_slice) {
+            let projections: Vec<u64> = if is_held {
+                self.projections(zone).into_iter().map(|p| p.0).collect()
+            } else {
+                Vec::new()
+            };
+            for &definition in self.zone_definitions(zone) {
                 let Some(d) = self.ex.get(definition) else {
                     continue;
                 };
                 for r in d.records() {
                     match r.name.as_str() {
                         "PROJECTED_ZONE_DEFINITION" | "PROJECTED_ZONE_DEFINITION_WITH_OFFSET" => {
-                            let own = if d.is_complex() { 1 } else { 3 };
-                            lost.push(Loss::ProjectedZone {
-                                definition,
-                                length_mm: self.length(r.params.get(own)),
-                            });
+                            if !projections.contains(&definition) {
+                                lost.push(Loss::ProjectedZone {
+                                    definition,
+                                    length_mm: self
+                                        .length(projection_params(d).and_then(|p| p.get(1))),
+                                });
+                            }
                             if r.name.ends_with("_OFFSET") {
                                 lost.push(Loss::Entity(r.name.clone()));
                             }
                         }
-                        "NON_UNIFORM_ZONE_DEFINITION" => lost.push(Loss::NonUniformZone),
+                        "NON_UNIFORM_ZONE_DEFINITION" => {
+                            if !is_held {
+                                lost.push(Loss::NonUniformZone);
+                            }
+                        }
                         // The kind of definition is in another record.
                         "TOLERANCE_ZONE_DEFINITION" if d.is_complex() => {}
                         name => lost.push(Loss::Entity(clip(name))),
@@ -526,17 +473,27 @@ impl Reader<'_> {
                     return;
                 }
             }
-            self.plane_losses(zone, lost);
+            let planes: Vec<u64> = if is_held {
+                self.affected_planes(zone)
+                    .into_iter()
+                    .map(|p| p.0)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            self.plane_losses(zone, &planes, lost);
             if lost.full() {
                 return;
             }
         }
     }
 
-    /// The affected planes related to `aspect`, a zone or a toleranced feature.
-    fn plane_losses(&self, aspect: u64, lost: &mut Lost) {
+    /// The affected planes related to `aspect`, a zone or a toleranced feature, but those `held`.
+    fn plane_losses(&self, aspect: u64, held: &[u64], lost: &mut Lost) {
         for &plane in self.planes.get(&aspect).map_or(&[][..], Vec::as_slice) {
-            lost.push(Loss::AffectedPlane { aspect: plane });
+            if !held.contains(&plane) {
+                lost.push(Loss::AffectedPlane { aspect: plane });
+            }
             if lost.full() {
                 return;
             }

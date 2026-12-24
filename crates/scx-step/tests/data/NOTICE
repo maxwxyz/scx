@@ -80,9 +80,9 @@ cut by a triangle-section coil groove, built from plain values), written by soli
 by the kernel; none of it comes from another program. Same licence as SolidCraft (MIT OR
 Apache-2.0).
 
-The STEP text in tests/write/losses.rs is written by hand for that test, entity by entity; none of
-it comes from another file or program. The NIST PMI files the test also reads are not in this
-repository (cargo xtask corpus fetch nist-pmi).
+The STEP text in tests/write/losses.rs, which tests/write/tolerances.rs reads too, is written by
+hand for those tests, entity by entity; none of it comes from another file or program. The NIST
+PMI files the tests also read are not in this repository (cargo xtask corpus fetch nist-pmi).
 
 The STEP text in tests/write/dimensions.rs is written by hand for that test in the same way; the
 lines of its plain dimension are scx-step's own output. The NIST PMI files it also reads are not in
