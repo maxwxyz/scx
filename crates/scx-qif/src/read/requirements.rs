@@ -260,16 +260,19 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     fn datum(&mut self, e: At<'t, 'a>) -> R<(Datum<On>, Option<Uuid>)> {
         let id = e.id().map_err(|_| Unread::Number)?;
         let letters = need(e, "DatumLabel")?.text().to_owned();
-        if letters.is_empty() || !self.taken.insert(letters.clone()) {
+        if letters.is_empty() || self.taken.contains(&letters) {
             return Err(Unread::Kind(letters));
         }
-        // Frames may name a datum whose feature is not read.
+        let items = self.features(e)?.into_iter().flatten().collect();
+        let targets = self.d.list(e, "DatumTargetIds")?;
+        let uuid = persistent(e)?;
+        // Only now: a frame or target may only name a datum that is read.
+        self.taken.insert(letters.clone());
         self.letters.insert(id, letters.clone());
-        for t in self.d.list(e, "DatumTargetIds")? {
+        for t in targets {
             self.listed.insert(t, letters.clone());
         }
-        let items = self.features(e)?.into_iter().flatten().collect();
-        Ok((Datum { letters, items }, persistent(e)?))
+        Ok((Datum { letters, items }, uuid))
     }
 
     /// The datums of the frame `of/DatumReferenceFrameId` names, in order.

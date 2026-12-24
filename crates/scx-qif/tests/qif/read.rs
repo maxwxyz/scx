@@ -860,3 +860,31 @@ fn many_requirements_on_one_large_definition_end() {
     assert_eq!(dimensions + m.skipped.len(), 10_001);
     assert!(m.skipped.iter().all(|s| s.why == Unread::Limit));
 }
+
+/// A datum without its feature is not read, and then neither is what refers to it: every letter
+/// of a record read is a datum's of the same part.
+#[test]
+fn what_refers_to_a_datum_that_is_not_read_is_not_read() {
+    let body = bodies::plate();
+    let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(requirements(&body));
+    let text = text_of(&part).0;
+    let label = text.find("<DatumLabel>A</DatumLabel>").unwrap();
+    let from = label + text[label..].find("<FeatureNominalIds").unwrap();
+    let end = "</FeatureNominalIds>";
+    let to = from + text[from..].find(end).unwrap() + end.len();
+    let m = read(&format!("{}{}", &text[..from], &text[to..]));
+    let pmi = &m.requirements.pmi;
+    let letters: Vec<&str> = pmi.datums.iter().map(|d| d.letters.as_str()).collect();
+    assert_eq!(letters, ["B", "C"]);
+    assert!(pmi.targets.is_empty());
+    // The four forms have no datum, and every other tolerance has A.
+    assert_eq!(pmi.tolerances.len(), 4);
+    assert!(pmi.tolerances.iter().all(|t| t.kind.takes_no_datums()));
+    assert_eq!(pmi.dimensions.len(), 8);
+    // The datum, its four targets, eleven tolerances.
+    assert_eq!(m.skipped.len(), 16);
+    // What is read can be written.
+    let again = Part::new("Plate", vec![Body::new("Plate", &m.bodies[0].built.body)])
+        .requiring(m.requirements.clone());
+    text_of(&again);
+}
