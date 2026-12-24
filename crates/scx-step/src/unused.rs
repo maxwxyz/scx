@@ -172,19 +172,21 @@ impl<'a> Group<'a> {
 /// [`MAX_UNUSED`], and the totals where there are more.
 pub(crate) fn warnings(ex: &Exchange, taken: &BTreeSet<u64>) -> Vec<ImportWarning> {
     let kinds = Kinds::new(ex);
+    let used = kinds.used(taken);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
     for (id, e) in ex.in_id_order().iter() {
-        if let Some(group) = kinds.group(id, e, taken) {
+        // Construction geometry a body is made of too is not read as construction geometry.
+        if let Some(group) = kinds.group(id, e, taken)
+            && (group == Group::Construction || !used.contains(&id))
+        {
             unused.push((id, group));
         }
     }
     let held = kinds.held(&unused);
-    let used = kinds.used(taken);
     // Each group's number of records and the first of them.
     let mut groups: BTreeMap<Group<'_>, (usize, u64)> = BTreeMap::new();
     for (id, group) in unused {
-        // Construction geometry a body is made of too is not read as construction geometry.
-        if !held.contains(&id) && (group == Group::Construction || !used.contains(&id)) {
+        if !held.contains(&id) {
             groups.entry(group).or_insert((0, id)).0 += 1;
         }
     }

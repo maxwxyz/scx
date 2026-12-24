@@ -313,6 +313,16 @@ fn what_a_read_body_carries_is_used() {
         );
     }
 
+    // A face that is used does not hide the plane on it from the construction geometry.
+    let both = format!(
+        "#9001=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#{plane}),#{context});
+#9002=SHAPE_REPRESENTATION('',(#{face}),#{context});"
+    );
+    assert_eq!(
+        groups(&report(&with(&plain, &both))),
+        [("construction geometry", 1, plane)]
+    );
+
     // A second body, which no representation lists, is not read: its surface, listed by itself,
     // counts with it.
     let loose = format!(
