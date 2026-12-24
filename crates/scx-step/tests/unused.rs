@@ -325,12 +325,13 @@ fn construction_geometry_is_a_group_of_its_own() {
     let records = "#30=PLANE('datum plane',#18);
 #31=POLYLINE('',(#15,#16));
 #32=GEOMETRIC_CURVE_SET('sketch',(#31));
-#33=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('supplemental geometry',(#18,#30,#31,#32,#15),#14);
-#34=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('supplemental geometry','',#20,#33);";
+#33=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('supplemental geometry',(#18,#30,#31,#32,#35),#14);
+#34=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('supplemental geometry','',#20,#33);
+#35=CARTESIAN_POINT('datum point',(5.,5.,5.));";
     // The plane, the set with its curve, and the point.
     assert_eq!(
         groups(&report(&part("#18", records))),
-        [("construction geometry", 3, 15)]
+        [("construction geometry", 3, 30)]
     );
 }
 
