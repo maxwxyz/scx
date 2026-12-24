@@ -227,7 +227,7 @@ fn a_hundred_groups_are_named_and_then_a_total() {
         groups: 101,
         records: 202,
     };
-    assert_eq!(in_all(&past), [total.clone()]);
+    assert_eq!(in_all(&past), core::slice::from_ref(&total));
     assert_eq!(past.warnings.last(), Some(&total));
     assert_eq!(
         total.to_string(),
