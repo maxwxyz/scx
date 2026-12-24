@@ -371,13 +371,7 @@ type Knots = (Vec<f64>, Vec<usize>, Range<usize>);
 /// `n_ctrl` points of `degree` before anything is expanded (a file can claim multiplicities
 /// that would need gigabytes), and which of those points they use: all but the outermost one
 /// at an end whose knot is written degree + 2 times ([`in_use`]).
-fn knots(
-    f: Fields<'_>,
-    mi: usize,
-    ki: usize,
-    n_ctrl: usize,
-    degree: usize,
-) -> Result<Knots> {
+fn knots(f: Fields<'_>, mi: usize, ki: usize, n_ctrl: usize, degree: usize) -> Result<Knots> {
     let listed = f.list(mi, "a list of knot multiplicities")?;
     let values = f.list(ki, "a list of knots")?;
     // Every multiplicity is at least 1, so no valid list is longer than the knot count: a
@@ -1180,10 +1174,7 @@ impl<'a> Reader<'a> {
             })
             .collect::<Result<_>>()?;
         let ((knots, multiplicities, used), knot_spec) = if let Some(k) = with_knots {
-            (
-                knots(k, 0, 1, points.len(), degree)?,
-                knot_spec(k.get(2)),
-            )
+            (knots(k, 0, 1, points.len(), degree)?, knot_spec(k.get(2)))
         } else {
             let spec = spec_of_type(e);
             (implied_knots(id, spec, points.len(), degree)?, spec)

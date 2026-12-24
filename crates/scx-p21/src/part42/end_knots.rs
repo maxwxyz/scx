@@ -21,7 +21,7 @@ pub(super) fn may_repeat(m: usize, i: usize, count: usize, degree: usize) -> boo
 /// where they were one more.
 pub(super) fn in_use(m: &mut [usize], points: usize, degree: usize) -> Range<usize> {
     let full = degree + 1;
-    let mut lower = |end: Option<&mut usize>| match end {
+    let lower = |end: Option<&mut usize>| match end {
         Some(m) if *m > full => {
             *m = full;
             1
