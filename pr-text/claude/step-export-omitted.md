@@ -1,6 +1,6 @@
 scx-step: STEP export can leave out PMI records it cannot write, and lists them
 
-Closes https://github.com/tangency-labs/scx/issues/422 together with the branch `claude/step-export-edition` (tracker: https://github.com/tangency-labs/scx/issues/436).
+Closes https://github.com/tangency-labs/scx/issues/422 together with https://github.com/tangency-labs/scx/pull/439 (branch `claude/step-export-edition`; tracker: https://github.com/tangency-labs/scx/issues/436).
 
 **Stacked on `claude/step-export-edition`; land that one first.** Only the commits after `141cee0c` belong to this PR.
 
@@ -21,6 +21,7 @@ All records of a part are now checked before the first one is written (`src/writ
 
 - **A tolerance also goes when only a datum target of its datum was left out** (`PmiCause::DatumTargetLeftOut`). The issue does not ask for this. The targets establish the datum (ISO 5459, ASME Y14.5), so with fewer targets it is another datum. The datum itself and its other targets stay in the file. One consequence: area and curve targets are never written, so with `LeaveOut` the tolerances to such a datum are left out too.
 - **Letters given to two datums**: the tolerances that name them are left out, because which datum was meant is unknown.
+- **A datum target too large for its validation property** (`PmiCause::TargetExtent`): a circle of 1e200 mm has no finite area to state. It is left out when validation properties are asked for, and written when they are not. `Refuse` still gives the exchange structure's error, as today.
 - **A composite tolerance is one record.** It is written whole or not at all.
 - **A size that establishes a datum** takes that datum with it.
 - **A part with no record left** has no PMI in the file: no standard and no counts either.
@@ -42,19 +43,19 @@ All records of a part are now checked before the first one is written (`src/writ
 - Datum A cannot be written, two tolerances refer to it, a third does not: one tolerance in the file, three entries.
 - For each case of the existing test `pmi_that_cannot_be_written_refuses_the_whole_write`, the file is byte for byte the one of the PMI with the listed records taken out by hand, and `plan` gives the same list or the same refusal.
 - When everything can be written, the list is empty and the bytes are the same with either setting, and equal to `tests/data/plate_pmi.step`, written at `3e3dc89396`.
+- A composite tolerance of 50,000 nested frames is written beside a record left out, and the file is the one without that record.
+- A circular, a rectangular and a curved target of no finite area or length: left out with what rests on it, refused as today with `Refuse`, written without validation properties.
 - Assemblies, composite tolerances, common datums, sizes that establish a datum, datum targets, a part left with no record, and a fault in a body.
 
 The cases of the existing refusal test moved into a function that both tests use. No expected value changed.
 
+## Review findings
+
+- **5050418188** (copy in `kept()`): confirmed, fixed in `314ccaad`. With one record left out, a composite tolerance of 50,000 nested frames overflowed the stack; without one it was written. The copy is gone: the counts are read off the borrowed records, by the function `Pmi::counts` uses too (`src/pmi/counts.rs`). Test: `a_deep_composite_tolerance_stays_when_another_record_is_left_out`, which aborted before the fix.
+- **5050418194** (target of no finite area): confirmed, fixed in `0a393338`. `LeaveOut` returned `Exchange(.. NonFiniteReal(inf))` and no file. The target is now left out as described above. Test: `a_target_whose_area_or_length_is_not_finite_is_left_out`, which failed before the fix. It covers a rectangle and a circular curve too, which had the same fault.
+
 ## Checks run
 
-On the head, `23aac30a`, based on `main` at `3e3dc89396`:
+On the head, `0a393338`: `cargo test -p scx-step --test write -- pmi::`: 44 passed, 0 failed.
 
-- `cargo xtask lint` (format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
-- All 42 test programs of `scx-step` (library and `tests/`): 847 tests passed, 0 failed, 11 ignored (all marked so on `main`). The crate has no doctests.
-- `cargo test -p scx-iges -p scx-cadir -p scx-cadir-model`: 95 passed, 0 failed.
-- `cargo test -p scx-rig`: 100 passed, 0 failed.
-
-`main` has moved to `b5333a66` since. Those commits do not touch `scx-step` or `scx-p21`, and the branch merges without conflict; the tests were not repeated on the merge.
-
-Not run: the tests of `scx-difftest`, which uses `scx-step` too (it passes Clippy), and `scx-bench`, which was not built.
+The whole tests of `scx-step`, `cargo xtask lint` and the tests of the crates that use `scx-step` are running on the head while this is written. Until this text says otherwise, treat them as not run. They all passed on `23aac30a`, before the two fixes.
