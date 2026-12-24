@@ -19,6 +19,11 @@ ruled (12-09) that this code may come into scx. It is ported here.
 
 - **scx-step** (`scx_step::pmi` and the writer's `write/pmi.rs`): all generic AP242 semantic PMI
   entity writing and reading. This is the whole port.
+- **scx-pmi-model** (12-24, scx issue 423): the records themselves (`Pmi`, `Datum`, `Dimension`,
+  `Tolerance`, `Target`, `Standard`, their parts and `Count`) as plain data, a base crate on
+  scx-num alone, so an application can hold them without linking the STEP and topology crates.
+  Each group of fields has a module of its own. `scx_step::pmi` re-exports them, so its paths are
+  unchanged. `On`, `Item` and `FileItem` stay in scx-step: they name a body's or a file's faces.
 - **No new helper crate.** Nothing in the port is special to SolidCraft. Finding the like holes of
   a counted diameter and measuring a dimension's current value both stay in SolidCraft. If they
   ever come into scx, they belong in a body-query crate (scx-bodyq), not in a STEP crate.
