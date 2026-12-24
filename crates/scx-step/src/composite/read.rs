@@ -258,14 +258,14 @@ impl Reading<'_> {
                     .collect(),
             })
             .collect();
-        let mut rosettes = Vec::new();
-        for p in self.graph.properties_of(id) {
-            if let Some(r) = self.rosette(p.representation)
-                && !rosettes.contains(&r)
-            {
-                rosettes.push(r);
-            }
-        }
+        let graph = self.graph;
+        let mut rosettes: Vec<usize> = graph
+            .properties_of(id)
+            .iter()
+            .filter_map(|p| self.rosette(p.representation))
+            .collect();
+        rosettes.sort_unstable();
+        rosettes.dedup();
         let thickness = self.thickness(id).filter(|_| kind == TableKind::Percentage);
         let mut shapes = self.shapes(id);
         let base_surface = self.base_surface(&mut shapes);
@@ -465,7 +465,8 @@ impl Reading<'_> {
     /// to.
     fn orientations(&mut self, d: u64) -> Vec<Orientation> {
         let graph = self.graph;
-        let mut out: Vec<Orientation> = Vec::new();
+        let mut out = Vec::new();
+        let mut said = BTreeSet::new();
         for p in graph.properties_of(d) {
             let id = p.representation;
             let Some(rep) = self
@@ -487,14 +488,13 @@ impl Reading<'_> {
                 name
             };
             let mut say = |rosette| {
-                let o = Orientation {
-                    entity: id,
-                    name: name.to_owned(),
-                    angle,
-                    rosette,
-                };
-                if !out.contains(&o) {
-                    out.push(o);
+                if said.insert((id, rosette)) {
+                    out.push(Orientation {
+                        entity: id,
+                        name: name.to_owned(),
+                        angle,
+                        rosette,
+                    });
                 }
             };
             let bases = graph.bases.get(&id).map_or(&[][..], Vec::as_slice);
