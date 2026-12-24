@@ -912,3 +912,24 @@ fn the_sizes_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
         );
     }
 }
+
+/// The datum systems of a simple instance come after the four attributes it inherits, so the
+/// modifiers of their references are said with it.
+#[test]
+fn the_datum_systems_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
+    let kind = "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE";
+    let system = "#61=DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,#32,\
+(SIMPLE_DATUM_REFERENCE_MODIFIER(.TRANSLATION.)));
+#62=DATUM_SYSTEM('A',$,#1,.F.,(#61))";
+    let moved = Loss::DatumModifier {
+        letters: "A".into(),
+        word: "TRANSLATION".into(),
+        value_mm: None,
+    };
+    for entity in [
+        format!("{kind}('bare','',#40,#20,(#62));\n{system}"),
+        format!("(GEOMETRIC_TOLERANCE('bare','',#40,#20){kind}((#62)));\n{system}"),
+    ] {
+        assert_eq!(bare(&entity).1, vec![moved.clone()], "{entity}");
+    }
+}

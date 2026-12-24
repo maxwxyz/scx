@@ -1874,11 +1874,12 @@ impl<'a> Reader<'a> {
         ))
     }
 
-    /// The datum systems of the tolerance `e`: a simple instance of a kind with datums carries
-    /// them after the inherited four, a complex one in its datum reference record.
+    /// The datum systems of the tolerance `e`: a simple instance of a kind with datums, or of
+    /// the datum reference entity itself, carries them after the inherited four, a complex one
+    /// in its datum reference record.
     fn systems(e: &Instance) -> Option<&Param> {
         match e.record("GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE") {
-            Some(p) => p.first(),
+            Some(p) => p.get(if e.is_complex() { 0 } else { 4 }),
             None if !e.is_complex() => e.params().get(4).filter(|p| p.as_list().is_some()),
             None => None,
         }
