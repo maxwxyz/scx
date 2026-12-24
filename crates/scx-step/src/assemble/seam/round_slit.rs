@@ -39,7 +39,7 @@ use scx_brep::{EdgeId, FaceRecord, ShellId, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::UnitVec3;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Sphere, Surface};
 
 use super::about::Perpendicular;
@@ -225,10 +225,11 @@ impl Assembler<'_> {
     }
 
     /// Make the outer bound of face `fi` its slit that is its surface's seam (the pin's
-    /// `mark_seam_outer`): on a surface closed at two poles, a sphere or a revolution whose
-    /// generator ends on its axis at both ends (row PF5745), a slit from one pole to the other
-    /// along one half meridian (on a sphere [`Self::half_meridian`], on a revolution
-    /// [`Self::revolution_meridian`]), at an angle about the axis no other loop reaches
+    /// `mark_seam_outer`): on a surface closed at two poles, a sphere, a revolution whose
+    /// generator ends on its axis at both ends (row PF5745) or a spline drawn to a point at both
+    /// ends, a slit from one pole to the other along one half meridian (on a sphere
+    /// [`Self::half_meridian`], on a revolution [`Self::revolution_meridian`], on a spline
+    /// [`Self::column_of`]), at an angle about the axis no other loop reaches
     /// ([`Self::hull_about`], at the middle of its edge farthest from the axis). That slit
     /// bounds the face from outside whichever bound the source marks outer or writes first, and
     /// the other loops are holes in it. Of several such slits the first clear one is the seam;
@@ -246,15 +247,24 @@ impl Assembler<'_> {
         // The surface's two poles and the frame about its axis the seam's angle is read in.
         let surface = f.surface.clone();
         let ps = poles(&surface);
-        let frame = match (&surface, revolution(&surface)) {
-            (Surface::Sphere(_), _) => Perpendicular::of(&surface),
-            (_, Some(r)) => Frame::toward_first(
-                r.origin(),
-                r.axis().as_vec(),
+        let period = surface.domain().u.period();
+        let about = |origin: Point3, axis: Vec3| {
+            Frame::toward_first(
+                origin,
+                axis,
                 &[UnitVec3::X, UnitVec3::Y, UnitVec3::Z].map(UnitVec3::as_vec),
             )
-            .zip(surface.domain().u.period())
-            .map(|(frame, period)| Perpendicular::from_frame(&frame, Arcs::turn(period))),
+            .zip(period)
+            .map(|(frame, period)| Perpendicular::from_frame(&frame, Arcs::turn(period)))
+        };
+        let frame = match (&surface, revolution(&surface)) {
+            (Surface::Sphere(_), _) => Perpendicular::of(&surface),
+            (_, Some(r)) => about(r.origin(), r.axis().as_vec()),
+            // A spline closed at two poles turns about the line through them.
+            (Surface::Nurbs(_), _) => match ps.as_slice() {
+                [south, north] => about(south.point, north.point - south.point),
+                _ => None,
+            },
             _ => None,
         };
         let (Some(frame), [south, north]) = (frame, ps.as_slice()) else {
@@ -301,6 +311,9 @@ impl Assembler<'_> {
                 Surface::Sphere(sphere) => self
                     .half_meridian(path, sphere, work)
                     .map(|radial| sphere.frame().origin() + radial * sphere.radius().mm()),
+                Surface::Nurbs(n) => self
+                    .column_of(path, &surface, n, work)
+                    .and_then(|_| self.farthest_middle(path, &frame)),
                 _ => self
                     .revolution_meridian(path, &surface)
                     .and_then(|_| self.farthest_middle(path, &frame)),

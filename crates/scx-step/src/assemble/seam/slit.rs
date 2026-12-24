@@ -653,11 +653,46 @@ impl Assembler<'_> {
         Some((u0?, [va?, vb?]))
     }
 
+    /// The iso line of `n` (`surface`) along `v` that `path` lies on, with its `u` and its
+    /// extent: at the foot of the first edge's middle, brought into the knots, every edge within
+    /// the allowance of it ([`Self::lies_along`]). `None` when an edge is off it.
+    pub(super) fn column_of(
+        &self,
+        path: &[(EdgeId, Sense)],
+        surface: &Surface,
+        n: &NurbsSurface<3>,
+        work: &mut Work<'_>,
+    ) -> Option<(f64, Curve, Extent1d)> {
+        let (ulo, uhi) = n.knot_vector(ParamAxis::U).ends();
+        let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
+        let x0 = self.edge_in(path.first()?.0)?;
+        let mid = x0
+            .curve
+            .point(0.5 * (x0.interval.min() + x0.interval.max()));
+        let foot = surface
+            .invert(mid, None, None, work.budget, work.stop)
+            .ok()?;
+        let mut u = foot.into_foot().at.x;
+        if let Some(period) = n.period(ParamAxis::U) {
+            u = ulo + (u - ulo).rem_euclid(period);
+            if u >= uhi {
+                u = ulo;
+            }
+        }
+        let column = Curve::Nurbs(Arc::new(n.iso(ParamAxis::U, u).ok()?));
+        let over = Extent1d::new(lo, hi)?;
+        for &(e, _) in path {
+            if !self.lies_along(self.edge_in(e)?, &column, &over, work) {
+                return None;
+            }
+        }
+        Some((u, column, over))
+    }
+
     /// A slit along a meridian of a NURBS surface closed round `u` alone with a pole at each
     /// end of `v` (the pin's `meridian_slit` on `Kind::Iso`, its `on_meridian_at`): the
-    /// meridian is the iso line at the `u` of the first edge's middle (its foot on the
-    /// surface), and every edge must lie within the allowance of it, by the certified one-sided
-    /// distance ([`Self::lies_along`], where the pin takes 16 samples); the heights the
+    /// meridian is the iso line every edge lies on ([`Self::column_of`], certified, where the pin
+    /// takes 16 samples); the heights the
     /// meridian's `v` at the slit's two ends (each end's foot on it, within the allowance, as
     /// the pin projects them); then run on to the poles along it ([`Self::run_to_poles`]: the
     /// surface's own iso curve there, [`seam_curve`]). `None` when an edge is off that
@@ -678,40 +713,9 @@ impl Assembler<'_> {
         work: &mut Work<'_>,
     ) -> Result<Option<Vec<(EdgeId, Sense)>>> {
         let reach = self.allowance();
-        let (ulo, uhi) = n.knot_vector(ParamAxis::U).ends();
-        let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
-        // The meridian's `u`: the first edge's middle's foot, brought into the knots.
-        let Some(&(e0, _)) = path.first() else {
+        let Some((u, column, over)) = self.column_of(path, surface, n, work) else {
             return Ok(None);
         };
-        let Some(x0) = self.edge_in(e0) else {
-            return Ok(None);
-        };
-        let mid = x0
-            .curve
-            .point(0.5 * (x0.interval.min() + x0.interval.max()));
-        let Ok(foot) = surface.invert(mid, None, None, work.budget, work.stop) else {
-            return Ok(None);
-        };
-        let mut u = foot.into_foot().at.x;
-        if let Some(period) = n.period(ParamAxis::U) {
-            u = ulo + (u - ulo).rem_euclid(period);
-            if u >= uhi {
-                u = ulo;
-            }
-        }
-        let (Ok(column), Some(over)) = (n.iso(ParamAxis::U, u), Extent1d::new(lo, hi)) else {
-            return Ok(None);
-        };
-        let column = Curve::Nurbs(Arc::new(column));
-        for &(e, _) in path {
-            let Some(x) = self.edge_in(e) else {
-                return Ok(None);
-            };
-            if !self.lies_along(x, &column, &over, work) {
-                return Ok(None);
-            }
-        }
         let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
             return Ok(None);
         };
