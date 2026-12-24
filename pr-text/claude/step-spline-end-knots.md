@@ -36,9 +36,17 @@ On bb7c35ce, the current head:
 - `cargo test -p scx-step`: all 43 test programs pass, the two long coil tests included. 838 tests passed, 0 failed, 11 ignored (none of them touched by this branch).
 - `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
 
-The review finding on multiplicities (5, 3) was right. At 86975647 the two new tests for it fail: the reader gives a cubic of three points, and a surface of one row or one column. bb7c35ce mends it.
-
 On 9e901802:
 
 - `cargo test -p scx-step --test spline_end_knots`: 2 of 2 pass. The block 20 x 30 x 10 with one edge a cubic B-spline and an unused last control point builds as one solid of 6000 mm³ with 6 faces, 12 edges and 8 vertices. With degree + 3 it is refused.
 - The same with `part42/read.rs` and `part42/mod.rs` of 3e3dc893: the block is not built and the test fails. The refusal of degree + 3 passes on both.
+
+## Review findings
+
+- **5050226262** (multiplicities (5, 3) on a cubic of four points): right, mended in bb7c35ce. At 86975647 the two new tests for it fail: the reader gives a cubic of three points, and a surface of one row or one column.
+- **5050485252** (no more control points than the degree, no end trimmed, such as degree 3, three points, (4, 3)): no change.
+  - `main` reads such a list the same way, and this branch does not touch it. The refusal comes one step later, when the kernel spline is made ("7 knots, at least 8 needed").
+  - Measured on 3e3dc893 and on bb7c35ce with the same result: a block with one edge or one face on such a spline, degrees 1 to 5, 1 to degree points, every list of multiplicities that fits them, as a plain, a trimmed and a rational curve and in either direction of a surface. 12375 files, all refused with that error, none built, no panic. The same block with enough points builds.
+  - Refusing in `scx-p21` would lose files that read today. A `SURFACE_CURVE` whose 3D curve is sound and whose `PCURVE` is such a spline builds on both commits, because `scx-step` computes its own parameter curves. With the check moved to the front, the whole body would be refused.
+
+final: bb7c35ce
