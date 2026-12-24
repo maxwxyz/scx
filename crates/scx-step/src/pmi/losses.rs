@@ -10,7 +10,10 @@
 
 use scx_p21::exchange::{Instance, Param};
 
-use super::{COMPOSITES, Material, Qualifier, Read, Reader, Skipped, ToleranceKind, Zone};
+use scx_p21::Exchange;
+use std::collections::BTreeMap;
+
+use super::{COMPOSITES, Material, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, Zone};
 
 /// Something the file says of a record that the record does not hold. Lengths are millimetres,
 /// angles radians; a number is `None` where the file's cannot be read.
@@ -30,7 +33,7 @@ pub enum Loss {
         value_mm: Option<f64>,
     },
     /// A zone form whose name is not one of RP 4.1 Table 13's with a [`Zone`]: the zone is
-    /// [`Zone::Unknown`]. Empty where the zone's form or its name is missing.
+    /// [`Zone::Unknown`]. Empty where the zone leads to no form.
     ZoneForm(String),
     /// A projected tolerance zone (Ⓟ, RP 4.1 §6.9.2.2).
     ProjectedZone {
@@ -96,7 +99,8 @@ pub enum Loss {
     /// Something else on the record that the reader has no reading for, by its entity's name
     /// (`RUNOUT_ZONE_DEFINITION`, `DIRECTED_TOLERANCE_ZONE`).
     Entity(String),
-    /// The record has more losses than the reader lists of one record (64).
+    /// The record has more losses than the reader lists: of one record 64, of a file as many as
+    /// it has entities and 1024 more.
     More,
 }
 
@@ -117,7 +121,7 @@ impl Read {
         let skipped = self
             .skipped
             .iter()
-            .flat_map(|s: &Skipped| s.lost.iter().map(|l| (s.entity, l)));
+            .flat_map(|s| s.lost.iter().map(|l| (s.entity, l)));
         partial.chain(skipped)
     }
 }
@@ -228,7 +232,9 @@ fn word(modifier: &Param) -> Option<&str> {
 
 /// The material modifier the record holds: the first of `modifiers`.
 pub(super) fn material(modifiers: &[Param]) -> Option<Material> {
-    modifiers.iter().find_map(|m| word(m).and_then(Material::of))
+    modifiers
+        .iter()
+        .find_map(|m| word(m).and_then(Material::of))
 }
 
 /// A zone form's name (RP 4.1 Table 13) as the record's zone, and what that leaves out. A zone
@@ -306,13 +312,12 @@ impl Reader<'_> {
 
     /// What the file says of the entity `id`, a tolerance or a dimension, that its record does
     /// not hold; nothing for any other entity.
-    pub(super) fn losses(&self, id: u64) -> Vec<Loss> {
+    fn losses(&self, id: u64) -> Vec<Loss> {
         let mut lost = Lost::default();
         if let Some(e) = self.ex.get(id) {
-            let tolerance = e.has("GEOMETRIC_TOLERANCE")
-                || e.records()
-                    .iter()
-                    .any(|r| ToleranceKind::of(&r.name).is_some());
+            let tolerance = e.records().iter().any(|r| {
+                TOLERANCE_RECORDS.contains(&r.name.as_str()) || ToleranceKind::of(&r.name).is_some()
+            });
             if tolerance {
                 self.tolerance_losses(id, e, &mut lost);
             } else if self.values.contains_key(&id) {
@@ -320,6 +325,40 @@ impl Reader<'_> {
             }
         }
         lost.0
+    }
+
+    /// [`Reader::losses`], as long as `room` for losses is left in the read.
+    pub(super) fn losses_within(&self, id: u64, room: &mut usize) -> Vec<Loss> {
+        let lost = self.losses(id);
+        match room.checked_sub(lost.len()) {
+            Some(left) => {
+                *room = left;
+                lost
+            }
+            None => vec![Loss::More],
+        }
+    }
+
+    /// The datums of a part with the letters of one before them.
+    pub(super) fn duplicate_letters(&self) -> Vec<Partial> {
+        let mut first: BTreeMap<(Option<u64>, &str), u64> = BTreeMap::new();
+        let mut out = Vec::new();
+        for (id, _) in self.ex.instances() {
+            let Some(letters) = self.datum_letters(id) else {
+                continue;
+            };
+            let first = *first.entry((self.shape(id), letters)).or_insert(id);
+            if first != id {
+                out.push(Partial {
+                    entity: id,
+                    lost: Loss::DuplicateDatumLetters {
+                        letters: clip(letters),
+                        first,
+                    },
+                });
+            }
+        }
+        out
     }
 
     fn tolerance_losses(&self, id: u64, e: &Instance, lost: &mut Lost) {
@@ -468,14 +507,24 @@ impl Reader<'_> {
                 let Some(d) = self.ex.get(definition) else {
                     continue;
                 };
-                lost.push(match d.name() {
-                    "PROJECTED_ZONE_DEFINITION" => Loss::ProjectedZone {
-                        definition,
-                        length_mm: self.length(d.params().get(3)),
-                    },
-                    "NON_UNIFORM_ZONE_DEFINITION" => Loss::NonUniformZone,
-                    name => Loss::Entity(clip(name)),
-                });
+                for r in d.records() {
+                    match r.name.as_str() {
+                        "PROJECTED_ZONE_DEFINITION" | "PROJECTED_ZONE_DEFINITION_WITH_OFFSET" => {
+                            let own = if d.is_complex() { 1 } else { 3 };
+                            lost.push(Loss::ProjectedZone {
+                                definition,
+                                length_mm: self.length(r.params.get(own)),
+                            });
+                            if r.name.ends_with("_OFFSET") {
+                                lost.push(Loss::Entity(r.name.clone()));
+                            }
+                        }
+                        "NON_UNIFORM_ZONE_DEFINITION" => lost.push(Loss::NonUniformZone),
+                        // The kind of definition is in another record.
+                        "TOLERANCE_ZONE_DEFINITION" if d.is_complex() => {}
+                        name => lost.push(Loss::Entity(clip(name))),
+                    }
+                }
                 if lost.full() {
                     return;
                 }
@@ -532,8 +581,12 @@ impl Reader<'_> {
                     Ok((_, label, _)) if label == "nominal value" => {
                         self.qualifier_losses(x, lost);
                     }
-                    Ok((v, label, _)) if label == "lower limit" => (lower, range) = (Some(v), true),
-                    Ok((v, label, _)) if label == "upper limit" => (upper, range) = (Some(v), true),
+                    Ok((v, label, _)) if label == "lower limit" => {
+                        (lower, range) = (Some(v).filter(|v| v.is_finite()), true);
+                    }
+                    Ok((v, label, _)) if label == "upper limit" => {
+                        (upper, range) = (Some(v).filter(|v| v.is_finite()), true);
+                    }
                     _ => lost.push(Loss::Entity(clip(x.name()))),
                 }
             }
@@ -622,7 +675,63 @@ pub(super) fn zone_params(e: &Instance) -> Option<&[Param]> {
     }
 }
 
-/// Whether `e` defines something of a tolerance zone, its first attribute.
-pub(super) fn defines_zone(e: &Instance) -> bool {
-    e.name().ends_with("_ZONE_DEFINITION") || e.name() == "PROJECTED_ZONE_DEFINITION_WITH_OFFSET"
+/// The tolerance zone `e` defines something of (`PROJECTED_ZONE_DEFINITION`); none for any other
+/// entity.
+pub(super) fn defined_zone(e: &Instance) -> Option<u64> {
+    let defines = |n: &str| {
+        n.strip_suffix("_WITH_OFFSET")
+            .unwrap_or(n)
+            .ends_with("_ZONE_DEFINITION")
+    };
+    if !e.records().iter().any(|r| defines(&r.name)) {
+        return None;
+    }
+    e.record("TOLERANCE_ZONE_DEFINITION")
+        .unwrap_or_else(|| e.params())
+        .first()?
+        .as_ref_id()
+}
+
+/// Whether a `SHAPE_ASPECT_RELATIONSHIP` of the attributes `p` relates a tolerance zone to a
+/// plane it lies by (RP 4.1 §6.9.2.1).
+pub(super) fn affected_plane(p: &[Param]) -> bool {
+    p.iter().take(2).any(|x| {
+        x.as_str()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("affected plane association"))
+    })
+}
+
+/// The notes and the drawn callouts of `ex`, one entry for each of the two that it has.
+pub(super) fn uncounted(ex: &Exchange) -> Vec<Skipped> {
+    let (mut notes, mut callouts) = ((0, 0), (0, 0));
+    let count = |(first, n): &mut (u64, usize), id| {
+        if *n == 0 {
+            *first = id;
+        }
+        *n += 1;
+    };
+    for (id, e) in ex.instances() {
+        let note = e
+            .record("PROPERTY_DEFINITION")
+            .and_then(|p| p.first())
+            .and_then(Param::as_str)
+            .is_some_and(|n| n.trim().eq_ignore_ascii_case("semantic text"));
+        if note {
+            count(&mut notes, id);
+        } else if e.records().iter().any(|r| r.name.ends_with("_CALLOUT")) {
+            count(&mut callouts, id);
+        }
+    }
+    let entry = |entity, why| Skipped {
+        entity,
+        why,
+        lost: Vec::new(),
+    };
+    [
+        (notes.1 > 0).then(|| entry(notes.0, Skip::Notes(notes.1))),
+        (callouts.1 > 0).then(|| entry(callouts.0, Skip::Callouts(callouts.1))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
