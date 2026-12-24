@@ -395,7 +395,9 @@ impl<'a> Places<'a> {
         let Some(id) = id else {
             return On::Other(None);
         };
-        let shape = ex.get(id).and_then(|e| e.record("PRODUCT_DEFINITION_SHAPE"));
+        let shape = ex
+            .get(id)
+            .and_then(|e| e.record("PRODUCT_DEFINITION_SHAPE"));
         let id = shape
             .and_then(|p| p.get(2))
             .and_then(Param::as_ref_id)

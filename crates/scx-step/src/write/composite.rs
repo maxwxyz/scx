@@ -1,0 +1,1295 @@
+// Written for solidcorex. Apache-2.0.
+//! Composite parts written as the CAx-IF recommended practice "Composite Materials" 4.4 has
+//! them, with the counts and sums of "Validation Properties for Composites" 1.0:
+//! [`write_composite`](super::write_composite) takes a [`Composite`] beside the parts, and
+//! [`crate::composite::read`] reads it back.
+//!
+//! The practice is for edition 4 of ISO 10303-242, so a [`Composite`] is refused in any other
+//! ([`CompositeCause::Edition`]). Everything is checked before the first record: a composite
+//! that would not read back as it was given (a zone that leads back to its own ply, a piece in
+//! two plies, a ply in no table) is refused with a typed cause, and nothing of the file is
+//! written.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::Brep;
+use scx_brep::op::Cx;
+use scx_mass::RelAccuracy;
+use scx_num::cert::Owed;
+use scx_p21::exchange::{Instance, Param, Record};
+use scx_p21::part42::geom::{Curve, P3, Placement, Surface};
+use scx_p21::part42::write as p42;
+use scx_p21::protocol::Ap242Edition;
+use scx_p21::{P21Error, Writer};
+
+use super::error::CompositeCause;
+use super::topology::{self, Fault, Named};
+use super::{EntityAccuracy, Omitted, Part, WriteError, Written, validation};
+use super::{r, refs, s};
+use crate::composite::shape::CARRIERS;
+use crate::composite::tally::{Entry, Tally, tally};
+use crate::composite::validation::{NAME, Quantity, surface_rank};
+use crate::composite::{Basis, Outline, PlyKind, ShapeKind, TableKind};
+
+/// The practice's identification, for `FILE_DESCRIPTION` (its section 2).
+pub(super) const PRACTICE: &str = "CAx-IF Rec.Pracs.---Composite Materials---4.4---2025-12-03";
+
+/// The layers of the parts of one file. Its lists name one another by index, so that tables can
+/// share plies, and plies a material or a basis.
+#[derive(Clone, Debug, Default)]
+pub struct Composite<'a> {
+    /// The stock materials.
+    pub materials: Vec<Stock<'a>>,
+    /// The basis directions.
+    pub rosettes: Vec<Rosette<'a>>,
+    /// The plies, cores and laminates used as layers, and the pieces of plies.
+    pub plies: Vec<Ply<'a>>,
+    /// The tables.
+    pub tables: Vec<Table<'a>>,
+}
+
+/// A stock material.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stock<'a> {
+    /// Its id.
+    pub id: &'a str,
+    /// Its name.
+    pub name: &'a str,
+    /// Its category, one of the practice's section 3.1.3.1: `filament_assembly`, `stock_core`,
+    /// `isotropic_material`, ...
+    pub category: &'a str,
+    /// Its density in grams per cubic centimetre, if the file is to state it.
+    pub density: Option<f64>,
+}
+
+/// A basis direction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rosette<'a> {
+    /// Its name.
+    pub name: &'a str,
+    /// The direction. [`Basis::Unread`] has none to write.
+    pub basis: Basis,
+}
+
+/// A ply, a core, or a part used as a layer.
+#[derive(Clone, Debug)]
+pub struct Ply<'a> {
+    /// What it is.
+    pub kind: PlyKind,
+    /// Its name.
+    pub name: &'a str,
+    /// What it is made from (an index into [`Composite::materials`]).
+    pub material: Option<usize>,
+    /// Its thickness (mm).
+    pub thickness: Option<f64>,
+    /// The share of a percentage ply, in per cent.
+    pub percentage: Option<f64>,
+    /// Its fibre angle.
+    pub angle: Option<Angle<'a>>,
+    /// Its shapes.
+    pub shapes: Vec<PlyShape<'a>>,
+    /// The part a [`PlyKind::Laminate`] is (an index into the parts written). The layer is that
+    /// part: of the ply's other fields only the angle is written.
+    pub part: Option<usize>,
+    /// The pieces it is put together from, in order (indices into [`Composite::plies`]).
+    pub pieces: Vec<usize>,
+}
+
+impl<'a> Ply<'a> {
+    /// A ply, core or laminate named `name`, with nothing else said of it.
+    #[must_use]
+    pub const fn new(kind: PlyKind, name: &'a str) -> Self {
+        Self {
+            kind,
+            name,
+            material: None,
+            thickness: None,
+            percentage: None,
+            angle: None,
+            shapes: Vec::new(),
+            part: None,
+            pieces: Vec::new(),
+        }
+    }
+}
+
+/// A fibre angle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Angle<'a> {
+    /// The angle (radians), right-handed about the direction from the base surface outwards.
+    pub radians: f64,
+    /// Its name, such as `45`.
+    pub name: &'a str,
+    /// The basis it is measured from (an index into [`Composite::rosettes`]).
+    pub rosette: usize,
+}
+
+/// One shape of a ply, in the part's coordinates.
+#[derive(Clone, Debug)]
+pub struct PlyShape<'a> {
+    /// What it shows. [`ShapeKind::Other`], [`ShapeKind::BaseSurface`] and
+    /// [`ShapeKind::ResultingSurface`] are no ply's.
+    pub kind: ShapeKind,
+    /// Whether it is the manufacturing shape, not the nominal one.
+    pub manufacturing: bool,
+    /// Its sheets and solids: all one or all the other.
+    pub bodies: Vec<&'a Brep>,
+    /// Its curves.
+    pub curves: Vec<Outline>,
+}
+
+/// A laminate table.
+#[derive(Clone, Debug)]
+pub struct Table<'a> {
+    /// The part made of the layers (an index into the parts written).
+    pub part: usize,
+    /// Which table it is. A ply table takes plies alone, a thickness table one ply or core for
+    /// each sequence, a percentage table percentage plies in one sequence.
+    pub kind: TableKind,
+    /// Its id.
+    pub name: &'a str,
+    /// Its description: of a thickness table, the zone, which no other may have.
+    pub description: &'a str,
+    /// Its layers, from the base surface outwards.
+    pub sequences: Vec<Sequence<'a>>,
+    /// The thickness a percentage table states (mm); the others' follows from their layers and
+    /// is not written.
+    pub thickness: Option<f64>,
+    /// The surface the first layer lies on, and the side of it the material is on.
+    pub base: Option<(Surface, P3)>,
+    /// Its basis directions (indices into [`Composite::rosettes`]), beside those its plies'
+    /// angles name.
+    pub rosettes: Vec<usize>,
+}
+
+/// One layer of a table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sequence<'a> {
+    /// Its id; not written for a thickness or percentage table, which has no such record.
+    pub name: &'a str,
+    /// The plies side by side in it (indices into [`Composite::plies`]).
+    pub entries: Vec<usize>,
+}
+
+impl Composite<'_> {
+    /// Whether there is nothing to write.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.materials.is_empty()
+            && self.rosettes.is_empty()
+            && self.plies.is_empty()
+            && self.tables.is_empty()
+    }
+
+    /// Each entry of `table`, layer by layer.
+    fn entries(table: &Table<'_>) -> impl Iterator<Item = usize> {
+        table.sequences.iter().flat_map(|q| &q.entries).copied()
+    }
+
+    fn tally<'t>(&self, plies: impl Iterator<Item = usize> + 't) -> Tally {
+        tally(plies.filter_map(|p| {
+            let of = self.plies.get(p)?;
+            Some(Entry {
+                ply: p,
+                kind: of.kind,
+                material: of.material,
+                angle: of.angle.map(|a| a.radians),
+                rosette: of.angle.map(|a| a.rosette),
+            })
+        }))
+    }
+}
+
+/// Checks `c` against the `parts` parts of the write.
+pub(super) fn check(
+    c: &Composite<'_>,
+    parts: usize,
+    edition: Ap242Edition,
+) -> Result<(), CompositeCause> {
+    if c.is_empty() {
+        return Ok(());
+    }
+    if edition != Ap242Edition::Fourth {
+        return Err(CompositeCause::Edition { asked: edition });
+    }
+    let length = |v: Option<f64>| match v {
+        Some(value) if !(value.is_finite() && value >= 0.0) => {
+            Err(CompositeCause::NotANumber { value })
+        }
+        _ => Ok(()),
+    };
+    for m in &c.materials {
+        if let Some(value) = m.density
+            && !(value.is_finite() && value > 0.0)
+        {
+            return Err(CompositeCause::NotANumber { value });
+        }
+    }
+    for (rosette, r) in c.rosettes.iter().enumerate() {
+        if !writable(&r.basis) {
+            return Err(CompositeCause::Basis { rosette });
+        }
+    }
+    // How often each ply is an entry or a piece: 0 is one that no table has.
+    let mut entry = vec![false; c.plies.len()];
+    let mut piece = vec![false; c.plies.len()];
+    for (ply, p) in c.plies.iter().enumerate() {
+        length(p.thickness)?;
+        length(p.percentage)?;
+        let index = |list: usize, i: Option<usize>| i.is_none_or(|i| i < list);
+        if !index(c.materials.len(), p.material)
+            || !index(c.rosettes.len(), p.angle.map(|a| a.rosette))
+            || !index(parts, p.part)
+            || (p.kind == PlyKind::Laminate) != p.part.is_some()
+        {
+            return Err(CompositeCause::BadReference { ply });
+        }
+        if let Some(a) = p.angle
+            && !a.radians.is_finite()
+        {
+            return Err(CompositeCause::NotANumber { value: a.radians });
+        }
+        for shape in &p.shapes {
+            let empty = shape.bodies.is_empty() && shape.curves.is_empty();
+            if empty || aspect(shape).is_none() || shape.curves.iter().any(|o| !joinable(o)) {
+                return Err(CompositeCause::Shape { ply });
+            }
+        }
+        for &q in &p.pieces {
+            let ok = c
+                .plies
+                .get(q)
+                .is_some_and(|q| q.pieces.is_empty() && q.kind != PlyKind::Laminate);
+            match piece.get_mut(q) {
+                Some(seen) if ok && !*seen && q != ply => *seen = true,
+                Some(_) if ok => return Err(CompositeCause::Repeated { ply: q }),
+                _ => return Err(CompositeCause::BadReference { ply }),
+            }
+        }
+    }
+    let mut zones = BTreeSet::new();
+    // The part a percentage ply is a definition of.
+    let mut owner: BTreeMap<usize, usize> = BTreeMap::new();
+    for (table, t) in c.tables.iter().enumerate() {
+        let mismatch = CompositeCause::Mismatch { table };
+        if t.part >= parts || t.rosettes.iter().any(|&r| r >= c.rosettes.len()) {
+            return Err(CompositeCause::BadTable { table });
+        }
+        length(t.thickness)?;
+        let one = t.sequences.iter().all(|q| q.entries.len() == 1);
+        match t.kind {
+            TableKind::Thickness if !one => return Err(mismatch),
+            TableKind::Percentage if t.sequences.len() > 1 => return Err(mismatch),
+            TableKind::Thickness if !zones.insert(t.description.trim()) => {
+                return Err(CompositeCause::Zone { table });
+            }
+            _ => {}
+        }
+        if t.thickness.is_some() && t.kind != TableKind::Percentage {
+            return Err(mismatch);
+        }
+        // In a chain of plies none can come twice; in a sequence none lies beside itself.
+        let mut seen = BTreeSet::new();
+        for q in &t.sequences {
+            if t.kind != TableKind::Thickness {
+                seen.clear();
+            }
+            for &ply in &q.entries {
+                let Some(p) = c.plies.get(ply) else {
+                    return Err(CompositeCause::BadTable { table });
+                };
+                let takes = match t.kind {
+                    TableKind::Ply => p.kind == PlyKind::Ply,
+                    TableKind::CompositeAssembly => p.kind != PlyKind::Percentage,
+                    TableKind::Thickness => {
+                        !matches!(p.kind, PlyKind::Percentage | PlyKind::Laminate)
+                    }
+                    TableKind::Percentage => p.kind == PlyKind::Percentage,
+                };
+                if !takes || *owner.entry(ply).or_insert(t.part) != t.part {
+                    return Err(mismatch);
+                }
+                if !seen.insert(ply) || piece.get(ply) == Some(&true) {
+                    return Err(CompositeCause::Repeated { ply });
+                }
+                if let Some(e) = entry.get_mut(ply) {
+                    *e = true;
+                }
+            }
+        }
+    }
+    // A piece of a ply that no table has is not used either.
+    let used = |ply: usize| entry.get(ply) == Some(&true);
+    for (ply, p) in c.plies.iter().enumerate() {
+        if !used(ply) && piece.get(ply) != Some(&true) || !used(ply) && !p.pieces.is_empty() {
+            return Err(CompositeCause::Unused { ply });
+        }
+    }
+    Ok(())
+}
+
+/// The parts written: those `reach` has, and the laminates used as layers in them. A table of
+/// any other part is refused, and a part that is a layer or component of itself.
+pub(super) fn reached(
+    c: &Composite<'_>,
+    parts: &[Part<'_>],
+    mut reach: Vec<bool>,
+) -> Result<Vec<bool>, WriteError> {
+    if c.is_empty() {
+        return Ok(reach);
+    }
+    let mut below: Vec<Vec<usize>> = parts
+        .iter()
+        .map(|p| p.children.iter().map(|c| c.part).collect())
+        .collect();
+    for t in &c.tables {
+        if let Some(b) = below.get_mut(t.part) {
+            let entries = Composite::entries(t).filter_map(|p| c.plies.get(p)?.part);
+            b.extend(entries);
+        }
+    }
+    let mut next: Vec<usize> = (0..parts.len())
+        .filter(|&p| reach.get(p) == Some(&true))
+        .collect();
+    while let Some(at) = next.pop() {
+        for &p in below.get(at).into_iter().flatten() {
+            match reach.get_mut(p) {
+                Some(r) if !*r => {
+                    *r = true;
+                    next.push(p);
+                }
+                Some(_) => {}
+                None => return Err(WriteError::BadReference { part: at }),
+            }
+        }
+    }
+    if let Some(table) = c
+        .tables
+        .iter()
+        .position(|t| reach.get(t.part) != Some(&true))
+    {
+        return Err(CompositeCause::BadTable { table }.into());
+    }
+    for (p, b) in below.iter_mut().enumerate() {
+        if reach.get(p) != Some(&true) {
+            b.clear();
+        }
+    }
+    // Take away the parts with none below left: what stays is in a loop, or above one.
+    let mut open: Vec<usize> = below.iter().map(Vec::len).collect();
+    let mut above: Vec<Vec<usize>> = vec![Vec::new(); parts.len()];
+    for (p, b) in below.iter().enumerate() {
+        for &q in b {
+            if let Some(a) = above.get_mut(q) {
+                a.push(p);
+            }
+        }
+    }
+    let mut ready: Vec<usize> = (0..parts.len())
+        .filter(|&p| open.get(p) == Some(&0))
+        .collect();
+    let mut taken = 0;
+    while let Some(p) = ready.pop() {
+        taken += 1;
+        for &a in above.get(p).into_iter().flatten() {
+            if let Some(n) = open.get_mut(a) {
+                *n -= 1;
+                if *n == 0 {
+                    ready.push(a);
+                }
+            }
+        }
+    }
+    if taken < parts.len() {
+        return Err(WriteError::Recursive);
+    }
+    Ok(reach)
+}
+
+/// The name of a ply shape's aspect; `None` for a kind that is no ply's.
+fn aspect(shape: &PlyShape<'_>) -> Option<String> {
+    let (name, may_be_made) = match shape.kind {
+        ShapeKind::Laid => ("laid ply shape", true),
+        ShapeKind::FlatPattern => ("flat pattern ply shape", true),
+        ShapeKind::OnSurface => ("surface normal projected surface ply shape", true),
+        ShapeKind::OnView => ("surface normal projected view ply shape", true),
+        ShapeKind::OuterEdge => ("outer edge", false),
+        ShapeKind::Cutouts => ("cutouts", false),
+        ShapeKind::BasisSurface => ("basis surface", false),
+        _ => return None,
+    };
+    match (shape.manufacturing, may_be_made) {
+        (true, true) => Some(format!("manufacturing {name}")),
+        (true, false) => None,
+        (false, _) => Some(name.to_owned()),
+    }
+}
+
+/// Whether `c` ends by itself, as a segment of a composite curve has to.
+fn bounded(c: &Curve) -> bool {
+    matches!(
+        c,
+        Curve::Polyline(_) | Curve::Trimmed { .. } | Curve::BSpline(_)
+    )
+}
+
+fn joinable(o: &Outline) -> bool {
+    match o.segments.as_slice() {
+        [] => false,
+        [only] => only.same_sense || bounded(&only.curve),
+        more => more.iter().all(|g| bounded(&g.curve)),
+    }
+}
+
+/// Whether a basis has a form: a placement that makes a frame, or a curve that is bounded or
+/// one of the kinds a complex instance is written of.
+fn writable(b: &Basis) -> bool {
+    let curve = |o: &Outline| {
+        joinable(o)
+            && o.segments.iter().all(|g| {
+                bounded(&g.curve)
+                    || matches!(
+                        *g.curve,
+                        Curve::Line { .. }
+                            | Curve::Circle { .. }
+                            | Curve::Ellipse { .. }
+                            | Curve::Hyperbola { .. }
+                            | Curve::Parabola { .. }
+                    )
+            })
+    };
+    match b {
+        Basis::Placement(p) | Basis::Radial(p) => crate::geom::frame(p).is_some(),
+        Basis::Curve {
+            curve: c, offset, ..
+        } => offset.is_finite() && curve(c),
+        Basis::Cylinder(c) => curve(c),
+        Basis::Unread => false,
+    }
+}
+
+/// What the layers hang on: the ids of the parts written, by part, and what every record names.
+pub(super) struct Anchors<'a> {
+    pub products: &'a [u64],
+    pub formations: &'a [u64],
+    pub definitions: &'a [u64],
+    pub pctx: u64,
+    pub pdctx: u64,
+    pub ctx: u64,
+    pub mm: u64,
+    pub rad: u64,
+    /// The accuracy the areas are measured at; `None` writes no validation property.
+    pub validation: Option<RelAccuracy>,
+    /// The document's resolution (mm).
+    pub zone: f64,
+}
+
+/// The state of one write.
+struct Writing<'a, 'w> {
+    w: &'w mut Writer,
+    c: &'a Composite<'a>,
+    at: &'a Anchors<'a>,
+    /// The unit of a ratio, once written.
+    ratio: Option<u64>,
+    density: Option<u64>,
+    /// The number of the last usage: each has an id of its own.
+    usages: usize,
+    /// The products of each category, in the order first met.
+    categories: Vec<(String, Vec<u64>)>,
+}
+
+type Exchanged<T> = Result<T, P21Error>;
+
+/// Writes `c`, which [`check`] passed. What the bodies of its plies owe goes to `out`.
+pub(super) fn write(
+    w: &mut Writer,
+    c: &Composite<'_>,
+    at: &Anchors<'_>,
+    out: &mut Written,
+    cx: &mut Cx<'_>,
+) -> Result<(), WriteError> {
+    let mut x = Writing {
+        w,
+        c,
+        at,
+        ratio: None,
+        density: None,
+        usages: 0,
+        categories: Vec::new(),
+    };
+    let mut materials = Vec::with_capacity(c.materials.len());
+    for m in &c.materials {
+        materials.push(x.material(m)?);
+    }
+    let mut rosettes = Vec::with_capacity(c.rosettes.len());
+    for r in &c.rosettes {
+        rosettes.push(x.rosette(r)?);
+    }
+    let mut owner: BTreeMap<usize, usize> = BTreeMap::new();
+    for t in &c.tables {
+        for p in Composite::entries(t) {
+            owner.entry(p).or_insert(t.part);
+        }
+    }
+    let mut plies = Vec::with_capacity(c.plies.len());
+    for (i, p) in c.plies.iter().enumerate() {
+        let part = owner.get(&i).copied();
+        plies.push(x.ply(i, p, part, &materials, &rosettes, out, cx)?);
+    }
+    for (p, &d) in c.plies.iter().zip(&plies) {
+        let mut before = d;
+        for next in p.pieces.iter().filter_map(|&q| plies.get(q)) {
+            x.uses(before, *next, "")?;
+            before = *next;
+        }
+        if at.validation.is_some() && !p.pieces.is_empty() {
+            let pieces = x.count(Quantity::Pieces, p.pieces.len())?;
+            x.stated(d, &[pieces])?;
+        }
+    }
+    let mut areas = Areas::default();
+    let mut of_part: BTreeMap<usize, Vec<&Table<'_>>> = BTreeMap::new();
+    for t in &c.tables {
+        x.table(t, &plies, &rosettes, &mut areas, out, cx)?;
+        of_part.entry(t.part).or_default().push(t);
+    }
+    for (&part, tables) in &of_part {
+        x.part(part, tables, &mut areas, out, cx)?;
+    }
+    for (name, products) in core::mem::take(&mut x.categories) {
+        x.w.add_distinct(Instance::simple(
+            "PRODUCT_RELATED_PRODUCT_CATEGORY",
+            vec![s(&name), s(""), refs(&products)],
+        ))?;
+    }
+    Ok(())
+}
+
+/// The area of each ply measured so far: `None` where it has none to state.
+type Areas = BTreeMap<usize, Option<f64>>;
+
+impl Writing<'_, '_> {
+    fn simple(&mut self, name: &str, params: Vec<Param>) -> Exchanged<u64> {
+        self.w.add_distinct(Instance::simple(name, params))
+    }
+
+    fn categorised(&mut self, product: u64, category: &str) {
+        match self.categories.iter_mut().find(|(n, _)| n == category) {
+            Some((_, products)) => products.push(product),
+            None => self.categories.push((category.to_owned(), vec![product])),
+        }
+    }
+
+    /// A product of `category` with its formation and definition: the definition.
+    fn product(&mut self, id: &str, name: &str, category: &str) -> Exchanged<u64> {
+        let pctx = self.at.pctx;
+        let product = self.simple("PRODUCT", vec![s(id), s(name), s(""), refs(&[pctx])])?;
+        self.categorised(product, category);
+        let of = self.simple(
+            "PRODUCT_DEFINITION_FORMATION",
+            vec![s(""), s(""), r(product)],
+        )?;
+        self.definition("PRODUCT_DEFINITION", "design", "", of)
+    }
+
+    fn definition(&mut self, kind: &str, id: &str, about: &str, of: u64) -> Exchanged<u64> {
+        let pdctx = self.at.pdctx;
+        self.simple(kind, vec![s(id), s(about), r(of), r(pdctx)])
+    }
+
+    fn uses(&mut self, parent: u64, child: u64, about: &str) -> Exchanged<()> {
+        self.usages += 1;
+        let id = format!("layer {}", self.usages);
+        self.simple(
+            "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
+            vec![s(&id), s(""), s(about), r(parent), r(child), Param::Unset],
+        )
+        .map(|_| ())
+    }
+
+    /// The unit of a plain ratio.
+    fn one(&mut self) -> Exchanged<u64> {
+        if let Some(u) = self.ratio {
+            return Ok(u);
+        }
+        let none = self.w.add(Instance::simple(
+            "DIMENSIONAL_EXPONENTS",
+            vec![Param::Real(0.0); 7],
+        ))?;
+        let u = self.w.add(Instance::complex(vec![
+            Record::new("NAMED_UNIT", vec![r(none)]),
+            Record::new("RATIO_UNIT", vec![]),
+        ]))?;
+        self.ratio = Some(u);
+        Ok(u)
+    }
+
+    fn made_from(&mut self, made: u64, from: u64) -> Exchanged<()> {
+        let one = self.one()?;
+        let quantity = self.w.add(Instance::simple(
+            "RATIO_MEASURE_WITH_UNIT",
+            vec![Param::typed("RATIO_MEASURE", Param::Real(1.0)), r(one)],
+        ))?;
+        self.usages += 1;
+        let id = format!("made from {}", self.usages);
+        self.simple(
+            "MAKE_FROM_USAGE_OPTION",
+            vec![
+                s(&id),
+                s(""),
+                s(""),
+                r(made),
+                r(from),
+                Param::Int(1),
+                s(""),
+                r(quantity),
+            ],
+        )
+        .map(|_| ())
+    }
+
+    /// A property `name` of `of`, given by a representation of `items`.
+    fn property(&mut self, name: &str, of: u64, rep_name: &str, items: &[u64]) -> Exchanged<()> {
+        let ctx = self.at.ctx;
+        let rep = self.simple("REPRESENTATION", vec![s(rep_name), refs(items), r(ctx)])?;
+        self.represented(name, of, rep)
+    }
+
+    fn represented(&mut self, name: &str, of: u64, rep: u64) -> Exchanged<()> {
+        let p = self.simple("PROPERTY_DEFINITION", vec![s(name), s(""), r(of)])?;
+        self.simple("PROPERTY_DEFINITION_REPRESENTATION", vec![r(p), r(rep)])
+            .map(|_| ())
+    }
+
+    fn measure(&mut self, name: &str, kind: &str, value: f64, unit: u64) -> Exchanged<u64> {
+        self.simple(
+            "MEASURE_REPRESENTATION_ITEM",
+            vec![s(name), Param::typed(kind, Param::Real(value)), r(unit)],
+        )
+    }
+
+    fn thickness(&mut self, of: u64, mm: f64) -> Exchanged<()> {
+        let unit = self.at.mm;
+        let item = self.measure("thickness", "LENGTH_MEASURE", mm, unit)?;
+        self.property("thickness", of, "thickness", &[item])
+    }
+
+    fn material(&mut self, m: &Stock<'_>) -> Exchanged<u64> {
+        let d = self.product(m.id, m.name, m.category)?;
+        if let Some(density) = m.density {
+            let m = super::Material {
+                name: m.name.to_owned(),
+                density,
+            };
+            super::material_property(self.w, &mut self.density, d, &m, self.at.ctx)?;
+        }
+        Ok(d)
+    }
+
+    /// The `REINFORCEMENT_ORIENTATION_BASIS` of `x`.
+    fn rosette(&mut self, x: &Rosette<'_>) -> Exchanged<u64> {
+        let ctx = self.at.ctx;
+        let item = match &x.basis {
+            Basis::Placement(p) => self.placed(p, "CARTESIAN_11", x.name)?,
+            Basis::Radial(p) => self.placed(p, "POLAR_11", x.name)?,
+            Basis::Cylinder(c) => self.guide(c, "CYLINDRICAL_11", x.name, 0.0)?,
+            Basis::Curve {
+                curve,
+                offset,
+                reverse,
+            } => {
+                let item = self.guide(curve, "CURVE_11", x.name, *offset)?;
+                if *reverse {
+                    let flag = self.simple(
+                        "BOOLEAN_REPRESENTATION_ITEM",
+                        vec![s("reverse"), Param::Enum("T".into())],
+                    )?;
+                    self.simple("REPRESENTATION", vec![s(""), refs(&[item, flag]), r(ctx)])?;
+                }
+                item
+            }
+            // `check` refused it.
+            Basis::Unread => return self.simple("USER_DEFINED_11", vec![s(x.name)]),
+        };
+        self.simple(
+            "REINFORCEMENT_ORIENTATION_BASIS",
+            vec![s(""), refs(&[item]), r(ctx)],
+        )
+    }
+
+    fn placed(&mut self, p: &Placement, basis: &str, name: &str) -> Exchanged<u64> {
+        self.grafted(
+            |w| p42::placement(w, p),
+            |e| as_complex(&e, basis, name, Vec::new()),
+        )
+    }
+
+    /// The curve `o` as the basis direction `basis`: a curve of its own kind, or the composite
+    /// curve the practice's example is, since only that takes a bounded curve.
+    fn guide(&mut self, o: &Outline, basis: &str, name: &str, offset: f64) -> Exchanged<u64> {
+        let mut more = Vec::new();
+        if offset != 0.0 {
+            let angle = Param::typed("PLANE_ANGLE_MEASURE", Param::Real(offset));
+            more.push(Record::new("MEASURE_REPRESENTATION_ITEM", vec![]));
+            more.push(Record::new(
+                "MEASURE_WITH_UNIT",
+                vec![angle, r(self.at.rad)],
+            ));
+        }
+        if let [only] = o.segments.as_slice()
+            && !bounded(&only.curve)
+        {
+            return self.grafted(
+                |w| p42::curve(w, &only.curve),
+                |e| as_complex(&e, basis, name, more),
+            );
+        }
+        let segments = self.segments(o)?;
+        more.extend([
+            Record::new("BOUNDED_CURVE", vec![]),
+            Record::new("COMPOSITE_CURVE", segments),
+            Record::new("CURVE", vec![]),
+            Record::new(basis, vec![]),
+            Record::new("GEOMETRIC_REPRESENTATION_ITEM", vec![]),
+            Record::new("REPRESENTATION_ITEM", vec![s(name)]),
+        ]);
+        self.w.add_distinct(Instance::complex(more))
+    }
+
+    /// The `segments` and `self_intersect` of a composite curve.
+    fn segments(&mut self, o: &Outline) -> Exchanged<Vec<Param>> {
+        let mut ids = Vec::with_capacity(o.segments.len());
+        for (i, g) in o.segments.iter().enumerate() {
+            let curve = p42::curve(self.w, &g.curve)?;
+            let joined = if i + 1 < o.segments.len() {
+                "CONTINUOUS"
+            } else {
+                "DISCONTINUOUS"
+            };
+            ids.push(self.simple(
+                "COMPOSITE_CURVE_SEGMENT",
+                vec![
+                    Param::Enum(joined.into()),
+                    Param::Enum(if g.same_sense { "T" } else { "F" }.into()),
+                    r(curve),
+                ],
+            )?);
+        }
+        Ok(vec![refs(&ids), Param::Enum("U".into())])
+    }
+
+    fn outline(&mut self, o: &Outline) -> Exchanged<u64> {
+        if let [only] = o.segments.as_slice()
+            && only.same_sense
+        {
+            return p42::curve(self.w, &only.curve);
+        }
+        let mut params = vec![s("")];
+        params.extend(self.segments(o)?);
+        self.simple("COMPOSITE_CURVE", params)
+    }
+
+    /// Adds what `make` writes, its last instance as `edit` gives it. The geometry writer has no
+    /// names and no complex instances, which this gives it without leaving the plain instance in
+    /// the file.
+    fn grafted(
+        &mut self,
+        make: impl FnOnce(&mut Writer) -> Exchanged<u64>,
+        edit: impl FnOnce(Instance) -> Instance,
+    ) -> Exchanged<u64> {
+        let mut own = Writer::new();
+        let root = make(&mut own)?;
+        let mut ids: Vec<u64> = Vec::with_capacity(own.len());
+        let mut edit = Some(edit);
+        for (id, e) in own.finish(None).instances() {
+            let mut e = e.clone();
+            let records: &mut [Record] = match &mut e {
+                Instance::Simple(one) => core::slice::from_mut(one),
+                Instance::Complex(all) => all,
+            };
+            for p in records.iter_mut().flat_map(|r| &mut r.params) {
+                renumber(p, &ids);
+            }
+            if let Some(edit) = edit.take_if(|_| *id == root) {
+                let new = self.w.add_distinct(edit(e))?;
+                return Ok(new);
+            }
+            ids.push(self.w.add(e)?);
+        }
+        Ok(root)
+    }
+
+    /// The definition of ply `p` (the `i`th), with all that is said of it.
+    #[allow(clippy::too_many_arguments)]
+    fn ply(
+        &mut self,
+        i: usize,
+        p: &Ply<'_>,
+        part: Option<usize>,
+        materials: &[u64],
+        rosettes: &[u64],
+        out: &mut Written,
+        cx: &mut Cx<'_>,
+    ) -> Result<u64, WriteError> {
+        let laminate = p.part.and_then(|q| self.at.definitions.get(q));
+        let d = match (p.kind, laminate) {
+            (_, Some(&d)) => d,
+            (PlyKind::Percentage, _) => {
+                let of = part.and_then(|q| self.at.formations.get(q));
+                let of = of.copied().unwrap_or_default();
+                self.definition("PRODUCT_DEFINITION", p.name, "", of)?
+            }
+            (PlyKind::Core, _) => self.product(p.name, p.name, "processed_core")?,
+            (PlyKind::FilamentLaminate, _) => self.product(p.name, p.name, "filament_laminate")?,
+            _ => self.product(p.name, p.name, "ply")?,
+        };
+        if let Some(a) = p.angle
+            && let Some(&basis) = rosettes.get(a.rosette)
+        {
+            let (rad, ctx) = (self.at.rad, self.at.ctx);
+            let item = self.measure(a.name, "PLANE_ANGLE_MEASURE", a.radians, rad)?;
+            let rep = self.simple(
+                "PLY_ANGLE_REPRESENTATION",
+                vec![s(""), refs(&[item]), r(ctx)],
+            )?;
+            self.represented("orientation", d, rep)?;
+            self.simple(
+                "PLY_ORIENTATION_ANGLE",
+                vec![s(""), s(""), r(basis), r(rep)],
+            )?;
+        }
+        if laminate.is_some() {
+            return Ok(d);
+        }
+        if let Some(&m) = p.material.and_then(|m| materials.get(m)) {
+            self.made_from(d, m)?;
+        }
+        if let Some(mm) = p.thickness {
+            self.thickness(d, mm)?;
+        }
+        if let Some(share) = p.percentage {
+            // A per cent is a hundredth of the plain ratio.
+            let one = self.one()?;
+            let hundredth = self.w.add(Instance::simple(
+                "RATIO_MEASURE_WITH_UNIT",
+                vec![Param::typed("RATIO_MEASURE", Param::Real(0.01)), r(one)],
+            ))?;
+            let none = self.w.add(Instance::simple(
+                "DIMENSIONAL_EXPONENTS",
+                vec![Param::Real(0.0); 7],
+            ))?;
+            let unit = self.w.add(Instance::complex(vec![
+                Record::new("CONVERSION_BASED_UNIT", vec![s("PERCENT"), r(hundredth)]),
+                Record::new("NAMED_UNIT", vec![r(none)]),
+                Record::new("RATIO_UNIT", vec![]),
+            ]))?;
+            let item = self.measure("percentage", "RATIO_MEASURE", share, unit)?;
+            self.property("percentage", d, "percentage", &[item])?;
+        }
+        self.shapes(i, p, d, out, cx)?;
+        Ok(d)
+    }
+
+    /// The shapes of ply `p`, all aspects of its one `PRODUCT_DEFINITION_SHAPE`, its surface and
+    /// edges related to its defining shape (the practice's figure 22).
+    fn shapes(
+        &mut self,
+        i: usize,
+        p: &Ply<'_>,
+        d: u64,
+        out: &mut Written,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), WriteError> {
+        if p.shapes.is_empty() {
+            return Ok(());
+        }
+        let ctx = self.at.ctx;
+        let pds = self.simple("PRODUCT_DEFINITION_SHAPE", vec![s(""), s(""), r(d)])?;
+        let mut defining = None;
+        let mut others = Vec::new();
+        for shape in &p.shapes {
+            let (mut solids, mut items) = (Vec::new(), Vec::new());
+            for b in &shape.bodies {
+                let (solid, sheet) = self.body(i, p.name, b, out, cx)?;
+                solids.extend(solid);
+                items.extend(sheet);
+            }
+            if !shape.curves.is_empty() {
+                let mut curves = Vec::with_capacity(shape.curves.len());
+                for o in &shape.curves {
+                    curves.push(self.outline(o)?);
+                }
+                let set = self.simple("GEOMETRIC_CURVE_SET", vec![s(""), refs(&curves)])?;
+                items.push(set);
+            }
+            // One representation has solids or sheets, never both.
+            let rep = match (solids.is_empty(), items.is_empty()) {
+                (true, false) if !shape.bodies.is_empty() && shape.curves.is_empty() => {
+                    self.w.add_distinct(Instance::complex(vec![
+                        Record::new("COMPOSITE_SHEET_REPRESENTATION", vec![]),
+                        Record::new("MANIFOLD_SURFACE_SHAPE_REPRESENTATION", vec![]),
+                        Record::new("REPRESENTATION", vec![s(p.name), refs(&items), r(ctx)]),
+                        Record::new("SHAPE_REPRESENTATION", vec![]),
+                    ]))?
+                }
+                (true, false) if shape.bodies.is_empty() => self.simple(
+                    "SHAPE_REPRESENTATION",
+                    vec![s(p.name), refs(&items), r(ctx)],
+                )?,
+                (false, true) => self.simple(
+                    "ADVANCED_BREP_SHAPE_REPRESENTATION",
+                    vec![s(p.name), refs(&solids), r(ctx)],
+                )?,
+                _ => return Err(CompositeCause::Shape { ply: i }.into()),
+            };
+            self.aspect(pds, &aspect(shape).unwrap_or_default(), rep)?;
+            match shape.kind {
+                ShapeKind::Laid | ShapeKind::OnSurface | ShapeKind::OnView => {
+                    defining = defining.or(Some(rep));
+                }
+                ShapeKind::FlatPattern => {}
+                _ => others.push(rep),
+            }
+        }
+        for rep in others {
+            if let Some(d) = defining {
+                self.simple(
+                    "SHAPE_REPRESENTATION_RELATIONSHIP",
+                    vec![s(""), s(""), r(d), r(rep)],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn aspect(&mut self, pds: u64, name: &str, rep: u64) -> Exchanged<()> {
+        let aspect = self.simple(
+            "SHAPE_ASPECT",
+            vec![s(name), s(""), r(pds), Param::Enum("T".into())],
+        )?;
+        let shape = self.simple("PROPERTY_DEFINITION", vec![s(""), s(""), r(aspect)])?;
+        self.simple("SHAPE_DEFINITION_REPRESENTATION", vec![r(shape), r(rep)])
+            .map(|_| ())
+    }
+
+    /// Writes body `b` of ply `ply`: its solids, and its surface models. What of it is not at
+    /// the document's resolution or not certified goes to `out`, as for a part's body.
+    fn body(
+        &mut self,
+        ply: usize,
+        name: &str,
+        b: &Brep,
+        out: &mut Written,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Vec<u64>, Vec<u64>), WriteError> {
+        let mut budget = cx.budget();
+        let unnamed = |_| String::new();
+        let named = Named::default();
+        let written = topology::body(self.w, b, name, &unnamed, &named, &mut budget, cx.stop)
+            .map_err(|f| match f {
+                Fault::Body(cause) => CompositeCause::Body { ply, cause }.into(),
+                Fault::Exchange(e) => WriteError::from(e),
+            })?;
+        let edges = written.edges.iter().map(|e| (e.1, e.2));
+        let vertices = written.vertices.iter().map(|v| (v.1, v.2));
+        let zone = self.at.zone;
+        for (entity, accuracy) in edges.chain(vertices) {
+            if let Some(accuracy) = accuracy.filter(|a| *a > zone) {
+                out.accuracies.push(EntityAccuracy { entity, accuracy });
+            }
+        }
+        for &(f, gap) in &written.loose {
+            let entity = written.faces.iter().find(|w| w.0 == f).map(|w| w.1);
+            if let (Some(entity), Some(accuracy)) = (entity, gap) {
+                out.accuracies.push(EntityAccuracy { entity, accuracy });
+            }
+            out.provenance.export(Owed::ExportNetGap);
+        }
+        out.provenance.mark_body(b);
+        let mut seen = BTreeSet::new();
+        for &(f, proof) in &written.nets {
+            if seen.insert(f) {
+                out.provenance.net(proof);
+            }
+        }
+        let sheets = written.sheets.into_iter().chain(written.closed).collect();
+        Ok((written.solids, sheets))
+    }
+
+    fn table(
+        &mut self,
+        t: &Table<'_>,
+        plies: &[u64],
+        rosettes: &[u64],
+        areas: &mut Areas,
+        out: &mut Written,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), WriteError> {
+        let id = |of: &[u64]| of.get(t.part).copied().unwrap_or_default();
+        let (part, formation) = (id(self.at.definitions), id(self.at.formations));
+        let own = self.definition(t.kind.entity(), t.name, t.description, formation)?;
+        self.made_from(part, own)?;
+        if let Some((surface, side)) = &t.base {
+            let surface =
+                self.grafted(|w| p42::surface(w, surface), |e| renamed(e, "base_surface"))?;
+            let side = p42::direction(self.w, *side)?;
+            let ctx = self.at.ctx;
+            let rep = self.simple(
+                "SHAPE_REPRESENTATION",
+                vec![s(""), refs(&[surface, side]), r(ctx)],
+            )?;
+            let pds = self.simple("PRODUCT_DEFINITION_SHAPE", vec![s(""), s(""), r(own)])?;
+            self.aspect(pds, "base surface", rep)?;
+        }
+        let named = Composite::entries(t).filter_map(|p| Some(self.c.plies.get(p)?.angle?.rosette));
+        let bases: BTreeSet<usize> = t.rosettes.iter().copied().chain(named).collect();
+        for basis in bases.iter().filter_map(|&b| rosettes.get(b)) {
+            self.represented("basis", own, *basis)?;
+        }
+        if let Some(mm) = t.thickness {
+            self.thickness(own, mm)?;
+        }
+        let ids = |q: &Sequence<'_>| -> Vec<u64> {
+            let entries = q.entries.iter();
+            entries.filter_map(|&p| plies.get(p)).copied().collect()
+        };
+        match t.kind {
+            TableKind::Percentage => {
+                for d in t.sequences.iter().flat_map(ids) {
+                    self.uses(own, d, "")?;
+                }
+            }
+            TableKind::Thickness => {
+                // Every occurrence of the chain carries the zone, so that zones can share plies.
+                let mut before = own;
+                for d in t.sequences.iter().flat_map(ids) {
+                    self.uses(before, d, t.description)?;
+                    before = d;
+                }
+            }
+            TableKind::Ply | TableKind::CompositeAssembly => {
+                let kind = if t.kind == TableKind::Ply {
+                    "PLY_LAMINATE_SEQUENCE_DEFINITION"
+                } else {
+                    "COMPOSITE_ASSEMBLY_SEQUENCE_DEFINITION"
+                };
+                let mut before = own;
+                for q in &t.sequences {
+                    let d = self.definition(kind, q.name, "", formation)?;
+                    self.uses(before, d, "")?;
+                    for ply in ids(q) {
+                        self.uses(d, ply, "")?;
+                    }
+                    if self.at.validation.is_some() {
+                        let held = self.c.tally(q.entries.iter().copied()).plies;
+                        let n = self.count(Quantity::Plies, held)?;
+                        self.stated(d, &[n])?;
+                    }
+                    before = d;
+                }
+            }
+        }
+        let held = self.c.tally(Composite::entries(t));
+        let sequences = if t.kind == TableKind::Percentage || t.kind == TableKind::Thickness {
+            None
+        } else {
+            Some(t.sequences.len())
+        };
+        self.totals(own, t.part, None, sequences, held, &[t], areas, out, cx)
+    }
+
+    /// The categories and validation properties of the part of `tables`.
+    fn part(
+        &mut self,
+        part: usize,
+        tables: &[&Table<'_>],
+        areas: &mut Areas,
+        out: &mut Written,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), WriteError> {
+        if let Some(&product) = self.at.products.get(part) {
+            let assembly = tables
+                .iter()
+                .any(|t| t.kind == TableKind::CompositeAssembly);
+            let category = if assembly {
+                "composite_assembly"
+            } else {
+                "ply_laminate"
+            };
+            self.categorised(product, category);
+        }
+        let held = self
+            .c
+            .tally(tables.iter().flat_map(|t| Composite::entries(t)));
+        let sequences = tables
+            .iter()
+            .filter(|t| matches!(t.kind, TableKind::Ply | TableKind::CompositeAssembly))
+            .map(|t| t.sequences.len())
+            .sum();
+        let d = self.at.definitions.get(part).copied().unwrap_or_default();
+        let n = Some(tables.len());
+        self.totals(d, part, n, Some(sequences), held, tables, areas, out, cx)
+    }
+
+    /// The counts of `tables`, and the area of their plies where each has one, as the validation
+    /// property of `of`.
+    #[allow(clippy::too_many_arguments)]
+    fn totals(
+        &mut self,
+        of: u64,
+        part: usize,
+        number: Option<usize>,
+        sequences: Option<usize>,
+        held: Tally,
+        tables: &[&Table<'_>],
+        areas: &mut Areas,
+        out: &mut Written,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), WriteError> {
+        let Some(accuracy) = self.at.validation else {
+            return Ok(());
+        };
+        let mut items = Vec::new();
+        for (q, n) in [
+            (Quantity::Tables, number),
+            (Quantity::Sequences, sequences),
+            (Quantity::Plies, Some(held.plies)),
+            (Quantity::Cores, Some(held.cores)),
+            (Quantity::Materials, Some(held.materials)),
+            (Quantity::Orientations, Some(held.orientations)),
+            // The practice has the rosettes at the part alone.
+            (Quantity::Rosettes, number.map(|_| held.rosettes)),
+        ] {
+            if let Some(n) = n {
+                items.push(self.count(q, n)?);
+            }
+        }
+        let plies: BTreeSet<usize> = tables
+            .iter()
+            .flat_map(|t| Composite::entries(t))
+            .filter(|&p| self.c.plies.get(p).is_some_and(|p| p.kind == PlyKind::Ply))
+            .collect();
+        let mut total = Some(0.0);
+        for p in plies.iter().copied() {
+            let a = match areas.get(&p) {
+                Some(a) => *a,
+                None => {
+                    let a = self.area(p, part, accuracy, out, cx);
+                    areas.insert(p, a);
+                    a
+                }
+            };
+            total = total.zip(a).map(|(t, a)| t + a);
+        }
+        if let Some(total) = total.filter(|_| !plies.is_empty()) {
+            let unit = validation::derived(self.w, "AREA_UNIT", 2.0)?;
+            items.push(self.measure(Quantity::PlyArea.name(), "AREA_MEASURE", total, unit)?);
+        }
+        self.stated(of, &items)?;
+        Ok(())
+    }
+
+    /// The area of ply `p`'s sheets; `None` where it has none, or where it is not measured
+    /// within `accuracy`, which `out` then says of its part.
+    fn area(
+        &self,
+        p: usize,
+        part: usize,
+        accuracy: RelAccuracy,
+        out: &mut Written,
+        cx: &mut Cx<'_>,
+    ) -> Option<f64> {
+        let shapes = &self.c.plies.get(p)?.shapes;
+        let (_, shape) = shapes
+            .iter()
+            .filter(|x| !x.bodies.is_empty())
+            .filter_map(|x| Some((surface_rank(x.kind, x.manufacturing)?, x)))
+            .min_by_key(|x| x.0)?;
+        let mut budget = cx.budget();
+        let of = validation::totals(
+            part,
+            &shape.bodies,
+            accuracy,
+            cx.scratch,
+            &mut budget,
+            cx.stop,
+        );
+        match of {
+            // A solid has a volume, and its surface is not the ply's.
+            Ok(v) if v.volume.is_some() => None,
+            Ok(v) if validation::within(&v, accuracy) => Some(v.area),
+            Ok(v) => {
+                out.omitted.push((part, Omitted::Inexact(v)));
+                None
+            }
+            Err(e) => {
+                out.omitted.push((part, Omitted::Mass(e)));
+                None
+            }
+        }
+    }
+
+    /// A count as the practice writes it: an integer item whose value is a real in Part 21 (its
+    /// section 4.1.1).
+    fn count(&mut self, q: Quantity, n: usize) -> Exchanged<u64> {
+        #[allow(clippy::cast_precision_loss)]
+        let n = Param::Real(n as f64);
+        self.simple("INTEGER_REPRESENTATION_ITEM", vec![s(q.name()), n])
+    }
+
+    fn stated(&mut self, of: u64, items: &[u64]) -> Exchanged<()> {
+        self.property(NAME, of, "", items)
+    }
+}
+
+/// `e` named `name`.
+fn renamed(mut e: Instance, name: &str) -> Instance {
+    let named = match &mut e {
+        Instance::Simple(one) => Some(one),
+        Instance::Complex(all) => all.iter_mut().find(|r| r.name == "REPRESENTATION_ITEM"),
+    };
+    if let Some(first) = named.and_then(|r| r.params.first_mut()) {
+        *first = s(name);
+    }
+    e
+}
+
+/// The simple placement or unbounded curve `e` as the complex instance that is the basis `basis`
+/// too, with the records `more`.
+fn as_complex(e: &Instance, basis: &str, name: &str, more: Vec<Record>) -> Instance {
+    let mut records = more;
+    let own = e.params().get(1..).unwrap_or_default();
+    let carrier = CARRIERS.iter().find(|c| c.0 == e.name());
+    let own = match carrier.and_then(|c| c.1) {
+        // The first attribute after the name is the supertype's.
+        Some(from) if !own.is_empty() => {
+            let (first, rest) = own.split_at(1);
+            records.push(Record::new(from, first.to_vec()));
+            rest
+        }
+        _ => own,
+    };
+    records.push(Record::new(e.name(), own.to_vec()));
+    if e.name() != "AXIS2_PLACEMENT_3D" {
+        records.push(Record::new("CURVE", vec![]));
+    }
+    records.push(Record::new(basis, vec![]));
+    records.push(Record::new("GEOMETRIC_REPRESENTATION_ITEM", vec![]));
+    records.push(Record::new("REPRESENTATION_ITEM", vec![s(name)]));
+    Instance::complex(records)
+}
+
+/// Gives each reference in `p` the id `ids` has for it.
+fn renumber(p: &mut Param, ids: &[u64]) {
+    match p {
+        Param::Ref(id) => {
+            let at = usize::try_from(*id).ok().and_then(|i| i.checked_sub(1));
+            if let Some(new) = at.and_then(|i| ids.get(i)) {
+                *id = *new;
+            }
+        }
+        Param::List(l) => l.iter_mut().for_each(|p| renumber(p, ids)),
+        Param::Typed { value, .. } => renumber(value, ids),
+        _ => {}
+    }
+}

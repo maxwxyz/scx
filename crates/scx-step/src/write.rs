@@ -28,12 +28,16 @@
 //!   characters each ([`Provenance::lines`]), that a reader gives back ([`Provenance::read`]).
 //!   A certified body's file is unchanged.
 //!
+//! - **Composite parts.** [`write_composite`] takes the layers of the parts beside them: laminate
+//!   tables, plies, cores, materials and fibre directions ([`composite`]).
+//!
 //! - **The edition.** A file is in edition 1 of AP242 unless [`WriteOptions::edition`] asks for
 //!   a later one, which changes the schema's identifier and the protocol's year alone.
 //!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
 
+pub mod composite;
 mod edition;
 mod error;
 pub mod geometry;
@@ -58,7 +62,8 @@ use scx_p21::{P21Error, Writer};
 
 use crate::pmi::{On, Pmi};
 
-pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
+pub use composite::Composite;
+pub use error::{BodyCause, CompositeCause, PmiCause, Unwritable, WriteError};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
@@ -596,17 +601,35 @@ fn loosest(b: &Brep) -> f64 {
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
 /// (a procedural surface, a shell of wires), or an instance the exchange structure refuses.
-#[allow(clippy::too_many_lines)]
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Written, WriteError> {
+    write_composite(parts, root, &Composite::default(), opts, cx)
+}
+
+/// [`write`], with the layers `laminates` some of the parts are made of. Any layers need edition 4
+/// ([`WriteOptions::edition`]); with none it is [`write`]. A part used as a layer is written
+/// too, though nothing places it.
+///
+/// # Errors
+///
+/// As [`write`], and [`WriteError::Composite`].
+#[allow(clippy::too_many_lines)]
+pub fn write_composite(
+    parts: &[Part<'_>],
+    root: usize,
+    laminates: &Composite<'_>,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Written, WriteError> {
     if root >= parts.len() {
         return Err(WriteError::Nothing);
     }
-    let reach = reached(parts, root)?;
+    composite::check(laminates, parts.len(), opts.edition)?;
+    let reach = composite::reached(laminates, parts, reached(parts, root)?)?;
     let order: Vec<usize> = (0..parts.len())
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
@@ -710,6 +733,7 @@ pub fn write(
         pmi_owed: None,
     };
     let (mut pd, mut shape_rep, mut pds_of) = (vec![0u64; n], vec![0u64; n], vec![0u64; n]);
+    let (mut product_of, mut formation_of) = (vec![0u64; n], vec![0u64; n]);
     let mut products = Vec::new();
     let mut styled: Vec<u64> = Vec::new();
     let mut layers: Vec<(&str, Vec<u64>)> = Vec::new();
@@ -748,7 +772,13 @@ pub fn write(
             "SHAPE_DEFINITION_REPRESENTATION",
             vec![r(pds), r(srep)],
         ))?;
-        for slot in [(&mut pd, d), (&mut shape_rep, srep), (&mut pds_of, pds)] {
+        for slot in [
+            (&mut pd, d),
+            (&mut shape_rep, srep),
+            (&mut pds_of, pds),
+            (&mut product_of, prod),
+            (&mut formation_of, pdf),
+        ] {
             if let Some(x) = slot.0.get_mut(pi) {
                 *x = slot.1;
             }
@@ -1045,6 +1075,21 @@ pub fn write(
             ))?;
         }
     }
+    if !laminates.is_empty() {
+        let at = composite::Anchors {
+            products: &product_of,
+            formations: &formation_of,
+            definitions: &pd,
+            pctx,
+            pdctx,
+            ctx,
+            mm: unit_ids[0],
+            rad: unit_ids[1],
+            validation: opts.validation,
+            zone,
+        };
+        composite::write(&mut w, laminates, &at, &mut out, cx)?;
+    }
     if !styled.is_empty() {
         w.add_distinct(Instance::simple(
             "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
@@ -1060,6 +1105,9 @@ pub fn write(
     // A body not certified says so in the file, after the caller's own lines (research 105
     // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
     let mut lines = opts.description.clone();
+    if !laminates.is_empty() {
+        lines.push(composite::PRACTICE.to_owned());
+    }
     lines.extend(out.provenance.lines());
     let description = FileDescription {
         description: lines,

@@ -517,22 +517,26 @@ pub(super) fn angle(ex: &Exchange, e: &Instance) -> Option<f64> {
     Some(value * factor).filter(|a| a.is_finite())
 }
 
+/// The placements and curves read from complex instances, each with the supertype whose attributes
+/// come before its own.
+pub(crate) const CARRIERS: [(&str, Option<&str>); 10] = [
+    ("AXIS2_PLACEMENT_3D", Some("PLACEMENT")),
+    ("CIRCLE", Some("CONIC")),
+    ("ELLIPSE", Some("CONIC")),
+    ("HYPERBOLA", Some("CONIC")),
+    ("PARABOLA", Some("CONIC")),
+    ("LINE", None),
+    ("POLYLINE", None),
+    ("TRIMMED_CURVE", None),
+    ("SURFACE_CURVE", None),
+    ("OFFSET_CURVE_3D", None),
+];
+
 /// The placement or curve a complex instance is, as a simple instance: its own attributes after
 /// those it inherits.
 fn simple(e: &Instance) -> Option<Instance> {
     let name = Param::Str(item_name(e).to_owned());
-    for (kind, inherits) in [
-        ("AXIS2_PLACEMENT_3D", Some("PLACEMENT")),
-        ("CIRCLE", Some("CONIC")),
-        ("ELLIPSE", Some("CONIC")),
-        ("HYPERBOLA", Some("CONIC")),
-        ("PARABOLA", Some("CONIC")),
-        ("LINE", None),
-        ("POLYLINE", None),
-        ("TRIMMED_CURVE", None),
-        ("SURFACE_CURVE", None),
-        ("OFFSET_CURVE_3D", None),
-    ] {
+    for (kind, inherits) in CARRIERS {
         let Some(own) = e.record(kind) else { continue };
         let mut params = vec![name];
         if let Some(from) = inherits {

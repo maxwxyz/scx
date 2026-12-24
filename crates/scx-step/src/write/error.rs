@@ -7,6 +7,7 @@ use scx_brep::Entity;
 use scx_mass::MassError;
 use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
+use scx_p21::protocol::Ap242Edition;
 
 use crate::pmi::{Item, On, Record};
 
@@ -241,6 +242,146 @@ impl fmt::Display for PmiCause {
 
 impl std::error::Error for PmiCause {}
 
+/// Why the layers of composite parts do not write
+/// ([`Composite`](super::composite::Composite)). Plies, rosettes and tables are named by their
+/// index in its lists.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum CompositeCause {
+    /// The file is asked for in another edition of AP242 than the fourth, the one the practice
+    /// is for ([`WriteOptions::edition`](super::WriteOptions::edition)).
+    Edition {
+        /// The edition asked for.
+        asked: Ap242Edition,
+    },
+    /// A ply names a material, rosette, piece or part that is none, or is a laminate of no
+    /// part, or a part and no laminate.
+    BadReference {
+        /// The ply.
+        ply: usize,
+    },
+    /// A table names a ply or rosette that is none, or a part that is not written.
+    BadTable {
+        /// The table.
+        table: usize,
+    },
+    /// A table has a layer its kind does not take, a thickness that is not its own to state, or
+    /// a ply of another part.
+    Mismatch {
+        /// The table.
+        table: usize,
+    },
+    /// Two thickness tables have one description, so which chain is whose is not said.
+    Zone {
+        /// The second.
+        table: usize,
+    },
+    /// A ply comes twice where its records would lead back to it: in one sequence or zone, as a
+    /// piece of two plies, or as a piece and a layer.
+    Repeated {
+        /// The ply.
+        ply: usize,
+    },
+    /// A ply that no table has: a reader would take it for a part.
+    Unused {
+        /// The ply.
+        ply: usize,
+    },
+    /// A thickness, share, density or angle that is not finite or below 0 (an angle may be).
+    NotANumber {
+        /// The value.
+        value: f64,
+    },
+    /// A basis whose placement makes no frame, whose curve has no form, or that has none.
+    Basis {
+        /// The rosette.
+        rosette: usize,
+    },
+    /// A shape of a ply with no geometry, of a kind that is no ply's, of solids beside sheets
+    /// or curves, or with a curve that does not join.
+    Shape {
+        /// The ply.
+        ply: usize,
+    },
+    /// A body of a ply's shape does not write.
+    Body {
+        /// The ply.
+        ply: usize,
+        /// Why.
+        cause: BodyCause,
+    },
+}
+
+impl CompositeCause {
+    /// The class of the cause (01 §5).
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Edition { .. } => ErrorKind::Unsupported,
+            Self::Body { cause, .. } => cause.kind(),
+            _ => ErrorKind::Refused,
+        }
+    }
+
+    /// The stable name of the cause.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Edition { .. } => "step_composite_edition",
+            Self::BadReference { .. } => "step_composite_bad_reference",
+            Self::BadTable { .. } => "step_composite_bad_table",
+            Self::Mismatch { .. } => "step_composite_mismatch",
+            Self::Zone { .. } => "step_composite_zone",
+            Self::Repeated { .. } => "step_composite_repeated",
+            Self::Unused { .. } => "step_composite_unused",
+            Self::NotANumber { .. } => "step_composite_not_a_number",
+            Self::Basis { .. } => "step_composite_basis",
+            Self::Shape { .. } => "step_composite_shape",
+            Self::Body { cause, .. } => cause.name(),
+        }
+    }
+}
+
+impl fmt::Display for CompositeCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Edition { asked } => {
+                write!(
+                    f,
+                    "plies are written in edition 4 of AP242, not in {asked:?}"
+                )
+            }
+            Self::BadReference { ply } => write!(f, "ply {ply} names something that is not there"),
+            Self::BadTable { table } => {
+                write!(f, "table {table} names something that is not written")
+            }
+            Self::Mismatch { table } => write!(f, "table {table} does not take one of its layers"),
+            Self::Zone { table } => write!(f, "table {table} has another zone's description"),
+            Self::Repeated { ply } => write!(f, "ply {ply} comes twice in one chain"),
+            Self::Unused { ply } => write!(f, "ply {ply} is in no table"),
+            Self::NotANumber { value } => write!(f, "{value} is not a number it can have"),
+            Self::Basis { rosette } => write!(f, "rosette {rosette} has no direction to write"),
+            Self::Shape { ply } => write!(f, "a shape of ply {ply} has no form in the file"),
+            Self::Body { ply, cause } => write!(f, "a body of ply {ply}: {cause}"),
+        }
+    }
+}
+
+impl std::error::Error for CompositeCause {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Body { cause, .. } => Some(cause),
+            _ => None,
+        }
+    }
+}
+
+impl From<CompositeCause> for WriteError {
+    fn from(cause: CompositeCause) -> Self {
+        Self::Composite { cause }
+    }
+}
+
 /// Why a document is not written.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -273,6 +414,11 @@ pub enum WriteError {
         record: Record,
         /// Why.
         cause: PmiCause,
+    },
+    /// The layers of the composite parts do not write; nothing of the file is written.
+    Composite {
+        /// Why.
+        cause: CompositeCause,
     },
 }
 
@@ -316,6 +462,7 @@ impl WriteError {
                 ErrorKind::Refused
             }
             Self::Body { cause, .. } => cause.kind(),
+            Self::Composite { cause } => cause.kind(),
             Self::Exchange(e) => e.kind(),
         }
     }
@@ -330,6 +477,7 @@ impl WriteError {
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Pmi { cause, .. } => cause.name(),
+            Self::Composite { cause } => cause.name(),
         }
     }
 
@@ -406,6 +554,7 @@ impl fmt::Display for WriteError {
                 };
                 write!(f, "PMI {what} {k} of part {part} does not write")
             }
+            Self::Composite { cause } => write!(f, "composite layers: {cause}"),
         }
     }
 }
