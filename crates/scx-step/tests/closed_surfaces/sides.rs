@@ -1050,15 +1050,39 @@ fn a_ball_with_a_point_on_it_that_is_no_pole_is_the_whole_ball() {
     }
 }
 
-/// The same on a ring, which has no pole at all: the whole ring of radii 20 and 5.
-#[test]
-fn a_ring_with_a_point_on_it_is_the_whole_ring() {
+/// A ring of radii 20 and 5 with its two seams, its loop run the way that holds the ring or
+/// against it, and points that bound its face too. Its face is the file's entity given.
+fn whole_ring(right: bool, points: &[Vec3]) -> (String, u64) {
     let mut p = Part::new();
+    let v = p.vertex(ACROSS * 25.0);
+    let [round, tube] = [
+        (Vec3::default(), UP, 25.0),
+        (ACROSS * 20.0, Vec3::new(0.0, -1.0, 0.0), 5.0),
+    ]
+    .map(|(o, z, r)| {
+        let a = p.axes(o, z, ACROSS);
+        let c = p.add(&format!("CIRCLE('',#{a},{r:?})"));
+        p.add(&format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)"))
+    });
+    let (first, then) = if right { (round, tube) } else { (tube, round) };
+    let uses = [(first, ".T."), (then, ".T."), (first, ".F."), (then, ".F.")]
+        .map(|(e, way)| format!("#{}", p.add(&format!("ORIENTED_EDGE('',*,*,#{e},{way})"))));
+    let l = p.add(&format!("EDGE_LOOP('',({}))", uses.join(",")));
+    let mut bounds = vec![p.add(&format!("FACE_OUTER_BOUND('',#{l},.T.)"))];
+    bounds.extend(points.iter().map(|&at| p.at_point(at)));
     let a = p.axes(Vec3::default(), UP, ACROSS);
     let ring = p.add(&format!("TOROIDAL_SURFACE('',#{a},20.,5.)"));
-    let b = p.at_point(Vec3::new(0.0, 25.0, 0.0));
-    p.face(&[b], ring, true);
-    let (v, a, out) = without_points("ring", &p.file(1e-5));
+    p.face(&bounds, ring, true);
+    let face = u64::from(p.faces[0]);
+    (p.file(1e-5), face)
+}
+
+/// The same on a ring, which has no pole at all, bounded by its seams and a point where another
+/// body touches it: the whole ring.
+#[test]
+fn a_ring_with_a_point_on_it_is_the_whole_ring() {
+    let (text, _) = whole_ring(true, &[Vec3::new(0.0, 20.0, 5.0)]);
+    let (v, a, out) = without_points("ring", &text);
     assert!((v - 1000.0 * PI * PI).abs() < millionth(v), "{v}");
     assert!((a - 400.0 * PI * PI).abs() < millionth(a), "{a}");
     assert_eq!(out, 1);
@@ -1105,11 +1129,11 @@ fn read_with(what: &str, text: &str, opts: &ReadOptions) -> Built {
     imp.built.pop().unwrap()
 }
 
-/// Asserts `b` is the cap that was cut off the ball, with the one finding that its `face` and
-/// its shell were turned over, and no note that says the same.
-fn found_turned(what: &str, b: &Built, face: u64) {
+/// Asserts `b` is the wrong side of the ball, of `volume`, with the one finding that its `face`
+/// and its shell were turned over, and no note that says the same.
+fn found_turned(what: &str, b: &Built, face: u64, volume: f64) {
     let (v, _) = measured(&b.body);
-    assert!((v - cap(5.0, 2.0)).abs() < 1e-3, "{what}: {v}");
+    assert!((v - volume).abs() < 1e-3, "{what}: {v}");
     let &(_, id) = b.faces.iter().find(|(entity, _)| *entity == face).unwrap();
     assert_eq!(
         b.findings.list,
@@ -1124,30 +1148,74 @@ fn found_turned(what: &str, b: &Built, face: u64) {
     assert!(!b.notes.iter().any(said), "{what}: {:?}", b.notes);
 }
 
-/// A ball cut flat whose flat is written with the wrong sense: the file contradicts itself, the
-/// ball's side is not settled, and it comes in as the cap, closed. The ball's face and the shell
-/// were both turned over for it, and that is a finding, no longer two notes. It stays one where
-/// the import heals.
+/// The ball cut flat at z = 3 with its flat's sense wrong, and a hole of radius 1 and depth 2 in
+/// the flat where `drilled`, its wall and floor right. With it, the ball's face as the file's
+/// entity.
+fn ball_with_a_wrong_flat((z, x): (Vec3, Vec3), drilled: bool) -> (String, u64) {
+    let mut p = Part::new();
+    let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+    let sphere = p.sphere(z, x, 5.0);
+    let b = p.marked(rim, false, true);
+    p.face(&[b], sphere, true);
+    let ball = u64::from(p.faces[0]);
+    let mut bounds = vec![p.marked(rim, true, true)];
+    if drilled {
+        let [mouth, foot] = [3.0, 1.0].map(|h| p.circle(UP * h, UP, ACROSS, 1.0));
+        bounds.push(p.bound(mouth, false));
+        let a = p.axes(UP, UP, ACROSS);
+        let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},1.)"));
+        let rims = [p.bound(mouth, true), p.bound(foot, false)];
+        p.face(&rims, wall, false);
+        let floor = p.plane(UP, UP, ACROSS);
+        let b = p.marked(foot, true, true);
+        p.face(&[b], floor, true);
+    }
+    let plane = p.plane(UP * 3.0, UP, ACROSS);
+    p.face(&bounds, plane, false);
+    (p.file(1e-5), ball)
+}
+
+/// A drilled ball whose flat is written with the wrong sense: the flat contradicts itself, so the
+/// ball's side is not settled, and it comes in as the cap with a peg where the hole is, closed.
+/// The ball's face and the shell were both turned over for it, and that is a finding, no longer
+/// two notes. It stays one where the import heals.
 #[test]
-fn a_ball_taken_on_the_wrong_side_is_a_finding() {
+fn a_ball_whose_flat_contradicts_itself_is_a_finding() {
     for (name, z, x) in [AXES[0], AXES[1]] {
-        let mut p = Part::new();
-        let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
-        let sphere = p.sphere(vec(z), vec(x), 5.0);
-        let b = p.marked(rim, false, true);
-        p.face(&[b], sphere, true);
-        let ball = u64::from(p.faces[0]);
-        let plane = p.plane(UP * 3.0, UP, ACROSS);
-        let b = p.marked(rim, true, true);
-        p.face(&[b], plane, false);
-        let text = p.file(1e-5);
+        let (text, ball) = ball_with_a_wrong_flat((vec(z), vec(x)), true);
         for (how, opts) in [
             ("read", ReadOptions::default()),
             ("read and healed", ReadOptions::default().healing()),
         ] {
             let what = format!("axis {name}, {how}");
-            found_turned(&what, &read_with(&what, &text, &opts), ball);
+            let b = read_with(&what, &text, &opts);
+            found_turned(&what, &b, ball, cap(5.0, 2.0) + 2.0 * PI);
         }
+    }
+}
+
+/// The same with no hole: both faces were turned over with their shell, so the file may as well
+/// run all its loops the wrong way round and mean the cap. It keeps its notes and is no finding.
+#[test]
+fn a_cap_whose_faces_are_all_turned_keeps_its_notes() {
+    for (name, z, x) in [AXES[0], AXES[1]] {
+        let (text, _) = ball_with_a_wrong_flat((vec(z), vec(x)), false);
+        let b = read_with(name, &text, &ReadOptions::default());
+        let (v, _) = measured(&b.body);
+        assert!((v - cap(5.0, 2.0)).abs() < millionth(v), "axis {name}: {v}");
+        assert!(b.findings.list.is_empty(), "axis {name}: {:?}", b.findings);
+        assert!(
+            matches!(
+                b.notes[..],
+                [
+                    Note::TurnedFace { .. },
+                    Note::TurnedFace { .. },
+                    Note::TurnedShell { .. }
+                ]
+            ),
+            "axis {name}: {:?}",
+            b.notes
+        );
     }
 }
 
@@ -1178,7 +1246,7 @@ fn a_ball_sewn_on_the_wrong_side_is_a_finding() {
                 assert!((v - 448.0 * PI / 3.0).abs() < 1e-3, "{what}: {v}");
                 assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
             } else {
-                found_turned(&what, &b, ball);
+                found_turned(&what, &b, ball, cap(5.0, 2.0));
             }
         }
     }
@@ -1189,24 +1257,8 @@ fn a_ball_sewn_on_the_wrong_side_is_a_finding() {
 /// radii 20 and 5 with the two notes, and no finding.
 #[test]
 fn a_whole_ring_run_the_wrong_way_round_is_no_finding() {
-    let mut p = Part::new();
-    let v = p.vertex(ACROSS * 25.0);
-    let circle = |p: &mut Part, o: Vec3, z: Vec3, r: f64| {
-        let a = p.axes(o, z, ACROSS);
-        let c = p.add(&format!("CIRCLE('',#{a},{r:?})"));
-        p.add(&format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)"))
-    };
-    let round = circle(&mut p, Vec3::default(), UP, 25.0);
-    let tube = circle(&mut p, ACROSS * 20.0, Vec3::new(0.0, -1.0, 0.0), 5.0);
-    let uses = [(tube, ".T."), (round, ".T."), (tube, ".F."), (round, ".F.")]
-        .map(|(e, way)| format!("#{}", p.add(&format!("ORIENTED_EDGE('',*,*,#{e},{way})"))));
-    let l = p.add(&format!("EDGE_LOOP('',({}))", uses.join(",")));
-    let b = p.add(&format!("FACE_OUTER_BOUND('',#{l},.T.)"));
-    let a = p.axes(Vec3::default(), UP, ACROSS);
-    let ring = p.add(&format!("TOROIDAL_SURFACE('',#{a},20.,5.)"));
-    p.face(&[b], ring, true);
-    let face = u64::from(p.faces[0]);
-    let b = read_with("ring", &p.file(1e-5), &ReadOptions::default());
+    let (text, face) = whole_ring(false, &[]);
+    let b = read_with("ring", &text, &ReadOptions::default());
     let (v, _) = measured(&b.body);
     assert!((v - 1000.0 * PI * PI).abs() < millionth(v), "{v}");
     assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);

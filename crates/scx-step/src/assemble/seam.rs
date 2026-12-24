@@ -20,8 +20,8 @@
 //!   A ring torus face with no bounds at all is the whole torus and gets both its seams.
 //!   The seam is an edge of the face's entity that is not the file's. Any other shape waits
 //!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]);
-//!   on a sphere or a ring torus one at no pole bounds nothing and is left out first
-//!   ([`Note::PointsLeftOut`](crate::import::Note::PointsLeftOut)).
+//!   on a sphere, and on a ring torus beside other bounds, one at no pole bounds nothing and is
+//!   left out first ([`Note::PointsLeftOut`](crate::import::Note::PointsLeftOut)).
 //! - **Sides.** A loop on a sphere or a ring torus bounds a patch and, run the other way, all
 //!   the rest. Which of the two the face is, `sides` reads from the edges it runs out and back,
 //!   from its loops together and from the faces beside it, before a seam is laid.

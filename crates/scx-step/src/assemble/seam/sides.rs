@@ -225,14 +225,16 @@ impl Assembler<'_> {
     /// `VERTEX_LOOP` that is at no pole ([`Note::PointsLeftOut`]), with the vertices only they
     /// used. ISO 10303-42 has such a bound for the point a sphere's or a cone's parameters
     /// run together in, where it stands for the pole. Anywhere else on these surfaces it bounds
-    /// nothing, and the face is what its other bounds say: all of the surface where there is
-    /// none, a sphere then given its seam here. A point on the face's edges is on a loop already,
-    /// and goes unnoted. Returns whether the face is done.
+    /// nothing, and the face is what its other bounds say: all of a sphere where there is none,
+    /// which is then given its seam here. A ring with no bound but points waits, as in the pin
+    /// (#22997). A point on the face's edges is on a loop already, and goes unnoted. Returns
+    /// whether the face is done.
     pub(super) fn leave_out_points(&mut self, fi: usize, work: &mut Work<'_>) -> Result<bool> {
         let Some(f) = self.faces.get(fi) else {
             return Ok(false);
         };
-        if f.points.is_empty() || !(matches!(f.surface, Surface::Sphere(_)) || ring(&f.surface)) {
+        let ball = matches!(f.surface, Surface::Sphere(_));
+        if f.points.is_empty() || !(ball || ring(&f.surface) && !f.loops.is_empty()) {
             return Ok(false);
         }
         let ps = poles(&f.surface);
@@ -253,7 +255,8 @@ impl Assembler<'_> {
             .flat_map(|e| e.ends)
             .collect();
         let (entity, points) = (f.entity, gone.difference(&on).count());
-        let whole = (f.loops.is_empty() && f.points.len() == gone.len()).then(|| f.surface.clone());
+        let whole = f.loops.is_empty() && f.points.len() == gone.len();
+        let surface = f.surface.clone();
         let uses: usize = self.faces.iter().map(|f| f.points.len()).sum();
         work.charge(self.edges.len() + self.vertices.len() + uses)?;
         if let Some(f) = self.faces.get_mut(fi) {
@@ -266,10 +269,7 @@ impl Assembler<'_> {
                 points,
             });
         }
-        // A ring with no bounds is given its seams as the file's own such faces are.
-        if let Some(sphere @ Surface::Sphere(_)) = whole
-            && let Some(seam) = self.whole_sphere(&sphere, &mut Vec::new(), 0.0)?
-        {
+        if whole && let Some(seam) = self.whole_sphere(&surface, &mut Vec::new(), 0.0)? {
             self.add_seam(fi, entity, seam)?;
             return Ok(true);
         }
