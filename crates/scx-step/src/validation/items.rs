@@ -19,7 +19,7 @@ use scx_brep::op::Cx;
 use scx_brep::{EdgeId, FaceId};
 use scx_mass::{Estimate, MassError, RelAccuracy, edge_length, face_area};
 use scx_p21::Exchange;
-use scx_p21::exchange::Param;
+use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
 use super::outcome::Why;
@@ -43,6 +43,31 @@ pub(super) fn is_aspect(ex: &Exchange, id: u64) -> bool {
 /// The shape aspect `#id` is of (entity id).
 pub(super) fn shape(ex: &Exchange, id: u64) -> Option<u64> {
     ex.get(id)?.record("SHAPE_ASPECT")?.get(2)?.as_ref_id()
+}
+
+/// The name of aspect `#id`; `None` for anything else.
+pub(super) fn name(ex: &Exchange, id: u64) -> Option<&str> {
+    ex.get(id)?.record("SHAPE_ASPECT")?.first()?.as_str()
+}
+
+/// The shells of surface model `#id` (entity ids); none for anything else.
+pub(super) fn shells(ex: &Exchange, id: u64) -> impl Iterator<Item = u64> + '_ {
+    let list = ex
+        .get(id)
+        .and_then(|e| {
+            ["SHELL_BASED_SURFACE_MODEL", "FACE_BASED_SURFACE_MODEL"]
+                .into_iter()
+                .find_map(|n| e.record(n)?.get(1)?.as_list())
+        })
+        .unwrap_or(&[]);
+    list.iter().filter_map(Param::as_ref_id)
+}
+
+/// The face `item` is, or that the oriented face it is turns.
+fn face(ex: &Exchange, item: &Param) -> Option<u64> {
+    let id = item.as_ref_id()?;
+    let turned = |e: &Instance| e.record("ORIENTED_FACE")?.get(2)?.as_ref_id();
+    Some(ex.get(id).and_then(turned).unwrap_or(id))
 }
 
 /// What an aspect names, all of one kind.
@@ -122,11 +147,11 @@ impl<'e> Aspects<'e> {
                     .find_map(|n| e.record(n))
                 {
                     let list = shell.get(1).and_then(Param::as_list).unwrap_or(&[]);
-                    for face in list {
+                    for item in list {
                         if !walk.step() {
                             return Err(Why::TooMany);
                         }
-                        faces.extend(face.as_ref_id());
+                        faces.extend(face(ex, item));
                     }
                 } else if !any(&["AXIS2_PLACEMENT_3D"]) {
                     // The origin a representation lists beside its items is none of them.

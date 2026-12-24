@@ -294,8 +294,12 @@ fn named(name: Option<&Param>, wanted: &str) -> bool {
 }
 
 /// What `#id` is the shape of: a part or an occurrence, for a `PRODUCT_DEFINITION_SHAPE` of a
-/// `PRODUCT_DEFINITION` or of a `NEXT_ASSEMBLY_USAGE_OCCURRENCE`. `None` for anything else.
+/// `PRODUCT_DEFINITION` or of a `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, or some of a part's geometry,
+/// for a `SHAPE_ASPECT`. `None` for anything else.
 fn shape_of(ex: &Exchange, id: u64) -> Option<On> {
+    if items::is_aspect(ex, id) {
+        return Some(On::Aspect(id));
+    }
     let of = ex
         .get(id)?
         .record("PRODUCT_DEFINITION_SHAPE")?

@@ -40,6 +40,12 @@ pub struct Near {
 }
 
 impl Near {
+    /// Within `distance` (mm) and `of_size` of the size.
+    #[must_use]
+    pub const fn new(distance: f64, of_size: f64) -> Self {
+        Self { distance, of_size }
+    }
+
     /// Whether two points `distance` apart are near for something of this `size`. Not when either
     /// is no number.
     pub(super) fn holds(self, distance: f64, size: f64) -> bool {
@@ -49,25 +55,24 @@ impl Near {
 
 impl Default for Limits {
     fn default() -> Self {
-        let near = |distance, of_size| Near { distance, of_size };
-        Self {
-            volume: 5e-3,
-            area: 5e-3,
-            length: 5e-3,
-            centre: near(0.02, 1e-3),
-            corner: near(0.0, 5e-3),
-            notional: near(1e-4, 1e-6),
-        }
+        Self::PRACTICE
     }
 }
 
 impl Limits {
+    /// The practice's, which are the default.
+    pub const PRACTICE: Self = Self {
+        volume: 5e-3,
+        area: 5e-3,
+        length: 5e-3,
+        centre: Near::new(0.02, 1e-3),
+        corner: Near::new(0.0, 5e-3),
+        notional: Near::new(1e-4, 1e-6),
+    };
+
     /// One fraction for all ([`check`](super::check)'s).
     pub(super) const fn all(fraction: f64) -> Self {
-        let near = Near {
-            distance: 0.0,
-            of_size: fraction,
-        };
+        let near = Near::new(0.0, fraction);
         Self {
             volume: fraction,
             area: fraction,

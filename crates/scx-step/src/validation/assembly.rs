@@ -174,13 +174,6 @@ impl<'a> Placed<'a> {
         Some(&self.tree.parts.get(part)?.name)
     }
 
-    /// The definition occurrence `#occurrence` places.
-    pub(super) fn places(&self, occurrence: u64) -> Option<u64> {
-        let i = self.occurrences.get(&occurrence)?;
-        let part = self.tree.instances.get(*i)?.part;
-        Some(self.tree.parts.get(part)?.definition)
-    }
-
     /// The definitions that are assemblies, in entity order.
     pub(super) fn assemblies(&self) -> impl Iterator<Item = u64> {
         self.assemblies.keys().copied()

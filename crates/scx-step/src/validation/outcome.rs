@@ -227,6 +227,8 @@ pub enum Why {
         /// The face or edge (entity id).
         item: u64,
     },
+    /// The caller gave no boxes of the bodies ([`Found::boxed`](super::Found::boxed)).
+    NoBoxes,
     /// The part's bodies do not allow it.
     Bodies {
         /// What is wrong with them.
@@ -262,6 +264,7 @@ impl fmt::Display for Why {
             Self::Stretched { occurrence } => write!(f, "#{occurrence} stretches its part"),
             Self::NoChildren => f.write_str("the part is no assembly"),
             Self::Item { item } => write!(f, "scx does not compare one of #{item}"),
+            Self::NoBoxes => f.write_str("the bodies' boxes were not given"),
             Self::NoItem => f.write_str("the file does not say which items it is of"),
             Self::ItemUnmeasured { item } => write!(f, "#{item} was not measured"),
             Self::Bodies { why, item } => {
