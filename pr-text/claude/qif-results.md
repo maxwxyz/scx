@@ -22,7 +22,7 @@ Part of #434 (tracker #436). Third of a stack: qif-model, qif-requirements, qif-
 
 ## Hostile input
 
-The text goes through `scx-xml` with its limits. The reader keeps only the parts it needs, at most 2^22 elements. No count in a file is believed, and nothing recurses. Tests cut a document at every byte and damage it 4000 times.
+The text goes through `scx-xml` with its limits. The reader keeps only the parts it needs, at most 2^22 elements, and takes at most 2^26 steps to follow references, so many references to one large element cannot make its work grow with the square of the size. No count in a file is believed, and nothing recurses. Tests cut a document at every byte, damage it 4000 times, and point 10,000 measurements at one large item.
 
 ## The QIF schemas
 
@@ -34,13 +34,13 @@ Only lengths and angles. Statistics, measured features and point clouds are not 
 
 ## Checks
 
-All runs are finished. Run on 45cca131:
+All runs are finished. Run on 8b9b89dd:
 
-- `cargo test -p scx-qif`: 46 tests passed
+- `cargo test -p scx-qif`: 48 tests passed
 - `cargo test -p scx-epoch`: 8 tests passed
 - `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, and the static checks): passed. There is no pin checkout here, so derivation records were not compared.
 - `cargo check -p scx-qif --target wasm32-unknown-unknown` and `cargo metadata --locked`: passed
 - By hand: the 34 documents the tests leave validate with `xmllint` against the published QIF 3.0.0 schemas.
-- By hand, before `assume_units` was added: the reader took all 58 of the DMSC's samples without an error. It read every measured characteristic in them, except those in the five files that state no unit.
+- By hand: the reader takes all 58 of the DMSC's samples without an error. It reads every measured characteristic in them, except those in the five files that state no unit.
 
 Not run: the workspace's full test suite and `scx-difftest`.
