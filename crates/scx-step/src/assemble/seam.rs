@@ -1724,9 +1724,8 @@ impl Assembler<'_> {
     /// where the pin integrates 16 samples a use), and a face beside one loop alone must settle
     /// its way round ([`Self::settled_beside`]): one on a torus facing the same way (this torus,
     /// or another, as two rings joined are each the torus less the disc inside the other), or a
-    /// face whose loops are proved the right way round. Two loops or more so settle it
-    /// themselves ([`sides`]). Not a sphere at an angle: a torus beside a sphere would be
-    /// completed alone, and the pair stays as read, as in the pin.
+    /// face whose loops are proved the right way round, or run as this one's do on a sphere. Two
+    /// loops or more so settle it themselves ([`sides`]).
     ///
     /// The seams go through the middle of the widest stretch of `u` and of `v` the loops
     /// leave free (the pin's `widest_free`), each clear of them by more than four times the

@@ -795,6 +795,144 @@ fn a_ball_on_a_wall_is_the_ball_less_the_cap() {
     all_sound(cases);
 }
 
+/// Two balls of radius 5 six apart, meeting along one circle: joined, each is a ball less the cap
+/// inside the other; the second scooped out of the first; and the lens in both. No plane or wall
+/// is beside either rim, only another closed surface. With the axes along x or y the first two
+/// came in as the lens, 108.909 mm³, closed and with no finding, or were refused.
+#[test]
+fn two_balls_that_meet_are_joined_scooped_or_the_lens_as_the_file_says() {
+    let (ball, lens) = (500.0 * PI / 3.0, 2.0 * cap(5.0, 2.0));
+    let mut cases = Vec::new();
+    for (first, z, x) in AXES {
+        for (second, w, u) in AXES {
+            for (what, [low, high], same, volume) in [
+                ("joined", [false, true], true, 2.0 * ball - lens),
+                ("scooped", [false, true], false, ball - lens),
+                ("the lens", [true, false], true, lens),
+            ] {
+                for outer in [true, false] {
+                    for lower_first in [true, false] {
+                        let mut p = Part::new();
+                        let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+                        let lower = p.sphere(vec(z), vec(x), 5.0);
+                        let axes = p.axes(UP * 6.0, vec(w), vec(u));
+                        let upper = p.add(&format!("SPHERICAL_SURFACE('',#{axes},5.)"));
+                        let mut faces = [
+                            (p.marked(rim, low, outer), lower, true),
+                            (p.marked(rim, high, outer), upper, same),
+                        ];
+                        if !lower_first {
+                            faces.reverse();
+                        }
+                        for (b, surface, same) in faces {
+                            p.face(&[b], surface, same);
+                        }
+                        cases.push((
+                            format!(
+                                "{what}, axes {first} and {second}, outer {outer}, lower first {lower_first}"
+                            ),
+                            p.file(1e-5),
+                            volume,
+                            millionth(volume),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    all_sound(cases);
+}
+
+/// A ball of radius 5 with a cone from its circle at z = 3 to the cone's own apex, meeting the
+/// ball at an angle or smoothly. The cone's face runs up its seam and back, so its loop goes
+/// through the apex.
+#[test]
+fn a_ball_under_a_cone_to_its_apex_is_the_ball_less_the_cap() {
+    let mut cases = Vec::new();
+    for (name, z, x) in AXES {
+        for apex in [7.0, 25.0 / 3.0] {
+            for outer in [true, false] {
+                let mut p = Part::new();
+                let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+                let (from, to) = (UP * 3.0 + ACROSS * 4.0, UP * apex);
+                let along = to - from;
+                let length = along.length();
+                let d = along * (1.0 / length);
+                let start = p.point(from);
+                let d = p.add(&format!("DIRECTION('',({:?},{:?},{:?}))", d.x, d.y, d.z));
+                let d = p.add(&format!("VECTOR('',#{d},1.)"));
+                let line = p.add(&format!("LINE('',#{start},#{d})"));
+                let tip = p.vertex(to);
+                // The rim's vertex is the file's second entity.
+                let seam = p.add(&format!("EDGE_CURVE('',#2,#{tip},#{line},.T.)"));
+                let sphere = p.sphere(vec(z), vec(x), 5.0);
+                let b = p.marked(rim, false, outer);
+                p.face(&[b], sphere, true);
+                let axes = p.axes(UP * 3.0, UP * -1.0, ACROSS);
+                let half = fmath::atan2(4.0, apex - 3.0);
+                let cone = p.add(&format!("CONICAL_SURFACE('',#{axes},4.,{half:?})"));
+                let uses = [(rim, ".T."), (seam, ".T."), (seam, ".F.")]
+                    .map(|(e, way)| p.add(&format!("ORIENTED_EDGE('',*,*,#{e},{way})")));
+                let l = p.add(&format!(
+                    "EDGE_LOOP('',(#{},#{},#{}))",
+                    uses[0], uses[1], uses[2]
+                ));
+                let b = p.add(&format!("FACE_OUTER_BOUND('',#{l},.T.)"));
+                p.face(&[b], cone, true);
+                let volume = 448.0 * PI / 3.0 + 16.0 * PI * (apex - 3.0) / 3.0;
+                cases.push((
+                    format!("axis {name}, apex at {apex}, outer {outer}"),
+                    p.file(1e-5),
+                    volume,
+                    millionth(volume),
+                ));
+            }
+        }
+    }
+    all_sound(cases);
+}
+
+/// A ball of radius 5 cut at z = 3 by a spline surface through its circle there, the paraboloid
+/// z = 3 + k (16 - x² - y²): bulging out of the cut or hollowed into it, by 128 pi k.
+#[test]
+fn a_ball_cut_by_a_spline_surface_is_the_ball_less_the_cap() {
+    let mut cases = Vec::new();
+    for (name, z, x) in AXES {
+        for k in [0.05, -0.05] {
+            for outer in [true, false] {
+                let mut p = Part::new();
+                let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+                let sphere = p.sphere(vec(z), vec(x), 5.0);
+                let b = p.marked(rim, false, outer);
+                p.face(&[b], sphere, true);
+                // The net over the square of side 12: each coordinate and its square.
+                let net = [(-6.0, 36.0), (0.0, -36.0), (6.0, 36.0)];
+                let rows = net.map(|(x, xx)| {
+                    let row = net.map(|(y, yy)| {
+                        let at = Vec3::new(x, y, 3.0 + k * (16.0 - xx - yy));
+                        format!("#{}", p.point(at))
+                    });
+                    format!("({})", row.join(","))
+                });
+                let spline = p.add(&format!(
+                    "B_SPLINE_SURFACE_WITH_KNOTS('',2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+                    rows.join(",")
+                ));
+                let b = p.marked(rim, true, outer);
+                p.face(&[b], spline, true);
+                let volume = 448.0 * PI / 3.0 + 128.0 * PI * k;
+                cases.push((
+                    format!("axis {name}, k {k}, outer {outer}"),
+                    p.file(1e-5),
+                    volume,
+                    millionth(volume),
+                ));
+            }
+        }
+    }
+    all_sound(cases);
+}
+
 /// A cone with a round tip, the tip's cap written with the wrong sense: the loop then says all of
 /// the ball but the cap, and the edge runs against the cone's as it should, but the ball meets
 /// the cone smoothly, and with that sense would fold back along it. The cap is the face, turned.

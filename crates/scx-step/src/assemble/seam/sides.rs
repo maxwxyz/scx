@@ -21,7 +21,9 @@
 //!   are proved the right way round, and which runs the edges it shares against this one as two
 //!   faces of a shell do, says that the rim is written the right way too. Where the two are
 //!   tangent along the edge it says more: a solid runs on smoothly there and does not fold back on
-//!   itself, so the sense of this face is seen as well.
+//!   itself, so the sense of this face is seen as well. A face beside on a closed surface too,
+//!   its rim run round the rest as this one's is, says the same: two balls joined are each a ball
+//!   less the cap inside the other.
 //!
 //! With nothing said the face stands as read, as it did.
 //!
@@ -489,9 +491,9 @@ impl Assembler<'_> {
 
     /// The records of `loops` on `surface` where an edge lies off it by more than the exact
     /// writer takes: as the body's records are written once its gaps are recorded, each edge
-    /// within its proved gap and each corner within its edges' ends, but on a draft of these
-    /// loops alone, since the gap pass has not run yet. Read for the way the loops run and for
-    /// nothing else.
+    /// within its proved gap and each corner within its edges' ends, with a collapsed edge at
+    /// each joint at a pole, but on a draft of these loops alone, since the gap pass has not run
+    /// yet. Read for the way the loops run and for nothing else.
     pub(super) fn projected(
         &self,
         surface: &Surface,
@@ -516,6 +518,7 @@ impl Assembler<'_> {
         let mut draft = Draft::new();
         let mut corners: BTreeMap<VertexId, (VertexId, f64)> = BTreeMap::new();
         let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+        let mut placed: BTreeMap<EdgeId, [VertexId; 2]> = BTreeMap::new();
         for &(e, _) in loops.iter().flatten() {
             if edges.contains_key(&e) {
                 continue;
@@ -561,9 +564,11 @@ impl Assembler<'_> {
                 ends,
             );
             edge.accuracy = gap.and_then(|g| recorded(g, Claim::CurveOnSurfaces));
-            edges.insert(e, draft.add_edge(edge)?);
+            let id = draft.add_edge(edge)?;
+            edges.insert(e, id);
+            placed.insert(id, ends);
         }
-        let about: Vec<Loop> = loops
+        let mut about: Vec<Loop> = loops
             .iter()
             .map(|l| {
                 l.iter()
@@ -571,6 +576,15 @@ impl Assembler<'_> {
                     .collect()
             })
             .collect();
+        for l in &mut about {
+            while let Some((at, v)) = Self::pole_joint(&draft, *self.doc, &placed, surface, l) {
+                let allowance = self.allowance();
+                let Some(pole) = Self::pole_edge(&draft, surface, v, *self.doc, allowance) else {
+                    return Ok(None);
+                };
+                l.insert(at, (draft.add_edge(pole)?, Sense::Forward));
+            }
+        }
         let written = draft.fitted_loops(
             surface,
             &about,
@@ -671,7 +685,7 @@ impl Assembler<'_> {
 
     /// The faces beside face `fi` settle its loops' way round (the pin's `patch_beside`, which
     /// asks planes alone): one lies on a surface `same` takes for face `fi`'s and faces the same
-    /// way; or one is proved the right way round itself ([`Self::way`]) and runs every edge it
+    /// way; or one is found the right way round itself ([`Self::way`]) and runs every edge it
     /// shares with face `fi` against it, as two faces of a closed shell run an edge they share,
     /// and none that is tangent to face `fi` there faces the other way ([`Self::beside`]).
     pub(super) fn settled_beside(
@@ -710,7 +724,11 @@ impl Assembler<'_> {
     /// share. Where the two surfaces are tangent along such an edge a solid runs on from one to
     /// the other, so their normals agree there; opposed, one of them would fold back along the
     /// other. Where they meet at an angle that shows nothing, and `f`'s sense is taken as `g`'s
-    /// is, except from another closed surface, whose side is no better known.
+    /// is.
+    ///
+    /// On another closed surface `g` may be all but a patch as `f` is, run the way that says so:
+    /// two balls joined are each a ball less the cap inside the other. The file then says the
+    /// same twice, and turned over both would have to be wrong.
     fn beside(
         &self,
         f: &FaceIn,
@@ -725,11 +743,15 @@ impl Assembler<'_> {
             .filter(|(e, _)| mine.contains_key(e))
             .copied()
             .collect();
-        let against = shared.iter().all(|(e, s)| mine.get(e) != Some(s));
-        if !against || self.way(g, work)? != Some(true) {
+        if shared.iter().any(|(e, s)| mine.get(e) == Some(s)) {
             return Ok(None);
         }
-        let mut tangent = false;
+        let closed = matches!(g.surface, Surface::Sphere(_)) || ring(&g.surface);
+        match self.way(g, work)? {
+            Some(true) => {}
+            Some(false) if closed => {}
+            _ => return Ok(None),
+        }
         for &(e, _) in &shared {
             let Some(p) = self.edge_in(e).map(|x| x.curve.point(x.interval.mid())) else {
                 continue;
@@ -743,10 +765,8 @@ impl Assembler<'_> {
             if a.dot(b) < 0.0 {
                 return Ok(Some(false));
             }
-            tangent = true;
         }
-        let open = !matches!(g.surface, Surface::Sphere(_) | Surface::Torus(_));
-        Ok((tangent || open).then_some(true))
+        Ok(Some(true))
     }
 
     /// The normal of face `f` at the point of its surface nearest `p`.
@@ -756,37 +776,44 @@ impl Assembler<'_> {
         Some(if f.natural { n } else { -n })
     }
 
-    /// Whether face `g`, on an analytic surface, has its loops the right way round: about its
-    /// surface's natural normal they bound a region ([`FaceRecord::is_bounded_region`], the
-    /// certified signed area), or all the surface but one. Its edges are taken on the surface
-    /// first, then as far off it as they are proved to lie: a plane written a hair off its rim
-    /// has a loop as good as one on it. `None` for loops the writer cannot place (a wall whose
-    /// rims have no seam yet), or whose sign does not show.
+    /// Whether face `g` has its loops the right way round: about its surface's natural normal
+    /// they bound a region ([`FaceRecord::is_bounded_region`], the certified signed area), or all
+    /// the surface but one. Its edges are taken on the surface first, then as far off it as they
+    /// are proved to lie: a plane written a hair off its rim has a loop as good as one on it.
+    /// A loop through a pole of the surface (a cone to its apex, a ball with its seam) runs a
+    /// whole turn there that no edge of it shows, so it is read with an edge at the pole. `None`
+    /// for loops the writer cannot place (a wall whose rims have no seam yet), or whose sign does
+    /// not show.
     fn way(&self, g: &FaceIn, work: &mut Work<'_>) -> Result<Option<bool>> {
-        if !matches!(
-            g.surface,
-            Surface::Plane(_)
-                | Surface::Cylinder(_)
-                | Surface::Cone(_)
-                | Surface::Sphere(_)
-                | Surface::Torus(_)
-        ) {
-            return Ok(None);
-        }
         let about = if g.natural {
             g.loops.clone()
         } else {
             turned(&g.loops)
         };
-        if let Ok(records) = self.draft.exact_loops(&g.surface, &about, self.doc) {
-            let sides = [ShellId::from_raw(0); 2];
-            return Ok(FaceRecord::new(g.surface.clone(), sides, records).is_bounded_region());
-        }
-        match self.region(&g.surface, &about, work) {
+        let ends: BTreeMap<EdgeId, [VertexId; 2]> = about
+            .iter()
+            .flatten()
+            .filter_map(|&(e, _)| self.edge_in(e).map(|x| (e, x.ends)))
+            .collect();
+        let through = about
+            .iter()
+            .any(|l| Self::pole_joint(&self.draft, *self.doc, &ends, &g.surface, l).is_some());
+        let written = if through {
+            self.projected(&g.surface, &about, work)
+        } else if let Ok(records) = self.draft.exact_loops(&g.surface, &about, self.doc) {
+            Ok(Some(records))
+        } else {
+            self.written(&g.surface, &about, work)
+        };
+        let records = match written {
             // A gap too wide to prove leaves this face with nothing to say: the gap pass names
             // it, with its edge.
-            Err(BuildError::Gap { .. } | BuildError::Undecided { .. }) => Ok(None),
-            region => region,
-        }
+            Err(BuildError::Gap { .. } | BuildError::Undecided { .. }) => None,
+            written => written?,
+        };
+        let sides = [ShellId::from_raw(0); 2];
+        Ok(records.and_then(|records| {
+            FaceRecord::new(g.surface.clone(), sides, records).is_bounded_region()
+        }))
     }
 }
