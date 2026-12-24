@@ -25,7 +25,7 @@ pub struct Found<'a> {
 
 impl<'a> Found<'a> {
     /// The parts the caller read, and what it measured of the bodies it built of them
-    /// ([`covered`](super::covered) says which bodies that needs).
+    /// ([`needed`] says which bodies that needs).
     #[must_use]
     pub const fn new(parts: &'a [PartBodies], measured: &'a BTreeMap<usize, Measured>) -> Self {
         Self { parts, measured }
@@ -228,6 +228,36 @@ pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
     })
 }
 
+/// The bodies [`compare`] needs measured, in index order: those of the parts `ex` has a geometric
+/// validation property of, whatever is in it. ([`covered`](super::covered) goes by the figures
+/// [`read`](super::read) gives, which has none for some units `compare` can size.)
+#[must_use]
+pub fn needed(ex: &Exchange, parts: &[PartBodies]) -> Vec<usize> {
+    let mut first = first_of_each(parts);
+    let mut bodies: BTreeSet<usize> = BTreeSet::new();
+    for property in properties(ex, NAME, stated_length) {
+        // A part once: `first` has no more of it.
+        let Some(part) = property
+            .of
+            .and_then(|of| first.remove(&part(ex, of)?))
+            .filter(|p| !p.assembly)
+        else {
+            continue;
+        };
+        bodies.extend(part.items.iter().filter_map(|i| i.body));
+    }
+    bodies.into_iter().collect()
+}
+
+/// The first of `parts` that is each definition.
+fn first_of_each(parts: &[PartBodies]) -> BTreeMap<u64, &PartBodies> {
+    let mut out = BTreeMap::new();
+    for part in parts {
+        out.entry(part.definition).or_insert(part);
+    }
+    out
+}
+
 /// What `ex`'s geometric validation properties state against what was built from it: an
 /// [`Answer`] for each value, so that a value that was not checked (in a unit this reader cannot
 /// size, of a body that did not come in, of a name this crate does not compare) is told from one
@@ -244,12 +274,10 @@ pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
 /// be stated.
 #[must_use]
 pub fn compare(ex: &Exchange, found: &Found<'_>) -> Report {
-    let mut parts: BTreeMap<u64, (&PartBodies, Arc<str>)> = BTreeMap::new();
-    for part in found.parts {
-        parts
-            .entry(part.definition)
-            .or_insert_with(|| (part, Arc::from(part.name.trim())));
-    }
+    let parts = first_of_each(found.parts)
+        .into_iter()
+        .map(|(definition, part)| (definition, (part, Arc::from(part.name.trim()))))
+        .collect();
     let mut c = Comparison {
         ex,
         parts,

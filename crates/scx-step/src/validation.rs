@@ -24,7 +24,7 @@
 //! whose context names no single length unit is one of those: nothing defaults to millimetres
 //! (the pin reads it in millimetres). [`compare`] says of each that it was not checked. Nothing
 //! here fails, and nothing here is on the import's path: a caller that wants the check measures
-//! the bodies [`covered`] names and calls [`compare`].
+//! the bodies [`needed`] names and calls [`compare`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -38,7 +38,7 @@ use scx_p21::units::{UnitKind, context, length_mm, unit_factor};
 mod compare;
 mod outcome;
 
-pub use compare::{Found, compare, unit_name};
+pub use compare::{Found, compare, needed, unit_name};
 pub use outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 
 /// The name every geometric validation property carries.
@@ -478,7 +478,7 @@ fn checked<'p>(stated: &[Stated], parts: &'p [PartBodies]) -> BTreeMap<u64, &'p 
 }
 
 /// The bodies [`check`] needs measured for `stated`: those of the parts its figures are about,
-/// in index order.
+/// in index order. ([`needed`] says which [`compare`] does.)
 #[must_use]
 pub fn covered(stated: &[Stated], parts: &[PartBodies]) -> Vec<usize> {
     let bodies: BTreeSet<usize> = checked(stated, parts)

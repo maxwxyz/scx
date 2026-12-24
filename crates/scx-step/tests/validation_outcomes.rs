@@ -12,7 +12,7 @@ use std::f64::consts::PI;
 use scx_p21::Exchange;
 use scx_step::validation::{
     Answer, Finding, Found, Kind, Measured, On, Outcome, PartBodies, PartItem, Report, Unchecked,
-    Value, Why, check, compare, read, unit_name,
+    Value, Why, check, compare, covered, needed, read, unit_name,
 };
 use scx_step::write::{Body, Part, WriteOptions};
 
@@ -390,6 +390,30 @@ fn a_body_keeps_only_its_own_kinds_values_from_being_checked() {
         panic!("the volume differs")
     };
     assert!(matches!(wrong.finding, Finding::Differs { .. }));
+}
+
+/// The bodies to measure are those of every part the file has a property of, and not only where
+/// [`read`] gives a figure: it reads no unit converted by a complex measure, which the comparison
+/// does. Neither an assembly's bodies nor those of a part nothing is stated of are among them.
+#[test]
+fn the_bodies_a_comparison_needs_are_those_of_the_parts_with_a_property() {
+    let volume = "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#103);\n\
+                  #103=DERIVED_UNIT((#104));\n#104=DERIVED_UNIT_ELEMENT(#105,3.);\n\
+                  #105=( CONVERSION_BASED_UNIT('MILLIMETRE',#106) LENGTH_UNIT() NAMED_UNIT(#107) );\n\
+                  #106=( LENGTH_MEASURE_WITH_UNIT() MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#1) );\n\
+                  #107=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
+    let ex = part(&property(13, 5, "#102", volume));
+    let (mut parts, measured) = bodies();
+    assert_eq!(covered(&read(&ex), &parts), [0_usize; 0]);
+    assert_eq!(needed(&ex, &parts), [0, 1]);
+    assert_eq!(outcome(5, volume), Outcome::Matches);
+    let twice = [parts[0].clone(), parts[0].clone()];
+    assert_eq!(needed(&ex, &twice), [0, 1]);
+    assert_eq!(needed(&part(""), &parts), [0_usize; 0]);
+    parts[0].assembly = true;
+    assert_eq!(needed(&ex, &parts), [0_usize; 0]);
+    let nothing = compare(&ex, &Found::new(&parts, &measured));
+    assert_eq!(nothing.outcome(), not(Why::Assembly));
 }
 
 /// A file that states none of the values is not stated, whole and value by value; one that states
