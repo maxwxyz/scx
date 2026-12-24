@@ -63,9 +63,9 @@ No expected value of an existing test was changed. Expected datums gained the id
 Run at `271cc866`, with the NIST files present:
 
 - PMI tests of the `write` test program: 41 passed, 0 failed.
-- Library unit tests of `scx-step`: 152 passed, 0 failed.
-- 24 of the 41 integration test programs of `scx-step` so far: no failure.
-- `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
+- `scx-step`, library unit tests: 152 passed, 0 failed.
+- `scx-step`, 39 of its 41 integration test programs: no failure (7 tests are ignored, all of them before this change).
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 - `cargo fmt --all -- --check` and `xtask lint-static` (conflicts, layers, headers, test programs): passed.
 
-Still running when this was written: the other test programs of `scx-step`, among them the two long coil ones, and Clippy for the whole workspace. Not run: tests of any other crate.
+Still running when this was written: `coil_groove_tip_chamfer` and `coil_groove_tip_feet`. Not run: the doctests of `scx-step` and the tests of any other crate.
