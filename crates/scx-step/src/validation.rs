@@ -151,10 +151,11 @@ impl Property<'_> {
 /// The millimetres in the length unit of representation context `#id`, when it names one length
 /// and the file states its size ([`length_mm`]).
 fn stated_length(ex: &Exchange, id: u64) -> Option<f64> {
-    let units = ex
-        .get(id)?
+    let context = ex.get(id)?;
+    // A context that is nothing else has its identifier and type first.
+    let units = context
         .record("GLOBAL_UNIT_ASSIGNED_CONTEXT")?
-        .first()?
+        .get(if context.is_complex() { 0 } else { 2 })?
         .as_list()?;
     let mut lengths = units
         .iter()
@@ -281,11 +282,15 @@ fn named(name: Option<&Param>, wanted: &str) -> bool {
 /// What `#id` is the shape of: a part or an occurrence, for a `PRODUCT_DEFINITION_SHAPE` of a
 /// `PRODUCT_DEFINITION` or of a `NEXT_ASSEMBLY_USAGE_OCCURRENCE`. `None` for anything else.
 fn shape_of(ex: &Exchange, id: u64) -> Option<On> {
-    let of = ex
-        .get(id)?
-        .record("PRODUCT_DEFINITION_SHAPE")?
-        .get(2)?
-        .as_ref_id()?;
+    let e = ex.get(id)?;
+    let own = e.record("PRODUCT_DEFINITION_SHAPE")?;
+    // A complex instance has it in the PROPERTY_DEFINITION it is.
+    let shape = if e.is_complex() {
+        e.record("PROPERTY_DEFINITION")?
+    } else {
+        own
+    };
+    let of = shape.get(2)?.as_ref_id()?;
     if is_definition(ex, of) {
         Some(On::Part(of))
     } else if is_occurrence(ex, of) {

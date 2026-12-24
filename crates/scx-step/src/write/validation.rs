@@ -15,14 +15,18 @@
 //!
 //! The values come from [`scx_mass::mass`] at the accuracy the caller asks for, and are written
 //! only where the integrator's own estimate is within it; otherwise the part is listed in
-//! [`Written::omitted`](super::Written::omitted) with the cause.
+//! [`Written::omitted`](super::Written::omitted) with the cause. The areas are those of the faces
+//! as the file has them: one between two solids, or between two closed surfaces, is written for
+//! each and counts for each.
+
+use std::collections::BTreeMap;
 
 use scx_brep::op::Scratch;
-use scx_brep::{Brep, Face, FaceSide};
-use scx_mass::{MassError, MassSpec, RelAccuracy, face_area, mass};
+use scx_brep::{Brep, Face, FaceId, FaceSide};
+use scx_mass::{MassError, MassSpec, RelAccuracy, face_area_moment, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
 
@@ -38,20 +42,26 @@ pub struct Validation {
     pub part: usize,
     /// The volume of its solids, mm^3; `None` when it has none.
     pub volume: Option<f64>,
-    /// The area of its boundary (sheets included), mm^2.
+    /// The area of its faces, sheets included, mm^2: a face the file has twice, between two
+    /// solids or between two closed surfaces, counts twice.
     pub area: f64,
     /// The centroid of its solids' volume; `None` when it has none.
     pub centroid: Option<[f64; 3]>,
+    /// The area of its solids alone, mm^2; `None` when it has none.
+    pub solid_area: Option<f64>,
     /// The area of its sheets alone, the faces with no material on either side, mm^2; `None` when
     /// it has none.
     pub sheet_area: Option<f64>,
-    /// The centroid of its sheets' area; `None` when it has none, or when one of its bodies has
-    /// both sheets and solids (their centroids are not integrated apart).
+    /// The centroid of its sheets' area; `None` when it has none.
     pub sheet_centroid: Option<[f64; 3]>,
     /// The integrator's error estimate of the volume.
     pub volume_error: f64,
     /// The integrator's error estimate of the area.
     pub area_error: f64,
+    /// That of the solids' area.
+    pub solid_area_error: f64,
+    /// That of the sheets' area.
+    pub sheet_area_error: f64,
     /// As [`scx_mass::Mass::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
     /// retry (PF1222). The writer has no result body to note it on, so it is reported here.
     pub owed: Option<Owed>,
@@ -64,42 +74,97 @@ fn bare(f: Face<'_>) -> bool {
         .all(|&side| !f.shell(side).region().is_solid())
 }
 
-/// The sums of a part's bodies.
-pub(crate) fn totals(
+/// Whether `f` has material on both sides: it is in the shells of two solids.
+fn between_solids(f: Face<'_>) -> bool {
+    FaceSide::BOTH
+        .iter()
+        .all(|&side| f.shell(side).region().is_solid())
+}
+
+/// The area of some faces, its moment about the origin and the integrator's error estimate.
+#[derive(Clone, Copy)]
+struct Skin {
+    area: f64,
+    first: Vec3,
+    error: f64,
+    /// Whether there is any face.
+    any: bool,
+}
+
+impl Skin {
+    const NONE: Self = Self {
+        area: 0.0,
+        first: Vec3::ZERO,
+        error: 0.0,
+        any: false,
+    };
+
+    fn add(&mut self, area: f64, first: Vec3, error: f64) {
+        self.area += area;
+        self.first += first;
+        self.error += error;
+        self.any = true;
+    }
+
+    /// The area; `None` for no face.
+    fn area(&self) -> Option<f64> {
+        self.any.then_some(self.area)
+    }
+
+    /// The area's centroid; `None` for no area.
+    fn centroid(&self) -> Option<[f64; 3]> {
+        let Vec3 { x, y, z } = self.first;
+        (self.area > 0.0).then(|| [x, y, z].map(|x| x / self.area))
+    }
+}
+
+/// The sums of a part's bodies, each with its faces as they were written (one written twice is
+/// there twice).
+pub(crate) fn totals<'b>(
     part: usize,
-    bodies: &[&Brep],
+    bodies: impl IntoIterator<Item = (&'b Brep, &'b [(FaceId, u64)])>,
     accuracy: RelAccuracy,
     scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Validation, MassError> {
-    let spec = MassSpec::new(accuracy).with_about(Point3::new(0.0, 0.0, 0.0));
-    let (mut volume, mut area, mut first) = (0.0, 0.0, [0.0; 3]);
-    let (mut volume_error, mut area_error, mut owed) = (0.0, 0.0, None);
-    // The sheets' area, its moment (`None`: not known), and whether there is any.
-    let (mut sheets, mut sheet_first, mut any_sheet) = (0.0, Some([0.0; 3]), false);
-    for b in bodies.iter().filter(|b| b.faces().len() > 0) {
+    let about = Point3::ORIGIN;
+    let spec = MassSpec::new(accuracy).with_about(about);
+    let (mut volume, mut first) = (0.0, [0.0; 3]);
+    let (mut volume_error, mut owed) = (0.0, None);
+    // Added up apart: the smaller of the two is lost in the digits of their sum.
+    let (mut solids, mut sheets) = (Skin::NONE, Skin::NONE);
+    for (b, written) in bodies.into_iter().filter(|(b, _)| b.faces().len() > 0) {
         let m = mass(b, &spec, scratch, budget, stop)?;
         volume += m.volume;
-        area += m.area;
         first = [
             first[0] + m.first.x,
             first[1] + m.first.y,
             first[2] + m.first.z,
         ];
         volume_error += m.error.volume;
-        area_error += m.error.area;
         owed = owed.or(m.owed);
-        if b.faces().all(bare) {
-            any_sheet = true;
-            sheets += m.area;
-            sheet_first = sheet_first
-                .map(|[x, y, z]| [x + m.area_first.x, y + m.area_first.y, z + m.area_first.z]);
-        } else {
-            for f in b.faces().filter(|&f| bare(f)) {
-                any_sheet = true;
-                sheets += face_area(f, accuracy, scratch, budget, stop)?.value;
-                sheet_first = None;
+        // The body's own area is that of its faces once each, but for those between two solids,
+        // which it leaves out.
+        let sheet = b.faces().all(bare);
+        let alike = sheet || !b.faces().any(bare);
+        if alike {
+            let skin = if sheet { &mut sheets } else { &mut solids };
+            skin.add(m.area, m.area_first, m.error.area);
+        }
+        let mut times: BTreeMap<FaceId, u32> = BTreeMap::new();
+        for (id, _) in written {
+            *times.entry(*id).or_default() += 1;
+        }
+        for (id, times) in times {
+            let Some(face) = b.face(id) else { continue };
+            let counted = u32::from(alike && !between_solids(face));
+            let more = f64::from(times.saturating_sub(counted));
+            if more > 0.0 {
+                let (area, first) = face_area_moment(face, about, accuracy, scratch, budget, stop)?;
+                let skin = if bare(face) { &mut sheets } else { &mut solids };
+                skin.add(more * area.value, first * more, more * area.error);
+                owed = owed.or(area.owed);
             }
         }
     }
@@ -107,23 +172,29 @@ pub(crate) fn totals(
     Ok(Validation {
         part,
         volume: solid.then_some(volume),
-        area,
+        area: solids.area + sheets.area,
         centroid: solid.then(|| first.map(|x| x / volume)),
-        sheet_area: any_sheet.then_some(sheets),
-        sheet_centroid: sheet_first
-            .filter(|_| any_sheet && sheets > 0.0)
-            .map(|first| first.map(|x| x / sheets)),
+        solid_area: solids.area(),
+        sheet_area: sheets.area(),
+        sheet_centroid: sheets.centroid(),
         volume_error,
-        area_error,
+        area_error: solids.error + sheets.error,
+        solid_area_error: solids.error,
+        sheet_area_error: sheets.error,
         owed,
     })
 }
 
-/// Whether the estimate is within `accuracy` of the value: what "proved" means for a number the
-/// integrator estimates.
+/// Whether the estimate of each value is within `accuracy` of it: what "proved" means for a
+/// number the integrator estimates.
 pub(crate) fn within(v: &Validation, accuracy: RelAccuracy) -> bool {
-    let a = accuracy.get();
-    v.volume.is_none_or(|x| v.volume_error <= a * x.abs()) && v.area_error <= a * v.area.abs()
+    [
+        (v.volume, v.volume_error),
+        (v.solid_area, v.solid_area_error),
+        (v.sheet_area, v.sheet_area_error),
+    ]
+    .into_iter()
+    .all(|(value, error)| value.is_none_or(|x| error <= accuracy.get() * x.abs()))
 }
 
 fn s(text: &str) -> Param {
@@ -236,8 +307,9 @@ pub(crate) fn write(
         ))?;
         state(w, "volume", "volume", item)?;
     }
-    if v.volume.is_some() || v.sheet_area.is_none() {
-        let solids = v.area - v.sheet_area.unwrap_or(0.0);
+    // A part of no face at all has an area too: none.
+    let none = v.sheet_area.is_none().then_some(0.0);
+    if let Some(solids) = v.solid_area.or(none) {
         let item = area(w, "surface area measure", solids)?;
         state(w, "area", "surface area", item)?;
     }

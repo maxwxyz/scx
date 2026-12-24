@@ -93,12 +93,29 @@ struct Below<'a> {
 }
 
 impl Below<'_> {
-    /// Those of part `part`, in its frame. The parts nest no deeper than the writer allows, and
-    /// none holds itself: it has walked them.
+    /// Those of part `part`, in its frame. No part holds itself, the writer has walked them. But
+    /// where assemblies share parts, one may be nested deeper than the writer went to come to it:
+    /// the way down is kept here and not on the call stack.
     fn of(&mut self, part: usize) -> Moments {
-        if let Some(&done) = self.done.get(&part) {
-            return done;
+        let mut way = vec![(part, false)];
+        while let Some((part, below_done)) = way.pop() {
+            if self.done.contains_key(&part) {
+                continue;
+            }
+            let children = self.parts.get(part).map_or(&[][..], |p| &p.children);
+            if below_done || children.is_empty() {
+                let sum = self.sum(part);
+                self.done.insert(part, sum);
+            } else {
+                way.push((part, true));
+                way.extend(children.iter().map(|c| (c.part, false)));
+            }
         }
+        self.done.get(&part).copied().unwrap_or([None; 2])
+    }
+
+    /// Those of part `part`, when what it places has its own.
+    fn sum(&self, part: usize) -> Moments {
         let Some(p) = self.parts.get(part) else {
             return [None; 2];
         };
@@ -118,12 +135,11 @@ impl Below<'_> {
             None => [None; 2],
         };
         for c in &p.children {
-            let more = self.of(c.part);
+            let more = self.done.get(&c.part).copied().unwrap_or([None; 2]);
             for (sum, more) in sum.iter_mut().zip(more) {
                 *sum = sum.zip(more).map(|(a, b)| a.and(b, &c.placement));
             }
         }
-        self.done.insert(part, sum);
         sum
     }
 }
