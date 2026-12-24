@@ -16360,3 +16360,25 @@ an import.
   stated at the assembly it is in, a group's on the group. `Written::attributes` has the same numbers
   for validation (scx#428).
 - **Without any of this** the file is byte for byte the earlier writer's (`tests/data/plate_pmi.step`).
+
+## Materials that are products, and on one occurrence (12-24, scx#420)
+
+`material::read` left two forms out. Both are read now:
+
+- **On one occurrence.** A `material property` of a `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, or of its shape,
+  is `Target::Occurrence`. It goes before the part's own there and nowhere else. The attribute reader
+  lists it as a material, as it does a part's. `write::Child::material` writes it.
+- **As a product.** A `MAKE_FROM_USAGE_OPTION` from a part to a material's product gives the part that
+  material (PDM schema usage guide 4.3, section 4.5.3; composite materials practice 4.4, section
+  3.1.3). Of several the lowest ranking counts. What a property states of the part itself goes before
+  it, and the product's density is taken only with its name.
+- **Which product is a material.** `MAKE_FROM_USAGE_OPTION` also says that a part is made from a
+  casting or a blank. So a product counts as a material only where a category says it (`raw material`
+  and the seven stock materials of the composite practice), or where a part is made from it, a property
+  states its material and it has no shape.
+- **It is still one of the import's parts,** an empty one, since the product structure does not tell
+  it from a part without geometry. `material::products` lists these, so that a caller can leave them
+  out of its tree.
+
+No file at hand has either form: none of the 17 NIST AP242 files names a `MAKE_FROM_USAGE_OPTION`. The
+tests are of small files written after the two documents.
