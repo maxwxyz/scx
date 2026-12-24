@@ -14,7 +14,7 @@ use super::items::{self, Aspects, Group};
 use super::meshes::{self, Meshes};
 use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
-    Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Sizes, Totals,
+    Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Scales, Sizes, Totals,
     Unchecked, Unread, Walk, diagonal, figure, is_definition, judged, judged_box, properties,
     scalar, shape_of, solid, totals,
 };
@@ -140,6 +140,10 @@ impl Family {
     ];
 }
 
+/// An item as something has it: of what, in which representation, whose context has the units
+/// of its points, and the item. What several properties have in common is answered for once.
+type Shared = (On, Option<u64>, u64);
+
 /// The answers so far, and what they were made from.
 struct Comparison<'a> {
     ex: &'a Exchange,
@@ -164,6 +168,7 @@ struct Comparison<'a> {
     own: BTreeMap<(u64, bool), Totals>,
     /// Those of all in and below each instance.
     below: BTreeMap<bool, Vec<Totals>>,
+    scales: Scales,
     answers: Vec<Answer>,
 }
 
@@ -196,6 +201,7 @@ impl<'a> Comparison<'a> {
             names: BTreeMap::new(),
             own: BTreeMap::new(),
             below: BTreeMap::new(),
+            scales: Scales::new(),
             answers: Vec::new(),
         }
     }
@@ -480,7 +486,7 @@ impl<'a> Comparison<'a> {
         &mut self,
         property: &Property<'a>,
         family: Family,
-        seen: &mut BTreeSet<(On, u64)>,
+        seen: &mut BTreeSet<Shared>,
         walk: &mut Walk,
     ) {
         // An assembly's number of children is a property of its definition, not of its shape.
@@ -529,13 +535,13 @@ impl<'a> Comparison<'a> {
                 all_refer = false;
                 continue;
             };
-            if !seen.insert((on, item)) {
+            if !seen.insert((on, property.representation, item)) {
                 continue;
             }
             let read = if family == Family::Assembly {
                 self.structural(on, property, item)
             } else {
-                match figure(self.ex, item, property.length, kinds) {
+                match figure(self.ex, item, property.length, kinds, &mut self.scales) {
                     Ok((kind, Value::Point(corner))) if kind.is_box() => {
                         corners.push(Ok(corner));
                         continue;
@@ -674,7 +680,8 @@ fn box_of(a: [f64; 3], b: [f64; 3]) -> [[f64; 3]; 2] {
 
 /// The name the file gives unit `#id`, or else the first unit it is derived from that has one: a
 /// `CONVERSION_BASED_UNIT`'s or a `CONTEXT_DEPENDENT_UNIT`'s (for a message about
-/// [`Why::Unit`]). `None` when there is none.
+/// [`Why::Unit`]). `None` when there is none. It goes through the unit's elements, of which a
+/// file can have many: ask once for each unit, not for each value.
 #[must_use]
 pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
     let own = |id: u64| {

@@ -9,6 +9,8 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::fmt::Write as _;
+
 use scx_num::vector3d::Point3;
 use scx_step::validation::{Found, Kind, Limits, Near, On, Outcome, Report, Value, Why, compare};
 use scx_step::write::{
@@ -84,7 +86,7 @@ fn property(id: u64, of: u64, context: u64, items: &[&str]) -> String {
         let [kind, name, rest] = item.split('|').collect::<Vec<_>>()[..] else {
             panic!("{item}")
         };
-        out += &format!("#{k}={kind}('{name}',{rest});\n");
+        writeln!(out, "#{k}={kind}('{name}',{rest});").unwrap();
         ids.push(format!("#{k}"));
     }
     format!(

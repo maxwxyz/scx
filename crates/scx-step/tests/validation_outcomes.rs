@@ -11,8 +11,8 @@ use std::f64::consts::PI;
 
 use scx_p21::Exchange;
 use scx_step::validation::{
-    Answer, Finding, Found, Kind, Limits, Measured, On, Outcome, PartBodies, PartItem, Report,
-    Unchecked, Value, Why, check, compare, covered, needed, read, unit_name,
+    Answer, Finding, Found, Kind, Limits, Measured, On, Outcome, PartBodies, PartItem, Quantity,
+    Report, Unchecked, Value, Why, check, compare, covered, needed, read, unit_name,
 };
 use scx_step::write::{Body, Part, WriteOptions};
 
@@ -395,6 +395,78 @@ fn a_body_keeps_only_its_own_kinds_values_from_being_checked() {
         panic!("the volume differs")
     };
     assert!(matches!(wrong.finding, Finding::Differs { .. }));
+}
+
+/// A derived unit may write its lengths out in as many elements as it likes: mm³ as mm³ mm mm⁻¹
+/// mm mm⁻¹ mm mm⁻¹ is a cubic millimetre to [`read`] and to the comparison, and a unit with no
+/// size has the name of its last element.
+#[test]
+fn a_unit_of_many_elements_is_sized() {
+    let ones = "#105=DERIVED_UNIT_ELEMENT(#1,1.);\n#106=DERIVED_UNIT_ELEMENT(#1,-1.);\n";
+    let volume = |last: &str| {
+        format!(
+            "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#103);\n\
+             #103=DERIVED_UNIT((#104,#105,#106,#105,#106,#105,{last}));\n\
+             #104=DERIVED_UNIT_ELEMENT(#1,3.);\n{ones}"
+        )
+    };
+    let defined = volume("#106");
+    let stated = read(&part(&property(13, 5, "#102", &defined)));
+    assert_eq!(stated.len(), 1);
+    assert_eq!(stated[0].quantity, Quantity::Volume(1000.0));
+    assert_eq!(outcome(5, &defined), Outcome::Matches);
+    let span = format!(
+        "{}#107=DERIVED_UNIT_ELEMENT(#108,-1.);\n\
+         #108=( CONTEXT_DEPENDENT_UNIT('SPAN') LENGTH_UNIT() NAMED_UNIT(#109) );\n\
+         #109=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n",
+        volume("#107")
+    );
+    let why = Why::Unit { unit: Some(103) };
+    assert_eq!(outcome(5, &span), not(why));
+    let ex = part(&property(13, 5, "#102", &span));
+    assert_eq!(unit_name(&ex, 103), Some("SPAN"));
+}
+
+/// Two properties of one part can share an item and mean it in units of their own: the point
+/// (5,5,5) is the centre in millimetres, and in inches it is (127,127,127). Each has its answer,
+/// also of an item nobody compares; an item that one representation lists twice, or that two
+/// properties have through one representation, has one.
+#[test]
+fn an_item_two_properties_share_is_compared_for_each() {
+    let entities = "#102=CARTESIAN_POINT('centre point',(5.,5.,5.));\n\
+                    #103=CARTESIAN_POINT('curve centre point',(5.,5.,5.));\n\
+                    #105=( CONVERSION_BASED_UNIT('INCH',#106) LENGTH_UNIT() NAMED_UNIT(#107) );\n\
+                    #106=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);\n\
+                    #107=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n\
+                    #108=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#105)) REPRESENTATION_CONTEXT('','3D') );\n\
+                    #110=PROPERTY_DEFINITION('geometric validation property','',#13);\n\
+                    #111=REPRESENTATION('',(#102,#103),#108);\n\
+                    #112=PROPERTY_DEFINITION_REPRESENTATION(#110,#111);\n\
+                    #120=PROPERTY_DEFINITION('geometric validation property','',#13);\n\
+                    #122=PROPERTY_DEFINITION_REPRESENTATION(#120,#111);\n";
+    let ex = part(&property(13, 5, "#102,#103,#102", entities));
+    let (parts, measured) = bodies();
+    let report = compare(&ex, &Found::new(&parts, &measured));
+    let mut of: Vec<_> = report
+        .answers
+        .iter()
+        .filter(|a| a.outcome != Outcome::NotStated)
+        .map(|a| (a.property.unwrap(), a.item.unwrap(), a.outcome))
+        .collect();
+    let inches = Outcome::Differs {
+        stated: Value::Point([127.0; 3]),
+        found: Value::Point([5.0; 3]),
+    };
+    let unsupported = not(Why::Unsupported);
+    let want = [
+        (100, 102, Outcome::Matches),
+        (100, 103, unsupported),
+        (110, 102, inches),
+        (110, 103, unsupported),
+    ];
+    // The properties stand in the order of their representations' links.
+    of.sort_by_key(|a| (a.0, a.1));
+    assert_eq!(of, want);
 }
 
 /// The bodies to measure are those of every part the file has a property of, here in a unit
