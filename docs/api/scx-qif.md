@@ -82,7 +82,7 @@
 | `scx_qif::NAMESPACE` | `const NAMESPACE: &str` | [lib.rs](../../crates/scx-qif/src/lib.rs) | The namespace of every QIF 3 element. |
 | `scx_qif::VERSION` | `const VERSION: &str` | [lib.rs](../../crates/scx-qif/src/lib.rs) | The version of the schemas written (`versionQIF`). |
 | `scx_qif::read::MAX_ELEMENTS` | `const MAX_ELEMENTS: usize` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | The most elements a reader keeps of one document. The largest of the DMSC's sample models, 3 MB, has under a hundred thousand. |
-| `scx_qif::read::MAX_WORK` | `const MAX_WORK: usize` | [document.rs](../../crates/scx-qif/src/read/document.rs) | The most numbers, items and references a reader follows for one document. A model may name one large spline from many faces, so its work is not bounded by its size alone. |
+| `scx_qif::read::MAX_WORK` | `const MAX_WORK: usize` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | The most steps a reader takes to follow what a document refers to. Many references may name one large element, so that work is not bounded by the document's size. |
 
 ### Public modules
 
@@ -109,7 +109,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::Uuid` | `Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Written` | `Written` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::read::MAX_ELEMENTS` | `MAX_ELEMENTS` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
-| `scx_qif::read::MAX_WORK` | `MAX_WORK` | [document.rs](../../crates/scx-qif/src/read/document.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::MAX_WORK` | `MAX_WORK` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Malformed` | `Malformed` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Measurement` | `Measurement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Model` | `Model` | [model.rs](../../crates/scx-qif/src/read/model.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
