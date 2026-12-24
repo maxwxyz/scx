@@ -1,0 +1,442 @@
+// Written for solidcorex. Apache-2.0.
+//! Measured results, each with the requirement it answers.
+//!
+//! A measurement names a characteristic item, the item its characteristic nominal, and the
+//! nominal holds the requirement's designator and persistent identifier. Item and nominal may be
+//! in another document: a reference then has that document's `QPId` and the element's number in
+//! it, which is what [`Written::requirements`](crate::Written::requirements) gives for a
+//! document this crate wrote.
+//!
+//! Read are the characteristics whose value is a length or an angle. Everything else a result set
+//! holds is named in [`Results::skipped`]: measured features, measured point sets (their numbers
+//! may be binary), and characteristics of other quantities.
+
+use std::collections::BTreeMap;
+
+use super::error::{Malformed, ReadError};
+use super::tree::{At, Tree, id, number};
+use super::units::Units;
+use crate::uuid::Uuid;
+
+pub use super::units::Quantity;
+
+/// The results of a document.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Results {
+    /// The document's identifier (`QPId`).
+    pub document: Uuid,
+    /// Its result sets (`MeasurementResults`), such as one for each part measured.
+    pub sets: Vec<ResultSet>,
+    /// What of them is not read.
+    pub skipped: Vec<Skipped>,
+}
+
+/// One set of results.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ResultSet {
+    /// Its number.
+    pub id: u32,
+    /// Its own identifier (`ThisResultsInstanceQPId`).
+    pub uuid: Option<Uuid>,
+    /// The measured characteristics, in the document's order.
+    pub measurements: Vec<Measurement>,
+}
+
+/// A measured characteristic.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Measurement {
+    /// Its number.
+    pub id: u32,
+    /// Its kind as the schema names it: `Diameter`, `Position`, `Flatness`.
+    pub kind: String,
+    /// What it measures; every number of it is in mm or radians.
+    pub quantity: Quantity,
+    /// The verdict.
+    pub status: Status,
+    /// The measured value. A verdict may come without one.
+    pub value: Option<f64>,
+    /// The greatest value, where the characteristic was measured in several places.
+    pub max: Option<f64>,
+    /// The least.
+    pub min: Option<f64>,
+    /// The combined uncertainty of the value.
+    pub uncertainty: Option<f64>,
+    /// What it answers.
+    pub requirement: Requirement,
+}
+
+/// The verdict on a characteristic (`CharacteristicStatusEnumType`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+#[non_exhaustive]
+pub enum Status {
+    Pass,
+    Fail,
+    Rework,
+    SystemError,
+    Indeterminate,
+    NotAnalyzed,
+    /// A basic or theoretically exact dimension, which has no verdict.
+    Basic,
+    Undefined,
+    /// The document's own word.
+    Other(String),
+}
+
+/// The requirement a measurement answers, as far as the document says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Requirement {
+    /// The characteristic item measured.
+    pub item: Reference,
+    /// The characteristic nominal it stands for; `None` where the item is in another document.
+    pub nominal: Option<Reference>,
+    /// Its designator: the item's, or else the nominal's.
+    pub designator: Option<String>,
+    /// Its persistent identifier: the nominal's, or else the item's.
+    pub uuid: Option<Uuid>,
+}
+
+/// An element by its number and the document it is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reference {
+    /// The other document's identifier, `None` for the document read.
+    pub document: Option<Uuid>,
+    /// The element's number in its document.
+    pub id: u32,
+}
+
+/// Something of the results that is not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Skipped {
+    /// A part of a result set, by its element's name (`MeasuredFeatures`).
+    Part {
+        /// The result set's number.
+        set: u32,
+        /// The element.
+        name: String,
+    },
+    /// A measured characteristic.
+    Measurement {
+        /// The result set's number.
+        set: u32,
+        /// The measurement's number, if it has one.
+        id: Option<u32>,
+        /// Why.
+        why: Unreadable,
+    },
+}
+
+/// Why a measured characteristic is not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unreadable {
+    /// Its value is no length or angle; the kind.
+    Kind(String),
+    /// Its unit, or the primary one where it names none, is not stated.
+    Unit,
+    /// A value that is no finite number.
+    Number,
+    /// It has no number of its own, or no verdict.
+    Incomplete,
+    /// It names no characteristic item, or one that is not there.
+    Item,
+}
+
+/// The characteristics whose measured value is an angle.
+const ANGLES: [&str; 5] = [
+    "Angle",
+    "AngleBetween",
+    "AngleFrom",
+    "AngularCoordinate",
+    "UserDefinedAngular",
+];
+
+/// The characteristics whose measured value is a length.
+const LENGTHS: [&str; 38] = [
+    "Angularity",
+    "Chord",
+    "CircularRunout",
+    "Circularity",
+    "Coaxiality",
+    "Concentricity",
+    "Conicity",
+    "CurveLength",
+    "Cylindricity",
+    "Depth",
+    "Diameter",
+    "DistanceBetween",
+    "DistanceFrom",
+    "Ellipticity",
+    "Flatness",
+    "Height",
+    "Length",
+    "LineProfile",
+    "LinearCoordinate",
+    "OtherForm",
+    "Parallelism",
+    "Perpendicularity",
+    "PointProfile",
+    "Position",
+    "Radius",
+    "SphericalDiameter",
+    "SphericalRadius",
+    "Sphericity",
+    "Square",
+    "Straightness",
+    "SurfaceProfile",
+    "SurfaceProfileNonUniform",
+    "Symmetry",
+    "Thickness",
+    "Toroidicity",
+    "TotalRunout",
+    "UserDefinedLinear",
+    "Width",
+];
+
+/// The parts of a result set that are not read.
+const PASSED_OVER: [&str; 2] = ["MeasuredFeatures", "MeasuredPointSets"];
+
+/// The results in a QIF document.
+///
+/// A document without results has no sets. A measurement that cannot be read is named in
+/// [`Results::skipped`] and the rest is read.
+///
+/// # Errors
+///
+/// [`ReadError`] for bytes that are no QIF 3 document, one beyond a limit, or one whose
+/// numbers, identifiers or units are wrong, so that no reference in it could be trusted.
+pub fn results(bytes: &[u8]) -> Result<Results, ReadError> {
+    let text = scx_xml::decode(bytes)?;
+    let mut parts: Vec<(usize, String)> = Vec::new();
+    let mut set = 0;
+    let tree = Tree::read(&text, |parent, name| match parent {
+        "QIFDocument" => matches!(
+            name,
+            "QPId" | "ExternalQIFReferences" | "FileUnits" | "Characteristics" | "Results"
+        ),
+        "Characteristics" => matches!(name, "CharacteristicNominals" | "CharacteristicItems"),
+        "MeasurementResultsSet" => {
+            set += 1;
+            true
+        }
+        "MeasurementResults" if PASSED_OVER.contains(&name) => {
+            parts.push((set, name.to_owned()));
+            false
+        }
+        _ => true,
+    })?;
+    let root = tree.root();
+    let mut out = Results {
+        document: root
+            .child("QPId")
+            .ok_or_else(|| root.wrong(Malformed::Missing("QPId")))?
+            .uuid()?,
+        sets: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let reader = Reader {
+        units: Units::read(root)?,
+        by_id: tree.by_id()?,
+        others: others(root)?,
+    };
+    let sets = root
+        .find(&["Results", "MeasurementResultsSet"])
+        .into_iter()
+        .flat_map(At::children)
+        .enumerate();
+    for (k, s) in sets {
+        let set = s.id()?;
+        out.skipped.extend(
+            parts
+                .iter()
+                .filter(|p| p.0 == k + 1)
+                .map(|(_, name)| Skipped::Part {
+                    set,
+                    name: name.clone(),
+                }),
+        );
+        let mut measurements = Vec::new();
+        for m in s
+            .find(&["MeasuredCharacteristics", "CharacteristicMeasurements"])
+            .into_iter()
+            .flat_map(At::children)
+        {
+            match reader.measurement(m) {
+                Ok(m) => measurements.push(m),
+                Err(why) => out.skipped.push(Skipped::Measurement {
+                    set,
+                    id: m.id().ok(),
+                    why,
+                }),
+            }
+        }
+        out.sets.push(ResultSet {
+            id: set,
+            uuid: s
+                .child("ThisResultsInstanceQPId")
+                .map(At::uuid)
+                .transpose()?,
+            measurements,
+        });
+    }
+    Ok(out)
+}
+
+/// The identifiers of the documents this one refers to, by the numbers it gives them.
+fn others(root: At<'_, '_>) -> Result<BTreeMap<u32, Uuid>, ReadError> {
+    let mut out = BTreeMap::new();
+    for d in root
+        .child("ExternalQIFReferences")
+        .into_iter()
+        .flat_map(At::children)
+    {
+        let uuid = d
+            .child("QPId")
+            .ok_or_else(|| d.wrong(Malformed::Missing("QPId")))?
+            .uuid()?;
+        out.insert(d.id()?, uuid);
+    }
+    Ok(out)
+}
+
+struct Reader<'t, 'a> {
+    units: Units,
+    by_id: BTreeMap<u32, At<'t, 'a>>,
+    others: BTreeMap<u32, Uuid>,
+}
+
+impl<'t, 'a> Reader<'t, 'a> {
+    fn measurement(&self, m: At<'t, 'a>) -> Result<Measurement, Unreadable> {
+        let id = m.id().map_err(|_| Unreadable::Incomplete)?;
+        let name = m.name();
+        let kind = name.strip_suffix("CharacteristicMeasurement");
+        let (kind, quantity) = match kind {
+            Some(k) if ANGLES.contains(&k) => (k, Quantity::Angle),
+            Some(k) if LENGTHS.contains(&k) => (k, Quantity::Length),
+            k => return Err(Unreadable::Kind(k.unwrap_or(name).to_owned())),
+        };
+        let status = m
+            .child("Status")
+            .and_then(status)
+            .ok_or(Unreadable::Incomplete)?;
+        let value = |name: &str| -> Result<Option<(f64, f64, At<'t, 'a>)>, Unreadable> {
+            let Some(v) = m.child(name) else {
+                return Ok(None);
+            };
+            let unit = match quantity {
+                Quantity::Length => v.given("linearUnit"),
+                Quantity::Angle => v.given("angularUnit"),
+            };
+            let factor = self.units.pmi(quantity, unit).ok_or(Unreadable::Unit)?;
+            let x = scaled(v.text(), factor)?;
+            Ok(Some((x, factor, v)))
+        };
+        let own = value("Value")?;
+        let uncertainty = match own {
+            Some((_, factor, v)) => v
+                .given("combinedUncertainty")
+                .map(|u| scaled(u, factor))
+                .transpose()?,
+            None => None,
+        };
+        Ok(Measurement {
+            id,
+            kind: kind.to_owned(),
+            quantity,
+            status,
+            value: own.map(|v| v.0),
+            max: value("MaxValue")?.map(|v| v.0),
+            min: value("MinValue")?.map(|v| v.0),
+            uncertainty,
+            requirement: self.requirement(m).ok_or(Unreadable::Item)?,
+        })
+    }
+
+    fn requirement(&self, m: At<'t, 'a>) -> Option<Requirement> {
+        let item = self.reference(m.child("CharacteristicItemId")?)?;
+        let mut out = Requirement {
+            item: item.clone(),
+            nominal: None,
+            designator: None,
+            uuid: None,
+        };
+        if item.document.is_some() {
+            return Some(out);
+        }
+        let item = self.element(item.id, "CharacteristicItem")?;
+        let nominal = self.reference(item.child("CharacteristicNominalId")?)?;
+        let stated = nominal
+            .document
+            .is_none()
+            .then(|| self.element(nominal.id, "CharacteristicNominal"));
+        // A nominal that should be here and is not leaves nothing to answer.
+        let stated = match stated {
+            Some(n) => Some(n?),
+            None => None,
+        };
+        out.nominal = Some(nominal);
+        let of = |e: Option<At<'t, 'a>>, name: &str| {
+            e.and_then(|e| e.find(&["CharacteristicDesignator", name]))
+        };
+        out.designator = of(Some(item), "Designator")
+            .or_else(|| of(stated, "Designator"))
+            .map(|d| d.text().to_owned());
+        out.uuid = of(stated, "UUID")
+            .or_else(|| of(Some(item), "UUID"))
+            .and_then(|u| u.uuid().ok());
+        Some(out)
+    }
+
+    /// The element `id` of a kind whose name ends in `kind`.
+    fn element(&self, id: u32, kind: &str) -> Option<At<'t, 'a>> {
+        self.by_id
+            .get(&id)
+            .copied()
+            .filter(|e| e.name().ends_with(kind))
+    }
+
+    /// What `r` refers to: the number it holds, or with an `xId` that number in the external
+    /// document it holds the number of (`QIFReferenceType`).
+    fn reference(&self, r: At<'t, 'a>) -> Option<Reference> {
+        let own = id(r.text())?;
+        match r.given("xId") {
+            None => Some(Reference {
+                document: None,
+                id: own,
+            }),
+            Some(x) => Some(Reference {
+                document: Some(self.others.get(&own)?.clone()),
+                id: id(x)?,
+            }),
+        }
+    }
+}
+
+fn scaled(text: &str, factor: f64) -> Result<f64, Unreadable> {
+    number(text)
+        .map(|x| x * factor)
+        .filter(|x| x.is_finite())
+        .ok_or(Unreadable::Number)
+}
+
+fn status(s: At<'_, '_>) -> Option<Status> {
+    if let Some(other) = s.child("OtherCharacteristicStatus") {
+        return Some(Status::Other(other.text().to_owned()));
+    }
+    Some(match s.child("CharacteristicStatusEnum")?.text() {
+        "PASS" => Status::Pass,
+        "FAIL" => Status::Fail,
+        "REWORK" => Status::Rework,
+        "SYSERROR" => Status::SystemError,
+        "INDETERMINATE" => Status::Indeterminate,
+        "NOT_ANALYZED" => Status::NotAnalyzed,
+        "BASIC_OR_TED" => Status::Basic,
+        "UNDEFINED" => Status::Undefined,
+        _ => return None,
+    })
+}
