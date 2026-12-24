@@ -421,7 +421,8 @@ impl<'a> Records<'a> {
                 }
             }
             "DOCUMENT_PRODUCT_EQUIVALENCE" => {
-                if let (Some(d), Some(version)) = (id(p, 2), id(p, 3)) {
+                let own = inherited(i, "DOCUMENT_PRODUCT_ASSOCIATION", p);
+                if let (Some(d), Some(version)) = (id(own, 2), id(own, 3)) {
                     self.versions.entry(d).or_default().push(version);
                 }
             }
@@ -457,9 +458,14 @@ fn format(ex: &Exchange, rep: u64) -> Option<&str> {
     items
         .iter()
         .filter_map(Param::as_ref_id)
-        .filter_map(|i| of(ex, i, "DESCRIPTIVE_REPRESENTATION_ITEM"))
-        .find(|p| text(p, 0) == "data format")
-        .map(|p| text(p, 1))
+        .filter_map(|i| {
+            let e = ex.get(i)?;
+            let own = e.record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
+            // The value is the item's last attribute, after the name it inherits.
+            let name = text(inherited(e, "REPRESENTATION_ITEM", own), 0);
+            (name == "data format").then(|| text(own, own.len().saturating_sub(1)))
+        })
+        .next()
 }
 
 /// Gives each part of `parts` the external files the file names for it, in the order of the
@@ -482,7 +488,12 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
         });
         let Some(version) = version else { continue };
         below.entry(version).or_default().push(part.definition);
-        if let Some(product) = ex.get(version).and_then(|i| id(i.params(), 2)) {
+        let product = ex.get(version).and_then(|i| {
+            // A complex instance's first record may be a subtype's.
+            let own = i.record("PRODUCT_DEFINITION_FORMATION");
+            id(own.unwrap_or_else(|| i.params()), 2)
+        });
+        if let Some(product) = product {
             below.entry(product).or_default().push(part.definition);
         }
     }
@@ -580,7 +591,7 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
             Given::Reference(first, items) => {
                 for item in items.iter().filter_map(Param::as_ref_id) {
                     // The practices' own section 6.2 writes the two ends the other way round.
-                    let (d, to) = if part_of.contains_key(first) {
+                    let (d, to) = if part_of.contains_key(first) || below.contains_key(first) {
                         (item, *first)
                     } else {
                         (*first, item)

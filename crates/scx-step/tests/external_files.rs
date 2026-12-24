@@ -420,7 +420,13 @@ fn complex_instances_are_read_as_simple_ones() {
          EXTERNAL_IDENTIFICATION_ASSIGNMENT(#44)IDENTIFICATION_ASSIGNMENT('a.stp',#43));\n\
          #43=IDENTIFICATION_ROLE('external document id and location',$);\n\
          #44=EXTERNAL_SOURCE(IDENTIFIER('parts/'));\n\
-         #60=(APPLIED_DOCUMENT_REFERENCE((#12))DOCUMENT_REFERENCE(#40,''));\n",
+         #60=(APPLIED_DOCUMENT_REFERENCE((#12))DOCUMENT_REFERENCE(#40,''));\n\
+         #61=(APPLIED_IDENTIFICATION_ASSIGNMENT((#40))IDENTIFICATION_ASSIGNMENT('B',#62));\n\
+         #62=IDENTIFICATION_ROLE('version',$);\n\
+         #63=PROPERTY_DEFINITION('document property','',#40);\n\
+         #64=PROPERTY_DEFINITION_REPRESENTATION(#63,#65);\n\
+         #65=REPRESENTATION('document format',(#66),#9);\n\
+         #66=(DESCRIPTIVE_REPRESENTATION_ITEM('STEP AP242')REPRESENTATION_ITEM('data format'));\n",
         part(10),
     ));
     let [f] = files(&i, 12) else {
@@ -428,6 +434,25 @@ fn complex_instances_are_read_as_simple_ones() {
     };
     assert_eq!(f.location(), Location::Below("parts/a.stp".into()));
     assert_eq!(f.kind, "geometry");
+    assert_eq!((f.version.as_str(), f.format.as_str()), ("B", "STEP AP242"));
+    // A managed document, its equivalence and its version complex; the reference is to the
+    // part's own version, a complex instance too, or the other way round.
+    for reference in ["(#50,'',(#21))", "(#21,'',(#50))", "(#20,'',(#50))"] {
+        let i = read_data(&format!(
+            "{}{}#20=PRODUCT('p','p','',());\n\
+             #21=(AAA_VERSION()PRODUCT_DEFINITION_FORMATION('','',#20));\n\
+             #22=PRODUCT_DEFINITION('design','',#21,#8);\n\
+             #31=PRODUCT_DEFINITION_FORMATION('','',#30);\n#30=PRODUCT('d','d','',());\n\
+             #50=DOCUMENT('','','',#41);\n#60=APPLIED_DOCUMENT_REFERENCE{reference};\n\
+             #61=(DOCUMENT_PRODUCT_ASSOCIATION('equivalence','',#50,#31)\
+             DOCUMENT_PRODUCT_EQUIVALENCE());\n\
+             #62=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('d','',#31,#8,(#40));\n",
+            part(10),
+            file(40, "b.stp", ""),
+        ));
+        assert_eq!(files(&i, 22).len(), 1, "{reference}");
+        assert!(files(&i, 62).is_empty(), "{reference}");
+    }
 }
 
 /// A document two parts share defines the shape of the one whose shape it is tied to; tied to
