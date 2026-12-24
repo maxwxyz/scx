@@ -406,8 +406,9 @@ impl Reader<'_> {
         room.list(lost)
     }
 
-    /// The datums of a part with the letters of one before them.
-    pub(super) fn duplicate_letters(&self) -> Vec<Partial> {
+    /// The datums of a part with the letters of one before them, as long as `room` for them is
+    /// left in the read.
+    pub(super) fn duplicate_letters(&self, room: &mut Room) -> Vec<Partial> {
         let mut first: BTreeMap<(Option<u64>, &str), u64> = BTreeMap::new();
         let mut out = Vec::new();
         for (id, _) in self.ex.instances() {
@@ -416,13 +417,11 @@ impl Reader<'_> {
             };
             let first = *first.entry((self.shape(id), letters)).or_insert(id);
             if first != id {
-                out.push(Partial {
-                    entity: id,
-                    lost: Loss::DuplicateDatumLetters {
-                        letters: clip(letters),
-                        first,
-                    },
-                });
+                let lost = room.list(vec![Loss::DuplicateDatumLetters {
+                    letters: clip(letters),
+                    first,
+                }]);
+                out.extend(lost.into_iter().map(|lost| Partial { entity: id, lost }));
             }
         }
         out

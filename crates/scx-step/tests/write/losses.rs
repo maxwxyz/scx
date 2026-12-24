@@ -806,3 +806,27 @@ TOLERANCE_ZONE_DEFINITION(#45,()));",
         assert_eq!(got.partial, want, "{more}");
     }
 }
+
+/// A second datum of the same letters counts among the losses a file may have: past them it is
+/// one [`Loss::More`] for each datum, as for any other record.
+#[test]
+fn datums_of_the_same_letters_are_within_the_bound_of_the_file() {
+    let words: Vec<String> = (0..50)
+        .map(|k| format!("SIMPLE_DATUM_REFERENCE_MODIFIER(.W{k}.)"))
+        .collect();
+    let mut more: Vec<String> = (100..400)
+        .map(|k| format!("#{k}=PERPENDICULARITY_TOLERANCE('','',#40,#20,(#42));"))
+        .collect();
+    more.extend((400..500).map(|k| format!("#{k}=DATUM('',$,#1,.F.,'A');")));
+    let got = changed(
+        "SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)",
+        &words.join(","),
+        &more.join("\n"),
+    );
+    let entities = TEXT.lines().filter(|l| l.starts_with('#')).count() + more.len();
+    let named = got.partial.iter().filter(|p| p.lost != Loss::More).count();
+    assert!(named <= entities + 1024, "{named} of {entities}");
+    let datums: Vec<_> = got.partial.iter().filter(|p| p.entity >= 400).collect();
+    assert_eq!(datums.len(), 100);
+    assert_eq!(datums[99].lost, Loss::More);
+}

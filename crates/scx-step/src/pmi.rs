@@ -994,7 +994,7 @@ pub fn read(ex: &Exchange) -> Read {
         lost: Vec::new(),
     }));
     skipped.extend(losses::notes_and_callouts(ex));
-    done.partial.extend(r.duplicate_letters());
+    done.partial.extend(r.duplicate_letters(&mut done.room));
     if !parts.is_empty() {
         let standards = r.standards();
         for (&shape, pmi) in &mut parts {
