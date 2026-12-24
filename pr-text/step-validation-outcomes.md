@@ -38,7 +38,8 @@ The walk of the properties is now bounded (four steps for each entity of the fil
 
 On `c3e4d50d`:
 
-- `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
-- Whole tests of `scx-step`, one test program at a time, with the 33 NIST PMI files in `SCX_CORPUS_CACHE`: running. Finished so far, 0 failed: `sc_b17_step` 13, `sc_b18_step` 60, `sc_b19_step` 61, `sc_b20_step` 76, `sc_delta_open_hole` 1, `repin_c20_round_trip` 1.
-- On the commit before it (`37ae4cda`, the same but for the count of steps on list entries that are no references): `validation` 9, `validation_outcomes` 13, `write` 60, `sc_b18_step` 60 passed, 0 failed. `no_nist_value_that_matched_differs` is one of the 13: the 37 values of the 33 NIST files that `main` finds right all match.
-- `cargo xtask lint`: running.
+- Whole tests of `scx-step`, all 43 test programs, with the 33 NIST PMI files in `SCX_CORPUS_CACHE`: 849 passed, 0 failed, 11 ignored (those the crate marks so).
+- `no_nist_value_that_matched_differs` is among them: the 37 values of the 33 NIST files that `main` finds right all match.
+- `cargo xtask lint`: passed (format, Clippy with `-D warnings`, layers and the other checks). `cargo metadata --locked`: passed.
+
+Not run: the tests of other crates, and `cargo clippy --workspace` apart from what `cargo xtask lint` runs.
