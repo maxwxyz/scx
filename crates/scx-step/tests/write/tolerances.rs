@@ -169,6 +169,109 @@ fn datum_systems_that_differ_in_a_modifier_are_two() {
     assert_eq!(names, ["A", "A(M)(FREE_STATE)"]);
 }
 
+/// Parts of one file whose datums have the same letters, each on another face, with other
+/// modifiers and with the same ones: every frame is on its own part's datum system, compartment
+/// and datum, in the file's graph and as read back.
+#[test]
+fn parts_with_the_same_datum_letters_keep_their_own_datum_systems() {
+    let (b, top) = plain();
+    let free = vec![DatumModifier::MaximumMaterial, DatumModifier::FreeState];
+    let cases = [
+        (
+            "P1",
+            plane(&b, 2, 0.0),
+            vec![DatumModifier::MaximumMaterial],
+        ),
+        ("P2", plane(&b, 0, 0.0), free),
+        (
+            "P3",
+            plane(&b, 1, 0.0),
+            vec![DatumModifier::MaximumMaterial],
+        ),
+    ];
+    let mut parts = vec![Part {
+        name: "Root",
+        part_number: "",
+        revision: "",
+        bodies: vec![],
+        children: (1..=cases.len())
+            .map(|part| Child {
+                part,
+                placement: at([50.0 * part as f64, 0.0, 0.0]),
+                name: "",
+            })
+            .collect(),
+        pmi: Pmi::default(),
+    }];
+    for (name, datum, modifiers) in &cases {
+        let reference = DatumRef {
+            modifiers: modifiers.clone(),
+            ..DatumRef::new("A")
+        };
+        parts.push(Part {
+            name,
+            part_number: "",
+            revision: "",
+            bodies: vec![Body::new("Block", &b)],
+            children: vec![],
+            pmi: Pmi {
+                datums: vec![Datum {
+                    letters: "A".into(),
+                    entity: None,
+                    items: vec![on(0, Item::Face(*datum))],
+                }],
+                tolerances: vec![Tolerance {
+                    name: (*name).into(),
+                    datums: vec![reference.into()],
+                    ..Tolerance::new(ToleranceKind::Perpendicularity, 0.1, vec![top.clone()])
+                }],
+                ..Pmi::default()
+            },
+        });
+    }
+    let opts = WriteOptions::default().without_validation();
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let (ex, _) = read_back(&w.clone().into_parts().0.text);
+    let names: Vec<_> = named(&ex, "DATUM_SYSTEM")
+        .iter()
+        .map(|s| s.1.params()[0].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["A(M)", "A(M)(FREE_STATE)", "A(M)"]);
+
+    let got = read_pmi(&ex);
+    assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+    assert_eq!(got.parts.len(), cases.len());
+    let mut systems = BTreeSet::new();
+    for (k, (name, face, modifiers)) in cases.iter().enumerate() {
+        let part = got.parts.iter().find(|p| p.pmi.tolerances[0].name == *name);
+        let part = part.unwrap();
+        let ([datum], [t]) = (part.pmi.datums.as_slice(), part.pmi.tolerances.as_slice()) else {
+            panic!("{name}: {:?}", part.pmi)
+        };
+        let id = w.faces[k + 1][0].iter().find(|x| x.0 == *face).unwrap().1;
+        assert_eq!(datum.items, [FileItem::Face(id)], "{name}");
+        let [reference] = t.datums[0].0.as_slice() else {
+            panic!("{name}: {:?}", t.datums)
+        };
+        assert_eq!(&reference.modifiers, modifiers, "{name}");
+        assert_eq!(reference.entity, datum.entity, "{name}");
+        // From the tolerance to its datum, every shape aspect is of this part's shape.
+        let tolerance = named(&ex, "PERPENDICULARITY_TOLERANCE")
+            .into_iter()
+            .find(|t| t.1.params()[0].as_str() == Some(*name))
+            .unwrap()
+            .1;
+        let system = rid(&tolerance.params()[4].as_list().unwrap()[0]);
+        assert!(systems.insert(system), "{name} shares a datum system");
+        let compartment = rid(&get(&ex, system).params()[4].as_list().unwrap()[0]);
+        let of = rid(&get(&ex, compartment).params()[4]);
+        assert_eq!(Some(of), datum.entity, "{name}");
+        for aspect in [rid(&tolerance.params()[3]), system, compartment, of] {
+            assert_eq!(rid(&get(&ex, aspect).params()[2]), part.shape, "{name}");
+        }
+    }
+}
+
 /// Each zone form of RP 4.1 Table 13, and one of another name.
 #[test]
 fn every_zone_form_writes_and_reads_back() {
