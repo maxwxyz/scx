@@ -334,7 +334,7 @@ pub(crate) fn tree(
             .collect();
         reps.sort_unstable();
         reps.dedup();
-        let from = placed.len();
+        // One shape written in several representations lists its body in each: one placement.
         reach.seen.clear();
         reach.had = reach.had_among(ps, (false, node.definition), &reps);
         for rep in reps {
@@ -348,14 +348,6 @@ pub(crate) fn tree(
                 &mut reach,
             );
         }
-        // One shape written in several representations lists its body in each: one placement.
-        let mut seen = BTreeSet::new();
-        let mut at = 0;
-        placed.retain(|p| {
-            let keep = at < from || seen.insert((p.body, p.mapped_by.clone()));
-            at += 1;
-            keep
-        });
         instances.push(Instance {
             part: node.definition,
             by: used.map(|o| Use {
@@ -397,7 +389,7 @@ struct Reach<'a> {
     warnings: Vec<ImportWarning>,
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
-    /// The mesh and mapped items of each placed in the instance being walked.
+    /// The body or mesh and the mapped items of each placed in the instance being walked.
     seen: BTreeSet<(u64, Vec<u64>)>,
     holders: &'a mut Holders,
     /// The faces listed by the representations being walked that a solid or shell of theirs
@@ -856,6 +848,10 @@ impl Walk<'_> {
         for item in &r.items {
             match &item.kind {
                 ItemKind::Body(kind) => {
+                    let key = (item.entity, via.clone());
+                    if reach.seen.contains(&key) {
+                        continue;
+                    }
                     if out.len() >= MAX_PLACED {
                         reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
                         reach.no_bodies = true;
@@ -866,6 +862,7 @@ impl Walk<'_> {
                         }
                         continue;
                     }
+                    reach.seen.insert(key);
                     out.push(PlacedBody {
                         body: item.entity,
                         kind: *kind,

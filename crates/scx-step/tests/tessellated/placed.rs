@@ -482,3 +482,28 @@ fn the_limit_of_bodies_leaves_the_meshes_placed() {
     assert_eq!(said, [&ImportWarning::BodiesLeftOut { limit: 10_000 }]);
     assert_eq!(placements(&data), [(10, 90), (20, 95)]);
 }
+
+#[test]
+fn a_body_listed_twice_takes_one_of_the_places_there_are() {
+    // 5,001 bodies, each in both of the two representations of the shape.
+    let solids: String = (1_000..6_001)
+        .map(|id| format!("#{id}=MANIFOLD_SOLID_BREP('',#51);"))
+        .collect();
+    let lists = |id| {
+        format!(
+            "#{id}=ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#2);",
+            ids(1_000, 6_001)
+        )
+    };
+    let data = block("SHAPE_REPRESENTATION('',(#92),#2)")
+        + "#92=AXIS2_PLACEMENT_3D('',#93,$,$);#93=CARTESIAN_POINT('',(0.,0.,0.));\
+           #51=CLOSED_SHELL('',());#97=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#95);\
+           #98=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#96);"
+        + &lists(95)
+        + &lists(96)
+        + &solids;
+    let got = read(&data).read;
+    assert_eq!(got.products.placed.len(), 5_001);
+    let left = |w: &ImportWarning| matches!(w, ImportWarning::BodiesLeftOut { .. });
+    assert!(!got.report.warnings.iter().any(left));
+}
