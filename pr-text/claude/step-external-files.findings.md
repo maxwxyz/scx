@@ -26,4 +26,4 @@ Also added, because the issue asks for them and the first version lacked them: i
 
 Found while looking for the same kinds of fault, all in `6d52c438`: a complex `DESCRIPTIVE_REPRESENTATION_ITEM` (the data format) and a complex product version were not read, and a reference written the other way round was read only from a definition, not from a version or a product. `a189382d` only satisfies Clippy.
 
-**final:** `a189382d` (whole `scx-step` tests still running at this commit)
+**final:** `a189382d` (whole `scx-step` tests: all 43 test programs passed, 854 passed, 0 failed, 11 ignored)

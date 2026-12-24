@@ -42,6 +42,6 @@ At `a189382d`:
 
 - `cargo fmt --all --check`, `cargo xtask lint-static` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 - `external_files` (new): 18 passed.
-- The whole `scx-step` tests: **still running at this commit.**
+- The whole `scx-step` tests: all 43 test programs passed, 854 passed, 0 failed, 11 ignored.
 
 Not run: `scx-difftest` tests, and the other crates' tests.
