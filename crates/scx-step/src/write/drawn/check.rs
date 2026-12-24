@@ -119,7 +119,7 @@ impl fmt::Display for DrawnCause {
             Self::Tessellated => "a drawing with triangles has an arc or is filled as well",
             Self::Triangle => "a triangle's corner is no point of the drawing",
             Self::Colour => "a colour component is not a number from 0 to 1",
-            Self::Font { name } => return write!(f, "the file has no line font {name:?}"),
+            Self::Font { name } => return write!(f, "the file has no line font '{name}'"),
             Self::NeedsRecord => "a placeholder for a PMI record is about none",
             Self::Leader => "a leader line has fewer than two points, or no line to be beside",
             Self::Items(_) => "the items it is about do not write",
