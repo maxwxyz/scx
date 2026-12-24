@@ -66,10 +66,10 @@ Each was first reproduced with a test that fails on `e56fd7ee`, except the two o
 
 ## Checks run
 
-The whole tests on the new head `a9fd2bed` are still running; the results below are those of the head before the review, `e56fd7ee`, based on `main` at `3e3dc89396`. On `a9fd2bed` so far: `cargo test -p scx-step --test attributes`, 30 passed on `ca6a031d`, the commit before the documentation. The two commits after `ae2fe28a` change the form of `tests/attributes.rs` for Clippy (`0b17a93f`) and the wording of a message, three comments and the note (`e56fd7ee`).
+All on the head, `4c40cb37`, based on `main` at `3e3dc89396`, with `SCX_CORPUS_CACHE` set:
 
-- Whole tests of `scx-p21` and `scx-step` on `ae2fe28a`, with `SCX_CORPUS_CACHE` set: `scx-p21` 122 passed; `scx-step` 855 passed in 43 test programs (the library and all 42 of `tests/`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them), 11 ignored, all marked so on `main`. 0 failed.
-- `cargo test -p scx-step --test attributes` on `e56fd7ee`: 19 passed, the 17 NIST files among them.
-- `cargo fmt --all --check` and `cargo clippy -p scx-step --all-targets -- -D warnings` on `e56fd7ee`: clean.
-- `cargo xtask lint` on `0b17a93f` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
-- `cargo clippy --workspace --all-targets -- -D warnings` on `0b17a93f`: clean.
+- Whole tests of `scx-step`: 866 passed in 43 test programs (the library and all 42 of `tests/`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them); 11 ignored, all marked so on `main`; 0 failed.
+- Whole tests of `scx-p21`: 122 passed, 0 failed.
+- `cargo fmt --all --check`: clean.
+- `cargo xtask lint` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
