@@ -749,3 +749,57 @@ fn a_representation_joined_to_a_parts_shape_is_that_shape() {
                   #95=AXIS2_PLACEMENT_3D('',#96,$,$);\n#96=CARTESIAN_POINT('',(0.,0.,0.));\n";
     assert_eq!(tied(91, &format!("{joined}{placed}")), [true, true]);
 }
+
+/// A managed document may get its files by references too, to its definition, its version or its
+/// product: they are the part's all the same, in the order of the records.
+#[test]
+fn a_managed_document_given_its_files_by_reference() {
+    let names =
+        |i: &Imported, d| -> Vec<_> { files(i, d).iter().map(|f| f.name.clone()).collect() };
+    for to in [32, 31, 30] {
+        for is in [32, 31, 30] {
+            let i = read_data(&format!(
+                "{}{}{}{}#50=DOCUMENT('','','',#41);\n\
+                 #60=APPLIED_DOCUMENT_REFERENCE(#50,'equivalence',(#12));\n\
+                 #61=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#50,#{is});\n\
+                 #62=APPLIED_DOCUMENT_REFERENCE(#40,'',(#{to}));\n\
+                 #63=APPLIED_DOCUMENT_REFERENCE(#45,'',(#32));\n",
+                part(10),
+                part(30),
+                file(40, "first.stp", ""),
+                file(45, "second.stp", ""),
+            ));
+            // With the version the document, a file of its product is one of its definition's.
+            assert_eq!(names(&i, 12), ["first.stp", "second.stp"], "{to} {is}");
+            assert!(names(&i, 32).is_empty(), "{to} {is}");
+        }
+    }
+}
+
+/// Very many references to a document's product, each of very many definitions, are gone through
+/// within the limit.
+#[test]
+fn references_to_a_documents_many_definitions_are_bounded() {
+    let n: u64 = 60_000;
+    let definitions: String = (0..n)
+        .map(|k| format!("#{}=PRODUCT_DEFINITION('d','',#31,#8);\n", 100_000 + k))
+        .collect();
+    let references: String = (0..n)
+        .map(|k| {
+            format!(
+                "#{}=APPLIED_DOCUMENT_REFERENCE(#40,'',(#30));\n",
+                200_000 + k
+            )
+        })
+        .collect();
+    let i = read_data(&format!(
+        "{}{}{}#50=DOCUMENT('','','',#41);\n\
+         #60=APPLIED_DOCUMENT_REFERENCE(#50,'',(#12));\n\
+         #61=DOCUMENT_PRODUCT_EQUIVALENCE('','',#50,#30);\n{definitions}{references}",
+        part(10),
+        part(30),
+        file(40, "a.stp", ""),
+    ));
+    assert_eq!(files(&i, 12).len(), 1);
+    assert!(left_out(&i));
+}

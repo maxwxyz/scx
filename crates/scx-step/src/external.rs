@@ -252,8 +252,6 @@ enum Given<'a> {
 /// The records about documents, by the entity they are about.
 #[derive(Default)]
 struct Records<'a> {
-    /// Each definition's own list of documents (`PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`).
-    listed: Vec<(u64, &'a [Param])>,
     /// What gives documents to parts, of both forms, in the order of the records.
     given: Vec<Given<'a>>,
     /// Each document's name and folder, and whether their role says that this is what they are:
@@ -372,7 +370,6 @@ impl<'a> Records<'a> {
                 // A complex instance keeps the inherited attributes in a record of their own.
                 let at = if i.is_complex() { 0 } else { 4 };
                 if let Some(list) = p.get(at).and_then(Param::as_list) {
-                    self.listed.push((e, list));
                     self.given.push(Given::Listed(e, list));
                 }
             }
@@ -504,6 +501,7 @@ pub(crate) fn fill(
     let mut part_of: BTreeMap<u64, usize> = BTreeMap::new();
     // The definitions of each product version and each product: a document may be given to those.
     let mut below: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut above: BTreeMap<u64, [Option<u64>; 2]> = BTreeMap::new();
     for (at, part) in parts.iter().enumerate() {
         part_of.insert(part.definition, at);
         let version = ex.get(part.definition).and_then(|i| {
@@ -519,6 +517,7 @@ pub(crate) fn fill(
             let own = i.record("PRODUCT_DEFINITION_FORMATION");
             id(own.unwrap_or_else(|| i.params()), 2)
         });
+        above.insert(part.definition, [Some(version), product]);
         if let Some(product) = product {
             below.entry(product).or_default().push(part.definition);
         }
@@ -594,12 +593,43 @@ pub(crate) fn fill(
         .collect();
     // An equivalence may also name a definition itself.
     documents.extend(versions);
-    // Only what names an entity, once: a list may be gone through for each reference to it.
-    let files_of: BTreeMap<u64, Vec<u64>> = records
-        .listed
-        .iter()
-        .map(|(e, docs)| (*e, docs.iter().filter_map(Param::as_ref_id).collect()))
-        .collect();
+    // The documents given to each definition, version or product, by either form of record, with
+    // the record's place among them: where a managed document's files are found. Only what names
+    // an entity is kept, once, since a list may be gone through for each reference to it.
+    let mut given_to: BTreeMap<u64, Vec<(usize, u64)>> = BTreeMap::new();
+    // The document and what it is given to, of a reference's two ends. The practices' own section
+    // 6.2 writes them the other way round.
+    let ends = |first: u64, item: u64| {
+        if part_of.contains_key(&first) || below.contains_key(&first) {
+            (item, first)
+        } else {
+            (first, item)
+        }
+    };
+    if !documents.is_empty() {
+        for (at, given) in records.given.iter().enumerate() {
+            match given {
+                Given::Listed(definition, docs) => {
+                    let docs = docs.iter().filter_map(Param::as_ref_id);
+                    given_to
+                        .entry(*definition)
+                        .or_default()
+                        .extend(docs.map(|d| (at, d)));
+                }
+                Given::Reference(first, items) => {
+                    for item in items.iter().filter_map(Param::as_ref_id) {
+                        let (d, to) = ends(*first, item);
+                        given_to.entry(to).or_default().push((at, d));
+                    }
+                }
+            }
+        }
+    }
+    let managed = Managed {
+        below: &below,
+        above,
+        given_to,
+    };
     let mut fill = Fill {
         ex,
         records: &records,
@@ -627,24 +657,25 @@ pub(crate) fn fill(
                     if fill.full {
                         break;
                     }
-                    fill.document(d, at, &below, &files_of, parts);
+                    fill.document(d, at, &managed, parts);
                 }
             }
             Given::Reference(first, items) => {
                 for item in items.iter().filter_map(Param::as_ref_id) {
-                    // The practices' own section 6.2 writes the two ends the other way round.
-                    let (d, to) = if part_of.contains_key(first) || below.contains_key(first) {
-                        (item, *first)
-                    } else {
-                        (*first, item)
-                    };
+                    let (d, to) = ends(*first, item);
                     let one = [to];
                     let to = below.get(&to).map_or(&one[..], Vec::as_slice);
-                    for at in to.iter().filter_map(|t| part_of.get(t)) {
+                    for t in to {
                         if fill.full {
                             break;
                         }
-                        fill.document(d, *at, &below, &files_of, parts);
+                        // A document's own files are the parts' it is given to. Passing over it
+                        // is a step too: very many references may name its product.
+                        if documents.contains(t) {
+                            fill.step();
+                        } else if let Some(at) = part_of.get(t) {
+                            fill.document(d, *at, &managed, parts);
+                        }
                     }
                 }
             }
@@ -653,6 +684,38 @@ pub(crate) fn fill(
     fill.full.then_some(ImportWarning::ExternalFilesLeftOut {
         limit: MAX_EXTERNAL_FILES,
     })
+}
+
+/// Where a managed document's files are found.
+struct Managed<'a> {
+    /// The definitions of each product version and each product.
+    below: &'a BTreeMap<u64, Vec<u64>>,
+    /// The version and the product of each definition.
+    above: BTreeMap<u64, [Option<u64>; 2]>,
+    /// The documents given to each of the three, each with its record's place among those that
+    /// give documents.
+    given_to: BTreeMap<u64, Vec<(usize, u64)>>,
+}
+
+impl Managed<'_> {
+    /// The documents given to `definition`, to its version and to its product, in the order of
+    /// the records.
+    fn files(&self, definition: u64) -> impl Iterator<Item = u64> + '_ {
+        let [version, product] = self.above.get(&definition).copied().unwrap_or_default();
+        let mut lists = [Some(definition), version, product].map(|to| {
+            to.and_then(|to| self.given_to.get(&to))
+                .map_or(&[][..], Vec::as_slice)
+        });
+        core::iter::from_fn(move || {
+            let next = lists
+                .iter_mut()
+                .filter(|l| !l.is_empty())
+                .min_by_key(|l| l.first().map(|f| f.0))?;
+            let (first, rest) = next.split_first()?;
+            *next = rest;
+            Some(first.1)
+        })
+    }
 }
 
 struct Fill<'a> {
@@ -673,25 +736,18 @@ struct Fill<'a> {
 impl Fill<'_> {
     /// Gives the part at `at` the document `d`: the file it is, or the files of the managed
     /// document it is.
-    fn document(
-        &mut self,
-        d: u64,
-        at: usize,
-        below: &BTreeMap<u64, Vec<u64>>,
-        files_of: &BTreeMap<u64, Vec<u64>>,
-        parts: &mut [Part],
-    ) {
+    fn document(&mut self, d: u64, at: usize, managed: &Managed<'_>, parts: &mut [Part]) {
         self.file(d, at, parts);
         for version in self.records.versions.get(&d).into_iter().flatten() {
             if !self.step() {
                 return;
             }
             let one = [*version];
-            for definition in below.get(version).map_or(&one[..], Vec::as_slice) {
+            for definition in managed.below.get(version).map_or(&one[..], Vec::as_slice) {
                 if !self.step() {
                     return;
                 }
-                for &f in files_of.get(definition).into_iter().flatten() {
+                for f in managed.files(*definition) {
                     if self.full {
                         return;
                     }
