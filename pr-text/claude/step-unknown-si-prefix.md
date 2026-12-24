@@ -1,6 +1,6 @@
 scx-p21: a unit with an SI prefix STEP does not define has no stated size
 
-Status: not final, the tests on head `9277a0b735a17c394dfcfb341e8596607c8afefa` are running.
+Status: final, head `9277a0b735a17c394dfcfb341e8596607c8afefa`.
 
 Part of https://github.com/tangency-labs/scx/issues/292. Fixes finding 5050522541 on https://github.com/tangency-labs/scx/pull/447, finding 5050278947 on https://github.com/tangency-labs/scx/pull/437 and the scx half of `step-si-prefix-unknown-enum-is-one` in `docs/12-solidcore-bugs.md` (PF5701).
 
@@ -28,7 +28,7 @@ Branch `claude/step-unknown-si-prefix`, head `9277a0b735a17c394dfcfb341e8596607c
 
 ## Merging
 
-- Merges without conflict with `main` at `b5333a66`, #447 at `fecc33e5` and `claude/step-short-names` at `9e834674`.
+- Merges without conflict with `main` at `b5333a66`, #447 at `d9ad128d` and `claude/step-short-names` at `9e834674`.
 - #447 also makes `length_mm` return `None` for an undefined prefix, and #460 is to do the same in its strict readers (`length_mm`, `angle_rad`, `grams`, `seconds`). Where they meet, this branch's version applies: `si_prefix()` returns an `Option`, so every reader has the rule. The extra `unknown_prefix(ex, id)` test that #447 puts on the strict branch of `factor` then changes nothing and can go.
 - One conflict with #460 at `4c40cb37`, which turned `grams_at` into `in_si`. The line becomes `.then(|| si_prefix(si.first())).flatten()`, which covers `seconds` too. The old line does not compile, so it cannot be missed.
 
@@ -45,6 +45,15 @@ The faults first. With `units.rs` of `bf737660`: `an_undefined_si_prefix_states_
 | Undefined gram, and a pound of it | density read | density not read |
 | The context's own length unit | 1000 mm and a warning | unchanged |
 
-Finding 5050522541, in a local merge with #447 (`8315835c`), not pushed: a volume and a centre in an undefined metre and in a conversion of it. With the `units.rs` of #437 all four answer `Matches`; with this branch all four answer `NotChecked` for the unit. The 20 tests of `validation_outcomes.rs` run there pass, that probe among them. With #447's newer head `fecc33e5` merged locally into this head, the 31 unit tests of `scx-p21` and `validation_outcomes`, `validation`, `unknown_prefix`, `unreadable_units` and `synthetic` of `scx-step` pass (57 passed, 1 ignored).
+Finding 5050522541, in a local merge with #447 (`8315835c`), not pushed: a volume and a centre in an undefined metre and in a conversion of it. With the `units.rs` of #437 all four answer `Matches`; with this branch all four answer `NotChecked` for the unit. The 20 tests of `validation_outcomes.rs` run there pass, that probe among them. With #447's newer head `d9ad128d` merged locally into this head, the 31 unit tests of `scx-p21` pass, and of `scx-step` the unit tests, `validation_outcomes`, `validation`, `unknown_prefix`, `unreadable_units`, `synthetic`, `sc_b20_step` and `sc_step_part_number` (288 passed, 0 failed, 2 ignored).
 
-Running on the head when this text was written: all tests of `scx-p21` and `scx-step`, `t_p21`, `cargo xtask lint`, Clippy over the workspace.
+At the head `9277a0b7`:
+
+- All test programs of `scx-p21` and `scx-step`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included: 964 passed, 0 failed, 11 ignored (all marked so in the repository). No expected value was changed.
+- `cargo test -p scx-difftest --test diff t_p21`: 9 passed.
+- `cargo xtask lint`: passed (without a pin checkout, so the header records were not compared).
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+
+The resolution of the conflict with #460 was tried in a local merge with `6eaf5dc7`, whose `units.rs` is the head's: the 16 unit tests of `units.rs` pass there.
+
+Not run: the tests of the other crates, and the rest of `scx-difftest`.
