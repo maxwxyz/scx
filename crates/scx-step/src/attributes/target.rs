@@ -91,9 +91,6 @@ struct Aspects {
     shapes: BTreeMap<u64, Vec<u64>>,
     /// Aspect to the aspects it relates to.
     related: BTreeMap<u64, Vec<u64>>,
-    /// The aspects whose items [`crate::material::read`] finds: a representation of a property of
-    /// the aspect lists them.
-    represented: BTreeSet<u64>,
 }
 
 /// What the description of a shape aspect says it is, besides a place on the part.
@@ -167,15 +164,6 @@ impl<'a> Targets<'a> {
             });
         }
         Err(Reason::NotOnAPart { entity: at })
-    }
-
-    /// Whether [`crate::material::read`] reads a material of shape aspect `#id`.
-    pub(super) fn is_represented(&mut self, id: u64) -> bool {
-        let ex = self.ex;
-        self.aspects
-            .get_or_insert_with(|| Aspects::new(ex))
-            .represented
-            .contains(&id)
     }
 
     /// Whether `#id` is the shape aspect of a note.
@@ -307,61 +295,67 @@ impl Aspects {
     fn new(ex: &Exchange) -> Self {
         let mut out = Self::default();
         for (_, e) in ex.in_id_order().iter() {
-            let p = e.params();
-            match e.name() {
-                "GEOMETRIC_ITEM_SPECIFIC_USAGE" | "ITEM_IDENTIFIED_REPRESENTATION_USAGE" => {
-                    let Some(aspect) = reference(p, 2) else {
-                        continue;
-                    };
-                    let named = out.usages.entry(aspect).or_default();
-                    // One item, or a set of them (typed: ISO 10303-21 §12.1.8, or bare).
-                    let item = match p.get(4) {
-                        Some(Param::Typed { value, .. }) => Some(&**value),
-                        item => item,
-                    };
-                    match item {
-                        Some(Param::List(items)) => {
-                            named.extend(items.iter().filter_map(Param::as_ref_id));
-                        }
-                        Some(item) => named.extend(item.as_ref_id()),
-                        None => {}
+            let usage = filled(
+                e,
+                [
+                    "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+                    "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+                ],
+            );
+            if let Some(p) = usage {
+                let Some(aspect) = reference(p, 2) else {
+                    continue;
+                };
+                let named = out.usages.entry(aspect).or_default();
+                // One item, or a set of them (typed: ISO 10303-21 §12.1.8, or bare).
+                let item = match p.get(4) {
+                    Some(Param::Typed { value, .. }) => Some(&**value),
+                    item => item,
+                };
+                match item {
+                    Some(Param::List(items)) => {
+                        named.extend(items.iter().filter_map(Param::as_ref_id));
                     }
+                    Some(item) => named.extend(item.as_ref_id()),
+                    None => {}
                 }
-                "SHAPE_DEFINITION_REPRESENTATION" => {
-                    // Of a property of the aspect or, in older files, of the aspect itself.
-                    let (Some(of), Some(rep)) = (reference(p, 0), reference(p, 1)) else {
-                        continue;
-                    };
-                    let aspect = ex
-                        .get(of)
-                        .and_then(property)
-                        .map_or(Some(of), |p| reference(p, 2));
-                    let Some(aspect) = aspect else { continue };
+            } else if e.has("SHAPE_DEFINITION_REPRESENTATION") {
+                // Of a property of the aspect or, in older files, of the aspect itself.
+                let link = filled(
+                    e,
+                    [
+                        "SHAPE_DEFINITION_REPRESENTATION",
+                        "PROPERTY_DEFINITION_REPRESENTATION",
+                    ],
+                )
+                .unwrap_or(&[]);
+                let (Some(of), Some(rep)) = (reference(link, 0), reference(link, 1)) else {
+                    continue;
+                };
+                let aspect = ex
+                    .get(of)
+                    .and_then(property)
+                    .map_or(Some(of), |p| reference(p, 2));
+                if let Some(aspect) = aspect {
                     out.shapes.entry(aspect).or_default().push(rep);
-                    let of_property = ex.get(of).is_some_and(|e| e.has("PROPERTY_DEFINITION"));
-                    let first = ex
-                        .get(rep)
-                        .and_then(representation_params)
-                        .and_then(|p| p.get(1)?.as_list()?.first()?.as_ref_id());
-                    if of_property
-                        && first.is_some()
-                        && ex.get(aspect).is_some_and(|e| e.has("SHAPE_ASPECT"))
-                    {
-                        out.represented.insert(aspect);
-                    }
                 }
-                "SHAPE_ASPECT_RELATIONSHIP" => {
-                    if let (Some(whole), Some(part)) = (reference(p, 2), reference(p, 3))
-                        && !ex.get(part).is_some_and(|e| e.has("DATUM"))
-                    {
-                        out.related.entry(whole).or_default().push(part);
-                    }
-                }
-                _ => {}
+            } else if e.name() == "SHAPE_ASPECT_RELATIONSHIP"
+                && let (Some(whole), Some(part)) =
+                    (reference(e.params(), 2), reference(e.params(), 3))
+                && !ex.get(part).is_some_and(|e| e.has("DATUM"))
+            {
+                out.related.entry(whole).or_default().push(part);
             }
         }
         out
     }
+}
+
+/// The attributes of `e` in the first of `records` that has any: a complex instance keeps those a
+/// type inherits in the record of the supertype, and the type's own record may be empty.
+fn filled<'a>(e: &'a Instance, records: [&str; 2]) -> Option<&'a [Param]> {
+    let mut filled = records.into_iter().filter_map(|name| e.record(name));
+    filled.find(|p| !p.is_empty())
 }
 
 /// Whether `e` is a part: a product's definition.

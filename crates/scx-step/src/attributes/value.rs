@@ -290,8 +290,8 @@ impl<'a> Values<'a> {
 }
 
 /// The length and the angle unit of representation context `#id`: of its units of a kind the one
-/// geometry reads ([`units::context`]), also where its size is not stated, or else the first. `None`
-/// where two of them differ.
+/// whose size is stated, or, where none is, the only one. `None` where two of them differ in size,
+/// or there are several without one.
 fn context_units(ex: &Exchange, id: u64) -> [Option<u64>; 2] {
     let list = ex
         .get(id)
@@ -305,12 +305,12 @@ fn context_units(ex: &Exchange, id: u64) -> [Option<u64>; 2] {
                 .filter_map(Param::as_ref_id)
                 .filter(|&u| ex.get(u).is_some_and(|e| e.has(kind)))
         };
-        let mut read = of_kind().filter(|&u| units::unit_factor(ex, u).is_some());
-        let Some(first) = read.next() else {
-            return of_kind().next();
-        };
-        let same = |u| u == first || size(ex, u).is_some_and(|x| size(ex, first) == Some(x));
-        read.all(same).then_some(first)
+        let mut stated = of_kind().filter_map(|u| Some((u, size(ex, u)?)));
+        if let Some((first, its)) = stated.next() {
+            return stated.all(|(_, other)| other == its).then_some(first);
+        }
+        let first = of_kind().next()?;
+        of_kind().all(|u| u == first).then_some(first)
     };
     [
         unit("LENGTH_UNIT", units::length_mm),
@@ -489,7 +489,7 @@ fn unit_name(ex: &Exchange, id: u64, most: usize) -> Result<String, Reason> {
 ///
 /// # Errors
 /// [`Reason::TooLong`] past `most` bytes.
-fn stated_name(e: &Instance, most: usize) -> Result<String, Reason> {
+fn stated_name<'a>(e: &'a Instance, most: usize) -> Result<String, Reason> {
     let label = |n: &str| {
         let name = e.record(n)?.first()?.as_str()?.trim();
         (!name.is_empty()).then_some(name)
@@ -506,7 +506,9 @@ fn stated_name(e: &Instance, most: usize) -> Result<String, Reason> {
         .iter()
         .find(|r| r.name == "SI_UNIT" || r.name.starts_with("SI_") && r.name.ends_with("_UNIT"))
     {
-        for part in si.params.iter().filter_map(Param::as_enum).take(2) {
+        // A prefix given as a text is none STEP knows; the name says it all the same.
+        let part = |p: &'a Param| p.as_enum().or_else(|| p.as_str());
+        for part in si.params.iter().filter_map(part).take(2) {
             if out.len() + part.len() > most {
                 return Err(Reason::TooLong {
                     bytes: out.len() + part.len(),

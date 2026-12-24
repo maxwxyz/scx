@@ -210,7 +210,7 @@ pub fn read(ex: &Exchange, limits: &Limits) -> Read {
         links: &links,
         taken: BTreeMap::new(),
         looks: ex.len(),
-        materials: BTreeMap::new(),
+        materials: None,
         counts: BTreeMap::new(),
         trimmed: BTreeMap::new(),
         out: Read::default(),
@@ -329,8 +329,8 @@ struct Reader<'a> {
     /// The representations and items that may still be read. Attributes with a value each of
     /// their own need fewer than the file has entities.
     looks: usize,
-    /// Whether [`crate::material::read`] takes the item, for each asked about.
-    materials: BTreeMap<u64, bool>,
+    /// The properties [`crate::material::read`] gives, gathered at the first material asked about.
+    materials: Option<BTreeSet<u64>>,
     /// How many values each property's representations give, from each one on ([`Self::values`]).
     counts: BTreeMap<u64, Vec<usize>>,
     /// Each name longer than [`MAX_KNOWN_NAME`] that was asked for, by the entity that gives it
@@ -386,7 +386,7 @@ impl<'a> Reader<'a> {
             .into_iter()
             .flatten()
             .find_map(|(_, _, trimmed)| elsewhere(trimmed));
-        let material = on.as_ref().is_ok_and(|on| self.is_material(property, on));
+        let material = self.is_material(property);
         let unnamed_note = name.1.is_empty() && of.is_some_and(|of| self.targets.is_note(of));
         let heads = &self.links.heads;
         let values = self.values(&found, 0).max(1);
@@ -440,7 +440,7 @@ impl<'a> Reader<'a> {
         let Some(Ok(on @ On::Part(part))) = reference(p, 2).map(|of| self.targets.on(of)) else {
             return;
         };
-        if elsewhere(trimmed).is_some() || self.is_material(id, &on) {
+        if elsewhere(trimmed).is_some() || self.is_material(id) {
             return;
         }
         // The part number a writer gives a second time, to say it was given
@@ -455,51 +455,20 @@ impl<'a> Reader<'a> {
         self.take(&found, &on);
     }
 
-    /// Whether [`crate::material::read`] gives every value of property `#property`, which is on
-    /// `on`: a `material property` of a part, or of the items an aspect represents, whose values
-    /// are names and densities. Any other would be lost there.
-    fn is_material(&mut self, property: u64, on: &On) -> bool {
+    /// Whether [`crate::material::read`] gives every value of property `#property`. One of which it
+    /// gives less is an attribute: what is left of it would be lost there.
+    fn is_material(&mut self, property: u64) -> bool {
         let ex = self.ex;
         let named = ex
             .get(property)
             .and_then(|e| e.record("PROPERTY_DEFINITION"))
             .map(|p| self.trimmed(property, text(p, 0)))
             .is_some_and(|name| name.eq_ignore_ascii_case(material::NAME));
-        let read_there = named
-            && match on {
-                On::Part(_) => true,
-                On::Shape { aspect, .. } => self.targets.is_represented(*aspect),
-                On::Occurrence(_) | On::Pmi { .. } => false,
-            };
-        let links = self.links;
-        let reps = links.values.get(&property).filter(|_| read_there);
-        let mut any = false;
-        for &rep in reps.into_iter().flatten() {
-            let items = ex
-                .get(rep)
-                .and_then(representation_params)
-                .and_then(|p| p.get(1)?.as_list());
-            let (Some(left), Some(items)) = (self.looks.checked_sub(1), items) else {
-                return false;
-            };
-            self.looks = left;
-            for item in items {
-                // Out of looks, it is an attribute that is listed as such.
-                let (Some(left), Some(item)) = (self.looks.checked_sub(1), item.as_ref_id()) else {
-                    return false;
-                };
-                self.looks = left;
-                let given = self
-                    .materials
-                    .entry(item)
-                    .or_insert_with(|| material::is_given(ex, item));
-                if !*given {
-                    return false;
-                }
-                any = true;
-            }
-        }
-        any
+        named
+            && self
+                .materials
+                .get_or_insert_with(|| material::given(ex))
+                .contains(&property)
     }
 
     /// The representations of the values of `found`: its property's or, for an attribute whose
