@@ -2,7 +2,7 @@ scx-step: the number of triangles, area, centre and box of a part's meshes are c
 
 Part of #428 (point 6).
 
-Base: `claude/step-validation-items` (`95985d2a`, merged in), the third of the stack. It also needs the meshes of #419: `claude/step-tessellated-write` (`f0af4b14`, merged in). Head: `claude/step-validation-meshes`, `af50cf36`.
+Base: `claude/step-validation-items` (`1dd76877`, merged in), the third of the stack. It also needs the meshes of #419: `claude/step-tessellated-write` (`f0af4b14`, merged in). Head: `claude/step-validation-meshes`, `02e8a7fd`.
 
 ## What changes and why
 
@@ -29,7 +29,7 @@ The new code is in two modules of its own, `src/validation/meshes.rs` and `src/w
 
 ## Checks
 
-On `af50cf36`:
+On `02e8a7fd`:
 
 - `cargo xtask lint`, `cargo metadata --locked` and the whole tests of `scx-step` with the NIST files: still to run.
 

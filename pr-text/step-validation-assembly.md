@@ -2,7 +2,9 @@ scx-step: an assembly's children and notional centroid, and a placed part's cent
 
 Part of #428 (points 2 and 3).
 
-Base: `claude/step-validation-outcomes` (`554e5e8b`, merged in), whose pull request comes first. Head: `claude/step-validation-assembly`, `fb502feb`.
+Base: `claude/step-validation-outcomes` (`8315835c`, merged in), whose pull request comes first. Head: `claude/step-validation-assembly`.
+
+final: `1e9630205e424e5c54f587d9f33d0da8f639de5c`
 
 ## What changes and why
 
@@ -37,9 +39,9 @@ The writer gave the area of a part's sheets as `surface area measure`, which is 
 
 ## Checks
 
-On `5aa963e1` (`fb502feb` after it changes one link in a doc comment):
+On `1e963020`:
 
-- `cargo clippy -p scx-step --all-targets -- -D warnings`: clean before the last test case was added; not run since.
-- `validation_assembly`: 16 passed, 0 failed. Among them the issue's cases: four blocks give 4 children and (160, 10, 10); with the fourth turned (155, 10, 10); a count of 5 differs, stated 5 and found 4; a placement moved by 1 mm shows as 0.25 mm and 1 mm.
-- `validation` 9 and `validation_outcomes` 17 passed, 0 failed (without the NIST files).
-- `cargo xtask lint` and the whole tests of `scx-step`: still to run on this commit. `cargo xtask lint` passed on `82c7249f`, before the first branch's corrections were merged in.
+- `cargo xtask lint` and `cargo metadata --locked`: passed.
+- The whole tests of `scx-step` with the 33 NIST PMI files: 871 passed, 0 failed, 11 ignored, in 44 test programs. The crate has no doc tests that run.
+- `validation_assembly`, 16 of these, has the issue's cases: four blocks give 4 children and (160, 10, 10); with the fourth turned (155, 10, 10); a count of 5 differs, stated 5 and found 4; a placement moved by 1 mm shows as 0.25 mm and 1 mm.
+- No value of the NIST files that matches on `main` differs.

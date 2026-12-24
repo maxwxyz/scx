@@ -2,7 +2,7 @@ scx-step: the numbers of user attributes and of PMI records a STEP file states a
 
 Part of #428 (point 5, the last one). Once #425 is in for the numbers of notes, all eight points of the issue are done.
 
-Base: `claude/step-validation-meshes` (`af50cf36`, merged in), the fourth of the stack. It also needs #420: `claude/step-attributes-write` (`d4a8c631`, merged in; it contains #422's `claude/step-export-omitted`). Head: `claude/step-validation-attributes`, `df275a98`.
+Base: `claude/step-validation-meshes` (`02e8a7fd`, merged in), the fourth of the stack. It also needs #420: `claude/step-attributes-write` (`d4a8c631`, merged in; it contains #422's `claude/step-export-omitted`). Head: `claude/step-validation-attributes`, `c7d6c4a7`.
 
 ## What changes and why
 
@@ -32,12 +32,15 @@ A file can state how many user attributes a part has, by what they are on and by
 
 ## Checks
 
-On `df275a98`:
+On `c7d6c4a7`:
 
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: passed.
+- With the NIST files: `validation_attributes` 14, `attributes` 30, `validation_meshes` 15, `validation_items` 16, `write` 89, `tessellated` 52 passed, 0 failed.
 - `cargo xtask lint`, `cargo metadata --locked` and the whole tests of `scx-step` with the NIST files: still to run.
 
-On `43979a75`, before the last merge of `claude/step-validation-meshes`: `validation_attributes` 14 passed, 0 failed, with the NIST files. Nine of the 33 files state 42 numbers of attributes: 40 match, the one of geometric sets and the integers of CTC 05 (two whole numbers written as `NUMERIC_MEASURE`) are `NotChecked`. The PMI numbers differ in the files, and by the numbers, that `pmi::counts::check` gives.
+Nine of the 33 NIST files state 42 numbers of attributes: 40 match, the one of geometric sets and the integers of CTC 05 (two whole numbers written as `NUMERIC_MEASURE`) are `NotChecked`. The PMI numbers differ in the files, and by the numbers, that `pmi::counts::check` gives.
+
+On `df275a98`, before the last correction of the box in `claude/step-validation-items`: the whole tests of `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, which use `scx-step`, passed, and `scx-difftest` compiles.
 
 Together with #425 (`6a5827bb`), in a trial merge that was not pushed and left out that branch's writer: the four numbers of notes that STC 08 states match, and `validation_attributes` 14 passed.
 
