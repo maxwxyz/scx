@@ -1,30 +1,38 @@
 // Written for solidcorex. Apache-2.0.
-//! The geometric validation properties a STEP file states for its parts (the CAx-IF recommended
-//! practice for geometric validation properties; the pin's `solidcore_step::validation`, #24943,
-//! #24955): a part's volume, surface area and centre, which the writing system adds so that a
-//! reader can check what it built. [`read`] takes them from the parsed [`Exchange`] in
-//! millimetres; [`compare`] compares them with what the caller measured of the bodies it built
-//! and gives an [`Answer`] for each: it matches, it differs, it was not checked and why, or the
-//! file does not state it. A face left out, a hole not cut or a part placed wrong shows there,
-//! where the import would otherwise look whole. [`check`] gives the same differences alone, a
-//! [`Mismatch`] each.
+//! The validation properties a STEP file states (the CAx-IF recommended practice for geometric
+//! and assembly validation properties; the pin's `solidcore_step::validation`, #24943, #24955):
+//! a part's volume, surface area, centre and box, an assembly's number of children, and more,
+//! which the writing system adds so that a reader can check what it built. [`read`] takes a
+//! part's volume, areas and centres from the parsed [`Exchange`] in millimetres; [`compare`]
+//! compares all it knows with what the caller measured of the bodies it built and gives an
+//! [`Answer`] for each: it matches, it differs, it was not checked and why, or the file does not
+//! state it. A face left out, a hole not cut or a part placed wrong shows there, where the import
+//! would otherwise look whole. [`check`] gives the differences of what [`read`] reads alone, a
+//! [`Mismatch`] each, within one limit for all ([`RELATIVE`]).
 //!
-//! A property is a `PROPERTY_DEFINITION` named `geometric validation property` on a part's
-//! `PRODUCT_DEFINITION_SHAPE`, whose `PROPERTY_DEFINITION_REPRESENTATION` gives a representation
-//! of its values:
+//! A property is a `PROPERTY_DEFINITION` named `geometric validation property`, whose
+//! `PROPERTY_DEFINITION_REPRESENTATION` gives a representation of its values:
 //! - `MEASURE_REPRESENTATION_ITEM`s named `volume measure` (a `VOLUME_MEASURE`), and
 //!   `surface area measure`, `wetted area measure` (the outer shells' area) and
 //!   `independent surface area measure` (the surface models' area), each an `AREA_MEASURE`, in
-//!   the unit the item gives (a derived unit of length units);
+//!   the unit the item gives (a derived unit of length units), and `curve length measure` (a
+//!   `LENGTH_MEASURE`);
 //! - `CARTESIAN_POINT`s named `centre point` (the solids' centre) and `surface centre point` (the
-//!   surface models'), in the length unit of the representation's context.
+//!   surface models'), and two named `bounding box corner point`, in the length unit of the
+//!   representation's context.
 //!
-//! Anything else is not read: a property of a shape aspect (some of a part's solids) or of an
-//! occurrence, a figure of faces or curves, a figure in a unit that cannot be read. A centre
-//! whose context names no single length unit is one of those: nothing defaults to millimetres
-//! (the pin reads it in millimetres). [`compare`] says of each that it was not checked. Nothing
-//! here fails, and nothing here is on the import's path: a caller that wants the check measures
-//! the bodies [`needed`] names and calls [`compare`].
+//! It is of a part (its `PRODUCT_DEFINITION_SHAPE`), of a `SHAPE_ASPECT` that names some of the
+//! part's bodies, faces or edges, or of an occurrence, a part where an assembly places it. An
+//! `assembly validation property` has an assembly's `number of children` and its
+//! `notional solids centroid`.
+//!
+//! [`read`] takes a part's values and passes over the rest, and over a figure in a unit that
+//! cannot be read. A centre whose context names no single length unit is one of those: nothing
+//! defaults to millimetres (the pin reads it in millimetres). [`compare`] says of each value it
+//! cannot compare that it was not checked. Each kind of value has its own limit there
+//! ([`Limits`]), the practice's unless the caller gives another. Nothing here fails, and nothing here
+//! is on the import's path: a caller that wants the check measures the bodies [`needed`] names,
+//! and what [`Found`] takes besides them, and calls [`compare`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
