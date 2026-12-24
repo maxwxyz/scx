@@ -242,6 +242,23 @@ fn a_curve_of_a_2d_wireframe_is_a_free_curve() {
     assert_eq!(groups(&report(&part("#18", records))), [("curves", 1, 32)]);
 }
 
+/// Each kind of occurrence the product read takes is used: the part it places is there.
+#[test]
+fn an_occurrence_that_places_a_part_is_used() {
+    for kind in ["ASSEMBLY_COMPONENT_USAGE", "NEXT_ASSEMBLY_USAGE_OCCURRENCE"] {
+        let records = format!(
+            "#30=PRODUCT('child','child','',(#3));
+#31=PRODUCT_DEFINITION_FORMATION('','',#30);
+#32=PRODUCT_DEFINITION('design','',#31,#4);
+#33={kind}('1','child','',#7,#32,$);"
+        );
+        let got = read(&exchange(&part("#18", &records)), &ReadOptions::default()).unwrap();
+        assert_eq!(groups(&got.report), [], "{kind}");
+        let children = got.products.instances.iter().filter(|i| i.parent.is_some());
+        assert_eq!(children.count(), 1, "{kind}");
+    }
+}
+
 /// Kinds without a group are given by name, in the order of their first record, at most
 /// [`MAX_UNUSED`] of them, and past that the totals; the named groups come first.
 #[test]
