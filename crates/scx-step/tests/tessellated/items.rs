@@ -4,11 +4,13 @@
 use scx_brep::Document;
 use scx_mesh::{MeshError, MeshRefusal};
 use scx_num::vector3d::Vec3;
+use scx_step::ReadOptions;
 use scx_step::tessellated::{
     Counted, MAX_ITEMS, Malformed, MeshKind, Reader, TessellatedError, TessellatedMesh, tessellated,
 };
 
 use crate::fixture::*;
+use crate::placed::styled;
 
 const SQUARE: &str = "#30=COORDINATES_LIST('',4,((0.,0.,0.),(1.,0.,0.),(1.,1.,0.),(0.,1.,0.)));";
 
@@ -207,6 +209,24 @@ fn an_item_two_sets_place_is_there_twice() {
 }
 
 #[test]
+fn a_face_has_the_look_of_the_nearest_item_that_has_one() {
+    let data = loose(MM, "#10", &nested())
+        + &styled(700, 10, "steel", "0.2,0.4,0.6")
+        + &styled(720, 11, "green", "0.,1.,0.")
+        + &styled(740, 21, "red", "1.,0.,0.");
+    let got = only(&data);
+    let name = |s: &Option<std::sync::Arc<scx_step::presentation::Style>>| {
+        s.as_ref().and_then(|s| s.name.clone()).unwrap_or_default()
+    };
+    // The set's own is the item's, and stands for the faces that have none.
+    assert_eq!(name(&got.style), "steel");
+    let m = got.mesh.unwrap();
+    let faces: Vec<String> = m.faces.iter().map(|f| name(&f.style)).collect();
+    let g = "green";
+    assert_eq!(faces, [g, "red", g, g, g, g, ""]);
+}
+
+#[test]
 fn items_beside_the_set_that_has_them_are_not_meshes_of_their_own() {
     let data = loose(MM, "#11,#10,#50", &nested());
     assert_eq!(only(&data).entity, 10);
@@ -237,7 +257,11 @@ fn curves_and_points_have_no_mesh_to_weld() {
         "#10",
         &format!("#10=TESSELLATED_CURVE_SET('',#30,((1,2)));{SQUARE}"),
     );
-    let got = tessellated(&exchange(&data), None, &Document::default());
+    let got = tessellated(
+        &exchange(&data),
+        &ReadOptions::default(),
+        &Document::default(),
+    );
     assert_eq!(got.len(), 1);
     assert_eq!(
         got[0].mesh.as_ref().unwrap_err(),

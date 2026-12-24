@@ -164,7 +164,7 @@ fn a_mesh_reached_through_two_representations_of_one_shape_is_placed_once() {
 }
 
 /// The colour `name` for `item`, from the entity #`n` on.
-fn styled(n: u64, item: u64, name: &str, rgb: &str) -> String {
+pub fn styled(n: u64, item: u64, name: &str, rgb: &str) -> String {
     format!(
         "#{n}=STYLED_ITEM('',(#{}),#{item});#{}=PRESENTATION_STYLE_ASSIGNMENT((#{}));\
          #{}=SURFACE_STYLE_USAGE(.BOTH.,#{});#{}=SURFACE_SIDE_STYLE('',(#{}));\
