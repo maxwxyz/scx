@@ -188,6 +188,84 @@ fn an_error_before_the_end_is_refused_with_the_option_too() {
     }
 }
 
+/// An error no further text could mend is refused where it stands last in the file too: the
+/// end of the file is not what is wrong with it.
+#[test]
+fn an_error_no_ending_mends_is_refused_at_the_end_too() {
+    for (tail, cause) in [
+        ("#2=()", Syntax::ExpectedKeyword),
+        ("#2=A(T()", Syntax::TypedArity("T".to_owned())),
+        ("#2=A(1E--2", Syntax::BadNumber("1E--2".to_owned())),
+        ("#2=A(1..", Syntax::BadNumber("1..".to_owned())),
+        ("#2=A(+E", Syntax::BadNumber("+E".to_owned())),
+        ("#2=A(\"9", Syntax::Expected('"')),
+        ("#2=A(#/", Syntax::BadReference),
+        ("#2=A(#99999999999999999999", Syntax::BadReference),
+        ("#2=A!", Syntax::Expected('(')),
+        ("#2=A(T(1!", Syntax::TypedArity("T".to_owned())),
+        ("!", Syntax::ExpectedKeyword),
+        ("JUNK", Syntax::UnexpectedKeyword("JUNK".to_owned())),
+        ("ENDSEC;JUNK", Syntax::UnexpectedKeyword("JUNK".to_owned())),
+        (
+            "ENDSEC;HEADERS",
+            Syntax::UnexpectedKeyword("HEADERS".to_owned()),
+        ),
+    ] {
+        let text = format!("{HEAD}DATA;\n#1=A();\n{tail}");
+        let refused = P21Error::Refused(Refusal::Syntax { line: 9, cause });
+        assert_eq!(cut(&text).unwrap_err(), refused, "{tail}");
+        assert_eq!(parse(&text).unwrap_err(), refused, "{tail}");
+    }
+}
+
+/// Of every text of up to three of the grammar's characters after `#2=A(`, exactly those are
+/// taken as cut off that some ending makes a whole record; the others are refused. The endings
+/// tried close whatever such a text can leave open: a token, a comment, up to four lists.
+#[test]
+fn exactly_the_texts_some_ending_mends_are_taken() {
+    // What ends a comment the text began, or began to begin.
+    const COMMENTS: [&str; 3] = ["", "*/", "**/"];
+    const TOKENS: [&str; 13] = [
+        "", "0", "0)", ".0", "A", "A(0)", "A(0", "(0)", "(0", ".", "'", "\"", "0\"",
+    ];
+    // Long enough before the record that its few bytes are no record too many (`Limits`).
+    let start = format!("{HEAD}DATA;\n#1=PADDED_RECORD();\n#2=PADDED_RECORD(");
+    let endings: Vec<String> = COMMENTS
+        .iter()
+        .flat_map(|comment| TOKENS.map(|token| format!("{comment}{token}")))
+        .flat_map(|e| (0..=4).map(move |lists| format!("{e}{}", ")".repeat(lists))))
+        .collect();
+    let mends = |tail: &str| {
+        endings.iter().any(|ending| {
+            let text = format!("{start}{tail}{ending};ENDSEC;END-ISO-10303-21;");
+            parse(&text).is_ok_and(|p| p.exchange.len() == 2)
+        })
+    };
+    let (mut taken, mut refused) = (0, 0);
+    let mut tails = vec![String::new()];
+    for length in 0..=3 {
+        let mut longer = Vec::new();
+        for tail in &tails {
+            let got = cut(&format!("{start}{tail}"));
+            assert_eq!(got.is_ok(), mends(tail), "{tail:?}: {got:?}");
+            if got.is_ok() {
+                taken += 1;
+            } else {
+                refused += 1;
+            }
+            if length < 3 {
+                for c in "()',.\"#$/*!-1EA".chars() {
+                    longer.push(format!("{tail}{c}"));
+                }
+            }
+        }
+        tails = longer;
+    }
+    assert!(taken > 500 && refused > 500, "{taken} {refused}");
+    // An integer beyond the range may be the start of a real.
+    assert!(cut(&format!("{start}9223372036854775808")).is_ok());
+}
+
 /// With no whole instance before the end there is nothing to take.
 #[test]
 fn a_file_with_no_whole_record_is_refused() {
