@@ -291,7 +291,7 @@ fn a_mesh_is_read_in_the_first_representation_by_id_whatever_section_it_is_in() 
         + "ENDSEC;DATA;#80=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#2);";
     let got = only(&data);
     assert_eq!(got.representation, 80);
-    near(volume(&got.mesh.unwrap()), 6.0 * 25.4_f64.powi(3), 1e-6);
+    near(volume(&got.mesh.unwrap()), 98_322.384, 1e-6);
     let welded = tessellated(
         &exchange(&data),
         &ReadOptions::default(),

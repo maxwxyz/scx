@@ -143,15 +143,26 @@ fn faces_of(e: &Instance) -> &[Param] {
     listed.unwrap_or_default()
 }
 
-/// The file's representations of shapes in id order, each with its context and the tessellated
-/// items it lists.
-fn representations(ex: &Exchange) -> Vec<(u64, Option<u64>, Vec<(u64, &Instance)>)> {
+/// A representation of a shape.
+struct Representation<'a> {
+    id: u64,
+    context: Option<u64>,
+    /// The tessellated items it lists.
+    items: Vec<(u64, &'a Instance)>,
+}
+
+/// The file's representations of shapes, in id order.
+fn representations(ex: &Exchange) -> Vec<Representation<'_>> {
     let all = ex.in_id_order();
     let read = |(id, e)| {
         let (listed, context) = shape_representation(e)?;
         let ids = listed.iter().filter_map(Param::as_ref_id);
         let items = ids.filter_map(|item| Some((item, ex.get(item).filter(|e| is_item(e))?)));
-        Some((id, context, items.collect()))
+        Some(Representation {
+            id,
+            context,
+            items: items.collect(),
+        })
     };
     all.iter().filter_map(read).collect()
 }
@@ -160,9 +171,9 @@ fn representations(ex: &Exchange) -> Vec<(u64, Option<u64>, Vec<(u64, &Instance)
 /// representation (by id) that lists it, and its context.
 pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
     let mut all = BTreeMap::new();
-    for (id, context, items) in representations(ex) {
-        for (item, _) in items {
-            all.entry(item).or_insert((id, context));
+    for r in representations(ex) {
+        for (item, _) in r.items {
+            all.entry(item).or_insert((r.id, r.context));
         }
     }
     all
@@ -175,7 +186,7 @@ pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> Vec<ListedMesh> {
     let representations = representations(ex);
     let items: BTreeMap<u64, &Instance> = representations
         .iter()
-        .flat_map(|(_, _, items)| items.iter().copied())
+        .flat_map(|r| r.items.iter().copied())
         .collect();
     // The solids and shells that have a listed face, each looked into once.
     let mut holders: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
@@ -193,13 +204,14 @@ pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> Vec<ListedMesh> {
     // Many solids can have one face and many representations list it, so looking for the ones
     // beside it has a limit. Past it, a face beside any solid or shell counts as had by it.
     let mut left = MAX_TRIANGLES;
-    for (id, context, items) in representations {
-        let beside: BTreeSet<u64> = items
+    for r in representations {
+        let beside: BTreeSet<u64> = r
+            .items
             .iter()
             .filter(|(_, e)| !faces_of(e).is_empty())
             .map(|(item, _)| *item)
             .collect();
-        for (item, _) in items {
+        for (item, _) in r.items {
             let of = holders.get(&item).filter(|_| !beside.is_empty());
             let had = of.is_some_and(|of| {
                 if of.len() > left {
@@ -209,7 +221,7 @@ pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> Vec<ListedMesh> {
                 of.iter().any(|holder| beside.contains(holder))
             });
             if !had {
-                all.entry(item).or_insert((id, context));
+                all.entry(item).or_insert((r.id, r.context));
             }
         }
     }
