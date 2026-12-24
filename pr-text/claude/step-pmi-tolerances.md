@@ -36,7 +36,10 @@ A plain tolerance is still written as the same single instance.
 - Changed test expectations: the tests from #421 that listed these things as lost now expect them in the record, and the NIST read counts went up.
 
 **Checks**
-- At b8f8b407, which differs from the head in a research note only: `cargo fmt --all --check`, `cargo xtask lint-static` and `cargo xtask layers` pass. `cargo test -p scx-step --test write` with the NIST files passed all 84 tests on the same `scx-step` sources. They include a file for each modifier and zone name, the issue's eleven named NIST values, and all tolerances of the 17 files put on a block, written and read back equal.
-- Not finished yet: Clippy over the workspace and the whole tests of the changed crates. This text is updated when they are done.
+- All at b8f8b407, which differs from the head 75a62043 in a research note only.
+- `cargo fmt --all --check`, `cargo xtask lint-static`, `cargo xtask layers` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- `cargo test -p scx-pmi-model -p scx-step -p scx-epoch -j 4 --no-fail-fast` with the NIST PMI corpus files: 868 passed, 0 failed, 11 ignored (they were ignored before).
+- Among them: a written file for each modifier and zone name, the issue's eleven named NIST values, and all tolerances of the 17 files put on a face of a block, written and read back equal. The NIST tests pass without checking anything where `SCX_CORPUS_CACHE` is not set.
+- Not run: the tests of the other crates, and the crates that are workspaces of their own.
 
 Closes https://github.com/tangency-labs/scx/issues/423
