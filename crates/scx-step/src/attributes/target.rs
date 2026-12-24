@@ -67,7 +67,7 @@ pub enum Item {
     Edge(u64),
     /// A vertex: the `VERTEX_POINT`.
     Vertex(u64),
-    /// A body: a solid or a surface model.
+    /// A body: a solid, a surface model, or a shell of one.
     Body(u64),
     /// Anything else, such as a set of curves or a point.
     Other(u64),
@@ -374,6 +374,7 @@ fn kind(ex: &Exchange, id: u64) -> Item {
             "ADVANCED_FACE" | "FACE_SURFACE" => return Item::Face(at),
             "EDGE_CURVE" => return Item::Edge(at),
             "VERTEX_POINT" => return Item::Vertex(at),
+            "CLOSED_SHELL" | "OPEN_SHELL" => return Item::Body(at),
             n if body_kind(n).is_some() => return Item::Body(at),
             "ORIENTED_FACE" => reference(e.params(), 2),
             "ORIENTED_EDGE" => reference(e.params(), 3),

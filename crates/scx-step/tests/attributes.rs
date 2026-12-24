@@ -7,7 +7,6 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -419,7 +418,8 @@ fn an_attribute_is_on_what_its_property_is_of() {
          #62=COMPOSITE_GROUP_SHAPE_ASPECT('','',#13,.T.);\n\
          #63=SHAPE_ASPECT_RELATIONSHIP('','',#62,#50);\n#64=SHAPE_ASPECT_RELATIONSHIP('','',#62,#59);\n\
          #65=SHAPE_ASPECT_RELATIONSHIP('','',#62,#62);\n\
-         #66=SHAPE_ASPECT('','',#13,.T.);\n\
+         #66=SHAPE_ASPECT('','',#13,.T.);\n#67=SHAPE_ASPECT('','',#13,.T.);\n\
+         #68=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#67,#99,#21);\n\
          #70=DIMENSIONAL_SIZE(#50,'diameter');\n\
          #71=FLATNESS_TOLERANCE('','',#72,#70);\n\
          #73=DATUM_FEATURE('','',#13,.T.);\n\
@@ -450,6 +450,7 @@ fn an_attribute_is_on_what_its_property_is_of() {
             shape(62, &[first, Item::Edge(32), Item::Vertex(33), second]),
         ),
         (66, shape(66, &[])),
+        (67, shape(67, &[Item::Body(21)])),
         (70, pmi(70)),
         (71, pmi(71)),
         (73, pmi(73)),

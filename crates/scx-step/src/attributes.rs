@@ -16,10 +16,11 @@
 //! `decomposition` between the definitions or between the properties (section 5.2).
 //!
 //! Nothing here fails, and nothing is dropped unsaid: each association is an [`Attribute`], or it
-//! is in [`Read::left_out`] with its [`Reason`]. Some of those are read elsewhere, and a second
-//! copy here would only disagree with the first: a validation property ([`crate::validation`],
-//! [`crate::pmi`]), a material ([`crate::material`]), a PMI note. [`Reason::is_loss`] tells them
-//! from what the caller does not get.
+//! is in [`Read::left_out`] with its [`Reason`]. Some of those are no user attributes, though
+//! written like them, and have a place of their own: a validation property
+//! ([`crate::validation`], [`crate::pmi`]), a material ([`crate::material`]), the text of a PMI
+//! note (section 6.4.1). [`Reason::is_loss`] tells them from an attribute the caller does not
+//! get.
 //!
 //! A part gives at most [`Limits::attributes`], each of at most [`Limits::text_bytes`]; what is
 //! past them is listed too. Over the file, a value or an item that attributes share is read at
@@ -146,8 +147,8 @@ pub enum Reason {
 }
 
 impl Reason {
-    /// Whether the caller loses the value: `false` for what has a place other than the
-    /// attributes.
+    /// Whether the caller loses a user attribute: `false` for what is none, but a group, a PMI
+    /// note, a validation property or a material.
     #[must_use]
     pub const fn is_loss(self) -> bool {
         !matches!(
