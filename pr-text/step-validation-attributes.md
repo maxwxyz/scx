@@ -1,6 +1,6 @@
 scx-step: the numbers of user attributes and of PMI records a STEP file states are compared with those read
 
-Part of #428 (point 5).
+Part of #428 (point 5, the last one). Once #425 is in for the numbers of notes, all eight points of the issue are done.
 
 Base: `claude/step-validation-meshes` (`af50cf36`, merged in), the fourth of the stack. It also needs #420: `claude/step-attributes-write` (`d4a8c631`, merged in; it contains #422's `claude/step-export-omitted`). Head: `claude/step-validation-attributes`, `df275a98`.
 

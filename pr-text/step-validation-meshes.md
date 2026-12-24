@@ -16,7 +16,7 @@ The new code is in two modules of its own, `src/validation/meshes.rs` and `src/w
 
 ## Decisions
 
-- Limits: 0.1 % for area and length, 0.0001 mm + 0.1 % of the size for a centre, both the practice's outer bound. Numbers must be the same. The caller can set tighter ones (`Limits::mesh`, `Limits::mesh_point`), 0.01 % for example.
+- Limits: 0.1 % for area and length and, of the size, for a centre and a box corner. That is the practice's outer bound (section 8.6). A point may be 0.0001 mm off besides, for the digits a file writes. Numbers must be the same. The caller can set tighter ones (`Limits::mesh`, `Limits::mesh_point`), 0.01 % for example.
 - A triangle without area and a segment without length count. They are in the file, so a reader that drops them has lost something.
 - A part's values are taken from its main shape. If only one alternative shape has meshes, from that. If several have some and the main shape none, the values are `NotChecked` (`Why::Alternatives`), since the file does not say which it means.
 - A mesh used by a mapped item is measured where the part has it.
