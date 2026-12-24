@@ -335,3 +335,20 @@ fn a_face_beside_one_of_many_solids_that_have_it_is_no_mesh() {
     let alone = data + "#6001=TESSELLATED_SHAPE_REPRESENTATION('',(#1000),#2);";
     assert_eq!(entities(&alone)[0], 1_000);
 }
+
+#[test]
+fn a_representation_that_is_invisible_hides_its_meshes_however_it_is_written() {
+    for rep in [
+        "TESSELLATED_SHAPE_REPRESENTATION('',(#10,#92),#2)",
+        "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS('',(#10,#92),#2,\
+         (CHORDAL_DEVIATION(0.1)))",
+        "(REPRESENTATION('',(#10,#92),#2)SHAPE_REPRESENTATION()TESSELLATED_SHAPE_REPRESENTATION())",
+    ] {
+        let data = pair(MM, rep) + &box_of_faces(|_| [0.; 3]);
+        assert!(!only(&data).invisible, "{rep}");
+        assert!(
+            only(&(data + "#800=INVISIBILITY((#90));")).invisible,
+            "{rep}"
+        );
+    }
+}
