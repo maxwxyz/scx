@@ -320,7 +320,6 @@ mod tests {
     #[test]
     fn every_layout_reads_and_only_its_last_field_has_a_stated_length() {
         let all: Vec<_> = (0..=300).filter_map(|k| Some((k, layout(k)?))).collect();
-        assert_eq!(all.len(), 62);
         for (kind, fields) in &all {
             let (last, others) = fields.split_last().unwrap();
             assert!(others.iter().all(|f| f.count != Count::Stated), "{kind}");

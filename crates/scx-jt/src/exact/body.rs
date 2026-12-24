@@ -163,6 +163,9 @@ struct ShellRead {
     high: P,
 }
 
+/// A bound made for a face without one, and the centre and reach of the whole surface.
+type Whole = (Option<Boundary>, Option<(P, f64)>);
+
 struct Build<'n> {
     nodes: &'n Nodes,
     model: Model,
@@ -346,15 +349,27 @@ impl<'n> Build<'n> {
             with
         };
         let mut points: Vec<P> = rings.into_iter().flatten().collect();
-        if loops.is_empty() && matches!(surface.kind, kind::SPHERE | kind::TORUS) {
-            let centre = surface.vector("centre")?;
-            let reach = if surface.kind == kind::SPHERE {
-                surface.real("radius")?
-            } else {
-                surface.real("major_radius")? + surface.real("minor_radius")?
+        if loops.is_empty() {
+            let (boundary, reach) = match surface.kind {
+                kind::SPHERE => self.pole(surface, &id)?,
+                kind::TORUS if surface.real("major_radius")? > 0.0 => {
+                    self.seams(surface, &id, out)?
+                }
+                _ => (None, None),
             };
-            points.push(centre.map(|x| x - reach));
-            points.push(centre.map(|x| x + reach));
+            if let Some(boundary) = boundary {
+                let loop_id = format!("loop of {id}");
+                self.model.loops.push(Loop {
+                    id: loop_id.clone(),
+                    face: id.clone(),
+                    boundary,
+                });
+                loops.push(loop_id);
+            }
+            if let Some((centre, reach)) = reach {
+                points.push(centre.map(|x| x - reach));
+                points.push(centre.map(|x| x + reach));
+            }
         }
         let surface = self.surface(surface)?;
         self.model.faces.push(Face {
@@ -366,6 +381,84 @@ impl<'n> Build<'n> {
             tolerance: None,
         });
         Ok(points)
+    }
+
+    /// The bound of a whole ball, which the stream has none for: the vertex at its pole. With it
+    /// the ball's centre and radius.
+    fn pole(&mut self, ball: &Node, face: &str) -> Result<Whole, JtError> {
+        let (centre, radius) = (ball.vector("centre")?, ball.real("radius")?);
+        let point = along(centre, radius, ball.vector("axis")?, 0.0, [0.0; 3]);
+        let vertex = self.new_vertex(format!("pole of {face}"), point);
+        Ok((Some(Boundary::Vertex(vertex)), Some((centre, radius))))
+    }
+
+    /// The bound of a whole ring, which the stream has none for: its outer circle and a circle
+    /// of its tube, each passed both ways. With it the ring's centre and reach.
+    fn seams(&mut self, ring: &Node, face: &str, out: bool) -> Result<Whole, JtError> {
+        let (centre, axis) = (ring.vector("centre")?, ring.vector("axis")?);
+        let x = ring.vector("x_axis")?;
+        let (major, minor) = (ring.real("major_radius")?, ring.real("minor_radius")?);
+        let reach = major + minor;
+        let point = along(centre, reach, x, 0.0, [0.0; 3]);
+        let vertex = self.new_vertex(format!("seams' vertex of {face}"), point);
+        // Around the axis; then around the tube, from the outside up along the axis.
+        let circles = [
+            ("outer circle", centre, axis, reach),
+            (
+                "tube circle",
+                along(centre, major, x, 0.0, [0.0; 3]),
+                cross(x, axis),
+                minor,
+            ),
+        ];
+        let edges = circles.map(|(name, origin, axis, radius)| {
+            let id = format!("{name} of {face}");
+            let curve = format!("curve of {id}");
+            self.model.curves.push(Curve {
+                id: curve.clone(),
+                carrier: CurveCarrier::Circle {
+                    frame: Frame { origin, axis, x },
+                    radius,
+                },
+            });
+            self.model.edges.push(Edge {
+                id: id.clone(),
+                carrier: EdgeCarrier::Curve(curve),
+                start: vertex.clone(),
+                end: vertex.clone(),
+                tolerance: None,
+            });
+            id
+        });
+        let [outer, tube] = &edges;
+        let mut uses = [(outer, true), (tube, true), (outer, false), (tube, false)];
+        if !out {
+            uses = [(tube, true), (outer, true), (tube, false), (outer, false)];
+        }
+        let coedges = uses.map(|(edge, with)| {
+            let way = if with { "along" } else { "against" };
+            let id = format!("{way} {edge}");
+            self.model.coedges.push(Coedge {
+                id: id.clone(),
+                owner_loop: format!("loop of {face}"),
+                edge: edge.clone(),
+                sense: sense(with),
+                pcurve: None,
+            });
+            id
+        });
+        let boundary = Boundary::Ring(coedges.to_vec());
+        Ok((Some(boundary), Some((centre, reach))))
+    }
+
+    /// Add a vertex the stream does not have.
+    fn new_vertex(&mut self, id: String, point: P) -> String {
+        self.model.vertices.push(Vertex {
+            id: id.clone(),
+            point,
+            tolerance: None,
+        });
+        id
     }
 
     /// One loop's fins in order, and points along them.
@@ -490,12 +583,7 @@ impl<'n> Build<'n> {
             [None, None] => {
                 let from = span.or_else(|| domain(&carrier)).map(|[a, _]| a);
                 let point = from.and_then(|t| point_at(&carrier, t)).unwrap_or([0.0; 3]);
-                let vertex = format!("vertex of {id}");
-                self.model.vertices.push(Vertex {
-                    id: vertex.clone(),
-                    point,
-                    tolerance: None,
-                });
+                let vertex = self.new_vertex(format!("vertex of {id}"), point);
                 ((vertex.clone(), point), (vertex, point))
             }
             _ => return Err(edge.fault()),
