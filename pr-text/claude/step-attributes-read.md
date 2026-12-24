@@ -55,6 +55,4 @@ Head `0b17a93f`, based on `main` at `3e3dc89396`.
 - `cargo test -p scx-step --test attributes` on `0b17a93f`: 19 passed, the 17 NIST files among them.
 - `cargo clippy -p scx-p21 -p scx-step --all-targets -- -D warnings` on `0b17a93f`: clean.
 - `cargo xtask lint` on `0b17a93f` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
-- `cargo clippy --workspace --all-targets -- -D warnings` on `0b17a93f`: still running when this was written.
-
-The issue was read on its public page, where comments are not shown without signing in.
+- `cargo clippy --workspace --all-targets -- -D warnings` on `0b17a93f`: clean.
