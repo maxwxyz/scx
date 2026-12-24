@@ -230,6 +230,12 @@ fn text(p: &[Param], at: usize) -> &str {
     p.and_then(Param::as_str).unwrap_or_default()
 }
 
+/// The attributes `e` has from its supertype `name`: a complex instance keeps them in a record of
+/// that name, a simple one before its own, in `p`.
+fn inherited<'a>(e: &'a Instance, name: &str, p: &'a [Param]) -> &'a [Param] {
+    e.record(name).unwrap_or(p)
+}
+
 /// Whether an identification in the role `role` says where a file is: `Some(true)` for the role
 /// of section 5.2.3.2, also as section 6.2's example misspells it, and those of section 6.3.6.1
 /// for a digital file; `Some(false)` for no role; `None` for any other identification, such as
@@ -263,7 +269,7 @@ impl<'a> Records<'a> {
         out
     }
 
-    fn record(&mut self, ex: &'a Exchange, e: u64, i: &Instance, name: &str, p: &'a [Param]) {
+    fn record(&mut self, ex: &'a Exchange, e: u64, i: &'a Instance, name: &str, p: &'a [Param]) {
         match name {
             "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => {
                 // A complex instance keeps the inherited attributes in a record of their own.
@@ -274,25 +280,31 @@ impl<'a> Records<'a> {
                 }
             }
             "APPLIED_DOCUMENT_REFERENCE" | "CC_DESIGN_SPECIFICATION_REFERENCE" => {
-                if let (Some(d), Some(items)) = (id(p, 0), p.last().and_then(Param::as_list)) {
+                let d = id(inherited(i, "DOCUMENT_REFERENCE", p), 0);
+                if let (Some(d), Some(items)) = (d, p.last().and_then(Param::as_list)) {
                     self.given.push(Given::Reference(d, items));
                 }
             }
             "APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT" => {
-                let role = id(p, 1).and_then(|r| of(ex, r, "IDENTIFICATION_ROLE"));
+                let own = inherited(i, "IDENTIFICATION_ASSIGNMENT", p);
+                let role = id(own, 1).and_then(|r| of(ex, r, "IDENTIFICATION_ROLE"));
                 let Some(stated) = locates(role.map_or("", |r| text(r, 0))) else {
                     return;
                 };
+                // The source is the one attribute of the record between the two.
+                let source = i
+                    .record("EXTERNAL_IDENTIFICATION_ASSIGNMENT")
+                    .map_or_else(|| id(p, 2), |r| id(r, 0));
                 let folder =
-                    id(p, 2).map_or("", |s| text(of(ex, s, "EXTERNAL_SOURCE").unwrap_or(&[]), 0));
-                let (name, folder) = match text(p, 0) {
+                    source.map_or("", |s| text(of(ex, s, "EXTERNAL_SOURCE").unwrap_or(&[]), 0));
+                let (name, folder) = match text(own, 0) {
                     n if n.trim().is_empty() => (folder, ""),
                     n => (n, folder),
                 };
                 if name.trim().is_empty() {
                     return;
                 }
-                let items = p.get(3).and_then(Param::as_list).unwrap_or(&[]);
+                let items = p.last().and_then(Param::as_list).unwrap_or(&[]);
                 for d in items.iter().filter_map(Param::as_ref_id) {
                     let at = (stated, name, folder);
                     let known = self.located.entry(d).or_insert(at);

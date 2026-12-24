@@ -401,3 +401,23 @@ fn files_come_in_the_order_of_the_records_that_give_them() {
         assert_eq!(names, [first, last]);
     }
 }
+
+/// The same records written as complex instances, each record with its own attributes only.
+#[test]
+fn complex_instances_are_read_as_simple_ones() {
+    let i = read_data(&format!(
+        "{}#40=(DOCUMENT('id of 40','','',#41)DOCUMENT_FILE());\n\
+         #41=DOCUMENT_TYPE('geometry');\n\
+         #42=(APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT((#40))\
+         EXTERNAL_IDENTIFICATION_ASSIGNMENT(#44)IDENTIFICATION_ASSIGNMENT('a.stp',#43));\n\
+         #43=IDENTIFICATION_ROLE('external document id and location',$);\n\
+         #44=EXTERNAL_SOURCE(IDENTIFIER('parts/'));\n\
+         #60=(APPLIED_DOCUMENT_REFERENCE((#12))DOCUMENT_REFERENCE(#40,''));\n",
+        part(10),
+    ));
+    let [f] = files(&i, 12) else {
+        panic!("{:?}", files(&i, 12))
+    };
+    assert_eq!(f.location(), Location::Below("parts/a.stp".into()));
+    assert_eq!(f.kind, "geometry");
+}
