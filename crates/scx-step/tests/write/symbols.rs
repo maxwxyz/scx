@@ -6,7 +6,7 @@
 use super::pmi::{every_kind, export, named, nist_dir, on, on_file};
 use super::*;
 use scx_pmi_model::symbol::{Designator, Extent, Lay, Process, SurfaceTexture, Weld, Zone};
-use scx_step::pmi::symbols::{Drawn, drawn};
+use scx_step::pmi::symbols::{Drawn, Kind, drawn};
 use scx_step::pmi::{
     FileItem, Item, Note, NoteOn, On, Pmi, Record, Symbol, SymbolError, read as read_pmi,
 };
@@ -17,16 +17,19 @@ fn roughness() -> Symbol {
             process: Process::RemovalRequired,
             extent: Extent::AllAround,
         }),
-        zones: ["", "", "TURN", "0.8 / Ra 3.2\nPERP 2.5 / Wt 0.8"].map(Zone::new),
+        zones: ["", "", "TURN", "0.8 / Ra 3.2\nPERP 2.5 / Wt 0.8"]
+            .map(Zone::new)
+            .to_vec(),
     })
 }
 
 fn fillet() -> Symbol {
     Symbol::Weld(Weld {
+        stated: true,
         field: true,
         all_around: false,
         reversed: true,
-        zones: ["", "a4 ◺", "", "ISO 5817-C"].map(Zone::new),
+        zones: ["", "a4 ◺", "", "ISO 5817-C"].map(Zone::new).to_vec(),
     })
 }
 
@@ -143,15 +146,37 @@ fn a_drawn_symbol_is_read_on_the_features_it_is_linked_to() {
         + &callout(90120, r"WLD\\w\\w\\w\\u5", &[pds])
         + &callout(90140, "SRF", &[90005])
         + &callout(90160, r"FCF\\w\\w0.1", &[90001])
-        + &callout(90180, "SRFNMR", &[]);
+        + &callout(90180, "SRFNMR", &[])
+        // By the name of its geometry: a general tolerance, and a roughness in words.
+        + &callout(90200, "TXT\\\\wISO 2768-mK", &[pds])
+            .replace("CALLOUT('',())", "CALLOUT('',(#90300))")
+        + &callout(90220, "TXT\\\\wRa 3.2 all over", &[pds])
+            .replace("CALLOUT('',())", "CALLOUT('',(#90302))")
+        + "#90300=TESSELLATED_ANNOTATION_OCCURRENCE('',(),#90301);\n\
+           #90301=TESSELLATED_GEOMETRIC_SET('general tolerance',());\n\
+           #90302=(ANNOTATION_OCCURRENCE() GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('') STYLED_ITEM((),#90303));\n\
+           #90303=GEOMETRIC_CURVE_SET('Surface Roughness',());\n";
     let at = text.rfind("ENDSEC;").unwrap();
     let text = format!("{}{more}{}", &text[..at], &text[at..]);
     let ex = parse(&text).unwrap().exchange;
     let got = drawn(&ex);
+    let kinds: Vec<_> = got.iter().map(|d| (d.entity, d.kind)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (90102, Kind::SurfaceRoughness),
+            (90122, Kind::WeldSymbol),
+            (90182, Kind::SurfaceRoughness),
+            (90202, Kind::GeneralTolerance),
+            (90222, Kind::SurfaceRoughness),
+        ]
+    );
+    assert_eq!(got[4].note.text(), r"TXT\wRa 3.2 all over");
+    assert_eq!(got[4].note.symbol(), None);
     let say = |d: &Drawn| (d.entity, d.shape, d.note.text(), d.note.on.clone());
     let both = vec![FileItem::Face(f0), FileItem::Face(f1)];
     assert_eq!(
-        got.iter().map(say).collect::<Vec<_>>(),
+        got[..3].iter().map(say).collect::<Vec<_>>(),
         [
             (
                 90102,

@@ -11,7 +11,7 @@ impl Out<'_, '_, '_> {
     pub(super) fn note(&mut self, k: usize, n: &Note<On>) -> R<()> {
         let rec = Record::Note(k);
         let no = |c: PmiCause| E::Pmi((rec, c));
-        if n.lines.iter().all(|l| l.text.is_empty()) {
+        if n.lines.iter().all(|l| l.text.trim_matches('\n').is_empty()) {
             return Err(no(PmiCause::NoteText));
         }
         let on = match &n.on {
@@ -25,10 +25,12 @@ impl Out<'_, '_, '_> {
         let property = self.add("PROPERTY_DEFINITION", vec![s(NOTE_PROPERTY), s(""), r(on)])?;
         let mut lines = Vec::with_capacity(n.lines.len());
         for line in &n.lines {
-            lines.push(self.add(
-                "DESCRIPTIVE_REPRESENTATION_ITEM",
-                vec![s(&line.name), s(&line.text)],
-            )?);
+            for text in line.text.split('\n') {
+                lines.push(self.add(
+                    "DESCRIPTIVE_REPRESENTATION_ITEM",
+                    vec![s(&line.name), s(text)],
+                )?);
+            }
         }
         let rep = self.add("REPRESENTATION", vec![s(""), refs(&lines), r(self.at.ctx)])?;
         self.add(

@@ -424,7 +424,9 @@ the variable that holds it and its text, and a `NoteOn`: the part, items, or ano
   datum target that is read is on that record (of a frame below another, on the uppermost);
   one of any other shape aspect is on its items. An aspect the file gives no items is a note of
   the whole part, which is how five of the NIST files write their general notes. The lines are
-  the file's: two files part them by lines of `/n`, others put a whole note in one line. New skips:
+  the file's: two files part them by lines of `/n`, others
+  put a whole note in one item, whose line breaks (`\X\0A`) part it into lines. The writer gives
+  each line an item. New skips:
   `NoText`, `NotePlace`, and `TooManyNotes` past the lines and characters read, which are at most
   four times what the file holds (or 65536), so that notes sharing one long text do not multiply
   it.
@@ -436,7 +438,8 @@ the variable that holds it and its text, and a `NoteOn`: the part, items, or ano
 
 All 96 notes of the 17 NIST AP242 files read, every line of them: 14 on the part, 72 on items,
 10 on a record. stc_08 states its 3 notes as
-"on PMI" though each is on a plain shape aspect, so `check` lists the three figures of where they are.
+"on PMI": each is on a shape aspect described `NOTE`, made for it. `check` counts such a note so,
+and its figures agree.
 ctc_01 has two texts more, in properties without a name on an aspect described `NOTE`: they are
 not the practice's form and are not read as notes.
 
@@ -449,27 +452,33 @@ Unicode String Specification 1.0 gives the text of one (`SRFMRR\w\w\wTURN\w0.8 /
 such a text travels as a note.
 
 - **Text and zones.** `scx_pmi_model::symbol`: `Symbol::parse` gives the keyword's letters (the
-  process and extent of a surface texture; field, all around and reversed of a weld) and the
+  process and extent of a surface texture; field, all around and reversed of a weld) and up to
   four zones, each line by line in pieces: text, groups (`\u`) and fractions (`\v`).
   `SurfaceTexture::method`, `parameters` and `lay`, and `Weld::arrow_side`, `other_side` and
-  `tail` name them. `Symbol::text` writes the canonical text, with every letter the
-  specification recommends (`SRFMRRN`, `WLDNNN`), and refuses a piece that would not read back
-  as it is. The numbers of a zone stay text: the specification's own examples write one
-  roughness in several ways. `SRFMMR` of its table of keywords is read as the `SRFMRR` of its
-  section 7.4.2, and written so.
+  `tail` name them. `Symbol::text` writes the text it was read from; only a line break becomes
+  `\n`, and `SRFMMR` of the table of keywords the `SRFMRR` of section 7.4.2.
+- **Values.** `SurfaceTexture::values` takes each line of the parameters apart: lay, cut-off, name,
+  value and number of sampling lengths (`0.8 / Ra 1.6 / n=3`). A line of another form is `None`
+  and stays in its zone. The specification gives no units, so none is claimed. Its examples of
+  section 7.4 have the parameters last of three zones, where its layout has them fourth; the
+  third of three is taken for them only if it has a value that reads.
+- **Weld signs.** `Zone::welds` finds the signs of the table in section 8.8 (`WELD_SIGNS`). One
+  of plain characters (`Y`, `=`) is a sign only where it is all of its line. `⩗` (U+2A57) is the
+  table's bevel butt; the V-butt is `⌄` (U+2304).
 - **Written and read** as a `Note` (`Note::of_symbol`, `Note::symbol`): nothing new in the file.
   A text that starts as a symbol and is none stays the note it is, with the cause.
-- **Only drawn.** `pmi::symbols::drawn` gives the symbols a file states only as the `equivalent
-  unicode string` of a drawn annotation (RP 4.1 §10.2.3.3.1), on the features the annotation is
-  linked to by `DRAUGHTING_MODEL_ITEM_ASSOCIATION`s. They are apart from `Pmi::notes`, as they
-  are no `semantic text` and the file's counts leave them out.
+- **Only drawn.** `pmi::symbols::drawn` gives the texts a file states only as the `equivalent
+  unicode string` of a drawn annotation (RP 4.1 §10.2.3.3.1), to the character, with the `Kind`
+  its geometry is named (Table 18: `surface roughness`, `weld symbol`, `general tolerance`) or
+  else its keyword's, on the features the annotation is linked to. They are apart from
+  `Pmi::notes`, as they are no `semantic text` and the file's counts leave them out.
+- **Edge conditions** (ISO 13715) have no text form in the specification: they are notes.
 
 No NIST file has a surface texture or a weld, so only the specification's own examples and
-files made in the tests check this. Four of those examples break the specification's rules (a
-missing `\` or `\u`) and are refused or read as they stand.
+files made in the tests check this.
 
-Tests: the unit tests of `symbol.rs` (every example that keeps to the rules, every designator and
-lay, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`.
+Tests: the unit tests of `symbol.rs` (the examples that keep to the rules, every designator, lay
+and weld sign, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`.
 
 ## Slice 14: general tolerances (12-24, issue 425)
 
