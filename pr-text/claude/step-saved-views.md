@@ -1,0 +1,40 @@
+scx-step: read the saved views of a file: cameras, sections and what they show
+
+Part of #426
+
+Base: `claude/step-drawn-pmi` (stacked on it).
+
+## What changes
+
+`scx_step::views::read` gives the saved views of a STEP file on the callouts of the base branch:
+
+- each view with its name, its camera, whether it is the default one, and what its section leaves of the model;
+- each draughting model with the callouts and representations it shows and the components it hides or restyles.
+
+`scx_step::views::counts` compares what a file states of its views (numbers of views and annotations, scale, camera mapping) with what was read, as `scx_step::pmi::counts` does for the semantic records.
+
+## Decisions
+
+- **Which side of a section stays:** the side the plane's normal points to (recommended practice 4.1, 9.4.3). Unions, intersections and nests of them are kept as the file has them; `View::keeps` answers for a point.
+- **Two camera setups.** AP242 files put the eye at the origin of the view reference system and look along +z. The AP203 files give no view plane distance and have z point to the viewer, as ISO 10303-46 has it. `Camera::looks`, `up` and `right` answer for both.
+- **Names** are the `MODEL_GEOMETRIC_VIEW`'s, else the camera's. `Views::unique_names` follows the practice's import rule for names that repeat.
+- **Camera mapping:** the practice's text maps points into the view reference system; the 33 mappings the NIST files state go out of it. The check accepts both.
+- A section that does not read leaves the view without one and is listed.
+
+## Limits
+
+- A camera is not checked against the rule that every plane of a section is perpendicular to another.
+- Only `CAMERA_MODEL_D3` and its subtypes are read; others are listed.
+- The text of #426 could not be read in the session that wrote this; please compare with the issue's list of checks.
+
+## Checks
+
+At `896b02924c431757dd6ef3eae73de27d6f506a38`:
+
+- `cargo test -p scx-step --test callouts --test views` with the NIST PMI corpus: pass.
+- `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
+- Whole tests of `scx-step`: NOT RUN YET.
+
+The half box: a 10 x 20 x 30 box written by scx, with a section at x = 4, is cut in two; the half the view keeps has volume 3600 with the normal along x, and 2400 with it turned round.
+
+The corpus test reads the views of all 22 NIST files with PMI and the callouts of each. 141 stated counts, 39 scales and 33 camera mappings are what is read, except where the file is off: `ctc_05` states 10 views and has 2, `stc_09` 13 and has 5; `ftc_07` and `stc_06` state twice the scale the practice defines. Without `SCX_CORPUS_CACHE` these tests say so and pass.
