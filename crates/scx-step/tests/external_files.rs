@@ -250,6 +250,14 @@ fn every_way_out_of_the_folder_is_marked() {
         ("~alice", "x.stp", Mark::Absolute),
         ("", "https://example.com/x.stp", Mark::Address),
         ("file:", "x.stp", Mark::Address),
+        ("", "NUL.stp", Mark::Device),
+        ("", "con", Mark::Device),
+        ("parts", "COM1.step", Mark::Device),
+        ("", "parts/lpt9 .x.stp", Mark::Device),
+        ("", "com\u{b2}.stp", Mark::Device),
+        ("", "CONIN$", Mark::Device),
+        ("aux", "x.stp", Mark::Device),
+        ("", "%4eUL.stp", Mark::Device),
         ("", "a\nb.stp", Mark::Odd),
         ("", "a b:c.stp", Mark::Odd),
     ] {
@@ -263,6 +271,11 @@ fn every_way_out_of_the_folder_is_marked() {
         ("parts\\", "x.stp", "parts\\x.stp"),
         ("./parts/", "x..y.stp", "./parts/x..y.stp"),
         ("parts", "x~1.stp", "parts/x~1.stp"),
+        ("", "null.stp", "null.stp"),
+        ("", "COM10.stp", "COM10.stp"),
+        ("", "x.nul.stp", "x.nul.stp"),
+        ("", "comb.stp", "comb.stp"),
+        ("console", "100%.stp", "console/100%.stp"),
         ("", "Größe 5.stp", "Größe 5.stp"),
     ] {
         assert_eq!(at(folder, name).location(), Location::Below(text.into()));
@@ -674,4 +687,132 @@ fn a_part_of_one_shape_is_found_among_very_many() {
         file(40, "a.stp", ""),
     ));
     assert!(files(&i, 12)[0].defines_shape && !left_out(&i));
+}
+
+/// Two parts, #12 with the shape #72 and #22 with the shape #82, and a document given to both that
+/// is tied to `tie`: whose shape it defines, with the records `more`.
+fn tied(tie: u64, more: &str) -> [bool; 2] {
+    let shape = |k: u64, definition: u64| {
+        format!(
+            "#{k}=PRODUCT_DEFINITION_SHAPE('','',#{definition});\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{k},#{});\n\
+             #{}=SHAPE_REPRESENTATION('',(),#9);\n",
+            k + 1,
+            k + 2,
+            k + 2
+        )
+    };
+    let i = read_data(&format!(
+        "{}{}{}{}{}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12,#22));\n\
+         #61=PROPERTY_DEFINITION('external definition',$,#40);\n\
+         #62=PROPERTY_DEFINITION_REPRESENTATION(#61,#{tie});\n{more}",
+        part(10),
+        part(20),
+        file(40, "a.stp", ""),
+        shape(70, 12),
+        shape(80, 22),
+    ));
+    [12, 22].map(|d| files(&i, d)[0].defines_shape)
+}
+
+/// A part's mass, or a validation property of its shape, has a representation that is no shape:
+/// a document tied to it is tied to no part's shape.
+#[test]
+fn an_ordinary_propertys_representation_is_no_shape() {
+    for (property, link, first) in [
+        (
+            "PROPERTY_DEFINITION('mass','',#12)",
+            "PROPERTY",
+            [true, true],
+        ),
+        (
+            "PROPERTY_DEFINITION('volume','',#70)",
+            "PROPERTY",
+            [true, true],
+        ),
+        ("PROPERTY_DEFINITION('','',#12)", "SHAPE", [true, false]),
+        (
+            "PRODUCT_DEFINITION_SHAPE('','',#12)",
+            "PROPERTY",
+            [true, false],
+        ),
+    ] {
+        let more = format!(
+            "#90={property};\n#91={link}_DEFINITION_REPRESENTATION(#90,#92);\n\
+             #92=REPRESENTATION('',(),#9);\n"
+        );
+        assert_eq!(tied(92, &more), first, "{property} {link}");
+    }
+}
+
+/// Representations joined by plain relationships are one shape, as they are for the bodies; one
+/// joined with a transformation is another shape, placed.
+#[test]
+fn a_representation_joined_to_a_parts_shape_is_that_shape() {
+    let joined = "#90=SHAPE_REPRESENTATION('',(),#9);\n#91=SHAPE_REPRESENTATION('',(),#9);\n\
+                  #92=SHAPE_REPRESENTATION_RELATIONSHIP('','',#72,#90);\n";
+    let next = "#93=SHAPE_REPRESENTATION_RELATIONSHIP('','',#91,#90);\n";
+    assert_eq!(tied(90, joined), [true, false]);
+    assert_eq!(tied(91, &format!("{joined}{next}")), [true, false]);
+    assert_eq!(tied(91, joined), [true, true]);
+    let placed = "#93=(REPRESENTATION_RELATIONSHIP('','',#91,#90)\
+                  REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#94)\
+                  SHAPE_REPRESENTATION_RELATIONSHIP());\n\
+                  #94=ITEM_DEFINED_TRANSFORMATION('','',#95,#95);\n\
+                  #95=AXIS2_PLACEMENT_3D('',#96,$,$);\n#96=CARTESIAN_POINT('',(0.,0.,0.));\n";
+    assert_eq!(tied(91, &format!("{joined}{placed}")), [true, true]);
+}
+
+/// A managed document may get its files by references too, to its definition, its version or its
+/// product: they are the part's all the same, in the order of the records.
+#[test]
+fn a_managed_document_given_its_files_by_reference() {
+    let names =
+        |i: &Imported, d| -> Vec<_> { files(i, d).iter().map(|f| f.name.clone()).collect() };
+    for to in [32, 31, 30] {
+        for is in [32, 31, 30] {
+            let i = read_data(&format!(
+                "{}{}{}{}#50=DOCUMENT('','','',#41);\n\
+                 #60=APPLIED_DOCUMENT_REFERENCE(#50,'equivalence',(#12));\n\
+                 #61=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#50,#{is});\n\
+                 #62=APPLIED_DOCUMENT_REFERENCE(#40,'',(#{to}));\n\
+                 #63=APPLIED_DOCUMENT_REFERENCE(#45,'',(#32));\n",
+                part(10),
+                part(30),
+                file(40, "first.stp", ""),
+                file(45, "second.stp", ""),
+            ));
+            // With the version the document, a file of its product is one of its definition's.
+            assert_eq!(names(&i, 12), ["first.stp", "second.stp"], "{to} {is}");
+            assert!(names(&i, 32).is_empty(), "{to} {is}");
+        }
+    }
+}
+
+/// Very many references to a document's product, each of very many definitions, are gone through
+/// within the limit.
+#[test]
+fn references_to_a_documents_many_definitions_are_bounded() {
+    let n: u64 = 60_000;
+    let definitions: String = (0..n)
+        .map(|k| format!("#{}=PRODUCT_DEFINITION('d','',#31,#8);\n", 100_000 + k))
+        .collect();
+    let references: String = (0..n)
+        .map(|k| {
+            format!(
+                "#{}=APPLIED_DOCUMENT_REFERENCE(#40,'',(#30));\n",
+                200_000 + k
+            )
+        })
+        .collect();
+    let i = read_data(&format!(
+        "{}{}{}#50=DOCUMENT('','','',#41);\n\
+         #60=APPLIED_DOCUMENT_REFERENCE(#50,'',(#12));\n\
+         #61=DOCUMENT_PRODUCT_EQUIVALENCE('','',#50,#30);\n{definitions}{references}",
+        part(10),
+        part(30),
+        file(40, "a.stp", ""),
+    ));
+    assert_eq!(files(&i, 12).len(), 1);
+    assert!(left_out(&i));
 }

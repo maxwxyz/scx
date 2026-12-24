@@ -35,9 +35,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use scx_p21::exchange::{Exchange, Instance, Param};
-use scx_p21::product::representation_params;
+use scx_p21::product::{ProductStructure, representation_params};
 
-use crate::products::{Part, ProductTree};
+use crate::products::{Part, ProductTree, plain_links};
 use crate::report::ImportWarning;
 
 /// The most references to external files one read follows: past it the rest are left out
@@ -121,6 +121,9 @@ pub enum Mark {
     Absolute,
     /// It has a step up (`..`), also one written `%2e%2e`.
     Climbs,
+    /// A step of it is a device's name to Windows (`NUL`, `COM1`), which opens the device in any
+    /// folder and with any extension. Marked on every system, so that a file reads the same.
+    Device,
 }
 
 impl Mark {
@@ -133,6 +136,7 @@ impl Mark {
             Self::Address => "step_external_address",
             Self::Absolute => "step_external_absolute",
             Self::Climbs => "step_external_climbs",
+            Self::Device => "step_external_device",
         }
     }
 }
@@ -210,17 +214,12 @@ pub fn named(tree: &ProductTree) -> Vec<Named<'_>> {
 
 /// What makes `text` something other than a relative path without a step up.
 fn mark(text: &str) -> Option<Mark> {
-    // A reader of addresses undoes these escapes before it walks the path.
-    let plain = text
-        .to_ascii_lowercase()
-        .replace("%2e", ".")
-        .replace("%2f", "/")
-        .replace("%5c", "\\")
-        .replace("%3a", ":");
-    let plain = plain.trim();
-    if text.chars().any(char::is_control) {
+    // A reader of addresses undoes the escapes before it walks the path.
+    let plain = unescaped(text);
+    if text.chars().chain(plain.chars()).any(char::is_control) {
         return Some(Mark::Odd);
     }
+    let plain = plain.trim();
     if plain.starts_with(['/', '\\']) {
         return Some(Mark::Absolute);
     }
@@ -241,9 +240,53 @@ fn mark(text: &str) -> Option<Mark> {
         return Some(Mark::Absolute);
     }
     // Some systems drop the dots and spaces a step ends with, so `.. ` and `...` climb too.
-    steps
-        .any(|s| s.trim().len() >= 2 && s.chars().all(|c| c == '.' || c.is_whitespace()))
-        .then_some(Mark::Climbs)
+    let climbs = |s: &str| s.trim().len() >= 2 && s.chars().all(|c| c == '.' || c.is_whitespace());
+    if steps.clone().any(climbs) {
+        return Some(Mark::Climbs);
+    }
+    steps.any(device).then_some(Mark::Device)
+}
+
+/// `text` with its escapes of ASCII characters (`%2e`) undone.
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('%') {
+        out.push_str(before);
+        let c = after
+            .get(..2)
+            .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| u8::from_str_radix(h, 16).ok())
+            .filter(u8::is_ascii);
+        rest = if let Some(c) = c {
+            out.push(char::from(c));
+            after.get(2..).unwrap_or_default()
+        } else {
+            out.push('%');
+            after
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether Windows takes the step `step` of a path for a device: its name up to the first dot,
+/// less the spaces at its end, in any case.
+fn device(step: &str) -> bool {
+    let name = step.split('.').next().unwrap_or_default().trim();
+    let is = |n: &str| name.eq_ignore_ascii_case(n);
+    if ["con", "prn", "aux", "nul", "conin$", "conout$"]
+        .into_iter()
+        .any(is)
+    {
+        return true;
+    }
+    // COM and LPT with one digit, a superscript one too.
+    let mut chars = name.chars();
+    let number = chars.next_back();
+    let port = chars.as_str();
+    (port.eq_ignore_ascii_case("com") || port.eq_ignore_ascii_case("lpt"))
+        && number.is_some_and(|c| c.is_ascii_digit() || matches!(c, '\u{b9}' | '\u{b2}' | '\u{b3}'))
 }
 
 /// A record that gives documents to parts.
@@ -257,8 +300,6 @@ enum Given<'a> {
 /// The records about documents, by the entity they are about.
 #[derive(Default)]
 struct Records<'a> {
-    /// Each definition's own list of documents (`PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`).
-    listed: Vec<(u64, &'a [Param])>,
     /// What gives documents to parts, of both forms, in the order of the records.
     given: Vec<Given<'a>>,
     /// Each document's name and folder, and whether their role says that this is what they are:
@@ -277,8 +318,9 @@ struct Records<'a> {
     physical: BTreeSet<u64>,
     /// The properties of documents: the property, its name and the document.
     properties: BTreeMap<u64, (&'a str, u64)>,
-    /// The representations of properties: the property and its representation.
-    represented: Vec<(u64, u64)>,
+    /// The representations of properties: the property, its representation, and whether it is
+    /// one as a shape (a `SHAPE_DEFINITION_REPRESENTATION`).
+    represented: Vec<(u64, u64, bool)>,
 }
 
 fn id(p: &[Param], at: usize) -> Option<u64> {
@@ -376,7 +418,6 @@ impl<'a> Records<'a> {
                 // A complex instance keeps the inherited attributes in a record of their own.
                 let at = if i.is_complex() { 0 } else { 4 };
                 if let Some(list) = p.get(at).and_then(Param::as_list) {
-                    self.listed.push((e, list));
                     self.given.push(Given::Listed(e, list));
                 }
             }
@@ -444,7 +485,8 @@ impl<'a> Records<'a> {
             }
             "PROPERTY_DEFINITION_REPRESENTATION" | "SHAPE_DEFINITION_REPRESENTATION" => {
                 if let (Some(property), Some(rep)) = (id(p, 0), id(p, 1)) {
-                    self.represented.push((property, rep));
+                    let shape = i.has("SHAPE_DEFINITION_REPRESENTATION");
+                    self.represented.push((property, rep, shape));
                 }
             }
             _ => {}
@@ -469,9 +511,37 @@ fn format(ex: &Exchange, rep: u64) -> Option<&str> {
     })
 }
 
+/// Each representation of `structure` that a plain relationship joins to others, with the first
+/// of them: the shapes the walk of the bodies finds from any one of them (`Walk::closure`), here
+/// found for all in one pass, since a hostile file may ask about every one.
+fn joined(structure: &ProductStructure) -> BTreeMap<u64, u64> {
+    let links = plain_links(structure);
+    let entity = |r: usize| structure.representations.get(r).map(|r| r.entity);
+    let mut first_of: BTreeMap<u64, u64> = BTreeMap::new();
+    for start in 0..links.len() {
+        let Some(first) = entity(start).filter(|e| !first_of.contains_key(e)) else {
+            continue;
+        };
+        let mut todo = vec![start];
+        while let Some(r) = todo.pop() {
+            for &next in links.get(r).map_or(&[][..], Vec::as_slice) {
+                if let Some(e) = entity(next).filter(|e| !first_of.contains_key(e)) {
+                    first_of.insert(e, first);
+                    todo.push(next);
+                }
+            }
+        }
+    }
+    first_of
+}
+
 /// Gives each part of `parts` the external files the file names for it, in the order of the
 /// records that give them (by entity id, as everything a read lists); `Some` where the limits left some out.
-pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
+pub(crate) fn fill(
+    ex: &Exchange,
+    structure: &ProductStructure,
+    parts: &mut [Part],
+) -> Option<ImportWarning> {
     let records = Records::new(ex);
     if records.given.is_empty() {
         return None;
@@ -479,6 +549,7 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
     let mut part_of: BTreeMap<u64, usize> = BTreeMap::new();
     // The definitions of each product version and each product: a document may be given to those.
     let mut below: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut above: BTreeMap<u64, [Option<u64>; 2]> = BTreeMap::new();
     for (at, part) in parts.iter().enumerate() {
         part_of.insert(part.definition, at);
         let version = ex.get(part.definition).and_then(|i| {
@@ -494,6 +565,7 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
             let own = i.record("PRODUCT_DEFINITION_FORMATION");
             id(own.unwrap_or_else(|| i.params()), 2)
         });
+        above.insert(part.definition, [Some(version), product]);
         if let Some(product) = product {
             below.entry(product).or_default().push(part.definition);
         }
@@ -507,19 +579,24 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
         }
     }
     let mut shapes: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-    for (property, rep) in &records.represented {
+    for (property, rep, shape) in &records.represented {
         if let Some((DEFINITION, d)) = records.properties.get(property) {
             defining.entry(*d).or_default().insert(*rep);
             continue;
         }
-        // The property is of the part, or of the part's shape. The product reader takes a plain
-        // PROPERTY_DEFINITION as it does a PRODUCT_DEFINITION_SHAPE, so this does too.
+        // Its PRODUCT_DEFINITION_SHAPE is the part's shape however it is linked. A plain
+        // PROPERTY_DEFINITION, of the part or of its shape, is a shape only where the link says
+        // so: any other property (a mass, a validation property) has a representation too.
+        let shape_of = |property| of(ex, property, "PRODUCT_DEFINITION_SHAPE");
         let of_what = |property| {
-            of(ex, property, "PRODUCT_DEFINITION_SHAPE")
+            shape_of(property)
                 .filter(|p| !p.is_empty())
                 .or_else(|| of(ex, property, "PROPERTY_DEFINITION"))
                 .and_then(|p| id(p, 2))
         };
+        if !shape && shape_of(*property).is_none() {
+            continue;
+        }
         let of_part = |d: &u64| part_of.contains_key(d);
         let first = of_what(*property);
         let part = first
@@ -529,6 +606,17 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
             shapes.entry(definition).or_default().insert(*rep);
         }
     }
+    // Representations joined by plain relationships are one shape, so each stands for all it is
+    // joined to.
+    if !defining.is_empty() {
+        let same = joined(structure);
+        for reps in defining.values_mut().chain(shapes.values_mut()) {
+            *reps = reps
+                .iter()
+                .map(|r| same.get(r).copied().unwrap_or(*r))
+                .collect();
+        }
+    }
     // A shape of no part does not say whose the document is.
     let of_parts: BTreeSet<u64> = shapes.values().flatten().copied().collect();
     for reps in defining.values_mut() {
@@ -536,7 +624,7 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
     }
     // Each representation is read once, however many properties share it.
     let mut stated: BTreeMap<u64, Option<&str>> = BTreeMap::new();
-    for (property, rep) in &records.represented {
+    for (property, rep, _) in &records.represented {
         if let Some((PROPERTY, d)) = records.properties.get(property)
             && let Some(f) = *stated.entry(*rep).or_insert_with(|| format(ex, *rep))
         {
@@ -553,12 +641,43 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
         .collect();
     // An equivalence may also name a definition itself.
     documents.extend(versions);
-    // Only what names an entity, once: a list may be gone through for each reference to it.
-    let files_of: BTreeMap<u64, Vec<u64>> = records
-        .listed
-        .iter()
-        .map(|(e, docs)| (*e, docs.iter().filter_map(Param::as_ref_id).collect()))
-        .collect();
+    // The documents given to each definition, version or product, by either form of record, with
+    // the record's place among them: where a managed document's files are found. Only what names
+    // an entity is kept, once, since a list may be gone through for each reference to it.
+    let mut given_to: BTreeMap<u64, Vec<(usize, u64)>> = BTreeMap::new();
+    // The document and what it is given to, of a reference's two ends. The practices' own section
+    // 6.2 writes them the other way round.
+    let ends = |first: u64, item: u64| {
+        if part_of.contains_key(&first) || below.contains_key(&first) {
+            (item, first)
+        } else {
+            (first, item)
+        }
+    };
+    if !documents.is_empty() {
+        for (at, given) in records.given.iter().enumerate() {
+            match given {
+                Given::Listed(definition, docs) => {
+                    let docs = docs.iter().filter_map(Param::as_ref_id);
+                    given_to
+                        .entry(*definition)
+                        .or_default()
+                        .extend(docs.map(|d| (at, d)));
+                }
+                Given::Reference(first, items) => {
+                    for item in items.iter().filter_map(Param::as_ref_id) {
+                        let (d, to) = ends(*first, item);
+                        given_to.entry(to).or_default().push((at, d));
+                    }
+                }
+            }
+        }
+    }
+    let managed = Managed {
+        below: &below,
+        above,
+        given_to,
+    };
     let mut fill = Fill {
         ex,
         records: &records,
@@ -586,24 +705,25 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
                     if fill.full {
                         break;
                     }
-                    fill.document(d, at, &below, &files_of, parts);
+                    fill.document(d, at, &managed, parts);
                 }
             }
             Given::Reference(first, items) => {
                 for item in items.iter().filter_map(Param::as_ref_id) {
-                    // The practices' own section 6.2 writes the two ends the other way round.
-                    let (d, to) = if part_of.contains_key(first) || below.contains_key(first) {
-                        (item, *first)
-                    } else {
-                        (*first, item)
-                    };
+                    let (d, to) = ends(*first, item);
                     let one = [to];
                     let to = below.get(&to).map_or(&one[..], Vec::as_slice);
-                    for at in to.iter().filter_map(|t| part_of.get(t)) {
+                    for t in to {
                         if fill.full {
                             break;
                         }
-                        fill.document(d, *at, &below, &files_of, parts);
+                        // A document's own files are the parts' it is given to. Passing over it
+                        // is a step too: very many references may name its product.
+                        if documents.contains(t) {
+                            fill.step();
+                        } else if let Some(at) = part_of.get(t) {
+                            fill.document(d, *at, &managed, parts);
+                        }
                     }
                 }
             }
@@ -612,6 +732,38 @@ pub(crate) fn fill(ex: &Exchange, parts: &mut [Part]) -> Option<ImportWarning> {
     fill.full.then_some(ImportWarning::ExternalFilesLeftOut {
         limit: MAX_EXTERNAL_FILES,
     })
+}
+
+/// Where a managed document's files are found.
+struct Managed<'a> {
+    /// The definitions of each product version and each product.
+    below: &'a BTreeMap<u64, Vec<u64>>,
+    /// The version and the product of each definition.
+    above: BTreeMap<u64, [Option<u64>; 2]>,
+    /// The documents given to each of the three, each with its record's place among those that
+    /// give documents.
+    given_to: BTreeMap<u64, Vec<(usize, u64)>>,
+}
+
+impl Managed<'_> {
+    /// The documents given to `definition`, to its version and to its product, in the order of
+    /// the records.
+    fn files(&self, definition: u64) -> impl Iterator<Item = u64> + '_ {
+        let [version, product] = self.above.get(&definition).copied().unwrap_or_default();
+        let mut lists = [Some(definition), version, product].map(|to| {
+            to.and_then(|to| self.given_to.get(&to))
+                .map_or(&[][..], Vec::as_slice)
+        });
+        core::iter::from_fn(move || {
+            let next = lists
+                .iter_mut()
+                .filter(|l| !l.is_empty())
+                .min_by_key(|l| l.first().map(|f| f.0))?;
+            let (first, rest) = next.split_first()?;
+            *next = rest;
+            Some(first.1)
+        })
+    }
 }
 
 struct Fill<'a> {
@@ -632,25 +784,18 @@ struct Fill<'a> {
 impl Fill<'_> {
     /// Gives the part at `at` the document `d`: the file it is, or the files of the managed
     /// document it is.
-    fn document(
-        &mut self,
-        d: u64,
-        at: usize,
-        below: &BTreeMap<u64, Vec<u64>>,
-        files_of: &BTreeMap<u64, Vec<u64>>,
-        parts: &mut [Part],
-    ) {
+    fn document(&mut self, d: u64, at: usize, managed: &Managed<'_>, parts: &mut [Part]) {
         self.file(d, at, parts);
         for version in self.records.versions.get(&d).into_iter().flatten() {
             if !self.step() {
                 return;
             }
             let one = [*version];
-            for definition in below.get(version).map_or(&one[..], Vec::as_slice) {
+            for definition in managed.below.get(version).map_or(&one[..], Vec::as_slice) {
                 if !self.step() {
                     return;
                 }
-                for &f in files_of.get(definition).into_iter().flatten() {
+                for f in managed.files(*definition) {
                     if self.full {
                         return;
                     }
