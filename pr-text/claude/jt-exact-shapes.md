@@ -32,10 +32,13 @@ The reference leaves these open or contradicts itself. `docs/research/113-jt.md`
 
 ## Checks
 
-On 23f84848:
+On 595ffeff, which has the corrected hash of `claude/jt-structure` merged in:
 
 - `cargo xtask lint`: passed.
-- `cargo test -p scx-jt`: 35 passed. Bodies are built by `scx-cadir` and measured: a block, a cylinder, a frustum, a ball, a ring, a cylinder cut aslant, a block with a round hole inside, and a block with B-spline edges and a B-spline face. For the cylinder, its 72-sided mesh lies within the stated tolerance of the exact shape. A stream cut off or changed at every byte does not panic.
+- `cargo test -p scx-jt`: 36 passed. Bodies are built by `scx-cadir` and measured: a block, a cylinder, a frustum, a ball, a ring, a cylinder cut aslant, a block with a round hole inside, and a block with B-spline edges and a B-spline face. For the cylinder, its 72-sided mesh lies within the stated tolerance of the exact shape. A stream cut off or changed at every byte does not panic.
+
+On 23f84848, before that merge and not run again since:
+
 - `cargo test -p scx-epoch`: 8 passed.
 - `cargo check -p scx-jt --target wasm32-unknown-unknown`: passed.
 

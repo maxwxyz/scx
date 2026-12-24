@@ -26,11 +26,10 @@ Annex D also names US patent 7,098,916 beside the coder. The reference's terms g
 
 ## Checks
 
-On 99322911:
+On 6635abaf, which has the corrected hash of `claude/jt-structure` merged in (the files written before carried wrong check sums):
 
 - `cargo xtask lint`: passed.
-- `cargo test -p scx-jt`: 23 passed. They include the issue's cases: the 20 × 10 × 5 block in two places (1 part, 2 instances, 12 triangles, 1000 mm³, 700 mm²) in millimetres and inches and in both byte orders, the 72-sided cylinder (284 triangles, 9412.820 mm³, the same points in single precision), colours on instances, and the same bytes when written twice.
-
-In a local trial merge of `claude/jt-exact-shapes` (23f84848) with `claude/jt-meshes` (445303df), not pushed, the mesh reader of step 2 read a block written here: 12 triangles, 700 mm², 1000 mm³. Both sides use the conventions of `docs/research/113-jt.md`, so this does not show that another program agrees.
+- `cargo test -p scx-jt`: 24 passed. They include the issue's cases: the 20 × 10 × 5 block in two places (1 part, 2 instances, 12 triangles, 1000 mm³, 700 mm²) in millimetres and inches and in both byte orders, the 72-sided cylinder (284 triangles, 9412.820 mm³, the same points in single precision), colours on instances, and the same bytes when written twice.
+- By hand, not committed: a file written by this branch, the block in two places with normals, was read by `claude/jt-meshes` at 316fefe4 without a finding: 12 triangles, 700 mm², 1000 mm³. Both sides use the conventions of `docs/research/113-jt.md`, so this does not show that another program agrees.
 
 Not run: the tests of the other crates and the differential tests.
