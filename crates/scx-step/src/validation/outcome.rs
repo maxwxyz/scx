@@ -159,7 +159,7 @@ pub enum Why {
     NotRead,
     /// It is a total over the parts an assembly places, which the import does not compose.
     Assembly,
-    /// The part's bodies do not allow it.
+    /// The part's bodies of the kind the value is of (solids, or surface models) do not allow it.
     Bodies {
         /// What is wrong with them.
         why: Unchecked,

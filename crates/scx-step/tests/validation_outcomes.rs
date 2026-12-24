@@ -11,8 +11,8 @@ use std::f64::consts::PI;
 
 use scx_p21::Exchange;
 use scx_step::validation::{
-    Answer, Found, Kind, Measured, On, Outcome, PartBodies, PartItem, Report, Unchecked, Value,
-    Why, check, compare, read, unit_name,
+    Answer, Finding, Found, Kind, Measured, On, Outcome, PartBodies, PartItem, Report, Unchecked,
+    Value, Why, check, compare, read, unit_name,
 };
 use scx_step::write::{Body, Part, WriteOptions};
 
@@ -357,6 +357,39 @@ fn what_was_built_can_keep_a_value_from_being_checked() {
     );
     assert_eq!(because(volume, |p, _| p.assembly = true), Why::Assembly);
     assert_eq!(because(volume, |p, _| p.definition = 99), Why::NotRead);
+}
+
+/// A body keeps only the values of its own kind from being checked: with the sheet not come in,
+/// or not measured, the solid's volume is compared, and with the solid so, the sheet's area.
+/// [`check`] adds up the same bodies, so it too says that the volume differs.
+#[test]
+fn a_body_keeps_only_its_own_kinds_values_from_being_checked() {
+    let volume = |v: &str| {
+        format!("#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE({v}),#40);\n")
+    };
+    let area = "#102=MEASURE_REPRESENTATION_ITEM('independent surface area measure',AREA_MEASURE(100.),#42);\n";
+    for (missing, defined) in [(1, volume("1000.")), (0, area.to_owned())] {
+        let ex = part(&property(13, 5, "#102", &defined));
+        let ([mut absent], mut unmeasured) = bodies();
+        let (whole, measured) = bodies();
+        absent.items[missing].body = None;
+        unmeasured.remove(&missing);
+        for (parts, measured) in [(&[absent], &measured), (&whole, &unmeasured)] {
+            let report = compare(&ex, &Found::new(parts, measured));
+            let [(_, _, outcome)] = stated(&report)[..] else {
+                panic!("{report:?}")
+            };
+            assert_eq!(outcome, Outcome::Matches, "body {missing}");
+            assert_eq!(check(&ex, &read(&ex), parts, measured), []);
+        }
+    }
+    let ex = part(&property(13, 5, "#102", &volume("1100.")));
+    let (parts, mut measured) = bodies();
+    measured.remove(&1);
+    let [wrong] = &check(&ex, &read(&ex), &parts, &measured)[..] else {
+        panic!("the volume differs")
+    };
+    assert!(matches!(wrong.finding, Finding::Differs { .. }));
 }
 
 /// A file that states none of the values is not stated, whole and value by value; one that states

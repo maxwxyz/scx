@@ -535,6 +535,10 @@ fn totals(
     let (mut by_volume, mut by_area) = ([0.0; 3], [0.0; 3]);
     let (mut single_shells, mut any, mut unmeasured, mut opened) = (true, false, None, None);
     for i in &part.items {
+        // A body of the other kind has no part in these totals, whatever became of it.
+        if solid(ex, i.item) == sheets {
+            continue;
+        }
         let Some(k) = i.body else {
             return Totals::Unchecked(Unchecked::NotImported, i.item);
         };
@@ -547,22 +551,20 @@ fn totals(
             unmeasured = unmeasured.or(Some(i.item));
             continue;
         };
-        match (solid(ex, i.item), sheets) {
-            (true, false) if !m.closed => opened = opened.or(Some(i.item)),
-            (true, false) | (false, true) => {
-                volume += m.volume;
-                area += m.area;
-                for (k, c) in m.centroid.iter().enumerate() {
-                    if let (Some(v), Some(a)) = (by_volume.get_mut(k), by_area.get_mut(k)) {
-                        *v += c * m.volume;
-                        *a += c * m.area;
-                    }
-                }
-                single_shells &= m.shells <= 1;
-                any = true;
-            }
-            _ => {}
+        if !sheets && !m.closed {
+            opened = opened.or(Some(i.item));
+            continue;
         }
+        volume += m.volume;
+        area += m.area;
+        for (k, c) in m.centroid.iter().enumerate() {
+            if let (Some(v), Some(a)) = (by_volume.get_mut(k), by_area.get_mut(k)) {
+                *v += c * m.volume;
+                *a += c * m.area;
+            }
+        }
+        single_shells &= m.shells <= 1;
+        any = true;
     }
     if let Some(item) = unmeasured {
         Totals::Unchecked(Unchecked::Unmeasured, item)
@@ -742,9 +744,10 @@ fn judged(quantity: Quantity, sum: &Totals) -> Judged {
 }
 
 /// A [`Mismatch`] for each figure in `stated` that the bodies of `parts` do not match, and for
-/// each one that could not be checked because a body item of its part did not come in, could not
-/// be measured, or (a solid) came in open. A figure not compared for another reason is passed
-/// over here; [`compare`] has an answer for every one.
+/// each one that could not be checked because a body item of its part, of the kind it is of (a
+/// solid, or a sheet), did not come in, could not be measured, or (a solid) came in open. A
+/// figure not compared for another reason is passed over here; [`compare`] has an answer for
+/// every one.
 ///
 /// A part is checked at the first of `parts` that is its definition; an assembly is not
 /// ([`covered`] says which bodies that needs). `measured` holds the bodies measured in their
