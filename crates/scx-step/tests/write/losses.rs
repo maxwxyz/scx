@@ -1,7 +1,7 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
 //! What the PMI reader says it does not keep: each thing a file states beyond the records is
 //! one entry, a file scx writes has none, and the NIST files have the counts of their own
-//! entities (counted from the files' text, issue #421).
+//! entities .
 
 use super::*;
 use scx_step::pmi::{Loss, Partial};
@@ -515,7 +515,7 @@ struct Figures {
 
 /// The 17 AP242 files of the NIST PMI corpus say what their own entities have of each thing the
 /// records do not hold, one by one, and nothing else. The figures of the tolerances, the
-/// dimension modifiers, the notes and the callouts are those of issue #421, counted from the
+/// dimension modifiers, the notes and the callouts are those of scx issue 421, counted from the
 /// files' text; what was skipped before is skipped still, and the records read stay (their
 /// numbers are `every_nist_pmi_entity_is_read_or_skipped_with_a_cause`'s, summed here).
 /// Without `SCX_CORPUS_CACHE` (or the files) the test says so and passes.
