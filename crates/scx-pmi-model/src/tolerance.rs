@@ -2,6 +2,9 @@
 //! Geometric tolerances: a feature control frame and the frames below it.
 
 use crate::datum::{Compartment, Material};
+use crate::modifier::ToleranceModifier;
+use crate::per_unit::PerUnit;
+use crate::zone::{AffectedPlane, Projection, Zone};
 
 /// The kind of a geometric tolerance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,20 +90,6 @@ impl ToleranceKind {
     }
 }
 
-/// The shape of a tolerance zone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Zone {
-    /// Between two parallel lines or planes: no zone form is written.
-    Width,
-    /// Ø: a cylindrical or circular zone.
-    Diameter,
-    /// SØ: a spherical zone.
-    SphericalDiameter,
-    /// The file names a zone form that is none of these, or says that it is not known: how the
-    /// tolerance's value bounds the zone is not known either. Written as the form `unknown`.
-    Unknown,
-}
-
 /// A geometric tolerance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tolerance<I> {
@@ -112,12 +101,29 @@ pub struct Tolerance<I> {
     pub value_mm: f64,
     /// The zone's shape.
     pub zone: Zone,
-    /// Its material modifier.
-    pub material: Option<Material>,
+    /// Its zone's shape does not stay the same along the feature (RP 4.1 §6.9.2.3).
+    pub non_uniform: bool,
+    /// Its projected zones (Ⓟ, RP 4.1 §6.9.2.2): one, or one for each hole of a pattern that
+    /// projects from a feature of its own.
+    pub projected: Vec<Projection<I>>,
+    /// The intersection and orientation planes the zone lies by (RP 4.1 §6.9.2.1).
+    pub affected_planes: Vec<AffectedPlane>,
+    /// Its modifiers, each once: Ⓜ or Ⓛ, free state, tangent plane and the rest of RP 4.1
+    /// Table 14.
+    pub modifiers: Vec<ToleranceModifier>,
+    /// The unit the value holds for (RP 4.1 §6.9.6); none for the whole feature.
+    pub per_unit: Option<PerUnit>,
+    /// The shift of an unequally disposed zone (Ⓤ, RP 4.1 §6.9.4), mm: for ASME, the part of the
+    /// zone outside the material.
+    pub unequal_mm: Option<f64>,
+    /// The most the value may grow to with Ⓜ or Ⓛ (`MAX`, RP 4.1 §6.9.5), mm.
+    pub upper_limit_mm: Option<f64>,
     /// Primary, secondary and tertiary, as many as it has.
     pub datums: Vec<Compartment>,
-    /// The toleranced items, at least one.
+    /// The toleranced items, at least one unless the tolerance is of the whole part.
     pub items: Vec<I>,
+    /// It is of the whole part (all over, RP 4.1 §6.3), and names no items.
+    pub all_over: bool,
     /// The frames below this one in a composite tolerance (RP 4.1 §6.9.9, ASME Y14.5 composite
     /// position and profile): each is related to this frame as its lower frame, with its own
     /// items, datums and value. A chain of three frames is nested: the middle frame's `lower`
@@ -126,6 +132,35 @@ pub struct Tolerance<I> {
 }
 
 impl<I> Tolerance<I> {
+    /// A tolerance of `items` with a plain width as its zone and nothing else, to add to:
+    /// `Tolerance { zone: Zone::Diameter, ..Tolerance::new(kind, 0.1, items) }`.
+    #[must_use]
+    pub const fn new(kind: ToleranceKind, value_mm: f64, items: Vec<I>) -> Self {
+        Self {
+            kind,
+            name: String::new(),
+            value_mm,
+            zone: Zone::Width,
+            non_uniform: false,
+            projected: Vec::new(),
+            affected_planes: Vec::new(),
+            modifiers: Vec::new(),
+            per_unit: None,
+            unequal_mm: None,
+            upper_limit_mm: None,
+            datums: Vec::new(),
+            items,
+            all_over: false,
+            lower: Vec::new(),
+        }
+    }
+
+    /// Its material modifier, the first if it has both.
+    #[must_use]
+    pub fn material(&self) -> Option<Material> {
+        self.modifiers.iter().find_map(ToleranceModifier::material)
+    }
+
     /// This frame and every frame below it, each frame before the frames below it.
     #[must_use]
     pub fn frames(&self) -> Vec<&Self> {
@@ -151,10 +186,26 @@ impl<I> Tolerance<I> {
             kind: self.kind,
             name: self.name.clone(),
             value_mm: self.value_mm,
-            zone: self.zone,
-            material: self.material,
+            zone: self.zone.clone(),
+            non_uniform: self.non_uniform,
+            projected: self
+                .projected
+                .iter()
+                .map(|p| {
+                    Ok(Projection {
+                        length_mm: p.length_mm,
+                        from: all(&p.from)?,
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+            affected_planes: self.affected_planes.clone(),
+            modifiers: self.modifiers.clone(),
+            per_unit: self.per_unit,
+            unequal_mm: self.unequal_mm,
+            upper_limit_mm: self.upper_limit_mm,
             datums: self.datums.clone(),
             items: all(&self.items)?,
+            all_over: self.all_over,
             lower: self
                 .lower
                 .iter()
