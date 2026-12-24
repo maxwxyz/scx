@@ -2,7 +2,9 @@ scx-step: validation values of single bodies, faces and edges, a part's bounding
 
 Part of #428 (points 4, 7 and 8).
 
-Base: `claude/step-validation-assembly` (`18d82809`, merged in). Head: `claude/step-validation-items`, `11314ada`. Third of the stack.
+Base: `claude/step-validation-assembly` (`18d82809`, merged in). Head: `claude/step-validation-items`. Third of the stack.
+
+final: `11314ada73a8e259d5ce7d5aa013e6aba4ab1a8f`
 
 ## What changes and why
 
@@ -34,4 +36,11 @@ When writing, `WriteOptions::item_validation` asks for bodies, faces or edges. I
 
 ## Checks
 
-On `11314ada`: RUNNING
+On `11314ada`:
+
+- `cargo xtask lint` and `cargo metadata --locked`: passed.
+- Whole tests of `scx-step` with the 33 NIST PMI files: 890 passed, 0 failed, 11 ignored (those the crate marks so), in 45 test programs. The crate has no doc tests.
+- Whole tests of `scx-p21`: 121 passed, 0 failed.
+- In the NIST files no value differs. The 37 values `main` finds right match, and so do 41 values of single items and 4 bounding boxes, which were not compared before.
+
+`cargo metadata --locked` for `prototypes/motor-demo` passed on `95985d2a`; its lock file and the manifests are the same since.
