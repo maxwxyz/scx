@@ -13,6 +13,7 @@ Some programs write a B-spline whose first or last knot has the multiplicity deg
 - `Reader::unused_points()` gives, for each such entity, how many control points were left out.
 - Knot counts, point counts and weights are checked against the list as the file writes it, before anything is dropped or expanded.
 - Still refused, with the same message: degree + 3 at an end, degree + 2 at an inner knot, and degree + 2 at an end when the control points do not match the knots or the list is wrong in another way.
+- Refused too: an end multiplicity of degree + 2 that leaves no more control points than the degree, such as (5, 3) on a cubic of four points. Such a list fits the points as written, but what remains is no spline. This holds for curves, pcurves and both directions of a surface.
 
 ## Decisions to review
 
@@ -29,13 +30,18 @@ Some programs write a B-spline whose first or last knot has the multiplicity deg
 
 ## Checks
 
-On 86975647:
+On bb7c35ce, the current head:
 
-- `cargo test -p scx-p21`: all pass (28, 30, 36, 6, 14, 6 and the 7 new ones in `tests/spline_end_knots.rs`).
-- The whole tests of `scx-step` are running. An earlier commit of this branch (9e901802) failed one of them, `sc_b20_step knot_multiplicities_are_checked_before_they_are_expanded`: a knot list without the matching point was refused for its count instead of its multiplicity. 86975647 mends that; the expected value was not changed.
+- `cargo test -p scx-p21`: all pass (28, 30, 36, 6, 14, 6 and the 9 in the new `tests/spline_end_knots.rs`).
+- The whole tests of `scx-step` and `cargo xtask lint` are running on this commit. Do not mark the PR ready before their result stands here.
+
+The review finding on multiplicities (5, 3) was right. At 86975647 the two new tests for it fail: the reader gives a cubic of three points, and a surface of one row or one column. bb7c35ce mends it.
+
+On 86975647, the commit before:
+
+- `cargo test -p scx-step`: 41 of the 43 test programs ran, 834 tests pass, 0 fail, 7 are ignored. The two coil tests had not finished.
 
 On 9e901802:
 
-- `cargo xtask lint`: passed. No pin checkout was present, so the derivation records were not compared. It runs again on the final commit.
 - `cargo test -p scx-step --test spline_end_knots`: 2 of 2 pass. The block 20 x 30 x 10 with one edge a cubic B-spline and an unused last control point builds as one solid of 6000 mm³ with 6 faces, 12 edges and 8 vertices. With degree + 3 it is refused.
 - The same with `part42/read.rs` and `part42/mod.rs` of 3e3dc893: the block is not built and the test fails. The refusal of degree + 3 passes on both.
