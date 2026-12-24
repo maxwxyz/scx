@@ -43,7 +43,6 @@ mod soup;
 pub use facets::Reader;
 pub(crate) use item::listed;
 pub use item::{ImportedMesh, ListedMesh, MeshKind, read};
-pub(crate) use placed::once_each;
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
 pub use soup::{
     GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
