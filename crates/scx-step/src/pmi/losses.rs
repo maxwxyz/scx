@@ -283,12 +283,17 @@ pub(super) fn members(p: Option<&Param>) -> &[Param] {
     }
 }
 
-/// The modifiers of the tolerance `e`.
+/// The modifiers of the tolerance `e`: the first attribute of their record in a complex
+/// instance, in a simple one of a kind that has them after the four every tolerance has.
 pub(super) fn modifiers(e: &Instance) -> &[Param] {
-    members(
-        e.record("GEOMETRIC_TOLERANCE_WITH_MODIFIERS")
-            .and_then(|p| p.first()),
-    )
+    const WITH_MODIFIERS: &str = "GEOMETRIC_TOLERANCE_WITH_MODIFIERS";
+    members(if e.is_complex() {
+        e.record(WITH_MODIFIERS).and_then(|p| p.first())
+    } else if [WITH_MODIFIERS, "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE"].contains(&e.name()) {
+        e.params().get(4)
+    } else {
+        None
+    })
 }
 
 /// The word of a tolerance's or a datum reference's modifier; none for one that is not a word.

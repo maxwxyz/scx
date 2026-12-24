@@ -830,3 +830,33 @@ fn datums_of_the_same_letters_are_within_the_bound_of_the_file() {
     assert_eq!(datums.len(), 100);
     assert_eq!(datums[99].lost, Loss::More);
 }
+
+/// What `#60`, a tolerance without a kind added to [`TEXT`], is skipped with: its kind and its
+/// losses.
+fn bare(entity: &str) -> (Skip, Vec<Loss>) {
+    let got = changed("", "", &format!("#60={entity};"));
+    assert_eq!(got.partial, vec![], "{entity}");
+    let [skipped] = &got.skipped[..] else {
+        panic!("{entity}: {:?}", got.skipped);
+    };
+    assert_eq!(skipped.entity, 60, "{entity}");
+    (skipped.why.clone(), skipped.lost.clone())
+}
+
+/// The modifiers of a simple instance come after the four attributes it inherits, those of a
+/// complex one first in their record.
+#[test]
+fn the_modifiers_of_a_simple_tolerance_are_read_after_the_inherited_attributes() {
+    let free = vec![Loss::Modifier("FREE_STATE".into())];
+    let kind = "GEOMETRIC_TOLERANCE_WITH_MODIFIERS";
+    assert_eq!(
+        bare(&format!("{kind}('bare','',#40,#20,(.FREE_STATE.))")),
+        (Skip::Kind(kind.into()), free.clone())
+    );
+    assert_eq!(
+        bare(&format!(
+            "(GEOMETRIC_TOLERANCE('bare','',#40,#20){kind}((.FREE_STATE.)))"
+        )),
+        (Skip::Kind("GEOMETRIC_TOLERANCE".into()), free)
+    );
+}
