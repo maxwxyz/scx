@@ -363,7 +363,11 @@ fn every_note_of_the_nist_files_is_read() {
             want.push(
                 items
                     .iter()
-                    .map(|i| get(&ex, rid(i)).params()[1].as_str().unwrap().to_owned())
+                    .map(|i| match &get(&ex, rid(i)).params()[1] {
+                        // ftc_08 leaves five empty lines unset.
+                        Param::Unset => String::new(),
+                        text => text.as_str().unwrap().to_owned(),
+                    })
                     .collect(),
             );
         }

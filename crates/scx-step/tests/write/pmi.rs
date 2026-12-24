@@ -145,7 +145,6 @@ pub(super) fn every_kind() -> (Vec<Brep>, Pmi<On>) {
     let corner = vertex(&b, [0.0; 3]);
     let pmi = Pmi {
         standard: Some(Standard::Asme2009),
-        targets: vec![],
         datums: vec![
             Datum {
                 letters: "A".into(),
@@ -293,6 +292,7 @@ pub(super) fn every_kind() -> (Vec<Brep>, Pmi<On>) {
                 vec![face(0, 0.0)],
             ),
         ],
+        ..Pmi::default()
     };
     let [p0, p1] = pins;
     (vec![b, p0, p1], pmi)

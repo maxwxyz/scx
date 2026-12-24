@@ -481,7 +481,9 @@ impl scx_brep::Located for PmiCause {
             | Self::Compartment
             | Self::TargetId { .. }
             | Self::TargetMovable
-            | Self::TargetGeometry => Vec::new(),
+            | Self::TargetGeometry
+            | Self::NoteText
+            | Self::NoteRecord => Vec::new(),
         }
     }
 }

@@ -29,8 +29,10 @@ const PARTS: [&str; 2] = [
     "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
 ];
 
-/// How often, on average, each line, item and character of a file may be read for its notes.
+/// How often, on average, each line, item and character of a file may be read for its notes, and
+/// how many lines and items or characters may be in any case.
 const SHARED: usize = 4;
+const ALWAYS: usize = 1 << 16;
 
 /// The records read and their parts' shapes, by the entity each was read from.
 #[derive(Default)]
@@ -57,8 +59,11 @@ impl Budget {
             Some(p.iter().filter_map(Param::as_str).map(str::len).sum())
         });
         Self {
-            entries: ex.len().saturating_mul(SHARED),
-            bytes: texts.fold(0, usize::saturating_add).saturating_mul(SHARED),
+            entries: ex.len().saturating_mul(SHARED).max(ALWAYS),
+            bytes: texts
+                .fold(0, usize::saturating_add)
+                .saturating_mul(SHARED)
+                .max(ALWAYS),
         }
     }
 
@@ -214,7 +219,15 @@ impl Reader<'_> {
             }
             frame = notes.uppers.get(&at).copied();
         }
-        let shape = self.shape(definition).ok_or_else(other)?;
+        // Only a shape aspect has a part's shape in this place.
+        let shape = self
+            .shape(definition)
+            .filter(|&s| {
+                self.ex
+                    .get(s)
+                    .is_some_and(|s| s.has("PRODUCT_DEFINITION_SHAPE"))
+            })
+            .ok_or_else(other)?;
         let items = notes
             .items
             .entry(definition)
