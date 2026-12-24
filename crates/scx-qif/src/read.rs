@@ -25,4 +25,4 @@ pub use results::{
     Measurement, Quantity, Reference, Requirement, ResultSet, Results, Skipped, Status, Unreadable,
     results,
 };
-pub use tree::MAX_ELEMENTS;
+pub use tree::{MAX_ELEMENTS, MAX_WORK};

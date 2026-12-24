@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use super::error::{Malformed, ReadError};
-use super::tree::{At, Tree, id, number};
+use super::tree::{At, Tree, Work, id, number};
 use super::units::Units;
 use crate::uuid::Uuid;
 
@@ -145,6 +145,8 @@ pub enum Unreadable {
     Incomplete,
     /// It names no characteristic item, or one that is not there.
     Item,
+    /// The document's references ask for more than [`MAX_WORK`](super::MAX_WORK) steps.
+    Limit,
 }
 
 /// The characteristics whose measured value is an angle.
@@ -220,7 +222,8 @@ pub fn results(
     assume_units: Option<scx_p21::units::Units>,
 ) -> Result<Results, ReadError> {
     let text = scx_xml::decode(bytes)?;
-    let mut parts: Vec<(usize, String)> = Vec::new();
+    // By the result set's place among them.
+    let mut parts: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut set = 0;
     let tree = Tree::read(&text, |parent, name| match parent {
         "QIFDocument" => matches!(
@@ -233,7 +236,7 @@ pub fn results(
             true
         }
         "MeasurementResults" if PASSED_OVER.contains(&name) => {
-            parts.push((set, name.to_owned()));
+            parts.entry(set).or_default().push(name.to_owned());
             false
         }
         _ => true,
@@ -247,10 +250,11 @@ pub fn results(
         sets: Vec::new(),
         skipped: Vec::new(),
     };
-    let reader = Reader {
+    let mut reader = Reader {
         units: Units::read(root, assume_units)?,
         by_id: tree.by_id()?,
         others: others(root)?,
+        work: Work::default(),
     };
     let sets = root
         .find(&["Results", "MeasurementResultsSet"])
@@ -259,15 +263,9 @@ pub fn results(
         .enumerate();
     for (k, s) in sets {
         let set = s.id()?;
-        out.skipped.extend(
-            parts
-                .iter()
-                .filter(|p| p.0 == k + 1)
-                .map(|(_, name)| Skipped::Part {
-                    set,
-                    name: name.clone(),
-                }),
-        );
+        let names = parts.remove(&(k + 1)).unwrap_or_default();
+        out.skipped
+            .extend(names.into_iter().map(|name| Skipped::Part { set, name }));
         let mut measurements = Vec::new();
         for m in s
             .find(&["MeasuredCharacteristics", "CharacteristicMeasurements"])
@@ -316,10 +314,11 @@ struct Reader<'t, 'a> {
     units: Units,
     by_id: BTreeMap<u32, At<'t, 'a>>,
     others: BTreeMap<u32, Uuid>,
+    work: Work,
 }
 
 impl<'t, 'a> Reader<'t, 'a> {
-    fn measurement(&self, m: At<'t, 'a>) -> Result<Measurement, Unreadable> {
+    fn measurement(&mut self, m: At<'t, 'a>) -> Result<Measurement, Unreadable> {
         let id = m.id().map_err(|_| Unreadable::Incomplete)?;
         let name = m.name();
         let kind = name.strip_suffix("CharacteristicMeasurement");
@@ -352,20 +351,30 @@ impl<'t, 'a> Reader<'t, 'a> {
                 .transpose()?,
             None => None,
         };
+        let [value_of, max, min] = [
+            own.map(|v| v.0),
+            value("MaxValue")?.map(|v| v.0),
+            value("MinValue")?.map(|v| v.0),
+        ];
+        let requirement = match self.requirement(m) {
+            Some(r) => r,
+            None if self.work.spend(0).is_none() => return Err(Unreadable::Limit),
+            None => return Err(Unreadable::Item),
+        };
         Ok(Measurement {
             id,
             kind: kind.to_owned(),
             quantity,
             status,
-            value: own.map(|v| v.0),
-            max: value("MaxValue")?.map(|v| v.0),
-            min: value("MinValue")?.map(|v| v.0),
+            value: value_of,
+            max,
+            min,
             uncertainty,
-            requirement: self.requirement(m).ok_or(Unreadable::Item)?,
+            requirement,
         })
     }
 
-    fn requirement(&self, m: At<'t, 'a>) -> Option<Requirement> {
+    fn requirement(&mut self, m: At<'t, 'a>) -> Option<Requirement> {
         let item = self.reference(m.child("CharacteristicItemId")?)?;
         let mut out = Requirement {
             item: item.clone(),
@@ -401,11 +410,10 @@ impl<'t, 'a> Reader<'t, 'a> {
     }
 
     /// The element `id` of a kind whose name ends in `kind`.
-    fn element(&self, id: u32, kind: &str) -> Option<At<'t, 'a>> {
-        self.by_id
-            .get(&id)
-            .copied()
-            .filter(|e| e.name().ends_with(kind))
+    fn element(&mut self, id: u32, kind: &str) -> Option<At<'t, 'a>> {
+        let e = self.by_id.get(&id).copied()?;
+        self.work.visit(e)?;
+        Some(e).filter(|e| e.name().ends_with(kind))
     }
 
     /// What `r` refers to: the number it holds, or with an `xId` that number in the external

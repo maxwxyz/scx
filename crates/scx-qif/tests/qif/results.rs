@@ -684,3 +684,41 @@ fn results_lead_back_to_a_requirement_this_crate_wrote() {
     assert_eq!(own.document, plan);
     assert!(own.sets.is_empty());
 }
+
+/// A small document that names one large element from everywhere, or has a great many small
+/// sets, ends soon: the work is bounded by what is followed, not by the square of the size.
+#[test]
+fn many_references_to_one_large_element_end() {
+    let filler = "<Description/>".repeat(20_000);
+    let ours = characteristics().replacen(
+        "<CharacteristicNominalId>51",
+        &format!("{filler}<CharacteristicNominalId>51"),
+        1,
+    );
+    let list: Vec<String> = (1000..11_000)
+        .map(|id| measured("Diameter", id, "PASS", &item(101), ""))
+        .collect();
+    let r = results(text(MM, STANDARD, &ours, &all(&list)).as_bytes()).unwrap();
+    let read = one(&r).len();
+    assert!(read > 1000 && read < 10_000, "{read}");
+    assert_eq!(read + r.skipped.len(), 10_000);
+    let limit = |s: &Skipped| {
+        matches!(
+            s,
+            Skipped::Measurement {
+                why: Unreadable::Limit,
+                ..
+            }
+        )
+    };
+    assert!(r.skipped.iter().all(limit));
+
+    let one = |id: u32| {
+        format!("<MeasurementResults id=\"{id}\"><MeasuredFeatures/></MeasurementResults>")
+    };
+    let sets: String = (1000..51_000).map(one).collect();
+    let good = text(MM, "", "", "");
+    let from = good.find("<MeasurementResults ").unwrap();
+    let r = results(format!("{}{sets}{}", &good[..from], &good[from..]).as_bytes()).unwrap();
+    assert_eq!((r.sets.len(), r.skipped.len()), (50_001, 50_000));
+}

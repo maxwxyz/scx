@@ -14,6 +14,27 @@ use crate::uuid::Uuid;
 /// 3 MB, has under a hundred thousand.
 pub const MAX_ELEMENTS: usize = 1 << 22;
 
+/// The most steps a reader takes to follow what a document refers to. Many references may name
+/// one large element, so that work is not bounded by the document's size.
+pub const MAX_WORK: usize = 1 << 26;
+
+/// The steps taken so far.
+#[derive(Debug, Default)]
+pub(crate) struct Work(usize);
+
+impl Work {
+    /// Counts `n` more steps; `None` beyond [`MAX_WORK`], and from then on.
+    pub fn spend(&mut self, n: usize) -> Option<()> {
+        self.0 = self.0.saturating_add(n);
+        (self.0 <= MAX_WORK).then_some(())
+    }
+
+    /// Counts looking through `e`, whose children a reader searches by name.
+    pub fn visit(&mut self, e: At<'_, '_>) -> Option<()> {
+        self.spend(1 + e.children().take(MAX_WORK).count())
+    }
+}
+
 struct Node<'a> {
     name: &'a str,
     given: Vec<Attribute<'a>>,
@@ -256,6 +277,19 @@ mod tests {
             Tree::within(TEXT, 2, keep).map(|_| ()),
             Err(ReadError::TooManyElements)
         );
+    }
+
+    /// References that name one large element again and again come to an end.
+    #[test]
+    fn the_work_of_a_document_is_bounded() {
+        let mut work = Work::default();
+        assert_eq!(work.spend(MAX_WORK - 3), Some(()));
+        let tree = Tree::read(TEXT, |_, _| true).unwrap();
+        // The root, its two children: three steps, then none.
+        assert_eq!(work.visit(tree.root()), Some(()));
+        assert_eq!(work.visit(tree.root()), None);
+        assert_eq!(work.spend(0), None);
+        assert_eq!(work.spend(usize::MAX), None);
     }
 
     #[test]
