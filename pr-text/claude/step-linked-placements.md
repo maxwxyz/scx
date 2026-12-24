@@ -33,7 +33,7 @@ Some programs write the two items of an `ITEM_DEFINED_TRANSFORMATION` the other 
 On 0f350de8:
 
 - `cargo test -p scx-p21`: all pass (28, 30, 6, 36, 6, 14 and 6 tests).
-- `cargo fmt --all --check` and `cargo clippy -p scx-p21 --all-targets -- -D warnings`: clean.
+- `cargo xtask lint`: passed (format, Clippy with `-D warnings`, layers, headers). No pin checkout was present, so the derivation records were not compared.
 
 On b8a4593b, which differs only in the form of one test expression:
 
@@ -41,4 +41,4 @@ On b8a4593b, which differs only in the form of one test expression:
 
 The new tests cover: crossed items listed only in linked representations, the usual order, one side listed, two links away, a shared origin on both sides, a ring of representations (three, 20000, and one linked to itself) and a placing relationship without a transformation.
 
-Not run yet: `cargo xtask lint` over the whole workspace (running) and the tests of the crates above `scx-p21`.
+Not run: the tests of the crates above `scx-p21`.
