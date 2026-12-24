@@ -5,7 +5,9 @@
 use super::*;
 use scx_p21::protocol::Ap242Edition;
 use scx_step::ids::{self, FileTarget, Relationship, Role, Version};
-use scx_step::write::{IdCause, IdPlace, Identifier, Ids, PRACTICE, Target};
+use scx_step::write::{
+    EditionChoice, Element, IdCause, IdPlace, Identifier, Ids, OnUnwritable, PRACTICE, Target, plan,
+};
 
 fn uuid(k: usize) -> String {
     format!("{k:08x}-1111-5222-8333-444444444444")
@@ -108,15 +110,62 @@ fn box_ids(b: &Brep, size: V) -> Ids {
     }
 }
 
-fn fourth(ids: Ids) -> WriteOptions {
+/// With no edition named, which puts the file into the fourth.
+fn carrying(ids: Ids) -> WriteOptions {
     WriteOptions::default()
         .without_validation()
-        .in_edition(Ap242Edition::Fourth)
         .identifying(ids)
 }
 
-fn text(parts: &[Part<'_>], opts: &WriteOptions) -> Result<String, WriteError> {
-    run(|cx| write(parts, 0, opts, cx)).map(|w| w.into_parts().0.text)
+/// The file of `parts`, with nothing left out of it.
+fn text(parts: &[Part<'_>], opts: &WriteOptions) -> String {
+    let w = run(|cx| write(parts, 0, opts, cx)).unwrap();
+    assert_eq!((&w.omitted, &w.omitted_ids), (&vec![], &vec![]));
+    if !opts.ids.is_empty() {
+        assert_eq!(w.edition, Ap242Edition::Fourth);
+    }
+    w.into_parts().0.text
+}
+
+/// What `opts` leaves out of the file of `parts`. The plan says the same before the write, the
+/// file is byte for byte that of the identifiers without those listed, taken out by hand, and
+/// the strict option refuses it with the first of them.
+fn left_out(parts: &[Part<'_>], opts: &WriteOptions) -> Vec<(IdPlace, IdCause)> {
+    let w = run(|cx| write(parts, 0, opts, cx)).unwrap();
+    let planned = run(|cx| plan(parts, 0, opts, cx)).unwrap();
+    assert_eq!(planned.omitted_ids, w.omitted_ids);
+    assert_eq!((planned.edition, &planned.needing), (w.edition, &w.needing));
+    let left = w.omitted_ids.clone();
+    let at: Vec<IdPlace> = left.iter().map(|x| x.0).collect();
+    let mut kept = opts.clone();
+    let mut k = 0;
+    kept.ids.identifiers.retain(|_| {
+        k += 1;
+        !at.contains(&IdPlace::Identifier(k - 1))
+    });
+    let mut k = 0;
+    kept.ids.relationships.retain(|_| {
+        k += 1;
+        !at.contains(&IdPlace::Relationship(k - 1))
+    });
+    assert_eq!(kept.ids.len() + left.len(), opts.ids.len());
+    let without = run(|cx| write(parts, 0, &kept, cx)).unwrap();
+    assert_eq!(without.omitted_ids, vec![]);
+    assert!(without.into_parts().0.text == w.into_parts().0.text);
+    let strict = opts.clone().refusing_unwritable();
+    assert_eq!(strict.unwritable, OnUnwritable::Refuse);
+    let refused = run(|cx| write(parts, 0, &strict, cx));
+    match left.first() {
+        Some((at, cause)) => assert_eq!(
+            refused.unwrap_err(),
+            WriteError::Id {
+                at: *at,
+                cause: cause.clone()
+            }
+        ),
+        None => assert!(refused.is_ok()),
+    }
+    left
 }
 
 /// The file entity each identifier of `ex` stands on, which is one.
@@ -139,7 +188,7 @@ fn boxed(size: V) -> Vec<String> {
     let b = block([0.0; 3], size);
     let handed = box_ids(&b, size);
     assert_eq!(handed.identifiers.len(), 21);
-    let text = text(&[box_part(&b, size)], &fourth(handed)).unwrap();
+    let text = text(&[box_part(&b, size)], &carrying(handed));
     assert_eq!(text.matches("=V5_UUID_ATTRIBUTE(").count(), 21);
     let (ex, imp) = read_back(&text);
     let standing = standing(&ex);
@@ -178,12 +227,11 @@ fn boxed(size: V) -> Vec<String> {
     }
 
     let pmi = read_pmi(&ex);
-    let source = pmi
-        .sources
-        .iter()
-        .find(|s| standing[20].1 == FileTarget::Pmi(s.entity))
-        .unwrap();
-    assert_eq!(source.record, Record::Dimension(0));
+    let FileTarget::Pmi(dimension) = standing[20].1 else {
+        panic!("{:?}", standing[20]);
+    };
+    let found = pmi.parts[0].pmi.find(dimension);
+    assert_eq!(found, Some(Record::Dimension(0)));
     assert_eq!(pmi.parts[0].pmi.dimensions[0].value, size[0]);
     uuids
 }
@@ -198,40 +246,73 @@ fn a_box_made_longer_keeps_its_21_identifiers() {
     assert_eq!(boxed([20.0, 30.0, 10.0]), boxed([25.0, 30.0, 10.0]));
 }
 
+/// With none named the file is in the edition the identifiers need, and says for what; a lower
+/// one that is named leaves all of them out, and the file is the one without them.
 #[test]
-fn an_edition_before_the_fourth_is_refused_and_named() {
+fn a_lower_edition_named_leaves_the_identifiers_out_and_none_named_is_the_fourth() {
     let size = [20.0, 30.0, 10.0];
     let b = block([0.0; 3], size);
+    let part = [box_part(&b, size)];
+    let mut ids = box_ids(&b, size);
+    ids.relationships.push(split(30, 31, 1));
+    let opts = carrying(ids);
+    assert_eq!(opts.edition, EditionChoice::LowestThatFits);
+    let w = run(|cx| write(&part, 0, &opts, cx)).unwrap();
+    assert_eq!(w.edition, Ap242Edition::Fourth);
+    let places: Vec<IdPlace> = (0..21)
+        .map(IdPlace::Identifier)
+        .chain([IdPlace::Relationship(0)])
+        .collect();
+    let needing: Vec<IdPlace> = w
+        .needing
+        .iter()
+        .map(|n| match n.element {
+            Element::Id { at } if n.first == Ap242Edition::Fourth => at,
+            _ => panic!("{n:?}"),
+        })
+        .collect();
+    assert_eq!(needing, places);
+    assert_eq!(left_out(&part, &opts), []);
+
     for asked in [
         Ap242Edition::First,
         Ap242Edition::Second,
         Ap242Edition::Third,
     ] {
-        let opts = fourth(box_ids(&b, size)).in_edition(asked);
-        let e = text(&[box_part(&b, size)], &opts).unwrap_err();
-        let cause = IdCause::Edition {
-            asked,
-            needs: Ap242Edition::Fourth,
-        };
+        let named = opts.clone().in_edition(asked);
+        let first = Ap242Edition::Fourth;
+        let want: Vec<_> = places
+            .iter()
+            .map(|at| (*at, IdCause::Edition { first }))
+            .collect();
+        assert_eq!(left_out(&part, &named), want);
+        let w = run(|cx| write(&part, 0, &named, cx)).unwrap();
+        assert_eq!((w.edition, w.needing.len()), (asked, 0));
+        let e = run(|cx| write(&part, 0, &named.clone().refusing_unwritable(), cx)).unwrap_err();
         assert_eq!(e.name(), "step_id_edition");
-        assert!(e.one_line().to_string().contains("need edition 4 of AP242"));
-        let at = IdPlace::Identifier(0);
-        assert_eq!(e, WriteError::Id { at, cause });
+        assert!(
+            e.one_line()
+                .to_string()
+                .contains("needs edition 4 of AP242")
+        );
     }
-    // A relationship alone needs it too, and the default is edition 1.
-    let ids = Ids {
-        identifiers: vec![],
-        relationships: vec![split(1, 2, 3)],
-    };
-    let opts = WriteOptions::default().identifying(ids);
-    let e = text(&[box_part(&b, size)], &opts).unwrap_err();
-    assert!(matches!(
-        e,
-        WriteError::Id {
-            at: IdPlace::Relationship(0),
-            cause: IdCause::Edition { .. }
-        }
-    ));
+}
+
+/// Identifiers none of which writes ask for no edition.
+#[test]
+fn what_does_not_write_asks_for_no_edition() {
+    let b = block([0.0; 3], [1.0; 3]);
+    let opts = carrying(Ids {
+        identifiers: vec![id(1, vec![])],
+        relationships: vec![split(2, 3, 3)],
+    });
+    let want = [
+        (IdPlace::Identifier(0), IdCause::NoItems),
+        (IdPlace::Relationship(0), IdCause::Circular),
+    ];
+    assert_eq!(left_out(&[plain(&b)], &opts), want);
+    let w = run(|cx| write(&[plain(&b)], 0, &opts, cx)).unwrap();
+    assert_eq!((w.edition, w.needing), (Ap242Edition::First, vec![]));
 }
 
 fn split(own: usize, from: usize, to: usize) -> Relationship {
@@ -244,51 +325,50 @@ fn split(own: usize, from: usize, to: usize) -> Relationship {
 }
 
 #[test]
-fn an_identifier_that_cannot_stand_is_a_typed_refusal() {
+fn an_identifier_that_cannot_stand_is_left_out_with_its_cause() {
     let size = [20.0, 30.0, 10.0];
     let b = block([0.0; 3], size);
-    let refused = |change: &dyn Fn(&mut Ids)| {
+    let left = |change: &dyn Fn(&mut Ids)| {
         let mut ids = box_ids(&b, size);
         change(&mut ids);
-        match text(&[box_part(&b, size)], &fourth(ids)) {
-            Err(WriteError::Id { at, cause }) => (at, cause),
-            x => panic!("{x:?}"),
-        }
+        left_out(&[box_part(&b, size)], &carrying(ids))
     };
     let id_ = IdPlace::Identifier;
     let corner = on(0, Item::Vertex(vertex(&b, [0.0; 3])));
     let centre = on(0, Item::Centre(plane(&b, 0, 0.0)));
 
-    let twice = refused(&|i| i.identifiers[7].uuid = uuid(3).to_uppercase());
-    let cause = IdCause::Repeated {
-        uuid: uuid(3).to_uppercase(),
-    };
-    assert_eq!(twice, (id_(7), cause));
+    // Which of the two was meant is not known, so neither is written.
+    let twice = left(&|i| i.identifiers[7].uuid = uuid(3).to_uppercase());
+    let repeated = |uuid: String| IdCause::Repeated { uuid };
+    let upper = uuid(3).to_uppercase();
+    assert_eq!(
+        twice,
+        [(id_(3), repeated(uuid(3))), (id_(7), repeated(upper))]
+    );
 
-    let short = refused(&|i| {
+    let short = left(&|i| {
         i.identifiers[4].uuid.pop();
     });
-    let text_ = uuid(4)[..35].to_owned();
-    assert_eq!(short, (id_(4), IdCause::NotAUuid { text: text_ }));
+    let text = uuid(4)[..35].to_owned();
+    assert_eq!(short, [(id_(4), IdCause::NotAUuid { text })]);
 
-    let on_vertex = refused(&|i| i.identifiers[5].on = vec![item(0, corner.item)]);
+    let on_vertex = left(&|i| i.identifiers[5].on = vec![item(0, corner.item)]);
     let cause = IdCause::Vertex {
         part: 0,
         on: corner,
     };
-    assert_eq!(on_vertex, (id_(5), cause));
+    assert_eq!(on_vertex, [(id_(5), cause)]);
 
-    let on_centre = refused(&|i| i.identifiers[5].on = vec![item(0, centre.item)]);
+    let on_centre = left(&|i| i.identifiers[5].on = vec![item(0, centre.item)]);
     let cause = IdCause::Centre {
         part: 0,
         on: centre,
     };
-    assert_eq!(on_centre, (id_(5), cause));
+    assert_eq!(on_centre, [(id_(5), cause)]);
 
-    assert_eq!(
-        refused(&|i| i.identifiers[6].on.clear()),
-        (id_(6), IdCause::NoItems)
-    );
+    let on_nothing = left(&|i| i.identifiers[6].on.clear());
+    assert_eq!(on_nothing, [(id_(6), IdCause::NoItems)]);
+    // Beside an item that is there: with that one alone it would read as if the other were gone.
     for target in [
         Target::Product { part: 1 },
         Target::Version { part: 9 },
@@ -302,45 +382,78 @@ fn an_identifier_that_cannot_stand_is_a_typed_refusal() {
             record: Record::Datum(0),
         },
     ] {
-        let got = refused(&|i| i.identifiers[2].on.push(target));
-        assert_eq!(got, (id_(2), IdCause::NotWritten { target }));
+        let got = left(&|i| i.identifiers[2].on.push(target));
+        assert_eq!(got, [(id_(2), IdCause::NotWritten { target })]);
     }
 }
 
+/// An identifier of a PMI record that is left out goes with it, and is listed for that.
 #[test]
-fn a_relationship_the_schema_forbids_is_a_typed_refusal() {
+fn an_identifier_goes_with_its_record() {
+    let size = [20.0, 30.0, 10.0];
+    let b = block([0.0; 3], size);
+    let mut part = box_part(&b, size);
+    part.pmi.dimensions[0].value = 0.0;
+    let opts = carrying(box_ids(&b, size));
+    let w = run(|cx| write(&[part.clone()], 0, &opts, cx)).unwrap();
+    let record = Record::Dimension(0);
+    let cause = IdCause::RecordLeftOut { part: 0, record };
+    assert_eq!(w.omitted_ids, [(IdPlace::Identifier(20), cause)]);
+    assert_eq!(w.edition, Ap242Edition::Fourth, "the other 20 are written");
+    // The strict option names the record, which is what is wrong.
+    let strict = opts.refusing_unwritable();
+    let e = run(|cx| write(&[part], 0, &strict, cx)).unwrap_err();
+    assert!(matches!(e, WriteError::Pmi { record: r, .. } if r == record));
+}
+
+#[test]
+fn a_relationship_the_schema_forbids_is_left_out_with_its_cause() {
     let b = block([0.0; 3], [1.0; 3]);
-    let refused = |relationships: Vec<Relationship>| {
-        let ids = Ids {
+    let left = |relationships: Vec<Relationship>| -> Vec<(usize, &'static str)> {
+        let opts = carrying(Ids {
             identifiers: vec![id(100, vec![Target::Product { part: 0 }])],
             relationships,
-        };
-        match text(&[box_part(&b, [1.0; 3])], &fourth(ids)) {
-            Err(WriteError::Id {
-                at: IdPlace::Relationship(k),
-                cause,
-            }) => (k, cause.name()),
-            x => panic!("{x:?}"),
-        }
+        });
+        left_out(&[plain(&b)], &opts)
+            .into_iter()
+            .map(|(at, cause)| match at {
+                IdPlace::Relationship(k) => (k, cause.name()),
+                IdPlace::Identifier(k) => (1000 + k, cause.name()),
+            })
+            .collect()
     };
     let repeated = "step_id_repeated";
-    assert_eq!(refused(vec![split(100, 1, 2)]), (0, repeated));
-    assert_eq!(refused(vec![split(1, 2, 3), split(1, 4, 5)]), (1, repeated));
-    assert_eq!(refused(vec![split(1, 1, 2)]), (0, repeated));
-    assert_eq!(refused(vec![split(1, 2, 1)]), (0, repeated));
+    // The part's own UUID, given to a relationship too.
+    assert_eq!(
+        left(vec![split(100, 1, 2)]),
+        [(1000, repeated), (0, repeated)]
+    );
+    assert_eq!(
+        left(vec![split(1, 2, 3), split(1, 4, 5), split(6, 2, 3)]),
+        [(0, repeated), (1, repeated)]
+    );
+    assert_eq!(left(vec![split(1, 1, 2)]), [(0, repeated)]);
+    assert_eq!(left(vec![split(1, 2, 1)]), [(0, repeated)]);
     let mut bad = split(1, 2, 3);
     bad.uuid_2.clear();
-    assert_eq!(refused(vec![bad]), (0, "step_id_not_a_uuid"));
+    assert_eq!(left(vec![bad]), [(0, "step_id_not_a_uuid")]);
     let circular = "step_id_circular";
-    assert_eq!(refused(vec![split(1, 2, 2)]), (0, circular));
-    // 5 to 6 to 7 and back to 5; 4 leads in and is no part of it.
+    assert_eq!(left(vec![split(1, 2, 2)]), [(0, circular)]);
+    // 5 to 6 to 7 and back to 5; 4 leads in, 8 out and on to a circle of its own with 9.
     let around = vec![
         split(10, 4, 5),
         split(11, 5, 6),
         split(12, 6, 7),
         split(13, 7, 5),
+        split(14, 7, 8),
+        split(15, 8, 9),
+        split(16, 9, 8),
     ];
-    assert_eq!(refused(around), (1, circular));
+    let round = [1, 2, 3, 5, 6].map(|k| (k, circular));
+    assert_eq!(left(around), round);
+    // A long chain has no circle, however long.
+    let chain = (0..20_000).map(|k| split(100_000 + k, k + 200, k + 201));
+    assert_eq!(left(chain.collect()), []);
 }
 
 /// A bar whose round is drawn as two half circles, so its wall is two faces.
@@ -385,7 +498,7 @@ fn one_identifier_on_two_half_cylinders_reads_back_as_one_with_two_faces() {
         identifiers: vec![id(1, on.to_vec())],
         relationships: vec![],
     };
-    let (ex, imp) = read_back(&text(&[plain(&b)], &fourth(ids)).unwrap());
+    let (ex, imp) = read_back(&text(&[plain(&b)], &carrying(ids)));
     let got = ids::read(&ex).identifiers;
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].on.len(), 2);
@@ -418,19 +531,20 @@ fn the_identifier_of_a_datum_stands_on_its_feature() {
         pmi,
         ..Part::default()
     };
-    let opts = fourth(Ids {
+    let opts = carrying(Ids {
         identifiers,
         relationships: vec![],
     });
-    let ex = parse(&text(&[part], &opts).unwrap()).unwrap().exchange;
+    let ex = parse(&text(&[part], &opts)).unwrap().exchange;
     let standing = standing(&ex);
     assert_eq!(standing.len(), records.len());
-    let sources = read_pmi(&ex).sources;
-    assert_eq!(sources.len(), records.len());
+    let found = &read_pmi(&ex).parts[0].pmi;
     for ((_, on), record) in standing.iter().zip(&records) {
-        let source = sources.iter().find(|s| s.record == *record).unwrap();
-        assert_eq!(*on, FileTarget::Pmi(source.entity), "{record:?}");
-        let e = get(&ex, source.entity);
+        let FileTarget::Pmi(entity) = *on else {
+            panic!("{on:?}")
+        };
+        assert_eq!(found.find(entity), Some(*record));
+        let e = get(&ex, entity);
         assert!(!e.has("DATUM"), "{record:?}");
         if matches!(record, Record::Datum(_)) {
             assert_eq!(e.name(), "DATUM_FEATURE");
@@ -446,7 +560,7 @@ fn a_split_in_two_reads_back_with_its_direction() {
         identifiers: vec![],
         relationships: relationships.clone(),
     };
-    let ex = parse(&text(&[plain(&b)], &fourth(ids)).unwrap()).unwrap();
+    let ex = parse(&text(&[plain(&b)], &carrying(ids))).unwrap();
     let got = ids::read(&ex.exchange);
     let back: Vec<Relationship> = got.relationships.into_iter().map(|x| x.1).collect();
     assert_eq!(back, relationships);
@@ -460,13 +574,14 @@ fn identifiers_change_nothing_else_of_the_file() {
     let size = [20.0, 30.0, 10.0];
     let b = block([0.0; 3], size);
     let part = [box_part(&b, size)];
+    // What the file without them is in the fourth edition, which has nothing to do with them.
     let without = WriteOptions::default().in_edition(Ap242Edition::Fourth);
     let without = without.without_validation();
-    let before = text(&part, &without).unwrap();
+    let before = text(&part, &without);
     let none = without.clone().identifying(Ids::default());
-    assert!(text(&part, &none).unwrap() == before);
+    assert!(text(&part, &none) == before);
 
-    let after = text(&part, &fourth(box_ids(&b, size))).unwrap();
+    let after = text(&part, &carrying(box_ids(&b, size)));
     let rest = |text: &str| -> Vec<String> {
         text.lines()
             .filter(|l| !l.contains("V5_UUID_ATTRIBUTE") && !l.starts_with("FILE_DESCRIPTION"))
@@ -478,9 +593,9 @@ fn identifiers_change_nothing_else_of_the_file() {
     assert_eq!(said.unwrap().description, [PRACTICE]);
 
     // A caller that names the practice itself has it once.
-    let mut opts = fourth(box_ids(&b, size));
+    let mut opts = carrying(box_ids(&b, size));
     opts.description = vec!["mine".into(), PRACTICE.into()];
-    assert_eq!(text(&part, &opts).unwrap().matches(PRACTICE).count(), 1);
+    assert_eq!(text(&part, &opts).matches(PRACTICE).count(), 1);
 }
 
 /// Each part of an assembly has its own product and version; a part the root does not reach is
@@ -513,7 +628,7 @@ fn each_part_of_an_assembly_has_its_own_identifiers() {
             .collect(),
         relationships: vec![],
     };
-    let file = text(&parts, &fourth(ids_on(&[1, 0]))).unwrap();
+    let file = text(&parts, &carrying(ids_on(&[1, 0])));
     let (ex, imp) = read_back(&file);
     let definition = |name: &str| {
         let parts = &imp.read.products.parts;
@@ -527,8 +642,9 @@ fn each_part_of_an_assembly_has_its_own_identifiers() {
         assert_eq!(rid(&get(&ex, shape).params()[2]), definition(name));
         assert_eq!(standing[at + 1].1, FileTarget::Version(definition(name)));
     }
-    let e = text(&parts, &fourth(ids_on(&[2]))).unwrap_err();
-    assert_eq!(e.name(), "step_id_not_written");
+    let left = left_out(&parts, &carrying(ids_on(&[2])));
+    let names: Vec<_> = left.iter().map(|x| x.1.name()).collect();
+    assert_eq!(names, ["step_id_not_written"; 2]);
 }
 
 /// A whole sphere is bounded by its pole and its seam is not written; an identifier on the seam
@@ -541,7 +657,7 @@ fn an_identifier_on_a_whole_spheres_seam_has_it_written() {
         identifiers: vec![id(1, vec![item(0, Item::Edge(seam))])],
         relationships: vec![],
     };
-    let ex = parse(&text(&[plain(&b)], &fourth(ids)).unwrap()).unwrap();
+    let ex = parse(&text(&[plain(&b)], &carrying(ids))).unwrap();
     let [(_, FileTarget::Edge(e))] = standing(&ex.exchange)[..] else {
         panic!()
     };
@@ -567,11 +683,11 @@ fn a_foreign_uuid_is_written_letter_for_letter() {
             on: vec![on],
         })
         .collect();
-    let opts = fourth(Ids {
+    let opts = carrying(Ids {
         identifiers,
         relationships: vec![],
     });
-    let ex = parse(&text(&[plain(&b)], &opts).unwrap()).unwrap();
+    let ex = parse(&text(&[plain(&b)], &opts)).unwrap();
     let got = ids::read(&ex.exchange).identifiers;
     let got: Vec<_> = got.iter().map(|i| (i.uuid.as_str(), i.version)).collect();
     assert_eq!(got, foreign);

@@ -145,6 +145,33 @@ pub enum PmiCause {
     /// An `area` or `curve` datum target: its geometry is supplemental, which is not written
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
+    /// A datum target whose area or length is past the largest number, so that its validation
+    /// property (RP 4.1 §10.1.2) has no form. Not where no such properties are written.
+    TargetExtent,
+    /// The edition of AP242 asked for does not hold the record
+    /// ([`EditionChoice::Named`](crate::write::EditionChoice::Named)).
+    Edition {
+        /// The first edition that does.
+        first: Ap242Edition,
+    },
+    /// A reference to a datum whose own record was left out: to no datum, or to another, it
+    /// would be a different requirement.
+    DatumLeftOut {
+        /// The letters.
+        letters: String,
+    },
+    /// A frame's reference to a datum one of whose datum targets was left out: the targets
+    /// left establish another datum.
+    DatumTargetLeftOut {
+        /// The datum's letters.
+        letters: String,
+    },
+    /// A datum, or a size that establishes one, all of whose datum targets were left out:
+    /// without them the file would say that the whole feature is the datum.
+    NoTargetLeft {
+        /// The datum's letters.
+        letters: String,
+    },
 }
 
 impl PmiCause {
@@ -173,6 +200,11 @@ impl PmiCause {
             Self::TargetId { .. } => "step_pmi_target_id",
             Self::TargetMovable => "step_pmi_target_movable",
             Self::TargetGeometry => "step_pmi_target_geometry",
+            Self::TargetExtent => "step_pmi_target_extent",
+            Self::Edition { .. } => "step_pmi_edition",
+            Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
+            Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
+            Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
         }
     }
 }
@@ -237,6 +269,22 @@ impl fmt::Display for PmiCause {
             Self::TargetGeometry => {
                 f.write_str("an area or curve datum target names geometry that is not written")
             }
+            Self::TargetExtent => {
+                f.write_str("the area or length of a datum target is not a finite number")
+            }
+            Self::Edition { first } => {
+                write!(f, "it needs edition {} of AP242", first.number())
+            }
+            Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
+            Self::DatumTargetLeftOut { letters } => {
+                write!(f, "a datum target of its datum `{letters}` was left out")
+            }
+            Self::NoTargetLeft { letters } => {
+                write!(
+                    f,
+                    "every datum target of the datum `{letters}` was left out"
+                )
+            }
         }
     }
 }
@@ -244,7 +292,7 @@ impl fmt::Display for PmiCause {
 impl std::error::Error for PmiCause {}
 
 /// Which of the identifiers handed in ([`Ids`](super::Ids)), by its index in its list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IdPlace {
     /// An identifier.
     Identifier(usize),
@@ -256,19 +304,20 @@ pub enum IdPlace {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum IdCause {
-    /// The file is asked for in an edition of AP242 that has no such entities.
+    /// The edition of AP242 asked for has no such entities
+    /// ([`EditionChoice::Named`](crate::write::EditionChoice::Named)).
     Edition {
-        /// The edition asked for.
-        asked: Ap242Edition,
         /// The first edition that has them.
-        needs: Ap242Edition,
+        first: Ap242Edition,
     },
     /// Text that is not a UUID's 36 characters.
     NotAUuid {
         /// The text.
         text: String,
     },
-    /// A UUID handed in before, or a relationship's own among the two it relates.
+    /// A UUID handed in for more than one identifier or relationship, all of which have this
+    /// cause since which was meant is not known; or a relationship's own among the two it
+    /// relates.
     Repeated {
         /// The UUID.
         uuid: String,
@@ -289,13 +338,22 @@ pub enum IdCause {
         /// The centre.
         on: On,
     },
-    /// Something the write did not write: a part the root does not reach, a body, an entity or a
-    /// record the part does not have, or an entity no shell uses.
+    /// Something that is not in the file: a part the root does not reach, a body, an entity or a
+    /// record the part does not have, or an entity no loop of a face runs on. An identifier on
+    /// several items goes with the first of them that is not there.
     NotWritten {
         /// What.
         target: Target,
     },
-    /// A chain of relationships that comes back to the UUID it starts from.
+    /// A PMI record that was left out of the file itself
+    /// ([`Written::omitted`](crate::write::Written::omitted)).
+    RecordLeftOut {
+        /// The part.
+        part: usize,
+        /// The record.
+        record: Record,
+    },
+    /// A relationship of a chain that comes back to the UUID it starts from: every one of them.
     Circular,
 }
 
@@ -317,6 +375,7 @@ impl IdCause {
             Self::Vertex { .. } => "step_id_vertex",
             Self::Centre { .. } => "step_id_centre",
             Self::NotWritten { .. } => "step_id_not_written",
+            Self::RecordLeftOut { .. } => "step_id_record_left_out",
             Self::Circular => "step_id_circular",
         }
     }
@@ -325,14 +384,11 @@ impl IdCause {
 impl fmt::Display for IdCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Edition { asked, needs } => write!(
-                f,
-                "identifiers need edition {} of AP242, and the file is asked for in edition {}",
-                needs.number(),
-                asked.number()
-            ),
+            Self::Edition { first } => {
+                write!(f, "it needs edition {} of AP242", first.number())
+            }
             Self::NotAUuid { text } => write!(f, "`{text}` is not a UUID of 36 characters"),
-            Self::Repeated { uuid } => write!(f, "the UUID {uuid} is used already"),
+            Self::Repeated { uuid } => write!(f, "the UUID {uuid} is given more than once"),
             Self::NoItems => f.write_str("it stands on nothing"),
             Self::Vertex { part, on } => {
                 write!(f, "a vertex of body {} of part {part} takes none", on.body)
@@ -357,6 +413,10 @@ impl fmt::Display for IdCause {
                     write!(f, "PMI {what} {k} of part {part} was not written")
                 }
             },
+            Self::RecordLeftOut { part, record } => {
+                let (what, k) = record_words(*record);
+                write!(f, "PMI {what} {k} of part {part} was left out")
+            }
             Self::Circular => f.write_str("the relationships lead back to where they start"),
         }
     }
@@ -388,7 +448,8 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
-    /// A part's semantic PMI does not write; nothing of the file is written.
+    /// A part's semantic PMI does not write, and the options leave nothing out
+    /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Pmi {
         /// The part.
         part: usize,
@@ -397,7 +458,8 @@ pub enum WriteError {
         /// Why.
         cause: PmiCause,
     },
-    /// A persistent identifier does not write; nothing of the file is written.
+    /// A persistent identifier does not write, and the options leave nothing out
+    /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Id {
         /// Which.
         at: IdPlace,
@@ -616,7 +678,12 @@ impl scx_brep::Located for PmiCause {
             | Self::Compartment
             | Self::TargetId { .. }
             | Self::TargetMovable
-            | Self::TargetGeometry => Vec::new(),
+            | Self::TargetGeometry
+            | Self::TargetExtent
+            | Self::Edition { .. }
+            | Self::DatumLeftOut { .. }
+            | Self::DatumTargetLeftOut { .. }
+            | Self::NoTargetLeft { .. } => Vec::new(),
         }
     }
 }
@@ -634,6 +701,7 @@ impl scx_brep::Located for IdCause {
             | Self::Repeated { .. }
             | Self::NoItems
             | Self::NotWritten { .. }
+            | Self::RecordLeftOut { .. }
             | Self::Circular => Vec::new(),
         }
     }

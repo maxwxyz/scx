@@ -1,10 +1,17 @@
 // Written for solidcorex. Apache-2.0.
-//! The edition of AP242 a file states, and what of a file it changes: the identifier in
+//! The edition of AP242 a file is in, and what of a file it changes: the identifier in
 //! `FILE_SCHEMA` and the year of the `APPLICATION_PROTOCOL_DEFINITION`, nothing else.
 
 use super::*;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
-use scx_step::write::Material as Substance;
+use scx_step::write::{EditionChoice, Material as Substance};
+
+const EDITIONS: [Ap242Edition; 4] = [
+    Ap242Edition::First,
+    Ap242Edition::Second,
+    Ap242Edition::Third,
+    Ap242Edition::Fourth,
+];
 
 /// The plate every test here writes: 80 x 40 x 10 with a hole of diameter 12 through it at
 /// (40, 15), and PMI on it of every kind a designer gives such a part: datums on a face and on
@@ -17,6 +24,8 @@ pub(super) fn plate() -> (Brep, Pmi<On>) {
     let wall = on(0, Item::Face(hole));
     let datum = |letters: &str, item| Datum {
         letters: letters.into(),
+        entity: None,
+        feature: None,
         items: vec![item],
     };
     let distance = |from, to| Measured::Distance {
@@ -171,14 +180,152 @@ fn assembly(opts: &WriteOptions) -> Written {
     run(|cx| write(&parts, 0, opts, cx)).unwrap()
 }
 
-/// With no edition asked for the file is, byte for byte, the one the writer wrote before it
-/// knew of editions: `plate_pmi.step`, written at 3e3dc89396.
+/// The assembly read back is the one given: its three parts with their numbers and the three
+/// places they are put in, the four bodies, the colours of a body and of one of its faces, the
+/// layer, the materials of a whole part and of one body among others, and both parts' PMI.
+#[test]
+fn the_assembly_reads_back_as_given() {
+    let w = assembly(&WriteOptions::default());
+    let (ex, imp) = read_back(&w.clone().into_parts().0.text);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+
+    let tree = &imp.read.products;
+    let part = |name: &str| tree.parts.iter().find(|p| p.name == name).unwrap();
+    let mut parts: Vec<[&str; 3]> = tree
+        .parts
+        .iter()
+        .map(|p| [&*p.name, &*p.part_number, &*p.revision])
+        .collect();
+    parts.sort_unstable();
+    assert_eq!(
+        parts,
+        [
+            ["Assembly", "", ""],
+            ["Pins", "", ""],
+            ["Plate", "P-100", "B"]
+        ]
+    );
+
+    // Each body, found by a face the write gave an entity, against the one it was written from.
+    let ((plate, plate_pmi), (pins, pins_pmi)) = (plate(), every_kind());
+    let given = [vec![], vec![plate], pins];
+    let built = |part: usize, body: usize| {
+        let face = w.faces[part][body][0].1;
+        let has = |b: &&scx_step::Built| b.faces.iter().any(|f| f.0 == face);
+        imp.built.iter().find(has).unwrap()
+    };
+    assert_eq!(imp.built.len(), 4);
+    for (p, bodies) in given.iter().enumerate() {
+        for (k, was) in bodies.iter().enumerate() {
+            let is = &built(p, k).body;
+            assert_eq!(is.faces().count(), was.faces().count());
+            assert_eq!(is.edges().count(), was.edges().count());
+            assert_eq!(is.vertices().count(), was.vertices().count());
+            let ((v, a, m), (volume, area, moments)) = (measure(is), measure(was));
+            close(v, volume, 1e-9);
+            close(a, area, 1e-9);
+            (0..3).for_each(|i| close(m[i], moments[i], 1e-9));
+        }
+    }
+
+    // Where each body is: the part it is of, and its origin and axes in the assembly.
+    let (whole, pinned) = (built(1, 0).entity, [0, 1, 2].map(|k| built(2, k).entity));
+    let mut placed: Vec<(u64, &str, [V; 3])> = tree
+        .placed
+        .iter()
+        .map(|p| {
+            let world = p.world.placed().unwrap();
+            let of = &tree.parts[tree.instances[p.instance].part];
+            let to = |x, y, z| {
+                let p = world.apply(Point3::new(x, y, z));
+                [p.x, p.y, p.z]
+            };
+            let ends = [to(0.0, 0.0, 0.0), to(1.0, 0.0, 0.0), to(0.0, 1.0, 0.0)];
+            (p.body, &*of.name, ends)
+        })
+        .collect();
+    placed.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let along = |x: f64| [[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]];
+    let mut expected = vec![(whole, "Plate", along(0.0)), (whole, "Plate", along(100.0))];
+    expected.extend(pinned.map(|pin| (pin, "Pins", along(200.0))));
+    expected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(placed, expected);
+
+    let look = presentation(&ex);
+    let hole = cylinders(&given[1][0])[0].1;
+    let hole = w.faces[1][0].iter().find(|f| f.0 == hole).unwrap().1;
+    let styles: Vec<_> = look
+        .styles
+        .iter()
+        .map(|(&id, s)| (id, s.colour, s.name.as_deref(), s.opacity))
+        .collect();
+    let mut expected = vec![
+        (whole, [1.0, 0.0, 0.0], Some("Signal"), Some(0.25)),
+        (hole, [0.0, 0.5, 0.0], None, None),
+    ];
+    expected.sort_by_key(|s| s.0);
+    assert_eq!(styles, expected);
+    let layers: Vec<_> = look.layers.iter().map(|l| (&*l.name, &*l.items)).collect();
+    assert_eq!(layers, [("Plates", &[whole][..])]);
+
+    let steel = |target| Stated {
+        target,
+        name: Some("Steel".into()),
+        density: Some(7.85),
+    };
+    let materials = material::read(&ex);
+    assert_eq!(materials.len(), 2);
+    assert!(materials.contains(&steel(material::Target::Definition(
+        part("Plate").definition
+    ))));
+    assert!(materials.contains(&steel(material::Target::Items {
+        definition: Some(part("Pins").definition),
+        items: vec![pinned[1]],
+    })));
+
+    let pmi = read_pmi(&ex);
+    assert_eq!(pmi.skipped, []);
+    assert_eq!(pmi.parts.len(), 2);
+    for (name, k, given) in [("Plate", 1, &plate_pmi), ("Pins", 2, &pins_pmi)] {
+        let of = |shape| rid(&get(&ex, shape).params()[2]) == part(name).definition;
+        let read = pmi.parts.iter().find(|p| of(p.shape)).unwrap();
+        assert_eq!(read.pmi, on_file_of(&w, k, given), "{name}");
+    }
+}
+
+/// With no edition named the file is, byte for byte, the one the writer wrote before it knew of
+/// editions: `plate_pmi.step`, written at 3e3dc89396. Naming the first gives it too.
 #[test]
 fn a_file_asked_for_no_edition_is_the_one_written_before_there_were_editions() {
     let before = include_str!("../data/plate_pmi.step");
-    assert_eq!(plate_text(WriteOptions::default()), before);
-    let first = WriteOptions::default().in_edition(Ap242Edition::First);
-    assert_eq!(first, WriteOptions::default());
+    let default = WriteOptions::default();
+    assert_eq!(default.edition, EditionChoice::LowestThatFits);
+    assert_eq!(plate_text(default.clone()), before);
+    let first = default.in_edition(Ap242Edition::First);
+    assert_eq!(first.edition, EditionChoice::Named(Ap242Edition::First));
+    assert_eq!(plate_text(first), before);
+}
+
+/// The lowest edition that holds a bare block, and an assembly with every record the writer has a
+/// form for, is the first: nothing in either asks for more. A higher one is taken where it is
+/// named, and leaves nothing out.
+#[test]
+fn the_first_edition_holds_whatever_the_writer_writes() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let bare = |opts: &WriteOptions| {
+        run(|cx| write_bodies("Block", &[Body::new("Block", &b)], opts, cx)).unwrap()
+    };
+    let writes: [&dyn Fn(&WriteOptions) -> Written; 2] = [&bare, &assembly];
+    for write in writes {
+        let w = write(&WriteOptions::default());
+        assert_eq!((w.edition, w.needing), (Ap242Edition::First, vec![]));
+        assert_eq!(w.omitted, []);
+        for edition in EDITIONS {
+            let w = write(&WriteOptions::default().in_edition(edition));
+            assert_eq!((w.edition, w.needing), (edition, vec![]));
+            assert_eq!(w.omitted, []);
+        }
+    }
 }
 
 /// In each edition the file is the first edition's but for two lines: the schema with the
@@ -204,12 +351,13 @@ fn the_editions_differ_in_the_schema_line_and_the_protocol_record_only() {
     for line in &was {
         assert_eq!(first.lines().filter(|l| l == line).count(), 1, "{line}");
     }
-    for (edition, id, year) in [
-        (Ap242Edition::First, "1 1 4", "2014"),
-        (Ap242Edition::Second, "3 1 4", "2020"),
-        (Ap242Edition::Third, "4 1 4", "2022"),
-        (Ap242Edition::Fourth, "7 1 4", "2025"),
-    ] {
+    let stated = [
+        ("1 1 4", "2014"),
+        ("3 1 4", "2020"),
+        ("4 1 4", "2022"),
+        ("7 1 4", "2025"),
+    ];
+    for (edition, (id, year)) in EDITIONS.into_iter().zip(stated) {
         let w = assembly(&WriteOptions::default().in_edition(edition));
         let file = w.into_parts().0;
         let expected = first

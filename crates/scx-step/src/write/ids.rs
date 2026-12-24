@@ -10,8 +10,12 @@
 //! `PRODUCT_DEFINITION` (§4.3.1), a face or an edge on its `ADVANCED_FACE` or `EDGE_CURVE`, a
 //! datum on its `DATUM_FEATURE` and not its `DATUM` (§4.3.2). A vertex takes none (§4.3.3).
 //!
-//! All of them are written or the file is refused ([`WriteError::Id`]): an identifier dropped in
-//! silence would read as one whose item was deleted.
+//! **Which.** Decided before the file is begun, as for the PMI records ([`super::pmi`]): what
+//! does not write in any edition is out first and asks for none, the rest need edition 4, and in
+//! a lower one that is named all of them are out. Each is listed with its cause
+//! ([`Written::omitted_ids`](super::Written::omitted_ids)) or refuses the file. What stays means
+//! what it meant: an identifier goes whole, never with fewer items than it was given, and of two
+//! of the same UUID neither is written.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,9 +23,10 @@ use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::protocol::Ap242Edition;
 
+use super::edition::{Element, Needs, Taken};
 use super::error::{IdCause, IdPlace};
-use super::topology::Named;
-use super::{WriteError, refs, s};
+use super::topology::{Named, writable};
+use super::{Part, WriteError, pmi, refs, s};
 use crate::ids::{Relationship, Version, is_uuid, key};
 use crate::pmi::{Item, On, Record};
 
@@ -86,16 +91,135 @@ pub enum Target {
 }
 
 impl Ids {
+    /// How many identifiers and relationships there are.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.identifiers.len() + self.relationships.len()
+    }
+
     /// Whether there is nothing to write.
     #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// The identifiers and relationships that go into the file, each with its index in its list, and
+/// why the others do not.
+pub(super) struct Held<'a> {
+    identifiers: Vec<(usize, &'a Identifier)>,
+    relationships: Vec<(usize, &'a Relationship)>,
+    /// In the order they were handed in.
+    pub left: Vec<(IdPlace, IdCause)>,
+}
+
+impl<'a> Held<'a> {
+    /// Those of `ids` that write on what is written of `parts`: of the parts in `records`, their
+    /// bodies and the records there.
+    pub fn check(
+        ids: &'a Ids,
+        parts: &[Part<'_>],
+        records: &BTreeMap<usize, pmi::Held<'_>>,
+    ) -> Self {
+        let mut out = Self {
+            identifiers: Vec::new(),
+            relationships: Vec::new(),
+            left: Vec::new(),
+        };
+        if ids.is_empty() {
+            return out;
+        }
+        let mut given: BTreeMap<String, usize> = BTreeMap::new();
+        let own = ids.identifiers.iter().map(|i| &i.uuid);
+        for uuid in own.chain(ids.relationships.iter().map(|r| &r.uuid)) {
+            *given.entry(key(uuid)).or_default() += 1;
+        }
+        let once = |uuid: &str| {
+            if !is_uuid(uuid) {
+                Err(IdCause::NotAUuid {
+                    text: uuid.to_owned(),
+                })
+            } else if given.get(&key(uuid)).is_some_and(|n| *n > 1) {
+                Err(IdCause::Repeated {
+                    uuid: uuid.to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        };
+        let mut there = There::new(parts, records);
+        for (k, id) in ids.identifiers.iter().enumerate() {
+            let mut stands = || {
+                if id.on.is_empty() {
+                    return Err(IdCause::NoItems);
+                }
+                id.on.iter().try_for_each(|t| there.has(*t))
+            };
+            match once(&id.uuid).and_then(|()| stands()) {
+                Ok(()) => out.identifiers.push((k, id)),
+                Err(cause) => out.left.push((IdPlace::Identifier(k), cause)),
+            }
+        }
+        for (k, rel) in ids.relationships.iter().enumerate() {
+            match once(&rel.uuid).and_then(|()| related(rel)) {
+                Ok(()) => out.relationships.push((k, rel)),
+                Err(cause) => out.left.push((IdPlace::Relationship(k), cause)),
+            }
+        }
+        let around = circular(&out.relationships);
+        let mut at = around.iter();
+        out.relationships.retain(|(k, _)| {
+            let circular = at.next().copied().unwrap_or(false);
+            if circular {
+                let place = IdPlace::Relationship(*k);
+                out.left.push((place, IdCause::Circular));
+            }
+            !circular
+        });
+        out.left.sort_by_key(|(at, _)| *at);
+        out
+    }
+
+    /// Whether none is written.
     pub const fn is_empty(&self) -> bool {
         self.identifiers.is_empty() && self.relationships.is_empty()
     }
 
+    fn places(&self) -> impl Iterator<Item = IdPlace> + '_ {
+        let identifiers = self.identifiers.iter().map(|x| IdPlace::Identifier(x.0));
+        identifiers.chain(
+            self.relationships
+                .iter()
+                .map(|x| IdPlace::Relationship(x.0)),
+        )
+    }
+
+    /// Reports each with the edition it needs.
+    pub fn needs(&self, needs: &mut Needs) {
+        for at in self.places() {
+            needs.add(Element::Id { at }, NEEDS);
+        }
+    }
+
+    /// Those that a file in the edition `taken` holds: all or none. Where it holds them it is the
+    /// last edition, so none of the records they stand on is left out for its sake.
+    pub fn within(mut self, taken: &Taken) -> Self {
+        if !taken.holds(NEEDS) {
+            let all: Vec<_> = self.places().collect();
+            let cause = IdCause::Edition { first: NEEDS };
+            self.left
+                .extend(all.into_iter().map(|at| (at, cause.clone())));
+            self.left.sort_by_key(|(at, _)| *at);
+            self.identifiers.clear();
+            self.relationships.clear();
+        }
+        self
+    }
+
     /// Adds to `named` the edges of body `body` of part `part` that carry an identifier, so that
     /// each is given an entity (a whole sphere's seam has none otherwise).
-    pub(super) fn name_edges(&self, part: usize, body: usize, named: &mut Named) {
-        for t in self.identifiers.iter().flat_map(|i| &i.on) {
+    pub fn name_edges(&self, part: usize, body: usize, named: &mut Named) {
+        for t in self.identifiers.iter().flat_map(|(_, i)| &i.on) {
             if let Target::Item { part: p, on } = *t
                 && (p, on.body) == (part, body)
                 && let Item::Edge(e) = on.item
@@ -105,110 +229,197 @@ impl Ids {
         }
     }
 
-    /// Refuses what cannot be written whatever the bodies are: a file in an edition without
-    /// these entities, text that is no UUID, a UUID used twice, a vertex, relationships that lead
-    /// back to where they start.
-    pub(super) fn check(&self, edition: Ap242Edition) -> Result<(), WriteError> {
-        if self.is_empty() {
-            return Ok(());
+    /// Writes them on what the file has of `entities`.
+    pub fn write(&self, w: &mut Writer, entities: &Entities) -> Result<(), WriteError> {
+        for (k, id) in &self.identifiers {
+            let mut on = Vec::with_capacity(id.on.len());
+            let mut seen = BTreeSet::new();
+            for t in &id.on {
+                let found = entities.get(*t);
+                if found.is_empty() {
+                    // `check` found it there; better no file than one that lost it in silence.
+                    return Err(WriteError::Id {
+                        at: IdPlace::Identifier(*k),
+                        cause: IdCause::NotWritten { target: *t },
+                    });
+                }
+                on.extend(found.into_iter().filter(|e| seen.insert(*e)));
+            }
+            w.add_distinct(Instance::simple(
+                id.version.entity(),
+                vec![s(&id.uuid), Param::typed("UUID_SET_ITEM", refs(&on))],
+            ))?;
         }
-        let no = |at, cause| Err(WriteError::Id { at, cause });
-        if edition < NEEDS {
-            let at = if self.identifiers.is_empty() {
-                IdPlace::Relationship(0)
-            } else {
-                IdPlace::Identifier(0)
-            };
-            let cause = IdCause::Edition {
-                asked: edition,
-                needs: NEEDS,
-            };
-            return no(at, cause);
+        for (_, rel) in &self.relationships {
+            w.add_distinct(Instance::simple(
+                "UUID_RELATIONSHIP",
+                vec![
+                    s(&rel.uuid),
+                    s(&rel.uuid_1),
+                    s(&rel.uuid_2),
+                    Param::Enum(rel.role.word().to_owned()),
+                ],
+            ))?;
         }
-        let own = |uuid: &str, seen: &mut BTreeSet<String>| {
-            if !is_uuid(uuid) {
-                Err(IdCause::NotAUuid {
-                    text: uuid.to_owned(),
-                })
-            } else if seen.insert(key(uuid)) {
-                Ok(())
-            } else {
-                Err(IdCause::Repeated {
-                    uuid: uuid.to_owned(),
-                })
+        Ok(())
+    }
+}
+
+/// What the file will have for an identifier to stand on.
+struct There<'a, 'p> {
+    parts: &'a [Part<'p>],
+    records: &'a BTreeMap<usize, pmi::Held<'a>>,
+    /// The PMI records written, by part.
+    written: BTreeSet<(usize, RecordKey)>,
+    /// The edges that can have an entity, of each body an identifier has been on an edge of.
+    edges: BTreeMap<(usize, usize), Named>,
+}
+
+impl<'a, 'p> There<'a, 'p> {
+    fn new(parts: &'a [Part<'p>], records: &'a BTreeMap<usize, pmi::Held<'a>>) -> Self {
+        let written = records
+            .iter()
+            .flat_map(|(part, held)| held.records.all().map(|r| (*part, record_key(r))))
+            .collect();
+        Self {
+            parts,
+            records,
+            written,
+            edges: BTreeMap::new(),
+        }
+    }
+
+    /// The part `part`, if the root reaches it.
+    fn part(&self, part: usize) -> Option<&'a Part<'p>> {
+        self.parts
+            .get(part)
+            .filter(|_| self.records.contains_key(&part))
+    }
+
+    fn has(&mut self, target: Target) -> Result<(), IdCause> {
+        let there = match target {
+            Target::Product { part } | Target::Version { part } => self.part(part).is_some(),
+            Target::Item { part, on } => {
+                let body = self.part(part).and_then(|p| p.bodies.get(on.body));
+                match (on.item, body) {
+                    (Item::Vertex(_), _) => return Err(IdCause::Vertex { part, on }),
+                    (Item::Centre(_), _) => return Err(IdCause::Centre { part, on }),
+                    (_, None) => false,
+                    (Item::Face(f), Some(b)) => b.body.face(f).is_some(),
+                    (Item::Edge(e), Some(b)) => self
+                        .edges
+                        .entry((part, on.body))
+                        .or_insert_with(|| writable(b.body))
+                        .edges
+                        .contains(&e),
+                }
+            }
+            Target::Record { part, record } => {
+                let given = |p: &Part<'_>| match record {
+                    Record::Datum(k) => k < p.pmi.datums.len(),
+                    Record::Dimension(k) => k < p.pmi.dimensions.len(),
+                    Record::Tolerance(k) => k < p.pmi.tolerances.len(),
+                    Record::Target(k) => k < p.pmi.targets.len(),
+                };
+                let written = self.written.contains(&(part, record_key(record)));
+                if !written && self.part(part).is_some_and(given) {
+                    return Err(IdCause::RecordLeftOut { part, record });
+                }
+                written
             }
         };
-        let mut seen = BTreeSet::new();
-        for (k, id) in self.identifiers.iter().enumerate() {
-            let at = IdPlace::Identifier(k);
-            own(&id.uuid, &mut seen).or_else(|cause| no(at, cause))?;
-            if id.on.is_empty() {
-                return no(at, IdCause::NoItems);
-            }
-            for t in &id.on {
-                if let Target::Item { part, on } = *t {
-                    match on.item {
-                        Item::Face(_) | Item::Edge(_) => {}
-                        Item::Vertex(_) => return no(at, IdCause::Vertex { part, on }),
-                        Item::Centre(_) => return no(at, IdCause::Centre { part, on }),
-                    }
-                }
-            }
-        }
-        for (k, rel) in self.relationships.iter().enumerate() {
-            let at = IdPlace::Relationship(k);
-            own(&rel.uuid, &mut seen).or_else(|cause| no(at, cause))?;
-            for uuid in [&rel.uuid_1, &rel.uuid_2] {
-                if !is_uuid(uuid) {
-                    return no(at, IdCause::NotAUuid { text: uuid.clone() });
-                }
-                // Its own UUID is of neither (`uuid_relationship` WR2, WR3).
-                if key(uuid) == key(&rel.uuid) {
-                    return no(at, IdCause::Repeated { uuid: uuid.clone() });
-                }
-            }
-        }
-        match circular(&self.relationships) {
-            Some(k) => no(IdPlace::Relationship(k), IdCause::Circular),
-            None => Ok(()),
+        if there {
+            Ok(())
+        } else {
+            Err(IdCause::NotWritten { target })
         }
     }
 }
 
-/// A relationship that is part of, or leads to, a chain that comes back to where it starts
-/// (`uuid_relationship` WR1 and WR4), if there is one.
-fn circular(all: &[Relationship]) -> Option<usize> {
-    // Take away again and again the relationships from a UUID nothing leads to; what stays has a
-    // circle before it.
-    let mut into: BTreeMap<String, usize> = BTreeMap::new();
-    let mut from: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (k, r) in all.iter().enumerate() {
-        *into.entry(key(&r.uuid_2)).or_default() += 1;
-        from.entry(key(&r.uuid_1)).or_default().push(k);
+/// That the two UUIDs of `rel` are UUIDs, and neither its own (`uuid_relationship` WR2, WR3).
+fn related(rel: &Relationship) -> Result<(), IdCause> {
+    for uuid in [&rel.uuid_1, &rel.uuid_2] {
+        if !is_uuid(uuid) {
+            return Err(IdCause::NotAUuid { text: uuid.clone() });
+        }
+        if key(uuid) == key(&rel.uuid) {
+            return Err(IdCause::Repeated { uuid: uuid.clone() });
+        }
     }
-    let mut left = vec![true; all.len()];
-    let mut free: Vec<String> = from
-        .keys()
-        .filter(|u| !into.contains_key(*u))
-        .cloned()
+    Ok(())
+}
+
+/// Whether each of `all` is part of a chain that comes back to where it starts
+/// (`uuid_relationship` WR1 and WR4): whether its two UUIDs lead to each other. One that only
+/// leads to such a chain, or away from it, is not.
+fn circular(all: &[(usize, &Relationship)]) -> Vec<bool> {
+    let mut nodes: BTreeMap<String, usize> = BTreeMap::new();
+    let mut node = |uuid: &str| {
+        let next = nodes.len();
+        *nodes.entry(key(uuid)).or_insert(next)
+    };
+    let edges: Vec<(usize, usize)> = all
+        .iter()
+        .map(|(_, r)| (node(&r.uuid_1), node(&r.uuid_2)))
         .collect();
-    while let Some(u) = free.pop() {
-        for k in from.remove(&u).into_iter().flatten() {
-            if let Some(x) = left.get_mut(k) {
-                *x = false;
+    let n = nodes.len();
+    let (mut onward, mut back) = (vec![Vec::new(); n], vec![Vec::new(); n]);
+    for &(a, b) in &edges {
+        if let (Some(x), Some(y)) = (onward.get_mut(a), back.get_mut(b)) {
+            x.push(b);
+            y.push(a);
+        }
+    }
+    // Kosaraju: the nodes by when a walk along the edges is done with them, then, last first,
+    // walks against the edges: each reaches what leads to and from its start.
+    let mut done = Vec::with_capacity(n);
+    let mut seen = vec![false; n];
+    for start in 0..n {
+        walk(&onward, start, &mut seen, |u| done.push(u));
+    }
+    let mut group = vec![0; n];
+    let mut seen = vec![false; n];
+    for &start in done.iter().rev() {
+        walk(&back, start, &mut seen, |u| {
+            if let Some(g) = group.get_mut(u) {
+                *g = start;
             }
-            let Some(to) = all.get(k).map(|r| key(&r.uuid_2)) else {
-                continue;
-            };
-            if let Some(n) = into.get_mut(&to) {
-                *n -= 1;
-                if *n == 0 {
-                    free.push(to);
+        });
+    }
+    edges
+        .iter()
+        .map(|&(a, b)| group.get(a) == group.get(b))
+        .collect()
+}
+
+/// Walks from `start` along `to`, but not where `seen`, and hands each node to `leave` once
+/// everything beyond it is walked. On a stack of its own, as a chain may be long.
+fn walk(to: &[Vec<usize>], start: usize, seen: &mut [bool], mut leave: impl FnMut(usize)) {
+    let mut enter = |u: usize| match seen.get_mut(u) {
+        Some(s) if !*s => {
+            *s = true;
+            true
+        }
+        _ => false,
+    };
+    let mut path = Vec::new();
+    if enter(start) {
+        path.push((start, 0));
+    }
+    while let Some((u, k)) = path.last_mut() {
+        match to.get(*u).and_then(|v| v.get(*k)) {
+            Some(&v) => {
+                *k += 1;
+                if enter(v) {
+                    path.push((v, 0));
                 }
+            }
+            None => {
+                leave(*u);
+                path.pop();
             }
         }
     }
-    left.iter().position(|l| *l)
 }
 
 /// A record as a key: its list and its index in it.
@@ -271,38 +482,4 @@ impl Entities {
                 .collect(),
         }
     }
-}
-
-/// Writes `ids`, which [`Ids::check`] let through, on what the file has of `entities`.
-pub(super) fn write(w: &mut Writer, ids: &Ids, entities: &Entities) -> Result<(), WriteError> {
-    for (k, id) in ids.identifiers.iter().enumerate() {
-        let mut on = Vec::with_capacity(id.on.len());
-        let mut seen = BTreeSet::new();
-        for t in &id.on {
-            let found = entities.get(*t);
-            if found.is_empty() {
-                return Err(WriteError::Id {
-                    at: IdPlace::Identifier(k),
-                    cause: IdCause::NotWritten { target: *t },
-                });
-            }
-            on.extend(found.into_iter().filter(|e| seen.insert(*e)));
-        }
-        w.add_distinct(Instance::simple(
-            id.version.entity(),
-            vec![s(&id.uuid), Param::typed("UUID_SET_ITEM", refs(&on))],
-        ))?;
-    }
-    for rel in &ids.relationships {
-        w.add_distinct(Instance::simple(
-            "UUID_RELATIONSHIP",
-            vec![
-                s(&rel.uuid),
-                s(&rel.uuid_1),
-                s(&rel.uuid_2),
-                Param::Enum(rel.role.word().to_owned()),
-            ],
-        ))?;
-    }
-    Ok(())
 }
