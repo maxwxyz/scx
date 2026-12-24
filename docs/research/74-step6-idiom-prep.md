@@ -16334,8 +16334,9 @@ an import.
   its target keeps stays an attribute.
 - **Units.** Lengths and angles are in the kernel's millimetres and radians. Areas, volumes, masses
   and times with a stated size are in mm², mm³, g and s. A unit without one, the item's own or its
-  context's, or with an SI prefix STEP does not define, is never taken for 1: the value stays as written under the unit's name. A density comes as a ratio in
-  `kilogram metre^-3`, as the files state it.
+  context's, or with an SI prefix STEP does not define, is never taken for 1: the value stays as
+  written under the unit's name. A density comes as a ratio in `kilogram metre^-3`, as the files
+  state it.
 - **Limits.** 256 attributes a part, those on its geometry and PMI among them, and 4,096 bytes a text.
   An occurrence has its own 256. The bytes are of each text, as SolidCraft's reader has it, not of
   the part. Over the file, shared values and items are read at most as often as it has entities, so
