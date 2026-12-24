@@ -1000,9 +1000,9 @@ fn every_nist_association_is_read_or_listed_with_its_reason() {
     // and those on a geometric set of CATIA's own.
     const READ: [(&str, [usize; 5]); 17] = [
         ("ctc_01", [5, 3, 2, 0, 0]),
-        ("ctc_02", [5, 0, 0, 0, 0]),
+        ("ctc_02", [5, 3, 2, 0, 0]),
         ("ctc_03", [3, 3, 0, 0, 0]),
-        ("ctc_04", [42, 38, 0, 0, 0]),
+        ("ctc_04", [42, 38, 4, 0, 0]),
         ("ctc_05", [12, 12, 0, 0, 0]),
         ("ftc_06", [11, 0, 7, 0, 4]),
         ("ftc_07", [31, 16, 15, 0, 0]),
@@ -1013,11 +1013,11 @@ fn every_nist_association_is_read_or_listed_with_its_reason() {
         ("ftc_11", [0, 0, 0, 0, 0]),
         ("stc_06", [441, 256, 1, 184, 0]),
         ("stc_07", [4, 0, 4, 0, 0]),
-        ("stc_08", [3, 0, 0, 0, 0]),
-        ("stc_09", [17, 0, 0, 0, 0]),
+        ("stc_08", [3, 0, 3, 0, 0]),
+        ("stc_09", [17, 17, 0, 0, 0]),
         ("stc_10", [0, 0, 0, 0, 0]),
     ];
-    let mut total = 0;
+    let (mut total, mut counted) = (0, 0);
     for (path, (name, expected)) in files.iter().zip(READ) {
         assert!(path.to_string_lossy().contains(name), "{path:?} {name}");
         let ex = scx_p21::parse(&std::fs::read_to_string(path).unwrap())
@@ -1039,18 +1039,6 @@ fn every_nist_association_is_read_or_listed_with_its_reason() {
         let named: BTreeSet<u64> = attributes.iter().chain(left.keys()).copied().collect();
         assert_eq!(named, stated, "{name}");
         let of = |reason| left.values().filter(|r| **r == reason).count();
-        eprintln!(
-            "{name}: {} attributes, left out {:?}",
-            found.attributes.len(),
-            found
-                .left_out
-                .iter()
-                .map(|l| (&*l.name, l.values, l.reason))
-                .collect::<Vec<_>>()
-                .iter()
-                .take(6)
-                .collect::<Vec<_>>()
-        );
         assert_eq!(
             [
                 stated.len(),
@@ -1067,6 +1055,47 @@ fn every_nist_association_is_read_or_listed_with_its_reason() {
             expected[2] + expected[3] + expected[4],
             "{name}"
         );
+        if name == "ctc_01" {
+            let found: Vec<(&str, &Value, &On)> = found
+                .attributes
+                .iter()
+                .map(|a| (&*a.name, &a.value, &a.on))
+                .collect();
+            let on = &On::Part(4368);
+            assert_eq!(
+                found,
+                [
+                    ("Modeled By", &is("Engineer"), on),
+                    ("CAGE Code", &is("64JW1"), on),
+                    ("Company", &is("ACME"), on)
+                ]
+            );
+        }
+        // What the file counts of its own attributes (section 8), with every one of them read.
+        let unlimited = Limits {
+            attributes: usize::MAX,
+            ..Limits::default()
+        };
+        let every = read(&ex, &unlimited).attributes;
+        let count = |f: &dyn Fn(&Attribute) -> bool| every.iter().filter(|a| f(a)).count();
+        for (_, e) in ex.instances() {
+            let p = e.params();
+            let (Some(what), Some(stated)) = (
+                p.first().and_then(Param::as_str),
+                p.get(1).and_then(Param::as_f64),
+            ) else {
+                continue;
+            };
+            let read = match what {
+                "part user attributes" => count(&|a| matches!(a.on, On::Part(_))),
+                "text user attributes" => count(&|a| matches!(a.value, Value::Text(_))),
+                "boolean user attributes" => count(&|a| matches!(a.value, Value::Boolean(_))),
+                "measure value user attributes" => count(&|a| matches!(a.value, Value::Measure(_))),
+                _ => continue,
+            };
+            assert_eq!(read as f64, stated, "{name}: {what}");
+            counted += 1;
+        }
     }
-    assert_eq!(total, 611);
+    assert_eq!((total, counted), (611, 25));
 }

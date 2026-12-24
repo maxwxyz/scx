@@ -929,4 +929,50 @@ mod tests {
             assert_eq!(grams(&ex, id), None, "#{id}");
         }
     }
+
+    /// Time units: a second is 1 s, a millisecond 1e-3 s, a minute given as 60 s and an hour given
+    /// as 60 of those minutes; a mass, a time naming the gram and one with no stated size have no
+    /// seconds.
+    #[test]
+    fn seconds_of_time_units() {
+        let ex = parse(
+            "#1=(NAMED_UNIT(*)SI_UNIT($,.SECOND.)TIME_UNIT());\
+             #2=(NAMED_UNIT(*)SI_UNIT(.MILLI.,.SECOND.)TIME_UNIT());\
+             #3=TIME_MEASURE_WITH_UNIT(TIME_MEASURE(60.),#1);\
+             #4=(CONVERSION_BASED_UNIT('MINUTE',#3)NAMED_UNIT(*)TIME_UNIT());\
+             #5=TIME_MEASURE_WITH_UNIT(TIME_MEASURE(60.),#4);\
+             #6=(CONVERSION_BASED_UNIT('HOUR',#5)NAMED_UNIT(*)TIME_UNIT());\
+             #7=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT($,.GRAM.));\
+             #8=(NAMED_UNIT(*)SI_UNIT($,.GRAM.)TIME_UNIT());\
+             #9=(CONTEXT_DEPENDENT_UNIT('shift')NAMED_UNIT(*)TIME_UNIT());",
+        );
+        assert_eq!(seconds(&ex, 1), Some(1.0));
+        assert_eq!(seconds(&ex, 2), Some(1e-3));
+        assert_eq!(seconds(&ex, 4), Some(60.0));
+        assert_eq!(seconds(&ex, 6), Some(3600.0));
+        for id in [7, 8, 9, 99] {
+            assert_eq!(seconds(&ex, id), None, "#{id}");
+        }
+    }
+
+    /// Plane angle units: a radian is 1, a degree the number the file gives; a length, an angle
+    /// naming the metre and one with no stated size have no radians, where [`unit_factor`] takes
+    /// the last for 1.
+    #[test]
+    fn radians_of_plane_angle_units() {
+        let ex = parse(
+            "#1=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\
+             #2=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.0174532925),#1);\
+             #3=(CONVERSION_BASED_UNIT('DEGREE',#2)NAMED_UNIT(*)PLANE_ANGLE_UNIT());\
+             #4=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\
+             #5=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.MILLI.,.METRE.));\
+             #6=(CONTEXT_DEPENDENT_UNIT('turn')NAMED_UNIT(*)PLANE_ANGLE_UNIT());",
+        );
+        assert_eq!(angle_rad(&ex, 1), Some(1.0));
+        assert_eq!(angle_rad(&ex, 3), Some(0.0174532925));
+        for id in [4, 5, 6, 99] {
+            assert_eq!(angle_rad(&ex, id), None, "#{id}");
+        }
+        assert_eq!(unit_factor(&ex, 6), Some((UnitKind::Angle, 1.0)));
+    }
 }
