@@ -1,12 +1,12 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Ported from SolidCraft's
 // `kernel-solidcore` `step_out/pmi.rs` (`write_pmi`), written into the export's own section
 // in place of a re-parse of its text. Apache-2.0.
-//! One part's semantic PMI ([`crate::pmi`]), written after its representations: every record
-//! as given, or the whole write refused, or the records that do not write left out and listed
-//! ([`OnUnwritable`]). [`check`] says which do before any is written, so what is below writes
-//! records that passed it.
+//! One part's semantic PMI ([`crate::pmi`]), written after its representations: the records that
+//! go into the file, as given. [`records`] says which these are before the file is begun, by what
+//! [`check`] and the file's edition say of each, so what is below writes records that passed.
 
 mod check;
+mod records;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,11 +22,15 @@ use scx_surface::Surface;
 
 use super::error::PmiCause;
 use super::topology::Named;
-use super::{OnUnwritable, WriteError, geometry, p42, r, refs, s};
+use super::{WriteError, geometry, p42, r, refs, s};
+use crate::pmi::counts::Count;
 use crate::pmi::{
-    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Record,
+    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Record,
     Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
 };
+
+pub(crate) use check::check;
+pub(crate) use records::{First, Held, Records, first, needs};
 
 /// What one body of the part wrote.
 pub(crate) struct BodyOut<'a> {
@@ -119,11 +123,9 @@ pub(crate) struct Unstated {
     pub error: Option<MassError>,
 }
 
-/// What the part's PMI left out and its validation properties left out and owe.
+/// What the part's validation properties left out and owe.
 #[derive(Default)]
 pub(crate) struct Written {
-    /// The records that did not write, in the order the rest are written.
-    pub left: Vec<(Record, PmiCause)>,
     pub unstated: Vec<Unstated>,
     pub owed: Option<Owed>,
 }
@@ -150,14 +152,12 @@ fn logical(b: bool) -> Param {
     Param::Enum(if b { "T" } else { "F" }.to_owned())
 }
 
-/// Writes `pmi` for the part `at` names, with its validation properties if `validation` is
-/// given. A record that does not write refuses the whole with the first such record, or is
-/// left out, as `unwritable` says; a part none of whose records write has no PMI at all.
+/// Writes `records` for the part `at` names, with their validation properties if `validation`
+/// is given.
 pub(crate) fn write(
     w: &mut Writer,
     at: &Anchors<'_>,
-    pmi: &Pmi<On>,
-    unwritable: OnUnwritable,
+    records: &Records<'_>,
     validation: Option<Measure<'_>>,
 ) -> Result<Written, WriteError> {
     let fail = |(record, cause): Fail| WriteError::Pmi {
@@ -165,13 +165,6 @@ pub(crate) fn write(
         record,
         cause,
     };
-    let checked = check::check(at, pmi);
-    if unwritable == OnUnwritable::Refuse
-        && let Some(first) = checked.left.first()
-    {
-        return Err(fail(first.clone()));
-    }
-    let kept = checked.kept(pmi);
     let counts = validation.is_some();
     let mut out = Out {
         w,
@@ -181,51 +174,50 @@ pub(crate) fn write(
         measure: validation,
         done: Written::default(),
     };
-    for &(k, d) in &checked.datums {
+    for &(k, d) in &records.datums {
         out.datum(k, d).map_err(|e| e.into_write(fail))?;
     }
     // Dimensions before tolerances: a sized feature may establish a datum a frame names.
-    for &(k, d) in &checked.dimensions {
+    for &(k, d) in &records.dimensions {
         out.dimension(k, d).map_err(|e| e.into_write(fail))?;
     }
     // Targets after the datums (and sizes) that may establish theirs.
-    for &(k, t) in &checked.targets {
+    for &(k, t) in &records.targets {
         out.target(k, t).map_err(|e| e.into_write(fail))?;
     }
-    for &(k, t) in &checked.tolerances {
+    for &(k, t) in &records.tolerances {
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
     }
-    if !kept.is_empty() {
-        out.context(kept.standard).map_err(|e| e.into_write(fail))?;
-        if counts {
-            out.counts(&kept).map_err(|e| e.into_write(fail))?;
-        }
+    out.context(records.standard)
+        .map_err(|e| e.into_write(fail))?;
+    if counts {
+        out.counts(records.counts())
+            .map_err(|e| e.into_write(fail))?;
     }
-    out.done.left = checked.left;
     Ok(out.done)
 }
 
-/// The edges and vertices of the part's body `body` that `pmi` is on. The writer gives each an
+/// The edges and vertices of the part's body `body` that `records` are on. The writer gives each an
 /// entity to refer to even where it is a whole sphere's seam or that seam's end, which it
 /// otherwise leaves out.
-pub(crate) fn named(pmi: &Pmi<On>, body: usize) -> Named {
-    let measured = pmi.dimensions.iter().flat_map(|d| match &d.measured {
+pub(crate) fn named(records: &Records<'_>, body: usize) -> Named {
+    let measured = records.dimensions.iter().flat_map(|d| match &d.1.measured {
         Measured::Size { items, .. } => items.iter().collect::<Vec<_>>(),
         Measured::Pattern { features, .. } => features.iter().flatten().collect(),
         Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
             from.iter().chain(to).collect()
         }
     });
-    let targets = pmi.targets.iter().flat_map(|t| match &t.kind {
+    let targets = records.targets.iter().flat_map(|t| match &t.1.kind {
         TargetKind::Placed { on, .. } | TargetKind::Area(on) | TargetKind::Curve(on) => on,
     });
-    let mut frames: Vec<&Tolerance<On>> = pmi.tolerances.iter().collect();
+    let mut frames: Vec<&Tolerance<On>> = records.tolerances.iter().map(|t| t.1).collect();
     let mut toleranced = Vec::new();
     while let Some(t) = frames.pop() {
         toleranced.extend(&t.items);
         frames.extend(&t.lower);
     }
-    let datums = pmi.datums.iter().flat_map(|d| &d.items);
+    let datums = records.datums.iter().flat_map(|d| &d.1.items);
     let mut out = Named::default();
     for on in datums.chain(measured).chain(targets).chain(toleranced) {
         match on.item {
@@ -596,8 +588,7 @@ impl Out<'_, '_, '_> {
     /// The part's semantic PMI validation properties (RP 4.1 §10.1.1): the number of its
     /// records and of each PMI type of Table 22, every one given (0 for none), combined in one
     /// property (§10.3). An integer representation item's value is written as a real (§10.1).
-    fn counts(&mut self, pmi: &Pmi<On>) -> R<()> {
-        let counts = pmi.counts();
+    fn counts(&mut self, counts: [(Count, u64); 7]) -> R<()> {
         let mut items = Vec::with_capacity(counts.len());
         for (count, n) in counts {
             let value = Param::Real(f64::from(u32::try_from(n).unwrap_or(u32::MAX)));
