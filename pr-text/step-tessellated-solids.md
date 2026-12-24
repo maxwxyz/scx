@@ -15,7 +15,7 @@ Until now `scx_step::tessellated` read `TRIANGULATED_SURFACE_SET` only, by a cal
 - A mesh that does not read keeps its place in the list with its error. The other meshes and all bodies are read as before.
 - A file with meshes only gives the warning `OnlyMeshes` in place of `NoBodies`.
 
-New code is in `src/tessellated/{facets,item,placed,soup}.rs`. No new dependency.
+New code is in `src/tessellated/{facets,held,item,placed,soup}.rs`. No new dependency.
 
 ## Decisions to check
 
@@ -25,7 +25,8 @@ New code is in `src/tessellated/{facets,item,placed,soup}.rs`. No new dependency
 - **One bad face refuses its item**, and the error names the face. A solid with a hole nobody mentions would be worse.
 - **The tessellated edges and vertices of a solid or shell are passed over**: they repeat points of its faces.
 - **A missing length unit refuses the mesh, not the file**, unless the caller gave units to assume.
-- **Meshes have their own limit of 10,000 placements**, so bodies are placed exactly as before.
+- **Meshes have their own limit of 10,000 placements**, beside the 10,000 of bodies. Reaching one does not end the other, and each has its warning.
+- **A face listed beside a solid or shell that has it is not a mesh of its own**, in the list of meshes and where the tree places them. Whether the solid has it is looked up, with a limit of 2,000,000 look-ups in a file. Past that no face is dropped: it stays a mesh, and the warning `FacesNotCompared` says that some may be there twice.
 - Drawn annotations (`TESSELLATED_ANNOTATION_OCCURRENCE`) are not listed as meshes.
 
 ## An existing assertion changed
@@ -36,17 +37,36 @@ New code is in `src/tessellated/{facets,item,placed,soup}.rs`. No new dependency
 
 - Curve and point sets, wires, geometric sets, repositioned items and `COMPLEX_TRIANGULATED_SURFACE_SET` are still `Unsupported` here; the next branch reads them. Cubic Bezier faces are not planned.
 - In the NIST file the shell #25216 is read, but no part lists it as its shape, so it has no placement.
+- A layer or an `INVISIBILITY` that the file gives a single face of a solid is not in the mesh; `presentation()` has it. Exact faces are treated the same.
 - `scx-p21` refuses any file with fewer than 4 bytes for each parameter. A file made up almost only of small meshes with coordinates rounded to 0.1 mm comes to 3.0 to 3.5 (measured on generated grids of 10 x 10 and 30 x 30) and is refused before this code sees it. That limit bounds the parser's memory and is not touched here.
+
+## What changes for bodies
+
+Two limits of the product tree changed with this work, both in files that go past them:
+
+- A body that a shape lists twice (in two related representations) counted twice against the 10,000 placed bodies on `main`, though it was placed once. It counts once now, so such a file can place more bodies than before.
+- The walk looks at 10,000,000 bodies, meshes and mapped items at most, over all uses of all parts, and says so as `AssemblyLeftOut`. On `main` the limit of bodies ended the walk. Since the meshes have a limit of their own it does not any more, and without a bound of its own a file of 126 kB took 15 seconds (0.05 now).
 
 ## Review findings
 
-All five were reproduced with a test that failed at 58568504. Each has a commit of its own with that test, and fd040a80 has what Clippy asked for after them.
+Each finding was reproduced with a test that failed before its fix.
 
-- 5050500050 (duplicate meshes use up the placement limit): fixed in fc106fb6. A mesh an instance has already is passed over before the limit is looked at. `ProductTree::placed` has the same order of limit and duplicates for bodies; that is so on `main` and is not changed here.
+First round, at 58568504. fd040a80 has what Clippy asked for after these fixes.
+
+- 5050500050 (duplicate meshes use up the placement limit): fixed in fc106fb6. A mesh an instance has already is passed over before the limit is looked at. The same order for bodies: c91a3112.
 - 5050500056 (points counted list by list): fixed in 142e3ea4. All lists of an item that are not read yet are counted together before the first is read, so an item refused for its points uses up none of the limit.
 - 5050500063 (first representation in file order, not by id): fixed in bde6e6af, for files with several DATA sections. `ListedMesh::representation` and `tessellated()` both use the id order now.
-- 5050500066 (faces come back as meshes when the search budget is spent): fixed in f62ba66a. Each solid and shell is looked into once, whatever lists it. A limit of 2,000,000 look-ups remains for files where many solids have one face and many representations list it; past it such a face counts as part of the solid beside it. A face listed with no solid or shell beside it is always a mesh.
+- 5050500066 (faces come back as meshes when the search budget is spent): fixed in f62ba66a, and its fallback replaced in 00ac4048, see 5050597957.
 - 5050500075 (`INVISIBILITY` on the new forms of representation): fixed in efee7a0e. It holds for bodies too: a representation written as a complex instance hides them now, which it did not on `main`. A `DRAUGHTING_MODEL` is treated as before.
+
+Second round, at fd040a80.
+
+- 5050534685 (a face listed alone elsewhere is placed beside its solid too): fixed in 2df2537d. The tree decides for each shape: a face is placed where it is listed alone, and not where a solid or shell of the same shape has it, also when the two are in related representations or are mapped together.
+- 5050534694 (`INVISIBILITY` on the new forms of representation): the same as 5050500075 and fixed by efee7a0e already. The test `a_representation_that_is_invisible_hides_its_meshes_however_it_is_written` has the edition 2 subtype and the complex instance.
+- 5050597949 (the limit of bodies ends the search for meshes): fixed in e8d36216. 18a72964 bounds the longer walk that follows from it.
+- 5050597957 (a face is dropped beside a solid that does not have it once the search budget is spent): fixed in 00ac4048. The look-up is exact and cheaper, and where the limit is met nothing is dropped and `FacesNotCompared` says so.
+
+Found by reading the whole change again for the same kinds of fault: c91a3112 and 18a72964, as above, and b27bc6a4: a coordinates list with a bad point used up the limit of points for the meshes after it.
 
 ## Checks
 
