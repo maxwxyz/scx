@@ -4,7 +4,7 @@
 use crate::guid::Guid;
 
 /// The tail most of the scene graph's types share.
-const fn graph(first: u32) -> Guid {
+pub(crate) const fn graph(first: u32) -> Guid {
     let tail = [0x9b, 0x6b, 0x00, 0x80, 0xc7, 0xbb, 0x59, 0x97];
     Guid(first, 0x2ac8, 0x11d1, tail)
 }

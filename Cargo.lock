@@ -640,7 +640,9 @@ dependencies = [
 name = "scx-jt"
 version = "0.1.0"
 dependencies = [
+ "scx-interchange",
  "scx-num",
+ "scx-tess-model",
 ]
 
 [[package]]

@@ -371,6 +371,12 @@ impl Decoder<'_> {
     }
 }
 
+/// The sum of numbers none of which is negative.
+fn sum<'a>(all: impl IntoIterator<Item = &'a i32>) -> Option<u64> {
+    all.into_iter()
+        .try_fold(0_u64, |s, &x| Some(s + u64::try_from(x).ok()?))
+}
+
 /// The mesh the arrays describe. `most`: points, and polygons with covers.
 pub(crate) fn decode(coded: &Coded, most: usize) -> Result<Net, JtError> {
     let n = coded.valences.len();
@@ -380,11 +386,8 @@ pub(crate) fn decode(coded: &Coded, most: usize) -> Result<Net, JtError> {
     let points = coded.degrees.iter().flatten().filter(|&&d| d != 0).count();
     // Every vertex of a face is a face of that vertex: the two sums are of the same places.
     // Checked first, as a number costs the file nothing and a place takes memory here.
-    let sum = |all: &mut dyn Iterator<Item = &i32>| -> Option<u64> {
-        all.try_fold(0_u64, |s, &x| Some(s + u64::try_from(x).ok()?))
-    };
-    let places = sum(&mut coded.valences.iter()).ok_or(Fault::Symbols)?;
-    if sum(&mut coded.degrees.iter().flatten()) != Some(places) {
+    let places = sum(&coded.valences).ok_or(Fault::Symbols)?;
+    if sum(coded.degrees.iter().flatten()) != Some(places) {
         return Err(Fault::Symbols.into());
     }
     if points > most || n > most.saturating_mul(2) || places > (most as u64).saturating_mul(6) {

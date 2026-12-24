@@ -10,7 +10,7 @@
 //! arrays, and all of them have to fit.
 
 use scx_interchange::triangulate::triangulate_face;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_tess_model::{FaceIndex, Mesh};
 
 use crate::bytes::ByteOrder;
@@ -240,12 +240,13 @@ impl Reading<'_> {
     ///
     /// Where the reference's text and its field's type differ on whether steps are stored
     /// (§10.2.4 to §10.2.6), the hash decides: the numbers are read as they stand, and as steps
-    /// where that does not fit. The second answer is whether either did.
+    /// where that does not fit; points are always steps. The second answer is whether either
+    /// did.
     fn exact(
         &mut self,
         n: usize,
         each: u8,
-        steps: &[Predictor],
+        what: Checked,
     ) -> Result<(Vec<Vec<f32>>, bool), JtError> {
         let mut raw = Vec::new();
         for _ in 0..each {
@@ -257,9 +258,13 @@ impl Reading<'_> {
         }
         let stated = self.input.u32()?;
         let mut fits = false;
-        for step in steps {
+        let ways: &[bool] = match what {
+            Checked::Points => &[true],
+            _ => &[false, true],
+        };
+        for &steps in ways {
             let mut now = raw.clone();
-            if *step == Predictor::Lag1 {
+            if steps {
                 for packet in &mut now {
                     let mut last = 0_i32;
                     for v in packet {
@@ -285,7 +290,7 @@ impl Reading<'_> {
                 let cause = if fits {
                     Refusal::NotFinite
                 } else {
-                    Refusal::Hash(Checked::Points)
+                    Refusal::Hash(what)
                 };
                 return Err(cause.into());
             }
@@ -307,7 +312,7 @@ impl Reading<'_> {
         }
         let mut coordinates = Vec::new();
         if bits == 0 {
-            let (exact, fits) = self.exact(n, 3, &[Predictor::Lag1])?;
+            let (exact, fits) = self.exact(n, 3, Checked::Points)?;
             if !fits {
                 return Err(Refusal::Hash(Checked::Points).into());
             }
@@ -347,7 +352,7 @@ impl Reading<'_> {
         self.start(n, &[3])?;
         let bits = self.input.u8()?;
         if bits == 0 {
-            let (exact, fits) = self.exact(n, 3, &[Predictor::Null, Predictor::Lag1])?;
+            let (exact, fits) = self.exact(n, 3, Checked::Normals)?;
             let [x, y, z] = exact.as_slice() else {
                 return Err(Refusal::MeshCounts.into());
             };
@@ -397,7 +402,7 @@ impl Reading<'_> {
                 .map(colour)
                 .collect::<Result<_, CodingError>>()?);
         }
-        let (exact, fits) = self.exact(n, each, &[Predictor::Null, Predictor::Lag1])?;
+        let (exact, fits) = self.exact(n, each, Checked::Colours)?;
         if !fits {
             self.findings.push(Finding::ColourHash);
         }
@@ -461,7 +466,7 @@ fn build(net: &Net, at: &Records, mm: f64, limits: &Limits) -> Result<ShapeMesh,
             }
             let [a, b, c] = p;
             let flat = (b - a).cross(c - a);
-            let mut normals = [flat.normalized().map_or(Vec3::ZERO, |n| n.as_vec()); 3];
+            let mut normals = [flat.normalized().map_or(Vec3::ZERO, UnitVec3::as_vec); 3];
             if let Some(all) = &at.normals {
                 for (n, c) in normals.iter_mut().zip(&t) {
                     *n = *all.get(c.record as usize).ok_or(TopologyFault::Masks)?;

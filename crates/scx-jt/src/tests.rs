@@ -11,6 +11,12 @@ use crate::{
     kinds,
 };
 
+mod coder;
+mod meshes;
+#[path = "../tests/pack/mod.rs"]
+#[allow(clippy::pedantic, clippy::precedence)]
+mod pack;
+
 /// Bytes in one order.
 #[derive(Clone)]
 struct Out(ByteOrder, Vec<u8>);
@@ -562,15 +568,6 @@ fn other_files_and_versions_are_told_apart() {
     let mut order = good;
     order[80] = 2;
     assert_eq!(read(&order), Err(Refusal::ByteOrder(2).into()));
-}
-
-#[test]
-fn a_packed_scene_graph_is_not_supported_yet() {
-    let mut bytes = two_blocks(ByteOrder::Little, PLAIN, Some("millimeters"), 1.0);
-    let flag = 109 + 4 + 32 + 24;
-    bytes[flag] = 3;
-    bytes[flag + 8] = 3;
-    assert_eq!(read(&bytes), Err(Unsupported::Packed.into()));
 }
 
 #[test]

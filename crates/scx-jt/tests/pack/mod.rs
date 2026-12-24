@@ -362,3 +362,54 @@ pub fn spoil(whole: &[u8], mut read: impl FnMut(&[u8]) -> bool) -> usize {
     }
     taken
 }
+
+/// `data` in an xz container without packing it: LZMA2 chunks of plain bytes, CRC32.
+pub fn xz_stored(data: &[u8]) -> Vec<u8> {
+    let crc = |b: &[u8]| {
+        let sum = b.iter().fold(!0_u32, |r, &x| {
+            (0..8).fold(r ^ u32::from(x), |r, _| r >> 1 ^ 0xedb8_8320 * (r & 1))
+        });
+        (!sum).to_le_bytes()
+    };
+    let number = |out: &mut Vec<u8>, mut n: usize| {
+        while n > 0x7f {
+            out.push(n as u8 | 0x80);
+            n >>= 7;
+        }
+        out.push(n as u8);
+    };
+    let flags = [0, 1];
+    let mut out = b"\xfd7zXZ\0".to_vec();
+    out.extend(flags);
+    out.extend(crc(&flags));
+    // The block's header: its size, no flags, filter 0x21 with one byte of properties.
+    let header = [2, 0, 0x21, 1, 40, 0, 0, 0];
+    out.extend(header);
+    out.extend(crc(&header));
+    let start = out.len();
+    for (i, chunk) in data.chunks(1 << 16).enumerate() {
+        out.push(if i == 0 { 1 } else { 2 });
+        out.extend((chunk.len() as u16).wrapping_sub(1).to_be_bytes());
+        out.extend(chunk);
+    }
+    out.push(0);
+    let unpadded = out.len() - start + header.len() + 4 + 4;
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    out.extend(crc(data));
+    let mut index = vec![0, 1];
+    number(&mut index, unpadded);
+    number(&mut index, data.len());
+    while index.len() % 4 != 0 {
+        index.push(0);
+    }
+    out.extend(&index);
+    out.extend(crc(&index));
+    let mut footer = (index.len() as u32 / 4).to_le_bytes().to_vec();
+    footer.extend(flags);
+    out.extend(crc(&footer));
+    out.extend(footer);
+    out.extend(b"YZ");
+    out
+}
