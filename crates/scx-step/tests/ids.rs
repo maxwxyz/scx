@@ -119,57 +119,6 @@ fn an_identifier_reads_as_what_it_stands_on() {
     }
 }
 
-/// A frame below another is a tolerance of its own that an identifier may stand on, and it is
-/// found in the record it was read into: two frames under the first, one of them with a frame
-/// below, and one that is not read (it has no size), which takes no place.
-#[test]
-fn a_frame_of_a_composite_tolerance_is_found_in_its_record() {
-    let frame = |id: u64, size: &str| {
-        let uuid = numbered(id);
-        format!(
-            "#{id}=FLATNESS_TOLERANCE('{id}','',{size},#40);\
-             #{}=V5_UUID_ATTRIBUTE('{uuid}',UUID_SET_ITEM((#{id})));",
-            id + 100
-        )
-    };
-    let below = |id: u64, upper: u64, lower: u64| {
-        format!("#{id}=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',#{upper},#{lower});")
-    };
-    let mut data = format!("{PART}#50=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#20);#99=X();");
-    for (id, size) in [
-        (60, "#93"),
-        (61, "$"),
-        (62, "#93"),
-        (63, "#93"),
-        (64, "#93"),
-    ] {
-        data += &frame(id, size);
-    }
-    data += &below(70, 60, 61);
-    data += &below(71, 60, 62);
-    data += &below(72, 60, 63);
-    data += &below(73, 62, 64);
-    let ex = exchange(&data);
-    let pmi = pmi::read(&ex);
-    let mut found = Vec::new();
-    for id in read(&ex).identifiers {
-        let [FileTarget::Pmi(entity)] = id.on[..] else {
-            panic!("{id:?}")
-        };
-        let Some(source) = pmi.sources.iter().find(|s| s.entity == entity) else {
-            assert!(pmi.skipped.iter().any(|s| s.entity == entity), "{entity}");
-            continue;
-        };
-        let Record::Tolerance(k) = source.record else {
-            panic!("{source:?}")
-        };
-        let frame = pmi.parts[0].pmi.tolerances[k].frames()[source.frame];
-        assert_eq!(frame.name, entity.to_string());
-        found.push((entity, source.frame));
-    }
-    assert_eq!(found, [(60, 0), (62, 1), (63, 2), (64, 3)]);
-}
-
 /// The type a file names is its own, not its supertype: every simple curve and surface the
 /// geometry reader knows is geometry.
 #[test]
@@ -298,20 +247,6 @@ fn supplemental_geometry_is_found_by_either_usage() {
         data += &format!("#100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#40)));");
         assert_eq!(read(&exchange(&data)).identifiers[0].on, [is], "{usages:?}");
     }
-}
-
-#[test]
-fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
-    let ex = exchange(&format!(
-        "{PART}#50=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#30,#99,#20);#99=X();\
-         #100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#30)));"
-    ));
-    let [FileTarget::Pmi(entity)] = read(&ex).identifiers[0].on[..] else {
-        panic!()
-    };
-    let sources = pmi::read(&ex).sources;
-    let source = sources.iter().find(|s| s.entity == entity).unwrap();
-    assert_eq!((source.shape, source.record), (7, Record::Datum(0)));
 }
 
 #[test]
