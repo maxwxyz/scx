@@ -48,6 +48,11 @@ The cases of the existing refusal test moved into a function that both tests use
 
 ## Checks run
 
-On `915b9a84`, the first commit with the code: `cargo test -p scx-step --test write -- pmi::`: 42 passed, 0 failed. On `88244f65`: `cargo xtask lint` (format, Clippy with warnings denied, layers, headers): passed. The commit after it adds one assertion to a test.
+On the head, `23aac30a`:
 
-The whole tests of `scx-step` and the crates that use it are running on the head, `23aac30a`, while this is written. Until this text says otherwise, treat them as not run.
+- `cargo xtask lint` (format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
+- `cargo test -p scx-iges -p scx-cadir -p scx-cadir-model`: 95 passed, 0 failed.
+
+On `915b9a84`, the first commit with the code: `cargo test -p scx-step --test write -- pmi::`: 42 passed, 0 failed.
+
+The whole tests of `scx-step` and `scx-rig` are running on the head while this is written. Until this text says otherwise, treat them as not run.
