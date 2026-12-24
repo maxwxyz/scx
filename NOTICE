@@ -27,3 +27,11 @@ Modifications: code taken from solidcore is rearranged into separate libraries
 and changed as each file's header records. Every file derived from solidcore
 names the solidcore file it derives from, and keeps that file's own record of
 the upstream file it derives from.
+
+The crate scx-jt reads and writes files in the JT Data Format. The JT Data
+Format, its data structures and operators and the JT Data Format Reference are
+Copyright 2026 Siemens. scx-jt uses the list of data structures and operators
+under the Siemens JT Data Format Reference Intellectual Property License Terms
+(JT File Format Reference, version 10.6, revision D, page ii). Those terms grant
+no patent rights. JT is a trademark of Siemens. No text, table or program listing
+of the reference is part of this product.
