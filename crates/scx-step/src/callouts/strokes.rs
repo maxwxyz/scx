@@ -11,10 +11,7 @@ use scx_p21::part42::geom::{Curve, Trim, TrimPreference};
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, Param};
 
-use super::{Skip, point};
-
-/// Deepest a composite curve is followed into its segments' curves.
-const MAX_DEPTH: usize = 8;
+use super::{MAX_DEPTH, Skip, point};
 
 /// A stroke of the pen.
 #[derive(Clone, Debug, PartialEq)]

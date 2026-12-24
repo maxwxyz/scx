@@ -54,7 +54,7 @@ fn a_polyline_drawn_again_and_again_stops_at_the_budget() {
     assert!(r.skipped.iter().all(|s| s.why == Skip::TooMuch));
 }
 
-/// Composite curves that name one another, eight wide and as deep as they are followed, or in a
+/// Composite curves that name one another, forty wide and seven deep, or in a
 /// ring, end at the depth or the budget.
 #[test]
 fn composite_curves_of_composite_curves_end() {
@@ -81,6 +81,45 @@ fn composite_curves_of_composite_curves_end() {
     let (p, r) = paths("#200", &s);
     assert!(p.is_empty());
     assert_eq!(why(&r), [(200, &Skip::TooMuch)]);
+}
+
+/// Callouts past the 10,000th are listed, and those before them read.
+#[test]
+fn callouts_past_the_limit_are_listed() {
+    let n = MAX_CALLOUTS + 3;
+    let r = read(&shared(2, n), &ReadOptions::default());
+    assert_eq!(r.callouts.len(), 10_000);
+    assert!(r.callouts.iter().all(|c| c.drawings.len() == 1));
+    let past: Vec<_> = (MAX_CALLOUTS..n)
+        .map(|k| (1000 + 3 * k as u64, &Skip::TooMuch))
+        .collect();
+    assert_eq!(why(&r), past);
+}
+
+/// A callout whose line names a point its list does not have is one entry, and the callouts
+/// before and after it read whole.
+#[test]
+fn a_callout_naming_a_point_outside_the_list_leaves_the_others() {
+    let mut s = "#100=DRAUGHTING_MODEL('',(#110,#120,#130),#5);\n\
+        #101=COORDINATES_LIST('',3,((0.,0.,0.),(3.,0.,0.),(3.,4.,0.)));\n"
+        .to_owned();
+    for (id, strip) in [(110, "1,2,3"), (120, "1,2,4"), (130, "3,2")] {
+        writeln!(
+            s,
+            "#{id}=DRAUGHTING_CALLOUT('c{id}',(#{}));\n#{}=TESSELLATED_ANNOTATION_OCCURRENCE('',(),#{});\n\
+             #{}=TESSELLATED_GEOMETRIC_SET('note',(#{}));\n#{}=TESSELLATED_CURVE_SET('',#101,(({strip})));",
+            id + 1, id + 1, id + 2, id + 2, id + 3, id + 3
+        )
+        .unwrap();
+    }
+    let r = read(&file(AP242, MM, &s), &ReadOptions::default());
+    assert_eq!(why(&r), [(123, &Skip::Broken)]);
+    let lengths: Vec<f64> = r
+        .callouts
+        .iter()
+        .map(|c| c.drawings.iter().map(Drawing::length).sum())
+        .collect();
+    assert_eq!(lengths, [7.0, 0.0, 4.0]);
 }
 
 /// A strip and a triangle that name a point the list does not have, a list that says more points

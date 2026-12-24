@@ -13,11 +13,8 @@ use scx_p21::part42::read::Reader;
 
 use super::placeholder::frame;
 use super::strokes::take;
-use super::{Budget, Skip, Skipped, Stroke, Triangles};
+use super::{Budget, MAX_DEPTH, Skip, Skipped, Stroke, Triangles};
 use crate::tessellated::facets::{Written, coordinates, point};
-
-/// Deepest a set of sets is followed.
-const MAX_DEPTH: usize = 8;
 
 /// What a tessellated drawing is made of.
 #[derive(Default)]

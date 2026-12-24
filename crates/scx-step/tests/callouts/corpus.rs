@@ -90,6 +90,47 @@ fn per_unit(ex: &Exchange, unit: Option<&Param>) -> f64 {
         .product()
 }
 
+/// The sums of the issue over the 17 AP242 files (#426): 840 `DRAUGHTING_CALLOUT`s, 355
+/// placeholders, 116 of them with leader lines, 693 planes. `ftc_08` in edition 1 has no
+/// `DRAUGHTING_CALLOUT` at all; its 60 drawn annotations, which it states itself, are read as
+/// callouts all the same (RP 4.1 §8.1.1), so 900 are read.
+#[test]
+fn the_ap242_files_add_up() {
+    let mut sums = [0; 6];
+    for (name, ex) in files() {
+        if name.ends_with("ap203") {
+            continue;
+        }
+        let r = read(&ex, &ReadOptions::default());
+        let is = |id: u64| ex.get(id).unwrap().name() == "DRAUGHTING_CALLOUT";
+        let own = r.callouts.iter().filter(|c| is(c.entity)).count();
+        if name == "ftc_08_asme1_ap242-e1-tg" {
+            assert_eq!((own, r.callouts.len()), (0, 60));
+            assert!(r.callouts.iter().all(drawn));
+        } else {
+            assert_eq!(own, r.callouts.len(), "{name}");
+        }
+        let placed = || r.callouts.iter().flat_map(|c| &c.placeholders);
+        let led = placed().filter(|p| !p.leaders.is_empty()).count();
+        let links = || r.callouts.iter().flat_map(|c| &c.links);
+        let plain = links().filter(|l| l.placeholder.is_none()).count();
+        for (sum, n) in sums.iter_mut().zip([
+            own,
+            r.callouts.len(),
+            placed().count(),
+            led,
+            r.planes.len(),
+            plain,
+        ]) {
+            *sum += n;
+        }
+    }
+    assert!(
+        sums == [840, 900, 355, 116, 693, 1802] || sums == [0; 6],
+        "{sums:?}"
+    );
+}
+
 /// The measure a callout's (or its occurrence's) `pmi validation property` gives under `item`,
 /// in millimetres, by callout.
 fn stated(ex: &Exchange, r: &Read, item: &str) -> Vec<(u64, f64)> {
