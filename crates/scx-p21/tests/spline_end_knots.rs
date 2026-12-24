@@ -172,19 +172,27 @@ fn any_higher_multiplicity_is_refused() {
     }
 }
 
-/// The knots are counted against every point the file lists: one more knot without its point
-/// is refused, and so is one knot alone.
+/// An end knot written once too often is read only with the point to match, as knots that are
+/// right otherwise: any other such list is refused for its multiplicity, as it always was.
 #[test]
-fn the_points_must_fit_the_knots_as_written() {
-    for points in ["#1,#2,#3,#4", "#1,#2,#3,#4,#9,#9"] {
+fn an_end_knot_once_too_often_needs_its_point() {
+    for (points, multiplicities, knots) in [
+        ("#1,#2,#3,#4", "4,5", "0.,1."),
+        ("#1,#2,#3,#4,#9,#9", "4,5", "0.,1."),
+        ("#1,#2,#3,#4", "5,5", "0.,1."),
+        ("#1,#2,#3,#4,#9", "4,5", "1.,0."),
+        ("#1,#2,#3,#4,#9", "4,5", "0.,1.,2."),
+        ("#1", "5", "0."),
+    ] {
         assert_eq!(
-            curve(&cubic(points, "4,5", "0.,1.")),
-            Err(refused(EntityCause::Invalid(InvalidValue::KnotCount))),
-            "{points}"
+            curve(&cubic(points, multiplicities, knots)),
+            Err(too_many_times()),
+            "{points} on {multiplicities}"
         );
     }
+    // Written in two parts neither of which is too many.
     assert_eq!(
-        curve(&cubic("#1", "5", "0.")),
+        curve(&cubic("#1,#2,#3,#4", "4,3,2", "0.,1.,1.")),
         Err(refused(EntityCause::Invalid(InvalidValue::KnotVector)))
     );
 }

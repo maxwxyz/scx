@@ -364,6 +364,9 @@ fn knot_spec(p: Option<&Param>) -> KnotSpec {
     }
 }
 
+/// What a B-spline's multiplicities have to be (one more at an end is read, see [`in_use`]).
+const MULTIPLICITIES: &str = "knot multiplicities from 1 to the degree + 1";
+
 /// Distinct knots, multiplicities and the control points they use.
 type Knots = (Vec<f64>, Vec<usize>, Range<usize>);
 
@@ -389,16 +392,23 @@ fn knots(f: Fields<'_>, mi: usize, ki: usize, n_ctrl: usize, degree: usize) -> R
             x.as_i64()
                 .and_then(|v| usize::try_from(v).ok())
                 .filter(|v| may_repeat(*v, i, listed.len(), degree))
-                .ok_or_else(|| f.bad(mi, "knot multiplicities from 1 to the degree + 1"))
+                .ok_or_else(|| f.bad(mi, MULTIPLICITIES))
         })
         .collect::<Result<_>>()?;
+    let too_many = |m: &[usize]| m.iter().any(|v| *v > degree + 1);
+    // One more than degree + 1 at an end has a meaning only in knots that are right otherwise.
+    let refused = if too_many(&m) {
+        |f: Fields<'_>, mi, _| Err(f.bad(mi, MULTIPLICITIES))
+    } else {
+        |f: Fields<'_>, _, cause| invalid(f.id, cause)
+    };
     let at = f.slot(ki).unwrap_or(0);
     let raw: Vec<f64> = values
         .iter()
         .map(|x| number(f.id, at, Some(x)))
         .collect::<Result<_>>()?;
     if m.len() != raw.len() || raw.windows(2).any(|w| w.first() > w.get(1)) {
-        return invalid(f.id, InvalidValue::KnotsDecrease);
+        return refused(f, mi, InvalidValue::KnotsDecrease);
     }
     // Some writers list a knot twice; that is one knot with both multiplicities.
     let (mut k, mut mm): (Vec<f64>, Vec<usize>) = (Vec::new(), Vec::new());
@@ -413,11 +423,12 @@ fn knots(f: Fields<'_>, mi: usize, ki: usize, n_ctrl: usize, degree: usize) -> R
     }
     let mut m = mm;
     let allowed = |(i, v): (usize, &usize)| may_repeat(*v, i, m.len(), degree);
-    if k.len() < 2 || !m.iter().enumerate().all(allowed) {
-        return invalid(f.id, InvalidValue::KnotVector);
+    let fits = m.iter().try_fold(0usize, |a, v| a.checked_add(*v)) == Some(n_ctrl + degree + 1);
+    if k.len() < 2 || !m.iter().enumerate().all(allowed) || (!fits && too_many(&m)) {
+        return refused(f, mi, InvalidValue::KnotVector);
     }
-    if m.iter().try_fold(0usize, |a, v| a.checked_add(*v)) != Some(n_ctrl + degree + 1) {
-        return invalid(f.id, InvalidValue::KnotCount);
+    if !fits {
+        return refused(f, mi, InvalidValue::KnotCount);
     }
     let used = in_use(&mut m, n_ctrl, degree);
     Ok((k, m, used))
