@@ -18,8 +18,8 @@ The types of a part's semantic PMI lived inside `scx-step`, so an application th
 Base branch: `main`. `claude/step-pmi-tolerances` is stacked on this one.
 
 **Checks**
-- At bcd7d80f: `cargo fmt --all --check` and `cargo xtask headers` pass; `cargo clippy -p scx-pmi-model -p scx-step -p scx-epoch --all-targets -- -D warnings` passes.
-- At 8a653ea7, which differs from bcd7d80f in file header comments and a research note only: `cargo xtask layers` passes; `cargo test -p scx-step --test write pmi` with the NIST corpus files: 31 passed, 0 failed.
-- Not finished yet: the whole test run of `scx-pmi-model`, `scx-step` and `scx-epoch` at 8a653ea7 (274 passed, 0 failed in the 8 test programs done so far), and Clippy over the whole workspace. This text is updated when they are done.
+- At bcd7d80f: `cargo fmt --all --check` and `cargo xtask headers` pass; `cargo clippy --workspace --all-targets -- -D warnings` passes.
+- At 8a653ea7, which differs from bcd7d80f in file header comments and a research note only: `cargo xtask layers` passes; the whole tests, `cargo test -p scx-pmi-model -p scx-step -p scx-epoch -j 4 --no-fail-fast` with the NIST PMI corpus files: 844 passed, 0 failed, 11 ignored (they were ignored before).
+- Not run: the tests of the other crates, and the crates that are workspaces of their own (`scx-bench`, `scx-pin-record`, `prototypes/motor-demo`); only their lock files gained the new crate, by hand.
 
 Part of https://github.com/tangency-labs/scx/issues/423
