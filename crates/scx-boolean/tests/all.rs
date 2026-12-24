@@ -212,6 +212,7 @@ mod stitched_back;
 mod straight_tip;
 mod strip_cubes;
 mod strip_plane_cylinder;
+mod sunk_chamfers;
 mod tangent_block;
 mod tangent_node;
 mod tangent_tee;
