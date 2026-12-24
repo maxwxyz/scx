@@ -96,6 +96,17 @@ struct Aspects {
     represented: BTreeSet<u64>,
 }
 
+/// What the description of a shape aspect says it is, besides a place on the part.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Described {
+    /// A geometric set that only the writing program reads.
+    GeometricSet,
+    /// The place of a note.
+    Note,
+    /// Nothing of these.
+    Other,
+}
+
 /// Follows a property's definition to what the attribute is on.
 pub(super) struct Targets<'a> {
     ex: &'a Exchange,
@@ -103,6 +114,9 @@ pub(super) struct Targets<'a> {
     aspects: Option<Aspects>,
     /// The items of each aspect asked for.
     items: BTreeMap<u64, Arc<[Item]>>,
+    /// What each aspect asked for is by its description, looked through once: many attributes may
+    /// share it.
+    described: BTreeMap<u64, Described>,
     /// The items and aspects that may still be looked at.
     looks: usize,
 }
@@ -113,6 +127,7 @@ impl<'a> Targets<'a> {
             ex,
             aspects: None,
             items: BTreeMap::new(),
+            described: BTreeMap::new(),
             looks: ex.len().saturating_mul(ITEMS_PER_ENTITY),
         }
     }
@@ -139,11 +154,10 @@ impl<'a> Targets<'a> {
                     entity: at,
                 });
             }
-            let Some(p) = aspect(e) else { break };
-            if text(p, 1)
-                .trim()
-                .eq_ignore_ascii_case("catia geometric set")
-            {
+            let Some(described) = self.described(at) else {
+                break;
+            };
+            if described == Described::GeometricSet {
                 return Err(Reason::GeometricSet);
             }
             return Ok(On::Shape {
@@ -165,11 +179,23 @@ impl<'a> Targets<'a> {
     }
 
     /// Whether `#id` is the shape aspect of a note.
-    pub(super) fn is_note(&self, id: u64) -> bool {
-        self.ex
-            .get(id)
-            .and_then(aspect)
-            .is_some_and(|p| text(p, 1).trim().eq_ignore_ascii_case("note"))
+    pub(super) fn is_note(&mut self, id: u64) -> bool {
+        self.described(id) == Some(Described::Note)
+    }
+
+    /// What shape aspect `#id` is by its description; `None` where it is no aspect.
+    fn described(&mut self, id: u64) -> Option<Described> {
+        let p = self.ex.get(id).and_then(aspect)?;
+        Some(*self.described.entry(id).or_insert_with(|| {
+            let says = text(p, 1).trim();
+            if says.eq_ignore_ascii_case("catia geometric set") {
+                Described::GeometricSet
+            } else if says.eq_ignore_ascii_case("note") {
+                Described::Note
+            } else {
+                Described::Other
+            }
+        }))
     }
 
     /// The part number of part `#definition`: its `PRODUCT`'s id.

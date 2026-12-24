@@ -1442,3 +1442,26 @@ fn a_shared_name_of_spaces_is_looked_through_once() {
     assert!(read.attributes.iter().all(|a| a.name.is_empty()));
     assert!(read.left_out.iter().all(|l| l.reason == Reason::TooMany));
 }
+
+/// A shape aspect's description that many attributes share is looked through once, whether it is
+/// one of a set that is not read, of a note or of neither.
+#[test]
+fn a_shared_description_is_looked_through_once() {
+    let spaces = " ".repeat(1 << 20);
+    for (description, name, reason) in [
+        ("catia geometric set", "a", Some(Reason::GeometricSet)),
+        ("note", "", Some(Reason::Note)),
+        ("", "", None),
+    ] {
+        let aspect = format!("#40=SHAPE_ASPECT('','{spaces}{description}',#13,.T.);\n");
+        let read = in_time(&sharing(&aspect, 40, name, &text("x")));
+        let listed = if reason.is_some() {
+            SHARING
+        } else {
+            SHARING - 256
+        };
+        assert_eq!(read.left_out.len(), listed);
+        let reason = reason.unwrap_or(Reason::TooMany);
+        assert!(read.left_out.iter().all(|l| l.reason == reason));
+    }
+}
