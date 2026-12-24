@@ -691,13 +691,13 @@ impl Reader<'_> {
                 self.compound_losses(x, lost);
             } else {
                 match self.measure(item) {
-                    Ok((_, label, _)) if label == "nominal value" => {
+                    Ok((_, "nominal value", _)) => {
                         self.qualifier_losses(x, lost);
                     }
-                    Ok((v, label, _)) if label == "lower limit" => {
+                    Ok((v, "lower limit", _)) => {
                         (lower, range) = (Some(v).filter(|v| v.is_finite()), true);
                     }
-                    Ok((v, label, _)) if label == "upper limit" => {
+                    Ok((v, "upper limit", _)) => {
                         (upper, range) = (Some(v).filter(|v| v.is_finite()), true);
                     }
                     _ => lost.push(Loss::Entity(clip(x.name()))),
@@ -853,4 +853,35 @@ pub(super) fn notes_and_callouts(ex: &Exchange) -> Vec<Skipped> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Many records share a value whose label may be long: reading the value takes the label
+    /// from the file and no copy of it.
+    #[test]
+    fn the_label_of_a_value_is_the_files_own_text() {
+        let file = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(LENGTH_MEASURE(25.),#1)\
+REPRESENTATION_ITEM('projected length'));
+ENDSEC;
+END-ISO-10303-21;
+";
+        let ex = scx_p21::parse(file).unwrap().exchange;
+        let text = ex.get(2).unwrap().record("REPRESENTATION_ITEM").unwrap()[0]
+            .as_str()
+            .unwrap();
+        let (value, label, is_angle) = Reader::new(&ex).measure(2).unwrap();
+        assert_eq!((value, label.len(), is_angle), (25.0, text.len(), false));
+        assert_eq!(label.as_ptr(), text.as_ptr());
+    }
 }

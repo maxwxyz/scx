@@ -1593,7 +1593,7 @@ impl<'a> Reader<'a> {
                     ]);
                 }
             } else if let Ok((v, label, false)) = self.measure(item) {
-                match label.as_str() {
+                match label {
                     "target length" => length = Some(v),
                     "target width" => width = Some(v),
                     "target diameter" => diameter = Some(v),
@@ -1642,7 +1642,7 @@ impl<'a> Reader<'a> {
 
     /// A measure's value in mm or radians, its representation item's name and whether it is a
     /// plane angle.
-    fn measure(&self, id: u64) -> Why<(f64, String, bool)> {
+    fn measure(&self, id: u64) -> Why<(f64, &'a str, bool)> {
         let e = self.get(id)?;
         let params = e
             .record("MEASURE_WITH_UNIT")
@@ -1664,8 +1664,7 @@ impl<'a> Reader<'a> {
             .record("REPRESENTATION_ITEM")
             .and_then(|p| p.first())
             .and_then(Param::as_str)
-            .unwrap_or("")
-            .to_owned();
+            .unwrap_or("");
         Ok((v * scale, label, name == "PLANE_ANGLE_MEASURE"))
     }
 
