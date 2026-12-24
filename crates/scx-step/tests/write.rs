@@ -854,7 +854,11 @@ fn an_edge_just_above_the_resolution_is_there_after_reading() {
             assert!(imp.unbuilt.is_empty(), "{what}: {:?}", imp.unbuilt);
             assert_eq!(imp.built.len(), 1, "{what}");
             let built = &imp.built[0];
-            assert_eq!(built.context.uncertainty, Uncertainty::Stated(stated));
+            assert_eq!(
+                imp.read.bodies[0].context.uncertainty,
+                Uncertainty::Stated(stated),
+                "{what}"
+            );
             assert!(built.notes.is_empty(), "{what}: {:?}", built.notes);
             let b = &built.body;
             assert_eq!(
