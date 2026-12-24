@@ -16,6 +16,8 @@
 //! - a managed document (section 6.2): the part's reference is to a `DOCUMENT` that a
 //!   `DOCUMENT_PRODUCT_EQUIVALENCE` makes a product, whose definition lists the files.
 //!
+//! [`named`] gives each file of a whole assembly once, with the parts that name it.
+//!
 //! **Nothing here opens a file.** The names are text a stranger wrote. [`ExternalFile::location`]
 //! gives the text unchanged, and says when following it would leave the folder of the file that
 //! names it ([`Location::Marked`]): what to open is the caller's decision.
@@ -29,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 
-use crate::products::Part;
+use crate::products::{Part, ProductTree};
 use crate::report::ImportWarning;
 
 /// The most references to external files one read follows: past it the rest are left out
@@ -154,6 +156,50 @@ impl ExternalFile {
             None => Location::Below(text),
         }
     }
+}
+
+/// A file a product tree names, once, with who uses it ([`named`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named<'a> {
+    /// The file, as the first part that names it has it.
+    pub file: &'a ExternalFile,
+    /// The parts that name it (indices into [`ProductTree::parts`]), in order.
+    pub parts: Vec<usize>,
+    /// How many instances those parts have in the assembly.
+    pub uses: usize,
+}
+
+/// The files `tree` names, each location once, in the order first met: what a caller has to
+/// find. Two locations are one file where their texts are the same ([`Location::text`]).
+#[must_use]
+pub fn named(tree: &ProductTree) -> Vec<Named<'_>> {
+    let mut uses = vec![0_usize; tree.parts.len()];
+    for i in &tree.instances {
+        if let Some(n) = uses.get_mut(i.part) {
+            *n += 1;
+        }
+    }
+    let mut out: Vec<Named<'_>> = Vec::new();
+    let mut at: BTreeMap<String, usize> = BTreeMap::new();
+    for ((p, part), uses) in tree.parts.iter().enumerate().zip(uses) {
+        for file in &part.external_files {
+            let new = out.len();
+            let k = *at.entry(file.location().text().to_owned()).or_insert(new);
+            if k == new {
+                out.push(Named {
+                    file,
+                    parts: Vec::new(),
+                    uses: 0,
+                });
+            }
+            // A part may name one file through two documents.
+            if let Some(n) = out.get_mut(k).filter(|n| n.parts.last() != Some(&p)) {
+                n.parts.push(p);
+                n.uses += uses;
+            }
+        }
+    }
+    out
 }
 
 /// What makes `text` something other than a relative path without a step up.

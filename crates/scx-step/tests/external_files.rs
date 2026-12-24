@@ -13,7 +13,7 @@
 )]
 
 use scx_p21::parse;
-use scx_step::external::{ExternalFile, Location, MAX_EXTERNAL_FILES, Mark};
+use scx_step::external::{ExternalFile, Location, MAX_EXTERNAL_FILES, Mark, named};
 use scx_step::{ImportWarning, Imported, ReadOptions, read};
 
 fn read_data(data: &str) -> Imported {
@@ -463,4 +463,55 @@ fn a_shared_document_defines_the_shape_it_is_tied_to() {
         assert_eq!(flags(&tie(82)), [false, true]);
         assert_eq!(flags(&tie(99)), [true, true]);
     }
+}
+
+/// The issue's first case: two uses of `bolt.stp` and one of `plate.stp` are two files, the
+/// bolt's with two users. A second part that names the bolt's file, through a document of its
+/// own, is one more user of the same entry.
+#[test]
+fn a_file_is_named_once_with_its_users() {
+    let used = |k: u64, child: u64| {
+        format!("#{k}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u{k}','','',#12,#{child},$);\n")
+    };
+    let given =
+        |k: u64, d: u64, to: &str| format!("#{k}=APPLIED_DOCUMENT_REFERENCE(#{d},'',({to}));\n");
+    let assembly = [
+        part(10),
+        part(20),
+        part(30),
+        file(40, "bolt.stp", ""),
+        file(50, "plate.stp", ""),
+        used(71, 22),
+        used(72, 22),
+        used(73, 32),
+        given(61, 40, "#22"),
+        given(62, 50, "#32"),
+    ]
+    .concat();
+    let users = |i: &Imported| -> Vec<_> {
+        named(&i.products)
+            .into_iter()
+            .map(|n| (n.file.name.clone(), n.parts, n.uses))
+            .collect()
+    };
+    assert_eq!(
+        users(&read_data(&assembly)),
+        [
+            ("bolt.stp".to_owned(), vec![1], 2),
+            ("plate.stp".to_owned(), vec![2], 1)
+        ]
+    );
+    let more = [
+        file(80, "bolt.stp", ""),
+        given(63, 80, "#32"),
+        given(64, 80, "#22"),
+    ]
+    .concat();
+    assert_eq!(
+        users(&read_data(&(assembly + &more))),
+        [
+            ("bolt.stp".to_owned(), vec![1, 2], 3),
+            ("plate.stp".to_owned(), vec![2], 1)
+        ]
+    );
 }
