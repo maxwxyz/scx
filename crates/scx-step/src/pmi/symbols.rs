@@ -1,7 +1,8 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
 //! The surface texture and weld symbols a file only draws. A drawn annotation may state its
 //! text in its validation property, the `equivalent unicode string` (CAx-IF recommended
-//! practice 4.1 §10.2.3.3.1); one of a symbol starts with `SRF` or `WLD`.
+//! practice 4.1 §10.2.3.3.1). It is a symbol's where the annotation's geometry is named one of
+//! Table 18's [`Kind`]s, or where the text starts with `SRF` or `WLD`.
 //!
 //! [`drawn`] gives each as the [`Note`] it would be, on the features the annotation is linked to,
 //! apart from the notes of [`read`](super::read): it is no `semantic text` of the file, so the
@@ -19,11 +20,64 @@ use super::{FileItem, Line, NOTE_PROPERTY, Note, NoteOn, Reader, Symbol, push_ne
 /// The name of the figure a drawn annotation states its text in.
 const TEXT: &str = "equivalent unicode string";
 
+/// What a drawn annotation shows, of the names of RP 4.1 Table 18 (§8.4) that no other record is
+/// for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kind {
+    /// `surface roughness`.
+    SurfaceRoughness,
+    /// `weld symbol`.
+    WeldSymbol,
+    /// `general tolerance`.
+    GeneralTolerance,
+}
+
+impl Kind {
+    const ALL: [Self; 3] = [
+        Self::SurfaceRoughness,
+        Self::WeldSymbol,
+        Self::GeneralTolerance,
+    ];
+
+    /// Its name in Table 18.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::SurfaceRoughness => "surface roughness",
+            Self::WeldSymbol => "weld symbol",
+            Self::GeneralTolerance => "general tolerance",
+        }
+    }
+
+    /// The kind of a name.
+    #[must_use]
+    pub fn of(name: &str) -> Option<Self> {
+        let name = name.trim();
+        Self::ALL
+            .into_iter()
+            .find(|k| k.name().eq_ignore_ascii_case(name))
+    }
+
+    /// The kind of a text, by its keyword.
+    fn of_text(text: &str) -> Option<Self> {
+        Symbol::is_one(text).then(|| {
+            if text.trim_start().starts_with("SRF") {
+                Self::SurfaceRoughness
+            } else {
+                Self::WeldSymbol
+            }
+        })
+    }
+}
+
 /// A symbol a file only draws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawn {
     /// Its validation property (entity id).
     pub entity: u64,
+    /// What it is: by its geometry's name, or else by its text.
+    pub kind: Kind,
     /// The part, by its `PRODUCT_DEFINITION_SHAPE`; `None` where the drawing is linked to
     /// nothing that says so.
     pub shape: Option<u64>,
@@ -32,20 +86,20 @@ pub struct Drawn {
     pub note: Note<FileItem>,
 }
 
-/// The surface texture and weld symbols the drawn annotations of `ex` state as text, in the
+/// The surface texture, weld and general tolerance symbols the drawn annotations of `ex` state as text, in the
 /// order of their properties. One whose text or features pass what is read of a file (as for
 /// notes) is not given.
 #[must_use]
 pub fn drawn(ex: &Exchange) -> Vec<Drawn> {
-    let is_symbol = |name: Option<&Param>, text: Option<&Param>| {
-        name.and_then(Param::as_str)
+    let stated = |p: &'_ [Param]| {
+        p.first()
+            .and_then(Param::as_str)
             .is_some_and(|n| n.trim().eq_ignore_ascii_case(TEXT))
-            && text.and_then(Param::as_str).is_some_and(Symbol::is_one)
     };
-    // Few files have one, so nothing else is gathered before one is found.
+    // Most files state none, so nothing else is gathered before one is found.
     let any = ex.instances().any(|(_, e)| {
         e.record("DESCRIPTIVE_REPRESENTATION_ITEM")
-            .is_some_and(|p| is_symbol(p.first(), p.get(1)))
+            .is_some_and(stated)
     });
     if !any {
         return Vec::new();
@@ -81,20 +135,27 @@ pub fn drawn(ex: &Exchange) -> Vec<Drawn> {
                 let p = ex
                     .get(item.as_ref_id()?)?
                     .record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
-                is_symbol(p.first(), p.get(1))
-                    .then(|| p.get(1).and_then(Param::as_str))
-                    .flatten()
+                if stated(p) { p.get(1)?.as_str() } else { None }
             })
             .collect();
+        if texts.is_empty() {
+            continue;
+        }
+        let element = element_of(ex, on);
+        let drawn_as = drawn_kind(ex, element);
         for text in texts {
+            let Some(kind) = drawn_as.or_else(|| Kind::of_text(text)) else {
+                continue;
+            };
             if notes.budget.take(1, text.len()).is_err() {
                 return out;
             }
-            let Some((shape, on)) = reader.features(on, &links, &mut notes) else {
+            let Some((shape, on)) = reader.features(element, &links, &mut notes) else {
                 continue;
             };
             out.push(Drawn {
                 entity: id,
+                kind,
                 shape,
                 note: Note {
                     lines: vec![Line {
@@ -113,22 +174,59 @@ fn reference(p: &[Param], at: usize) -> Option<u64> {
     p.get(at).and_then(Param::as_ref_id)
 }
 
+/// The drawn element a property of `on` is on: that, or what it is in a drawing.
+fn element_of(ex: &Exchange, on: u64) -> u64 {
+    ex.get(on)
+        .and_then(|e| e.record("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION"))
+        .and_then(|p| p.iter().find_map(Param::as_ref_id))
+        .unwrap_or(on)
+}
+
+/// The most annotations of a callout that are looked at for its kind; the first is to be its
+/// main one (RP 4.1 §8.3.1).
+const LOOKS: usize = 16;
+
+/// The kind the geometry of the drawn `element`, a callout or an annotation, is named.
+fn drawn_kind(ex: &Exchange, element: u64) -> Option<Kind> {
+    let e = ex.get(element)?;
+    let in_callout = |p: &[Param]| -> Vec<u64> {
+        let list = p.iter().find_map(Param::as_list).unwrap_or(&[]);
+        list.iter()
+            .take(LOOKS)
+            .filter_map(Param::as_ref_id)
+            .collect()
+    };
+    let annotations = e
+        .records()
+        .iter()
+        .find(|r| r.name.ends_with("DRAUGHTING_CALLOUT") && !r.params.is_empty())
+        .map_or_else(|| vec![element], |r| in_callout(&r.params));
+    annotations.into_iter().find_map(|a| {
+        let a = ex.get(a)?;
+        // A simple annotation's third is its geometry; a complex one's is its styled item's
+        // second.
+        let geometry = match a.record("STYLED_ITEM") {
+            Some(p) if a.is_complex() => p.get(1),
+            _ => a.params().get(2),
+        };
+        let geometry = ex.get(geometry?.as_ref_id()?)?;
+        let name = geometry
+            .record("REPRESENTATION_ITEM")
+            .and_then(|p| p.first())
+            .or_else(|| geometry.params().first());
+        Kind::of(name?.as_str()?)
+    })
+}
+
 impl Reader<'_> {
-    /// The part's shape and the features the drawn element that `on` names is linked to; `None`
+    /// The part's shape and the features the drawn `element` is linked to; `None`
     /// where it draws a note of the file.
     fn features(
         &self,
-        on: u64,
+        element: u64,
         links: &BTreeMap<u64, Vec<u64>>,
         notes: &mut Notes<'_>,
     ) -> Option<(Option<u64>, NoteOn<FileItem>)> {
-        // The property is on the element, or on the element as the drawing has it.
-        let element = self
-            .ex
-            .get(on)
-            .and_then(|e| e.record("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION"))
-            .and_then(|p| p.iter().find_map(Param::as_ref_id))
-            .unwrap_or(on);
         let (mut shape, mut items) = (None, Vec::new());
         for &to in links.get(&element).into_iter().flatten() {
             let note = self
