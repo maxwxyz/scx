@@ -91,9 +91,6 @@ struct Aspects {
     shapes: BTreeMap<u64, Vec<u64>>,
     /// Aspect to the aspects it relates to.
     related: BTreeMap<u64, Vec<u64>>,
-    /// The aspects whose items [`crate::material::read`] finds: a representation of a property of
-    /// the aspect lists them.
-    represented: BTreeSet<u64>,
 }
 
 /// What the description of a shape aspect says it is, besides a place on the part.
@@ -167,15 +164,6 @@ impl<'a> Targets<'a> {
             });
         }
         Err(Reason::NotOnAPart { entity: at })
-    }
-
-    /// Whether [`crate::material::read`] reads a material of shape aspect `#id`.
-    pub(super) fn is_represented(&mut self, id: u64) -> bool {
-        let ex = self.ex;
-        self.aspects
-            .get_or_insert_with(|| Aspects::new(ex))
-            .represented
-            .contains(&id)
     }
 
     /// Whether `#id` is the shape aspect of a note.
@@ -336,18 +324,8 @@ impl Aspects {
                         .get(of)
                         .and_then(property)
                         .map_or(Some(of), |p| reference(p, 2));
-                    let Some(aspect) = aspect else { continue };
-                    out.shapes.entry(aspect).or_default().push(rep);
-                    let of_property = ex.get(of).is_some_and(|e| e.has("PROPERTY_DEFINITION"));
-                    let first = ex
-                        .get(rep)
-                        .and_then(representation_params)
-                        .and_then(|p| p.get(1)?.as_list()?.first()?.as_ref_id());
-                    if of_property
-                        && first.is_some()
-                        && ex.get(aspect).is_some_and(|e| e.has("SHAPE_ASPECT"))
-                    {
-                        out.represented.insert(aspect);
+                    if let Some(aspect) = aspect {
+                        out.shapes.entry(aspect).or_default().push(rep);
                     }
                 }
                 "SHAPE_ASPECT_RELATIONSHIP" => {
