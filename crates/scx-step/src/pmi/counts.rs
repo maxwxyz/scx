@@ -291,7 +291,8 @@ impl Reader<'_> {
             || e.has("ANGULAR_LOCATION")
             || e.has("DIMENSIONAL_LOCATION_WITH_PATH")
         {
-            Some((aspect_shape(at(e.params(), 2)), &[Count::Locations]))
+            let p = super::losses::attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
+            Some((aspect_shape(at(p, 2)), &[Count::Locations]))
         } else if e
             .records()
             .iter()

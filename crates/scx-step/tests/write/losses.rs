@@ -1131,3 +1131,51 @@ REPRESENTATION('',(#51,#60),$)SHAPE_DIMENSION_REPRESENTATION()SHAPE_REPRESENTATI
     let uncertain = Loss::Entity("STANDARD_UNCERTAINTY".into());
     assert_eq!(got.partial, vec![lost(50, uncertain)]);
 }
+
+/// A distance and a datum target written as complex instances are read as the simple ones.
+#[test]
+fn a_location_and_a_target_are_the_same_in_each_way_they_are_written() {
+    let value = "#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#52);";
+    let read = |entity: &str| changed("", "", &format!("#60={entity};\n{value}"));
+    let simple = read("DIMENSIONAL_LOCATION('linear distance','',#20,#22)");
+    assert_eq!((&simple.skipped, &simple.partial), (&vec![], &vec![]));
+    assert_eq!(simple.parts[0].pmi.dimensions.len(), 2);
+    let complex = "(DIMENSIONAL_LOCATION()SHAPE_ASPECT_RELATIONSHIP('linear distance','',#20,#22))";
+    assert_eq!(read(complex), simple);
+
+    let more = "#61=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#32);
+#62=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#60,#10,#13);";
+    let read = |entity: &str| changed("", "", &format!("#60={entity};\n{more}"));
+    let simple = read("DATUM_TARGET('','area',#1,.T.,'1')");
+    assert_eq!((&simple.skipped, &simple.partial), (&vec![], &vec![]));
+    assert_eq!(simple.parts[0].pmi.targets.len(), 1);
+    let complex = "(DATUM_TARGET('1')SHAPE_ASPECT('','area',#1,.T.))";
+    assert_eq!(read(complex), simple);
+
+    let more = "#61=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#32);
+#62=PROPERTY_DEFINITION('','',#60);
+#63=SHAPE_DEFINITION_REPRESENTATION(#62,#64);
+#64=SHAPE_REPRESENTATION_WITH_PARAMETERS('',(#65),#69);
+#65=AXIS2_PLACEMENT_3D('orientation',#66,#67,#68);
+#66=CARTESIAN_POINT('',(1.,2.,3.));
+#67=DIRECTION('',(0.,0.,1.));
+#68=DIRECTION('',(1.,0.,0.));
+#69=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#70,#71))REPRESENTATION_CONTEXT('',''));
+#70=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#71=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());";
+    let feature = |entity: &str| format!("{more}\n#72={entity};");
+    let on = "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP('',$,#22,#60)";
+    let complex_on = "(FEATURE_FOR_DATUM_TARGET_RELATIONSHIP()\
+SHAPE_ASPECT_RELATIONSHIP('',$,#22,#60))";
+    let read = |entity: &str, on: &str| changed("", "", &format!("#60={entity};\n{}", feature(on)));
+    let placed = "PLACED_DATUM_TARGET_FEATURE('','point',#1,.T.,'1')";
+    let simple = read(placed, on);
+    assert_eq!((&simple.skipped, &simple.partial), (&vec![], &vec![]));
+    let TargetKind::Placed { on: lies_on, .. } = &simple.parts[0].pmi.targets[0].kind else {
+        panic!("{simple:?}");
+    };
+    assert_eq!(lies_on, &[FileItem::Face(12)]);
+    let complex = "(DATUM_TARGET('1')PLACED_DATUM_TARGET_FEATURE()SHAPE_ASPECT('','point',#1,.T.))";
+    assert_eq!(read(complex, on), simple);
+    assert_eq!(read(placed, complex_on), simple);
+}

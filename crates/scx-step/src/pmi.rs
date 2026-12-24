@@ -1218,7 +1218,11 @@ impl<'a> Reader<'a> {
             target_features: BTreeMap::new(),
         };
         for (id, e) in ex.in_id_order().iter() {
-            let p = e.params();
+            // A kind of shape aspect relationship has its ends in that record where it is
+            // written as a complex instance.
+            let p = e
+                .record("SHAPE_ASPECT_RELATIONSHIP")
+                .unwrap_or_else(|| e.params());
             let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
             match e.name() {
                 "PROPERTY_DEFINITION" => {
@@ -1523,12 +1527,13 @@ impl<'a> Reader<'a> {
     /// (the `SHAPE_REPRESENTATION_WITH_PARAMETERS` of its property definition) or an explicit
     /// target's geometry (its usages).
     fn target(&self, id: u64, e: &Instance) -> Why<(u64, Target<FileItem>)> {
-        let p = e.params();
         let shape = self.shape(id).ok_or(Skip::Broken)?;
-        let word = p.get(1).and_then(Param::as_str).unwrap_or("");
-        let number = p.get(4).and_then(Param::as_str).unwrap_or("").to_owned();
+        let word = self.aspect(id).and_then(|p| p.get(1)?.as_str());
+        let word = word.unwrap_or("");
+        let number = losses::attributes(e, "DATUM_TARGET", 4).first();
+        let number = number.and_then(Param::as_str).unwrap_or("").to_owned();
         let (datum, entity) = self.letters(id).ok_or(Skip::NoLetters)?;
-        let kind = match (e.has("DATUM_TARGET"), word) {
+        let kind = match (!e.has("PLACED_DATUM_TARGET_FEATURE"), word) {
             (true, "area") => TargetKind::Area(self.items(id)?),
             (true, "curve") => TargetKind::Curve(self.items(id)?),
             (true, _) => return Err(Skip::TargetKind(word.to_owned())),
@@ -1729,7 +1734,7 @@ impl<'a> Reader<'a> {
                 )
             }
         } else {
-            let p = e.params();
+            let p = losses::attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
             let (Some(from), Some(to)) = (
                 p.get(2).and_then(Param::as_ref_id),
                 p.get(3).and_then(Param::as_ref_id),
