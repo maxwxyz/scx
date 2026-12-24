@@ -39,4 +39,6 @@ At `a037f9c9`:
 - `cargo fmt -p scx-p21 -p scx-step -p scx-difftest -- --check`: clean.
 - `cargo clippy -p scx-p21 -p scx-step -p scx-difftest --all-targets -- -D warnings`: clean.
 
-Not finished when this text was written: `scx-difftest` `t_p21` (running on the stacked branch). Not run: the tests of the other crates.
+On the stacked branch at `c0446f8c`, which contains this one: `cargo test -p scx-difftest --test diff t_p21`, 8 passed. The pin's 9 STEP fixtures agree with 0 mismatches (3,814 entities, 85 units, 17 contexts). None of them has a unit without a stated size, so the changed pin-defect rule was not exercised. `SCX_P21_CORPUS` was not set.
+
+Not run: the tests of the other crates.

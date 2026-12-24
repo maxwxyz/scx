@@ -46,5 +46,6 @@ The issue's table as tests, all passed at `32dfda24`. `c0446f8c` only adds an as
 - `the_table_is_isos_list` (ignored by default, needs a copy of the list) passed against the downloaded file.
 - `cargo test -p scx-p21`: all passed, run just before `32dfda24` was committed; a comment in `text.rs` is the only later change in that crate.
 - At `c0446f8c`: `cargo xtask lint` passed (format, Clippy, layers, headers and source lints; without a pin checkout, so the header records were not compared), and `cargo clippy --workspace --all-targets -- -D warnings` is clean.
+- At `c0446f8c`: `cargo test -p scx-difftest --test diff t_p21`, 8 passed; the pin's 9 STEP fixtures agree with 0 mismatches. `SCX_P21_CORPUS` was not set.
 
-Not finished when this text was written: all tests of `scx-p21` and `scx-step` at `c0446f8c`, and `scx-difftest` `t_p21`. Not run: the tests of the other crates.
+Not finished when this text was written: all tests of `scx-p21` and `scx-step` at `c0446f8c`. Not run: the tests of the other crates.
