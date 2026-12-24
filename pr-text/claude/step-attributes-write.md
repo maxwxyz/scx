@@ -45,11 +45,13 @@ Each part states how many attributes it has, by what they are on and by type (se
 
 ## Checks run
 
-All on the head, `d4a8c631`, with `SCX_CORPUS_CACHE` set:
+All on the head, `e07e3445`, which has `claude/step-attributes-read` at `4c40cb37` and `claude/step-export-omitted` at `0a393338`, with `SCX_CORPUS_CACHE` set:
 
-- Whole tests of `scx-step`: 885 passed in 43 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them; 11 ignored, all marked so on `main`; 0 failed.
+- Whole tests of `scx-step`: 887 passed in 43 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them; 11 ignored, all marked so on `main`; 0 failed.
 - Whole tests of `scx-p21`: 122 passed, 0 failed.
 - `cargo xtask lint` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 
-Not run: the tests of `scx-difftest` (Clippy compiled them) and `scx-bench`. `t_step_replay.rs` in the first and the corpus example in the second changed only in how they fill the new fields.
+- `cargo test -p scx-difftest --test diff t_step_replay`: 1 passed. It is the file of `scx-difftest` that changed.
+
+Not run: the other tests of `scx-difftest`, and `scx-bench`, whose corpus example changed only in how it fills the new fields.
