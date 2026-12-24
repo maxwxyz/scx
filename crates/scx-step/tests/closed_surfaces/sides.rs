@@ -393,6 +393,13 @@ impl Part {
         self.add(&format!("{kind}('',#{l},.T.)"))
     }
 
+    /// A bound of a point.
+    fn at_point(&mut self, p: Vec3) -> u32 {
+        let v = self.vertex(p);
+        let l = self.add(&format!("VERTEX_LOOP('',#{v})"));
+        self.add(&format!("FACE_BOUND('',#{l},.T.)"))
+    }
+
     fn face(&mut self, bounds: &[u32], surface: u32, same: bool) {
         let bounds: Vec<String> = bounds.iter().map(|b| format!("#{b}")).collect();
         let way = if same { ".T." } else { ".F." };
@@ -847,6 +854,97 @@ fn a_ball_with_joined_rims_and_the_wrong_sense_is_the_same_ball() {
             "{what}: {:?}",
             b.notes
         );
+    }
+}
+
+/// The one body of a file with points left out of its face: a solid with no finding, and how
+/// many points went.
+fn without_points(what: &str, text: &str) -> (f64, f64, usize) {
+    let b = try_read(text).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
+    assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+    let mut out = 0;
+    for n in &b.notes {
+        match n {
+            Note::PointsLeftOut { points, .. } => out += points,
+            n => panic!("{what}: {n:?}"),
+        }
+    }
+    let (v, a) = measured(&b.body);
+    (v, a, out)
+}
+
+/// A `VERTEX_LOOP` at a point that is no pole bounds nothing. A ball of radius 6 with one, or two,
+/// is the whole ball, 288 pi mm³ and 144 pi mm², whichever way its axis points and its face runs,
+/// and a note counts the points. It was refused.
+#[test]
+fn a_ball_with_a_point_on_it_that_is_no_pole_is_the_whole_ball() {
+    let points = [Vec3::new(2.0, 4.0, 4.0), Vec3::new(-4.0, 4.0, -2.0)];
+    for (name, z, x) in AXES {
+        for n in [1, 2] {
+            for same in [true, false] {
+                let what = format!("axis {name}, {n} points, sense {same}");
+                let mut p = Part::new();
+                let sphere = p.sphere(vec(z), vec(x), 6.0);
+                let bounds: Vec<u32> = points[..n].iter().map(|&q| p.at_point(q)).collect();
+                p.face(&bounds, sphere, same);
+                let b = try_read(&p.file(1e-5)).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let (v, a) = measured(&b.body);
+                assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
+                assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+                assert!((v - 288.0 * PI).abs() < millionth(v), "{what}: {v}");
+                assert!((a - 144.0 * PI).abs() < millionth(a), "{what}: {a}");
+                let left =
+                    |k: &Note| matches!(k, Note::PointsLeftOut { points, .. } if *points == n);
+                assert_eq!(
+                    b.notes.iter().filter(|k| left(k)).count(),
+                    1,
+                    "{what}: {:?}",
+                    b.notes
+                );
+            }
+        }
+    }
+}
+
+/// The same on a ring, which has no pole at all: the whole ring of radii 20 and 5.
+#[test]
+fn a_ring_with_a_point_on_it_is_the_whole_ring() {
+    let mut p = Part::new();
+    let a = p.axes(Vec3::default(), UP, ACROSS);
+    let ring = p.add(&format!("TOROIDAL_SURFACE('',#{a},20.,5.)"));
+    let b = p.at_point(Vec3::new(0.0, 25.0, 0.0));
+    p.face(&[b], ring, true);
+    let (v, a, out) = without_points("ring", &p.file(1e-5));
+    assert!((v - 1000.0 * PI * PI).abs() < millionth(v), "{v}");
+    assert!((a - 400.0 * PI * PI).abs() < millionth(a), "{a}");
+    assert_eq!(out, 1);
+}
+
+/// A point beside other bounds, on the ball cut flat: it says nothing about the side, wherever it
+/// lies. On the rim's own vertex it is on the loop already, and there is nothing to note.
+#[test]
+fn a_cut_ball_with_a_point_on_it_is_the_cut_ball() {
+    for (name, z, x) in [AXES[0], AXES[1]] {
+        for (at, noted) in [
+            (Vec3::new(0.0, 3.0, -4.0), 1),
+            // On the cap that was cut off.
+            (Vec3::new(0.0, 1.4, 4.8), 1),
+            (Vec3::new(4.0, 0.0, 3.0), 0),
+        ] {
+            let what = format!("axis {name}, point {at:?}");
+            let mut p = Part::new();
+            let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+            let sphere = p.sphere(vec(z), vec(x), 5.0);
+            let bounds = [p.marked(rim, false, true), p.at_point(at)];
+            p.face(&bounds, sphere, true);
+            let plane = p.plane(UP * 3.0, UP, ACROSS);
+            let b = p.marked(rim, true, true);
+            p.face(&[b], plane, true);
+            let (v, _, out) = without_points(&what, &p.file(1e-5));
+            assert!((v - 448.0 * PI / 3.0).abs() < millionth(v), "{what}: {v}");
+            assert_eq!(out, noted, "{what}");
+        }
     }
 }
 

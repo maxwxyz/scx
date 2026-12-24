@@ -19,7 +19,9 @@
 //!   other along an iso line (split at the crossing where the second has no vertex there).
 //!   A ring torus face with no bounds at all is the whole torus and gets both its seams.
 //!   The seam is an edge of the face's entity that is not the file's. Any other shape waits
-//!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]).
+//!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]);
+//!   on a sphere or a ring torus one at no pole bounds nothing and is left out first
+//!   ([`Note::PointsLeftOut`](crate::import::Note::PointsLeftOut)).
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::{

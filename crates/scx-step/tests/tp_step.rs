@@ -1534,10 +1534,11 @@ fn a_ball_bounded_by_vertex_loops_at_its_poles_is_a_ball() {
     }
 }
 
-/// A `VERTEX_LOOP` at a point of a sphere that is not a pole: no seam the read adds reaches
-/// it, so the face waits by name.
+/// A `VERTEX_LOOP` at a point of a sphere that is not a pole bounds nothing: it is left out with
+/// a note, its vertex with it, and the face is the whole ball (scx#417; it waited by name
+/// before).
 #[test]
-fn a_vertex_loop_off_the_poles_waits() {
+fn a_vertex_loop_off_the_poles_is_left_out_of_the_whole_ball() {
     let mut w = W::default();
     let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},5.)"));
@@ -1547,17 +1548,11 @@ fn a_vertex_loop_off_the_poles_waits() {
     let face = w.face(&[bp], sphere, true);
     let shell = closed_shell(&mut w, &[face]);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
-    let e = try_built(&w.file(&[solid])).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            BuildError::Pending {
-                waits: Waits::VertexLoop,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
+    let s = built(&w.file(&[solid]));
+    assert_eq!(s.notes, vec![Note::PointsLeftOut { face, points: 1 }]);
+    assert!(s.vertices.is_empty(), "{:?}", s.vertices);
+    near(vol(&s), 500.0 / 3.0 * PI);
+    near(sheet_area(&s), 100.0 * PI);
 }
 
 /// A cylinder radius 3, height 5, about `z`, whose side is bounded by its two rim circles and
