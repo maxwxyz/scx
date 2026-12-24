@@ -161,8 +161,9 @@ fn a_frame_of_a_composite_tolerance_is_found_in_its_record() {
             assert!(pmi.skipped.iter().any(|s| s.entity == entity), "{entity}");
             continue;
         };
-        assert_eq!(record, Record::Tolerance(0));
-        let frames = part.tolerances[0].frames();
+        // The part's own #34 is the first.
+        assert_eq!(record, Record::Tolerance(1));
+        let frames = part.tolerances[1].frames();
         let frame = frames
             .iter()
             .position(|f| f.entity == Some(entity))
