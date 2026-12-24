@@ -2,7 +2,9 @@ scx-step: the numbers of user attributes and of PMI records a STEP file states a
 
 Part of #428 (point 5, the last one). Once #425 is in for the numbers of notes, all eight points of the issue are done.
 
-Base: `claude/step-validation-meshes` (`dcc934cc`, merged in), the fourth of the stack. It also needs #420: `claude/step-attributes-write` (`e07e3445`, merged in; it contains #422's `claude/step-export-omitted`). Head: `claude/step-validation-attributes`, `1057e9b6`.
+Base: `claude/step-validation-meshes` (`f2b7ec3c`, merged in), the fourth of the stack. It also needs #420: `claude/step-attributes-write`, merged in from its next head `claude/step-attributes-write-next` (`ab998e1a`), which has #422's `claude/step-export-omitted` (`a20d18af`) in it. Head: `claude/step-validation-attributes`.
+
+not final yet: the whole tests are running on `e8c442442efabd759672dfaa6366b89eeeecd5f1`
 
 ## What changes and why
 
@@ -32,10 +34,9 @@ A file can state how many user attributes a part has, by what they are on and by
 
 ## Checks
 
-On `1057e9b6`:
+On `e8c44244`:
 
 - `cargo clippy -p scx-step -p scx-p21 --all-targets -- -D warnings`: passed.
-- With the NIST files: `validation_attributes` 14, `attributes` 30, `validation_meshes` 15, `validation_items` 16, `validation_assembly` 16, `validation_outcomes` 22, `validation` 9, `write` 91, `tessellated` 66 passed, 0 failed.
 - `cargo xtask lint`, `cargo metadata --locked` and the whole tests of `scx-step` and `scx-p21`: RUNNING
 
 Nine of the 33 NIST files state 42 numbers of attributes: 40 match, the one of geometric sets and the integers of CTC 05 (two whole numbers written as `NUMERIC_MEASURE`) are `NotChecked`. The PMI numbers differ in the files, and by the numbers, that `pmi::counts::check` gives.

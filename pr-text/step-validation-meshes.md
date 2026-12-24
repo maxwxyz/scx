@@ -23,8 +23,8 @@ The new code is in two modules of its own, `src/validation/meshes.rs` and `src/w
 - A part's values are taken from its main shape. If only one alternative shape has meshes, from that. If several have some and the main shape none, the values are `NotChecked` (`Why::Alternatives`), since the file does not say which it means.
 - A mesh used by a mapped item is measured where the part has it.
 - Values of meshes on an occurrence are `NotChecked`: the practice has them for parts and items.
-
-- Edition 1 of AP242 holds everything written here, so these values ask for no later one. `plan` lists the ones that cannot be measured as the write does, since both go through the same code.
+- These values ask for no edition of their own. Every entity and type the writer of this stack uses for validation properties is in the long forms of all four editions of AP242 with the same attributes, and so are the selects that let them stand where they do. The schemas' rules were not evaluated.
+- `plan` lists the values that cannot be measured as the write does, since both go through the same code.
 
 ## Limits
 
