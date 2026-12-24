@@ -242,6 +242,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | Crate | Layer | Purpose | Public items |
 |---|---:|---|---:|
 | [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 846 |
+| [`scx-xml`](api/scx-xml.md) | 0 | XML 1.0 (fifth edition) with Namespaces in XML 1.0 (third edition), read and written, on the standard library only. | 52 |
 | [`scx-algo`](api/scx-algo.md) | 1 | solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor). | 423 |
 | [`scx-nurbs`](api/scx-nurbs.md) | 1 | solidcorex layer 1: NURBS as plain data over `scx-num`. | 141 |
 | [`scx-p21`](api/scx-p21.md) | 1 | solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure. | 178 |
