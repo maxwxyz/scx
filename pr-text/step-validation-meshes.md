@@ -2,7 +2,9 @@ scx-step: the number of triangles, area, centre and box of a part's meshes are c
 
 Part of #428 (point 6).
 
-Base: `claude/step-validation-items` (`11314ada`, merged in), the third of the stack. It also needs the meshes of #419: `claude/step-tessellated-write` (`4af86784`, merged in). Head: `claude/step-validation-meshes`, `dcc934cc`.
+Base: `claude/step-validation-items` (`11314ada`, merged in), the third of the stack. It also needs the meshes of #419: `claude/step-tessellated-write` (`1fb04cdd`, merged in; it has #422's `claude/step-export-omitted` in it). Head: `claude/step-validation-meshes`.
+
+not final yet: the whole tests are running on `f2b7ec3cbd89d45aff52c28379722ad111e03458`
 
 ## What changes and why
 
@@ -22,6 +24,8 @@ The new code is in two modules of its own, `src/validation/meshes.rs` and `src/w
 - A mesh used by a mapped item is measured where the part has it.
 - Values of meshes on an occurrence are `NotChecked`: the practice has them for parts and items.
 
+- Edition 1 of AP242 holds everything written here, so these values ask for no later one. `plan` lists the ones that cannot be measured as the write does, since both go through the same code.
+
 ## Limits
 
 - Whether the meshes agree with the exact bodies beside them is not checked, only whether they agree with the numbers.
@@ -29,6 +33,9 @@ The new code is in two modules of its own, `src/validation/meshes.rs` and `src/w
 
 ## Checks
 
-On `dcc934cc`: RUNNING
+On `f2b7ec3c`: RUNNING
+
+On `dcc934cc`, before the last merge of `claude/step-tessellated-write`: `cargo xtask lint` passed.
+
 
 On `6c132843`: `validation_meshes` with the NIST files, 15 passed. The ten values FTC 08 states of its meshes match: 3388 facets and 191437.91216 mm² of the solid, 2 facets and 3406.445 mm² of the shell, the centres, and the part's box.
