@@ -73,6 +73,15 @@ pub enum Item {
     Other(u64),
 }
 
+impl Item {
+    /// Its entity.
+    const fn id(self) -> u64 {
+        let (Self::Face(id) | Self::Edge(id) | Self::Vertex(id) | Self::Body(id) | Self::Other(id)) =
+            self;
+        id
+    }
+}
+
 /// How the file's shape aspects name their items.
 #[derive(Default)]
 struct Aspects {
@@ -82,6 +91,20 @@ struct Aspects {
     shapes: BTreeMap<u64, Vec<u64>>,
     /// Aspect to the aspects it relates to.
     related: BTreeMap<u64, Vec<u64>>,
+    /// The aspects whose items [`crate::material::read`] finds: a representation of a property of
+    /// the aspect lists them.
+    represented: BTreeSet<u64>,
+}
+
+/// What the description of a shape aspect says it is, besides a place on the part.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Described {
+    /// A geometric set that only the writing program reads.
+    GeometricSet,
+    /// The place of a note.
+    Note,
+    /// Nothing of these.
+    Other,
 }
 
 /// Follows a property's definition to what the attribute is on.
@@ -91,6 +114,9 @@ pub(super) struct Targets<'a> {
     aspects: Option<Aspects>,
     /// The items of each aspect asked for.
     items: BTreeMap<u64, Arc<[Item]>>,
+    /// What each aspect asked for is by its description, looked through once: many attributes may
+    /// share it.
+    described: BTreeMap<u64, Described>,
     /// The items and aspects that may still be looked at.
     looks: usize,
 }
@@ -101,6 +127,7 @@ impl<'a> Targets<'a> {
             ex,
             aspects: None,
             items: BTreeMap::new(),
+            described: BTreeMap::new(),
             looks: ex.len().saturating_mul(ITEMS_PER_ENTITY),
         }
     }
@@ -127,11 +154,10 @@ impl<'a> Targets<'a> {
                     entity: at,
                 });
             }
-            let Some(p) = aspect(e) else { break };
-            if text(p, 1)
-                .trim()
-                .eq_ignore_ascii_case("catia geometric set")
-            {
+            let Some(described) = self.described(at) else {
+                break;
+            };
+            if described == Described::GeometricSet {
                 return Err(Reason::GeometricSet);
             }
             return Ok(On::Shape {
@@ -143,12 +169,33 @@ impl<'a> Targets<'a> {
         Err(Reason::NotOnAPart { entity: at })
     }
 
+    /// Whether [`crate::material::read`] reads a material of shape aspect `#id`.
+    pub(super) fn is_represented(&mut self, id: u64) -> bool {
+        let ex = self.ex;
+        self.aspects
+            .get_or_insert_with(|| Aspects::new(ex))
+            .represented
+            .contains(&id)
+    }
+
     /// Whether `#id` is the shape aspect of a note.
-    pub(super) fn is_note(&self, id: u64) -> bool {
-        self.ex
-            .get(id)
-            .and_then(aspect)
-            .is_some_and(|p| text(p, 1).trim().eq_ignore_ascii_case("note"))
+    pub(super) fn is_note(&mut self, id: u64) -> bool {
+        self.described(id) == Some(Described::Note)
+    }
+
+    /// What shape aspect `#id` is by its description; `None` where it is no aspect.
+    fn described(&mut self, id: u64) -> Option<Described> {
+        let p = self.ex.get(id).and_then(aspect)?;
+        Some(*self.described.entry(id).or_insert_with(|| {
+            let says = text(p, 1).trim();
+            if says.eq_ignore_ascii_case("catia geometric set") {
+                Described::GeometricSet
+            } else if says.eq_ignore_ascii_case("note") {
+                Described::Note
+            } else {
+                Described::Other
+            }
+        }))
     }
 
     /// The part number of part `#definition`: its `PRODUCT`'s id.
@@ -166,17 +213,18 @@ impl<'a> Targets<'a> {
             if is_definition(e) {
                 return Some(at);
             }
-            // The entity it is of: a tolerance's toleranced aspect, a size's, a relationship's
-            // first aspect, an aspect's shape, a shape's definition.
+            // The entity it is of: a tolerance's toleranced aspect, an aspect's shape, a
+            // relationship's first aspect, a size's, a shape's definition. A size that is an aspect
+            // too, a datum feature, applies to itself.
             at = if let Some(p) = e.record("GEOMETRIC_TOLERANCE") {
                 reference(p, 3)
-            } else if let Some(p) = e.record("DIMENSIONAL_SIZE") {
-                reference(p, 0)
             } else if let Some(p) = e
                 .record("SHAPE_ASPECT")
                 .or_else(|| e.record("SHAPE_ASPECT_RELATIONSHIP"))
             {
                 reference(p, 2)
+            } else if let Some(p) = e.record("DIMENSIONAL_SIZE") {
+                reference(p, 0)
             } else if e.name().ends_with("_TOLERANCE") {
                 reference(e.params(), 3)
             } else if matches!(e.name(), "ANGULAR_SIZE" | "DIMENSIONAL_SIZE_WITH_PATH") {
@@ -205,33 +253,41 @@ impl<'a> Targets<'a> {
             None => Err(Reason::Shared),
         };
         let mut items = Vec::new();
+        // Each item with the oriented uses it was named through.
         let mut listed = BTreeSet::new();
+        let mut list = |items: &mut Vec<Item>, id| {
+            if listed.insert(id) {
+                let item = kind(ex, id);
+                if item.id() == id || listed.insert(item.id()) {
+                    items.push(item);
+                }
+            }
+        };
         let mut seen = BTreeSet::from([id]);
         let mut left = vec![id];
         while let Some(at) = left.pop() {
             look()?;
-            let before = items.len();
+            // Whether it names items, those listed before among them.
+            let mut own = false;
             for &item in aspects.usages.get(&at).into_iter().flatten() {
                 look()?;
-                if listed.insert(item) {
-                    items.push(kind(ex, item));
-                }
+                own = true;
+                list(&mut items, item);
             }
             for rep in aspects.shapes.get(&at).into_iter().flatten() {
                 look()?;
-                let list = ex
+                let named = ex
                     .get(*rep)
                     .and_then(representation_params)
                     .and_then(|p| p.get(1))
                     .and_then(Param::as_list);
-                for item in list.unwrap_or(&[]).iter().filter_map(Param::as_ref_id) {
+                for item in named.unwrap_or(&[]).iter().filter_map(Param::as_ref_id) {
                     look()?;
-                    if listed.insert(item) {
-                        items.push(kind(ex, item));
-                    }
+                    own = true;
+                    list(&mut items, item);
                 }
             }
-            if items.len() == before && ex.get(at).is_some_and(is_composite) {
+            if !own && ex.get(at).is_some_and(is_composite) {
                 // Last in, first out: pushed in reverse, they are read in the file's order.
                 for &part in aspects.related.get(&at).into_iter().flatten().rev() {
                     look()?;
@@ -280,8 +336,18 @@ impl Aspects {
                         .get(of)
                         .and_then(property)
                         .map_or(Some(of), |p| reference(p, 2));
-                    if let Some(aspect) = aspect {
-                        out.shapes.entry(aspect).or_default().push(rep);
+                    let Some(aspect) = aspect else { continue };
+                    out.shapes.entry(aspect).or_default().push(rep);
+                    let of_property = ex.get(of).is_some_and(|e| e.has("PROPERTY_DEFINITION"));
+                    let first = ex
+                        .get(rep)
+                        .and_then(representation_params)
+                        .and_then(|p| p.get(1)?.as_list()?.first()?.as_ref_id());
+                    if of_property
+                        && first.is_some()
+                        && ex.get(aspect).is_some_and(|e| e.has("SHAPE_ASPECT"))
+                    {
+                        out.represented.insert(aspect);
                     }
                 }
                 "SHAPE_ASPECT_RELATIONSHIP" => {
