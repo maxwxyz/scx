@@ -244,6 +244,182 @@ fn a_value_shown_in_inches_is_written_in_inches() {
     assert_eq!(value(rid(&range.params()[1])), (0.0312, unit));
 }
 
+/// Each part's one distance as the file itself has it, by the part's name: its nominal value and
+/// its lower and upper deviation, each a number, the unit it is in and its number format.
+fn shown(ex: &Exchange) -> std::collections::BTreeMap<String, [(f64, String, String); 3]> {
+    let format = |qualifiers: &Param| {
+        let f = get(ex, rid(&qualifiers.as_list().unwrap()[0]));
+        assert_eq!(f.name(), "VALUE_FORMAT_TYPE_QUALIFIER");
+        f.params()[0].as_str().unwrap().to_owned()
+    };
+    let number = |id: u64| {
+        let e = get(ex, id);
+        let p = e.record("MEASURE_WITH_UNIT").unwrap_or_else(|| e.params());
+        let Param::Typed { value, .. } = &p[0] else {
+            panic!("{e:?}")
+        };
+        let unit = get(ex, rid(&p[1]));
+        let name = match (unit.record("CONVERSION_BASED_UNIT"), unit.record("SI_UNIT")) {
+            (Some(c), None) => c[0].as_str().unwrap().to_owned(),
+            (None, Some(si)) => si.iter().filter_map(Param::as_enum).collect(),
+            _ => panic!("{unit:?}"),
+        };
+        let format = match e.record("QUALIFIED_REPRESENTATION_ITEM") {
+            Some(q) => format(&q[0]),
+            None => {
+                let given = named(ex, "MEASURE_QUALIFICATION");
+                let q = given.iter().find(|q| rid(&q.1.params()[2]) == id).unwrap();
+                format(&q.1.params()[3])
+            }
+        };
+        (value.as_f64().unwrap(), name, format)
+    };
+    named(ex, "DIMENSIONAL_LOCATION")
+        .iter()
+        .map(|(id, d)| {
+            let shape = get(ex, rid(&get(ex, rid(&d.params()[2])).params()[2]));
+            let formation = get(ex, rid(&get(ex, rid(&shape.params()[2])).params()[2]));
+            let product = get(ex, rid(&formation.params()[2]));
+            let of = |kind: &str, dimension: usize, other: usize| {
+                let all = named(ex, kind);
+                let x = all.iter().find(|x| rid(&x.1.params()[dimension]) == *id);
+                get(ex, rid(&x.unwrap().1.params()[other]))
+            };
+            let value = of("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", 0, 1);
+            let nominal = rid(&value.params()[1].as_list().unwrap()[0]);
+            let range = of("PLUS_MINUS_TOLERANCE", 1, 0);
+            let ends = [&range.params()[0], &range.params()[1]];
+            (
+                product.params()[1].as_str().unwrap().to_owned(),
+                [number(nominal), number(rid(ends[0])), number(rid(ends[1]))],
+            )
+        })
+        .collect()
+}
+
+/// One file with a part in inches and one in millimetres: each keeps its unit and decimals, in
+/// the file, on the bodies that come in from it, and in the file those are written to.
+#[test]
+fn a_part_in_inches_and_one_in_millimetres_each_keep_their_unit_and_decimals() {
+    let names = ["Inches", "Millimetres"];
+    let assembly = |parts: &[(Brep, Pmi<On>)]| {
+        let mut all = vec![Part {
+            name: "Root",
+            part_number: "",
+            revision: "",
+            bodies: vec![],
+            children: (1..=parts.len())
+                .map(|part| Child {
+                    part,
+                    placement: at([50.0 * part as f64, 0.0, 0.0]),
+                    name: "",
+                })
+                .collect(),
+            pmi: Pmi::default(),
+        }];
+        all.extend(parts.iter().zip(names).map(|((body, pmi), name)| Part {
+            name,
+            part_number: "",
+            revision: "",
+            bodies: vec![Body::new("Block", body)],
+            children: vec![],
+            pmi: pmi.clone(),
+        }));
+        let opts = WriteOptions::default().without_validation();
+        let w = run(|cx| write(&all, 0, &opts, cx)).unwrap();
+        w.into_parts().0.text
+    };
+    // The width of a block, 0.425 in or 12.5 mm, with deviations in the same unit.
+    let part = |width: f64, [lower, upper]: [f64; 2], value: Format, deviations: Format| {
+        let body = block([0.0; 3], [width, 30.0, 10.0]);
+        let face = |v| vec![on(0, Item::Face(plane(&body, 0, v)))];
+        let measured = Measured::Distance {
+            location: Location::Linear,
+            from: face(0.0),
+            to: face(width),
+        };
+        let d = Dimension {
+            limits: Some(Limits::Deviations { upper, lower }),
+            formats: Formats {
+                value: Some(value),
+                upper: Some(deviations),
+                lower: Some(deviations),
+            },
+            ..Dimension::new(measured, width)
+        };
+        (body, of(vec![d]))
+    };
+    let inch = Unit::Inch.scale();
+    let signed = |format| Format {
+        signed: true,
+        ..format
+    };
+    let given = [
+        part(
+            0.425 * inch,
+            [-0.01 * inch, 0.0312 * inch],
+            inches(0, 3),
+            signed(inches(0, 4)),
+        ),
+        part(
+            12.5,
+            [-0.05, 0.1],
+            Format::new(2, 1),
+            signed(Format::new(1, 2)),
+        ),
+    ];
+    let row = |numbers: [f64; 3], unit: &str, formats: [&str; 2]| {
+        let [value, lower, upper] = numbers.map(|n| (n, unit.to_owned()));
+        let [first, rest] = formats.map(str::to_owned);
+        [
+            (value.0, value.1, first),
+            (lower.0, lower.1, rest.clone()),
+            (upper.0, upper.1, rest),
+        ]
+    };
+    let want = std::collections::BTreeMap::from([
+        (
+            "Inches".to_owned(),
+            row([0.425, -0.01, 0.0312], "INCH", ["NR2 0.3", "NR2S 0.4"]),
+        ),
+        (
+            "Millimetres".to_owned(),
+            row([12.5, -0.05, 0.1], "MILLIMETRE", ["NR2 2.1", "NR2S 1.2"]),
+        ),
+    ]);
+    let numbers = |d: &Dimension<On>| (d.value, d.limits.clone(), d.formats);
+
+    let mut text = assembly(&given);
+    // Written, read onto the bodies, and those written and read again.
+    for round in 1..=2 {
+        let (ex, imp) = read_back(&text);
+        assert_eq!(shown(&ex), want, "round {round}");
+        let got = read_pmi(&ex);
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+        let back = on_bodies(&got, &imp.built);
+        assert_eq!(back.parts.len(), 2);
+        let mut parts = Vec::new();
+        for (back, (_, given)) in back.parts.into_iter().zip(&given) {
+            assert_eq!(back.left, vec![]);
+            let [d] = &back.pmi.dimensions[..] else {
+                panic!("{back:?}")
+            };
+            assert_eq!(numbers(d), numbers(&given.dimensions[0]), "round {round}");
+            // Its body is the only one of the part it goes back into.
+            let Measured::Distance { from, .. } = &d.measured else {
+                panic!("{d:?}")
+            };
+            let body = from[0].body;
+            let (pmi, _) = back.pmi.map(|o: &On| -> Result<Vec<On>, ()> {
+                assert_eq!(o.body, body);
+                Ok(vec![on(0, o.item.clone())])
+            });
+            parts.push((imp.built[body].body.clone(), pmi));
+        }
+        text = assembly(&parts);
+    }
+}
+
 /// Every unit a format may count in is written so that it reads back as itself.
 #[test]
 fn every_unit_reads_back_as_itself() {
