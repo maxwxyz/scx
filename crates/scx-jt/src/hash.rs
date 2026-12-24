@@ -32,15 +32,15 @@ const fn mix([mut a, mut b, mut c]: [u32; 3]) -> [u32; 3] {
 #[must_use]
 pub fn words(words: &[u32], seed: u32) -> u32 {
     let mut state = [START, START, seed];
-    let mut chunks = words.chunks_exact(3);
-    for chunk in &mut chunks {
+    let (chunks, rest) = words.as_chunks::<3>();
+    for chunk in chunks {
         for (s, &w) in state.iter_mut().zip(chunk) {
             *s = s.wrapping_add(w);
         }
         state = mix(state);
     }
     // At most two words are left; the third word of the state takes the count.
-    for (s, &w) in state.iter_mut().zip(chunks.remainder()) {
+    for (s, &w) in state.iter_mut().zip(rest) {
         *s = s.wrapping_add(w);
     }
     let [a, b, c] = state;
