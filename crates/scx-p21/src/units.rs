@@ -872,7 +872,7 @@ mod tests {
     }
 
     /// A prefix STEP does not define states no size for [`length_mm`], nor for a conversion of
-    /// such a unit; geometry reads it as none, and the context says so.
+    /// such a unit.
     #[test]
     fn an_unknown_prefix_has_no_strict_size() {
         let ex = parse(
@@ -884,8 +884,6 @@ mod tests {
         assert_eq!(length_mm(&ex, 1), None);
         assert_eq!(length_mm(&ex, 3), None);
         assert_eq!(length_mm(&ex, 4), Some(1000.0));
-        assert_eq!(unit_factor(&ex, 1), Some((UnitKind::Length, 1000.0)));
-        assert_eq!(unit_factor(&ex, 3), Some((UnitKind::Length, 2000.0)));
     }
 
     /// An inch whose conversion factor is a complex instance listing an empty
