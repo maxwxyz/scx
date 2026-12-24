@@ -15,6 +15,7 @@ use scx_p21::{P21Error, Writer};
 use super::{Part, WriteError, WriteOptions, Written, product_name, r, reached, refs, s, write};
 use crate::external::join::walked;
 use crate::external::{ExternalFile, Location};
+use crate::pmi::Pmi;
 
 /// The practices followed, as their section 3 asks a file to say.
 pub(super) const PRACTICE: &str =
@@ -195,11 +196,9 @@ pub fn write_files(
         .map(|(pi, p)| {
             if external.contains_key(&pi) {
                 Part {
-                    name: p.name,
-                    part_number: p.part_number,
-                    revision: p.revision,
-                    children: p.children.clone(),
-                    ..Part::default()
+                    bodies: Vec::new(),
+                    pmi: Pmi::default(),
+                    ..p.clone()
                 }
             } else {
                 p.clone()
