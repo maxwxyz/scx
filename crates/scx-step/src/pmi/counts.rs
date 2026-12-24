@@ -12,104 +12,12 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
-use super::{Pmi, Read, Reader, ToleranceKind};
+use super::{Read, Reader, ToleranceKind};
+
+pub use scx_pmi_model::counts::Count;
 
 /// The name every PMI validation property carries.
 const PROPERTY: &str = "pmi validation property";
-
-/// One of the part-level counts of RP 4.1 Table 22.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Count {
-    /// `number of semantic pmi elements`: the datums, dimensions, geometric tolerances and datum
-    /// targets together (a size on a datum feature counts once here and once in each of its
-    /// own).
-    Elements,
-    /// `number of dimensional locations`: distances and angles.
-    Locations,
-    /// `number of dimensional sizes`.
-    Sizes,
-    /// `number of geometric tolerances`: every frame of a composite tolerance counts.
-    Tolerances,
-    /// `number of composite tolerances`: the `composite` relationships, one for each frame
-    /// below another.
-    CompositeTolerances,
-    /// `number of datums`.
-    Datums,
-    /// `number of datum features`: the name older files give the datums' count (NIST's
-    /// `ctc_01`, `stc_07`), the same figure here.
-    DatumFeatures,
-    /// `number of datum targets`: the placed and the explicit ones.
-    DatumTargets,
-}
-
-impl Count {
-    /// Every count the writer states, in the order it writes them.
-    pub const WRITTEN: [Self; 7] = [
-        Self::Elements,
-        Self::Locations,
-        Self::Sizes,
-        Self::Tolerances,
-        Self::CompositeTolerances,
-        Self::Datums,
-        Self::DatumTargets,
-    ];
-
-    /// Its representation item's name.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Elements => "number of semantic pmi elements",
-            Self::Locations => "number of dimensional locations",
-            Self::Sizes => "number of dimensional sizes",
-            Self::Tolerances => "number of geometric tolerances",
-            Self::CompositeTolerances => "number of composite tolerances",
-            Self::Datums => "number of datums",
-            Self::DatumFeatures => "number of datum features",
-            Self::DatumTargets => "number of datum targets",
-        }
-    }
-
-    fn of(name: &str) -> Option<Self> {
-        let all = [Self::DatumFeatures]
-            .into_iter()
-            .chain(Self::WRITTEN)
-            .collect::<Vec<_>>();
-        all.into_iter().find(|c| c.name() == name)
-    }
-}
-
-impl<I> Pmi<I> {
-    /// Each count of `Count::WRITTEN` of these records.
-    #[must_use]
-    pub fn counts(&self) -> [(Count, u64); 7] {
-        use super::Measured::{Angle, Distance};
-        let n = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
-        let frames: usize = self.tolerances.iter().map(|t| t.frames().len()).sum();
-        let locations = self
-            .dimensions
-            .iter()
-            .filter(|d| matches!(d.measured, Distance { .. } | Angle { .. }))
-            .count();
-        // A datum's letters are written once, whether from a datum feature or from a size.
-        let datums =
-            self.datums.len() + self.dimensions.iter().filter(|d| d.datum.is_some()).count();
-        [
-            (
-                Count::Elements,
-                n(self.datums.len() + self.dimensions.len() + frames + self.targets.len()),
-            ),
-            (Count::Locations, n(locations)),
-            (Count::Sizes, n(self.dimensions.len() - locations)),
-            (Count::Tolerances, n(frames)),
-            (
-                Count::CompositeTolerances,
-                n(frames - self.tolerances.len()),
-            ),
-            (Count::Datums, n(datums)),
-            (Count::DatumTargets, n(self.targets.len())),
-        ]
-    }
-}
 
 /// One figure a file states for a part.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,7 +137,7 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
             *skipped.entry((shape, *kind)).or_default() += 1;
         }
     }
-    let empty = Pmi::<super::FileItem>::default();
+    let empty = super::Pmi::<super::FileItem>::default();
     let mut out = Vec::new();
     for s in stated(ex) {
         let pmi = read
