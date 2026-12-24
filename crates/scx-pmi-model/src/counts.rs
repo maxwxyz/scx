@@ -1,9 +1,11 @@
 // Moved from scx-step's `pmi/counts.rs` (docs/research/100-step-pmi.md). Apache-2.0.
-//! The semantic PMI counts of a part (CAx-IF recommended practice 4.1 §10.1.1, Table 22).
+//! The semantic PMI counts of a part (CAx-IF recommended practice 4.1 §10.1.1, Table 22) and
+//! those of its text notes (§7.4.3, Table 17).
 
+use crate::note::NoteOn;
 use crate::part::Pmi;
 
-/// One of the part-level counts of RP 4.1 Table 22.
+/// One of the part-level counts of RP 4.1 Tables 22 and 17.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Count {
     /// `number of semantic pmi elements`: the datums, dimensions, geometric tolerances and datum
@@ -26,10 +28,19 @@ pub enum Count {
     DatumFeatures,
     /// `number of datum targets`: the placed and the explicit ones.
     DatumTargets,
+    /// `number of semantic text notes`: all of the part's. A note is no PMI element
+    /// ([`Self::Elements`], §10.1.1).
+    Notes,
+    /// `number of semantic text notes on part`.
+    NotesOnPart,
+    /// `number of semantic text notes on geometry`.
+    NotesOnGeometry,
+    /// `number of semantic text notes on PMI`.
+    NotesOnPmi,
 }
 
 impl Count {
-    /// Every count the writer states, in the order it writes them.
+    /// Every count the writer states of a part with PMI, in the order it writes them.
     pub const WRITTEN: [Self; 7] = [
         Self::Elements,
         Self::Locations,
@@ -38,6 +49,14 @@ impl Count {
         Self::CompositeTolerances,
         Self::Datums,
         Self::DatumTargets,
+    ];
+
+    /// The counts it states after those of a part with notes.
+    pub const OF_NOTES: [Self; 4] = [
+        Self::Notes,
+        Self::NotesOnPart,
+        Self::NotesOnGeometry,
+        Self::NotesOnPmi,
     ];
 
     /// Its representation item's name.
@@ -52,17 +71,21 @@ impl Count {
             Self::Datums => "number of datums",
             Self::DatumFeatures => "number of datum features",
             Self::DatumTargets => "number of datum targets",
+            Self::Notes => "number of semantic text notes",
+            Self::NotesOnPart => "number of semantic text notes on part",
+            Self::NotesOnGeometry => "number of semantic text notes on geometry",
+            Self::NotesOnPmi => "number of semantic text notes on PMI",
         }
     }
 
     /// The count a representation item's name gives.
     #[must_use]
     pub fn of(name: &str) -> Option<Self> {
-        let all = [Self::DatumFeatures]
+        let mut all = [Self::DatumFeatures]
             .into_iter()
             .chain(Self::WRITTEN)
-            .collect::<Vec<_>>();
-        all.into_iter().find(|c| c.name() == name)
+            .chain(Self::OF_NOTES);
+        all.find(|c| c.name() == name)
     }
 }
 
@@ -95,6 +118,25 @@ impl<I> Pmi<I> {
             ),
             (Count::Datums, n(datums)),
             (Count::DatumTargets, n(self.targets.len())),
+        ]
+    }
+
+    /// Each count of `Count::OF_NOTES` of these records.
+    #[must_use]
+    pub fn note_counts(&self) -> [(Count, u64); 4] {
+        let (mut part, mut geometry, mut pmi) = (0, 0, 0);
+        for note in &self.notes {
+            match note.on {
+                NoteOn::Part => part += 1,
+                NoteOn::Items(_) => geometry += 1,
+                NoteOn::Record(_) => pmi += 1,
+            }
+        }
+        [
+            (Count::Notes, part + geometry + pmi),
+            (Count::NotesOnPart, part),
+            (Count::NotesOnGeometry, geometry),
+            (Count::NotesOnPmi, pmi),
         ]
     }
 }

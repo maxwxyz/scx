@@ -143,6 +143,10 @@ pub enum PmiCause {
     /// An `area` or `curve` datum target: its geometry is supplemental, which is not written
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
+    /// A text note with no text.
+    NoteText,
+    /// A text note on a record the part does not have, or on another note.
+    NoteRecord,
 }
 
 impl PmiCause {
@@ -171,6 +175,8 @@ impl PmiCause {
             Self::TargetId { .. } => "step_pmi_target_id",
             Self::TargetMovable => "step_pmi_target_movable",
             Self::TargetGeometry => "step_pmi_target_geometry",
+            Self::NoteText => "step_pmi_note_text",
+            Self::NoteRecord => "step_pmi_note_record",
         }
     }
 }
@@ -235,6 +241,8 @@ impl fmt::Display for PmiCause {
             Self::TargetGeometry => {
                 f.write_str("an area or curve datum target names geometry that is not written")
             }
+            Self::NoteText => f.write_str("a note has no text"),
+            Self::NoteRecord => f.write_str("a note is on a record the part does not have"),
         }
     }
 }
@@ -403,6 +411,7 @@ impl fmt::Display for WriteError {
                     Record::Dimension(k) => ("dimension", k),
                     Record::Tolerance(k) => ("tolerance", k),
                     Record::Target(k) => ("datum target", k),
+                    Record::Note(k) => ("note", k),
                 };
                 write!(f, "PMI {what} {k} of part {part} does not write")
             }

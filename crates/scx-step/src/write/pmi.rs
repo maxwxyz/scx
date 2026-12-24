@@ -19,9 +19,11 @@ use super::error::PmiCause;
 use super::topology::Named;
 use super::{WriteError, geometry, p42, r, refs, s};
 use crate::pmi::{
-    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier,
-    Record, Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
+    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, NoteOn, On, Pmi,
+    Qualifier, Record, Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
 };
+
+mod notes;
 
 /// What one body of the part wrote.
 pub(crate) struct BodyOut<'a> {
@@ -80,6 +82,8 @@ struct Out<'w, 'a, 'm> {
     systems: BTreeMap<String, u64>,
     /// The (datum letters, number) of each datum target written.
     targets: BTreeSet<(String, String)>,
+    /// Each record's entity, for the notes on it: a datum's feature, the uppermost frame.
+    entities: BTreeMap<Record, u64>,
     /// With validation properties: how to measure what each element affects.
     measure: Option<Measure<'m>>,
     done: Written,
@@ -112,6 +116,7 @@ pub(crate) fn write(
         datums: BTreeMap::new(),
         systems: BTreeMap::new(),
         targets: BTreeSet::new(),
+        entities: BTreeMap::new(),
         measure: validation,
         done: Written::default(),
     };
@@ -133,6 +138,9 @@ pub(crate) fn write(
     }
     for (k, t) in pmi.tolerances.iter().enumerate() {
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
+    }
+    for (k, n) in pmi.notes.iter().enumerate() {
+        out.note(k, n).map_err(|e| e.into_write(fail))?;
     }
     out.context(pmi.standard).map_err(|e| e.into_write(fail))?;
     if counts {
@@ -162,8 +170,13 @@ pub(crate) fn named(pmi: &Pmi<On>, body: usize) -> Named {
         frames.extend(&t.lower);
     }
     let datums = pmi.datums.iter().flat_map(|d| &d.items);
+    let noted = pmi.notes.iter().flat_map(|n| match &n.on {
+        NoteOn::Items(items) => &items[..],
+        NoteOn::Part | NoteOn::Record(_) => &[],
+    });
     let mut out = Named::default();
-    for on in datums.chain(measured).chain(targets).chain(toleranced) {
+    let on = datums.chain(measured).chain(targets).chain(toleranced);
+    for on in on.chain(noted) {
         match on.item {
             Item::Edge(e) if on.body == body => {
                 out.edges.insert(e);
@@ -323,6 +336,7 @@ impl Out<'_, '_, '_> {
         let p = self.four("", true);
         let feature = self.add("DATUM_FEATURE", p)?;
         self.usages(rec, feature, &d.items)?;
+        self.entities.insert(rec, feature);
         let datum = self.datum_of(rec, &d.letters, feature)?;
         self.element(rec, datum, &d.items, None)
     }
@@ -518,6 +532,7 @@ impl Out<'_, '_, '_> {
                 from.iter().chain(to).copied().collect()
             }
         };
+        self.entities.insert(rec, dimension);
         self.element(rec, dimension, &affected, None)?;
         let mut items = vec![self.measure_item(d.value, angle, "nominal value")?];
         if let Some(q) = d.qualifier {
@@ -630,7 +645,11 @@ impl Out<'_, '_, '_> {
     /// records and of each PMI type of Table 22, every one given (0 for none), combined in one
     /// property (§10.3). An integer representation item's value is written as a real (§10.1).
     fn counts(&mut self, pmi: &Pmi<On>) -> R<()> {
-        let counts = pmi.counts();
+        let mut counts = pmi.counts().to_vec();
+        // Those of notes only for a part with one, and then all of them (§7.4.3).
+        if !pmi.notes.is_empty() {
+            counts.extend(pmi.note_counts());
+        }
         let mut items = Vec::with_capacity(counts.len());
         for (count, n) in counts {
             let value = Param::Real(f64::from(u32::try_from(n).unwrap_or(u32::MAX)));
@@ -789,6 +808,7 @@ impl Out<'_, '_, '_> {
                 s(&t.id),
             ],
         )?;
+        self.entities.insert(rec, aspect);
         self.add(
             "SHAPE_ASPECT_RELATIONSHIP",
             vec![s(""), s("datum target"), r(aspect), r(datum)],
@@ -831,6 +851,7 @@ impl Out<'_, '_, '_> {
     fn tolerance(&mut self, k: usize, t: &Tolerance<On>) -> R<()> {
         let rec = Record::Tolerance(k);
         let upper = self.frame(rec, t)?;
+        self.entities.insert(rec, upper);
         // Each frame is written before its frames below, so a relationship names both.
         let mut stack = vec![(upper, t)];
         while let Some((above, t)) = stack.pop() {

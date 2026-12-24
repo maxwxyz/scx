@@ -37,7 +37,9 @@
 //!   `AXIS1_PLACEMENT` in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` related to the face's
 //!   representation (RP 4.1 §5.1.4). It reads back as the centre of that face;
 //! - a size whose feature is a datum feature is one `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE`
-//!   whose `applies_to` is itself (WR1).
+//!   whose `applies_to` is itself (WR1);
+//! - a text note is a `PROPERTY_DEFINITION` named `semantic text` on the part's shape, a shape
+//!   aspect or a record's entity, its lines `DESCRIPTIVE_REPRESENTATION_ITEM`s (RP 4.1 §7.4).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,11 +51,14 @@ use crate::import::Built;
 
 pub mod counts;
 pub mod elements;
+mod notes;
+pub(crate) use notes::PROPERTY as NOTE_PROPERTY;
 
 /// The records themselves, plain data: scx-pmi-model's, re-exported so paths are unchanged.
 pub use scx_pmi_model::{
-    Compartment, Datum, DatumRef, Dimension, Limits, Location, Material, Measured, Pmi, Qualifier,
-    Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, Zone,
+    Compartment, Datum, DatumRef, Dimension, Limits, Line, Location, Material, Measured, Note,
+    NoteOn, Pmi, Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance,
+    ToleranceKind, Zone,
 };
 
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
@@ -136,6 +141,16 @@ pub enum Skip {
     DatumReference,
     /// An entity missing or of the wrong kind where a reference points.
     Broken,
+    /// A text note with no text.
+    NoText,
+    /// A text note on something other than a part, a feature of it or a record that is read.
+    NotePlace {
+        /// What it is on.
+        entity: u64,
+    },
+    /// A text note past the lines and characters read of a file, which count each time several
+    /// notes share them.
+    TooManyNotes,
 }
 
 /// An entity the reader left out, and why.
@@ -173,12 +188,18 @@ pub fn read(ex: &Exchange) -> Read {
     let mut parts: BTreeMap<u64, Pmi<FileItem>> = BTreeMap::new();
     let mut skipped = Vec::new();
     let mut done = Done::default();
+    let mut on = notes::Records::default();
     let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
     for (id, e) in ex.instances() {
         let is = |n: &str| e.has(n);
         if is("DATUM_FEATURE") && !is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             match r.datum(id) {
-                Ok(d) => parts.entry(shape_of(id)).or_default().datums.push(d),
+                Ok(d) => {
+                    let shape = shape_of(id);
+                    let datums = &mut parts.entry(shape).or_default().datums;
+                    on.put(id, shape, Record::Datum(datums.len()));
+                    datums.push(d);
+                }
                 Err(why) => skipped.push(Skipped { entity: id, why }),
             }
         } else if is("DIMENSIONAL_SIZE")
@@ -188,12 +209,20 @@ pub fn read(ex: &Exchange) -> Read {
             || is("ANGULAR_LOCATION")
         {
             match r.dimension(id, e) {
-                Ok((shape, d)) => parts.entry(shape).or_default().dimensions.push(d),
+                Ok((shape, d)) => {
+                    let dimensions = &mut parts.entry(shape).or_default().dimensions;
+                    on.put(id, shape, Record::Dimension(dimensions.len()));
+                    dimensions.push(d);
+                }
                 Err(why) => skipped.push(Skipped { entity: id, why }),
             }
         } else if is("PLACED_DATUM_TARGET_FEATURE") || is("DATUM_TARGET") {
             match r.target(id, e) {
-                Ok((shape, t)) => parts.entry(shape).or_default().targets.push(t),
+                Ok((shape, t)) => {
+                    let targets = &mut parts.entry(shape).or_default().targets;
+                    on.put(id, shape, Record::Target(targets.len()));
+                    targets.push(t);
+                }
                 Err(why) => skipped.push(Skipped { entity: id, why }),
             }
         } else if let Some(kind) = e.records().iter().find_map(|x| ToleranceKind::of(&x.name)) {
@@ -205,7 +234,9 @@ pub fn read(ex: &Exchange) -> Read {
                 Ok((shape, mut t)) => {
                     done.frames.insert(id);
                     r.lower_frames(id, &mut t, 0, &mut done, &mut skipped);
-                    parts.entry(shape).or_default().tolerances.push(t);
+                    let tolerances = &mut parts.entry(shape).or_default().tolerances;
+                    on.put(id, shape, Record::Tolerance(tolerances.len()));
+                    tolerances.push(t);
                 }
                 Err(why) => {
                     r.skip_frames(id, &why, &mut done, &mut skipped);
@@ -236,6 +267,7 @@ pub fn read(ex: &Exchange) -> Read {
             why: Skip::ToleranceRelationship,
         });
     }
+    r.notes(&on, &mut parts, &mut skipped);
     if !parts.is_empty() {
         let standards = r.standards();
         for (&shape, pmi) in &mut parts {
