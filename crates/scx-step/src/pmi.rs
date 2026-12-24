@@ -367,13 +367,14 @@ pub fn on_bodies(pmi: &Pmi<FileItem>, built: &[Built]) -> (Pmi<On>, Vec<(Record,
 }
 
 /// Each general tolerance of `pmi` for the faces without one of their own
-/// ([`Pmi::unspecified`]) held against every face of the part's imported bodies `built`: the
-/// faces it misses, and those it names that have a tolerance already.
+/// ([`Pmi::unspecified`]) held against every face of the part: the faces it misses, and those it
+/// names that have a tolerance already. `pmi` is as [`on_bodies`] gives it for the imported
+/// bodies `built`, of which the part's are those at `bodies`; the others are another part's.
 #[must_use]
-pub fn check_unspecified(pmi: &Pmi<On>, built: &[Built]) -> Vec<Unspecified<On>> {
-    let faces: Vec<On> = built
+pub fn check_unspecified(pmi: &Pmi<On>, built: &[Built], bodies: &[usize]) -> Vec<Unspecified<On>> {
+    let faces: Vec<On> = bodies
         .iter()
-        .enumerate()
+        .filter_map(|&body| Some((body, built.get(body)?)))
         .flat_map(|(body, b)| {
             b.faces.iter().map(move |&(_, f)| On {
                 body,

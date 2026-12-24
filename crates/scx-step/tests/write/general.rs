@@ -223,7 +223,7 @@ fn the_faces_without_a_tolerance_are_the_groups() {
     assert_eq!(members.count(), 5);
     let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
     assert_eq!((left, back.unspecified[0].items.len()), (vec![], 5));
-    assert!(check_unspecified(&back, &imp.built)[0].is_right());
+    assert!(check_unspecified(&back, &imp.built, &[0])[0].is_right());
     // What came in writes again as it is.
     let built: Vec<Brep> = imp.built.iter().map(|b| b.body.clone()).collect();
     assert!(export(&built, back.clone()).is_ok());
@@ -231,7 +231,7 @@ fn the_faces_without_a_tolerance_are_the_groups() {
     let mut wrong = back.clone();
     let lost = wrong.unspecified[0].items[0];
     wrong.unspecified[0].items[0] = back.tolerances[0].items[0];
-    let found = &check_unspecified(&wrong, &imp.built)[0];
+    let found = &check_unspecified(&wrong, &imp.built, &[0])[0];
     assert_eq!(found.missing, [lost]);
     assert_eq!(found.twice, back.tolerances[0].items);
 
