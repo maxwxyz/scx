@@ -50,9 +50,13 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 | `cargo clippy -p scx-step -p scx-p21 --all-targets -- -D warnings` | f0ceaf51 | passed |
 | `cargo test -p scx-step --test tessellated`, with the NIST file | 58568504 | 24 passed |
 | `cargo test -p scx-step --test extras --test products --test sc_b19_step --test synthetic` | ef98a31e | 105 passed, 1 ignored (ignored on `main` too) |
+| `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` | 58568504 | passed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 58568504 | passed |
 | `cargo test -p scx-p21` | 58568504 | 120 passed |
 | `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | 58568504 | 856 passed, 7 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_chamfer` | 58568504 | 2 passed, 3 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_feet` | 58568504 | 2 passed, 1 ignored |
 
-In the first run of the last line three tests of `tests/write/pmi.rs` failed, as the corpus folder held one of the 16 NIST files they count. With all files fetched (`cargo xtask corpus fetch nist-pmi`) the same binary of `--test write` passes all 60.
+This pull request ignores no test: every ignored one is ignored on `main` too.
 
-Still running, not a result yet: `coil_groove_tip_chamfer`, `coil_groove_tip_feet` and the doc tests at 58568504, and `cargo xtask lint` with the workspace Clippy.
+In the first run of `--lib` and the test files three tests of `tests/write/pmi.rs` failed, as the corpus folder held one of the 16 NIST files they count. With all files fetched (`cargo xtask corpus fetch nist-pmi`) the same binary of `--test write` passes all 60.
