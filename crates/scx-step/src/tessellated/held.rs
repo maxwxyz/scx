@@ -79,6 +79,19 @@ impl Holders {
         had
     }
 
+    /// These with no face but those `kept`, and all the look-ups again.
+    pub(super) fn only(mut self, kept: impl Fn(&u64) -> bool) -> Self {
+        self.of.retain(|face, _| kept(face));
+        self.all = self.of.values().flatten().copied().collect();
+        self.left = MAX_LOOK_UPS;
+        self
+    }
+
+    /// Whether no solid or shell has a face the file lists too.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.of.is_empty()
+    }
+
     /// Whether a face may be beside a solid that has it without [`Holders::had`] saying so.
     pub(crate) const fn short(&self) -> bool {
         self.short

@@ -337,7 +337,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             }
         }
     }
-    let (meshes, holders) = tessellated::listed(ex, opts);
+    let (meshes, mut holders) = tessellated::listed(ex, opts);
     let mut lengths: Lengths = products
         .representations
         .iter()
@@ -383,7 +383,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                 .or_insert_with(|| tessellated::length(ex, r.context, opts));
         }
     }
-    let (products, left_out) = products::tree(&products, &lengths, &read_in)?;
+    let (products, left_out) = products::tree(&products, &lengths, &read_in, &mut holders)?;
     warnings.extend(left_out);
     if holders.short() {
         warnings.push(ImportWarning::FacesNotCompared {

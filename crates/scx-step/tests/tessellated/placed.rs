@@ -408,3 +408,48 @@ fn a_file_with_too_many_faces_to_look_through_leaves_none_out_and_says_so() {
         assert_eq!(says, short, "{reps}: {said:?}");
     }
 }
+
+/// The parts `Block` and `Side`, whose shapes are the representations of `items` (#90) and of
+/// `others` (#95).
+fn two_parts(items: &str, others: &str) -> String {
+    let lists = |items| format!("TESSELLATED_SHAPE_REPRESENTATION('',({items}),#2)");
+    block(&lists(items))
+        + &product(400, "Side")
+        + &format!(
+            "#95={};#96=SHAPE_DEFINITION_REPRESENTATION(#404,#95);",
+            lists(others)
+        )
+        + "#92=AXIS2_PLACEMENT_3D('',#93,$,$);#93=CARTESIAN_POINT('',(0.,0.,0.));"
+        + &box_of_faces(|_| [0.; 3])
+}
+
+/// The mesh of each placement in `data` and the representation that lists it there.
+fn placements(data: &str) -> Vec<(u64, u64)> {
+    let tree = read(data).read.products;
+    let placed = tree.meshes.iter();
+    placed.map(|p| (p.mesh, p.representation)).collect()
+}
+
+#[test]
+fn a_face_is_placed_where_it_is_alone_and_not_beside_its_solid() {
+    // The face #20 is the part `Side`, and stands beside its solid in `Block`.
+    let data = two_parts("#20,#10,#92", "#20,#92");
+    assert_eq!(placements(&data), [(10, 90), (20, 95)]);
+}
+
+#[test]
+fn a_face_is_not_placed_with_its_solid_from_another_representation_of_the_shape() {
+    // `Block` has the solid in #90 and the face in #97, related to it as the same shape.
+    let data = two_parts("#10,#92", "#21,#92")
+        + "#97=TESSELLATED_SHAPE_REPRESENTATION('',(#20,#92),#2);\
+           #98=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#97);";
+    assert_eq!(placements(&data), [(10, 90), (21, 95)]);
+}
+
+#[test]
+fn a_face_is_not_placed_beside_its_solid_where_both_are_mapped() {
+    let data = two_parts("#99,#92", "#20,#92")
+        + "#97=TESSELLATED_SHAPE_REPRESENTATION('',(#20,#10,#92),#2);\
+           #98=REPRESENTATION_MAP(#92,#97);#99=MAPPED_ITEM('',#98,#92);";
+    assert_eq!(placements(&data), [(10, 97), (20, 95)]);
+}

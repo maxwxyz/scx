@@ -199,6 +199,8 @@ pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> (Vec<ListedMesh>, Hol
             all.entry(item).or_insert((r.id, r.context));
         }
     }
+    // The tree asks again where it places those that are meshes.
+    let holders = holders.only(|face| all.contains_key(face));
     let meshes = all
         .into_iter()
         .filter_map(|(entity, (representation, context))| {

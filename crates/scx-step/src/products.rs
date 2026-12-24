@@ -24,6 +24,7 @@
 //! lists are still read, placed or not.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -38,7 +39,7 @@ use scx_p21::units::UnitsFault;
 
 use crate::error::StepError;
 use crate::report::{ImportWarning, MappedFault};
-use crate::tessellated::{self, PlacedMesh};
+use crate::tessellated::{self, Holders, PlacedMesh};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
@@ -187,7 +188,8 @@ pub struct ProductTree {
     /// Every body of every instance, with its placement. A body used `n` times is `n` entries.
     pub placed: Vec<PlacedBody>,
     /// Every mesh of every instance, with its placement, in the order of
-    /// [`ProductTree::placed`]. A shape the file gives both exactly and as a mesh is in both.
+    /// [`ProductTree::placed`]. A shape the file gives both exactly and as a mesh is in both. A
+    /// face is not placed where a solid or shell of the same shape that has it is.
     pub meshes: Vec<PlacedMesh>,
 }
 
@@ -218,10 +220,12 @@ pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 /// one of `meshes`: a body is read in the units of the first representation (in id order)
 /// that lists it, a mesh in those of the representation `meshes` gives it, so an instance
 /// placed through another representation with a different length unit is scaled by the ratio.
+/// `holders` tells which of the meshes are faces that a solid placed with them has.
 pub(crate) fn tree(
     ps: &ProductStructure,
     lengths: &Lengths,
     meshes: &BTreeMap<u64, u64>,
+    holders: &mut Holders,
 ) -> Result<(ProductTree, Vec<ImportWarning>)> {
     let expanded = ps.instances();
     let nodes = expanded.nodes;
@@ -238,7 +242,13 @@ pub(crate) fn tree(
                     .map(|e| ImportWarning::AssemblyLeftOut(Box::new(e))),
             )
             .collect(),
-        ..Reach::default()
+        visits: 0,
+        full: false,
+        meshes: Vec::new(),
+        seen: BTreeSet::new(),
+        holders,
+        had: None,
+        known: BTreeMap::new(),
     };
     let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
     // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
@@ -323,6 +333,7 @@ pub(crate) fn tree(
         reps.dedup();
         let from = placed.len();
         reach.seen.clear();
+        reach.had = reach.had_among(ps, (false, node.definition), &reps);
         for rep in reps {
             walk.rep(
                 rep,
@@ -365,9 +376,11 @@ pub(crate) fn tree(
     ))
 }
 
+/// Meshes of a shape that others of it have.
+type Had = Option<Rc<BTreeSet<u64>>>;
+
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
-#[derive(Default)]
-struct Reach {
+struct Reach<'a> {
     /// Representations walked, across the whole tree (the pin's `visits`).
     visits: usize,
     /// Whether [`MAX_VISITS`] or [`MAX_PLACED`] has been met: nothing more is walked.
@@ -378,9 +391,34 @@ struct Reach {
     meshes: Vec<PlacedMesh>,
     /// The mesh and mapped items of each placed in the instance being walked.
     seen: BTreeSet<(u64, Vec<u64>)>,
+    holders: &'a mut Holders,
+    /// The faces listed by the representations being walked that a solid or shell of theirs
+    /// has.
+    had: Had,
+    /// The same of the shapes walked: by definition, and by mapped representation (`true`).
+    known: BTreeMap<(bool, usize), Had>,
 }
 
-impl Reach {
+impl Reach<'_> {
+    /// The faces that a solid or shell listed with them has in `reps`, the representations of
+    /// the shape `key`.
+    fn had_among(&mut self, ps: &ProductStructure, key: (bool, usize), reps: &[usize]) -> Had {
+        if self.holders.is_empty() {
+            return None;
+        }
+        if let Some(known) = self.known.get(&key) {
+            return known.clone();
+        }
+        let items = reps.iter().filter_map(|&r| ps.representations.get(r));
+        let listed = items
+            .flat_map(|r| r.items.iter().map(|i| i.entity))
+            .collect();
+        let had = self.holders.had(&listed);
+        let had = (!had.is_empty()).then(|| Rc::new(had));
+        self.known.insert(key, had.clone());
+        had
+    }
+
     /// Places `mesh`, once in an instance: a shape written in several representations can list
     /// it in each.
     fn place_mesh(&mut self, mesh: PlacedMesh) {
@@ -777,7 +815,7 @@ impl Walk<'_> {
         depth: usize,
         instance: usize,
         out: &mut Vec<PlacedBody>,
-        reach: &mut Reach,
+        reach: &mut Reach<'_>,
     ) {
         let Some(r) = self.ps.representations.get(rep) else {
             return;
@@ -847,9 +885,13 @@ impl Walk<'_> {
                         unplaced @ World::Unplaced(_) => *unplaced,
                     };
                     via.push(item.entity);
-                    for next in self.closure(m.representation) {
+                    let shape = self.closure(m.representation);
+                    let had = reach.had_among(self.ps, (true, m.representation), &shape);
+                    let above = core::mem::replace(&mut reach.had, had);
+                    for next in shape {
                         self.rep(next, &placed, via, depth + 1, instance, out, reach);
                     }
+                    reach.had = above;
                     via.pop();
                 }
                 ItemKind::Unread(why) => reach.say(ImportWarning::MappedItemLeftOut {
@@ -859,7 +901,8 @@ impl Walk<'_> {
                 // Other items hold no body: a mesh, else a placement, a curve set, ...
                 _ => {
                     let read_in = self.meshes.get(&item.entity);
-                    if read_in.is_some() {
+                    let had = reach.had.as_ref();
+                    if read_in.is_some() && !had.is_some_and(|had| had.contains(&item.entity)) {
                         reach.place_mesh(PlacedMesh {
                             mesh: item.entity,
                             representation: r.entity,

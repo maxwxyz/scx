@@ -37,6 +37,7 @@ mod item;
 mod placed;
 mod soup;
 
+pub(crate) use held::Holders;
 pub(crate) use item::listed;
 pub use item::{ImportedMesh, ListedMesh, MeshKind, read};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
