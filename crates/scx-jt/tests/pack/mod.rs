@@ -367,7 +367,7 @@ pub fn spoil(whole: &[u8], mut read: impl FnMut(&[u8]) -> bool) -> usize {
 pub fn xz_stored(data: &[u8]) -> Vec<u8> {
     let crc = |b: &[u8]| {
         let sum = b.iter().fold(!0_u32, |r, &x| {
-            (0..8).fold(r ^ u32::from(x), |r, _| r >> 1 ^ 0xedb8_8320 * (r & 1))
+            (0..8).fold(r ^ u32::from(x), |r, _| (r >> 1) ^ (0xedb8_8320 * (r & 1)))
         });
         (!sum).to_le_bytes()
     };
@@ -394,14 +394,14 @@ pub fn xz_stored(data: &[u8]) -> Vec<u8> {
     }
     out.push(0);
     let unpadded = out.len() - start + header.len() + 4 + 4;
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
     out.extend(crc(data));
     let mut index = vec![0, 1];
     number(&mut index, unpadded);
     number(&mut index, data.len());
-    while index.len() % 4 != 0 {
+    while !index.len().is_multiple_of(4) {
         index.push(0);
     }
     out.extend(&index);

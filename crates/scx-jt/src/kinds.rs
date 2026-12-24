@@ -44,6 +44,8 @@ pub(crate) const POLYGONS: Guid = graph(0x10dd_1048);
 pub(crate) const POLYLINES: Guid = graph(0x10dd_1046);
 pub(crate) const POINTS: Guid = points(0x0010);
 pub(crate) const PRIMITIVES: Guid = primitives(0xe403_73c1);
+/// The type of a polygon set's data, in a segment of its own.
+pub(crate) const POLYGON_DATA: Guid = graph(0x10dd_109f);
 pub(crate) const NULL_SHAPE: Guid = {
     let tail = [0xa0, 0x7d, 0xb0, 0xee, 0x79, 0xf7, 0x94, 0x94];
     Guid(0xd239_e7b6, 0xdd77, 0x4289, tail)
@@ -72,4 +74,3 @@ pub(crate) const VECTOR_ATOM: Guid = {
 // Data in segments of their own.
 pub(crate) const PROPERTIES: Guid = product(0xce35_7247);
 pub(crate) const TRIANGLE_DATA: Guid = graph(0x10dd_10ab);
-pub(crate) const POLYGON_DATA: Guid = graph(0x10dd_109f);

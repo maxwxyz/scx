@@ -89,6 +89,14 @@ pub enum Refusal {
     },
     /// A segment's elements do not add up to its length.
     Elements,
+    /// Packed data cannot be unpacked.
+    Coding(CodingError),
+    /// Values of a mesh do not have the hash the file states for them.
+    Hash(Checked),
+    /// The arrays of a mesh do not have the lengths they give each other.
+    MeshCounts,
+    /// A point, normal or colour of a mesh is not finite.
+    NotFinite,
     /// An object of the scene graph cannot be read.
     Object {
         /// Its number.
@@ -108,42 +116,6 @@ pub enum Refusal {
     Transform,
     /// A property's value is of a type the format does not have.
     PropertyType,
-    /// Packed data cannot be unpacked.
-    Coding(CodingError),
-    /// Values of a mesh do not have the hash the file states for them.
-    Hash(Checked),
-    /// The arrays of a mesh do not have the lengths they give each other.
-    MeshCounts,
-    /// A point, normal or colour of a mesh is not finite.
-    NotFinite,
-}
-
-/// Which values of a mesh a hash is of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Checked {
-    /// The points.
-    Points,
-    /// The normals.
-    Normals,
-    /// The colours.
-    Colours,
-}
-
-/// Why the connections of a mesh do not come out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TopologyFault {
-    /// The arrays do not have their stated hash.
-    Hash,
-    /// An array ends too early or is not used up.
-    Symbols,
-    /// Two ways round a point, or round a polygon, disagree.
-    Rings,
-    /// A point met again names one that is not open there.
-    Split,
-    /// A mask has bits past its point's degree, or a drawn polygon no record.
-    Masks,
 }
 
 /// Which of the caller's limits ran out.
@@ -346,6 +318,10 @@ impl fmt::Display for Refusal {
                 )
             }
             Self::Elements => f.write_str("a segment's elements do not add up to its length"),
+            Self::Coding(e) => fmt::Display::fmt(e, f),
+            Self::Hash(what) => write!(f, "{what} do not have their stated hash"),
+            Self::MeshCounts => f.write_str("the arrays of a mesh differ in length"),
+            Self::NotFinite => f.write_str("a mesh has a number that is not finite"),
             Self::Object { id, source } => write!(f, "object {id}: {source}"),
             Self::ObjectTwice => f.write_str("another object has this number"),
             Self::NoObject => f.write_str("there is no object of this number"),
@@ -353,33 +329,7 @@ impl fmt::Display for Refusal {
             Self::Cycle => f.write_str("the node holds itself"),
             Self::Transform => f.write_str("a placement is not a regular affine map"),
             Self::PropertyType => f.write_str("a property's value has an unknown type"),
-            Self::Coding(e) => fmt::Display::fmt(e, f),
-            Self::Hash(what) => write!(f, "{what} do not have their stated hash"),
-            Self::MeshCounts => f.write_str("the arrays of a mesh differ in length"),
-            Self::NotFinite => f.write_str("a mesh has a number that is not finite"),
         }
-    }
-}
-
-impl fmt::Display for Checked {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Points => "a mesh's points",
-            Self::Normals => "a mesh's normals",
-            Self::Colours => "a mesh's colours",
-        })
-    }
-}
-
-impl fmt::Display for TopologyFault {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Hash => "they do not have their stated hash",
-            Self::Symbols => "an array of them is too short or too long",
-            Self::Rings => "two ways round a point or polygon disagree",
-            Self::Split => "a point met again is not open there",
-            Self::Masks => "the records at a point do not fit its polygons",
-        })
     }
 }
 
@@ -438,5 +388,55 @@ impl fmt::Display for Finding {
                 f.write_str("texture coordinates, flags or other data at the points were not read")
             }
         }
+    }
+}
+
+/// Which values of a mesh a hash is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Checked {
+    /// The points.
+    Points,
+    /// The normals.
+    Normals,
+    /// The colours.
+    Colours,
+}
+
+/// Why the connections of a mesh do not come out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TopologyFault {
+    /// The arrays do not have their stated hash.
+    Hash,
+    /// An array ends too early or is not used up.
+    Symbols,
+    /// Two ways round a point, or round a polygon, disagree.
+    Rings,
+    /// A point met again names one that is not open there.
+    Split,
+    /// A mask has bits past its point's degree, or a drawn polygon no record.
+    Masks,
+}
+
+impl fmt::Display for Checked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Points => "a mesh's points",
+            Self::Normals => "a mesh's normals",
+            Self::Colours => "a mesh's colours",
+        })
+    }
+}
+
+impl fmt::Display for TopologyFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Hash => "they do not have their stated hash",
+            Self::Symbols => "an array of them is too short or too long",
+            Self::Rings => "two ways round a point or polygon disagree",
+            Self::Split => "a point met again is not open there",
+            Self::Masks => "the records at a point do not fit its polygons",
+        })
     }
 }

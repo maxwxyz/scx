@@ -11,6 +11,7 @@ use crate::{
     kinds,
 };
 
+#[allow(clippy::pedantic)]
 mod coder;
 mod meshes;
 #[path = "../tests/pack/mod.rs"]

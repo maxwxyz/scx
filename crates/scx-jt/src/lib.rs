@@ -12,10 +12,10 @@
 //! - [`File`] opens a file: its header and its contents, every offset and size checked
 //!   against the bytes there are.
 //! - [`File::segment`] gives one segment's data with its compression removed.
-//! - [`Structure::read`] gives the parts and assemblies and where each is placed, with names,
-//!   colours, units and properties, and lists every segment that was not read.
 //! - [`ShapeMesh::read`] gives a shape's triangles at one level of detail.
 //! - [`coding`]: what the numbers are packed with; it needs nothing else from the crate.
+//! - [`Structure::read`] gives the parts and assemblies and where each is placed, with names,
+//!   colours, units and properties, and lists every segment that was not read.
 //! - [`Bytes`] reads values in the file's byte order.
 //!
 //! What the reference leaves open, and what is done about it, is in `docs/research/113-jt.md`.
