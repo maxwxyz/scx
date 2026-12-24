@@ -36,6 +36,9 @@ impl Material {
 pub struct Datum<I> {
     /// The datum's letters (`A`, `AB`).
     pub letters: String,
+    /// The file's `DATUM`, its identity where two datums of a part have the same letters; none
+    /// for a datum that is no file's. The writer does not use it.
+    pub entity: Option<u64>,
     /// The items of its datum feature, at least one.
     pub items: Vec<I>,
 }
@@ -59,6 +62,8 @@ impl From<DatumRef> for Compartment {
 pub struct DatumRef {
     /// The letters of a datum of the same part.
     pub letters: String,
+    /// The file's `DATUM`, as that datum's [`Datum::entity`].
+    pub entity: Option<u64>,
     /// Its material modifier.
     pub material: Option<Material>,
 }

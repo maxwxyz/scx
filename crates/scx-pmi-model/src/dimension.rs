@@ -176,6 +176,16 @@ impl Qualifier {
             Self::Auxiliary => "auxiliary",
         }
     }
+
+    /// The qualifier a `dimensional note` names.
+    #[must_use]
+    pub fn of(word: &str) -> Option<Self> {
+        match word {
+            "theoretical" => Some(Self::Theoretical),
+            "auxiliary" => Some(Self::Auxiliary),
+            _ => None,
+        }
+    }
 }
 
 /// How a dimension's value is toleranced.
@@ -211,4 +221,6 @@ pub struct Dimension<I> {
     /// The letters of the datum a size's feature establishes: the size is then one
     /// `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE` and frames may name the letters.
     pub datum: Option<String>,
+    /// That datum's `DATUM` in the file, as a [`Datum::entity`](crate::Datum::entity).
+    pub datum_entity: Option<u64>,
 }

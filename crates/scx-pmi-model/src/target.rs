@@ -98,6 +98,8 @@ pub enum TargetKind<I> {
 pub struct Target<I> {
     /// The letters of the datum it helps establish, one of the part's datums.
     pub datum: String,
+    /// That datum's `DATUM` in the file, as a [`Datum::entity`](crate::Datum::entity).
+    pub datum_entity: Option<u64>,
     /// Its number in the datum (`A1`'s `1`); not empty, each once per datum.
     pub id: String,
     /// What it is.

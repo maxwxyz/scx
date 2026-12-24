@@ -96,6 +96,9 @@ pub enum Zone {
     Diameter,
     /// SØ: a spherical zone.
     SphericalDiameter,
+    /// The file names a zone form that is none of these, or says that it is not known: how the
+    /// tolerance's value bounds the zone is not known either. Written as the form `unknown`.
+    Unknown,
 }
 
 /// A geometric tolerance.

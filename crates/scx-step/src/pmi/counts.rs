@@ -188,18 +188,22 @@ impl Reader<'_> {
             Some((aspect_shape(Some(id)), DATUM))
         } else if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             Some((aspect_shape(Some(id)), SIZE_DATUM))
-        } else if e.has("DIMENSIONAL_SIZE") {
+        } else if e.has("DIMENSIONAL_SIZE")
+            || e.has("ANGULAR_SIZE")
+            || e.has("DIMENSIONAL_SIZE_WITH_PATH")
+        {
             let p = e.record("DIMENSIONAL_SIZE").unwrap_or_else(|| e.params());
             Some((aspect_shape(at(p, 0)), SIZE))
         } else if e.has("DIMENSIONAL_LOCATION")
             || e.has("DIRECTED_DIMENSIONAL_LOCATION")
             || e.has("ANGULAR_LOCATION")
+            || e.has("DIMENSIONAL_LOCATION_WITH_PATH")
         {
             Some((aspect_shape(at(e.params(), 2)), &[Count::Locations]))
         } else if e
             .records()
             .iter()
-            .any(|x| ToleranceKind::of(&x.name).is_some())
+            .any(|x| ToleranceKind::of(&x.name).is_some() || x.name == "GEOMETRIC_TOLERANCE")
         {
             let gt = e
                 .record("GEOMETRIC_TOLERANCE")

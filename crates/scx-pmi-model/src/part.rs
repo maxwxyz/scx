@@ -80,6 +80,7 @@ impl<I> Pmi<I> {
             match all(&d.items) {
                 Ok(items) => out.datums.push(Datum {
                     letters: d.letters.clone(),
+                    entity: d.entity,
                     items,
                 }),
                 Err(x) => left.push((Record::Datum(k), x)),
@@ -116,6 +117,7 @@ impl<I> Pmi<I> {
                     limits: d.limits.clone(),
                     qualifier: d.qualifier,
                     datum: d.datum.clone(),
+                    datum_entity: d.datum_entity,
                 }),
                 Err(x) => left.push((Record::Dimension(k), x)),
             }
@@ -145,6 +147,7 @@ impl<I> Pmi<I> {
             match kind {
                 Ok(kind) => out.targets.push(Target {
                     datum: t.datum.clone(),
+                    datum_entity: t.datum_entity,
                     id: t.id.clone(),
                     kind,
                 }),
