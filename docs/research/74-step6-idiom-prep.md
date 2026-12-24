@@ -16363,6 +16363,10 @@ an import.
   in the input and its cause, listed ahead of the PMI records of all parts. With
   `OnUnwritable::Refuse` the first refuses the file as `WriteError::Attribute` (scx#436, decision 4).
   All of them are found before the first entity is written, so `plan` has the same list.
+- **No edition is asked for** (scx#436, decision 3). Each entity and measure type written here is in the
+  four long forms of AP242 (doc 100, "The editions of AP242") with the same attributes, and a
+  `characterized_definition` takes a part, an occurrence and a shape aspect from edition 1 on. The
+  schemas' rules were not evaluated.
 - **The counts** (section 8) are of what is in the file, by element and by type. An occurrence's are
   stated at the assembly it is in, a group's on the group. `Written::attributes` has the same numbers
   for validation (scx#428).
