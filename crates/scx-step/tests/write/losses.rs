@@ -491,12 +491,15 @@ struct Figures {
     skipped: [usize; 4],
 }
 
+/// A part of a file's name and its [`Figures`], in their order.
+type Row = (&'static str, [usize; 4], [usize; 4], [usize; 2], [usize; 4]);
+
 /// The 17 AP242 files of the NIST PMI corpus say what their own entities have of each thing the
 /// records do not hold, one by one, and nothing else. The figures of the tolerances, the
 /// notes and the callouts are those of scx issue 421, counted from the files' text; what a
 /// dimension says is in its record but for ctc_05's `designed` (its numbers are
-/// `the_nist_dimensions_have_their_modifiers_formats_and_limits`'s), and the records read stay (their
-/// numbers are `every_nist_pmi_entity_is_read_or_skipped_with_a_cause`'s, summed here).
+/// `the_nist_dimensions_have_their_modifiers_formats_and_limits`'s), and the records read stay
+/// (their numbers are `every_nist_pmi_entity_is_read_or_skipped_with_a_cause`'s, summed here).
 /// Without `SCX_CORPUS_CACHE` (or the files) the test says so and passes.
 #[test]
 fn the_nist_files_say_what_the_records_do_not_hold() {
@@ -509,7 +512,7 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
         .collect();
     files.sort();
     #[rustfmt::skip]
-    const WANT: [(&str, [usize; 4], [usize; 4], [usize; 2], [usize; 4]); 17] = [
+    const WANT: [Row; 17] = [
         ("ctc_01", [0, 0, 0, 0], [0, 0, 0, 0], [0, 23], [0, 0, 0, 0]),
         ("ctc_02", [0, 0, 0, 3], [0, 0, 0, 0], [2, 46], [0, 0, 0, 0]),
         ("ctc_03", [0, 0, 1, 0], [0, 0, 0, 0], [0, 29], [0, 0, 0, 0]),
