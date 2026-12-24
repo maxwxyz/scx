@@ -9,6 +9,8 @@
 //! - [`datum`]: [`Datum`], and the [`Compartment`]s of a datum system;
 //! - [`tolerance`]: [`Tolerance`], its [`ToleranceKind`] and [`Zone`];
 //! - [`dimension`]: [`Dimension`], what it [`Measured`] and its [`Limits`];
+//! - [`modifier`]: a dimension's [`Modifier`]s and its [`Principle`];
+//! - [`format`]: the number [`Format`] of its values and the [`Unit`] they are shown in;
 //! - [`target`]: datum [`Target`]s;
 //! - [`standard`]: the dimensioning [`Standard`];
 //! - [`part`]: [`Pmi`], one part's records together;
@@ -22,13 +24,19 @@
 pub mod counts;
 pub mod datum;
 pub mod dimension;
+pub mod format;
+pub mod modifier;
 pub mod part;
 pub mod standard;
 pub mod target;
 pub mod tolerance;
 
 pub use datum::{Compartment, Datum, DatumRef, Material};
-pub use dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
+pub use dimension::{
+    AngleSide, Bound, Dimension, Formats, Limit, Limits, Location, Measured, Qualifier, Range, Size,
+};
+pub use format::{Format, Unit};
+pub use modifier::{Modifier, Principle};
 pub use part::{Pmi, Record};
 pub use standard::Standard;
 pub use target::{Target, TargetKind, TargetShape};

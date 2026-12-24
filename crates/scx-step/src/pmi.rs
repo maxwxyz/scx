@@ -31,6 +31,11 @@
 //!   `ANGULAR_LOCATION`; the nominal value is a `SHAPE_DIMENSION_REPRESENTATION`, deviations a
 //!   `PLUS_MINUS_TOLERANCE` of a `TOLERANCE_VALUE` and an ISO 286 class one of a
 //!   `LIMITS_AND_FITS`; a basic or reference dimension has a `dimensional note`;
+//! - an angle of one feature is an `ANGULAR_SIZE`, a size or a distance along a path one
+//!   `..._WITH_PATH` (RP 4.1 §5.1.6-7); limits written as values are items beside the nominal
+//!   one (§5.2.4), modifiers a `COMPOUND_REPRESENTATION_ITEM` of notes (§5.3), number formats
+//!   and a `maximum` or `minimum` the qualifiers of a value (§5.2.2, §5.4), and a value whose
+//!   format counts in another unit than the millimetre is written in that unit;
 //! - a size of like features (`4X Ø6`) is on a `COMPOSITE_GROUP_SHAPE_ASPECT` described as
 //!   `pattern of features`, related to one shape aspect per feature (RP 4.1 §6.4.1);
 //! - a distance from a hole's centre ends on a `CENTRE_OF_SYMMETRY` derived from its cylinder
@@ -49,6 +54,7 @@ use scx_p21::exchange::{Instance, Param};
 use crate::import::Built;
 
 pub mod counts;
+mod dimensions;
 pub mod elements;
 mod losses;
 
@@ -56,8 +62,9 @@ pub use losses::{Loss, Partial};
 
 /// The records themselves, plain data: scx-pmi-model's, re-exported so paths are unchanged.
 pub use scx_pmi_model::{
-    Compartment, Datum, DatumRef, Dimension, Limits, Location, Material, Measured, Pmi, Qualifier,
-    Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, Zone,
+    AngleSide, Bound, Compartment, Datum, DatumRef, Dimension, Format, Formats, Limit, Limits,
+    Location, Material, Measured, Modifier, Pmi, Principle, Qualifier, Range, Record, Size,
+    Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind, Unit, Zone,
 };
 
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
@@ -129,7 +136,8 @@ pub enum Skip {
     /// cannot be read as a chain below a frame (a cycle, a frame below two, or one too deep),
     /// or whose frame below was itself skipped (that frame is listed with its cause).
     ToleranceRelationship,
-    /// A dimension with no nominal value, or one in the wrong unit.
+    /// A nominal value that is no number, or one in the wrong unit. A dimension without one is
+    /// read, its [`Dimension::value`] none.
     NoValue,
     /// A tolerance range that is neither a value nor an ISO 286 class.
     RangeKind,
@@ -204,12 +212,7 @@ pub fn read(ex: &Exchange) -> Read {
                 Ok(d) => parts.entry(shape_of(id)).or_default().datums.push(d),
                 Err(why) => r.skip(id, why, &mut done, &mut skipped),
             }
-        } else if is("DIMENSIONAL_SIZE")
-            || is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE")
-            || is("DIMENSIONAL_LOCATION")
-            || is("DIRECTED_DIMENSIONAL_LOCATION")
-            || is("ANGULAR_LOCATION")
-        {
+        } else if dimensions::ENTITIES.iter().any(|n| is(n)) {
             match r.dimension(id, e) {
                 Ok((shape, d)) => {
                     r.keep(id, &mut done);
@@ -269,7 +272,7 @@ pub fn read(ex: &Exchange) -> Read {
                 .get(shape)
                 .and_then(|e| e.params().get(2))
                 .and_then(Param::as_ref_id);
-            pmi.standard = pd.and_then(|pd| standards.get(&pd).copied());
+            pmi.standard = pd.and_then(|pd| standards.get(&pd).cloned());
         }
     }
     Read {
@@ -437,6 +440,8 @@ struct Reader<'a> {
     values: BTreeMap<u64, u64>,
     /// Dimension to its `PLUS_MINUS_TOLERANCE` ranges.
     ranges: BTreeMap<u64, Vec<u64>>,
+    /// Measure to the qualifiers its `MEASURE_QUALIFICATION`s give it.
+    qualifications: BTreeMap<u64, Vec<u64>>,
     /// Tolerance to its `TOLERANCE_ZONE`s, in file order.
     zones: BTreeMap<u64, Vec<u64>>,
     /// Tolerance zone to its definitions (`PROJECTED_ZONE_DEFINITION`), in file order.
@@ -469,6 +474,7 @@ impl<'a> Reader<'a> {
             derived_from: BTreeMap::new(),
             values: BTreeMap::new(),
             ranges: BTreeMap::new(),
+            qualifications: BTreeMap::new(),
             zones: BTreeMap::new(),
             definitions: BTreeMap::new(),
             planes: BTreeMap::new(),
@@ -550,6 +556,13 @@ impl<'a> Reader<'a> {
                         r.values.insert(a, b);
                     }
                 }
+                "MEASURE_QUALIFICATION" => {
+                    if let Some(measure) = at(2) {
+                        let given = losses::members(p.get(3)).iter();
+                        let all = r.qualifications.entry(measure).or_default();
+                        all.extend(given.filter_map(Param::as_ref_id));
+                    }
+                }
                 "PLUS_MINUS_TOLERANCE" => {
                     if let (Some(a), Some(b)) = (at(0), at(1)) {
                         r.ranges.entry(b).or_default().push(a);
@@ -577,8 +590,8 @@ impl<'a> Reader<'a> {
 
     /// The dimensioning standard of each product definition that has one (RP 4.1 §4): a
     /// document applied to a context the product definition is associated with, equivalent to
-    /// a standard's product (ISO) or edition (ASME). Another document is no standard. One pass
-    /// over the file.
+    /// a standard's product (ISO) or edition (ASME). One RP 4.1 names comes before another, and a
+    /// standard of presentation (§4, Figure 2) is none. One pass over the file.
     fn standards(&self) -> BTreeMap<u64, Standard> {
         let refs_at = |e: &Instance, k: usize| -> Vec<u64> {
             match e.params().get(k) {
@@ -605,14 +618,23 @@ impl<'a> Reader<'a> {
         };
         let standard_of = |related: u64| {
             let e = self.ex.get(related)?;
-            match e.name() {
-                "PRODUCT" => Standard::of(str_at(related, 0)?, None),
+            let (product, edition) = match e.name() {
+                "PRODUCT" => (str_at(related, 0)?, None),
                 "PRODUCT_DEFINITION_FORMATION" => {
                     let product = e.params().get(2)?.as_ref_id()?;
-                    Standard::of(str_at(product, 0)?, Some(str_at(related, 0)?))
+                    (str_at(product, 0)?, Some(str_at(related, 0)?))
                 }
-                _ => None,
-            }
+                _ => return None,
+            };
+            Standard::of(product, edition).or_else(|| other_standard(product, edition))
+        };
+        let presents = |context: u64| {
+            let application = self
+                .ex
+                .get(context)
+                .and_then(|e| e.params().get(1)?.as_ref_id())
+                .and_then(|a| str_at(a, 0));
+            application == Some("model based 3d annotation presentation")
         };
         let mut out = BTreeMap::new();
         for (pd, context) in &contexts {
@@ -620,13 +642,24 @@ impl<'a> Reader<'a> {
                 .iter()
                 .filter(|(_, items)| items.iter().any(|i| context.contains(i)))
                 .flat_map(|(d, _)| d);
-            let found = documents.into_iter().find_map(|d| {
+            let presents = context.iter().any(|&c| presents(c));
+            let mut found = None;
+            let standards = documents.flat_map(|d| {
                 equivalent
                     .iter()
                     .filter(|(doc, _)| doc.contains(d))
                     .flat_map(|(_, related)| related)
-                    .find_map(|&r| standard_of(r))
+                    .filter_map(|&r| standard_of(r))
             });
+            for standard in standards {
+                if !matches!(standard, Standard::Other { .. }) {
+                    found = Some(standard);
+                    break;
+                }
+                if !presents {
+                    found = found.or(Some(standard));
+                }
+            }
             if let (Some(&pd), Some(standard)) = (pd.first(), found) {
                 out.entry(pd).or_insert(standard);
             }
@@ -903,10 +936,10 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// A measure's value in mm or radians, its representation item's name and whether it is a
-    /// plane angle.
-    fn measure(&self, id: u64) -> Why<(f64, String, bool)> {
-        let e = self.get(id)?;
+    /// A measure's value as the file has it, typed, and its unit. A `MEASURE_REPRESENTATION_ITEM`
+    /// of its own has both after its name.
+    fn measured(&self, id: u64) -> Option<(&'a Param, u64)> {
+        let e = self.ex.get(id)?;
         let params = e
             .record("MEASURE_WITH_UNIT")
             .or_else(|| {
@@ -915,158 +948,20 @@ impl<'a> Reader<'a> {
                     .find(|r| r.name.ends_with("_MEASURE_WITH_UNIT") && !r.params.is_empty())
                     .map(|r| r.params.as_slice())
             })
-            .ok_or(Skip::Broken)?;
-        let (Some(Param::Typed { name, value }), Some(unit)) =
-            (params.first(), params.get(1).and_then(Param::as_ref_id))
-        else {
+            .or_else(|| e.record("MEASURE_REPRESENTATION_ITEM")?.get(1..))?;
+        Some((params.first()?, params.get(1)?.as_ref_id()?))
+    }
+
+    /// A measure's value in mm or radians, its representation item's name and whether it is a
+    /// plane angle.
+    fn measure(&self, id: u64) -> Why<(f64, String, bool)> {
+        let (Param::Typed { name, value }, unit) = self.measured(id).ok_or(Skip::Broken)? else {
             return Err(Skip::Broken);
         };
         let v = value.as_f64().ok_or(Skip::Broken)?;
         let scale = unit_scale(self.ex, unit, 0).ok_or(Skip::NoValue)?;
-        let label = e
-            .record("REPRESENTATION_ITEM")
-            .and_then(|p| p.first())
-            .and_then(Param::as_str)
-            .unwrap_or("")
-            .to_owned();
+        let label = dimensions::label(self.get(id)?).to_owned();
         Ok((v * scale, label, name == "PLANE_ANGLE_MEASURE"))
-    }
-
-    fn dimension(&self, id: u64, e: &Instance) -> Why<(u64, Dimension<FileItem>)> {
-        let size_of = |name: Option<&str>| {
-            let name = name.unwrap_or("");
-            Size::of(name).ok_or_else(|| Skip::SizeName(name.to_owned()))
-        };
-        let (mut datum, mut datum_entity) = (None, None);
-        let (shape, measured) = if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
-            // Simple: the shape aspect's four, then `applies_to` and the size's name.
-            let (name, shape) = match e.record("DIMENSIONAL_SIZE").filter(|_| e.is_complex()) {
-                Some(p) => (
-                    p.get(1).and_then(Param::as_str),
-                    e.record("SHAPE_ASPECT")
-                        .and_then(|p| p.get(2))
-                        .and_then(Param::as_ref_id),
-                ),
-                None => (
-                    e.params().get(5).and_then(Param::as_str),
-                    e.params().get(2).and_then(Param::as_ref_id),
-                ),
-            };
-            let (letters, entity) = self.letters(id).ok_or(Skip::NoLetters)?;
-            (datum, datum_entity) = (Some(letters), Some(entity));
-            (
-                shape.ok_or(Skip::Broken)?,
-                Measured::Size {
-                    size: size_of(name)?,
-                    items: self.items(id)?,
-                },
-            )
-        } else if e.has("DIMENSIONAL_SIZE") {
-            let p = e.record("DIMENSIONAL_SIZE").unwrap_or_else(|| e.params());
-            let size = size_of(p.get(1).and_then(Param::as_str))?;
-            let aspect = p.first().and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
-            let shape = self.shape(aspect).ok_or(Skip::Broken)?;
-            let a = self.get(aspect)?;
-            let pattern = a.has("COMPOSITE_GROUP_SHAPE_ASPECT")
-                || (a.has("COMPOSITE_SHAPE_ASPECT")
-                    && self
-                        .aspect(aspect)
-                        .and_then(|p| p.get(1))
-                        .and_then(Param::as_str)
-                        == Some("pattern of features"));
-            if pattern {
-                let members = self.components(aspect);
-                if members.len() < 2 {
-                    return Err(Skip::PatternTooSmall);
-                }
-                let features = members
-                    .iter()
-                    .map(|m| self.items(*m))
-                    .collect::<Why<Vec<_>>>()?;
-                (shape, Measured::Pattern { size, features })
-            } else {
-                (
-                    shape,
-                    Measured::Size {
-                        size,
-                        items: self.items(aspect)?,
-                    },
-                )
-            }
-        } else {
-            let p = e.params();
-            let (Some(from), Some(to)) = (
-                p.get(2).and_then(Param::as_ref_id),
-                p.get(3).and_then(Param::as_ref_id),
-            ) else {
-                return Err(Skip::Broken);
-            };
-            let shape = self.shape(from).ok_or(Skip::Broken)?;
-            let (from, to) = (self.items(from)?, self.items(to)?);
-            if e.has("ANGULAR_LOCATION") {
-                (shape, Measured::Angle { from, to })
-            } else {
-                let name = p.first().and_then(Param::as_str).unwrap_or("");
-                let location =
-                    Location::of(name).ok_or_else(|| Skip::LocationName(name.to_owned()))?;
-                (shape, Measured::Distance { location, from, to })
-            }
-        };
-        let angle = matches!(measured, Measured::Angle { .. });
-        let rep = self.values.get(&id).ok_or(Skip::NoValue)?;
-        let mut value = None;
-        let items = losses::members(self.get(*rep)?.params().get(1));
-        for item in items.iter().filter_map(Param::as_ref_id) {
-            self.get(item)?;
-            if let Ok((v, name, is_angle)) = self.measure(item)
-                && name == "nominal value"
-            {
-                if is_angle != angle {
-                    return Err(Skip::NoValue);
-                }
-                value = Some(v);
-            }
-        }
-        let value = value.ok_or(Skip::NoValue)?;
-        let mut limits = None;
-        for range in self.ranges.get(&id).map_or(&[][..], Vec::as_slice) {
-            let x = self.get(*range)?;
-            let p = x.params();
-            limits = Some(match x.name() {
-                "TOLERANCE_VALUE" => {
-                    let limit = |k: usize| {
-                        p.get(k)
-                            .and_then(Param::as_ref_id)
-                            .ok_or(Skip::Broken)
-                            .and_then(|l| self.measure(l))
-                            .map(|m| m.0)
-                    };
-                    Limits::Deviations {
-                        lower: limit(0)?,
-                        upper: limit(1)?,
-                    }
-                }
-                "LIMITS_AND_FITS" => {
-                    let word = |k: usize| p.get(k).and_then(Param::as_str).unwrap_or("").to_owned();
-                    Limits::Fit {
-                        deviation: word(0),
-                        grade: word(2),
-                    }
-                }
-                _ => return Err(Skip::RangeKind),
-            });
-        }
-        Ok((
-            shape,
-            Dimension {
-                measured,
-                value,
-                limits,
-                qualifier: self.qualifier(items),
-                datum,
-                datum_entity,
-            },
-        ))
     }
 
     fn tolerance(
@@ -1264,6 +1159,21 @@ const ROOM: usize = 1024;
 
 /// The most frames below one another that are read: a chain longer than any drawing's.
 const MAX_COMPOSITE_DEPTH: usize = 16;
+
+/// The standard of a document RP 4.1 §4 does not name, by its own words; none for one without a
+/// product id, or of the two that Figure 2 names for the presentation, whatever its context.
+fn other_standard(product: &str, edition: Option<&str>) -> Option<Standard> {
+    let edition = edition.map(str::trim).filter(|e| !e.is_empty());
+    let presentation = |s: &str| s.contains("Y14.41") || s.contains("ISO 16792");
+    if product.trim().is_empty() || [Some(product), edition].into_iter().flatten().any(presentation)
+    {
+        return None;
+    }
+    Some(Standard::Other {
+        product: losses::clip(product.trim()),
+        edition: edition.map(losses::clip),
+    })
+}
 
 /// How many mm (or radians, for a plane angle unit) one of `unit` is: an SI unit with its
 /// prefix, or a conversion-based unit (an inch, a degree) through its measure.

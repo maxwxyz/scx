@@ -13,7 +13,11 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::Exchange;
 use std::collections::BTreeMap;
 
-use super::{COMPOSITES, Material, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind, Zone};
+use super::dimensions::{ENTITIES, MAX_NOTES, grouped, label, note};
+use super::{
+    Bound, COMPOSITES, Format, Material, Modifier, Principle, Qualifier, Read, Reader, Skip,
+    Skipped, ToleranceKind, Zone,
+};
 
 /// Something the file says of a record that the record does not hold. Lengths are millimetres,
 /// angles radians; a number is `None` where the file's cannot be read.
@@ -71,22 +75,27 @@ pub enum Loss {
         /// That value.
         value_mm: Option<f64>,
     },
-    /// A dimension modifier (RP 4.1 Table 8: `controlled radius`, `statistical`), or a second
-    /// one of Table 7.
+    /// A note of a dimension without words, or a second one of RP 4.1 Table 7. A modifier the
+    /// record holds, one that is not of Table 8 by its words
+    /// ([`Modifier::Other`](super::Modifier::Other)).
     DimensionNote(String),
-    /// A qualifier of a dimension's nominal value (RP 4.1 Table 6: `maximum`, `minimum`,
-    /// `average`).
+    /// A qualifier of a dimension's nominal value beside the [`Bound`](super::Bound) the record
+    /// holds (RP 4.1 Table 6: `maximum`, `minimum`, `average`), or any of a deviation or a limit
+    /// (`designed`, NIST's `ctc_05`).
     ValueQualifier(String),
-    /// A dimension's limits, stated as a range of values beside the nominal one (RP 4.1 §5.2.4)
-    /// and not as deviations: the record has no [`Limits`](super::Limits).
+    /// A number format (RP 4.1 §5.4) that is not of Table 9's forms, a second one, or one of a
+    /// number in a unit that is no [`Unit`](super::Unit).
+    NumberFormat(String),
+    /// Of the limits a dimension states as values (RP 4.1 §5.2.4) one is no number or in the
+    /// wrong unit; the other, if there is one, is in the record's
+    /// [`Range`](super::Range).
     ValueRange {
-        /// The lower limit, a value and no deviation.
+        /// The lower limit the record holds.
         lower: Option<f64>,
-        /// The upper limit, a value and no deviation.
+        /// The upper limit the record holds.
         upper: Option<f64>,
     },
-    /// The tolerance principle a dimension names for itself, the name of its value (RP 4.1
-    /// Table 5: `independency`, `envelope requirement`).
+    /// The name of a dimension's value that is no tolerance principle of RP 4.1 Table 5.
     TolerancePrinciple(String),
     /// Another datum of the part has the same letters: a reference names one of them by
     /// [`DatumRef::entity`](super::DatumRef::entity).
@@ -156,17 +165,14 @@ impl Lost {
     }
 }
 
-fn clip(text: &str) -> String {
+pub(super) fn clip(text: &str) -> String {
     text.chars().take(MAX_TEXT).collect()
 }
 
 /// The entities of RP 4.1 that are records of their own and that the reader has no reading for,
 /// the most telling name of a complex instance first: a size as an angle, a size or a location
 /// along a path, and a geometric tolerance of no [`ToleranceKind`].
-const UNREAD: [&str; 11] = [
-    "ANGULAR_SIZE",
-    "DIMENSIONAL_SIZE_WITH_PATH",
-    "DIMENSIONAL_LOCATION_WITH_PATH",
+const UNREAD: [&str; 8] = [
     "GEOMETRIC_TOLERANCE",
     "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE",
     "GEOMETRIC_TOLERANCE_WITH_MODIFIERS",
@@ -194,16 +200,8 @@ const TOLERANCE_RECORDS: [&str; 7] = [
     "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE",
 ];
 
-/// The records of a dimension the reader reads, with [`COMPOSITES`].
-const DIMENSION_RECORDS: [&str; 7] = [
-    "DIMENSIONAL_SIZE",
-    "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
-    "DIMENSIONAL_LOCATION",
-    "DIRECTED_DIMENSIONAL_LOCATION",
-    "ANGULAR_LOCATION",
-    "SHAPE_ASPECT",
-    "SHAPE_ASPECT_RELATIONSHIP",
-];
+/// The records of a complex dimension beside its [`ENTITIES`] and [`COMPOSITES`].
+const DIMENSION_RECORDS: [&str; 2] = ["SHAPE_ASPECT", "SHAPE_ASPECT_RELATIONSHIP"];
 
 /// The members of a set attribute: a list's, or the one value some files write without the list
 /// (RP 4.1's own examples do).
@@ -546,48 +544,55 @@ impl Reader<'_> {
         }
     }
 
-    /// What the dimension `id`'s value says beyond the nominal value and the qualifier.
+    /// What the dimension `id` says that its record has no field for.
     fn dimension_losses(&self, id: u64, e: &Instance, lost: &mut Lost) {
         for r in e.records() {
             let n = r.name.as_str();
             // A simple instance's one record is its kind, which is read or skipped by name.
-            if e.is_complex() && !DIMENSION_RECORDS.contains(&n) && !COMPOSITES.contains(&n) {
+            let known = ENTITIES.contains(&n) || DIMENSION_RECORDS.contains(&n);
+            if e.is_complex() && !known && !COMPOSITES.contains(&n) {
                 lost.push(Loss::Entity(clip(n)));
             }
+        }
+        for deviation in self.deviation_measures(id).into_iter().flatten() {
+            self.qualifier_losses(deviation, false, lost);
         }
         let Some(rep) = self.values.get(&id).and_then(|r| self.ex.get(*r)) else {
             return;
         };
         if let Some(name) = rep.params().first().and_then(Param::as_str)
             && !name.trim().is_empty()
+            && Principle::of(name).is_none()
         {
             lost.push(Loss::TolerancePrinciple(clip(name)));
         }
         let items = members(rep.params().get(1));
-        let held = self.qualifier(items);
-        let (mut lower, mut upper, mut range) = (None, None, false);
+        self.note_losses(items, lost);
+        let angle = e.has("ANGULAR_SIZE") || e.has("ANGULAR_LOCATION");
+        if let (range, true) = self.range(items, angle) {
+            let range = range.unwrap_or_default();
+            lost.push(Loss::ValueRange {
+                lower: range.lower.map(|l| l.value),
+                upper: range.upper.map(|l| l.value),
+            });
+        }
         for item in items.iter().filter_map(Param::as_ref_id) {
             let Some(x) = self.ex.get(item) else {
                 continue;
             };
-            if x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM" {
-                let note = note(x);
-                if held.is_none() || Qualifier::of(note) != held {
-                    lost.push(Loss::DimensionNote(clip(note)));
+            if x.name() == "COMPOUND_REPRESENTATION_ITEM" {
+                let others = grouped(x)
+                    .iter()
+                    .take(MAX_NOTES)
+                    .filter_map(|m| self.ex.get(m.as_ref_id()?))
+                    .filter(|m| m.name() != "DESCRIPTIVE_REPRESENTATION_ITEM");
+                for m in others {
+                    lost.push(Loss::Entity(clip(m.name())));
                 }
-            } else if x.name() == "COMPOUND_REPRESENTATION_ITEM" {
-                self.compound_losses(x, lost);
-            } else {
-                match self.measure(item) {
-                    Ok((_, label, _)) if label == "nominal value" => {
-                        self.qualifier_losses(x, lost);
-                    }
-                    Ok((v, label, _)) if label == "lower limit" => {
-                        (lower, range) = (Some(v).filter(|v| v.is_finite()), true);
-                    }
-                    Ok((v, label, _)) if label == "upper limit" => {
-                        (upper, range) = (Some(v).filter(|v| v.is_finite()), true);
-                    }
+            } else if x.name() != "DESCRIPTIVE_REPRESENTATION_ITEM" {
+                match label(x) {
+                    "nominal value" => self.qualifier_losses(item, true, lost),
+                    "lower limit" | "upper limit" => self.qualifier_losses(item, false, lost),
                     _ => lost.push(Loss::Entity(clip(x.name()))),
                 }
             }
@@ -595,65 +600,54 @@ impl Reader<'_> {
                 return;
             }
         }
-        if range && !self.ranges.contains_key(&id) {
-            lost.push(Loss::ValueRange { lower, upper });
+    }
+
+    /// The notes of a dimension that are neither its qualifier nor one of its modifiers: a
+    /// second one of Table 7, one without words.
+    fn note_losses(&self, items: &[Param], lost: &mut Lost) {
+        let notes = self.notes(items);
+        let (held, modifiers) = (self.qualifier(items), self.modifiers(items));
+        for note in notes.iter().take(MAX_NOTES) {
+            let kept = match Qualifier::of(note) {
+                Some(q) => held == Some(q),
+                None => modifiers.contains(&Modifier::of(&clip(note))),
+            };
+            if !kept {
+                lost.push(Loss::DimensionNote(clip(note)));
+            }
+        }
+        if notes.len() > MAX_NOTES {
+            lost.push(Loss::More);
         }
     }
 
-    /// The notes a `COMPOUND_REPRESENTATION_ITEM` groups (RP 4.1 §5.3, type 2 modifiers).
-    fn compound_losses(&self, compound: &Instance, lost: &mut Lost) {
-        let element = match compound.params().get(1) {
-            Some(Param::Typed { value, .. }) => Some(&**value),
-            p => p,
-        };
-        for x in members(element)
-            .iter()
-            .filter_map(|m| self.ex.get(m.as_ref_id()?))
-        {
-            lost.push(if x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM" {
-                Loss::DimensionNote(clip(note(x)))
-            } else {
-                Loss::Entity(clip(x.name()))
-            });
+    /// The qualifiers of the measure `id` that the record does not hold: one that is no bound of
+    /// a `nominal` value, a number format of another form or in a unit that is not known, and
+    /// any other kind.
+    fn qualifier_losses(&self, id: u64, nominal: bool, lost: &mut Lost) {
+        let bound = self.bound(id).filter(|_| nominal);
+        let format = self.format(id);
+        for q in self.qualifiers(id) {
+            let text = q.params().first().and_then(Param::as_str).unwrap_or("");
+            match q.name() {
+                "TYPE_QUALIFIER" => {
+                    if bound.is_none() || Bound::of(text) != bound {
+                        lost.push(Loss::ValueQualifier(clip(text)));
+                    }
+                }
+                "VALUE_FORMAT_TYPE_QUALIFIER" => {
+                    let held = format.map(|f| Format { unit: None, ..f });
+                    if held.is_none() || Format::of(text) != held {
+                        lost.push(Loss::NumberFormat(clip(text)));
+                    }
+                }
+                name => lost.push(Loss::Entity(clip(name))),
+            }
             if lost.full() {
                 return;
             }
         }
     }
-
-    /// The type qualifiers of a nominal value (RP 4.1 §5.2.2). How many digits it is shown with
-    /// is no loss of the value.
-    fn qualifier_losses(&self, value: &Instance, lost: &mut Lost) {
-        let qualifiers = value
-            .record("QUALIFIED_REPRESENTATION_ITEM")
-            .and_then(|p| p.first());
-        for q in members(qualifiers)
-            .iter()
-            .filter_map(|q| self.ex.get(q.as_ref_id()?))
-            .filter(|q| q.name() == "TYPE_QUALIFIER")
-        {
-            let name = q.params().first().and_then(Param::as_str).unwrap_or("");
-            lost.push(Loss::ValueQualifier(clip(name)));
-            if lost.full() {
-                return;
-            }
-        }
-    }
-
-    /// The qualifier the record holds of a dimension's value items: the last.
-    pub(super) fn qualifier(&self, items: &[Param]) -> Option<Qualifier> {
-        items
-            .iter()
-            .rev()
-            .filter_map(|i| self.ex.get(i.as_ref_id()?))
-            .filter(|x| x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM")
-            .find_map(|x| Qualifier::of(note(x)))
-    }
-}
-
-/// The text of a `DESCRIPTIVE_REPRESENTATION_ITEM`.
-fn note(item: &Instance) -> &str {
-    item.params().get(1).and_then(Param::as_str).unwrap_or("")
 }
 
 /// A `TOLERANCE_ZONE`'s own attributes, its tolerances and its form, whether the zone is that or
