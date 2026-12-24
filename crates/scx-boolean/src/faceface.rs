@@ -7904,8 +7904,27 @@ fn pairs<'o>(
             })
         };
         let [oa, ob] = of;
-        let (ua, ub) = (uv(&oa)?, uv(&ob)?);
+        let (mut ua, mut ub) = (uv(&oa)?, uv(&ob)?);
         let (sa, sb) = (face_a.surface(), face_b.surface());
+        // PF8508: two rounds beside one ball touch where their rims cross, and past a rim the whole
+        // tori cross again. A uv box holds the pcurves' enclosures: 5e-5 mm past the rim of a
+        // round already cut along a line shorter than a tenth of a millimetre. So the two are asked
+        // over what the faces reach.
+        // perf: an extent search a torus face of such a pair, kept on the face; closed form where
+        // its pcurves are lines.
+        if let (Surface::Torus(_), Surface::Torus(_)) = (sa, sb) {
+            for (face, box_) in [(face_a, &mut ua), (face_b, &mut ub)] {
+                match face.uv_enclosure_within(budget, stop) {
+                    Ok(reach) => *box_ = reach.unwrap_or(*box_),
+                    Err(scx_curve::CurveError::Exhausted(x)) => {
+                        return Err(BooleanError::of_budget(x));
+                    }
+                    Err(scx_curve::CurveError::Stopped) => return Err(BooleanError::Cancelled),
+                    // no extent found: the box holds the face all the same
+                    Err(_) => {}
+                }
+            }
+        }
         let (ta, tb) = (
             traced_as(&oa, &ua, res, proofs, budget, stop)?,
             traced_as(&ob, &ub, res, proofs, budget, stop)?,
