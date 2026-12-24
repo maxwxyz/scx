@@ -6,11 +6,12 @@ use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Face, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::units::Length;
 use scx_surface::Surface;
 
 use crate::error::{OffsetFacesError, OffsetSurfaceError, Part};
-use crate::surface::{SurfaceOffset, offset_over};
+use crate::surface::{Apex, SurfaceOffset, offset_with};
 
 /// One face's offset.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +53,19 @@ pub fn offset_surfaces(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<FaceOffset>, OffsetFacesError> {
+    surfaces_with(body, asks, Apex::Carried, aim, budget, stop)
+}
+
+/// [`offset_surfaces`] with the [`Apex`] rule named: under [`Apex::Rim`] the caller makes the
+/// edge an apex moved off the axis leaves.
+pub(crate) fn surfaces_with(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    apex: Apex,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<FaceOffset>, OffsetFacesError> {
     let made = offsets_by(body, asks, stop, |face, along| {
         // A cone's limit is judged on the radii the face reaches, so it reads the face's
         // extent (research 81 §45); a fit covers the enclosure, which holds every pcurve.
@@ -59,7 +73,15 @@ pub fn offset_surfaces(
             Surface::Cone(_) => face.uv_extent(),
             _ => face.uv_box(),
         };
-        offset_over(face.surface(), along, reach, aim, budget, stop)
+        offset_with(
+            face.surface(),
+            along,
+            (reach, None),
+            apex,
+            (aim, None, Proofs::Prove),
+            budget,
+            stop,
+        )
     })?;
     Ok(made
         .into_iter()

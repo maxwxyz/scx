@@ -270,8 +270,8 @@ pub use procedural::{
     Screw, ScrewLine, ScrewedError, ScrewedOffset, SectionFault, Separator, Smoothness, Sweep,
     Turning, WholeBox, as_screw, climb, collapses_everywhere, continued_along_meridian,
     continued_along_profile, controls_in_meridian, fit_floor, meridian_rail, net_revolution,
-    net_screw, offset_revolved, offset_screwed, revolution_axis, revolution_twin, same_revolution,
-    screw_line, turning,
+    net_screw, offset_revolved, offset_revolved_rimmed, offset_screwed, revolution_axis,
+    revolution_twin, same_revolution, screw_line, turning,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as, read_stated};

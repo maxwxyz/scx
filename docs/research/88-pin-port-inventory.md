@@ -166063,3 +166063,24 @@ sampled: `LegacyPole`, on nets of formats up to 35 only. retries: none. slow-dow
 
 sampled: `LegacyPole`, now also on nets read from `.sc` and STEP files. retries: none. slow-downs: one pass over the net's sides per net read, not
 measured.
+
+### PF7215 as built, part 3 (2026-12-24): a sharp pole moved off its axis leaves a rim
+
+- A sheet turned from a profile that meets the axis at an angle, moved away from the axis, was refused `Revolved(Apex)` by
+  `offset_sheets`. The pin offsets the whole generator (`SurfOfRevolution::create_offset_surface`), so the point becomes the circle its
+  normals sweep, and caps a point where one edge closes on itself with the ball about it (`OffsetExecutive::build_offset_of_vertex`).
+- `offset_revolved_rimmed` gives the surface with that rim, wider than the least the caller names (the body's zone). `offset_revolved`
+  still refuses it, and every other caller (shell, moved faces, a body's offset, thicken, `offset_surface`) goes through that.
+  `offset_sheets` alone asks for the rim (`Apex::Rim`) and makes its edge (`sheets/apex_rim.rs`), on a cone too, whose tip took a point.
+- Turned part of the way, the rim is open: four edges and no added face, as the pin leaves it. Turned all the way, the ball closes it as
+  a face of its own (`SheetFace::caps`). A spindle closed by two balls is a solid.
+- Areas for the profile (-10,0) (-8,4) (-5,6) (5,6) (10,4) (10,2) by 0.5 at 90, 180 and 360 degrees: 162.261452, 324.522904, 649.211642
+  by integration, scx within 1e-7 of it, the pin (c72e97cac7) 162.26145180, 324.52290360, 649.21164060. The cone (0,0) (10,5): 51.759074,
+  103.518147, 207.904610, the pin's the same to its digits. On nets the same.
+- The ball is about the source surface's own tip, not the body's vertex, which may stand off it by its reach: about the vertex the same
+  rim can close on the ball's far side (a cone (0,0) (4,3) moved 0.005, its vertex at -0.006: four times the area). The rim is held to be
+  the tip moved along the normal, within the zone; a body whose tip's edge runs elsewhere on the surface is refused `EdgeImage::OffTip`.
+- Two faces that each go half way round one tip have half a rim each, joined along their meridians; no ball is added there.
+- Moved towards the axis the sheet is refused as before: its loops are not cut where the surface is.
+
+sampled: none. retries: none. slow-downs: one more reading of a turned net for each pole's edge of a sheet moved.

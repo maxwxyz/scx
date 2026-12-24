@@ -128,7 +128,7 @@ pub use revolved::{
     MAX_PIECES as MAX_REVOLVED_PIECES, NetRevolution, PLANE as REVOLVED_PLANE,
     RECOGNISED as REVOLVED_RECOGNISED, RevolvedError, RevolvedOffset, Turning,
     collapses_everywhere, continued_along_meridian, net_revolution, offset_revolved,
-    revolution_axis, turning,
+    offset_revolved_rimmed, revolution_axis, turning,
 };
 pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
