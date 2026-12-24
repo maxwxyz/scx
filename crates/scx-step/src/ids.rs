@@ -274,7 +274,7 @@ pub fn read(ex: &Exchange) -> Read {
             out.notes.push(Note::NotAUuid { entity });
             continue;
         };
-        let (named, mut steps) = p.get(1).map(items).unwrap_or_default();
+        let (named, mut steps) = p.get(1).map_or_default(items);
         let mut on = Vec::with_capacity(named.len());
         for (step, item) in named {
             let Some(x) = ex.get(item) else {
@@ -407,7 +407,9 @@ fn items(p: &Param) -> (Vec<(usize, u64)>, Vec<usize>) {
     }
     let (mut all, mut steps) = (Vec::new(), Vec::with_capacity(list.len()));
     for (k, step) in list.iter().enumerate() {
-        let of = step.as_list().unwrap_or(core::slice::from_ref(step));
+        let of = step
+            .as_list()
+            .unwrap_or_else(|| core::slice::from_ref(step));
         let before = all.len();
         all.extend(of.iter().filter_map(Param::as_ref_id).map(|id| (k, id)));
         steps.push(all.len() - before);
