@@ -1,102 +1,62 @@
 // Written for solidcorex. Apache-2.0.
-//! Which records of a part's PMI write, decided for every record before the first is written:
-//! a record left out leaves no entity behind, and every one that does not write is named, not
-//! only the first.
-//!
-//! **What hangs on a record left out goes with it.** A tolerance to `A` without its datum `A` is
-//! a different requirement, and so is one to an `A` that rests on fewer datum targets than it
-//! was given (ISO 5459, ASME Y14.5: the targets are what establishes the datum). Neither is
-//! written; each is listed with the cause [`PmiCause::DatumLeftOut`] or
-//! [`PmiCause::DatumTargetLeftOut`]. Where letters are given twice, the datum a frame means is
-//! not known, so the frames that name them go too, though one of the two is written.
+//! Which of the records of a part's PMI that the file's edition holds ([`super::records`]) write,
+//! decided for every record before the first is written: a record left out leaves no entity
+//! behind, and every one that does not write is named, not only the first. What hangs on one left
+//! out goes with it, as it does there.
 
 use std::collections::BTreeSet;
 
 use super::super::error::PmiCause;
 use super::Anchors;
-use crate::pmi::counts::{self, Count};
+use super::records::{Check, Held, Lost, Records};
 use crate::pmi::{
-    Datum, Dimension, Item, Limits, Measured, On, Pmi, Qualifier, Record, Target, TargetKind,
+    Datum, Dimension, Item, Limits, Measured, On, Qualifier, Record, Target, TargetKind,
     TargetShape, Tolerance,
 };
 
-/// The records of a part's PMI: those that write, each with its index in its list, and those
-/// that do not, in the order the writer comes to them.
-#[derive(Default)]
-pub(super) struct Checked<'p> {
-    pub datums: Vec<(usize, &'p Datum<On>)>,
-    pub dimensions: Vec<(usize, &'p Dimension<On>)>,
-    pub targets: Vec<(usize, &'p Target<On>)>,
-    pub tolerances: Vec<(usize, &'p Tolerance<On>)>,
-    pub left: Vec<(Record, PmiCause)>,
-}
-
-impl Checked<'_> {
-    /// Whether no record writes.
-    pub fn is_empty(&self) -> bool {
-        self.datums.is_empty()
-            && self.dimensions.is_empty()
-            && self.targets.is_empty()
-            && self.tolerances.is_empty()
-    }
-
-    /// The counts of the records that write ([`Pmi::counts`]), read off them where they are: a
-    /// copy of a composite tolerance recurses into its frames.
-    pub fn counts(&self) -> [(Count, u64); 7] {
-        let dimensions: Vec<_> = self.dimensions.iter().map(|r| r.1).collect();
-        let tolerances: Vec<_> = self.tolerances.iter().map(|r| r.1).collect();
-        counts::of_records(
-            self.datums.len(),
-            &dimensions,
-            &tolerances,
-            self.targets.len(),
-        )
-    }
-}
-
-/// Checks every record of `pmi` for the part `at` names, in the order they are written: datums,
+/// Checks every one of `records` for the part `at` names, in the order they are written: datums,
 /// then dimensions (a size may establish a datum), targets and tolerances. With `figures` a
 /// target must have an area or length its validation property can state.
-pub(super) fn check<'p>(at: &Anchors<'_>, pmi: &'p Pmi<On>, figures: bool) -> Checked<'p> {
-    let mut out = Checked::default();
+pub(super) fn check<'p>(at: &Anchors<'_>, records: &Records<'p>, figures: bool) -> Held<'p> {
+    let mut out = Held::default();
+    out.records.standard = records.standard;
     let mut seen = Seen {
         at,
         figures,
         datums: BTreeSet::new(),
-        lost: BTreeSet::new(),
-        reduced: BTreeSet::new(),
+        lost: Lost::default(),
         targets: BTreeSet::new(),
     };
-    for (k, d) in pmi.datums.iter().enumerate() {
+    for &(k, d) in &records.datums {
         match seen.datum(d) {
-            Ok(()) => out.datums.push((k, d)),
+            Ok(()) => out.records.datums.push((k, d)),
             Err(cause) => {
-                seen.lost.insert(&d.letters);
+                seen.lost.datums.insert(&d.letters);
                 out.left.push((Record::Datum(k), cause));
             }
         }
     }
-    for (k, d) in pmi.dimensions.iter().enumerate() {
+    for &(k, d) in &records.dimensions {
         match seen.dimension(d) {
-            Ok(()) => out.dimensions.push((k, d)),
+            Ok(()) => out.records.dimensions.push((k, d)),
             Err(cause) => {
-                seen.lost.extend(d.datum.as_deref());
+                seen.lost.datums.extend(d.datum.as_deref());
                 out.left.push((Record::Dimension(k), cause));
             }
         }
     }
-    for (k, t) in pmi.targets.iter().enumerate() {
+    for &(k, t) in &records.targets {
         match seen.target(t) {
-            Ok(()) => out.targets.push((k, t)),
+            Ok(()) => out.records.targets.push((k, t)),
             Err(cause) => {
-                seen.reduced.insert(&t.datum);
+                seen.lost.reduced.insert(&t.datum);
                 out.left.push((Record::Target(k), cause));
             }
         }
     }
-    for (k, t) in pmi.tolerances.iter().enumerate() {
+    for &(k, t) in &records.tolerances {
         match seen.tolerance(t) {
-            Ok(()) => out.tolerances.push((k, t)),
+            Ok(()) => out.records.tolerances.push((k, t)),
             Err(cause) => out.left.push((Record::Tolerance(k), cause)),
         }
     }
@@ -110,15 +70,11 @@ struct Seen<'a, 'p> {
     figures: bool,
     /// The letters of the datums that write.
     datums: BTreeSet<&'p str>,
-    /// The letters a record left out was to establish.
-    lost: BTreeSet<&'p str>,
-    /// The letters of the datums a target of which is left out.
-    reduced: BTreeSet<&'p str>,
+    /// The datums the records left out here take with them.
+    lost: Lost<'p>,
     /// The (datum letters, number) of each datum target that writes.
     targets: BTreeSet<(&'p str, &'p str)>,
 }
-
-type Check = Result<(), PmiCause>;
 
 impl<'p> Seen<'_, 'p> {
     /// The items of a feature: at least one, each written.
@@ -156,14 +112,13 @@ impl<'p> Seen<'_, 'p> {
 
     /// Whether the datum `letters` is in the file for another record to name.
     fn written(&self, letters: &str) -> Check {
-        let letters = letters.to_owned();
-        if self.lost.contains(letters.as_str()) {
-            Err(PmiCause::DatumLeftOut { letters })
-        } else if self.datums.contains(letters.as_str()) {
-            Ok(())
-        } else {
-            Err(PmiCause::UnknownDatum { letters })
+        self.lost.datum(letters)?;
+        if !self.datums.contains(letters) {
+            return Err(PmiCause::UnknownDatum {
+                letters: letters.to_owned(),
+            });
         }
+        Ok(())
     }
 
     fn datum(&mut self, d: &'p Datum<On>) -> Check {
@@ -310,11 +265,7 @@ impl<'p> Seen<'_, 'p> {
         }
         for d in t.datums.iter().flat_map(|c| &c.0) {
             self.written(&d.letters)?;
-            if self.reduced.contains(d.letters.as_str()) {
-                return Err(PmiCause::DatumTargetLeftOut {
-                    letters: d.letters.clone(),
-                });
-            }
+            self.lost.whole(&d.letters)?;
         }
         Ok(())
     }

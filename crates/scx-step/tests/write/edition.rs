@@ -1,10 +1,17 @@
 // Written for solidcorex. Apache-2.0.
-//! The edition of AP242 a file states, and what of a file it changes: the identifier in
+//! The edition of AP242 a file is in, and what of a file it changes: the identifier in
 //! `FILE_SCHEMA` and the year of the `APPLICATION_PROTOCOL_DEFINITION`, nothing else.
 
 use super::*;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
-use scx_step::write::Material as Substance;
+use scx_step::write::{EditionChoice, Material as Substance};
+
+const EDITIONS: [Ap242Edition; 4] = [
+    Ap242Edition::First,
+    Ap242Edition::Second,
+    Ap242Edition::Third,
+    Ap242Edition::Fourth,
+];
 
 /// The plate every test here writes: 80 x 40 x 10 with a hole of diameter 12 through it at
 /// (40, 15), and PMI on it of every kind a designer gives such a part: datums on a face and on
@@ -171,14 +178,39 @@ fn assembly(opts: &WriteOptions) -> Written {
     run(|cx| write(&parts, 0, opts, cx)).unwrap()
 }
 
-/// With no edition asked for the file is, byte for byte, the one the writer wrote before it
-/// knew of editions: `plate_pmi.step`, written at 3e3dc89396.
+/// With no edition named the file is, byte for byte, the one the writer wrote before it knew of
+/// editions: `plate_pmi.step`, written at 3e3dc89396. Naming the first gives it too.
 #[test]
-fn a_file_asked_for_no_edition_is_the_one_written_before_there_were_editions() {
+fn a_file_with_no_edition_named_is_the_one_written_before_there_were_editions() {
     let before = include_str!("../data/plate_pmi.step");
-    assert_eq!(plate_text(WriteOptions::default()), before);
-    let first = WriteOptions::default().in_edition(Ap242Edition::First);
-    assert_eq!(first, WriteOptions::default());
+    let default = WriteOptions::default();
+    assert_eq!(default.edition, EditionChoice::LowestThatFits);
+    assert_eq!(plate_text(default.clone()), before);
+    let first = default.in_edition(Ap242Edition::First);
+    assert_eq!(first.edition, EditionChoice::Named(Ap242Edition::First));
+    assert_eq!(plate_text(first), before);
+}
+
+/// The lowest edition that holds a bare block, and an assembly with every record the writer has a
+/// form for, is the first: nothing in either asks for more. A higher one is taken where it is
+/// named, and leaves nothing out.
+#[test]
+fn the_first_edition_holds_whatever_the_writer_writes() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let bare = |opts: &WriteOptions| {
+        run(|cx| write_bodies("Block", &[Body::new("Block", &b)], opts, cx)).unwrap()
+    };
+    let writes: [&dyn Fn(&WriteOptions) -> Written; 2] = [&bare, &assembly];
+    for write in writes {
+        let w = write(&WriteOptions::default());
+        assert_eq!((w.edition, w.needing), (Ap242Edition::First, vec![]));
+        assert_eq!(w.omitted, []);
+        for edition in EDITIONS {
+            let w = write(&WriteOptions::default().in_edition(edition));
+            assert_eq!((w.edition, w.needing), (edition, vec![]));
+            assert_eq!(w.omitted, []);
+        }
+    }
 }
 
 /// In each edition the file is the first edition's but for two lines: the schema with the
@@ -204,12 +236,13 @@ fn the_editions_differ_in_the_schema_line_and_the_protocol_record_only() {
     for line in &was {
         assert_eq!(first.lines().filter(|l| l == line).count(), 1, "{line}");
     }
-    for (edition, id, year) in [
-        (Ap242Edition::First, "1 1 4", "2014"),
-        (Ap242Edition::Second, "3 1 4", "2020"),
-        (Ap242Edition::Third, "4 1 4", "2022"),
-        (Ap242Edition::Fourth, "7 1 4", "2025"),
-    ] {
+    let stated = [
+        ("1 1 4", "2014"),
+        ("3 1 4", "2020"),
+        ("4 1 4", "2022"),
+        ("7 1 4", "2025"),
+    ];
+    for (edition, (id, year)) in EDITIONS.into_iter().zip(stated) {
         let w = assembly(&WriteOptions::default().in_edition(edition));
         let file = w.into_parts().0;
         let expected = first

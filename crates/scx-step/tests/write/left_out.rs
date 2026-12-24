@@ -4,6 +4,7 @@
 
 use super::edition::{plate, plate_text};
 use super::*;
+use scx_p21::protocol::Ap242Edition;
 use scx_step::write::{Material as Substance, Omitted, OnUnwritable, plan};
 
 /// `bodies` as one part with `pmi`, written with the default options (so with validation
@@ -19,7 +20,9 @@ fn refused(bodies: &[Brep], pmi: &Pmi<On>) -> Result<Written, WriteError> {
 }
 
 fn planned(bodies: &[Brep], pmi: &Pmi<On>, opts: &WriteOptions) -> Vec<(usize, Omitted)> {
-    run(|cx| plan(&[one_part(bodies, pmi)], 0, opts, cx)).unwrap()
+    run(|cx| plan(&[one_part(bodies, pmi)], 0, opts, cx))
+        .unwrap()
+        .omitted
 }
 
 fn one_part<'a>(bodies: &'a [Brep], pmi: &Pmi<On>) -> Part<'a> {
@@ -367,19 +370,39 @@ fn the_entries_name_their_part_and_stand_beside_the_validation_properties() {
     };
     let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
     assert_eq!(w.omitted, [(2, entry.clone())]);
-    assert_eq!(run(|cx| plan(&parts, 0, &opts, cx)).unwrap(), w.omitted);
+    let planned = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(planned.omitted, w.omitted);
 
     // An accuracy the integrator's estimate of a curved face is not within.
     opts.validation = Some(RelAccuracy::new(1e-30).unwrap());
     let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
     assert!(w.omitted.contains(&(2, entry)));
-    assert_eq!(run(|cx| plan(&parts, 0, &opts, cx)).unwrap(), w.omitted);
+    let planned = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(planned.omitted, w.omitted);
 
     // A fault that is not a PMI record's refuses the file all the same.
     parts[0].children.push(bare(3));
     let error = WriteError::BadReference { part: 0 };
     assert_eq!(run(|cx| write(&parts, 0, &opts, cx)).unwrap_err(), error);
     assert_eq!(run(|cx| plan(&parts, 0, &opts, cx)).unwrap_err(), error);
+}
+
+/// The plan says which edition the file will be in, as the write does: the first where none is
+/// named, the one that is otherwise, whatever is left out.
+#[test]
+fn the_plan_says_the_edition() {
+    let (b, mut pmi) = plate();
+    pmi.dimensions[1].value = 0.0;
+    let parts = [one_part(&[b], &pmi)];
+    let leave = WriteOptions::default().leaving_out_unwritable();
+    let third = leave.clone().in_edition(Ap242Edition::Third);
+    for (opts, edition) in [(leave, Ap242Edition::First), (third, Ap242Edition::Third)] {
+        let planned = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
+        let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        assert_eq!((planned.edition, w.edition), (edition, edition));
+        assert_eq!((planned.needing, w.needing), (vec![], vec![]));
+        assert_eq!((planned.omitted.len(), w.omitted.len()), (1, 1));
+    }
 }
 
 /// A fault in a body is no PMI record's: it refuses the file and the plan with either setting.
@@ -460,7 +483,8 @@ fn a_deep_composite_tolerance_stays_when_another_record_is_left_out() {
     let w = run(|cx| write(&parts, 0, &leave, cx)).unwrap();
     assert_eq!(w.omitted, left);
     assert!(text(w) == text(whole));
-    assert_eq!(run(|cx| plan(&parts, 0, &leave, cx)).unwrap(), left);
+    let planned = run(|cx| plan(&parts, 0, &leave, cx)).unwrap();
+    assert_eq!(planned.omitted, left);
 
     // Taken apart frame by frame: dropping the nest whole recurses into it.
     let mut frames = core::mem::take(&mut parts[0].pmi.tolerances);
