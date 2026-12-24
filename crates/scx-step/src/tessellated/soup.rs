@@ -106,8 +106,8 @@ impl TessellatedMesh {
     }
 
     /// This mesh with [`TessellatedMesh::closed`] found.
-    pub(super) fn found_closed(mut self, doc: &Document) -> Self {
-        self.closed = self.weld(doc).and_then(|m| m.check_closed());
+    pub(super) fn found_closed(mut self, doc: Document) -> Self {
+        self.closed = self.weld(&doc).and_then(|m| m.check_closed());
         self
     }
 }

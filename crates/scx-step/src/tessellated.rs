@@ -268,7 +268,7 @@ pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tes
                     representation,
                     fault,
                 })
-                .and_then(|mm| welded(&mut reader, entity, mm, doc)),
+                .and_then(|mm| welded(&mut reader, entity, mm, *doc)),
         })
         .collect()
 }
@@ -280,7 +280,7 @@ pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tes
 ///
 /// [`TessellatedError`] as its variants say.
 pub fn mesh(ex: &Exchange, id: u64, len: f64, doc: &Document) -> Result<TriMesh, TessellatedError> {
-    welded(&mut facets::Reader::new(ex, BTreeMap::new()), id, len, doc)
+    welded(&mut facets::Reader::new(ex, BTreeMap::new()), id, len, *doc)
 }
 
 /// Item `id` as `reader` reads it, welded.
@@ -288,11 +288,11 @@ fn welded(
     reader: &mut facets::Reader<'_>,
     id: u64,
     mm: f64,
-    doc: &Document,
+    doc: Document,
 ) -> Result<TriMesh, TessellatedError> {
     reader
         .read(id, mm)?
-        .weld(doc)
+        .weld(&doc)
         .map_err(|cause| TessellatedError::Mesh { entity: id, cause })
 }
 

@@ -233,7 +233,7 @@ pub fn read(
                     fault,
                 })
                 .and_then(|mm| reader.read(m.entity, mm))
-                .map(|mesh| mesh.found_closed(doc))
+                .map(|mesh| mesh.found_closed(*doc))
             };
             ImportedMesh {
                 entity: m.entity,
