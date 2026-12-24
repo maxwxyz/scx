@@ -29,8 +29,8 @@ Part of #435 (second of two). Base: `claude/step-composite-plies`, which has to 
 
 Run at 8e38dc9f:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
-- `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 873 tests passed, 0 failed, 11 ignored. The crate has no doctests.
+- `cargo clippy --workspace --all-targets -- -D warnings`, as CI runs it: clean.
 - `cargo xtask lint-static` (format, layers, headers and the source lints): passed.
 - By hand, outside the tests: every record of four written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
 
