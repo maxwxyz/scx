@@ -9,18 +9,20 @@
 //!   `PROPERTY_DEFINITION` of the element it is on (section 5.1); a
 //!   `PROPERTY_DEFINITION_REPRESENTATION` gives the value;
 //! - a `PROPERTY_DEFINITION` alone, which older files use. Nothing marks it as an attribute, so
-//!   it is one only where it is named, on a part, and says one text.
+//!   it is one only where it is named, on a part, and says one text, and where its name is not one
+//!   that another reader looks for (a validation property's, a note's, a material's).
 //!
 //! The value is a text, an integer, a real, yes or no, or a measure with its unit ([`Value`]); a
 //! length and an angle are converted as the geometry is. Attributes come in groups by a
 //! `decomposition` between the definitions or between the properties (section 5.2).
 //!
-//! Nothing here fails, and nothing is dropped unsaid: each association is an [`Attribute`], or it
-//! is in [`Read::left_out`] with its [`Reason`]. Some of those are no user attributes, though
-//! written like them, and have a place of their own: a validation property
+//! Nothing here fails. Each `GENERAL_PROPERTY_ASSOCIATION` is an [`Attribute`], or it is in
+//! [`Read::left_out`] with its [`Reason`], and so is a property alone that is an attribute by the
+//! rule above. Any other property alone is not reported: most are no attributes (a shape's, a
+//! validation figure's), and nothing in the file tells which are. Some of what is listed is no user
+//! attribute, though written like one, and has a place of its own: a validation property
 //! ([`crate::validation`], [`crate::pmi`]), a material ([`crate::material`]), the text of a PMI
-//! note (section 6.4.1). [`Reason::is_loss`] tells them from an attribute the caller does not
-//! get.
+//! note (section 6.4.1). [`Reason::is_loss`] tells those from an attribute the caller does not get.
 //!
 //! A part gives at most [`Limits::attributes`], each of at most [`Limits::text_bytes`]; what is
 //! past them is listed too. Over the file, a value or an item that attributes share is read at
@@ -189,7 +191,8 @@ impl fmt::Display for Reason {
 pub struct Read {
     /// The attributes, in the order of their entities.
     pub attributes: Vec<Attribute>,
-    /// What is not among them, in the same order.
+    /// The associations, and the properties alone that are attributes, that are not or not wholly
+    /// among them, in the same order.
     pub left_out: Vec<LeftOut>,
 }
 
@@ -393,7 +396,8 @@ impl<'a> Reader<'a> {
     }
 
     /// The attribute property `#id` states alone, whose parameters are `p`: a named one on a
-    /// part with one text, that nothing else here reads.
+    /// part with one text, whose name no other reader looks for. What is not one is not listed:
+    /// nothing says that it was meant as an attribute.
     fn alone(&mut self, id: u64, p: &'a [Param]) {
         let name = text(p, 0);
         let found = Found {
