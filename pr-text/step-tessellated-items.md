@@ -68,10 +68,14 @@ At c3f68af4, each with a test that failed before its fix:
 
 At 499aa52d, each with a test that failed before its fix:
 
-- 5051846359 (an item beside a set that does not read is lost with it): fixed in 33c94d1a. A solid, shell, wire or set takes the place of the items listed beside it only where it reads: its items, lists, indices and coordinates are checked first, without reading a point. Where it does not, it says why and the items beside it are meshes of their own, in the product tree too. The next set that has them and reads still takes their place. Where a representation's length unit does not read, nothing in it does, so the set alone says so there. Two limits: all sets together are looked through for 2,000,000 items, and any after that is taken to read; and a set is checked against the limits of a whole read, so one that is refused only because the meshes before it used them up still takes its items with it. Tests: `an_item_beside_a_set_that_does_not_read_is_a_mesh_of_its_own`, `an_item_beside_a_set_in_units_that_do_not_read_is_a_mesh_where_they_do`, `a_face_beside_its_solid_is_placed_with_it_where_that_does_not_read`, and more in `a_short_file_cannot_ask_for_items_without_end`.
+- 5051846359 (an item beside a set that does not read is lost with it): fixed in 33c94d1a. A solid, shell, wire or set takes the place of the items listed beside it only where it reads: its items, lists, indices and coordinates are checked first, without reading a point. Where it does not, it says why and the items beside it are meshes of their own, in the product tree too. The next set that has them and reads still takes their place. Where a representation's length unit does not read, nothing in it does, so the set alone says so there. Its units are those of the representation it is read in (6dbb74ad, see below). Two limits: all sets together are looked through for 2,000,000 items, and any after that is taken to read; and a set is checked against the limits of a whole read, so one that is refused only because the meshes before it used them up still takes its items with it. Tests: `an_item_beside_a_set_that_does_not_read_is_a_mesh_of_its_own`, `an_item_beside_a_set_in_units_that_do_not_read_is_a_mesh_where_they_do`, `a_face_beside_its_solid_is_placed_with_it_where_that_does_not_read`, and more in `a_short_file_cannot_ask_for_items_without_end`.
 - 5051846364 (a list that reads is charged though a later one of the item is wrong): fixed in 87765f13. All lists of an item are checked before the first is read and charged. Test: `what_does_not_read_leaves_the_points_to_the_next`, with 999,997 points before a wrong list and 4 after it.
 
-Both faults are in the pull request below too, for solids and shells and their faces, and are fixed here only.
+At 33c94d1a:
+
+- 5052017718 (whether a set reads is asked in the first representation that lists it, not where it is read): fixed in 6dbb74ad. Beside another set that has it, a set is no mesh there and is read in a later representation. Where it reads only in the units of that one, the items beside it there were meshes too, so they came twice. The sets are gone through from the outside in now, as what an outer one does decides where the inner one is read. Test: `a_set_that_reads_only_where_it_is_a_mesh_has_the_items_beside_it`, where the first representation has no length unit, or one in which every coordinate is past the range. It failed before the fix.
+
+The faults 5051846359 and 5051846364 are in the pull request below too, for solids and shells and their faces, and are fixed here only.
 
 Found by reading the whole change again for the same kinds of fault, each with a test that failed before:
 
@@ -86,15 +90,18 @@ Further tests cover each item kind, nested placements in millimetres and inches,
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | 96101f8f | 911 passed, 7 ignored |
-| `cargo test -p scx-step --test coil_groove_tip_chamfer` | 96101f8f | 2 passed, 3 ignored |
-| `cargo test -p scx-step --test coil_groove_tip_feet` | 96101f8f | 2 passed, 1 ignored |
-| `cargo test -p scx-p21` | 96101f8f | 120 passed |
-| `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` (with the format check) | 96101f8f | passed |
-| `cargo clippy --workspace --all-targets -- -D warnings` | 96101f8f | passed |
+| `cargo test -p scx-step --lib --test tessellated --test products`, with the NIST files | 6dbb74ad | 154 + 92 + 19 passed |
+| `cargo xtask lint` (with the format check), `cargo clippy --workspace --all-targets -- -D warnings` | 6dbb74ad | passed |
+| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | 33c94d1a | 925 passed, 7 ignored |
+| `cargo test -p scx-p21` | 33c94d1a | 120 passed |
+| `cargo metadata --locked` (workspace and `crates/scx-lab`) | 33c94d1a | passed |
+| `cargo test -p scx-step --test coil_groove_tip_chamfer` | 1bddf8cf | 2 passed, 3 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_feet` | 1bddf8cf | 2 passed, 1 ignored |
+
+After 33c94d1a came 6dbb74ad alone, which changes which listed tessellated items are meshes of their own. The two `coil_groove_tip` tests take over 15 minutes each and ran before the last three commits, which change the reading of tessellated items only.
 
 This pull request ignores no test: every ignored one is ignored on `main` too.
 
 On `main` at f61b022f it has one conflict, in the imports of `crates/scx-step/src/read.rs`: the line has to name both `MissingUnits` and `UnitKind`, `use scx_p21::units::{MissingUnits, UnitKind, Units};`.
 
-Still running, not a result yet: lint, workspace Clippy, `scx-p21` and `scx-step` without the two `coil_groove_tip` tests at 33c94d1a, the head of the branch.
+final: 6dbb74ad
