@@ -43,9 +43,10 @@
 //! **Work.** Reading the chain once charges one unit a link and one for the measure, and the
 //! [`Stop`] is asked after each charge. The first reading, over the whole box, bounds both ends; a
 //! part then takes at most three. The searches for the lowest and the highest result divide a part
-//! each in turn, so neither starves the other. A budget that runs out is no error: the range proved by then is returned, and a verdict it leaves
-//! open is [`Verdict::Undecided`]. A set [`Stop`] ends the search with [`ChainError::Stopped`] and
-//! no range, as `scx_num::budget` asks of every routine.
+//! each in turn, so neither starves the other. A budget that runs out is no error: the range proved
+//! by then is returned, and a verdict it leaves open is [`Verdict::Undecided`]. A set [`Stop`] ends
+//! the search with [`ChainError::Stopped`] and no range, as `scx_num::budget` asks of every
+//! routine.
 
 use core::fmt;
 
