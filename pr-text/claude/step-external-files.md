@@ -58,7 +58,7 @@ At `77fdf1bf`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad`
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 - `external_files` (new): 27 passed.
-- The whole `scx-step` tests: **still running at this commit.**
+- The whole `scx-step` tests: all 43 test programs passed, 864 passed, 0 failed, 11 ignored. In the first run the machine's disk was full, which stopped 39 of the programs before they gave a result; those 39 were run again at the same commit.
 - The whole `scx-p21` tests: 120 passed, 0 failed, at `0e7102c8`; that crate has no change in this PR.
 
 Not run: `scx-difftest` tests, and the other crates' tests.
