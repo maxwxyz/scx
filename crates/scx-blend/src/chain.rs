@@ -114,7 +114,11 @@ const CORNER_REACH: f64 = 2.0;
 /// reaches it, and the other end's does not: just one of the two edges, measured along chords, is
 /// no longer than [`CORNER_REACH`] times `size` (mm). An edge both corners reach over is no case
 /// of a seam beside a corner, and is as it was.
-fn in_a_corners_reach(body: &Brep, edge: &LinkEdge<'_>, size: f64) -> Result<bool, TraceError> {
+pub(crate) fn in_a_corners_reach(
+    body: &Brep,
+    edge: &LinkEdge<'_>,
+    size: f64,
+) -> Result<bool, TraceError> {
     const CHORDS: u8 = 16;
     let mut within = 0;
     for e in edge.edges() {
