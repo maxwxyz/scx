@@ -466,7 +466,10 @@ and leaves out is named. The code is `pmi/losses.rs`.
   `Loss::More` stands for what is not listed. A count of entries is a count of the file's entities
   only where neither happens, as in the NIST files, whose zones have one tolerance each.
 - **More skips.** `Skip::Kind` names a dimension or tolerance the reader has no record for:
-  `ANGULAR_SIZE`, `DIMENSIONAL_SIZE_WITH_PATH`, `DIMENSIONAL_LOCATION_WITH_PATH`, a
+  `ANGULAR_SIZE`, `DIMENSIONAL_SIZE_WITH_PATH`, `DIMENSIONAL_LOCATION_WITH_PATH`, a simple
+  `DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT`, `DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE` or
+  `EXTERNALLY_DEFINED_DIMENSION_DEFINITION`, a
+  `GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE`, a
   `GEOMETRIC_TOLERANCE` of no kind (a frame below another too, `Broken` before).
   `Skip::Notes(n)` is the file's notes (RP 4.1 §7.4, a property named `semantic text`) and
   `Skip::Callouts(n)` its drawn callouts, one entry each with the first one's id.

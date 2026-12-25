@@ -576,7 +576,7 @@ ENDSEC;{end}"
         let found = counts::check(&ex, &got);
         assert!(!found.is_empty(), "{kind}");
         assert!(found.iter().all(counts::Mismatch::accounted), "{found:?}");
-        assert_eq!(found.iter().map(|m| m.skipped).sum::<usize>(), found.len());
+        assert!(found.iter().all(|m| m.skipped == 1), "{found:?}");
     }
     let value = "#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#52);";
     for (kind, complex) in [
