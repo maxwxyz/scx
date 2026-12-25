@@ -1032,7 +1032,7 @@ impl Walk<'_> {
             return;
         }
         if depth > MAX_ASSEMBLY_DEPTH {
-            reach.lacks = reach.lacks.or(via.last().copied());
+            reach.lacks = reach.lacks.or_else(|| via.last().copied());
             reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
                 Limit::TooDeep {
                     id: r.entity,
