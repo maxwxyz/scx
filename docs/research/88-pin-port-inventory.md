@@ -163610,6 +163610,9 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **A corner stays.** A face that moves onto the net by more than the records' rounding is asked at each edge with a face outside the group: its move over the sine of the angle between the two
   is within the zone, as PF7886 holds two planes. A wedge 3.5e-6 beside a plate's wall whose next side leaves it at 9 degrees stays on its own net (2.2e-5 at the corner).
 - **Asked last**, once every other pair is joined, so that a group of three or more is held to one surface and no move adds to another.
+- **Open: a face with a circle in its loops.** `pt-1c163c6a4a8a2e36`, a cylinder of radius 27.5 joined to a block with both floors on one plane, still has 8 faces for 7 as NURBS. The floors are found and
+  proved, and the disc's arc has no exact pcurve on the grown net (`takes_boundary` says no), so they stay two. The survivor's own pcurves stand on the net run on, and the other face's can be fitted
+  as `analytics::add` fits them; the splice would then have to keep records of faces of two operands on one net.
 - **Not taken.** Curved nets that run on in each other stay apart, as in the pin. A net with a side that is a point stays apart from another net.
 - Points: nine of `spline_plate`'s twins, seven now a match and the two on the curvature round ahead of the pin, which refuses them.
   Eleven more twins now have the plain body's faces and lose their `twin scx` line: nine of `two_ovals` (PF4787), `sphere_box` `seam_in_turn_round_nurbs` and `six_edge_vertex` `unblended_nurbs` (PF6548).
