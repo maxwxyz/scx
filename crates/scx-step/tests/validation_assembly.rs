@@ -789,12 +789,12 @@ fn a_face_written_twice_counts_twice() {
             .unwrap()
             .body,
     );
-    let cases: [([bool; 2], Option<f64>, Option<f64>, f64); 3] = [
-        ([true, true], Some(16.0), None, 0.0),
-        ([false, false], None, Some(16.0), 23.0 / 16.0),
-        ([true, false], Some(6.0), Some(9.0), 19.0 / 9.0),
+    let cases = [
+        ([true, true], [Some(16.0), None], 0.0),
+        ([false, false], [None, Some(16.0)], 23.0 / 16.0),
+        ([true, false], [Some(6.0), Some(9.0)], 19.0 / 9.0),
     ];
-    for (solid, solids, sheets, x) in cases {
+    for (solid, [solids, sheets], x) in cases {
         let body = run(|cx| {
             let every = |_: Membership, _: Membership| true;
             let rule = Rule {
@@ -948,7 +948,8 @@ fn a_complex_items_number_of_children_is_read() {
 }
 
 /// The shape a value is of may be a complex instance, with what it is the shape of in its
-/// `PROPERTY_DEFINITION`, and the context of its units may be nothing but that.
+/// `PROPERTY_DEFINITION`, and the context of its units may be nothing but that, with its identifier
+/// and type first.
 #[test]
 fn a_complex_shape_and_a_plain_context_are_read() {
     let point = "CARTESIAN_POINT('centre point',(30.,10.,10.))";
@@ -964,4 +965,9 @@ fn a_complex_shape_and_a_plain_context_are_read() {
     let stating = replaced(&stating(ASSEMBLY, 13, point), "(#102),#5", "(#102),#61");
     let text = pair(MM, "40.", &format!("{context}{stating}"));
     assert_eq!(stated(&text), matches);
+    // So may a unit, which has its dimensions before its name.
+    let unit = "#62=CONTEXT_DEPENDENT_UNIT(#63,'SPAN');\n\
+                #63=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
+    let ex = scx_p21::parse(&pair(MM, "40.", unit)).unwrap().exchange;
+    assert_eq!(scx_step::validation::unit_name(&ex, 62), Some("SPAN"));
 }
