@@ -2,6 +2,7 @@
 //! The read: units, uncertainty and the entity plan of every body, with no geometry yet.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_p21::error::EntityCause;
 use scx_p21::product::{self, BodyKind, ItemKind};
@@ -521,9 +522,14 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     for b in bodies.iter().chain(&construction) {
         numbers.entry(b.entity).or_default().push(b.number);
     }
+    // One list for every use of an entity: a file may use one of many shells in many parts.
+    let numbers: BTreeMap<u64, Arc<[usize]>> = numbers
+        .into_iter()
+        .map(|(entity, numbers)| (entity, numbers.into()))
+        .collect();
     for item in &mut products.construction {
         if let Some(numbers) = numbers.get(&item.entity) {
-            item.numbers.clone_from(numbers);
+            item.numbers = Arc::clone(numbers);
         }
     }
     if bodies.is_empty() && !skips_a_part {

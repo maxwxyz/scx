@@ -344,6 +344,8 @@ pub(crate) fn tree(
         plain,
         lengths,
         read_in,
+        #[cfg(test)]
+        steps: core::sync::atomic::AtomicUsize::default(),
     };
     // A template product is the shape the others' mapped items copy, not a part of its own.
     // perf: a file of two or more roots and no assembly usage pays a walk of each root's
@@ -665,9 +667,19 @@ pub(crate) struct Walk<'a> {
     /// The representation each body, and each item of construction geometry, is read in: the
     /// first, in id order, that lists it, of the products' own before the others.
     read_in: BTreeMap<u64, u64>,
+    /// The representations looked at so far, for the tests that bound them.
+    #[cfg(test)]
+    steps: core::sync::atomic::AtomicUsize,
 }
 
 impl Walk<'_> {
+    /// Counts a representation looked at.
+    #[cfg(test)]
+    pub fn step(&self) {
+        self.steps
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The root definitions that are mapped templates (row PF3209, the pin's
     /// `mapped_template_products`, kernel `step_in/mod.rs`): a flat file (two roots or more and no
     /// assembly occurrence) can define a part's shape once and copy it with `MAPPED_ITEM`s, and
@@ -835,6 +847,14 @@ impl Walk<'_> {
         all.into_iter().map(|r| (r, !shape.contains(&r))).collect()
     }
 
+    /// What plain relationships join to `rep` directly, as [`Self::shape_of`] goes on from it.
+    pub fn joined(&self, rep: usize) -> &[usize] {
+        if self.constructs(rep) {
+            return &[];
+        }
+        self.plain.get(rep).map_or(&[][..], Vec::as_slice)
+    }
+
     /// `rep` and what plain relationships join to it, through construction geometry where
     /// `sketches` says so.
     fn reached(&self, rep: usize, sketches: bool) -> Vec<usize> {
@@ -846,6 +866,8 @@ impl Walk<'_> {
         let mut at = 0;
         while let Some(&r) = seen.get(at) {
             at += 1;
+            #[cfg(test)]
+            self.step();
             if !sketches && self.constructs(r) {
                 continue;
             }
@@ -1137,4 +1159,78 @@ pub(crate) fn operator(o: &Operator) -> Option<Affine> {
     }
     let origin = Point3::new(o.origin[0], o.origin[1], o.origin[2]);
     Some(Affine::from_axes(x * sx, y * sy, z * sz, origin))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write;
+
+    use super::*;
+
+    /// What stands past the depth is marked in one go: a part's shape maps through 33
+    /// representations to one that many others are the same as, and each of these is looked at
+    /// a few times, not once for each of the others.
+    #[test]
+    fn what_is_cut_is_marked_once() {
+        const DEEP: usize = 33;
+        const MANY: usize = 1_000;
+        let mut text = String::from(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;
+#1=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#2))\
+REPRESENTATION_CONTEXT('',''));
+#2=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#4=CARTESIAN_POINT('',(0.,0.,0.));
+#5=AXIS2_PLACEMENT_3D('',#4,$,$);
+#6=PRODUCT_DEFINITION('','',$,$);
+#7=PRODUCT_DEFINITION_SHAPE('','',#6);
+#8=SHAPE_DEFINITION_REPRESENTATION(#7,#1000);
+#9=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#4),#1);
+",
+        );
+        for k in 0..DEEP {
+            let (rep, item, map) = (1000 + k, 3000 + k, 4000 + k);
+            write!(
+                text,
+                "#{rep}=SHAPE_REPRESENTATION('',(#{item}),#1);\n#{item}=MAPPED_ITEM('',#{map},#5);
+#{map}=REPRESENTATION_MAP(#5,#{});\n",
+                rep + 1
+            )
+            .unwrap();
+        }
+        for rep in 1000 + DEEP..1000 + DEEP + MANY {
+            writeln!(text, "#{rep}=SHAPE_REPRESENTATION('',(#4),#1);").unwrap();
+            if rep > 1000 + DEEP {
+                writeln!(
+                    text,
+                    "#{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{},#{rep});",
+                    rep + 9000,
+                    rep - 1
+                )
+                .unwrap();
+            }
+        }
+        text += "ENDSEC;\nEND-ISO-10303-21;\n";
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let ps = scx_p21::product::read(&ex).unwrap();
+        assert_eq!((ps.links.len(), ps.construction.len()), (MANY - 1, 1));
+        let mut plain = vec![Vec::new(); ps.representations.len()];
+        for l in &ps.links {
+            plain[l.rep_1].push(l.rep_2);
+            plain[l.rep_2].push(l.rep_1);
+        }
+        let walk = Walk {
+            ps: &ps,
+            plain,
+            lengths: &Lengths::new(),
+            read_in: BTreeMap::new(),
+            steps: core::sync::atomic::AtomicUsize::default(),
+        };
+        let (items, warnings) = construction::items(&walk, &ex);
+        assert_eq!(items.len(), 1);
+        // The representations past the depth, each said once.
+        assert_eq!(warnings.len(), MANY);
+        let steps = walk.steps.into_inner();
+        assert!((MANY..10 * MANY).contains(&steps), "{steps} steps");
+    }
 }
