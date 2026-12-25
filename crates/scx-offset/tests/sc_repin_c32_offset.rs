@@ -1294,6 +1294,45 @@ fn stored_from_below(b: &Brep, piece: FaceId, c: [f64; 2], r: f64) -> Brep {
     draft.finish(&Document::default()).unwrap().0
 }
 
+/// A hole of radius 1 on the rim of a bore through a plate 0.002 thick, its wall stored on a
+/// cylinder that leans by 5e-6: over the plate it is the upright hole. Where the bore's radius is
+/// 1600, its axis falls on the leaning one 0.008 from the plate, further than the plate is thick: a
+/// drill placed there misses it, above or below, and leaves half the hole filled.
+#[test]
+fn a_leaning_hole_through_a_thin_plate_is_drilled_all_the_way() {
+    let thick = 0.002;
+    let mut table = Table::default();
+    let lean = 5e-6;
+    for r in [1600.0, 160.0, 16.0] {
+        let half = r + 10.0;
+        let plate = cut(
+            &block([-half, -half, 0.0], [2.0 * half, 2.0 * half, thick]),
+            &cylinder([0.0, 0.0, -0.01], r, 0.022),
+        );
+        // its seam in the bore
+        let on = frame([r, 0.0, -0.01], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]);
+        let drill = with_cx(|cx| scx_make::cylinder(&on, mm(1.0), mm(0.022), cx));
+        let part = cut(&plate, &drill.unwrap().body);
+        let small = arcs_at(&part, r, 1.0);
+        for m in [0.0, lean, -lean] {
+            // through the hole's middle at the plate's
+            let on = frame([r - 0.011 * m, 0.0, -0.01], [m, 0.0, 1.0], [-1.0, 0.0, 0.0]);
+            let wall = scx_surface::Cylinder::new(on, mm(1.0), Sense::Forward).unwrap();
+            let mut draft = part.edit();
+            for &f in &small {
+                draft.face_mut(f).unwrap().surface = Surface::Cylinder(wall);
+            }
+            let b = draft.finish(&Document::default()).unwrap().0;
+            let bore = arcs_of(&b, r);
+            let made = moved(&b, &bore, 2.5);
+            let new = r - 2.5;
+            let want = thick * (4.0 * half * half - PI * new * new - PI);
+            table.case(&format!("bore {r}, lean {m}"), &made, want, None);
+        }
+    }
+    table.done();
+}
+
 /// A hole on the rim whose wall is two faces, one of them stored about an origin 1000 below the
 /// plate, is still one hole: alone, where each piece meets the bore, and beside a hole that overlaps
 /// it, where one piece does not.

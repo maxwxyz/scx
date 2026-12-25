@@ -579,9 +579,36 @@ impl Slab {
         pairs(v, z, |p, q| p - q * up)
     }
 
-    /// Whether `c` runs along the wall's axis, its lean over the slab surely within `tol`.
+    /// The slope of the axis of `c` against the wall's: sideways per height.
+    fn slope(&self, c: &Cylinder) -> Ivl {
+        let [lo, hi] = self.ends.map(Ivl::from);
+        self.lean(c) / (hi - lo)
+    }
+
+    /// At most how much longer than round a section of `c` square to the wall's axis is:
+    /// `r (1 / cos - 1)`, no more than `r tan^2 / 2`.
+    fn longer(&self, c: &Cylinder) -> Ivl {
+        Ivl::from(0.5) * Ivl::from(c.radius().mm()) * self.slope(c).square()
+    }
+
+    /// Whether `c` runs along the wall's axis: over the slab its lean and what its section is
+    /// longer than round are together surely within `tol`, so one circle stands for it there.
     fn upright(&self, c: &Cylinder, tol: f64) -> bool {
-        self.lean(c).hi <= tol
+        (self.lean(c) + self.longer(c)).hi <= tol
+    }
+
+    /// The stretch of the axis of `c`, from its origin, square to which every point of `c` in the
+    /// slab lies: a point of its section at a height is at most `r / cos` from the axis there, so
+    /// at most `r tan` along it.
+    fn stretch(&self, c: &Cylinder) -> [f64; 2] {
+        let f = c.frame();
+        let (z, from) = (f.z().as_vec(), self.axis.o - f.origin());
+        let [a, b] = self.meets(c).map(|p| {
+            let [x, y, w] = p.map(Ivl::mid);
+            (Vec3::new(x, y, w) + from).dot(z)
+        });
+        let past = (Ivl::from(c.radius().mm()) * self.slope(c)).hi;
+        [a.min(b) - past, a.max(b) + past]
     }
 
     /// Whether `a` and `b` are one cylinder within `tol` over the slab: the difference of their radii,
@@ -595,13 +622,7 @@ impl Slab {
         let [low, high] =
             [(a0, b0), (a1, b1)].map(|(p, q)| length(self.flat(pairs(p, q, |p, q| p - q))));
         let axes = Ivl::new(low.lo.max(high.lo), low.hi.max(high.hi));
-        // a section is longer than round by r (1 / cos - 1), at most r tan^2 / 2
-        let [lo, hi] = self.ends.map(Ivl::from);
-        let longer = |c: &Cylinder, r: Ivl| {
-            let tan = self.lean(c) / (hi - lo);
-            Ivl::from(0.5) * r * tan.square()
-        };
-        let most = radii + axes + longer(a, r) + longer(b, q);
+        let most = radii + axes + self.longer(a) + self.longer(b);
         if most.hi <= tol {
             Some(true)
         } else if radii.lo > tol || axes.lo > tol {
@@ -674,18 +695,23 @@ pub fn build(body: &Brep, ring: &Ring, cx: &mut Cx<'_>) -> Result<Done<NoItems>,
         Err(BooleanError::Cancelled) => Err(LocalError::Stopped),
         done => done.map_err(LocalError::Boolean),
     };
-    // The holes go on through what is added: each on the hole's own axis and past both ends.
+    // The holes go on through what is added: each on the hole's own axis and past both ends of all
+    // it takes of the ring, by the ring's height.
     let mut walls: Vec<FaceId> = wall.into_iter().collect();
     let mut work = 0;
     let [lo, hi] = ring.heights;
+    let slab = Slab {
+        axis: ring.axis,
+        ends: ring.heights,
+    };
     for hole in &ring.holes {
         let f = hole.frame();
         let z = f.z().as_vec();
-        let span = [lo, hi].map(|h| (ring.axis.o + ring.axis.z * h - f.origin()).dot(z));
-        let low = span[0].min(span[1]) - (hi - lo);
+        let [low, high] = slab.stretch(hole);
+        let low = low - (hi - lo);
         let on = Frame::new(f.origin() + z * low, z, f.x().as_vec())
             .ok_or(LocalRefusal::NoFace(first))?;
-        let long = Length::from_mm(3.0 * (hi - lo));
+        let long = Length::from_mm(high + (hi - lo) - low);
         let drill = scx_make::cylinder(&on, hole.radius(), long, cx).map_err(LocalDefect::Make)?;
         let less = joined(&tool, &drill.body, BooleanOp::Subtract, cx)?;
         walls = walls
