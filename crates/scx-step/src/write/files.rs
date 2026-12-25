@@ -25,6 +25,10 @@ pub(super) const PRACTICE: &str =
 /// file is in, as the structure file states it, its steps separated by `/`. No two may be one
 /// file, nor one the folder of another, on a system that takes upper and lower case alike and
 /// drops the dots and spaces a name ends with.
+///
+/// Two spellings of one accented letter (`é` as one character, or as `e` and an accent) are two
+/// names here, though some macOS file systems take them for one: a caller that writes to such a
+/// system brings the names it gives into one spelling first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileNames {
     /// The structure file's, with a folder if it is to have one.
