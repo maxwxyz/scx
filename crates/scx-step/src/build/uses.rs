@@ -30,8 +30,10 @@ const ANY_BODY: usize = MAX_BOUNDS;
 /// Whether `faces`, those of the body `body` in the order it lists them, have few enough uses to
 /// be built.
 ///
-/// Every face and every loop is read once, however often it is listed. A bound or a loop the walk
-/// cannot follow counts nothing: the build reads it and refuses it.
+/// Every face and every loop is read once, however often it is listed. A loop of no use, or a
+/// bound the walk cannot follow, counts as one: the build refuses it, but only after its searches
+/// have passed it once for each time it is listed. It is also one the file lists, so a body whose
+/// every bound is such a one is refused by the first of them, as any other.
 ///
 /// # Errors
 ///
@@ -55,9 +57,12 @@ pub(super) fn bounded<'a>(
                     crowded.get_or_insert((plan.entity, bounds.len()));
                 }
                 let mut uses = 0_usize;
-                for l in bounds.iter().filter_map(|b| loop_of(ex, b.as_ref_id()?)) {
+                for bound in bounds {
+                    // A bound with no loop to read is one by its own id, or its face's.
+                    let bound = bound.as_ref_id().unwrap_or(plan.entity);
+                    let l = loop_of(ex, bound).unwrap_or(bound);
                     uses = uses.saturating_add(*loops.entry(l).or_insert_with(|| {
-                        let own = uses_of(ex, l);
+                        let own = uses_of(ex, l).max(1);
                         listed = listed.saturating_add(own);
                         own
                     }));

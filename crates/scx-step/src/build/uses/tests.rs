@@ -274,6 +274,51 @@ fn a_face_of_too_many_bounds_does_not_count_for_the_others() {
     assert_eq!((left_out[0].entity, &left_out[0].why), (bad, &why));
 }
 
+/// A bound that gives its face no use, an empty loop or none at all, counts as one for each time
+/// it is listed; a body of any number of its own is within the limit, so its first is named.
+#[test]
+fn a_bound_of_no_use_counts_as_one() {
+    const BOUNDS: usize = 100;
+    let limit = TIMES_LISTED + ANY_BODY;
+    for entity in ["EDGE_LOOP('',())", "DIRECTION('',(0.,0.,1.))"] {
+        let file = |times: usize| {
+            let mut text = Text::default();
+            let (plane, _) = text.disc(3);
+            let l = text.add(entity);
+            let bound = text.add(&format!("FACE_BOUND('',#{l},.T.)"));
+            let face = text.add(&format!(
+                "ADVANCED_FACE('',({}),#{plane},.T.)",
+                ids(&[bound; BOUNDS])
+            ));
+            text.sheet(&vec![face; times])
+        };
+        let refused = |times: usize| {
+            let ex = file(times);
+            let body = body_of(&ex);
+            let (made, work) = charged(|cx| build(&ex, &body, cx));
+            assert_eq!(work, 0, "{entity}");
+            (made.unwrap_err(), body.entity)
+        };
+        let count = |why: &BuildError| why.to_string().contains("edge uses");
+        assert!(!count(&refused(limit / BOUNDS).0), "{entity}");
+        let (why, body) = refused(limit / BOUNDS + 1);
+        let used = (limit / BOUNDS + 1) * BOUNDS;
+        assert_eq!(why, too_many(body, Counted::Uses, used, limit), "{entity}");
+
+        let mut text = Text::default();
+        let (plane, _) = text.disc(3);
+        let faces: Vec<u64> = (0..=ANY_BODY)
+            .map(|_| {
+                let l = text.add(entity);
+                let bound = text.add(&format!("FACE_BOUND('',#{l},.T.)"));
+                text.add(&format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)"))
+            })
+            .collect();
+        let ex = text.sheet(&faces);
+        assert!(bounded(&ex, body, faces_of(&body_of(&ex))).is_ok());
+    }
+}
+
 /// Of a body with a face of too many bounds that face is named, as where its uses are few; read
 /// as surfaces, it is left out and the face beside it comes in.
 #[test]
