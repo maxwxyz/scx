@@ -798,10 +798,9 @@ fn judged(quantity: Quantity, sum: &Totals) -> Judged {
             Quantity::WettedArea(a) if single_shells => scalar(a, area),
             Quantity::WettedArea(_) => Judged::Skipped(Why::InnerShells),
             Quantity::Centre(c) => centre(c, by_volume, volume, cbrt(volume)),
-            Quantity::SheetCentre(c) => match centre(c, by_area, area, area.sqrt()) {
-                Judged::Off { .. } if closed => Judged::Skipped(Why::CentreOfVolume),
-                judged => judged,
-            },
+            // Not even where the two agree: the file may state the wrong one of them.
+            Quantity::SheetCentre(_) if closed => Judged::Skipped(Why::CentreOfVolume),
+            Quantity::SheetCentre(c) => centre(c, by_area, area, area.sqrt()),
         },
     }
 }

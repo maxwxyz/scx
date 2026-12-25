@@ -842,12 +842,22 @@ fn a_face_written_twice_counts_twice() {
             "{solid:?}: {report:#?}"
         );
         // Read as the solids they enclose, the closed ones have the centre of their volume, at
-        // x = (0.5 + 2 * 2) / 3 = 1.5: nothing to hold against the file's.
+        // x = (0.5 + 2 * 2) / 3 = 1.5: nothing to hold against the file's, nor for a file that
+        // states that one as the area's.
         if solid == [false, false] {
-            let why = Why::CentreOfVolume;
-            let outcomes: Vec<Outcome> =
-                opened.compare().answers.iter().map(|a| a.outcome).collect();
-            assert_eq!(outcomes, [Outcome::Matches, Outcome::NotChecked { why }]);
+            let point = "CARTESIAN_POINT('surface centre point',(";
+            let wrong = text.replacen(&format!("{point}1.4375,"), &format!("{point}1.5,"), 1);
+            assert_ne!(wrong, text);
+            for text in [&text, &wrong] {
+                let report = open(text).compare();
+                assert_eq!(of_kind(&report, Kind::SheetArea)[0].1, Outcome::Matches);
+                let why = Why::CentreOfVolume;
+                let centre = of_kind(&report, Kind::SheetCentre)[0].1;
+                assert_eq!(centre, Outcome::NotChecked { why });
+            }
+            let report = open_as(&wrong, ClosedModels::Surfaces).compare();
+            let centre = of_kind(&report, Kind::SheetCentre)[0].1;
+            assert!(matches!(centre, Outcome::Differs { .. }), "{centre:?}");
         }
     }
 }
@@ -871,7 +881,7 @@ fn a_sheet_inside_a_solid_is_no_face_of_the_solid() {
     let centre = points(&opened.ex, "independent surface centroid");
     assert!(near(centre[0], [2.0, 5.0, 5.0], 1e-9), "{centre:?}");
     let report = opened.compare();
-    assert_eq!(report.answers.len(), 5);
+    assert_eq!(of_kind(&report, Kind::SheetCentre).len(), 1);
     assert!(
         report.answers.iter().all(|a| a.outcome == Outcome::Matches),
         "{report:#?}"
