@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The edition a file is taken in, and what goes with a record it does not hold. Edition 1 holds
-//! every PMI record there is, so the tests say themselves which edition a record needs, and run
+//! every PMI record these tests have, so they say themselves which edition a record needs, and run
 //! the whole write with that ([`write_with`]).
 
 use std::collections::BTreeMap;

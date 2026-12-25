@@ -827,11 +827,11 @@ fn what_a_dimension_says_past_its_fields_is_an_entry() {
                  PLANE_ANGLE_MEASURE_WITH_UNIT()REPRESENTATION_ITEM('upper limit'));";
     let (d, lost) = said("('',(#51),$)", "('',(#51,#61),$)", angle);
     assert_eq!(d.range, None);
-    let none = Loss::ValueRange {
+    let angle = Loss::ValueRange {
         lower: None,
-        upper: None,
+        upper: Some(1.0),
     };
-    assert_eq!(lost, [none]);
+    assert_eq!(lost, [angle]);
 
     let ids: Vec<String> = (100..400).map(|k| format!("#{k}")).collect();
     let notes: String = (100..400)

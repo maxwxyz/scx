@@ -829,10 +829,11 @@ impl Reader<'_> {
             })
         };
         let finite = |v: &(f64, bool)| Some(v.0).filter(|v| v.is_finite());
+        let one_each = lower.len() <= 1 && upper.len() <= 1;
         let [held_low, held_high] = held;
         let lower: Vec<_> = lower.iter().filter(|&&v| Some(v) != held_low).collect();
         let upper: Vec<_> = upper.iter().filter(|&&v| Some(v) != held_high).collect();
-        if lower.len() <= 1 && upper.len() <= 1 {
+        if one_each {
             if !lower.iter().all(|&&v| given(v, low)) || !upper.iter().all(|&&v| given(v, high)) {
                 lost.push(Loss::ValueRange {
                     lower: lower.first().and_then(|v| finite(v)),

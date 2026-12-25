@@ -271,6 +271,11 @@ impl<'a> Reader<'a> {
     /// What qualifies the measure `id` (RP 4.1 §5.2.2, §5.4): the qualifiers of its own record,
     /// or those a `MEASURE_QUALIFICATION` gives a measure that is no representation item.
     pub(super) fn qualifiers(&self, id: u64) -> impl Iterator<Item = &Instance> {
+        self.qualifier_ids(id).filter_map(|q| self.find(q))
+    }
+
+    /// The entities of [`Reader::qualifiers`].
+    pub(super) fn qualifier_ids(&self, id: u64) -> impl Iterator<Item = u64> {
         let own = self
             .find(id)
             .and_then(|e| e.record("QUALIFIED_REPRESENTATION_ITEM"))
@@ -280,7 +285,6 @@ impl<'a> Reader<'a> {
             .iter()
             .filter_map(Param::as_ref_id)
             .chain(given.copied())
-            .filter_map(|q| self.find(q))
     }
 
     /// The first bound among the qualifiers of the nominal value `id`.

@@ -124,7 +124,7 @@ pub(super) fn of(brep: Option<&Brep>, on: &On) -> Result<Centre, PmiCause> {
 
 impl Out<'_, '_, '_> {
     /// The centre of symmetry of `faces` together: derived from a shape aspect of them, and
-    /// identified with its geometry, an `AXIS1_PLACEMENT` or a middle `PLANE` in a
+    /// identified with its geometry in a
     /// `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` related to the faces' representation (RP 4.1
     /// §5.1.4; the pin's `write_pmi`).
     pub(super) fn centre(&mut self, rec: Record, on: &On) -> R<u64> {
@@ -153,10 +153,7 @@ impl Out<'_, '_, '_> {
         )?;
         let geometry = match centre {
             Centre::Axis(axis) => self.axis(&axis)?,
-            Centre::MiddlePlane(frame) => {
-                let at = axis_item(self.w, "", &frame)?;
-                self.add("PLANE", vec![s("middle plane"), r(at)])?
-            }
+            Centre::MiddlePlane(frame) => axis_item(self.w, "middle plane", &frame)?,
         };
         self.supplemental(shape, aspect, geometry)?;
         Ok(aspect)
