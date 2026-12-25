@@ -1,16 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! The rate of a gap under a small motion of the second body.
 //!
-//! For one nearest pair with the unit direction `n` from the first body's point to the second's point
-//! `b`, moving the second body by a shift `t` and a small turn `w` about `o` changes the distance at
-//! the rate `n . (t + w x (b - o))`. As `n . (w x n) = 0`, `b` may be any point of the line through
-//! the pair, so the first body's point serves as well.
+//! For one nearest pair with the unit direction `n` from the first body's point to the second's
+//! point `b`, moving the second body by a shift `t` and a small turn `w` about `o` changes the
+//! distance at the rate `n . (t + w x (b - o))`. As `n . (w x n) = 0`, `b` may be any point of the
+//! line through the pair, so the first body's point serves as well.
 //!
-//! A run and an area hold many pairs, and the rate is the least over them. Along a curve it is the least of
-//! a function of one parameter, found by halving ([`least_over`]). Over an area it is on the area's
-//! boundary: `n` is constant on a plane, and along a ruling of a cylinder or a cone, where the function is
-//! linear, so it has no least value inside. On a sphere it may be inside, at the one point the closed form gives
-//! ([`Way::Ball`]), and on a torus anywhere, so there the bracket may stay open ([`Way::Tube`]).
+//! A run and an area hold many pairs, and the rate is the least over them. Along a curve it is the
+//! least of a function of one parameter, found by halving ([`least_over`]). Over an area it is on
+//! the area's boundary: `n` is constant on a plane, and along a ruling of a cylinder or a cone,
+//! where the function is linear, so it has no least value inside. On a sphere it may be inside, at
+//! the one point the closed form gives ([`Way::Ball`]), and on a torus anywhere, so there the
+//! bracket may stay open ([`Way::Tube`]).
 
 use core::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -36,11 +37,11 @@ const CUTS: usize = 4096;
 /// The width a least value is found to, as a share of the numbers it is made of.
 const FINE: f64 = 64.0 * f64::EPSILON;
 
-/// A small motion of the second body: the shift `t` and then the turn `w` about a point, both per unit of
-/// the motion.
+/// A small motion of the second body: the shift `t` and then the turn `w` about a point, both per
+/// unit of the motion.
 ///
-/// The rate of a gap is per unit of the motion as it is given: per millimetre for a shift along a unit vector, per
-/// radian for a turn along a unit vector.
+/// The rate of a gap is per unit of the motion as it is given: per millimetre for a shift along a
+/// unit vector, per radian for a turn along a unit vector.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SmallMotion {
     /// The shift.
@@ -188,8 +189,8 @@ pub(super) enum Way {
         sign: f64,
         covers: Vec<Cover>,
     },
-    /// The inside of an area of two tori about one circle, the normal `sign` times the direction from
-    /// the circle.
+    /// The inside of an area of two tori about one circle, the normal `sign` times the direction
+    /// from the circle.
     Tube {
         centre: Point3,
         axes: [Vec3; 3],
@@ -378,8 +379,8 @@ impl Track {
         x + Ivl::new(-by, by)
     }
 
-    /// [`Self::least`] of a [`Way::Tube`]: a lower bound over the whole torus, reached where the two faces
-    /// hold the point it is at.
+    /// [`Self::least`] of a [`Way::Tube`]: a lower bound over the whole torus, reached where the
+    /// two faces hold the point it is at.
     fn tube(&self, m: &SmallMotion) -> Ivl {
         let Way::Tube {
             centre,
@@ -464,8 +465,8 @@ impl Ord for Stretch {
 }
 
 /// An enclosure of the least value over `from..to` of the function whose values and slopes `f`
-/// encloses, found by halving to a width of [`FINE`] times `size`, or as near as [`CUTS`] cuts come. The
-/// lower end is minus infinity where `f` encloses nothing.
+/// encloses, found by halving to a width of [`FINE`] times `size`, or as near as [`CUTS`] cuts
+/// come. The lower end is minus infinity where `f` encloses nothing.
 fn least_over(f: impl Fn(Ivl) -> Option<(Ivl, Ivl)>, from: f64, to: f64, size: f64) -> Ivl {
     least_at(f, from, to, size).0
 }

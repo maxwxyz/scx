@@ -1,12 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! Where two faces that keep one distance lie over each other.
 //!
-//! Two parallel planes, two cylinders about one axis, two spheres about one centre are as far apart as each
-//! other at every pair of facing points. The place is then the part of the one face over the other. Its rim is
-//! made of stretches of the edges of both, each cut to the other face ([`Strip`]), and that is all the rate needs:
-//! on planes, cylinders and cones the rate is linear along the straight lines of the surface, so it is least on the
-//! rim. An edge or a vertex may take the place of one face where it runs along the middle of a round one
-//! (the edge of a block at the centre of a fillet).
+//! Two parallel planes, two cylinders about one axis, two spheres about one centre are as far apart
+//! as each other at every pair of facing points. The place is then the part of the one face over
+//! the other. Its rim is made of stretches of the edges of both, each cut to the other face
+//! ([`Strip`]), and that is all the rate needs: on planes, cylinders and cones the rate is linear
+//! along the straight lines of the surface, so it is least on the rim. An edge or a vertex may take
+//! the place of one face where it runs along the middle of a round one (the edge of a block at the
+//! centre of a fillet).
 
 use scx_brep::{Entity, Face};
 use scx_curve::{Circle, Curve, Line, ParamShift};
@@ -22,9 +23,9 @@ use super::cover::{Ground, Rim};
 use super::least::Halt;
 use super::shape::Shape;
 
-/// The first step from an edge into a face in the search for a point inside an area, as a share of the
-/// size of the face, and the most steps, each a quarter of the last: the last is some `1e-7` of the size. An
-/// area narrower than that is reported by the runs along its rim.
+/// The first step from an edge into a face in the search for a point inside an area, as a share of
+/// the size of the face, and the most steps, each a quarter of the last: the last is some `1e-7` of
+/// the size. An area narrower than that is reported by the runs along its rim.
 const STEP_IN: f64 = 0.25;
 const STEPS_IN: usize = 12;
 
@@ -59,8 +60,8 @@ pub(super) struct Sheet<'s, 'a> {
     pub(super) shape: Shape,
 }
 
-/// The feet of `curve` over `from..to` on `shape`, which keeps one distance from it, as a curve on the same
-/// parameter. `None` where they have no form known here.
+/// The feet of `curve` over `from..to` on `shape`, which keeps one distance from it, as a curve on
+/// the same parameter. `None` where they have no form known here.
 pub(super) fn feet_of(
     curve: &Curve,
     [from, to]: [f64; 2],
@@ -152,8 +153,9 @@ pub(super) fn strips_of(
     Ok(pieces.into_iter().map(strip).collect())
 }
 
-/// The area of the pairs of facing points of `a` and `b`, two sides whose shapes keep one distance, one of them a
-/// face at least. `None` where they lie over each other nowhere, or along a line only.
+/// The area of the pairs of facing points of `a` and `b`, two sides whose shapes keep one distance,
+/// one of them a face at least. `None` where they lie over each other nowhere, or along a line
+/// only.
 pub(super) fn overlap<'s, 'a>(
     mut a: Sheet<'s, 'a>,
     mut b: Sheet<'s, 'a>,
@@ -218,8 +220,8 @@ fn any_point(face: Face<'_>) -> Option<Point3> {
     Some(face.surface().point(at))
 }
 
-/// A pair of points inside the area beside the strip `s` of `own`'s rim: a step from it into the face, where the foot
-/// lies inside `other` as well.
+/// A pair of points inside the area beside the strip `s` of `own`'s rim: a step from it into the
+/// face, where the foot lies inside `other` as well.
 fn inside(
     own: &mut Sheet<'_, '_>,
     other: &mut Sheet<'_, '_>,
@@ -260,8 +262,8 @@ fn inside(
     Ok(None)
 }
 
-/// Where an edge runs along the middle of the round face `other`: the circles on the face about the edge's ends, the
-/// rims of the area, and a point of the area on the circle about its middle.
+/// Where an edge runs along the middle of the round face `other`: the circles on the face about the
+/// edge's ends, the rims of the area, and a point of the area on the circle about its middle.
 fn rounds(
     side: usize,
     rim: &Rim<'_>,
@@ -321,7 +323,8 @@ pub(super) struct ShapeFoot {
 }
 
 impl Shape {
-    /// The foot of `p`; `None` where it has more than one, or where that of a cone is past its apex.
+    /// The foot of `p`; `None` where it has more than one, or where that of a cone is past its
+    /// apex.
     pub(super) fn foot(&self, p: Point3) -> Option<ShapeFoot> {
         let near = self.near(p.to_vec().map(Ivl::from));
         let s = near.s.mid();

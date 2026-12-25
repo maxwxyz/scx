@@ -2,20 +2,22 @@
 //! Every place where two bodies are nearest, and how their gap changes when one of them moves a
 //! little ([`nearest_places`], [`NearestPlaces::rate`]).
 //!
-//! [`contact`](super::contact) brackets the least distance and names one pair of points that reaches
-//! it. That pair does not say whether it is the only one, and the change of the gap depends on that:
-//! a pin centred in its bore comes nearer to the wall whichever way it is shifted, and no single pair
-//! of points shows it. This query lists them all.
+//! [`contact`](super::contact) brackets the least distance and names one pair of points that
+//! reaches it. That pair does not say whether it is the only one, and the change of the gap depends
+//! on that: a pin centred in its bore comes nearer to the wall whichever way it is shifted, and no
+//! single pair of points shows it. This query lists them all.
 //!
 //! **A place** is a set of pairs of points, one of each boundary, all as far apart as each other,
 //! from which no small move of the two points along their boundaries brings them nearer: a pair of
 //! points, a [`Run`] along two curves (a pin beside a wall), or an area, where two faces keep one
-//! distance (parallel planes, a pin centred in its bore). Pairs that touch in one place are one place
-//! whatever faces they lie on, so a bore cut into two halves gives one area with two pairs of faces.
+//! distance (parallel planes, a pin centred in its bore). Pairs that touch in one place are one
+//! place whatever faces they lie on, so a bore cut into two halves gives one area with two pairs of
+//! faces.
 //!
-//! **The list is complete** within the reach asked for. Any pair of points no farther apart than the
-//! gap and `within` can be brought nearer along the two boundaries until it ends in a listed place.
-//! The least distance itself is therefore at listed places only.
+//! **The list is complete** within the reach asked for. Any pair of points no farther apart than
+//! the gap and `within` can be brought nearer along the two boundaries until it ends in a listed
+//! place. The least distance itself is therefore at listed places only. The boundaries count and
+//! not the solids: beyond a wall thinner than `within` the wall's far side is a place too.
 //!
 //! **The method.** A least distance between two boundaries is one between two of their parts: the
 //! inside of a face, the inside of an edge, or a vertex. The pairs of parts whose boxes come near
@@ -23,25 +25,31 @@
 //!
 //! 1. Two parts that share an axis or a direction (parallel planes, a pin in its bore, a rim over a
 //!    flat, a rod along a wall) are read in the section across it, where they are lines and circles
-//!    (`places/section.rs`). What is nearest there holds along the axis or round it: a run or an area,
-//!    cut to the two faces (`places/cover.rs`).
+//!    (`places/section.rs`). What is nearest there holds along the axis or round it: a run or an
+//!    area, cut to the two faces (`places/cover.rs`).
 //! 2. Two planes, cylinders, spheres, straight edges or vertices in any other position have closed
 //!    forms.
 //! 3. For any other pair one part is read by its parameters and, where the other is a plane, a
 //!    cylinder, a cone, a sphere, a torus, a line, a circle or a point, by the distance from that,
-//!    which leaves at most two unknowns (`places/least.rs`). Boxes of the parameters are dropped where the
-//!    distance is proved too great, to rise in one direction, or to curve down. In a box where it is
-//!    proved to curve up in every direction there is one least place, and Newton's steps find it.
-//!    Every bound is an interval, rounded outward.
+//!    which leaves at most two unknowns (`places/least.rs`). Boxes of the parameters are dropped
+//!    where the distance is proved too great, to rise in one direction, or to curve down. In a box
+//!    where it is proved to curve up in every direction there is one least place, and Newton's
+//!    steps find it. Every bound is an interval, rounded outward.
 //!
-//! A least place of an edge or a vertex is dropped where moving into a face beside it brings the two
-//! nearer (`places/slide.rs`). What is left is united where it touches.
+//! A least place of an edge or a vertex is dropped where moving into a face beside it brings the
+//! two nearer (`places/slide.rs`). What is left is united where it touches.
 //!
-//! **What it does not answer** it says. A budget that runs out, and two surfaces that keep nearly one
-//! distance along a line none of the forms above knows (two spline faces that follow each other),
-//! end in [`ContactError::Short`] with the places found so far as [`SomePlaces`], a type of its own that
-//! has no rate. Boundaries that cross have a gap of 0 all along the crossing, which is no place, and are
-//! refused by name ([`BodyqRefusal::Crossing`]).
+//! **Two limits of floating point.** Where the distance grows with the fourth power about its least
+//! value, as over a line that touches the circle below it, it is level to rounding over a length
+//! far below a micron, and any point of that is the place (`least::LEVEL_MOST`). And two
+//! boundaries that cross by no more than coincidence count as touching.
+//!
+//! **What it does not answer** it says. A budget that runs out, and two surfaces that keep nearly
+//! one distance along a line none of the forms above knows (two spline faces that follow each
+//! other), end in [`ContactError::Short`] with the places found so far as [`SomePlaces`], a type of
+//! its own that has no rate. So does a spline face that bends sharply inside. Boundaries that cross
+//! have a gap of 0 all along the crossing, which is no place, and are refused by name
+//! ([`BodyqRefusal::Crossing`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -111,28 +119,29 @@ impl NearestPlaces {
     /// makes the opposite one: millimetres of gap for each unit of the motion.
     ///
     /// Each is the least of `n . (t + w x (b - o))` over the nearest pairs of points, `n` the
-    /// direction from the first body's point to the second's point `b`, `t` the shift and `w` the turn
-    /// about `o`. That is the derivative of a least value to one side [Danskin 1966]. The two are equal and
-    /// opposite where the gap has a derivative along the motion, and are not where the nearest places
-    /// disagree. Only the places as near as the gap count ([`Self::nearest`]), so the number is the
-    /// rate of the gap itself; two places whose brackets overlap count as equally near.
+    /// direction from the first body's point to the second's point `b`, `t` the shift and `w` the
+    /// turn about `o`. That is the derivative of a least value to one side [Danskin 1966]. The two
+    /// are equal and opposite where the gap has a derivative along the motion, and are not where
+    /// the nearest places disagree. Only the places as near as the gap count ([`Self::nearest`]),
+    /// so the number is the rate of the gap itself; two places whose brackets overlap count as
+    /// equally near.
     ///
     /// Where the boundaries touch, there is no direction from one point to the other. The common
-    /// normal of the two boundaries, out of the first body, takes its place, and a rate below 0 presses the bodies into
-    /// each other.
+    /// normal of the two boundaries, out of the first body, takes its place, and a rate below 0
+    /// presses the bodies into each other.
     ///
     /// # Errors
     ///
     /// [`BodyqRefusal::NotFinite`] for a motion with a number that is not finite, or whose rate is
-    /// not; [`BodyqRefusal::NoCommonNormal`] where the boundaries touch at two edges, at a vertex and an
-    /// edge or at two vertices, or on faces with no outward side.
+    /// not; [`BodyqRefusal::NoCommonNormal`] where the boundaries touch at two edges, at a vertex
+    /// and an edge or at two vertices, or on faces with no outward side.
     pub fn rate(&self, motion: &SmallMotion) -> Result<GapRate, BodyqError> {
         rate::gap_rate(self.nearest(), motion)
     }
 }
 
-/// The places found before a search ended ([`nearest_places`]): there may be others, and the nearest
-/// may be among them.
+/// The places found before a search ended ([`nearest_places`]): there may be others, and the
+/// nearest may be among them.
 #[derive(Debug, Clone)]
 pub struct SomePlaces {
     /// The least distance between the two boundaries, as far as it is proved.
@@ -154,8 +163,8 @@ pub struct Place {
     pub gap: Bracket,
     /// What its pairs of points make up.
     pub spread: Spread,
-    /// One of its pairs: the pair itself, one in the middle of the longest piece of a run, or one inside
-    /// an area.
+    /// One of its pairs: the pair itself, one in the middle of the longest piece of a run, or one
+    /// inside an area.
     pub witness: Witness,
     /// The faces, edges and vertices it lies on, the first body's and the second's: those of the
     /// witness first, faces before edges before vertices.
@@ -171,8 +180,8 @@ pub enum Spread {
     Pair,
     /// Pairs along two curves, in one or more pieces.
     Run(Vec<Run>),
-    /// Pairs all over two faces, or over several pairs of faces that join. An edge or a vertex may stand for one
-    /// of the two where it runs along the middle of a round face.
+    /// Pairs all over two faces, or over several pairs of faces that join. An edge or a vertex may
+    /// stand for one of the two where it runs along the middle of a round face.
     Area(Vec<[Entity; 2]>),
 }
 
@@ -195,8 +204,8 @@ impl RunSide {
         }
     }
 
-    /// The parameter in `from..to` of the point nearest to `p` on a line or a circle. `None` for a point and for
-    /// another curve.
+    /// The parameter in `from..to` of the point nearest to `p` on a line or a circle. `None` for a
+    /// point and for another curve.
     fn parameter(&self, p: Point3, [from, to]: [f64; 2]) -> Option<f64> {
         match self {
             Self::Point(_) => None,
@@ -245,8 +254,8 @@ impl Work<'_> {
     }
 }
 
-/// A piece of a place along two curves: at each parameter from `from` to `to` the point of `a` and the
-/// point of `b` are a nearest pair.
+/// A piece of a place along two curves: at each parameter from `from` to `to` the point of `a` and
+/// the point of `b` are a nearest pair.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
     /// The points of the first body.
@@ -274,17 +283,18 @@ impl scx_brep::Located for SomePlaces {
     }
 }
 
-/// Every place where the faces `faces_a` of `a` and the faces `faces_b` of `b`, their edges and vertices
-/// among them, are nearest, to within `within` millimetres of their gap (the module's note says what
-/// a place is and what the list proves).
+/// Every place where the faces `faces_a` of `a` and the faces `faces_b` of `b`, their edges and
+/// vertices among them, are nearest, to within `within` millimetres of their gap (the module's note
+/// says what a place is and what the list proves).
 ///
 /// # Errors
 ///
-/// [`ContactError::Short`] with the places found so far when the budget runs out, `stop` is set, or two
-/// parts of the boundaries keep nearly one distance in a way that cannot be told apart in floating
-/// point; [`ContactError::Query`] with [`BodyqRefusal::Tolerance`] for a `within` that is not finite or is
-/// below 0, [`BodyqRefusal::EmptyBody`] for an empty list, [`BodyqRefusal::NoEntity`] for a face the
-/// body does not have, and [`BodyqRefusal::Crossing`] where the boundaries cross.
+/// [`ContactError::Short`] with the places found so far when the budget runs out, `stop` is set, or
+/// two parts of the boundaries keep nearly one distance in a way that cannot be told apart in
+/// floating point; [`ContactError::Query`] with [`BodyqRefusal::Tolerance`] for a `within` that is
+/// not finite or is below 0, [`BodyqRefusal::EmptyBody`] for an empty list,
+/// [`BodyqRefusal::NoEntity`] for a face the body does not have, and [`BodyqRefusal::Crossing`]
+/// where the boundaries cross.
 pub fn nearest_places(
     a: &Brep,
     faces_a: &[FaceId],
@@ -329,8 +339,8 @@ fn is_collapsed(u: Use<'_>) -> bool {
     matches!(u.edge().shape(), EdgeShape::Collapsed)
 }
 
-/// The share of a caller's budget, and the most work, the first look at the gap may take ([`near_gap`]): a bound on the
-/// work, not a tolerance.
+/// The share of a caller's budget, and the most work, the first look at the gap may take
+/// ([`near_gap`]): a bound on the work, not a tolerance.
 const FIRST_LOOK: u64 = 8;
 const FIRST_LOOK_MOST: u64 = 2048;
 const SECOND_LOOK_MOST: u64 = 512;
@@ -340,8 +350,9 @@ fn touch_of(a: &Brep, b: &Brep) -> f64 {
     coincidence(a, None).max(coincidence(b, None))
 }
 
-/// A first bracket of the gap by [`super::faces_contact`]'s search, cut short once the boundaries are proved apart. Its upper
-/// end bounds what the search below has to look at, and a lower end above 0 spares it the crossings.
+/// A first bracket of the gap by [`super::faces_contact`]'s search, cut short once the boundaries
+/// are proved apart. Its upper end bounds what the search below has to look at, and a lower end
+/// above 0 spares it the crossings.
 fn near_gap(
     a: &Brep,
     faces_a: &[FaceId],
@@ -427,7 +438,8 @@ impl Search {
         let size = far.max(all.max_dimension());
         // a body whose edges stand off its faces is read that much farther
         let off = side_a.stray() + side_b.stray();
-        // boundaries proved apart do not cross; others may by a touch, which is read as a gap of its depth
+        // boundaries proved apart do not cross; others may by a touch, which is read as a gap of
+        // its depth
         let cross = self.lower <= 0.0;
         let slack = parts::SLACK * size;
         let spare = off + slack + if cross { self.touch } else { 0.0 };
@@ -443,7 +455,8 @@ impl Search {
                 }
             }
         }
-        // those with a closed form first, and the nearest boxes first, as what they hold bounds the rest
+        // those with a closed form first, and the nearest boxes first, as what they hold bounds the
+        // rest
         let mut order: Vec<(bool, f64, usize, usize)> = Vec::with_capacity(pairs.len());
         for (i, j) in pairs {
             work.charge(1)?;
@@ -494,8 +507,8 @@ impl Search {
         gather::gather(finds, &self.closures, self.touch)
     }
 
-    /// The complete answer. A gap below every place found has none of them for its own: something was
-    /// missed, and the list is no answer.
+    /// The complete answer. A gap below every place found has none of them for its own: something
+    /// was missed, and the list is no answer.
     fn done(mut self) -> Result<NearestPlaces, ContactError<SomePlaces>> {
         let places = self.places();
         let lowest = places

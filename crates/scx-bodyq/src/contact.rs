@@ -98,7 +98,6 @@ use crate::reads::{class_material, outward_normal};
 use trim::{Rim, Trim};
 
 mod cylinder;
-mod places;
 mod planar;
 mod probe;
 mod profile;
@@ -106,6 +105,8 @@ mod ruled;
 mod sampled;
 mod trim;
 
+// a search of its own, for every nearest place
+mod places;
 pub use places::{
     GapRate, NearestPlaces, Place, RateBracket, Run, RunSide, SmallMotion, SomePlaces, Spread,
     nearest_places,

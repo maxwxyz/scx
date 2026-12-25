@@ -1,19 +1,20 @@
 // Written for solidcorex. Apache-2.0.
 //! The least places of a distance over a box of parameters, all of them, proved.
 //!
-//! The distance is that of the points of an edge or a face from a [`Shape`] ([`Field::Off`]), or that between the
-//! points of two edges or faces neither of which has a closed form ([`Field::Apart`]). From a surface
-//! it is signed. From a point or a curve, and between two points, half its square is read instead, which is
-//! smooth where the two meet.
+//! The distance is that of the points of an edge or a face from a [`Shape`] ([`Field::Off`]), or
+//! that between the points of two edges or faces neither of which has a closed form
+//! ([`Field::Apart`]). From a surface it is signed. From a point or a curve, and between two
+//! points, half its square is read instead, which is smooth where the two meet.
 //!
-//! [`hunt`] halves the box. A piece is dropped where the distance is proved past the most asked for, to
-//! rise or fall along one parameter all over it, or to curve towards 0 along some direction. Where it is proved to
-//! curve away from 0 in every direction, the piece holds one least place at most and Newton's steps find
-//! it.
+//! [`hunt`] halves the box. A piece is dropped where the distance is proved past the most asked
+//! for, to rise or fall along one parameter all over it, or to curve towards 0 along some
+//! direction. Where it is proved to curve away from 0 in every direction, the piece holds one least
+//! place at most and Newton's steps find it.
 //!
-//! What is left are places where the distance has no bend to read, as over a line that touches the circle below it: it
-//! grows with the fourth power there. The pieces left about such a place are one [`Level`], a place known to its
-//! width. One too wide to be a place ends the hunt ([`Halt::Fine`]): the list is complete or there is none.
+//! What is left are places where the distance has no bend to read, as over a line that touches the
+//! circle below it: it grows with the fourth power there. The pieces left about such a place are
+//! one [`Level`], a place known to its width. One too wide to be a place ends the hunt
+//! ([`Halt::Fine`]): the list is complete or there is none.
 
 use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
@@ -35,15 +36,18 @@ const SMALL: f64 = 1e-8;
 /// The share of a coincidence to which a piece is cut before it counts as level.
 const LEVEL: f64 = 0.125;
 
-/// The coincidences over which the distance may be level to rounding and still be one place. A fourth power stays below the
-/// rounding of its slope for about the cube root of that, 1e-5 of the size.
+/// The coincidences over which the distance may be level to rounding and still be one place. A
+/// fourth power stays below the rounding of its slope for about the cube root of that, 1e-5 of the
+/// size.
 const LEVEL_MOST: f64 = 64.0;
 
-/// Newton's most steps to a least place. Each converges quadratically in a piece where the distance curves one way.
+/// Newton's most steps to a least place. Each converges quadratically in a piece where the distance
+/// curves one way.
 const STEPS: usize = 40;
 
-/// The share of a face's size at which a piece of it that the zero line of the signed distance runs through beside
-/// the edge of a face, with no crossing found, is given up: the edge's own pieces decide there.
+/// The share of a face's size at which a piece of it that the zero line of the signed distance runs
+/// through beside the edge of a face, with no crossing found, is given up: the edge's own pieces
+/// decide there.
 const SNUG: f64 = 1e-3;
 
 /// The coincidences a piece of a crossing keeps at the least before it is given up ([`SNUG`]).
@@ -95,13 +99,15 @@ struct Values<const N: usize> {
     slope: Option<([Ivl; N], [[Ivl; N]; N])>,
     /// Millimetres per unit of each parameter, at most.
     pace: [f64; N],
-    /// The points, for [`Field::Off`], and how far their feet on the shape lie apart at most, over how far they do.
+    /// The points, for [`Field::Off`], and how far their feet on the shape lie apart at most, over
+    /// how far they do.
     points: Vec3<Ivl>,
     stretch: f64,
     /// Whether their feet are all past the apex of a cone.
     past: bool,
-    /// Whether the distance is proved to rise or to fall round the axis of a cone all over the box. It has no least
-    /// place there then but the apex, where the slope is 0 whatever the distance does.
+    /// Whether the distance is proved to rise or to fall round the axis of a cone all over the box.
+    /// It has no least place there then but the apex, where the slope is 0 whatever the distance
+    /// does.
     rounds: bool,
 }
 
@@ -138,8 +144,11 @@ impl From<BodyqError> for Halt {
 pub(super) struct Ask {
     /// The greatest distance asked for.
     pub(super) most: f64,
-    /// The least distance from a surface asked for: the radius of what the field's points are the core of.
+    /// The least distance from a surface asked for: the radius of what the field's points are the
+    /// core of.
     pub(super) least_at: f64,
+    /// The greatest signed distance asked for: past a surface there may be nothing to find.
+    pub(super) above: f64,
     /// How deep two surfaces may cross and still count as touching.
     pub(super) touch: f64,
     /// The size of the smaller face.
@@ -243,15 +252,18 @@ impl Field<'_> {
         matches!(self, Self::Off { shape, .. } if shape.is_surface())
     }
 
-    /// Whether the points of `y`, some of them maybe on the axis or the core of a round shape, are nowhere nearest to
-    /// it. Its distance has a ridge there and no slope. `inside` says whether they are inside the surface.
+    /// Whether the points of `y`, some of them maybe on the axis or the core of a round shape, are
+    /// nowhere nearest to it. Its distance has a ridge there and no slope. `inside` says whether
+    /// they are inside the surface.
     ///
-    /// Within the tube of a sphere, a cylinder or a torus the distance from the core curves up, so what it takes from the
-    /// surface's radius has no least value. About an axis, with `W` the vector from it and `rho` its length, the
-    /// distance grows as `T - rho` for a smooth `T`: along the axis times the slope in a cone, and half the square of
-    /// the distance from the centre over the radius for a circle or a torus. A least value along one parameter needs `rho' =
-    /// T'`, and there `rho rho'' = |W'|^2 - T'^2 + W . W''`. None is where `|W'| < |T'|`, as `|rho'| <= |W'|`, and
-    /// none where `|W'|^2 - T'^2 + W . W'' - rho T'' > 0`, as the distance curves down.
+    /// Within the tube of a sphere, a cylinder or a torus the distance from the core curves up, so
+    /// what it takes from the surface's radius has no least value. About an axis, with `W` the
+    /// vector from it and `rho` its length, the distance grows as `T - rho` for a smooth `T`: along
+    /// the axis times the slope in a cone, and half the square of the distance from the centre over
+    /// the radius for a circle or a torus. A least value along one parameter needs `rho' = T'`, and
+    /// there `rho rho'' = |W'|^2 - T'^2 + W . W''`. None is where `|W'| < |T'|`, as
+    /// `|rho'| <= |W'|`, and none where `|W'|^2 - T'^2 + W . W'' - rho T'' > 0`, as the distance
+    /// curves down.
     fn is_ridge<const N: usize>(&self, y: &[Ivl; N], inside: bool) -> bool {
         let Self::Off { shape, of } = self else {
             return false;
@@ -408,8 +420,8 @@ impl<const N: usize> Jets<N> {
     }
 }
 
-/// Whether the symmetric `h` times `sign` is proved positive definite: every pivot of its elimination is
-/// above 0.
+/// Whether the symmetric `h` times `sign` is proved positive definite: every pivot of its
+/// elimination is above 0.
 fn curves_up<const N: usize>(h: &[[Ivl; N]; N], sign: f64) -> bool {
     let mut m = h.map(|r| r.map(|x| x * Ivl::from(sign)));
     for k in 0..N {
@@ -548,8 +560,8 @@ fn solve<const N: usize>(h: &[[f64; N]; N], g: &[f64; N]) -> Option<[f64; N]> {
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
 
-/// Every least place of `field` over `over` that is no farther than `ask` says and in the faces of `room`.
-/// With `ask.cross`, a crossing of the boundaries by more than a touch ends it.
+/// Every least place of `field` over `over` that is no farther than `ask` says and in the faces of
+/// `room`. With `ask.cross`, a crossing of the boundaries by more than a touch ends it.
 ///
 /// A field of no parameters is one distance, which is its own least.
 pub(super) fn hunt(
@@ -609,8 +621,8 @@ impl<const N: usize> Level<N> {
         }
     }
 
-    /// The one place it is, in the middle; at the end of a parameter it reaches, as that is a vertex's or the next
-    /// face's too.
+    /// The one place it is, in the middle; at the end of a parameter it reaches, as that is a
+    /// vertex's or the next face's too.
     fn low(&self, whole: &[Ivl; N]) -> Low {
         let place = |(y, w): (&Ivl, &Ivl)| {
             if y.lo <= w.lo {
@@ -629,7 +641,8 @@ impl<const N: usize> Level<N> {
     }
 }
 
-/// Adds `piece` to the level places, with those it meets as one. `None` where that is too wide for a place.
+/// Adds `piece` to the level places, with those it meets as one. `None` where that is too wide for
+/// a place.
 fn add_level<const N: usize>(
     levels: &mut Vec<Level<N>>,
     mut piece: Level<N>,
@@ -750,7 +763,7 @@ fn weigh<const N: usize>(
         0.5 * ask.most * ask.most
     };
     let floor = if signed { ask.least_at } else { 0.0 };
-    let past = |x: Ivl| x.lo > most || x.hi < -most || x.mag() < floor;
+    let past = |x: Ivl| x.lo > most.min(ask.above) || x.hi < -most || x.mag() < floor;
     if v.past || past(v.value) || (!ask.least && v.value.mag() <= ask.touch) {
         return Ok(Piece::Drop);
     }
@@ -856,8 +869,8 @@ fn weigh<const N: usize>(
     Ok(Piece::Cut(value))
 }
 
-/// The one place in `y` where the slopes are 0, `sign` times the field proved to curve up all over it. `None` where
-/// Newton's steps leave `y` or do not settle.
+/// The one place in `y` where the slopes are 0, `sign` times the field proved to curve up all over
+/// it. `None` where Newton's steps leave `y` or do not settle.
 fn newton<const N: usize>(
     field: &Field<'_>,
     y: &[Ivl; N],
@@ -907,8 +920,8 @@ fn newton<const N: usize>(
         let unsure = solve(&h, &g.map(|x| x.hi - x.lo)).unwrap_or([0.0; N]);
         for (((x, d), side), by) in p.iter_mut().zip(&step).zip(y).zip(unsure) {
             let next = *x - d;
-            // a place on the side the piece shares with the next one belongs to both, and so does one that rounding
-            // cannot tell from it
+            // a place on the side the piece shares with the next one belongs to both, and so does
+            // one that rounding cannot tell from it
             let slack = 1e-9 * (side.hi - side.lo) + 2.0 * by.abs();
             if next < side.lo - slack || next > side.hi + slack || next.is_nan() {
                 return Ok(None);
@@ -919,8 +932,9 @@ fn newton<const N: usize>(
     Ok(None)
 }
 
-/// Whether the zero of the signed `field` in `y` is a crossing of the two boundaries: a place inside both,
-/// with places inside both on either side of it that are more than a touch from the surface.
+/// Whether the zero of the signed `field` in `y` is a crossing of the two boundaries: a place
+/// inside both, with places inside both on either side of it that are more than a touch from the
+/// surface.
 fn crosses<const N: usize>(
     field: &Field<'_>,
     over: &[Ivl; N],
@@ -980,8 +994,8 @@ fn crosses<const N: usize>(
 }
 
 impl Room<'_, '_> {
-    /// Whether no point of the piece `y` is a point of both faces with its foot in the other: it lies outside
-    /// the face of its own points, or all its feet lie outside the face of the shape.
+    /// Whether no point of the piece `y` is a point of both faces with its foot in the other: it
+    /// lies outside the face of its own points, or all its feet lie outside the face of the shape.
     fn outside<const N: usize>(
         &mut self,
         y: &[Ivl; N],
@@ -1007,7 +1021,8 @@ impl Room<'_, '_> {
         Ok(foot.side_within(p, reach, work)? == Some(false))
     }
 
-    /// Whether the point at the parameters `y` is inside its own face and its foot inside the shape's.
+    /// Whether the point at the parameters `y` is inside its own face and its foot inside the
+    /// shape's.
     fn holds<const N: usize>(
         &mut self,
         field: &Field<'_>,

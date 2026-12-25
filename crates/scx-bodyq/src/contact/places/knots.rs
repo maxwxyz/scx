@@ -1,11 +1,12 @@
 // Written for solidcorex. Apache-2.0.
-//! The box of parameters a search over a face starts from, cut where the surface's formula changes with a step
-//! in its first derivatives.
+//! The box of parameters a search over a face starts from, cut where the surface's formula changes
+//! with a step in its first derivatives.
 //!
-//! A NURBS image of a cylinder, a cone, a sphere or a torus is several rational pieces, and where two of them meet the
-//! speed along the parameter steps while the tangent plane does not turn. A least place on such a line is one of
-//! both pieces, so the search reads each alone. Where the tangent plane turns there may be least places on the line
-//! that neither piece has, and there is no box.
+//! A NURBS image of a cylinder, a cone, a sphere or a torus is several rational pieces, and where
+//! two of them meet the speed along the parameter steps while the tangent plane does not turn. A
+//! least place on such a line is one of both pieces, so the search reads each alone. Where the
+//! tangent plane turns there may be least places on the line that neither piece has, and there is
+//! no box.
 
 use scx_num::interval::Ivl;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -13,8 +14,8 @@ use scx_surface::Surface;
 
 use super::cover::Trimmed;
 
-/// How far, on the size of the control points, a row may stand off the plane of the two before it and the pieces still
-/// share their tangent planes: roundings of the net.
+/// How far, on the size of the control points, a row may stand off the plane of the two before it
+/// and the pieces still share their tangent planes: roundings of the net.
 const LEVEL: f64 = 1e-12;
 
 /// The parameters of a search and where they are cut before it starts.
@@ -66,8 +67,8 @@ impl Over {
     }
 }
 
-/// The lines across `axis` inside `lo..hi` at which two pieces of `s` meet with one tangent plane and another speed.
-/// `None` where one of them is not proved to have one tangent plane.
+/// The lines across `axis` inside `lo..hi` at which two pieces of `s` meet with one tangent plane
+/// and another speed. `None` where one of them is not proved to have one tangent plane.
 fn joints(s: &NurbsSurface<3>, axis: ParamAxis, [lo, hi]: [f64; 2]) -> Option<Vec<f64>> {
     let degree = s.degree(axis);
     let knots = s.knots(axis);
@@ -78,7 +79,8 @@ fn joints(s: &NurbsSurface<3>, axis: ParamAxis, [lo, hi]: [f64; 2]) -> Option<Ve
     };
     let mut out = Vec::new();
     for line in s.knot_lines(axis, lo, hi)? {
-        // the end of one period and the start of the next is a line of the surface as any other, whatever its knots
+        // the end of one period and the start of the next is a line of the surface as any other,
+        // whatever its knots
         let is_turn = line.own == end;
         if line.times < degree && !is_turn {
             continue;
@@ -135,9 +137,9 @@ fn is_same(a: &[f64], b: &[f64]) -> bool {
     off.fold(0.0, f64::max) <= LEVEL * size(a)
 }
 
-/// Whether the row `after` is one combination of the other two all along it, past `on` as seen from `before`: then the
-/// two pieces' derivatives across the line are parallel at each of its points, as each is one of the points of these
-/// rows.
+/// Whether the row `after` is one combination of the other two all along it, past `on` as seen from
+/// `before`: then the two pieces' derivatives across the line are parallel at each of its points,
+/// as each is one of the points of these rows.
 fn is_level(before: &[f64], on: &[f64], after: &[f64]) -> bool {
     let dot = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(x, y)| x * y).sum() };
     let (bb, bo, oo) = (dot(before, before), dot(before, on), dot(on, on));

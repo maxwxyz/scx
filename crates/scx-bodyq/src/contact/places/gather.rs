@@ -1,8 +1,10 @@
 // Written for solidcorex. Apache-2.0.
-//! The least places of single pairs of faces, edges and vertices made into the places of the two boundaries.
+//! The least places of single pairs of faces, edges and vertices made into the places of the two
+//! boundaries.
 //!
-//! One place is found many times: the nearest pair on the line where a cylinder is cut in two is one of each half
-//! and one of the line, and the area of a pin in a bore cut in two is two areas. Those that touch are one.
+//! One place is found many times: the nearest pair on the line where a cylinder is cut in two is
+//! one of each half and one of the line, and the area of a pin in a bore cut in two is two areas.
+//! Those that touch are one.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,8 +21,8 @@ use super::{Place, Run, RunSide, Spread};
 /// The entities of each face searched, with itself.
 type Closures = BTreeMap<Entity, BTreeSet<Entity>>;
 
-/// The places `finds` make up, the nearest first. `closures` are those of the two sides; two points within `near` are
-/// one.
+/// The places `finds` make up, the nearest first. `closures` are those of the two sides; two points
+/// within `near` are one.
 pub(super) fn gather(finds: Vec<Find>, closures: &[Closures; 2], near: f64) -> Vec<Place> {
     let mut group: Vec<usize> = (0..finds.len()).collect();
     for (i, f) in finds.iter().enumerate() {
@@ -87,8 +89,8 @@ fn joins(x: &Strip, y: &Strip) -> bool {
         && y.from <= x.to
 }
 
-/// Whether `low`, at the distance the area `area` keeps, is one of its pairs of points: its entities belong to the
-/// area's.
+/// Whether `low`, at the distance the area `area` keeps, is one of its pairs of points: its
+/// entities belong to the area's.
 fn holds(area: &Find, low: &Find, closures: &[Closures; 2]) -> bool {
     let [a, b] = area.on;
     let [p, q] = low.on;

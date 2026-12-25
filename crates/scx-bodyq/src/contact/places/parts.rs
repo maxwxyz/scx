@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The faces, edges and vertices a search is over, and the least places of a pair of them.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, Edge, EdgeId, Entity, FaceId, VertexId};
@@ -9,7 +10,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 
 use super::super::{Part, ROUND, scale, trim};
@@ -133,7 +134,7 @@ impl<'a> Side<'a> {
             let trimmed = Trimmed::of(face);
             let bx = face
                 .bounding_box()
-                .ok_or(BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
+                .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
             let mut own = vec![side.patches.len()];
             side.patches.push(Patch {
                 entity: Entity::Face(face.id()),
@@ -146,20 +147,19 @@ impl<'a> Side<'a> {
             });
             for u in face.uses() {
                 let edge = u.edge();
-                if !edges.contains_key(&edge.id()) {
+                if let Entry::Vacant(e) = edges.entry(edge.id()) {
                     let made = side.edge(edge, touch, work)?;
-                    edges.insert(edge.id(), made);
+                    e.insert(made);
                 }
                 own.extend(edges.get(&edge.id()).into_iter().flatten());
                 let vertex = u.start();
-                if !vertices.contains_key(&vertex.id()) {
-                    let made = side.vertex(vertex);
-                    vertices.insert(vertex.id(), made);
-                }
+                vertices
+                    .entry(vertex.id())
+                    .or_insert_with(|| side.vertex(vertex));
                 own.extend(vertices.get(&vertex.id()).into_iter().flatten());
             }
-            // (the face itself stays first: its patch comes before any other of its own that is new, and
-            // those that are not were made for an earlier face)
+            // (the face itself stays first: its patch comes before any other of its own that is
+            // new, and those that are not were made for an earlier face)
             let mut seen = BTreeSet::new();
             own.retain(|&i| seen.insert(i));
             side.of_face.insert(face.id(), own);
@@ -176,8 +176,8 @@ impl<'a> Side<'a> {
         twice && on.len() == 1 && uses().all(|u| Shape::of_surface(u.face().surface()).is_some())
     }
 
-    /// The patches of an edge: the edge, or its pieces and the points between them where it bends sharply. None for
-    /// a seam or a collapsed edge.
+    /// The patches of an edge: the edge, or its pieces and the points between them where it bends
+    /// sharply. None for a seam or a collapsed edge.
     fn edge(
         &mut self,
         edge: Edge<'a>,
@@ -219,7 +219,7 @@ impl<'a> Side<'a> {
                 let at = rim.curve.point(from);
                 let [back] = rim.curve.jet::<1>(from, Approach::Below).d;
                 let [on] = rim.curve.jet::<1>(from, Approach::Above).d;
-                let ways = [-back, on].map(|d| d.normalized().map_or(Vec3::ZERO, |d| d.as_vec()));
+                let ways = [-back, on].map(|d| d.normalized().map_or(Vec3::ZERO, UnitVec3::as_vec));
                 made.push(self.patches.len());
                 self.patches.push(Patch {
                     entity: Entity::Edge(edge.id()),
@@ -249,8 +249,8 @@ impl<'a> Side<'a> {
         Ok(made)
     }
 
-    /// The patch of a vertex; none where the faces searched are smooth there: on a seam, at the pole of a sphere or
-    /// where a circle closes.
+    /// The patch of a vertex; none where the faces searched are smooth there: on a seam, at the
+    /// pole of a sphere or where a circle closes.
     fn vertex(&mut self, vertex: scx_brep::Vertex<'a>) -> Vec<usize> {
         let near = |e: &Edge<'_>| e.uses().any(|u| self.faces.contains(&u.face().id()));
         let mut kept = 0;
@@ -348,7 +348,8 @@ struct Pair<'s, 'a> {
     sizes: Sizes,
 }
 
-/// The least places of the patch `i` of `a` and the patch `j` of `b` that are no farther than `sizes` asks for.
+/// The least places of the patch `i` of `a` and the patch `j` of `b` that are no farther than
+/// `sizes` asks for.
 pub(super) fn solve<'a>(
     a: &mut Side<'a>,
     i: usize,
@@ -566,8 +567,8 @@ impl<'a> Pair<'_, 'a> {
         self.run(&[pa, pb], whole, (n, Some(round)), gap, turn, work)
     }
 
-    /// The runs along two paths on one parameter, cut to the two patches. `round` is the way the normal turns, a line's
-    /// does not.
+    /// The runs along two paths on one parameter, cut to the two patches. `round` is the way the
+    /// normal turns, a line's does not.
     fn run(
         &mut self,
         paths: &[RunSide; 2],
@@ -593,28 +594,28 @@ impl<'a> Pair<'_, 'a> {
             }
             let mid = 0.5 * (from + to);
             let witness = [pa.point(mid), pb.point(mid)];
-            let made = match &round {
-                Some(Way::Round {
-                    centre,
-                    axes,
-                    radius,
-                    n,
-                    ..
-                }) => Way::Round {
+            let made = if let Some(Way::Round {
+                centre,
+                axes,
+                radius,
+                n,
+                ..
+            }) = &round
+            {
+                Way::Round {
                     centre: *centre,
                     axes: *axes,
                     radius: *radius,
                     n: *n,
                     from,
                     to,
-                },
-                _ => {
-                    let curve = match (pa, pb) {
-                        (RunSide::Curve(c), _) | (_, RunSide::Curve(c)) => c.clone(),
-                        _ => return Err(Halt::Fine),
-                    };
-                    Way::Along { n, curve, from, to }
                 }
+            } else {
+                let curve = match (pa, pb) {
+                    (RunSide::Curve(c), _) | (_, RunSide::Curve(c)) => c.clone(),
+                    _ => return Err(Halt::Fine),
+                };
+                Way::Along { n, curve, from, to }
             };
             let (way, turn) = self.touched((made, turn), witness, gap, slack, work)?;
             out.push(Find {
@@ -633,7 +634,8 @@ impl<'a> Pair<'_, 'a> {
         Ok(out)
     }
 
-    /// A track whose points are off by the rounding, and whose normal is by `turn` more than the section's own turn.
+    /// A track whose points are off by the rounding, and whose normal is by `turn` more than the
+    /// section's own turn.
     fn track(&self, way: Way, turn: f64) -> Track {
         Track {
             way,
@@ -656,8 +658,8 @@ impl<'a> Pair<'_, 'a> {
         }
     }
 
-    /// `way`, with the common normal of the faces for its own where the boundaries touch, and how far that may
-    /// be turned. The points are off by `by` at most.
+    /// `way`, with the common normal of the faces for its own where the boundaries touch, and how
+    /// far that may be turned. The points are off by `by` at most.
     fn touched(
         &mut self,
         (way, turn): (Way, f64),
@@ -727,8 +729,8 @@ impl<'a> Pair<'_, 'a> {
         Ok((way, turn))
     }
 
-    /// The common normal of two boundaries that touch at `p` and `q`, from the first body to the second. `None` where
-    /// they have none.
+    /// The common normal of two boundaries that touch at `p` and `q`, from the first body to the
+    /// second. `None` where they have none.
     fn common_normal(
         &mut self,
         p: Point3,
@@ -764,7 +766,8 @@ impl<'a> Pair<'_, 'a> {
             (None, Some(m)) if !matches!(self.a.entity, Entity::Face(_)) => (-m, 0),
             _ => return Ok(None),
         };
-        // the edge or the vertex has its faces on one side of the other's: the outer one, or the inner one
+        // the edge or the vertex has its faces on one side of the other's: the outer one, or the
+        // inner one
         let stand = self.stand(one, if one == 0 { p } else { q });
         for n in [n, -n] {
             let (first, second) = if one == 0 {
@@ -802,8 +805,8 @@ impl<'a> Pair<'_, 'a> {
         }
     }
 
-    /// A place of one pair of points, where both lie in their patches. `n` is the normal and how far it may be turned,
-    /// and `loose` how far the points may be from the true ones.
+    /// A place of one pair of points, where both lie in their patches. `n` is the normal and how
+    /// far it may be turned, and `loose` how far the points may be from the true ones.
     fn point(
         &mut self,
         [p, q]: [Point3; 2],
@@ -857,7 +860,8 @@ impl<'a> Pair<'_, 'a> {
         }])
     }
 
-    /// The area two shapes at one distance keep over each other, or the run where neither is a surface.
+    /// The area two shapes at one distance keep over each other, or the run where neither is a
+    /// surface.
     fn area(&mut self, s: Shape, t: Shape, work: &mut Work<'_>) -> Result<Vec<Find>, Halt> {
         let (slack, far) = (self.sizes.slack, self.sizes.far);
         let on = self.on();
@@ -882,7 +886,7 @@ impl<'a> Pair<'_, 'a> {
         };
         let [p, q] = area.witness;
         let n = if gap.hi > self.sizes.touch {
-            (q - p).normalized().map(|n| n.as_vec())
+            (q - p).normalized().map(UnitVec3::as_vec)
         } else {
             self.common_normal(p, q, work)?
         };
@@ -945,9 +949,9 @@ impl<'a> Pair<'_, 'a> {
         }])
     }
 
-    /// The runs along straight lines of a cone: over a plane that leans as the cone does, beside a cylinder or a
-    /// straight edge that runs along it, and beside a cone of the same angle and a parallel axis. `None` for any
-    /// other two shapes.
+    /// The runs along straight lines of a cone: over a plane that leans as the cone does, beside a
+    /// cylinder or a straight edge that runs along it, and beside a cone of the same angle and a
+    /// parallel axis. `None` for any other two shapes.
     fn rulings(
         &mut self,
         s: Shape,
@@ -968,11 +972,13 @@ impl<'a> Pair<'_, 'a> {
         let reach = self.reach();
         let slack = self.sizes.slack;
         let touch = self.sizes.touch;
-        // the lines of the cone in the plane of its axis and the other shape: `e` from the axis, each with its normal,
-        // how far the other shape is along that, and where that shape's line ends
+        // the lines of the cone in the plane of its axis and the other shape: `e` from the axis,
+        // each with its normal, how far the other shape is along that, and where that shape's line
+        // ends
         let line = |e: Vec3| (o + e * r, e * sin + a * cos, e * cos - a * sin);
         let whole = [f64::NEG_INFINITY, f64::INFINITY];
-        // the stretch of a line where the cone's radius, `r` at 0, is above `w`; it ends at the apex
+        // the stretch of a line where the cone's radius, `r` at 0, is above `w`; it ends at the
+        // apex
         let wider_than = |w: f64| {
             let end = (w - r) / sin;
             if sin < 0.0 {
@@ -1033,16 +1039,17 @@ impl<'a> Pair<'_, 'a> {
                 if !reach.parallel(a, b) || (sin.abs() - other.abs()).abs() * reach.far > slack {
                     return Ok(None);
                 }
-                // the other's parallel line lies on the same side of its own axis, its normal the same, or on the
-                // far one, the two normals opposite; its radius grows by `growth` along the line
+                // the other's parallel line lies on the same side of its own axis, its normal the
+                // same, or on the far one, the two normals opposite; its radius grows by `growth`
+                // along the line
                 let growth = a.dot(b).signum() * other;
                 let same = if growth * sin > 0.0 { 1.0 } else { -1.0 };
                 for e in self.beside_axis(o, a, p, b) {
                     let (foot, run, m) = line(e);
                     let at = p + e * (same * q);
                     let (d, start) = ((at - foot).dot(m), (at - foot).dot(run));
-                    // in the plane square to the lines the two are circles, the second's centre `back` before the first's
-                    // along the normal
+                    // in the plane square to the lines the two are circles, the second's centre
+                    // `back` before the first's along the normal
                     let back = (q - (r + start * sin)) / cos - d;
                     let nearest = if same < 0.0 {
                         d >= -touch
@@ -1090,8 +1097,8 @@ impl<'a> Pair<'_, 'a> {
         Ok(Some(out))
     }
 
-    /// The two ways from the axis of a cone in its plane with a line: towards a point of the line, or along the line where
-    /// it crosses the axis.
+    /// The two ways from the axis of a cone in its plane with a line: towards a point of the line,
+    /// or along the line where it crosses the axis.
     fn beside_axis(&self, o: Point3, a: Vec3, p: Point3, b: Vec3) -> Vec<Vec3> {
         let w = p - o;
         let away = w - a * w.dot(a);
@@ -1101,12 +1108,12 @@ impl<'a> Pair<'_, 'a> {
         } else {
             along
         };
-        let e = v.normalized().map(|e| e.as_vec());
+        let e = v.normalized().map(UnitVec3::as_vec);
         e.into_iter().flat_map(|e| [e, -e]).collect()
     }
 
-    /// The runs along an edge that keeps one distance from a face, as one of its own faces does: an outline of a flat
-    /// over a parallel flat. `None` where it does not.
+    /// The runs along an edge that keeps one distance from a face, as one of its own faces does: an
+    /// outline of a flat over a parallel flat. `None` where it does not.
     fn level_edge(&mut self, work: &mut Work<'_>) -> Result<Option<Vec<Find>>, Halt> {
         let (slack, touch) = (self.sizes.slack, self.sizes.touch);
         let reach = self.reach();
@@ -1169,7 +1176,7 @@ impl<'a> Pair<'_, 'a> {
             };
             let [pa, pb] = ends;
             let n = if gap.hi > touch {
-                (pb - pa).normalized().map(|n| n.as_vec())
+                (pb - pa).normalized().map(UnitVec3::as_vec)
             } else {
                 self.common_normal(pa, pb, work)?
             };
@@ -1208,45 +1215,59 @@ impl<'a> Pair<'_, 'a> {
                 }
                 let (cs, ct) = (s.core(), t.core());
                 match (cs, ct) {
-                    // two tubes: the middle of each from the other, and the parts no such middle has
+                    // two tubes: the middle of each from the other, and the parts no such middle
+                    // has
                     (Some(_), Some(_)) if s.is_surface() && t.is_surface() => {
-                        let mut out = self.off(false, t, work)?;
-                        for f in self.off(true, s, work)? {
+                        let mut out = self.off(false, t, false, work)?;
+                        for f in self.off(true, s, false, work)? {
                             if !out.iter().any(|g| same_pair(&f, g, self.sizes.touch)) {
                                 out.push(f);
                             }
                         }
                         Ok(out)
                     }
-                    (Some(_), Some(_)) if s.is_surface() => self.off(true, s, work),
-                    (Some(_), Some(_)) if t.is_surface() => self.off(false, t, work),
+                    (Some(_), Some(_)) if s.is_surface() => self.off(true, s, false, work),
+                    (Some(_), Some(_)) if t.is_surface() => self.off(false, t, false, work),
                     (Some(_), Some(_)) => {
                         // the points of the one with fewer parameters
                         if s.rank() <= t.rank() {
-                            self.off(false, t, work)
+                            self.off(false, t, false, work)
                         } else {
-                            self.off(true, s, work)
+                            self.off(true, s, false, work)
                         }
                     }
-                    (Some(_), None) => self.off(false, t, work),
-                    (None, Some(_)) => self.off(true, s, work),
+                    (Some(_), None) => {
+                        let mut out = self.off(false, t, false, work)?;
+                        if matches!((s, t), (Shape::Ring { .. }, Shape::Cone { .. })) {
+                            out.extend(self.off(true, s, true, work)?);
+                        }
+                        Ok(out)
+                    }
+                    (None, Some(_)) => {
+                        let mut out = self.off(true, s, false, work)?;
+                        if matches!((s, t), (Shape::Cone { .. }, Shape::Ring { .. })) {
+                            out.extend(self.off(false, t, true, work)?);
+                        }
+                        Ok(out)
+                    }
                     (None, None) => {
-                        // two planes, or a plane and a cone, that do not share a direction are nearest on their edges
+                        // two planes, or a plane and a cone, that do not share a direction are
+                        // nearest on their edges
                         if matches!(s, Shape::Plane { .. }) || matches!(t, Shape::Plane { .. }) {
                             return Ok(Vec::new());
                         }
-                        self.off(false, t, work)
+                        self.off(false, t, false, work)
                     }
                 }
             }
-            (Some(s), None) => self.off(true, s, work),
-            (None, Some(t)) => self.off(false, t, work),
+            (Some(s), None) => self.off(true, s, false, work),
+            (None, Some(t)) => self.off(false, t, false, work),
             (None, None) => self.apart(work),
         }
     }
 
-    /// Whether two faces whose shapes share nothing cross: along a line where both are planes, by a search over one
-    /// face otherwise.
+    /// Whether two faces whose shapes share nothing cross: along a line where both are planes, by a
+    /// search over one face otherwise.
     fn crossing(&mut self, s: Shape, t: Shape, work: &mut Work<'_>) -> Result<(), Halt> {
         if self.a.bx.min_distance(&self.b.bx) > self.sizes.touch {
             return Ok(());
@@ -1274,6 +1295,7 @@ impl<'a> Pair<'_, 'a> {
         let ask = Ask {
             most: self.sizes.touch,
             least_at: 0.0,
+            above: f64::INFINITY,
             touch: self.sizes.touch,
             size: scale(&self.a.bx).min(scale(&self.b.bx)),
             least: false,
@@ -1300,10 +1322,10 @@ impl<'a> Pair<'_, 'a> {
         hunt(&field, &over, ask, &mut room, work).map(|_| ())
     }
 
-    /// Whether a flat face crosses a cylinder or a cone; `None` for two other shapes. Where no edge of the one passes
-    /// through the other, which the edges' own searches settle, the curve the two surfaces share lies in both faces all along
-    /// or in one of them nowhere. One that lies in both is closed, so every straight line of the round one meets it
-    /// there, and a few of them tell.
+    /// Whether a flat face crosses a cylinder or a cone; `None` for two other shapes. Where no edge
+    /// of the one passes through the other, which the edges' own searches settle, the curve the two
+    /// surfaces share lies in both faces all along or in one of them nowhere. One that lies in both
+    /// is closed, so every straight line of the round one meets it there, and a few of them tell.
     fn rulings_cross(
         &mut self,
         s: Shape,
@@ -1357,8 +1379,8 @@ impl<'a> Pair<'_, 'a> {
         Ok(false)
     }
 
-    /// Whether the two boundaries pass through each other at `p`, a point of both surfaces: one of them has points on
-    /// both sides of the other there, deeper than a touch.
+    /// Whether the two boundaries pass through each other at `p`, a point of both surfaces: one of
+    /// them has points on both sides of the other there, deeper than a touch.
     fn crosses_at(&mut self, p: Point3, work: &mut Work<'_>) -> Result<bool, Halt> {
         let (Some(s), Some(t)) = (self.a.shape, self.b.shape) else {
             return Ok(false);
@@ -1415,9 +1437,21 @@ impl<'a> Pair<'_, 'a> {
         Ok(false)
     }
 
-    /// The least places of the points of the one patch from the shape of the other: of `b` from `a`'s where `flip`.
-    /// The points of a sphere, a cylinder or a torus are read by those of its middle.
-    fn off(&mut self, flip: bool, shape: Shape, work: &mut Work<'_>) -> Result<Vec<Find>, Halt> {
+    /// The least places of the points of the one patch from the shape of the other: of `b` from
+    /// `a`'s where `flip`. The points of a sphere, a cylinder or a torus are read by those of its
+    /// middle.
+    ///
+    /// The search over a middle finds the other surface outside of the sphere, the cylinder or the
+    /// torus. With `inside` only points inside `shape` are looked for: inside a sphere or a
+    /// cylinder no straight line has a point nearest to the wall, so a plane and a cone have none
+    /// there, but a cone in the groove of a ring does.
+    fn off(
+        &mut self,
+        flip: bool,
+        shape: Shape,
+        inside: bool,
+        work: &mut Work<'_>,
+    ) -> Result<Vec<Find>, Halt> {
         let sizes = self.sizes;
         let (of, other) = if flip {
             (&mut *self.b, &mut *self.a)
@@ -1456,6 +1490,7 @@ impl<'a> Pair<'_, 'a> {
         let ask = Ask {
             most: sizes.most + own_radius,
             least_at: (own_radius - sizes.touch).max(0.0),
+            above: if inside { sizes.touch } else { f64::INFINITY },
             touch: sizes.touch,
             size: far,
             least: true,
@@ -1473,7 +1508,7 @@ impl<'a> Pair<'_, 'a> {
             let Some(c) = param.point(&low.at) else {
                 return Err(Halt::Fine);
             };
-            out.extend(self.from_low(
+            out.extend(self.at_low(
                 flip,
                 &shape,
                 own_radius,
@@ -1486,10 +1521,10 @@ impl<'a> Pair<'_, 'a> {
         Ok(out)
     }
 
-    /// The place of a least distance found at the point `c`, of the middle of the one patch at `radius` from it, from
-    /// `shape`.
+    /// The place of a least distance found at the point `c`, of the middle of the one patch at
+    /// `radius` from it, from `shape`.
     #[allow(clippy::too_many_arguments)]
-    fn from_low(
+    fn at_low(
         &mut self,
         flip: bool,
         shape: &Shape,
@@ -1568,6 +1603,7 @@ impl<'a> Pair<'_, 'a> {
         let ask = Ask {
             most: sizes.most,
             least_at: 0.0,
+            above: f64::INFINITY,
             touch: sizes.touch,
             size: sizes.far,
             least: true,
@@ -1585,7 +1621,7 @@ impl<'a> Pair<'_, 'a> {
             let double = low.value + low.value;
             let d = Ivl::new(double.lo.max(0.0), double.hi.max(0.0)).sqrt();
             let gap = Ivl::new((d.lo - sizes.slack).max(0.0), d.hi + sizes.slack);
-            let n = (q - p).normalized().map(|n| n.as_vec());
+            let n = (q - p).normalized().map(UnitVec3::as_vec);
             let n = n.map(|n| (n, 2.0 * (sizes.slack + low.loose) / d.lo.max(sizes.slack)));
             out.extend(self.point([p, q], n, gap, low.loose, work)?);
         }
@@ -1599,7 +1635,7 @@ impl<'a> Pair<'_, 'a> {
         }
         let mut at = Vec::new();
         match &f.form {
-            Form::Pair => at.push(f.witness),
+            Form::Pair | Form::Area(_) => at.push(f.witness),
             Form::Run(runs) => {
                 for r in runs {
                     at.extend(TRIED.map(|k| {
@@ -1608,12 +1644,11 @@ impl<'a> Pair<'_, 'a> {
                     }));
                 }
             }
-            Form::Area(_) => at.push(f.witness),
         }
         for [p, q] in at {
             let d = p.distance(q);
             let n = if d > self.sizes.touch {
-                (q - p).normalized().map(|n| n.as_vec())
+                (q - p).normalized().map(UnitVec3::as_vec)
             } else {
                 match f.tracks.first().map(|t| &t.way) {
                     Some(Way::Point { n, .. } | Way::Along { n, .. }) => Some(*n),
@@ -1638,7 +1673,8 @@ impl<'a> Pair<'_, 'a> {
     }
 }
 
-/// The straight lines of a cylinder or a cone a flat face is held against ([`Pair::rulings_cross`]).
+/// The straight lines of a cylinder or a cone a flat face is held against
+/// ([`Pair::rulings_cross`]).
 const LINES: u32 = 8;
 
 /// The shares of a stretch a run is read at.
@@ -1660,7 +1696,8 @@ fn level_of(s: &Shape, t: &Shape) -> Option<f64> {
     Some(match (*s, *t) {
         (Shape::Plane { o, .. }, Shape::Plane { o: p, n }) => (o - p).dot(n).abs(),
         (Shape::Cone { o, a, r, cos, sin }, Shape::Cone { o: p, r: q, .. }) => {
-            // a point of the first where it is wide enough for the foot to be before the second's apex
+            // a point of the first where it is wide enough for the foot to be before the second's
+            // apex
             let e = a.any_perp().as_vec();
             let wider = q + (p - o).length();
             let p = o + e * (r + wider) + a * (wider * cos / sin);
@@ -1670,8 +1707,8 @@ fn level_of(s: &Shape, t: &Shape) -> Option<f64> {
     })
 }
 
-/// The way of a strip on `shape`, whose normal at the point `at` is `n` or its opposite, and how far the normal may be
-/// turned where the shape is off by `slack`.
+/// The way of a strip on `shape`, whose normal at the point `at` is `n` or its opposite, and how
+/// far the normal may be turned where the shape is off by `slack`.
 fn strip_way(strip: &Strip, shape: &Shape, at: Point3, n: Vec3, slack: f64) -> Option<(Way, f64)> {
     let (curve, from, to) = (strip.curve.clone(), strip.from, strip.to);
     if let Shape::Plane { .. } = shape {
@@ -1691,7 +1728,8 @@ fn strip_way(strip: &Strip, shape: &Shape, at: Point3, n: Vec3, slack: f64) -> O
             read(from + k * (to - from)).is_some_and(|(p, n, by)| f(p, n) <= SLACK + 2.0 * by)
         })
     };
-    // along a straight line of the shape the normal stays, and round a circle about its axis it goes round
+    // along a straight line of the shape the normal stays, and round a circle about its axis it
+    // goes round
     if curve.as_line().is_some() && same(&|_, n| (n - m).length()) {
         let way = Way::Along {
             n: m,
@@ -1704,7 +1742,11 @@ fn strip_way(strip: &Strip, shape: &Shape, at: Point3, n: Vec3, slack: f64) -> O
     if let Curve::Circle(c) = &curve {
         let f = c.frame();
         let (centre, z) = (f.origin(), f.z().as_vec());
-        let out = |p: Point3| (p - centre).normalized().map_or(Vec3::ZERO, |e| e.as_vec());
+        let out = |p: Point3| {
+            (p - centre)
+                .normalized()
+                .map_or(Vec3::ZERO, UnitVec3::as_vec)
+        };
         let e = out(curve.point(mid));
         let (away, up) = (e.dot(m), z.dot(m));
         if same(&|p, n| (n - out(p) * away - z * up).length()) {

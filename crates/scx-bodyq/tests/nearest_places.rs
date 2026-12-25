@@ -1,9 +1,11 @@
 // Written for solidcorex. Apache-2.0.
-//! Every place where two bodies are nearest, and how their gap changes for a small motion (issue 523).
+//! Every place where two bodies are nearest, and how their gap changes for a small motion (issue
+//! 523).
 //!
-//! The first tests are the issue's table, each row in four frames, with the closed form of every number beside
-//! it. Then rates are compared with the differences of two proved gaps on seeded random poses, lists with dense
-//! samples of the two boundaries, and small budgets with the promise that they never give a list.
+//! The first tests are the issue's table, each row in four frames, with the closed form of every
+//! number beside it. Then rates are compared with the differences of two proved gaps on seeded
+//! random poses, lists with dense samples of the two boundaries, and small budgets with the promise
+//! that they never give a list.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -25,6 +27,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, Short, Surface};
 use scx_testkit::bodies::made::{
     Region, Segment, Span, block, bowl, cone, countersink, cylinder, extrude, sphere, torus,
+    torus_seat,
 };
 
 /// The bore's radius, the pin's, and half the plate's thickness.
@@ -68,7 +71,8 @@ fn way(f: &Frame, x: f64, y: f64, z: f64) -> Vec3 {
     f.dir_to_world(Vec3::new(x, y, z))
 }
 
-/// The outline through `corners` drawn up from `f`'s plane by `high`, with a round hole of `hole` at the origin.
+/// The outline through `corners` drawn up from `f`'s plane by `high`, with a round hole of `hole`
+/// at the origin.
 fn drawn(f: &Frame, corners: &[[f64; 2]], hole: Option<f64>, high: f64) -> Brep {
     let doc = Document::default();
     let p = |i: usize| {
@@ -98,8 +102,8 @@ fn plate(f: &Frame) -> Brep {
     )
 }
 
-/// The pin, 20 long, its middle in the plate's: moved by `across` along the frame's `x`, then turned by `turn` radians
-/// about its middle in the plane of `x` and the bore's axis.
+/// The pin, 20 long, its middle in the plate's: moved by `across` along the frame's `x`, then
+/// turned by `turn` radians about its middle in the plane of `x` and the bore's axis.
 fn pin(f: &Frame, across: f64, turn: f64) -> Brep {
     let (s, c) = fmath::sin_cos(turn);
     let axis = way(f, s, 0.0, c);
@@ -197,7 +201,8 @@ fn check_gap(p: &Place, want: f64) {
     assert!((d - want).abs() < CLOSE, "{d} for {want}");
 }
 
-/// The same places with the bodies' names swapped, and the same rate where the other body moves the other way.
+/// The same places with the bodies' names swapped, and the same rate where the other body moves the
+/// other way.
 #[track_caller]
 fn check_swapped(a: &Brep, b: &Brep, within: f64, motions: &[SmallMotion]) {
     let (one, two) = (places(a, b, within), places(b, a, within));
@@ -220,8 +225,9 @@ fn check_swapped(a: &Brep, b: &Brep, within: f64, motions: &[SmallMotion]) {
     }
 }
 
-/// Row 1: a pin of 9.8 leaning 0.5 degrees about the middle of its hole of 10 is nearest at one point of each rim. The
-/// gap is `5 cos t - 5 sin t - 4.9`, and its rate `-5 sin t - 5 cos t` for each radian more.
+/// Row 1: a pin of 9.8 leaning 0.5 degrees about the middle of its hole of 10 is nearest at one
+/// point of each rim. The gap is `5 cos t - 5 sin t - 4.9`, and its rate `-5 sin t - 5 cos t` for
+/// each radian more.
 #[test]
 fn a_leaning_pin_is_nearest_at_both_rims() {
     let t = 0.5_f64.to_radians();
@@ -246,7 +252,8 @@ fn a_leaning_pin_is_nearest_at_both_rims() {
     }
 }
 
-/// Row 2: the same pin straight and centred is as near all round, so any shift across the axis closes the gap.
+/// Row 2: the same pin straight and centred is as near all round, so any shift across the axis
+/// closes the gap.
 #[test]
 fn a_centred_pin_is_nearest_all_over_the_wall() {
     for f in frames() {
@@ -293,7 +300,8 @@ fn a_shifted_pin_is_nearest_along_one_line() {
     }
 }
 
-/// Row 5: two facing squares of 10, 3 apart, one turned about the line through its middle along an edge.
+/// Row 5: two facing squares of 10, 3 apart, one turned about the line through its middle along an
+/// edge.
 #[test]
 fn facing_squares_close_at_an_edge() {
     let doc = Document::default();
@@ -447,8 +455,8 @@ impl Dice {
 /// How many kinds [`some_body`] has.
 const KINDS: usize = 11;
 
-/// One of the kinds of body the random tests take, `f` its frame. All sizes are multiples of a half, so that bodies
-/// on a grid of halves meet in runs and areas.
+/// One of the kinds of body the random tests take, `f` its frame. All sizes are multiples of a
+/// half, so that bodies on a grid of halves meet in runs and areas.
 fn some_body(kind: usize, f: &Frame) -> Brep {
     let doc = Document::default();
     match kind % KINDS {
@@ -527,7 +535,7 @@ fn proved_gap(a: &Brep, b: &Brep) -> (f64, f64) {
         .map(|g| g.gap)
         .or_else(|e| match e {
             ContactError::Short { reached, .. } => Ok(reached.gap),
-            e => Err(e),
+            e @ ContactError::Query(_) => Err(e),
         })
         .unwrap();
     (g.lower(), g.upper())
@@ -543,12 +551,13 @@ struct Rated {
 }
 
 impl Rated {
-    /// The rates of the gap of the body `ka` and `kb`, in the frame `f`, against the differences of two gaps `contact` proves,
-    /// the second body moved by `H` along `m` and against it.
+    /// The rates of the gap of the body `ka` and `kb`, in the frame `f`, against the differences of
+    /// two gaps `contact` proves, the second body moved by `H` along `m` and against it.
     ///
-    /// A listed pair of points opens by the rate and a term in `H`, and the gap by no more than that. It may open by
-    /// less, as the nearest pair slides: by a term in `H` where the distance grows with the square about the place, and in
-    /// the cube root of `H` where it grows with the fourth power.
+    /// A listed pair of points opens by the rate and a term in `H`, and the gap by no more than
+    /// that. It may open by less, as the nearest pair slides: by a term in `H` where the distance
+    /// grows with the square about the place, and in the cube root of `H` where it grows with the
+    /// fourth power.
     fn compare(&mut self, case: &str, [ka, kb]: [usize; 2], f: &Frame, m: &SmallMotion) {
         const H: f64 = 1e-4;
         let (a, b) = (some_body(ka, &Frame::WORLD), some_body(kb, f));
@@ -639,15 +648,15 @@ fn rated(
     rated
 }
 
-/// Rates are the differences of proved gaps: of a block, a pin and a ball in general positions, where one place is
-/// listed almost always.
+/// Rates are the differences of proved gaps: of a block, a pin and a ball in general positions,
+/// where one place is listed almost always.
 #[test]
 fn rates_are_differences_of_proved_gaps() {
     rated(7000, 20, &[0, 1, 2], beside, 2e-3).check(100, 100);
 }
 
-/// The same at quarter turns on a grid, where the nearest places are runs, areas and several at once and the rate for
-/// a motion is not that against it.
+/// The same at quarter turns on a grid, where the nearest places are runs, areas and several at
+/// once and the rate for a motion is not that against it.
 #[test]
 fn rates_of_runs_and_areas_are_differences() {
     rated(8000, 20, &[0, 1, 2], on_a_grid, 2e-2).check(50, 20);
@@ -710,8 +719,9 @@ struct Tally {
 }
 
 impl Tally {
-    /// Walking from random points of the one body to the nearest point of the other and back ends at a least place. Every
-    /// one no farther than the gap and `within` is on the list, and none is nearer than the gap.
+    /// Walking from random points of the one body to the nearest point of the other and back ends
+    /// at a least place. Every one no farther than the gap and `within` is on the list, and none is
+    /// nearer than the gap.
     fn walks(&mut self, case: &str, a: &Brep, b: &Brep, within: f64, dice: &mut Dice) {
         let (got, units) = ask(a, b, within);
         let got = match got {
@@ -790,14 +800,15 @@ fn random_pairs(seed: u64, turns: usize, within: f64, pose: fn(&mut Dice) -> Fra
     tally
 }
 
-/// A frame at a quarter turn with its origin on a grid of halves, where faces and edges lie along each other.
+/// A frame at a quarter turn with its origin on a grid of halves, where faces and edges lie along
+/// each other.
 fn on_a_grid(dice: &mut Dice) -> Frame {
     let mut half = |n: f64| (dice.within(-n, n) * 2.0).round() / 2.0;
     let o = Point3::new(half(6.0), half(6.0), half(6.0));
     let ways = [Vec3::X, Vec3::Y, Vec3::Z];
     let z = (dice.unit() * 6.0) as usize;
     let x = (z / 2 + 1 + (dice.unit() * 2.0) as usize) % 3;
-    let z = if z % 2 == 0 {
+    let z = if z.is_multiple_of(2) {
         ways[z / 2]
     } else {
         -ways[z / 2]
@@ -805,7 +816,8 @@ fn on_a_grid(dice: &mut Dice) -> Frame {
     Frame::new(o, z, ways[x]).unwrap()
 }
 
-/// A frame about the same axis, the same way up or the other, where round faces lie about each other.
+/// A frame about the same axis, the same way up or the other, where round faces lie about each
+/// other.
 fn on_the_axis(dice: &mut Dice) -> Frame {
     let h = (dice.within(-6.0, 6.0) * 2.0).round() / 2.0;
     let z = if dice.unit() < 0.5 { Vec3::Z } else { -Vec3::Z };
@@ -838,8 +850,8 @@ fn no_far_place_is_missing_on_a_grid() {
     random_pairs(5523, 2, 2.0, on_a_grid).check(70, 400);
 }
 
-/// A budget too small ends the search by name with a proved bracket and places that are on the whole list too, never
-/// with a list.
+/// A budget too small ends the search by name with a proved bracket and places that are on the
+/// whole list too, never with a list.
 #[test]
 fn a_small_budget_never_gives_a_list() {
     let f = Frame::WORLD;
@@ -977,15 +989,16 @@ fn a_pin_that_leans_until_it_touches() {
     }
 }
 
-/// Two edges that touch crosswise have no common normal, so no rate, and that is said by name. Boundaries that
-/// cross have no nearest place.
+/// Two edges that touch crosswise have no common normal, so no rate, and that is said by name.
+/// Boundaries that cross have no nearest place.
 #[test]
 fn an_edge_on_an_edge_has_no_rate() {
     let doc = Document::default();
     let size = [mm(4.0), mm(4.0), mm(4.0)];
     for f in frames() {
         let a = block(&f, size, &doc).unwrap().body;
-        // the second stands on its edge, which rises by 0.3 radians over the first and crosses the first's upper edge
+        // the second stands on its edge, which rises by 0.3 radians over the first and crosses the
+        // first's upper edge
         let (sn, cs) = fmath::sin_cos(0.3);
         let on_edge = |x: f64, y: f64, z: f64| {
             let o = at(&f, x, y - 2.0 * cs, z - 2.0 * sn);
@@ -1043,7 +1056,8 @@ fn a_part_of_the_faces_is_searched_alone() {
         nearest_places(&a, list, &b, &faces(&b), within, &mut budget, &Stop::new()).unwrap()
     };
     let x = SmallMotion::shifted(Vec3::X);
-    // with 3 to reach the floor is one place more, 4 from the ball, and so are the walls' far sides, 3 from it
+    // with 3 to reach the floor is one place more, 4 from the ball, and so are the walls' far
+    // sides, 3 from it
     assert_eq!(run(&faces(&a), 3.1).places().len(), 5);
     let both = run(&walls, 3.1);
     assert_eq!(both.places().len(), 2);
@@ -1060,8 +1074,8 @@ fn a_part_of_the_faces_is_searched_alone() {
     }
 }
 
-/// Round faces about one middle are nearest all over: a ball in a bowl, a wedge with its edge along the middle of a
-/// round channel, a cone in a countersink.
+/// Round faces about one middle are nearest all over: a ball in a bowl, a wedge with its edge along
+/// the middle of a round channel, a cone in a countersink.
 #[test]
 fn faces_about_one_middle_are_nearest_all_over() {
     let doc = Document::default();
@@ -1078,8 +1092,8 @@ fn faces_about_one_middle_are_nearest_all_over() {
         check_rate(got.rate(&shift(0.6, 0.8, 0.0)).unwrap(), -1.0, -1.0);
         check_swapped(&a, &b, 0.001, &[shift(0.0, 0.0, -1.0)]);
 
-        // a channel of radius 5 along the frame's -y, its rims 0.5 radians below the middle, and a wedge with its edge
-        // along the middle
+        // a channel of radius 5 along the frame's -y, its rims 0.5 radians below the middle, and a
+        // wedge with its edge along the middle
         let turned = Frame::new(
             at(&f, 0.0, 0.0, 0.0),
             way(&f, 0.0, -1.0, 0.0),
@@ -1127,14 +1141,16 @@ fn faces_about_one_middle_are_nearest_all_over() {
         check_gap(&got.places()[0], 1.5 * cos);
         check_rate(got.rate(&shift(0.0, 0.0, 1.0)).unwrap(), sin, -sin);
         check_rate(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), -cos, -cos);
-        // about the middle of the countersink's upper rim the apex, 2 below, moves farthest along the normal
+        // about the middle of the countersink's upper rim the apex, 2 below, moves farthest along
+        // the normal
         let turn = SmallMotion::turned(way(&f, 0.0, 1.0, 0.0), at(&f, 0.0, 0.0, 3.0));
         check_rate(got.rate(&turn).unwrap(), -2.0 * cos, -2.0 * cos);
         check_swapped(&a, &b, 0.001, &[turn]);
     }
 }
 
-/// The NURBS image of a body has the places the body has, or the search says that it could not tell.
+/// The NURBS image of a body has the places the body has, or the search says that it could not
+/// tell.
 #[test]
 fn a_nurbs_image_has_the_same_places_or_none() {
     let f = Frame::WORLD;
@@ -1178,14 +1194,98 @@ fn a_nurbs_image_has_the_same_places_or_none() {
     assert!(told >= 4, "{told}");
 }
 
+/// How many kinds [`some_hollow`] has.
+const HOLLOWS: usize = 8;
+
+/// One of the kinds of body with a room for one of [`some_body`].
+fn some_hollow(kind: usize) -> Brep {
+    let f = Frame::WORLD;
+    let doc = Document::default();
+    let hole = || {
+        let c = 12.0;
+        drawn(&f, &[[-c, -c], [c, -c], [c, c], [-c, c]], Some(7.0), 9.0)
+    };
+    match kind % HOLLOWS {
+        0 => hole(),
+        1 => {
+            countersink(&f, [mm(4.0), mm(8.5)], mm(9.0), mm(10.0), &doc)
+                .unwrap()
+                .body
+        }
+        2 => bowl(&f, mm(8.0), mm(10.0), &doc).unwrap().body,
+        3 => channel(&Frame::new(at(&f, 0.0, 0.0, -4.0), Vec3::Z, Vec3::X).unwrap()),
+        4 => torus(&f, mm(9.0), mm(2.0), &doc).unwrap().body,
+        5 => {
+            torus_seat(&f, mm(9.0), [mm(6.0), mm(7.0)], &doc)
+                .unwrap()
+                .body
+        }
+        // spline images of a round wall, one of them in a hole
+        6 => nurbs_twin(&hole(), &[]).unwrap().body,
+        _ => nurbs_twin(&some_body(3, &f), &[]).unwrap().body,
+    }
+}
+
+/// Every kind of body in a room of every kind, at any lean.
+fn in_a_room(seed: u64, hollows: core::ops::Range<usize>, within: f64) -> Tally {
+    let mut tally = Tally::default();
+    for ka in hollows {
+        for kb in 0..KINDS {
+            let mut dice = Dice(seed + (ka * KINDS + kb) as u64);
+            let o = Point3::ORIGIN + dice.way() * dice.within(0.0, 4.0);
+            let (a, b) = (some_hollow(ka), some_body(kb, &dice.frame(o)));
+            let name = format!("case {} ({ka}, {kb}) {within}", dice.0);
+            tally.walks(&name, &a, &b, within, &mut dice);
+        }
+    }
+    tally
+}
+
+#[test]
+fn no_place_in_a_room_is_missing() {
+    in_a_room(8523, 0..6, 0.0).check(1, 1);
+    in_a_room(8723, 0..6, 1.0).check(1, 1);
+    in_a_room(8923, 0..6, 1.0).check(1, 1);
+}
+
+/// A cone that lies along the inner wall of a ring's groove, which bends away from it at both ends:
+/// nearest inside the groove's tube, where no point of the tube's middle is.
+#[test]
+fn a_cone_in_a_groove_is_nearest_to_its_inner_wall() {
+    let f = Frame::WORLD;
+    let doc = Document::default();
+    let groove = torus_seat(&f, mm(9.0), [mm(3.0), mm(4.0)], &doc)
+        .unwrap()
+        .body;
+    let base = Frame::new(at(&f, 7.8, -1.0, -1.2), Vec3::Y, Vec3::X).unwrap();
+    let roller = cone(&base, [mm(1.05), mm(0.95)], mm(2.0), &doc)
+        .unwrap()
+        .body;
+    for (a, b) in [(&groove, &roller), (&roller, &groove)] {
+        let got = places(a, b, 0.01);
+        let on = got.places()[0].on[0];
+        assert!(matches!(on, [Entity::Face(_), Entity::Face(_)]), "{on:?}");
+        let mut tally = Tally::default();
+        tally.walks("groove", a, b, 0.01, &mut Dice(1));
+        tally.walks("groove", a, b, 3.0, &mut Dice(2));
+        tally.check(2, 4);
+    }
+}
+
+#[test]
+fn no_place_beside_a_spline_wall_is_missing() {
+    in_a_room(9523, 6..8, 0.0).check(1, 1);
+    in_a_room(9723, 6..8, 1.0).check(1, 1);
+}
+
 #[test]
 fn no_place_about_one_axis_is_missing() {
     random_pairs(6523, 2, 0.0, on_the_axis).check(70, 100);
     random_pairs(7523, 2, 1.0, on_the_axis).check(70, 200);
 }
 
-/// The least place a walk from `start` ends at, `None` where it has not settled, or where it rests on a point that is
-/// none: walks from beside it lead away.
+/// The least place a walk from `start` ends at, `None` where it has not settled, or where it rests
+/// on a point that is none: walks from beside it lead away.
 fn walk(a: &Brep, b: &Brep, start: Point3) -> Option<[Point3; 2]> {
     let [p, q] = settle(a, b, start)?;
     let mut dice = Dice(7);
@@ -1197,10 +1297,11 @@ fn walk(a: &Brep, b: &Brep, start: Point3) -> Option<[Point3; 2]> {
     stays.then_some([p, q])
 }
 
-/// The pair of points at which steps to the nearest point of the one body and of the other come to rest.
+/// The pair of points at which steps to the nearest point of the one body and of the other come to
+/// rest.
 fn settle(a: &Brep, b: &Brep, start: Point3) -> Option<[Point3; 2]> {
     let ends = [a, b].map(|x| {
-        let edges: Vec<EdgeId> = x.edges().map(|e| e.id()).collect();
+        let edges: Vec<EdgeId> = x.edges().map(scx_brep::Edge::id).collect();
         (faces(x), edges)
     });
     let nearest = |body: &Brep, (f, e): &(Vec<FaceId>, Vec<EdgeId>), p: Point3| {

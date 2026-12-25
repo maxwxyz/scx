@@ -1,17 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! Whether two points can slide along their boundaries and come nearer.
 //!
-//! A least distance along an edge need not be one of the faces beside it: from the edge of a block, a step into a
-//! face may lead towards the other body. A pair found on an edge or a vertex is no place where such a step is
-//! proved, first by the slope of the distance into each face ([`Lie::climb`]), and where that is 0 by its
-//! curvature.
+//! A least distance along an edge need not be one of the faces beside it: from the edge of a block,
+//! a step into a face may lead towards the other body. A pair found on an edge or a vertex is no
+//! place where such a step is proved, first by the slope of the distance into each face
+//! ([`Lie::climb`]), and where that is 0 by its curvature.
 
 use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, Use, UvSide, Vertex, VertexId};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 
 use super::least::lowest;
@@ -20,7 +20,8 @@ use super::{Work, is_collapsed};
 use crate::error::BodyqError;
 use crate::geom::{ABOVE, edge_foot, surface_foot};
 
-/// The slope below which a distance is not told to fall: some 1e4 times the rounding of a unit vector.
+/// The slope below which a distance is not told to fall: some 1e4 times the rounding of a unit
+/// vector.
 const LEVEL: f64 = 1e-9;
 
 /// The share of the curvatures below which their sum is not told to be negative.
@@ -36,10 +37,11 @@ struct Lie {
     /// Unit vectors square to each other that span the moves, as many as `dims`.
     basis: [Vec3; 2],
     dims: usize,
-    /// How far the boundary bends out of them, along the direction to the other point: the second derivative of
-    /// its distance along that direction by the length moved.
+    /// How far the boundary bends out of them, along the direction to the other point: the second
+    /// derivative of its distance along that direction by the length moved.
     bend: [[f64; 2]; 2],
-    /// The moves that stay in a face: from the first of `basis` through this angle towards the second. `None` for all.
+    /// The moves that stay in a face: from the first of `basis` through this angle towards the
+    /// second. `None` for all.
     sector: Option<f64>,
 }
 
@@ -94,8 +96,9 @@ pub(super) enum Slide {
     Falls,
 }
 
-/// Whether the points of `a` and `b`, `d` apart along the unit `n` from the first to the second, can move
-/// nearer; a side of `None` stays where it is. At a `d` of `touch` or less only slopes are read.
+/// Whether the points of `a` and `b`, `d` apart along the unit `n` from the first to the second,
+/// can move nearer; a side of `None` stays where it is. At a `d` of `touch` or less only slopes are
+/// read.
 pub(super) fn slide(
     a: Option<&Stand<'_>>,
     b: Option<&Stand<'_>>,
@@ -135,8 +138,8 @@ pub(super) fn slide(
     Ok(Slide::Holds)
 }
 
-/// Whether the distance `d` curves down along some move of the two points, each square to the line between
-/// them.
+/// Whether the distance `d` curves down along some move of the two points, each square to the line
+/// between them.
 fn bends_nearer(a: &Lie, b: &Lie, d: f64) -> bool {
     let mut m = [[0.0; 4]; 4];
     let used = |i: usize| if i < 2 { i < a.dims } else { i - 2 < b.dims };
@@ -173,8 +176,8 @@ fn bends_nearer(a: &Lie, b: &Lie, d: f64) -> bool {
     (a.holds(p, q) && b.holds(r, s)) || (a.holds(-p, -q) && b.holds(-r, -s))
 }
 
-/// The moves of a side: the first along the face, edge or vertex itself, then into each face beside it. `None` where
-/// one of them has no tangent plane.
+/// The moves of a side: the first along the face, edge or vertex itself, then into each face beside
+/// it. `None` where one of them has no tangent plane.
 fn lies(s: &Stand<'_>, n: Vec3, work: &mut Work<'_>) -> Result<Option<Vec<Lie>>, BodyqError> {
     let mut out = vec![Lie {
         basis: [Vec3::ZERO; 2],
@@ -257,8 +260,8 @@ fn along(
     }))
 }
 
-/// How `face` lies at its point `p`: over the sector from the direction `run`, or all round. `None` where it has no
-/// normal there.
+/// How `face` lies at its point `p`: over the sector from the direction `run`, or all round. `None`
+/// where it has no normal there.
 fn in_face(
     face: Face<'_>,
     p: Point3,
@@ -279,36 +282,34 @@ fn in_face(
         None => normal.any_perp().as_vec(),
     };
     let basis = [first, normal.cross(first)];
-    let bend = match Shape::of_surface(face.surface()) {
-        Some(shape) => {
-            let near = shape.near(p.to_vec().map(Ivl::from));
-            let Some(b) = near.bend else { return Ok(None) };
-            // a surface bends against the gradient of its distance by that distance's second derivative
-            let up = b.n.map(Ivl::mid).dot(n);
-            basis.map(|u| basis.map(|v| -b.form(u.map(Ivl::from), v.map(Ivl::from)).mid() * up))
+    let bend = if let Some(shape) = Shape::of_surface(face.surface()) {
+        let near = shape.near(p.to_vec().map(Ivl::from));
+        let Some(b) = near.bend else { return Ok(None) };
+        // a surface bends against the gradient of its distance by that distance's second
+        // derivative
+        let up = b.n.map(Ivl::mid).dot(n);
+        basis.map(|u| basis.map(|v| -b.form(u.map(Ivl::from), v.map(Ivl::from)).mid() * up))
+    } else {
+        let j = face.surface().jet::<2>(uv, ABOVE);
+        let part = |i, k| j.get(i, k).unwrap_or(Vec3::ZERO);
+        let (su, sv) = (part(1, 0), part(0, 1));
+        let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = e * g - f * f;
+        if det.is_nan() || det <= 0.0 {
+            return Ok(None);
         }
-        None => {
-            let j = face.surface().jet::<2>(uv, ABOVE);
-            let part = |i, k| j.get(i, k).unwrap_or(Vec3::ZERO);
-            let (su, sv) = (part(1, 0), part(0, 1));
-            let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
-            let det = e * g - f * f;
-            if det.is_nan() || det <= 0.0 {
-                return Ok(None);
-            }
-            // the parameters that move along each of `basis`
-            let by = basis.map(|w| {
-                let (a, b) = (w.dot(su), w.dot(sv));
-                [(g * a - f * b) / det, (e * b - f * a) / det]
-            });
-            let up = normal.dot(n);
-            let (l, m, k) = (
-                part(2, 0).dot(normal),
-                part(1, 1).dot(normal),
-                part(0, 2).dot(normal),
-            );
-            by.map(|[a, b]| by.map(|[c, d]| (a * c * l + (a * d + b * c) * m + b * d * k) * up))
-        }
+        // the parameters that move along each of `basis`
+        let by = basis.map(|w| {
+            let (a, b) = (w.dot(su), w.dot(sv));
+            [(g * a - f * b) / det, (e * b - f * a) / det]
+        });
+        let up = normal.dot(n);
+        let (l, m, k) = (
+            part(2, 0).dot(normal),
+            part(1, 1).dot(normal),
+            part(0, 2).dot(normal),
+        );
+        by.map(|[a, b]| by.map(|[c, d]| (a * c * l + (a * d + b * c) * m + b * d * k) * up))
     };
     Ok(Some(Lie {
         basis,
@@ -334,11 +335,11 @@ fn leaves(u: Use<'_>, end: bool) -> Option<Vec3> {
     };
     let [d] = curve.jet::<1>(t, side).d;
     let out = if at_from { d } else { -d };
-    out.normalized().map(|d| d.as_vec())
+    out.normalized().map(UnitVec3::as_vec)
 }
 
-/// The sectors of the faces searched at the vertex `v`: the face, the direction it starts at and the angle it
-/// fills, counter-clockwise about its natural normal.
+/// The sectors of the faces searched at the vertex `v`: the face, the direction it starts at and
+/// the angle it fills, counter-clockwise about its natural normal.
 fn sectors<'a>(s: &Stand<'a>, v: Vertex<'a>) -> Vec<(Face<'a>, Vec3, f64)> {
     let mut out = Vec::new();
     for &id in s.faces {
@@ -384,11 +385,11 @@ fn normal_at(f: Face<'_>, p: Point3) -> Option<Vec3> {
     let mut own = scx_num::budget::Budget::unlimited();
     // perf: a closed form for the kinds a face is mostly on; once a sector of a vertex
     let (uv, _, _) = surface_foot(f, p, &mut own, &scx_num::budget::Stop::new()).ok()?;
-    f.surface().normal(uv, ABOVE).map(|n| n.as_vec())
+    f.surface().normal(uv, ABOVE).map(UnitVec3::as_vec)
 }
 
-/// The most a unit move gains along `m` on the straight lines that leave a vertex at the apex of a cone; 0 at any other
-/// point.
+/// The most a unit move gains along `m` on the straight lines that leave a vertex at the apex of a
+/// cone; 0 at any other point.
 fn spokes(s: &Stand<'_>, m: Vec3) -> f64 {
     let Entity::Vertex(id) = s.entity else {
         return 0.0;

@@ -1,13 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! Two shapes that share an axis or a direction, read in the plane across it.
 //!
-//! Shapes that keep their form along one direction (parallel cylinders, a cylinder along a plane) are circles
-//! and lines in the plane square to it. Shapes round one axis (a pin in its bore, a cone and its seat, a rim over a
-//! flat) are circles and lines in the half-plane beside it. What is nearest there has a closed form, and holds
-//! all along the direction or all round the axis.
+//! Shapes that keep their form along one direction (parallel cylinders, a cylinder along a plane)
+//! are circles and lines in the plane square to it. Shapes round one axis (a pin in its bore, a
+//! cone and its seat, a rim over a flat) are circles and lines in the half-plane beside it. What is
+//! nearest there has a closed form, and holds all along the direction or all round the axis.
 
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use super::shape::Shape;
 
@@ -42,8 +42,8 @@ enum Flat {
 /// How two shapes lie in the section.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Meet {
-    /// A nearest pair, the unit normal from the first to the second, and how far it turns for each millimetre
-    /// the shapes are off.
+    /// A nearest pair, the unit normal from the first to the second, and how far it turns for each
+    /// millimetre the shapes are off.
     Near {
         a: Point2,
         b: Point2,
@@ -56,7 +56,8 @@ pub(super) enum Meet {
     Cross(Point2),
 }
 
-/// How far off a shared direction or axis two shapes may lie: `slack` over the length `far` they reach.
+/// How far off a shared direction or axis two shapes may lie: `slack` over the length `far` they
+/// reach.
 #[derive(Clone, Copy)]
 pub(super) struct Reach {
     pub(super) slack: f64,
@@ -139,7 +140,7 @@ impl Shared {
             (Shape::Ball { o, .. }, Shape::Ball { o: p, .. }) => {
                 let a = (*p - *o)
                     .normalized()
-                    .map_or(Vec3::new(0.0, 0.0, 1.0), |a| a.as_vec());
+                    .map_or(Vec3::new(0.0, 0.0, 1.0), UnitVec3::as_vec);
                 Some(round(*o, a))
             }
             (Shape::Ball { o, .. }, Shape::Plane { n, .. })
@@ -148,8 +149,8 @@ impl Shared {
         }
     }
 
-    /// A ball centred on the circle in the middle of a ring's tube: it is nearest to the ring all round the tube
-    /// there, about the circle's tangent.
+    /// A ball centred on the circle in the middle of a ring's tube: it is nearest to the ring all
+    /// round the tube there, about the circle's tangent.
     fn tube(s: &Shape, t: &Shape, reach: Reach) -> Option<Self> {
         let (&Shape::Ball { o: c, .. }, &Shape::Ring { o, a, big, r }) = (s, t) else {
             return None;
@@ -223,8 +224,8 @@ impl Shared {
         }
     }
 
-    /// How `s` and `t` lie in the section. Two that cross by no more than `touch` are nearest where they cross
-    /// the deepest; `slack` is the distance two centres or lines count as one at.
+    /// How `s` and `t` lie in the section. Two that cross by no more than `touch` are nearest where
+    /// they cross the deepest; `slack` is the distance two centres or lines count as one at.
     pub(super) fn meets(
         &self,
         s: &Shape,

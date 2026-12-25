@@ -1,12 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! Which points of a surface or a curve lie in a face or an edge.
 //!
-//! A least place of two surfaces counts where both feet lie in their faces, and a run or an area is cut to
-//! them. The boundary of a face is its edges, less the seams, which have the face on both sides. A piece of a
-//! track no edge can meet lies on one side of the face as a whole, so its middle tells ([`Ground::stretches`]);
-//! any other piece is halved. Where the track and an edge are lines or circles, the points they share have a
-//! closed form and the track is cut there: halving would take very many pieces where the two touch. An edge that runs
-//! along the track is found first. Such a track is on the face's rim, which belongs to the face.
+//! A least place of two surfaces counts where both feet lie in their faces, and a run or an area is
+//! cut to them. The boundary of a face is its edges, less the seams, which have the face on both
+//! sides. A piece of a track no edge can meet lies on one side of the face as a whole, so its
+//! middle tells ([`Ground::stretches`]); any other piece is halved. Where the track and an edge are
+//! lines or circles, the points they share have a closed form and the track is cut there: halving
+//! would take very many pieces where the two touch. An edge that runs along the track is found
+//! first. Such a track is on the face's rim, which belongs to the face.
 
 use scx_brep::{CellSides, Edge, EdgeId, EdgeShape, Face, UvSide};
 use scx_curve::Curve;
@@ -25,7 +26,8 @@ use super::shape::Shape;
 use crate::error::{BodyqError, BodyqUnsupported};
 use crate::geom::{ABOVE, curve_foot, face_foot};
 
-/// The share of the distance to the nearest edge at which points beside a seam are read: no edge is as near to them.
+/// The share of the distance to the nearest edge at which points beside a seam are read: no edge is
+/// as near to them.
 const BESIDE: f64 = 0.25;
 
 /// An edge with what a search asks of it.
@@ -76,8 +78,8 @@ impl<'a> Rim<'a> {
         Ok(foot.map_or(ends, |(_, _, d)| d.min(ends)))
     }
 
-    /// The parameter and the point of the foot of `p` on the whole line or circle, the parameter of a
-    /// circle in the turn from the edge's start; `None` for another curve.
+    /// The parameter and the point of the foot of `p` on the whole line or circle, the parameter of
+    /// a circle in the turn from the edge's start; `None` for another curve.
     fn foot(&self, p: Point3) -> Option<(f64, Point3)> {
         if let Curve::Circle(c) = self.curve {
             let q = c.frame().to_local(p);
@@ -134,8 +136,9 @@ impl<'a> Trimmed<'a> {
         )
     }
 
-    /// Whether the foot of `p` is inside the face, `None` where it is on an edge to the face's own accuracy. A foot on
-    /// a seam is told by points beside it, no farther off than the nearest edge that is none.
+    /// Whether the foot of `p` is inside the face, `None` where it is on an edge to the face's own
+    /// accuracy. A foot on a seam is told by points beside it, no farther off than the nearest edge
+    /// that is none.
     fn side(&self, p: Point3, work: &mut Work<'_>) -> Result<Option<bool>, BodyqError> {
         let foot = face_foot(self.face, p, work.budget, work.stop)?;
         match foot.side {
@@ -194,8 +197,8 @@ struct Bit {
 }
 
 impl Ground<'_> {
-    /// Where the feet of a connected set of points lie that are within `reach` of the foot of `p`, which is
-    /// one of them: all inside, all outside, or `None` where that is not proved.
+    /// Where the feet of a connected set of points lie that are within `reach` of the foot of `p`,
+    /// which is one of them: all inside, all outside, or `None` where that is not proved.
     pub(super) fn side_within(
         &mut self,
         p: Point3,
@@ -224,8 +227,8 @@ impl Ground<'_> {
         }
     }
 
-    /// Whether the foot of `p` lies inside, or no farther than `slack` outside. A point asked of an edge that is
-    /// neither a line nor a circle is one of its own.
+    /// Whether the foot of `p` lies inside, or no farther than `slack` outside. A point asked of an
+    /// edge that is neither a line nor a circle is one of its own.
     pub(super) fn is_inside(
         &mut self,
         p: Point3,
@@ -264,9 +267,9 @@ impl Ground<'_> {
         Ok(self.side_within(p, by, work)? == Some(true))
     }
 
-    /// The stretches of `from..to` of `track` whose feet lie inside, their ends to `slack`. The stretches no
-    /// longer than that are left out. `on` is the shape the feet are taken on where the track is not a curve of
-    /// this face or edge.
+    /// The stretches of `from..to` of `track` whose feet lie inside, their ends to `slack`. The
+    /// stretches no longer than that are left out. `on` is the shape the feet are taken on where
+    /// the track is not a curve of this face or edge.
     pub(super) fn stretches(
         &mut self,
         track: &Curve,
@@ -286,7 +289,7 @@ impl Ground<'_> {
                 match (over, line.and_then(|l| meets(track, &l, r))) {
                     (Some(over), _) => along.extend(over),
                     (None, Some(at)) => {
-                        met.extend(at.iter().flat_map(|&t| turns(track, t, [from, to])))
+                        met.extend(at.iter().flat_map(|&t| turns(track, t, [from, to])));
                     }
                     (None, None) => rims.push(i),
                 }
@@ -433,12 +436,14 @@ enum Side {
     Cut(Vec<usize>),
 }
 
-/// The parameters of `track`, the line or circle `line`, at every point it may share with the edge `r`, a line or a
-/// circle that is not the same one; the nearest where the two just pass or touch. `None` for another edge.
+/// The parameters of `track`, the line or circle `line`, at every point it may share with the edge
+/// `r`, a line or a circle that is not the same one; the nearest where the two just pass or touch.
+/// `None` for another edge.
 ///
-/// The points of a circle are those of its plane at its radius from its axis. So a line meets it where it has that
-/// distance or passes that plane, and another circle where it passes that plane or, in the same one, where the two centres
-/// and the point make a triangle of known sides. A point too many does no harm: it is one more cut.
+/// The points of a circle are those of its plane at its radius from its axis. So a line meets it
+/// where it has that distance or passes that plane, and another circle where it passes that plane
+/// or, in the same one, where the two centres and the point make a triangle of known sides. A point
+/// too many does no harm: it is one more cut.
 fn meets(track: &Curve, line: &Shape, r: &Rim<'_>) -> Option<Vec<f64>> {
     let mut at = match (line, r.shape?) {
         (&Shape::Rod { o, a, .. }, Shape::Rod { o: p, a: b, .. }) => {
@@ -503,8 +508,8 @@ fn meets(track: &Curve, line: &Shape, r: &Rim<'_>) -> Option<Vec<f64>> {
     Some(at)
 }
 
-/// The points of the line through `o` along the unit `a` that the circle about `c`, square to `n`, of radius `r`
-/// may hold.
+/// The points of the line through `o` along the unit `a` that the circle about `c`, square to `n`,
+/// of radius `r` may hold.
 fn line_and_circle(o: Point3, a: Vec3, c: Point3, n: Vec3, r: f64) -> [Point3; 3] {
     let w = o - c;
     let (h, k) = (w.dot(n), a.dot(n));
@@ -543,8 +548,8 @@ fn turns(track: &Curve, t: f64, [from, to]: [f64; 2]) -> Vec<f64> {
     out
 }
 
-/// The stretches of `from..to` of `track`, the line or circle `line`, that run along the edge `r` within `slack`;
-/// `None` where the two are not one line or one circle.
+/// The stretches of `from..to` of `track`, the line or circle `line`, that run along the edge `r`
+/// within `slack`; `None` where the two are not one line or one circle.
 fn beside(
     track: &Curve,
     line: &Shape,

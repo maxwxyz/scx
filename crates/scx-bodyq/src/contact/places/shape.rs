@@ -3,9 +3,10 @@
 //! its two derivatives over a box.
 //!
 //! Each is a point, a line, a circle or a plane, thickened by a radius: a sphere is a ball about a
-//! point, a cylinder a rod about a line, a torus a ring about a circle. A cone's distance is that from its ruling.
-//! With a radius of 0 the same three are a vertex, a straight edge and a round edge. The distance
-//! is signed, below 0 inside, so it is smooth through the surface; its gradient is the unit normal.
+//! point, a cylinder a rod about a line, a torus a ring about a circle. A cone's distance is that
+//! from its ruling. With a radius of 0 the same three are a vertex, a straight edge and a round
+//! edge. The distance is signed, below 0 inside, so it is smooth through the surface; its gradient
+//! is the unit normal.
 
 use scx_curve::Curve;
 use scx_num::interval::Ivl;
@@ -45,11 +46,11 @@ pub(super) enum Shape {
 pub(super) struct Near {
     /// The distance.
     pub(super) s: Ivl,
-    /// Its derivatives, `None` where the box may hold a point as near to more than one point of the shape's
-    /// core.
+    /// Its derivatives, `None` where the box may hold a point as near to more than one point of the
+    /// shape's core.
     pub(super) bend: Option<Bend>,
-    /// For a cone, how far the foot is from the axis: a foot below 0 is past the apex and none of the cone's.
-    /// 0 for the other shapes.
+    /// For a cone, how far the foot is from the axis: a foot below 0 is past the apex and none of
+    /// the cone's. 0 for the other shapes.
     pub(super) wide: Ivl,
 }
 
@@ -124,8 +125,8 @@ fn unit(v: Vec3<Ivl>, size: Ivl) -> Option<Vec3<Ivl>> {
 }
 
 impl Shape {
-    /// The shape of a surface; `None` for one without a closed form here, and for a torus that crosses
-    /// itself.
+    /// The shape of a surface; `None` for one without a closed form here, and for a torus that
+    /// crosses itself.
     pub(super) fn of_surface(s: &Surface) -> Option<Self> {
         Some(match s {
             Surface::Plane(p) => Self::Plane {
@@ -331,9 +332,9 @@ impl Shape {
         }
     }
 
-    /// For a core with no radius: half the square of the distance of the points `p`, the vector from
-    /// the core's point to them, and its rate of change along two vectors as a form. It is smooth where the distance
-    /// is not, at 0.
+    /// For a core with no radius: half the square of the distance of the points `p`, the vector
+    /// from the core's point to them, and its rate of change along two vectors as a form. It is
+    /// smooth where the distance is not, at 0.
     pub(super) fn squared(&self, p: Vec3<Ivl>) -> Option<Squared> {
         let q = p - exact(self.origin().to_vec());
         Some(match *self {
