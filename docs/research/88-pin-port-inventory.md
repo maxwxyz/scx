@@ -167048,6 +167048,8 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
 | 0.08 | 52.8 (built) | 182.7 | 47.9 | refused |
 
 - Sizes 0.01 to 0.0539 give main's volumes to the last of 12 digits, 0.0541 to 0.5 main's refusals.
-- What builds still costs about twice what it did before PF8817: its traces reach farther along the walls (966 stations for 587 in the first, 1259 for 521 in the last, at 0.0447). Not touched here.
+- What builds still costs about twice what it did before PF8817: its traces take more stations over a shorter
+  way. At 0.0447 the first takes 966 from -0.151 to 0.257 of the arc's parameter for 587 from -0.166 to 0.272, the last 1259 from -0.158 to 0.264 for 521 from -0.181 to 0.287.
+  Why the steps are shorter was not looked into, and nothing here changes it.
 - pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
 - Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).
