@@ -774,8 +774,8 @@ fn a_view_and_a_symbol_hold_their_frames() {
     }
 }
 
-/// A tessellated face does not hold the exact one it stands for, only its own kind, and one
-/// placed anew its placement.
+/// A tessellated face does not hold the exact one it stands for, only its own kind and its
+/// coordinates, and one placed anew its placement.
 #[test]
 fn a_tessellated_item_does_not_hide_the_exact_one() {
     let records = "#30=PLANE('',#18);
@@ -784,6 +784,12 @@ fn a_tessellated_item_does_not_hide_the_exact_one() {
 #42=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));";
     assert_eq!(
         groups(&report(&part("#18,#30", records))),
+        [("surfaces", 1, 30), ("tessellated shapes", 1, 40)]
+    );
+    // The coordinates, listed by themselves too, are the face's.
+    let listed = format!("{records}\n#50=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#42),#14);");
+    assert_eq!(
+        groups(&report(&part("#18,#30", &listed))),
         [("surfaces", 1, 30), ("tessellated shapes", 1, 40)]
     );
     let placed = "#30=CARTESIAN_POINT('',(1.,2.,3.));
