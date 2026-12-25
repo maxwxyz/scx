@@ -1399,3 +1399,27 @@ fn a_placed_layer_has_the_scale_of_the_unit_it_is_read_in() {
     let x = world.apply(scx_num::vector3d::Point3::new(1.0, 0.0, 0.0)).x;
     assert!((x - 25.4).abs() < 1e-12, "{x}");
 }
+
+/// A piece is listed for each occurrence that uses it, one that two branches share for each of
+/// them. Only one that leads back to itself is a loop.
+#[test]
+fn a_piece_used_twice_is_no_loop() {
+    let pieces = |uses: &[[usize; 2]]| {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let mut all = vec![p.plies[0]];
+        all.extend(["a", "b", "leaf"].map(|n| f.product(n, "ply").1));
+        let occurrences: Vec<u64> = uses.iter().map(|&[a, b]| f.uses(all[a], all[b])).collect();
+        let c = f.composites();
+        let found = c.plies[0].pieces.iter().map(|&i| c.plies[i].definition);
+        let found = found.map(|d| all.iter().position(|x| *x == d).unwrap());
+        let loops = c.unread.iter().filter(|u| u.what == UnreadKind::PiecesLoop);
+        let loops = loops.map(|u| occurrences.iter().position(|o| *o == u.entity).unwrap());
+        (found.collect::<Vec<_>>(), loops.collect::<Vec<_>>())
+    };
+    assert_eq!(pieces(&[[0, 1], [0, 1]]), (vec![1, 1], vec![]));
+    let shared = [[0, 1], [0, 2], [1, 3], [2, 3]];
+    assert_eq!(pieces(&shared), (vec![1, 3, 2, 3], vec![]));
+    assert_eq!(pieces(&[[0, 1], [1, 2], [2, 1]]), (vec![1, 2], vec![2]));
+    assert_eq!(pieces(&[[0, 1], [1, 0]]), (vec![1], vec![1]));
+}
