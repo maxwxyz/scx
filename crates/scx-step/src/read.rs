@@ -357,12 +357,13 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     for r in &products.representations {
         let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_));
         let mesh = |i: &product::Item| read_in.contains_key(&i.entity);
+        let mapped = |i: &product::Item| matches!(i.kind, ItemKind::Mapped { .. });
         let (body, mesh) = (r.items.iter().any(body), r.items.iter().any(mesh));
         if body {
             let units = units::resolve(ex, r.context, opts.assume_units);
             lengths.bodies.insert(r.entity, units.map(|c| c.units.len));
         }
-        if mesh {
+        if mesh || r.items.iter().any(mapped) {
             let length = contexts.length(r.context);
             lengths.meshes.insert(r.entity, length);
         }
