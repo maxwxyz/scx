@@ -8,6 +8,19 @@
 //! made by [`line_through_points`]. Which faces a letter means, the play of a datum at its
 //! material limit and the fit of a datum to measured points are the caller's.
 //!
+//! # Not a standard's whole rule
+//!
+//! ASME Y14.5 and ISO 5459 both seat the references in the order of the list, each on what the ones
+//! before it leave free, and that is the rule here. What they add, and where they part, is how a
+//! datum is got from a real face: which mating or associated feature stands for it, held in which
+//! way to the datums before it. None of that is done here, nor are modifiers read. The names x, y
+//! and z of the frame's axes are this module's. The references are taken as they are given. So a
+//! caller that wants the drawing's square secondary axis, and not the lean of the hole as made,
+//! gives the square one: a leaning one counts as a slanted axis (below).
+//!
+//! `scx_step::pmi` reads a drawing's references as letters and modifiers (its `DatumRef`); a
+//! [`DatumReference`] is the geometry one of them stands for.
+//!
 //! # Motions
 //!
 //! A motion is left when it keeps every reference in place: a plane or an axis may slide in

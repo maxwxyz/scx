@@ -15,7 +15,7 @@
     clippy::panic
 )]
 
-use scx_algo::geom::datum::{Line, Tolerances, plane_from_normal, plane_new};
+use scx_algo::geom::datum::{Line, Tolerances, extent, plane_from_normal, plane_new};
 use scx_algo::geom::datum_system::{
     DatumReference, DatumSystem, DatumSystemError, Motion, Motions, datum_system,
 };
@@ -550,4 +550,82 @@ fn numbers_of_any_size_give_a_system_or_a_named_refusal() {
         }
     }
     assert!(built > 1_000 && named > 1_000, "{built} {named}");
+}
+
+/// `list` with each reference changed by `at` (its place) and `along` (its directions).
+fn changed(
+    list: &[DatumReference],
+    at: impl Fn(Point3) -> Point3,
+    mut along: impl FnMut(Vec3) -> Vec3,
+) -> Vec<DatumReference> {
+    list.iter()
+        .map(|r| match *r {
+            DatumReference::Plane(f) => {
+                let plane = plane_new(at(f.origin()), along(*f.z()), *f.x());
+                DatumReference::Plane(plane.unwrap())
+            }
+            DatumReference::Axis(l) => {
+                DatumReference::Axis(Line::new(at(l.origin), along(*l.direction)).unwrap())
+            }
+            DatumReference::Point(p) => DatumReference::Point(at(p)),
+        })
+        .collect()
+}
+
+/// A list and its tolerances in another unit give the same system in that unit.
+#[test]
+fn the_unit_of_length_changes_nothing() {
+    for (list, system) in systems() {
+        for power in [-20, 20] {
+            let by = fmath::powi(2.0, power);
+            let scaled = |p: Point3| (p.to_vec() * by).to_point();
+            let tolerances = Tolerances {
+                linear: tol().linear * by,
+                reach: tol().reach * by,
+            };
+            let got = datum_system(&changed(&list, scaled, |v| v), &tolerances).unwrap();
+            assert_eq!((&got.taken, got.left), (&system.taken, system.left));
+            let near = |u: Vec3, v: Vec3| (u - v).length() <= 1e-14;
+            assert!(near(*got.frame.x(), *system.frame.x()), "{list:?}");
+            assert!(near(*got.frame.z(), *system.frame.z()), "{list:?}");
+            let off = got.frame.origin().distance(scaled(system.frame.origin()));
+            assert!(off <= 1e-13 * by, "{list:?}: {off:e}");
+        }
+    }
+}
+
+/// A lean of every direction by up to a tenth of what the tolerance allows changes no count and no
+/// refusal, and moves the frame by no more than such a lean does.
+#[test]
+fn a_lean_within_the_tolerance_changes_no_count() {
+    let mut rng = Rng::new(0x0532);
+    let mut worst = (0.0_f64, 0.0_f64);
+    for list in lists() {
+        let list: Vec<DatumReference> = list.into_iter().map(reference).collect();
+        let points: Vec<Point3> = list.iter().map(DatumReference::given_point).collect();
+        let lean = 0.1 * tol().linear.mm() / extent(&points, &tol());
+        let leaning = changed(
+            &list,
+            |p| p,
+            |v| {
+                let mut c = || lean / 2.0 * rng.next_signed_unit();
+                v + Vec3::new(c(), c(), c())
+            },
+        );
+        match (datum_system(&list, &tol()), datum_system(&leaning, &tol())) {
+            (Ok(a), Ok(b)) => {
+                assert_eq!((&a.taken, a.left), (&b.taken, b.left), "{list:?}");
+                let (a, left) = (a.frame, a.left);
+                worst.0 = worst.0.max(a.origin().distance(b.frame.origin()));
+                if left.is_empty() {
+                    let off = (*a.x() - *b.frame.x()).length();
+                    worst.1 = worst.1.max(off.max((*a.z() - *b.frame.z()).length()));
+                }
+            }
+            (Err(a), Err(b)) => assert_eq!(a, b, "{list:?}"),
+            (a, b) => panic!("{list:?}: {a:?}, leaning {b:?}"),
+        }
+    }
+    // The origin is where slanted references meet, which carries a lean as far as 100 mm.
+    assert!(worst.0 <= 1e-4 && worst.1 <= 1e-6, "{worst:?}");
 }
