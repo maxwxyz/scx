@@ -28,8 +28,8 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::{
-    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, FaceSide, LoopRecord, Operand,
-    Origin, RegionId, Tracked, VertexId,
+    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, LoopRecord, Operand, Origin,
+    RegionId, Tracked, VertexId,
 };
 
 /// Whether an operation may merge two faces on one surface across an edge an operand already
