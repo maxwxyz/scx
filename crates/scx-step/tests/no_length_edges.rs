@@ -83,12 +83,17 @@ impl W {
     }
     /// The outer bound of an `EDGE_LOOP` of `uses`.
     fn bound(&mut self, uses: &[(u64, bool)]) -> u64 {
+        let uses: Vec<(u64, &str)> = uses
+            .iter()
+            .map(|&(e, along)| (e, if along { ".T." } else { ".F." }))
+            .collect();
+        self.bound_as_written(&uses)
+    }
+    /// [`Self::bound`], each use's orientation as the file has it.
+    fn bound_as_written(&mut self, uses: &[(u64, &str)]) -> u64 {
         let uses: Vec<u64> = uses
             .iter()
-            .map(|&(e, along)| {
-                let along = if along { ".T." } else { ".F." };
-                self.add(format!("ORIENTED_EDGE('',*,*,#{e},{along})"))
-            })
+            .map(|(e, along)| self.add(format!("ORIENTED_EDGE('',*,*,#{e},{along})")))
             .collect();
         let l = self.add(format!("EDGE_LOOP('',({}))", list(&uses)));
         self.add(format!("FACE_OUTER_BOUND('',#{l},.T.)"))
@@ -524,33 +529,14 @@ fn a_full_circle_on_one_vertex_stays_an_edge() {
     assert!((a - truth).abs() <= 1e-9 * truth, "{a}");
 }
 
-/// The block with a face of no size at its first corner: two edges on `LINE`s from a vertex to
-/// itself, written as `on` says, in the loop of the block's bottom at that corner and in a loop
-/// of their own, the face listed first or last. Their vertex is the corner's own or, where not
-/// `met`, the one opposite. The two edges and the face with it.
-fn block_with_a_dot(met: bool, on: On, first: bool) -> (Exchange, [u64; 2], u64) {
-    let mut w = W::default();
-    let corner = |i: usize| -> V { std::array::from_fn(|k| SIZE[k] * f64::from(i >> k & 1 == 1)) };
-    let vertices: Vec<u64> = (0..8).map(|i| w.vertex(corner(i))).collect();
-    let at = if met { 0 } else { 3 };
-    let still = [X, Z].map(|along| {
-        let line = w.line(
-            corner(at),
-            if on == On::NoDirection {
-                [0.0; 3]
-            } else {
-                along
-            },
-        );
-        let curve = match on {
-            On::SurfaceCurve => w.wrap(line, 1),
-            On::Trimmed => w.wrap(line, 0),
-            _ => line,
-        };
-        w.edge(vertices[at], vertices[at], curve)
-    });
-    let plane = w.placed("PLANE", corner(at), Z, X, "");
-    let dot = w.face(&[(still[1], false), (still[0], false)], plane);
+/// The faces of the block on its eight `vertices`, each an `EDGE_LOOP`: along x, y and z in turn,
+/// the lower one first. `more` gives the uses, as written, before the block's own edge that
+/// leaves a corner in the loop of a face.
+fn block_faces<'a>(
+    w: &mut W,
+    vertices: &[u64],
+    more: impl Fn(usize, usize) -> Vec<(u64, &'a str)>,
+) -> Vec<u64> {
     let mut edges = std::collections::BTreeMap::new();
     let mut faces = Vec::new();
     for a in 0..3 {
@@ -569,22 +555,72 @@ fn block_with_a_dot(met: bool, on: On, first: bool) -> (Exchange, [u64; 2], u64)
                     let line = w.line(from, std::array::from_fn(|i| to[i] - from[i]));
                     w.edge(vertices[lo], vertices[hi], line)
                 });
-                if a == 2 && side == 0 && p == 0 {
-                    uses.extend(still.map(|e| (e, true)));
-                }
-                uses.push((edge, p == lo));
+                uses.extend(more(faces.len(), p));
+                uses.push((edge, if p == lo { ".T." } else { ".F." }));
             }
             let unit =
                 |k: usize, x: f64| -> V { std::array::from_fn(|i| if i == k { x } else { 0.0 }) };
             let normal = unit(a, if side == 0 { -1.0 } else { 1.0 });
             let plane = w.placed("PLANE", corner(side), normal, unit(b, 1.0), "");
-            faces.push(w.face(&uses, plane));
+            let bound = w.bound_as_written(&uses);
+            faces.push(w.add(format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)")));
         }
     }
-    faces.insert(if first { 0 } else { faces.len() }, dot);
-    let shell = w.add(format!("CLOSED_SHELL('',({}))", list(&faces)));
+    faces
+}
+
+/// The block's corner `i`, its bits x, y and z.
+fn corner(i: usize) -> V {
+    std::array::from_fn(|k| SIZE[k] * f64::from(i >> k & 1 == 1))
+}
+
+/// Where [`block_faces`] puts the block's bottom and its top.
+const BOTTOM: usize = 4;
+const TOP: usize = 5;
+
+/// The file of one solid of `faces`.
+fn solid(mut w: W, faces: &[u64]) -> Exchange {
+    let shell = w.add(format!("CLOSED_SHELL('',({}))", list(faces)));
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('block',#{shell})"));
-    (w.file(solid), still, dot)
+    w.file(solid)
+}
+
+/// The block with a face of no size at its first corner: two edges on `LINE`s from a vertex to
+/// itself, written as `on` says, in the loop of the block's bottom at that corner and in a loop
+/// of their own, the face listed first or last. Their vertex is the corner's own or, where not
+/// `met`, the one opposite. The two edges and the face with it.
+fn block_with_a_dot(met: bool, on: On, first: bool) -> (Exchange, [u64; 2], u64) {
+    let mut w = W::default();
+    let vertices: Vec<u64> = (0..8).map(|i| w.vertex(corner(i))).collect();
+    let at = if met { 0 } else { 3 };
+    let (still, dot) = dot(&mut w, at, vertices[at], on);
+    let mut faces = block_faces(&mut w, &vertices, |face, p| {
+        if (face, p) == (BOTTOM, 0) {
+            still.map(|e| (e, ".T.")).to_vec()
+        } else {
+            Vec::new()
+        }
+    });
+    faces.insert(if first { 0 } else { faces.len() }, dot);
+    (solid(w, &faces), still, dot)
+}
+
+/// Two edges on `LINE`s from the `vertex` at corner `at` to itself, written as `on` says, and a
+/// face bounded by them alone.
+fn dot(w: &mut W, at: usize, vertex: u64, on: On) -> ([u64; 2], u64) {
+    let still = [X, Z].map(|along| {
+        let still = on == On::NoDirection;
+        let line = w.line(corner(at), if still { [0.0; 3] } else { along });
+        let curve = match on {
+            On::SurfaceCurve => w.wrap(line, 1),
+            On::Trimmed => w.wrap(line, 0),
+            _ => line,
+        };
+        w.edge(vertex, vertex, curve)
+    });
+    let plane = w.placed("PLANE", corner(at), Z, X, "");
+    let dot = w.face(&[(still[1], false), (still[0], false)], plane);
+    (still, dot)
 }
 
 /// A face of nothing but such edges goes with them where the loops beside it run on without
@@ -627,6 +663,57 @@ fn a_face_of_no_size_does_not_hide_an_edge_at_another_corner() {
                 _ => 0,
             };
             assert!(still.contains(&named), "{on:?}, first {first}: {e:?}");
+        }
+    }
+}
+
+/// The counts of the faces, the edges and the vertices of `b`.
+fn counts(b: &Built) -> (usize, usize, usize) {
+    let b = &b.body;
+    (b.faces().len(), b.edges().len(), b.vertices().len())
+}
+
+/// A use the reader cannot follow, its orientation `$`, is a use all the same. An edge of no
+/// length with one stays, wherever the loop has it, and the body is refused, though another loop
+/// uses the edge as it should; and no face of no size takes the edge with it either.
+#[test]
+fn an_edge_with_a_use_that_cannot_be_read_is_not_left_out() {
+    for (corner_of_top, way, read) in [
+        // The edge's own corner has no part in the top's loop: every use there is misplaced.
+        (4, ".T.", false),
+        (4, "$", false),
+        (7, "$", false),
+    ] {
+        for with_dot in [false, true] {
+            let what = format!("corner {corner_of_top}, {way}, with a dot {with_dot}");
+            let mut w = W::default();
+            let vertices: Vec<u64> = (0..8).map(|i| w.vertex(corner(i))).collect();
+            let (still, dot) = dot(&mut w, 0, vertices[0], On::Line);
+            let mut faces = block_faces(&mut w, &vertices, |face, p| match (face, p) {
+                (BOTTOM, 0) => still.map(|e| (e, ".T.")).to_vec(),
+                (TOP, p) if p == corner_of_top => vec![(still[0], way)],
+                _ => Vec::new(),
+            });
+            if with_dot {
+                faces.push(dot);
+            }
+            let b = built(&solid(w, &faces));
+            assert_eq!(b.is_ok(), read, "{what}: {:?}", b.map(|b| b.notes));
+        }
+    }
+    // In the right place in both loops, with an orientation and without one.
+    for (way, read) in [(".F.", true), ("$", false)] {
+        let mut w = W::default();
+        let vertices: Vec<u64> = (0..8).map(|i| w.vertex(corner(i))).collect();
+        let (still, _) = dot(&mut w, 0, vertices[0], On::Line);
+        let faces = block_faces(&mut w, &vertices, |face, p| match (face, p) {
+            (BOTTOM, 0) => vec![(still[0], ".T.")],
+            (0, 0) => vec![(still[0], way)],
+            _ => Vec::new(),
+        });
+        match built(&solid(w, &faces)) {
+            Ok(b) if read => assert_eq!(counts(&b), (6, 12, 8), "{way}"),
+            b => assert_eq!(b.is_ok(), read, "{way}: {:?}", b.map(|b| b.notes)),
         }
     }
 }
