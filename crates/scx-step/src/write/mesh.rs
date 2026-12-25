@@ -368,13 +368,16 @@ fn one(
     anchors: &Anchors<'_>,
     styled: &mut Vec<u64>,
 ) -> Result<u64, WriteError> {
-    let exact: BTreeMap<FaceId, u64> = m
+    // A face of two regions is written for each; the first has the face's colour.
+    let mut exact: BTreeMap<FaceId, u64> = BTreeMap::new();
+    for &(f, id) in m
         .body
         .and_then(|b| anchors.faces.get(b))
         .into_iter()
         .flatten()
-        .copied()
-        .collect();
+    {
+        exact.entry(f).or_insert(id);
+    }
     let list = coordinates(w, m)?;
     let mut faces = Vec::with_capacity(m.faces.len());
     for f in &m.faces {
