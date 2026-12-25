@@ -111,11 +111,11 @@ pub(super) struct Categories<'a> {
 }
 
 impl<'a> Categories<'a> {
-    fn add(&mut self, name: &'a str) {
-        let plain = plain(name);
+    /// Adds the category `name`, `plain` as [`plain`] writes it.
+    fn add(&mut self, name: &'a str, plain: &str) {
         self.layer.extend(LAYER.iter().find(|n| **n == plain));
-        let stock = STOCK.contains(&plain.as_str());
-        let other = !matches!(plain.as_str(), "part" | "ply" | "");
+        let stock = STOCK.contains(&plain);
+        let other = !matches!(plain, "part" | "ply" | "");
         if (stock && !self.stock) || (other && self.material.is_none()) {
             self.material = Some(name);
         }
@@ -193,8 +193,13 @@ fn reference(p: &[Param], index: usize) -> Option<u64> {
     p.get(index).and_then(Param::as_ref_id)
 }
 
+/// The longest text (bytes) that is trimmed or compared as a name of the practice: a file can
+/// list one entity of a long name any number of times.
+pub(super) const LONG: usize = 256;
+
 pub(super) fn text(p: &[Param], index: usize) -> &str {
-    p.get(index).and_then(Param::as_str).unwrap_or("").trim()
+    let text = p.get(index).and_then(Param::as_str).unwrap_or("");
+    if text.len() > LONG { text } else { text.trim() }
 }
 
 /// The name, description and shape of a `SHAPE_ASPECT`. The schema has over a hundred subtypes,
@@ -254,8 +259,11 @@ pub(super) fn items(e: &Instance) -> impl Iterator<Item = u64> + '_ {
 }
 
 /// `name` in lower case with its underscores as spaces: the practice writes `processed core` and
-/// `processed_core` for one thing.
+/// `processed_core` for one thing. A long name is none of the practice's, and no blank one.
 pub(super) fn plain(name: &str) -> String {
+    if name.len() > LONG {
+        return "...".to_owned();
+    }
     name.trim().to_ascii_lowercase().replace('_', " ")
 }
 
@@ -396,9 +404,12 @@ impl<'a> Graph<'a> {
             } else {
                 p.get(2)
             };
+            // One category can have any number of products.
+            let (name, plain) = (text(p, 0), plain(text(p, 0)));
             for product in products.and_then(Param::as_list).unwrap_or_default() {
                 if let Some(product) = product.as_ref_id() {
-                    self.categories.entry(product).or_default().add(text(p, 0));
+                    let of = self.categories.entry(product).or_default();
+                    of.add(name, &plain);
                 }
             }
         } else if let Some(p) = ORIENTED
@@ -459,7 +470,10 @@ impl<'a> Graph<'a> {
         } else {
             for item in items(e) {
                 if ex.get(item).is_some_and(|i| i.has("CURVE_11")) {
-                    self.curve_11.entry(item).or_default().push(id);
+                    let of = self.curve_11.entry(item).or_default();
+                    if of.last() != Some(&id) {
+                        of.push(id);
+                    }
                 }
             }
         }

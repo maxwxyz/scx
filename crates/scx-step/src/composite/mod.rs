@@ -324,7 +324,8 @@ pub enum UnreadKind {
     CurveOffset,
     /// A limit ended here: more than [`MAX_LINKS`] steps to what plies or bases share, or one of
     /// the geometry reader's. What is left of this ply's values, pieces or shapes, or this basis
-    /// or item, is not read.
+    /// or item, is not read. Or names of over 256 bytes would take more than 100 MB, shared as they
+    /// are: what is read of the entity has none.
     TooMany,
     /// The angles one representation states differ: a ply's has no [`Orientation`] of it, a
     /// shape no [`Shape::angle`].

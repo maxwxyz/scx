@@ -1762,3 +1762,135 @@ fn an_occurrences_placement_joins_no_shapes() {
         assert_eq!(points, if placed { 2 } else { 3 });
     }
 }
+
+/// One surface listed in two units is two, whatever it is and wherever it lies: a plane through
+/// the origin too. In two contexts of the same units it is one.
+#[test]
+fn a_surface_is_told_by_its_units_and_not_by_its_shape() {
+    for (unit, one) in [("#1", true), ("#13", false)] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        f.text
+            .push_str("#13=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\n");
+        let t = f.definition("PLY_LAMINATE_TABLE", "", "", p.formation);
+        let plane = f.plane("base_surface", 0.0);
+        let context = f.add(format!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT(({unit},#10,#3))\
+             REPRESENTATION_CONTEXT('',''))"
+        ));
+        for context in [4, context] {
+            let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{plane}),#{context})"));
+            f.aspect(t, "base surface", rep);
+        }
+        let c = f.composites();
+        assert_eq!(c.table(t).unwrap().base_surface.is_some(), one);
+        assert_eq!(said(&c, t, &UnreadKind::BaseSurface), !one);
+    }
+}
+
+/// A curve on two surfaces that are each swept along the curve below, and that curve itself: met
+/// by shape, the long line at its end is met as often as two to the power of the depth, for each
+/// context. By its entity and units it is told at once.
+#[test]
+#[allow(clippy::disallowed_types, clippy::disallowed_methods)]
+fn a_deep_base_surface_is_told_at_once() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let t = f.definition("PLY_LAMINATE_TABLE", "", "", p.formation);
+    let (a, b) = (f.point([0.0; 3]), f.point([1.0, 0.0, 0.0]));
+    let up = f.direction([0.0, 0.0, 1.0]);
+    let up = f.add(format!("VECTOR('',#{up},1.)"));
+    let line = vec![format!("#{a},#{b}"); 25_000].join(",");
+    let mut curve = f.add(format!("POLYLINE('',({line}))"));
+    let swept = |f: &mut File, curve: u64| {
+        f.add(format!(
+            "SURFACE_OF_LINEAR_EXTRUSION('base_surface',#{curve},#{up})"
+        ))
+    };
+    // The reader follows geometry to a depth of 12.
+    let mut below = curve;
+    for _ in 0..10 {
+        let on = swept(f, below);
+        below = curve;
+        curve = f.add(format!(
+            "SURFACE_CURVE('',#{curve},(#{on},#{on}),.CURVE_3D.)"
+        ));
+    }
+    let surface = swept(f, curve);
+    for _ in 0..15 {
+        let context = f.add(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#10,#3))\
+             REPRESENTATION_CONTEXT('',''))",
+        );
+        let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{surface}),#{context})"));
+        f.aspect(t, "base surface", rep);
+    }
+    let ex = f.exchange();
+    let start = std::time::Instant::now();
+    let c = read(&ex, &ReadOptions::default());
+    let took = start.elapsed();
+    let base = c.table(t).unwrap().base_surface.as_ref();
+    assert_eq!(base.map(|b| b.entity), Some(surface), "{:?}", c.unread);
+    // By its shape this takes seconds, and more with every context.
+    assert!(took.as_secs_f64() < 1.0, "{took:?}");
+}
+
+/// Two directions of one sense and different lengths are one side, given as the first is written.
+#[test]
+fn a_side_is_a_direction_of_any_length() {
+    for (second, one) in [
+        ([0.0, 0.0, 2.0], true),
+        ([0.0, 0.0, 1e-200], true),
+        ([0.0, 0.0, -1.0], false),
+        ([0.0, 0.1, 1.0], false),
+    ] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let t = f.definition("PLY_LAMINATE_TABLE", "", "", p.formation);
+        let plane = f.plane("", 0.0);
+        let (a, b) = (f.direction([0.0, 0.0, 3.0]), f.direction(second));
+        let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{plane},#{a},#{b}),#4)"));
+        f.aspect(t, "base surface", rep);
+        let c = f.composites();
+        let base = c.table(t).unwrap().base_surface.as_ref().unwrap();
+        assert_eq!(base.side, one.then_some([0.0, 0.0, 3.0]));
+        assert_eq!(said(&c, rep, &UnreadKind::Side), !one);
+    }
+}
+
+/// A long name that much of a file lists or shares is looked at once for each list, and copied
+/// up to a limit, past which that is said: each of these files would take gigabytes else.
+#[test]
+fn a_long_shared_name_costs_no_square() {
+    let long = "x".repeat(400_000);
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let many = |id: u64| vec![format!("#{id}"); 60_000].join(",");
+    let measure = f.add(format!(
+        "MEASURE_REPRESENTATION_ITEM('{long}',LENGTH_MEASURE(1.),#1)"
+    ));
+    let rep = f.add(format!("REPRESENTATION('',({}),#4)", many(measure)));
+    f.property("", p.plies[0], rep);
+    let product = f.add("PRODUCT('','','',(#6))");
+    f.add(format!(
+        "PRODUCT_RELATED_PRODUCT_CATEGORY('{long}','',({}))",
+        many(product)
+    ));
+    let c = f.composites();
+    assert_eq!(c.plies[0].thickness, Some(0.125));
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let o = f.point([0.0; 3]);
+    let rep = f.add(format!("SHAPE_REPRESENTATION('{long}',(#{o}),#4)"));
+    for _ in 0..5_000 {
+        f.shape(p.plies[0], rep);
+    }
+    let c = f.composites();
+    let named = c.plies[0]
+        .shapes
+        .iter()
+        .filter(|s| s.name.len() == long.len());
+    assert_eq!(named.count(), 100_000_000 / long.len());
+    assert_eq!(c.plies[0].shapes.len(), 5_001);
+    assert!(said(&c, rep, &UnreadKind::TooMany));
+}
