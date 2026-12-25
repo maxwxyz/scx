@@ -4,7 +4,7 @@ Part of #428 (point 5, the last one). Once #425 is in for the numbers of notes, 
 
 Base: `claude/step-validation-meshes` (`b761c2d6`, merged in, with `main` (`f61b022f`)), the fourth of the stack. It also needs #420: `claude/step-attributes-write` (`229eccc4`, merged in), which has `main` and #422's `claude/step-export-omitted` (`a20d18af`) in it. Head: `claude/step-validation-attributes`.
 
-final: `0d1e6d2de297cb9775d6d79ef1671389a71ef5ab`
+final: `33d27dd17daded199ec67868474415d80cbc6995`
 
 ## What changes and why
 
@@ -15,6 +15,8 @@ A file can state how many user attributes a part has, by what they are on and by
 **Notes.** Notes are counted with the PMI records, in the `pmi validation property` of the part. `pmi::counts::check` compares those numbers already. `compare` now has an answer for each of them too, with the PMI read (`Found::pmi`), so that the one report says it all. The counts of notes come with #425 (`claude/step-pmi-notes`) and need no further code here: `compare` knows every name `pmi::counts::Count` knows. Until then they are `NotChecked` (`Why::Unsupported`).
 
 `attributes::Attribute` has a new field, `item`: the entity that gives the value.
+
+**Editions.** The documentation of `EditionChoice::Named` and `docs/research/100-step-pmi.md` now say that the validation properties of sizes and tolerances are an exception with a named edition too. With edition 1 named and validation properties on they are written, although the schema of edition 1 does not allow them; they are not in `Written::omitted`, and `OnUnwritable::Refuse` does not refuse the file (finding 5053261925 of the review of the meshes' pull request). What is written stays as it is.
 
 ## Decisions
 
@@ -34,9 +36,11 @@ A file can state how many user attributes a part has, by what they are on and by
 
 ## Checks
 
-On `0d1e6d2d`: `cargo xtask lint` and `cargo metadata --locked` passed, and the tests of `scx-difftest` compile. They were not run.
+On `33d27dd1`: `cargo xtask lint` and `cargo metadata --locked` passed. It differs from `0d1e6d2d` only in the documentation named under Editions.
 
-On `dd26024e`, which differs from it only in `crates/scx-difftest/tests/diff/t_p21.rs`:
+On `0d1e6d2d`: the tests of `scx-difftest` compile. They were not run.
+
+On `dd26024e`, which differs from `0d1e6d2d` only in `crates/scx-difftest/tests/diff/t_p21.rs`:
 
 - Clippy of `scx-step`, `scx-p21` and `scx-mass` as CI has it, `cargo xtask lint` and `cargo metadata --locked`, that of `prototypes/motor-demo` too: passed.
 - Tests of `scx-step` with the 33 NIST PMI files: 1225 passed, 0 failed, 7 ignored (those the crate marks so), in 52 test programs. Not among them are `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, which passed on `4a6e6dd2`. The one doc test of the crate passed.
