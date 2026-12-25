@@ -96,9 +96,9 @@ impl fmt::Display for XmlFault {
         match self {
             Self::Syntax(what) => f.write_str(what),
             Self::End => f.write_str("the document ends too early"),
-            Self::Entity(name) => write!(f, "the entity `{name}` is not declared"),
+            Self::Entity(name) => write!(f, "the entity `{}` is not declared", name.escape_debug()),
             Self::DocumentType => f.write_str("a document type declaration is not read"),
-            Self::Encoding(name) => write!(f, "the encoding `{name}` is not read"),
+            Self::Encoding(name) => write!(f, "the encoding `{}` is not read", name.escape_debug()),
             Self::Limit(limit) => f.write_str(match limit {
                 XmlLimit::Bytes => "the document is too large",
                 XmlLimit::Depth => "elements are nested too deeply",
@@ -210,7 +210,7 @@ impl fmt::Display for ReadError {
                 write!(f, "line {}, column {}: {fault}", at.line, at.column)
             }
             Self::NotQif => f.write_str("the document is not QIF 3"),
-            Self::Version(v) => write!(f, "QIF version `{v}` is not read"),
+            Self::Version(v) => write!(f, "QIF version `{}` is not read", v.escape_debug()),
             Self::TooManyElements => f.write_str("the document has too many elements"),
             Self::Malformed { at, what } => {
                 write!(f, "line {}, column {}: ", at.line, at.column)?;
