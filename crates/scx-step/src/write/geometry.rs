@@ -9,8 +9,10 @@
 //! points ([`surface_normal_agrees`]).
 
 use scx_curve::Curve;
+use scx_num::consts::ZONE_DEFAULT;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_p21::part42::geom::{
     self as g, BSplineCurve, BSplineSurface, CurveForm, KnotSpec, Logical, Placement, SurfaceForm,
@@ -52,82 +54,94 @@ fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
     (knots, mults)
 }
 
-/// How far apart two ends of the net `points` are one point, and how far they are two, mm. One
-/// point is within 1e-12 of the net's own size, wherever it lies. Two are apart by more than that
-/// and by more than its coordinates are rounded by: a net a kilometre off is carried there to
-/// some 1e-10 mm, and ends that near each other may have been one point. Between the two nothing
-/// is known.
-fn one_or_two<'a>(points: impl Iterator<Item = &'a [f64; 3]>) -> [f64; 2] {
-    // The roundings of two points taken through a placement, of the largest coordinate.
-    const ROUNDINGS: f64 = 16.0 * f64::EPSILON;
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in points {
-        for ((lo, hi), &x) in lo.iter_mut().zip(&mut hi).zip(p) {
-            (*lo, *hi) = (lo.min(x), hi.max(x));
-        }
-    }
-    let (mut size, mut far) = (0.0_f64, 0.0_f64);
-    for (lo, hi) in lo.into_iter().zip(hi) {
-        size = size.max(1e-12 * hi - 1e-12 * lo);
-        far = far.max(lo.abs()).max(hi.abs());
-    }
-    [size, size.max(ROUNDINGS * far)]
+/// Parts of a parameter range at which [`turn`] and [`closed_flags`] look at a spline. No line
+/// wound evenly some few times round is back at its start at all of them.
+const PARTS: [f64; 3] = [0.236, 0.618, 0.854];
+
+/// The parameters of [`PARTS`] in the range from `a` to `b`.
+fn parts((a, b): (f64, f64)) -> [f64; 3] {
+    PARTS.map(|t| (1.0 - t) * a + t * b)
 }
 
-/// What a clamped knot vector says of its curve: `closed_curve` where it starts at its first
-/// control point and ends at its last, whether those meet ([`one_or_two`]). Anything else is not
-/// known without searching the curve and is written `.U.`.
-fn closed_flag(full: &[f64], degree: usize, points: &[[f64; 3]]) -> Logical {
-    let clamped =
-        |ends: &[f64]| ends.len() > degree && ends.iter().all(|k| Some(k) == ends.first());
-    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+/// How far a line goes from its start `from`, mm, at least: to the farthest of the points `at`,
+/// each a point of the line itself. Its control points say nothing of that, for one of little
+/// weight may be any distance off the line.
+fn turn(from: Option<[f64; 3]>, at: [Option<[f64; 3]>; 3]) -> f64 {
+    let far = |a: [f64; 3], b: [f64; 3]| Point3::from(a).distance(Point3::from(b));
+    from.map_or(0.0, |a| {
+        at.into_iter().flatten().fold(0.0, |m, b| far(a, b).max(m))
+    })
+}
+
+/// How far apart two ends of a line that goes `turn` mm out are one point, and how far they are
+/// two, mm. One point is within 1e-12 of `turn`, wherever the line lies, and never more than the
+/// zone. Two are apart by more than that and by more than the coordinates of the net `points`
+/// are rounded by: a net a kilometre off is carried there to some 1e-10 mm, and ends that near
+/// each other may have been one point. Between the two nothing is known.
+fn one_or_two<'a>(turn: f64, points: impl Iterator<Item = &'a [f64; 3]>) -> [f64; 2] {
+    // The roundings of two points taken through a placement, of the largest coordinate.
+    const ROUNDINGS: f64 = 16.0 * f64::EPSILON;
+    let one = (1e-12 * turn).min(ZONE_DEFAULT);
+    let far = points.flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+    [one, one.max(ROUNDINGS * far)]
+}
+
+/// `closed_curve` of a spline curve: whether its ends, its first and its last control point where
+/// the knots are clamped, are one point ([`one_or_two`]). Anything else is not known without
+/// searching the curve and is written `.U.`.
+fn closed_flag(n: &NurbsCurve<3>) -> Logical {
+    let (Some(&first), Some(&last)) = (n.points().first(), n.points().last()) else {
         return Logical::Unknown;
     };
-    let head = full.get(..=degree).unwrap_or_default();
-    let tail = full
-        .get(full.len().saturating_sub(degree + 1)..)
-        .unwrap_or_default();
-    if clamped(head) && clamped(tail) {
-        let [one, two] = one_or_two(points.iter());
-        let gap = first
-            .iter()
-            .zip(last)
-            .map(|(a, b)| (a - b) * (a - b))
-            .sum::<f64>()
-            .sqrt();
-        if gap <= one {
-            Logical::True
-        } else if gap > two {
-            Logical::False
-        } else {
-            Logical::Unknown
-        }
+    if !n.knot_vector().is_clamped() {
+        return Logical::Unknown;
+    }
+    let at = parts(n.knot_vector().ends()).map(|t| n.point(t, Approach::Above).ok());
+    let [one, two] = one_or_two(turn(Some(first), at), n.points().iter());
+    let gap = Point3::from(first).distance(Point3::from(last));
+    if gap <= one {
+        Logical::True
+    } else if gap > two {
+        Logical::False
     } else {
         Logical::Unknown
     }
 }
 
-/// `[u_closed, v_closed]` of a surface, by [`closed_flag`]'s measure (the pin's
-/// `BSplineSurface::closure`, which takes the model's tolerance): closed where the bound on how
-/// far its two ends are from each other ([`NurbsSurface::cut_gap`]) makes them one. Open where a
-/// corner of the net, clamped both ways a point of the surface, and the corner across are two.
-/// Anything else is written `.U.`.
+/// `[u_closed, v_closed]` of a surface, by [`closed_flag`]'s measure of its lines in that
+/// direction, the longest of them (the pin's `BSplineSurface::closure`, which takes the model's
+/// tolerance): closed where the bound on how far its two ends are from each other
+/// ([`NurbsSurface::cut_gap`]) makes them one. Open where a corner of the net, clamped both ways
+/// a point of the surface, and the corner across are two. Anything else is written `.U.`.
 fn closed_flags(n: &NurbsSurface<3>) -> [Logical; 2] {
     let net = n.points();
-    let [one, two] = one_or_two(net.rows().flatten());
     let (row, col) = (net.nrows().saturating_sub(1), net.ncols().saturating_sub(1));
-    let clamped = [ParamAxis::U, ParamAxis::V]
-        .iter()
-        .all(|&axis| n.knot_vector(axis).is_clamped());
-    let apart = |[(i, j), (k, l)]: [(usize, usize); 2]| {
-        let corners = net.get(i, j).zip(net.get(k, l));
-        corners.is_some_and(|(&a, &b)| Point3::from(a).distance(Point3::from(b)) > two)
-    };
+    let [u, v] = [ParamAxis::U, ParamAxis::V].map(|axis| n.knot_vector(axis));
+    let clamped = u.is_clamped() && v.is_clamped();
+    let (us, vs) = (parts(u.ends()), parts(v.ends()));
+    let ((u0, _), (v0, _)) = (u.ends(), v.ends());
+    let at = |s: f64, t: f64| n.point([s, t], [Approach::Above; 2]).ok();
+    let inside = us.map(|s| vs.map(|t| at(s, t)));
+    let along_u = [0, 1, 2].map(|j| turn(at(u0, vs[j]), [0, 1, 2].map(|i| inside[i][j])));
+    let along_v = [0, 1, 2].map(|i| turn(at(us[i], v0), inside[i]));
     [
-        (ParamAxis::U, [[(0, 0), (row, 0)], [(0, col), (row, col)]]),
-        (ParamAxis::V, [[(0, 0), (0, col)], [(row, 0), (row, col)]]),
+        (
+            ParamAxis::U,
+            along_u,
+            [[(0, 0), (row, 0)], [(0, col), (row, col)]],
+        ),
+        (
+            ParamAxis::V,
+            along_v,
+            [[(0, 0), (0, col)], [(row, 0), (row, col)]],
+        ),
     ]
-    .map(|(axis, across)| {
+    .map(|(axis, turns, across)| {
+        let [one, two] = one_or_two(turns.into_iter().fold(0.0, f64::max), net.rows().flatten());
+        let apart = |[(i, j), (k, l)]: [(usize, usize); 2]| {
+            let corners = net.get(i, j).zip(net.get(k, l));
+            corners.is_some_and(|(&a, &b)| Point3::from(a).distance(Point3::from(b)) > two)
+        };
         if n.cut_gap(axis).is_some_and(|gap| gap <= one) {
             Logical::True
         } else if clamped && across.into_iter().any(apart) {
@@ -193,7 +207,7 @@ pub fn curve(c: &Curve) -> Result<g::Curve, Unwritable> {
             let full = n.knots();
             let (knots, multiplicities) = distinct(full);
             let points: Vec<[f64; 3]> = n.points().to_vec();
-            let closed = closed_flag(full, n.degree(), &points);
+            let closed = closed_flag(n);
             g::Curve::BSpline(Box::new(BSplineCurve {
                 degree: n.degree(),
                 weights: n.weights().map(<[f64]>::to_vec),
@@ -299,7 +313,7 @@ mod tests {
 
     use std::sync::Arc;
 
-    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
     use scx_p21::exchange::Header;
     use scx_p21::part42::read::Reader;
