@@ -18,6 +18,7 @@ In the file a note is a `PROPERTY_DEFINITION` named `semantic text` with one `DE
 - The text and items read for notes are limited to a small multiple of the file's size, so notes that share one long text do not multiply it.
 
 **Changes to what `main` has**
+- `Reader::gather`, which finds the items of every record, goes through nested features in a loop. A deep chain of them overflowed the stack. #467 has a loop of its own, which can take this one's place.
 - `Skip::Notes` is gone, since the notes are read. A note that cannot be read is an entry of its own, with its cause. The two rows of `each_entity_without_a_record_is_one_entry_with_its_kind` for it are removed.
 - `the_nist_files_say_what_the_records_do_not_hold` now counts the notes read. Its expected numbers are unchanged.
 - The `GENERAL_PROPERTY` that some systems give a note is no longer reported as an unused attribute.
@@ -31,12 +32,14 @@ In the file a note is a `PROPERTY_DEFINITION` named `semantic text` with one `DE
 | `ctc_04` `#20386`: U+2334 | met |
 | `stc_08`: 3 notes stated, 0 on the part, 0 on geometry, 3 on PMI | met |
 | Two lines with ⌀ and °, written and read | met, `a_line_is_an_item_whichever_way_it_came` |
-| A note does not come back as an attribute (#420) | met in a trial merge with `claude/step-attributes-read` at 0b17a93f, before the move onto `main`, and not repeated since: none in the 17 files or in a file written here. That test is not in this branch, because the attribute reader is not |
+| A note does not come back as an attribute (#420) | met in a trial merge with the attribute reader of #420 (0b17a93f), before the move onto `main`, and not repeated since: none in the 17 files or in a file written here. That test is not in this branch, because the attribute reader is not |
 
 **Limits**
 - The four note counts are stated only for a part that has a note, then with their zeros. A part with PMI and no note states none of them. The issue asks for zeros there too, but the existing test `the_pmi_validation_counts_are_the_files_own` fixes the exact list of counts for such a part, and its expected values were not changed.
-- The items of a feature are gathered by `main`'s `Reader::gather`, which recurses through nested aspects. #467 replaces it with a loop.
 - `nist_ctc_01` has two more texts, in unnamed properties on an aspect described `NOTE`. They are not in the practice's form and are not read. The attribute reader leaves them out too, as notes, so for now neither reader returns them.
 
 **Checks that ran**
-- The whole tests and lint of the heads d2bf5031, 21c4113e and a4362419 are **still running**.
+- Whole tests of `scx-step`, with the NIST files in place: 1181 passed, 0 failed, 9 ignored (d7320ab9).
+- Clippy for all targets of `scx-step`, warnings as errors: clean (d7320ab9).
+- Each test for a review comment was run against the code before its fix and failed there.
+- Format, `cargo xtask lint` and Clippy over the whole workspace ran on the top of the stack (#456, 19b66004): clean.

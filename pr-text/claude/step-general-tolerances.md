@@ -1,6 +1,6 @@
 scx-step: general tolerances are written and read
 
-Part of #425 (its third pull request). Stacked on `claude/step-symbol-texts`, on `main` at 3d2378facc.
+Part of #425 (its third pull request). Stacked on #455, on `main` at 3d2378facc.
 
 - **Whole part:** `Pmi::overall` holds the geometric tolerances of all of the part, on its `PRODUCT_DEFINITION_SHAPE` (PMI practice 4.1, section 6.3). The two in the NIST files, in `ftc_07` and `ftc_10`, were skipped before and are now read.
 - **Unless otherwise specified:** `Pmi::unspecified` holds the tolerances of every face that no other tolerance names. The writer collects the faces into a group. `check_unspecified` reports a face that is missing or named twice.
@@ -31,6 +31,7 @@ Part of #425 (its third pull request). Stacked on `claude/step-symbol-texts`, on
 | A standard and a class are a document and text (point 9) | met, `general_tolerances_read_back_as_they_were_written` |
 
 **Limits**
+- A cell of the table written as a complex instance is not read; its general tolerance is skipped with a cause.
 - Another system's "unless otherwise specified" group has no mark, so it reads as an ordinary tolerance of its faces and is not checked.
 - No NIST file has a table of general tolerances, so files made in the tests check that part.
 
@@ -41,4 +42,7 @@ Part of #425 (its third pull request). Stacked on `claude/step-symbol-texts`, on
 The test found a fault. `check_unspecified` held a part's general tolerance against every imported body, so in an assembly it reported the other part's faces as missing. It now takes the indices of the part's own bodies (50724bca).
 
 **Checks that ran**
-- The whole tests and lint of the heads d2bf5031, 21c4113e and a4362419 are **still running**.
+All on 19b66004, with the NIST files in place:
+- Whole tests of `scx-step`, `scx-iges`, `scx-cadir` and `scx-rig`: 1408 passed, 0 failed, 9 ignored.
+- `step_replay` of `scx-difftest`: passed.
+- Format, `cargo xtask lint` and Clippy over the whole workspace, warnings as errors: clean.
