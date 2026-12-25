@@ -161302,7 +161302,8 @@ face over its whole length, and it is always written: `scx_mass` closes the stri
 record. Without it the volume of two posts on a frame was 3.84e-4 short of 938 while the opening stated 5e-9. An upright line does not show it.
 
 What is taken off is enclosed over the whole strip, not read at its ends: each side's discarded end by its first derivative over every span it
-touches, each wall by its partials over the strip, in eight parts across. A side that is straight at the line and at the cut and bends between
+touches, each wall by its partials over the strip, in eight parts across. The strip is measured from where the old use lies on its own face, not
+from the line: the two may stand apart by the zone or a recorded gap. A side that is straight at the line and at the cut and bends between
 them, or a wall that rises between two straight ends, is not opened: the line stays one edge and the warning `LineContactKept` says so. A gap
 search that runs out of work, is stopped or fails is the operation's error, never "no strip" (a limit that ended on the last search gave four
 fins unsaid). An emboss carries what its inner Booleans said to the edges of its result (`op::carried`), so that the warning names the letter's
@@ -163648,8 +163649,9 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   ends of material meet at that point, each between two faces alone, and one vertex held all four edges. `cusp` read six edges at a contact only.
 - **Now** (`cusp/tip.rs`). A corner of four edge ends, two to each of two thin ends, is opened as the others are: each end gets its own vertex and
   the result says `Opened`. Read at the contact: the two faces of an end look away from each other with material between, are tangent as nearly as
-  the coincidence tells, and bend apart on the way into the end. One edge of each end runs to the opened line's mouth and stands off a wall there;
-  where two walls touch at one point alone (a figure of eight) no edge does, and that true pinch stays one vertex (PF8581). The plate must be joined elsewhere (`linked`).
+  the coincidence tells, and bend apart on the way into the end. One edge of each end runs to the one and the other edge of one opened mouth, a pair of
+  faces that stage 4 opened (`tip::Mouth`), along one of the two, and stands off a wall there. That distance alone says nothing: a use may lag its edge within the
+  zone at a true pinch too (t2 1296M). Where two walls touch at one point alone (a figure of eight, a saddle) there is no mouth and the pinch stays one vertex (PF8581). The plate must be joined elsewhere (`linked`).
 - **How far.** The two vertices stand three zones apart. The build's one vertex may be wide: up to the zone off the line, the curves' ends stand
   `2 sqrt(2 r off)` apart. A drill short of the plane has each end cut back from where its own curve begins; one through the plane has the
   ends apart already, and they only get their vertices. What goes lies in a ball about the contact; its area and volume are bounds.

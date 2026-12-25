@@ -685,10 +685,12 @@ fn joined(d: &Draft, ends: &[Vec<FaceId>; 2]) -> Option<bool> {
 /// Opens each vertex where the cut left two thin ends of one body meeting at a point: six edge
 /// ends, on pieces of both operands, whichever of them has the plane, or four where each end is two
 /// faces alone ([`tip`], row PF9018); and each straight edge of
-/// four fins where they meet along a line ([`rail`], row PF8542).
+/// four fins where they meet along a line ([`rail`], row PF8542). `opened`: the pieces left of the two
+/// faces of each pair stage 4 opened ([`crate::mouth`]).
 pub(super) fn open(
     d: &mut Draft,
     kept: &BTreeMap<FaceId, Kept>,
+    opened: &[[BTreeSet<FaceId>; 2]],
     raised: &EndsRaised,
     zone: f64,
     w: &mut Vec<Warning>,
@@ -702,6 +704,7 @@ pub(super) fn open(
         ends.extend([(a, (e.id(), 0)), (b, (e.id(), 1))]);
     }
     ends.sort_unstable();
+    let mouths = tip::Mouth::all(d, opened);
     let mut found = Vec::new();
     for at in ends.chunk_by(|a, b| a.0 == b.0) {
         let [(v, _), _, _, _, rest @ ..] = at else {
@@ -722,7 +725,7 @@ pub(super) fn open(
             continue;
         }
         let read = if rest.is_empty() {
-            tip::read(d, *v, &es, zone)
+            tip::read(d, *v, &es, &mouths, zone)
         } else {
             point(d, *v, &es, zone)
                 .filter(|(o, _)| narrows(d, o) == Some(true))

@@ -7,9 +7,12 @@
 //! four edges end there, two round each thin end, and the build has made one vertex of all four.
 //! Each end gets a vertex of its own, as the ends of a straight contact do ([`super::point`]).
 //!
-//! What says that it is a line's end: one of each end's two edges runs out to the mouth of the opened line, and
-//! stands off one of its walls by the zone there. Where two walls touch at a point alone every edge is their
-//! section and lies on both; that is a true pinch, which stays one vertex and is named (PF8581).
+//! What says that it is a line's end: one of each end's two edges runs out to the mouth of one opened line,
+//! the one to the one edge of the mouth and the other to the other, along a face of the pair that was
+//! opened ([`Mouth`], by the pair stage 4 opened and not by any distance), and
+//! stands off one of its walls by the zone there. Where two walls touch at a point alone there is no
+//! mouth; that is a true pinch, which stays one vertex and is named (PF8581), however its edges' uses
+//! lie within the zone.
 //!
 //! What says that an end is thin, all read at the contact:
 //! - its two faces look away from each other, material between them, and are tangent as nearly as
@@ -26,13 +29,14 @@
 //! All of what goes lies in a ball about the contact, no larger than twice that vertex's record and a few zones.
 
 use super::{Cut, End, Opening, Tip, apart, around, end, middle, offset, profile, solids, stands};
-use scx_brep::{Draft, EdgeShape, FaceId, Fin, VertexId};
+use scx_brep::{Draft, EdgeId, EdgeShape, FaceId, Fin, VertexId};
 use scx_num::{
     frame::Sense,
     interval::Ivl,
     vector3d::{Point3, Vec3},
 };
 use scx_nurbs::Approach;
+use std::collections::BTreeSet;
 
 /// How far apart the two new vertices are put, in zones: past the two that no coincidence reaches,
 /// by one for what the ends stand off where they are read.
@@ -45,6 +49,69 @@ const PAST: f64 = 4.;
 const BALL: f64 = 20.;
 /// `5 r^3` holds the ball's volume.
 const VOLUME: f64 = 5.;
+
+/// An edge of an opened line's mouth: the section of the two faces of a pair that was opened.
+pub(super) struct Mouth<'a> {
+    edge: EdgeId,
+    ends: [VertexId; 2],
+    /// What is left of the pair's two faces.
+    pair: &'a [BTreeSet<FaceId>; 2],
+}
+
+impl<'a> Mouth<'a> {
+    /// The mouth edges of the pairs `opened`.
+    // perf: one pass over the edges for each opened pair; nothing where none was.
+    pub(super) fn all(d: &Draft, opened: &'a [[BTreeSet<FaceId>; 2]]) -> Vec<Self> {
+        let of = |pair: &'a [BTreeSet<FaceId>; 2]| {
+            let [a, b] = pair;
+            d.edges().filter_map(move |e| {
+                let mut fins = e.fins().map(|f| f.face);
+                let (Some(f), Some(g), None) = (fins.next(), fins.next(), fins.next()) else {
+                    return None;
+                };
+                let section =
+                    (a.contains(&f) && b.contains(&g)) || (a.contains(&g) && b.contains(&f));
+                section.then(|| Self {
+                    edge: e.id(),
+                    ends: e.ends(),
+                    pair,
+                })
+            })
+        };
+        opened.iter().flat_map(of).collect()
+    }
+
+    /// Whether the edge of `x` runs from the contact to an end of this one, along a face of the pair.
+    fn met(&self, d: &Draft, x: End) -> bool {
+        d.edge(x.0).is_some_and(|e| {
+            let [a, b] = e.ends();
+            let far = if x.1 == 0 { b } else { a };
+            let beside = |f: Fin| self.pair.iter().any(|on| on.contains(&f.face));
+            x.0 != self.edge && self.ends.contains(&far) && e.fins().any(beside)
+        })
+    }
+}
+
+/// Whether the two thin ends lie either side of one opened line's end: an edge of the one runs to one
+/// edge of its mouth, an edge of the other to the other, and each stands off a wall there ([`parts`]).
+fn mouth(d: &Draft, sides: [[End; 2]; 2], mouths: &[Mouth<'_>], zone: f64) -> Option<bool> {
+    let [one, two] = sides;
+    for m in mouths {
+        for n in mouths {
+            if m.edge == n.edge || !std::ptr::eq(m.pair, n.pair) {
+                continue;
+            }
+            for x in one.into_iter().filter(|&x| m.met(d, x)) {
+                for y in two.into_iter().filter(|&y| n.met(d, y)) {
+                    if parts(d, x, zone)? && parts(d, y, zone)? {
+                        return Some(true);
+                    }
+                }
+            }
+        }
+    }
+    Some(false)
+}
 
 /// The end beside `x` across each of its edge's two faces, with the fin of `x` there.
 fn beside(d: &Draft, x: End) -> Option<[(End, Fin); 2]> {
@@ -89,8 +156,8 @@ fn thin(d: &Draft, tip: &Tip, fins: [Fin; 2], into: Vec3, zone: f64) -> Option<b
     Some(f != g && n.dot(m) < 0. && turned && opens)
 }
 
-/// Whether the edge of `x` stands off one of its faces at its other end, by more than half the zone: it runs to the
-/// mouth of an opened line and is no section of its two faces.
+/// Whether the edge of `x` stands off one of its faces at its other end, by more than half the zone, as one
+/// that runs to the mouth of an opened line does. Alone it says nothing: any edge's use may lie so far off it.
 fn parts(d: &Draft, x: End, zone: f64) -> Option<bool> {
     let e = d.edge(x.0)?;
     let EdgeShape::Curve { curve, interval } = e.shape()? else {
@@ -130,7 +197,13 @@ fn way(d: &Draft, tip: &Tip, p: Point3, held: f64) -> Option<Vec3> {
 
 /// The opening of the vertex `v` whose four edge `ends` go two to each of two thin ends, with bounds of
 /// the area and of the volume that go; `None` for any other corner.
-pub(super) fn read(d: &Draft, v: VertexId, ends: &[End], zone: f64) -> Option<(Opening, f64, f64)> {
+pub(super) fn read(
+    d: &Draft,
+    v: VertexId,
+    ends: &[End],
+    mouths: &[Mouth<'_>],
+    zone: f64,
+) -> Option<(Opening, f64, f64)> {
     let &[one, _, _, _] = ends else {
         return None;
     };
@@ -141,10 +214,8 @@ pub(super) fn read(d: &Draft, v: VertexId, ends: &[End], zone: f64) -> Option<(O
     let first = pair(one)?;
     let other = *ends.iter().find(|x| !first.0.contains(x))?;
     let sides = [first, pair(other)?];
-    for ([x, y], _) in &sides {
-        if !(parts(d, *x, zone)? || parts(d, *y, zone)?) {
-            return None;
-        }
+    if mouth(d, sides.map(|(ends, _)| ends), mouths, zone) != Some(true) {
+        return None;
     }
     let vertex = d.vertex(v)?;
     let p = vertex.point();
@@ -240,3 +311,6 @@ pub(super) fn read(d: &Draft, v: VertexId, ends: &[End], zone: f64) -> Option<(O
     let area = BALL * reach * reach;
     Some((o, area, (area * zone).max(VOLUME * reach * reach * reach)))
 }
+
+#[cfg(test)]
+mod tests;
