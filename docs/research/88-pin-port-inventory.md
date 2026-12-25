@@ -167029,3 +167029,17 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+
+### PF9287 as built (12-25, PR #548)
+
+**A mixed corner's side on a net round is the line between its ends whichever way the net's `v` runs.** The pin's fill of a concave N x N corner (`mixed::concave_nxn::corner`) took the ends' `u` difference for `du/dv`. On a net whose `v`
+falls from the side's start to its end the side ran past both ends, and the corner's face was wrong with no message.
+
+- Bodies: a notch 5 deep with a flat wall `x = lean y` and a wall of radius 20 bulging into it, so that the concave edge is an ellipse and its round a net. `A`, `B`, `K` of radii (0.5, 1, 0.3), (1, 0.5, 0.3), (0.3, 1, 1), (1, 0.6, 0.8), leans
+  0.3, -0.3 and 0.8; upright, turned and mirrored, both modes. `v` always ran 0 to 1 here, and fell in one of each body and its image.
+- Before, a body and its mirror image differed by 1e-4 to 1.1e-2 mm^3; now by the nets' fits, up to 4e-5.
+- Own integral (divergence theorem over shapes written for it, the corner a bicubic patch of the pin's kind): within 3.3e-3 mm^3 at leans of 0.3 and -0.3 with those of the test. The pin (d917cbe37f) is within 4.4e-3 on them.
+- `v` between the ends is the net's whole width, so the difference is never zero or tiny. The other reader of `net_patch`, `law_coons::net_side`, draws its line by points and never had the fault.
+- Left as it is: lean 0.8 with radii 0.3, 1, 1 under Prove, where Full finds a fold of the corner's face beside the top (`v` 0.9965). It was found on the upright and the turned body before, and on the turned one alone now. The pin builds the
+  body, 1340.487 for scx's 1340.472, and its own check passes it.
+- Test: scx-blend `mixed_net_side::a_corner_beside_a_net_round_is_its_mirror_images_image`. sampled: the pin's fill as before (`Owed::MixedCorner`).
