@@ -12,6 +12,9 @@
 // largest the context states, with a flag when it states several. A length or plane angle unit
 // whose size no record states has no factor, not 1 (scx#292), and neither has a unit whose SI
 // prefix STEP does not define; the length unit a context names keeps the pin's reading of it.
+// One function (`stated`) reads the size of a unit for every reader, in a simple instance, whose
+// dimensions come first, as in a complex one; a conversion factor is read wherever a complex one
+// lists its measure; and a length in radians has no size (scx#436, research 74 §23.9).
 //
 // A unit is a factor: millimetres per file length unit, radians per file plane angle unit. An
 // SI unit is its prefix times its base (`METRE` = 1000 mm, `RADIAN` = 1 rad); a
@@ -290,9 +293,9 @@ fn prefix_factor(p: &Param) -> Option<f64> {
 /// What a unit measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnitKind {
-    /// A `LENGTH_UNIT`.
+    /// A `LENGTH_UNIT`, or a unit of the metre whose type does not say what it measures.
     Length,
-    /// A `PLANE_ANGLE_UNIT`.
+    /// A `PLANE_ANGLE_UNIT`, or a unit of the radian whose type does not say what it measures.
     Angle,
     /// Any other unit (solid angle, mass, …).
     Other,
