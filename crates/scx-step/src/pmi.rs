@@ -63,19 +63,29 @@ pub mod counts;
 mod datum;
 mod dimension;
 pub mod elements;
+mod general;
+pub(crate) mod generals;
 mod losses;
-
-use body_contexts::body_contexts;
+mod note;
+mod notes;
 mod part;
 mod standard;
+pub mod symbol;
+pub mod symbols;
 mod target;
 mod tolerance;
 
+use body_contexts::body_contexts;
+
 pub use datum::{Compartment, Datum, DatumRef, Material};
 pub use dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
+pub use general::{Allowed, Applies, Cell, General};
 pub use losses::{Loss, Partial};
-pub use part::{Pmi, Record};
+pub use note::{Line, Note, NoteOn};
+pub(crate) use notes::{PROPERTY as NOTE_PROPERTY, is_note};
+pub use part::{Pmi, Record, Unspecified};
 pub use standard::Standard;
+pub use symbol::{Symbol, SymbolError};
 pub use target::{Target, TargetKind, TargetShape};
 pub use tolerance::{Tolerance, ToleranceKind, Zone};
 
@@ -171,9 +181,19 @@ pub enum Skip {
     /// a size as an angle (`ANGULAR_SIZE`), a size or a location along a path
     /// (`DIMENSIONAL_SIZE_WITH_PATH`), or a `GEOMETRIC_TOLERANCE` of no [`ToleranceKind`].
     Kind(String),
-    /// The file's notes (RP 4.1 §7.4: a property named `semantic text`), all in one entry with
-    /// the first one's `PROPERTY_DEFINITION`.
-    Notes(usize),
+    /// A text note with no text.
+    NoText,
+    /// A text note on something other than a part, a feature of it or a record that is read.
+    NotePlace {
+        /// What it is on.
+        entity: u64,
+    },
+    /// A text note past the lines and characters read of a file, which count each time several
+    /// notes share them.
+    TooManyNotes,
+    /// A general tolerance past the values read of a file, which count each time several parts
+    /// share them.
+    TooManyTolerances,
     /// The file's drawn PMI (`DRAUGHTING_CALLOUT` and its kinds), all in one entry with the
     /// first one: how the annotations are drawn, not what they say.
     Callouts(usize),
@@ -182,7 +202,7 @@ pub enum Skip {
 /// An entity the reader left out, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skipped {
-    /// The datum feature, dimension, tolerance or datum target; of notes and callouts the first.
+    /// The datum feature, dimension, tolerance, datum target or note; of callouts the first.
     pub entity: u64,
     /// Why.
     pub why: Skip,
@@ -213,6 +233,10 @@ pub struct RecordIds {
     pub features: Vec<u64>,
     /// Each tolerance's.
     pub tolerances: Vec<FrameIds>,
+    /// Each tolerance's of the whole part.
+    pub overall: Vec<FrameIds>,
+    /// Each tolerance's of the faces without one of their own.
+    pub unspecified: Vec<FrameIds>,
     /// The `DATUM` a dimension's feature establishes, where it does.
     pub dimensions: Vec<Option<u64>>,
     /// Each dimension's own entity.
@@ -221,6 +245,10 @@ pub struct RecordIds {
     pub targets: Vec<u64>,
     /// Each datum target's own entity.
     pub target_entities: Vec<u64>,
+    /// Each note's `PROPERTY_DEFINITION`.
+    pub notes: Vec<u64>,
+    /// Each general tolerance's `PROPERTY_DEFINITION`.
+    pub general: Vec<u64>,
 }
 
 /// The entities of one frame of a [`Tolerance`].
@@ -266,13 +294,20 @@ impl RecordIds {
         put(&mut out, own(&self.features), Record::Datum);
         put(&mut out, own(&self.dimension_entities), Record::Dimension);
         put(&mut out, own(&self.target_entities), Record::Target);
-        for (k, top) in self.tolerances.iter().enumerate() {
-            let mut frames = vec![top];
-            while let Some(frame) = frames.pop() {
-                out.entry(frame.entity).or_insert(Record::Tolerance(k));
-                frames.extend(&frame.lower);
+        put(&mut out, own(&self.notes), Record::Note);
+        put(&mut out, own(&self.general), Record::General);
+        let mut frames = |tops: &[FrameIds], record: fn(usize) -> Record| {
+            for (k, top) in tops.iter().enumerate() {
+                let mut frames = vec![top];
+                while let Some(frame) = frames.pop() {
+                    out.entry(frame.entity).or_insert_with(|| record(k));
+                    frames.extend(&frame.lower);
+                }
             }
-        }
+        };
+        frames(&self.tolerances, Record::Tolerance);
+        frames(&self.overall, Record::Overall);
+        frames(&self.unspecified, Record::Unspecified);
         put(&mut out, own(&self.datums), Record::Datum);
         put(&mut out, self.dimensions.iter().copied(), Record::Dimension);
         out
@@ -289,12 +324,19 @@ impl RecordIds {
             datums: kept(&self.datums, |k| left.contains(&Record::Datum(k))),
             features: kept(&self.features, |k| left.contains(&Record::Datum(k))),
             tolerances: kept(&self.tolerances, |k| left.contains(&Record::Tolerance(k))),
+            overall: kept(&self.overall, |k| left.contains(&Record::Overall(k))),
+            unspecified: kept(&self.unspecified, |k| {
+                left.contains(&Record::Unspecified(k))
+            }),
             dimensions: kept(&self.dimensions, |k| left.contains(&Record::Dimension(k))),
             dimension_entities: kept(&self.dimension_entities, |k| {
                 left.contains(&Record::Dimension(k))
             }),
             targets: kept(&self.targets, |k| left.contains(&Record::Target(k))),
             target_entities: kept(&self.target_entities, |k| left.contains(&Record::Target(k))),
+            notes: kept(&self.notes, |k| left.contains(&Record::Note(k))),
+            // On no item, so none is left out.
+            general: self.general.clone(),
         }
     }
 }
@@ -377,8 +419,16 @@ fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
                     r.keep(id, &mut done);
                     r.lower_frames(id, &mut t, 0, &mut done, &mut skipped);
                     let (pmi, ids) = parts.entry(shape).or_default();
-                    pmi.tolerances.push(t.0);
-                    ids.tolerances.push(t.1);
+                    if r.is_unspecified(id) {
+                        pmi.unspecified.push(t.0);
+                        ids.unspecified.push(t.1);
+                    } else if t.0.items.is_empty() {
+                        pmi.overall.push(t.0);
+                        ids.overall.push(t.1);
+                    } else {
+                        pmi.tolerances.push(t.0);
+                        ids.tolerances.push(t.1);
+                    }
                 }
                 Err(why) => {
                     r.skip_frames(id, &why, &mut done, &mut skipped);
@@ -412,7 +462,9 @@ fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
         why: Skip::ToleranceRelationship,
         lost: Vec::new(),
     }));
-    skipped.extend(losses::notes_and_callouts(&r.all));
+    r.general(&mut parts, &mut skipped);
+    r.notes(&mut parts, &mut skipped);
+    skipped.extend(losses::callouts(&r.all));
     done.partial.extend(r.duplicate_letters(&mut done.room));
     if !parts.is_empty() {
         let standards = Reader::standards(&r.all);
@@ -557,6 +609,28 @@ pub fn on_bodies(read: &Read, built: &[Built]) -> OnBodies {
     }
 }
 
+/// Each general tolerance of `pmi` for the faces without one of their own
+/// ([`Pmi::unspecified`]) held against every face of the part: the faces it misses, and those it
+/// names that have a tolerance of its type already ([`Pmi::untoleranced`]). `pmi` is as [`on_bodies`] gives it for the imported
+/// bodies `built`, of which the part's are those at `bodies`; the others are another part's.
+#[must_use]
+pub fn check_unspecified(pmi: &Pmi<On>, built: &[Built], bodies: &[usize]) -> Vec<Unspecified<On>> {
+    let faces: Vec<On> = bodies
+        .iter()
+        .filter_map(|&body| Some((body, built.get(body)?)))
+        .flat_map(|(body, b)| {
+            b.faces.iter().map(move |&(_, f)| On {
+                body,
+                item: Item::Face(f),
+            })
+        })
+        .collect();
+    pmi.check_unspecified(&faces)
+}
+
+/// The name the writer gives the group of the faces without a tolerance of their own.
+pub(crate) const UNSPECIFIED: &str = "unless otherwise specified";
+
 /// The shape aspects whose items are their components' (ed4: `composite_shape_aspect` and its
 /// subtypes, and `datum_feature`, a composite unit by RP 4.1 §6.5.2).
 const COMPOSITES: [&str; 7] = [
@@ -593,21 +667,38 @@ pub(crate) const SUPPLEMENTAL: [&str; 19] = [
     "BREP_WITH_VOIDS",
 ];
 
-/// Push `item` unless `out` has it.
-fn push_new(out: &mut Vec<FileItem>, item: FileItem) {
-    if !out.contains(&item) {
-        out.push(item);
+/// Items in the order they were found, each once.
+#[derive(Default)]
+struct Items {
+    list: Vec<FileItem>,
+    seen: BTreeSet<FileItem>,
+}
+
+impl Items {
+    fn push(&mut self, item: FileItem) {
+        if self.seen.insert(item) {
+            self.list.push(item);
+        }
     }
 }
 
+/// Takes `n` from `left`; `None`, with nothing taken, where it has fewer.
+fn take(left: &mut usize, n: usize) -> Option<()> {
+    *left = left.checked_sub(n)?;
+    Some(())
+}
+
 /// The documents the dimensioning standards of the file's parts are read from
-/// ([`Pmi::standard`]), also of a part without other PMI.
+/// ([`Pmi::standard`]), also of a part without other PMI, and those its general tolerances
+/// ([`Pmi::general`]) are.
 pub(crate) fn standard_documents(ex: &Exchange) -> BTreeSet<u64> {
-    let standards = Reader::standards(&ex.in_id_order());
-    standards
-        .into_values()
-        .map(|(document, _)| document)
-        .collect()
+    let all = ex.in_id_order();
+    let standards = Reader::standards(&all).into_values();
+    let mut out: BTreeSet<u64> = standards.map(|(document, _)| document).collect();
+    if generals::any(&all) {
+        out.extend(Reader::new(ex).general(&mut BTreeMap::new(), &mut Vec::new()));
+    }
+    out
 }
 
 /// [`Limits`] with the class of a fit in the file's own text, which may be long and which many
@@ -683,6 +774,16 @@ struct Reader<'a> {
 }
 
 type Why<T> = Result<T, Skip>;
+
+/// What stands for a reference the file leaves out where one has to be: no instance has the id 0
+/// (ISO 10303-21 §6.4.4), so looking it up is [`Skip::Broken`], as for an id the file does not
+/// have.
+const NOWHERE: u64 = 0;
+
+/// The id `p` refers to, or [`NOWHERE`].
+fn refers(p: &Param) -> u64 {
+    p.as_ref_id().unwrap_or(NOWHERE)
+}
 
 impl<'a> Reader<'a> {
     fn new(ex: &'a Exchange) -> Self {
@@ -768,20 +869,21 @@ impl<'a> Reader<'a> {
                         };
                         match item {
                             Some(Param::List(l)) => {
-                                items.extend(l.iter().filter_map(Param::as_ref_id));
+                                items.extend(l.iter().map(refers));
                             }
-                            Some(x) => items.extend(x.as_ref_id()),
-                            None => {}
+                            Some(x) => items.push(refers(x)),
+                            None => items.push(NOWHERE),
                         }
                     }
                 }
                 "SHAPE_ASPECT_RELATIONSHIP" => {
-                    if let (Some(a), Some(b)) = (at(2), at(3)) {
-                        if losses::affected_plane(p) {
-                            planes.push((a, b));
-                        } else {
-                            r.related.entry(a).or_default().push(b);
+                    let plane = losses::affected_plane(p);
+                    match (at(2), at(3)) {
+                        (Some(a), Some(b)) if plane => planes.push((a, b)),
+                        (Some(a), b) if !plane => {
+                            r.related.entry(a).or_default().push(b.unwrap_or(NOWHERE));
                         }
+                        _ => {}
                     }
                 }
                 "SHAPE_ASPECT_DERIVING_RELATIONSHIP" => {
@@ -943,74 +1045,136 @@ impl<'a> Reader<'a> {
     /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
     /// geometric elements, a group, all around, between), those of its component aspects.
     fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
-        let mut out = Vec::new();
-        self.gather(aspect, &mut out, &mut BTreeSet::new())?;
-        if out.is_empty() {
-            return Err(Skip::NoItems);
-        }
-        Ok(out)
+        let mut all = usize::MAX;
+        self.items_within(aspect, &mut all)
+            .unwrap_or(Err(Skip::NoItems))
     }
 
-    fn gather(&self, aspect: u64, out: &mut Vec<FileItem>, seen: &mut BTreeSet<u64>) -> Why<()> {
-        if !seen.insert(aspect) {
-            return Ok(());
+    /// [`Reader::items`], with every list on the way (the relationships of an aspect, the entries
+    /// of its usages) taken from `left` before it is walked; `None` where one is more than that,
+    /// and then no more is taken.
+    fn items_within(&self, aspect: u64, left: &mut usize) -> Option<Why<Vec<FileItem>>> {
+        Some(match self.walk(aspect, left, true)? {
+            Ok((items, _)) if !items.is_empty() => Ok(items),
+            Ok(_) => Err(Skip::NoItems),
+            Err(why) => Err(why),
+        })
+    }
+
+    /// [`Reader::items_within`], and whether `aspect` or a component of it names nothing; with
+    /// `whole` that is [`Skip::NoItems`].
+    fn walk(
+        &self,
+        aspect: u64,
+        left: &mut usize,
+        whole: bool,
+    ) -> Option<Why<(Vec<FileItem>, bool)>> {
+        let mut out = Items::default();
+        take(left, 1)?;
+        // The aspects still to gather, the next last: a file may nest them as deep as it likes.
+        let mut todo = vec![aspect];
+        let mut seen = BTreeSet::new();
+        let mut missing = false;
+        while let Some(next) = todo.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            match self.gather(next, &mut out, &mut todo, left)? {
+                Ok(true) => {}
+                Ok(false) if whole => return Some(Err(Skip::NoItems)),
+                Ok(false) => missing = true,
+                Err(why) => return Some(Err(why)),
+            }
         }
-        let e = self.get(aspect)?;
+        Some(Ok((out.list, missing)))
+    }
+
+    /// The items `aspect` itself names into `out`, or its components onto `todo`, the first
+    /// last, and whether it has either; `None` where `left` does not have their lists.
+    fn gather(
+        &self,
+        aspect: u64,
+        out: &mut Items,
+        todo: &mut Vec<u64>,
+        left: &mut usize,
+    ) -> Option<Why<bool>> {
+        let e = match self.get(aspect) {
+            Ok(e) => e,
+            Err(why) => return Some(Err(why)),
+        };
         if e.has("CENTRE_OF_SYMMETRY") {
-            let source = self
-                .derived_from
-                .get(&aspect)
-                .ok_or(Skip::CentreNotOfOneFace)?;
-            return match self.usages.get(source).map(Vec::as_slice) {
-                Some([face]) if self.get(*face)?.name() == "ADVANCED_FACE" => {
-                    push_new(out, FileItem::Centre(*face));
-                    Ok(())
-                }
-                _ => Err(Skip::CentreNotOfOneFace),
-            };
+            return Some(self.centre(aspect, out).map(|()| true));
         }
         if let Some(list) = self.usages.get(&aspect) {
-            for &id in list {
-                push_new(out, self.item(id)?);
-            }
-            return Ok(());
+            take(left, list.len())?;
+            return Some(self.push_all(list, out).map(|()| !list.is_empty()));
         }
-        let parts = self.components(aspect);
-        if !parts.is_empty() && COMPOSITES.iter().any(|n| e.has(n)) {
-            for m in parts {
-                self.gather(m, out, seen)?;
+        let related = self.related.get(&aspect).map_or(&[][..], Vec::as_slice);
+        take(left, related.len())?;
+        if COMPOSITES.iter().any(|n| e.has(n)) {
+            let parts = match self.components(aspect) {
+                Ok(parts) => parts,
+                Err(why) => return Some(Err(why)),
+            };
+            if !parts.is_empty() {
+                todo.extend(parts.into_iter().rev());
+                return Some(Ok(true));
             }
-            return Ok(());
         }
         // A datum feature with neither: some writers name its items on the `DATUM` it
-        // establishes (NIST ctc_02, ftc_06, stc_08).
+        // establishes (NIST ctc_02, ftc_06, stc_08). They are its own: what a component before
+        // it has says nothing of this one.
+        let mut named = false;
         if e.has("DATUM_FEATURE") {
-            for d in self.related.get(&aspect).into_iter().flatten() {
-                if self.get(*d)?.has("DATUM")
-                    && let Some(list) = self.usages.get(d)
-                {
-                    for &id in list {
-                        push_new(out, self.item(id)?);
+            for d in related {
+                let datum = match self.get(*d) {
+                    Ok(e) => e.has("DATUM"),
+                    Err(why) => return Some(Err(why)),
+                };
+                if let Some(list) = self.usages.get(d).filter(|_| datum) {
+                    take(left, list.len())?;
+                    if let Err(why) = self.push_all(list, out) {
+                        return Some(Err(why));
                     }
+                    named |= !list.is_empty();
                 }
             }
-            if !out.is_empty() {
-                return Ok(());
-            }
         }
-        Err(Skip::NoItems)
+        Some(Ok(named))
+    }
+
+    /// The centre of the one face the symmetry `aspect` is derived from.
+    fn centre(&self, aspect: u64, out: &mut Items) -> Why<()> {
+        let source = self
+            .derived_from
+            .get(&aspect)
+            .ok_or(Skip::CentreNotOfOneFace)?;
+        match self.usages.get(source).map(Vec::as_slice) {
+            Some([face]) if self.get(*face)?.name() == "ADVANCED_FACE" => {
+                out.push(FileItem::Centre(*face));
+                Ok(())
+            }
+            _ => Err(Skip::CentreNotOfOneFace),
+        }
+    }
+
+    fn push_all(&self, list: &[u64], out: &mut Items) -> Why<()> {
+        for &id in list {
+            out.push(self.item(id)?);
+        }
+        Ok(())
     }
 
     /// The component aspects of `aspect`: what it relates to, but the `DATUM` a datum feature
-    /// establishes.
-    fn components(&self, aspect: u64) -> Vec<u64> {
-        self.related
-            .get(&aspect)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|m| self.find(*m).is_some_and(|e| !e.has("DATUM")))
-            .collect()
+    /// establishes. One the file does not have is a cause: the others are not all of it.
+    fn components(&self, aspect: u64) -> Why<Vec<u64>> {
+        let mut out = Vec::new();
+        for &m in self.related.get(&aspect).into_iter().flatten() {
+            if !self.get(m)?.has("DATUM") {
+                out.push(m);
+            }
+        }
+        Ok(out)
     }
 
     /// The face, edge or vertex `id`.
@@ -1259,7 +1423,7 @@ impl<'a> Reader<'a> {
                         .and_then(Param::as_str)
                         == Some("pattern of features"));
             if pattern {
-                let members = self.components(aspect);
+                let members = self.components(aspect)?;
                 if members.len() < 2 {
                     return Err(Skip::PatternTooSmall);
                 }
@@ -1374,8 +1538,13 @@ impl<'a> Reader<'a> {
             return Err(Skip::NoMagnitude);
         }
         let aspect = gt.get(3).and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
-        let shape = self.shape(aspect).ok_or(Skip::Broken)?;
-        let items = self.items(aspect)?;
+        // On the part's shape itself: a tolerance of the whole part (RP 4.1 §6.3), without items.
+        let (shape, items) = if self.is_part_shape(aspect) {
+            (aspect, Vec::new())
+        } else {
+            let shape = self.shape(aspect).ok_or(Skip::Broken)?;
+            (shape, self.items(aspect)?)
+        };
         let (mut datums, mut ids) = (Vec::new(), FrameIds::default());
         ids.entity = id;
         let systems = losses::members(Self::systems(e)).iter();
@@ -1465,7 +1634,12 @@ impl<'a> Reader<'a> {
     ) {
         for &(rel, lower) in self.below(id) {
             done.relationships.insert(rel);
-            let read = if depth >= MAX_COMPOSITE_DEPTH || done.frames.contains(&lower) {
+            // Below a tolerance of a feature, one of the whole part is no refinement of it.
+            let wider = !t.0.items.is_empty()
+                && self
+                    .toleranced(lower)
+                    .is_some_and(|on| self.is_part_shape(on));
+            let read = if depth >= MAX_COMPOSITE_DEPTH || done.frames.contains(&lower) || wider {
                 Err(Skip::ToleranceRelationship)
             } else {
                 self.frame(lower, depth + 1, done, skipped)
@@ -1485,6 +1659,28 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+    }
+
+    /// Whether the tolerance `id` is on the group of faces without one of their own, as the
+    /// writer names it. The practice gives the group no mark (RP 4.1 §6.3), so another
+    /// system's reads as a tolerance of its faces.
+    fn is_unspecified(&self, id: u64) -> bool {
+        self.toleranced(id).is_some_and(|on| {
+            let name = self.aspect(on).and_then(|p| p.first()?.as_str());
+            name == Some(UNSPECIFIED)
+                && self
+                    .find(on)
+                    .is_some_and(|e| e.has("COMPOSITE_GROUP_SHAPE_ASPECT"))
+        })
+    }
+
+    /// What the tolerance `id` is on.
+    fn toleranced(&self, id: u64) -> Option<u64> {
+        let e = self.find(id)?;
+        let p = e
+            .record("GEOMETRIC_TOLERANCE")
+            .unwrap_or_else(|| e.params());
+        p.get(3)?.as_ref_id()
     }
 
     /// The frame `id` with the frames below it; `Err` with its own cause where it is not read.

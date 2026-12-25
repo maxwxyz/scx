@@ -167094,3 +167094,29 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
 - Changed for files that opened: a length unit of the radian is refused, a PMI value whose unit is not
   of what it measures is skipped, and an uncertainty in a simple SI unit is used.
 - The method, and what follows from it: research 74 §23.10. solidcore's readings: docs/12.
+### PF9208 as built (12-25)
+
+**Text notes, symbols as text and general tolerances of a STEP part's PMI are read and written** (#454, #455 and #456 by maxwxyz, issue #425). What the records are and how the file has them is in 100, slices 13 to 15.
+
+On top of the author's changes:
+
+- A feature's aspects are gone through in one loop with a bound (`Reader::walk`, as #468 has it), for every record and for the notes. A record on a feature of several aspects is skipped where one of them
+  is not in the file or names nothing; it was read on the others alone.
+- A note on a tolerance zone or a datum system is skipped, not taken for one of the whole part. A drawn symbol linked to features of two parts is skipped, not given to the first with the items of both.
+- **The group of a tolerance "unless otherwise specified" is the faces without one of the same type** (RP 4.1 §6.3), not those without any, as the issue has it. The type is the `ToleranceKind`; a line profile
+  is not a surface profile. A caller who lists the faces has those. `check_unspecified` goes by the same rule.
+- A frame below such a tolerance has the group too only where it is of the same type as the frames above it and none of them lists faces. A composite tolerance refines one characteristic (RP 4.1 §6.9.9; frames of
+  several are stacked, not composite, Figure 108), so one of another type without a list is left out by name (`step_pmi_group_kind`). With a list it is written.
+- A table's value by decimal places is written as the practice has it and listed as one that does not keep the schema's rules (`Omitted::Rule`: WR3 always, WR4 without deviations); the strict mode refuses it.
+- `RecordIds` has the entities of notes and general tolerances, so an identifier can stand on every record. The writer keeps each record's entity once.
+- The fuzz seed and target have the new records.
+
+Checked:
+
+- 430 STEP files read before and after #454, the NIST files among them: the datums, dimensions, tolerances, targets, losses and other skips are the same, and all 96 notes are read, none skipped.
+- U+2A57 is a bevel butt and U+2304 a V-butt in the Unicode String Specification 1.0, section 8.8, against the issue's wording.
+- `DEFAULT_TOLERANCE_TABLE` and its cell are in the schemas of editions 1 to 4, and so is a geometric tolerance on a `PRODUCT_DEFINITION_SHAPE`.
+
+pin: reads and writes none of these. sampled: none. retries: none. slow-downs: none found (the NIST files read in the same few milliseconds).
+Left: `pmi::read` and `symbols::drawn` take no stop, as `read` did before; what they read of shared texts and lists is at most four times what the file holds.
+Tests: scx-step `write/notes.rs`, `write/symbols.rs`, `write/general.rs`, `write/assembly.rs`, and `write/ids.rs` `the_identifier_of_a_datum_stands_on_its_feature`.

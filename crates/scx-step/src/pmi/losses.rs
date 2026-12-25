@@ -949,39 +949,42 @@ pub(super) fn affected_plane(p: &[Param]) -> bool {
     })
 }
 
-/// The notes and the drawn callouts of the file, one entry for each of the two that it has.
-pub(super) fn notes_and_callouts(all: &InIdOrder<'_>) -> Vec<Skipped> {
-    let (mut notes, mut callouts) = ((0, 0), (0, 0));
-    let count = |(first, n): &mut (u64, usize), id| {
-        if *n == 0 {
-            *first = id;
-        }
-        *n += 1;
-    };
-    for (id, e) in all.iter() {
-        let note = e
-            .record("PROPERTY_DEFINITION")
-            .and_then(|p| p.first())
-            .and_then(Param::as_str)
-            .is_some_and(|n| n.trim().eq_ignore_ascii_case("semantic text"));
-        if note {
-            count(&mut notes, id);
-        } else if e.records().iter().any(|r| r.name.ends_with("_CALLOUT")) {
-            count(&mut callouts, id);
-        }
-    }
-    let entry = |entity, why| Skipped {
+/// `DRAUGHTING_CALLOUT` and its subtypes in the schemas of AP 203, 214 and 242.
+const CALLOUTS: [&str; 17] = [
+    "ANGULAR_DIMENSION",
+    "CURVE_DIMENSION",
+    "DATUM_FEATURE_CALLOUT",
+    "DATUM_TARGET_CALLOUT",
+    "DIAMETER_DIMENSION",
+    "DIMENSION_CURVE_DIRECTED_CALLOUT",
+    "DRAUGHTING_CALLOUT",
+    "DRAUGHTING_ELEMENTS",
+    "GEOMETRICAL_TOLERANCE_CALLOUT",
+    "LEADER_DIRECTED_CALLOUT",
+    "LEADER_DIRECTED_DIMENSION",
+    "LINEAR_DIMENSION",
+    "ORDINATE_DIMENSION",
+    "PROJECTION_DIRECTED_CALLOUT",
+    "RADIUS_DIMENSION",
+    "STRUCTURED_DIMENSION_CALLOUT",
+    "SURFACE_CONDITION_CALLOUT",
+];
+
+/// Whether `e` is a drawn callout, of any kind.
+pub(super) fn is_callout(e: &Instance) -> bool {
+    let mut names = e.records().iter().map(|r| r.name.as_str());
+    names.any(|n| CALLOUTS.contains(&n))
+}
+
+/// The drawn callouts of the file, all in one entry.
+pub(super) fn callouts(all: &InIdOrder<'_>) -> Option<Skipped> {
+    let mut ids = all.iter().filter(|(_, e)| is_callout(e)).map(|(id, _)| id);
+    let entity = ids.next()?;
+    Some(Skipped {
         entity,
-        why,
+        why: Skip::Callouts(1 + ids.count()),
         lost: Vec::new(),
-    };
-    [
-        (notes.1 > 0).then(|| entry(notes.0, Skip::Notes(notes.1))),
-        (callouts.1 > 0).then(|| entry(callouts.0, Skip::Callouts(callouts.1))),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    })
 }
 
 #[cfg(test)]

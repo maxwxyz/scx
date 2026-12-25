@@ -20,7 +20,7 @@ use scx_step::write::{Attribute, PmiCause};
 use scx_surface::Surface;
 
 #[path = "edition.rs"]
-mod edition;
+pub(super) mod edition;
 #[path = "ids.rs"]
 mod ids;
 #[path = "left_out.rs"]
@@ -76,7 +76,7 @@ fn vertex(b: &Brep, at: V) -> VertexId {
         .id()
 }
 
-fn on(body: usize, item: Item) -> On {
+pub(super) fn on(body: usize, item: Item) -> On {
     On { body, item }
 }
 
@@ -91,7 +91,7 @@ fn pin(x: f64) -> Brep {
     .body
 }
 
-fn tol(
+pub(super) fn tol(
     kind: ToleranceKind,
     name: &str,
     value_mm: f64,
@@ -117,7 +117,7 @@ fn to(letters: &str, material: Option<Material>) -> Compartment {
     one(letters, material).into()
 }
 
-fn one(letters: &str, material: Option<Material>) -> DatumRef {
+pub(super) fn one(letters: &str, material: Option<Material>) -> DatumRef {
     DatumRef {
         letters: letters.into(),
         material,
@@ -155,7 +155,6 @@ pub(super) fn every_kind() -> (Vec<Brep>, Pmi<On>) {
     let corner = vertex(&b, [0.0; 3]);
     let pmi = Pmi {
         standard: Some(Standard::Asme2009),
-        targets: vec![],
         datums: vec![
             Datum {
                 letters: "A".into(),
@@ -303,13 +302,24 @@ pub(super) fn every_kind() -> (Vec<Brep>, Pmi<On>) {
                 vec![face(0, 0.0)],
             ),
         ],
+        ..Pmi::default()
     };
     let [p0, p1] = pins;
     (vec![b, p0, p1], pmi)
 }
 
-/// Writes `bodies` as one part with `pmi`.
-fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
+/// Writes `bodies` as one part with `pmi`; one record that is not to be written refuses it.
+pub(super) fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
+    let opts = WriteOptions::default().refusing_unwritable();
+    export_by(bodies, pmi, opts)
+}
+
+/// Writes `bodies` as one part with `pmi`, by `opts` without validation properties.
+pub(super) fn export_by(
+    bodies: &[Brep],
+    pmi: Pmi<On>,
+    opts: WriteOptions,
+) -> Result<Written, WriteError> {
     let names = ["Block", "Pin", "Pin 2", "Body"];
     let bodies: Vec<Body<'_>> = bodies
         .iter()
@@ -325,9 +335,7 @@ fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
         pmi,
         ..Part::default()
     };
-    let opts = WriteOptions::default()
-        .without_validation()
-        .refusing_unwritable();
+    let opts = opts.without_validation();
     let written = run(|cx| write(&[part], 0, &opts, cx))?;
     let text = &written.clone().into_parts().0.text;
     let ex = parse(text).unwrap().exchange;
@@ -342,7 +350,7 @@ fn first_on_bodies(read: &Read, built: &[scx_step::Built]) -> (Pmi<On>, Vec<(Rec
 }
 
 /// The first part's `pmi` on the file's entities the write gave for each item.
-fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
+pub(super) fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
     on_file_of(w, 0, pmi)
 }
 
@@ -376,7 +384,7 @@ fn on_file_of(w: &Written, part: usize, pmi: &Pmi<On>) -> Pmi<FileItem> {
     got
 }
 
-fn named<'e>(ex: &'e Exchange, kind: &str) -> Vec<(u64, &'e Instance)> {
+pub(super) fn named<'e>(ex: &'e Exchange, kind: &str) -> Vec<(u64, &'e Instance)> {
     ex.instances().filter(|(_, e)| e.has(kind)).collect()
 }
 
@@ -1828,7 +1836,12 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
                 .iter()
                 .filter(|s| class(ex.get(s.entity).unwrap()) == Some(c))
                 .count();
-            assert_eq!(read + skipped, census, "{name} {c:?}");
+            // A tolerance of the whole part is in a list of its own.
+            let overall: usize = match c {
+                Class::Tolerance => got.parts.iter().map(|p| p.pmi.overall.len()).sum(),
+                _ => 0,
+            };
+            assert_eq!(read + overall + skipped, census, "{name} {c:?}");
             got_read[c as usize] = read;
             line.push_str(&format!(" {c:?} {read}/{census}"));
         }
@@ -2176,7 +2189,7 @@ fn nist_files_read_the_standard_they_apply() {
 }
 
 /// The NIST PMI files' folder under `SCX_CORPUS_CACHE`, if it is there.
-fn nist_dir() -> Option<std::path::PathBuf> {
+pub(super) fn nist_dir() -> Option<std::path::PathBuf> {
     let dir = std::path::PathBuf::from(std::env::var_os("SCX_CORPUS_CACHE")?)
         .join("nist-pmi/NIST-PMI-STEP-Files");
     if dir.is_dir() {

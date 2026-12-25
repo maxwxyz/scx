@@ -13,8 +13,8 @@ use super::super::error::PmiCause;
 use super::super::topology::{Named, writable};
 use super::records::{Check, Held, One};
 use crate::pmi::{
-    Datum, Dimension, Item, Limits, Measured, On, Pmi, Qualifier, Target, TargetKind, TargetShape,
-    Tolerance,
+    Applies, Cell, Datum, Dimension, General, Item, Limits, Measured, Note, NoteOn, On, Pmi,
+    Qualifier, Record, Target, TargetKind, TargetShape, Tolerance,
 };
 
 /// The records of `pmi`, on the part's `bodies`, that write, and why the others do not. With
@@ -24,10 +24,30 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
     if pmi.is_empty() {
         return out;
     }
+    if !pmi.unspecified.is_empty() {
+        let faces = bodies.iter().enumerate().flat_map(|(body, b)| {
+            b.body.faces().map(move |f| On {
+                body,
+                item: Item::Face(f.id()),
+            })
+        });
+        let faces: Vec<On> = faces.collect();
+        let rest = |t: &Tolerance<On>| pmi.untoleranced(&faces, t.kind);
+        out.records.rest = pmi.unspecified.iter().map(rest).collect();
+    }
+    let rest: Vec<bool> = out.records.rest.iter().map(|r| !r.is_empty()).collect();
     let of_sizes = pmi.dimensions.iter().filter_map(|d| d.datum.as_deref());
     let mut seen = Seen {
         bodies: bodies.iter().map(|b| (b.body, writable(b.body))).collect(),
         figures,
+        records: [
+            pmi.datums.len(),
+            pmi.dimensions.len(),
+            pmi.tolerances.len(),
+            pmi.targets.len(),
+            pmi.overall.len(),
+            pmi.unspecified.len(),
+        ],
         given: pmi
             .datums
             .iter()
@@ -41,9 +61,25 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
         One::Datum(d) => seen.datum(d),
         One::Dimension(d) => seen.dimension(d),
         One::Target(t) => seen.target(t),
-        One::Tolerance(t) => seen.tolerance(t),
+        One::Tolerance(t) => seen.tolerance(t, Bare::Nothing),
+        One::Overall(t) if !t.items.is_empty() => Err(PmiCause::OverallItems),
+        One::Overall(t) => seen.tolerance(t, Bare::Part),
+        One::Unspecified(k, t) => seen.tolerance(t, Bare::Rest(rest.get(k) == Some(&true))),
+        One::General(g) => general(g),
+        One::Note(n) => seen.note(n),
     });
     out
+}
+
+/// What a frame without items is on.
+#[derive(Clone, Copy)]
+enum Bare {
+    /// Nothing: it needs items.
+    Nothing,
+    /// The whole part.
+    Part,
+    /// The faces without a tolerance of its type, if there are any and it may have them.
+    Rest(bool),
 }
 
 /// What the records are checked against, and what those checked so far establish.
@@ -52,6 +88,9 @@ struct Seen<'a, 'p> {
     bodies: Vec<(&'a Brep, Named)>,
     /// Whether a target's area or length is stated.
     figures: bool,
+    /// How many datums, dimensions, tolerances, datum targets, tolerances of the whole part and
+    /// of the faces without one are given.
+    records: [usize; 6],
     /// The letters of every datum given, one that does not write too.
     given: BTreeSet<&'p str>,
     /// The letters of the datums that write.
@@ -239,21 +278,66 @@ impl<'p> Seen<'_, 'p> {
         Ok(())
     }
 
+    /// A note: a text, on what has an entity. One on a record that is given and left out is told
+    /// apart after ([`Held::sift`]).
+    fn note(&self, n: &Note<On>) -> Check {
+        if n.lines.iter().all(|l| l.text.trim_matches('\n').is_empty()) {
+            return Err(PmiCause::NoteText);
+        }
+        let [
+            datums,
+            dimensions,
+            tolerances,
+            targets,
+            overall,
+            unspecified,
+        ] = self.records;
+        match &n.on {
+            NoteOn::Part => Ok(()),
+            NoteOn::Items(items) => self.feature(items),
+            NoteOn::Record(Record::Datum(k)) if *k < datums => Ok(()),
+            NoteOn::Record(Record::Dimension(k)) if *k < dimensions => Ok(()),
+            NoteOn::Record(Record::Tolerance(k)) if *k < tolerances => Ok(()),
+            NoteOn::Record(Record::Target(k)) if *k < targets => Ok(()),
+            NoteOn::Record(Record::Overall(k)) if *k < overall => Ok(()),
+            NoteOn::Record(Record::Unspecified(k)) if *k < unspecified => Ok(()),
+            NoteOn::Record(_) => Err(PmiCause::NoteRecord),
+        }
+    }
+
     /// A tolerance and the frames below it, each before those below it as they are written: a
     /// composite tolerance writes whole or not at all.
-    fn tolerance(&self, t: &Tolerance<On>) -> Check {
-        self.frame(t)?;
-        let mut stack = vec![t];
-        while let Some(above) = stack.pop() {
+    ///
+    /// A frame without items has the faces of the frame above it, so it is given them only where
+    /// that one has none either: below a frame with a list it needs a list too. And only one of
+    /// that frame's type: the frames of a composite tolerance refine one characteristic (RP 4.1
+    /// §6.9.9), and another type leaves out other faces, which would be taken for its own.
+    fn tolerance(&self, t: &Tolerance<On>, bare: Bare) -> Check {
+        self.frame(t, bare)?;
+        let mut stack = vec![(t, bare)];
+        while let Some((above, bare)) = stack.pop() {
+            let bare = match bare {
+                Bare::Rest(any) => Bare::Rest(any && above.items.is_empty()),
+                bare => bare,
+            };
             for lower in &above.lower {
-                self.frame(lower)?;
-                stack.push(lower);
+                if matches!(bare, Bare::Rest(true))
+                    && lower.items.is_empty()
+                    && lower.kind != above.kind
+                {
+                    return Err(PmiCause::GroupKind {
+                        above: above.kind,
+                        lower: lower.kind,
+                    });
+                }
+                self.frame(lower, bare)?;
+                stack.push((lower, bare));
             }
         }
         Ok(())
     }
 
-    fn frame(&self, t: &Tolerance<On>) -> Check {
+    fn frame(&self, t: &Tolerance<On>, bare: Bare) -> Check {
         if t.datums.len() > 3 {
             return Err(PmiCause::TooManyDatums);
         }
@@ -266,7 +350,14 @@ impl<'p> Seen<'_, 'p> {
         if !(t.value_mm.is_finite() && t.value_mm >= 0.0) {
             return Err(PmiCause::NotALength { value: t.value_mm });
         }
-        self.feature(&t.items)?;
+        match bare {
+            Bare::Part | Bare::Rest(true) if t.items.is_empty() => {}
+            // Each is an aspect of its own in the group.
+            Bare::Rest(_) if !t.items.is_empty() => {
+                t.items.iter().try_for_each(|on| self.feature(&[*on]))?;
+            }
+            _ => self.feature(&t.items)?,
+        }
         for c in &t.datums {
             let mut letters = BTreeSet::new();
             if c.0.is_empty() || !c.0.iter().all(|d| letters.insert(&d.letters)) {
@@ -276,6 +367,34 @@ impl<'p> Seen<'_, 'p> {
         let mut datums = t.datums.iter().flat_map(|c| &c.0);
         datums.try_for_each(|d| self.known(&d.letters))
     }
+}
+
+/// That a general tolerance says something, and each of its values is in order.
+fn general(g: &General) -> Check {
+    if g.is_empty() {
+        return Err(PmiCause::GeneralEmpty);
+    }
+    let right = g.cells.iter().all(Cell::in_order);
+    if right {
+        Ok(())
+    } else {
+        Err(PmiCause::GeneralCell)
+    }
+}
+
+/// The rules of the schema that `g`, a general tolerance that writes, does not keep. A cell of
+/// `default_tolerance_table` needs a number of significant digits or a range of sizes (WR3) and
+/// deviations (WR4): one of decimal places, as the practice has it (RP 4.1 §4.1, Figure 3), never
+/// keeps the first, nor the second where it says nothing of deviations.
+pub(super) fn unruly(g: &General) -> Option<PmiCause> {
+    let mut places = g
+        .cells
+        .iter()
+        .filter(|c| matches!(c.of, Applies::Decimals(_)));
+    let first = places.next()?;
+    Some(PmiCause::GeneralPlaces {
+        deviations: first.limits.is_some() && places.all(|c| c.limits.is_some()),
+    })
 }
 
 /// Whether `deviation` and `grade` are an ISO 286-1 class: one or two letters of one case,

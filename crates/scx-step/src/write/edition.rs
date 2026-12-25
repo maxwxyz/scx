@@ -24,7 +24,8 @@
 //! or a size is a `PROPERTY_DEFINITION` on that record, and `definition` takes one only from
 //! edition 2 on (`characterized_item`). So each such property is a need of its own
 //! ([`Element::Check`], [`Taken::need`]), beside its record's: with no edition named it takes the
-//! file to edition 2, and in edition 1 the record is written without it.
+//! file to edition 2, and in edition 1 the record is written without it. A text note on such a
+//! record is a property on it too, and needs edition 2 itself.
 
 use scx_p21::protocol::Ap242Edition;
 

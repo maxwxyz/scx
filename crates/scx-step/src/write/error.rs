@@ -14,7 +14,7 @@ use super::attributes::AttributePlace;
 use super::ids::Target;
 
 use super::mesh::MeshCause;
-use crate::pmi::{Item, On, Record};
+use crate::pmi::{Item, On, Record, ToleranceKind};
 
 /// A curve or surface kind that has no form in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +182,36 @@ pub enum PmiCause {
         /// The datum's letters.
         letters: String,
     },
+    /// A text note with no text.
+    NoteText,
+    /// A text note on a record the part does not have, on another note or on a general tolerance,
+    /// which is a property as a note is.
+    NoteRecord,
+    /// A text note on a record that was left out.
+    RecordLeftOut,
+    /// A general tolerance with no standard, class or value.
+    GeneralEmpty,
+    /// A value of a general tolerance whose sizes or deviations are not finite and in order, or
+    /// that has no deviations where they are needed.
+    GeneralCell,
+    /// A tolerance of the whole part given items.
+    OverallItems,
+    /// A frame of a tolerance of the faces without one ([`Pmi::unspecified`](crate::pmi::Pmi))
+    /// that has no items and is of another type than the frame above it. Other faces have a
+    /// tolerance of that type: list the faces the frame is on, or give a tolerance of its own.
+    GroupKind {
+        /// The type of the frame above.
+        above: ToleranceKind,
+        /// The type of the frame without items.
+        lower: ToleranceKind,
+    },
+    /// A value of a general tolerance for a number of decimal places. The practice has such a
+    /// value (RP 4.1 §4.1), but AP242's schema asks for significant digits or a range of sizes
+    /// (`default_tolerance_table_cell`, WR3), and for deviations (WR4).
+    GeneralPlaces {
+        /// Whether every such value has deviations, so that only the first rule is not kept.
+        deviations: bool,
+    },
 }
 
 impl PmiCause {
@@ -216,6 +246,14 @@ impl PmiCause {
             Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
             Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
             Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
+            Self::NoteText => "step_pmi_note_text",
+            Self::NoteRecord => "step_pmi_note_record",
+            Self::RecordLeftOut => "step_pmi_record_left_out",
+            Self::GeneralEmpty => "step_pmi_general_empty",
+            Self::GeneralCell => "step_pmi_general_cell",
+            Self::OverallItems => "step_pmi_overall_items",
+            Self::GroupKind { .. } => "step_pmi_group_kind",
+            Self::GeneralPlaces { .. } => "step_pmi_general_places",
         }
     }
 }
@@ -292,6 +330,28 @@ impl fmt::Display for PmiCause {
                     "its validation properties need edition {} of AP242",
                     first.number()
                 )
+            }
+            Self::NoteText => f.write_str("a note has no text"),
+            Self::NoteRecord => f.write_str("a note is on a record the part does not have"),
+            Self::RecordLeftOut => f.write_str("the record the note is on was left out"),
+            Self::GeneralEmpty => f.write_str("a general tolerance says nothing"),
+            Self::GeneralCell => {
+                f.write_str("a general tolerance's sizes or deviations are not a range")
+            }
+            Self::OverallItems => f.write_str("a tolerance of the whole part names items"),
+            Self::GroupKind { .. } => f.write_str(
+                "a frame below a general tolerance is of another type and does not list its faces",
+            ),
+            Self::GeneralPlaces { deviations } => {
+                f.write_str(
+                    "a general tolerance by decimal places has no significant digits or range of \
+                     sizes",
+                )?;
+                if *deviations {
+                    f.write_str(", which the schema asks for")
+                } else {
+                    f.write_str(" and no deviations, which the schema asks for")
+                }
             }
             Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
             Self::DatumTargetLeftOut { letters } => {
@@ -923,6 +983,10 @@ const fn record_words(record: Record) -> (&'static str, usize) {
         Record::Dimension(k) => ("dimension", k),
         Record::Tolerance(k) => ("tolerance", k),
         Record::Target(k) => ("datum target", k),
+        Record::Note(k) => ("note", k),
+        Record::General(k) => ("general tolerance", k),
+        Record::Overall(k) => ("tolerance of the whole part", k),
+        Record::Unspecified(k) => ("tolerance unless otherwise specified", k),
     }
 }
 
@@ -1046,6 +1110,14 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetExtent
             | Self::Edition { .. }
             | Self::CheckEdition { .. }
+            | Self::NoteText
+            | Self::NoteRecord
+            | Self::RecordLeftOut
+            | Self::GeneralEmpty
+            | Self::GeneralCell
+            | Self::OverallItems
+            | Self::GroupKind { .. }
+            | Self::GeneralPlaces { .. }
             | Self::DatumLeftOut { .. }
             | Self::DatumTargetLeftOut { .. }
             | Self::NoTargetLeft { .. } => Vec::new(),

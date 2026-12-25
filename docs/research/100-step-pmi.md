@@ -613,8 +613,8 @@ The code is `pmi/losses.rs`.
   `EXTERNALLY_DEFINED_DIMENSION_DEFINITION`, a
   `GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE`, a
   `GEOMETRIC_TOLERANCE` of no kind (a frame below another too, `Broken` before).
-  `Skip::Notes(n)` is the file's notes (RP 4.1 §7.4, a property named `semantic text`) and
-  `Skip::Callouts(n)` its drawn callouts, one entry each with the first one's id.
+  `Skip::Callouts(n)` is the file's drawn callouts, one entry with the first one's id. Its notes
+  were one entry likewise (`Skip::Notes`) until slice 13 read them.
 - **Zone names (RP 4.1 Table 13).** `within a circle` and `within a cylinder` are Ø, `within a
   sphere` SØ, the names between lines or surfaces a width. Any other name was a width before, which
   is wrong for a cone: it is `Zone::Unknown` and one `Loss::ZoneForm`. The names of zones that
@@ -677,7 +677,7 @@ What the 17 AP242 files of NIST have of these kinds
 | value qualifiers | 3: average 2, maximum 1 | ftc_11 |
 | tolerance principle | 4: independency | stc_07 |
 | size as an angle | 1 | ctc_04 |
-| notes | 96 | 13 files |
+| notes (read since slice 13) | 96 | 13 files |
 | drawn callouts | 840 | 16 files |
 
 The value ranges are the ones to look at first: these 35 dimensions state their limits as an
@@ -688,14 +688,142 @@ The records read stay (102 datums, 262 dimensions, 348 tolerances, 21 targets), 
 entities skipped before: 12 centres of several faces, 5 without a value, 4 without an item.
 
 Not named: the description text of a tolerance (stc_07 has 7 such as `4 COPLANAR SURFACES`), the
-angle selection of an `ANGULAR_LOCATION`, the general tolerances of a file (RP 4.1 §4.1, §6.3),
+angle selection of an `ANGULAR_LOCATION`,
 the qualification of a limit (`MEASURE_QUALIFICATION`), annotations outside a callout (the
 tessellated ones of the ftc_08 `-tg` file), an affected plane whose relationship leads from the
 plane to a toleranced feature, and all but the last of several `PLUS_MINUS_TOLERANCE`s or
 `nominal value`s of one dimension.
 
+## Slice 13: text notes (12-24, issue 425)
+
+RP 4.1 §7.4, Figure 77. `Pmi::notes: Vec<Note<I>>`; a `Note` is its lines, each with the name of
+the variable that holds it and its text, and a `NoteOn`: the part, items, or another record.
+
+- **Written** as a `PROPERTY_DEFINITION` named `semantic text` on the part's shape, on a shape
+  aspect of the items or on the record's entity (a datum's `DATUM_FEATURE`), with one
+  `REPRESENTATION` of one `DESCRIPTIVE_REPRESENTATION_ITEM` for each line. No `GENERAL_PROPERTY`:
+  the figure has none, and with one the property is a user attribute to a reader that does not
+  know the name. Refused: a note with no text (`step_pmi_note_text`), on a record the part does
+  not have or on a note (`step_pmi_note_record`).
+- **Read** from the name, in any case. A property of a datum feature, dimension, tolerance or
+  datum target that is read is on that record (of a frame below another, on the uppermost);
+  one of any other shape aspect is on its items. An aspect the file gives no items at
+  all is a note of the whole part, which is how five of the NIST files write their general notes;
+  one of which only a part has items is skipped (`NoItems`), and so is a datum that is no record,
+  a tolerance zone or a datum system (`NotePlace`): shape aspects without items, and no feature. The lines are
+  the file's: two files part them by lines of `/n`, others
+  put a whole note in one item, whose line breaks (`\X\0A`) part it into lines. The writer gives
+  each line an item. New skips:
+  `NoText`, `NotePlace`, and `TooManyNotes` past the lines and characters read, which are at most
+  four times what the file holds (or 65536), so that notes sharing one long text do not multiply
+  it.
+- **Identified**: `RecordIds::notes` has each note's property, so an identifier can stand on a note
+  and is read back on it (`FileTarget::Pmi`).
+- **Carried** by `Pmi::map`: a note on a record keeps to it when its index moves, and is left out
+  with the record's own refusal when the record is.
+- **Left out** with the record it is on (`step_pmi_record_left_out`). A note on a tolerance or an
+  ordinary size is a `PROPERTY_DEFINITION` on that record, which AP242 takes from edition 2 on
+  (D153): it takes the file there, and is left out of a file named to be edition 1.
+- **Counted** (§7.4.3, Table 17) by `Pmi::note_counts`, stated beside the counts of Table 22 for
+  a part that has a note, all four then. A part without one states what it did before. A note is
+  no semantic PMI element (§10.1.1).
+
+All 96 notes of the 17 NIST AP242 files read, every line of them: 14 on the part, 72 on items,
+10 on a record. stc_08 states its 3 notes as
+"on PMI": each is on a shape aspect described `NOTE`, made for it. `check` counts such a note so,
+and its figures agree.
+ctc_01 has two texts more, in properties without a name on an aspect described `NOTE`: they are
+not the practice's form and are not read as notes.
+
+Tests: `crates/scx-step/tests/write/notes.rs`, and the unit tests of `pmi/part.rs`.
+
+## Slice 14: surface texture and welds as text (12-24, issue 425)
+
+The recommended practices give no entity for a surface texture or a weld symbol; the CAx-IF PMI
+Unicode String Specification 1.0 gives the text of one (`SRFMRR\w\w\wTURN\w0.8 / Ra 3.2`), and
+such a text travels as a note.
+
+- **Text and zones.** `pmi::symbol`: `Symbol::parse` gives the keyword's letters (the
+  process and extent of a surface texture; field, all around and reversed of a weld) and up to
+  four zones, each line by line in pieces: text, groups (`\u`) and fractions (`\v`).
+  `SurfaceTexture::method`, `parameters` and `lay`, and `Weld::arrow_side`, `other_side` and
+  `tail` name them. `Symbol::text` writes the text it was read from; only a line break becomes
+  `\n`, and `SRFMMR` of the table of keywords the `SRFMRR` of section 7.4.2.
+- **Values.** `SurfaceTexture::values` takes each line of the parameters apart: lay, cut-off, name,
+  value and number of sampling lengths (`0.8 / Ra 1.6 / n=3`). A line of another form is `None`
+  and stays in its zone. The specification gives no units, so none is claimed. Its examples of
+  section 7.4 have the parameters last of three zones, where its layout has them fourth; the
+  third of three is taken for them only if it has a value that reads.
+- **Weld signs.** `Zone::welds` finds the signs of the table in section 8.8 (`WELD_SIGNS`). One
+  of plain characters (`Y`, `=`) is a sign only where it is all of its line. `⩗` (U+2A57) is the
+  table's bevel butt; the V-butt is `⌄` (U+2304).
+- **Written and read** as a `Note` (`Note::of_symbol`, `Note::symbol`): nothing new in the file.
+  A text that starts as a symbol and is none stays the note it is, with the cause.
+- **Only drawn.** `pmi::symbols::drawn` gives the texts a file states only as the `equivalent
+  unicode string` of a drawn annotation (RP 4.1 §10.2.3.3.1), to the character, with the `Kind`
+  its geometry is named (Table 18: `surface roughness`, `weld symbol`, `general tolerance`) or
+  else its keyword's, on the features the annotation is linked to. One on a
+  feature that is not read whole is listed as skipped, not put on the part. They are apart from
+  `Pmi::notes`, as they are no `semantic text` and the file's counts leave them out.
+- **Edge conditions** (ISO 13715) have no text form in the specification: they are notes.
+
+No NIST file has a surface texture or a weld, so only the specification's own examples and
+files made in the tests check this.
+
+Tests: the unit tests of `symbol.rs` (the examples that keep to the rules, every designator, lay
+and weld sign, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`.
+
+## Slice 15: general tolerances (12-24, issue 425)
+
+- **Of the dimensions** (RP 4.1 §4.1, Figure 3; ISO/TS 10303-1052). `Pmi::general: Vec<General>`:
+  the document with the values (`ISO 2768-1`), the class that applies (`m`) and the values as
+  `Cell`s, each for a range of sizes, a number of decimal places or of significant digits, with
+  the deviations of a length or an angle. Written as an unnamed property of the part's shape, a
+  `default tolerances` representation with the `tolerance class`, a `DEFAULT_TOLERANCE_TABLE`
+  that a `general tolerance definition` relates to it (the table first, its rule WR2), and the
+  standard as a document applied to the property. The figure's own case, every value to three
+  decimal places, is a cell without deviations (`General::decimals`). The schema has no such cell:
+  `default_tolerance_table_cell` asks for significant digits or a range of sizes (WR3), which a
+  cell of decimal places never has, with deviations or without, and for deviations (WR4). The
+  practice is followed, nothing is made up, and the record is listed as `Omitted::Rule` with
+  `PmiCause::GeneralPlaces`; with `OnUnwritable::Refuse` the file is refused. The reader takes the table on the property itself and either order of the relationship. One that
+  cannot be read whole is skipped whole: half a table would give a dimension the wrong tolerance.
+- **Of the whole part** (RP 4.1 §6.3, "applies to all surfaces"). `Pmi::overall:
+  Vec<Tolerance<I>>`, geometric tolerances without items, on the `PRODUCT_DEFINITION_SHAPE`.
+  They were skipped as `NoItems`. They are in a list of their own because every record of
+  `Pmi::tolerances` has an item. Counted with the geometric tolerances; no affected area is
+  stated.
+- **"Unless otherwise specified"** (RP 4.1 §6.3). `Pmi::unspecified: Vec<Tolerance<I>>`: the
+  writer collects the faces that have no tolerance of the same type into a
+  `COMPOSITE_GROUP_SHAPE_ASPECT`, an aspect for each; items given are written as they are, so a
+  caller who means another set lists it. The type is the `ToleranceKind`: a box with a flatness on
+  one face has a general profile for all 6, one with a surface profile there for the other 5, and
+  a line profile is not a surface profile. The issue asks for the faces without any tolerance; the
+  practice's rule is built, as others read the file by it, and by the narrower one a face loses
+  the general tolerance without a word. `check_unspecified` holds the group against the part's
+  imported bodies by the same rule and reports a face that is missing or named twice. The practice
+  gives the group no mark, so the writer names it `unless otherwise specified`; another system's
+  group reads as a tolerance of its faces. A frame below has the group too where it is of the
+  type of the frames above it and none of them lists faces. Another type leaves out other faces,
+  and a composite tolerance refines one characteristic (§6.9.9), so without a list such a
+  tolerance is left out by name (`step_pmi_group_kind`).
+- **Left out of a file** with their datum, as other tolerances (`Pmi::unspecified` and `overall`
+  rest on one too). A face whose own tolerance was left out stays out of the group: a general
+  tolerance would replace what was asked of it. Their validation properties need edition 2 of
+  AP242, as a tolerance's do (D153); the table and its class do not.
+- **Refused:** `step_pmi_general_empty`, `step_pmi_general_cell` (a range or deviations not finite
+  and in order, or none where needed), `step_pmi_overall_items`. New skip: `TooManyTolerances`.
+
+The two NIST tolerances of a whole part read: ftc_07 (a profile of 0.06 in) and ftc_10 (1.5 mm).
+In all 714 of 731 records read. No NIST file has a table of general tolerances, so files made in
+the tests check that part.
+
+Tests: `crates/scx-step/tests/write/general.rs`; for slices 13 to 15 together,
+`crates/scx-step/tests/write/assembly.rs` (two parts of one shape, one placed twice and turned,
+each with its own notes, symbol and general tolerances); the NIST census counts the tolerances of a whole
+part beside the others.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.
-- Records for what slice 12 names: the value ranges first, then modifiers, zones, unit basis and
-  notes.
+- Records for what slice 12 names: the value ranges first, then modifiers, zones, unit basis.

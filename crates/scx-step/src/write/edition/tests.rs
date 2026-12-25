@@ -128,6 +128,7 @@ fn pmi(b: &Brep) -> Pmi<On> {
                 vec![],
             ),
         ],
+        ..Pmi::default()
     }
 }
 
@@ -209,6 +210,7 @@ fn without(pmi: &Pmi<On>, omitted: &[(usize, Omitted)]) -> Pmi<On> {
         dimensions: keep(&pmi.dimensions, |k| gone(Record::Dimension(k))),
         tolerances: keep(&pmi.tolerances, |k| gone(Record::Tolerance(k))),
         targets: keep(&pmi.targets, |k| gone(Record::Target(k))),
+        ..Pmi::default()
     }
 }
 
