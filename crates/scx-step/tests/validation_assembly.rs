@@ -10,17 +10,22 @@
 
 use std::collections::BTreeMap;
 
+use scx_brep::Brep;
+use scx_mass::RelAccuracy;
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_step::validation::{Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
-use scx_step::write::{Body, Child, Part, WriteOptions};
+use scx_step::write::{Body, Child, Omitted, Part, Validation, WriteOptions, write};
 use scx_step::{ClosedModels, ProductTree, World};
+use scx_testkit::bodies::Kind as Shape;
 
 mod validation_files;
 
 use validation_files::{
-    Opened, at, block, cube_with_a_flap, file, frame, open, open_as, plate, run, sheet,
+    Opened, at, block, cube_with_a_flap, file, frame, gaps_inside, open, open_as, plate,
+    round_in_a_cube, run, sheet, stood_off,
 };
 
 /// A cube of 20 mm with a corner at its origin (its centre at (10, 10, 10)), placed at each of
@@ -886,6 +891,88 @@ fn a_sheet_inside_a_solid_is_no_face_of_the_solid() {
         report.answers.iter().all(|a| a.outcome == Outcome::Matches),
         "{report:#?}"
     );
+}
+
+/// The one part's validation properties: written, or left out with the figures.
+fn done(bodies: &[&Brep]) -> (bool, Validation) {
+    let parts = [Part {
+        name: "part",
+        bodies: bodies.iter().map(|b| Body::new("body", b)).collect(),
+        ..Part::default()
+    }];
+    let mut opts = WriteOptions::default();
+    opts.validation = Some(RelAccuracy::new(1e-2).unwrap());
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let (figures, omitted) = (w.validation.clone(), w.omitted.clone());
+    let ex = scx_p21::parse(&w.into_parts().0.text).unwrap().exchange;
+    let stated = ["surface area measure", "independent surface area measure"];
+    let stated = stated.map(|name| measure(&ex, name).is_some());
+    match (&figures[..], &omitted[..]) {
+        ([v], []) => {
+            assert_eq!(stated, [v.solid_area.is_some(), v.sheet_area.is_some()]);
+            (true, *v)
+        }
+        ([], [(0, Omitted::Inexact(v))]) => {
+            assert_eq!(stated, [false; 2]);
+            (false, *v)
+        }
+        _ => panic!("{figures:?} {omitted:?}"),
+    }
+}
+
+/// The file has no word on a figure's error, so a part has none written where the error of the
+/// solids' area or of the sheets' is no bound (row PF7143): two cells that share a face, each a
+/// solid or a closed surface, with the gaps of one face only sampled, whichever it is. The shared
+/// one is no part of the area of two solids' body, and is measured by itself.
+#[test]
+fn a_gap_nobody_proved_leaves_the_areas_out() {
+    for solid in [[true, true], [true, false], [false, false]] {
+        let proved = stood_off(Shape::Stack, &solid, |_| false);
+        assert_eq!(proved.faces().len(), 11);
+        let (written, v) = done(&[&proved]);
+        assert!(written && v.gaps_proved && v.area_owed.is_none(), "{v:?}");
+        for face in 0..11 {
+            let body = stood_off(Shape::Stack, &solid, |f| f == face);
+            let (written, v) = done(&[&body]);
+            assert!(!written && !v.gaps_proved, "{solid:?} {face}: {v:?}");
+            assert!(v.solid_area_error <= 1e-2 * v.solid_area.unwrap_or(1.0));
+            assert!(v.sheet_area_error <= 1e-2 * v.sheet_area.unwrap_or(1.0));
+        }
+    }
+}
+
+/// The same for an area whose error is an estimate although every gap is proved, a cone's about
+/// its apex: it says so of the sheets where the cone is a closed surface, beside a sound solid.
+#[test]
+fn an_area_no_bound_stands_behind_is_left_out_with_the_sheets() {
+    let cube = block([1.0; 3]);
+    for solid in [true, false] {
+        let cone = stood_off(Shape::Cone, &[solid], |_| false);
+        let (written, v) = done(&[&cube, &cone]);
+        assert_eq!((written, v.area_owed), (false, Some(Owed::StripArea)));
+        assert!(v.gaps_proved && v.sheet_area.is_none() == solid, "{v:?}");
+        let cylinder = stood_off(Shape::Cylinder, &[solid], |_| false);
+        let (written, v) = done(&[&cube, &cylinder]);
+        assert!(written && v.sheet_area.is_none() == solid, "{v:?}");
+    }
+}
+
+/// A face with material on both sides is in no body's area, and what its own rests on shows in the
+/// file's all the same: a sheet inside a solid and a cylinder inside another, their gaps proved or
+/// only sampled, and a cone's wall between two solids.
+#[test]
+fn what_an_inner_faces_area_rests_on_counts() {
+    for body in [cube_with_a_flap(), round_in_a_cube(false)] {
+        let (written, v) = done(&[&gaps_inside(body.clone(), false)]);
+        assert!(written && v.gaps_proved && v.area_owed.is_none(), "{v:?}");
+        let (written, v) = done(&[&gaps_inside(body, true)]);
+        assert!(!written && !v.gaps_proved && v.area_owed.is_none(), "{v:?}");
+    }
+    let (written, v) = done(&[&round_in_a_cube(true)]);
+    assert!(written && v.area_owed.is_none(), "{v:?}");
+    let (written, v) = done(&[&gaps_inside(round_in_a_cube(true), false)]);
+    assert_eq!((written, v.area_owed), (false, Some(Owed::StripArea)));
+    assert!(v.gaps_proved, "{v:?}");
 }
 
 /// A cube of a thousandth of a millimetre, 6e-6 mm² of area, beside a sheet of a million: taken
