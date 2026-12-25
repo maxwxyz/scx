@@ -11,8 +11,10 @@
 //!   link), is not reported ([`KNOWN`], [`LINKS`]);
 //! - any other kind is reported by its own entity name.
 //!
-//! Four things the kind does not say are looked up. A body is unused where the read neither
-//! took nor skipped it (its representation belongs to no product). What a constructive
+//! Five things the kind does not say are looked up. A body is unused where the read neither
+//! took nor skipped it (its representation belongs to no product). So is a tessellated item
+//! that is no mesh of the read and no part of one, and a name given to a shape, unless it marks
+//! an alternative of a part that has another. What a constructive
 //! geometry representation lists is construction geometry, and a curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
 //! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
@@ -20,7 +22,8 @@
 //! is a part's file, or the managed document that gave it, in
 //! [`Part::external_files`](crate::Part).
 //!
-//! **A record is counted once, as the outermost thing it belongs to**, of whatever group. A
+//! **A record is counted once, as the outermost thing it belongs to** among those counted here, of
+//! whatever group. A
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
 //! three annotations and three curve sets ([`Kinds::held`]).
 //!
@@ -28,7 +31,6 @@
 //! validation or material, by name), a point a shape representation lists (a centroid for
 //! validation is given so), a placement among construction geometry (every such list has its
 //! origin's), and the links themselves.
-
 mod kinds;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -194,20 +196,25 @@ impl<'a> Group<'a> {
     }
 }
 
-/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped and
-/// `files` the documents it gave as a part's external files, or found those by: the named groups
+/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped,
+/// `files` the documents it gave as a part's external files, or found those by, and `meshes` its
+/// meshes with all they have, and the marks of the alternative shapes: the named groups
 /// in the tables' order, then the other kinds by their first record; at most
 /// [`MAX_UNUSED`], and the totals where there are more.
 pub(crate) fn warnings(
     ex: &Exchange,
     taken: &BTreeSet<u64>,
     files: impl Iterator<Item = u64>,
+    meshes: &BTreeSet<u64>,
 ) -> Vec<ImportWarning> {
     let mut kinds = Kinds::new(ex);
     kinds.documents.extend(files);
     let used = kinds.used(taken);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
     for (id, e) in ex.in_id_order().iter() {
+        if meshes.contains(&id) {
+            continue;
+        }
         // Left out before the outermost are looked for: a record that is not reported must not
         // hide one that is. Construction geometry a body is made of too is not read as
         // construction geometry.

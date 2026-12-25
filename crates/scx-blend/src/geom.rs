@@ -119,6 +119,7 @@ use scx_surface::{
 use crate::closed::{Pole, constant2, constant3};
 use crate::cone_join::Conic;
 use crate::corner::{CornerError, OpenEnd};
+use crate::own_turn::OwnTurn;
 use crate::pieces::EdgePieces;
 use crate::plan::Seam;
 use crate::rib_march::{Miss, Touch};
@@ -451,6 +452,10 @@ pub struct BlendFace {
     /// over the piece's run alone ([`BlendNet::edited`], its spans kept), so no piece's net
     /// holds the joint's break inside it. Empty where `joints` is.
     pub(crate) pieces: Vec<Surface>,
+    /// The held chamfer's spine joints one rail or both end before at an end left to the
+    /// corner solve ([`FaceEnd::Corner`]): whether the section there cuts the face is told
+    /// only once the corner has ended it ([`BlendFace::settled`], row `PF8804`).
+    pub(crate) later: Vec<f64>,
 }
 
 impl BlendFace {
@@ -1561,6 +1566,21 @@ pub enum GeomError {
         /// The end face.
         face: FaceId,
     },
+    /// The two ends of a fill along an arc cross before its outer foot: the planes that cut it, a
+    /// side face's carried out or the square one of a smooth end, meet nearer the arc than the
+    /// blend reaches, and leave a rail of `left` between them, no longer than the part resolves
+    /// (row `PF8781`, `own_turn::ends_cross`). Told before any end is searched.
+    EndsCross {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The rail left, mm; negative where the ends have passed each other.
+        left: f64,
+        /// The blend's size, mm (the larger of two distances).
+        size: f64,
+        /// The largest such size whose rail the part resolves, mm. 0 where none is named: the
+        /// blend was built at it and refused (`insert::blend_with`, row `PF3343`).
+        fits: f64,
+    },
     /// A run-out rail crosses no point of its support's edge on end face `face`: it runs
     /// past that side edge's far end onto the faces beyond, as only a radius below `fits`
     /// does not (the pin's `refuse_end_past_side_edge`, [`crate::runout`]).
@@ -1727,7 +1747,8 @@ pub enum GeomError {
     },
     /// A held chamfer's spine joint past the end of one of its rails, whose section does not
     /// cross the face's end cut at one point (row PF1992): where the section starts on the
-    /// face is not told.
+    /// face is not told. So too where the corner solve ended the face there and the section is
+    /// not shown to lie off it (row PF8804).
     JointPastRail {
         /// The traced edge.
         edge: EdgeId,
@@ -1761,6 +1782,7 @@ impl GeomError {
             | Self::Empty { .. }
             | Self::Grazes { .. }
             | Self::MidRun { .. }
+            | Self::EndsCross { .. }
             | Self::PastSideEdge { .. }
             | Self::RailPastEndFace { .. }
             | Self::OverflowsSideEdge { .. }
@@ -1818,6 +1840,7 @@ impl GeomError {
             Self::PastEnd { .. } => "geom_past_end",
             Self::RunOut { .. } => "geom_run_out",
             Self::Grazes { .. } => "geom_grazes",
+            Self::EndsCross { .. } => "geom_ends_cross",
             Self::PastSideEdge { .. } => "geom_past_side_edge",
             Self::RailPastEndFace { .. } => "geom_rail_past_end_face",
             Self::OverflowsSideEdge { .. } => "geom_overflows_side_edge",
@@ -1938,6 +1961,17 @@ impl fmt::Display for GeomError {
                 "a rail of the round reaches the end face from its far side: the round runs \
                  past the end face before it ends there, into the faces beyond",
             ),
+            Self::EndsCross { fits, .. } => {
+                f.write_str(
+                    "the faces beside the edge's two ends cut the blend off before it reaches its \
+                     full width: carried out, they meet nearer the edge than its outer side",
+                )?;
+                if *fits > 0.0 {
+                    write!(f, "; a size of at most {fits} leaves it a side")
+                } else {
+                    f.write_str("; no size shown to build is named")
+                }
+            }
             Self::PastSideEdge { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the rail along the edge runs past the end of its side edge on the end face, \
@@ -2020,7 +2054,8 @@ impl fmt::Display for GeomError {
             Self::JointPastRail { at, .. } => write!(
                 f,
                 "the held chamfer's section at its spine joint {at}, past one rail's end, does \
-                 not cross the face's end cut at one point"
+                 not cross the face's end cut at one point, or may still cut the face its \
+                 corner leaves"
             ),
             Self::JointAtOneFoot { at, .. } => write!(
                 f,
@@ -2795,6 +2830,26 @@ fn roll_on_run(
     })
 }
 
+/// Row `PF8629`: a rail round a circular edge whose two ends are one point a turn apart (the
+/// round of a rim, of the radius of the bite in it: its rail touches the bite's edge at one
+/// point, read from either side) is the whole circle, exactly one turn from its first end. Read
+/// apart, the ends would overlap or leave a gap by their rounding.
+fn close_touching(run: &Run, runs: &mut [[f64; 2]; 2], tol: f64) {
+    let turn = core::f64::consts::TAU;
+    for ([a, b], s) in runs.iter_mut().zip(run.blend().supports()) {
+        if ((*b - *a) / turn).round() != 1.0 {
+            continue;
+        }
+        // a rail proved the circle repeats after a turn; no other is closed here
+        let rail = Extent1d::new(*a, *b).and_then(|over| analytic_rail(run, s, over, tol));
+        if let Some(rail @ Curve::Circle(_)) = rail
+            && rail.point(*a).distance(rail.point(*b)) <= tol
+        {
+            *b = *a + turn;
+        }
+    }
+}
+
 /// Each rail of a run whose end is a roll-on's seam (row `BL47b`) ends at the crossing.
 fn seam_runs(runs: &mut [[f64; 2]; 2], seams: [Option<crate::plan::SeamEnd>; 2]) {
     for r in runs.iter_mut() {
@@ -3551,6 +3606,7 @@ fn ready(
     // once each rail is on its face up to it: its trace left the face no earlier (a bracket
     // holding the vertex is the face's own edge in the cap plane)
     let kinds = [verts.0, verts.1].map(|v| plan.corner(v).map(crate::Corner::kind));
+    ends_apart(body, run, kinds, tv)?;
     // the end faces' cut where a rail runs past its end face onto the face beyond (row
     // BL16-cove): the end faces' cut crosses that face too, no free cap
     let chained = |v: VertexId, end: usize| {
@@ -3881,6 +3937,19 @@ fn ready(
             // a rail nearest its dipping edge short of it ends there, capped (row NG4); one
             // per end
             let free = crestable && crests.get(end).is_some_and(Option::is_none);
+            // but where the rim runs on, asked, across an opening of several walls, the round
+            // passes over them to its other side (row PF8692): a cap here would leave what
+            // stands between the walls and the rail
+            if matches!(crossed, Err(crate::runout::Missed::Crest(_)))
+                && let Some(&on) = run.faces().get(k)
+                && crate::past_opening::runs_on_across(body, |x| holds(plan, x), (e, v), on)
+            {
+                return Err(GeomError::PassesOverEndFace {
+                    edge: e,
+                    face: f,
+                    fits: 0.0,
+                });
+            }
             let found = match spoke_or(body, run, (k, f, v), reach, crossed, spokes.get_mut(end)) {
                 Err(crate::runout::Missed::Crest(t)) if free => {
                     if let Some(slot) = crests.get_mut(end) {
@@ -4004,9 +4073,11 @@ fn ready(
         run,
         [verts.0, verts.1],
         &mut runs,
+        seams.map(|s| s.is_some()),
         run.one_point(tol),
         budget,
     )?;
+    close_touching(run, &mut runs, body.resolution().approx().mm());
     seam_runs(&mut runs, seams);
     // a rail that ends past its side edge's far end, where the end face stops (the pin's
     // #15767): it ends where it crosses that edge's line, on the end face's surface beyond
@@ -4459,6 +4530,18 @@ fn ready(
                     return true;
                 }
                 *v
+            }
+            // a turn between walls leaning over the shared face: two rounds' mitre bows out past
+            // the rails' ends (row PF8832); two chamfers', not tangent to the walls, does not
+            // perf: PF8832: there the net is marched on past the rails' end, by at most half its
+            // span: the vertex only says that it is, not how far
+            Some(EndAt::Corner(v))
+                if exact.is_none()
+                    && blend.section() != Section::Chord
+                    && kind == Some(CornerKind::Turn) =>
+            {
+                let t = if end == 0 { along.min() } else { along.max() };
+                return turn_past(body, blend.spine(), (t, end), *v, tol);
             }
             _ => return false,
         };
@@ -5337,6 +5420,87 @@ fn kept(wide: Extent1d, along: Extent1d, cut: Option<Extent1d>) -> Option<Extent
     Extent1d::new(lo, hi)
 }
 
+/// Where a held chamfer's joint section lies on its face ([`Ctx::joint_on_face`]).
+enum JointCut {
+    /// It cuts the face, along this part of it.
+    Cuts(Box<Rib>),
+    /// It is trimmed away with the end.
+    Off,
+    /// The corner solve has yet to end the face there ([`BlendFace::later`]).
+    Later,
+}
+
+impl BlendFace {
+    /// Row `PF8804`: each joint left for the corner solve ([`Self::later`]) lies off the face,
+    /// now that its ends are made: outside the span of spine parameters its whole boundary
+    /// reaches (each rail's and each end curve's box on the net, on which `u` is the spine's
+    /// parameter, grown by `tol`, the accuracy its extremes are proved to; no curve is sampled,
+    /// so none of the boundary lies outside it). The section there
+    /// then cuts nothing. A mitre trims the far part of a chamfer away so, with the section at
+    /// its edge's end vertex.
+    ///
+    /// # Errors
+    ///
+    /// [`GeomError::JointPastRail`] where such a joint is within that span, or the span is not
+    /// told: an end with no curve, a box not found, a surface that is no net led by its spine.
+    pub(crate) fn settled(&self, tol: f64) -> Result<(), GeomError> {
+        let Some(&first) = self.later.first() else {
+            return Ok(());
+        };
+        let refused = |at| GeomError::JointPastRail {
+            edge: self.sole(),
+            at,
+        };
+        let span = self.boundary_span(tol).ok_or_else(|| refused(first))?;
+        match self.later.iter().find(|&&t| span.contains_value(t, 0.0)) {
+            Some(&t) => Err(refused(t)),
+            None => Ok(()),
+        }
+    }
+
+    /// The span of spine parameters the face's boundary reaches ([`Self::settled`]).
+    fn boundary_span(&self, tol: f64) -> Option<Extent1d> {
+        let Surface::Procedural(p) = &self.surface else {
+            return None;
+        };
+        let Definition::Blend(b) = p.definition() else {
+            return None;
+        };
+        if b.base().leader() != Leader::Spine {
+            return None;
+        }
+        let mut curves: Vec<(&Curve2, Extent1d)> =
+            self.rails.iter().map(|r| (&r.on_blend, r.over)).collect();
+        for end in &self.ends {
+            let ribs: Vec<&Rib> = match end {
+                FaceEnd::Join { rib, .. }
+                | FaceEnd::Cut { rib, .. }
+                | FaceEnd::Capped { rib, .. }
+                | FaceEnd::Open { rib, .. }
+                | FaceEnd::Seam { rib, .. }
+                | FaceEnd::Rounded { rib, .. }
+                | FaceEnd::Valley { rib, .. } => vec![rib],
+                FaceEnd::Cuts { cuts, .. } => cuts.iter().map(|(_, rib)| rib).collect(),
+                FaceEnd::SideCut { ribs, .. } | FaceEnd::Crest { ribs, .. } => {
+                    ribs.iter().collect()
+                }
+                FaceEnd::SideCuts { ribs, .. } => ribs.iter().collect(),
+                FaceEnd::Lens { ribs, lens, .. } => ribs.iter().chain([&lens.cut]).collect(),
+                FaceEnd::Mitred { ribs, .. } => ribs.iter().map(|(_, rib)| rib).collect(),
+                FaceEnd::Corner { .. } => return None,
+            };
+            curves.extend(ribs.into_iter().map(|r| (&r.on_blend, r.over)));
+        }
+        let mut span: Option<Extent1d> = None;
+        for (c, o) in curves {
+            let u = c.extent_over(o.min(), o.max(), tol)?.x_interval();
+            let u = Extent1d::new(u.min() - tol, u.max() + tol)?;
+            span = Some(span.map_or(u, |s| s.union(u)));
+        }
+        span
+    }
+}
+
 /// The span of spine parameters the end faces' cuts of a net face reach (on the net, `u` is
 /// the spine's parameter `leader` maps): each cut's pcurve's box, grown by `tol`, the
 /// accuracy its extremes are found to. `wide`, the whole net, where a box is not found.
@@ -5534,6 +5698,26 @@ fn spans_on(
         Extent1d::new(wide.min(), to.max(wide.max()))
     };
     over.unwrap_or(wide)
+}
+
+/// Whether the turn at `v` lies past the rails' end at `end`, the station `t` of `spine`, by
+/// more than `tol` along the run (row `PF8832`): the two walls lean over the face the rounds
+/// share, so their edge runs on outward from the rounds' side rails to `v`. The rounds' mitre
+/// leaves their side rails' crossing along that edge, both rounds tangent to the walls there, so
+/// it bows out past the rails' ends before it turns in to the shared face. Between walls square
+/// to the face, or leaning away, it turns in at once. The vertex decides only whether the net is
+/// marched on, not how far (the march has its own room, at most half the run). `false` where the
+/// spine has no direction at `t`.
+fn turn_past(body: &Brep, spine: &Spine, (t, end): (f64, usize), v: VertexId, tol: f64) -> bool {
+    let (side, sign) = if end == 0 {
+        (Approach::Above, -1.0)
+    } else {
+        (Approach::Below, 1.0)
+    };
+    let (Some(along), Some(v)) = (spine.tangent_dir(t, side), body.vertex(v)) else {
+        return false;
+    };
+    (v.point() - spine.point(t)).dot(along.as_vec()) * sign > tol
 }
 
 /// The planes of the end faces that cut the net at `end` past its rails' ends: an end face
@@ -7559,6 +7743,7 @@ impl Ctx<'_> {
             moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
+            later: Vec::new(),
         })
     }
 
@@ -7685,6 +7870,7 @@ impl Ctx<'_> {
             moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
+            later: Vec::new(),
         })
     }
 
@@ -8882,7 +9068,6 @@ impl Ctx<'_> {
         budget.charge(1)?;
         let given = (surface, re);
         let e = self.sole();
-        let faces = chain.faces();
         let general = GeomError::RibNeedsGeneral {
             edge: e,
             face: chain.head.0,
@@ -8891,6 +9076,9 @@ impl Ctx<'_> {
         let [r0, r1] = rails;
         let q = [r0.end_point(end), r1.end_point(end)];
         let mid = q[0] + (q[1] - q[0]) * 0.5;
+        let walked = self.past_cusp(surface, &re, rails, end, chain, budget)?;
+        let chain = walked.as_ref().unwrap_or(chain);
+        let faces = chain.faces();
         let along = chain
             .edges()
             .iter()
@@ -9091,6 +9279,81 @@ impl Ctx<'_> {
             });
         }
         Ok((out, chain.clone()))
+    }
+
+    /// The faces the round's cut crosses where both rails run past a sharp edge's own patch at
+    /// its cusp ([`crate::corner::end_chain`], row `PF8521`), and `None` at any other end. Which
+    /// they are depends on the radius: short of the middle of the corner's fill the cut goes
+    /// over the two parts beside the cusp's patch, past it over the third part too. So they are
+    /// read from the round itself, before any cut is made: from rail 0's face, each next face
+    /// is across the edge that meets the round between its rails, the one nearest where the cut
+    /// came in, until rail 1's face, which no further edge leaves.
+    fn past_cusp(
+        &self,
+        surface: &Surface,
+        re: &Extent2d,
+        rails: &[FaceRail; 2],
+        end: usize,
+        chain: &Chain,
+        budget: &mut Budget,
+    ) -> Result<Option<Chain>, GeomError> {
+        let supports = self.run.faces();
+        let (&[first, ..], &[.., last]) = (chain.faces(), chain.faces()) else {
+            return Ok(None);
+        };
+        let at_cusp = self.body.edge(self.sole()).is_some_and(|e| {
+            e.ends().into_iter().any(|v| {
+                crate::corner::cusp_patch(self.body, v, supports).is_some_and(|f| {
+                    crate::corner::one_between(self.body, f, first, supports).is_some()
+                })
+            })
+        });
+        if !at_cusp {
+            return Ok(None);
+        }
+        let [r0, r1] = rails;
+        let q = [r0.end_point(end), r1.end_point(end)];
+        let (mut faces, mut edges) = (vec![first], Vec::new());
+        let (mut face, mut from) = (first, q[0]);
+        loop {
+            budget.charge(1)?;
+            let refused = GeomError::Crossing {
+                edge: self.sole(),
+                other: chain.head.1,
+            };
+            let mut next: Option<(f64, Point3, EdgeId, FaceId)> = None;
+            for u in self.body.face(face).ok_or(refused)?.uses() {
+                let x = u.edge();
+                let Some(onto) = x.fins().map(|f| f.face).find(|&f| f != face) else {
+                    continue;
+                };
+                if edges.contains(&x.id()) || supports.contains(&onto) {
+                    continue;
+                }
+                let read = self.crossed(x.id(), q)?;
+                let Some((t, p)) = read.nearest(self, surface, re, from, budget)? else {
+                    continue;
+                };
+                if !read.interval.contains_value(t, 0.0) || !self.between(p, rails, budget)? {
+                    continue;
+                }
+                let d = (p - from).length();
+                if next.is_none_or(|n| d < n.0) {
+                    next = Some((d, p, x.id(), onto));
+                }
+            }
+            let Some((_, p, x, onto)) = next else { break };
+            edges.push(x);
+            faces.push(onto);
+            (face, from) = (onto, p);
+        }
+        if face != last {
+            return Err(GeomError::Crossing {
+                edge: self.sole(),
+                other: edges.last().copied().unwrap_or(chain.head.1),
+            });
+        }
+        Ok(Chain::of(&faces, &edges))
     }
 
     /// Where two end faces `faces` (in the supports' order) meeting along `x` are one wall
@@ -9356,7 +9619,7 @@ impl Ctx<'_> {
     /// Edge `x`'s end away from the round's edge (0 its start) and that vertex, where `x` has
     /// one end on it.
     fn far_end(&self, x: EdgeId) -> Option<(usize, VertexId)> {
-        let ours = self.body.edge(self.sole())?.ends();
+        let ours = self.run.pieces().ends(self.body)?;
         match self.body.edge(x)?.ends() {
             [a, b] if ours.contains(&a) && !ours.contains(&b) => Some((1, b)),
             [a, b] if ours.contains(&b) && !ours.contains(&a) => Some((0, a)),
@@ -11653,6 +11916,31 @@ impl Ctx<'_> {
             let max = if high_inner { hi.min(x.max()) } else { x.max() };
             Extent1d::new(min, max).map_or(re, |x| re.with_x_interval(x))
         };
+        // row PF8844: a run along part of a closed curve runs on past both its ends, and where the
+        // net is then longer than one turn of that curve it holds the stretch it overlaps in twice,
+        // a turn apart. An end face met there cuts both copies, and the rails end on one: the net
+        // is cut within half a turn of the middle of the rails' two ends, one turn in all. Rails
+        // that end a turn or more apart have no such window that holds both, and keep the net
+        let own_turn = |re: Extent2d, rails: &[FaceRail; 2], end: usize| -> Extent2d {
+            let Some(turn) = (self.blend.spine().single()).and_then(|c| c.domain().period()) else {
+                return re;
+            };
+            if wide.length() <= turn {
+                return re;
+            }
+            let [a, b] = rails
+                .each_ref()
+                .map(|r| if end == 0 { r.over.min() } else { r.over.max() });
+            if (a - b).abs() >= turn {
+                return re;
+            }
+            let t = 0.5 * (a + b);
+            let [p, q] =
+                [t - 0.5 * turn, t + 0.5 * turn].map(|t| leader.u(t.clamp(wide.min(), wide.max())));
+            let x = re.x_interval();
+            Extent1d::new(p.min(q).max(x.min()), p.max(q).min(x.max()))
+                .map_or(re, |x| re.with_x_interval(x))
+        };
         let mut out = Vec::with_capacity(2);
         let mut crests = caps.into_iter();
         for (end, (at, short)) in ends.into_iter().zip(shorts).enumerate() {
@@ -11715,7 +12003,7 @@ impl Ctx<'_> {
                     } else {
                         // else the net cut by the face, through both rails' ends (row BL7p)
                         let (net, re) = exact_net(&surface).ok_or(general)?;
-                        let re = own_part(re);
+                        let re = own_turn(own_part(re), &rails, end);
                         self.round_cut(&net, Some(&re), &rails, end, Some(vertex), f, budget)?
                     };
                     let rib = self.rails_meet_rib(&mut rails, end, rib, budget)?;
@@ -11747,7 +12035,7 @@ impl Ctx<'_> {
                         face: chain.head.0,
                     };
                     let (net, re) = exact_net(&surface).ok_or(general)?;
-                    let re = own_part(re);
+                    let re = own_turn(own_part(re), &rails, end);
                     let (cuts, chain) =
                         self.round_cuts(&net, Some(&re), &rails, end, &chain, budget)?;
                     FaceEnd::Cuts {
@@ -11846,6 +12134,7 @@ impl Ctx<'_> {
         // on past, strictly inside its span (a joint at an end is that end's section already)
         let mut joints = Vec::new();
         let mut cuts = Vec::new();
+        let mut later = Vec::new();
         // the joints no rib is built at: the face must run on across each unturned
         let mut unsplit = Vec::new();
         if matches!(self.blend.size(), scx_surface::blend::Size::Chords(_)) {
@@ -11896,8 +12185,12 @@ impl Ctx<'_> {
                     rib
                 } else {
                     match self.joint_on_face(rib, (t, own), &rails, &ends, budget)? {
-                        Some(rib) => rib,
-                        None => continue,
+                        JointCut::Cuts(rib) => *rib,
+                        JointCut::Off => continue,
+                        JointCut::Later => {
+                            later.push(t);
+                            continue;
+                        }
                     }
                 };
                 cuts.push(t);
@@ -11978,6 +12271,7 @@ impl Ctx<'_> {
             moved: 0.0,
             joints,
             pieces,
+            later,
         })
     }
 
@@ -12041,8 +12335,10 @@ impl Ctx<'_> {
     /// joint, one rail ends before it reaches the joint and the other runs on past it: the
     /// section's foot on the short rail's line is trimmed away with the corner, and the
     /// section runs from the end cut instead. It is clipped there, at its crossing with the
-    /// end face's surface, which lies on the cut. `None` where both rails end short of the
-    /// joint at one end and the section does not meet the cut: it is wholly trimmed away.
+    /// end face's surface, which lies on the cut. [`JointCut::Off`] where both rails end short of
+    /// the joint at one end and the section does not meet the cut: it is wholly trimmed away.
+    /// [`JointCut::Later`] where a rail ends short of it at an end the corner solve makes: there
+    /// is no cut yet to read it against (row `PF8804`).
     ///
     /// # Errors
     ///
@@ -12055,7 +12351,7 @@ impl Ctx<'_> {
         rails: &[FaceRail; 2],
         ends: &[FaceEnd; 2],
         budget: &mut Budget,
-    ) -> Result<Option<Rib>, GeomError> {
+    ) -> Result<JointCut, GeomError> {
         let refused = || GeomError::JointPastRail {
             edge: self.lead(),
             at: t,
@@ -12072,6 +12368,9 @@ impl Ctx<'_> {
                 None
             };
         }
+        if (past.iter().flatten()).any(|&k| matches!(ends.get(k), Some(FaceEnd::Corner { .. }))) {
+            return Ok(JointCut::Later);
+        }
         let mut over = [rib.over.min(), rib.over.max()];
         if let [Some(a), Some(b)] = past
             && a == b
@@ -12082,7 +12381,7 @@ impl Ctx<'_> {
                 .ok_or_else(refused)?
                 .is_empty()
             {
-                Ok(None)
+                Ok(JointCut::Off)
             } else {
                 Err(refused())
             };
@@ -12101,7 +12400,7 @@ impl Ctx<'_> {
         rib.over = Extent1d::new(lo, hi)
             .filter(|x| x.length() > 0.0)
             .ok_or_else(refused)?;
-        Ok(Some(rib))
+        Ok(JointCut::Cuts(Box::new(rib)))
     }
 
     /// Where the joint section `rib` crosses the cuts of the face's `end`: its parameters at
@@ -13026,6 +13325,53 @@ fn end_fit(
     )
 }
 
+/// Row `PF8781`: refuses a fill along an arc whose two ends, at spine parameters `tv`, cross before
+/// its outer foot ([`crate::own_turn::ends_cross`]); every other run passes. Only where the ends
+/// are the blend's own, each cut by a side face's plane or square at a smooth vertex: at a corner
+/// with another blended edge that one bounds it.
+fn ends_apart(
+    body: &Brep,
+    run: &Run,
+    kinds: [Option<CornerKind>; 2],
+    tv: [f64; 2],
+) -> Result<(), GeomError> {
+    let e = run.sole();
+    let Some(edge) = body.edge(e) else {
+        return Ok(());
+    };
+    let ends = [edge.start().id(), edge.end().id()];
+    let tol = body.resolution().approx().mm();
+    // an edge no longer than the zone is none; the size named leaves the length at which a rail
+    // on an arc is surely resolved ([`crate::meridian::rail_below_resolution`])
+    let room = scx_brep::least_pole_reach(body.resolution())
+        .max(crate::insert::vertex_reach(tol, crate::closed::SHARE * tol));
+    let lengths = [body.resolution().zone().mm(), room];
+    for k in 0..2 {
+        let own = |end: usize| -> Option<Option<OwnTurn>> {
+            let (v, t) = (*ends.get(end)?, *tv.get(end)?);
+            match kinds.get(end).copied().flatten()? {
+                CornerKind::End(EndKind::RunsOut) => {
+                    crate::runout::own_turn(body, run, k, v, t).map(Some)
+                }
+                CornerKind::End(EndKind::AtSmooth { .. }) => Some(None),
+                _ => None,
+            }
+        };
+        if let (Some(a), Some(b)) = (own(0), own(1))
+            && let Some(cross) = crate::own_turn::ends_cross((tv[1] - tv[0]).abs(), [a, b], lengths)
+        {
+            let size = run.blend().size().length().mm();
+            return Err(GeomError::EndsCross {
+                edge: e,
+                left: cross.left,
+                size,
+                fits: cross.share * size,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Rail `k`'s end at run-out vertex `v` on end face `f` from its crossing: a crossing past
 /// its support edge's far end is a spoke end (row `BL35s`, recorded in `slot`) where
 /// [`crate::runout::spoke`] holds and no other rail of the end is one, else refused: a second
@@ -13839,6 +14185,124 @@ fn faces_chain_end(
         && chain_ends(body, plan, e).is_some_and(|ends| ends.contains(&far))
 }
 
+/// Whether a chain of `plan` holds edge `x`.
+fn holds(plan: &Plan, x: EdgeId) -> bool {
+    plan.chains()
+        .iter()
+        .any(|c| c.chain().links().iter().any(|l| l.covers(x)))
+}
+
+/// Where chain `off` of `plan`, whose ball is off its face, is a piece of another chain's rim
+/// that an opening cut loose ([`crate::past_opening::cut_loose`]), and that chain's rail passes
+/// over the opening's wall: the refusal that chain's End gets blended alone, with its chain. The
+/// blend that passes over the opening is then the blend of both (row PF8693: two bites crossing
+/// just inside a disc's rim). `None` where no chain is so tied to `off`, whatever else on the
+/// part passes over an opening, and where a rail's end is not read.
+///
+/// # Errors
+///
+/// [`GeomError::Exhausted`] and [`GeomError::Stopped`].
+pub(crate) fn passes_over_beside(
+    body: &Brep,
+    plan: &Plan,
+    off: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(usize, GeomError)>, GeomError> {
+    let convex = |c: &crate::Planned| c.bend() == crate::Bend::Convex;
+    let Some(piece) = plan.chains().get(off) else {
+        return Ok(None);
+    };
+    if !plan.chains().iter().all(convex) || piece.chain().is_closed() {
+        return Ok(None);
+    }
+    let links = piece.chain().links();
+    let loose: Vec<EdgeId> = links.iter().map(crate::chain::Link::sole).collect();
+    let (Some(first), Some(last)) = (links.first(), links.last()) else {
+        return Ok(None);
+    };
+    let end_of = |l: &crate::chain::Link, last: bool| {
+        let [a, b] = body.edge(l.sole())?.ends();
+        Some((l.sole(), if l.is_forward() == last { b } else { a }))
+    };
+    let (Some(from), Some(to)) = (end_of(first, false), end_of(last, true)) else {
+        return Ok(None);
+    };
+    for (i, planned) in plan.chains().iter().enumerate() {
+        if i == off || planned.chain().is_closed() {
+            continue;
+        }
+        for run in planned.trace().map_or(&[][..], crate::trace::Trace::runs) {
+            let (e, run_ends) = (run.sole(), run.ends());
+            let Some(edge) = body.edge(e) else {
+                continue;
+            };
+            let scx_brep::EdgeShape::Curve { interval, .. } = edge.shape() else {
+                continue;
+            };
+            let reach = run.one_point(crate::chain::accuracy(body, edge));
+            for (end, (v, t_v)) in edge
+                .ends()
+                .into_iter()
+                .zip([interval.min(), interval.max()])
+                .enumerate()
+            {
+                let Some(face) = end_face(body, plan, v, run.faces()) else {
+                    continue;
+                };
+                for (k, &on) in run.faces().iter().enumerate() {
+                    let (Some(TraceEnd::RunsOut { t: reached }), Some(&inner)) = (
+                        run_ends.get(k).and_then(|x| x.get(end)),
+                        run.rails().get(k).and_then(|x| x.get(1 - end)),
+                    ) else {
+                        continue;
+                    };
+                    if !crate::past_opening::cut_loose(
+                        body,
+                        |x| holds(plan, x),
+                        (e, v),
+                        on,
+                        (&loose, [from, to]),
+                    ) {
+                        continue;
+                    }
+                    // read as this end is where the chain is blended alone ([`ready`]): a rail
+                    // seen nearest the wall short of it passes over; any other answer, an end
+                    // not read among them, does not
+                    let crossed = crate::runout::crossing(
+                        body,
+                        run,
+                        k,
+                        face,
+                        v,
+                        [t_v, *reached, inner],
+                        reach,
+                        false,
+                        budget,
+                        stop,
+                    );
+                    match crossed.value {
+                        Err(crate::runout::Missed::Crest(_)) if crossed.retried.is_none() => {
+                            let cause = GeomError::PassesOverEndFace {
+                                edge: e,
+                                face,
+                                fits: 0.0,
+                            };
+                            return Ok(Some((i, cause)));
+                        }
+                        Err(crate::runout::Missed::Exhausted(x)) => {
+                            return Err(GeomError::Exhausted(x));
+                        }
+                        Err(crate::runout::Missed::Stopped) => return Err(GeomError::Stopped),
+                        Ok(_) | Err(_) => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The two end vertices of the open chain blended edge `e` is a link of; `None` for a closed
 /// chain or an edge no chain holds.
 fn chain_ends(body: &Brep, plan: &Plan, e: EdgeId) -> Option<[VertexId; 2]> {
@@ -13851,7 +14315,7 @@ fn chain_ends(body: &Brep, plan: &Plan, e: EdgeId) -> Option<[VertexId; 2]> {
         return None;
     }
     let end_of = |l: &crate::chain::Link, last: bool| {
-        let [a, b] = body.edge(l.sole())?.ends();
+        let [a, b] = l.pieces().ends(body)?;
         Some(if l.is_forward() == last { b } else { a })
     };
     Some([
@@ -14479,6 +14943,7 @@ impl scx_brep::Located for GeomError {
             | Self::DebtLost { edge }
             | Self::JointAtOneFoot { edge, .. }
             | Self::JointPastRail { edge, .. }
+            | Self::EndsCross { edge, .. }
             | Self::Pcurve { edge, .. } => edge.loci(),
             Self::NoChain { .. }
             | Self::NoTrace { .. }
@@ -16133,8 +16598,9 @@ mod tests {
                 section: Section::Circle,
             };
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let plan = crate::plan::plan_under(&body, &[ask], mm(tol), &mut budget, &stop, proofs)
-                .unwrap();
+            let plan =
+                crate::plan::plan_under(&body, &[ask], mm(tol), &mut budget, &stop, proofs.into())
+                    .unwrap();
             let traced = &plan.chains()[0].trace().unwrap().runs()[0];
             for bounded in 0..2_usize {
                 let mut swapped = [None; 2];

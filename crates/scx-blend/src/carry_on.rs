@@ -1891,7 +1891,8 @@ fn backing_slab(
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Slab, Brep)>, InsertError> {
     for (k, s) in p.slabs().into_iter().enumerate() {
-        if !which.takes(k) {
+        // an opening in the face too shallow for the slab to show (#38102)
+        if !which.takes(k) || !shows_ends(out, p, &s, cx)? {
             continue;
         }
         let [lo, hi] = s.levels;
@@ -1907,6 +1908,54 @@ fn backing_slab(
         }
     }
     Ok(None)
+}
+
+/// Whether the slab `s` of `out` shows all that the faces at the edge's ends do behind the slab's
+/// face (the pin's `RunOut::slab_shows_ends`, #38102). The slab starts a thousandth of the reach
+/// behind that face, so an opening let into the face less deep than that is not in it: a hole
+/// beside a wall that only nicks the wall. The part within the slab is then a uniform prism, and
+/// moved past the face it would fill the opening. `false` where a face at an end of the edge
+/// reaches behind the slab's face by more than the zone, and into the slab by no more than that.
+/// It chooses the route and proves nothing: the depth is of a point reached on the face, so an
+/// opening whose depth is not resolved about the zone is not shown to be absent.
+fn shows_ends(out: &Brep, p: &RunOut, s: &Slab, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
+    let Some(edge) = out.edge(p.edge) else {
+        return Ok(false);
+    };
+    let gap = (p.origin - s.origin).dot(s.x.cross(s.y));
+    let zone = cx.doc.resolution().zone().mm();
+    let mut at_ends: Vec<FaceId> = [edge.start(), edge.end()]
+        .into_iter()
+        .flat_map(|v| crate::past_opening::faces_at(out, v.id()))
+        .collect();
+    at_ends.sort_unstable();
+    at_ends.dedup();
+    // the part turned so that the slab's normal is z, where a tight box reads the depth
+    let Ok(turn) = Affine::into_plane_frame(p.origin, s.x, s.y) else {
+        return Ok(false);
+    };
+    let mut draft = out.edit();
+    if let Err(e) = draft.transform(&turn, cx.doc) {
+        failed(e, p.edge, cx)?;
+        return Ok(false);
+    }
+    let (turned, _) = draft
+        .finish(cx.doc)
+        .map_err(unfinished(cx.doc.resolution()))?;
+    for f in at_ends {
+        // the values reached, not the box grown by the zone: a flush face has no depth
+        let depth = match scx_bodyq::tight_boxes(&turned, Entity::Face(f), cx) {
+            Ok(b) => -b.inner.min().z,
+            Err(e) => {
+                failed(e, p.edge, cx)?;
+                return Ok(false);
+            }
+        };
+        if depth > zone && depth <= gap + zone {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The air within the prism backed by `behind` moved past the face by the slab's depth (the
@@ -1980,15 +2029,19 @@ pub(crate) fn carry_on(
     route: Route,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    let Some((kind, _)) = asked(asks, opts) else {
+    let Some((kind, each)) = asked(asks, opts) else {
         return Ok(None);
     };
+    // no run-out has an edge that is not straight ([`wedge`]): asked before any face is put on
+    // its plane, which such a blend needs nothing of (row PF8667, a bore's rim open at the side)
+    let tol = cx.doc.resolution().approx().mm();
+    if each.iter().any(|&(e, _)| straight(body, e, tol).is_none()) {
+        return Ok(None);
+    }
     if route == Route::NarrowEnd && (kind != Kind::Chamfer || !beside_a_curve(body, asks)) {
         return Ok(None);
     }
-    if route == Route::Swallowed
-        && !crate::swallowed::may(body, asks, cx.doc.resolution().approx().mm())
-    {
+    if route == Route::Swallowed && !crate::swallowed::may(body, asks, tol) {
         return Ok(None);
     }
     // row PF1926: the pin reads each face of the edges, and each at their ends, as a plane
@@ -2012,7 +2065,6 @@ pub(crate) fn carry_on(
     else {
         return Ok(None);
     };
-    let tol = cx.doc.resolution().approx().mm();
     let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
         Ok(flat) => flat,
         // a vertex would move past the tolerance, or an edge that is no line would be met again
@@ -2025,12 +2077,17 @@ pub(crate) fn carry_on(
     let Some(made) = run_on(&flat, asks, opts, route, cx)? else {
         return Ok(None);
     };
-    let Blended { done, made, fills } = made;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = made;
+    let corners = crate::made_corner::traced(corners, &first);
     let changes = first.then(done.changes, &done.body, |o| o);
     Ok(Some(Blended::new(
         Done::new(done.body, changes, done.report),
         made,
-        fills,
+        corners,
     )))
 }
 

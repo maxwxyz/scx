@@ -28,12 +28,14 @@ use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, RailSpan, Side, Size, Spine, Support, rail_curve};
 
 use crate::TraceError;
 use crate::chain::curve_of;
+use crate::leave::iso::edge_iso_or_still;
 
 /// Where a run rolls on: the crossing's spine parameter `t`, the run's `end` (0 or 1) it
 /// rolls on toward, the edge's `vertex` there, and the round `onto` past the seam.
@@ -244,6 +246,29 @@ fn seam_at(
         }
     }
     found.map(Some).ok_or(unknown)
+}
+
+/// Row `PF8771`: the line `(axis, value)` of face `onto`'s own parameters that its edge with face
+/// `off` lies on, where the two are one closed surface cut open along that edge: `off` holds the
+/// edge at one end of the domain, the end `at` (a point of `off` on the edge) is nearer, and
+/// `onto` at the other. `None` where they meet across no such cut.
+fn cut_between(body: &Brep, off: FaceId, onto: FaceId, at: Point2) -> Option<(usize, f64)> {
+    let (from, to) = (body.face(off)?, body.face(onto)?);
+    if from.surface() != to.surface() {
+        return None;
+    }
+    let line = |f: scx_brep::Face<'_>, x: EdgeId| edge_iso_or_still(body, f.id(), x);
+    from.uses()
+        .map(scx_brep::Use::edge)
+        .filter(|x| x.fins().any(|fin| fin.face == onto))
+        .find_map(|x| {
+            let (axis, here) = line(from, x.id())?;
+            let (across, there) = line(to, x.id())?;
+            let apart = (there - here).abs();
+            let foot = if axis == 0 { at.x } else { at.y };
+            (axis == across && apart > 0.0 && (foot - here).abs() < 0.5 * apart)
+                .then_some((across, there))
+        })
 }
 
 /// Row `PF5769`: `next`'s station plane at its end at the join `vertex` (the point and the
@@ -517,7 +542,7 @@ fn smooth_at(
 fn over_crease(
     before: &scx_surface::blend::Station,
     onto: &scx_surface::Surface,
-    uv: scx_num::vector2d::Point2,
+    uv: Point2,
     swap: usize,
     spine: Vec3,
 ) -> Option<(Point3, [Point3; 2])> {
@@ -786,11 +811,18 @@ fn march_piece(
     let Ok(inv) = round.surface().invert(seam_foot, None, None, budget, stop) else {
         return Ok(None);
     };
+    // row PF8771: on a net the seam cuts across its closing the foot is at both its ends, and
+    // the inversion may give the one the face across does not reach
+    let off_uv = *pick(&before.uv(), swap);
+    let round_uv = match cut_between(body, *pick(&run.faces(), swap), at.onto, off_uv) {
+        Some(line) => crate::unroll::beside(round.surface(), inv.foot().at, line),
+        None => inv.foot().at,
+    };
     let kept_uv = *pick(&before.uv(), keep);
     let seeds = if keep == 0 {
-        [kept_uv, inv.foot().at]
+        [kept_uv, round_uv]
     } else {
-        [inv.foot().at, kept_uv]
+        [round_uv, kept_uv]
     };
     let kept_s = pick(own.supports(), keep);
     // row PF2730: the round rolled onto is often an earlier round, whose points are exactly
@@ -890,11 +922,10 @@ fn march_piece(
     // the piece keeps them unless both seams are crossed (row PF5535)
     // Row `PF5548`: a chamfer held from the edge runs on the curve the edge's faces meet in
     // ([`super::rim`]): its planes are the edge's.
-    let on_rim = matches!(own.size(), Size::Chords(_))
-        && own.spine().is_single()
-        && edge_curve.as_line().is_none()
-        && super::edge_piece(body, e, edge_curve, edge_t).is_none();
-    let centred_run = own.spine().single() != Some(edge_curve) && !on_rim;
+    // Row PF8828: so does every other piece of one: it has no ball, its lengths are measured from
+    // its spine's point, and the spine is the edge's curve with what was run on past its ends.
+    let held_from_spine = matches!(own.size(), Size::Chords(_));
+    let centred_run = own.spine().single() != Some(edge_curve) && !held_from_spine;
     // a piece of a run whose ball was grown is that ball rolled on ([`Run::grown`])
     let mut grown = run.grown();
     // Row `PF5771`: a ball of one radius off a centred run toward the join the run ends at
@@ -1038,11 +1069,14 @@ fn march_piece(
     let blend = Blend::new(pair, spine, size.clone(), own.section())
         .map_err(|cause| TraceError::Blend { cause })?
         .narrowing_as(own);
+    let ring = body
+        .edge(e)
+        .is_some_and(|edge| edge.ends()[0] == edge.ends()[1]);
     let tracer = Tracer {
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
-        edge: e,
+        edge: e.into(),
         faces,
         blend,
         edge_t,
@@ -1090,6 +1124,7 @@ fn march_piece(
         past: [false, false],
         grown: None,
         flat_past: [[None; 2]; 2],
+        ring_rail: ring.then_some(swap),
         planned: None,
         far_edge: [None; 2],
         free_end: free,
@@ -1110,7 +1145,7 @@ fn march_piece(
     // over the face it leaves, so its first station is the run's own at the crossing too
     let expected = if at.swing > 0.0 && !matches!(size, Size::Chords(_)) {
         let spine = own.spine().jet::<1>(at.t, Approach::Above).d[0];
-        let Some(turned) = over_crease(&before, round.surface(), inv.foot().at, swap, spine) else {
+        let Some(turned) = over_crease(&before, round.surface(), round_uv, swap, spine) else {
             return Ok(None);
         };
         turned
@@ -1225,8 +1260,9 @@ fn march_piece(
     let kept_on = pick(&leg.exits, keep).is_none() || (kept_may_leave && !left) || capped_before;
     // row PF5212: a rolled-on rail measured over the face it rolled off ends the leg at its
     // exit ([`super::Tracer::led_off`]): the piece is the part before it, and the roll-on
-    // past that exit carries the kept rail on to the join
-    let led_out = !free && pick(&leg.exits, swap).is_some() && tracer.led_off(swap);
+    // past that exit carries the kept rail on to the join. So does a rail rolled on round a
+    // closed edge (row PF8638, [`super::Tracer::ends_off`])
+    let led_out = !free && pick(&leg.exits, swap).is_some() && tracer.ends_off(swap);
     // row PF5642: a rolled-on rail that left its face and met its support's extended domain's
     // boundary hands the leg over ([`super::Leg::handed`]): as above, the roll-on past its exit
     // carries the kept rail on to the join
@@ -1383,6 +1419,22 @@ fn march_piece(
     }))
 }
 
+/// Whether neither foot of the piece `run` moves by more than `zone` from the seam it starts at
+/// to the one its rail `rail` leaves over: the two rails cross their seams at one station, and
+/// no edge that short stands in a body, so the ball does not roll on across one seam and then the
+/// other (row `PF6126`: a round between two equal rounds, symmetric, its two crossings `1e-14`
+/// of its parameter apart). It only declines the piece: the chords between its ends do not bound
+/// how far its rails run between them. Which crossing came first, and whether the foot on the face
+/// kept read outside it by `4e-15`, was rounding; read as inside, the piece had no gap in that
+/// face's loop.
+fn no_width(run: &Run, rail: usize, zone: f64) -> bool {
+    let [a, b] = *pick(&run.rails, rail);
+    run.blend().supports().iter().all(|s| {
+        let at = |t: f64| s.surface().point(s.rail().point(t));
+        at(a).distance(at(b)) <= zone
+    })
+}
+
 /// The most pieces one roll-on is chained through (row `BL16u`): each crosses one more
 /// smooth seam before the join. The corpus chains two; a chain past this is refused.
 const MOST_PIECES: usize = 8;
@@ -1392,7 +1444,8 @@ const MOST_PIECES: usize = 8;
 /// face before the join, with the crossing and seam each starts at; and the run of the
 /// chain's other link at the join the last piece's section is on. `None` where it is not
 /// such a roll-on: a piece is not built ([`march_piece`]), leaves its face otherwise than
-/// across a smooth seam, or the last piece's faces are not a link's at the join.
+/// across a smooth seam or where it entered it ([`no_width`]), or the last piece's faces are not
+/// a link's at the join.
 ///
 /// `across` (row `PF1929`, the pin's #26014): the join is where both of `run`'s faces end at
 /// smooth seams, so the next link shares neither, and each of `run`'s rails crosses its seam
@@ -1583,6 +1636,9 @@ pub(crate) fn chained(
             cut: None,
             owed: l.owed_along(),
         };
+        if no_width(&m.run, rail, body.resolution().zone().mm()) {
+            return Ok(None);
+        }
         pieces.push((at, boundary, m.run));
         (at, boundary) = (next_at, l.edge());
     }
@@ -1686,6 +1742,12 @@ fn leaves_before_join(body: &Brep, run: &Run, kept: FaceId, vertex: VertexId) ->
 /// join (the drafted tray's chamfer: the straight rim's round is over the corner's chamfer
 /// there, the corner's over the straight wall), so the two pieces are on the same two faces and
 /// meet on the join's section, as [`meets_at`]'s two do (checked by `plan::unmet_pieces`).
+///
+/// Row `PF7802` (the pin's #36947): so do a small round's links along a chamfer that runs on into a
+/// leaning rounded end: the seams there cross the edge at a slant, one rail meets its seam before
+/// the join and the other past it. The pin takes one section across both blends there, short of
+/// either's end row, each net held to it within the join's tolerance (`examine_n_fix_fillet_geoms`,
+/// solidcore-blend `fillet_geom/p1.rs`). Here the ball on the two faces between is traced.
 pub(crate) fn meets_across(body: &Brep, next: &Run, piece: &Run, at: Crossing) -> bool {
     let kept = *pick(&piece.faces(), 1 - at.rail);
     !next.faces().contains(&kept) && leaves_before_join(body, next, at.onto, at.vertex)
@@ -1906,7 +1968,7 @@ fn both_on_end_plane(
     blend: &Blend,
     at: Crossing,
     swap: usize,
-    mut seeds: [scx_num::vector2d::Point2; 2],
+    mut seeds: [Point2; 2],
     [start, mut t, dir]: [f64; 3],
     tol: f64,
     budget: &mut Budget,

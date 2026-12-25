@@ -214,6 +214,7 @@ owed_kinds! {
     FitPastProof = 95, "fit_past_proof", "none", pending;
     StripArea = 41, "strip_area", "none", pending;
     HeightSlices = 84, "height_slices", "none", pending;
+    ContactHeightSampled = 96, "contact_height_sampled", "none", pending;
     LawArcLength = 71, "law_arc_length", "solidcore::blend::fillet_law::arc_length::ArcLengthMap::for_edge", pending;
     RoundedPole = 88, "rounded_pole", "none", pending;
     RunsBack = 89, "runs_back", "none", pending;
@@ -231,8 +232,10 @@ owed_kinds! {
     RimBetween = 35, "rim_between", "none", pending;
     EndBallGrown = 39, "end_ball_grown", "none", pending;
     RimCornerLeave = 124, "rim_corner_leave", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
+    FigureGaps = 18, "figure_gaps", "none", pending;
     CutInSampled = 158, "cut_in_sampled", "solidcore::offset::offset_faces::convex_on_moved", pending;
     LineBesideTouch = 53, "line_beside_touch", "none", pending;
     NodeArmUnread = 42, "node_arm_unread", "none", pending;
     OtherWallGap = 113, "other_wall_gap", "none", pending;
+    RimParting = 119, "rim_parting", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
 }

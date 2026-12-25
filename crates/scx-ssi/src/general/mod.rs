@@ -56,6 +56,8 @@ mod lens;
 mod local;
 mod loops;
 mod march;
+mod spindle_arc;
+mod spindle_edge;
 pub(crate) use march::node_direction;
 mod near;
 mod net;
@@ -73,7 +75,6 @@ mod sampled;
 pub(crate) use sampled::PIN_SPAN_TURN;
 mod shared;
 mod solve;
-mod spindle_edge;
 mod tacnode;
 mod tangent;
 mod touch_end;
@@ -82,7 +83,7 @@ mod tube;
 mod valley;
 mod zeros;
 
-pub use difference::SpindlePair;
+pub use difference::{SpindlePair, Touch as SpindleTouch};
 pub use implicit::Implicit;
 pub use loops::{Critical, CriticalKind, Loops, Plan, SURVEY_WORK, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
@@ -480,7 +481,7 @@ pub fn in_closed_form(
 /// - whether the surfaces cross or touch along a curve ([`Branch::contact`]) is read at one
 ///   point of it;
 /// - the [`Certificate`] of a side that lies along the other patch bounds its distance from
-///   the surfaces, [`CurveBound::ToIntersection`] too, not from their intersection.
+///   the surfaces ([`CurveBound::ToSurfaces`]), not from their intersection.
 ///
 /// The caller must record the [`Owed`] with whatever it builds on the answer, an empty one
 /// included; one with no place to record it calls [`intersect`].
@@ -630,6 +631,18 @@ pub fn intersect_crossing(
     )
 }
 
+/// How far off the other surface a surface's side may stand, along its whole length, and be the
+/// curve the two cross in (a stretch of `rims`, row PF7452).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideReach {
+    /// Half the coincidence: past it the section beside the side is traced.
+    Half,
+    /// The whole coincidence: the side is on both surfaces to there, and stands for the section
+    /// beside it. What lies between the two is then left thinner than the coincidence, for a
+    /// caller whose result has no such part on its own.
+    Whole,
+}
+
 /// [`intersect_crossing`] under the caller's `proofs`: the decision site
 /// [`DecisionSite::MarchCert`] in the Boolean (row PF3302, research 105 §8.1). Under [`Proofs::Sample`] the
 /// march takes each span by the pin's span test instead of its proof (the march's `Rule`; the
@@ -637,7 +650,9 @@ pub fn intersect_crossing(
 /// marked: a caller records `Basis::Decided` owing [`Owed::MarchCert`] on what it builds from
 /// it, the face pair included where nothing is left of it. Under [`Proofs::Prove`] and
 /// [`Proofs::Defer`] (a decision runs as under Prove there) it is [`intersect_crossing`]'s
-/// answer, unmarked, bit for bit.
+/// answer, unmarked, bit for bit. `sides` is how near the other surface a side has to be to
+/// stand for the section beside it, for the sampled march alone: the proved one asks
+/// [`SideReach::Half`], as [`intersect_crossing`] does.
 ///
 /// # Errors
 ///
@@ -655,6 +670,7 @@ pub fn intersect_crossing_under(
     within: Length,
     sampled: bool,
     proofs: Proofs,
+    sides: SideReach,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Decision<(Traced, Option<Owed>)>, Refusal> {
@@ -668,7 +684,7 @@ pub fn intersect_crossing_under(
             (res, within),
             sampled,
             None,
-            rule,
+            rule.with_sides(sides),
             budget,
             stop,
         )
@@ -702,6 +718,7 @@ pub fn intersect_crossing_kept<'s>(
     within: Length,
     sampled: bool,
     proofs: Proofs,
+    sides: SideReach,
     kept: &mut KeptCells<'s>,
     budget: &mut Budget,
     stop: &Stop,
@@ -716,13 +733,143 @@ pub fn intersect_crossing_kept<'s>(
             (res, within),
             sampled,
             Some(&mut **store),
-            rule,
+            rule.with_sides(sides),
             budget,
             stop,
         )
         .map_err(Refusal::from)
     };
     march_cert(proofs, &mut (budget, &mut kept.store), ask)
+}
+
+/// Where two parts of spindle tori meet (rows PF7135, PF7136): `a` and `b` are the nets the two
+/// faces are read through and `pair` the tori they are recorded on, in the same order. It is the
+/// one general method for such a pair, at any angle and for any radii and centres: the zero set,
+/// over one part, of the difference of the two tori's forms, which stays as well known as the
+/// numbers it is made of however near the two are. The side traced depends on the two
+/// definitions alone, so either order of the operands gives the same bits mirrored.
+///
+/// `None` where the two are one torus: there is no crossing to trace, and the caller reads the
+/// two as one surface. A refusal is final; no other method is tried after it.
+///
+/// # Errors
+///
+/// As [`intersect_crossing_under`], for this method's own causes.
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_spindles(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    pair: &SpindlePair,
+    acc: [Accuracy; 2],
+    crossings: &[RimCrossing],
+    res: Resolution,
+    within: Length,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Decision<Option<Traced>>, Refusal> {
+    let ask = |rule: Rule, budget: &mut Budget| {
+        spindles_by(
+            [a, b],
+            [ae, be],
+            pair,
+            acc,
+            crossings,
+            (res, within),
+            rule,
+            budget,
+            stop,
+        )
+        .map_err(Refusal::from)
+    };
+    march_cert(proofs, budget, ask)
+}
+
+/// [`intersect_spindles`] with the march's `rule` for the branches it proves.
+#[allow(clippy::too_many_arguments)]
+fn spindles_by(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    pair: &SpindlePair,
+    acc: [Accuracy; 2],
+    crossings: &[RimCrossing],
+    (res, within): (Resolution, Length),
+    rule: Rule,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
+    if let Some(operand) = [a, b]
+        .iter()
+        .position(|s| matches!(s, Surface::Procedural(_)))
+    {
+        return Err(SsiError::Procedural { operand });
+    }
+    if !pair.in_order() {
+        let turned: Vec<RimCrossing> = crossings
+            .iter()
+            .map(|c| match *c {
+                RimCrossing::Through { side, uv } => RimCrossing::Through { side: 1 - side, uv },
+                // The form finds its own nodes.
+                c @ RimCrossing::Node { .. } => c,
+            })
+            .collect();
+        let [acc_a, acc_b] = acc;
+        let traced = spindles_by(
+            [b, a],
+            [be, ae],
+            &pair.turned(),
+            [acc_b, acc_a],
+            &turned,
+            (res, within),
+            rule,
+            budget,
+            stop,
+        )?;
+        return match traced {
+            None => Ok(None),
+            Some(t) => t.turned().map(Some).ok_or_else(|| SsiError::Uncertified {
+                at: a.point(ae.mid()),
+            }),
+        };
+    }
+    let (ae, be) = (
+        &pieces::kept_onto_knots(None, a, ae, acc[0]),
+        &pieces::kept_onto_knots(None, b, be, acc[1]),
+    );
+    let bar = within.mm().min(res.approx().mm());
+    let mut here = |a: &Surface, b: &Surface, pair: &SpindlePair| {
+        let survey = Survey::new(a, ae, b, be, acc, res, budget, stop)?;
+        let found = survey.candidates();
+        let t = field::trace_spindles(
+            found,
+            [a, b],
+            [ae, be],
+            pair,
+            (found.floor(), within.mm()),
+            crossings,
+            rule,
+            budget,
+            stop,
+        )?;
+        Ok(t.map(|t| {
+            if rule.compacts() {
+                compact::compacted(t, [a, b], bar, None, budget, stop)
+            } else {
+                t
+            }
+        }))
+    };
+    let local =
+        local::Local::of(a, ae, b, be, &[]).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
+    match local {
+        Some((l, (la, ra), (lb, rb))) => here(&la, &lb, &pair.framed(l.shift(), [ra, rb]))
+            .map_err(|e| l.error(e))?
+            .map(|t| l.traced(t))
+            .transpose(),
+        None => here(a, b, pair),
+    }
 }
 
 /// The one fork of the decision site [`DecisionSite::MarchCert`] (rows PF3302, PF3784): `ask`
@@ -1513,6 +1660,7 @@ fn traced_over(
         // contact, or none, keeps the refusal.
         Err(e @ SsiError::Unresolved { at, size }) => {
             let tacnode = Tacnode::of(a, b, tol).filter(|t| t.holds(at, size.mm()));
+            let mut parting = false;
             let ends: Vec<TouchEnd> = if !given.is_empty() {
                 given
             } else if crosses_at(a, ae, b, be, at, budget, stop) {
@@ -1526,7 +1674,18 @@ fn traced_over(
                 vec![end]
             } else {
                 let res = found.floor();
-                match touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop)? {
+                let found = touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop)?;
+                // Two curves that leave a side of an extent along one line (row PF8568): the
+                // Sample arm of `Owed::RimParting`. Prove keeps the refusal.
+                let parted = match &found {
+                    Some((t, touch_end::Contact::Undecided)) if rule.samples() => {
+                        touch_end::parting([a, b], [ae, be], t, tol, budget, stop)?
+                    }
+                    _ => None,
+                };
+                parting = parted.is_some();
+                match found {
+                    _ if let Some(t) = parted => vec![t],
                     Some((t, touch_end::Contact::Crossing)) => vec![t],
                     // A NURBS pair the march traced whole before its planar side had a form
                     // (row PF2114) is marched as it was, touch and all: the march reads a
@@ -1540,8 +1699,9 @@ fn traced_over(
             // contact a touch end the half-branches stop at, as the pin's march stops at it
             // (`step_on_torus_cylinder_tacnode`, `TacnodeStep::StopAtContact`). Prove keeps the
             // survey's plans, each pair's critical points proved.
-            let by_leaves =
-                rule.samples() && tacnode.is_some_and(|c| ends.iter().any(|t| t.point == c.star()));
+            let by_leaves = parting
+                || rule.samples()
+                    && tacnode.is_some_and(|c| ends.iter().any(|t| t.point == c.star()));
             // Operands the field path took swapped into the march's order (`swap`) are marched
             // so and turned back.
             let marched = if key(b, be) < key(a, ae) {
@@ -1607,6 +1767,17 @@ fn traced_over(
                     budget,
                     stop,
                 )
+            };
+            // Both curves of a parting end at the one node there, or the pair is refused.
+            let marched = match (marched, ends.first()) {
+                (Ok(mut t), Some(end)) if parting => {
+                    if !touch_end::both_part(&t, end, tol) {
+                        return Err(e);
+                    }
+                    t.owe(Owed::RimParting);
+                    Ok(t)
+                }
+                (m, _) => m,
             };
             // A tacnode's contact on a rim of either face (a vertex of both; row PF5124): the
             // face pair may hold none of the four half-branches, which then leave across the

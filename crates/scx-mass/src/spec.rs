@@ -151,7 +151,8 @@ pub struct Mass {
     /// Whether every gap between a face's trims and its edges that [`Mass::error`] allows for is
     /// proved no wider than it is taken for. False where one rests on a record nobody proved (a body
     /// made under [`Proofs::Sample`](scx_num::cert::Proofs::Sample), an imported file's stated
-    /// accuracy) and measuring had no cause to prove it, or on one that a sample contradicts and no
+    /// accuracy) and that a short search did not prove (row PF8739; on an analytic surface only, and a volume alone,
+    /// [`volume`](crate::volume), does not search), or on one that a sample contradicts and no
     /// search bounded: the error then counts the widest gap recorded or seen, and is no bound for
     /// one wider in between. True for a body with no recorded gap.
     pub gaps_proved: bool,
@@ -195,6 +196,18 @@ pub struct Mass {
     /// As [`Estimate::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
     /// retry (PF1222).
     pub owed: Option<Owed>,
+}
+
+/// One face's area and that area's first moment ([`face_area_moment`](crate::face_area_moment)).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AreaMoment {
+    /// The area.
+    pub area: Estimate,
+    /// `∫ p dA` over the face, less the reference times the area.
+    pub first: Vec3,
+    /// The error estimate of `first`, per component. What [`Estimate::area_owed`] and
+    /// [`Estimate::gaps_proved`] say of the area's holds for it too.
+    pub first_error: Vec3,
 }
 
 /// The error estimates of a [`Mass`], field for field.

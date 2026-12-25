@@ -28,8 +28,8 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::{
-    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, FaceSide, LoopRecord, Origin,
-    RegionId, VertexId,
+    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, LoopRecord, Origin, RegionId,
+    VertexId,
 };
 
 /// Whether an operation may merge two faces on one surface across an edge an operand already
@@ -879,8 +879,8 @@ impl Scratch {
     }
 
     /// The units spent in this scratch that no report carries, by the operations that note
-    /// them (the split, the trim, the imprint, the stop at a body, the stitch and the ruled
-    /// strip): a caller that keeps one budget over several of them adds what this grew by to
+    /// them (the Boolean, the split, the trim, the imprint, the stop at a body, the stitch and
+    /// the ruled strip): a caller that keeps one budget over several of them adds what this grew by to
     /// the works reported.
     #[must_use]
     pub const fn unreported(&self) -> u64 {
@@ -1579,6 +1579,25 @@ pub enum WarningKind {
         /// Where that was, x, y and z.
         at: [Mm; 3],
     },
+    /// The face, one of the result, stands where it did: a flat face that was moved went past
+    /// it and kept to its own footprint (row `PF8520`, rulings D108 and D129). A top lowered
+    /// past a shelf beside it leaves the shelf as a ledge over it. Nobody asked for the face
+    /// to move, and the body is right. One warning for each such face, never for one that went
+    /// along with the moved face or has nothing left
+    /// ([`FaceUsedUp`](WarningKind::FaceUsedUp)).
+    LeftStanding {
+        /// A place on its edge over the moved face's outline: x, y and z.
+        at: [Mm; 3],
+        /// How far it stands above the plane the moved face was asked to go to, along that
+        /// face's normal out of the material: the height of the ledge. Negative where it lies
+        /// below, as where a boss is raised past a taller one beside it.
+        above: Mm,
+        /// The face of the operand it is, an id of the body given.
+        passed: FaceId,
+        /// The picked face that went past it, an id of the body given: the one that ends
+        /// farthest off, where several did.
+        by: FaceId,
+    },
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).
@@ -1666,7 +1685,33 @@ pub enum NotHonoured {
     /// is taken by the outline there (none touches it, or the arc of the one that does would
     /// reach the round's axis; a spindle torus whose arc stays clear is kept, row `PF6105`),
     /// so the round rolls past it as under `RollPast` and the edge is gone (row `PF5959`).
+    /// Or a lone blend passes a wall's foot that runs along it at a slant, which no one section
+    /// ends on, or a foot its typed angle does not end at, or one picked together with an edge
+    /// that shares a corner with it, or in a request where one pick's cut reaches another's that
+    /// would keep its foot, or that foot (row `PF7858`).
     EdgeRolledPast,
+    /// The pick (a round asked to end at `vertex` on the tangent plane of the face its wall
+    /// stands on, `SurfaceExtension::Tangent`) ends there on that face carried on instead, as
+    /// under `Follow` (row `PF6136`, Brett D120): the face's slope changes along the wall (a
+    /// cone under a flat wall), and the ruled surface straight on from it is not built yet.
+    EndFollowsFace {
+        /// The vertex of the end.
+        vertex: VertexId,
+    },
+    /// As [`Self::EndFollowsFace`], but whether the round follows the face or that face was
+    /// there under it already is not shown either way.
+    EndNotVerified {
+        /// The vertex of the end.
+        vertex: VertexId,
+    },
+    /// The distance asked along a face the pick (a lone chamfered edge) borders is longer than
+    /// that face: the chamfer ends at the face's far edge `edge` instead, which stays where it
+    /// is, and keeps its distance on the other face, so its slope is not the one the distances
+    /// give (row `PF7858`, the owner's D134; rolled past it under `EdgeOverflow::RollPast`).
+    DistanceStopsAtEdge {
+        /// The far edge the chamfer ends at.
+        edge: EdgeId,
+    },
     /// A setback asked along the pick (a blended edge) at `vertex`, where its round runs on
     /// into another round of the same size and section with no corner between them (a join
     /// of one chain, smooth or ending on a cliff): there is no corner to set back (row
@@ -2523,18 +2568,8 @@ impl Closure {
 /// The plane of face `f` of `body`: a point of it, and its normal out of the material. `None`
 /// for a face that is no plane, or has no material on just one side.
 fn outward(body: &Brep, f: FaceId) -> Option<(Vec3, Vec3)> {
-    let face = body.face(f)?;
-    let scx_surface::Surface::Plane(p) = face.surface() else {
-        return None;
-    };
-    let solid = |side| face.shell(side).region().is_solid();
-    let z = p.frame().z().as_vec();
-    let n = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-        (false, true) => z,
-        (true, false) => -z,
-        _ => return None,
-    };
-    Some((p.frame().origin().to_vec(), n))
+    let (o, n) = body.face(f)?.outward_flat()?;
+    Some((o.to_vec(), n))
 }
 
 /// How far `at` stands over the plane through `o` square to `n`.

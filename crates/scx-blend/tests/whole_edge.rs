@@ -23,7 +23,7 @@ use scx_local::split_edge;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::vector3d::Vec3;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Rho, Section};
 use scx_surface::{Plane, Surface};
 
 use crate::sc::{chain, edge_at, extrude_in, extrude_xy, mm, p3, polygon, sound, vol, with_cx};
@@ -80,6 +80,16 @@ fn blended(
     } else {
         (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord)
     };
+    asked(b, edges, (size, section), proofs)
+}
+
+/// `edges` blended by `size` on `section`.
+fn asked(
+    b: &Brep,
+    edges: &[EdgeId],
+    (size, section): (Size, Section),
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
     let ask = BlendAsk {
         edges: edges.to_vec(),
         size,
@@ -177,6 +187,47 @@ fn the_same_part_as_nurbs_refuses_at_the_same_sizes() {
                 panic!("{case}: {:?}", got.map(|x| vol(&twin) - vol(&x)));
             };
             assert!((fits - (limit - 0.01)).abs() < 1e-3, "{case}: fits {fits}");
+        }
+    }
+}
+
+/// The first body a hundred times as large, its far wall 5 to 0.02 long and carried on 400, turned
+/// and moved off the axes, as nets: refused past the limit at every length and size, and right
+/// under it. A net's own rounding and the hair the plane read for it stands off it, carried that
+/// far, are no turn of the wall (two of the lengths built when they were read as one).
+#[test]
+fn a_short_wall_of_a_turned_net_is_refused_at_the_same_size() {
+    let f = Frame::new(
+        p3([700.3, -411.7, 93.1]),
+        Vec3::new(0.3, -0.5, 0.77),
+        Vec3::new(0.77, 0.6, 0.1),
+    )
+    .unwrap();
+    for short in [5.0, 0.5, 0.05, 0.02] {
+        let outline = [
+            [0.0, 0.0],
+            [1000.0, 0.0],
+            [1000.0, 1000.0 + short],
+            [-0.4 * short, 1000.0 + short],
+            [0.0, 1000.0],
+        ];
+        let b = extrude_in(&f, polygon(&outline), Vec::new(), 0.0, 1000.0);
+        let on = f.to_world(p3([0.0, 500.0, 1000.0]));
+        let twin = nurbs_twin(&b, &[]).unwrap().body;
+        let edge = edge_at(&twin, [on.x, on.y, on.z]);
+        let done = blended(&twin, &[edge], true, 390.0, Proofs::Sample).unwrap();
+        let (took, want) = (vol(&twin) - vol(&done), 25_532_273.483_681);
+        assert!((took - want).abs() < 1e-6 * want, "{short}: {took}");
+        for d in [400.5, 600.0, 900.0] {
+            let got = blended(&twin, &[edge], true, d, Proofs::Sample);
+            let Err(InsertError::Geom {
+                cause: GeomError::PassesOverEndFace { fits, .. },
+                ..
+            }) = got
+            else {
+                panic!("{short} {d}: {:?}", got.map(|x| vol(&twin) - vol(&x)));
+            };
+            assert!((fits - 399.99).abs() < 1e-3, "{short} {d}: fits {fits}");
         }
     }
 }
@@ -379,5 +430,46 @@ fn an_edge_that_is_not_square_names_the_chamfers_distance() {
     }
     for d in [2.5, 3.0] {
         refused(&format!("tilted, {d}"), &b, &picks, (false, d), 2.49);
+    }
+}
+
+/// A chamfer with a conic section between the same feet, a parabola: it leaves a sixth of the feet's
+/// square, its first moment along the top a thirtieth. Under the limit it takes its closed form; at the
+/// limit and past it is refused, by the routes themselves and with no size named: the crease trim, whose
+/// section this refusal reads, takes no conic.
+#[test]
+fn a_conic_chamfer_is_refused_from_the_same_size() {
+    for (name, b, s) in [
+        ("one end", one_end(1.0), 5.0),
+        ("both ends", both_ends(1.0), 10.0),
+        ("leaning out", leaning_out(), 3.0),
+    ] {
+        let picks = [edge_at(&b, [0.0, 5.0, 20.0])];
+        let limit = LENGTH / s;
+        let conic = |d: f64| {
+            let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+            let section = Section::Conic(Rho::new(0.5).unwrap());
+            asked(&b, &picks, (size, section), Proofs::Sample)
+        };
+        for d in [0.5 * limit, 0.95 * limit] {
+            let done = conic(d).unwrap_or_else(|x| panic!("{name}, conic, {d}: {x:?}"));
+            sound(&format!("{name}, conic, {d}"), &done);
+            let want = d * d * (LENGTH / 6.0 - s * d / 30.0);
+            let took = vol(&b) - vol(&done);
+            assert!(
+                (took - want).abs() < 2e-5,
+                "{name}, conic, {d}: {took}, expected {want}"
+            );
+        }
+        for d in [limit, 1.02 * limit, 2.5 * limit] {
+            match conic(d) {
+                Err(InsertError::Geom {
+                    cause: GeomError::Empty { .. } | GeomError::RunOut { .. },
+                    ..
+                }) => {}
+                Ok(x) => panic!("{name}, conic, {d}: built, {} taken", vol(&b) - vol(&x)),
+                Err(x) => panic!("{name}, conic, {d}: {x:?}"),
+            }
+        }
     }
 }

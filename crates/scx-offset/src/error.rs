@@ -279,6 +279,13 @@ pub enum TopologyCause {
         /// The one it may pass.
         passed: FaceId,
     },
+    /// Two edges come to lie on one another: the faces beside them meet along a line and the
+    /// material, or the space, between them is pinched to nothing there (row `PF9027`).
+    EdgesMeet {
+        /// The edges of the input that do; `None` for one that the offset first makes, between faces that
+        /// share none there.
+        edges: [Option<EdgeId>; 2],
+    },
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).

@@ -78,7 +78,9 @@
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
 //!   `keep_edges` on both, when not given) or `#{ wall_foot: "stop" | "cut_under" }` (what it does
 //!   where a wall stands on its face inside its band: scx's option, `stop` when not given; the
-//!   pin's rounds stop and its chamfers cut under, whatever is asked); a round's options may also
+//!   pin's rounds stop and its chamfers cut under, whatever is asked) or `#{ surface: "tangent" | "follow" }` (how a
+//!   round ends where the curved face its edge ends on stops at the wall: scx's option, `tangent`
+//!   when not given; the pin always follows); a round's options may also
 //!   give it a radius law, `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
 //!   each: bool | [#{ radius, law, start }, ..] }`, `radius` then its
 //!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
@@ -86,7 +88,9 @@
 //!   start, all in one blend; as a list, one law per selection of `edges`, any key left out
 //!   as the round gives it ([`crate::law`], PF6354, PF8126); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
-//!   (each kernel's own default when not given);
+//!   (each kernel's own default when not given), and `corner: "setback"` sets back and fills the
+//!   corners where two of them meet beside an edge that stays sharp too (each kernel's default
+//!   when not given: a mitre);
 //! - `expect(shape, #{check: "clean", faces, edges, vertices, solids, volume, seams, rails, smooth, reduced})`, `show(shape)`,
 //!   `solids` how many solids the body is, `volume: [v, tol]` its volume and how closely that is known (mm³), derived outside both kernels,
 //!   `seams` how many curve edges are proved G2 with no crease above 1e-9 rad witnessed, every other one a crease ([`crate::case::Expect::seams`]),
@@ -114,8 +118,8 @@ use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position
 use scx_num::fmath;
 
 use crate::case::{
-    Bend, BlendKind, Case, Edges, Expect, FaceName, Foot, NURBS, Node, Op, Overflow, Param, Pick,
-    Place, Point, Range, SmoothNear, Sweep, Value,
+    Bend, BlendKind, Case, Edges, Expect, Extension, FaceName, Foot, NURBS, Node, Op, Overflow,
+    Param, Pick, Place, Point, Range, SmoothNear, Sweep, Value,
 };
 use crate::law::{Law, Piece, Rails};
 
@@ -649,8 +653,10 @@ fn stations_of(name: &str, d: &Dynamic) -> Fallible<Vec<[f64; 2]>> {
 struct Options {
     overflow: Option<Overflow>,
     wall_foot: Option<Foot>,
+    extension: Option<Extension>,
     law: Option<Law>,
     setback: Option<f64>,
+    turns_set_back: bool,
 }
 
 /// One selection's own law in a round's `each` list: a map of `radius`, `law` and `start`, any
@@ -682,7 +688,8 @@ fn own_law(name: &str, own: &Dynamic, size: f64, law: &Law) -> Fallible<Law> {
 
 /// The [`Options`] of the map `m`, given to the blend `name` of size `size`.
 fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Options> {
-    let (mut overflow, mut wall_foot, mut setback) = (None, None, None);
+    let (mut overflow, mut wall_foot, mut extension, mut setback) = (None, None, None, None);
+    let mut turns_set_back = false;
     let (mut stations, mut smooth, mut start) = (None, None, None);
     let (mut along, mut each, mut laws) = (None, None, None);
     for (k, v) in m {
@@ -699,6 +706,12 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                     format!("{name} wall_foot: {foot} is not \"stop\" or \"cut_under\"")
                 })?);
             }
+            "surface" => {
+                let law = v.to_string();
+                extension = Some(Extension::named(&law).ok_or_else(|| {
+                    format!("{name} surface: {law} is not \"tangent\" or \"follow\"")
+                })?);
+            }
             "law" => stations = Some(stations_of(name, v)?),
             "setback" => {
                 let d = finite(num(v, "setback")?, "setback")?;
@@ -706,6 +719,13 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                     return fail(format!("{name} setback: {d} is not above 0"));
                 }
                 setback = Some(d);
+            }
+            "corner" => {
+                let corner = v.to_string();
+                if corner != "setback" {
+                    return fail(format!("{name} corner: {corner} is not \"setback\""));
+                }
+                turns_set_back = true;
             }
             "smooth" => {
                 smooth = Some(
@@ -773,8 +793,10 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
     Ok(Options {
         overflow,
         wall_foot,
+        extension,
         law,
         setback,
+        turns_set_back,
     })
 }
 
@@ -826,8 +848,10 @@ fn blend(
     let Options {
         overflow,
         wall_foot,
+        extension,
         law,
         setback,
+        turns_set_back,
     } = match opts {
         Some(m) => options_of(name, kind, m, size)?,
         None => Options::default(),
@@ -857,8 +881,10 @@ fn blend(
         sizes,
         overflow,
         wall_foot,
+        extension,
         law,
         setback,
+        turns_set_back,
     }))
 }
 

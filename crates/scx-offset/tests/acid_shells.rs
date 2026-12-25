@@ -440,6 +440,62 @@ fn a_cone_of_nets_is_shelled_as_its_own_faces_are() {
     assert!((v - want).abs() <= 1e-3, "{v:.9}, want {want:.9}");
 }
 
+/// A block's bore, and two neighbouring ones that run into each other once grown, every face a
+/// net, shelled closed (row PF7739): the bore's filling carries the block's own seams, whose
+/// vertices stand on no other face, and is grown as the plain bore's is.
+#[test]
+fn bores_of_nets_are_shelled_as_their_own_faces_are() {
+    let bore = |x: f64| cylinder([x, 20.0, 22.0], [0.0, 0.0, 1.0], 3.0, 19.0);
+    let one = cut(&block([0.0; 3], [40.0; 3]), &bore(16.0));
+    // the bores r 3, 18 deep; the void a block 36 less the bores r 5 from its top down to 20
+    let shell_of = |n: f64, shared: f64| {
+        64_000.0 - n * PI * 9.0 * 18.0 - 46_656.0 + (n * PI * 25.0 - shared) * 18.0
+    };
+    let v = vol(&nets_shelled("one bore", &one, 2.0));
+    let want = shell_of(1.0, 0.0);
+    assert!((v - want).abs() <= 1e-4, "one bore: {v:.9}, want {want:.9}");
+    let two = cut(&one, &bore(24.0));
+    let v = vol(&nets_shelled("two bores", &two, 2.0));
+    let want = shell_of(2.0, common_area(5.0, 5.0, 8.0));
+    assert!(
+        (v - want).abs() <= 1e-4,
+        "two bores: {v:.9}, want {want:.9}"
+    );
+}
+
+/// Two and three blind bores of 3 round a drum of 50, 15 degrees apart, the first across the
+/// drum's seam, every face a net, shelled closed by 2 as their own faces are (row PF7739). A bore
+/// grown for the cavity ends in the drum's side, whose net closes at the seam and is not grown past
+/// it; and each bore off the seam is filled though its neighbour lies in the box of the two along the axes.
+///
+/// The void is the cylinder of 48, 116 high, less the bores grown to 5 from 28 out to it, two neighbours
+/// overlapping in twice the part of one beyond 7.5 degrees from its axis; each integral by
+/// Gauss-Legendre quadrature in slices along the drum.
+#[test]
+fn a_drum_s_bores_of_nets_are_shelled_as_their_own_faces_are() {
+    let mut body = cylinder([0.0; 3], [0.0, 0.0, 1.0], 50.0, 120.0);
+    for (k, want) in [
+        (0_i32, None),
+        (1, Some(104_795.599_550)),
+        (2, Some(105_747.196_113)),
+    ] {
+        let turn = PI * f64::from(k) / 12.0;
+        let (s, c) = (sin(turn), cos(turn));
+        body = cut(
+            &body,
+            &cylinder([50.0 * c, 50.0 * s, 20.0], [-c, -s, 0.0], 3.0, 20.0),
+        );
+        if let Some(want) = want {
+            let v = vol(&nets_shelled(&format!("{} bores", k + 1), &body, 2.0));
+            assert!(
+                (v - want).abs() <= 1e-3,
+                "{} bores: {v:.9}, want {want:.9}",
+                k + 1
+            );
+        }
+    }
+}
+
 /// A five-sided notch through the same rim: its ceiling's cycle runs over four walls and the
 /// skin, whose ring is then its band below the rim, a whole period down the tube from where
 /// the face maker writes it. The ceiling's deletion is an answer (built or refused), not a

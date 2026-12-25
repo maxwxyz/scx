@@ -1071,10 +1071,18 @@ fn selected(
     // PF5236: likewise `b`'s copy of a parted pair where it, not `a`'s, bounds the exact
     // result ([`caps::Copies::b_stands`]); both copies face the same way.
     let solid_alone = [Membership::A, Membership::B].map(|x| (rule.solid)(x));
-    let parted_b: Vec<(FaceId, FaceId, FaceId)> = parted
+    let mut parted_b: Vec<(FaceId, FaceId, FaceId)> = parted
         .iter()
         .filter_map(|c| c.b_stands(solid_alone))
         .collect();
+    // PF8764: and `b`'s copy of a shared wall whose corner with the wall beside it is `b`'s.
+    if common_only {
+        for one in caps::corner_copies(&m, ff) {
+            if parted_b.iter().all(|p| p.0 != one.0) {
+                parted_b.push(one);
+            }
+        }
+    }
     let b_stands: BTreeMap<FaceId, (FaceId, bool)> = strip_copies
         .iter()
         .filter(|c| c.b_stands)
@@ -2036,6 +2044,14 @@ fn selected(
             .filter(|(f, _)| m.draft.face(**f).is_some())
             .map(|(&f, k)| (f, k.side, k.of))
             .collect();
+        // A wall that runs on in the other operand's is one face named after one of the two; the
+        // step reads it for the other too, where the touch is proved on it.
+        let merged: Vec<(FaceId, Side, FaceId)> = absorbed
+            .values()
+            .copied()
+            .filter(|(f, ..)| kept.contains_key(f) && m.draft.face(*f).is_some())
+            .collect();
+        let live = cells::Pieces { live, merged };
         cells::touches(ops, &mut m, &ff.touches, &live, budget, stop)?;
         cells::touches(ops, &mut m, &ff.edge_touches, &live, budget, stop)?;
     }

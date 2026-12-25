@@ -1,18 +1,19 @@
 // Written for solidcorex.
 //! The read: units, uncertainty and the entity plan of every body, with no geometry yet.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::product::{self, ItemKind};
-use scx_p21::units::{UnitKind, Units};
+use scx_p21::units::{MissingUnits, UnitKind, Units};
 use scx_p21::{Exchange, Instance, Param, protocol};
 
 use crate::error::StepError;
 use crate::external;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
+use crate::shapes;
 use crate::skeleton::{self, ShellPlan};
-use crate::tessellated;
+use crate::tessellated::{self, Contexts, ListedMesh, Reads};
 use crate::units::{self, Resolved, UnitsFault};
 use crate::unused;
 
@@ -187,6 +188,10 @@ pub struct Imported {
     /// The file's parts, the assembly expanded into instances, and every body with its
     /// placement in the world frame (SP8).
     pub products: ProductTree,
+    /// The tessellated geometry the file's representations list, by entity id, not read yet
+    /// ([`tessellated::read`](crate::tessellated::read), which [`import`](crate::import)
+    /// calls).
+    pub meshes: Vec<ListedMesh>,
     /// The bodies not in `bodies`, each with its reason.
     pub skipped: Vec<Skipped>,
     /// What else the read has to say.
@@ -200,6 +205,16 @@ pub struct Imported {
 /// [`ImportedBody::context`], and an assumption is in [`ImportReport::assumed`]. A body whose
 /// entities are not what its kind needs is skipped with its reason; the rest are read.
 pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
+    Ok(read_with(ex, opts, None)?.0)
+}
+
+/// [`read`], and the tessellated solids, shells, wires and sets that others are left out of the
+/// meshes for. Of these, those that did not read with `reads`, where given, are taken for none.
+pub(crate) fn read_with(
+    ex: &Exchange,
+    opts: &ReadOptions,
+    reads: Option<&mut Reads<'_>>,
+) -> Result<(Imported, BTreeSet<u64>), StepError> {
     if opts.assume_units.is_some_and(|u| !units::assumable(u)) {
         return Err(StepError::BadAssumedUnits);
     }
@@ -248,21 +263,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                 UnitKind::Angle => (context.units.ang, context.assumed.angle),
                 _ => (context.units.len, context.assumed.length),
             };
-            warnings.push(if assumed {
-                ImportWarning::UnreadableUnit {
-                    representation,
-                    unit,
-                    kind,
-                    size,
-                }
-            } else {
-                ImportWarning::IgnoredUnit {
-                    representation,
-                    unit,
-                    kind,
-                    size,
-                }
-            });
+            warnings.push(unreadable_unit(representation, unit, kind, size, assumed));
         }
         for measure in unreadable.uncertainties {
             warnings.push(ImportWarning::IgnoredUncertainty {
@@ -270,18 +271,10 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                 measure,
             });
         }
-        if let Some(unit) = context.unknown_prefix {
-            let prefix = ex
-                .get(unit)
-                .and_then(|e| e.record("SI_UNIT"))
-                .and_then(<[Param]>::first)
-                .and_then(Param::as_enum)
-                .map(str::to_owned);
+        for undefined in unreadable.prefixes {
             warnings.push(ImportWarning::UnknownPrefix {
                 representation,
-                unit,
-                prefix,
-                mm: context.units.len,
+                undefined,
             });
         }
         Ok::<_, StepError>(context)
@@ -315,6 +308,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     // or a tessellated item (read by `tessellated`). Only a file whose representations list
     // none is read from its unlisted topology (below).
     let mut lists_any = false;
+    // The representations whose units are said, where they were assumed.
+    let mut said = BTreeSet::new();
     for rep in &products.representations {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
             ItemKind::Body(_) => true,
@@ -333,6 +328,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             continue;
         }
         let context = resolve(Some(rep.entity), rep.context)?;
+        said.insert(rep.entity);
         for (item, kind) in listed {
             let planned = skeleton::body(ex, item.entity, kind, opts.closed_models);
             plan(item.entity, &item.name, Some(rep.entity), context, planned);
@@ -371,33 +367,115 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             }
         }
     }
-    let lengths: Lengths = products
-        .representations
+    let mut contexts = Contexts::new(ex, opts);
+    let (meshes, mut holders, holding) = tessellated::listed(ex, &mut contexts, reads);
+    let read_in: BTreeMap<u64, u64> = meshes
         .iter()
-        .filter(|r| r.items.iter().any(|i| matches!(i.kind, ItemKind::Body(_))))
-        .map(|r| {
-            let len = units::resolve(ex, r.context, opts.assume_units).map(|c| c.units.len);
-            (r.entity, len)
-        })
+        .map(|m| (m.entity, m.representation))
         .collect();
-    let (mut tree, left_out) = products::tree(&products, &lengths)?;
+    let mut lengths = Lengths::default();
+    let mut placing = Vec::new();
+    for m in &meshes {
+        let length = contexts.length(m.context);
+        lengths.meshes.insert(m.representation, length);
+        placing.push((m.representation, m.context));
+    }
+    // Those that maps have their origins in: one can list no more than that.
+    let origins: BTreeSet<usize> = products.maps.iter().map(|m| m.representation).collect();
+    for (at, r) in products.representations.iter().enumerate() {
+        let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_));
+        let mesh = |i: &product::Item| read_in.contains_key(&i.entity);
+        let mapped = |i: &product::Item| matches!(i.kind, ItemKind::Mapped { .. });
+        let (body, mesh) = (r.items.iter().any(body), r.items.iter().any(mesh));
+        let mapped = r.items.iter().any(mapped) || origins.contains(&at);
+        if body {
+            let units = units::resolve(ex, r.context, opts.assume_units);
+            lengths.bodies.insert(r.entity, units.map(|c| c.units.len));
+        }
+        if mesh || mapped {
+            let length = contexts.length(r.context);
+            lengths.meshes.insert(r.entity, length);
+        }
+        if body || mesh || mapped {
+            placing.push((r.entity, r.context));
+        }
+    }
+    // A body or mesh is read in the first representation that lists it and placed by each, scaled
+    // by the length of both, and a mapped item is placed by the length of the one that lists it
+    // and of the one its map has the origin in: so what the length rests on is said of each.
+    for (representation, context) in placing {
+        if !said.insert(representation) {
+            continue;
+        }
+        let length = lengths.meshes.get(&representation);
+        let length = length.or_else(|| lengths.bodies.get(&representation));
+        let Some(&Ok(mm)) = length else {
+            continue;
+        };
+        let units = contexts.assumed(context);
+        for &(kind, unit) in &contexts.get(context).unreadable {
+            if kind == UnitKind::Length {
+                let representation = Some(representation);
+                let assumed = units.is_some();
+                warnings.push(unreadable_unit(representation, unit, kind, mm, assumed));
+            }
+        }
+        if let Some(units) = units {
+            assumed.push(AssumedUnits {
+                representation: Some(representation),
+                units,
+                which: MissingUnits {
+                    length: true,
+                    angle: false,
+                },
+            });
+        }
+        for undefined in &contexts.get(context).undefined_prefixes {
+            if undefined.kind == UnitKind::Length {
+                warnings.push(ImportWarning::UnknownPrefix {
+                    representation: Some(representation),
+                    undefined: undefined.clone(),
+                });
+            }
+        }
+    }
+    // Those of the bodies came first, whatever their representations.
+    assumed.sort_by_key(|a| a.representation);
+    let (alternatives, marks) = shapes::alternatives(ex, &products);
+    let (mut tree, left_out) =
+        products::tree(&products, &lengths, &read_in, &mut holders, alternatives)?;
     warnings.extend(left_out);
     let (left_out, managed) = external::fill(ex, &products, &mut tree.parts);
     warnings.extend(left_out);
+    if holders.short() {
+        warnings.push(ImportWarning::FacesNotCompared {
+            limit: tessellated::MAX_LOOK_UPS,
+        });
+    }
     if bodies.is_empty() && skipped.is_empty() {
-        warnings.push(ImportWarning::NoBodies);
+        warnings.push(if meshes.is_empty() {
+            ImportWarning::NoBodies
+        } else {
+            ImportWarning::OnlyMeshes {
+                meshes: meshes.len(),
+            }
+        });
     }
     let taken = bodies.iter().map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
+    let mut read = tessellated::parts(ex, &meshes);
+    read.extend(marks);
     let files = tree.parts.iter().flat_map(|p| &p.external_files);
     warnings.extend(unused::warnings(
         ex,
         &taken,
         files.map(|f| f.document).chain(managed),
+        &read,
     ));
-    Ok(Imported {
+    let imported = Imported {
         bodies,
         products: tree,
+        meshes,
         skipped,
         report: ImportReport {
             declared,
@@ -405,7 +483,34 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             assumed,
             raised: Vec::new(),
         },
-    })
+    };
+    Ok((imported, holding))
+}
+
+/// The warning that `unit` of `representation`'s context, a unit of `kind`, cannot be read:
+/// `size` is the one `assumed` for it, else that of another unit the context names.
+const fn unreadable_unit(
+    representation: Option<u64>,
+    unit: u64,
+    kind: UnitKind,
+    size: f64,
+    assumed: bool,
+) -> ImportWarning {
+    if assumed {
+        ImportWarning::UnreadableUnit {
+            representation,
+            unit,
+            kind,
+            size,
+        }
+    } else {
+        ImportWarning::IgnoredUnit {
+            representation,
+            unit,
+            kind,
+            size,
+        }
+    }
 }
 
 /// Whether any representation entity of the file, reached by a product or not, lists a body or

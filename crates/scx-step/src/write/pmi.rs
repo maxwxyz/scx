@@ -124,11 +124,15 @@ pub(crate) struct Unstated {
     pub error: Option<MassError>,
 }
 
-/// What the part's validation properties left out and owe.
+/// The records' entities, and what the part's validation properties left out and owe.
 #[derive(Default)]
 pub(crate) struct Written {
     pub unstated: Vec<Unstated>,
+    /// The entity each record is: a datum's `DATUM_FEATURE`, a composite tolerance's top frame.
+    pub entities: Vec<(Record, u64)>,
     pub owed: Option<Owed>,
+    /// The elements whose affected area is written on sampled gaps ([`Owed::FigureGaps`]).
+    pub sampled: usize,
 }
 
 struct Out<'w, 'a, 'm> {
@@ -336,6 +340,7 @@ impl Out<'_, '_, '_> {
         let rec = Record::Datum(k);
         let p = self.four("", true);
         let feature = self.add("DATUM_FEATURE", p)?;
+        self.done.entities.push((rec, feature));
         self.usages(rec, feature, &d.items)?;
         let datum = self.datum_of(&d.letters, feature)?;
         self.element(rec, datum, &d.items, None)
@@ -478,6 +483,7 @@ impl Out<'_, '_, '_> {
                 )?
             }
         };
+        self.done.entities.push((rec, dimension));
         match self.checks.and_then(|c| c.sizes.get(&k)) {
             // With no figure there is no property for the edition to take, only one to list.
             Some(found) if self.on_records || (found.area, found.length) == (None, None) => {
@@ -729,6 +735,7 @@ impl Out<'_, '_, '_> {
                 s(&t.id),
             ],
         )?;
+        self.done.entities.push((rec, aspect));
         self.add(
             "SHAPE_ASPECT_RELATIONSHIP",
             vec![s(""), s("datum target"), r(aspect), r(datum)],
@@ -771,6 +778,7 @@ impl Out<'_, '_, '_> {
     fn tolerance(&mut self, k: usize, t: &Tolerance<On>) -> R<()> {
         let rec = Record::Tolerance(k);
         let upper = self.frame(rec, t)?;
+        self.done.entities.push((rec, upper));
         // Each frame is written before its frames below, so a relationship names both.
         let mut stack = vec![(upper, t)];
         while let Some((above, t)) = stack.pop() {
@@ -883,6 +891,7 @@ impl Out<'_, '_, '_> {
         references: Option<&str>,
     ) -> R<()> {
         self.done.owed = self.done.owed.or(found.owed);
+        self.done.sampled += usize::from(found.area.is_some() && !found.gaps_proved);
         if let Some(miss) = found.failed {
             let error = match miss {
                 Miss::Refused(error) => Some(error),
@@ -966,6 +975,8 @@ struct Figures {
     /// Why one could not be stated, the first where neither could.
     failed: Option<Miss>,
     owed: Option<Owed>,
+    /// Whether the area rests on proved gaps alone.
+    gaps_proved: bool,
 }
 
 /// The area of the faces and the length of the edges `items` name, each once, on the bodies
@@ -977,7 +988,7 @@ fn figures<'b>(
 ) -> Figures {
     let (mut area, mut length) = (Some((0.0, 0.0)), Some((0.0, 0.0)));
     let (mut faces, mut edges) = (BTreeSet::new(), BTreeSet::new());
-    let (mut failed, mut owed) = (None, None);
+    let (mut failed, mut owed, mut gaps_proved) = (None, None, true);
     for on in items {
         let Some(b) = brep(on.body) else {
             continue;
@@ -991,7 +1002,7 @@ fn figures<'b>(
                     if let Some(sum) = area.as_mut() {
                         match got {
                             // an estimate no bound stands behind, as the part's own
-                            Some(Ok(e)) if e.area_owed.is_some() || !e.gaps_proved => {
+                            Some(Ok(e)) if e.area_owed.is_some() => {
                                 owed = owed.or(e.owed);
                                 failed = failed.or(Some(Miss::Inexact));
                                 area = None;
@@ -999,6 +1010,7 @@ fn figures<'b>(
                             Some(Ok(e)) => {
                                 sum.0 += e.value;
                                 sum.1 += e.error;
+                                gaps_proved &= e.gaps_proved;
                                 owed = owed.or(e.owed);
                             }
                             Some(Err(e)) => {
@@ -1055,6 +1067,7 @@ fn figures<'b>(
         length,
         failed,
         owed,
+        gaps_proved,
     }
 }
 

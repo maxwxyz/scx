@@ -511,7 +511,7 @@ impl Rolling<'_> {
             sides: super::Sides::default(),
             inward: [scx_num::vector2d::Vec2::default(); 2],
             body: self.body,
-            edge,
+            edge: edge.into(),
             faces: self.faces,
             blend: self.blend.clone(),
             edge_t,
@@ -539,6 +539,7 @@ impl Rolling<'_> {
             proofs: self.run.proofs(),
             grown: None,
             flat_past: [[None; 2]; 2],
+            ring_rail: None,
             planned: None,
             far_edge: [None; 2],
             free_end: false,
@@ -577,7 +578,7 @@ impl Rolling<'_> {
             let moved = if matches!(size, DefSize::Chords(_)) {
                 led_across(
                     self.body,
-                    edge,
+                    &edge.into(),
                     left,
                     (face, seam, onto),
                     pick(s.uv(), first),
