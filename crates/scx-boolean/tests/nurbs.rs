@@ -2594,3 +2594,40 @@ fn an_edge_standing_for_anothers_states_how_far_it_stands_off_its_walls() {
     assert!(off > 0, "no recorded edge stands off the other's side");
     assert!(bad.is_empty(), "{} short:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// PF7546: a flat face of one operand that runs on in a flat face of the other is one face of the
+/// result where both are nets, as it is where both are planes: on the first operand's net, run on
+/// over the other's face. A block stands on another flush with three of its walls; and a step is cut
+/// down to the level of the step beside it, whose floor is the tool's face turned round.
+#[test]
+fn flat_nets_that_run_on_in_each_other_are_one_face() {
+    let doc = Document::default();
+    let low = cuboid([0.0, 0.0, 0.0], [4.0, 3.0, 2.0], doc);
+    let high = cuboid([0.0, 1.0, 2.0], [4.0, 3.0, 5.0], doc);
+    let corner = cuboid([2.0, -1.0, 2.0], [5.0, 4.0, 6.0], doc);
+    let step = run(
+        &cuboid([0.0, 0.0, 0.0], [4.0, 3.0, 5.0], doc),
+        &corner,
+        BooleanOp::Subtract,
+        doc,
+    )
+    .unwrap();
+    let next = cuboid([1.0, -1.0, 2.0], [2.0, 4.0, 6.0], doc);
+    for (what, a, b, op, want) in [
+        ("joined", &low, &high, BooleanOp::Union, 48.0),
+        ("cut", &step, &next, BooleanOp::Subtract, 33.0),
+    ] {
+        for (form, a, b) in [("planes", a.clone(), b.clone()), ("nets", all(a), all(b))] {
+            let body = run(&a, &b, op, doc).unwrap_or_else(|e| panic!("{what} {form}: {e:?}"));
+            checked(&body);
+            assert_eq!(body.faces().count(), 8, "{what} {form}");
+            let v = volume(&body).unwrap();
+            assert!((v - want).abs() <= 1e-9 * want, "{what} {form}: {v}");
+            let nets = body
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                .count();
+            assert_eq!(nets, if form == "nets" { 8 } else { 0 }, "{what} {form}");
+        }
+    }
+}

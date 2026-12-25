@@ -61,13 +61,14 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::NurbsSurface;
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Aim, Closed, GapError, Short, Surface, curve_surface_gap};
+use scx_surface::{Aim, Closed, GapError, Short, Surface, SurfaceError, curve_surface_gap};
 
 use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
 use crate::classify::{Class, Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
-use crate::faceface::{FaceFace, one_run, poles};
+use crate::faceface::{FaceFace, flat_within, one_run, poles};
 use crate::footprint::lump_volume;
 use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
@@ -2612,6 +2613,10 @@ fn merge(
     let mut set = Joins::new(kept.keys().copied());
     let facing = facing_partings(ops, m, kept, crossings, budget, stop)?;
     let mut same_surface: BTreeMap<(Side, FaceId, Side, FaceId), bool> = BTreeMap::new();
+    // Pairs of flat nets that meet, and the surface each group they joined goes on.
+    let mut nets: Vec<[FaceId; 2]> = Vec::new();
+    let mut grown: BTreeMap<FaceId, Surface> = BTreeMap::new();
+    let zone = ops.a.resolution().zone().mm();
     let edges: Vec<EdgeId> = m.draft.edges().map(scx_brep::Edge::id).collect();
     for e in edges {
         let Some(view) = m.draft.edge(e) else {
@@ -2714,12 +2719,25 @@ fn merge(
                     takes_boundary(m, flat, on, doc)
                 }
             }
-            // Two different nets of one plane (row PF2291: scx-ssi answers such a pair
-            // coincident since PF2277) stay as the operands had them: the merged face would be
-            // written on the survivor's net, which need not reach the other's loops (a loft's
-            // cap inside a wall's face), and no net is made to hold both. As before PF2277,
-            // when the pair had no closed form.
-            (Surface::Nurbs(_), Surface::Nurbs(_)) => false,
+            // Two different nets, one in each operand, both flat: asked once every other pair
+            // is joined, as the merged face's net has to run on over the whole group
+            // ([`net_over`], PF7546). Curved nets stay apart, as in the pin (`is_topological`
+            // takes a surface that is no analytic one only where it is planar). perf: the
+            // control points of both nets, for a pair in line at the edge.
+            (Surface::Nurbs(n0), Surface::Nurbs(n1)) => {
+                if k0.side != k1.side && one_side() {
+                    let flat = |n: &NurbsSurface<3>, f: scx_brep::Face<'_, _>| {
+                        let u = f.uses().find(|u| u.record().edge == e);
+                        u.and_then(|u| use_mid(u.geom()))
+                            .and_then(|uv| f.surface().normal(uv, [Approach::Above; 2]))
+                            .is_some_and(|m| flat_within(n, *m, zone))
+                    };
+                    if flat(n0, v0) && flat(n1, v1) {
+                        nets.push([f0.face, f1.face]);
+                    }
+                }
+                false
+            }
             // Coincident surfaces have parallel normals where they meet, so the normals, read
             // first, also spare the surface test for faces at an angle. Two procedural
             // records on one surface (twin walls on collinear pieces of a line, PF1560) stay
@@ -2746,28 +2764,37 @@ fn merge(
             set.join(f0.face, f1.face);
         }
     }
+    for [f, g] in nets {
+        stop.check()?;
+        let roots = [set.root(f), set.root(g)];
+        if roots[0] == roots[1] {
+            continue;
+        }
+        let group: Vec<FaceId> = kept
+            .keys()
+            .copied()
+            .filter(|&x| roots.contains(&set.root(x)))
+            .collect();
+        let survivor = survivor_of(m, kept, &group).ok_or_else(defect)?;
+        if let Some(on) = net_over(m, kept, &group, survivor, zone, doc, budget, stop)? {
+            set.join(f, g);
+            grown.insert(survivor, on);
+        }
+    }
     let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
     for &f in kept.keys() {
         groups.entry(set.root(f)).or_default().push(f);
     }
     let mut absorbed = Absorbed::new();
     let mut joined = Vec::new();
-    let zone = ops.a.resolution().zone().mm();
     for faces in groups.into_values().filter(|g| g.len() > 1) {
         stop.check()?;
-        // A plane before a NURBS face lying in it, then a face of `a`, then the first.
-        let survivor = faces
-            .iter()
-            .copied()
-            .min_by_key(|f| {
-                let plane = m
-                    .draft
-                    .face(*f)
-                    .is_some_and(|v| matches!(v.surface(), Surface::Plane(_)));
-                let of_a = kept.get(f).is_some_and(|k| k.side == Side::A);
-                (!plane, !of_a)
-            })
-            .ok_or_else(defect)?;
+        let survivor = survivor_of(m, kept, &faces).ok_or_else(defect)?;
+        if let Some(on) = grown.remove(&survivor) {
+            m.draft
+                .edit_face(survivor, |r| r.surface = on)
+                .ok_or_else(defect)?;
+        }
         if !m.bridged.is_empty() {
             joined.push(joined_of(m, &faces, survivor));
         }
@@ -2796,6 +2823,79 @@ fn merge(
             .ok_or_else(defect)?;
     }
     Ok((absorbed, joined))
+}
+
+/// The face of the group `faces`, in order of id, whose surface the merged face goes on: a plane
+/// before a NURBS face lying in it, then a face of `a`, then the first.
+fn survivor_of(m: &Imprint, kept: &BTreeMap<FaceId, Kept>, faces: &[FaceId]) -> Option<FaceId> {
+    faces.iter().copied().min_by_key(|f| {
+        let plane = m
+            .draft
+            .face(*f)
+            .is_some_and(|v| matches!(v.surface(), Surface::Plane(_)));
+        let of_a = kept.get(f).is_some_and(|k| k.side == Side::A);
+        (!plane, !of_a)
+    })
+}
+
+/// The surface of `survivor` run on over every face of `faces` (PF7546), as the pin extends the
+/// covering surface (`cover_other_coincident_face`): each face's own surface, over the whole of
+/// its uv box, is proved to lie within `tol` of it (the zone, as a net beside a plane is held to
+/// it, PF687) with its material on the same side
+/// ([`Surface::continued_along`]), and its loops can be written on it. `None` where one is not,
+/// and the faces then stay as the operands had them.
+///
+/// The surfaces are compared as they are: no plane is read off a net, so the answer is the same
+/// with geometry promotion off (PF6194). A plane is the survivor only where the group already
+/// had one, which it has beside a net under promotion alone.
+// perf: one proof (a box per pair of spans) and one writing of the loops per face of a group that
+// two flat nets join; no other merge pays for it.
+#[allow(clippy::too_many_arguments)]
+fn net_over(
+    m: &Imprint,
+    kept: &BTreeMap<FaceId, Kept>,
+    faces: &[FaceId],
+    survivor: FaceId,
+    tol: f64,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, BooleanError> {
+    let own = m.draft.face(survivor).ok_or_else(defect)?.surface();
+    let back = |f: FaceId| kept.get(&f).map(|k| k.back);
+    let mut on = own.clone();
+    for &f in faces {
+        let v = m.draft.face(f).ok_or_else(defect)?;
+        if v.surface() == own && back(f) == back(survivor) {
+            continue;
+        }
+        let Some(region) = v.uv_box() else {
+            return Ok(None);
+        };
+        let facing = if back(f) == back(survivor) {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        on = match on.continued_facing(v.surface(), &region, facing, tol, budget, stop) {
+            Ok(Some(c)) => c.surface,
+            Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
+            Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
+            // not proved
+            Ok(None) | Err(_) => return Ok(None),
+        };
+    }
+    for &f in faces {
+        budget.charge(1)?;
+        let v = m.draft.face(f).ok_or_else(defect)?;
+        // a side of one net that is a point is none of the net it would go on
+        let pole =
+            matches!(on, Surface::Nurbs(_)) && v.uses().any(|u| is_collapsed(m, u.record().edge));
+        if pole || !takes_boundary(m, v, &on, doc) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(on))
 }
 
 /// The lines that part two crossing walls at one place of the document (PF6253): each parts a
@@ -3065,15 +3165,15 @@ fn box_on(
     .all(|&(u, v)| n.dot(k.point(Point2::new(u, v)) - o).abs() < tol)
 }
 
-/// Whether the loops of the flat NURBS face `f` can be written on `plane`, without the
-/// collapsed edges a plane has no pole for ([`spliced`] drops them too). An edge may stand
-/// off the patch by its own accuracy, so past the plane's reach though the patch is not: the
+/// Whether the loops of the flat face `f` can be written on `on`, a plane or a flat net, without
+/// the collapsed edges it has no pole for ([`spliced`] drops them too). An edge may stand
+/// off the patch by its own accuracy, so past the surface's reach though the patch is not: the
 /// faces then stay apart, as a face with a seam does (an edge used both ways, which would be
 /// a slit in the plane).
 fn takes_boundary(
     m: &Imprint,
     f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
-    plane: &Surface,
+    on: &Surface,
     doc: Document,
 ) -> bool {
     let loops: Vec<Vec<(EdgeId, Sense)>> = f
@@ -3090,7 +3190,7 @@ fn takes_boundary(
         .collect();
     let mut seen = BTreeSet::new();
     loops.iter().flatten().all(|&(e, _)| seen.insert(e))
-        && m.draft.exact_loops(plane, &loops, &doc).is_ok()
+        && m.draft.exact_loops(on, &loops, &doc).is_ok()
 }
 
 /// The middle of a use's pcurve.
