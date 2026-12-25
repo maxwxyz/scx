@@ -224,11 +224,29 @@ fn piece(curve: Curve, lo: f64, hi: f64) -> Result<CurvePiece, NotMade> {
     }
 }
 
-/// The piece of the edge on `c` between the points of its vertices, `up` its `same_sense`.
+/// Whether `c` runs as the curve [`super::curve`] makes of it, which leaves out the trims: each
+/// `TRIMMED_CURVE` against its basis turns it.
+fn runs_as_made(mut c: &geom::Curve) -> bool {
+    let mut same = true;
+    loop {
+        c = match c {
+            geom::Curve::SurfaceCurve { curve_3d, .. } => curve_3d,
+            geom::Curve::Trimmed { basis, sense, .. } => {
+                same ^= !sense;
+                basis
+            }
+            geom::Curve::Replica { parent, .. } => parent,
+            _ => return same,
+        };
+    }
+}
+
+/// The piece of the edge on `c` between the points of its vertices, `up` its `same_sense`,
+/// which is said of `c` as written.
 pub(crate) fn edge(c: &geom::Curve, ends: [Point3; 2], up: bool, feet: &mut Feet<'_>) -> Made {
     let (g, _) = edge_curve(c)?;
     let ends = [feet.at(&g, ends[0])?, feet.at(&g, ends[1])?];
-    between(g, ends, up, feet.near)
+    between(g, ends, up == runs_as_made(c), feet.near)
 }
 
 /// Whether the search for a foot ended by the caller's stop.
