@@ -2,7 +2,7 @@ scx-qif: read measured results with the requirement each answers
 
 Part of #434 (tracker #436). Third of a stack: qif-model, qif-requirements, qif-results, qif-read.
 
-**final: `bae96926`**, which contains `claude/qif-requirements` (#471) at 00c8f04e and `main` at 3d2378fa.
+**final: `40298555`**, which contains `claude/qif-requirements` (#471) at 8f6ab9b3 and `main` at 3d2378fa.
 
 **Base:** `claude/qif-requirements` (#471), and with it #462. They have to land first.
 
@@ -46,7 +46,7 @@ Part of #434 (tracker #436). Third of a stack: qif-model, qif-requirements, qif-
 
 Less strict than #449 was: an encoding declaration that contradicts the bytes, such as UTF-16 in a UTF-8 file, is read by the bytes. The value of `standalone` and the order inside the XML declaration are not checked.
 
-The reader keeps only the parts it needs, at most 2^22 elements, and takes at most 2^26 steps to follow references and copy what they lead to, so many references to one large element cannot make its work grow with the square of the size. No count in a file is believed, and nothing recurses. Tests hold each limit at its value and one beyond it, except the size and the nodes, which they check with a smaller bound. They refuse 61 malformed documents at their place, flip every bit of a sample, read 50,000 random strings of markup, cut a document at every byte, damage it 4000 times, and point 100,000 measurements at one large item and 2,000 at a designator of 1 MiB.
+The reader keeps only the parts it needs, at most 2^22 elements, and takes at most 2^26 steps to follow references and copy what they lead to, so many references to one large element cannot make its work grow with the square of the size. Each further look at an element costs its elements and the bytes of its long texts. No count in a file is believed, and nothing recurses. Tests hold each limit at its value and one beyond it, except the size and the nodes, which they check with a smaller bound. They refuse 61 malformed documents at their place, flip every bit of a sample, read 50,000 random strings of markup, cut a document at every byte, damage it 4000 times, and point 100,000 measurements at one large item, 2,000 at a designator of 1 MiB and 5,000 at an element with 1 MiB of text, and read 20,000 measurements without a number.
 
 ## The QIF schemas
 
@@ -58,13 +58,13 @@ Only lengths and angles. Statistics, measured features and point clouds are not 
 
 ## Checks
 
-Run on bae96926:
+Run on 40298555:
 
-- `cargo test -p scx-qif`: 77 tests passed (25 unit, 52 integration)
+- `cargo test -p scx-qif`: 84 tests passed (29 unit, 55 integration)
 - `cargo test -p scx-epoch`: 8 tests passed
 - `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, layers with the list of outside crates, and the other static checks): passed. There is no pin checkout here, so derivation records were not compared.
 - `cargo check -p scx-qif --target wasm32-unknown-unknown` and `cargo metadata --locked`: passed
-- By hand: the 60 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. 34 of them are the same bytes the earlier version with our own XML crate wrote, the others are new.
-- By hand: the reader takes all 58 of the DMSC's samples without an error and gives 1043 measurements. 12 more state no unit and are named as not read. This ran on `claude/qif-read` at c81a3ed7, which contains this branch.
+- By hand: the 62 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. 34 of them are the same bytes the earlier version with our own XML crate wrote, the others are new.
+- By hand: the reader takes all 58 of the DMSC's samples without an error and gives 1043 measurements. 12 more state no unit and are named as not read. This ran on `claude/qif-read` at 5cbe1ac1, which contains this branch.
 
 Not run: the workspace's full test suite and `scx-difftest`.
