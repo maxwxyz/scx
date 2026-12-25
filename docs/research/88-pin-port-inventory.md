@@ -166008,3 +166008,14 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF9181 as built (12-25): one size of a STEP unit for every reader (PR #537, #436)
+
+- `scx-p21` `units::reading` reads the size of a unit in a simple or a complex instance, for the
+  geometry, the meshes, the PMI, the validation properties and the materials. `pmi.rs` had a reader of
+  its own (`unit_scale`), which took 1 inch of a simple centimetre for 2.54 mm; it is gone.
+- Joined with PF8750 (#485): an undefined SI prefix is read as none by the model alone, with
+  `ImportWarning::UnknownPrefix`, now in a simple instance as well.
+- Changed for files that opened: a length unit of the radian is refused, a PMI value whose unit is not
+  of what it measures is skipped, and an uncertainty in a simple SI unit is used.
+- The method, and what follows from it: research 74 §23.10. solidcore's readings: docs/12.

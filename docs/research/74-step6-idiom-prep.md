@@ -2305,9 +2305,12 @@ declares in either form. The PMI's reader is gone. What follows:
   after its name.
 - A `LENGTH_UNIT` whose `SI_UNIT` names the radian has no size. The geometry read it as 1 mm, the PMI
   as 1000 mm, and a validation property not at all.
-- The PMI knows every SI prefix (it knew five) and follows five conversions, as it did; the
-  geometry followed four, and now takes the same bound. A value in a unit that is neither a length nor an angle, whose size it took to be
-  that of the prefix, is not read.
+- The PMI knows every SI prefix (it knew five). It followed five conversions and the geometry four;
+  both now follow five. A value in a unit that is neither a length nor an angle, whose size it took to
+  be that of the prefix, is not read, and neither is a length in radians or an angle in millimetres.
+- The rule of §23.9 for an undefined prefix holds in either form.
+- A context that is a simple `GLOBAL_UNIT_ASSIGNED_CONTEXT` has its identifier and type first. The
+  validation reader knew that; now the geometry does too.
 
 The functions take the instances from whatever the caller has (`exchange::Lookup`): the exchange, or
 its list in id order. The PMI passes its list, as it does for every other entity. A file may have as
@@ -2315,7 +2318,9 @@ many DATA sections as records, and `Exchange::get` asks each in turn. A unit and
 from are looked up once, or twice where the unit's type does not say what it measures.
 
 `scx-step` `tests/inch_of_si_unit.rs` has the block of 1 x 2 x 3 inches in 160 spellings: volume,
-dimension, tolerance and validation properties agree in all of them.
+dimension, tolerance and validation properties agree in all of them. A second table there has the
+unusual units (other record orders, no or wrong dimensions, factors of 0 and less, cycles, undefined
+prefixes) against bodies, PMI, validation properties, densities and meshes.
 
 ## 20. SU7 as built (11-27)
 

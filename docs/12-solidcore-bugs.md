@@ -2388,6 +2388,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Evidence: `t_p21.rs` (`PinUnits`); research 74 §23; solidcore `solidcore-step/src/units.rs`.
 - Seen: current pin.
 - More input: an inch of 2.54 `SI_UNIT(*,.CENTI.,.METRE.)`, the simple instance, whose dimensions come first. Truth: 25.4 mm. solidcore takes the prefix for the base, and the factor of 1: 2.54 mm. scx: 25.4 mm (scx#436, research 74 §23.10).
+- More input: a length unit `( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.RADIAN.) )`. Truth: no size is stated. solidcore: 1 mm. scx: refused for want of a length unit, as with any base that is no metre.
 
 ### `step-pmi-applies-to-star`
 
