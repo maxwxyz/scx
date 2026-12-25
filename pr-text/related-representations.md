@@ -20,7 +20,7 @@ A STEP file can write one shape in several representations and join them by rela
 
 ## Before and after
 
-Time of `scx_step::read` on a file already parsed, on 4 cores, before at 3d2378fa.
+Time of `scx_step::read` on a file already parsed, in the build the tests use (opt-level 2). Before is `main` at 3d2378fa. The slow runs before were made side by side, once each.
 
 | File | Size | Before | After |
 |---|---|---|---|
@@ -64,5 +64,6 @@ On 85a28a5d, which is on `main` at 3d2378fa:
 
 - `cargo metadata --locked` for the workspace and for `crates/scx-lab`, `cargo xtask lint`, `cargo clippy --workspace --all-targets -- -D warnings`: passed.
 - The whole tests of `scx-step`, `scx-p21`, `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, with the 33 NIST files: 1,531 passed, 0 failed, 10 not run (those the crates mark as ignored). The six long ones of `coil_groove_tip_chamfer` and `coil_groove_tip_feet` are among them.
+- The cases of `scx-difftest` for STEP files, their replays and recorded calls (`t_p21`, `t_step_replay`, `t_cadir_replay`, `t_sc_calls`): 29 passed, 0 failed.
 
 The comparison with `main` and the times above were made on e473e462. The commit after it changes only the tests, their counter and a comment.
