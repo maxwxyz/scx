@@ -28,9 +28,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_p21::error::{Counted, Limit};
+use scx_p21::Exchange;
 use scx_p21::part42::read::Reader;
-use scx_p21::{Exchange, P21Error};
 use scx_stitch::open_edges;
 use scx_surface::{Crossing, Surface};
 
@@ -43,7 +42,7 @@ use crate::import::{
     AsSurfaces, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
 use crate::read::read_with;
-use crate::skeleton::{boolean, get, reference, refs, wrong};
+use crate::skeleton::{Loop, boolean, get, reference, refs, wrong};
 use crate::tessellated::Reads;
 use crate::{
     FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet,
@@ -54,6 +53,7 @@ mod curveless;
 mod ellipsoid;
 mod no_length;
 mod slivers;
+mod uses;
 mod voids;
 
 use ellipsoid::{Ellipsoid, Ruled};
@@ -107,6 +107,7 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
 
 /// [`build`] on `work`.
 fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
+    uses::bounded(ex, body.entity, faces_of(body))?;
     if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
         return exterior(ex, body, keep, cx, work);
     }
@@ -315,6 +316,11 @@ fn exploded(body: &ImportedBody, mut keep: impl FnMut(&FacePlan) -> bool) -> Imp
     )
 }
 
+/// The faces of `body` as its shells list them.
+fn faces_of(body: &ImportedBody) -> impl Iterator<Item = &FacePlan> {
+    body.shells.iter().flat_map(|s| &s.faces)
+}
+
 /// `body` as a sheet of `shells`.
 fn sheet_of(body: &ImportedBody, shells: Vec<ShellPlan>) -> ImportedBody {
     ImportedBody {
@@ -414,14 +420,24 @@ fn as_surfaces(
             | BuildError::Mass { .. }
             | BuildError::Stitch(_)
     );
+    let listed = first_listed(&body.shells);
+    let seen: BTreeSet<u64> = listed.iter().map(|(_, f)| f.entity).collect();
+    if !faces_made {
+        // Where the faces that may be built have too many uses together, no sheet of them is
+        // made, and none is read or built alone to find that out. A face refused alone for what
+        // it lists is left out below, and does not count.
+        let kept = listed.iter().map(|&(_, f)| f);
+        let kept = kept.filter(|f| uses::alone(ex, body.entity, f).is_ok());
+        if uses::bounded(ex, body.entity, kept).is_err() {
+            return Err(refused);
+        }
+    }
     // Each face built alone is judged by the body's size, not its own (row PF2870).
     let outer = if faces_made {
         None
     } else {
         corners(ex, body, join, work, cx.stop)
     };
-    let listed = first_listed(&body.shells);
-    let seen: BTreeSet<u64> = listed.iter().map(|(_, f)| f.entity).collect();
     for (shell, plan) in listed.into_iter().filter(|_| !faces_made) {
         let alone = sheet_of(body, vec![alone_in(shell, plan)]);
         if let Err(why) = run(ex, &alone, cx, Some(join), outer, work) {
@@ -827,6 +843,7 @@ fn run(
     outer: Option<Extent3d>,
     work: &mut Budget,
 ) -> Result<(Brep, Assembled)> {
+    uses::bounded(ex, body.entity, faces_of(body))?;
     run_under(ex, body, cx, (join, outer), Proofs::Prove, work).0
 }
 
@@ -1656,13 +1673,7 @@ impl Reading<'_> {
         // `MAX_BOUNDS` in `solidcore_step::topology`, row PF5012). In a solid read as surfaces
         // the face is left out.
         if bounds.len() > MAX_BOUNDS {
-            return Err(P21Error::Exhausted(Limit::TooManyItems {
-                id,
-                what: Counted::Bounds,
-                count: bounds.len(),
-                limit: MAX_BOUNDS,
-            })
-            .into());
+            return Err(uses::too_many_bounds(id, bounds.len()));
         }
         let trimmed = self.reader.surface(surface).map_err(|x| x.within(id))?;
         // A face on a trimmed surface is on its basis, its normal turned by the senses.
@@ -1688,31 +1699,32 @@ impl Reading<'_> {
             let lid = reference(bid, bp, 1)?;
             let orientation = boolean(bid, bp, 2)?;
             let le = get(self.ex, lid)?;
-            if let Some(vp) = le.record("VERTEX_LOOP") {
-                // A point bound: the seam pass takes it where it is a pole.
-                let v = self.vertex(reference(lid, vp, 1)?)?;
-                points.push(v.id());
-                continue;
-            }
-            if let Some(pp) = le.record("POLY_LOOP") {
-                let (mut uses, mut keys) = self.poly_loop(lid, pp, rec)?;
-                if orientation == plan.reversed {
-                    uses = reversed(&uses);
-                    keys.reverse();
+            let lp = match Loop::of(le) {
+                Some(Loop::Vertex(vp)) => {
+                    // A point bound: the seam pass takes it where it is a pole.
+                    let v = self.vertex(reference(lid, vp, 1)?)?;
+                    points.push(v.id());
+                    continue;
                 }
-                for (&key, &(_, sense)) in keys.iter().zip(&uses) {
-                    self.asm.copy_use(key, sense);
+                Some(Loop::Poly(pp)) => {
+                    let (mut uses, mut keys) = self.poly_loop(lid, pp, rec)?;
+                    if orientation == plan.reversed {
+                        uses = reversed(&uses);
+                        keys.reverse();
+                    }
+                    for (&key, &(_, sense)) in keys.iter().zip(&uses) {
+                        self.asm.copy_use(key, sense);
+                    }
+                    loops.push(BoundSpec {
+                        uses,
+                        outer,
+                        pcurves: Vec::new(),
+                    });
+                    continue;
                 }
-                loops.push(BoundSpec {
-                    uses,
-                    outer,
-                    pcurves: Vec::new(),
-                });
-                continue;
-            }
-            let lp = le
-                .record("EDGE_LOOP")
-                .ok_or_else(|| wrong(le, lid, "EDGE_LOOP"))?;
+                Some(Loop::Edge(lp)) => lp,
+                None => return Err(wrong(le, lid, "EDGE_LOOP").into()),
+            };
             let mut uses = Vec::new();
             let mut keys = Vec::new();
             let mut dropped = None;
