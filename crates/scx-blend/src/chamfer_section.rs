@@ -35,6 +35,7 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::invert::Foot;
@@ -43,7 +44,9 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Section as Profile, Side};
-use scx_surface::{Definition, StandIn, Surface, SurfaceError};
+use scx_surface::{
+    Aim, Definition, GapError, Short, StandIn, Surface, SurfaceError, curve_surface_gap,
+};
 
 use crate::TraceError;
 use crate::chain::{Measured, Reading, curvature_vector, solid_on};
@@ -1420,14 +1423,14 @@ pub(crate) fn held_constant<'s>(
 struct Side1<'s> {
     claim: Option<&'s StandIn>,
     own: &'s Surface,
+    quadric: &'s Surface,
     /// The edge's point on the face.
     hint: Point2,
     foot: Point3,
     /// The quadric's normal at the foot, and its curvature vector across the edge there.
     m: Vec3,
     bend: Vec3,
-    /// How far the edge is off the quadric, or the face's bend there puts the foot off it, the
-    /// larger.
+    /// How far the face's bend at the edge puts the foot off the quadric.
     off: f64,
 }
 
@@ -1458,6 +1461,30 @@ fn foot_on(
     }
 }
 
+/// Whether `curve` is proved within `most` of `s` all over `over` ([`curve_surface_gap`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn stays_by(
+    curve: &Curve,
+    over: &Extent1d,
+    s: &Surface,
+    most: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    match curve_surface_gap(curve, over, s, Aim::near(most), budget, stop) {
+        Ok(b) => Ok(b.upper() <= most),
+        Err(GapError::Undecided { reached, why }) => match why {
+            Short::Exhausted(x) => Err(TraceError::Exhausted(x)),
+            Short::Stopped => Err(TraceError::Stopped),
+            _ => Ok(reached.upper() <= most),
+        },
+        Err(_) => Ok(false),
+    }
+}
+
 /// The most a foot read on the quadrics two faces stand for may be proved off the distance asked
 /// along the faces themselves, as a part of that distance; nor by more than half the trace's
 /// tolerance, within which a chain's links agree on theirs ([`chain_takes_curved`]). A net's
@@ -1467,8 +1494,8 @@ const HELD: f64 = 1e-7;
 
 /// Whether each foot of `c`, read on the quadrics that `stand_in` names for the faces of the
 /// reading `r`, is proved to stand its distance from edge `e` along the face itself, within
-/// [`HELD`] of the distance and half of `tol`. Asked before anything is traced; a chamfer not proved so is solved on
-/// the faces.
+/// [`HELD`] of the distance and half of `tol`. Asked before anything is traced; a chamfer not
+/// proved so is solved on the faces.
 ///
 /// The claim the plan read holds within the body's tolerance, which bounds no distance along the
 /// face: a net 1e-7 off a cylinder of radius 10 bent 0.09986 for 0.1 at the edge, and both feet
@@ -1492,7 +1519,10 @@ const HELD: f64 = 1e-7;
 /// in the section, so where the body stands does not enter; a net whose stored coordinates are
 /// too coarse for them is not proved, and solved.
 ///
-/// The edge is read at its ends and its middle, where the analytic route reads its middle alone.
+/// The edge is proved that close to both quadrics all along ([`stays_by`]), so to where they
+/// cross but for the sine between them there, and the one reading holds at every station: the
+/// sections are the same all along the edge. The bend is compared where the offsets were made from
+/// it, at the reading's own point.
 ///
 /// [`sections_exact`]: scx_surface::blend::sections_exact
 ///
@@ -1518,11 +1548,6 @@ fn all_run_as<'s>(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(false);
     };
-    let on_edge = [
-        r.p,
-        curve.point(interval.min()),
-        curve.point(interval.max()),
-    ];
     let mut sides = Vec::with_capacity(2);
     let [b0, b1] = r.into;
     let Some(along) = unit(b0.cross(b1)) else {
@@ -1541,13 +1566,6 @@ fn all_run_as<'s>(
             .ok_or(TraceError::NotTwoFaces { edge: e })?
             .surface();
         let quadric = claim.map_or(own, StandIn::surface);
-        let mut off = 0.0_f64;
-        for p in on_edge {
-            let Some(q) = foot_on(quadric, p, None, budget, stop)? else {
-                return Ok(false);
-            };
-            off = off.max((q.point - p).length());
-        }
         let (Some(near), Some(far)) = (
             foot_on(quadric, r.p, None, budget, stop)?,
             foot_on(quadric, foot, None, budget, stop)?,
@@ -1571,11 +1589,12 @@ fn all_run_as<'s>(
         sides.push(Side1 {
             claim,
             own,
+            quadric,
             hint: uv,
             foot,
             m,
             bend,
-            off: off.max(1.25 * (own_bend - at_edge).length() * d * d),
+            off: 1.25 * (own_bend - at_edge).length() * d * d,
         });
     }
     let [s0, s1] = sides.as_slice() else {
@@ -1600,17 +1619,21 @@ fn all_run_as<'s>(
     let most = ratio(s0.bend, out0).max(ratio(s1.bend, out1)).max(1.0);
     let [d0, d1] = c.setbacks;
     let held = (HELD * d0.min(d1)).min(0.5 * tol);
-    let share = held * m0.cross(m1).length() / (32.0 * most);
+    let sine = m0.cross(m1).length().min(b0.cross(b1).length());
+    let share = held * sine / (32.0 * most);
     // a setback is the straight distance of an arc of at most a quarter circle
     let reach = r0.abs().max(r1.abs()).max(2.0 * d0.max(d1));
     let Some(within) = Accuracy::new(Length::from_mm(share)) else {
         return Ok(false);
     };
     for side in &sides {
-        let Some(claim) = side.claim else { continue };
-        if side.off.is_nan() || side.off > share {
+        if side.off.is_nan()
+            || side.off > share
+            || !stays_by(curve, interval, side.quadric, share, budget, stop)?
+        {
             return Ok(false);
         }
+        let Some(claim) = side.claim else { continue };
         let Some(far) = foot_on(side.own, side.foot, Some(side.hint), budget, stop)? else {
             return Ok(false);
         };

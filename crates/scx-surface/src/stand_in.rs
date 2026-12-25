@@ -329,7 +329,8 @@ impl StandIn {
     /// Whether `support` over the uv box `over` is proved to follow this claim's surface within
     /// `within` everywhere, on its side, its normals nowhere more than `lean` radians from the
     /// surface's: a claim of place alone ([`StandIn::proved`]) bounds no direction, and so no
-    /// distance along the support. `false` where that is not proved.
+    /// distance along the support. `false` where that is not proved, and for any support but a
+    /// NURBS one: an offset's lean at its own foot is not bounded here.
     ///
     /// # Errors
     ///
@@ -349,24 +350,13 @@ impl StandIn {
             Err(StandInError::Surface(e)) => return Err(*e),
             Err(_) => return Ok(false),
         }
-        let off = within.length();
         match support {
             Surface::Nurbs(_) => {
+                let off = within.length();
                 leans_from_quadric(support, claimed, &over, off, lean, budget, stop)
             }
-            Surface::Procedural(p) => match p.definition() {
-                // an offset has its base's normals, and its quadric those of the base's
-                Definition::Offset(o) => match (
-                    o.base(),
-                    offset(claimed, Length::from_mm(-o.distance().mm())),
-                ) {
-                    (b @ Surface::Nurbs(_), Some(under)) => {
-                        leans_from_quadric(b, &under, &over, off, lean, budget, stop)
-                    }
-                    (b, _) => Ok(is_analytic(b)),
-                },
-                _ => Ok(false),
-            },
+            // an offset's normals are its base's, but not at the same foot of the quadric: a base
+            // 1e-8 to a side of a cylinder of radius 10, offset to 0.1, is 1e-7 off in direction
             _ => Ok(false),
         }
     }
@@ -585,7 +575,7 @@ mod tests {
     use super::*;
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
-    use scx_num::vector3d::Point3;
+    use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
 
@@ -727,6 +717,41 @@ mod tests {
         let off = NurbsSurface::new(u, v, points, n.weights().cloned()).unwrap();
         assert!(follows(off.clone(), 5e-9, 1e-6));
         assert!(!follows(off, 5e-9, 1e-9));
+    }
+
+    /// Row `PF9050`: a cylinder of radius 10 as a net, 1e-8 to a side of the axis, offset to a
+    /// radius of 0.1. It is within 1e-7 of the one about the axis, and at its first corner its
+    /// normal leans from that one's by 1e-7, though the base's leans by 1e-9.
+    #[test]
+    fn an_offset_near_its_axis_is_not_said_to_follow_a_cylinder_it_leans_from() {
+        let mm = Length::from_mm;
+        let at = Frame::new(Point3::new(0.0, 1e-8, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let k = Surface::Cylinder(Cylinder::new(at, mm(10.0), Sense::Forward).unwrap());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 6.0, 3.0).unwrap();
+        let n = k.to_nurbs(&whole).unwrap();
+        let over = n.domain();
+        let s = moved(Surface::Nurbs(Arc::new(n)), -9.9, over);
+        let thin = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(0.1), Sense::Forward).unwrap());
+        let within = Accuracy::new(mm(1e-7)).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let claim = StandIn::proved(&s, thin, over, within, within, &mut budget, &stop).unwrap();
+        let p = s.point(over.min());
+        let lean = Vec3::from(
+            s.normal(over.min(), [scx_nurbs::Approach::Above; 2])
+                .unwrap(),
+        )
+        .cross(
+            Vec3::new(p.x, p.y, 0.0)
+                .normalized()
+                .map(Vec3::from)
+                .unwrap(),
+        )
+        .length();
+        assert!(lean > 9e-8, "{lean:e}");
+        for most in [5e-9, 1e-8, 5e-8] {
+            let follows = claim.follows(&s, over, within, most, &mut budget, &stop);
+            assert!(!follows.unwrap(), "{most:e}");
+        }
     }
 
     /// Row `PF6442`: the offsets, either way, of a cylinder, a cone, a sphere (a band of
