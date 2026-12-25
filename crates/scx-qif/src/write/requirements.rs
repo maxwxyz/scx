@@ -26,13 +26,11 @@
 use std::collections::BTreeMap;
 
 use scx_num::frame::Frame;
-use scx_pmi_model::datum::{Compartment, Material};
-use scx_pmi_model::dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
-use scx_pmi_model::part::{Pmi, Record};
-use scx_pmi_model::standard::Standard;
-use scx_pmi_model::target::{Target, TargetKind, TargetShape};
-use scx_pmi_model::tolerance::{Tolerance, ToleranceKind, Zone};
-use scx_step::pmi::{Item, On};
+use scx_step::pmi::{
+    Compartment, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On, Pmi,
+    Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
+    Zone,
+};
 
 use super::document::{PERSISTENT_ID, decimal, vector};
 use super::element::El;
@@ -789,9 +787,15 @@ fn no_form(t: &Tolerance<On>) -> Option<Omission> {
             | K::Concentricity
     );
     let ball = matches!(t.kind, K::Position | K::Concentricity);
+    let zoneless = match t.zone {
+        Zone::Width => false,
+        Zone::Diameter => !round,
+        Zone::SphericalDiameter => !ball,
+        Zone::Unknown => true,
+    };
     if t.material.is_some() && !material {
         Some(Omission::Material)
-    } else if t.zone == Zone::Diameter && !round || t.zone == Zone::SphericalDiameter && !ball {
+    } else if zoneless {
         Some(Omission::Zone)
     } else if t.kind.takes_no_datums() && !t.datums.is_empty() {
         Some(Omission::Datums)
@@ -808,12 +812,13 @@ fn zone(t: &Tolerance<On>) -> El {
         Zone::Diameter => "DiametricalZone",
         Zone::SphericalDiameter => "SphericalZone",
         Zone::Width if flat => "PlanarZone",
-        Zone::Width => "NonDiametricalZone",
+        // An unknown one is left out before ([`no_form`]).
+        Zone::Width | Zone::Unknown => "NonDiametricalZone",
     }))
 }
 
 fn frame_el(of: &BTreeMap<String, DatumOut>, datums: &[Compartment]) -> El {
-    let simple = |d: &scx_pmi_model::datum::DatumRef| {
+    let simple = |d: &DatumRef| {
         El::new("SimpleDatum")
             .maybe(
                 of.get(&d.letters)

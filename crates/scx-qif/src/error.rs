@@ -5,8 +5,8 @@ use std::fmt;
 
 use scx_brep::{Entity, Located, Locus};
 use scx_num::error::{ErrorKind, chain};
-use scx_pmi_model::part::Record;
 use scx_step::pmi::On;
+use scx_step::pmi::Record;
 use scx_step::write::BodyCause;
 
 /// What is wrong with a requirement.

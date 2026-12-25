@@ -12,7 +12,6 @@ scx-curve
 scx-surface
 scx-tess-model
 scx-forms-model
-scx-pmi-model
 scx-planar
 scx-sketch
 scx-teeth
@@ -112,7 +111,6 @@ scx-interchange
 scx-cadir-model
 scx-tess-model
 scx-forms-model
-scx-pmi-model
 
 # Crates outside the order. `difftest` may depend on any library (and on the pinned
 # solidcore's `solidcore` and `solidcore-record`); `tool` crates depend on no workspace

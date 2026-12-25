@@ -4,7 +4,7 @@
 //!
 //! - [`write`](write()): a header, the units (mm and radians) and one part with its surfaces, curves,
 //!   vertices, edges, loops, faces, shells and bodies.
-//! - [`Requirements`]: the part's PMI (`scx-pmi-model`, on `scx-step`'s items) as features, datums,
+//! - [`Requirements`]: the part's PMI ([`scx_step::pmi`]) as features, datums,
 //!   datum targets and characteristics with their designators and identifiers.
 //! - [`Uuid`]: the persistent identifiers (`QPId`) of the document, the part and its entities.
 //!   The kernel makes none: the caller hands them in ([`Identified`]).
