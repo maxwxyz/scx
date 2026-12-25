@@ -166043,3 +166043,23 @@ turn. Where the net's cut lay so that a side fell on another copy, the end piece
   scx-ssi `local::a_window_on_another_copy_of_a_net_is_traced_as_at_home` and `a_plane_through_the_step_at_a_cut_has_no_curve`, scx-ssi `certify::tests::a_join_counts_its_gap_from_the_cut_on`,
   `a_strip_past_a_crease_far_out_is_kept` and `a_strip_a_rounding_wide_is_carried_over_and_counted`.
 - sampled: none new. retries: none. slow-downs: none on a net's own knots but the test of the range.
+
+### PF9314 as built (12-25)
+
+**A place on a closed net's own knots is read there, though the period rounds short of the last knot.** A net with knots from `-2^40` to `4 h`, `h = 2^-16`, has the length `2^40 + 4 h`, which rounds to `2^40`: its start and its period end at 0, four spans short. `ParamDomain::wrapped` knows the start and the period alone, so a range on the last spans, on the net's own knots, was moved a period back and read on the first ones.
+
+Measured on main, on a tube with one corner 100 high on the last spans, the others 1:
+
+- **Bounds that did not hold the surface** (scx-surface `enclose`: the box, the range along a direction, the partials; scx-nurbs-surface `visit_hulls_over` and `point_over`): over the spans about the corner they ended at height 1, the box over the whole net too. `trace_refit::image_speed` over them was 99 times too slow.
+- **Crossings lost** (`nurbs_hits::seam_parts`, which the rays use too): a line that crosses twice on those spans was not found by a box from the span before them that runs on past the last knot.
+- **scx-brep `seam/read`**: the wall about the corner was told 1 high. **scx-mass `patch::own_copy`** (not in the row): the volume's series read the wrong span.
+- **Not wrong, left as they are:** scx-local `reach/net` moves by the exact length, enclosed, and keeps a range on the knots as it is; scx-local `across` clamps such a range to the period's end and pads it by more than a period can round (its test passes on main).
+
+**The shared step** is `NurbsSurface::parts_read` (`Surface::parts_read` for any kind) on `own_parts`: a range within the knots as it is; one off them moved home; and where the period does not meet the last knot (`period_meets_knots`) both, the part on the knots as it is and the rest by the period, which is how `NurbsSurface::home` reads a parameter. It is for a bound of values or a search. `own_parts` still has no answer there, for proofs that need a place on one copy to be a place on another.
+
+**A strip past a cut far out** (`ParamDomain::up_to_cut`): what was taken for rounding grew with where the cut lies. A net of period 4 from `2^30` lost `2^-11` past its cut, and a line crossing that strip was not found. It is now `domain::cut_rounding`: `EPS_REL` of the period and four roundings of the parameter. scx-mass `breaks` takes the same. A face's uv box ends by it too: two tests (scx-blend `own_plane`, scx-local `replace::oval`) had recorded that from `2^34` the box left out a 128th of the period the face runs on for, and now ask that it holds it.
+
+- pin: not run on these nets; no answer of it is claimed.
+- Not changed: a procedural surface's own period (`off_period`) is still known by its start and length alone; nothing wrong was measured.
+- Tests: scx-surface `period_spans`, scx-brep `seam::read::tests::a_wall_past_a_rounded_period_is_read_where_it_is`, scx-mass `patch::tests::a_place_past_a_rounded_period_is_read_on_its_own_span`, scx-num `domain` (`up_to_cut` far out).
+- sampled: none. retries: none. slow-downs: none; a range on the knots is two comparisons.

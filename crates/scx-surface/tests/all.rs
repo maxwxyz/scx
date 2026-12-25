@@ -49,6 +49,7 @@ mod path_plane;
 mod pcurve_nurbs_iso;
 mod pcurve_off_cone;
 mod pcurve_tp;
+mod period_spans;
 mod phased_row;
 mod pin_move_2b;
 mod plane_patch_tp;

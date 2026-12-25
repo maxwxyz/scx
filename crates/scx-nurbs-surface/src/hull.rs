@@ -418,7 +418,7 @@ impl NurbsSurface<3> {
     /// for an empty range or a missing hull.
     ///
     /// Along a direction the surface repeats in, `uv` is read as the surface reads it, taken
-    /// into the knots by whole periods ([`scx_num::domain::ParamDomain::wrapped`]): a box that runs on past the
+    /// into the knots by whole periods ([`NurbsSurface::parts_read`]): a box that runs on past the
     /// cut visits the rectangles on both sides of it, and one a period away the same
     /// rectangles as at home (row `PF7782`). So a walk that ends in `Some` has visited a
     /// rectangle over every point of `uv`, but for what of it lies past the end of a
@@ -431,11 +431,11 @@ impl NurbsSurface<3> {
         let kept = self.kept_hulls()?;
         let [us, vs] = &kept.lines;
         let runs = |axis, lines: &[f64], lo: f64, hi: f64| {
-            let parts = self.param_domain(axis).wrapped(lo, hi);
-            parts
-                .unwrap_or_else(|| vec![(lo, hi)])
-                .into_iter()
-                .map(|(lo, hi)| meeting(lines, lo, hi))
+            if self.read_in_place(axis, lo, hi) {
+                return Some(vec![meeting(lines, lo, hi)?]);
+            }
+            (self.parts_read(axis, Ivl::new(lo, hi))?.into_iter())
+                .map(|t| meeting(lines, t.lo, t.hi))
                 .collect::<Option<Vec<_>>>()
         };
         let ru = runs(ParamAxis::U, us, uv.x_min(), uv.x_max())?;

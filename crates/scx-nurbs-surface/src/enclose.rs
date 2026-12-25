@@ -203,6 +203,49 @@ impl<const D: usize> NurbsSurface<D> {
         Some(parts.into_iter().map(|(lo, hi)| Ivl::new(lo, hi)).collect())
     }
 
+    /// Whether `[lo, hi]` along `axis` is read as it is: within the net's own knots, along a
+    /// direction with no period, or an end no number.
+    #[inline]
+    #[must_use]
+    pub fn read_in_place(&self, axis: ParamAxis, lo: f64, hi: f64) -> bool {
+        let (a, b) = self.knot_vector(axis).ends();
+        (a <= lo && hi <= b) || self.period(axis).is_none() || !(lo.is_finite() && hi.is_finite())
+    }
+
+    /// The ranges of the net's own knots that hold every place [`NurbsSurface::home`] reads the
+    /// surface at for a parameter in `t`: for a bound of its values over `t`, or a search of it
+    /// there. [`NurbsSurface::own_parts`]' where it has them. Where the period does not meet the
+    /// last knot ([`NurbsSurface::period_meets_knots`]) the part of `t` on the knots as it is, and
+    /// what lies past them moved by the period, as a parameter there is read. That a place on one copy
+    /// is a place on another is not shown by them there; a proof that needs it takes
+    /// `own_parts`, which has none.
+    ///
+    /// `None` for a range not finite, one that leaves the knots of a direction with no period, and
+    /// one too many periods out for its copy to be told ([`NurbsSurface::copies_met`]).
+    #[must_use]
+    pub fn parts_read(&self, axis: ParamAxis, t: Ivl) -> Option<Vec<Ivl>> {
+        let own = self.own_parts(axis, t);
+        if own.is_some() || !t.is_finite() || self.period(axis).is_none() {
+            return own;
+        }
+        self.copies_met(axis, t.lo, t.lo)?;
+        let (a, b) = self.knot_vector(axis).ends();
+        let domain = self.param_domain(axis);
+        let mut out = Vec::new();
+        if t.lo <= b && a <= t.hi {
+            out.push(Ivl::new(t.lo.max(a), t.hi.min(b)));
+        }
+        for (lo, hi, past) in [(t.lo, t.hi.min(a), t.lo < a), (t.lo.max(b), t.hi, b < t.hi)] {
+            if past {
+                let moved = domain.wrapped(lo, hi).unwrap_or_else(|| vec![(lo, hi)]);
+                out.extend(
+                    (moved.into_iter()).map(|(lo, hi)| Ivl::new(lo.clamp(a, b), hi.clamp(a, b))),
+                );
+            }
+        }
+        Some(out)
+    }
+
     /// The lines the piece `on` ([`NurbsSurface::row_span`], by this net's own knots) lies
     /// between along `axis`, on the copy it is on: where [`NurbsSurface::knot_lines`] writes
     /// them. `None` for a span that is not one.

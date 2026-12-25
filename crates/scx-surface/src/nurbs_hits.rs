@@ -121,6 +121,7 @@ use scx_algo::split_tree::{NodeId, SplitTree};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Licence, Proofs};
+use scx_num::domain::cut_rounding;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -502,11 +503,13 @@ fn intersect_core(
 }
 
 /// `uv`, a parameter of one of [`seam_parts`]' parts of `se`, moved back into `se` by whole
-/// periods of `n` in each direction it repeats in (PF3595): the one parameter of that point
-/// nearest `se`'s middle.
+/// periods of `n` in each direction it repeats in (PF3595): `uv` itself where `se`
+/// holds it, else the one parameter of that point nearest `se`'s middle.
 pub(crate) fn seam_home(n: &NurbsSurface<3>, se: &Extent2d, uv: Point2) -> Point2 {
     let periods = [ParamAxis::U, ParamAxis::V].map(|a| n.period(a));
     let home = |x: f64, lo: f64, hi: f64, period: Option<f64>| match period {
+        // One the box holds as it is stays: a place on the net's own knots.
+        Some(_) if lo <= x && x <= hi => x,
         Some(p) if p > 0.0 => x + p * ((0.5 * (lo + hi) - x) / p).round(),
         _ => x,
     };
@@ -519,13 +522,26 @@ pub(crate) fn seam_home(n: &NurbsSurface<3>, se: &Extent2d, uv: Point2) -> Point
 /// The parts of `se` taken by whole periods into `n`'s domain in each direction `n` repeats
 /// in, where `se` runs past the domain there; `None` where no direction needs it. An end past
 /// the cut by only a rounding is at the cut
-/// ([`up_to_cut`](scx_num::domain::ParamDomain::up_to_cut)): a box read off a whole closed net
+/// ([`cut_rounding`]): a box read off a whole closed net
 /// ends there, and a sliver part past it would read the net's other end again.
 pub(crate) fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d) -> Option<Vec<Extent2d>> {
     let part = |axis: ParamAxis, lo: f64, hi: f64| {
-        let d = n.param_domain(axis);
-        let (lo, hi) = d.up_to_cut(lo, hi);
-        d.wrapped(lo, hi)
+        if n.read_in_place(axis, lo, hi) {
+            return None;
+        }
+        // The cut at the knots' own ends, which the period need not meet to the bit.
+        let (a, b) = n.knot_vector(axis).ends();
+        let past = |cut: f64| cut_rounding(n.period(axis).unwrap_or(0.0), cut);
+        let lo = if a - past(a) <= lo && lo < a { a } else { lo };
+        let hi = if b < hi && hi <= b + past(b) { b } else { hi };
+        if n.read_in_place(axis, lo, hi) {
+            return None;
+        }
+        // So far out that its copy is not told, by the period alone: a search says nothing of
+        // what it does not look at.
+        (n.parts_read(axis, Ivl::new(lo, hi)))
+            .map(|parts| parts.into_iter().map(|t| (t.lo, t.hi)).collect::<Vec<_>>())
+            .or_else(|| n.param_domain(axis).wrapped(lo, hi))
     };
     let us = part(ParamAxis::U, se.min().x, se.max().x);
     let vs = part(ParamAxis::V, se.min().y, se.max().y);
