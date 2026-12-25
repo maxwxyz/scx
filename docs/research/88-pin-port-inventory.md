@@ -167331,3 +167331,15 @@ its chain stops at a hole as `tangent_edge_chain` does. A read for the applicati
   rows of the tests). An edge of a carrying face is let off only where it lies on such a wall, any other is measured over the whole
   stretch.
 - `Draft::turn_edge` is public: the tests ask bodies with edges run the other way.
+## PF9291 as built (12-25): a cubic on a cylinder is bounded against its trim on one parameter
+
+- `scx-surface` `gap/cubic.rs` (outside PR #546, voki6). An unweighted cubic edge and an unweighted cubic pcurve on the same knots, on a cylinder: each span's five coordinates are one Bernstein piece, in intervals, turned into one Taylor model, put through the cylinder's formula and subtracted before the range is taken. A span that misses the aim is halved, five times at most. Where it crosses one quarter-turn break both arcs' formulas bound it.
+- It answers only where the bound meets the caller's aim; else the search runs as before.
+- Checked against a double-double measure (about 104 bits): 60,000 random spans, 203,031 bounds, none under the gap; 8,086 spans across a break. Radii 1e-3 to 1e6, frames to 1e9 from the origin, 500 turns out, knots of one to three copies.
+- Tests: `gap::cubic::tests` (1,500 of those spans, sizes from 1e-320 to 1e308) and the author's two in `gap/tests.rs`, one of them now with a set stop.
+- slow-downs: a pass that gives no answer is not charged (`// perf:` at the site). Refused at its first piece it took 19 microseconds on average, 34 at most, on 2,000 cubics of four spans or fewer; it can read 63 pieces of a span before it gives up, about 5 microseconds each. sampled: none. retries: none. splits: none.
+## PF9290 as built (12-25): faces that could not be put on their offsets say why and where
+
+- Outside PR #554 (jyviko). `OffsetError::Local` says its inner error and the places it names; `ReplaceRefusal::GapDoesNotClose` says its `GapCause` and gives its places in `loci()`; a delete whose surface cannot be continued is `LocalDefect::Extension`, with the face. Kinds and names are as before; a spent budget and a stop stay themselves.
+- The sentence names eight places at most, each once, and how many more there are; `loci()` holds them all.
+- Tests: scx-offset `error_kinds`, scx-local `error::tests`.
