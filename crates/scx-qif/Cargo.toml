@@ -17,7 +17,8 @@ scx-num = { path = "../scx-num" }
 scx-p21 = { path = "../scx-p21" }
 scx-step = { path = "../scx-step" }
 scx-surface = { path = "../scx-surface" }
-scx-xml = { path = "../scx-xml" }
+# QIF is XML (decision D140, docs/01-architecture.md §1.6).
+quick-xml = { version = "0.43", default-features = false }
 
 [dev-dependencies]
 scx-blend = { path = "../scx-blend" }

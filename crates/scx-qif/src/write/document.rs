@@ -3,15 +3,15 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_xml::{WriteError, Writer};
-
 use super::geometry::{Axes, Curve, Shape, V3};
 use super::model::{BodyOut, EdgeOut, FaceOut, LoopOut, Marked, Model, ShellOut, VertexOut};
+use super::xml::Writer;
 use super::{Header, Part};
+use crate::error::QifError;
 use crate::uuid::Uuid;
 use crate::{NAMESPACE, VERSION};
 
-type R = Result<(), WriteError>;
+type R = Result<(), QifError>;
 
 /// The name of the attribute that holds an entity's persistent identifier.
 const PERSISTENT_ID: &str = "PersistentId";
@@ -29,10 +29,10 @@ pub(super) struct Document<'a> {
 }
 
 /// The text of `d`.
-pub(super) fn document(d: &Document<'_>) -> Result<String, WriteError> {
-    let mut x = Xml(Writer::indented());
+pub(super) fn document(d: &Document<'_>) -> Result<String, QifError> {
+    let mut x = Xml(Writer::new()?);
     x.0.start("QIFDocument")?;
-    x.0.namespace("", NAMESPACE)?;
+    x.0.attribute("xmlns", NAMESPACE)?;
     x.0.attribute("versionQIF", VERSION)?;
     x.0.attribute("idMax", &d.id_max.to_string())?;
     x.0.leaf("QPId", d.uuid.as_str())?;

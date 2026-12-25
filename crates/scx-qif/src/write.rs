@@ -4,6 +4,7 @@
 mod document;
 mod geometry;
 mod model;
+mod xml;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity};

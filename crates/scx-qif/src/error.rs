@@ -6,7 +6,6 @@ use std::fmt;
 use scx_brep::{Entity, Located, Locus};
 use scx_num::error::{ErrorKind, chain};
 use scx_step::write::BodyCause;
-use scx_xml::WriteError;
 
 /// Why a document is not written.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,8 +40,13 @@ pub enum QifError {
     },
     /// More elements than a document has numbers for (`QIFIdType`, 32 bits).
     TooMany,
-    /// Text the document cannot hold.
-    Text(WriteError),
+    /// Text with a character no XML document can hold.
+    Text {
+        /// The character.
+        character: char,
+    },
+    /// The document's text could not be put together: a fault of this crate.
+    Unfinished,
 }
 
 impl QifError {
@@ -55,7 +59,8 @@ impl QifError {
             | Self::Time(_)
             | Self::NoSuchEntity { .. }
             | Self::TwoIdentifiers { .. }
-            | Self::Text(_) => ErrorKind::Refused,
+            | Self::Text { .. } => ErrorKind::Refused,
+            Self::Unfinished => ErrorKind::Defect,
             Self::Body { cause, .. } => cause.kind(),
             Self::TooMany => ErrorKind::Exhausted,
         }
@@ -72,7 +77,8 @@ impl QifError {
             Self::NoSuchEntity { .. } => "qif_no_such_entity",
             Self::TwoIdentifiers { .. } => "qif_two_identifiers",
             Self::TooMany => "qif_too_many",
-            Self::Text(_) => "qif_text",
+            Self::Text { .. } => "qif_text",
+            Self::Unfinished => "qif_unfinished",
         }
     }
 
@@ -100,7 +106,12 @@ impl fmt::Display for QifError {
                 )
             }
             Self::TooMany => f.write_str("the document has more elements than QIF can number"),
-            Self::Text(_) => f.write_str("the document cannot hold a text"),
+            Self::Text { character } => write!(
+                f,
+                "a text has the character U+{:04X}, which no document can hold",
+                u32::from(*character)
+            ),
+            Self::Unfinished => f.write_str("the document could not be put together"),
         }
     }
 }
@@ -109,15 +120,8 @@ impl std::error::Error for QifError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Body { cause, .. } => Some(cause),
-            Self::Text(e) => Some(e),
             _ => None,
         }
-    }
-}
-
-impl From<WriteError> for QifError {
-    fn from(e: WriteError) -> Self {
-        Self::Text(e)
     }
 }
 
@@ -131,7 +135,8 @@ impl Located for QifError {
             | Self::Uuid(_)
             | Self::Time(_)
             | Self::TooMany
-            | Self::Text(_) => Vec::new(),
+            | Self::Text { .. }
+            | Self::Unfinished => Vec::new(),
         }
     }
 }
