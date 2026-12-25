@@ -284,7 +284,9 @@ pub struct Tessellated {
 /// Whether an entity type is a tessellated item (not a representation of them).
 #[must_use]
 pub fn is_name(name: &str) -> bool {
-    (name.contains("TESSELLATED") || name.contains("TRIANGULATED"))
+    // No schema's name is as long: one a file makes up is not searched for each reference to it.
+    name.len() <= 256
+        && (name.contains("TESSELLATED") || name.contains("TRIANGULATED"))
         && !name.contains("REPRESENTATION")
 }
 

@@ -2,7 +2,7 @@
 //! Whose shape a representation is, and what a `DRAUGHTING_MODEL` shows: how a callout or a view
 //! that names no part is a part's.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
@@ -29,7 +29,8 @@ pub(crate) fn is_part(ex: &Exchange, id: u64) -> bool {
 pub(crate) struct Shapes {
     /// Itself: its `SHAPE_DEFINITION_REPRESENTATION`'s.
     parts: BTreeMap<u64, u64>,
-    /// Through a plain relationship to one of those: the first in the file.
+    /// Through plain relationships to one of those, one or several: the nearest, and of two as
+    /// near that of the lower representation.
     through: BTreeMap<u64, u64>,
     /// The parts of each context.
     contexts: BTreeMap<u64, BTreeSet<u64>>,
@@ -38,42 +39,48 @@ pub(crate) struct Shapes {
 impl Shapes {
     pub(crate) fn new(ex: &Exchange) -> Self {
         let mut out = Self::default();
-        let mut related = Vec::new();
-        for (_, e) in ex.instances() {
+        for (_, e) in ex.in_id_order().iter() {
             let at = |k: usize| e.params().get(k).and_then(Param::as_ref_id);
-            match e.name() {
-                "SHAPE_REPRESENTATION_RELATIONSHIP" => {
-                    if let (Some(a), Some(b)) = (at(2), at(3)) {
-                        related.extend([(a, b), (b, a)]);
-                    }
-                }
-                "SHAPE_DEFINITION_REPRESENTATION" => {
-                    let part = at(0).filter(|s| is_part(ex, *s));
-                    let (Some(part), Some(rep)) = (part, at(1)) else {
-                        continue;
-                    };
-                    out.parts.entry(rep).or_insert(part);
-                    let context = ex
-                        .get(rep)
-                        .and_then(representation_params)
-                        .and_then(|r| r.get(2))
-                        .and_then(Param::as_ref_id);
-                    if let Some(context) = context {
-                        out.contexts.entry(context).or_default().insert(part);
-                    }
-                }
-                _ => {}
+            if e.name() != "SHAPE_DEFINITION_REPRESENTATION" {
+                continue;
+            }
+            let part = at(0).filter(|s| is_part(ex, *s));
+            let (Some(part), Some(rep)) = (part, at(1)) else {
+                continue;
+            };
+            out.parts.entry(rep).or_insert(part);
+            let context = ex
+                .get(rep)
+                .and_then(representation_params)
+                .and_then(|r| r.get(2))
+                .and_then(Param::as_ref_id);
+            if let Some(context) = context {
+                out.contexts.entry(context).or_default().insert(part);
             }
         }
-        for (rep, other) in related {
-            if let Some(part) = out.parts.get(&other) {
-                out.through.entry(rep).or_insert(*part);
+        // Which representations are one shape is the product tree's to say. A file it does not
+        // read has its parts' own.
+        let Ok(products) = scx_p21::product::read(ex) else {
+            return out;
+        };
+        let plain = crate::products::plain_links(&products);
+        let entity = |k: usize| products.representations.get(k).map(|r| r.entity);
+        let mut todo: VecDeque<(usize, u64)> = (0..products.representations.len())
+            .filter_map(|k| Some((k, *out.parts.get(&entity(k)?)?)))
+            .collect();
+        while let Some((k, part)) = todo.pop_front() {
+            for &next in plain.get(k).into_iter().flatten() {
+                let Some(rep) = entity(next) else { continue };
+                if !out.parts.contains_key(&rep) && !out.through.contains_key(&rep) {
+                    out.through.insert(rep, part);
+                    todo.push_back((next, part));
+                }
             }
         }
         out
     }
 
-    /// The part `rep` is the shape of, itself or through a plain relationship.
+    /// The part `rep` is the shape of, itself or through plain relationships.
     pub(crate) fn of(&self, rep: u64) -> Option<u64> {
         let part = self.parts.get(&rep).or_else(|| self.through.get(&rep));
         part.copied()

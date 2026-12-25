@@ -25,8 +25,6 @@ use scx_p21::{Exchange, Param};
 
 /// Most entities one style search visits.
 const MAX_STYLE_ENTITIES: usize = 64;
-/// Most parameters one search looks at in them.
-const MAX_STYLE_PARAMS: usize = 4096;
 /// Deepest list nesting a style search follows.
 const MAX_STYLE_DEPTH: usize = 4;
 
@@ -74,6 +72,7 @@ pub struct Presentation {
 pub fn presentation(ex: &Exchange) -> Presentation {
     let mut styled: BTreeMap<u64, u64> = BTreeMap::new();
     let mut styles: BTreeMap<u64, Style> = BTreeMap::new();
+    let mut long = Long::default();
     let mut layers = Vec::new();
     let mut reps: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut links: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
@@ -90,13 +89,13 @@ pub fn presentation(ex: &Exchange) -> Presentation {
                 if styles.contains_key(&item) {
                     continue;
                 }
-                if let Some((colour, cname)) = colour(ex, p.get(1)) {
+                if let Some((colour, cname)) = colour(ex, &mut long, p.get(1)) {
                     styles.insert(
                         item,
                         Style {
                             colour,
                             name: cname,
-                            opacity: transparency(ex, p.get(1)).map(|t| 1.0 - t),
+                            opacity: transparency(ex, &mut long, p.get(1)).map(|t| 1.0 - t),
                         },
                     );
                 }
@@ -188,27 +187,62 @@ fn not_surface(name: &str) -> bool {
     )
 }
 
-/// Puts the references in `p` (lists and typed values to [`MAX_STYLE_DEPTH`]) on `out`, each
-/// parameter looked at taken from `left`.
-fn refs(p: &Param, out: &mut VecDeque<u64>, depth: usize, left: &mut usize) {
-    let Some(less) = left.checked_sub(1) else {
-        return;
-    };
-    *left = less;
+/// Pushes every reference in `p` (lists and typed values to [`MAX_STYLE_DEPTH`]).
+fn refs(p: &Param, out: &mut VecDeque<u64>, depth: usize) {
     match p {
         Param::Ref(r) => out.push_back(*r),
         Param::List(v) if depth < MAX_STYLE_DEPTH => {
             for x in v {
-                if *left == 0 {
-                    break;
-                }
-                refs(x, out, depth + 1, left);
+                refs(x, out, depth + 1);
             }
         }
-        Param::Typed { value, .. } if depth < MAX_STYLE_DEPTH => {
-            refs(value, out, depth + 1, left);
-        }
+        Param::Typed { value, .. } if depth < MAX_STYLE_DEPTH => refs(value, out, depth + 1),
         _ => {}
+    }
+}
+
+/// The references of the long entities styles go through. Any number of items may share a style,
+/// so a long one is walked once and not for each of them. Nothing a search would reach is lost:
+/// it stops after [`MAX_STYLE_ENTITIES`], so of one entity it needs no more than the first
+/// different ones.
+#[derive(Default)]
+pub(crate) struct Long(BTreeMap<u64, Vec<u64>>);
+
+/// Most parameters and list entries of an entity that is walked anew each time.
+const SHORT: usize = 256;
+
+impl Long {
+    /// Pushes the references of entity `id`.
+    fn refs(&mut self, id: u64, e: &scx_p21::Instance, out: &mut VecDeque<u64>) {
+        if let Some(known) = self.0.get(&id) {
+            out.extend(known);
+            return;
+        }
+        let params = || e.records().iter().flat_map(|r| &r.params);
+        let mut left = SHORT;
+        if params().all(|p| short(p, 0, &mut left)) {
+            params().for_each(|p| refs(p, out, 0));
+            return;
+        }
+        let mut all = VecDeque::new();
+        params().for_each(|p| refs(p, &mut all, 0));
+        let mut seen = BTreeSet::new();
+        all.retain(|r| seen.len() <= MAX_STYLE_ENTITIES + 1 && seen.insert(*r));
+        out.extend(&all);
+        self.0.insert(id, all.into());
+    }
+}
+
+/// Whether `p` is walked with `left` more parameters, which it takes.
+fn short(p: &Param, depth: usize, left: &mut usize) -> bool {
+    let Some(less) = left.checked_sub(1) else {
+        return false;
+    };
+    *left = less;
+    match p {
+        Param::List(v) if depth < MAX_STYLE_DEPTH => v.iter().all(|x| short(x, depth + 1, left)),
+        Param::Typed { value, .. } if depth < MAX_STYLE_DEPTH => short(value, depth + 1, left),
+        _ => true,
     }
 }
 
@@ -217,17 +251,19 @@ fn refs(p: &Param, out: &mut VecDeque<u64>, depth: usize, left: &mut usize) {
 /// names (and not descending into it).
 fn search<'a, T>(
     ex: &'a Exchange,
+    long: &mut Long,
     styles: Option<&Param>,
     skip: impl Fn(&str) -> bool,
     hit: impl Fn(&'a scx_p21::Instance) -> Option<T>,
 ) -> Option<T> {
     let mut queue: VecDeque<u64> = VecDeque::new();
-    // A style is shared: a long one is not walked to its end for each item it is on.
-    let mut left = MAX_STYLE_PARAMS;
-    refs(styles?, &mut queue, 0, &mut left);
+    refs(styles?, &mut queue, 0);
     let mut seen = BTreeSet::new();
     while let Some(id) = queue.pop_front() {
-        if seen.len() > MAX_STYLE_ENTITIES || !seen.insert(id) {
+        if seen.len() > MAX_STYLE_ENTITIES {
+            break;
+        }
+        if !seen.insert(id) {
             continue;
         }
         let Some(e) = ex.get(id) else { continue };
@@ -237,21 +273,18 @@ fn search<'a, T>(
         if let Some(t) = hit(e) {
             return Some(t);
         }
-        for r in e.records() {
-            for p in &r.params {
-                if left == 0 {
-                    break;
-                }
-                refs(p, &mut queue, 0, &mut left);
-            }
-        }
+        long.refs(id, e, &mut queue);
     }
     None
 }
 
 /// The surface colour a style list reaches first, with its name in the file.
-fn colour(ex: &Exchange, styles: Option<&Param>) -> Option<([f64; 3], Option<String>)> {
-    search(ex, styles, not_surface, colour_of)
+fn colour(
+    ex: &Exchange,
+    long: &mut Long,
+    styles: Option<&Param>,
+) -> Option<([f64; 3], Option<String>)> {
+    search(ex, long, styles, not_surface, colour_of)
 }
 
 /// The colour a colour entity gives, with its name in the file.
@@ -295,9 +328,10 @@ pub(crate) struct Line<'a> {
     pub(crate) font: Option<&'a str>,
 }
 
-pub(crate) fn line<'a>(ex: &'a Exchange, styles: Option<&Param>) -> Line<'a> {
+pub(crate) fn line<'a>(ex: &'a Exchange, long: &mut Long, styles: Option<&Param>) -> Line<'a> {
     let curve = search(
         ex,
+        long,
         styles,
         |_| false,
         |e| {
@@ -319,16 +353,17 @@ pub(crate) fn line<'a>(ex: &'a Exchange, styles: Option<&Param>) -> Line<'a> {
     );
     let (width, font) = curve.unwrap_or_default();
     Line {
-        colour: search(ex, styles, |_| false, rgb_of),
+        colour: search(ex, long, styles, |_| false, rgb_of),
         width,
         font,
     }
 }
 
 /// The transparency in `[0, 1]` a style list reaches first (0 opaque).
-fn transparency(ex: &Exchange, styles: Option<&Param>) -> Option<f64> {
+fn transparency(ex: &Exchange, long: &mut Long, styles: Option<&Param>) -> Option<f64> {
     search(
         ex,
+        long,
         styles,
         |n| n == "COLOUR_RGB",
         |e| {

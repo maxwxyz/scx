@@ -25,6 +25,8 @@ mod corpus;
 mod files;
 #[path = "callouts/hostile.rs"]
 mod hostile;
+#[path = "callouts/joined.rs"]
+mod joined;
 #[path = "callouts/uses.rs"]
 mod uses;
 

@@ -126,6 +126,18 @@ fn normal(ring: &[Point3]) -> Vec3 {
         })
 }
 
+/// The largest of the triangles `ring`'s first point has with its sides, as [`normal`]; `None`
+/// where the ring is on one line, within [`SAME`].
+fn corner(ring: &[Point3]) -> Option<Vec3> {
+    let first = *ring.first()?;
+    let sides = || ring.iter().zip(ring.iter().skip(1));
+    let long = ring.iter().map(|p| p.distance(first)).fold(0.0, f64::max);
+    sides()
+        .map(|(a, b)| (*a - first).cross(*b - first))
+        .max_by(|a, b| a.length().total_cmp(&b.length()))
+        .filter(|c| c.length() > SAME * long)
+}
+
 /// The triangles between `lines`, each closed.
 fn between(lines: &[Vec<Point3>], within: f64) -> Result<Triangles, NotFlat> {
     let mut rings: Vec<Vec<Point3>> = Vec::new();
@@ -148,10 +160,15 @@ fn between(lines: &[Vec<Point3>], within: f64) -> Result<Triangles, NotFlat> {
             rings.push(ring);
         }
     }
-    let widest = rings
-        .iter()
-        .map(|r| normal(r))
-        .max_by(|a, b| a.length().total_cmp(&b.length()));
+    let by_length = |a: &Vec3, b: &Vec3| a.length().total_cmp(&b.length());
+    let widest = rings.iter().map(|r| normal(r)).max_by(by_length);
+    // The two halves of a bow tie turn opposite ways and may leave nothing of the sum: then its
+    // widest corner says the plane, and the crossing is found below.
+    let corner = rings.iter().filter_map(|r| corner(r)).max_by(by_length);
+    let widest = match (widest, corner) {
+        (Some(all), Some(one)) if all.length() <= 1e-9 * one.length() => Some(one),
+        (all, _) => all,
+    };
     let (Some(z), Some(origin)) = (
         widest.and_then(Vec3::normalized),
         rings.first().and_then(|r| r.first()).copied(),

@@ -728,6 +728,15 @@ on, its links and its placeholders. It is not on the import's path: a caller ask
   triangles and items each have a budget for the whole read, asked before memory is taken. So have
   the entries of the lists, a shared list counted before each walk, whatever comes of its entries.
 
+- **As landed.** `callouts::read_until` takes a stop: a callout or aspect after it is listed as
+  cancelled. What several callouts share and does not read is listed once for a cause, but for a budget that is used up. A list with
+  something that is no entity is listed. Whose shape a representation is follows the product
+  tree's own relationships, however many. A solid, shell, face or wire that an annotation names
+  stays a mesh of the part: the callouts read none.
+- **A long shared style** is walked once and its references kept, so that a file cannot make the
+  import walk it for each item. No colour is lost for it: a search ends after 64 entities, not
+  after a number of references.
+
 Found on the way: the walk from an aspect to its items was recursive, so a chain of 200 000
 composite aspects overflowed the stack of `pmi::read`; it is a loop now, with the same order.
 

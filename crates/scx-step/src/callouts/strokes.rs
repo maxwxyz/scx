@@ -243,12 +243,21 @@ fn stroke(c: &Curve) -> Option<Stroke> {
                 // `a`, the other way.
                 let (from, to) = if *sense { (a, b) } else { (b, a) };
                 let sweep = turn(to - from);
+                // Two numbers of degrees a whole turn apart are not quite that in radians.
+                let rounded = 4.0 * f64::EPSILON * (from.abs() + to.abs() + TAU);
+                if !sweep.is_finite() {
+                    return None;
+                }
                 let arc = Arc {
                     at,
                     radius: *radius,
                     start: turn(from),
                     // Two ends that are one are the whole circle.
-                    sweep: if sweep == 0.0 { TAU } else { sweep },
+                    sweep: if sweep <= rounded || TAU - sweep <= rounded {
+                        TAU
+                    } else {
+                        sweep
+                    },
                 };
                 Some(Stroke::Arc(if *sense { arc } else { arc.reversed()? }))
             }

@@ -605,3 +605,12 @@ fn what_a_callout_is_drawn_with_is_no_mesh() {
         }
     }
 }
+
+/// A solid of the part stays a mesh where an annotation styles it: no callout reads a solid.
+#[test]
+fn a_solid_an_annotation_names_is_a_mesh_still() {
+    let data = loose(MM, "#10", &box_of_faces(|_| [0.; 3]))
+        + "#99=TESSELLATED_ANNOTATION_OCCURRENCE('',(),#10);";
+    let ids: Vec<_> = read(&data).meshes.iter().map(|m| m.entity).collect();
+    assert_eq!(ids, [10]);
+}

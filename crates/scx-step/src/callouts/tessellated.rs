@@ -12,6 +12,7 @@ use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::part42::read::Reader;
 
 use super::placeholder::frame;
+use super::reader::Skips;
 use super::strokes::take;
 use super::{Budget, MAX_DEPTH, Skip, Skipped, Stroke, Triangles, word};
 use crate::tessellated::facets::{Written, coordinates, point};
@@ -31,7 +32,7 @@ pub(super) fn tessellation(
     id: u64,
     left: &mut Budget,
     out: &mut Tessellation,
-    skipped: &mut Vec<Skipped>,
+    skipped: &mut Skips<'_>,
 ) {
     let mut read = Read {
         ex,
@@ -43,15 +44,15 @@ pub(super) fn tessellation(
     read.item(id, &[], 0);
 }
 
-struct Read<'r, 'x> {
+struct Read<'r, 'x, 's> {
     ex: &'x Exchange,
     p42: &'r Reader<'x>,
     left: &'r mut Budget,
     out: &'r mut Tessellation,
-    skipped: &'r mut Vec<Skipped>,
+    skipped: &'r mut Skips<'s>,
 }
 
-impl Read<'_, '_> {
+impl Read<'_, '_, '_> {
     /// Reads `id`, put through `places` from the last to the first.
     fn item(&mut self, id: u64, places: &[Frame], depth: usize) {
         if let Err(why) = self.try_item(id, places, depth) {

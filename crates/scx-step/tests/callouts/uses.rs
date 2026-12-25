@@ -432,3 +432,17 @@ fn the_links_of_the_nist_files_find_their_records() {
     assert_eq!((found, lost), (980, 19));
     assert_eq!(unlisted, []);
 }
+
+/// A bow tie whose halves cancel is refused as one whose halves do not, and a slit is no area.
+#[test]
+fn a_bow_tie_is_refused_whatever_its_sum() {
+    let area = |points: &[[f64; 2]]| {
+        let path = vec![on_plane(points)];
+        of(vec![path], true).areas(0.1).map(|t| t.triangles.len())
+    };
+    let even = [[0., 0.], [4., 4.], [4., 0.], [0., 4.], [0., 0.]];
+    let uneven = [[0., 0.], [4., 4.], [4., 0.], [0., 3.], [0., 0.]];
+    assert_eq!(area(&even), Err(NotFlat::Crossing));
+    assert_eq!(area(&uneven), Err(NotFlat::Crossing));
+    assert_eq!(area(&[[0., 0.], [4., 1.], [8., 2.], [0., 0.]]), Ok(0));
+}

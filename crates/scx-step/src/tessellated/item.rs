@@ -226,11 +226,23 @@ pub(crate) fn listed(
 ) -> (Vec<ListedMesh>, Holders, BTreeSet<u64>) {
     let representations = representations(ex);
     // What a callout is drawn with is no mesh of the part, where a representation lists it for
-    // its unit (RP 4.1 §8.2).
+    // its unit (RP 4.1 §8.2). A solid, shell, face or wire stays one: `callouts` reads none.
+    let read_drawn = |id: &u64| {
+        let form = ex.get(*id).map(Form::of);
+        matches!(
+            form,
+            Some(Form::Set | Form::Curves | Form::Facets { face: false, .. })
+        )
+    };
     let annotates = |e: &&Instance| e.has("TESSELLATED_ANNOTATION_OCCURRENCE");
-    let annotations = ex.instances().map(|(_, e)| e).filter(annotates);
+    // A file that lists no tessellated item is not looked through for them.
+    let some = representations.iter().any(|r| !r.items.is_empty());
+    let annotations = some.then(|| ex.instances().map(|(_, e)| e).filter(annotates));
     let of_callouts: BTreeSet<u64> = annotations
+        .into_iter()
+        .flatten()
         .filter_map(|e| crate::callouts::styled(e).1)
+        .filter(read_drawn)
         .collect();
     let drawn = |id: u64, e: &Instance| is_drawn(e) || of_callouts.contains(&id);
     let items: BTreeMap<u64, &Instance> = representations

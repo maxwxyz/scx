@@ -58,8 +58,8 @@ pub use component::instances_of;
 pub use flat::NotFlat;
 pub(crate) use placeholder::measure;
 pub use placeholder::{Extent, Leader, LeaderEnd, LeaderPoint, Placeholder, Role, Symbol};
-pub use reader::read;
 pub(crate) use reader::{Readers, styled};
+pub use reader::{read, read_until};
 pub use strokes::{Arc, Stroke, length};
 
 /// Most points the drawings, placeholders and leader lines of one file have together, a point
@@ -94,7 +94,8 @@ pub struct Read {
     /// [`Link::definition`]: the `NEXT_ASSEMBLY_USAGE_OCCURRENCE`s from the assembly the callout
     /// is of down to the component. [`Read::components`] finds it in the product tree.
     pub paths: BTreeMap<u64, Vec<u64>>,
-    /// What was not read, in the order it was met.
+    /// What was not read, in the order it was met; what several callouts share is listed once
+    /// for a cause, but for [`Skip::TooMuch`], listed each time.
     pub skipped: Vec<Skipped>,
 }
 
@@ -308,8 +309,33 @@ pub enum Skip {
     Path,
     /// It has more points, triangles, items or entries than the budget of the read has left.
     TooMuch,
+    /// The caller's stop was set before it was read ([`read_until`]).
+    Cancelled,
     /// An entity is missing, or is not what its place needs.
     Broken,
+}
+
+impl Skip {
+    /// A stable name for the cause.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NotShown => "callout_not_shown",
+            Self::Units(_) => "callout_units",
+            Self::Content(_) => "callout_content",
+            Self::Curve(_) => "callout_curve",
+            Self::Restyled => "callout_restyled",
+            Self::Placement => "callout_placement",
+            Self::Point(_) => "callout_point",
+            Self::NoCallout => "callout_no_callout",
+            Self::NoItems => "callout_no_items",
+            Self::NotAnItem(_) => "callout_not_an_item",
+            Self::Path => "callout_path",
+            Self::TooMuch => "callout_too_much",
+            Self::Cancelled => "callout_cancelled",
+            Self::Broken => "callout_broken",
+        }
+    }
 }
 
 /// What the drawings of a read may still take.

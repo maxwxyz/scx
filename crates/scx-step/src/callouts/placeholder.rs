@@ -7,7 +7,7 @@ use scx_num::vector3d::Point3;
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, Param};
 
-use super::reader::{elements, name_of, styled, text};
+use super::reader::{Skips, elements, name_of, styled, text};
 use super::strokes::take;
 use super::{Budget, Skip, Skipped, point, word};
 
@@ -137,7 +137,7 @@ pub(super) fn placeholder(
     p42: &Reader<'_>,
     id: u64,
     left: &mut Budget,
-    skipped: &mut Vec<Skipped>,
+    skipped: &mut Skips<'_>,
 ) -> Result<Placeholder, Skip> {
     // Styles and item, then role, line spacing, and the leader lines of the subtype.
     let e = ex.get(id).ok_or(Skip::Broken)?;

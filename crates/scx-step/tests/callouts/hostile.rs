@@ -315,10 +315,8 @@ fn long_lists_named_again_and_again_stop_at_the_budget() {
     let set = format!("#50=GEOMETRIC_CURVE_SET('',({}));\n", many("#999"));
     let ex = all_of_one(m, "ANNOTATION_CURVE_OCCURRENCE", "", &set);
     let (broken, over) = read(&ex);
-    assert!(
-        broken <= MAX_ENTRIES && broken >= (fits - 1) * n,
-        "{broken}"
-    );
+    // The one entity that is missing is listed once.
+    assert_eq!(broken, 1);
     assert!(over >= m - fits);
     let set = format!("#50=GEOMETRIC_SET('',({}));\n", many("#999"));
     let placed = "ANNOTATION_PLACEHOLDER_OCCURRENCE";

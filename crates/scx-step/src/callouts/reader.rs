@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_num::budget::Stop;
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::part42::read::Reader as P42;
@@ -20,6 +21,7 @@ use super::{
 };
 use crate::ReadOptions;
 use crate::pmi::{Reader as PmiReader, Skip as PmiSkip, ToleranceKind};
+use crate::presentation::Long;
 use crate::tessellated::Contexts;
 
 /// Longest chain of references followed from a PMI record to its part.
@@ -29,8 +31,19 @@ const MAX_STEPS: usize = 8;
 /// file with none reads as none; what is not read is listed in [`Read::skipped`].
 #[must_use]
 pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
+    read_until(ex, opts, &Stop::new())
+}
+
+/// [`read`], until `stop` is set: each callout after that has no drawings and no placeholders and
+/// is listed as [`Skip::Cancelled`], and so is each aspect that was still to be followed.
+#[must_use]
+pub fn read_until(ex: &Exchange, opts: &ReadOptions, stop: &Stop) -> Read {
     let g = Graph::new(ex);
     let mut out = Read::default();
+    out.skipped.extend(g.broken.iter().map(|&entity| Skipped {
+        entity,
+        why: Skip::Broken,
+    }));
     let mut groups = g.callouts(&mut out.skipped);
     for c in groups.split_off(groups.len().min(MAX_CALLOUTS)) {
         out.skipped.push(Skipped {
@@ -69,6 +82,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
         }
     }
     let invisible = crate::presentation::presentation(ex).invisible;
+    let mut said = BTreeSet::new();
     for (k, c) in groups.iter().enumerate() {
         let holders = || core::iter::once(&c.entity).chain(&c.contents);
         // A plane's models are those of every callout on it.
@@ -130,6 +144,19 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
             });
         }
         for &id in c.contents.iter().filter(|id| has_units(id)) {
+            if stop.is_set() {
+                out.skipped.push(Skipped {
+                    entity: c.entity,
+                    why: Skip::Cancelled,
+                });
+                callout.drawings.clear();
+                callout.placeholders.clear();
+                break;
+            }
+            let mut skipped = Skips {
+                list: &mut out.skipped,
+                said: &mut said,
+            };
             if let Err(why) = occurrence(
                 &g,
                 &mut readers,
@@ -137,16 +164,32 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
                 id,
                 &mut left,
                 &mut callout,
-                &mut out.skipped,
+                &mut skipped,
             ) {
-                out.skipped.push(Skipped { entity: id, why });
+                skipped.push(Skipped { entity: id, why });
             }
         }
         out.callouts.push(callout);
     }
-    aspects(ex, &mut out);
+    aspects(ex, stop, &mut out);
     paths(ex, &mut left.entries, &mut out);
     out
+}
+
+/// What was not read of the drawings, each entity once for each kind of cause: a set that many
+/// callouts share would else be listed for each of them, more often than the file is long.
+pub(super) struct Skips<'a> {
+    list: &'a mut Vec<Skipped>,
+    said: &'a mut BTreeSet<(u64, &'static str)>,
+}
+
+impl Skips<'_> {
+    pub(super) fn push(&mut self, s: Skipped) {
+        // What the budget has no room for it may have had room for before: that is said each time.
+        if s.why == Skip::TooMuch || self.said.insert((s.entity, s.why.name())) {
+            self.list.push(s);
+        }
+    }
 }
 
 /// A callout before it is read: its entity and its contents, in the order of the file.
@@ -263,6 +306,12 @@ pub(crate) fn refs(p: Option<&Param>) -> impl Iterator<Item = u64> + '_ {
         .filter_map(Param::as_ref_id)
 }
 
+/// Whether `p` is a list of references alone.
+fn all_refs(p: Option<&Param>) -> bool {
+    p.and_then(Param::as_list)
+        .is_some_and(|l| l.iter().all(|p| p.as_ref_id().is_some()))
+}
+
 const LINK: &str = "DRAUGHTING_MODEL_ITEM_ASSOCIATION";
 const LINK_PLACED: &str = "DRAUGHTING_MODEL_ITEM_ASSOCIATION_WITH_PLACEHOLDER";
 
@@ -310,6 +359,8 @@ struct Graph<'a> {
     shapes: Shapes,
     /// The part whose shape each `DRAUGHTING_MODEL` maps; two of them where it maps more.
     maps: BTreeMap<u64, BTreeSet<u64>>,
+    /// The callouts and planes whose list is none, or has something that is no entity.
+    broken: Vec<u64>,
 }
 
 impl<'a> Graph<'a> {
@@ -330,8 +381,10 @@ impl<'a> Graph<'a> {
             occurrence_relations: Vec::new(),
             shapes: Shapes::new(ex),
             maps: BTreeMap::new(),
+            broken: Vec::new(),
         };
-        for (id, e) in ex.instances() {
+        // Of two sections' entities of one id the first counts, as for `Exchange::get`.
+        for (id, e) in ex.in_id_order().iter() {
             let p = e.params();
             let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
             if let Some(link) = association(e) {
@@ -387,6 +440,10 @@ impl<'a> Graph<'a> {
                 } else {
                     p.get(3)
                 };
+                // A plane need not say what is on it: the list is optional.
+                if !matches!(elements, Some(Param::Unset)) && !all_refs(elements) {
+                    g.broken.push(id);
+                }
                 for element in refs(elements) {
                     g.on_plane.entry(element).or_default().push(id);
                 }
@@ -398,6 +455,9 @@ impl<'a> Graph<'a> {
                 } else {
                     p.get(1)
                 };
+                if !all_refs(list) {
+                    g.broken.push(id);
+                }
                 let mut seen = BTreeSet::new();
                 let list = refs(list).filter(|i| seen.insert(*i)).collect();
                 g.contents.insert(id, list);
@@ -418,8 +478,6 @@ impl<'a> Graph<'a> {
                 }
             }
         }
-        // A file of several data sections has its ids in the order of each.
-        g.planes.sort_unstable();
         g
     }
 
@@ -526,6 +584,8 @@ pub(crate) struct Readers<'a> {
     /// Those that need no angle unit.
     by_length: BTreeMap<Option<u64>, Result<P42<'a>, UnitsFault>>,
     contexts: Contexts<'a>,
+    /// The long styles the drawings share.
+    long: Long,
 }
 
 impl<'a> Readers<'a> {
@@ -536,6 +596,7 @@ impl<'a> Readers<'a> {
             by_context: BTreeMap::new(),
             by_length: BTreeMap::new(),
             contexts: Contexts::new(ex, opts),
+            long: Long::default(),
         }
     }
 
@@ -671,6 +732,18 @@ fn links(
     out
 }
 
+/// The shape aspects derived from others (ISO 10303-47) that their name does not say it of.
+const DERIVED: [&str; 8] = [
+    "APEX",
+    "CENTRE_OF_SYMMETRY",
+    "EXTENSION",
+    "GEOMETRIC_ALIGNMENT",
+    "GEOMETRIC_INTERSECTION",
+    "PARALLEL_OFFSET",
+    "PERPENDICULAR_TO",
+    "TANGENT",
+];
+
 fn link_to(ex: &Exchange, id: u64) -> LinkTo {
     let Some(e) = ex.get(id) else {
         return LinkTo::Other;
@@ -711,7 +784,11 @@ fn link_to(ex: &Exchange, id: u64) -> LinkTo {
             .map_or(LinkTo::Other, |aspect| LinkTo::Component { aspect })
     } else if is(&["PROPERTY_DEFINITION"]) {
         LinkTo::Property
-    } else if e.records().iter().any(|r| r.name.ends_with("SHAPE_ASPECT")) {
+    } else if e
+        .records()
+        .iter()
+        .any(|r| r.name.ends_with("SHAPE_ASPECT") || DERIVED.contains(&r.name.as_str()))
+    {
         LinkTo::Geometry
     } else {
         LinkTo::Other
@@ -784,7 +861,7 @@ fn occurrence(
     id: u64,
     left: &mut Budget,
     c: &mut Callout,
-    skipped: &mut Vec<Skipped>,
+    skipped: &mut Skips<'_>,
 ) -> Result<(), Skip> {
     let e = g.ex.get(id).ok_or(Skip::Broken)?;
     match occurrence_kind(e) {
@@ -808,7 +885,7 @@ fn drawing(
     context: Option<u64>,
     id: u64,
     left: &mut Budget,
-    skipped: &mut Vec<Skipped>,
+    skipped: &mut Skips<'_>,
 ) -> Result<Drawing, Skip> {
     let ex = g.ex;
     let (styles, item) = styled(ex.get(id).ok_or(Skip::Broken)?);
@@ -829,7 +906,7 @@ fn drawing(
     let curves = if let Some(curves) = curves {
         curves
     } else if filled || set.has("GEOMETRIC_CURVE_SET") || set.has("GEOMETRIC_SET") {
-        &[]
+        return Err(Skip::Broken);
     } else if tessellated_set(set) {
         let unit = [id, item].iter().find_map(|i| g.coordinates.get(i));
         let unit = unit.copied().flatten().or(context);
@@ -849,7 +926,14 @@ fn drawing(
         mm
     } else {
         let p42 = readers.get(context).map_err(Skip::Units)?;
-        for c in curves.iter().filter_map(Param::as_ref_id) {
+        for c in curves {
+            let Some(c) = c.as_ref_id() else {
+                skipped.push(Skipped {
+                    entity: item,
+                    why: Skip::Broken,
+                });
+                continue;
+            };
             match path(ex, p42, c, &mut left.points) {
                 Ok(p) => paths.push(p),
                 Err(why) => skipped.push(Skipped { entity: c, why }),
@@ -857,7 +941,7 @@ fn drawing(
         }
         p42.units().len
     };
-    let line = crate::presentation::line(ex, styles);
+    let line = crate::presentation::line(ex, &mut readers.long, styles);
     Ok(Drawing {
         entity: id,
         presents,
@@ -900,7 +984,7 @@ fn paths(ex: &Exchange, left: &mut usize, out: &mut Read) {
 }
 
 /// The items of the shape aspects the links name, each aspect once.
-fn aspects(ex: &Exchange, out: &mut Read) {
+fn aspects(ex: &Exchange, stop: &Stop, out: &mut Read) {
     // Whether each has to name something: a datum's own aspect leaves that to its feature.
     let named: BTreeMap<u64, bool> = out
         .callouts
@@ -919,11 +1003,13 @@ fn aspects(ex: &Exchange, out: &mut Read) {
     let pmi = PmiReader::new(ex);
     let mut left = MAX_ITEMS;
     for (aspect, needed) in named {
-        let items = match pmi.items_within(aspect, &mut left) {
-            None => Err(Skip::TooMuch),
-            Some(Ok(items)) => Ok(items),
-            Some(Err(PmiSkip::NotAnItem { entity })) => Err(Skip::NotAnItem(entity)),
-            Some(Err(_)) => Err(Skip::NoItems),
+        let read = || pmi.items_within(aspect, &mut left);
+        let items = match (!stop.is_set()).then(read) {
+            None => Err(Skip::Cancelled),
+            Some(None) => Err(Skip::TooMuch),
+            Some(Some(Ok(items))) => Ok(items),
+            Some(Some(Err(PmiSkip::NotAnItem { entity }))) => Err(Skip::NotAnItem(entity)),
+            Some(Some(Err(_))) => Err(Skip::NoItems),
         };
         match items {
             Ok(items) => {

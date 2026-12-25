@@ -117,7 +117,9 @@ fn shared_text_is_not_copied_before_it_is_paid_for() {
     assert!(named[&1] == named[&2] && named[&1] != named[&3]);
     let own = ex.get(7).unwrap().params()[0].as_str().unwrap();
     let styles: Option<&Param> = ex.get(8).unwrap().params().get(1);
-    let font = crate::presentation::line(&ex, styles).font.unwrap();
+    let font = crate::presentation::line(&ex, &mut crate::presentation::Long::default(), styles)
+        .font
+        .unwrap();
     assert!(core::ptr::eq(font, own));
     let name = name_of(ex.get(1).unwrap());
     let mut left = Budget {
