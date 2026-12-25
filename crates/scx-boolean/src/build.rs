@@ -62,9 +62,11 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Aim, Closed, GapError, Growth, Short, Surface, SurfaceError, curve_surface_gap};
+use scx_surface::{
+    Aim, Closed, GapError, Growth, Short, Surface, SurfaceError, curve_surface_gap, extend,
+};
 
 use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
 use crate::classify::{Class, Classes, Joins, material_back};
@@ -2973,7 +2975,7 @@ fn net_edges_stay(
 /// `by` away ([`corner_stays`]): at each vertex of `f`, for every two uses there of faces outside
 /// the group `faces`. Each wall alone may stand steep on `on` and the line the two meet in lie
 /// almost along it, and the corner goes along that line ([`net_edges_stay`] does not see it).
-// perf: one scan of the draft's edges, then two boxes for each pair of walls at a vertex.
+// perf: one scan of the draft's edges, then one box for each use at a vertex.
 fn net_corners_stay(
     m: &Imprint,
     faces: &[FaceId],
@@ -3022,10 +3024,11 @@ fn net_corners_stay(
     }
     let high = [by, rounding];
     for at in walls.values() {
-        for (i, a) in at.iter().enumerate() {
-            for b in at.iter().skip(i + 1) {
+        let about: Vec<_> = at.iter().map(|w| wall_normal(w, tol)).collect();
+        for (i, (a, p)) in at.iter().zip(&about).enumerate() {
+            for (b, q) in at.iter().zip(&about).skip(i + 1) {
                 budget.charge(1)?;
-                if !corner_stays(n, a, b, high, tol) {
+                if !corner_stays(n, (a, *p), (b, *q), high, tol) {
                     return Ok(false);
                 }
             }
@@ -3046,7 +3049,12 @@ type Wall<'a> = (
 /// were made tangent, and this is what rounding leaves of that.
 const SMOOTH_SINE: f64 = 1e-9;
 
-/// Whether the corner of the walls `a` and `b` with a flat of normal `n` stays within `tol` where
+/// The normals of the wall `w` over every way of twice `tol` from its vertex ([`normal_about`]).
+fn wall_normal((s, uv, _): &Wall<'_>, tol: f64) -> Option<Vec3<Ivl>> {
+    normal_about(s, *uv, exactly2(*uv), 2.0 * tol)
+}
+
+/// Whether the corner of the walls `a` and `b`, each with its [`wall_normal`], with a flat of normal `n` stays within `tol` where
 /// the flat goes `by` away, itself flat to `rounding`.
 ///
 /// The corner goes along the line the walls, run on, meet in: the height falls along it by the
@@ -3058,7 +3066,13 @@ const SMOOTH_SINE: f64 = 1e-9;
 ///
 /// Scope: a shift within `rounding` is not asked beside a wall that runs on in the flat smoothly
 /// ([`SMOOTH_SINE`]). No crossing places that corner, and no first order bound says how far it goes.
-fn corner_stays(n: Vec3, a: &Wall<'_>, b: &Wall<'_>, [by, rounding]: [f64; 2], tol: f64) -> bool {
+fn corner_stays(
+    n: Vec3,
+    (a, p): (&Wall<'_>, Option<Vec3<Ivl>>),
+    (b, q): (&Wall<'_>, Option<Vec3<Ivl>>),
+    [by, rounding]: [f64; 2],
+    tol: f64,
+) -> bool {
     let above = [Approach::Above; 2];
     let smooth = |(s, uv, _): &Wall<'_>| {
         s.normal(*uv, above)
@@ -3072,8 +3086,7 @@ fn corner_stays(n: Vec3, a: &Wall<'_>, b: &Wall<'_>, [by, rounding]: [f64; 2], t
     let high = Ivl::from(by) + Ivl::from(2.0 * rounding);
     let falls =
         |d: Vec3<Ivl>| (Ivl::from(tol) * Ivl::from(n.dot(d).mig())).lo >= (high * d.norm()).hi;
-    let normal = |(s, uv, _): &Wall<'_>| normal_about(s, *uv, exactly2(*uv), way);
-    let (Some(p), Some(q)) = (normal(a), normal(b)) else {
+    let (Some(p), Some(q)) = (p, q) else {
         return false;
     };
     let d = p.cross(q);
@@ -3137,8 +3150,41 @@ fn exactly2(p: Point2) -> Point2<Ivl> {
     Point2::new(Ivl::from(p.x), Ivl::from(p.y))
 }
 
+/// `s` over the parameters `over` and maybe more, run on where they pass its end. Of a net without a
+/// period only the piece about them (`room` more each way) is run on, by its own polynomial: the
+/// caller's bound over `over` is what shows that the piece does not fold there, where
+/// [`Surface::grown_over`] would prove it of the whole net, however long. `None` where it has no
+/// such continuation.
+fn run_on_about(s: &Surface, over: Extent2d, room: Vec2) -> Option<Surface> {
+    if let Surface::Nurbs(net) = s
+        && [ParamAxis::U, ParamAxis::V]
+            .iter()
+            .all(|&a| net.period(a).is_none())
+    {
+        let d = net.domain();
+        if over.is_contained_by(&d, 0.0) {
+            return Some(s.clone());
+        }
+        let near = over.expanded_vec(room)?;
+        let (u, v) = (
+            near.x_interval().intersect(d.x_interval())?,
+            near.y_interval().intersect(d.y_interval())?,
+        );
+        let piece = net
+            .restrict(&Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())?)
+            .ok()?;
+        let to = piece.domain().union(over);
+        return Some(extend(&Surface::Nurbs(Arc::new(piece)), to).ok()?.surface);
+    }
+    if let Ok(Growth::Over { surface, .. }) = s.grown_over(over) {
+        Some(surface)
+    } else {
+        None
+    }
+}
+
 /// The normal `S_u x S_v` of `s` over a box of its parameters that holds `p` and every way on `s`
-/// of length `way` from there, on `s` run on where the box passes its end ([`Surface::grown_over`]);
+/// of length `way` from there, on `s` run on where the box passes its end ([`run_on_about`]);
 /// `at` is a point in `p`. `None` where that is not proved.
 fn normal_about(s: &Surface, at: Point2, p: Point2<Ivl>, way: f64) -> Option<Vec3<Ivl>> {
     let jet = s.jet::<1>(at, [Approach::Above; 2]);
@@ -3147,10 +3193,7 @@ fn normal_about(s: &Surface, at: Point2, p: Point2<Ivl>, way: f64) -> Option<Vec
     // partials at `at`, doubled, and held to the box's own below
     let room = Vec2::new(sv.length(), su.length()) * (2.0 * way / su.cross(sv).length());
     let box_ = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?.expanded_vec(room)?;
-    let Ok(Growth::Over { surface, .. }) = s.grown_over(box_) else {
-        return None;
-    };
-    let j = surface.swept_jet_over(box_)?;
+    let j = run_on_about(s, box_, room)?.swept_jet_over(box_)?;
     let normal = j.su.cross(j.sv);
     let holds = |room: f64, other: Vec3<Ivl>| {
         (Ivl::from(room) * normal.norm()).lo >= (Ivl::from(way) * other.norm()).hi
@@ -3172,7 +3215,7 @@ const EDGE_PIECES: u64 = 256;
 /// middle can lie almost along `on` at an end), so the sine is bounded over boxes of `beside`'s
 /// parameters that hold the whole edge, its ends too, and every way of twice `tol` from it (the
 /// image itself lies within the zone of the edge). A box past the end of `beside` is read on
-/// `beside` run on ([`Surface::grown_over`]), as it is where the two then meet.
+/// `beside` run on ([`run_on_about`]), as it is where the two then meet.
 ///
 /// No, where that is not proved: beside a face that runs on in `on` smoothly, one whose partials
 /// have no enclosure, and at a pole.
@@ -6260,7 +6303,7 @@ mod corner_tests {
 /// [`edge_stays`]: the angle is held along the whole edge, both ends too (PF7546, t2 1280G).
 #[cfg(test)]
 mod edge_tests {
-    use super::{Budget, EdgeId, Stop, corner_stays, edge_stays};
+    use super::{Budget, EdgeId, Stop, corner_stays, edge_stays, wall_normal};
     use scx_brep::UseGeom;
     use scx_curve::{Curve2, Line2};
     use scx_num::extent1d::Extent1d;
@@ -6387,13 +6430,9 @@ mod edge_tests {
         };
         let (a, b) = (wall(a), wall(b));
         let (e, o) = (EdgeId::from_raw(0), Point2::new(0.0, 0.0));
-        corner_stays(
-            on,
-            &(&a, o, (e, None)),
-            &(&b, o, (e, None)),
-            [by, ROUNDING],
-            TOL,
-        )
+        let (a, b) = ((&a, o, (e, None)), (&b, o, (e, None)));
+        let [p, q] = [&a, &b].map(|w| wall_normal(w, TOL));
+        corner_stays(on, (&a, p), (&b, q), [by, ROUNDING], TOL)
     }
 
     #[test]
