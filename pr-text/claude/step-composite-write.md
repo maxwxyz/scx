@@ -69,9 +69,14 @@ On 211f4e68 (each test failed before its fix):
 - **5052376619** (a bad part number in a table left out): fixed. It refuses nothing with `LeaveOut`; a part in itself still does. `a_bad_part_in_a_table_left_out_refuses_nothing`
 - **5052376614** (a thickness tolerance): in the reader, fixed in #457.
 
+On 6592f458:
+
+- **5052712270** (layers whose thicknesses add up to no finite number): fixed. No thickness given for the laminate is taken for that sum; its table is left out as `Misplaced`. `a_laminate_loses_nothing_it_is_given`, extended by this case, which failed before
+- **5052712285** (the strict refusal in that test): fixed. It gives both parts and asks for the cause, `Misplaced { ply: 0 }`.
+
 ## Checks
 
-Run at 6592f458a974dbd2d99a9987fd84c44301a22eb4, which has #457 at 5736217c merged in:
+Run at 2b973b07fc7e1aec5665f0352d282530cda4e4e3, which has #457 at 5736217c merged in:
 
 - `cargo test -p scx-step --test composite`: 118 passed, 0 failed. `cargo test -p scx-step --lib`: 166 passed, 0 failed.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
@@ -85,4 +90,4 @@ At 668bcb01, seven merges earlier: all 43 programs, the two `coil_groove` ones i
 
 - By hand, outside the tests, at f1c0f1c3 (since then the writer leaves more out and writes an angle two layers share once; it has no new kind of record): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
 
-final: 6592f458a974dbd2d99a9987fd84c44301a22eb4
+final: 2b973b07fc7e1aec5665f0352d282530cda4e4e3
