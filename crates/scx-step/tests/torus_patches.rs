@@ -17,6 +17,7 @@ use std::fmt::Write as _;
 
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_check::Undecided;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -39,6 +40,8 @@ struct File {
     unit: f64,
     /// The uncertainty it states, mm.
     uncertainty: f64,
+    /// Added to every point written.
+    shift: Vec3,
 }
 
 /// An edge's entity, and whether a loop runs it the way it is written.
@@ -51,6 +54,7 @@ impl File {
             last: 100,
             unit,
             uncertainty: 1e-6,
+            shift: Vec3::new(0.0, 0.0, 0.0),
         }
     }
 
@@ -61,7 +65,7 @@ impl File {
     }
 
     fn point(&mut self, p: Vec3) -> usize {
-        let p = p * (1.0 / self.unit);
+        let p = (p + self.shift) * (1.0 / self.unit);
         self.add(&format!(
             "CARTESIAN_POINT('',({:?},{:?},{:?}))",
             p.x, p.y, p.z
@@ -365,6 +369,20 @@ fn read(text: &str, proofs: Proofs) -> Import {
 
 /// `text` reads to one sound solid of `faces` faces and `truth` mm3, in either mode.
 fn whole(what: &str, text: &str, faces: usize, truth: f64) {
+    for (proofs, open) in read_right(what, text, faces, truth, 1e-6 * truth) {
+        assert!(open.is_empty(), "{what} {proofs:?}: {open:?}");
+    }
+}
+
+/// [`whole`] with the volume within `slack` mm3, and what the check leaves undecided in each mode.
+fn read_right(
+    what: &str,
+    text: &str,
+    faces: usize,
+    truth: f64,
+    slack: f64,
+) -> Vec<(Proofs, Vec<Undecided>)> {
+    let mut left = Vec::new();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let imp = read(text, proofs);
         assert!(
@@ -383,21 +401,20 @@ fn whole(what: &str, text: &str, faces: usize, truth: f64) {
         let mut scratch = Scratch::default();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let check = scx_check::check(&b.body, &mut cx, scx_check::Scope::Full).unwrap();
-        assert!(
-            check.list.is_empty() && check.undecided.is_empty(),
-            "{what} {proofs:?}: {check:?}"
-        );
+        assert!(check.list.is_empty(), "{what} {proofs:?}: {check:?}");
+        left.push((proofs, check.undecided));
         let accuracy = RelAccuracy::new(1e-9).unwrap();
         let mut budget = cx.budget();
         let v = volume(&b.body, accuracy, cx.scratch, &mut budget, cx.stop).unwrap();
         // Both faces lie on one surface and part it along one curve, so where that curve lies takes
         // nothing from the volume.
         assert!(
-            (v.value - truth).abs() <= 1e-6 * truth,
+            (v.value - truth).abs() <= slack,
             "{what} {proofs:?}: {} for {truth}",
             v.value
         );
     }
+    left
 }
 
 #[test]
@@ -594,5 +611,54 @@ fn a_thin_layer_between_two_balls_is_built_whatever_the_file_states() {
         let text = file.layer(h, ["SPHERICAL_SURFACE", "5."], &rims);
         let truth = 2.0 * PI * h * (25.0 - h * h / 3.0);
         whole(&format!("{h} at {uncertainty}"), &text, 2, truth);
+    }
+}
+
+/// Both layers a few millionths of a millimetre thick and 960,000,000 mm from the origin, where a
+/// number's last digit is 2^-23: the gap between the two surfaces is over a hundred of those, more than
+/// the resolution, and no distance from the origin makes the two one. Lifted along the axis, a height on
+/// either face is known to half a digit, and the volume to that over the plan of both. The check leaves open whether the
+/// ring layer's rims are apart, nothing else.
+#[test]
+fn a_thin_layer_far_from_the_origin_is_still_two_surfaces() {
+    let digit = 1.0 / 8_388_608.0;
+    let far = 960_000_000.0;
+    for (h, shift) in [
+        (57.0 * digit, Vec3::new(far, 0.0, 0.0)),
+        (54.0 * digit, Vec3::new(0.0, 0.0, far)),
+    ] {
+        let layer = |kind, rims: &[(f64, bool)]| {
+            let file = File {
+                shift,
+                ..File::new(1.0)
+            };
+            file.layer(h, kind, rims)
+        };
+        let tube = (4.0 - h * h).sqrt();
+        let ring = layer(
+            ["TOROIDAL_SURFACE", "12.,2."],
+            &[(12.0 + tube, true), (12.0 - tube, false)],
+        );
+        let ball = layer(
+            ["SPHERICAL_SURFACE", "5."],
+            &[((25.0 - h * h).sqrt(), true)],
+        );
+        let section = 8.0 * fmath::asin(0.5 * h) + 2.0 * h * tube;
+        let slab = 2.0 * PI * h * (25.0 - h * h / 3.0);
+        for (what, text, truth, plan) in [
+            ("ring", ring, 24.0 * PI * section, 48.0 * PI * tube),
+            ("ball", ball, slab, 25.0 * PI),
+        ] {
+            let lifted = if shift.z == 0.0 { 0.0 } else { digit * plan };
+            let slack = lifted.max(1e-6 * truth);
+            let what = format!("{what} {shift:?}");
+            for (proofs, open) in read_right(&what, &text, 2, truth, slack) {
+                assert!(
+                    open.iter()
+                        .all(|u| matches!(u, Undecided::EdgesWithinCoincidence { .. })),
+                    "{what} {proofs:?}: {open:?}"
+                );
+            }
+        }
     }
 }
