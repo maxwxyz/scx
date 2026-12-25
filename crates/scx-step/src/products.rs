@@ -207,10 +207,12 @@ pub struct ProductTree {
     /// the file gives both exactly and as a mesh is in both. An item is not placed where a
     /// solid, shell, wire or set of the same shape that has it is.
     pub meshes: Vec<PlacedMesh>,
-    /// The shapes of an instance that a mapped item was left out of, or that list an item the
-    /// file does not have, in the order of [`ProductTree::meshes`]: what is not there may be a
-    /// mesh or a body.
+    /// The shapes of an instance that a mapped item was left out of, in the order of
+    /// [`ProductTree::meshes`]: what it copies is not there, and may be a mesh or a body.
     pub lacking: Vec<LackingShape>,
+    /// The instances whose main shape lists an item that is not in the file, in order. It may
+    /// have been a body, or a placement or a point that nothing is missing of.
+    pub dangling: Vec<DanglingItem>,
     /// The instances that a limit left bodies of the main shape out of, in order.
     pub bodies_cut: Vec<BodiesCut>,
     /// The instances of an assembly some of whose uses of parts have no instance, in order.
@@ -223,7 +225,7 @@ pub struct ProductTree {
     pub shapes: Vec<PartShape>,
 }
 
-/// A shape of an instance that something was left out of ([`ProductTree::lacking`]).
+/// A shape of an instance that a mapped item was left out of ([`ProductTree::lacking`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LackingShape {
@@ -231,13 +233,24 @@ pub struct LackingShape {
     pub instance: usize,
     /// The alternative it is, by its representation ([`PartShape::root`]); `None`: the main shape.
     pub alternative: Option<u64>,
-    /// The first item left out (entity id): a mapped item, or one that is not in the file.
+    /// The first of the mapped items left out (entity id).
     pub item: u64,
-    /// The first of them that is or copies a solid, or may as far as the file says; `None`: all the
-    /// solids of the shape are there but for [`ProductTree::bodies_cut`].
+    /// The first of them that copies a solid, or may as far as the file says; `None`: no solid of
+    /// the shape was left out with them.
     pub solid: Option<u64>,
     /// The same of the surface models.
     pub sheet: Option<u64>,
+}
+
+/// An instance whose main shape lists an item that is not in the file
+/// ([`ProductTree::dangling`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DanglingItem {
+    /// The instance (index into [`ProductTree::instances`]).
+    pub instance: usize,
+    /// The first such item (entity id).
+    pub item: u64,
 }
 
 /// An instance that a limit left bodies out of ([`ProductTree::bodies_cut`]).
@@ -360,6 +373,7 @@ pub(crate) fn tree<'a>(
         meshes: Vec::new(),
         lacks: None,
         lacks_body: [None; 2],
+        dangling: None,
         cut: [false; 2],
         meshes_cut: None,
         seen: BTreeSet::new(),
@@ -435,7 +449,7 @@ pub(crate) fn tree<'a>(
         .collect::<Vec<_>>();
     let mut instances: Vec<Instance> = Vec::with_capacity(nodes.len());
     let (mut placed, mut others, mut lacking) = (Vec::new(), Vec::new(), Vec::new());
-    let mut bodies_cut = Vec::new();
+    let (mut dangling, mut bodies_cut) = (Vec::new(), Vec::new());
     for node in &nodes {
         let definition = ps
             .definitions
@@ -497,6 +511,8 @@ pub(crate) fn tree<'a>(
                     sheet,
                 });
             }
+            let item = reach.dangling.take().filter(|_| of.is_none());
+            dangling.extend(item.map(|item| DanglingItem { instance, item }));
             let [solids, sheets] = core::mem::take(&mut reach.cut);
             if (solids || sheets) && of.is_none() {
                 bodies_cut.push(BodiesCut {
@@ -532,6 +548,7 @@ pub(crate) fn tree<'a>(
             alternatives: others,
             meshes: reach.meshes,
             lacking,
+            dangling,
             bodies_cut,
             lacking_uses: complete::uses(ex, ps, &nodes, &walk.bringing),
             meshes_cut,
@@ -605,10 +622,12 @@ struct Reach<'a> {
     left_out: BTreeMap<u64, (BTreeSet<usize>, Vec<MappedFault>)>,
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
-    /// The first item left out of the shape being walked.
+    /// The first mapped item left out of the shape being walked.
     lacks: Option<u64>,
-    /// The first of them that may be, or copy, a body.
+    /// The first of them that may copy a body.
     lacks_body: Kinds<Option<u64>>,
+    /// The first item the shape being walked lists that is not in the file.
+    dangling: Option<u64>,
     /// Whether a limit left a body out of the shape being walked.
     cut: Kinds<bool>,
     /// The first instance some meshes of which a limit may have left out.
@@ -712,7 +731,8 @@ impl Reach<'_> {
         }
     }
 
-    /// Notes that the shape being walked lacks `item`, which may be or copy a body of `kinds`.
+    /// Notes that the shape being walked lacks mapped item `item`, which may copy a body of
+    /// `kinds`.
     fn lacks(&mut self, item: u64, kinds: Kinds<bool>) {
         self.lacks.get_or_insert(item);
         for (first, lacks) in self.lacks_body.iter_mut().zip(kinds) {
@@ -1157,9 +1177,7 @@ impl Walk<'_> {
             ))));
             return;
         }
-        if let Some(item) = self.bringing.absent(rep) {
-            reach.lacks(item, [true; 2]);
-        }
+        reach.dangling = reach.dangling.or(self.bringing.absent(rep));
         let unit = reach.unit(r.entity);
         let items = self.items.get(rep).map_or(&[][..], Vec::as_slice);
         for (at, item) in items.iter().enumerate() {

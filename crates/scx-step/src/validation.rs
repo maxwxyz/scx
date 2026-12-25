@@ -619,6 +619,8 @@ struct Sum {
     closed: bool,
     /// Whether there is any.
     any: bool,
+    /// The first item of their shapes that is not in the file: it may have been one of them.
+    dangling: Option<u64>,
 }
 
 impl Sum {
@@ -631,6 +633,7 @@ impl Sum {
         single_shells: true,
         closed: false,
         any: false,
+        dangling: None,
     };
 
     /// These bodies and `more`.
@@ -647,6 +650,7 @@ impl Sum {
             single_shells: self.single_shells && more.single_shells,
             closed: self.closed || more.closed,
             any: self.any || more.any,
+            dangling: self.dangling.or(more.dangling),
         }
     }
 }
@@ -697,6 +701,7 @@ fn totals<'p>(
             single_shells: m.shells <= 1,
             closed: m.closed,
             any: true,
+            dangling: None,
         });
     }
     if let Some(item) = unmeasured {

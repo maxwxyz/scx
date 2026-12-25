@@ -91,8 +91,8 @@ pub use import::{
     Waits,
 };
 pub use products::{
-    BodiesCut, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED, Part, PlacedBody,
-    ProductTree, Unplaced, Use, UseFault, World,
+    BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED, Part,
+    PlacedBody, ProductTree, Unplaced, Use, UseFault, World,
 };
 pub use read::{ClosedModels, Imported, ImportedBody, ProvedTo, ReadOptions, SolidOrSheet, read};
 pub use report::{

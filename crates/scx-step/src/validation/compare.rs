@@ -15,9 +15,9 @@ use super::items::{self, Aspects, Group};
 use super::meshes::{self, Meshes};
 use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
-    Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Scales, Sizes, Totals,
-    Unchecked, Unread, Walk, diagonal, figure, is_definition, judged, judged_box, properties,
-    scalar, shape_of, solid, totals,
+    Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Scales, Sizes, Sum,
+    Totals, Unchecked, Unread, Walk, diagonal, figure, is_definition, judged, judged_box,
+    properties, scalar, shape_of, solid, totals,
 };
 use crate::presentation::presentation;
 use crate::products::ProductTree;
@@ -155,6 +155,8 @@ struct Comparison<'a> {
     /// Why the solids (`false`) or sheets of a definition's own shape are not all in the tree,
     /// where they are not.
     lacking: BTreeMap<(u64, bool), Why>,
+    /// The first item of each definition's own shape that is not in the file.
+    dangling: BTreeMap<u64, u64>,
     /// The definitions that place a body that is not in the tree. With nothing else in one the
     /// caller does not know it for an assembly.
     placing: BTreeSet<u64>,
@@ -200,6 +202,7 @@ impl<'a> Comparison<'a> {
             parts,
             placed: found.tree.map(|tree| Placed::new(ex, tree)),
             lacking: found.tree.map(lacking).unwrap_or_default(),
+            dangling: found.tree.map(dangling).unwrap_or_default(),
             placing: found.tree.map(placing).unwrap_or_default(),
             meshes: found.meshes.map(|m| Meshes::new(m, found.tree)),
             named_meshes: BTreeMap::new(),
@@ -245,9 +248,11 @@ impl<'a> Comparison<'a> {
         };
         let (ex, items, measured) = (self.ex, &part.bodies.items, self.found.measured);
         let lacks = self.lacking.get(&(definition, sheets));
+        let dangling = self.dangling.get(&definition).copied();
         *self.own.entry((definition, sheets)).or_insert_with(|| {
             match (totals(ex, items, sheets, measured), lacks) {
                 (Totals::Known(_), Some(&why)) => Totals::Unknown(why),
+                (Totals::Known(sum), None) => Totals::Known(Sum { dangling, ..sum }),
                 (own, _) => own,
             }
         })
@@ -457,7 +462,12 @@ impl<'a> Comparison<'a> {
             },
             On::Other(_) => return Judged::Skipped(Why::NotOfAPart),
         };
-        match (kind, value) {
+        let dangling = match (on, &sum) {
+            (On::Part(definition), _) => self.dangling.get(&definition).copied(),
+            (_, Totals::Known(sum)) => sum.dangling,
+            _ => None,
+        };
+        let judged = match (kind, value) {
             (Kind::Length, _) => Judged::Skipped(Why::Unsupported),
             (Kind::BoundingBox, Value::Box(stated)) => match extent {
                 Ok(found) => judged_box(stated, found, limits.corner),
@@ -468,6 +478,12 @@ impl<'a> Comparison<'a> {
                 Err(_) if sheets => sum.area.sqrt(),
                 Err(_) => 3.0_f64.sqrt() * cbrt(sum.volume),
             }),
+        };
+        // With an item gone that nobody knows, a value that is that of what is there says that
+        // nothing it is of is gone. Any other may be right of what was there.
+        match (judged, dangling) {
+            (Judged::Off { .. }, Some(item)) => Judged::Skipped(Why::Dangling { item }),
+            (judged, _) => judged,
         }
     }
 
@@ -694,18 +710,24 @@ fn box_of(a: [f64; 3], b: [f64; 3]) -> [[f64; 3]; 2] {
     ]
 }
 
-/// Why the solids (`false`) or sheets of a definition's own shape are not all in `tree`, for those
-/// that lack some: at its first instance, which is where the parts have what is compared.
-fn lacking(tree: &ProductTree) -> BTreeMap<(u64, bool), Why> {
+/// The definition of each part's first instance in `tree`, by that instance: it is where the parts
+/// have what is compared.
+fn first(tree: &ProductTree) -> BTreeMap<usize, u64> {
     let mut first: BTreeMap<usize, usize> = BTreeMap::new();
     for (i, instance) in tree.instances.iter().enumerate() {
         first.entry(instance.part).or_insert(i);
     }
-    let definition = |i: usize| {
-        let part = tree.instances.get(i)?.part;
-        let is_first = first.get(&part) == Some(&i);
-        Some(tree.parts.get(part).filter(|_| is_first)?.definition)
-    };
+    let first = first.into_iter();
+    first
+        .filter_map(|(part, i)| Some((i, tree.parts.get(part)?.definition)))
+        .collect()
+}
+
+/// Why the solids (`false`) or sheets of a definition's own shape are not all in `tree`, for those
+/// that lack some.
+fn lacking(tree: &ProductTree) -> BTreeMap<(u64, bool), Why> {
+    let first = first(tree);
+    let definition = |i: usize| first.get(&i).copied();
     let mut out = BTreeMap::new();
     for l in tree.lacking.iter().filter(|l| l.alternative.is_none()) {
         for (sheets, item) in [(false, l.solid), (true, l.sheet)] {
@@ -722,6 +744,14 @@ fn lacking(tree: &ProductTree) -> BTreeMap<(u64, bool), Why> {
         }
     }
     out
+}
+
+/// The first item of each definition's own shape that is not in the file, for those with one.
+fn dangling(tree: &ProductTree) -> BTreeMap<u64, u64> {
+    let first = first(tree);
+    let all = tree.dangling.iter();
+    all.filter_map(|d| Some((*first.get(&d.instance)?, d.item)))
+        .collect()
 }
 
 /// The definitions that place a body that is not in `tree`.
@@ -839,7 +869,8 @@ pub fn needed(ex: &Exchange, parts: &[PartBodies], tree: Option<&ProductTree>) -
 /// A total is compared only where all it is of is there, as far as the product tree tells: not of
 /// a part whose shape has something left out that may be a body ([`Why::LeftOut`]), nor of an
 /// assembly with a use of a part left out ([`Why::UseLeftOut`]), nor where a limit ended the read
-/// before ([`Why::TooMany`]).
+/// before ([`Why::TooMany`]). Where a shape lists an item that is not in the file, a value that
+/// does not match is not said to differ, as the item may have been what it lacks.
 ///
 /// A file whose properties list more than four times as many items as it has entities is compared
 /// to there: the last answer is then a [`Why::TooMany`] of the file, and no value is said not to

@@ -119,6 +119,13 @@ fn of_part<const N: usize>(text: &str, kinds: [Kind; N]) -> [Outcome; N] {
     kinds.map(|kind| outcome(&report, part, kind))
 }
 
+/// The outcome of `kind` of the part, or first use of one, that is named `name`.
+#[track_caller]
+fn named(report: &Report, name: &str, kind: Kind) -> Outcome {
+    let of = |a: &&Answer| &*a.name == name && a.kind == kind;
+    report.answers.iter().find(of).unwrap().outcome
+}
+
 /// The mapped item #9000 of representation #`of`, at `target`.
 fn mapped(of: u64, target: u64) -> String {
     format!("#9000=MAPPED_ITEM('',#9001,#{target});\n#9001=REPRESENTATION_MAP(#9010,#{of});\n")
@@ -126,8 +133,8 @@ fn mapped(of: u64, target: u64) -> String {
 
 /// A mapped item whose target is a point does not read, so its copy of the block is missing:
 /// whether the file states the volume of one block or of two, the one that is there is not all.
-/// The same where the copy has no finite place, and where the shape lists an item the file does
-/// not have, which may be anything.
+/// The same where the copy has no finite place, and where the file does not have the map, so that
+/// the copy may be of anything.
 #[test]
 fn a_part_that_lacks_an_item_has_its_values_unchecked() {
     let text = one(false);
@@ -137,13 +144,72 @@ fn a_part_that_lacks_an_item_has_its_values_unchecked() {
     assert_ne!(text, twice);
     let left_out = not(Why::LeftOut { item: 9000 });
     let nothing = "#9000=MAPPED_ITEM('',#9999,#9010);\n";
-    for lacks in [&mapped(9020, 9011), &mapped(9020, 9012), nothing, ""] {
+    for lacks in [&mapped(9020, 9011), &mapped(9020, 9012), nothing] {
         for text in [&text, &twice] {
             let text = lacking(text, lacks);
             assert_eq!(of_part(&text, OF_SOLIDS), [left_out; 3], "{lacks}");
             assert_eq!(of_part(&text, [Kind::BoundingBox]), [left_out], "{lacks}");
         }
     }
+}
+
+/// An item the file does not have may have been anything. A value that is that of the bodies read
+/// says that none of them is gone, and is compared as it was; one that is not may be right.
+#[test]
+fn a_part_that_lists_what_is_not_in_the_file_has_no_value_that_differs() {
+    let gone = not(Why::Dangling { item: 9000 });
+    let text = lacking(&one(true), "");
+    assert_eq!(of_part(&text, OF_SOLIDS), [Outcome::Matches; 3]);
+    assert_eq!(of_part(&text, OF_SHEETS), [Outcome::Matches; 2]);
+    assert_eq!(of_part(&text, [Kind::BoundingBox]), [Outcome::Matches]);
+    let twice = text.replacen("VOLUME_MEASURE(6000.", "VOLUME_MEASURE(12000.", 1);
+    assert_eq!(of_part(&twice, [Kind::Volume]), [gone]);
+}
+
+/// `text` without its entity `gone`, and the reason a value has that lacks it.
+fn without(text: &str, gone: &str) -> (String, Outcome) {
+    let item = id(text, gone);
+    let start = format!("#{item}=");
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with(&start)).collect();
+    (lines.join("\n"), not(Why::Dangling { item }))
+}
+
+/// The surface model of a part gone from the file, its box is one of less; its solid is all
+/// there. One solid of two gone, the values of both are not said to differ, nor is the centre of
+/// the part where it is placed.
+#[test]
+fn a_part_whose_body_is_not_in_the_file_has_no_value_that_differs() {
+    let (text, gone) = without(&one(true), "=SHELL_BASED_SURFACE_MODEL(");
+    assert_eq!(of_part(&text, OF_SOLIDS), [Outcome::Matches; 3]);
+    assert_eq!(of_part(&text, OF_SHEETS), [not(Why::NoBodies); 2]);
+    assert_eq!(of_part(&text, [Kind::BoundingBox]), [gone]);
+
+    let (small, large) = (block([1.0; 3]), block([2.0; 3]));
+    let parts = [
+        Part {
+            name: "pair",
+            bodies: vec![Body::new("one", &small), Body::new("two", &large)],
+            ..Part::default()
+        },
+        Part {
+            name: "top",
+            children: vec![Child {
+                part: 0,
+                placement: at([5.0, 0.0, 0.0]),
+                name: "use",
+            }],
+            ..Part::default()
+        },
+    ];
+    let (text, gone) = without(
+        &file(&parts, &WriteOptions::default()),
+        "=MANIFOLD_SOLID_BREP('two'",
+    );
+    let report = open(&text).compare();
+    for kind in OF_SOLIDS {
+        assert_eq!(named(&report, "pair", kind), gone, "{kind:?}");
+    }
+    assert_eq!(named(&report, "use", Kind::Centre), gone);
 }
 
 /// What is left out has no body, as far as the file says, or none of the kind the value is of: the
@@ -225,8 +291,8 @@ fn a_part_with_bodies_past_the_limit_has_its_values_unchecked() {
         (9_999, not(Why::TooMany)),
         (10_000, not(Why::TooMany)),
     ] {
-        let mut children = vec![child(0, "block"); uses];
-        children.push(child(1, "pair"));
+        let mut children = vec![child(0, "use"); uses];
+        children.push(child(1, "last"));
         let parts = [
             part("block", &["one"]),
             part("pair", &["one", "two"]),
@@ -238,15 +304,11 @@ fn a_part_with_bodies_past_the_limit_has_its_values_unchecked() {
         ];
         let text = file(&parts, &WriteOptions::default());
         let report = open(&text).compare();
-        let of = |name: &str, kind: Kind| {
-            let of =
-                |a: &&Answer| matches!(a.on, On::Part(_)) && &*a.name == name && a.kind == kind;
-            report.answers.iter().find(of).unwrap().outcome
-        };
         for kind in OF_SOLIDS {
-            assert_eq!(of("block", kind), Outcome::Matches);
-            assert_eq!(of("pair", kind), pair, "{uses} {kind:?}");
+            assert_eq!(named(&report, "block", kind), Outcome::Matches);
+            assert_eq!(named(&report, "pair", kind), pair, "{uses} {kind:?}");
         }
+        assert_eq!(named(&report, "last", Kind::Centre), pair, "{uses}");
     }
 }
 
