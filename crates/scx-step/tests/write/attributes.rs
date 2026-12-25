@@ -206,6 +206,9 @@ fn every_kind_of_value_is_read_back_as_given() {
         quantity(Quantity::Ratio, 0.3, Unit::Missing),
         quantity(Quantity::Ratio, 7.85, named("gram centimetre^-3")),
         quantity(Quantity::Number, 4.0, named("teeth")),
+        // Exponents that no size is worked out from: written as a name.
+        quantity(Quantity::Number, 4.0, named("metre second^-0.5")),
+        quantity(Quantity::Ratio, 4.0, named("metre^12")),
         quantity(Quantity::Ratio, 7.85, named("kg/dm³")),
         quantity(Quantity::Length, 3.0, named("cubit")),
         quantity(Quantity::Angle, 3.0, named("turn")),
