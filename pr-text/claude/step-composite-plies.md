@@ -7,9 +7,9 @@ Part of #435 (first of two; the second, `claude/step-composite-write`, is stacke
 A part made of fibre layers is described in AP242 by laminate tables whose layers hang on `NEXT_ASSEMBLY_USAGE_OCCURRENCE`s, the records an assembly is built of. Until now scx did not read the layers, and took plies and stock materials for parts.
 
 - **`scx_step::composite::read`** (new module) follows the CAx-IF recommended practice "Composite Materials" 4.4. It gives the ply, composite assembly, thickness and percentage tables with their sequences in order; plies, processed cores, filament and nested laminates with material, thickness, angle, pieces and shapes; the base surface with the material side; and the four basis directions (placement, curve with offset and sense, cylinder, radial).
-- **The import** no longer has the layers in the product tree or their sheets among the bodies. `ImportWarning::PliesNotParts` names the tables and definitions. A file with no laminate table reads as before, at the cost of one walk of its instances.
+- **The import** no longer has the layers in the product tree or their sheets among the bodies. `ImportWarning::PliesNotParts` names the tables, definitions and bodies. The sheets are a list of their own (`Imported::layers`, `Import::layers`), and every body keeps the number it had: `ImportedBody::number`, `Imported::numbered(n)`, `PlacedBody::number` and `Import::all_built()`, with the names and meaning of #494. A file with no laminate table reads as before, at the cost of one walk of its instances.
 - **A chain that leads back, forks, skips its sequence or ends nowhere** is a typed fault of its table alone. The other tables and the shape are still read.
-- **Listed, not read** (`Composites::unread`): the table names before AP209 edition 2, a smeared material, a basis from a point array or a user's own rule, and any shape item of a kind that is not read.
+- **Listed, not read** (`Composites::unread`): the table names before AP209 edition 2, a smeared material, a basis from a point array or a user's own rule, and any shape item of a kind that is not read. The layers of the first two stay in the import as parts, as today.
 
 Nothing is draped or calculated. The data types name no choice of any application.
 
@@ -20,9 +20,11 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 - A sequence is as thick as its thickest entry, since plies in one sequence lie side by side. Four plies in three sequences are 0.375 mm, not 0.5 mm.
 - A ply that is also a component of an assembly stays a part.
 - Stock materials used only by layers are left out of the parts too, also ones no ply uses, by the practice's categories.
-- Nothing is guessed: two different thicknesses for one ply, a missing unit, or a unit with an SI prefix STEP does not define give no value and an `unread` entry. This is stricter than the geometry of a part, which reads such a prefix as none and warns.
-- `Composites::fibre` gives a direction only for a basis by placement; for the others it depends on the point.
-- Limits: 1,000,000 links through the tables' chains, as many steps to what plies share, and as many shape items, each counted apart. A table past the first is a fault; what the other two leave out is `UnreadKind::TooMany`. A zone is charged for its own occurrences alone.
+- Nothing is guessed: two different statements where one is meant (thickness, angle, length, share, side, base surface, item of a basis, part or table), a missing unit, or a unit with an SI prefix STEP does not define give no value and an `unread` entry. This is stricter than the geometry of a part, which reads such a prefix as none and warns.
+- `Composites::fibre` gives a direction only for a basis by placement that stands in the part's coordinates; for the others it depends on the point.
+- A ply made from several materials still has the one first in rank, since the file ranks them; the others are listed.
+- The import builds the layers' bodies too, as today, so old places in `Import::built` can be found through `all_built()`.
+- Limits: 1,000,000 links through the tables' chains, as many steps to what plies share, as many shape items, and as many values of geometry read again in a further context, each counted apart. A table past the first is a fault; what the others leave out is `UnreadKind::TooMany`. A zone is charged for its own occurrences alone.
 - Subtypes are read as what they are: `LAID_` and `DRAPED_ORIENTATION_ANGLE`, the subtypes of `SHAPE_ASPECT`, and complex instances.
 
 - A shape or basis whose representation is placed in another by a transformation is given in its own coordinates and said (`UnreadKind::Transformed`); the transformation is not applied.
@@ -37,7 +39,7 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Checks
 
-Run at cdb62259ca8ab6a230d0b247876cb427b74f6044:
+Run at 0b2265f5cbab21422aa08dc60302ee7ecc818d3e:
 
 - `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
 - `cargo test -p scx-p21`: STILL RUNNING.
@@ -45,11 +47,29 @@ Run at cdb62259ca8ab6a230d0b247876cb427b74f6044:
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
+One expectation of `what_is_not_read_is_listed` is the other way round since the maintainer's first point: the ply of an old table is a part again.
+
 `tests/composite/review.rs` holds what a review of the whole diff found: units of no size, subtypes, shared records that cost a square of the file, and limits that left something out unsaid. Of its 14 tests, 11 failed before the fixes; the other three guard two DATA sections in either order, deeply nested laminates, and a table past its limit.
 
 ## Review findings
 
-All eleven are right and fixed. Each has a test in `tests/composite/findings.rs` that failed before its fix.
+### Maintainer's reading of dcdd75e2
+
+All seven points are taken as suggested. Each has a test in `tests/composite/findings.rs` that fails when its fix is taken out.
+
+1. **Layers of a table that is only listed**: they stay in the import as on `main`, bodies and faults included, also where a table that is read leads to such a table. `PliesNotParts` names only tables whose layers are left out. `the_layers_of_a_table_only_listed_stay_in_the_import`
+2. **`PliesNotParts` names the bodies** that only layers list, in the order of the file. `the_bodies_left_out_are_named`
+3. **An occurrence below a table that leads to no entity** is reported by the import again, also one that leads to something other than a product definition. `an_occurrence_of_a_layer_to_nothing_is_said_by_the_import`
+4. **Two different statements**: none is taken, and each is listed by a kind of its own: `Angle`, `Length`, `Side`, `SeveralBases`, `Part` and `Percentage`. Two that are the same are one. The same holds for two base surfaces (`BaseSurface`), a laminate made from two tables (`Table`) and two bevelled heights of a core (`Thickness`). `of_two_different_statements_none_is_taken`, `shares_that_differ_are_said`
+5. **A curve or body in many contexts**: the first reading of an entity is free, reading it again in a further context counts what it stands on against a limit of 1,000,000 values, past which it is `TooMany`. It counts by entity, so different curves over the same points are bounded too. `what_many_contexts_list_is_bounded`
+6. **A `Transformed` basis** gives no direction, from `Composites::fibre` and `Rosette::fibre` alike; `Rosette::transformed` says why. `a_transformed_basis_gives_no_direction`
+7. **Old places** stay readable, designed as in #494 (which is not merged here): a body keeps its number, `Imported::numbered(n)` finds it in either list, and a test compares every number with the same file read without the tables. `an_old_place_still_finds_its_body`
+
+With the bodies back in a list, a layer's context without units skips that body with its cause and does not refuse the part. `a_layers_context_without_units_does_not_refuse_the_part`
+
+### Automatic reviews
+
+All eleven findings are right and fixed. Each has a test in `tests/composite/findings.rs` that failed before its fix.
 
 On dcdd75e2:
 
@@ -66,7 +86,6 @@ Found in the same places while looking for the same kind of fault, each with a t
 - A thickness stated of a ply's shape was not found. `a_thickness_of_the_shape_is_the_plys`
 
 On e55f7624:
-
 
 - **5051071121** (shape.rs, complex inch with assumed millimetres): fixed. Reader and body context use the sizes the file's units state; the caller's units fill only what the file leaves out. `a_complex_inch_is_no_missing_unit`
 - **5051071134** (read.rs, scale of the hidden representation): fixed. A layer's representation lists nothing for the import any more, so a shared body is read and placed in the part's own. `a_body_a_layer_lists_in_another_unit_keeps_the_parts_scale`
