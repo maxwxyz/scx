@@ -60,8 +60,10 @@ pub(super) fn on_line(ex: &Exchange, edge: u64) -> bool {
 impl Reading<'_> {
     /// The edges of no length ([`Joins::no_length`](super::Joins)) that a loop of `body` still
     /// uses, each with the faces of the loops that do not run on without it: the use before it
-    /// does not end, or the use after it does not start, at the edge's own vertex. The loops are
-    /// taken as the build reads them, without the faces and edges left out so far.
+    /// does not end, or the use after it does not start, at the edge's own vertex. A use without
+    /// an orientation is one of these wherever it stands: the build reads no orientation of an
+    /// edge left out, and would not refuse it. The loops are taken as the build reads them,
+    /// without the faces and edges left out so far.
     pub(super) fn left_by_loops(&self, body: &ImportedBody) -> BTreeMap<u64, BTreeSet<u64>> {
         let joins = &self.joins;
         let gone = |e: &u64| joins.collapsed.contains(e) || joins.cut.contains(e);
@@ -77,16 +79,19 @@ impl Reading<'_> {
                 return;
             }
             // The loop as the build reads it.
-            let lp: Vec<(u64, bool)> = lp
+            let lp: Vec<(u64, Option<bool>)> = lp
                 .iter()
-                .map(|&(e, forward)| {
+                .map(|&(e, way)| {
                     let (e, against) = joins.edge(e);
-                    (e, forward != against)
+                    (e, way.map(|forward| forward != against))
                 })
                 .filter(|(e, _)| !gone(e))
                 .collect();
-            for (e, _) in lp.iter().filter(|(e, _)| none.contains(e)) {
-                held.entry(*e).or_default();
+            for (e, way) in lp.iter().filter(|(e, _)| none.contains(e)) {
+                let wrong = held.entry(*e).or_default();
+                if way.is_none() {
+                    wrong.insert(face);
+                }
             }
             // Each run of such edges, between the uses either side of it, round the loop's end.
             let Some(first) = lp.iter().position(|(e, _)| !none.contains(e)) else {
@@ -95,14 +100,14 @@ impl Reading<'_> {
             };
             let mut before = None;
             let mut run: Vec<u64> = Vec::new();
-            for &(e, forward) in lp.iter().cycle().skip(first).take(lp.len() + 1) {
+            for &(e, way) in lp.iter().cycle().skip(first).take(lp.len() + 1) {
                 if none.contains(&e) {
                     run.push(e);
                     continue;
                 }
-                let [start, end] = match self.ends_of(e) {
-                    Some([a, z]) if forward => [Some(a), Some(z)],
-                    Some([a, z]) => [Some(z), Some(a)],
+                let [start, end] = match self.ends_of(e).zip(way) {
+                    Some(([a, z], true)) => [Some(a), Some(z)],
+                    Some(([a, z], false)) => [Some(z), Some(a)],
                     None => [None, None],
                 };
                 let met = |x: &u64| {

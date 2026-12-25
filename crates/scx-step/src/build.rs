@@ -1037,10 +1037,14 @@ fn past_last_entity(ex: &Exchange) -> u64 {
 }
 
 /// Gives `on` each `EDGE_LOOP` of `body` with the face it bounds, in the file's order: its
-/// `EDGE_CURVE`s, each with its `ORIENTED_EDGE` orientation. Each loop is read by itself, whatever
-/// else bounds the face. A reference the walk cannot follow is skipped; the build reads it and
-/// refuses it.
-fn each_edge_loop(ex: &Exchange, body: &ImportedBody, mut on: impl FnMut(u64, &[(u64, bool)])) {
+/// `EDGE_CURVE`s, each with its `ORIENTED_EDGE` orientation, `None` where that is not one. Each
+/// loop is read by itself, whatever else bounds the face. A reference the walk cannot follow is
+/// skipped; the build reads it and refuses it.
+fn each_edge_loop(
+    ex: &Exchange,
+    body: &ImportedBody,
+    mut on: impl FnMut(u64, &[(u64, Option<bool>)]),
+) {
     let list = |p: &[scx_p21::Param], i: usize| {
         p.get(i)
             .and_then(scx_p21::Param::as_list)
@@ -1064,14 +1068,15 @@ fn each_edge_loop(ex: &Exchange, body: &ImportedBody, mut on: impl FnMut(u64, &[
                 ex.get(bp.get(1)?.as_ref_id()?)?.record("EDGE_LOOP")
             });
             let Some(lp) = lp else { continue };
-            let uses: Vec<(u64, bool)> = list(lp, 1)
+            let uses: Vec<(u64, Option<bool>)> = list(lp, 1)
                 .into_iter()
                 .filter_map(|oid| {
                     let oe = ex.get(oid)?;
                     let op = oe
                         .record("ORIENTED_EDGE")
                         .or_else(|| oe.record("SEAM_EDGE"))?;
-                    Some((op.get(3)?.as_ref_id()?, op.get(4)?.as_bool()?))
+                    let way = op.get(4).and_then(scx_p21::Param::as_bool);
+                    Some((op.get(3)?.as_ref_id()?, way))
                 })
                 .collect();
             on(plan.entity, &uses);
@@ -1080,13 +1085,13 @@ fn each_edge_loop(ex: &Exchange, body: &ImportedBody, mut on: impl FnMut(u64, &[
 }
 
 /// The `EDGE_CURVE`s of `body`, each once, in the order its faces list them, with their two
-/// `VERTEX_POINT`s and `same_sense`. A reference the walk cannot follow is skipped; the build
-/// reads it and refuses it.
+/// `VERTEX_POINT`s and `same_sense`. A reference the walk cannot follow is skipped, and so is a
+/// use without an orientation; the build reads it and refuses it.
 fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     each_edge_loop(ex, body, |_, uses| {
-        for &(ec, _) in uses {
+        for &(ec, _) in uses.iter().filter(|(_, way)| way.is_some()) {
             let edge = ex.get(ec).and_then(|e| {
                 let p = e.record("EDGE_CURVE")?;
                 let ends = [p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?];
