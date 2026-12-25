@@ -309,3 +309,39 @@ fn a_crossing_on_a_far_tubes_side_is_told_to_the_models_rounding() {
         }
     }
 }
+
+/// A line leaning across a horn torus's axis through its pole meets both halves of the tube there,
+/// run either way and as a spline: the outer crossings beside it, `2a / (1 + a^2)` up and down, may
+/// fall in one touch with it, which must not go to the other half alone (review of row PF9104).
+#[test]
+fn a_line_leaning_through_a_horn_toruss_pole_meets_both_halves_there() {
+    let s: Surface = Torus::horn(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    for lean in [0.0, 1e-6, 1e-5, 1e-4, 3e-4, 0.001, 0.002, 0.003, 0.01, 0.1] {
+        for before in [0.3, 0.41, 0.5, 0.73] {
+            for speed in [1.0, 10.0, 37.0] {
+                let from = Point3::new(-lean * before * speed, 0.0, -before * speed);
+                let way = Vec3::new(lean * speed, 0.0, speed);
+                let there = line(from, way, [0.0, 1.0]);
+                let back = line(from + way, way * -1.0, [0.0, 1.0]);
+                for (k, c) in [&there, &back, &spline(&there), &spline(&back)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    for (lo, hi) in [(0.25, 0.5), (0.5, 0.75)] {
+                        let what = format!("lean {lean}, {before} of {speed}, curve {k}, {lo}");
+                        let hits = ask(c, &s, [0.0, lo, 1.0, hi]).unwrap();
+                        let near = |h: &CurveSurfaceHit| match h {
+                            CurveSurfaceHit::Point { point, .. } => {
+                                point.distance(Point3::ORIGIN) < 1e-12
+                            }
+                            CurveSurfaceHit::Overlap { .. } => false,
+                        };
+                        assert!(hits.iter().any(near), "{what}: {hits:?}");
+                    }
+                }
+            }
+        }
+    }
+}

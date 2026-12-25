@@ -60,7 +60,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use super::strays::{Bends, Motion, Strip, part_strays};
 use super::{
     Contact, CurveSurfaceHit, Event, Kind, Map, OffSide, OnSurface, ROUNDING, Shape, SidePlane,
-    Target, Turned, Unresolved, classify, in_order,
+    Target, Turned, Unresolved, classify, in_order, pole_first,
 };
 use crate::certificate::{
     curve_spans, curve_spans_at, curve_spans_sharp, level, max_ratio, ordinary,
@@ -402,12 +402,21 @@ pub(super) fn isolate(
                 hits.push(CurveSurfaceHit::Overlap { t });
             }
         } else if let Some((t, contact)) = classify(run, false) {
+            let pole = target.pole_beside(
+                c,
+                run,
+                (t, contact),
+                &|t| placed(target, &spans, c.point(t), t),
+                &|t| (ce.min()..=ce.max()).contains(&t).then_some(t),
+                tol,
+            );
+            let read = pole_first(pole, t, |t| uv_near(target, &spans, c.point(t), t, se, tol))?;
             let point = c.point(t);
-            if let Some(uv) = uv_near(target, &spans, point, t, se, tol)? {
+            if let Some((t, uv)) = read {
                 hits.push(CurveSurfaceHit::Point {
                     t,
                     uv,
-                    point,
+                    point: c.point(t),
                     contact,
                 });
             }

@@ -1025,7 +1025,7 @@ fn inner_events(
                 let t = if kind == Kind::Root {
                     path.polish(target, t)
                 } else {
-                    path.polish_touch(target, t, tol)
+                    t
                 };
                 if let Some(t) = path.place(t) {
                     events.push(Event::new(c, target, t, kind, tol));
@@ -1124,15 +1124,24 @@ fn isolate(
     let mut hits = Vec::new();
     for run in events.split(|e| !e.near) {
         if let Some((t, contact)) = classify(run, linear) {
-            let point = c.point(t);
-            let uv = target
-                .uv_near(point, &|| path.placed(target, t), se, tol, tol)
-                .map_err(|Unresolved| SurfaceError::Undecided { t })?;
-            if let Some(uv) = uv {
+            let pole = target.pole_beside(
+                c,
+                run,
+                (t, contact),
+                &|t| path.placed(target, t),
+                &|t| path.place(t),
+                tol,
+            );
+            let read = pole_first(pole, t, |t| {
+                target
+                    .uv_near(c.point(t), &|| path.placed(target, t), se, tol, tol)
+                    .map_err(|Unresolved| SurfaceError::Undecided { t })
+            })?;
+            if let Some((t, uv)) = read {
                 hits.push(CurveSurfaceHit::Point {
                     t,
                     uv,
-                    point,
+                    point: c.point(t),
                     contact,
                 });
             }
@@ -1202,6 +1211,30 @@ fn classify(run: &[Event], linear: bool) -> Option<(f64, Contact)> {
             .or_else(|| roots.first().copied())
             .map(|e| (e.t, Contact::Crossing)),
         n => roots.get(n / 2).map(|e| (e.t, Contact::Tangent)),
+    }
+}
+
+/// The uv of a touch read at `t`, or at a horn torus's pole the curve goes through beside it
+/// ([`Target::pole_beside`]): there where the pole is on the patch, else where it was read. An
+/// undecided pole is no answer of its own, but "none" beside it is not either.
+fn pole_first(
+    pole: Option<f64>,
+    t: f64,
+    ask: impl Fn(f64) -> Result<Option<Point2>, SurfaceError>,
+) -> Result<Option<(f64, Point2)>, SurfaceError> {
+    let mut open = None;
+    if let Some(at) = pole {
+        match ask(at) {
+            Ok(Some(uv)) => return Ok(Some((at, uv))),
+            Ok(None) => {}
+            Err(e @ SurfaceError::Undecided { .. }) => open = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    match (ask(t)?, open) {
+        (Some(uv), _) => Ok(Some((t, uv))),
+        (None, Some(e)) => Err(e),
+        (None, None) => Ok(None),
     }
 }
 
@@ -1863,54 +1896,6 @@ impl Path {
                 break;
             }
             (t, f, grad, d) = (next, g, grad2, d2);
-        }
-        t
-    }
-
-    /// A turning point `t` of the equation where a torus's two sheets come together within `tol`
-    /// (a horn's pole), moved to the distance's own: the equation is the product of the two sheets'
-    /// distances, so there its turn is a threefold root, which rounding places no nearer than a few
-    /// `1e-5` along the curve (the axis of a horn torus read `1.8e-5` from the pole it touches, off
-    /// the side of a face that ends there: row PF9104). Newton steps on the slope of the distance
-    /// from the tube's circle, kept while each lowers it, and only as far as that rounding goes;
-    /// anywhere else `t` stands.
-    fn polish_touch(&self, target: &Target, mut t: f64, tol: f64) -> f64 {
-        let Shape::Torus { big, small } = target.shape else {
-            return t;
-        };
-        let slope = |t: f64| {
-            let ([x, y, z], [a, b, c]) = self.local(target, t);
-            let rho = fmath::hypot(x, y);
-            let (rate, bend) = if rho > 0.0 {
-                let rate = (x * a + y * b) / rho;
-                (rate, ((a * a + b * b) - rate * rate) / rho)
-            } else {
-                (0.0, 0.0)
-            };
-            // half the square of the distance from the tube's circle: its slope and, for a line,
-            // that one's
-            let out = rho - big;
-            let f = out * rate + z * c;
-            (f, rate * rate + out * bend + c * c, [rho, z])
-        };
-        let (mut f, mut rate, [rho, z]) = slope(t);
-        let other = fmath::hypot(rho + big, z) - small;
-        if other.abs() > tol || (fmath::hypot(rho - big, z) - small).abs() > tol {
-            return t;
-        }
-        let whole = self.extent.length() + t.abs();
-        let reach = f64::EPSILON.sqrt().sqrt() * whole;
-        let from = t;
-        for _ in 0..3 {
-            let next = t - f / rate;
-            if !next.is_finite() || next == t || (next - from).abs() > reach {
-                break;
-            }
-            let (g, k, _) = slope(next);
-            if g.abs() >= f.abs() {
-                break;
-            }
-            (t, f, rate) = (next, g, k);
         }
         t
     }
@@ -2950,6 +2935,56 @@ impl Target {
             onto(uv.x, periods.0, lo.x, hi.x),
             onto(uv.y, periods.1, lo.y, hi.y),
         )))
+    }
+
+    /// Where the curve goes through a horn torus's pole beside the touch the run `run` was read as
+    /// ([`classify`]), `None` where it does not or that is an end of the curve. The equation is the
+    /// product of the distances of the two sheets that meet there, so a touch at the pole is read
+    /// up to a few `1e-5` along the curve from it, and on one half of the tube only, though the pole
+    /// is on both (row PF9104). The run is left as it is: the distance has a cusp at the pole, and
+    /// no step on its slope tells one branch from the other. `placed` gives the curve's point in
+    /// the axes with its error, `place` a parameter in the extent.
+    fn pole_beside(
+        &self,
+        c: &Curve,
+        run: &[Event],
+        (t, contact): (f64, Contact),
+        placed: &dyn Fn(f64) -> ([f64; 3], [f64; 3]),
+        place: &dyn Fn(f64) -> Option<f64>,
+        tol: f64,
+    ) -> Option<f64> {
+        let Shape::Torus { big, small } = self.shape else {
+            return None;
+        };
+        let end = || run.iter().any(|e| e.kind == Kind::End && e.t == t);
+        if (big - small).abs() > ROUNDING * (big + small) || contact != Contact::Tangent || end() {
+            return None;
+        }
+        // Both sheets within the tolerance: only beside the pole.
+        let (x, y, z) = self.axes.local(c.point(t));
+        let rho = fmath::hypot(x, y);
+        if [rho - big, rho + big].map(|s| (fmath::hypot(s, z) - small).abs() > tol) != [false; 2] {
+            return None;
+        }
+        // The curve's nearest point to the pole, the axes' origin: beside it, a line but for the
+        // square of the step.
+        let mut at = t;
+        for _ in 0..4 {
+            let d = c.jet::<1>(at, scx_nurbs::Approach::Above).d;
+            let d = d.first().copied().unwrap_or_default();
+            let (x, y, z) = self.axes.local(c.point(at));
+            let along = self.axes.x * x + self.axes.y * y + self.axes.z * z;
+            let next = at - along.dot(d) / d.dot(d);
+            if !next.is_finite() {
+                return None;
+            }
+            at = next;
+        }
+        let at = place(at)?;
+        let (l, err) = placed(at);
+        let [x, y, z] = l;
+        let off = fmath::hypot(fmath::hypot(x, y), z);
+        (off <= self.place_error(l, err)).then_some(at)
     }
 
     /// Whether `se` ends at an angle side that no plane has one way in from: a torus's tube angle,
