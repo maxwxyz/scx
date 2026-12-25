@@ -13103,6 +13103,17 @@ fn lapped_along(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<ParamAxis> {
 /// The axis `face`'s net `n` is cut across by the edge `x` its loops hold twice: the one its two
 /// pcurves are more than half the domain apart on; `None` for an edge held once.
 fn cut_by(face: scx_brep::Face<'_>, n: &NurbsSurface<3>, x: EdgeId) -> Option<ParamAxis> {
+    let [u, v] = apart_along(face, n, x)?;
+    (u.then_some(ParamAxis::U)).or(v.then_some(ParamAxis::V))
+}
+
+/// Whether the two pcurves of the edge `x`, which the loops of `face` hold twice, are more than half
+/// the domain of its net `n` apart, along `u` and along `v`; `None` for an edge held once.
+pub(crate) fn apart_along(
+    face: scx_brep::Face<'_>,
+    n: &NurbsSurface<3>,
+    x: EdgeId,
+) -> Option<[bool; 2]> {
     let mut at = face
         .uses()
         .filter(|u| u.record().edge == x)
@@ -13111,12 +13122,10 @@ fn cut_by(face: scx_brep::Face<'_>, n: &NurbsSurface<3>, x: EdgeId) -> Option<Pa
             scx_brep::UseGeom::Point(_) => None,
         });
     let (a, b) = (at.next()?, at.next()?);
-    [(ParamAxis::U, a.x - b.x), (ParamAxis::V, a.y - b.y)]
-        .into_iter()
-        .find_map(|(axis, d)| {
-            let over = n.knot_vector(axis).domain();
-            (d.abs() > 0.5 * over.length()).then_some(axis)
-        })
+    Some(
+        [(ParamAxis::U, a.x - b.x), (ParamAxis::V, a.y - b.y)]
+            .map(|(axis, d)| d.abs() > 0.5 * n.knot_vector(axis).domain().length()),
+    )
 }
 
 /// The face of `faces` whose own seam ends at an end of `e` where another asked edge on that

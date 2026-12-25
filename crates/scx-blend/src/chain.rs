@@ -126,8 +126,9 @@ fn in_a_corners_reach(body: &Brep, edge: &LinkEdge<'_>, size: f64) -> Result<boo
     Ok(within == 1)
 }
 
-/// Whether the seam that parts the pair `edge` is the cut of a net with no period: such a net ends
-/// there, and is unrolled for the rail that crosses only where a link's own end is at the cut.
+/// Whether the seam that parts the pair `edge` is the cut of a net with no period in the direction
+/// the seam cuts it across ([`ends_at`]): such a net ends there, and is unrolled for the rail that
+/// crosses only where a link's own end is at the cut.
 fn at_a_nets_cut(body: &Brep, edge: &LinkEdge<'_>) -> bool {
     let [a, b] = edge.edges();
     let (Some(a), Some(b)) = (body.edge(a), body.edge(b)) else {
@@ -135,20 +136,31 @@ fn at_a_nets_cut(body: &Brep, edge: &LinkEdge<'_>) -> bool {
     };
     let of_b = b.ends();
     let joints = a.ends().into_iter().filter(|v| of_b.contains(v));
-    let seams = joints
+    let mut seams = joints
         .filter_map(|v| body.vertex(v))
         .flat_map(scx_brep::Vertex::edges);
-    let mut faces = seams.filter_map(|x| {
+    seams.any(|x| {
         let on: Vec<FaceId> = x.fins().map(|f| f.face).collect();
         match on[..] {
-            [f, g] if f == g => body.face(f),
-            _ => None,
+            [f, g] if f == g => body.face(f).is_some_and(|f| ends_at(f, x.id())),
+            _ => false,
         }
-    });
-    faces.any(|f| {
-        let d = f.surface().domain();
-        matches!(f.surface(), Surface::Nurbs(_)) && d.u.period().is_none() && d.v.period().is_none()
     })
+}
+
+/// Whether `face` is a net that ends at its own seam `x`: it has no period along the axis `x` cuts
+/// it across. A period along the other axis carries nothing over this seam. A net whose seam does
+/// not say which axis that is (its two uses lie apart along both, or neither) ends there too.
+fn ends_at(face: scx_brep::Face<'_>, x: EdgeId) -> bool {
+    let Surface::Nurbs(net) = face.surface() else {
+        return false;
+    };
+    let domain = face.surface().domain();
+    match crate::trace::apart_along(face, net, x) {
+        Some([true, false]) => domain.u.period().is_none(),
+        Some([false, true]) => domain.v.period().is_none(),
+        _ => true,
+    }
 }
 
 /// Tangent-continuous edges joined end to end, open or closed: validated once, read by
@@ -224,7 +236,7 @@ impl Chain {
     /// links blended one after the other: also where a pair would run out at an end, where its
     /// faces are not proved to cross at each end and at the seam, on one side of each other there
     /// (the blend closes to a point where they are tangent, [`crate::wedge::crosses_through`]),
-    /// where the seam is the cut of a net with no period ([`at_a_nets_cut`]), and where a chamfer needs the
+    /// where the seam is the cut of a net with no period across it ([`at_a_nets_cut`]), and where a chamfer needs the
     /// curve its faces meet in, which is written for one edge ([`crate::trace::rim::is_asked`]).
     ///
     /// # Errors
@@ -2574,6 +2586,40 @@ mod tests {
             let along = crate::insert::along_every_link(&body, &chain, f.id());
             assert_eq!(along, beside);
         }
+    }
+
+    /// A net ends at its own seam unless it has a period across it: one along the seam says
+    /// nothing (a torus's net, its two seams the cuts of `u` and of `v`, each period taken off in
+    /// turn).
+    #[test]
+    fn a_net_ends_at_its_seam_without_a_period_across_it() {
+        use scx_brep::op::PlainCx;
+        let doc = scx_brep::Document::default();
+        let [major, minor] = [3.0, 1.0].map(Length::from_mm);
+        let world = scx_num::frame::Frame::WORLD;
+        let ring = scx_make::torus(&world, major, minor, &mut PlainCx::new().cx(&doc));
+        let nets = scx_bodyq::nurbs_twin(&ring.unwrap().body, &[])
+            .unwrap()
+            .body;
+        let mut read = 0;
+        for open in [[false, false], [true, false], [false, true], [true, true]] {
+            let mut draft = nets.clone().into_draft();
+            let id = nets.faces().next().unwrap().id();
+            let Surface::Nurbs(net) = nets.face(id).unwrap().surface() else {
+                panic!("a net");
+            };
+            let net = (**net).clone().with_periods().opened(open);
+            draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net.clone()));
+            let body = (draft.finish(&doc).map_err(|u| u.cause)).unwrap().0;
+            let face = body.face(id).unwrap();
+            for x in body.edges() {
+                let [u, v] = crate::trace::apart_along(face, &net, x.id()).unwrap();
+                assert!(u != v, "a seam cuts one axis");
+                assert_eq!(ends_at(face, x.id()), if u { open[0] } else { open[1] });
+                read += 1;
+            }
+        }
+        assert_eq!(read, 8);
     }
 
     /// A blended chain takes a fitted edge's joint as the pin does, a turn within its
