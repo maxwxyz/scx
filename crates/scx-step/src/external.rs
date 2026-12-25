@@ -283,6 +283,7 @@ fn mark(text: &str) -> Option<Mark> {
 /// `text` with its escapes undone (`%2e`, and those of a character of several bytes in UTF-8, one
 /// after the other). An escape that is part of no such character stays as it is.
 fn unescaped(text: &str) -> String {
+    use core::fmt::Write as _;
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some((before, from)) = rest.split_once('%') {
@@ -302,7 +303,7 @@ fn unescaped(text: &str) -> String {
         for chunk in bytes.utf8_chunks() {
             out.push_str(chunk.valid());
             for byte in chunk.invalid() {
-                out.push_str(&format!("%{byte:02X}"));
+                write!(out, "%{byte:02X}").ok();
             }
         }
     }
