@@ -39,14 +39,12 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Checks
 
-Run at 55b6d5077d8ddc0f2dd69d0182550579443a769e:
+Run at 0fde76ae72ccad9bf78d5db350c12bb18f84c29e, which has `main` at f61b022f merged in:
 
-- `cargo test -p scx-step --test composite`: 96 passed, 0 failed. `cargo test -p scx-step --lib`: 159 passed, 0 failed.
+- `cargo test -p scx-step --test composite`: 97 passed, 0 failed. `cargo test -p scx-step --lib`: 174 passed, 0 failed.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
 
-The other test programs of `scx-step` but the two `coil_groove` ones ran with an earlier commit, 95f5cc25, merged into #463 (23d47958): 967 passed, 0 failed, 7 ignored, and `cargo xtask lint` passed there.
-
-Run in full at 3d57a28c, before the last eighteen findings: all 43 test programs of `scx-step`, the two `coil_groove` ones included, 920 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed.
+`cargo xtask lint` passed with this commit merged into #463 (ff1132d4). The whole crate last ran before `main` was merged, with 4bbc02ec in #463 (065887e1): all 43 test programs of `scx-step`, the two `coil_groove` ones included: 991 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed. The rest is for the CI. Nothing outside `scx-step` differs from `main`; `scx-difftest` compares the debug output of `scx-p21`'s types, which are unchanged.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
@@ -73,6 +71,11 @@ With the bodies back in a list, a layer's context without units skips that body 
 ### Automatic reviews
 
 All of these findings are right and fixed, each with a test in `tests/composite/findings.rs`.
+
+On 55b6d507, from the review of #463:
+
+- **5052974972** (read.rs, thicknesses that add up to no finite number): fixed. The table has none. `a_sum_that_is_not_finite_is_no_thickness`, which failed before
+- **5052974978** (a test that hangs on a second of the clock): fixed. It asks for one reading of the surface in all its contexts instead, `a_deep_base_surface_is_told_at_once`.
 
 On 5736217c:
 
@@ -180,4 +183,4 @@ Found beside those eight, on reading the diff for units, placements and nested t
 - Geometry placed by a transformation was given without a word. `a_transformed_representation_is_said`
 - The table of a percentage ply's makeup was dropped. `a_percentage_ply_has_its_makeup`
 
-final: 55b6d5077d8ddc0f2dd69d0182550579443a769e
+final: 0fde76ae72ccad9bf78d5db350c12bb18f84c29e

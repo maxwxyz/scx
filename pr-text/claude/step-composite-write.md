@@ -1,6 +1,6 @@
 scx-step: write composite parts in AP242 edition 4 and check their stated counts
 
-Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 55b6d507), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
+Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 0fde76ae), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
 
 ## What changes
 
@@ -74,20 +74,17 @@ On 6592f458:
 - **5052712270** (layers whose thicknesses add up to no finite number): fixed. No thickness given for the laminate is taken for that sum; its table is left out as `Misplaced`. `a_laminate_loses_nothing_it_is_given`, extended by this case, which failed before
 - **5052712285** (the strict refusal in that test): fixed. It gives both parts and asks for the cause, `Misplaced { ply: 0 }`.
 
+On 9dfe45b7: **5052974972** and **5052974978** are in the reader and its tests, fixed in #457. **5052974968** (memory for long material names) is left as it is; #474 names the limit.
+
 ## Checks
 
-Run at 9dfe45b70a517948e458f48a2374765c6af12a34, which has #457 at 55b6d507 merged in:
+Run at ff1132d4347f6af721d17887509d775eb1966e18, which has #457 at 0fde76ae and with it `main` at f61b022f merged in:
 
-- `cargo test -p scx-step --test composite`: 122 passed, 0 failed. `cargo test -p scx-step --lib`: 166 passed, 0 failed.
-- `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
+- `cargo test -p scx-step --test composite`: 123 passed, 0 failed. `--test write`: 80 passed, 0 failed. `--lib`: 181 passed, 0 failed.
+- `cargo xtask lint`, Clippy for the workspace with it: passed.
 
-At 23d47958, seven merges earlier:
-
-- `cargo test -p scx-step`, 41 of 43 test programs, all but the two `coil_groove` ones: 967 passed, 0 failed, 7 ignored.
-- `cargo xtask lint`: passed.
-
-At 668bcb01, eight merges earlier: all 43 programs, the two `coil_groove` ones included, 967 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed.
+At 065887e1, before `main` was merged: all 43 test programs of `scx-step`, the two `coil_groove` ones included: 991 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed. The rest is for the CI.
 
 - By hand, outside the tests, at f1c0f1c3 (since then the writer leaves more out and writes an angle two layers share once; it has no new kind of record): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
 
-final: 9dfe45b70a517948e458f48a2374765c6af12a34
+final: ff1132d4347f6af721d17887509d775eb1966e18
