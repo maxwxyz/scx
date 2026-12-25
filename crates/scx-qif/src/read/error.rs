@@ -28,6 +28,7 @@ impl Position {
                 break;
             }
             match c {
+                '\u{FEFF}' if k == 0 => {}
                 '\n' if before == '\r' => {}
                 '\n' | '\r' => {
                     out.line += 1;

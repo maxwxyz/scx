@@ -19,7 +19,7 @@
 use std::borrow::Cow;
 
 use quick_xml::XmlVersion;
-use quick_xml::errors::{Error, IllFormedError};
+use quick_xml::errors::{Error, IllFormedError, SyntaxError};
 use quick_xml::escape::{EscapeError, resolve_predefined_entity};
 use quick_xml::events::{BytesDecl, BytesStart, Event as Raw};
 use quick_xml::name::{NamespaceError, QName, ResolveResult};
@@ -70,6 +70,8 @@ pub(super) struct Reader<'a> {
     nodes: usize,
     most_nodes: usize,
     root_seen: bool,
+    /// Where the piece of markup read last starts.
+    place: usize,
 }
 
 type R<T> = Result<T, XmlFault>;
@@ -142,6 +144,7 @@ impl<'a> Reader<'a> {
             nodes: 0,
             most_nodes: MAX_NODES,
             root_seen: false,
+            place: 0,
         }
     }
 
@@ -152,9 +155,8 @@ impl<'a> Reader<'a> {
 
     /// The next event, or `None` after the whole document.
     pub fn next_event(&mut self) -> Result<Option<Event<'a>>, ReadError> {
-        let at = self.at();
-        self.step(at).map_err(|fault| ReadError::Xml {
-            at: Position::of(self.text, at),
+        self.step().map_err(|fault| ReadError::Xml {
+            at: Position::of(self.text, self.place),
             fault,
         })
     }
@@ -184,8 +186,10 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn step(&mut self, mut at: usize) -> R<Option<Event<'a>>> {
+    fn step(&mut self) -> R<Option<Event<'a>>> {
         loop {
+            let at = self.at();
+            self.place = at;
             let event = self.inner.read_event().map_err(|e| fault(&e))?;
             // What the event was read from: its characters are checked here, once each.
             let raw = self.text.get(at..self.at()).unwrap_or_default();
@@ -249,7 +253,6 @@ impl<'a> Reader<'a> {
                 Raw::Eof => return Ok(None),
                 _ => return Err(XmlFault::Syntax("markup that is not known")),
             }
-            at = self.at();
         }
     }
 
@@ -273,6 +276,12 @@ impl<'a> Reader<'a> {
             .filter(|n| *n == e.name().into_inner())
             .ok_or(XmlFault::Syntax("a tag without a name"))?;
         name(full)?;
+        if full.starts_with("xmlns:") {
+            return Err(PREFIX);
+        }
+        if !apart(raw) {
+            return Err(XmlFault::Syntax("no space between two attributes"));
+        }
         let resolver = self.inner.resolver();
         let ours = match resolver.resolve_element(QName(full)).0 {
             ResolveResult::Bound(n) => {
@@ -303,6 +312,9 @@ impl<'a> Reader<'a> {
             }
             if a.key.as_namespace_binding().is_some() {
                 length(&value)?;
+                if value.is_empty() && a.key.into_inner() != "xmlns" {
+                    return Err(XmlFault::Syntax("a prefix declared for no namespace"));
+                }
                 continue;
             }
             let (namespace, local) = resolver.resolve_attribute(a.key);
@@ -333,6 +345,24 @@ impl<'a> Reader<'a> {
 
 const OUTSIDE: XmlFault = XmlFault::Syntax("content outside the root element");
 const PREFIX: XmlFault = XmlFault::Syntax("a prefix no declaration binds");
+
+/// Whether white space or the tag's end follows each value of a start tag.
+fn apart(tag: &str) -> bool {
+    let mut quote = None;
+    let mut closed = false;
+    for b in tag.bytes() {
+        if closed && !is_space(b) && !matches!(b, b'/' | b'>') {
+            return false;
+        }
+        closed = quote == Some(b);
+        if closed {
+            quote = None;
+        } else if quote.is_none() && matches!(b, b'"' | b'\'') {
+            quote = Some(b);
+        }
+    }
+    true
+}
 
 const fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
@@ -412,6 +442,9 @@ const fn continues_name(c: char) -> bool {
 /// is no change of the interface.
 fn fault(e: &Error) -> XmlFault {
     match e {
+        Error::Syntax(SyntaxError::InvalidBangMarkup) => {
+            XmlFault::Syntax("`<!` that starts no comment and no CDATA section")
+        }
         // The input ended inside a tag, a comment or another piece of markup.
         Error::Syntax(_) => XmlFault::End,
         Error::IllFormed(IllFormedError::UnclosedReference) => {

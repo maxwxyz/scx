@@ -164,13 +164,10 @@ fn a_document_that_is_no_xml_is_refused_at_its_place() {
         ("<a xmlns:p='http://www.w3.org/XML/1998/namespace'/>", 1, 1),
         ("<a xmlns:p='http://www.w3.org/2000/xmlns/'/>", 1, 1),
     ] {
-        let r = events(text, MAX_NODES);
-        let good = matches!(&r, Err(ReadError::Xml { at, fault: XmlFault::Syntax(_) }) if (at.line, at.column) == (line, column));
-        if !good {
-            eprintln!("{text:?} {line},{column}: {r:?}");
-        }
+        let (l, c, fault) = refused(text);
+        assert!(matches!(fault, XmlFault::Syntax(_)), "{text:?}: {fault}");
+        assert_eq!((l, c), (line, column), "{text:?}: {fault}");
     }
-    panic!();
 }
 
 #[test]
