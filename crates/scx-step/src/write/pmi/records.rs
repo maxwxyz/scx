@@ -327,6 +327,12 @@ impl<'p> Held<'p> {
         });
     }
 
+    /// The records that go into the file and do not keep a rule of its schema, each with the rule.
+    pub fn unruly(&self) -> impl Iterator<Item = (Record, PmiCause)> + '_ {
+        let general = self.records.general.iter();
+        general.filter_map(|&(k, g)| Some((Record::General(k), super::check::unruly(g)?)))
+    }
+
     /// What the file's list says of the PMI `pmi` these are the records of
     /// ([`Written::omitted`](super::super::Written::omitted)).
     pub fn omitted(&self, pmi: &Pmi<On>) -> Vec<Omitted> {
@@ -368,6 +374,10 @@ impl<'p> Held<'p> {
                     given,
                     written,
                 }),
+        );
+        out.extend(
+            self.unruly()
+                .map(|(record, cause)| Omitted::Rule { record, cause }),
         );
         out
     }

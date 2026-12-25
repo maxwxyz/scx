@@ -782,9 +782,11 @@ and weld sign, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`
   `default tolerances` representation with the `tolerance class`, a `DEFAULT_TOLERANCE_TABLE`
   that a `general tolerance definition` relates to it (the table first, its rule WR2), and the
   standard as a document applied to the property. The figure's own case, every value to three
-  decimal places, is a cell without deviations (`General::decimals`); the module's rules WR3 and
-  WR4, as of 2014, ask a cell for more than the figure gives, and the practice is followed. The
-  reader takes the table on the property itself and either order of the relationship. One that
+  decimal places, is a cell without deviations (`General::decimals`). The schema has no such cell:
+  `default_tolerance_table_cell` asks for significant digits or a range of sizes (WR3), which a
+  cell of decimal places never has, with deviations or without, and for deviations (WR4). The
+  practice is followed, nothing is made up, and the record is listed as `Omitted::Rule` with
+  `PmiCause::GeneralPlaces`; with `OnUnwritable::Refuse` the file is refused. The reader takes the table on the property itself and either order of the relationship. One that
   cannot be read whole is skipped whole: half a table would give a dimension the wrong tolerance.
 - **Of the whole part** (RP 4.1 §6.3, "applies to all surfaces"). `Pmi::overall:
   Vec<Tolerance<I>>`, geometric tolerances without items, on the `PRODUCT_DEFINITION_SHAPE`.
@@ -801,7 +803,10 @@ and weld sign, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`
   the general tolerance without a word. `check_unspecified` holds the group against the part's
   imported bodies by the same rule and reports a face that is missing or named twice. The practice
   gives the group no mark, so the writer names it `unless otherwise specified`; another system's
-  group reads as a tolerance of its faces.
+  group reads as a tolerance of its faces. A frame below has the group too where it is of the
+  type of the frames above it and none of them lists faces. Another type leaves out other faces,
+  and a composite tolerance refines one characteristic (§6.9.9), so without a list such a
+  tolerance is left out by name (`step_pmi_group_kind`).
 - **Left out of a file** with their datum, as other tolerances (`Pmi::unspecified` and `overall`
   rest on one too). A face whose own tolerance was left out stays out of the group: a general
   tolerance would replace what was asked of it. Their validation properties need edition 2 of

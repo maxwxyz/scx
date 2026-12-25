@@ -2,13 +2,14 @@
 //! General tolerances (CAx-IF recommended practice 4.1 §4.1 and §6.3, ISO/TS 10303-1052):
 //! written, read back, refused, and read from files in the forms other systems write.
 
-use super::pmi::{every_kind, export, named, nist_dir, on, on_file, one, tol};
+use super::pmi::{every_kind, export, export_by, named, nist_dir, on, on_file, one, tol};
 use super::*;
 use scx_step::pmi::counts;
 use scx_step::pmi::{
     Allowed, Applies, Cell, Datum, General, Item, Note, NoteOn, On, Pmi, Record, Skip, Tolerance,
     ToleranceKind, Zone, check_unspecified, on_bodies, read as read_pmi,
 };
+use scx_step::write::{Omitted, PmiCause};
 
 fn sizes(class: &str, from: f64, to: f64, by: f64) -> Cell {
     Cell {
@@ -109,7 +110,7 @@ fn overall(items: &[On]) -> Pmi<On> {
 fn general_tolerances_read_back_as_they_were_written() {
     let (bodies, mut pmi) = every_kind();
     pmi.general = every_general();
-    let w = export(&bodies, pmi.clone()).unwrap();
+    let w = export_by(&bodies, pmi.clone(), WriteOptions::default()).unwrap();
     let text = w.clone().into_parts().0.text;
     let (ex, imp) = read_back(&text);
     let got = read_pmi(&ex);
@@ -236,6 +237,145 @@ fn the_group_is_the_faces_without_a_tolerance_of_its_type() {
         // What came in writes again as it is.
         let built: Vec<Brep> = imp.built.iter().map(|b| b.body.clone()).collect();
         assert!(export(&built, back).is_ok());
+    }
+}
+
+/// A frame below has the group too where it is of the same type, and the one it lists where it
+/// lists one. Of another type it is on other faces: without a list the tolerance is left out by
+/// name, and refused where the caller asks for that. So it is below a frame with a list.
+#[test]
+fn a_lower_frame_has_the_group_only_with_the_same_type() {
+    use ToleranceKind::{Flatness, SurfaceProfile};
+    let bodies = [block([0.0; 3], [40.0, 30.0, 10.0])];
+    let faces: Vec<On> = bodies[0]
+        .faces()
+        .map(|f| on(0, Item::Face(f.id())))
+        .collect();
+    let frame = |kind, items: &[On], lower: Vec<Tolerance<On>>| Tolerance {
+        lower,
+        ..tol(kind, "", 0.2, Zone::Width, None, vec![], items.to_vec())
+    };
+    let given = |own, unspecified| Pmi {
+        tolerances: vec![frame(own, &faces[..1], vec![])],
+        unspecified: vec![unspecified],
+        ..Pmi::default()
+    };
+    // (the type the first face has a tolerance of, the general one, the faces of its frames)
+    let chain = |a: &[On], b: &[On], c: &[On]| {
+        let last = frame(SurfaceProfile, c, vec![]);
+        frame(
+            SurfaceProfile,
+            a,
+            vec![frame(SurfaceProfile, b, vec![last])],
+        )
+    };
+    let rest = &faces[1..];
+    let some = &faces[2..4];
+    for (own, general, want) in [
+        (SurfaceProfile, chain(&[], &[], &[]), [rest, rest, rest]),
+        (Flatness, chain(&[], &[], &[]), [&faces[..]; 3]),
+        (SurfaceProfile, chain(&[], &[], some), [rest, rest, some]),
+        (SurfaceProfile, chain(&[], some, some), [rest, some, some]),
+    ] {
+        let w = export(&bodies, given(own, general)).unwrap();
+        let (ex, imp) = read_back(&w.into_parts().0.text);
+        let got = read_pmi(&ex);
+        assert_eq!(got.skipped, vec![]);
+        let back = on_bodies(&got, &imp.built).parts.remove(0).pmi;
+        let frames = back.unspecified[0].frames();
+        let had: Vec<usize> = frames.iter().map(|f| f.items.len()).collect();
+        assert_eq!(had, want.map(<[On]>::len));
+        assert!(check_unspecified(&back, &imp.built, &[0])[0].is_right());
+    }
+
+    // The first face has a flatness, so the general flatness is not on it: listed, it writes.
+    let mixed = |lower: &[On]| {
+        let lower = vec![frame(Flatness, lower, vec![])];
+        given(Flatness, frame(SurfaceProfile, &[], lower))
+    };
+    let w = export(&bodies, mixed(rest)).unwrap();
+    let (ex, imp) = read_back(&w.into_parts().0.text);
+    let back = on_bodies(&read_pmi(&ex), &imp.built).parts.remove(0).pmi;
+    assert_eq!(back.unspecified[0].items.len(), 6);
+    assert_eq!(back.unspecified[0].lower[0].items.len(), 5);
+    assert!(check_unspecified(&back, &imp.built, &[0])[0].is_right());
+
+    let listed_above = given(SurfaceProfile, chain(some, &[], &[]));
+    let listed_between = given(SurfaceProfile, chain(&[], some, &[]));
+    for (pmi, name) in [
+        (mixed(&[]), "step_pmi_group_kind"),
+        (listed_above, "step_pmi_no_items"),
+        (listed_between, "step_pmi_no_items"),
+    ] {
+        let at = Record::Unspecified(0);
+        match export(&bodies, pmi.clone()) {
+            Err(WriteError::Pmi { record, cause, .. }) => {
+                assert_eq!((record, cause.name()), (at, name));
+            }
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+        let w = export_by(&bodies, pmi, WriteOptions::default()).unwrap();
+        let [(0, Omitted::Pmi { record, cause })] = &w.omitted[..] else {
+            panic!("{:?}", w.omitted)
+        };
+        assert_eq!((*record, cause.name()), (at, name));
+        let ex = read_back(&w.into_parts().0.text).0;
+        assert!(named(&ex, "COMPOSITE_GROUP_SHAPE_ASPECT").is_empty());
+        assert_eq!(read_pmi(&ex).parts[0].pmi.tolerances.len(), 1);
+    }
+}
+
+/// A value for a number of decimal places is written as the practice has it, with no deviations
+/// made up, and listed with the rules of the schema it does not keep; a caller who asks for
+/// refusal has no file. Digits and ranges of sizes keep them.
+#[test]
+fn decimal_places_are_written_and_listed_against_the_schema() {
+    let (bodies, _) = every_kind();
+    let given = |cells: Vec<Cell>| Pmi {
+        general: vec![
+            General::new("ISO 2768-1", "m"),
+            General {
+                cells,
+                ..General::default()
+            },
+        ],
+        ..Pmi::default()
+    };
+    let digits = Cell {
+        of: Applies::Digits(3),
+        ..decimals(0, Some(0.1))
+    };
+    let with = || decimals(2, Some(0.05));
+    let without = || decimals(3, None);
+    for (cells, want) in [
+        (vec![without()], Some(false)),
+        (vec![with()], Some(true)),
+        (vec![with(), decimals(1, Some(0.2))], Some(true)),
+        (vec![with(), without()], Some(false)),
+        (vec![without(), with()], Some(false)),
+        (vec![sizes("m", 0.5, 6.0, 0.1), with()], Some(true)),
+        (vec![sizes("m", 0.5, 6.0, 0.1), digits], None),
+    ] {
+        let pmi = given(cells);
+        let w = export_by(&bodies, pmi.clone(), WriteOptions::default()).unwrap();
+        let cause = want.map(|deviations| PmiCause::GeneralPlaces { deviations });
+        let listed = cause.clone().map(|cause| {
+            let record = Record::General(1);
+            (0, Omitted::Rule { record, cause })
+        });
+        assert_eq!(w.omitted, Vec::from_iter(listed));
+        let (ex, _) = read_back(&w.into_parts().0.text);
+        assert_eq!(read_pmi(&ex).parts[0].pmi.general, pmi.general);
+        match (export(&bodies, pmi), cause) {
+            (Ok(_), None) => {}
+            (
+                Err(WriteError::Pmi {
+                    record, cause: got, ..
+                }),
+                Some(cause),
+            ) => assert_eq!((record, got), (Record::General(1), cause)),
+            (other, cause) => panic!("{:?} {cause:?}", other.map(|_| ())),
+        }
     }
 }
 

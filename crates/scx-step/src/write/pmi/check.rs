@@ -13,8 +13,8 @@ use super::super::error::PmiCause;
 use super::super::topology::{Named, writable};
 use super::records::{Check, Held, One};
 use crate::pmi::{
-    Cell, Datum, Dimension, General, Item, Limits, Measured, Note, NoteOn, On, Pmi, Qualifier,
-    Record, Target, TargetKind, TargetShape, Tolerance,
+    Applies, Cell, Datum, Dimension, General, Item, Limits, Measured, Note, NoteOn, On, Pmi,
+    Qualifier, Record, Target, TargetKind, TargetShape, Tolerance,
 };
 
 /// The records of `pmi`, on the part's `bodies`, that write, and why the others do not. With
@@ -78,7 +78,7 @@ enum Bare {
     Nothing,
     /// The whole part.
     Part,
-    /// The faces without a tolerance of its type, if there are any.
+    /// The faces without a tolerance of its type, if there are any and it may have them.
     Rest(bool),
 }
 
@@ -307,13 +307,31 @@ impl<'p> Seen<'_, 'p> {
 
     /// A tolerance and the frames below it, each before those below it as they are written: a
     /// composite tolerance writes whole or not at all.
+    ///
+    /// A frame without items has the faces of the frame above it, so it is given them only where
+    /// that one has none either: below a frame with a list it needs a list too. And only one of
+    /// that frame's type: the frames of a composite tolerance refine one characteristic (RP 4.1
+    /// §6.9.9), and another type leaves out other faces, which would be taken for its own.
     fn tolerance(&self, t: &Tolerance<On>, bare: Bare) -> Check {
         self.frame(t, bare)?;
-        let mut stack = vec![t];
-        while let Some(above) = stack.pop() {
+        let mut stack = vec![(t, bare)];
+        while let Some((above, bare)) = stack.pop() {
+            let bare = match bare {
+                Bare::Rest(any) => Bare::Rest(any && above.items.is_empty()),
+                bare => bare,
+            };
             for lower in &above.lower {
+                if matches!(bare, Bare::Rest(true))
+                    && lower.items.is_empty()
+                    && lower.kind != above.kind
+                {
+                    return Err(PmiCause::GroupKind {
+                        above: above.kind,
+                        lower: lower.kind,
+                    });
+                }
                 self.frame(lower, bare)?;
-                stack.push(lower);
+                stack.push((lower, bare));
             }
         }
         Ok(())
@@ -362,6 +380,21 @@ fn general(g: &General) -> Check {
     } else {
         Err(PmiCause::GeneralCell)
     }
+}
+
+/// The rules of the schema that `g`, a general tolerance that writes, does not keep. A cell of
+/// `default_tolerance_table` needs a number of significant digits or a range of sizes (WR3) and
+/// deviations (WR4): one of decimal places, as the practice has it (RP 4.1 §4.1, Figure 3), never
+/// keeps the first, nor the second where it says nothing of deviations.
+pub(super) fn unruly(g: &General) -> Option<PmiCause> {
+    let mut places = g
+        .cells
+        .iter()
+        .filter(|c| matches!(c.of, Applies::Decimals(_)));
+    let first = places.next()?;
+    Some(PmiCause::GeneralPlaces {
+        deviations: first.limits.is_some() && places.all(|c| c.limits.is_some()),
+    })
 }
 
 /// Whether `deviation` and `grade` are an ISO 286-1 class: one or two letters of one case,

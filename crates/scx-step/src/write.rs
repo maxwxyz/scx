@@ -42,7 +42,9 @@
 //! - **What cannot be written.** A PMI record that does not write is left out and listed in
 //!   [`Written::omitted`] with its cause, with everything that goes because of it, or, where the
 //!   caller asks for [`OnUnwritable::Refuse`], refuses the file. [`plan`] gives that list and the
-//!   edition before anything is written. A fault in the shape always refuses.
+//!   edition before anything is written. A fault in the shape always refuses. A record that
+//!   follows the practice and not a rule of the schema is written and in the list too
+//!   ([`Omitted::Rule`]).
 //!
 //! - **Persistent identifiers.** The UUIDs a caller hands in ([`WriteOptions::ids`]) stand on the
 //!   parts, faces, edges and PMI records they are for, in edition 4 only. One that does not write
@@ -123,7 +125,8 @@ pub enum OnUnwritable {
     /// the file asks for [`Refuse`](Self::Refuse).
     #[default]
     LeaveOut,
-    /// Refuse the whole file with the first such record, mesh or identifier, also a record's
+    /// Refuse the whole file with the first such record, mesh or identifier, also a record that
+    /// writes but does not keep a rule of the schema ([`Omitted::Rule`]), and a record's
     /// check that the edition named does not hold though the record itself does ([`WriteError::Pmi`],
     /// [`WriteError::Mesh`], [`WriteError::Id`]).
     Refuse,
@@ -408,7 +411,8 @@ pub struct Written {
     /// What is not in the file, each with the index of its part and why. For a part, its meshes
     /// come first ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then
     /// each record in the order the writer comes to them (datums, dimensions, datum targets,
-    /// tolerances), the sets of datum targets that got smaller, and its validation properties:
+    /// tolerances), the sets of datum targets that got smaller, the records in the file that do
+    /// not keep a rule of the schema ([`Omitted::Rule`]), and its validation properties:
     /// those of single records that the edition does not take ([`Omitted::Check`]), then what
     /// could not be measured. After all
     /// parts come the persistent identifiers, in the order they were handed in ([`Omitted::Id`]).
@@ -514,6 +518,15 @@ pub enum Omitted {
         /// The record.
         record: crate::pmi::Record,
         /// Why ([`PmiCause::CheckEdition`]).
+        cause: PmiCause,
+    },
+    /// A rule of AP242's schema that a PMI record in the file does not keep: the CAx-IF practice
+    /// has the record so, and what the rule asks for besides is not made up. A receiver that holds
+    /// a file against the schema may turn it down; [`OnUnwritable::Refuse`] does not write it.
+    Rule {
+        /// The record.
+        record: crate::pmi::Record,
+        /// What it lacks ([`PmiCause::GeneralPlaces`]).
         cause: PmiCause,
     },
     /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
@@ -950,6 +963,14 @@ fn instances(
         if let Some(p) = parts.get(pi) {
             held.within(&p.pmi, first, &taken);
             refused(pi, held)?;
+            let unruly = held.unruly().next();
+            if let (OnUnwritable::Refuse, Some((record, cause))) = (opts.unwritable, unruly) {
+                return Err(WriteError::Pmi {
+                    part: pi,
+                    record,
+                    cause,
+                });
+            }
         }
     }
     // Then the validation properties on the records that are in the file, each a need of its own.

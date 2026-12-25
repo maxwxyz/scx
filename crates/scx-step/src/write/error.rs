@@ -12,7 +12,7 @@ use scx_p21::protocol::Ap242Edition;
 use super::ids::Target;
 
 use super::mesh::MeshCause;
-use crate::pmi::{Item, On, Record};
+use crate::pmi::{Item, On, Record, ToleranceKind};
 
 /// A curve or surface kind that has no form in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +194,22 @@ pub enum PmiCause {
     GeneralCell,
     /// A tolerance of the whole part given items.
     OverallItems,
+    /// A frame of a tolerance of the faces without one ([`Pmi::unspecified`](crate::pmi::Pmi))
+    /// that has no items and is of another type than the frame above it. Other faces have a
+    /// tolerance of that type: list the faces the frame is on, or give a tolerance of its own.
+    GroupKind {
+        /// The type of the frame above.
+        above: ToleranceKind,
+        /// The type of the frame without items.
+        lower: ToleranceKind,
+    },
+    /// A value of a general tolerance for a number of decimal places. The practice has such a
+    /// value (RP 4.1 §4.1), but AP242's schema asks for significant digits or a range of sizes
+    /// (`default_tolerance_table_cell`, WR3), and for deviations (WR4).
+    GeneralPlaces {
+        /// Whether every such value has deviations, so that only the first rule is not kept.
+        deviations: bool,
+    },
 }
 
 impl PmiCause {
@@ -234,6 +250,8 @@ impl PmiCause {
             Self::GeneralEmpty => "step_pmi_general_empty",
             Self::GeneralCell => "step_pmi_general_cell",
             Self::OverallItems => "step_pmi_overall_items",
+            Self::GroupKind { .. } => "step_pmi_group_kind",
+            Self::GeneralPlaces { .. } => "step_pmi_general_places",
         }
     }
 }
@@ -319,6 +337,20 @@ impl fmt::Display for PmiCause {
                 f.write_str("a general tolerance's sizes or deviations are not a range")
             }
             Self::OverallItems => f.write_str("a tolerance of the whole part names items"),
+            Self::GroupKind { .. } => f.write_str(
+                "a frame below a general tolerance is of another type and does not list its faces",
+            ),
+            Self::GeneralPlaces { deviations } => {
+                f.write_str(
+                    "a general tolerance by decimal places has no significant digits or range of \
+                     sizes",
+                )?;
+                if *deviations {
+                    f.write_str(", which the schema asks for")
+                } else {
+                    f.write_str(" and no deviations, which the schema asks for")
+                }
+            }
             Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
             Self::DatumTargetLeftOut { letters } => {
                 write!(f, "a datum target of its datum `{letters}` was left out")
@@ -784,6 +816,8 @@ impl scx_brep::Located for PmiCause {
             | Self::GeneralEmpty
             | Self::GeneralCell
             | Self::OverallItems
+            | Self::GroupKind { .. }
+            | Self::GeneralPlaces { .. }
             | Self::DatumLeftOut { .. }
             | Self::DatumTargetLeftOut { .. }
             | Self::NoTargetLeft { .. } => Vec::new(),

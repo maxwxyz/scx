@@ -166020,6 +166020,9 @@ On top of the author's changes:
 - A note on a tolerance zone or a datum system is skipped, not taken for one of the whole part. A drawn symbol linked to features of two parts is skipped, not given to the first with the items of both.
 - **The group of a tolerance "unless otherwise specified" is the faces without one of the same type** (RP 4.1 §6.3), not those without any, as the issue has it. The type is the `ToleranceKind`; a line profile
   is not a surface profile. A caller who lists the faces has those. `check_unspecified` goes by the same rule.
+- A frame below such a tolerance has the group too only where it is of the same type as the frames above it and none of them lists faces. A composite tolerance refines one characteristic (RP 4.1 §6.9.9; frames of
+  several are stacked, not composite, Figure 108), so one of another type without a list is left out by name (`step_pmi_group_kind`). With a list it is written.
+- A table's value by decimal places is written as the practice has it and listed as one that does not keep the schema's rules (`Omitted::Rule`: WR3 always, WR4 without deviations); the strict mode refuses it.
 - `RecordIds` has the entities of notes and general tolerances, so an identifier can stand on every record. The writer keeps each record's entity once.
 - The fuzz seed and target have the new records.
 

@@ -307,8 +307,18 @@ pub(super) fn every_kind() -> (Vec<Brep>, Pmi<On>) {
     (vec![b, p0, p1], pmi)
 }
 
-/// Writes `bodies` as one part with `pmi`.
+/// Writes `bodies` as one part with `pmi`; one record that is not to be written refuses it.
 pub(super) fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
+    let opts = WriteOptions::default().refusing_unwritable();
+    export_by(bodies, pmi, opts)
+}
+
+/// Writes `bodies` as one part with `pmi`, by `opts` without validation properties.
+pub(super) fn export_by(
+    bodies: &[Brep],
+    pmi: Pmi<On>,
+    opts: WriteOptions,
+) -> Result<Written, WriteError> {
     let names = ["Block", "Pin", "Pin 2", "Body"];
     let bodies: Vec<Body<'_>> = bodies
         .iter()
@@ -323,9 +333,7 @@ pub(super) fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteErro
         children: Vec::new(),
         pmi,
     };
-    let opts = WriteOptions::default()
-        .without_validation()
-        .refusing_unwritable();
+    let opts = opts.without_validation();
     let written = run(|cx| write(&[part], 0, &opts, cx))?;
     let text = &written.clone().into_parts().0.text;
     let ex = parse(text).unwrap().exchange;

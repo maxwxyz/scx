@@ -35,7 +35,8 @@ pub struct Pmi<I> {
     /// The geometric tolerances of every face without one of the same type ("unless otherwise
     /// specified", RP 4.1 §6.3): as [`Self::tolerances`], their items the faces. A writer collects
     /// the faces where a record has none ([`Self::untoleranced`]); one that lists its faces keeps
-    /// those.
+    /// those. A frame below has those of the frame above it where neither has any and both are of
+    /// one type; else it lists its own.
     pub unspecified: Vec<Tolerance<I>>,
 }
 

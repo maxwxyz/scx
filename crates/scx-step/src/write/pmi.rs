@@ -200,16 +200,16 @@ pub(crate) fn write(
         out.target(k, t).map_err(|e| e.into_write(fail))?;
     }
     for &(k, t) in &records.tolerances {
-        out.tolerance(Record::Tolerance(k), t)
+        out.tolerance(Record::Tolerance(k), t, &[])
             .map_err(|e| e.into_write(fail))?;
     }
     for &(k, t) in &records.overall {
-        out.tolerance(Record::Overall(k), t)
+        out.tolerance(Record::Overall(k), t, &[])
             .map_err(|e| e.into_write(fail))?;
     }
     for &(k, t) in &records.unspecified {
         let rest = records.rest.get(k).map_or(&[][..], Vec::as_slice);
-        out.tolerance(Record::Unspecified(k), &filled(t, rest))
+        out.tolerance(Record::Unspecified(k), t, rest)
             .map_err(|e| e.into_write(fail))?;
     }
     for &(k, g) in &records.general {
@@ -270,16 +270,6 @@ pub(crate) fn named(records: &Records<'_>, body: usize) -> Named {
             _ => {}
         }
     }
-    out
-}
-
-/// `t` with the items `rest` for each frame that has none.
-fn filled(t: &Tolerance<On>, rest: &[On]) -> Tolerance<On> {
-    let mut out = t.clone();
-    if out.items.is_empty() {
-        out.items = rest.to_vec();
-    }
-    out.lower = t.lower.iter().map(|l| filled(l, rest)).collect();
     out
 }
 
@@ -829,15 +819,16 @@ impl Out<'_, '_, '_> {
     }
 
     /// A geometric tolerance and the frames below it (RP 4.1 §6.9.9): each frame is a
-    /// tolerance of its own, related to the frame above by a `composite` relationship.
-    fn tolerance(&mut self, rec: Record, t: &Tolerance<On>) -> R<()> {
-        let upper = self.frame(rec, t)?;
+    /// tolerance of its own, related to the frame above by a `composite` relationship. A frame
+    /// without items is on `rest`.
+    fn tolerance(&mut self, rec: Record, t: &Tolerance<On>, rest: &[On]) -> R<()> {
+        let upper = self.frame(rec, t, rest)?;
         self.done.entities.push((rec, upper));
         // Each frame is written before its frames below, so a relationship names both.
         let mut stack = vec![(upper, t)];
         while let Some((above, t)) = stack.pop() {
             for lower in &t.lower {
-                let id = self.frame(rec, lower)?;
+                let id = self.frame(rec, lower, rest)?;
                 self.add(
                     "GEOMETRIC_TOLERANCE_RELATIONSHIP",
                     vec![s("composite"), s(""), r(above), r(id)],
@@ -848,13 +839,15 @@ impl Out<'_, '_, '_> {
         Ok(())
     }
 
-    /// One frame: a geometric tolerance with its zone and validation property.
-    fn frame(&mut self, rec: Record, t: &Tolerance<On>) -> R<u64> {
+    /// One frame: a geometric tolerance with its zone and validation property, on its items or,
+    /// where it has none, on `rest`.
+    fn frame(&mut self, rec: Record, t: &Tolerance<On>, rest: &[On]) -> R<u64> {
+        let items = if t.items.is_empty() { rest } else { &t.items };
         // One of the whole part is on its shape itself (RP 4.1 §6.3).
         let aspect = match rec {
-            Record::Overall(_) if t.items.is_empty() => self.at.pds,
-            Record::Unspecified(_) => self.group(rec, &t.items)?,
-            _ => self.aspect(rec, &t.items)?,
+            Record::Overall(_) if items.is_empty() => self.at.pds,
+            Record::Unspecified(_) => self.group(rec, items)?,
+            _ => self.aspect(rec, items)?,
         };
         let mm = self.at.mm;
         let magnitude = self.add(
@@ -917,7 +910,7 @@ impl Out<'_, '_, '_> {
             references.join(",")
         };
         if self.on_records {
-            self.element(rec, tolerance, &t.items, Some(&references))?;
+            self.element(rec, tolerance, items, Some(&references))?;
         }
         Ok(tolerance)
     }

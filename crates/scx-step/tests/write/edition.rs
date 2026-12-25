@@ -3,6 +3,7 @@
 //! `FILE_SCHEMA` and the year of the `APPLICATION_PROTOCOL_DEFINITION`, and in edition 1 no
 //! validation properties on a tolerance or an ordinary size, whose schema takes none there.
 
+use super::pmi::export_by;
 use super::*;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 use scx_step::write::{EditionChoice, Element, Material as Substance, Omitted, plan};
@@ -433,7 +434,8 @@ fn every_entity_written_is_one_of_the_first_edition() {
         general: general::every_general(),
         ..Pmi::default()
     };
-    let general = export(&[plate().0], general).unwrap().into_parts().0;
+    let general = export_by(&[plate().0], general, WriteOptions::default());
+    let general = general.unwrap().into_parts().0;
     let files = [&file, &general];
     let mut unknown: Vec<&str> = files
         .iter()

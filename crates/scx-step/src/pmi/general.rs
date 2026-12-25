@@ -24,7 +24,9 @@ pub struct Cell {
     /// The dimensions it is for.
     pub of: Applies,
     /// The deviations they get. None only with [`Applies::Decimals`]: every value is given to
-    /// that many decimal places, and the cell says nothing of its tolerance.
+    /// that many decimal places, and the cell says nothing of its tolerance. The practice has a
+    /// cell of decimal places and AP242's schema has not, so a writer lists it
+    /// ([`Omitted::Rule`](crate::write::Omitted::Rule)).
     pub limits: Option<Allowed>,
     /// What else it says; may be empty.
     pub text: String,
