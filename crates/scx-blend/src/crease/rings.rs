@@ -990,9 +990,10 @@ fn crossing(
     let beside = a.round.start - a.round.turned?.centre;
     let (sa, sb) = (seen(a, o)?, seen(b, o)?);
     let at = run_together(&sa, &sb, zone / r, beside)?;
-    let shallow = lens(&sa, &sb, [a.round.circle, b.round.circle], r)
-        .is_some_and(|deep| deep <= 2.0 * zone)
-        && !cut_in_closed_form(a, b, res);
+    let shallow = narrow(&sa, &sb, r, zone)
+        || lens(&sa, &sb, [a.round.circle, b.round.circle], r)
+            .is_some_and(|deep| deep <= 2.0 * zone)
+            && !cut_in_closed_form(a, b, res);
     Some((
         Overflow::Crosses {
             chain: x.picked?.0,
@@ -1005,6 +1006,19 @@ fn crossing(
             other: y.edge,
         }),
     ))
+}
+
+/// Whether the lens two blends of a ball of radius `r` that run together leave on it is neither a
+/// touch nor a lens (row `PF8508`): the rims pass each other there by more than one zone, so they
+/// are not one place, and by no more than four, so what lies between them is an edge's width.
+/// Within a zone the two just meet, and the body is built so. In between the Boolean finds some of
+/// the narrow pieces beside the sharp line and not the others: of six ball radii from 13 to 14.1,
+/// in both modes, rounds whose rims pass by 1.0 to 3.2 zones are refused there with a defect, and
+/// those at 0.96 and under, and at 4.2 and over, build. That is measured, not proved.
+fn narrow(a: &Seen, b: &Seen, r: f64, zone: f64) -> bool {
+    let wide = r * (a.foot + b.foot - between(a.axis, b.axis));
+    // a hundredth of a zone under one: which side of it a width falls on is the Boolean's reading
+    wide > 0.99 * zone && wide <= 4.0 * zone
 }
 
 /// Whether the rounds of `a` and `b` are cut in closed form, each over its face from its rim on
