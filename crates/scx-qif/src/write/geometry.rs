@@ -143,9 +143,10 @@ fn farthest(points: &[V3]) -> f64 {
     points.iter().map(|p| size(*p)).fold(0.0, f64::max)
 }
 
-/// How far at most any of `points` is from the one the kernel evaluates, rounded up: a rational
-/// spline keeps `P`, which is written, and `w P` rounded, which its points are made of. With
-/// little weight the two are any distance apart: `w P` runs out of digits. As [`farthest`], it
+/// How far at most any of `points`, as they are written, is from the one the kernel evaluates,
+/// rounded up: a rational spline's points are made of `w P`, rounded (`weighted`). With little
+/// weight that runs out of digits, and the control points kept are any distance from it;
+/// [`scx_step::write::geometry`] gives the evaluated ones there. As [`farthest`], it
 /// stands for the whole spline. Infinite where no bound is found.
 fn unlike(points: &[V3], weighted: &[V3], weights: &[f64]) -> f64 {
     /// 2^537. Twice it brings the least weight there is to 1.
@@ -270,18 +271,18 @@ fn curve_over(c: &scx_curve::Curve, domain: [f64; 2], ends: [V3; 2]) -> Result<C
         g::Curve::BSpline(s) => Curve::Nurbs {
             order: s.degree + 1,
             knots: full_knots(&s.knots, &s.multiplicities),
-            points: s.points,
-            weights: s.weights,
-            domain,
             off: match c {
                 scx_curve::Curve::Nurbs(n) => match (n.weighted_points(), n.weights()) {
-                    (Some(h), Some(w)) => Some(unlike(n.points(), h, w)),
+                    (Some(h), Some(w)) => Some(unlike(&s.points, h, w)),
                     _ => Some(0.0),
                 },
                 _ => None,
             }
             .filter(|off| off.is_finite())
             .ok_or(Unwritable::Curve)?,
+            points: s.points,
+            weights: s.weights,
+            domain,
         },
         // The schema's text does not say what a parabola's or hyperbola's A and B are.
         _ => return Err(Unwritable::Curve),
@@ -469,7 +470,7 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), U
             let points = u_fastest(&b.points, nv);
             let off = match s {
                 Surface::Nurbs(n) => match (n.weighted_points(), n.weights()) {
-                    (Some(h), Some(w)) => unlike(n.points().points(), h.points(), w.points()),
+                    (Some(h), Some(w)) => unlike(&b.points.concat(), h.points(), w.points()),
                     _ => 0.0,
                 },
                 _ => return Err(none),
