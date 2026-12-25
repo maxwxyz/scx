@@ -535,8 +535,8 @@ mod tests {
 
     /// Where a spline lies says nothing of its ends: a strip round a square and its rim, the end
     /// `gap` mm short of the start, are open for a gap of 1e-6 mm at the origin and three
-    /// kilometres off, closed for none or a rounding of their own size, and do not say where the gap is a rounding of so large a
-    /// coordinate.
+    /// kilometres off. They are closed for none, or for one that is a rounding of their own size,
+    /// and do not say where it is a rounding of so large a coordinate.
     #[test]
     fn a_spline_far_from_the_origin_is_closed_only_where_its_ends_meet() {
         use Logical::{False as Open, True as Closed, Unknown};
