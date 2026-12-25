@@ -1,12 +1,12 @@
 // Written for solidcorex.
-//! What a file holds and no reader of this crate takes, so that an import says what it left
-//! behind: one [`ImportWarning::Unused`] a kind of content, with the number of its records and
+//! What a file holds and the import does not take, so that it says what it left behind: one [`ImportWarning::Unused`] a kind of content, with the number of its records and
 //! the first one's entity id.
 //!
 //! The readers take entities by kind, so a record is told by its kind (`kinds.rs`):
 //!
-//! - a kind no reader takes stands in a named group ([`GROUPS`]): the drawn annotations, the
-//!   saved views, the free curves;
+//! - a kind the import does not take stands in a named group ([`GROUPS`]): the drawn
+//!   annotations and the saved views (a caller reads them with [`crate::callouts`] and
+//!   [`crate::views`]), the free curves;
 //! - a kind a reader takes, or that only serves other records (a point, a unit, a style, a
 //!   link), is not reported ([`KNOWN`], [`LINKS`]);
 //! - any other kind is reported by its own entity name.
