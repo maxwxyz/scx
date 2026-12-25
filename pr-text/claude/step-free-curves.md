@@ -2,7 +2,7 @@ scx-step: free curves and face-based surface models are read
 
 Closes #427 together with #458, #459, #489, #490 and #494. This is its step 3. Part of #436.
 
-**Stacked** on #494 (`claude/step-construction-geometry`, 7f8abed4), which lands first.
+**Stacked** on #494 (`claude/step-construction-geometry`, a02465ad), which lands first.
 
 A `GEOMETRIC_CURVE_SET` or a wireframe model beside a part's body was only named as not used, and a file with nothing else gave no result. A `FACE_BASED_SURFACE_MODEL` was not read at all. Now the curves and points come back with their part, name and colour, and the surface model is a sheet.
 
@@ -46,12 +46,12 @@ In `tests/unused.rs`, cases expected these kinds to be reported because nothing 
 
 ## Checks
 
-At a9a09804, with the NIST files present:
+At d9dd1e39, with the NIST files present:
 
-- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1030 passed, 0 failed, 11 ignored.
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1032 passed, 0 failed, 11 ignored.
 - The tests of `scx-iges` and `scx-cadir`, which use `scx-step`: 41 and 48 passed, 0 failed.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
 New tests are in `tests/curves.rs`: every kind of curve as the piece it is, units, wireframe models, the plane, names and colours, a curve listed by itself, reasons for what is left out, placements in an assembly, missing units, the limits, the box of 20 x 10 x 30 as a face-based model (6 faces, 2200 mm²), body numbers, and four NIST files. The solid with three free curves beside it, read without a warning, is in `tests/unused.rs`.
 
-final: a9a098049f3a72dc9f1bb81fc906aaf4b8fd49f9
+final: d9dd1e3947d82cef77bb1c83bfe718f377a1f7fb
