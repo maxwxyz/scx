@@ -77,6 +77,13 @@ struct Checked {
     corners: usize,
 }
 
+/// The pieces of an item, checked, and what they have together.
+struct Whole {
+    checked: Vec<Checked>,
+    triangles: usize,
+    corners: usize,
+}
+
 /// A face (or surface set) as the file writes it: its counts agree, its lists are not read.
 struct Written<'a> {
     /// The `COORDINATES_LIST` and how many points it has.
@@ -322,8 +329,48 @@ impl<'a> Reader<'a> {
         self.joined(id, &pieces, mm).map(Some)
     }
 
+    /// Whether item `id` reads by itself, with the triangles and points of the whole budget;
+    /// `None` where fewer than `items` items do not tell. It takes of the budget what
+    /// [`Reader::pieces`] takes, and reads no point.
+    pub(super) fn reads(&mut self, id: u64, mm: f64, items: usize) -> Option<bool> {
+        self.items = items.min(MAX_ITEMS);
+        let pieces = self.pieces(id, mm);
+        match pieces.and_then(|pieces| self.whole(id, &pieces, mm)) {
+            Err(TessellatedError::TooMany {
+                what: Counted::Items,
+                ..
+            }) if items < MAX_ITEMS => None,
+            looked => Some(looked.is_ok()),
+        }
+    }
+
     /// The pieces `pieces` of item `id` as one mesh.
     fn joined(&mut self, id: u64, pieces: &Pieces, mm: f64) -> Result<TessellatedMesh> {
+        let Whole {
+            checked,
+            triangles,
+            corners,
+        } = self.whole(id, pieces, mm)?;
+        for c in &checked {
+            self.load(c.list, mm)?;
+        }
+        self.triangles -= triangles;
+        self.corners -= corners;
+        let mut mesh = TessellatedMesh::with_capacity(triangles);
+        let mut used = Used::default();
+        for (piece, c) in pieces.of.iter().zip(checked) {
+            let placed = match piece.placement {
+                0 => None,
+                at => pieces.placements.get(at as usize),
+            };
+            self.fill(piece, c, mm, placed, &mut used, &mut mesh)?;
+        }
+        Ok(mesh)
+    }
+
+    /// The pieces `pieces` of item `id`, all that can be wrong with them and their coordinates
+    /// checked, and within the budget. Nothing is taken of that yet.
+    fn whole(&mut self, id: u64, pieces: &Pieces, mm: f64) -> Result<Whole> {
         let mut checked = Vec::with_capacity(pieces.of.len());
         let (mut triangles, mut corners) = (0_usize, 0_usize);
         for piece in &pieces.of {
@@ -352,21 +399,11 @@ impl<'a> Reader<'a> {
             }
         }
         self.afford(id, checked.iter().map(|c| c.list), mm)?;
-        for c in &checked {
-            self.load(c.list, mm)?;
-        }
-        self.triangles -= triangles;
-        self.corners -= corners;
-        let mut mesh = TessellatedMesh::with_capacity(triangles);
-        let mut used = Used::default();
-        for (piece, c) in pieces.of.iter().zip(checked) {
-            let placed = match piece.placement {
-                0 => None,
-                at => pieces.placements.get(at as usize),
-            };
-            self.fill(piece, c, mm, placed, &mut used, &mut mesh)?;
-        }
-        Ok(mesh)
+        Ok(Whole {
+            checked,
+            triangles,
+            corners,
+        })
     }
 
     /// Piece `piece`, its lists and indices checked, once.
@@ -398,20 +435,25 @@ impl<'a> Reader<'a> {
     }
 
     /// Refuses item `id` where those of `lists` that are not read yet have more points together
-    /// than the budget has left, so that none is read for an item that is refused.
-    fn afford(&self, id: u64, lists: impl Iterator<Item = u64>, mm: f64) -> Result<()> {
-        let new: BTreeSet<u64> = lists
+    /// than the budget has left, or one of them is wrong, so that none is read for an item that is
+    /// refused.
+    fn afford(&mut self, id: u64, lists: impl Iterator<Item = u64>, mm: f64) -> Result<()> {
+        let mut met = BTreeSet::new();
+        let new: Vec<u64> = lists
             .filter(|&list| !self.lists.contains_key(&(list, mm.to_bits())))
+            .filter(|&list| met.insert(list))
             .collect();
         let mut count = 0_usize;
         for &list in &new {
-            // One that is wrong is refused where it is read, in its turn.
+            // One that is wrong is refused below, in its turn.
             if let Some(Ok(points)) = coordinates(self.ex, list) {
                 count = count.saturating_add(points.len());
             }
         }
         if count <= self.points {
-            return Ok(());
+            return new
+                .iter()
+                .try_for_each(|&list| self.sound(list, mm).map(|_| ()));
         }
         let one = new.first().filter(|_| new.len() == 1);
         Err(TessellatedError::TooMany {
@@ -422,6 +464,20 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// The points of `COORDINATES_LIST` `id`, each of three numbers within the range at `mm`
+    /// millimetres per unit.
+    fn sound(&mut self, id: u64, mm: f64) -> Result<&'a [Param]> {
+        let bad = |what| TessellatedError::Malformed { entity: id, what };
+        let points = coordinates(self.ex, id).ok_or_else(|| bad(Malformed::Coordinates))??;
+        let greatest = self.greatest.entry(id).or_insert_with(|| greatest(points));
+        // The greatest is the first to leave the range, as a scale keeps the order.
+        if greatest.is_some_and(|c| c * mm.abs() < MAX_COORDINATE) {
+            Ok(points)
+        } else {
+            Err(bad(Malformed::Coordinate))
+        }
+    }
+
     /// Reads `COORDINATES_LIST` `id` at `mm` millimetres per unit into [`Reader::lists`],
     /// once, where the budget has as many points left; those of a list that is wrong stay in it.
     fn load(&mut self, id: u64, mm: f64) -> Result<()> {
@@ -429,8 +485,7 @@ impl<'a> Reader<'a> {
         if self.lists.contains_key(&key) {
             return Ok(());
         }
-        let bad = |what| TessellatedError::Malformed { entity: id, what };
-        let points = coordinates(self.ex, id).ok_or_else(|| bad(Malformed::Coordinates))??;
+        let points = self.sound(id, mm)?;
         if points.len() > self.points {
             return Err(TessellatedError::TooMany {
                 entity: id,
@@ -438,11 +493,6 @@ impl<'a> Reader<'a> {
                 count: points.len(),
                 left: self.points,
             });
-        }
-        let greatest = self.greatest.entry(id).or_insert_with(|| greatest(points));
-        // The greatest is the first to leave the range, as a scale keeps the order.
-        if !greatest.is_some_and(|c| c * mm.abs() < MAX_COORDINATE) {
-            return Err(bad(Malformed::Coordinate));
         }
         let scaled = |[x, y, z]: [f64; 3]| Point3::new(x * mm, y * mm, z * mm);
         let read: Vec<Point3> = points.iter().filter_map(numbers).map(scaled).collect();
