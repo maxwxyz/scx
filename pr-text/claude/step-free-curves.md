@@ -2,7 +2,7 @@ scx-step: free curves and face-based surface models are read
 
 Closes #427 together with #458, #459, #489, #490 and #494. This is its step 3. Part of #436.
 
-**Stacked** on #494 (`claude/step-construction-geometry`, eb72f435), which lands first.
+**Stacked** on #494 (`claude/step-construction-geometry`, 7f8abed4), which lands first.
 
 A `GEOMETRIC_CURVE_SET` or a wireframe model beside a part's body was only named as not used, and a file with nothing else gave no result. A `FACE_BASED_SURFACE_MODEL` was not read at all. Now the curves and points come back with their part, name and colour, and the surface model is a sheet.
 
@@ -15,7 +15,7 @@ A `GEOMETRIC_CURVE_SET` or a wireframe model beside a part's body was only named
 
 ## What is read
 
-- `GEOMETRIC_CURVE_SET`, the curves and points of a `GEOMETRIC_SET`, `EDGE_BASED_WIREFRAME_MODEL` and `SHELL_BASED_WIREFRAME_MODEL`, in any shape representation of a part: its own, one a plain relationship says is the same, or one a mapped item places. Drawings in the plane (a context of two dimensions) lie at z = 0.
+- `GEOMETRIC_CURVE_SET`, the curves and points of a `GEOMETRIC_SET`, `EDGE_BASED_WIREFRAME_MODEL` and `SHELL_BASED_WIREFRAME_MODEL`, and curves listed by themselves, in any shape representation of a part: its own, one a plain relationship says is the same, or one a mapped item places. Drawings in the plane (a context of two dimensions) lie at z = 0.
 - Circles, ellipses, polylines and B-splines whole; `TRIMMED_CURVE`s of any of these and of lines, parabolas and hyperbolas; composite curves, replicas and surface curves of these; edges between their vertices; loops of points.
 
 ## Decisions
@@ -25,11 +25,11 @@ A `GEOMETRIC_CURVE_SET` or a wireframe model beside a part's body was only named
 - **Body numbers stay.** Bodies of a face-based model were not there before, so they are numbered after all others, in `Imported::bodies` and in `ProductTree::placed`.
 - **Missing units** skip a set with that cause and do not refuse the file. For a face-based model they refuse it, as for any body.
 - **Limits**: 100,000 placed sets, 1,000,000 curves, points and pieces followed in one import, composite curves 16 deep, and the bounds of the walk #494 has. What is past a limit is said by a warning.
-- **`unused/kinds.rs`**: `FACE_BASED_SURFACE_MODEL` moved to the kinds that are read, and its group is gone. The sets of curves stay in the table, because one that belongs to no part's shape is still not read, and still named. The report passes over the ones that are read.
+- **`unused/kinds.rs`**: `FACE_BASED_SURFACE_MODEL` moved to the kinds that are read, and its group is gone. The sets of curves stay in the table, because one that belongs to no part's shape is still not read, and still named. The report passes over the ones that are placed.
 
 ## Limits
 
-- A curve a representation lists by itself, in no set, is still only reported.
+- An edge or a loop a representation lists by itself is still only reported.
 - The surfaces of a `GEOMETRIC_SET` are not read. Such a set is still reported, though its curves come back.
 - A set in a construction sketch stays an item of the construction geometry, with id and placement.
 - `OFFSET_CURVE_3D`, a trimmed composite curve, `POINT_ON_CURVE` and the like are in `left_out`.
@@ -38,11 +38,11 @@ A `GEOMETRIC_CURVE_SET` or a wireframe model beside a part's body was only named
 
 ## NIST files
 
-26 of the 33 files have sets of curves a part's shape leads to. All their curves and points are made, none is left out: 109 curves and 9 points in 118 sets in `nist_stc_09_asme1_ap242-e3.stp`, for example. Bodies and placements of all 33 are the same as before. The report changes only for "curves" and "geometric sets": two files still name two records each, which belong to no part.
+26 of the 33 files have sets of curves a part's shape leads to. All their curves and points are made, none is left out: 109 curves and 9 points in 118 sets in `nist_stc_09_asme1_ap242-e3.stp`, for example. In all, they have 1,592 curves and 432 points in 286 sets. Bodies and placements of all 33 are the same as before. The report changes only for "curves" and "geometric sets". Two files still name curves: `nist_ctc_05` (AP242) has two sets that only a style refers to, and `nist_stc_08` a curve that is no part of the shape of a part.
 
-## Tests of #458 and #489 that changed
+## Tests that changed
 
-In `tests/unused.rs`, cases expected these kinds to be reported because nothing read them. Where a part has the set or the model, they now expect no group. The rule itself is still tested, with a set that belongs to no part. NIST's `nist_ctc_01` no longer has the group "curves", as its one set is read.
+In `tests/unused.rs`, cases expected these kinds to be reported because nothing read them. Where a part has the curve, the set or the model, they now expect no group. The rules of the report are still tested with the same expected values, on a representation that belongs to no part, or with a surface in the place of the curve. NIST's `nist_ctc_01` no longer has the group "curves", as its one set is read.
 
 ## Checks
 
@@ -52,6 +52,6 @@ At @SHORT@, with the NIST files present:
 - The tests of `scx-iges` and `scx-cadir`, which use `scx-step`: @IGES@.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
-New tests are in `tests/curves.rs`: every kind of curve as the piece it is, units, wireframe models, the plane, names and colours, reasons for what is left out, placements in an assembly, missing units, the limits, the box of 20 x 10 x 30 as a face-based model (6 faces, 2200 mm²), body numbers, and four NIST files. The solid with three free curves beside it, read without a warning, is in `tests/unused.rs`.
+New tests are in `tests/curves.rs`: every kind of curve as the piece it is, units, wireframe models, the plane, names and colours, a curve listed by itself, reasons for what is left out, placements in an assembly, missing units, the limits, the box of 20 x 10 x 30 as a face-based model (6 faces, 2200 mm²), body numbers, and four NIST files. The solid with three free curves beside it, read without a warning, is in `tests/unused.rs`.
 
 final: @HEAD@

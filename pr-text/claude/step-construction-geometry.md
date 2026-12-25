@@ -30,7 +30,7 @@ A product body after a construction surface keeps its number; the gap belongs to
 - **PMI** keeps pointing at entity ids. `FileItem::Geometry` finds the item in the list. For PMI on the face of a construction surface, `on_bodies` takes `Import::all_built()`.
 - **Units** are those of the representation. An item the part's own representation lists as well is read in that one's units, and the sketch places it by the ratio. If a sketch's context names no units, only its surfaces are skipped, with that cause. Before, the whole file was refused.
 - **Shared lists**: at most 100,000 items for a file and a bounded walk. What is left out is said.
-- **`unused.rs`** no longer reports what is in the list, nor what it is made of. Tessellated items are listed and still reported, as nothing reads their triangles.
+- **`unused.rs`** no longer reports what is in the list, what it is made of, or what a bound left out of it, as that has a warning of its own. Tessellated items are listed and still reported, as nothing reads their triangles.
 
 ## API changes
 
@@ -92,20 +92,37 @@ Both apply and are fixed. The test of the second fails without its fix; that of 
 - **5052865652** (each representation kept its own copy of its context's uncertainties): the representations of one context now share it (`Representation::units` is an `Arc<Context>`), so the list is in memory once. Test `representations_of_one_context_share_it`. Representations that list a body grow the same way on main (3e3dc893); sharing the context ends it for them too.
 - **5052865662** (a mapped item that leads to construction geometry hid all else it maps from the report): what is read is passed to the report item by item, and a mapped item counts as used without what it maps. Test `a_mesh_a_sketch_maps_beside_a_point_is_reported`. It uses a `COMPLEX_TRIANGULATED_SURFACE_SET`: the report never names a plain `TRIANGULATED_SURFACE_SET`, as `tessellated` reads that kind.
 
+## Review findings at eb72f435
+
+All five apply and are fixed. The tests of the first, second, fourth and fifth fail on eb72f435.
+
+- **5053297456** (two parts that share a sketch over complex relationships each got the other's body): the walk that joins representations to a part's shape marks what only construction geometry joins to it. Such a body is in `placed_construction`, with its old number. An occurrence of one of the parts in the other is placed again too. Test `parts_that_share_a_sketch_keep_their_own_shapes`.
+- **5053297461** (a sketch past `MAX_ASSEMBLY_DEPTH` was listed with no part, at a place of its own): it is left out with what hangs on it, and the warning says where the depth was met. Test `a_sketch_past_the_depth_is_left_out`.
+- **5053297465** (after `MAX_VISITS` the shapes of all other parts were still gathered and sorted): the walk ends there, for bodies and for construction geometry. The test's file of 3,000 parts that share 3,000 representations was read in 1.7 s before and in 0.06 s now. Test `the_bound_of_the_walk_ends_it_for_every_part`, which checks the result, not the time.
+- **5053259131** (what `MAX_CONSTRUCTION` left out was called unused too): it is no longer. Test `what_parts_share_is_listed_up_to_a_bound`: it expected that second message, and now expects only `ConstructionLeftOut`.
+- **5053259125** (one `MAPPED_ITEM` in two representations, readable in one, was marked as unreadable in both): kept by representation and item. Test `a_mapped_item_is_unlocated_where_it_does_not_read` in `scx-p21`.
+
 ## Checks
 
-At eb72f435, the last commit, with the NIST files present:
+At 7f8abed4, the last commit, with the NIST files present:
+
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): @RESULT494@.
+- The tests of `scx-iges`, which imports through `scx-step`: @IGES494@.
+- Bodies, placements and warnings of the 33 NIST files: the same as at bfd985f6.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
+
+At eb72f435, with the NIST files present:
 
 - The unit tests of `scx-p21` and `scx-step` and the test programs `product`, `construction`, `products` and `unused`: 269 passed, 0 failed.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
-At a96503a7, the commit before it, with the NIST files present:
+At a96503a7, with the NIST files present:
 
 - The unit tests of `scx-p21` and `scx-step` and the test programs `product`, `construction`, `products` and `unused`: 267 passed, 0 failed.
 - Bodies, placements and warnings of the 33 NIST files: the same as at bfd985f6.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
-At d0d4dbdc, the commit before that, with the NIST files present:
+At d0d4dbdc, with the NIST files present:
 
 - The whole tests of `scx-p21`, and those of `scx-step` (library, every test program, documentation) without `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 1005 passed, 0 failed, 7 ignored.
 - The tests of `scx-iges`, which imports through `scx-step`: 41 passed, 0 failed.
@@ -128,4 +145,4 @@ The tests of `scx-iges`, which imports through `scx-step`, at the same commit: 4
 
 Other cases in `tests/unused.rs` that expected a "construction geometry" warning now expect none.
 
-final: eb72f43571f90ec1a2b39fd81768530259e172f4
+final: 7f8abed43702a98f372f04856e4fedd26d25c052
