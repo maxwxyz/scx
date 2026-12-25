@@ -17,7 +17,7 @@ Part of #418 (step 4).
 **Decisions to review**
 
 - `bands::tests::invalid_multi_band_loop_layouts_are_refused` had the layout "two rims of one side, apart" among the refused ones. That is what fault 1 asks to read, and solidcore changed its own test the same way. The layout is now two of one side on one circle.
-- Closed flags: `.T.` where the two ends meet within 1e-12 of the net's own size, wherever it lies. `.F.` where they are further apart than that and than the rounding of the net's coordinates. `.U.` between the two. Curves are written by the same measure now; `main` took the largest coordinate for both decisions. solidcore takes the model's tolerance. A reader takes the flag as exact, so the tighter measure stays.
+- Closed flags: `.T.` where the two ends meet within 1e-12 of how far the lines of the spline go from their start, and never by more than the zone. That is read at three points of the line itself, for a surface in each direction by its own lines. Neither the size of the net nor its place counts, because a control point of little weight may be any distance off the spline. `.F.` where the ends are further apart than that and than the rounding of the net's coordinates. `.U.` for everything else, so in doubt. Curves are written by the same measure now; `main` took 1e-12 of the largest coordinate and wrote open curves as closed. solidcore takes the model's tolerance. A reader takes the flag as exact, so the tighter measure stays.
 - Two vertices written at one point stay two vertices, as decided with SP2. solidcore joins them. This refuses 5 of the 815 files.
 - Case 1 is merged into this branch, and its two rows are "ported". The rows of case 2 stay "partial" with a pointer to their tests, because that is a pull request of its own.
 - Rows for the side of a ball or ring face stay "partial" with a pointer to #417.
@@ -32,16 +32,7 @@ Part of #418 (step 4).
 
 ## Checks
 
-On 4a62df69:
-
-- `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
-- `cargo test -p scx-step --lib`: 157 passed, 0 failed.
-- `cargo test -p scx-iges -p scx-cadir`, which use the writer: 89 passed, 0 failed.
-- `cargo xtask pin-ledger --check` with the pin at c72e97cac7: fails on main as well, on rows of other crates. Of `solidcore-step`, 20 rows are named on main and 11 here. None of the 11 was changed on this branch.
-
-On 4b01aa11 (since then one line of a unit test in `write/geometry.rs` has changed, which the run above covers):
-
-- `cargo test -p scx-step`: all 43 test programs and the doc tests pass, the two long coil tests included. 860 tests passed, 0 failed, 11 ignored (none of them touched by this branch).
+- (WIP: the whole tests, format and Clippy on 1e2661c9 are still running; their numbers follow here.)
 
 Compared with other states:
 
@@ -55,6 +46,8 @@ Compared with other states:
   - On a reversed cylinder, cone or sphere `v` runs against the frame's z, so the wrong rim was turned. A file gets there with a mirrored `SURFACE_REPLICA`. Such a wall was refused as `Seamless`, not built wrong. For cones `main` has the same fault.
   - Tests: `bands::tests the_rim_with_the_face_beyond_it_is_turned_on_a_reversed_surface_too` (cylinder, cone and ball, about +z and -z, both senses, rims wound both ways), and a mirrored cylinder and a mirrored ball's zone in `rims_and_slits a_wall_between_two_rims_is_the_band_however_they_wind`. Both fail with the old line.
 - **5050854906** (`BuildError::Exhausted` becomes `false` and so `Pending`): right, mended in af685795. `rims_apart` and `turn_band_rim` return the error, and a stop is `Cancelled`. Test `bands::tests a_budget_that_ends_among_the_rims_is_an_error`. A nearest point search elsewhere in the seam pass that does not decide still counts as no answer, as on `main`; this branch does not change that.
-- **5050854910** (the tolerance of the closed flags grows with the distance from the origin): right, mended in 4d694667, for curves too, where `main` has the same fault. The measure is the net's size, see "Decisions to review". Test `write::geometry::tests a_spline_far_from_the_origin_is_closed_only_where_its_ends_meet`: a strip and its rim with a gap of 1e-6 mm are `.F.` at the origin and at 3e6 mm (before: `.T.` there), without a gap `.T.` at both, and `.U.` where the gap is one rounding of a coordinate of 3e6 mm.
-
-final: 4a62df69
+- **5050854910** (the tolerance of the closed flags grows with the distance from the origin): right, mended in 4d694667, for curves too, where `main` has the same fault. The place of the spline no longer counts, see "Decisions to review". Test `write::geometry::tests a_spline_far_from_the_origin_is_closed_only_where_its_ends_meet`: a strip and its rim with a gap of 1e-6 mm are `.F.` at the origin and at 3e6 mm (before: `.T.` there), without a gap `.T.` at both, and `.U.` where the gap is one rounding of a coordinate of 3e6 mm.
+- **5051316364** (a far control point of little weight makes the measure larger than the surface, and an open one is written `.T.`): right, mended in c01e17c3 and 7e3e6e71, for both directions and for curves.
+  - Measured on 4a62df69: a wall 0.25 mm high on a curve of a few millimetres with poles at 1e12 mm of weight 1e-12 is written closed over its height, whichever direction is u. The curve itself, its ends 0.25 mm apart, is written closed too, on `main` as well.
+  - The measure is now how far the lines go, see "Decisions to review". Two more false `.T.` go with it: a strip 1e6 mm long was closed across for being 1e-7 mm wide, and a curve 1e9 mm out and back was closed with its ends 1e-4 mm apart.
+  - Tests in `write::geometry::tests`: `a_far_pole_of_little_weight_does_not_close_a_spline` and `a_long_spline_is_not_closed_by_its_length`, each for the curve and for the wall on it, the curve along u and along v. Both hold as well that the same splines with ends that meet are still `.T.`. Both tests fail on 4a62df69.
