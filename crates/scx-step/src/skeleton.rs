@@ -76,6 +76,28 @@ pub struct ShellPlan {
 
 pub(crate) type Result<T> = core::result::Result<T, P21Error>;
 
+/// What the build reads a face bound's loop as, with that record's parameters.
+#[derive(Clone, Copy)]
+pub(crate) enum Loop<'a> {
+    /// A `VERTEX_LOOP`.
+    Vertex(&'a [Param]),
+    /// A `POLY_LOOP`.
+    Poly(&'a [Param]),
+    /// An `EDGE_LOOP`.
+    Edge(&'a [Param]),
+}
+
+impl<'a> Loop<'a> {
+    /// `e` as a loop: of an instance with the records of more than one kind of loop, the first
+    /// of the kinds above. `None` where it is no loop.
+    pub(crate) fn of(e: &'a Instance) -> Option<Self> {
+        e.record("VERTEX_LOOP")
+            .map(Self::Vertex)
+            .or_else(|| e.record("POLY_LOOP").map(Self::Poly))
+            .or_else(|| e.record("EDGE_LOOP").map(Self::Edge))
+    }
+}
+
 pub(crate) fn fail(id: u64, cause: EntityCause) -> P21Error {
     P21Error::entity(id, cause)
 }
