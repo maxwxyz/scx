@@ -177,6 +177,16 @@ pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
     all
 }
 
+/// Whether `e` is a drawn annotation.
+fn is_drawn(e: &Instance) -> bool {
+    e.records().iter().any(|r| {
+        matches!(
+            r.name.as_str(),
+            "TESSELLATED_ANNOTATION_OCCURRENCE" | "STYLED_TESSELLATED_ITEM_WITH_COLOURS"
+        )
+    })
+}
+
 /// The meshes of the file, by entity id: every tessellated item a representation lists but
 /// the drawn annotations, and those that a solid, shell, wire or set beside them has already.
 /// One that another representation lists alone is a mesh of its own, and so is one beside a
@@ -184,40 +194,47 @@ pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
 /// that have a listed item.
 pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedMesh>, Holders) {
     let representations = representations(ex);
+    // What a callout is drawn with is no mesh of the part, where a representation lists it for
+    // its unit (RP 4.1 §8.2).
+    let annotates = |e: &&Instance| e.has("TESSELLATED_ANNOTATION_OCCURRENCE");
+    let annotations = ex.instances().map(|(_, e)| e).filter(annotates);
+    let of_callouts: BTreeSet<u64> = annotations
+        .filter_map(|e| crate::callouts::styled(e).1)
+        .collect();
+    let drawn = |id: u64, e: &Instance| is_drawn(e) || of_callouts.contains(&id);
     let items: BTreeMap<u64, &Instance> = representations
         .iter()
         .flat_map(|r| r.items.iter().copied())
+        // One that is no mesh takes the place of none.
+        .filter(|(id, e)| !drawn(*id, e))
         .collect();
     let mut holders = Holders::new(ex, &items);
     let mut all = BTreeMap::new();
-    let representations: Vec<_> = representations
-        .into_iter()
-        .map(|r| {
-            let items: BTreeSet<u64> = r.items.iter().map(|(item, _)| *item).collect();
-            (r, items)
-        })
-        .collect();
+    let ids = |r: &Representation<'_>| r.items.iter().map(|(item, _)| *item).collect();
+    let of: Vec<BTreeSet<u64>> = representations.iter().map(ids).collect();
     // Where the units do not read no item does, and one that has others says so for them.
-    let mut nowhere: BTreeMap<u64, BTreeSet<u64>> = representations
-        .iter()
-        .filter(|(r, _)| contexts.length(r.context).is_err())
-        .map(|(r, items)| (r.id, holders.had(items)))
-        .collect();
-    let refused = refused(ex, contexts, &representations, &holders.asked());
-    holders.leave_out(&refused);
-    for (r, items) in &representations {
-        let had = nowhere.remove(&r.id).unwrap_or_else(|| holders.had(items));
-        for &item in items.difference(&had) {
-            all.entry(item).or_insert((r.id, r.context));
+    let mut nowhere = BTreeMap::new();
+    for (at, (r, items)) in representations.iter().zip(&of).enumerate() {
+        if contexts.length(r.context).is_err() {
+            nowhere.insert(at, holders.had(items));
         }
     }
-    // What a callout is drawn with is no mesh of the part, where a representation lists it for
-    // its unit (RP 4.1 §8.2).
-    for (_, e) in ex.instances() {
-        if e.has("TESSELLATED_ANNOTATION_OCCURRENCE")
-            && let Some(drawn) = crate::callouts::styled(e).1
-        {
-            all.remove(&drawn);
+    let mut reader = Reader::new(ex);
+    let mut left = MAX_LOOK_UPS;
+    holders.keep_read(&of, &nowhere, |holder, at| {
+        let context = representations.get(at).and_then(|r| r.context);
+        let Ok(mm) = contexts.length(context) else {
+            return false;
+        };
+        // All are looked through for as many items together; the rest is taken to read.
+        let read = reader.reads(holder, mm, left);
+        left -= left.min(MAX_ITEMS) - reader.items;
+        read != Some(false)
+    });
+    for (at, (r, items)) in representations.iter().zip(&of).enumerate() {
+        let had = nowhere.remove(&at).unwrap_or_else(|| holders.had(items));
+        for &item in items.difference(&had) {
+            all.entry(item).or_insert((r.id, r.context));
         }
     }
     // The tree asks again where it places those that are meshes.
@@ -226,13 +243,7 @@ pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedM
         .into_iter()
         .filter_map(|(entity, (representation, context))| {
             let e = ex.get(entity)?;
-            let drawn = e.records().iter().any(|r| {
-                matches!(
-                    r.name.as_str(),
-                    "TESSELLATED_ANNOTATION_OCCURRENCE" | "STYLED_TESSELLATED_ITEM_WITH_COLOURS"
-                )
-            });
-            (!drawn).then(|| ListedMesh {
+            (!drawn(entity, e)).then(|| ListedMesh {
                 entity,
                 name: name_of(e).to_owned(),
                 kind: MeshKind::of(e),
@@ -243,37 +254,6 @@ pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedM
         })
         .collect();
     (meshes, holders)
-}
-
-/// Those of `asked`, solids, shells, wires and sets, that do not read by themselves in the units
-/// of the first of `representations` that lists them. Together they are looked through as long as
-/// [`MAX_LOOK_UPS`] items last; the rest is taken to read.
-fn refused(
-    ex: &Exchange,
-    contexts: &mut Contexts<'_>,
-    representations: &[(Representation<'_>, BTreeSet<u64>)],
-    asked: &BTreeSet<u64>,
-) -> BTreeSet<u64> {
-    let mut first = BTreeMap::new();
-    for (r, items) in representations {
-        for &item in items.intersection(asked) {
-            first.entry(item).or_insert(r.context);
-        }
-    }
-    let mut reader = Reader::new(ex);
-    let mut left = MAX_LOOK_UPS;
-    let mut refused = BTreeSet::new();
-    for (item, context) in first {
-        let read = contexts.length(context).map(|mm| {
-            let read = reader.reads(item, mm, left);
-            left -= left.min(MAX_ITEMS) - reader.items;
-            read
-        });
-        if matches!(read, Err(_) | Ok(Some(false))) {
-            refused.insert(item);
-        }
-    }
-    refused
 }
 
 /// Reads each of `listed` ([`Imported::meshes`](crate::Imported::meshes)) in millimetres
