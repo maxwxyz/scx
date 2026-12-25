@@ -260,6 +260,10 @@ const CONTROLS: [[f64; 5]; 5] = [
     [0., 6., 12., 12., 0.],
 ];
 
+/// The most a lobe's weight at its middle and at its ends may differ by, as a factor, before its
+/// halves are reparametrised ([`lobe`]).
+const EVEN: f64 = 32.0;
+
 /// The lobe through `psi` in `[-pi/2, pi/2]` (`phi = psi`, or `psi + pi` for the
 /// `second`), run backwards (`psi` to `-psi`) when `flip`: a NURBS of degree four on
 /// `[-1, 1]` (module docs), and the rounding bound. `None` when a weight is not certainly positive or the rounding
@@ -300,6 +304,26 @@ fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3
     let above = bernstein(1.0)?;
     let mut homogeneous: Vec<[Ivl; 4]> =
         below.iter().chain(above.iter().skip(1)).copied().collect();
+    // A thin crescent's weights run from its ends' to the middle's by `R / d`, and the parameter
+    // bunches where they are small, so whatever encloses the curve over a part of it reads
+    // thousands. Both halves are reparametrised alike (`w_(4+j)` and `w_(4-j)` times `rho^j`, the
+    // same curve) until the two weights are of one size; `rho` a power of two rounds nothing.
+    // perf: a Boolean of rods 4 and 3.99 took a second for 40 ms.
+    if let (Some(end), Some(middle)) = (homogeneous.first(), homogeneous.get(4)) {
+        let (mut q, mut rho) = (middle[3].mid() / end[3].mid(), 1.0);
+        while q.is_finite() && q > EVEN {
+            (q, rho) = (q / 16.0, rho * 2.0);
+        }
+        while q > 0.0 && q < 1.0 / EVEN {
+            (q, rho) = (q * 16.0, rho * 0.5);
+        }
+        if rho != 1.0 {
+            for (i, h) in homogeneous.iter_mut().enumerate() {
+                let f = (0..i.abs_diff(4)).fold(1.0, |f, _| f * rho);
+                *h = h.map(|c| Ivl::new(c.lo * f, c.hi * f));
+            }
+        }
+    }
     // Both ends are the node. Where the weight has no `sin(phi)` term it is even in the angle
     // there, so the two ends carry one exact weight. The oblique tee's do not: its second
     // piece is reparametrised (`w_(4+j)` times `rho^j`, the same curve, the knot at 0 being of
