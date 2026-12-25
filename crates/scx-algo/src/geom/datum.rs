@@ -319,13 +319,13 @@ pub fn plane_new(origin: Point3, normal: Vec3, x: Vec3) -> Result<Frame> {
 
 /// The frame at `origin` with unit normal `normal` and unit x axis `x` square to it: `x` is
 /// made square again within rounding ([`Frame::new`]).
-fn frame(origin: Point3, normal: UnitVec3, x: UnitVec3) -> Result<Frame> {
+pub(super) fn frame(origin: Point3, normal: UnitVec3, x: UnitVec3) -> Result<Frame> {
     Frame::new(origin, *normal, *x).ok_or(DatumError::NoDirection)
 }
 
 /// `base` moved to `origin`, its axes kept to the bit ([`Frame::from_axes`] of a frame's own
 /// axes).
-fn moved(base: &Frame, origin: Point3) -> Result<Frame> {
+pub(super) fn moved(base: &Frame, origin: Point3) -> Result<Frame> {
     Frame::from_axes(origin, *base.x(), *base.z()).map_err(|_| DatumError::NotFinite)
 }
 
@@ -383,7 +383,7 @@ pub fn tilt_within(sine: f64, extent: f64, tol: &Tolerances) -> bool {
 }
 
 /// Refuses a coordinate that is not finite: a datum is built from finite numbers only.
-fn check_finite(points: &[Point3], vectors: &[Vec3]) -> Result<()> {
+pub(super) fn check_finite(points: &[Point3], vectors: &[Vec3]) -> Result<()> {
     if points.iter().all(|p| p.is_finite()) && vectors.iter().all(|v| v.is_finite()) {
         Ok(())
     } else {
@@ -407,7 +407,7 @@ pub fn unit_or_no_direction(v: Vec3) -> Result<UnitVec3> {
 
 /// Whether two unit directions are parallel over `ext` ([`tilt_within`] of their cross
 /// product).
-fn parallel(u: Vec3, v: Vec3, ext: f64, tol: &Tolerances) -> bool {
+pub(super) fn parallel(u: Vec3, v: Vec3, ext: f64, tol: &Tolerances) -> bool {
     tilt_within(u.cross(v).length(), ext, tol)
 }
 
@@ -521,8 +521,14 @@ pub fn line_meets_plane(l: &Line, p: &Frame, tol: &Tolerances) -> Result<Point3>
     if tilt_within(denom, ext, tol) || denom == 0.0 {
         return Err(DatumError::LineParallelToPlane);
     }
-    let t = (p.origin() - l.origin).dot(*p.z()) / denom;
-    Ok(l.origin + *l.direction * t)
+    Ok(l.origin + *l.direction * crossing_parameter(l, p.origin(), *p.z()))
+}
+
+/// The parameter at which `l` crosses the plane through `point` square to `normal`. No angle is
+/// cut here: the caller has decided from the tolerances that the line meets the plane. For a line
+/// exactly along it the answer is infinite or NaN.
+pub(super) fn crossing_parameter(l: &Line, point: Point3, normal: Vec3) -> f64 {
+    (point - l.origin).dot(normal) / l.direction.dot(normal)
 }
 
 /// The midpoint of the closest points of two lines, and their gap (the distance between
