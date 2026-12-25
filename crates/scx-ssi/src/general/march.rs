@@ -312,6 +312,13 @@ impl Rule {
         self.corner_tries
     }
 
+    /// Whether a part of the survey passed over without a proof may be owed: the sampled arm's
+    /// asks, and the certified ones a sampled pass makes on the way in an ask under
+    /// [`Proofs::Sample`] (the tangent curve pass surveys what is left of the pair, row PF7255).
+    pub(crate) const fn owes_passed(self) -> bool {
+        self.sampled || matches!(self.proofs, Proofs::Sample)
+    }
+
     /// The mode the pair is asked under: [`Proofs::Prove`] unless set by [`Rule::under`].
     pub(crate) const fn proofs(self) -> Proofs {
         self.proofs
@@ -1431,7 +1438,7 @@ struct March<'a, 'b> {
     alone: Vec<(usize, Strip)>,
     /// The stated ends whose arms each have one of the curves answered ([`Self::all_by_each`]).
     accounted: Vec<usize>,
-    /// The balls the survey left to crossing nodes ([`Going::unread`]).
+    /// The balls the survey left to crossing nodes ([`search`]).
     unread: Vec<(Point3, f64)>,
     /// The wedges about each such end proved clear of the curve within its node bound's
     /// reach, in `touch`'s order (row PF2533): no arc joins the end across one.
@@ -1781,8 +1788,23 @@ pub(crate) fn march(
     stop: &Stop,
 ) -> Result<Marched, SsiError> {
     search(
-        surfaces, extents, seeds, nodes, along, touch, tol, res, aim, gaps, swap, rule, None,
-        false, budget, stop,
+        surfaces,
+        extents,
+        seeds,
+        nodes,
+        along,
+        touch,
+        tol,
+        res,
+        aim,
+        gaps,
+        swap,
+        rule,
+        None,
+        &[],
+        false,
+        budget,
+        stop,
     )
     .map(|(m, _)| m)
 }
@@ -1812,16 +1834,13 @@ pub(crate) struct Going<'s> {
     /// Those of the further seeds shown to be on no branch and on a node's arm: each is walked,
     /// however near the node.
     pub lost: &'s [Point3],
-    /// The balls about crossing nodes that the survey left to them unread ([`Held::Ball`], their
-    /// middles and radii): where an arc leaves the extents in one, no seed was sought.
-    ///
-    /// [`Held::Ball`]: super::loops::Held::Ball
-    pub unread: &'s [(Point3, f64)],
 }
 
 /// [`march`], or one gone on with: `seeds` and `nodes` are then the further ones, walked after
 /// the arcs already found as a leftover seed is, each passed over where it lies on one of them.
-/// With `keep`, also what was walked, to go on from again.
+/// With `keep`, also what was walked, to go on from again. `unread` are the balls about crossing
+/// nodes that the survey left to them ([`super::loops::LeftOut::unread`], their middles and radii):
+/// where an arc leaves the extents in one, no seed was sought.
 pub(crate) fn search(
     surfaces: [&Surface; 2],
     extents: [&Extent2d; 2],
@@ -1836,6 +1855,7 @@ pub(crate) fn search(
     swap: bool,
     rule: Rule,
     from: Option<Going<'_>>,
+    unread: &[(Point3, f64)],
     keep: bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -1846,6 +1866,7 @@ pub(crate) fn search(
     m.gaps = gaps;
     m.rule = rule;
     m.touch = touch;
+    m.unread = unread.to_vec();
     // The pin's torus/cylinder tacnode among the touch ends (row PF5124): its contact is
     // taken from the pin's closed form, not proved, and the spans beside it by the pin's span
     // test (`Owed::TacnodeSpan`; Prove arm pending, so every mode's answer owes it).
@@ -1887,7 +1908,6 @@ pub(crate) fn search(
         (m.nodes, m.made, m.seeds) = (walked.nodes, walked.made, walked.seeds);
         m.tries = walked.tries;
         (held, within, lost) = (going.held, going.within, going.lost);
-        m.unread = going.unread.to_vec();
     }
     let (old_runs, old_nodes, old_seeds) = (runs.len(), m.nodes.len(), m.seeds.len());
     let first_start = old_seeds + held.len() + within.len();

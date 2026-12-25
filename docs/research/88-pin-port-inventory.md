@@ -162872,7 +162872,7 @@ The arc and the chord on the end of a D-shaped bar (disc of radius 10, height 20
   - The arms at a node were counted (four, PF3656) only where the node lies off every rim.
   - `valley::test` took a floor that leaves its square by an edge `d = 0` or `d = 1` without asking the columns outside its
     span: a floor 1.3 um long answered a piece 800 mm wide.
-- A node now holds a ball of a pair, not the pair (`loops::Held`): the reach of a node's bound, at most an eighth of the
+- A node now holds a ball of a pair, not the pair (since the join with PF7255 a ball that is proved, `loops::Alone`, below): the reach of a node's bound, at most an eighth of the
   pair's smaller piece, but never under `NEAR` times the node's error (a strip narrower than the reach has an arm's whole seed in it).
   The rest is halved to the ball and planned (`Plan::about`). The march runs from the other pairs' seeds as before, and the
   search goes on from there with its curves kept (`march::search`, `Walked`): every seed, contact and node the held pairs'
@@ -162917,7 +162917,7 @@ The arc and the chord on the end of a D-shaped bar (disc of radius 10, height 20
   by that bound alone may be the other branch's: it is not taken for walked, a walk may pass it or end there, and none starts
   from it (`Lacking::within`). Taken for walked, it stalled the other branch and the pair was refused.
 - A branch no longer than the node's reach lies in the ball the survey leaves to the node, and its end at the window's side has no
-  seed. The arc ends where it is solved to leave (`Going::unread`), as one in a stated end's disc does. A place of an arm shown to
+  seed. The arc ends where it is solved to leave (`LeftOut::unread`), as one in a stated end's disc does. A place of an arm shown to
   be on no branch is walked from, however near the node (`Going::lost`).
 - Tests: `general/tests/window_node.rs`, `general/tests/window_arm.rs`, `tests/ring_corner.rs`; the lab case `torus_node_edge`.
 ## PF8426 as built (12-24): a top beside curved sides taken at its bound
@@ -163428,3 +163428,73 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
 
 
+
+
+
+## PF7255 as built (12-25): two bands of one ball that cross on the border of both
+
+**The case.** The body of PF7156, both edges rounded, where the ring's band and the crease's cross on the slanted face: both bands are tangent to
+it there, and the crossing is on the border of both. Since the ring regions (PF6453) Sample builds every size of the row. Prove still refused h 22 t 0.3
+round 0.9 to 1.05, h 23 round 4, h 23 round 2 with the seam at 224 degrees, and h 24 t 0.1 round 1. It builds them all now, and joined with PF7767 h 25 t 0.1 round 2 too
+(`PF7521`).
+
+- **Cause.** A pair of pieces holding a proved crossing was dropped whole, the seeds on its edges with it. With the crossing on both borders that was
+  the only pair with a seed, so the march reached neither crossing.
+- **Now** (`loops.rs`, `Alone`): a part is dropped only where it lies in a ball about the crossing proved to hold the crossing's own four arms and nothing
+  else, of the size that part needs. Every other part is surveyed as any part is. Corners of both nets, tacnodes and stated nodes answer as before.
+- **The proof** (`touch_end::alone`). The difference of the two heights over the common tangent plane has its Hessians enclosed over boxes proved to hold
+  both sheets over the disc (`chart_box`), and every circle from where the form outweighs the gap outward has four zeros of it (`four_ways`, the stated
+  node's test of PF7109): four arcs alone. Nearer in there is no loop, as the form keeps both signs; a crease can hold one only narrower than the resolution.
+- **Curvature is read arc by arc** (`Surface::jets_over`). Where two of a cylinder's arcs meet, their second partials differ though the curvature does not,
+  and a hull of both jets read it 22% off either way over any box, however small. A band's rail is such a place, so no ball there was ever proved.
+  `hessian_in_pieces` serves the stated nodes too, whose enclosures only get tighter.
+- **A part neither proved nor small enough to be the crossing** is refused under Prove at its place, and owed as `InteriorStart` under Sample.
+- **A certified ask inside a Sample run** was the tangent curve pass, which surveys what is left of a pair. It now takes its caller's mode, so a refusal of
+  this kind does not reach Sample.
+- **Arms at a rim** are PF7767's question (`Marched::unmet`): each is on the answer, proved to leave, or owed.
+- **A smooth joint is shown smooth** (`Surface::joint_fold`, `joint.rs`). The proof allows a net's joints to turn the slope by no more than the form times half the
+  resolution, and the turn was read from enclosures of the two sides' normals, which narrow only with the part: smooth joints of nets of arcs, and of the ring's fitted
+  net, read as turning by 2e-6 to 4e-3, so no ball about a crossing at or near a joint was proved. With `T` the partial along the joint and `A`, `B` those across it, the
+  two normals cross in `T (T . (A x B))`, and the triple product is the determinant of the homogeneous points' own four rows over `w^4`: one polynomial along the
+  joint, whose coefficients cancel to rounding where the joint is smooth. `joint_jump` takes the lesser of the two bounds, so its other readers gain too.
+  Without it ten tests of nets of arcs and the cabin's shells were refused under Prove, and h 22 round 1.02.
+- **Knot lines on every copy** (review 1279E). On a net with a period `corner::creased` counted the lines of the net's own copy alone, so a ball about a crossing read on the next copy
+  could hold a loop between two creases and be proved to hold none; the sectors about a node (`Sectors`) read their slope the same way. It now counts each copy's lines and the
+  place one copy meets the next, a crease however smooth. Where the net's two end rows are not the same to the bit the surface may step there, and nothing is proved.
+- **The last part beside a crossing** is the crossing itself only where no point of either piece is farther than the resolution from it; it was taken by its nearest point and its length.
+- **Volumes**, Prove, against integrals apart from either kernel: within 1e-6 mm3 at h 22 round 0.95 and 1, 5.5e-6 at h 23 round 2.3, 2e-6 at round 3. h 23
+  round 4 and round 2 at seam 224 owe `TraceContraction` and are 2.8e-4 and 1.4e-4 low, as every Sample body is by 7e-5 to 2.8e-4.
+- **PF7321** (h 23 round 2, seam 225) builds in both modes without this.
+- **A crossing on a seam** has a place at both ends of a window one period long. A part is held by the ball about its own place.
+- **Two hole rims' rounds that overlap** build, where the size was refused: rims of radius 3, 9.5 apart, round 1.8 to 2.5. The bands cross on the top, each tangent
+  to it, and trim each other along a ridge under it. The volume is the block less each round, plus what both take (an integral): 5397.336872560405 at round 2. The pin
+  refuses the pair by size. At 9.99 apart, a ridge 6e-6 deep, it builds too since PF7507.
+
+Tests: `bands_that_cross_on_the_cut_face` and the two beside it and `rounds_of_two_hole_rims_that_overlap_trim_each_other` (scx-blend), `border_node`,
+`a_crossing_is_alone_short_of_where_its_arms_close`, `a_curvature_across_two_arcs_is_the_cylinder_s` (scx-ssi), `joint` (scx-surface). Pin route: none, the pin refuses every size asked.
+
+sampled: none new (`InteriorStart`). retries: none. slow-downs, instructions of a whole lab run (checks and volume in it), release, against the same base: Sample h 22 round 1.05 14% dearer,
+h 25 round 8 5%, the others from 8% cheaper to even. Prove: bodies that built before 0 to 6% dearer (h 23 round 3 the most); those it now builds cost 2.0 to 3.0 times the refusal they were (h 22
+round 1.05: 88.1e9 for 36.7e9). Measured before the join with PF7767. Curvature read arc by arc costs 0.13% at most by itself, and by itself changes no outcome here.
+
+## PF7255 and PF7767 joined (12-25): one ball says what a crossing node answers for
+
+Both rows replaced the pair a node was given whole: PF7767 by a ball of the node's reach with nothing proved of what else is in it, PF7255 by a ball
+of any size proved to hold the node's four arms alone. One is kept, `loops::Alone`, asked in one place (`Survey::beside`):
+
+- **What each brought.** PF7767 alone already builds every size PF7255 lists, `PF7521`'s too, at the same cost. Its ball was taken on trust, under Prove as well; the join proves it, and changes
+  no answer of PF7767's sweep of 66,316 calls.
+- **What is in the ball** is PF7255's proof (`touch_end::alone`). A ball of the node's reach is no exception to it.
+- **How wide it may be** is PF7767's reach, though a wider one is often proved. The proof is of the surfaces' arms and says nothing of the extents' sides: an arm that leaves
+  across a side and comes back is two branches, and the second one's seeds would lie in the ball, unsought.
+- **Which parts are beside the crossing** is PF7767's: those of a part refused for it. The others of the pair are planned first and their seeds marched from the
+  start. Taken for beside it too, they were asked of the answer after the march, which without them stalled 23 mm from the node (a cabin block's shell, `26766`, 8 mm).
+- **A part that comes within half of that reach** is halved to the node, not planned, where the ball of the whole reach is proved. A start that near is not told from the node: planned, one 2.5e-3 mm off
+  stalled the walk at coordinates of 1e4 mm, in 6 calls of PF7767's sweep.
+- **The rest** is halved and planned, and what it finds is asked of the answer (`Plan::about`, `Marched::lacks`), as PF7767 has it. Under the sampled seeding those pairs are
+  searched from their middles with the others. A start found in the proved ball is on an arm and starts no march (`Proved::holds`): the arc of 0.005 mm in `ring_corner` was lost to one.
+- **An arc that leaves the extents in a ball** passed over ends there unseeded (`LeftOut::unread`), now for the balls really passed over and on every march of the survey: the march again from a start found in a pair's middles did not know the balls, and stalled at such an end.
+- **What stays open** has one place each: a part with no proof is `InteriorStart` under Sample and refused under Prove; an arm at a side is `NodeArmUnread` or `FoundCurveEnd`
+  (`Marched::unmet`). PF7255's count of the arms that run in (`arms_within`) is gone: `arms_of` finds the same arms and a meeting on each.
+
+Tests: `a_crossing_answers_for_its_own_reach_alone`, `a_large_node_beside_an_edge_keeps_its_two_arms`, `a_last_part_that_reaches_past_the_crossing_is_passed_with_no_proof`, and both rows' own.
