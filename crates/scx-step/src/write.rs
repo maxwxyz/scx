@@ -388,7 +388,8 @@ pub struct Written {
     /// What is not in the file, each with the index of its part and why. For a part, that none
     /// of its PMI is comes first ([`Omitted::WholePmi`]), then each record in the order the
     /// writer comes to them (datums, dimensions, datum targets, tolerances), the sets of datum
-    /// targets that got smaller, and its validation properties.
+    /// targets that got smaller, and its validation properties. What assemblies state of their
+    /// structure and of the parts placed in them comes after all parts.
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -467,6 +468,24 @@ pub enum Omitted {
         at: Option<Entity>,
         /// The integrator's refusal, if it refused.
         error: Option<MassError>,
+    },
+    /// The centroid of what an assembly's child places, its solids' or its sheets', in the
+    /// assembly's frame: how far it may be off is past the accuracy asked, of how far what is
+    /// placed reaches from it. Far from the origin the numbers of the file are too coarse for it.
+    Instance {
+        /// The child (its index in the assembly's [`Part::children`]).
+        child: usize,
+        /// Whether it is that of the sheets.
+        sheets: bool,
+        /// How far it may be off, mm.
+        error: f64,
+    },
+    /// An assembly's notional solids centroid: how far it may be off by the rounding of the places
+    /// and of their sum is past what a reader allows
+    /// ([`Limits::notional`](crate::validation::Limits::notional)).
+    Notional {
+        /// How far it may be off, mm.
+        error: f64,
     },
     /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
     /// integrator refused a face or edge it names, or its estimate is past the accuracy asked or
@@ -1343,6 +1362,7 @@ fn instances(
             ))?;
             placed.push(validation::assembly::Placed {
                 parent: pi,
+                index: k,
                 child: c.part,
                 placement: c.placement,
                 name: nm,
@@ -1350,13 +1370,15 @@ fn instances(
             });
         }
     }
-    if opts.validation.is_some() {
+    if let Some(accuracy) = opts.validation {
         let ids = validation::assembly::Ids {
             definitions: &pd,
             shapes: &pds_of,
             ctx,
         };
-        validation::assembly::write(&mut w, &placed, parts, &out.validation, &ids)?;
+        let left =
+            validation::assembly::write(&mut w, &placed, parts, &out.validation, accuracy, &ids)?;
+        out.omitted.extend(left);
     }
     if !styled.is_empty() {
         w.add_distinct(Instance::simple(

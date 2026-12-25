@@ -60,7 +60,7 @@ impl Near {
 
     /// Whether two points `distance` apart are near for something of this `size`. Not when either
     /// is no number, or one of the limits is none or below 0.
-    pub(super) fn holds(self, distance: f64, size: f64) -> bool {
+    pub(crate) fn holds(self, distance: f64, size: f64) -> bool {
         self.distance >= 0.0
             && self.of_size >= 0.0
             && distance <= self.distance + self.of_size * size
