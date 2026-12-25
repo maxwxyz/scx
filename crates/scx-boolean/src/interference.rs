@@ -35,6 +35,11 @@
 //!   for two boxes square to the axes: the lower end is rounded down by the coincidence,
 //!   and the upper end is grown by the faces' boxes.
 //!
+//!   No plane parts a pin from the plate round its bore. There, with the bracket still wider than three
+//!   coincidences, `b` is pushed across the bore's axis and the search run again on the moved body: a gap proved
+//!   after the push bounds the depth above, and how deep the nearest points it finds lay in the other body bounds it
+//!   below (`interference/bored.rs`, issue 521).
+//!
 //! When the search proves neither (two boundaries that meet with no vertex or probe inside
 //! both and no separating plane, as a frustum seated in a countersink), the regularised
 //! intersection decides: stages 1 to 6 build it as [`boolean`](crate::boolean) does, and
@@ -43,7 +48,7 @@
 //! the build refuses, so does this (PF6864).
 //!
 //! **Work.** The search's units (one per pair split, cell or piece, projection and range
-//! read); `flush_contact`'s on the touching path; the Boolean's stages where the search
+//! read), and again for each push of a pin sunk in its bore's wall; `flush_contact`'s on the touching path; the Boolean's stages where the search
 //! could not decide; on the overlapping path, the point classifications, a projection per
 //! face for each clearance and a range read per face and direction.
 
@@ -59,6 +64,8 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, Bracket, Closest, Short, Surface};
+
+mod bored;
 
 use crate::boolean::{BooleanOp, meet, same_document};
 use crate::build::build;
@@ -201,7 +208,7 @@ fn decide(
     };
     if overlap {
         return Ok(Interference::Overlap {
-            depth: depth(ops, coin, budget, stop)?,
+            depth: depth(ops, doc, coin, budget, stop)?,
         });
     }
     if gap.lower() > coin {
@@ -324,9 +331,13 @@ fn intersection(
     Ok(built.body)
 }
 
+/// The width, in coincidences, past which a depth's bracket is narrowed by [`bored`].
+const NARROW: f64 = 3.0;
+
 /// The depth's bracket for operands whose interiors overlap (see the module note).
 fn depth(
     ops: Operands<'_>,
+    doc: Document,
     coin: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -339,7 +350,13 @@ fn depth(
     let ix = ba.intersect(bb).ok_or(none)?;
     let upper = least_push(ops, ba, bb, ix, budget, stop)?;
     let lower = (inscribed(ops, ix, budget, stop)? - 2.0 * coin).max(0.0);
-    Bracket::new(lower.min(upper), upper).ok_or(none)
+    let found = Bracket::new(lower.min(upper), upper).ok_or(none)?;
+    // perf: a bracket about as narrow as its lower end is rounded costs no more searches
+    let width = NARROW * coin;
+    if found.width() <= width {
+        return Ok(found);
+    }
+    bored::narrowed(ops, doc, ix, found, [coin, width], budget, stop)
 }
 
 /// The sum of the clearances from the two boundaries of the first candidate point inside
