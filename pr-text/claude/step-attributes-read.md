@@ -44,7 +44,7 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 - Density, force, temperature and other quantities are returned in the file's unit, with its name.
 - Representation items other than text, integer, real, boolean and measure are listed as not read.
 - An area or a volume without a unit of its own needs an area or volume unit in its context. None is made up from the context's length unit.
-- Geometry and `pmi` read units as before, by the layout of a complex instance. A simple `SI_UNIT` can get a wrong size there: an inch given as 2.54 of `SI_UNIT(*,.CENTI.,.METRE.)` is 2.54 mm for geometry (`unit_factor`), not 25.4. `main` has the same code. Correcting it changes the size of imports, so it is left out here. `unit_scale` in `pmi.rs` takes the prefix from the same place (seen in the code, not tried).
+- Geometry and `pmi` read units by the layout of a complex instance, as on `main`. An inch given as 2.54 of `SI_UNIT(*,.CENTI.,.METRE.)` has no size for geometry (`unit_factor`), like any unit of no stated size there. `unit_scale` in `pmi.rs` takes the prefix of a simple `SI_UNIT` from the wrong place (seen in the code, not tried). Both are left out here, because reading them changes the size of imports.
 
 ## Tests
 
@@ -61,7 +61,7 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 - An attribute without a value is listed and the body imports.
 - Two occurrences with their designators and attributes, text outside ASCII in both encodings, each of the three descriptions alone, groups, both written forms, reference cycles.
 
-`scx-p21`: the formation's description, plane angle units, time units, simple units and measure items as conversion factors.
+`scx-p21`: the formation's description, plane angle units, time units, simple units and measure items as conversion factors, simple units of no stated size.
 
 **One-off check of complex instances,** not part of the branch: a script wrote every simple instance whose type has supertypes as a complex one, each record with the attributes its own type declares in the AP242 schema. In the 33 NIST files (17 AP242, 16 AP203) these are 405,112 instances. Attributes, left out entries and materials were then the same as for the original, in each of these files and in 252 small files of the tests. The first run had 716 differences in the NIST files. They led to four of the fixes under "Third round" below. The other way round, with each of the 660 named units of the 33 files written as a simple instance, the attributes were the same too.
 
@@ -183,39 +183,33 @@ Both are one kind of gap, a unit that is there and dropped in silence, so the sa
 
 ## Merging
 
-This branch conflicts in `crates/scx-p21/src/units.rs` with https://github.com/tangency-labs/scx/pull/437 and https://github.com/tangency-labs/scx/pull/485, which give a unit with an undefined SI prefix no size as well. The version of https://github.com/tangency-labs/scx/pull/485 applies: there such a unit has no size for geometry either, and only a length unit that the context itself names is still read as 1000 mm, with a warning. Nothing of either branch is merged here. To resolve it:
+`main` at `f61b022f` is merged here in `22d3fbd3`. Both sides had changed how `crates/scx-p21/src/units.rs` reads a unit, and both rules hold now: a unit whose size no record states has none, as on `main`, and a simple instance is read by its own attributes for everything that is not geometry. `d02bf398` adds a test for units that both rules are about.
 
-- Take the side of https://github.com/tangency-labs/scx/pull/485 in all seven conflicts. `stated_prefix()` goes with that; its `si_prefix()` returns the same `Option`.
-- In `in_si`, which reads masses and times here, keep the filter and the unit of this branch, with that `si_prefix()`:
+What is left is https://github.com/tangency-labs/scx/pull/485, where a unit with an undefined SI prefix has no size for geometry either. Here geometry still reads it as `main` does. When the two come together, in `units.rs`:
 
-  ```rust
-          .filter(|e| (e.has(kind.0) || is_bare(e)) && depth <= MAX_CONVERSION_DEPTH)?;
-      if let Some(si) = declared(e, "SI_UNIT") {
-          return si_prefix(si.first())
-              .filter(|_| si.get(1).and_then(Param::as_enum) == Some(kind.1));
-      }
-  ```
-- In `reading`, which was `factor`, put `let bare = ..;` and the closure `own` of this branch before the `SI_UNIT` and read `own("SI_UNIT")`. In the conversion below it, add `let kind = if bare { of.kind } else { kind };` after `let of = reading(..)?;`.
-- The last line of the test `a_prefix_step_does_not_define_states_no_size` says that geometry still reads the unit as 1000 mm. That is the behaviour https://github.com/tangency-labs/scx/pull/485 changes on purpose, so the line has to expect `None`.
+- `stated_prefix()` goes. The `si_prefix()` of https://github.com/tangency-labs/scx/pull/485 returns the same `Option` and takes its place in `in_si` and in `reading`.
+- In `reading`, keep the lines of this branch with `bare` and `own`, and take `factor: prefix.unwrap_or(1.0) * base` and `stated: prefix.is_some()` from the other side.
+- The last line of the test `a_prefix_step_does_not_define_states_no_size` says that geometry reads the unit as 1000 mm. That is what https://github.com/tangency-labs/scx/pull/485 changes on purpose, so the line has to expect `None`.
 
-Tried in a local merge of `fd61b886`, whose `units.rs` is that of the head, with https://github.com/tangency-labs/scx/pull/485 at `ecd6403c`, not pushed: with the first three steps that line is the only failure in the whole tests of `scx-p21`, and the library tests, `attributes`, `write`, `unknown_prefix` and `unreadable_units` of `scx-step` pass.
+Tried on `d02bf398` in `units.rs` alone, not pushed: of the tests in that file this line fails, and one line of `an_undefined_si_prefix_states_no_size` of https://github.com/tangency-labs/scx/pull/485. The latter is between that branch and `main`, which now lists an uncertainty in such a unit in `unreadable_distances` and not in `distances`. The other conflicts of that branch are with `main` too, not with this one.
 
 ## Checks run
 
-**final: `a2bd3be8`**, based on `main` at `3e3dc89396`. `SCX_CORPUS_CACHE` was set for all tests.
+**final: `d02bf39895`**, with `main` at `f61b022f` merged in. `SCX_CORPUS_CACHE` was set for all tests.
 
-On `a2bd3be8`:
+On `d02bf39895`:
 
-- `scx-step`: the library's 154 tests, the 58 of `attributes` and the 60 of `write` passed, 0 failed.
-- Whole tests of `scx-p21`: 125 passed, 0 failed.
+- `scx-step`: the library's 169 tests, the 58 of `attributes`, the 62 of `write` and the 8 of `unreadable_units` passed, 0 failed.
+- Whole tests of `scx-p21`: 139 passed, 0 failed.
 - `cargo fmt --all --check`: clean.
 - `cargo xtask lint` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- The checks of complex and simple instances described under "Tests", run once: no difference in the NIST files.
 
-On `eb095b5c` of `claude/step-material-products`, which contains this head: `scx-step` without the two long tests, 936 passed in 41 test programs, 7 ignored, 0 failed.
+The larger runs were before `main` was merged in. On `a2bd3be8`: the checks of complex and simple instances described under "Tests", run once, with no difference in the NIST files.
 
-On `fd61b886`, three commits earlier, where the larger run was:
+On `eb095b5c` of `claude/step-material-products`, which contains `a2bd3be8`: `scx-step` without the two long tests, 936 passed in 41 test programs, 7 ignored, 0 failed.
+
+On `fd61b886`, where the larger run was:
 
 - `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 883 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.
 - Whole tests of `scx-p21`: 125 passed, 0 failed.
@@ -226,6 +220,6 @@ On `d65d1165`, two commits before that, where the whole tests ran last:
 - Whole tests of `scx-step`: 885 passed in 43 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them; 11 ignored, all marked so on `main`; 0 failed.
 - Whole tests of `scx-p21`: 124 passed, 0 failed.
 
-The commits since `d65d1165` are `b6cc3d09` and `fd61b886`, which change how the units of attributes and material densities are read, and `d53a3a71`, `6132dd61` and `a2bd3be8`, which change the attribute reader alone. The two long tests use neither.
+Of this branch, the commits since `d65d1165` are `b6cc3d09` and `fd61b886`, which change how the units of attributes and material densities are read, and `d53a3a71`, `6132dd61` and `a2bd3be8`, which change the attribute reader alone. The two long tests use neither.
 
 On `41c4ec70`: `material::read` before and after this branch gave the same result on 40,000 small files made at random (8,190 materials), run once and not part of the branch. The NIST files state no material.
