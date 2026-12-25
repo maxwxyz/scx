@@ -18,3 +18,15 @@ It does not read QIF, and it writes no requirements and no measured results.
 - `Header`, `Part`, `Body`, `LengthUnit`: what to write.
 - `Uuid`, `Identified`, `EntityId`: the persistent identifiers.
 - `QifError`, `LeftOut`, `LostIdentifier`: the typed refusals and notes.
+
+## How it fits
+
+- Builds on [scx-num](../scx-num/README.md), [scx-p21](../scx-p21/README.md),
+  [scx-curve](../scx-curve/README.md), [scx-surface](../scx-surface/README.md),
+  [scx-brep](../scx-brep/README.md) and [scx-step](../scx-step/README.md), and on the outside crate
+  quick-xml.
+- No other crate here depends on it; applications use it directly.
+
+## More
+
+- [Public items](../../docs/api/scx-qif.md). This page is generated and may lag behind the source.

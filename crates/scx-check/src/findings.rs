@@ -1993,8 +1993,8 @@ pub fn check_proved(
 /// would get `base`'s answer, and is taken as `base` passed it. The ratio limit
 /// ([`Finding::WideEdge`], [`Finding::WideVertex`]) is still read of every edge and vertex.
 ///
-/// So are the folds ([`Finding::FaceFolds`]): a face is asked only where it is one of
-/// [`faces_since`], as its surface and trims are all a fold reads. Every other face is taken as
+/// Fold checks ([`Finding::FaceFolds`]) are scoped to [`faces_since`]: a face is asked only where
+/// it is one of these, as its surface and trims are all a fold reads. Every other face is taken as
 /// `base` passed it: a fold `base` had, and a stored net's face `base`'s check left undecided, are
 /// not listed again, so a `base` nobody checked is not vouched for. A blend's face is listed as
 /// owing [`Owed::BlendFaceFold`] unasked, as the body keeps no record of what `base`'s check left
