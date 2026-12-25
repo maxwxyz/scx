@@ -41,7 +41,7 @@ use crate::geom::{self, NotMade};
 use crate::import::{
     AsSurfaces, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
-use crate::skeleton::{boolean, get, reference, refs, wrong};
+use crate::skeleton::{Loop, boolean, get, reference, refs, wrong};
 use crate::{
     FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet,
     StepError, read,
@@ -417,23 +417,24 @@ fn as_surfaces(
             | BuildError::Mass { .. }
             | BuildError::Stitch(_)
     );
+    let listed = first_listed(&body.shells);
+    let seen: BTreeSet<u64> = listed.iter().map(|(_, f)| f.entity).collect();
+    if !faces_made {
+        // Where the faces that may be built have too many uses together, no sheet of them is
+        // made, and none is read or built alone to find that out. A face refused alone for what
+        // it lists is left out below, and does not count.
+        let kept = listed.iter().map(|&(_, f)| f);
+        let kept = kept.filter(|f| uses::alone(ex, body.entity, f).is_ok());
+        if uses::bounded(ex, body.entity, kept).is_err() {
+            return Err(refused);
+        }
+    }
     // Each face built alone is judged by the body's size, not its own (row PF2870).
     let outer = if faces_made {
         None
     } else {
         corners(ex, body, join, work, cx.stop)
     };
-    let listed = first_listed(&body.shells);
-    let seen: BTreeSet<u64> = listed.iter().map(|(_, f)| f.entity).collect();
-    if !faces_made {
-        // Where the faces that may be built have too many uses together, no sheet of them is
-        // made, and none is built alone to find that out.
-        let alone = |f: &&FacePlan| uses::bounded(ex, body.entity, [*f]).is_ok();
-        let kept = listed.iter().map(|&(_, f)| f).filter(alone);
-        if uses::bounded(ex, body.entity, kept).is_err() {
-            return Err(refused);
-        }
-    }
     for (shell, plan) in listed.into_iter().filter(|_| !faces_made) {
         let alone = sheet_of(body, vec![alone_in(shell, plan)]);
         if let Err(why) = run(ex, &alone, cx, Some(join), outer, work) {
@@ -1071,6 +1072,9 @@ fn past_last_entity(ex: &Exchange) -> u64 {
 /// reads it and refuses it.
 fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> {
     let mut seen = BTreeSet::new();
+    // A face listed again and a loop that bounds another face too have no edge not seen: each is
+    // walked once, not once for every time a face or the shell names it.
+    let (mut faces, mut loops) = (BTreeSet::new(), BTreeSet::new());
     let mut out = Vec::new();
     let list = |p: &[scx_p21::Param], i: usize| {
         p.get(i)
@@ -1081,6 +1085,9 @@ fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> 
             .collect::<Vec<_>>()
     };
     for plan in body.shells.iter().flat_map(|s| &s.faces) {
+        if !faces.insert(plan.entity) {
+            continue;
+        }
         let Some(fp) = ex.get(plan.entity).and_then(|f| {
             f.record("ADVANCED_FACE")
                 .or_else(|| f.record("FACE_SURFACE"))
@@ -1092,7 +1099,9 @@ fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> 
                 let bp = be
                     .record("FACE_OUTER_BOUND")
                     .or_else(|| be.record("FACE_BOUND"))?;
-                ex.get(bp.get(1)?.as_ref_id()?)?.record("EDGE_LOOP")
+                let lid = bp.get(1)?.as_ref_id()?;
+                let lp = ex.get(lid)?.record("EDGE_LOOP")?;
+                loops.insert(lid).then_some(lp)
             });
             let Some(lp) = lp else { continue };
             for oid in list(lp, 1) {
@@ -1629,31 +1638,32 @@ impl Reading<'_> {
             let lid = reference(bid, bp, 1)?;
             let orientation = boolean(bid, bp, 2)?;
             let le = get(self.ex, lid)?;
-            if let Some(vp) = le.record("VERTEX_LOOP") {
-                // A point bound: the seam pass takes it where it is a pole.
-                let v = self.vertex(reference(lid, vp, 1)?)?;
-                points.push(v.id());
-                continue;
-            }
-            if let Some(pp) = le.record("POLY_LOOP") {
-                let (mut uses, mut keys) = self.poly_loop(lid, pp, rec)?;
-                if orientation == plan.reversed {
-                    uses = reversed(&uses);
-                    keys.reverse();
+            let lp = match Loop::of(le) {
+                Some(Loop::Vertex(vp)) => {
+                    // A point bound: the seam pass takes it where it is a pole.
+                    let v = self.vertex(reference(lid, vp, 1)?)?;
+                    points.push(v.id());
+                    continue;
                 }
-                for (&key, &(_, sense)) in keys.iter().zip(&uses) {
-                    self.asm.copy_use(key, sense);
+                Some(Loop::Poly(pp)) => {
+                    let (mut uses, mut keys) = self.poly_loop(lid, pp, rec)?;
+                    if orientation == plan.reversed {
+                        uses = reversed(&uses);
+                        keys.reverse();
+                    }
+                    for (&key, &(_, sense)) in keys.iter().zip(&uses) {
+                        self.asm.copy_use(key, sense);
+                    }
+                    loops.push(BoundSpec {
+                        uses,
+                        outer,
+                        pcurves: Vec::new(),
+                    });
+                    continue;
                 }
-                loops.push(BoundSpec {
-                    uses,
-                    outer,
-                    pcurves: Vec::new(),
-                });
-                continue;
-            }
-            let lp = le
-                .record("EDGE_LOOP")
-                .ok_or_else(|| wrong(le, lid, "EDGE_LOOP"))?;
+                Some(Loop::Edge(lp)) => lp,
+                None => return Err(wrong(le, lid, "EDGE_LOOP").into()),
+            };
             let mut uses = Vec::new();
             let mut keys = Vec::new();
             let mut dropped = None;

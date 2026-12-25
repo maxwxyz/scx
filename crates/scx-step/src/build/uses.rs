@@ -17,6 +17,7 @@ use scx_p21::{Exchange, P21Error, Param};
 use super::{MAX_BOUNDS, Result};
 use crate::FacePlan;
 use crate::import::BuildError;
+use crate::skeleton::Loop;
 
 /// How often a body may have each use the file lists, all its faces together: twice what the two
 /// sides of every loop take.
@@ -76,6 +77,20 @@ pub(super) fn bounded<'a>(
     })
 }
 
+/// Whether `face` may be built by itself, of the body `body`.
+///
+/// # Errors
+///
+/// As [`bounded`], and for more than [`MAX_BOUNDS`] bounds whatever their uses: the build
+/// refuses such a face before it reads one.
+pub(super) fn alone(ex: &Exchange, body: u64, face: &FacePlan) -> Result<()> {
+    let count = bounds(ex, face.entity).len();
+    if count > MAX_BOUNDS {
+        return Err(too_many_bounds(face.entity, count));
+    }
+    bounded(ex, body, [face])
+}
+
 /// The refusal of face `face`, which lists `count` bounds, more than [`MAX_BOUNDS`].
 pub(super) fn too_many_bounds(face: u64, count: usize) -> BuildError {
     too_many(face, Counted::Bounds, count, MAX_BOUNDS)
@@ -111,19 +126,21 @@ fn loop_of(ex: &Exchange, bound: u64) -> Option<u64> {
         .as_ref_id()
 }
 
-/// How many uses loop `l` gives a face it bounds: an `EDGE_LOOP`'s oriented edges, a
-/// `POLY_LOOP`'s sides, and one for the point of a `VERTEX_LOOP`.
+/// How many uses loop `l` gives a face it bounds, as the build reads it ([`Loop::of`]): an
+/// `EDGE_LOOP`'s oriented edges, a `POLY_LOOP`'s sides, and one for the point of a
+/// `VERTEX_LOOP`. The searches for edges to join read an instance's `EDGE_LOOP` whatever other
+/// loop it is, so a longer one counts instead.
 fn uses_of(ex: &Exchange, l: u64) -> usize {
     let Some(e) = ex.get(l) else {
         return 0;
     };
-    if e.record("VERTEX_LOOP").is_some() {
-        return 1;
-    }
-    e.record("EDGE_LOOP")
-        .or_else(|| e.record("POLY_LOOP"))
-        .and_then(|p| p.get(1)?.as_list())
-        .map_or(0, <[Param]>::len)
+    let len = |p: &[Param]| p.get(1).and_then(Param::as_list).map_or(0, <[Param]>::len);
+    let read = match Loop::of(e) {
+        Some(Loop::Vertex(_)) => 1,
+        Some(Loop::Poly(p) | Loop::Edge(p)) => len(p),
+        None => 0,
+    };
+    read.max(e.record("EDGE_LOOP").map_or(0, len))
 }
 
 #[cfg(test)]

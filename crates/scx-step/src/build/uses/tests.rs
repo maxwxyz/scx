@@ -41,7 +41,8 @@ impl Text {
         self.last
     }
 
-    /// The disc's plane and the loop of its rim cut into `edges` arcs.
+    /// The disc's plane and the loop of its rim cut into `edges` arcs, the first of them a
+    /// spline near its arc: to bring a point to that is work which is charged.
     fn disc(&mut self, edges: usize) -> (u64, u64) {
         let origin = self.add("CARTESIAN_POINT('',(0.,0.,0.))");
         let z = self.add("DIRECTION('',(0.,0.,1.))");
@@ -49,18 +50,30 @@ impl Text {
         let axes = self.add(&format!("AXIS2_PLACEMENT_3D('',#{origin},#{z},#{x})"));
         let plane = self.add(&format!("PLANE('',#{axes})"));
         let circle = self.add(&format!("CIRCLE('',#{axes},100.)"));
-        let vertices: Vec<u64> = (0..edges)
+        let points: Vec<u64> = (0..edges)
             .map(|k| {
                 let turn = std::f64::consts::TAU * k as f64 / edges as f64;
                 let (x, y) = (100.0 * fmath::cos(turn), 100.0 * fmath::sin(turn));
-                let p = self.add(&format!("CARTESIAN_POINT('',({x:?},{y:?},0.))"));
-                self.add(&format!("VERTEX_POINT('',#{p})"))
+                self.add(&format!("CARTESIAN_POINT('',({x:?},{y:?},0.))"))
             })
             .collect();
+        let vertices: Vec<u64> = points
+            .iter()
+            .map(|p| self.add(&format!("VERTEX_POINT('',#{p})")))
+            .collect();
+        let half = std::f64::consts::PI / edges as f64;
+        let (x, y) = (100.0, 100.0 * fmath::sin(half) / fmath::cos(half));
+        let corner = self.add(&format!("CARTESIAN_POINT('',({x:?},{y:?},0.))"));
+        let spline = self.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{corner},#{}),.UNSPECIFIED.,.F.,.U.,(3,3),\
+             (0.,1.),.UNSPECIFIED.)",
+            points[0], points[1]
+        ));
         let uses: Vec<u64> = (0..edges)
             .map(|k| {
                 let (a, b) = (vertices[k], vertices[(k + 1) % edges]);
-                let e = self.add(&format!("EDGE_CURVE('',#{a},#{b},#{circle},.T.)"));
+                let curve = if k == 0 { spline } else { circle };
+                let e = self.add(&format!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)"));
                 self.add(&format!("ORIENTED_EDGE('',*,*,#{e},.T.)"))
             })
             .collect();
@@ -191,6 +204,74 @@ fn every_build_refuses_faces_times_edges_with_no_work() {
         assert_eq!(work, 0, "way {k}");
     }
     assert!(why.to_string().contains("4000000 edge uses"), "{why}");
+}
+
+/// A loop with the records of two kinds counts as the build reads it, a `POLY_LOOP` before an
+/// `EDGE_LOOP`: an empty one beside the polygon hides none of its sides.
+#[test]
+fn a_loop_of_two_kinds_counts_as_it_is_read() {
+    const POINTS: usize = 100;
+    let limit = TIMES_LISTED * POINTS + ANY_BODY;
+    for edge_loop in ["EDGE_LOOP('',())", "EDGE_LOOP('',$)"] {
+        let file = |times: usize| {
+            let mut text = Text::default();
+            let (plane, _) = text.disc(3);
+            let points: Vec<u64> = (0..POINTS)
+                .map(|k| {
+                    let turn = std::f64::consts::TAU * k as f64 / POINTS as f64;
+                    let (x, y) = (100.0 * fmath::cos(turn), 100.0 * fmath::sin(turn));
+                    text.add(&format!("CARTESIAN_POINT('',({x:?},{y:?},0.))"))
+                })
+                .collect();
+            let rim = text.add(&format!("({edge_loop}POLY_LOOP('',({})))", ids(&points)));
+            let bound = text.add(&format!("FACE_OUTER_BOUND('',#{rim},.T.)"));
+            let faces: Vec<u64> = (0..times)
+                .map(|_| text.add(&format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)")))
+                .collect();
+            text.sheet(&faces)
+        };
+        let ex = file(limit / POINTS + 1);
+        let body = body_of(&ex);
+        let (made, work) = charged(|cx| build(&ex, &body, cx));
+        let why = too_many(body.entity, Counted::Uses, limit + POINTS, limit);
+        assert_eq!((made.unwrap_err(), work), (why, 0), "{edge_loop}");
+    }
+}
+
+/// A face of too many bounds is left out of the surfaces whatever its uses: here they are within
+/// the limit alone, and past it with those of the faces beside it, which come in.
+#[test]
+fn a_face_of_too_many_bounds_does_not_count_for_the_others() {
+    const GOOD: usize = 5;
+    let mut text = Text::default();
+    let (plane, rim) = text.disc(100);
+    let bound = text.add(&format!("FACE_OUTER_BOUND('',#{rim},.T.)"));
+    let mut faces: Vec<u64> = (0..GOOD)
+        .map(|_| text.add(&format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)")))
+        .collect();
+    let p = text.add("CARTESIAN_POINT('',(0.,0.,0.))");
+    let v = text.add(&format!("VERTEX_POINT('',#{p})"));
+    let l = text.add(&format!("VERTEX_LOOP('',#{v})"));
+    let point = text.add(&format!("FACE_BOUND('',#{l},.T.)"));
+    let bounds = vec![point; MAX_BOUNDS + 1];
+    let bad = text.add(&format!(
+        "ADVANCED_FACE('',({}),#{plane},.T.)",
+        ids(&bounds)
+    ));
+    faces.push(bad);
+    let ex = text.sheet(&faces);
+    let body = body_of(&ex);
+    let of = |out: bool| faces_of(&body).filter(move |f| (f.entity == bad) == out);
+    assert!(bounded(&ex, body.entity, of(true)).is_ok());
+    assert!(bounded(&ex, body.entity, of(false)).is_ok());
+
+    let why = too_many(bad, Counted::Bounds, MAX_BOUNDS + 1, MAX_BOUNDS);
+    let (made, work) = charged(|cx| build(&ex, &body, cx));
+    assert_eq!((made.unwrap_err(), work), (why.clone(), 0));
+    let (made, _) = charged(|cx| build_as_surfaces(&ex, &body, why.clone(), cx));
+    let left_out = made.unwrap().surfaces.unwrap().left_out;
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert_eq!((left_out[0].entity, &left_out[0].why), (bad, &why));
 }
 
 /// Of a body with a face of too many bounds that face is named, as where its uses are few; read
