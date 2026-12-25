@@ -132,6 +132,12 @@ fn follow(
         // A polyline's points are counted in the file before they are read.
         let n = match (e.name(), e.params().get(1)) {
             ("POLYLINE", Some(Param::List(points))) => points.len(),
+            // A part of a line is read as its two ends.
+            ("TRIMMED_CURVE", Some(Param::Ref(basis)))
+                if ex.get(*basis).is_some_and(|b| b.name() == "LINE") =>
+            {
+                2
+            }
             _ => 1,
         };
         take(left, n)?;

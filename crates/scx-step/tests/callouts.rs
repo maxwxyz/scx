@@ -20,6 +20,8 @@ use scx_step::pmi::FileItem;
 
 #[path = "callouts/corpus.rs"]
 mod corpus;
+#[path = "callouts/files.rs"]
+mod files;
 #[path = "callouts/hostile.rs"]
 mod hostile;
 
@@ -82,6 +84,7 @@ fn an_ap214_file_s_occurrences_are_its_callouts() {
     );
     let r = read(&ex, &ReadOptions::default());
     assert_eq!(why(&r), [(160, &Skip::NotShown)]);
+    assert!(!r.callouts[0].hidden);
     // Flat.1 is one callout of two occurrences. Note.1 is related to it, but is no part of it:
     // its name is another.
     assert_eq!(
@@ -488,6 +491,65 @@ fn a_tessellated_drawing_has_the_unit_of_its_own_representation() {
         let lengths: Vec<f64> = r.callouts[0].drawings.iter().map(Drawing::length).collect();
         assert!((lengths[0] - 76.2).abs() < 1e-12, "{lengths:?}");
         assert!((lengths[1] - 3.0).abs() < 1e-12, "{lengths:?}");
+    }
+}
+
+/// Occurrences that are one callout are hidden when all of them are, whichever comes first; a
+/// `DRAUGHTING_CALLOUT` hides what it has.
+#[test]
+fn a_group_is_hidden_when_all_of_it_is() {
+    for (hidden, want) in [
+        ("#120", [false, false]),
+        ("#130", [false, false]),
+        ("#120,#130", [true, false]),
+        ("#140", [false, true]),
+        ("#141", [false, true]),
+    ] {
+        let ex = file(
+            AP242,
+            MM,
+            &format!(
+                "#100=DRAUGHTING_MODEL('',(#120,#130,#140),#5);\n#103=POLYLINE('',(#104,#104));\n\
+                 #104=CARTESIAN_POINT('',(0.,0.,0.));\n\
+                 #120=ANNOTATION_CURVE_OCCURRENCE('a',(),#103);\n\
+                 #130=ANNOTATION_CURVE_OCCURRENCE('a',(),#103);\n\
+                 #135=ANNOTATION_OCCURRENCE_RELATIONSHIP('','',#130,#120);\n\
+                 #140=DRAUGHTING_CALLOUT('b',(#141));\n#141=ANNOTATION_CURVE_OCCURRENCE('b',(),#103);\n\
+                 #150=INVISIBILITY(({hidden}));\n"
+            ),
+        );
+        let r = read(&ex, &ReadOptions::default());
+        let got: Vec<_> = r.callouts.iter().map(|c| (c.entity, c.hidden)).collect();
+        assert_eq!(got, [(120, want[0]), (140, want[1])], "{hidden}");
+    }
+}
+
+/// Triangles whose set is a complex instance with its own placement (RP 4.1 §8.2) are read where
+/// it puts them: a right triangle of 3 by 4, moved by 10 along x.
+#[test]
+fn a_repositioned_surface_set_is_read_where_it_is_put() {
+    for own in [
+        "COMPLEX_TRIANGULATED_SURFACE_SET((),((1,2,3)),())",
+        "TRIANGULATED_SURFACE_SET((),((1,2,3)))",
+    ] {
+        let ex = file(
+            AP242,
+            MM,
+            &format!(
+                "#100=DRAUGHTING_MODEL('',(#101),#5);\n#101=DRAUGHTING_CALLOUT('c',(#102));\n\
+                 #102=TESSELLATED_ANNOTATION_OCCURRENCE('c',(),#103);\n\
+                 #103=TESSELLATED_GEOMETRIC_SET('note',(#104));\n\
+                 #104=( {own} GEOMETRIC_REPRESENTATION_ITEM() REPOSITIONED_TESSELLATED_ITEM(#106) \
+                 REPRESENTATION_ITEM('') TESSELLATED_ITEM() TESSELLATED_SURFACE_SET(#105,3,()) );\n\
+                 #105=COORDINATES_LIST('',3,((0.,0.,0.),(3.,0.,0.),(0.,4.,0.)));\n\
+                 #106=AXIS2_PLACEMENT_3D('',#107,$,$);\n#107=CARTESIAN_POINT('',(10.,0.,0.));\n"
+            ),
+        );
+        let r = read(&ex, &ReadOptions::default());
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        let t = &r.callouts[0].drawings[0].triangles;
+        assert!((t.area() - 6.0).abs() < 1e-12);
+        near(t.points[0], [10.0, 0.0, 0.0]);
     }
 }
 

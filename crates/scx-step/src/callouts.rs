@@ -47,9 +47,12 @@ mod placeholder;
 mod reader;
 mod strokes;
 mod tessellated;
+#[cfg(test)]
+mod tests;
 
 pub use placeholder::{Extent, Leader, LeaderEnd, LeaderPoint, Placeholder, Role, Symbol};
 pub use reader::read;
+pub(crate) use reader::styled;
 pub use strokes::{Arc, Stroke, length};
 
 /// Most points the drawings, placeholders and leader lines of one file have together, a point

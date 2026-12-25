@@ -112,7 +112,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
             related: related
                 .remove(&k)
                 .map_or_else(Vec::new, |r| r.into_iter().collect()),
-            hidden: invisible.contains(&c.entity)
+            // The first of a group of occurrences stands for them, but does not hide them.
+            hidden: (invisible.contains(&c.entity) && ex.get(c.entity).is_some_and(is_callout))
                 || (!c.contents.is_empty() && c.contents.iter().all(|i| invisible.contains(i))),
         };
         if let Err(fault) = readers.get(context) {
@@ -238,7 +239,7 @@ pub(super) fn elements<'a>(set: &'a Instance, record: &str) -> Option<&'a [Param
 
 /// The styles and the item of a styled item: a simple instance's second and third attribute, a
 /// complex one's `STYLED_ITEM`.
-pub(super) fn styled(e: &Instance) -> (Option<&Param>, Option<u64>) {
+pub(crate) fn styled(e: &Instance) -> (Option<&Param>, Option<u64>) {
     let p = if e.is_complex() {
         e.record("STYLED_ITEM").unwrap_or(&[])
     } else {
@@ -461,15 +462,11 @@ impl<'a> Graph<'a> {
                 lower.insert(*id, *id);
             }
         }
-        let names = |a: u64, b: u64| {
-            let of = |i: u64| self.ex.get(i).map_or_else(String::new, name);
-            let a = of(a);
-            !a.is_empty() && a == of(b)
-        };
+        let named = numbers(self.ex, lower.keys().copied());
         for &(a, b) in &self.occurrence_relations {
             if let (Some(x), Some(y)) = (root(&mut lower, a), root(&mut lower, b))
                 && x != y
-                && names(a, b)
+                && named.get(&a).is_some_and(|n| named.get(&b) == Some(n))
             {
                 lower.insert(x.max(y), x.min(y));
             }
@@ -488,6 +485,21 @@ impl<'a> Graph<'a> {
         out.sort_by_key(|g| g.entity);
         out
     }
+}
+
+/// A number for the name of each of `ids` that has one, the same for the same name: each name is
+/// looked at once here, and not for each relationship it is compared for.
+pub(super) fn numbers(ex: &Exchange, ids: impl Iterator<Item = u64>) -> BTreeMap<u64, usize> {
+    let mut known: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for id in ids {
+        let name = ex.get(id).map_or("", name_of);
+        if !name.is_empty() {
+            let next = known.len();
+            out.insert(id, *known.entry(name).or_insert(next));
+        }
+    }
+    out
 }
 
 /// The lowest of `id`'s set, the way to it halved.
@@ -804,7 +816,7 @@ fn drawing(
                 .map(|w| w * p42.units().len)
                 .filter(|w| w.is_finite() && *w >= 0.0),
             font: match line.font {
-                Some(font) => Some(text(&font, left)?),
+                Some(font) => Some(text(font, left)?),
                 None => None,
             },
         },
