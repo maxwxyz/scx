@@ -14,7 +14,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
@@ -766,5 +766,71 @@ fn a_curve_found_before_does_not_answer_for_two_arms_to_one_side() {
             )
             .unwrap();
         assert!(state.lost.is_empty() && state.short == short, "{state:?}");
+    }
+}
+
+/// Row PF7255, review 1297X: a branch whose first leg lies as near one arm as the other, to the bit,
+/// leaves along one of them. Two such, one along each arm farther on, answer for both, in either order.
+/// An arm that could not be told, tied with one that runs in, is owed.
+#[test]
+fn a_heading_as_near_two_arms_answers_for_one() {
+    let k = 0.97;
+    let to = 270.0 * TOL;
+    for swap in [false, true] {
+        let mut p = slow_pair(k);
+        if swap {
+            p.swap(0, 1);
+        }
+        let [(a, ae), (b, be)] = &p;
+        let t = node();
+        let mut arms = arms_of([a, b], [ae, be], &t, TOL).unwrap();
+        arms.retain(|a| a.inward);
+        assert_eq!(arms.len(), 2);
+        let (v, w) = (arms[0].way, arms[1].way);
+        // The leg halfway between the two, moved by the last places until both products are one number.
+        let slope = (w.x - v.x) / (v.y - w.y);
+        let leg = (0..4096_u32)
+            .map(|i| {
+                let x = 1e-8 * (1.0 + f64::from(i / 64) / 64.0);
+                let ulps = f64::from(i % 64) - 32.0;
+                Vec3::new(x, slope * x * (1.0 + ulps * f64::EPSILON), 0.0)
+            })
+            .find(|leg| {
+                let d = Vec3::from(leg.normalized().unwrap());
+                v.dot(d).to_bits() == w.dot(d).to_bits()
+            })
+            .expect("a tie");
+        let (mut m, mut of) = sample();
+        of.certificate.curve = CurveBound::ToIntersection(Length::from_mm(1e-9));
+        let [first, second] =
+            [1.0, k].map(|k| through(&of, &[[0.0; 3], [leg.x, leg.y, 0.0], [to, k * to, 0.0]]));
+        for _ in 0..2 {
+            for one in [&first, &second] {
+                m.branches = vec![one.clone()];
+                let state = unmet(&m, &t, &arms, TOL);
+                assert!(state.short && state.unread, "{swap}: {state:?}");
+                assert!(state.lost.is_empty(), "{swap}: {state:?}");
+                let states = [(t, state)];
+                assert!(matches!(
+                    m.settle_arms(&states, Rule::CERTIFIED),
+                    Err(SsiError::Unresolved { at, .. }) if at == t.point
+                ));
+                m.arm_unread = false;
+                m.settle_arms(&states, Rule::SAMPLED).unwrap();
+                assert!(m.arm_unread);
+                for k in 0..2 {
+                    let mut arms = arms.clone();
+                    arms[k].inward = false;
+                    arms[k].places.clear();
+                    let state = unmet(&m, &t, &arms, TOL);
+                    assert!(state.unread && !state.short, "{swap}: {state:?}");
+                }
+            }
+            for both in [[&first, &second], [&second, &first]] {
+                m.branches = both.map(Clone::clone).to_vec();
+                assert_eq!(unmet(&m, &t, &arms, TOL), Unmet::default(), "{swap}");
+            }
+            arms.reverse();
+        }
     }
 }

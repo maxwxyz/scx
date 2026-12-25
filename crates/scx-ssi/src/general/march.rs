@@ -777,13 +777,16 @@ impl Marched {
         if before.contains(&true) {
             slots.extend(Slot::uncut(before, usize::MAX));
         }
-        // perf: a distance a place to each branch not ending at the node, only where no branch
-        // leaves along an arm that runs in.
-        if required.iter().zip(&left).any(|(r, l)| *r && !l)
-            && !Self::one_each(arms, &required, slots, &others, tol, budget, stop)?
-        {
+        // An arm with no place, taken above to leave by a heading that may lie as near another arm's,
+        // has to have an end of its own too, or is not told.
+        let wanted: Vec<bool> = (arms.iter().zip(&left).zip(&required))
+            .map(|((a, l), r)| *r || (*l && !matched && !a.gone && a.places.is_empty()))
+            .collect();
+        let mut one_each =
+            |of: &[bool]| Self::one_each(arms, of, slots.clone(), &others, tol, &mut *budget, stop);
+        if wanted.contains(&true) && !one_each(&wanted)? {
             out.unread = true;
-            out.short = true;
+            out.short |= required.contains(&true) && !one_each(&required)?;
         }
         Ok(out)
     }
@@ -793,7 +796,7 @@ impl Marched {
     /// place on it, or for two that leave to opposite sides where it runs by the node. No arm that is a
     /// branch end's own goes without, so an end stands for another only where a second one shares its
     /// own. What is asked is whether such a choice exists, which is the same in any order of arms and
-    /// branches.
+    /// branches. The `others` can only add to it, so they are read where `slots` alone give none.
     ///
     /// # Errors
     ///
@@ -807,6 +810,12 @@ impl Marched {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, SsiError> {
+        let filled =
+            |slots: &[Slot]| Slot::fill(slots, arms, required, &mut vec![None; arms.len()], 0);
+        if filled(&slots) {
+            return Ok(true);
+        }
+        // perf: a distance a place to each branch not ending at the node.
         for (k, b) in others.iter().enumerate() {
             let allowance = |b: &Branch| tol + b.certificate.curve.to_surfaces().mm();
             let mut on = Vec::with_capacity(arms.len());
@@ -835,13 +844,7 @@ impl Marched {
                 slots.extend(Slot::uncut(on, k));
             }
         }
-        Ok(Slot::fill(
-            &slots,
-            arms,
-            required,
-            &mut vec![None; arms.len()],
-            0,
-        ))
+        Ok(filled(&slots))
     }
 
     /// How many branch ends meet touch end `t`: the ends at the nodes within its reach
@@ -2451,14 +2454,14 @@ fn across_touch(st: &State, d: Vec3) -> Vec3 {
 #[derive(Clone, Debug)]
 pub(crate) struct ArmSight {
     /// The unit direction it leaves along.
-    way: Vec3,
+    pub(super) way: Vec3,
     /// Proved out of an extent within the end's own reach ([`way_out`]).
     gone: bool,
     /// Whether it runs into both extents: from each side the end is not already clear of by its own
     /// reach (`NEAR` times its error), it turns in by enough to be past that reach at a touch's
     /// ([`node_reach`]), over which it bends by no more than about the coincidence. A guard, no proof
     /// of the whole curve between. An arm along a side is not told.
-    inward: bool,
+    pub(super) inward: bool,
     /// Meetings of the surfaces found on it inside both extents.
     pub(super) places: Vec<ArmPlace>,
 }
