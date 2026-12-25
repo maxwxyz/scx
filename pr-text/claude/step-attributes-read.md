@@ -213,6 +213,8 @@ On `a2bd3be8`:
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 - The checks of complex and simple instances described under "Tests", run once: no difference in the NIST files.
 
+On `eb095b5c` of `claude/step-material-products`, which contains this head: `scx-step` without the two long tests, 936 passed in 41 test programs, 7 ignored, 0 failed.
+
 On `fd61b886`, three commits earlier, where the larger run was:
 
 - `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 883 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.

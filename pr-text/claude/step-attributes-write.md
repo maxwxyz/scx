@@ -2,7 +2,7 @@ scx-step: STEP export writes descriptions, reference designators and user attrib
 
 Part of https://github.com/tangency-labs/scx/issues/420 (tracker: https://github.com/tangency-labs/scx/issues/436). This is the writing half, points 7 and 8 of the issue.
 
-**Base:** stacked on `claude/step-attributes-read` (the reading half) and on `claude/step-export-omitted` (https://github.com/tangency-labs/scx/issues/422, itself on `claude/step-export-edition`), which is merged in because both change the writer. Only the writer's own commits are new here; the merges bring `claude/step-attributes-read` with its review rounds three to seven.
+**Base:** stacked on `claude/step-attributes-read` (the reading half) and on `claude/step-export-omitted` (https://github.com/tangency-labs/scx/issues/422, itself on `claude/step-export-edition`), which is merged in because both change the writer. Only the writer's own commits are new here; the merges bring `claude/step-attributes-read` with its review rounds three to eight.
 
 ## What changes
 
@@ -57,21 +57,23 @@ Each part states how many attributes it has, by what they are on and by type (se
 
 **5052111678** and **5052111682** are about the reader: fixed in `6132dd61` of `claude/step-attributes-read`, which is merged here.
 
+The eighth round of the reader brought a table of the measure types and their dimensions. `f02dfe15` drops the writer's own table of the same values and uses that one. What is written does not change.
+
 ## Checks run
 
-**final: `836e3f1e`**, which contains `claude/step-attributes-read` at `6132dd61` and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
+**final: `f02dfe15`**, which contains `claude/step-attributes-read` at `a2bd3be8` and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
 
-On `836e3f1e`:
+On `f02dfe15`:
 
-- `scx-step`: the library's 162 tests, the 54 of `attributes` and the 87 of `write` passed, 0 failed.
+- `scx-step`: the library's 162 tests, the 58 of `attributes` and the 87 of `write` passed, 0 failed.
 - Whole tests of `scx-p21`: 125 passed, 0 failed.
 - `cargo fmt --all --check`: clean.
 - `cargo xtask lint`: passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 
-On `23c88e86` of `claude/step-material-products`, which contains this head: `scx-step` without the two long tests, 932 passed in 41 test programs, 7 ignored, 0 failed.
+On `eb095b5c` of `claude/step-material-products`, which contains this head: `scx-step` without the two long tests, 936 passed in 41 test programs, 7 ignored, 0 failed.
 
-On `5ead8e82`, before the last two merges of `claude/step-attributes-read`, where the larger run of this branch itself was:
+On `5ead8e82`, before the last three merges of `claude/step-attributes-read`, where the larger run of this branch itself was:
 
 - `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 917 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.
 - Whole tests of `scx-p21`: 125 passed, 0 failed.
@@ -82,6 +84,6 @@ On `79d6d7fc`, before the merge ahead of that, where the whole tests ran last:
 - Whole tests of `scx-step`: 919 passed in 43 test programs, the two long ones among them; 11 ignored, all marked so on `main`; 0 failed.
 - Whole tests of `scx-p21`: 124 passed, 0 failed.
 
-The merges since bring `b6cc3d09` and `fd61b886`, which change how the units of attributes and material densities are read, and `d53a3a71` and `6132dd61`, which change the attribute reader alone. `16562173` adds two cases to a test and `836e3f1e` changes how attributes are written. The two long tests use none of that.
+The merges since bring `b6cc3d09` and `fd61b886`, which change how the units of attributes and material densities are read, and `d53a3a71`, `6132dd61` and `a2bd3be8`, which change the attribute reader alone. `16562173` adds two cases to a test, and `836e3f1e` and `f02dfe15` change the writer of attributes. The two long tests use none of that.
 
-`t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed, on `23c88e86` of `claude/step-material-products`, which contains this head. Not run: the other tests of `scx-difftest`, and `scx-bench`.
+`t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed, on `eb095b5c` of `claude/step-material-products`, which contains this head. Not run: the other tests of `scx-difftest`, and `scx-bench`.
