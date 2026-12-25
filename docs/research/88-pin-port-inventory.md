@@ -161557,3 +161557,21 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF7443 slice 1 as built (12-25): the piece an edge goes on in past an opening
+
+`scx_bodyq::edges_across_openings` (`across_opening.rs`) answers, for each end of each edge asked about, the piece
+the same edge goes on in past a hole that splits it, an opening not crossed and why, or no opening. Beyond the pin:
+its chain stops at a hole as `tangent_edge_chain` does. A read for the application's chain; no blend calls it.
+
+- **Crossed** when the next piece on the edge's line or circle lies between the same two surfaces of the same solid,
+  alike convex, both ends on one wall surface that joins them, and nothing of the body comes to the stretch between.
+- **A round wall** may be joined by the hole's other faces about its axis (barrel, ledge, floor), so the answer does
+  not turn on a countersink's depth. A flat square to the axis counts only where it faces the opening: a bore cut
+  through lengthwise is not joined by the face it runs out through.
+- **A flat milled on a round rim** is one wall that joins the rim's ends, so the rim is crossed. The
+  answer says how the wall bends (`OpeningWall`): hollow for a hole, flat or bulged where the outline cuts the rim
+  short. It is read on the line between the two ends, whatever the surface's kind; the application decides on it.
+- **Spline faces** are read as the analytic surface they are proved to be. Two free-form faces are sampled as one
+  surface (`face_covers`), and the answer then owes `SurfaceCover`.
+- `Draft::turn_edge` is public: the tests ask bodies with edges run the other way.
