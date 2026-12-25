@@ -161310,6 +161310,9 @@ A shell or an offset whose walls meet along a line is refused as before, by name
 builds (rod r 30, hole r 0.5, 5 x 3 raised 1: 14.229732536); it was refused `Unattached`, which stays for one held by the line alone. The pin
 adds 15.174289935 there: it fills the hole (D105, docs/12 `emboss-bridges-an-opening-in-a-wall`).
 
+A rod's touch line half the resolution under a face, made by an intersection, is opened too (`a_mouth_between_leaning_ends_is_bounded_with_them`):
+it was one edge of four fins and the exact volume beside a record of an opened film. The opening has its own record after the film's.
+
 Left as they were: a line that ends inside a wall, as a blind pocket's (PF9030); a letter whose own edges at the line are arcs (PF9037,
 refused); the oval short of the plane, up to 1e-5 (`ThinnerThanResolution`); a move or offset exactly onto a triangle's tip (`LoopsCross`; the
 pin refuses it too); the leaning triangle 9e-6 past, pocket first (`Defect(Build)`), and the square one 1.1e-5 past (`VertexNotManifold`), both
