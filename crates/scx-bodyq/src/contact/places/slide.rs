@@ -6,7 +6,8 @@
 //! place where such a step is proved, first by the slope of the distance into each face
 //! ([`Lie::climb`]), and where that is 0 by its curvature.
 
-use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, Use, UvSide, Vertex, VertexId};
+use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, Use, UvSide, Vertex, VertexId};
+use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -20,8 +21,8 @@ use super::{Work, is_collapsed};
 use crate::error::BodyqError;
 use crate::geom::{ABOVE, edge_foot, surface_foot};
 
-/// The slope below which a distance is not told to fall: some 1e4 times the rounding of a unit
-/// vector.
+/// The slope below which a distance is not told to fall, and the angle below which two directions
+/// are one: some 1e4 times the rounding of a unit vector.
 const LEVEL: f64 = 1e-9;
 
 /// The share of the curvatures below which their sum is not told to be negative.
@@ -41,23 +42,74 @@ struct Lie {
     /// derivative of its distance along that direction by the length moved.
     bend: [[f64; 2]; 2],
     /// The moves that stay in a face: from the first of `basis` through this angle towards the
-    /// second. `None` for all.
+    /// second. `None` for all. Of one dimension with a sector there is one way only.
     sector: Option<f64>,
 }
 
 /// A side of a pair of points.
 pub(super) struct Stand<'s> {
     pub(super) body: &'s Brep,
-    /// The faces searched.
+    /// The faces searched, in order.
     pub(super) faces: &'s [FaceId],
     pub(super) entity: Entity,
     pub(super) point: Point3,
+    /// The parameter of the point on an edge that bends sharply there.
+    pub(super) kink: Option<f64>,
+}
+
+/// A way out of a point along an edge: the unit direction, and how the edge bends off it, its
+/// second derivative by the length.
+#[derive(Clone, Copy)]
+struct Ray {
+    run: Vec3,
+    bend: Vec3,
+}
+
+/// How a face lies at a corner of it: between two edges, counter-clockwise about its natural normal
+/// from the first through the angle `by`.
+struct Corner<'a> {
+    face: Face<'a>,
+    rays: [Ray; 2],
+    by: f64,
+}
+
+impl Ray {
+    /// The way out of the point of `curve` at `t`, on along it or `back`. `None` where it has no
+    /// direction.
+    fn of(curve: &Curve, t: f64, back: bool) -> Option<Self> {
+        let side = if back {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let [d, dd] = curve.jet::<2>(t, side).d;
+        let (speed, run) = d.length_and_unit()?;
+        let run = run.as_vec();
+        let bend = (dd - run * dd.dot(run)) / (speed * speed);
+        Some(Self {
+            run: if back { -run } else { run },
+            bend,
+        })
+    }
+
+    /// The moves along it, seen along `n`.
+    fn lie(&self, n: Vec3) -> Lie {
+        Lie {
+            basis: [self.run, Vec3::ZERO],
+            dims: 1,
+            bend: [[self.bend.dot(n), 0.0], [0.0; 2]],
+            sector: Some(0.0),
+        }
+    }
 }
 
 impl Lie {
     /// The most a unit move gains along `m`.
     fn climb(&self, m: Vec3) -> f64 {
         let [x, y] = self.basis.map(|b| b.dot(m));
+        if self.dims == 1 && self.sector.is_some() {
+            return x;
+        }
         let Some(sector) = self.sector else {
             return if self.dims == 0 {
                 0.0
@@ -76,8 +128,10 @@ impl Lie {
 
     /// Whether the face holds the move `x`, `y`.
     fn holds(&self, x: f64, y: f64) -> bool {
-        self.sector
-            .is_none_or(|s| x.abs().max(y.abs()) <= LEVEL || angle(x, y) <= s)
+        self.sector.is_none_or(|s| {
+            let one_way = self.dims == 1 && x > 0.0;
+            one_way || x.abs().max(y.abs()) <= LEVEL || (self.dims == 2 && angle(x, y) <= s)
+        })
     }
 }
 
@@ -98,26 +152,27 @@ pub(super) enum Slide {
 
 /// Whether the points of `a` and `b`, `d` apart along the unit `n` from the first to the second,
 /// can move nearer; a side of `None` stays where it is. At a `d` of `touch` or less only slopes are
-/// read.
+/// read. The points are off by no more than `off`, so `n` is turned by that over `d`.
 pub(super) fn slide(
     a: Option<&Stand<'_>>,
     b: Option<&Stand<'_>>,
     n: Vec3,
-    d: f64,
+    [d, off]: [f64; 2],
     touch: f64,
     work: &mut Work<'_>,
 ) -> Result<Slide, BodyqError> {
+    let steep = LEVEL + if d > touch { off / d } else { 0.0 };
     let mut of = |s: Option<&Stand<'_>>| s.map_or(Ok(Some(Vec::new())), |s| lies(s, n, work));
     let (la, lb) = (of(a)?, of(b)?);
     let (Some(la), Some(lb)) = (la, lb) else {
         // an apex alone: its spokes are read by their slopes
         return Ok(Slide::Holds);
     };
-    if a.map_or(0.0, |a| spokes(a, n)) > LEVEL || b.map_or(0.0, |b| spokes(b, -n)) > LEVEL {
+    if a.map_or(0.0, |a| spokes(a, n)) > steep || b.map_or(0.0, |b| spokes(b, -n)) > steep {
         return Ok(Slide::Falls);
     }
-    let falls = la.iter().skip(1).any(|l| l.climb(n) > LEVEL)
-        || lb.iter().skip(1).any(|l| l.climb(-n) > LEVEL);
+    let falls = la.iter().skip(1).any(|l| l.climb(n) > steep)
+        || lb.iter().skip(1).any(|l| l.climb(-n) > steep);
     if falls {
         return Ok(Slide::Falls);
     }
@@ -197,20 +252,51 @@ fn lies(s: &Stand<'_>, n: Vec3, work: &mut Work<'_>) -> Result<Option<Vec<Lie>>,
             let Some(e) = s.body.edge(id) else {
                 return Ok(Some(out));
             };
-            let Some((run, bend)) = along(e, s.point, n, work)? else {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return Ok(Some(out));
+            };
+            let uses = || {
+                e.uses()
+                    .filter(|u| s.faces.binary_search(&u.face().id()).is_ok())
+            };
+            if let Some(t) = s.kink {
+                // a corner of each face beside it, as a vertex is
+                let (Some(back), Some(on)) = (Ray::of(curve, t, true), Ray::of(curve, t, false))
+                else {
+                    return Ok(Some(out));
+                };
+                for u in uses() {
+                    let rays = if u.sense() == Sense::Forward {
+                        [on, back]
+                    } else {
+                        [back, on]
+                    };
+                    if let Some(c) = Corner::of(u.face(), s.point, rays, false) {
+                        out.extend(c.lies(s.point, n, work)?);
+                    }
+                }
+                return Ok(Some(out));
+            }
+            let ends = [interval.min(), interval.max()];
+            let [from, to] = ends.map(|t| curve.point(t).distance(s.point));
+            let end = if from <= to {
+                interval.min()
+            } else {
+                interval.max()
+            };
+            let foot = edge_foot(e, s.point, work.budget, work.stop)?;
+            let Some(ray) = Ray::of(curve, foot.map_or(end, |(t, _, _)| t), false) else {
                 return Ok(Some(out));
             };
             out = vec![Lie {
-                basis: [run, Vec3::ZERO],
-                dims: 1,
-                bend: [[bend, 0.0], [0.0; 2]],
                 sector: None,
+                ..ray.lie(n)
             }];
-            for u in e.uses().filter(|u| s.faces.contains(&u.face().id())) {
+            for u in uses() {
                 let run = if u.sense() == Sense::Forward {
-                    run
+                    ray.run
                 } else {
-                    -run
+                    -ray.run
                 };
                 let half = core::f64::consts::PI;
                 match in_face(u.face(), s.point, Some((run, half)), n, work)? {
@@ -223,41 +309,13 @@ fn lies(s: &Stand<'_>, n: Vec3, work: &mut Work<'_>) -> Result<Option<Vec<Lie>>,
             let Some(v) = s.body.vertex(id) else {
                 return Ok(Some(out));
             };
-            for (f, run, sector) in sectors(s, v) {
-                if let Some(l) = in_face(f, s.point, Some((run, sector)), n, work)? {
-                    out.push(l);
-                }
+            for c in corners(s, v) {
+                out.extend(c.lies(s.point, n, work)?);
             }
         }
         _ => {}
     }
     Ok(Some(out))
-}
-
-/// The unit tangent of the edge `e` at its point `p`, and its bend along `n`.
-fn along(
-    e: Edge<'_>,
-    p: Point3,
-    n: Vec3,
-    work: &mut Work<'_>,
-) -> Result<Option<(Vec3, f64)>, BodyqError> {
-    let EdgeShape::Curve { curve, interval } = e.shape() else {
-        return Ok(None);
-    };
-    let ends = [interval.min(), interval.max()];
-    let [from, to] = ends.map(|t| curve.point(t).distance(p));
-    let end = if from <= to {
-        interval.min()
-    } else {
-        interval.max()
-    };
-    let t = edge_foot(e, p, work.budget, work.stop)?.map_or(end, |(t, _, _)| t);
-    let [d, dd] = curve.jet::<2>(t, Approach::Above).d;
-    Ok(d.length_and_unit().map(|(speed, run)| {
-        let run = run.as_vec();
-        let bend = dd - run * dd.dot(run);
-        (run, bend.dot(n) / (speed * speed))
-    }))
 }
 
 /// How `face` lies at its point `p`: over the sector from the direction `run`, or all round. `None`
@@ -319,28 +377,55 @@ fn in_face(
     }))
 }
 
-/// The unit direction from `v` along the use `u`, which starts there, or ends there for `end`.
-fn leaves(u: Use<'_>, end: bool) -> Option<Vec3> {
-    let e: Edge<'_> = u.edge();
+impl<'a> Corner<'a> {
+    /// The corner of `face` at its point `p` between the ways `start` and `end`; `whole` where they
+    /// are one edge's two sides and the face is all round. `None` where the face has no normal.
+    ///
+    /// An angle that is 0 or a whole turn but for rounding is read as 0: no step into the face is
+    /// known then, so a corner may be listed where the face is all round it but for a cut of no
+    /// width, and none is left out.
+    fn of(face: Face<'a>, p: Point3, rays: [Ray; 2], whole: bool) -> Option<Self> {
+        let normal = normal_at(face, p)?;
+        let [start, end] = rays.map(|r| r.run);
+        let by = angle(end.dot(start), end.dot(normal.cross(start)));
+        let by = if whole {
+            TURN
+        } else if by >= TURN - LEVEL {
+            0.0
+        } else {
+            by
+        };
+        Some(Self { face, rays, by })
+    }
+
+    /// The moves from its point `p`: into the face, and along the two edges, which may bend nearer
+    /// where the face does not.
+    fn lies(&self, p: Point3, n: Vec3, work: &mut Work<'_>) -> Result<Vec<Lie>, BodyqError> {
+        let [start, _] = self.rays;
+        let into = in_face(self.face, p, Some((start.run, self.by)), n, work)?;
+        let mut out: Vec<Lie> = into.into_iter().collect();
+        out.extend(self.rays.map(|r| r.lie(n)));
+        Ok(out)
+    }
+}
+
+/// The way from its vertex along the use `u`, which starts there, or ends there for `end`.
+fn leaves(u: Use<'_>, end: bool) -> Option<Ray> {
+    let e = u.edge();
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return None;
     };
     // a use that starts at the vertex leaves it along its run, and one that ends there against it
     let forward = u.sense() == Sense::Forward;
-    let at_from = forward != end;
-    let (t, side) = if at_from {
-        (interval.min(), Approach::Above)
+    if forward == end {
+        Ray::of(curve, interval.max(), true)
     } else {
-        (interval.max(), Approach::Below)
-    };
-    let [d] = curve.jet::<1>(t, side).d;
-    let out = if at_from { d } else { -d };
-    out.normalized().map(UnitVec3::as_vec)
+        Ray::of(curve, interval.min(), false)
+    }
 }
 
-/// The sectors of the faces searched at the vertex `v`: the face, the direction it starts at and
-/// the angle it fills, counter-clockwise about its natural normal.
-fn sectors<'a>(s: &Stand<'a>, v: Vertex<'a>) -> Vec<(Face<'a>, Vec3, f64)> {
+/// The corners of the faces searched at the vertex `v`.
+fn corners<'a>(s: &Stand<'a>, v: Vertex<'a>) -> Vec<Corner<'a>> {
     let mut out = Vec::new();
     for &id in s.faces {
         let Some(f) = s.body.face(id) else { continue };
@@ -361,14 +446,13 @@ fn sectors<'a>(s: &Stand<'a>, v: Vertex<'a>) -> Vec<(Face<'a>, Vec3, f64)> {
             let (Some(start), Some(end)) = (leaves(u, false), leaves(before, true)) else {
                 continue;
             };
-            let Some(normal) = normal_at(f, s.point) else {
-                continue;
+            // back along the edge it came by: a seam or a slit, with the face all round. (One
+            // closed edge alone is before itself, and has its corner where it closes.)
+            let back = before.edge().id() == u.edge().id() && before.sense() != u.sense();
+            let round = pole && end.run.dot(start.run) > 0.0 && {
+                end.run.cross(start.run).length() <= LEVEL
             };
-            let side = normal.cross(start);
-            let by = angle(end.dot(start), end.dot(side));
-            // both ways along one edge: a seam or a slit, with the face all round
-            let whole = before.edge().id() == u.edge().id() || (pole && by <= LEVEL);
-            out.push((f, start, if whole { TURN } else { by }));
+            out.extend(Corner::of(f, s.point, [start, end], back || round));
         }
     }
     out

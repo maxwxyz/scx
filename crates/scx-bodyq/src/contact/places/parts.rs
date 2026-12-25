@@ -11,7 +11,6 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::Approach;
 
 use super::super::{Part, ROUND, scale, trim};
 use super::Work;
@@ -40,8 +39,8 @@ pub(super) struct Patch<'a> {
     stray: f64,
     /// The shapes of an edge's faces, those not searched among them.
     beside: Vec<(FaceId, Shape)>,
-    /// The two ways along an edge at a point where it bends sharply.
-    bends: Option<[Vec3; 2]>,
+    /// The parameter of a point inside an edge where it bends sharply.
+    kink: Option<f64>,
 }
 
 /// One side of a search.
@@ -146,7 +145,7 @@ impl<'a> Side<'a> {
                 bx,
                 stray: 0.0,
                 beside: Vec::new(),
-                bends: None,
+                kink: None,
             });
             for u in face.uses() {
                 work.charge(1)?;
@@ -224,9 +223,6 @@ impl<'a> Side<'a> {
             let &[from, to] = w else { continue };
             if from > rim.from {
                 let at = rim.curve.point(from);
-                let [back] = rim.curve.jet::<1>(from, Approach::Below).d;
-                let [on] = rim.curve.jet::<1>(from, Approach::Above).d;
-                let ways = [-back, on].map(|d| d.normalized().map_or(Vec3::ZERO, UnitVec3::as_vec));
                 made.push(self.patches.len());
                 self.patches.push(Patch {
                     entity: Entity::Edge(edge.id()),
@@ -235,7 +231,7 @@ impl<'a> Side<'a> {
                     bx: Extent3d::from_point(at).ok_or(Halt::Fine)?,
                     stray,
                     beside: Vec::new(),
-                    bends: Some(ways),
+                    kink: Some(from),
                 });
             }
             made.push(self.patches.len());
@@ -250,7 +246,7 @@ impl<'a> Side<'a> {
                 bx: rim.bx,
                 stray,
                 beside: beside.clone(),
-                bends: None,
+                kink: None,
             });
         }
         Ok(made)
@@ -305,7 +301,7 @@ impl<'a> Side<'a> {
             bx,
             stray,
             beside: Vec::new(),
-            bends: None,
+            kink: None,
         });
         vec![at]
     }
@@ -772,7 +768,7 @@ impl<'a> Pair<'_, 'a> {
             } else {
                 (None, Some(&stand))
             };
-            if slide(first, second, n, 0.0, 0.0, work)? == Slide::Holds {
+            if slide(first, second, n, [0.0; 2], 0.0, work)? == Slide::Holds {
                 return Ok(Some(n));
             }
         }
@@ -791,6 +787,7 @@ impl<'a> Pair<'_, 'a> {
                 faces: fa,
                 entity: self.a.entity,
                 point,
+                kink: self.a.kink,
             }
         } else {
             Stand {
@@ -798,6 +795,7 @@ impl<'a> Pair<'_, 'a> {
                 faces: fb,
                 entity: self.b.entity,
                 point,
+                kink: self.b.kink,
             }
         }
     }
@@ -1680,16 +1678,10 @@ impl<'a> Pair<'_, 'a> {
                 }
             };
             let Some(n) = n else { continue };
-            for (patch, m) in [(&*self.a, n), (&*self.b, -n)] {
-                if patch
-                    .bends
-                    .is_some_and(|b| b.iter().any(|w| w.dot(m) > SLACK.sqrt()))
-                {
-                    return Ok(true);
-                }
-            }
             let (a, b) = (self.stand(0, p), self.stand(1, q));
-            if slide(Some(&a), Some(&b), n, d, self.sizes.touch, work)? == Slide::Falls {
+            let off = self.a.stray + self.b.stray + self.sizes.slack;
+            let touch = self.sizes.touch;
+            if slide(Some(&a), Some(&b), n, [d, off], touch, work)? == Slide::Falls {
                 return Ok(true);
             }
         }
