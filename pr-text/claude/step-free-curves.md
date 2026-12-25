@@ -44,14 +44,24 @@ A `GEOMETRIC_CURVE_SET` or a wireframe model beside a part's body was only named
 
 In `tests/unused.rs`, cases expected these kinds to be reported because nothing read them. Where a part has the curve, the set or the model, they now expect no group. The rules of the report are still tested with the same expected values, on a representation that belongs to no part, or with a surface in the place of the curve. NIST's `nist_ctc_01` no longer has the group "curves", as its one set is read.
 
+## Two findings on #494, fixed here
+
+Codex reported them on #494 at a02465ad. Both apply. They are fixed here, as #494 is being landed. Each has a test that fails without its fix.
+
+- **5053896674** (a sketch tied to no part that another one maps was listed twice when it stands first in the file): Fixed in beaad5f9: loose construction geometry is walked from the representations no other one places, so what is mapped is listed only where that puts it, whatever the entity numbers. What is left after that maps one another in a ring, and the first of it starts. Test `a_loose_sketch_another_maps_is_listed_there_alone`.
+- **5053896678** (a part with many shape representations of one group had the whole group gone through for each of them): Fixed in beaad5f9: all shape representations of a part are walked together with one set of visited representations, in the walk of bodies, of construction geometry and curves, of templates and of occurrences. Test `the_shapes_of_a_part_are_gone_through_together`, which counts the representations looked at: fewer than 10,000 for 1,000 of them, and 1,002,000 without the fix.
+
+This lifts the limit #494 names for a sketch tied to no part that maps another one.
+
 ## Checks
 
-At d9dd1e39, with the NIST files present:
+At beaad5f9, with the NIST files present:
 
-- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1032 passed, 0 failed, 11 ignored.
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1034 passed, 0 failed, 11 ignored.
 - The tests of `scx-iges` and `scx-cadir`, which use `scx-step`: 41 and 48 passed, 0 failed.
+- Bodies, placements and warnings of the 33 NIST files: the same as before these two fixes.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
 New tests are in `tests/curves.rs`: every kind of curve as the piece it is, units, wireframe models, the plane, names and colours, a curve listed by itself, reasons for what is left out, placements in an assembly, missing units, the limits, the box of 20 x 10 x 30 as a face-based model (6 faces, 2200 mm²), body numbers, and four NIST files. The solid with three free curves beside it, read without a warning, is in `tests/unused.rs`.
 
-final: d9dd1e3947d82cef77bb1c83bfe718f377a1f7fb
+final: beaad5f96f187ba827cf5abfc2dd1ded3803d410
