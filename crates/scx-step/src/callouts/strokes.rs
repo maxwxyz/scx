@@ -92,7 +92,7 @@ pub fn length(path: &[Stroke]) -> f64 {
 }
 
 /// `angle` in `[0, 2π)`.
-fn turn(angle: f64) -> f64 {
+pub(crate) fn turn(angle: f64) -> f64 {
     let a = angle % TAU;
     let a = if a < 0.0 { a + TAU } else { a };
     // A tiny negative angle rounds up to a whole turn.

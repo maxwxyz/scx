@@ -27,6 +27,7 @@ mod shown;
 
 pub use camera::{Camera, Projection, Setup, Window};
 pub use reader::read;
+pub(crate) use section::MAX_DEPTH;
 pub use section::{MAX_SECTION_PARTS, Section};
 pub use shown::{MAX_SHOWN, Shown, ShownBody};
 

@@ -62,6 +62,7 @@ pub(crate) use placeholder::{boxed, frame, measure};
 pub(crate) use reader::{Readers, association, name_of, refs, styled};
 pub use reader::{read, read_until};
 pub(crate) use shapes::{Shapes, mapped};
+pub(crate) use strokes::turn;
 pub use strokes::{Arc, Stroke, length};
 
 /// Most points the drawings, placeholders and leader lines of one file have together, a point

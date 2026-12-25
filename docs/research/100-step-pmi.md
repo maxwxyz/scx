@@ -782,6 +782,36 @@ settled by the files: all 33 mappings are stated out of the view reference syste
 annotation given as a drawn callout and, of the same name, as a placeholder is one annotation
 (stc_06, stc_07).
 
+## Slice 15: writing drawn PMI (12-24, #426)
+
+`WriteOptions::drawn` takes the drawn PMI of a part (`scx_step::write::drawn`): annotation planes,
+callouts with drawings and placeholders, their links to the part's records, items or whole shape,
+and saved views with sections. It is an option as the face names are, not a field of `Part`, so
+no caller's `Part` changes; with none given a file is the same to the byte.
+
+- **Left out and listed, or refused**, as `WriteOptions::unwritable` says for the records too.
+  Every piece is checked before the first instance; what does not write is in `Written::omitted`
+  with its place and one of 18 causes. With a plane go its callouts. A placeholder and the mark of
+  a default view go alone where the callout is drawn and the view stays. A placeholder whose record
+  is left out goes too; a drawn callout stays and loses the link, which is listed
+  (`Omitted::DrawnLink`).
+- **Editions.** A placeholder asks for edition 3 (RP 4.1 §7.2.2), a default view for edition 2;
+  a named edition without them leaves them out. `MODEL_GEOMETRIC_VIEW` alone asks for none: it is
+  written from edition 2 on, and in edition 1 the view's name is on the camera, as before practice
+  4.0.12.
+- **The schema before the practice's examples**, as in slice 5: an annotation plane has a fill area
+  style or, on a box, a curve style (WR3), not a null style; the mapped shape has no style (WR2 of
+  `DRAUGHTING_MODEL`); a placeholder for a datum is linked to the `DATUM`
+  (`md_pmi_name_and_type_correlation`), a drawing to the datum feature; model names are unique
+  in the file (UR1); nested unions and intersections are flattened to two elements or more.
+- **Polylines or triangles** are the caller's choice for each drawing: one with triangles is
+  tessellated with its lines. The practice asks for one of the two in a file.
+- **Stated:** the numbers of annotations and views, those of each view by kind, and the scale. Not
+  the camera's mapping: the practice's text and the files that state it disagree (slice 14).
+
+Tests: `tests/write/drawn.rs`; among them the drawn PMI of the 22 NIST files written again and
+read back with the same lengths, areas and places.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.

@@ -212,8 +212,8 @@ pub struct PartPlan {
 }
 
 /// Writes the part tree under `root` as a structure file and one file per part with bodies,
-/// named by `names`. What a part has on its bodies (names, colours, layers, materials, PMI,
-/// validation properties) is in its own file, and `opts` holds for every file; the
+/// named by `names`. What a part has on its bodies (names, colours, layers, materials, PMI, drawn
+/// PMI, validation properties) is in its own file, and `opts` holds for every file; the
 /// `FILE_NAME` record's name is each file's own. So is the edition where `opts` names none
 /// ([`EditionChoice`](super::EditionChoice)): the lowest that holds what is in that file. What is
 /// left out is in [`Written::omitted`] of the file it would be in; [`plan_files`] gives it before.
@@ -368,6 +368,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 face_names: opts.face_names.clone(),
                 meshes: Vec::new(),
                 ids: Ids::default(),
+                drawn: opts.drawn.clone(),
             },
             meshes: &opts.meshes,
             drawn,
@@ -410,6 +411,10 @@ impl<'a, 'b> Split<'a, 'b> {
         for m in &mut own.meshes {
             m.part = 0;
         }
+        own.drawn.retain(|d| d.part == pi);
+        for d in &mut own.drawn {
+            d.part = 0;
+        }
         (alone.into_iter().collect(), own)
     }
 
@@ -429,6 +434,8 @@ impl<'a, 'b> Split<'a, 'b> {
         });
         let mut own = self.options(&self.names.structure, &self.held(None));
         own.face_names.clear();
+        // An assembly's is in the structure file, as the views of the whole are.
+        own.drawn.retain(|d| !self.external.contains_key(&d.part));
         (bare.collect(), own)
     }
 }
@@ -508,6 +515,12 @@ impl Held<'_> {
                 record,
                 cause,
             },
+            WriteError::Drawn { piece, cause, .. } => WriteError::Drawn {
+                part: pi,
+                piece,
+                cause,
+            },
+            WriteError::DrawnPart { .. } => WriteError::DrawnPart { part: pi },
             e => e,
         }
     }

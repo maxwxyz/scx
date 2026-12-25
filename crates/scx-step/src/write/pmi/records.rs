@@ -75,6 +75,16 @@ impl Records<'_> {
             && self.tolerances.is_empty()
     }
 
+    /// Whether `record` is one of them; each list is in the order of its indices.
+    pub fn has(&self, record: Record) -> bool {
+        match record {
+            Record::Datum(k) => self.datums.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Dimension(k) => self.dimensions.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Target(k) => self.targets.binary_search_by_key(&k, |r| r.0).is_ok(),
+            Record::Tolerance(k) => self.tolerances.binary_search_by_key(&k, |r| r.0).is_ok(),
+        }
+    }
+
     /// Their counts ([`Pmi::counts`]), read off them where they are: a copy of a composite
     /// tolerance recurses into its frames.
     pub fn counts(&self) -> [(Count, u64); 7] {
@@ -98,7 +108,7 @@ pub(super) enum One<'p> {
     Tolerance(&'p Tolerance<On>),
 }
 
-pub(super) type Check = Result<(), PmiCause>;
+pub(crate) type Check = Result<(), PmiCause>;
 
 /// The records of a part that go into its file, and those that do not.
 pub(crate) struct Held<'p> {
