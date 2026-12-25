@@ -166008,3 +166008,19 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF6007 as built (12-25): a round over the seam of a net on its cylinder's second turn is one face
+- **Case:** acid 7's drafted cone with its rim rounded, as nets (`rounds_seam_inside_nurbs`). Five holes have a seam's vertex on the
+  rim, so their arc is two edges. PF7705 step 2 made two of the five one round; three stayed two faces (30 faces under Sample).
+- **Cause:** those three walls lie on u from L to 2 L. Unrolled across the seam (`unroll::unrolled`) the net's third copy ends at
+  3 L, which is no double, and an outer end had to be exact. The net itself closes to the bit.
+- **Now:** an outer end may round, as the inner knots of an outer copy did already; `unroll::copy_gap` counts its rounding in the gap
+  a rail named across the seam owes. A net whose ends move exactly has the gap it had. The middle copy is the face's own surface.
+- **Result:** 27 faces under Sample, nothing found, nothing undecided: 15 faces of the body and 12 of the round. The pin has 28, one
+  round split at a seam (docs/12 `seam-split-blend-face`), and so has scx on the analytic body: there the two arcs of one hole
+  have their supports in opposite orders, and give one torus with opposite senses, which `groups::rounds` keeps apart.
+- **Under Prove** the net keeps 32 faces and one undecided pair, as before: a piece at a corner is not given a sampled trace. A
+  certified march over the seam was tried: it starts on the seam's knot line and is refused there (`RailError::KnotLine`).
+- **Table** (post and hole cut away beside the arc; seam off the arc and at 120, 150, 180, 210, 240 degrees; turns 0, 1, 2; plain and
+  net; both modes): 144 bodies, ten change, the nets of turn 1 under Sample, two faces of the round to one. All are Full clean and
+  within 2.4e-5 (sampled nets) or 1e-9 of a quadrature. `tests/net_seam_turn.rs` holds four placements of each part.
