@@ -155,7 +155,7 @@ fn truth(hole: bool) -> f64 {
 /// The seam off the arc (0), beside the corner and in the arc's middle; the wall on the turn from 0
 /// and on the next, whose net's copy past it ends at no double and was not unrolled: the round then
 /// stayed two faces. The net's body is the plain one's. Under Prove a net's round is still parted at
-/// the seam: its joined trace would be sampled, and a piece at a corner is not given one for its own.
+/// the seam (PF9138): its joined trace would be sampled, and a piece at a corner is not given one for its own.
 #[test]
 fn a_round_over_a_net_s_seam_is_one_face_on_any_turn() {
     for (hole, faces) in [(false, 7), (true, 13)] {

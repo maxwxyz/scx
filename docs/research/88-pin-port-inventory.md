@@ -166018,8 +166018,8 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   a rail named across the seam owes. A net whose ends move exactly has the gap it had. The middle copy is the face's own surface.
 - **Result:** 27 faces under Sample, nothing found, nothing undecided: 15 faces of the body and 12 of the round. The pin has 28, one
   round split at a seam (docs/12 `seam-split-blend-face`), and so has scx on the analytic body: there the two arcs of one hole
-  have their supports in opposite orders, and give one torus with opposite senses, which `groups::rounds` keeps apart.
-- **Under Prove** the net keeps 32 faces and one undecided pair, as before: a piece at a corner is not given a sampled trace. A
+  have their supports in opposite orders, and give one torus with opposite senses, which `groups::rounds` keeps apart (PF9139).
+- **Under Prove** (PF9138) the net keeps 32 faces and one undecided pair, as before: a piece at a corner is not given a sampled trace. A
   certified march over the seam was tried: it starts on the seam's knot line and is refused there (`RailError::KnotLine`).
 - **Table** (post and hole cut away beside the arc; seam off the arc and at 120, 150, 180, 210, 240 degrees; turns 0, 1, 2; plain and
   net; both modes): 144 bodies, ten change, the nets of turn 1 under Sample, two faces of the round to one. All are Full clean and
