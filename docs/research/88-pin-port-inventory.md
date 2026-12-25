@@ -163440,9 +163440,16 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **Exact and not.** Exact: the two offsets, as the body stores their bases. Owed: the cubic between stations
   (`CreaseStations`), the net under the face (`MovedRound`). The corner is not solved: `V + d n`, the flat's and both
   rounds' alike to the zone.
-- **Refused by name:** `BlendWhy::Short`, a mitre that moves past the part its round was moved over (outward by about
-  twice the round's radius). A smaller outward move stays inside it and is refused later, as before this row, by
-  the rail between the wall and its round: 2.4e-4 off past the wall's end (r 1.5, wall 1; `Pcurves(OffSurface)`).
+- **Refused by name:** `BlendWhy::Short`, a mitre that leaves the part a moved round's net was fitted over (the face's
+  box and its margin). Each station is read on either moved round at that round's own `uv`, both ways of it, by its
+  distance in space from its image clamped to the part. A move that stays inside the part is refused later, as before
+  this row, by the rail between the wall and its round: 2.4e-4 off past the wall's end (r 1.5, wall 1 outward;
+  `Pcurves(OffSurface)`).
+- **The far end is a rail**, read from the body: the mitre's last vertex must end a rail of one of its two rounds. A
+  mitre a vertex cuts before one, or whose pcurve turns back across the section by more than the zone (read on its
+  control points), is refused as `JoinWhy::Crease`.
+- **Stop and budget** inside an inversion come through as themselves, here and in the reading of every fitted meet
+  (`off_offsets`), which took them for a distance that is not finite.
 - **Left under Prove.** On a few of these bodies the offset's gate cannot decide the two rounds apart at the corner where
   they touch (`FacesUndecided`, `TangentCorner`; h -3, r 1.5, wall 0.3): refused by that name, right under Sample.
 - **solidcore** refuses all of these but the drafted ones (docs/12

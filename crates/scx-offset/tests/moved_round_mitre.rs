@@ -15,11 +15,12 @@
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_make::{Span, extrude_joined};
 use scx_num::budget::Stop;
-use scx_num::vector3d::UnitVec3;
-use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported, draft_faces, shell};
+use scx_num::cert::Owed;
+use scx_num::vector3d::{Point3, UnitVec3};
+use scx_offset::{BlendWhy, Join, JoinWhy, OffsetError, OffsetUnsupported, draft_faces, shell};
 use scx_planar::spline::{Closure, fit_beziers};
 use scx_planar::{Region, Segment};
 use scx_surface::Plane;
@@ -86,7 +87,7 @@ fn hollowed(b: &Brep, t: f64, proofs: Proofs) -> Result<Brep, OffsetError> {
 
 /// Each `[h, deg, r, t, volume]` in both modes: a clean solid of the volume, to 4e-7 of it (a
 /// regression threshold: the walls stand on nets within 5e-6 mm of the exact offsets), its
-/// mitres owed.
+/// two mitres owing both their debts.
 fn holds(cases: &[[f64; 5]]) {
     for &[h, deg, r, t, want] in cases {
         for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -94,6 +95,16 @@ fn holds(cases: &[[f64; 5]]) {
             let made = hollowed(&block(h, deg, r, proofs), t, proofs)
                 .unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &made);
+            // the two mitres of the spline's round: the cubic between stations and the net owed
+            let owing = made
+                .edges()
+                .filter_map(|e| e.geometry().accuracy.as_deref())
+                .filter(|r| {
+                    let owes = |o| r.basis.debts().iter().any(|b| b.owes() == Some(o));
+                    owes(Owed::CreaseStations) && owes(Owed::MovedRound)
+                })
+                .count();
+            assert_eq!(owing, 2, "{case}");
             let got = vol(&made);
             assert!(
                 (got - want).abs() <= 4e-7 * want,
@@ -144,6 +155,45 @@ fn a_round_that_ends_short_of_its_moved_corner_is_named() {
                 Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
                     why: BlendWhy::Short,
                     ..
+                }))
+            ),
+            "{proofs:?}: {made:?}"
+        );
+    }
+}
+
+/// A mitre a vertex cuts before it reaches a rail is refused, naming its first piece: nothing
+/// there says how far along the section it runs.
+#[test]
+fn a_mitre_cut_before_its_rail_is_refused() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let b = block(3.5, 0.0, 1.5, proofs);
+        // from the wall's corner (0, 10, 8.5) to the flat's
+        let mitre = b
+            .edges()
+            .find(|e| {
+                let near = |p: Point3, v: scx_brep::Vertex<'_>| p.distance(v.point()) < 1.0e-3;
+                let low = Point3::new(0.0, 10.0, 8.5);
+                (near(low, e.start()) && e.end().point().z > 9.9)
+                    || (near(low, e.end()) && e.start().point().z > 9.9)
+            })
+            .unwrap();
+        let EdgeShape::Curve { interval, .. } = mitre.shape() else {
+            panic!("a curve");
+        };
+        let cut = under(proofs, |cx| {
+            scx_local::split_edge(&b, mitre.id(), interval.mid(), cx)
+                .unwrap()
+                .done
+                .body
+        });
+        let made = hollowed(&cut, 1.0, proofs);
+        assert!(
+            matches!(
+                made,
+                Err(OffsetError::Unsupported(OffsetUnsupported::Join {
+                    edge: Some(_),
+                    why: JoinWhy::Crease,
                 }))
             ),
             "{proofs:?}: {made:?}"

@@ -758,7 +758,8 @@ fn station_meet_from(
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a gap read.
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a gap read, and the
+/// inversions' own.
 // perf: 2 x 7 inversions for each gap beside a cut, once per meet (PF3961 fix round): +1% to
 // +13% of the shell op on the ridge lofts (research 88, "PF3961 fix round").
 fn off_offsets(
@@ -800,14 +801,30 @@ fn off_offsets(
                 uv.map(|x| Point2::new(x[2], x[3])),
             ];
             for (s, near) in [sa, sb].into_iter().zip(nears) {
-                let d = s
-                    .invert(p, near, None, budget, stop)
+                let d = inverted(s.invert(p, near, None, budget, stop))?
                     .map_or(f64::INFINITY, |i| i.foot().distance);
                 worst = worst.max(d);
             }
         }
     }
     Ok(worst)
+}
+
+/// An inversion's result, `None` where its search failed inside.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], its own: neither says anything of
+/// where the foot is.
+fn inverted(
+    r: Result<scx_surface::Inversion<scx_num::vector2d::Point2>, scx_surface::SurfaceError>,
+) -> Result<Option<scx_surface::Inversion<scx_num::vector2d::Point2>>, OffsetError> {
+    match r {
+        Ok(i) => Ok(Some(i)),
+        Err(scx_surface::SurfaceError::Stopped) => Err(OffsetError::Stopped),
+        Err(scx_surface::SurfaceError::Exhausted(_)) => Err(OffsetError::Exhausted),
+        Err(_) => Ok(None),
+    }
 }
 
 /// How many parts [`off_offsets`] reads a gap beside a cut in: a sampling density, not a
@@ -1991,22 +2008,25 @@ fn smooth_piece(
     }
 }
 
+/// The rounds moved in place: each one's exact offset and the part of it its net was fitted over.
+pub(crate) type MovedRounds = BTreeMap<FaceId, (Surface, scx_num::extent2d::Extent2d)>;
+
 /// The mitres of `body`'s rounds moved in place (their exact offsets in `rounds`), each solved
 /// on the exact offsets ([`mitre`], row `PF9011`). Decided from the body and the asks alone: an
 /// edge not given between a moved round and a round beside it (moved in place too, or a cylinder
 /// or torus, its offset in `closed`), with one end, and one only, at a corner that goes to its
 /// image (`images`: every face there moves alike, so there the two rounds touch). The section
-/// stepped along is that of the round whose wall the source mitre ends at.
+/// stepped along is that of the round whose rail ends with the source mitre ([`mitre::reach`]).
 ///
 /// # Errors
 ///
 /// [`OffsetError::Unsupported`] ([`crate::OffsetUnsupported::Join`] with
-/// [`crate::JoinWhy::Crease`]) naming the mitre that does not settle, and
+/// [`crate::JoinWhy::Crease`]) naming a mitre that does not settle or ends before a rail, and
 /// [`crate::BlendWhy::Short`] the round a mitre runs past the end of;
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
 pub(crate) fn mitres(
     body: &Brep,
-    (rounds, closed): (&BTreeMap<FaceId, Surface>, &BTreeMap<FaceId, &Surface>),
+    (rounds, closed): (&MovedRounds, &BTreeMap<FaceId, &Surface>),
     images: &BTreeMap<VertexId, Point3>,
     given: &BTreeMap<EdgeId, Curve>,
     bound: f64,
@@ -2040,7 +2060,7 @@ pub(crate) fn mitres(
             _ => continue,
         };
         let offset = |f: FaceId| {
-            rounds.get(&f).or_else(|| {
+            rounds.get(&f).map(|r| &r.0).or_else(|| {
                 let s = closed.get(&f).copied()?;
                 matches!(s, Surface::Cylinder(_) | Surface::Torus(_)).then_some(s)
             })
@@ -2048,39 +2068,36 @@ pub(crate) fn mitres(
         let (Some(xa), Some(xb)) = (offset(ua.face().id()), offset(ub.face().id())) else {
             continue;
         };
-        // how far short of each moved round's far side the source mitre ends
-        let short = |u: &scx_brep::Use<'_>| {
+        let refused = || {
+            OffsetError::Unsupported(crate::error::OffsetUnsupported::Join {
+                edge: Some(edge.id()),
+                why: crate::error::JoinWhy::Crease,
+            })
+        };
+        let (vertex, zone) = (
+            if from_start { end } else { start },
+            body.resolution().zone().mm(),
+        );
+        let reach = |on: &scx_brep::Use<'_>, beside: &scx_brep::Use<'_>| {
             rounds
-                .contains_key(&u.face().id())
-                .then(|| mitre::reaches(u.face(), u.geom(), from_start))
+                .contains_key(&on.face().id())
+                .then(|| mitre::reach(on, beside, from_start, vertex, zone))
                 .flatten()
         };
-        let (on, round, beside) = match (short(&ua), short(&ub)) {
-            (Some(a), Some(b)) if b < a => (ub, xb, xa),
-            (Some(_), _) => (ua, xa, xb),
-            (None, Some(_)) => (ub, xb, xa),
-            (None, None) => continue,
+        // the round whose own rail ends with the mitre, else the one that goes on to its rail
+        let (on, other, round, beside, far) = match (reach(&ua, &ub), reach(&ub, &ua)) {
+            (Some((far, true)), _) => (ua, ub, xa, xb, far),
+            (_, Some((far, true))) => (ub, ua, xb, xa, far),
+            (Some((far, _)), _) => (ua, ub, xa, xb, far),
+            (_, Some((far, _))) => (ub, ua, xb, xa, far),
+            (None, None) => return Err(refused()),
         };
         let UseGeom::Pcurve { curve: pcurve, .. } = on.geom() else {
             continue;
         };
-        let near = pcurve
-            .point(if from_start {
-                interval.min()
-            } else {
-                interval.max()
-            })
-            .y;
-        let Some(far) = mitre::far_side(on.face(), near) else {
-            continue;
-        };
-        let other = if on.face().id() == ua.face().id() {
-            ub.face().id()
-        } else {
-            ua.face().id()
-        };
         let ask = mitre::Ask {
-            faces: [on.face().id(), other].map(|f| rounds.contains_key(&f).then_some(f)),
+            fitted: [on.face().id(), other.face().id()]
+                .map(|f| rounds.get(&f).map(|&(_, over)| (f, over))),
             round,
             beside,
             pcurve,
@@ -2090,12 +2107,7 @@ pub(crate) fn mitres(
             far,
             bound,
         };
-        let made = mitre::mitre(&ask, body.resolution(), budget, stop)?.ok_or_else(|| {
-            OffsetError::Unsupported(crate::error::OffsetUnsupported::Join {
-                edge: Some(edge.id()),
-                why: crate::error::JoinWhy::Crease,
-            })
-        })?;
+        let made = mitre::mitre(&ask, body.resolution(), budget, stop)?.ok_or_else(refused)?;
         out.push((edge.id(), made));
     }
     Ok(out)

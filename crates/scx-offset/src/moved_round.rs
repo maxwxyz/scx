@@ -81,6 +81,8 @@ pub(crate) struct MovedRound {
     /// The round's own surface moved along its normals, read from its definition
     /// ([`implicit`]): what the net was fitted to.
     pub exact: Surface,
+    /// The part of the round the net was fitted over: the face's box and its margin.
+    pub over: Extent2d,
 }
 
 /// The round `face` lies on, moved by `along` its natural normal (module docs), over the face's
@@ -156,7 +158,20 @@ pub(crate) fn moved_round(
         net: Surface::Nurbs(Arc::new(net)),
         rails,
         exact: implicit(round, along, over)?,
+        over,
     }))
+}
+
+/// The one `v` the use `u` of a round's face runs along the round at, where it does: a rail.
+pub(crate) fn rail_row(u: &scx_brep::Use<'_>) -> Option<f64> {
+    let (edge, geom) = (u.edge(), u.geom());
+    let (EdgeShape::Curve { .. }, UseGeom::Pcurve { curve, interval }) = (edge.shape(), geom)
+    else {
+        return None;
+    };
+    let [a, m, b] = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+    let slack = 1.0e-9 * (b.x - a.x).abs();
+    ((a.y - m.y).abs() <= slack && (b.y - m.y).abs() <= slack).then_some(m.y)
 }
 
 /// The rails of `face` on its new net: each edge it meets another face along whose image runs
@@ -165,20 +180,13 @@ fn rails(face: Face<'_>, net: &NurbsSurface<3>) -> BTreeMap<EdgeId, Curve> {
     let mut out = BTreeMap::new();
     for u in face.uses() {
         let edge = u.edge();
-        let (EdgeShape::Curve { .. }, UseGeom::Pcurve { curve, interval }) =
-            (edge.shape(), u.geom())
-        else {
-            continue;
-        };
-        let [a, m, b] = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
-        let slack = 1.0e-9 * (b.x - a.x).abs();
-        if edge.fins().all(|f| f.face == face.id())
-            || (a.y - m.y).abs() > slack
-            || (b.y - m.y).abs() > slack
-        {
+        if edge.fins().all(|f| f.face == face.id()) {
             continue;
         }
-        if let Ok(row) = net.iso(ParamAxis::V, m.y) {
+        let Some(v) = rail_row(&u) else {
+            continue;
+        };
+        if let Ok(row) = net.iso(ParamAxis::V, v) {
             out.insert(edge.id(), Curve::Nurbs(Arc::new(row)));
         }
     }

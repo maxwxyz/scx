@@ -1108,7 +1108,7 @@ fn replaced_on_nets(
     let mut nets = false;
     let mut rounds: Vec<FaceId> = Vec::new();
     let mut rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
-    let mut round_exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
+    let mut round_exacts: crate::stations::MovedRounds = BTreeMap::new();
     let mut exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
     let mut fits: BTreeMap<FaceId, scx_local::Fit> = BTreeMap::new();
     // The screw sweeps thread flanks' nets follow (row `PF4280`).
@@ -1202,7 +1202,7 @@ fn replaced_on_nets(
                 nets = true;
                 with.push((face, round.net));
                 rails.extend(round.rails);
-                round_exacts.insert(face, round.exact);
+                round_exacts.insert(face, (round.exact, round.over));
                 rounds.push(face);
             }
             Meet::No(why) => {
