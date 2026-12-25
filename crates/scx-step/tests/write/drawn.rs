@@ -9,7 +9,7 @@ use scx_p21::protocol::Ap242Edition;
 use scx_step::callouts::{
     self, Arc, Drawing, Extent, LeaderEnd, LinkTo, Look, Role, Shows, Stroke, Symbol, Triangles,
 };
-use scx_step::pmi::Record;
+use scx_step::pmi::{self, Record};
 use scx_step::views::{self, Camera, Projection, Section, Setup, View as ViewRead, Window, counts};
 use scx_step::write::drawn::{
     About, Callout, DrawnCause, Leader, LeaderTo, Piece, Placeholder, Plane, View,
@@ -513,6 +513,103 @@ fn drawn_pmi_reads_back_as_written() {
         ),
         (1, 7, 1)
     );
+}
+
+/// The records the callouts of `read` are about, by their links, of the one part of `pmi`: each
+/// once.
+fn records(read: &callouts::Read, pmi: &Read) -> Vec<(String, Vec<Record>)> {
+    let of = |c: &callouts::Callout| {
+        let links = c.links.iter().flat_map(|l| pmi.records_of(l.definition));
+        let mut out: Vec<Record> = Vec::new();
+        for (part, record) in links {
+            assert_eq!(part, 0);
+            if !out.contains(&record) {
+                out.push(record);
+            }
+        }
+        (c.name.clone(), out)
+    };
+    read.callouts.iter().map(of).collect()
+}
+
+/// A record by its letters or its value, whatever its place.
+fn says<I>(pmi: &Pmi<I>, record: Record) -> String {
+    match record {
+        Record::Datum(k) => pmi.datums[k].letters.clone(),
+        Record::Dimension(k) => format!("{}", pmi.dimensions[k].value),
+        Record::Tolerance(k) => {
+            let t = &pmi.tolerances[k];
+            format!("{:?} {}", t.kind, t.value_mm)
+        }
+        Record::Target(k) => format!("{}{}", pmi.targets[k].datum, pmi.targets[k].id),
+    }
+}
+
+/// A callout's links find its records in `pmi::read` of the written file, the same records it was
+/// written with; and carried onto the imported bodies they write once more, about the same.
+#[test]
+fn callouts_keep_their_records_from_file_to_file() {
+    let (b, pmi, given) = everything();
+    let w = put(&b, pmi, &third().drawing(given.clone())).unwrap();
+    let (ex, imp) = read_back(&w.into_parts().0.text);
+    let (read, _) = back(&ex);
+    let semantic = pmi::read(&ex);
+    let first = records(&read, &semantic);
+    let part = &semantic.parts[0].pmi;
+    let (_, original, _) = everything();
+    let texts: Vec<Vec<String>> = first
+        .iter()
+        .map(|(_, found)| found.iter().map(|r| says(part, *r)).collect())
+        .collect();
+    for ((c, (name, _)), found) in given.callouts.iter().zip(&first).zip(&texts) {
+        let mut want: Vec<String> = Vec::new();
+        for a in &c.about {
+            if let About::Record(r) = a
+                && !want.contains(&says(&original, *r))
+            {
+                want.push(says(&original, *r));
+            }
+        }
+        assert_eq!(&c.name, name);
+        assert_eq!(found, &want, "{name}");
+    }
+    // Once more, from what was read.
+    let (carried, left) = on_bodies(part, &imp.built);
+    let callouts = read
+        .callouts
+        .iter()
+        .zip(&first)
+        .map(|(c, (_, about))| Callout {
+            name: c.name.clone(),
+            plane: read
+                .planes
+                .iter()
+                .position(|p| Some(&p.entity) == c.planes.first())
+                .unwrap(),
+            drawings: c.drawings.clone(),
+            placeholder: None,
+            about: about
+                .iter()
+                .filter_map(|r| pmi::place_after(*r, &left))
+                .map(About::Record)
+                .collect(),
+            related: vec![],
+        });
+    let again = Drawn {
+        callouts: callouts.collect(),
+        views: vec![],
+        ..given
+    };
+    let w = put(&imp.built[0].body, carried, &third().drawing(again)).unwrap();
+    assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+    let ex = w.into_parts().0.exchange;
+    let (read, _) = back(&ex);
+    let semantic = pmi::read(&ex);
+    let part = &semantic.parts[0].pmi;
+    for ((name, now), was) in records(&read, &semantic).iter().zip(&texts) {
+        let now: Vec<String> = now.iter().map(|r| says(part, *r)).collect();
+        assert_eq!(&now, was, "{name}");
+    }
 }
 
 /// The issue's square (#426): 10 mm across, drawn as a callout about a hole and shown in two
