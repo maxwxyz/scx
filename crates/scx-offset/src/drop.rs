@@ -315,6 +315,9 @@ pub(crate) struct Dropped {
     /// (`crate::capped`), where there are any: the cavity's source is made from it, open at the
     /// domes alone.
     pub(crate) run_on: Option<RunOn>,
+    /// Those of [`Self::faces`] that are flats beside an opening, with where each closes: a gap
+    /// of the deletion that is one's own is refused by its name (`crate::strip::opening`).
+    pub(crate) strips: BTreeMap<FaceId, crate::strip::opening::Closes>,
 }
 
 impl Dropped {
@@ -352,6 +355,7 @@ pub(crate) fn dropped(
         faces,
         first,
         run_on: None,
+        strips: BTreeMap::new(),
     })
 }
 
@@ -460,6 +464,7 @@ fn delete(
             faces: dropped.faces.clone(),
             first: dropped.first.clone(),
             run_on: None,
+            strips: BTreeMap::new(),
         };
         let ran = Done::new(on.body.clone(), on.changes.clone(), Report::empty(0));
         if rest.is_empty() {
@@ -529,7 +534,13 @@ pub(crate) fn hollow_dropped(
     choose: Choose,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
-    let source = delete(body, dropped, cx).map_err(|e| wall(e, thickness, body))?;
+    let others = dropped.run_on.is_some() || dropped.faces.len() > dropped.strips.len();
+    let source = delete(body, dropped, cx).map_err(|e| match e {
+        OffsetError::Local(e) => {
+            crate::strip::opening::of_deletion(e, body, &dropped.strips, others)
+        }
+        e => wall(e, thickness, body),
+    })?;
     // Each opening must still be a face of the cavity's source, or the shell would seal it
     // (the pin's check after `sharpen_inside_rounds`, #33441: a deletion that takes a round
     // can take the ball where rounds meet with it).

@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeId, FaceId};
+use scx_local::{DeleteRefusal, LocalError, LocalRefusal};
 use scx_num::budget::Stop;
 use scx_num::fmath::sin;
 use scx_num::units::Length;
@@ -73,11 +74,17 @@ pub(crate) fn eliminated(
     Ok(out)
 }
 
-/// Where a strip's inset closes: its neighbours, and the largest wall that leaves it a width.
+/// Where a strip's inset closes: its neighbours, and the largest wall that leaves the strip a width,
+/// `L / rate` (`0.25 / (1 + s)` for a lip 0.25 wide under an opening of slope `s`). That is the
+/// strip's own limit: another face of the body may stop a shell at a thinner wall, and past it, where the
+/// topology has changed, a thicker one may stand.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Closes {
     beside: [FaceId; 2],
     largest: f64,
+    /// A point of the line where the planes of the two neighbours meet: the body's edge there
+    /// once the strip is deleted. `None` where they are parallel.
+    meet: Option<Point3>,
 }
 
 impl Closes {
@@ -88,6 +95,47 @@ impl Closes {
             beside: self.beside,
             largest: Length::from_mm(self.largest),
         }
+    }
+}
+
+/// The error `e` of the deletion of `strips` from the cavity's source (with other faces where
+/// `others`), as the shell's: where it is that a gap does not close, and the gap is that of one
+/// strip alone, no shell of this wall is made there and the refusal is that strip's. Every other error is
+/// returned as it is: a stop, work run out, a defect, a gap of another face, and one that may
+/// be any of several strips'.
+pub(crate) fn of_deletion(
+    e: LocalError,
+    body: &Brep,
+    strips: &BTreeMap<FaceId, Closes>,
+    others: bool,
+) -> OffsetError {
+    let LocalError::Refused(LocalRefusal::Delete(why)) = &e else {
+        return OffsetError::Local(e);
+    };
+    let one = match why {
+        // the gap's own faces are named
+        DeleteRefusal::GapDoesNotClose { faces, .. } => match faces.as_slice() {
+            [f] => strips.get_key_value(f),
+            _ => None,
+        },
+        // the face in the way is named, not the gap: it is the only strip's, or that of the only
+        // strip whose neighbours meet outside that face
+        DeleteRefusal::PatchIntersectsFace { face } | DeleteRefusal::PatchEnclosesFace { face }
+            if !others =>
+        {
+            let mut those = strips.iter().filter(|(_, c)| {
+                strips.len() == 1
+                    || plane_of(body, *face)
+                        .zip(c.meet)
+                        .is_some_and(|(s, m)| s.outward.dot(m - s.origin) >= 0.0)
+            });
+            those.next().filter(|_| those.next().is_none())
+        }
+        _ => None,
+    };
+    match one {
+        Some((&strip, closes)) => closes.refusal(strip),
+        None => OffsetError::Local(e),
     }
 }
 
@@ -176,6 +224,7 @@ impl Read<'_> {
             let closes = Closes {
                 beside: [f1, f2],
                 largest: width / rate,
+                meet: meet_on_open(rail, n1, n2, 0.0),
             };
             return Some(if self.meets_open(p, f2, [n1, n2], rail) == Some(true) {
                 Beside::Mated(closes)
@@ -380,6 +429,7 @@ mod tests {
 
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_local::{LocalDefect, NoClosure};
     use scx_num::frame::Frame;
 
     use super::*;
@@ -406,5 +456,74 @@ mod tests {
             Err(OffsetError::Stopped)
         ));
         assert!(holes(&stop).is_err());
+    }
+
+    /// Only a gap known to be one strip's is told as that strip's; every other error stays.
+    #[test]
+    fn a_deletions_error_is_a_strips_only_where_the_gap_is_its_own() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let size = [30.0, 20.0, 10.0].map(Length::from_mm);
+        let body = scx_make::block(&at, size, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let facing = |n: Vec3| {
+            let is = |f: &FaceId| plane_of(&body, *f).unwrap().outward.dot(n) > 0.5;
+            body.faces().map(scx_brep::Face::id).find(is).unwrap()
+        };
+        let (top, side, end, low) = (
+            facing(Vec3::Z),
+            facing(Vec3::X),
+            facing(Vec3::Y),
+            facing(-Vec3::Z),
+        );
+        let closes = |z: f64, largest: f64| Closes {
+            beside: [side, end],
+            largest,
+            meet: Some(Point3::new(5.0, 5.0, z)),
+        };
+        let one = BTreeMap::from([(top, closes(4.0, 0.2))]);
+        // the neighbours of `side` meet below the body, those of `top` in it
+        let two = BTreeMap::from([(top, closes(4.0, 0.2)), (side, closes(-1.0, 0.3))]);
+        let both = BTreeMap::from([(top, closes(-2.0, 0.2)), (side, closes(-1.0, 0.3))]);
+        let named = |e: &LocalError, strips: &BTreeMap<FaceId, Closes>, others| match of_deletion(
+            e.clone(),
+            &body,
+            strips,
+            others,
+        ) {
+            OffsetError::FaceCloses { face, .. } => Some(face),
+            OffsetError::Local(same) => {
+                assert_eq!(&same, e);
+                None
+            }
+            other => panic!("{other:?}"),
+        };
+        let gap = |faces: Vec<FaceId>| {
+            LocalError::from(DeleteRefusal::GapDoesNotClose {
+                faces,
+                why: NoClosure::NoMeet,
+            })
+        };
+        let struck = LocalError::from(DeleteRefusal::PatchIntersectsFace { face: low });
+        assert_eq!(named(&struck, &one, false), Some(top));
+        assert_eq!(named(&struck, &two, false), Some(side));
+        assert_eq!(named(&gap(vec![side]), &two, true), Some(side));
+        // which of two, or another face's
+        assert_eq!(named(&struck, &both, false), None);
+        assert_eq!(named(&struck, &one, true), None);
+        assert_eq!(named(&gap(vec![top, side]), &two, false), None);
+        assert_eq!(named(&gap(vec![end]), &one, true), None);
+        let edge = body.edges().next().unwrap().id();
+        for e in [
+            LocalError::Stopped,
+            LocalError::SeamProofExhausted(edge),
+            LocalError::RailProjectionExhausted(top),
+            LocalError::Defect(LocalDefect::NoBox),
+            LocalError::Refused(LocalRefusal::NoFaces),
+        ] {
+            assert_eq!(named(&e, &one, false), None);
+        }
     }
 }
