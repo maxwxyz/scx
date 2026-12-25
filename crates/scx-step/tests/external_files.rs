@@ -914,3 +914,62 @@ fn a_managed_document_without_a_definition_has_its_files() {
         }
     }
 }
+
+/// What a document is told of through a subtype's record, simple or complex, is read as through
+/// the record itself.
+#[test]
+fn subtypes_of_the_records_about_documents_are_read() {
+    // The statement that the document is #72's definition, as the subtype for shapes.
+    let shape = |k: u64, definition: u64, name: &str| {
+        format!(
+            "#{k}=PRODUCT_DEFINITION_SHAPE('{name}','',#{definition});\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{k},#{});\n\
+             #{}=SHAPE_REPRESENTATION('',(),#9);\n",
+            k + 1,
+            k + 2,
+            k + 2
+        )
+    };
+    for property in [
+        "PROPERTY_DEFINITION('external definition',$,#40)",
+        "PRODUCT_DEFINITION_SHAPE('external definition',$,#40)",
+        "(PRODUCT_DEFINITION_SHAPE()PROPERTY_DEFINITION('external definition',$,#40))",
+    ] {
+        // A part's own shape stays its shape under that name, too.
+        for name in ["", "external definition"] {
+            let i = read_data(&format!(
+                "{}{}{}{}{}#60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12,#22));\n#61={property};\n\
+                 #62=PROPERTY_DEFINITION_REPRESENTATION(#61,#72);\n",
+                part(10),
+                part(20),
+                file(40, "a.stp", ""),
+                shape(70, 12, name),
+                shape(80, 22, name),
+            ));
+            let flags = [12, 22].map(|d| files(&i, d)[0].defines_shape);
+            assert_eq!(flags, [true, false], "{property} {name}");
+        }
+    }
+    // A located document with a class, and a source that is a known one.
+    for document in [
+        "DOCUMENT_WITH_CLASS('d','','',#41,'secret')",
+        "(DOCUMENT('d','','',#41)DOCUMENT_WITH_CLASS('secret'))",
+    ] {
+        for source in [
+            "KNOWN_SOURCE(IDENTIFIER('parts/'),'archive')",
+            "(EXTERNAL_SOURCE(IDENTIFIER('parts/'))KNOWN_SOURCE()PRE_DEFINED_ITEM('archive'))",
+        ] {
+            let i = read_data(&format!(
+                "{}#40={document};\n#41=DOCUMENT_TYPE('geometry');\n#44={source};\n\
+                 #42=APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT('a.stp',$,#44,(#40));\n\
+                 #60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#12));\n",
+                part(10),
+            ));
+            let [f] = files(&i, 12) else {
+                panic!("{document} {source}")
+            };
+            assert_eq!(f.location().text(), "parts/a.stp", "{document} {source}");
+            assert_eq!((f.id.as_str(), f.kind.as_str()), ("d", "geometry"));
+        }
+    }
+}
