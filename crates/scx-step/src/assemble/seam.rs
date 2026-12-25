@@ -62,6 +62,7 @@ pub(super) use beside::Neighbours;
 mod about;
 mod bands;
 mod beside;
+mod folded;
 mod inside_out;
 mod joined;
 mod lunes;
