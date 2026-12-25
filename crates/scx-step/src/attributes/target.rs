@@ -8,7 +8,7 @@ use std::sync::Arc;
 use scx_p21::exchange::{Exchange, Instance, ORIENTED_FACE_DEPTH, Param};
 use scx_p21::product::{body_kind, representation_params};
 
-use super::{Reason, property, reference, text};
+use super::{Reason, filled, property, reference, text};
 
 /// The most entities followed from a PMI record to its part: a tolerance on a dimension of an
 /// aspect of a part's shape needs five.
@@ -141,8 +141,9 @@ impl<'a> Targets<'a> {
             if is_occurrence(e) {
                 return Ok(On::Occurrence(at));
             }
-            if let Some(p) = e.record("PRODUCT_DEFINITION_SHAPE") {
-                at = reference(p, 2).ok_or(Reason::NotOnAPart { entity: at })?;
+            if e.has("PRODUCT_DEFINITION_SHAPE") {
+                let of = property(e).and_then(|p| reference(p, 2));
+                at = of.ok_or(Reason::NotOnAPart { entity: at })?;
                 continue;
             }
             if is_pmi(e) {
@@ -188,8 +189,13 @@ impl<'a> Targets<'a> {
 
     /// The part number of part `#definition`: its `PRODUCT`'s id.
     pub(super) fn part_number(&self, definition: u64) -> Option<&'a str> {
-        let formation = reference(self.ex.get(definition)?.params(), 2)?;
-        let product = reference(self.ex.get(formation)?.params(), 2)?;
+        // A complex instance has them in the supertype's record.
+        let of = |id, record| {
+            let e = self.ex.get(id)?;
+            reference(e.record(record).unwrap_or_else(|| e.params()), 2)
+        };
+        let formation = of(definition, "PRODUCT_DEFINITION")?;
+        let product = of(formation, "PRODUCT_DEFINITION_FORMATION")?;
         self.ex.get(product)?.record("PRODUCT")?.first()?.as_str()
     }
 
@@ -209,6 +215,7 @@ impl<'a> Targets<'a> {
             } else if let Some(p) = e
                 .record("SHAPE_ASPECT")
                 .or_else(|| e.record("SHAPE_ASPECT_RELATIONSHIP"))
+                .or_else(|| property(e))
             {
                 reference(p, 2)
             } else if let Some(p) = e.record("DIMENSIONAL_SIZE") {
@@ -352,13 +359,6 @@ impl Aspects {
         }
         out
     }
-}
-
-/// The attributes of `e` in the first of `records` that has any: a complex instance keeps those a
-/// type inherits in the record of the supertype, and the type's own record may be empty.
-fn filled<'a>(e: &'a Instance, records: [&str; 2]) -> Option<&'a [Param]> {
-    let mut filled = records.into_iter().filter_map(|name| e.record(name));
-    filled.find(|p| !p.is_empty())
 }
 
 /// Whether `e` is a part: a product's definition.

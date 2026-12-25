@@ -1773,3 +1773,33 @@ fn a_shared_list_that_names_nothing_is_looked_through_in_time() {
     let shared = |l: &&LeftOut| l.reason == Reason::Shared;
     assert_eq!(read.left_out.iter().filter(shared).count(), SHARING);
 }
+
+/// The shape of a part or an occurrence that is a complex instance has what it is of in the
+/// record of its supertype, for an attribute on it and for one on an aspect of it. A part that is
+/// one has its number, which is no attribute when it is given again.
+#[test]
+fn a_complex_shape_is_of_its_part() {
+    let shape = |id: u64, of: u64| {
+        format!("#{id}=( PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#{of}) );\n")
+    };
+    let entities = shape(40, PART)
+        + "#41=SHAPE_ASPECT('','',#40,.T.);\n\
+           #42=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#12,#44,$);\n\
+           #44=PRODUCT_DEFINITION('','',#11,$);\n"
+        + &shape(43, 42)
+        + "#46=( CHARACTERIZED_OBJECT('','') PRODUCT_DEFINITION('','',#11,$) );\n"
+        + &alone(130, "part_number", 46, "BR-7")
+        + &attribute(100, "a", 40, &text("x"))
+        + &attribute(110, "a", 41, &text("x"))
+        + &attribute(120, "a", 43, &text("x"));
+    let on: Vec<On> = whole(&file(MM, &entities))
+        .into_iter()
+        .map(|a| a.on)
+        .collect();
+    let aspect = On::Shape {
+        definition: Some(PART),
+        aspect: 41,
+        items: [].into(),
+    };
+    assert_eq!(on, [On::Part(PART), aspect, On::Occurrence(42)]);
+}
