@@ -39,6 +39,7 @@ use scx_p21::units::UnitsFault;
 use scx_p21::{Exchange, P21Error};
 
 use crate::construction::{self, ConstructionItem};
+use crate::curves::PlacedCurves;
 use crate::error::StepError;
 use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
@@ -196,8 +197,9 @@ pub struct PlacedBody {
     /// Its place in [`ProductTree::placed`] as it would be with the bodies of
     /// [`ProductTree::placed_construction`] among the others, as they once were. The bodies of
     /// a part that only construction geometry copies had no place; their numbers come after
-    /// those, and the numbers of [`ProductTree::alternatives`] after all others. No two placed
-    /// bodies of a file have one number.
+    /// those, and the numbers of [`ProductTree::alternatives`] after them. The bodies of a
+    /// `FACE_BASED_SURFACE_MODEL`, which were not read once, come after all others, in the same
+    /// order. No two placed bodies of a file have one number.
     pub number: usize,
 }
 
@@ -228,6 +230,9 @@ pub struct ProductTree {
     pub placed_construction: Vec<PlacedBody>,
     /// The construction geometry, once for each part it is tied to, in the order of the parts.
     pub construction: Vec<ConstructionItem>,
+    /// The sets of curves the parts' shapes list, each with its placement, in the order of the
+    /// parts, then of the representations; those of no part last.
+    pub curves: Vec<PlacedCurves>,
     /// Every mesh of every instance, with its placement, in the order of
     /// [`ProductTree::placed`], the alternatives of an instance after its main shape, and in each
     /// shape those of construction geometry after its own. A shape
@@ -259,12 +264,26 @@ impl ProductTree {
         let of = self.instances.get(instance);
         self.construction.iter().filter_map(move |item| {
             let of = of.filter(|of| item.part == Some(of.part))?;
-            let world = match (&of.world, &item.placement) {
-                (World::Placed(part), World::Placed(local)) => composed(part, local, item.entity),
-                (unplaced @ World::Unplaced(_), _) | (_, unplaced) => *unplaced,
-            };
-            Some((item, world))
+            Some((item, in_world(&of.world, &item.placement, item.entity)))
         })
+    }
+
+    /// The sets of curves of the part of instance `instance`, in order, each with where it is
+    /// in the world.
+    pub fn curves_of(&self, instance: usize) -> impl Iterator<Item = (&PlacedCurves, World)> {
+        let of = self.instances.get(instance);
+        self.curves.iter().filter_map(move |set| {
+            let of = of.filter(|of| set.part == Some(of.part))?;
+            Some((set, in_world(&of.world, &set.placement, set.entity)))
+        })
+    }
+}
+
+/// Where what `entity` is, placed by `local` in a part, is when the part is placed by `part`.
+fn in_world(part: &World, local: &World, entity: u64) -> World {
+    match (part, local) {
+        (World::Placed(part), World::Placed(local)) => composed(part, local, entity),
+        (unplaced @ World::Unplaced(_), _) | (_, unplaced) => *unplaced,
     }
 }
 
@@ -287,12 +306,20 @@ pub(crate) type LengthOf = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 pub(crate) struct Lengths {
     pub(crate) bodies: LengthOf,
     pub(crate) meshes: LengthOf,
+    /// Of those that list a set of curves or a `FACE_BASED_SURFACE_MODEL` alone: a shape without
+    /// a unit borrows none of these ([`borrowed`]), so what was read before they were stays.
+    pub(crate) others: LengthOf,
 }
 
 impl Lengths {
     /// That of representation `rep` (entity id): one that both lists have has one length.
     fn of(&self, rep: u64) -> Option<&core::result::Result<f64, UnitsFault>> {
         self.bodies.get(&rep).or_else(|| self.meshes.get(&rep))
+    }
+
+    /// The same for what a representation lists of any kind that is placed.
+    fn of_any(&self, rep: u64) -> Option<&core::result::Result<f64, UnitsFault>> {
+        self.of(rep).or_else(|| self.others.get(&rep))
     }
 }
 
@@ -331,6 +358,7 @@ pub(crate) fn tree<'a>(
         looked_at: 0,
         full: false,
         no_bodies: [false; 2],
+        of_faces: [0; 2],
         no_meshes: meshes.is_empty(),
         left_out: BTreeMap::new(),
         meshes: Vec::new(),
@@ -377,6 +405,7 @@ pub(crate) fn tree<'a>(
     let items = ps.representations.iter().map(|r| items(&r.items)).collect();
     let Borrowed { units, several } = borrowed(ps, &plain, lengths);
     let walk = Walk {
+        alternatives,
         ps,
         borrowed: units,
         apart: shapes::apart(ps, &plain, alternatives),
@@ -476,12 +505,18 @@ pub(crate) fn tree<'a>(
     let Placed { main, others } = lists;
     let (mut placed, mut alternatives) = (Vec::new(), Vec::new());
     let mut placed_construction = Vec::new();
+    let (mut main, mut others) = (main, others);
+    // The bodies of face-based models were not read once: they are numbered after the rest.
     let mut number = 0;
-    for (mut list, own) in [(main, &mut placed), (others, &mut alternatives)] {
-        for (p, _) in &mut list {
-            p.number = number;
-            number += 1;
+    for faces in [false, true] {
+        for (p, _) in main.iter_mut().chain(&mut others) {
+            if (p.kind == BodyKind::FaceBasedSurfaceModel) == faces {
+                p.number = number;
+                number += 1;
+            }
         }
+    }
+    for (mut list, own) in [(main, &mut placed), (others, &mut alternatives)] {
         list.sort_by_key(|(p, _)| p.instance);
         for (p, sketched) in list {
             if sketched {
@@ -496,16 +531,20 @@ pub(crate) fn tree<'a>(
             placed: alternatives.len(),
         });
     }
-    let (construction, left_out) = construction::items(&walk, ex);
+    let (construction, curves, left_out) = construction::items(&walk, ex);
     // What the walk of bodies said already is not said again.
     let item = |w: &ImportWarning| match w {
         ImportWarning::MappedItemLeftOut { item, .. } => Some(*item),
         _ => None,
     };
     let said: BTreeSet<u64> = reach.warnings.iter().filter_map(item).collect();
-    let new = left_out.into_iter();
-    let new = new.filter(|w| item(w).is_none_or(|i| !said.contains(&i)));
-    reach.warnings.extend(new);
+    for new in left_out {
+        match item(&new) {
+            Some(item) if said.contains(&item) => {}
+            Some(_) => reach.warnings.push(new),
+            None => reach.say(new),
+        }
+    }
     let all = placed
         .iter()
         .chain(&alternatives)
@@ -519,6 +558,7 @@ pub(crate) fn tree<'a>(
             alternatives,
             placed_construction,
             construction,
+            curves,
             meshes: reach.meshes,
             shapes: reach.shapes.met,
         },
@@ -656,6 +696,9 @@ struct Reach<'a> {
     /// Whether no more bodies of the main shapes and of the alternatives can be placed: the
     /// file has none, or [`MAX_PLACED`] are.
     no_bodies: [bool; 2],
+    /// How many bodies of face-based models each of the two lists has: they have a limit of
+    /// their own, so that none takes the place of another body.
+    of_faces: [usize; 2],
     /// The same of its meshes ([`tessellated::MAX_PLACED_MESHES`]).
     no_meshes: bool,
     /// What was left out, in the order met, each said once.
@@ -1127,10 +1170,12 @@ fn borrowed(ps: &ProductStructure, plain: &[Vec<usize>], lengths: &Lengths) -> B
 }
 
 pub(crate) struct Walk<'a> {
+    /// The shapes kept apart from the parts' main ones.
+    pub alternatives: &'a Alternatives,
     pub ps: &'a ProductStructure,
     /// Representations related to each by a relationship without a transformation: the same
     /// shape written in another representation.
-    plain: Vec<Vec<usize>>,
+    pub plain: Vec<Vec<usize>>,
     /// What tells a part's alternatives from its main shape ([`shapes::apart`]).
     apart: Vec<usize>,
     lengths: &'a Lengths,
@@ -1304,28 +1349,29 @@ impl Walk<'_> {
         self.ps.construction.binary_search(&rep).is_ok()
     }
 
-    /// `rep` and every representation reachable from it through plain relationships.
-    pub fn closure(&self, rep: usize) -> Vec<usize> {
-        self.reached(rep, true)
+    /// `reps`, each once, and every representation reachable from them through plain
+    /// relationships.
+    fn closure(&self, reps: &[usize]) -> Vec<usize> {
+        self.reached(reps, true)
     }
 
-    /// [`Self::closure`] but for what only construction geometry joins to `rep`: parts that
+    /// [`Self::closure`] but for what only construction geometry joins to `reps`: parts that
     /// share a sketch are not one shape.
-    pub fn shape_of(&self, rep: usize) -> Vec<usize> {
-        self.reached(rep, false)
+    pub fn shape_of(&self, reps: &[usize]) -> Vec<usize> {
+        self.reached(reps, false)
     }
 
     /// What a mapped item of `rep` copies: it and those related to it as the same shape, each
     /// with whether [`Self::shape_of`] leaves it out. An alternative of a part is another shape
     /// than its main one, related to it or not.
     fn copied(&self, rep: usize) -> Vec<(usize, bool)> {
-        let mut all = self.closure(rep);
+        let mut all = self.closure(&[rep]);
         let own = self.apart.get(rep);
         all.retain(|&r| self.apart.get(r) == own);
         if self.ps.construction.is_empty() || all.len() == 1 {
             return all.into_iter().map(|r| (r, false)).collect();
         }
-        let shape: BTreeSet<usize> = self.shape_of(rep).into_iter().collect();
+        let shape: BTreeSet<usize> = self.shape_of(&[rep]).into_iter().collect();
         all.into_iter().map(|r| (r, !shape.contains(&r))).collect()
     }
 
@@ -1337,14 +1383,17 @@ impl Walk<'_> {
         self.plain.get(rep).map_or(&[][..], Vec::as_slice)
     }
 
-    /// `rep` and what plain relationships join to it, through construction geometry where
-    /// `sketches` says so.
-    fn reached(&self, rep: usize, sketches: bool) -> Vec<usize> {
-        let mut seen = vec![rep];
-        if self.plain.get(rep).is_none_or(Vec::is_empty) {
-            return seen;
+    /// `reps`, each once, and what plain relationships join to them, through construction
+    /// geometry where `sketches` says so.
+    fn reached(&self, reps: &[usize], sketches: bool) -> Vec<usize> {
+        if let [rep] = reps
+            && self.plain.get(*rep).is_none_or(Vec::is_empty)
+        {
+            return vec![*rep];
         }
-        let mut found = BTreeSet::from([rep]);
+        let mut found = BTreeSet::new();
+        let mut seen = reps.to_vec();
+        seen.retain(|rep| found.insert(*rep));
         let mut at = 0;
         while let Some(&r) = seen.get(at) {
             at += 1;
@@ -1373,8 +1422,7 @@ impl Walk<'_> {
                 occurrence: occurrence.entity,
             });
         }
-        let shapes = child.shapes.iter();
-        let own: Vec<usize> = shapes.clone().flat_map(|&s| self.shape_of(s)).collect();
+        let own = self.shape_of(&child.shapes);
         let mut wide: Option<Vec<usize>> = None;
         let links: Vec<_> = occurrence
             .placements
@@ -1397,7 +1445,7 @@ impl Walk<'_> {
             let (mut first_is_child, mut second_is_child) = sides(&own);
             if !first_is_child && !second_is_child {
                 // One that a sketch joins to the child's shape stands for it, as before.
-                let all = || shapes.clone().flat_map(|&s| self.closure(s)).collect();
+                let all = || self.closure(&child.shapes);
                 (first_is_child, second_is_child) = sides(wide.get_or_insert_with(all));
             }
             if first_is_child == second_is_child {
@@ -1534,7 +1582,16 @@ impl Walk<'_> {
                         if reach.no_more_bodies() {
                             continue;
                         }
-                        if out.len() >= MAX_PLACED {
+                        let faces = *kind == BodyKind::FaceBasedSurfaceModel;
+                        let [main, others] = &mut reach.of_faces;
+                        let of_faces = if reach.of.1.alternative { others } else { main };
+                        if faces && *of_faces >= MAX_PLACED {
+                            reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
+                            continue;
+                        }
+                        if faces {
+                            *of_faces += 1;
+                        } else if out.len() - *of_faces >= MAX_PLACED {
                             reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
                             // The main shapes, the alternatives and the meshes have a limit each.
                             let [main, others] = &mut reach.no_bodies;
@@ -1619,11 +1676,11 @@ impl Walk<'_> {
         let Some(first) = self.read_in(id).filter(|&first| first != rep) else {
             return *world;
         };
-        let here = match self.lengths.of(rep) {
+        let here = match self.lengths.of_any(rep) {
             Some(Err(fault)) => Some(self.borrowed.get(&rep).copied().ok_or(*fault)),
             here => here.copied(),
         };
-        match (here, self.lengths.of(first)) {
+        match (here, self.lengths.of_any(first)) {
             (Some(Err(fault)), _) => World::Unplaced(Unplaced::Units {
                 representation: rep,
                 fault,
@@ -1761,6 +1818,77 @@ mod tests {
         assert!(!one(None, unit(1.0)));
     }
 
+    /// A part whose shape is given as many representations, all said to be the same, has its
+    /// group gone through once, not once for each of them.
+    #[test]
+    fn the_shapes_of_a_part_are_gone_through_together() {
+        const MANY: usize = 1_000;
+        let mut text = String::from(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;
+#4=CARTESIAN_POINT('',(0.,0.,0.));
+#6=PRODUCT_DEFINITION('','',$,$);
+#7=PRODUCT_DEFINITION_SHAPE('','',#6);
+#9=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#4),$);
+",
+        );
+        for rep in 1000..1000 + MANY {
+            writeln!(
+                text,
+                "#{rep}=SHAPE_REPRESENTATION('',(#4),$);
+#{}=SHAPE_DEFINITION_REPRESENTATION(#7,#{rep});",
+                rep + 5000
+            )
+            .unwrap();
+            if rep > 1000 {
+                writeln!(
+                    text,
+                    "#{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{},#{rep});",
+                    rep + 9000,
+                    rep - 1
+                )
+                .unwrap();
+            }
+        }
+        text += "ENDSEC;\nEND-ISO-10303-21;\n";
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let ps = scx_p21::product::read(&ex).unwrap();
+        assert_eq!(ps.definitions[0].shapes.len(), MANY);
+        let walk = walk(&ps);
+        assert_eq!(walk.closure(&ps.definitions[0].shapes).len(), MANY);
+        assert_eq!(construction::items(&walk, &ex).0.len(), 1);
+        let steps = walk.steps.into_inner();
+        assert!((MANY..10 * MANY).contains(&steps), "{steps} steps");
+    }
+
+    /// A walk of `ps`, whose links are all plain.
+    fn walk(ps: &ProductStructure) -> Walk<'_> {
+        static NONE: Lengths = Lengths {
+            bodies: LengthOf::new(),
+            meshes: LengthOf::new(),
+            others: LengthOf::new(),
+        };
+        static NO_MESHES: BTreeMap<u64, u64> = BTreeMap::new();
+        static NO_ALTERNATIVES: Alternatives = Alternatives::new();
+        let mut plain = vec![Vec::new(); ps.representations.len()];
+        for l in &ps.links {
+            plain[l.rep_1].push(l.rep_2);
+            plain[l.rep_2].push(l.rep_1);
+        }
+        Walk {
+            alternatives: &NO_ALTERNATIVES,
+            ps,
+            plain,
+            apart: vec![0; ps.representations.len()],
+            lengths: &NONE,
+            borrowed: BTreeMap::new(),
+            read_in: BTreeMap::new(),
+            meshes: &NO_MESHES,
+            items: Vec::new(),
+            steps: core::sync::atomic::AtomicUsize::default(),
+        }
+    }
+
     /// What stands past the depth is marked in one go: a part's shape maps through 33
     /// representations to one that many others are the same as, and each of these is looked at
     /// a few times, not once for each of the others.
@@ -1808,23 +1936,8 @@ REPRESENTATION_CONTEXT('',''));
         let ex = scx_p21::parse(&text).unwrap().exchange;
         let ps = scx_p21::product::read(&ex).unwrap();
         assert_eq!((ps.links.len(), ps.construction.len()), (MANY - 1, 1));
-        let mut plain = vec![Vec::new(); ps.representations.len()];
-        for l in &ps.links {
-            plain[l.rep_1].push(l.rep_2);
-            plain[l.rep_2].push(l.rep_1);
-        }
-        let walk = Walk {
-            ps: &ps,
-            plain,
-            apart: vec![0; ps.representations.len()],
-            lengths: &Lengths::default(),
-            borrowed: BTreeMap::new(),
-            read_in: BTreeMap::new(),
-            meshes: &BTreeMap::new(),
-            items: Vec::new(),
-            steps: core::sync::atomic::AtomicUsize::default(),
-        };
-        let (items, warnings) = construction::items(&walk, &ex);
+        let walk = walk(&ps);
+        let (items, _, warnings) = construction::items(&walk, &ex);
         assert_eq!(items.len(), 1);
         // The representations past the depth, each said once.
         assert_eq!(warnings.len(), MANY);

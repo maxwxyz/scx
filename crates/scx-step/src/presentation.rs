@@ -168,6 +168,45 @@ pub fn presentation(ex: &Exchange) -> Presentation {
     }
 }
 
+/// The look of each item a `STYLED_ITEM` gives a curve style or a point style, by item: the
+/// colour of the first such style its list reaches. The first styled item of an item wins.
+pub(crate) fn curve_styles(ex: &Exchange) -> BTreeMap<u64, Style> {
+    let mut out = BTreeMap::new();
+    for (_, e) in ex.instances() {
+        if !matches!(e.name(), "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM") || e.is_complex() {
+            continue;
+        }
+        let p = e.params();
+        let Some(item) = p.get(2).and_then(Param::as_ref_id) else {
+            continue;
+        };
+        if out.contains_key(&item) {
+            continue;
+        }
+        // CURVE_STYLE: (name, font, width, colour); POINT_STYLE: (name, marker, size, colour).
+        let own = search(
+            ex,
+            p.get(1),
+            |n| n.starts_with("SURFACE_"),
+            |e| match e.name() {
+                "CURVE_STYLE" | "POINT_STYLE" => e.params().get(3).cloned(),
+                _ => None,
+            },
+        );
+        if let Some((colour, name)) = colour(ex, own.as_ref()) {
+            out.insert(
+                item,
+                Style {
+                    colour,
+                    name,
+                    opacity: None,
+                },
+            );
+        }
+    }
+    out
+}
+
 /// The entities a style search does not follow: not the surface's colour.
 fn not_surface(name: &str) -> bool {
     matches!(

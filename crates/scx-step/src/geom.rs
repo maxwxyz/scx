@@ -38,6 +38,7 @@ use scx_surface::{
 
 use crate::import::{GeomCause, Waits};
 
+pub(crate) mod bounded;
 mod breaks;
 pub(crate) mod circle;
 pub(crate) mod round_cone;
