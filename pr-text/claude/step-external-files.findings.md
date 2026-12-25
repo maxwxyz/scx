@@ -46,4 +46,8 @@ Head of this round: `0e7102c8` (whole `scx-step` tests with the corpus: all 43 t
 
 - "A part we write with a PMI standard lists no external file.": added in `de213939` as `a_part_written_with_a_standard_names_no_external_file` in `crates/scx-step/tests/write/pmi.rs`. It passed without a change to the code. The writer gives the standard to the part's tolerancing context, not to the part; the test also moves the reference to the part itself, where the standard is a title with no location and is still not listed.
 
-final: de213939
+## Fourth round, checked against `de213939`
+
+- **5051065357**: Correct, fixed in `3bb3f0f5`. The files given to all the products, versions and definitions that are one managed document, and to all of its equivalences, are now merged into one stream in the order of the records, so the limit keeps the first ones. Tests: `a_managed_documents_files_are_in_order_across_its_definitions` and `the_limit_keeps_a_managed_documents_first_files`; both failed before.
+
+final: 86813f11

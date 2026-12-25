@@ -12,38 +12,43 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 - a file that was not read: the part stays in the tree, placed and empty;
 - files that name each other, directly or through others: every name of the loop is reported;
-- files nested deeper than 32, or more than 100,000 instances or 10,000 bodies, the limits a single file already has.
+- files nested deeper than 32, more than 32 levels of components across all files, or more than 100,000 instances or 10,000 bodies, the limits a single file already has.
 
 ## Decisions
 
 - A part with bodies of its own keeps them and the named file is not joined, so nothing stands there twice. A part with components of its own takes only the bodies of the file's top-level product.
 - If a file has several top-level products, the one with the part's number is taken, else the one with its name, else all become components of the part, with a warning.
 - If several files of one part were read, the one stated to define its shape is joined, else the first.
-- File names passed to `write_files` must be distinct (ignoring case) and stay below the structure file's folder; anything else is refused with `WriteError::FileName`.
+- File names passed to `write_files` count from the structure file's folder, must be distinct there (ignoring case and the dots and spaces a name ends with) and stay below it; anything else is refused with `WriteError::FileName`.
 - Colours, layers, materials, PMI and validation properties of a part's bodies are in that part's file.
 
 ## Limits
 
+- Two names that differ only in how an accent is encoded (one character or two) count as different, though some macOS file systems take them as one.
 - The structure file carries no validation properties for the assembly as a whole.
 - `join` works on product trees. The caller builds each file's bodies with `import` as before.
 - This overlaps with `claude/step-attributes-write` in `write.rs` and `write/error.rs`. Whichever lands second needs a small merge: the inner write function takes the external file names, and the practices line goes into the file description.
+
+## Review findings
+
+- **5051087377**: Correct, fixed in `8832c366`. A part with components of its own takes none through any further file. Test: `components_do_not_come_back_through_a_second_file`.
+- **5051087396**: Both parts are correct, fixed in `3c9dcade`. Part names are compared from the structure file's folder, without the dots and spaces a name ends with, by one rule for making and for checking names. A file that would be another's folder is refused too. Tests: `a_parts_file_may_not_be_the_structure_file_from_its_folder` and `file_names_that_cannot_be_used_are_refused`.
+- **5051087381**: Correct, fixed in `8832c366`. Levels are counted across files; what would stand below level 32 is left out with the new `JoinWarning::ComponentTooDeep`. The limit on files inside files stays. Tests: `levels_are_counted_across_files` and `a_cut_file_is_not_gone_through_at_every_use`. In `files_built_to_grow_without_end_are_cut_and_say_so` a chain of 40 files with one level each is now cut by its levels, one step earlier; the old case is kept with files that add no level.
+- **5051087385**: Correct, fixed in `3c9dcade`: names are made and checked by the same rule. Test: `generated_names_are_apart_from_the_structure_files`.
+- **5051087388**: Correct, fixed in `3c9dcade`: a part's name gives at most 100 characters and 200 bytes, which leaves room for a number and the extension. Test: `generated_names_are_short_enough_in_bytes`.
+- **5051087392**: Correct, fixed in the base PR (`86813f11`), where the cause was, and merged here in `7a1c9848`. `.` and `parts/.` are refused. Test: `file_names_that_cannot_be_used_are_refused`.
+- **5051087400**: Correct, fixed in `8832c366`: the test compares the files of the bodies, so an empty result fails.
 
 ## Checks
 
 Each case of the issue's table is a test: 6200 mm³ from two bolts and a plate, 200 mm³ with the plate's file missing, three levels in one file each, a loop, a structure in inches with a part in millimetres, and the round trip. The marked names are tested in the first PR.
 
-At `dc1270f8`, which adds only tests to `f71ecbb1`:
+At `3c9dcade`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `colour_layer_material_and_pmi_come_back_on_their_parts_body` (new, in `tests/external_join.rs`) passes: a part with a colour, a face colour, a layer, a material and PMI with its standard is written as files, read and joined, and all of it is on that part's body, with none on the plain part beside it and none in the structure file.
-- The test programs `external_join` (19 tests), `external_files` (22 tests) and `write` (61 tests) pass.
-
-At `f71ecbb1`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
-
-- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `external_join` (new): 18 passed. `external_files`: 22 passed.
-- The whole `scx-step` tests: all 44 test programs passed, 876 passed, 0 failed, 11 ignored.
+- `external_join` (new): 25 passed. `external_files`: 25 passed. `write`: 61 passed.
+- The whole `scx-step` tests: **still running at this commit.**
 
 Not run: `scx-difftest` tests, and the other crates' tests.
 
-final: dc1270f8
+final: 3c9dcade

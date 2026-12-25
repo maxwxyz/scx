@@ -6,7 +6,7 @@ Part of #430. Base: `main`. First of two stacked PRs; `claude/step-external-join
 
 An assembly is often sent as a structure file that holds the products and placements and names one file per part. Until now a read of such a file gave parts with no bodies and nothing that says where they are.
 
-`Part` gets one new field, `external_files`: the files the STEP file names for that part, in entity order of the records that give them. The code is in a module of its own, `scx_step::external`. It follows the CAx-IF recommended practices for external references 3.1 (sections 5.2, 6.1, 6.2):
+`Part` gets one new field, `external_files`: the files the STEP file names for that part, in entity order of the records that give them; those of a managed document stand where the document is given to the part. The code is in a module of its own, `scx_step::external`. It follows the CAx-IF recommended practices for external references 3.1 (sections 5.2, 6.1, 6.2):
 
 - a document given to a part, its version or its product by `APPLIED_DOCUMENT_REFERENCE` (or AP203's `CC_DESIGN_SPECIFICATION_REFERENCE`), or listed by `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`;
 - file name and folder from `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` and `EXTERNAL_SOURCE`, falling back in the order section 5.2.3.1 gives;
@@ -37,21 +37,24 @@ An assembly is often sent as a structure file that holds the products and placem
 - `Part` has a new public field, so code that builds a `Part` literally must set it.
 - `docs/api` is not regenerated: on `main` it is already behind the code for most crates.
 
+## Review findings
+
+- **5051065357**: Correct, fixed in `3bb3f0f5`. The files given to all the products, versions and definitions that are one managed document, and to all of its equivalences, are now merged into one stream in the order of the records, so the limit keeps the first ones. Tests: `a_managed_documents_files_are_in_order_across_its_definitions` and `the_limit_keeps_a_managed_documents_first_files`; both failed before.
+
+Found while reading the whole diff for the same kinds of fault:
+
+- The files of a managed document whose product or version has no definition were lost. Fixed in `3bb3f0f5`; test `a_managed_document_without_a_definition_has_its_files`.
+- A location that is a folder (`parts/`, `.`) counted as a file. It is now marked `Unnamed`. Fixed in `86813f11`; test `every_way_out_of_the_folder_is_marked`.
+
 ## Checks
 
-At `de213939`, which adds only a test to `0e7102c8`:
+At `86813f11`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `a_part_written_with_a_standard_names_no_external_file` (new, in `tests/write/pmi.rs`) passes: a part written with a PMI standard (each of the three) lists no external file, as it is written and with the reference moved to the part itself.
-- The test programs `write` (61 tests) and `external_files` (22 tests) pass.
-
-At `0e7102c8`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
-
-- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `external_files` (new): 22 passed.
-- The whole `scx-p21` tests: 120 passed, 0 failed.
-- The whole `scx-step` tests: all 43 test programs passed, 858 passed, 0 failed, 11 ignored. The corpus tests read the 16 NIST AP242 files and drew the 480 MFCAD files.
+- `external_files` (new): 25 passed.
+- The whole `scx-step` tests: all 43 test programs passed, 862 passed, 0 failed, 11 ignored.
+- The whole `scx-p21` tests: 120 passed, 0 failed, at `0e7102c8`; that crate has no change in this PR.
 
 Not run: `scx-difftest` tests, and the other crates' tests.
 
-final: de213939
+final: 86813f11
