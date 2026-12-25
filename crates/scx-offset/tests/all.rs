@@ -240,6 +240,7 @@ mod shell_under_g2_corner;
 mod shell_walls_cross;
 mod slab_under_pole;
 mod slant_cut_round;
+mod slot_loft_top;
 mod spline_round_shell;
 mod split_pocket;
 mod step_fillet;

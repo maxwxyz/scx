@@ -95,7 +95,7 @@ fn walls((b, cuts): (Block, &[Block]), t: f64, open: bool) -> f64 {
 }
 
 /// `b` turned about a slanted axis; its ids stay.
-fn turned(b: &Brep) -> Brep {
+pub fn turned(b: &Brep) -> Brep {
     let axis = Vec3::new(1.0, 2.0, 0.5) * (1.0 / 5.25_f64.sqrt());
     let turn = Affine::rotation(Point3::new(1.0, 2.0, 3.0), axis, 0.7).unwrap();
     with_cx(|cx| {
