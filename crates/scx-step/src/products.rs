@@ -24,6 +24,7 @@
 //! lists are still read, placed or not.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -39,6 +40,11 @@ use scx_p21::units::UnitsFault;
 use crate::error::StepError;
 use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
+
+mod related;
+
+pub(crate) use related::Related;
+use related::Searches;
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
@@ -215,12 +221,14 @@ const TEMPLATE_WORK: usize = 1 << 16;
 /// fault of the context that has none.
 pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 
-/// Expand `ps`. `lengths` has the length factor of each representation that lists a body: a
+/// Expand `ps`, whose representations are one shape as `related` has them. `lengths` has the
+/// length factor of each representation that lists a body: a
 /// body is read in the units of the first representation (in id order) that lists it, so an
 /// instance placed through another representation with a different length unit is scaled by
 /// the ratio.
 pub(crate) fn tree(
     ps: &ProductStructure,
+    related: &Related,
     lengths: &Lengths,
 ) -> Result<(ProductTree, Vec<ImportWarning>)> {
     let expanded = ps.instances();
@@ -240,7 +248,6 @@ pub(crate) fn tree(
             .collect(),
         ..Reach::default()
     };
-    let plain = plain_links(ps);
     let mut read_in = BTreeMap::new();
     for rep in &ps.representations {
         for item in &rep.items {
@@ -251,7 +258,7 @@ pub(crate) fn tree(
     }
     let walk = Walk {
         ps,
-        plain,
+        related,
         lengths,
         read_in,
     };
@@ -272,6 +279,11 @@ pub(crate) fn tree(
         .collect::<Vec<_>>();
     let mut instances: Vec<Instance> = Vec::with_capacity(nodes.len());
     let mut placed = Vec::new();
+    // What is the same at every use of a part, or of an occurrence, is made once: a file of a few
+    // kB can use one 100 000 times. The shapes held are those walked, so the walk's limit of
+    // representations is theirs too.
+    let mut shapes: BTreeMap<usize, Rc<[usize]>> = BTreeMap::new();
+    let mut places: BTreeMap<usize, core::result::Result<Affine, Unplaced>> = BTreeMap::new();
     for node in &nodes {
         let definition = ps
             .definitions
@@ -279,54 +291,51 @@ pub(crate) fn tree(
             .ok_or_else(|| missing(0))?;
         let used = node
             .occurrence
-            .map(|o| {
-                ps.occurrences
-                    .get(o)
-                    .ok_or_else(|| missing(definition.entity))
+            .map(|at| {
+                let o = ps.occurrences.get(at);
+                o.map(|o| (at, o)).ok_or_else(|| missing(definition.entity))
             })
             .transpose()?;
         let world = match (used, node.parent.map(|p| instances.get(p))) {
-            (Some(o), Some(Some(parent))) => match parent.world {
-                World::Placed(parent) => match walk.occurrence(o, definition) {
-                    Ok(local) => composed(&parent, &local, o.entity),
-                    Err(why) => World::Unplaced(why),
-                },
+            (Some((at, o)), Some(Some(parent))) => match parent.world {
+                World::Placed(parent) => {
+                    let local = places.entry(at);
+                    match local.or_insert_with(|| walk.occurrence(o, node.definition)) {
+                        Ok(local) => composed(&parent, local, o.entity),
+                        Err(why) => World::Unplaced(*why),
+                    }
+                }
                 unplaced @ World::Unplaced(_) => unplaced,
             },
-            (Some(o), _) => return Err(missing(o.entity)),
+            (Some((_, o)), _) => return Err(missing(o.entity)),
             _ => World::Placed(Affine::IDENTITY),
         };
         let instance = instances.len();
-        let mut reps: Vec<usize> = definition
-            .shapes
-            .iter()
-            .flat_map(|&s| walk.closure(s))
-            .collect();
-        reps.sort_unstable();
-        reps.dedup();
-        let from = placed.len();
-        for rep in reps {
-            walk.rep(
-                rep,
-                &world,
-                &mut Vec::new(),
-                0,
-                instance,
-                &mut placed,
-                &mut reach,
-            );
+        // Past a limit nothing more is walked.
+        if !reach.full {
+            let of_part = || related.of_part(node.definition).into();
+            let reps = Rc::clone(shapes.entry(node.definition).or_insert_with(of_part));
+            let from = placed.len();
+            for &rep in reps.iter() {
+                walk.rep(
+                    rep,
+                    &world,
+                    &mut Vec::new(),
+                    0,
+                    instance,
+                    &mut placed,
+                    &mut reach,
+                );
+            }
+            // One shape written in several representations lists its body in each: one placement.
+            let mut seen = BTreeSet::new();
+            let own = placed.split_off(from);
+            let first = |p: &PlacedBody| seen.insert((p.body, p.mapped_by.clone()));
+            placed.extend(own.into_iter().filter(first));
         }
-        // One shape written in several representations lists its body in each: one placement.
-        let mut seen = BTreeSet::new();
-        let mut at = 0;
-        placed.retain(|p| {
-            let keep = at < from || seen.insert((p.body, p.mapped_by.clone()));
-            at += 1;
-            keep
-        });
         instances.push(Instance {
             part: node.definition,
-            by: used.map(|o| Use {
+            by: used.map(|(_, o)| Use {
                 entity: o.entity,
                 id: o.id.clone(),
                 name: o.name.clone(),
@@ -346,29 +355,6 @@ pub(crate) fn tree(
     ))
 }
 
-/// Representations related to each by a relationship without a transformation: the same shape
-/// written in another representation.
-pub(crate) fn plain_links(ps: &ProductStructure) -> Vec<Vec<usize>> {
-    let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
-    // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
-    // component; it does not say two representations are one shape, even without a
-    // transformation, or where the occurrence itself was left out.
-    for (i, link) in ps.links.iter().enumerate() {
-        if link.transformation.is_some() || ps.placing.binary_search(&i).is_ok() {
-            continue;
-        }
-        if link.rep_1 < plain.len() && link.rep_2 < plain.len() {
-            if let Some(l) = plain.get_mut(link.rep_1) {
-                l.push(link.rep_2);
-            }
-            if let Some(l) = plain.get_mut(link.rep_2) {
-                l.push(link.rep_1);
-            }
-        }
-    }
-    plain
-}
-
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
 #[derive(Default)]
 struct Reach {
@@ -378,6 +364,10 @@ struct Reach {
     full: bool,
     /// What was left out, in the order met, each said once.
     warnings: Vec<ImportWarning>,
+    /// The shapes mapped items copy, as they are walked.
+    searches: Searches,
+    /// Those met past [`MAX_ASSEMBLY_DEPTH`], by their group: each is said once.
+    too_deep: BTreeSet<usize>,
 }
 
 impl Reach {
@@ -530,9 +520,8 @@ fn placeholder_identifier(n: &str) -> bool {
 
 struct Walk<'a> {
     ps: &'a ProductStructure,
-    /// Representations related to each by a relationship without a transformation: the same
-    /// shape written in another representation.
-    plain: Vec<Vec<usize>>,
+    /// The representations that are one shape.
+    related: &'a Related,
     lengths: &'a Lengths,
     /// The representation each body is read in (the first, in id order, that lists it).
     read_in: BTreeMap<u64, u64>,
@@ -556,12 +545,10 @@ impl Walk<'_> {
         let mut work = roots.len();
         let mut products: Vec<(usize, Vec<usize>)> = Vec::new();
         for &d in roots {
-            let Some(def) = self.ps.definitions.get(d).filter(|d| !d.shapes.is_empty()) else {
+            let shapes = self.related.of_part(d);
+            if shapes.is_empty() {
                 continue;
-            };
-            let mut shapes: Vec<usize> = def.shapes.iter().flat_map(|&s| self.closure(s)).collect();
-            shapes.sort_unstable();
-            shapes.dedup();
+            }
             work += shapes.len();
             if work > TEMPLATE_WORK {
                 return BTreeSet::new();
@@ -638,12 +625,12 @@ impl Walk<'_> {
                                 continue;
                             }
                             let regular = placement.inverse().is_some();
-                            let shapes = self.closure(m.representation);
+                            let shapes = self.related.all(m.representation);
                             *work += shapes.len();
                             if *work > TEMPLATE_WORK {
                                 return None;
                             }
-                            for shape in shapes {
+                            for &shape in shapes {
                                 if regular {
                                     mapped.insert(shape);
                                 }
@@ -662,33 +649,17 @@ impl Walk<'_> {
         Some(mapped)
     }
 
-    /// `rep` and every representation reachable from it through plain relationships.
-    fn closure(&self, rep: usize) -> Vec<usize> {
-        let mut seen = vec![rep];
-        let mut at = 0;
-        while let Some(&r) = seen.get(at) {
-            at += 1;
-            for &next in self.plain.get(r).map_or(&[][..], Vec::as_slice) {
-                if !seen.contains(&next) {
-                    seen.push(next);
-                }
-            }
-        }
-        seen
-    }
-
-    /// The map that places the child of `occurrence` in its parent.
+    /// The map that places definition `child`, that of `occurrence`, in its parent.
     fn occurrence(
         &self,
         occurrence: &Occurrence,
-        child: &Definition,
+        child: usize,
     ) -> core::result::Result<Affine, Unplaced> {
         if occurrence.placements.is_empty() {
             return Err(Unplaced::NoRelationship {
                 occurrence: occurrence.entity,
             });
         }
-        let child_reps: Vec<usize> = child.shapes.iter().flat_map(|&s| self.closure(s)).collect();
         let links: Vec<_> = occurrence
             .placements
             .iter()
@@ -707,8 +678,8 @@ impl Walk<'_> {
         let mut maps = Vec::with_capacity(links.len());
         for link in &links {
             let (first_is_child, second_is_child) = (
-                child_reps.contains(&link.rep_1),
-                child_reps.contains(&link.rep_2),
+                self.related.is_of_part(link.rep_1, child),
+                self.related.is_of_part(link.rep_2, child),
             );
             if first_is_child == second_is_child {
                 return Err(Unplaced::NotAboutChild { link: link.entity });
@@ -769,12 +740,13 @@ impl Walk<'_> {
             return;
         }
         if depth > MAX_ASSEMBLY_DEPTH {
-            reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
-                Limit::TooDeep {
-                    id: r.entity,
-                    limit: MAX_ASSEMBLY_DEPTH,
-                },
-            ))));
+            // Said of each once, as `too_deep` lets each group come here once.
+            let fault = P21Error::from(Limit::TooDeep {
+                id: r.entity,
+                limit: MAX_ASSEMBLY_DEPTH,
+            });
+            let fault = ImportWarning::AssemblyLeftOut(Box::new(fault));
+            reach.warnings.push(fault);
             return;
         }
         reach.visits += 1;
@@ -829,8 +801,16 @@ impl Walk<'_> {
                         }
                         unplaced @ World::Unplaced(_) => *unplaced,
                     };
+                    // Past a limit nothing more is walked; and a shape that nests too deep has
+                    // nothing to say a second time.
+                    let too_deep = depth == MAX_ASSEMBLY_DEPTH;
+                    let group = self.related.group(m.representation);
+                    if reach.full || too_deep && !reach.too_deep.insert(group) {
+                        continue;
+                    }
+                    let shape = reach.searches.from(self.related, m.representation);
                     via.push(item.entity);
-                    for next in self.closure(m.representation) {
+                    for &next in shape.iter() {
                         self.rep(next, &placed, via, depth + 1, instance, out, reach);
                     }
                     via.pop();
