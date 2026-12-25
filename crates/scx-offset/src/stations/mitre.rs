@@ -41,6 +41,7 @@
 use scx_brep::{FaceId, Use, UseGeom, VertexId};
 use scx_curve::{AngleAxis, Curve2};
 use scx_num::domain::ParamDomain;
+use scx_num::eft::exact_product;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -150,8 +151,10 @@ fn rail(u: &Use<'_>, across: ParamAxis) -> Option<f64> {
 /// The one value of the coordinate `across` the pcurve keeps over the whole `interval`, by its
 /// form and not by points read on it: a line along the other coordinate, an angle's line that
 /// does not climb, or a NURBS whose every control point that bears on the interval has that
-/// value (the weights are positive, so the curve lies in those points' hull). No drift is
-/// allowed; any other kind is not told to.
+/// value (the weights are positive, so the curve lies in those points' hull). A rational one
+/// is evaluated from its stored numerators, so each of those must be the value times its own
+/// weight exactly ([`exact_product`]); where the product rounds, or underflows, the curve is
+/// not told to. No drift is allowed; any other kind is not told to.
 fn kept(curve: &Curve2, interval: Extent1d, across: ParamAxis) -> Option<f64> {
     let of = |x: f64, y: f64| match across {
         ParamAxis::U => x,
@@ -173,13 +176,20 @@ fn kept(curve: &Curve2, interval: Extent1d, across: ParamAxis) -> Option<f64> {
             // the point `i` of `n` bears on the knots `i` to `i + n's order`
             let (knots, points) = (c.knots(), c.points());
             let order = knots.len().checked_sub(points.len())?;
-            let mut values = points
-                .iter()
+            let mut bearing = (0..points.len())
                 .zip(knots.iter().zip(knots.get(order..)?))
                 .filter(|&(_, (&from, &to))| from < interval.max() && to > interval.min())
-                .map(|(p, _)| of(p[0], p[1]));
-            let first = values.next()?;
-            values.all(|x| x == first).then_some(first)
+                .map(|(i, _)| i)
+                .peekable();
+            let row = points.get(*bearing.peek()?).map(|p| of(p[0], p[1]))?;
+            let on_row = |i: usize| match (c.weights(), c.weighted_points()) {
+                (Some(w), Some(q)) => w
+                    .get(i)
+                    .zip(q.get(i))
+                    .is_some_and(|(&w, q)| exact_product(w, row, of(q[0], q[1]))),
+                _ => points.get(i).is_some_and(|p| of(p[0], p[1]) == row),
+            };
+            bearing.all(on_row).then_some(row)
         }
         _ => None,
     }
@@ -574,6 +584,33 @@ mod tests {
             kept(&c, Extent1d::new(0.0, 2.0).unwrap(), ParamAxis::V),
             None
         );
+    }
+
+    /// A rational curve runs where its stored numerators put it. With weights of 1024 and 1025
+    /// of the least positive number, half of 1025 is stored as 512: all points read 0.5, and
+    /// the curve 512/1025 at 0.25. It is no rail in either order. An ordinary weighted line is,
+    /// where its products are exact; where they round it is declined.
+    #[test]
+    fn a_rational_boundary_is_a_rail_by_its_numerators() {
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let read = |v: f64, weights: [f64; 4], turn: bool| {
+            let k = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 1.0, 1.0]).unwrap();
+            let p = [0.0, 1.0, 2.0, 3.0].map(|x| if turn { [v, x] } else { [x, v] });
+            let c = scx_nurbs::NurbsCurve::new(k, p.to_vec(), Some(weights.to_vec())).unwrap();
+            let c = Curve2::Nurbs(Arc::new(c));
+            let at = c.point(0.25);
+            let axis = if turn { ParamAxis::U } else { ParamAxis::V };
+            (if turn { at.x } else { at.y }, kept(&c, whole, axis))
+        };
+        for turn in [false, true] {
+            let least = [1024, 1025, 1024, 1024].map(f64::from_bits);
+            assert_eq!(read(0.5, least, turn), (512.0 / 1025.0, None));
+            let ordinary = [1.0, 0.7, 1.3, 1.0];
+            assert_eq!(read(0.5, ordinary, turn).1, Some(0.5));
+            assert_eq!(read(0.0, ordinary, turn).1, Some(0.0));
+            assert_eq!(read(0.3, [1.0, 2.0, 0.5, 1.0], turn).1, Some(0.3));
+            assert_eq!(read(0.3, ordinary, turn).1, None);
+        }
     }
 
     /// A pcurve that turns back across the section is told, one that wavers under the slack is
