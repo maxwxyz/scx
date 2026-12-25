@@ -229,7 +229,8 @@ pub struct ProductTree {
     /// The construction geometry, once for each part it is tied to, in the order of the parts.
     pub construction: Vec<ConstructionItem>,
     /// Every mesh of every instance, with its placement, in the order of
-    /// [`ProductTree::placed`], the alternatives of an instance after its main shape. A shape
+    /// [`ProductTree::placed`], the alternatives of an instance after its main shape, and in each
+    /// shape those of construction geometry after its own. A shape
     /// the file gives both exactly and as a mesh is in both. An item is not placed where a
     /// solid, shell, wire or set of the same shape that has it is. Those of construction
     /// geometry are here as well, and say so ([`PlacedMesh::construction`]).
@@ -335,6 +336,8 @@ pub(crate) fn tree<'a>(
         meshes: Vec::new(),
         seen: BTreeMap::new(),
         bodies: BTreeMap::new(),
+        waiting: Vec::new(),
+        waits: BTreeSet::new(),
         path: Vec::new(),
         of: Default::default(),
         shapes: Shapes::default(),
@@ -595,8 +598,8 @@ const SAME_UNIT: f64 = 1.0 + (1e-12 + 4.0 * f64::EPSILON);
 /// A mesh left out for another ([`Reach::place_mesh`]) is so within this ratio of the one that is
 /// placed, for each of their length factors. A face left out for its solid ([`Reach::had_among`])
 /// is within it of a listing of the solid, and as that can be left out for another, within its
-/// square of the one that is placed. So is a mesh of a sketch, where the part's own listing took the
-/// place of the one it was left out for. Of the transforms they are mapped by it says nothing.
+/// square of the one that is placed: none that is placed gives way to another, as those of a sketch
+/// wait for the shape's own ([`Reach::waiting`]). Of the transforms they are mapped by it says nothing.
 fn same_unit(a: Unit, b: Unit) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => {
@@ -661,14 +664,21 @@ struct Reach<'a> {
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
     /// The mapped items of each mesh placed in the shape of the instance being walked, and itself
-    /// after them, with the units it is placed in by them and its place in `meshes`: for each of the items that
+    /// after them, with the units it is placed in by them: for each of the items that
     /// of the representation that lists it, as the file writes the target of a mapped item in it as
     /// it does a mesh. The instance, these items and these units are all that its placement is
     /// made of, as an item names one map, and that has its origin and one representation.
-    seen: BTreeMap<Vec<u64>, Vec<(Vec<Unit>, usize)>>,
+    seen: BTreeMap<Vec<u64>, Vec<Vec<Unit>>>,
     /// The place in its list of each body placed in the shape of the instance being walked, by the
     /// mapped items it is reached through and itself after them.
     bodies: BTreeMap<Vec<u64>, usize>,
+    /// The meshes only a sketch places in the shape of the instance being walked, in the order met,
+    /// each with its items and units as in `seen`. They are placed after all that the shape's own
+    /// representations list, so that these stand for them and never take the place of one that
+    /// others were left out for.
+    waiting: Vec<(PlacedMesh, Vec<u64>, Vec<Unit>)>,
+    /// The items and the units of those, to keep each once.
+    waits: BTreeSet<(Vec<u64>, Vec<Unit>)>,
     /// The mapped items being walked, with their units.
     path: Vec<(u64, Unit)>,
     /// The part being walked and the representation of its shape.
@@ -758,37 +768,48 @@ impl Reach<'_> {
         Some(mm.to_bits())
     }
 
-    /// Places `mesh`, once in an instance by the same items in the same units: a shape written in
-    /// several representations can list it in each. It is compared with those placed, so that
-    /// each one left out is as large as one that is there.
-    fn place_mesh(&mut self, mesh: PlacedMesh) {
-        let limit = tessellated::MAX_PLACED_MESHES;
+    /// Takes `mesh`, met by the mapped items being walked: places it, or keeps it until the shape's
+    /// own are placed where only a sketch places it. No more wait in a shape than can be placed in
+    /// all.
+    fn meet_mesh(&mut self, mesh: PlacedMesh) {
         let last = (mesh.mesh, self.unit(mesh.representation));
         let (key, units): (Vec<u64>, Vec<Unit>) = self.path.iter().copied().chain([last]).unzip();
-        let placed = self
-            .seen
-            .get_mut(&key)
-            .map_or(&mut [][..], Vec::as_mut_slice);
-        let is =
-            |(of, _): &(Vec<Unit>, usize)| of.iter().zip(&units).all(|(a, b)| same_unit(*a, *b));
+        if !mesh.construction {
+            self.place_mesh(mesh, key, units);
+        } else if !self.waits.contains(&(key.clone(), units.clone())) {
+            let limit = tessellated::MAX_PLACED_MESHES;
+            if self.waiting.len() < limit {
+                self.waits.insert((key.clone(), units.clone()));
+                self.waiting.push((mesh, key, units));
+            } else {
+                self.say(ImportWarning::MeshesLeftOut { limit });
+            }
+        }
+    }
+
+    /// Places those that wait.
+    fn place_waiting(&mut self) {
+        self.waits.clear();
+        for (mesh, key, units) in core::mem::take(&mut self.waiting) {
+            self.place_mesh(mesh, key, units);
+        }
+    }
+
+    /// Places `mesh`, once in an instance by the same items (`key`) in the same `units`: a shape
+    /// written in several representations can list it in each. It is compared with those placed, so
+    /// that each one left out is as large as one that is there.
+    fn place_mesh(&mut self, mesh: PlacedMesh, key: Vec<u64>, units: Vec<Unit>) {
+        let limit = tessellated::MAX_PLACED_MESHES;
+        let placed = self.seen.get(&key).map_or(&[][..], Vec::as_slice);
+        let is = |of: &Vec<Unit>| of.iter().zip(&units).all(|(a, b)| same_unit(*a, *b));
         let found = placed.iter().position(is);
         // A mesh placed in many units is looked at once for each, so the walk stays bounded.
         self.looked_at += found.unwrap_or(placed.len());
-        if let Some((of, at)) = found.and_then(|found| placed.get_mut(found)) {
-            // One that the part's own shape lists too is the part's, and is placed by that, in the
-            // place of the first. What it is compared with goes with it.
-            if !mesh.construction
-                && let Some(first) = self.meshes.get_mut(*at)
-                && first.construction
-            {
-                *first = mesh;
-                *of = units;
-            }
+        if found.is_some() {
             return;
         }
         if self.meshes.len() < limit {
-            let at = self.meshes.len();
-            self.seen.entry(key).or_default().push((units, at));
+            self.seen.entry(key).or_default().push(units);
             self.meshes.push(mesh);
         } else {
             self.say(ImportWarning::MeshesLeftOut { limit });
@@ -1425,6 +1446,7 @@ impl Walk<'_> {
                 let (rep, sketched) = (given.rep, given.sketched);
                 self.rep(rep, world, &mut Vec::new(), sketched, instance, out, reach);
             }
+            reach.place_waiting();
         }
     }
 
@@ -1562,7 +1584,7 @@ impl Walk<'_> {
                             .is_some_and(|had| had.contains(&(unit, item.entity)))
                     {
                         let shape = reach.shape(self.ps);
-                        reach.place_mesh(PlacedMesh {
+                        reach.meet_mesh(PlacedMesh {
                             mesh: item.entity,
                             representation: r.entity,
                             instance,

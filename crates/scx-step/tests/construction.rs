@@ -753,6 +753,49 @@ fn a_shell_of_a_sketch_does_not_stand_for_a_face_of_the_part() {
     }
 }
 
+/// A face left out for a shell is within two comparisons of a shell that is placed, also where
+/// the listing it was left out for is a sketch's: the part's own shell is placed first, so none
+/// that is placed gives way to it. How the sketches are numbered makes no difference.
+#[test]
+fn a_face_of_a_sketch_is_near_a_shell_that_is_placed() {
+    let unit = |context: usize, mm: &str| {
+        let [measure, of] = [context + 1, context + 2];
+        format!(
+            "#{context}=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#{of},#11))\
+REPRESENTATION_CONTEXT('',''));
+#{measure}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({mm}),#10);
+#{of}=(CONVERSION_BASED_UNIT('U',#{measure})LENGTH_UNIT()NAMED_UNIT(#17));\n"
+        )
+    };
+    let at = |near: usize, listed: &str| {
+        let got = imported(&file(&format!(
+            "{}{}{}{}{}{}{}#12={SKETCH}('',(#42),#70);
+#{near}={SKETCH}('',({listed}),#73);
+#20={SHAPE}('',(#100,#42),#76);
+#22={SKETCH}('',(#40),#14);
+#40=TRIANGULATED_FACE('',#41,3,(),$,(),((1,2,3)));
+#41=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));
+#42=TESSELLATED_SHELL('',(#40),$);",
+            square(100, 0.0),
+            unit(70, "1.0000000000018"),
+            unit(73, "1.0000000000009"),
+            unit(76, "1.0000000000027"),
+            complex_tie(31, 20, 12),
+            complex_tie(32, 20, near),
+            complex_tie(33, 20, 22),
+        )));
+        let meshes = got.read.products.meshes.iter();
+        let placed = meshes.map(|m| (m.mesh, m.representation, m.construction));
+        placed.collect::<Vec<_>>()
+    };
+    for near in [15, 25] {
+        let shells = [(42, 20, false), (42, near as u64, true)];
+        assert_eq!(at(near, "#42"), shells);
+        // Without the shell at #22's unit the face stands for itself.
+        assert_eq!(at(near, ""), [(42, 20, false), (40, 22, true)]);
+    }
+}
+
 /// The bodies of a sketch are no bodies of an alternative shape either. Their numbers, and those
 /// of the alternatives, come after the others, and no two are one. A main shape that has a
 /// sketch's surface alone has no body: the first alternative that has one is the main shape.
