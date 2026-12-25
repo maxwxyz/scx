@@ -1103,8 +1103,13 @@ fn a_wall_moves_past_one_hole_and_not_another() {
 
 /// The faces of `b` on the cylinder of radius `r` about the z axis.
 fn arcs_of(b: &Brep, r: f64) -> Vec<FaceId> {
+    arcs_at(b, 0.0, r)
+}
+
+/// The faces of `b` on the cylinder of radius `r` about the upright line at (`x`, 0).
+fn arcs_at(b: &Brep, x: f64, r: f64) -> Vec<FaceId> {
     b.faces()
-        .filter(|f| off(f.surface(), Point3::new(0.0, r, 3.0)) < 1e-9)
+        .filter(|f| off(f.surface(), Point3::new(x, r, 3.0)) < 1e-9)
         .filter(
             |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9),
         )
@@ -1196,6 +1201,49 @@ fn a_slot_or_a_third_hole_behind_the_holes_of_a_rim_is_not_filled() {
     let wall = arcs_of(&three, 8.0);
     assert_eq!(wall.len(), 1);
     assert!(moved(&three, &wall, 2.5).is_err());
+    // the same body, the third hole's two sides stored as splines (review 1294I)
+    let mut draft = three.edit();
+    let mut swapped = 0;
+    let third = arcs_at(&three, 8.0 * cos(0.1), 1.5);
+    for u in third.iter().flat_map(|&f| three.face(f).unwrap().uses()) {
+        let e = u.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("{e:?}")
+        };
+        if !matches!(curve, scx_curve::Curve::Line(_)) {
+            continue;
+        }
+        let [a, b] = [interval.min(), interval.max()];
+        let line = scx_nurbs::NurbsCurve::new(
+            scx_nurbs::KnotVector::new(1, vec![a, a, b, b]).unwrap(),
+            [a, b]
+                .map(|t| curve.point(t))
+                .map(|p| [p.x, p.y, p.z])
+                .into(),
+            None,
+        );
+        draft.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+            curve: scx_curve::Curve::Nurbs(std::sync::Arc::new(line.unwrap())),
+            interval: *interval,
+        };
+        swapped += 1;
+    }
+    assert_eq!(swapped, 2);
+    let splined = draft.finish(&Document::default()).unwrap().0;
+    assert!((vol(&splined) - vol(&three)).abs() < 1e-6);
+    assert!(moved(&splined, &arcs_of(&splined, 8.0), 2.5).is_err());
+    // the third hole leaning by 0.05 rad: it meets the other two in curves
+    let tilt = 0.05;
+    let on = frame(
+        [8.0 * cos(0.1) - 4.5 * tan(tilt), 0.0, -1.0],
+        [sin(tilt), 0.0, cos(tilt)],
+        [0.0, 1.0, 0.0],
+    );
+    let lean = with_cx(|cx| scx_make::cylinder(&on, mm(1.5), mm(9.0), cx)).unwrap();
+    let leaning = cut(&bored(&pair), &lean.body);
+    let wall_of_it = arcs_of(&leaning, 8.0);
+    assert_eq!(wall_of_it.len(), 1);
+    assert!(moved(&leaning, &wall_of_it, 2.5).is_err());
     let grown = 7.0 * (1600.0 - PI * 10.5 * 10.5);
     table.case("three, out", &moved(&three, &wall, -2.5), grown, None);
     table.done();
