@@ -417,8 +417,8 @@ impl Insert<'_> {
     }
 
     /// The ends of a chain's edges.
-    fn ends_of(&self, got: &[BlendFace]) -> impl Iterator<Item = VertexId> {
-        got.iter().flat_map(|f| self.all_ends(f))
+    fn ends_of<'b>(&'b self, got: &'b [BlendFace]) -> impl Iterator<Item = VertexId> + 'b {
+        got.iter().flat_map(move |f| self.all_ends(f))
     }
 
     /// The chains that end at each Turn.

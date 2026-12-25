@@ -127,7 +127,7 @@ pub(crate) fn overflow(
                     if !rolls.rolls().is_empty() {
                         near.retain(|e| {
                             !e.ends().contains(&vertex)
-                                || !rolls.consumes_side(blend.sole(), id, e.id())
+                                || !rolls.consumes_side(blend.at_vertex(body, vertex), id, e.id())
                         });
                     }
                     if near.is_empty() && face.loops().len() < 2 {
@@ -382,7 +382,7 @@ impl<'a> At<'a> {
         };
         Some(Self {
             body,
-            edge: blend.sole(),
+            edge: blend.lead(),
             // a net is met as its exact NURBS form, the same points at the same `uv`, so the
             // rib's pcurve bounds it there (row `PF822`; the procedural form has no curve
             // intersector)

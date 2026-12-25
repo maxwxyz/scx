@@ -29077,7 +29077,7 @@ impl Insert<'_> {
                         .plan
                         .chains()
                         .get(first.chain)
-                        .and_then(|c| c.chain().links().first().flat_map(|l| l.pieces().iter()))
+                        .and_then(|c| c.chain().links().first().map(crate::chain::Link::lead))
                         .ok_or(InsertError::Loop { face: *face })?,
                     face: *face,
                 },
@@ -42083,7 +42083,7 @@ fn refuse_lunes(chain: usize, got: &[BlendFace], res: f64) -> Result<(), InsertE
     let Some(edge) = got
         .iter()
         .find(|f| !lunes(f).is_empty())
-        .map(BlendFace::sole)
+        .map(BlendFace::lead)
     else {
         return Ok(());
     };

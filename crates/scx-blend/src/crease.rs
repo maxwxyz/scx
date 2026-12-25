@@ -9220,7 +9220,7 @@ fn off_face(body: &Brep, plan: &Plan, r: &Round, k: usize) -> bool {
     let Some(links) = plan.chains().get(r.chain).map(|c| c.chain().links()) else {
         return off.contains(&face);
     };
-    let link_edges: Vec<EdgeId> = links.iter().map(crate::Link::sole).collect();
+    let link_edges: Vec<EdgeId> = links.iter().flat_map(|l| l.pieces().iter()).collect();
     let plain = |v: VertexId| {
         plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::Join(crate::JoinKind::Plain))
     };

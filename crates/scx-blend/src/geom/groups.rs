@@ -255,7 +255,7 @@ fn off_edge(body: &Brep, run: &Run, tol: f64) -> bool {
 
 /// [`off_edge`] at the edge's end `end` alone (0 its start).
 fn off_edge_at(body: &Brep, run: &Run, end: usize, tol: f64) -> bool {
-    let Ok((curve, ends)) = crate::chain::curve_of(body, run.sole()) else {
+    let Ok((curve, ends)) = run.along(body).and_then(|e| e.curve(body)) else {
         return false;
     };
     let spine = run.blend().spine();
@@ -1097,7 +1097,7 @@ fn centre_led<'a>(
     let last = path.last();
     let held = || -> Option<bool> {
         let (m, it) = (last?, last.and_then(|m| items.get(m.item))?);
-        let (curve, _) = crate::chain::curve_of(body, it.run.sole()).ok()?;
+        let (curve, _) = it.run.along(body).ok()?.curve(body).ok()?;
         let along = it.ready.along;
         let u = if m.from? == 0 {
             along.max()
@@ -1214,7 +1214,7 @@ fn group(
         let [a, b] = run.blend().supports();
         let turned = run.faces() != m0.run.faces();
         let supports = if turned { [b, a] } else { [a, b] };
-        centres.push((run.sole(), supports, curve, run.trace_debts()));
+        centres.push((run.lead(), supports, curve, run.trace_debts()));
     }
     let links: Vec<_> = centres
         .iter()
