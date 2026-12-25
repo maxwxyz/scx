@@ -7,7 +7,7 @@
 //! back, the rest of the edit is made, and the flat is cut again.
 //!
 //! The wall comes back only where it goes more than half way about its axis
-//! at the height of that edge. That is a convention: nothing in a body says
+//! on the contour of the two flats, at the height of that edge. That is a convention: nothing in a body says
 //! whether it was cut from a bar or is a plate with a bulged end. A plate's
 //! bulge goes half way round at most, and its corners stay square, so up to
 //! half a turn, and where the turn is not known to be more, they do here.
@@ -125,99 +125,174 @@ fn rounds(b: &Brep, pair: [FaceId; 2], tick: &mut dyn FnMut() -> Option<()>) -> 
     Some(out)
 }
 
-/// Where an edge of a patch passes the station: the angle, how far off it can
-/// be, and the edge.
-type Pass = (f64, f64, EdgeId);
+/// Where an edge passes the section: the edge and which of its passes this is,
+/// the place, and how far from there the true one can be.
+#[derive(Clone, Copy)]
+struct Pass {
+    of: (EdgeId, usize),
+    p: Point3,
+    off: f64,
+}
 
-/// A lower bound of how far `round` goes about its axis in the section square
-/// to it through `s`; None where the section is not read.
+/// A lower bound of how far `round` goes about its axis on the contour that
+/// holds the two flats of `edge`, in the section square to the axis through the
+/// middle of that edge; None where the contour cannot be followed. A patch of
+/// the wall on another contour there, or at another height, counts for nothing.
 ///
-/// A stored edge is within the resolution of the wall's own, so each end of a
-/// covered stretch may be off by that. Where two patches share the edge
-/// nothing is lost between them.
-fn turn(b: &Brep, round: &Round, s: Point3, tick: &mut dyn FnMut() -> Option<()>) -> Option<f64> {
+/// Each end of the wall may be off by what its pass is. Where two patches
+/// share the pass nothing is lost between them.
+fn turn(
+    b: &Brep,
+    round: &Round,
+    edge: Edge<'_>,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<f64> {
+    let s = edge.start().point() + (edge.end().point() - edge.start().point()) * 0.5;
+    let first = edge.fins().next()?.face;
+    let start = (edge.id(), 0);
+    let (mut face, mut at, mut sum) = (first, start, 0.);
+    loop {
+        // Each pass is an end of one stretch of a face, so the walk comes back
+        // to where it began.
+        let on = round.patches.contains(&face);
+        let all = stretches(b, face, round, s, tick)?;
+        let (long, next) = all.iter().find_map(|&(long, [p, q])| {
+            let far = if p.of == at { q } else { p };
+            (p.of == at || q.of == at).then_some((long, far))
+        })?;
+        let fins: Vec<FaceId> = b.edge(next.of.0)?.fins().map(|f| f.face).collect();
+        let across = match fins[..] {
+            [i, j] if i == face => j,
+            [i, j] if j == face => i,
+            _ => return None,
+        };
+        if on {
+            sum += long;
+        }
+        if on != round.patches.contains(&across) {
+            sum -= about(next.off, round.r);
+        }
+        (face, at) = (across, next.of);
+        if (face, at) == (first, start) {
+            return Some(sum);
+        }
+    }
+}
+
+/// How far about an axis at the distance `r` a point can go that moves by
+/// `off`: a chord is at least 2/pi of its arc.
+fn about(off: f64, r: f64) -> f64 {
+    0.5 * PI * off / r
+}
+
+/// The stretches of the section through `s` square to the axis that lie in
+/// the face `id`, each with its two ends, and how far about the axis it goes where that is
+/// of the wall. None where the ends cannot be told apart or put in order.
+fn stretches(
+    b: &Brep,
+    id: FaceId,
+    round: &Round,
+    s: Point3,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Vec<(f64, [Pass; 2])>> {
+    let f = b.face(id)?;
     let zone = b.resolution().zone().mm();
     let (o, r) = (round.at.origin(), round.r);
     let [x, y, z] = [round.at.x(), round.at.y(), round.at.z()].map(scx_num::math::UnitVec3::as_vec);
-    let centre = o + z * (s - o).dot(z);
-    let angle = |p: Point3| {
-        let v = p - o;
-        scx_num::fmath::atan2(v.dot(y), v.dot(x)).rem_euclid(TAU)
-    };
-    let mut stretches: Vec<(f64, [Pass; 2])> = Vec::new();
-    for &id in &round.patches {
-        let f = b.face(id)?;
-        let Surface::Cylinder(c) = f.surface() else {
-            return None;
-        };
-        let covers = |a: f64| {
-            let (sin, cos) = (scx_num::fmath::sin(a), scx_num::fmath::cos(a));
-            let q = centre + x * (r * cos) + y * (r * sin);
-            f.contains_uv(c.invert(q, None).foot().at)
-        };
-        // Between two passes all is in the patch or nothing is. A point can
-        // stand on the patch's own seam, where it does not say.
-        let within = |from: f64, long: f64| {
-            [0.5, 0.29, 0.73]
-                .into_iter()
-                .find_map(|k| match covers(from + k * long) {
-                    Some(UvSide::Inside) => Some(true),
-                    Some(UvSide::Outside) => Some(false),
-                    _ => None,
-                })
-                == Some(true)
-        };
-        let mut passes: Vec<Pass> = Vec::new();
-        for u in f.uses() {
-            tick()?;
-            let e = u.edge();
-            // A seam bounds the chart, not the wall.
-            if e.fins().all(|fin| fin.face == id) {
-                continue;
-            }
-            for (p, off) in passes_of(e, centre, z, r, zone)? {
-                passes.push((angle(p), off, e.id()));
-            }
-        }
-        passes.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let Some(&first) = passes.first() else {
-            if within(0., TAU) {
-                return Some(TAU);
-            }
+    let mut passes: Vec<(f64, Pass)> = Vec::new();
+    for u in f.uses() {
+        tick()?;
+        let e = u.edge();
+        // A seam bounds the chart, not the face.
+        if e.fins().all(|fin| fin.face == id) {
             continue;
+        }
+        for (k, (p, off)) in passes_of(e, s, z, zone)?.into_iter().enumerate() {
+            let of = (e.id(), k);
+            passes.push((0., Pass { of, p, off }));
+        }
+    }
+    let wall = match f.surface() {
+        Surface::Cylinder(c) if round.patches.contains(&id) => Some(c),
+        _ => None,
+    };
+    // How far along the section each pass is.
+    match f.surface() {
+        _ if wall.is_some() => {
+            for (at, pass) in &mut passes {
+                let v = pass.p - o;
+                *at = scx_num::fmath::atan2(v.dot(y), v.dot(x)).rem_euclid(TAU);
+            }
+        }
+        Surface::Plane(t) => {
+            let along = t.frame().z().as_vec().cross(z);
+            if along.length() <= scx_local::TANGENT_ANGLE {
+                return None;
+            }
+            let along = along * (1. / along.length());
+            for (at, pass) in &mut passes {
+                *at = (pass.p - s).dot(along);
+            }
+        }
+        // Two passes are the ends of one stretch on any face.
+        _ => {
+            let [a, b] = &mut passes[..] else {
+                return None;
+            };
+            b.0 = (b.1.p - a.1.p).length();
+        }
+    }
+    passes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let apart = |a: &(f64, Pass), b: &(f64, Pass), long: f64| {
+        let off = a.1.off + b.1.off;
+        long > if wall.is_some() { about(off, r) } else { off }
+    };
+    for two in passes.windows(2) {
+        let [a, b] = two else { return None };
+        if !apart(a, b, b.0 - a.0) {
+            return None;
+        }
+    }
+    // The section goes in and out of the face by turns. A line comes in from
+    // outside. About the axis one point between two passes says which it is; a
+    // point can stand on the face's own seam, where it does not say.
+    if let (Some(c), [a, b, ..], Some(last)) = (wall, &passes[..], passes.last()) {
+        if !apart(last, a, a.0 + TAU - last.0) {
+            return None;
+        }
+        let centre = o + z * (s - o).dot(z);
+        let inside = [0.5, 0.29, 0.73].into_iter().find_map(|k| {
+            let t = a.0 + k * (b.0 - a.0);
+            let q = centre + (x * scx_num::fmath::cos(t) + y * scx_num::fmath::sin(t)) * r;
+            match f.contains_uv(c.invert(q, None).foot().at)? {
+                UvSide::Inside => Some(true),
+                UvSide::Outside => Some(false),
+                UvSide::Near => None,
+            }
+        })?;
+        if !inside {
+            passes.rotate_left(1);
+        }
+    }
+    let (pairs, []) = passes.as_chunks::<2>() else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for [(from, p), (to, q)] in pairs {
+        let long = if wall.is_some() {
+            (to - from).rem_euclid(TAU)
+        } else {
+            0.
         };
-        let next = passes.iter().skip(1).copied();
-        let next = next.chain([(first.0 + TAU, first.1, first.2)]);
-        for (from, to) in passes.iter().copied().zip(next) {
-            tick()?;
-            let long = to.0 - from.0;
-            if long > from.1 + to.1 && within(from.0, long) {
-                stretches.push((long, [from, to]));
-            }
-        }
+        out.push((long, [*p, *q]));
     }
-    let mut sum = 0.;
-    for (i, (long, ends)) in stretches.iter().enumerate() {
-        sum += long;
-        for (_, off, edge) in ends {
-            tick()?;
-            let shared = stretches
-                .iter()
-                .enumerate()
-                .any(|(j, s)| j != i && s.1.iter().any(|e| e.2 == *edge));
-            if !shared {
-                sum -= off;
-            }
-        }
-    }
-    Some(sum)
+    Some(out)
 }
 
-/// Where the edge `e` of a round wall of radius `r` passes the plane through
-/// `s` square to `z`, and how far about the axis each place can be off. None
-/// where it runs along that plane, or is no ruling and no plane cut and comes
-/// near it.
-fn passes_of(e: Edge<'_>, s: Point3, z: Vec3, r: f64, zone: f64) -> Option<Vec<(Point3, f64)>> {
+/// Where the edge `e` passes the plane through `s` square to `z`, and how far
+/// off each place can be where both are off by up to `zone`. None where it runs
+/// along that plane, or is neither straight nor a conic and comes near it.
+fn passes_of(e: Edge<'_>, s: Point3, z: Vec3, zone: f64) -> Option<Vec<(Point3, f64)>> {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return None;
     };
@@ -229,12 +304,15 @@ fn passes_of(e: Edge<'_>, s: Point3, z: Vec3, r: f64, zone: f64) -> Option<Vec<(
             if h.min(k) > zone || h.max(k) < -zone {
                 return Some(Vec::new());
             }
-            let t = if (k - h).abs() <= zone {
-                0.5
-            } else {
-                (-h / (k - h)).clamp(0., 1.)
-            };
-            Some(vec![(a + (b - a) * t, zone / r)])
+            let rise = (k - h).abs();
+            if rise <= 2. * zone {
+                return None;
+            }
+            let t = (-h / (k - h)).clamp(0., 1.);
+            Some(vec![(
+                a + (b - a) * t,
+                zone + zone * (b - a).length() / rise,
+            )])
         }
         Curve::Circle(_) | Curve::Ellipse(_) => {
             // Both are a centre and two axes under the cosine and the sine.
@@ -250,14 +328,16 @@ fn passes_of(e: Edge<'_>, s: Point3, z: Vec3, r: f64, zone: f64) -> Option<Vec<(
                 let (lo, hi) = scx_curve::circle_gap::distance_range(curve, *interval, s, z)?;
                 return (lo > zone || hi < -zone).then(Vec::new);
             }
-            let (mid, half) = (scx_num::fmath::atan2(b, a), scx_num::fmath::acos(-h / high));
-            // An error in height goes about the axis by one over the slope.
-            let steep = scx_num::vector3d::sqrt((high - h) * (high + h));
-            let off = zone / r + zone / steep;
+            // The passes stand `half` each side of the top, and go one way as
+            // the height does: they are furthest off at its two ends.
+            let half = |h: f64| scx_num::fmath::acos((-h / high).clamp(-1., 1.));
+            let (mid, at) = (scx_num::fmath::atan2(b, a), half(h));
+            let slip = (half(h + zone) - at).max(at - half(h - zone));
+            let off = zone + slip * (p - o).length().max((q - o).length());
             let mut out = Vec::new();
-            for t in [mid - half, mid + half] {
+            for t in [mid - at, mid + at] {
                 let past = (t - interval.min()).rem_euclid(TAU);
-                if past <= interval.length() + off || past >= TAU - off {
+                if past <= interval.length() + slip || past >= TAU - slip {
                     out.push((curve.point(t), off));
                 }
             }
@@ -366,9 +446,7 @@ fn plan(
                 // Half the resolution: nearer the wall the corner stands on it.
                 leaves |= off(*at) <= zone && off(to) > 0.5 * zone;
             }
-            // The wall at the height of the edge, and no foot or collar beside it.
-            let mid = edge.start().point() + (edge.end().point() - edge.start().point()) * 0.5;
-            if leaves && turn(b, &round, mid, tick).is_some_and(|t| t > PI) {
+            if leaves && turn(b, &round, edge, tick).is_some_and(|t| t > PI) {
                 let mut lift = Vec::new();
                 for id in pair {
                     if ready(b, id, target(id), &round.patches, tick)? {
@@ -581,14 +659,13 @@ mod tests {
             if !side(i) || !side(j) {
                 continue;
             }
-            assert!(found.is_none());
             let tick = &mut || Some(());
             let rounds = rounds(b, [i, j], tick).unwrap();
             let [round] = rounds.as_slice() else {
-                return None;
+                continue;
             };
-            let mid = e.start().point() + (e.end().point() - e.start().point()) * 0.5;
-            found = turn(b, round, mid, tick);
+            assert!(found.is_none());
+            found = turn(b, round, e, tick);
         }
         found
     }
@@ -662,6 +739,102 @@ mod tests {
                 b = flat(&b, a, h, -8.5, cx);
             }
             assert_eq!(read(&b).unwrap() > PI, bar, "{h}");
+        }
+    }
+
+    /// A cap of the same radius on the same foot is a contour of its own beside the flats. It
+    /// adds nothing, and the move builds with it as without it.
+    #[test]
+    fn a_cap_beside_the_flats_lends_no_turn() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mut bar = post(-8.5, 17., cx);
+        for a in [0., 60.] {
+            bar = flat(&bar, a, 5.4, -20., cx);
+        }
+        let at = Frame::new(Point3::new(-20., -20., -15.), Vec3::Z, Vec3::X).unwrap();
+        let foot = scx_make::block(&at, [40., 40., 6.5].map(Length::from_mm), cx).unwrap();
+        let stood = boolean(&foot.body, &bar, BooleanOp::Union, cx).unwrap();
+        let whole = post(-8.5, 17., cx);
+        let cap = flat(&whole, 180., -10.9, -20., cx);
+        let both = boolean(&stood.body, &cap, BooleanOp::Union, cx).unwrap();
+        let alone = read(&bar).unwrap();
+        for (b, faces) in [(&stood.body, 10), (&both.body, 13)] {
+            assert_eq!(b.lumps().count(), 1);
+            assert!((read(b).unwrap() - alone).abs() < 1e-12);
+            assert!(alone < PI);
+            let sides: Vec<FaceId> = b
+                .faces()
+                .filter(|f| {
+                    outward_plane(*f).is_some_and(|(p, n)| {
+                        n.z.abs() < 0.5 && (n.dot(p.to_vec()) - 5.4).abs() < 1e-9
+                    })
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(sides.len(), 2);
+            let by = Motion::Offset(Length::from_mm(5.));
+            let moved = crate::direct::move_faces(b, &sides, by, cx).unwrap();
+            assert_eq!(moved.body.faces().count(), faces);
+        }
+    }
+
+    /// A third flat across the bar stands on the contour of the other two: the wall on both
+    /// sides of it counts.
+    #[test]
+    fn a_third_flat_is_on_the_same_contour() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mut b = post(-8.5, 17., cx);
+        for (a, h) in [(0., 9.), (40., 9.), (200., 9.)] {
+            b = flat(&b, a, h, -20., cx);
+        }
+        let true_turn = TAU - 40_f64.to_radians() - 4. * scx_num::fmath::acos(9. / 11.);
+        let got = read(&b).unwrap();
+        assert!(got < true_turn && got > true_turn - 1e-4, "{got}");
+    }
+
+    /// Near the top of an ellipse a small error in height goes far along it. What a pass may
+    /// be off by holds the passes at both ends of that error.
+    #[test]
+    fn a_pass_near_the_top_of_an_ellipse_allows_for_the_slope_there() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let whole = post(-8.5, 37., cx);
+        let n = Vec3::new(0.6, 0., 0.8);
+        let at = Frame::new(Point3::new(0., 0., 0.) - Vec3::Y * 40., n, Vec3::X).unwrap();
+        let at = Frame::new(at.origin() - at.x().as_vec() * 40., n, Vec3::X).unwrap();
+        let tool = scx_make::block(&at, [80.; 3].map(Length::from_mm), cx).unwrap();
+        let cut = boolean(&whole, &tool.body, BooleanOp::Subtract, cx).unwrap();
+        let e = cut
+            .body
+            .edges()
+            .find(|e| {
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Ellipse(_),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let high = 11. * 0.75;
+        let zone = 0.009 * high;
+        let pass =
+            |h: f64, zone: f64| passes_of(e, Point3::new(0., 0., h * high), Vec3::Z, zone).unwrap();
+        for side in [0.99, -0.99] {
+            let near = pass(side, zone);
+            assert_eq!(near.len(), 2);
+            for h in [side - 0.009, side + 0.009] {
+                for (&(p, off), (q, _)) in near.iter().zip(pass(h, 1e-9)) {
+                    assert!((p - q).length() <= off, "{side} {h}");
+                    assert!(about(off, 11.) > 0.0968);
+                }
+            }
         }
     }
 

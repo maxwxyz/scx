@@ -166023,11 +166023,14 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   is a convention, above half a turn as well as up to it: no body says whether it was cut from a bar. A plate's bulged
   end goes half way round at most and its corners must stay square, so up to half a turn they stay square here, and
   a bar cut that deep comes out larger than the bar would be (known, as before and as solidcore).
-- **How the turn is read.** In the section through the middle of that edge, on the cylinder the two flats bound: from
-  where the patches' edges pass it, less the resolution at each end that two patches do not share. It is a lower
-  bound, and only a bound over half a turn brings the wall back: flats 60 degrees apart at half the radius leave
-  exactly half, and give the square corner whichever way the bar is turned. A full foot of the same radius under the
-  flats lends nothing.
+- **How the turn is read.** In the section square to the axis through the middle of that edge, along the contour that
+  holds the two flats: from the edge, face by face, back to it. The wall's stretches on that contour are summed,
+  other flats and split patches included; a foot at another height or a cap beside the flats on the same foot is
+  another contour and lends nothing. Where the contour cannot be followed (it runs along an edge or through a vertex,
+  or passes an edge that is neither straight nor a conic) the edit stays with the local edit. The sum is a lower bound:
+  where the contour leaves the wall it loses what that pass can be off by, read at both ends of the resolution in
+  height; between two patches it loses nothing. Only a bound over half a turn brings the wall back: flats 60 degrees
+  apart at half the radius leave exactly half, and give the square corner whichever way the bar is turned.
 - **Nets are left out.** Rims on a circle prove neither what lies between them nor the side the material is on. A bar
   whose wall is written as nets keeps the local edit, and so the fault where that builds.
 - **Table**, volumes against an integral over the disk's sections, 2,604 edits in each of Prove and Sample, the
