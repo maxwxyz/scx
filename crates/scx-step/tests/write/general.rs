@@ -533,3 +533,96 @@ fn a_face_whose_tolerance_was_left_out_is_not_in_the_group() {
     assert_eq!((got.overall.len(), got.unspecified.len()), (0, 1));
     assert_eq!(got.unspecified[0].items.len(), 5);
 }
+
+/// A file with the entities `more`, `$PDS` in them its part's shape.
+fn file_with(more: &str) -> Exchange {
+    let (bodies, _) = every_kind();
+    let text = export(&bodies, Pmi::default()).unwrap().into_parts().0.text;
+    let pds = named(&parse(&text).unwrap().exchange, "PRODUCT_DEFINITION_SHAPE")[0].0;
+    let more = more.replace("$PDS", &format!("#{pds}"));
+    let at = text.rfind("ENDSEC;").unwrap();
+    parse(&format!("{}{more}{}", &text[..at], &text[at..]))
+        .unwrap()
+        .exchange
+}
+
+/// The class and a cell's text in complex instances, whose name is in `REPRESENTATION_ITEM`, are
+/// read as in simple ones.
+#[test]
+fn a_class_in_a_complex_instance_is_read() {
+    let ex = file_with(
+        "#90001=PROPERTY_DEFINITION('',$,$PDS);
+#90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);
+#90003=REPRESENTATION('default tolerances',(#90004),$);
+#90004=(DESCRIPTIVE_REPRESENTATION_ITEM('ISO 2768-mK') REPRESENTATION_ITEM('tolerance class'));
+#90005=REPRESENTATION_RELATIONSHIP('general tolerance definition',$,#90006,#90003);
+#90006=DEFAULT_TOLERANCE_TABLE('',(#90007),$);
+#90007=DEFAULT_TOLERANCE_TABLE_CELL('m',SET_REPRESENTATION_ITEM((#90008,#90009)));
+#90008=MEASURE_REPRESENTATION_ITEM('number of decimal places',COUNT_MEASURE(2),$);
+#90009=(DESCRIPTIVE_REPRESENTATION_ITEM('all of them') REPRESENTATION_ITEM('cell description'));
+",
+    );
+    let got = read_pmi(&ex);
+    assert_eq!(got.skipped, vec![]);
+    let want = General {
+        cells: vec![Cell {
+            class: "m".into(),
+            text: "all of them".into(),
+            ..decimals(2, None)
+        }],
+        ..General::new("", "ISO 2768-mK")
+    };
+    assert_eq!(got.parts[0].pmi.general, [want]);
+}
+
+/// Properties that share one long text, a class, a cell's or a standard's name, copy it only a
+/// few times; those past that are skipped, each listed.
+#[test]
+fn general_tolerances_that_share_a_text_do_not_multiply_it() {
+    let long = "x".repeat(100_000);
+    let shared = [
+        format!(
+            "#90003=REPRESENTATION('default tolerances',(#90004),$);\n\
+             #90004=DESCRIPTIVE_REPRESENTATION_ITEM('tolerance class','{long}');\n"
+        ),
+        format!(
+            "#90003=DEFAULT_TOLERANCE_TABLE('',(#90004),$);\n\
+             #90004=DEFAULT_TOLERANCE_TABLE_CELL('{long}',SET_REPRESENTATION_ITEM((#90005)));\n\
+             #90005=MEASURE_REPRESENTATION_ITEM('number of decimal places',COUNT_MEASURE(2),$);\n"
+        ),
+        format!(
+            "#90003=DEFAULT_TOLERANCE_TABLE('',(#90004),$);\n\
+             #90004=DEFAULT_TOLERANCE_TABLE_CELL('',SET_REPRESENTATION_ITEM((#90005,#90006)));\n\
+             #90005=MEASURE_REPRESENTATION_ITEM('number of decimal places',COUNT_MEASURE(2),$);\n\
+             #90006=DESCRIPTIVE_REPRESENTATION_ITEM('cell description','{long}');\n"
+        ),
+        format!(
+            "#90003=REPRESENTATION('default tolerances',(#90004),$);\n\
+             #90004=DESCRIPTIVE_REPRESENTATION_ITEM('tolerance class','m');\n\
+             #90005=DOCUMENT('d','',$,$);\n#90006=PRODUCT('{long}','',$,());\n\
+             #90007=DOCUMENT_PRODUCT_EQUIVALENCE('',$,#90005,#90006);\n"
+        ),
+    ];
+    for (k, shared) in shared.iter().enumerate() {
+        let mut more = shared.clone();
+        for n in 0..500 {
+            let id = 91_000 + 3 * n;
+            more += &format!(
+                "#{id}=PROPERTY_DEFINITION('',$,$PDS);\n\
+                 #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#90003);\n",
+                id + 1
+            );
+            if k == 3 {
+                more += &format!(
+                    "#{}=APPLIED_DOCUMENT_REFERENCE(#90005,'',(#{id}));\n",
+                    id + 2
+                );
+            }
+        }
+        let got = read_pmi(&file_with(&more));
+        let general = &got.parts[0].pmi.general;
+        assert_eq!(general.len(), 4, "{k}");
+        assert_eq!(general.len() + got.skipped.len(), 500);
+        assert!(got.skipped.iter().all(|s| s.why == Skip::TooManyTolerances));
+    }
+}

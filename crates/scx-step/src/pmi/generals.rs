@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::exchange::{InIdOrder, Instance, Param};
 use scx_p21::product::representation_params;
 
+use super::notes::described;
 use super::{
     Allowed, Applies, Cell, FileItem, General, Pmi, Reader, RecordIds, Skip, Skipped, Why,
 };
@@ -31,8 +32,8 @@ pub(crate) const LOWER: &str = "lower tolerance value";
 pub(crate) const UPPER: &str = "upper tolerance value";
 pub(crate) const TEXT: &str = "cell description";
 
-/// How often, on average, each entity of a file may be read for its general tolerances, and how
-/// many may be in any case.
+/// How often, on average, each entity and each character of a file may be read for its general
+/// tolerances, and how many may be in any case.
 const SHARED: usize = 4;
 const ALWAYS: usize = 1 << 16;
 
@@ -45,6 +46,52 @@ struct Links {
     applied: BTreeMap<u64, Vec<u64>>,
     /// Each document's product, or edition of one.
     products: BTreeMap<u64, u64>,
+}
+
+/// What may still be read for the general tolerances of a file.
+struct Budget {
+    /// Items and cells.
+    entries: usize,
+    /// Bytes of text that is copied.
+    bytes: usize,
+}
+
+impl Budget {
+    fn new(all: &InIdOrder<'_>, entities: usize) -> Self {
+        // The entities whose names or texts are taken.
+        const TEXTS: [&str; 5] = [
+            "DEFAULT_TOLERANCE_TABLE_CELL",
+            "DOCUMENT",
+            "PRODUCT",
+            "PRODUCT_DEFINITION_FORMATION",
+            "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE",
+        ];
+        let texts = all.iter().map(|(_, e)| match described(e) {
+            Some((_, text)) => text.len(),
+            None if TEXTS.contains(&e.name()) => text(e.params(), 0).len(),
+            None => 0,
+        });
+        Self {
+            entries: entities.saturating_mul(SHARED).max(ALWAYS),
+            bytes: texts
+                .fold(0, usize::saturating_add)
+                .saturating_mul(SHARED)
+                .max(ALWAYS),
+        }
+    }
+
+    fn take(&mut self, entries: usize) -> Why<()> {
+        let left = self.entries.checked_sub(entries);
+        self.entries = left.ok_or(Skip::TooManyTolerances)?;
+        Ok(())
+    }
+
+    /// `text`, copied.
+    fn copy(&mut self, text: &str) -> Why<String> {
+        let left = self.bytes.checked_sub(text.len());
+        self.bytes = left.ok_or(Skip::TooManyTolerances)?;
+        Ok(text.to_owned())
+    }
 }
 
 impl Links {
@@ -125,7 +172,7 @@ impl Reader<'_> {
                 links.products.entry(document).or_insert(product);
             }
         }
-        let mut budget = self.ex.len().saturating_mul(SHARED).max(ALWAYS);
+        let mut budget = Budget::new(&self.all, self.ex.len());
         for (property, rep) in found {
             let of = self
                 .find(property)
@@ -158,7 +205,7 @@ impl Reader<'_> {
         property: u64,
         rep: u64,
         links: &Links,
-        budget: &mut usize,
+        budget: &mut Budget,
     ) -> Why<General> {
         let mut out = General::default();
         let of_rep = [rep];
@@ -166,10 +213,10 @@ impl Reader<'_> {
             &of_rep[..]
         } else {
             for item in self.items_of(rep, budget)? {
-                if let Some(p) = self.get(item)?.record("DESCRIPTIVE_REPRESENTATION_ITEM")
-                    && text(p, 0).trim().eq_ignore_ascii_case(CLASS)
+                if let Some((name, class)) = described(self.get(item)?)
+                    && name.trim().eq_ignore_ascii_case(CLASS)
                 {
-                    text(p, 1).clone_into(&mut out.class);
+                    out.class = budget.copy(class)?;
                 }
             }
             links.tables.get(&rep).map_or(&[][..], Vec::as_slice)
@@ -189,7 +236,7 @@ impl Reader<'_> {
                 }
                 _ => id,
             };
-            id.clone_into(&mut out.standard);
+            out.standard = budget.copy(id)?;
         }
         if out.is_empty() {
             return Err(Skip::NoValue);
@@ -198,7 +245,7 @@ impl Reader<'_> {
     }
 
     /// The items of representation `rep`.
-    fn items_of(&self, rep: u64, budget: &mut usize) -> Why<Vec<u64>> {
+    fn items_of(&self, rep: u64, budget: &mut Budget) -> Why<Vec<u64>> {
         let e = self.get(rep)?;
         // A simple table is a representation too, by a name `representation_params` has not.
         let table = (!e.is_complex() && is_table(Some(e))).then(|| e.params());
@@ -207,9 +254,7 @@ impl Reader<'_> {
             .and_then(|p| p.get(1))
             .and_then(Param::as_list)
             .ok_or(Skip::Broken)?;
-        *budget = budget
-            .checked_sub(items.len())
-            .ok_or(Skip::TooManyTolerances)?;
+        budget.take(items.len())?;
         items
             .iter()
             .map(|i| i.as_ref_id().ok_or(Skip::Broken))
@@ -217,7 +262,7 @@ impl Reader<'_> {
     }
 
     /// The cell `e` is.
-    fn cell(&self, e: &Instance, budget: &mut usize) -> Why<Cell> {
+    fn cell(&self, e: &Instance, budget: &mut Budget) -> Why<Cell> {
         // Simple: the name and the items, which are a select's set, so typed.
         let p = e
             .record("DEFAULT_TOLERANCE_TABLE_CELL")
@@ -229,17 +274,15 @@ impl Reader<'_> {
             None => None,
         }
         .ok_or(Skip::Broken)?;
-        *budget = budget
-            .checked_sub(items.len())
-            .ok_or(Skip::TooManyTolerances)?;
+        budget.take(items.len())?;
         let mut out = String::new();
         let (mut from, mut to) = (None, None);
         let (mut decimals, mut digits) = (None, None);
         let (mut lower, mut upper) = (None, None);
         for item in items {
             let item = self.get(item.as_ref_id().ok_or(Skip::Broken)?)?;
-            if let Some(p) = item.record("DESCRIPTIVE_REPRESENTATION_ITEM") {
-                text(p, 1).clone_into(&mut out);
+            if let Some((_, said)) = described(item) {
+                out = budget.copy(said)?;
                 continue;
             }
             let Some((name, value)) = self.value(item) else {
@@ -273,7 +316,7 @@ impl Reader<'_> {
             _ => return Err(Skip::NoValue),
         };
         Ok(Cell {
-            class: text(p, 0).to_owned(),
+            class: budget.copy(text(p, 0))?,
             of,
             limits,
             text: out,
