@@ -39,7 +39,13 @@ impl<'l> Found<'l> {
     }
 
     fn visit(&mut self) -> Why<()> {
-        *self.left = self.left.checked_sub(1).ok_or(Skip::TooManyItems)?;
+        self.visits(1)
+    }
+
+    /// Counts `n` at once: a list is counted before it is gathered or gone through, as its first
+    /// member may end the walk and any number of walks may come by it.
+    fn visits(&mut self, n: usize) -> Why<()> {
+        *self.left = self.left.checked_sub(n).ok_or(Skip::TooManyItems)?;
         Ok(())
     }
 
@@ -106,7 +112,9 @@ impl Reader<'_> {
                 found.missing |= ids.is_empty();
                 continue;
             }
+            let related = self.related.get(&aspect).map_or(0, Vec::len);
             if COMPOSITES.iter().any(|n| e.has(n)) {
+                found.visits(related)?;
                 let mut parts = self.components(aspect);
                 if !parts.is_empty() {
                     parts.reverse();
@@ -118,6 +126,7 @@ impl Reader<'_> {
             // establishes (NIST ctc_02, ftc_06, stc_08).
             let mut named = false;
             if e.has("DATUM_FEATURE") {
+                found.visits(related)?;
                 for d in self.related.get(&aspect).into_iter().flatten() {
                     if self.get(*d)?.has("DATUM")
                         && let Some(ids) = self.usages.get(d)
@@ -136,8 +145,13 @@ impl Reader<'_> {
     /// those of one feature, or of several it has a relationship to each of (a slot's sides).
     /// Another centre may share some, so what this one has is its own.
     fn centre(&self, aspect: u64, found: &mut Found<'_>) -> Why<()> {
+        let sources = self
+            .derived_from
+            .get(&aspect)
+            .map_or(&[][..], Vec::as_slice);
+        found.visits(sources.len())?;
         let mut own = Found::new(found.left);
-        for source in self.derived_from.get(&aspect).into_iter().flatten() {
+        for source in sources {
             match self.usages.get(source) {
                 Some(ids) => {
                     own.missing |= ids.is_empty();
@@ -169,9 +183,15 @@ impl Reader<'_> {
         Ok(())
     }
 
+    /// [`Reader::components`], counted in the read's `room` before they are gathered.
+    pub(super) fn components_within(&self, aspect: u64, room: &mut Room) -> Why<Vec<u64>> {
+        room.take(self.related.get(&aspect).map_or(0, Vec::len))?;
+        Ok(self.components(aspect))
+    }
+
     /// The component aspects of `aspect`: what it relates to, but the `DATUM` a datum feature
     /// establishes.
-    pub(super) fn components(&self, aspect: u64) -> Vec<u64> {
+    fn components(&self, aspect: u64) -> Vec<u64> {
         self.related
             .get(&aspect)
             .into_iter()

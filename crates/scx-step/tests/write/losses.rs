@@ -47,6 +47,21 @@ ENDSEC;
 END-ISO-10303-21;
 ";
 
+/// [`changed`] by two changes.
+pub(super) fn changed_twice(a: (&str, &str), b: (&str, &str), more: &str) -> Read {
+    let mut text = TEXT.to_owned();
+    for (old, new) in [a, b] {
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        text = text.replacen(old, new, 1);
+    }
+    let (data, end) = text.rsplit_once("ENDSEC;").unwrap();
+    read_pmi(
+        &parse(&format!("{data}{more}\nENDSEC;{end}"))
+            .unwrap()
+            .exchange,
+    )
+}
+
 /// [`TEXT`] with `old` as `new` (it has `old` once; an empty one changes nothing) and the
 /// entities `more`, read.
 pub(super) fn changed(old: &str, new: &str, more: &str) -> Read {
@@ -1040,7 +1055,10 @@ fn lists_that_many_records_share_are_not_gone_through_for_each() {
     ];
     for (old, new, more) in cases {
         let got = changed(old, &new, &more);
-        assert_eq!(got.skipped, vec![], "{old}");
+        // A record's own copy of a long datum system comes out of the read's room.
+        let past: Vec<u64> = got.skipped.iter().map(|s| s.entity).collect();
+        assert!(got.skipped.iter().all(|s| s.why == Skip::TooManyItems));
+        assert_eq!(!past.is_empty(), old == "(#41)", "{old}");
         let entities = |text: &str| text.lines().filter(|l| l.starts_with('#')).count();
         let most = 16 * (entities(TEXT) + entities(&more) + 1024);
         let cut: Vec<u64> = got
@@ -1049,7 +1067,8 @@ fn lists_that_many_records_share_are_not_gone_through_for_each() {
             .filter(|p| p.lost == Loss::More)
             .map(|p| p.entity)
             .collect();
-        let whole = (1000..2000).filter(|id| !cut.contains(id)).count();
+        let whole = (1000..2000).filter(|id| !cut.contains(id) && !past.contains(id));
+        let whole = whole.count();
         assert!(
             whole > 0 && whole * MANY <= most,
             "{old}: {whole} of {most}"

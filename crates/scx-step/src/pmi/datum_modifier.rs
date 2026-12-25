@@ -57,7 +57,9 @@ pub enum DatumModifier {
         /// The value, mm, positive.
         value_mm: f64,
     },
-    /// A modifier that is none of these, by its word: read, kept and written back as it is.
+    /// A modifier that is none of these, by its word: read and kept as it is. No edition of AP242
+    /// has it, so it is left out of a file and listed
+    /// ([`Omitted::Modifier`](crate::write::Omitted::Modifier)).
     Other(String),
 }
 
@@ -72,7 +74,7 @@ pub enum DatumValue {
     Projected,
     /// The diameter of a spherical zone.
     Spherical,
-    /// A kind that is none of these, by its word.
+    /// A kind that is none of these, by its word; not written, as [`DatumModifier::Other`].
     Other(String),
 }
 
@@ -173,6 +175,18 @@ impl DatumValue {
 }
 
 impl DatumModifier {
+    /// Whether an edition of AP242 has it; every edition has the same.
+    pub(crate) const fn in_an_edition(&self) -> bool {
+        !matches!(
+            self,
+            Self::Other(_)
+                | Self::Valued {
+                    kind: DatumValue::Other(_),
+                    ..
+                }
+        )
+    }
+
     /// Every modifier of the table, in its order.
     #[must_use]
     pub fn table() -> [Self; 22] {

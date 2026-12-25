@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use super::losses::changed;
+use super::losses::{changed, changed_twice};
 use super::*;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 use scx_step::pmi::{
@@ -95,13 +95,11 @@ fn edition(ex: &Exchange) -> Ap242Edition {
     }
 }
 
-/// Each of RP 4.1 Table 14's 34 modifiers, and one that is in no table, is written as its word
-/// and reads back, in the first edition of AP242 whose enumeration has it.
+/// Each of RP 4.1 Table 14's 34 modifiers is written as its word and reads back, in the first edition of AP242 whose enumeration has it.
 #[test]
 fn every_tolerance_modifier_writes_and_reads_back() {
-    let mut all = ToleranceModifier::table().to_vec();
+    let all = ToleranceModifier::table().to_vec();
     assert_eq!(all.len(), 34);
-    all.push(ToleranceModifier::Other("SOME_NEW_ONE".into()));
     let mut words = BTreeSet::new();
     for m in all {
         assert!(words.insert(m.word().to_owned()), "{m:?}");
@@ -114,11 +112,27 @@ fn every_tolerance_modifier_writes_and_reads_back() {
         let written = &e.record("GEOMETRIC_TOLERANCE_WITH_MODIFIERS").unwrap()[0];
         assert_eq!(written.as_list().unwrap(), [Param::Enum(m.word().into())]);
         let first = match m.word() {
-            "SOME_NEW_ONE" => Ap242Edition::Fourth,
             w if IN_EDITION_1.contains(&w) => Ap242Edition::First,
             _ => Ap242Edition::Second,
         };
         assert_eq!(edition(&ex), first, "{m:?}");
+    }
+    // What edition 4 added, but for the two that are of a group of elements.
+    for word in [
+        "CONTINUOUS_FEATURES",
+        "DERIVED_FEATURE",
+        "OFFSET_ZONE",
+        "SEPARATE_ZONES",
+        "STOCK",
+        "UNSPECIFIED_ANGULAR_TOLERANCE_ZONE_OFFSET",
+        "UNSPECIFIED_LINEAR_TOLERANCE_ZONE_OFFSET",
+        "VARIABLE_ANGLE",
+    ] {
+        let ex = back(vec![Tolerance {
+            modifiers: vec![ToleranceModifier::Other(word.into())],
+            ..position()
+        }]);
+        assert_eq!(edition(&ex), Ap242Edition::Fourth, "{word}");
     }
     // The practice's own spelling of two of them.
     for (spelt, m) in [
@@ -132,8 +146,7 @@ fn every_tolerance_modifier_writes_and_reads_back() {
     }
 }
 
-/// Each of RP 4.1 Table 15's 22 modifiers of a datum reference, one that is in no table, and one
-/// with a value of each kind; on a single datum and on a common datum's.
+/// Each of RP 4.1 Table 15's 22 modifiers of a datum reference, and one with a value of each kind; on a single datum and on a common datum's.
 #[test]
 fn every_datum_modifier_writes_and_reads_back() {
     let table = DatumModifier::table();
@@ -145,14 +158,7 @@ fn every_datum_modifier_writes_and_reads_back() {
         value_mm: 12.5,
     };
     let kinds = DatumValue::table().into_iter();
-    let all = table
-        .into_iter()
-        .chain([DatumModifier::Other("SOME_NEW_ONE".into())])
-        .chain(
-            kinds
-                .chain([DatumValue::Other("NEW_KIND".into())])
-                .map(valued),
-        );
+    let all = table.into_iter().chain(kinds.map(valued));
     for m in all {
         let with = DatumRef {
             modifiers: vec![m.clone()],
@@ -232,15 +238,75 @@ fn datum_systems_that_differ_in_a_modifier_are_two() {
         .map(|s| s.1.params()[0].as_str().unwrap())
         .collect();
     assert_eq!(names, ["A", "A(M)(FREE_STATE)"]);
-    // A word of no table that is one of the short names is not that modifier.
-    let word = |w: &str| on_a(vec![DatumModifier::Other(w.into())]);
-    let ex = back(vec![
-        on_a(vec![DatumModifier::MaximumMaterial]),
-        word("M"),
-        on_a(vec![DatumModifier::LeastMaterial]),
-        word("L"),
-    ]);
-    assert_eq!(named(&ex, "DATUM_SYSTEM").len(), 4);
+}
+
+/// A word that no edition of AP242 has, of a tolerance, a datum reference, its value and a frame
+/// below, is read and held. A file would be in no edition with it: the tolerance is written
+/// without it, in the edition the rest asks for, and the list names each; or the file is refused.
+#[test]
+fn a_modifier_of_no_edition_is_left_out_and_listed() {
+    // Of a datum's system `A(M)` is a name; the word `M` is still none of an edition's.
+    let new = || "M".to_owned();
+    let valued = DatumModifier::Valued {
+        kind: DatumValue::Other("NEW_KIND".into()),
+        value_mm: 2.0,
+    };
+    let clean = Tolerance {
+        modifiers: vec![ToleranceModifier::FreeState],
+        datums: vec![DatumRef::new("A").into()],
+        ..position()
+    };
+    let mut t = clean.clone();
+    t.modifiers.insert(0, ToleranceModifier::Other(new()));
+    t.datums[0].0[0].modifiers = vec![DatumModifier::Other(new()), valued];
+    t.lower = vec![t.clone()];
+    let (b, _) = plain();
+    let part = |t: Tolerance<On>| Part {
+        name: "Part",
+        bodies: vec![Body::new("Body", &b)],
+        pmi: Pmi {
+            datums: vec![Datum {
+                letters: "A".into(),
+                items: vec![on(0, Item::Face(plane(&b, 0, 0.0)))],
+            }],
+            tolerances: vec![t],
+            ..Pmi::default()
+        },
+        ..Part::default()
+    };
+    let opts = WriteOptions::default().without_validation();
+    let w = run(|cx| write(&[part(t.clone())], 0, &opts, cx)).unwrap();
+    let left = |datum: Option<&str>, word: &str| {
+        let modifier = Omitted::Modifier {
+            record: Record::Tolerance(0),
+            datum: datum.map(str::to_owned),
+            word: word.to_owned(),
+        };
+        (0, modifier)
+    };
+    let frame = [
+        left(None, "M"),
+        left(Some("A"), "M"),
+        left(Some("A"), "NEW_KIND"),
+    ];
+    assert_eq!(w.omitted, [frame.clone(), frame].concat());
+    assert_eq!(w.edition, Ap242Edition::First);
+    let without = Tolerance {
+        lower: vec![clean.clone()],
+        ..clean
+    };
+    let same = run(|cx| write(&[part(without)], 0, &opts, cx)).unwrap();
+    assert_eq!(same.omitted, vec![]);
+    assert_eq!(w.into_parts().0.text, same.into_parts().0.text);
+
+    let strict = opts.refusing_unwritable();
+    match run(|cx| write(&[part(t)], 0, &strict, cx)) {
+        Err(WriteError::Pmi { record, cause, .. }) => {
+            assert_eq!(record, Record::Tolerance(0));
+            assert_eq!(cause, PmiCause::UnknownModifier { word: new() });
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
 }
 
 /// Letters may hold the `-` that joins those of a common datum in a system's name: the datum
@@ -302,6 +368,39 @@ fn what_is_of_another_part_is_not_read_as_this_ones() {
         let whole = changed("", "", "");
         assert_eq!(got.parts[0].pmi.tolerances, whole.parts[0].pmi.tolerances);
     }
+    // A datum is this part's where a feature, a size or a target of this part establishes it,
+    // whichever part it says it is of itself, and wherever the feature is in the file.
+    let away = "#70=PRODUCT_DEFINITION_SHAPE('','',$);\n";
+    let own = "#32=DATUM('',$,#1,.F.,'A');";
+    let by_feature = "#33=SHAPE_ASPECT_RELATIONSHIP('',$,#30,#32);";
+    let after = "#80=DATUM_FEATURE('',$,#1,.T.);
+#81=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#80,#10,#13);
+#82=SHAPE_ASPECT_RELATIONSHIP('',$,#80,#32);\n";
+    let size = "#80=DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('',$,#1,.T.,#80,'diameter');
+#81=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#80,#10,#13);
+#82=SHAPE_ASPECT_RELATIONSHIP('',$,#80,#32);
+#83=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#80,#52);\n";
+    let target = "#80=DATUM_TARGET('','area',#1,.T.,'1');
+#81=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#80,#10,#13);
+#82=SHAPE_ASPECT_RELATIONSHIP('',$,#80,#32);\n";
+    for (relation, established) in [(by_feature, ""), ("", after), ("", size), ("", target)] {
+        let data = changed_twice(
+            (own, "#32=DATUM('',$,#70,.F.,'A');"),
+            (by_feature, relation),
+            &format!("{away}{other}{established}{to}"),
+        );
+        let why: Vec<_> = data.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+        // The feature #30 of the file establishes no datum in all but the first.
+        let refused = (66, &Skip::DatumReference);
+        let mut want = vec![refused];
+        if relation.is_empty() {
+            want.insert(0, (30, &Skip::NoLetters));
+        }
+        assert_eq!(why, want, "{established}");
+        let tolerances = &data.parts[0].ids.tolerances;
+        let frame = tolerances.iter().find(|t| t.entity == 43).unwrap();
+        assert_eq!(frame.datums, [32]);
+    }
     // Letters that this part has not are no other datum's (NIST ftc_09 has such a tolerance).
     let got = changed("", "", &format!("{other}{to}").replace("'A'", "'Z'"));
     assert_eq!(got.skipped, vec![]);
@@ -310,6 +409,113 @@ fn what_is_of_another_part_is_not_read_as_this_ones() {
     assert_eq!(ids[k].datums, [61]);
     let datums = &got.parts[0].pmi.tolerances[k].datums;
     assert_eq!(*datums, [Compartment::from(DatumRef::new("Z"))]);
+}
+
+/// Tolerances that share a datum system each have all its references: a file could ask for the
+/// product of two of its counts, by one reference many times, by many of them, in frames below
+/// one another, all over the part, or by the elements of a group. A tolerance past the room of the
+/// read is skipped with its cause, and one that is read has its datum system whole.
+#[test]
+fn a_shared_datum_system_is_copied_within_the_room_of_the_read() {
+    const TOLERANCES: usize = 400;
+    const REFERENCES: usize = 400;
+    let list = |id: &dyn Fn(usize) -> usize| -> String {
+        let ids: Vec<_> = (0..REFERENCES).map(|k| format!("#{}", id(k))).collect();
+        ids.join(",")
+    };
+    let repeated = list(&|_| 41);
+    let distinct = list(&|k| 2000 + k);
+    let compartments: String = (0..REFERENCES)
+        .map(|k| {
+            let k = 2000 + k;
+            format!("#{k}=DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,#32,$);\n")
+        })
+        .collect();
+    let elements = compartments.replace("COMPARTMENT", "ELEMENT");
+    let common = format!(
+        "{elements}#3000=DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,COMMON_DATUM_LIST(({distinct})),$);\n"
+    );
+    let plain = |k: usize, on: &str| {
+        format!(
+            "#{}=PERPENDICULARITY_TOLERANCE('','',#40,{on},(#42));\n",
+            100 + k
+        )
+    };
+    let on_face: String = (0..TOLERANCES).map(|k| plain(k, "#22")).collect();
+    let all_over = on_face.replace(",#22,", ",#1,");
+    let mut below = on_face.clone();
+    for k in 1..TOLERANCES {
+        if k % 10 != 0 {
+            below += &format!(
+                "#{}=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',#{},#{});\n",
+                1000 + k,
+                99 + k,
+                100 + k
+            );
+        }
+    }
+    for (what, system, more) in [
+        ("repeated", &repeated, on_face.clone()),
+        ("distinct", &distinct, compartments + &on_face),
+        ("common", &"#3000".to_owned(), common + &on_face),
+        ("all over", &repeated, all_over),
+        ("below", &repeated, below),
+    ] {
+        let got = changed("(#41)", &format!("({system})"), &more);
+        let tolerances = &got.parts[0].ids.tolerances;
+        let mut frames: Vec<&scx_step::pmi::FrameIds> = tolerances.iter().collect();
+        let mut k = 0;
+        while let Some(at) = frames.get(k).copied() {
+            frames.extend(&at.lower);
+            k += 1;
+        }
+        let ids: usize = frames.iter().map(|f| f.datums.len()).sum();
+        let entities = 45 + 3 * TOLERANCES;
+        assert!(
+            ids > 0 && ids <= 64 * (entities + 1024) / 2,
+            "{what}: {ids}"
+        );
+        for f in &frames {
+            // The flatness #46 has none.
+            let whole = if f.entity == 46 { 0 } else { REFERENCES };
+            assert_eq!(f.datums.len(), whole, "{what}");
+        }
+        let entity = |e: u64| (100..100 + TOLERANCES as u64).contains(&e);
+        let past = got.skipped.iter().filter(|s| entity(s.entity));
+        assert!(past.clone().all(|s| s.why == Skip::TooManyItems), "{what}");
+        assert!(past.clone().count() > 0, "{what}");
+        assert_eq!(past.count() + frames.len(), TOLERANCES + 2, "{what}");
+    }
+}
+
+/// Tolerances on one group of many elements, each element on its own: the list of them is counted
+/// for each tolerance before it is gathered, though the first element has nothing to read.
+#[test]
+fn the_elements_of_a_shared_group_are_counted_before_they_are_gathered() {
+    const TOLERANCES: usize = 2000;
+    const ELEMENTS: usize = 20_000;
+    let mut more =
+        String::from("#90=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#1,.T.);\n");
+    for k in 0..ELEMENTS {
+        let k = 100_000 + k;
+        more += &format!("#{k}=SHAPE_ASPECT_RELATIONSHIP('','',#90,#24);\n");
+    }
+    for word in [".EACH_RADIAL_ELEMENT.", ".FREE_STATE."] {
+        let mut text = more.clone();
+        for k in 0..TOLERANCES {
+            text += &format!(
+                "#{}=(FLATNESS_TOLERANCE()GEOMETRIC_TOLERANCE('','',#40,#90)\
+GEOMETRIC_TOLERANCE_WITH_MODIFIERS(({word})));\n",
+                1000 + k
+            );
+        }
+        let got = changed("", "", &text);
+        let count = |why: Skip| got.skipped.iter().filter(|s| s.why == why).count();
+        let (walked, past) = (count(Skip::NoItems), count(Skip::TooManyItems));
+        assert_eq!(walked + past, TOLERANCES);
+        // 64 for each entity and 1024 more, over the 20,000 of one look at the group: some 73.
+        assert!((1..100).contains(&walked), "{walked}");
+    }
 }
 
 /// The rules edition 4 has for a tolerance's modifiers (`geometric_tolerance_with_modifiers`):
@@ -1549,7 +1755,7 @@ fn what_edition_4_has_a_rule_against_is_left_out_of_it() {
         vec![on(0, Item::CentreOf(walls.clone()))],
     );
     let word = ToleranceModifier::Other("CONTINUOUS_FEATURES".into());
-    let never = with(&[derived.clone(), word.clone()], face());
+    let never = with(&[derived.clone(), word], face());
     let below = Tolerance {
         lower: vec![on_face()],
         ..with(&[], face())

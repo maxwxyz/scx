@@ -115,6 +115,13 @@ pub enum PmiCause {
         /// The modifier's word.
         word: String,
     },
+    /// A modifier of the tolerance or of a datum reference by a word that no edition of AP242
+    /// has. The tolerance is written without it ([`Omitted::Modifier`](crate::write::Omitted)), or
+    /// the file refused.
+    UnknownModifier {
+        /// The modifier's word.
+        word: String,
+    },
     /// More than three datum references.
     TooManyDatums,
     /// A kind with datum references given none.
@@ -214,6 +221,7 @@ impl PmiCause {
             Self::NoCentre { .. } => "step_pmi_no_centre",
             Self::Contradiction(c) => c.name(),
             Self::ModifierRule { .. } => "step_pmi_modifier_rule",
+            Self::UnknownModifier { .. } => "step_pmi_unknown_modifier",
             Self::TooManyDatums => "step_pmi_too_many_datums",
             Self::NeedsDatum => "step_pmi_needs_datum",
             Self::TakesNoDatum => "step_pmi_takes_no_datum",
@@ -284,6 +292,9 @@ impl fmt::Display for PmiCause {
                 f,
                 "the modifier {word} does not go with its feature or the other modifiers"
             ),
+            Self::UnknownModifier { word } => {
+                write!(f, "no edition of AP242 has the modifier {word}")
+            }
             Self::TooManyDatums => f.write_str("more than three datums"),
             Self::NeedsDatum => f.write_str("its kind needs a datum"),
             Self::TakesNoDatum => f.write_str("its kind takes no datum"),
@@ -764,6 +775,7 @@ impl scx_brep::Located for PmiCause {
             Self::CentreNotAlone
             | Self::Contradiction(_)
             | Self::ModifierRule { .. }
+            | Self::UnknownModifier { .. }
             | Self::NoItems
             | Self::Letters { .. }
             | Self::UnknownDatum { .. }

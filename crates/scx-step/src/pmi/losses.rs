@@ -16,7 +16,7 @@ use super::held::{held_modifiers, projection_params, toleranced};
 use super::held_zone::HeldZones;
 use super::{
     COMPOSITES, FileLimits, Qualifier, Read, Reader, Skip, Skipped, ToleranceKind,
-    ToleranceModifier, Zone,
+    ToleranceModifier, Why, Zone,
 };
 
 /// Something the file says of a record that the record does not hold. Lengths are millimetres,
@@ -164,8 +164,9 @@ pub(super) const ROOM: usize = 1024;
 /// A drawing's tolerance has about ten: its datum system, zone and what they are made of.
 const VISITS: usize = 16;
 
-/// How many aspects and items of features a read looks at, for each loss it may list: any number of
-/// records may be on one feature of thousands of faces, and each has them all.
+/// How many aspects and items of features and members of datum systems a read looks at, for each
+/// loss it may list: any number of records may be on one feature of thousands of faces or name one
+/// datum system, and each has them all.
 const ITEMS: usize = 64;
 
 /// The most characters kept of a word or a text of the file: more than any name of RP 4.1 has.
@@ -181,7 +182,8 @@ const ROUNDING: f64 = 1e-6;
 pub(super) struct Room {
     losses: usize,
     pub(super) visits: usize,
-    /// How many aspects and items more are looked at for the records' features.
+    /// How many aspects and items more are looked at for the records' features, and how many
+    /// members of the lists of the datum systems for their references.
     pub(super) items: usize,
     /// What the zones hold, and which tolerances there was no room for it.
     pub(super) zones: HeldZones,
@@ -197,6 +199,12 @@ impl Room {
             items: losses.saturating_mul(ITEMS),
             zones: HeldZones::default(),
         }
+    }
+
+    /// Counts `n` members of a list, before it is gone through or copied.
+    pub(super) fn take(&mut self, n: usize) -> Why<()> {
+        self.items = self.items.checked_sub(n).ok_or(Skip::TooManyItems)?;
+        Ok(())
     }
 
     /// The losses `lost` of one record, or [`Loss::More`] where there is no room for them.
@@ -479,16 +487,26 @@ impl Reader<'_> {
     }
 
     /// The datums of a part with the letters of one before them, as long as `room` for them is
-    /// left in the read.
+    /// left in the read: those that are of the part, and those a feature, a size or a target of
+    /// it establishes.
     pub(super) fn duplicate_letters(&self, room: &mut Room) -> Vec<Partial> {
-        let mut first: BTreeMap<(Option<u64>, &str), u64> = BTreeMap::new();
-        let mut out = Vec::new();
+        let mut found = BTreeSet::new();
         for (id, e) in self.all.iter() {
-            let Some(letters) = identification(e).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let first = *first.entry((self.shape(id), letters)).or_insert(id);
-            if first != id {
+            if let Some(letters) = identification(e).filter(|s| !s.is_empty()) {
+                found.insert((id, self.shape(id), letters));
+            }
+        }
+        for (&shape, all) in self.bindings() {
+            for (&letters, ids) in all {
+                found.extend(ids.iter().map(|&id| (id, Some(shape), letters)));
+            }
+        }
+        let mut first: BTreeMap<(Option<u64>, &str), u64> = BTreeMap::new();
+        let mut said = BTreeSet::new();
+        let mut out = Vec::new();
+        for (id, shape, letters) in found {
+            let first = *first.entry((shape, letters)).or_insert(id);
+            if first != id && said.insert((id, first)) {
                 let lost = room.list(vec![Loss::DuplicateDatumLetters {
                     letters: clip(letters),
                     first,

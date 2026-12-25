@@ -611,6 +611,7 @@ impl Out<'_, '_, '_> {
     /// references, and numbered where another has that name, as a system's name and shape are
     /// unique (UR1).
     fn system(&mut self, rec: Record, refs_: &[Compartment]) -> R<u64> {
+        let refs_ = &*tolerance::as_written(refs_);
         let key = format!("{refs_:?}");
         if let Some(&id) = self.systems.get(&key) {
             return Ok(id);

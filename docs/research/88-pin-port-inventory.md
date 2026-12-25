@@ -166018,3 +166018,5 @@ A part's geometric tolerances are read and written with all they say (research 1
 - A tolerance to another part's datum is skipped where its own part has a datum of the same letters, and so is a lower frame on another part. NIST's ftc_09 #11143 names another part's datums, whose letters its own part lacks, and is read as before.
 - The items of all features of a read are within 64 times the file's entities and 1024. Before, any number of tolerances could each copy one feature of thousands of faces.
 - NIST AP242 files: tolerances 348 to 360 of 362, dimensions, datums and targets as before.
+- A datum is of the part whose feature, size or target establishes it, whichever part it says it is of itself. The lists of the datum systems come out of the same room as the features: 400 tolerances to one system of 400 references read as 160,400 datums before.
+- A modifier that no edition of AP242 has is held, and left out of a file and listed (`Omitted::Modifier`); it asked for edition 4 before, whose enumeration lacks it.

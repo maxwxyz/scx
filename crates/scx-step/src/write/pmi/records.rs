@@ -305,6 +305,22 @@ impl<'p> Held<'p> {
                     written,
                 }),
         );
+        for (record, datum, word) in self.modifiers_left_out() {
+            out.push(Omitted::Modifier {
+                record,
+                datum: datum.map(str::to_owned),
+                word: word.to_owned(),
+            });
+        }
         out
+    }
+
+    /// The modifiers of the tolerances that write which no edition of AP242 has, each with the
+    /// letters of the datum reference it is of.
+    pub fn modifiers_left_out(&self) -> impl Iterator<Item = (Record, Option<&'p str>, &'p str)> {
+        self.records.tolerances.iter().flat_map(|&(k, t)| {
+            let left = super::tolerance::unwritten(t).into_iter();
+            left.map(move |(datum, word)| (Record::Tolerance(k), datum, word))
+        })
     }
 }

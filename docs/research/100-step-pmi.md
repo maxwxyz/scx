@@ -755,10 +755,16 @@ begun which tolerances write.
   more is skipped (`Skip::TooManyItems`). A zone projects from a feature that names nothing only
   where nothing at all is found; one found in part is a `Loss::ProjectedZone`.
 - **All features of a read** look at 64 times as many aspects and items as one may: any number of
-  records may be on one feature of thousands of faces, and each has them all. A record past that is
-  skipped (`Skip::TooManyItems`).
+  records may be on one feature of thousands of faces, and each has them all. The lists of the datum
+  systems come out of the same room (each reference with its modifiers), as any number of tolerances
+  may name one system and a list may repeat a reference. A list is counted before it is gathered or
+  gone through. A record past the room is skipped (`Skip::TooManyItems`), so no datum system is read in
+  part.
 - **Another part's.** A tolerance to a `DATUM` of another part, where its own part has one of the same
-  letters, is skipped (`Skip::DatumReference`): the letters would name that one. Without one it is
+  letters, is skipped (`Skip::DatumReference`): the letters would name that one. A part has the
+  `DATUM`s that say they are of it, and those that a feature, a size or a target of it establishes,
+  whichever part they say, as the record is of the part of that feature. Two of a part with the same
+  letters are a `Loss::DuplicateDatumLetters`, both read. Without one it is
   read, as NIST's ftc_09 #11143 is, and `FrameIds::datums` has the `DATUM`. A composite
   tolerance's lower frame on another part is skipped too (`Skip::ToleranceRelationship`).
 - **A datum system's name** is its references, numbered (`A-B #2`) where another system has that name:
@@ -777,7 +783,10 @@ editions of AP242"):
   on. A name of no table is in no edition's; the practice allows it (§6.9.2), so it is written and
   asks for none.
 - Edition 4 has ten more modifiers (`continuous_features`, `offset_zone`, ...). They read and write
-  as `Other`, which asks for edition 4.
+  as `Other`, which asks for edition 4. Any other word, of a tolerance or a datum reference, is in no
+  edition: it is read and held, and written it would make a file that is in none, whatever edition
+  it states. The tolerance is written without it, the list says so (`Omitted::Modifier`), and the
+  strict option refuses the file (`step_pmi_unknown_modifier`).
 - Ⓐ: `geometric_tolerance_with_modifiers` WR1 asks for a product definitional feature in editions 2
   and 3 and for a lone `CENTRE_OF_SYMMETRY` in edition 4. So Ⓐ on faces asks for edition 2 and on a
   centre for edition 4. In a file of edition 4, named or taken there by another record, Ⓐ on

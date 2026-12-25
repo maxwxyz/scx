@@ -4,6 +4,8 @@
 //! and planes as entities on it (CAx-IF recommended practice 4.1 §6.9.2-7). The reading is
 //! `pmi/held.rs`. A tolerance with none of it is written as before.
 
+use std::borrow::Cow;
+
 use scx_num::frame::Frame;
 use scx_p21::exchange::{Param, Record as P21Record};
 use scx_p21::protocol::Ap242Edition;
@@ -12,13 +14,12 @@ use super::super::{axis_item, geometry, p42, r, refs, s};
 use super::records::Check;
 use super::{E, Out, PmiCause, R, centre, logical, real};
 use crate::pmi::{
-    AffectedPlane, DatumModifier, DatumRef, DatumValue, On, Record, Tolerance, ToleranceModifier,
+    AffectedPlane, Compartment, DatumModifier, DatumRef, On, Record, Tolerance, ToleranceModifier,
     Zone,
 };
 
 /// A datum reference in a datum system's name: its letters and each modifier in parentheses,
-/// `A(M)`. A name says every modifier, and one of no table so that it is none of these short
-/// ones.
+/// `A(M)`. A name says every modifier.
 pub(super) fn reference_name(d: &DatumRef) -> String {
     let mut name = d.letters.clone();
     for m in &d.modifiers {
@@ -26,7 +27,6 @@ pub(super) fn reference_name(d: &DatumRef) -> String {
             DatumModifier::MaximumMaterial => "M".to_owned(),
             DatumModifier::LeastMaterial => "L".to_owned(),
             DatumModifier::Valued { kind, value_mm } => format!("{} {value_mm:?}", kind.word()),
-            DatumModifier::Other(word) => format!("other {word}"),
             m => m.word().to_owned(),
         };
         name.push('(');
@@ -40,16 +40,17 @@ pub(super) fn reference_name(d: &DatumRef) -> String {
 /// frames below it aside (their long forms: docs/research/100-step-pmi.md, "The editions of
 /// AP242").
 ///
-/// - A modifier: edition 1's enumeration has 15 of the 34, edition 2's all; a word of neither came
-///   with edition 4 at the earliest. Every edition has the 22 of a datum reference and the four
-///   kinds of value.
+/// - A modifier: edition 1's enumeration has 15 of the 34, edition 2's all, and edition 4 ten
+///   more. Every edition has the 22 of a datum reference and the four kinds of value. A word of
+///   none is not written ([`unwritten`]).
 /// - Ⓐ on a centre: edition 4's rule has it on a `CENTRE_OF_SYMMETRY`, those of editions 2 and 3
 ///   on the feature itself (`geometric_tolerance_with_modifiers` WR1).
 /// - A zone form: the rule `tolerance_zone_form_name_constraint` lists ten names in edition 1 and
 ///   nine more from edition 2 on. One of no table is in no edition's list, so none is asked for.
 pub(super) fn first(t: &Tolerance<On>) -> Ap242Edition {
     use Ap242Edition::{First, Fourth, Second};
-    let modifiers = t.modifiers.iter().map(|m| match m {
+    let written = t.modifiers.iter().filter(|m| m.in_an_edition());
+    let modifiers = written.map(|m| match m {
         ToleranceModifier::Other(_) => Fourth,
         ToleranceModifier::CircleA if centre::only(&t.items) => Fourth,
         ToleranceModifier::MaximumMaterial
@@ -69,15 +70,6 @@ pub(super) fn first(t: &Tolerance<On>) -> Ap242Edition {
         | ToleranceModifier::SeparateRequirement => First,
         _ => Second,
     });
-    let references = t.datums.iter().flat_map(|c| &c.0);
-    let datums = references.flat_map(|d| &d.modifiers).map(|m| match m {
-        DatumModifier::Other(_)
-        | DatumModifier::Valued {
-            kind: DatumValue::Other(_),
-            ..
-        } => Fourth,
-        _ => First,
-    });
     let zone = match t.zone {
         Zone::WithinSphere
         | Zone::WithinCone
@@ -90,7 +82,36 @@ pub(super) fn first(t: &Tolerance<On>) -> Ap242Edition {
         | Zone::BetweenNonEquidistantPlanes => Second,
         _ => First,
     };
-    modifiers.chain(datums).fold(zone, Ord::max)
+    modifiers.fold(zone, Ord::max)
+}
+
+/// The modifiers of `t` and the frames below it that no edition of AP242 has a word for, each with
+/// the letters of the datum reference it is of: a file with one would be in no edition, whatever it
+/// says, so the tolerance is written without them.
+pub(super) fn unwritten(t: &Tolerance<On>) -> Vec<(Option<&str>, &str)> {
+    let mut out = Vec::new();
+    for t in t.frames() {
+        let own = t.modifiers.iter().filter(|m| !m.in_an_edition());
+        out.extend(own.map(|m| (None, m.word())));
+        for d in t.datums.iter().flat_map(|c| &c.0) {
+            let of_datum = d.modifiers.iter().filter(|m| !m.in_an_edition());
+            out.extend(of_datum.map(|m| (Some(d.letters.as_str()), m.word())));
+        }
+    }
+    out
+}
+
+/// The references `all` with the modifiers an edition has.
+pub(super) fn as_written(all: &[Compartment]) -> Cow<'_, [Compartment]> {
+    let known = |d: &DatumRef| d.modifiers.iter().all(DatumModifier::in_an_edition);
+    if all.iter().flat_map(|c| &c.0).all(known) {
+        return Cow::Borrowed(all);
+    }
+    let mut all = all.to_vec();
+    for d in all.iter_mut().flat_map(|c| &mut c.0) {
+        d.modifiers.retain(DatumModifier::in_an_edition);
+    }
+    Cow::Owned(all)
 }
 
 /// That the modifiers of `t` and what it is on go together by the rules of an edition of AP242
@@ -202,8 +223,9 @@ impl Out<'_, '_, '_> {
     /// The records of `t` that make it more than its kind: none for a plain tolerance.
     pub(super) fn tolerance_records(&mut self, t: &Tolerance<On>) -> R<Vec<P21Record>> {
         let mut records = Vec::new();
-        if !t.modifiers.is_empty() {
-            let words = t.modifiers.iter().map(|m| word(m.word())).collect();
+        let written = t.modifiers.iter().filter(|m| m.in_an_edition());
+        let words: Vec<_> = written.map(|m| word(m.word())).collect();
+        if !words.is_empty() {
             records.push(P21Record::new(
                 "GEOMETRIC_TOLERANCE_WITH_MODIFIERS",
                 vec![Param::List(words)],

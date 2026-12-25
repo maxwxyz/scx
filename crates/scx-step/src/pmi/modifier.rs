@@ -75,7 +75,10 @@ pub enum ToleranceModifier {
     ValleyDepth,
     /// Q: standard deviation.
     StandardDeviation,
-    /// A modifier that is none of these, by its word: read, kept and written back as it is.
+    /// A modifier that is none of these, by its word: read and kept as it is. The ten that
+    /// edition 4 of AP242 added (`CONTINUOUS_FEATURES`, `EACH_ELEMENT`, ...) are written; no
+    /// edition has any other, so it is left out of a file and listed
+    /// ([`Omitted::Modifier`](crate::write::Omitted::Modifier)).
     Other(String),
 }
 
@@ -210,6 +213,21 @@ const SPELLINGS: [(&str, ToleranceModifier); 2] = [
     ("TOTAL_RANGE_DEVIATION", ToleranceModifier::TotalRange),
 ];
 
+/// The words edition 4 of AP242 added to `geometric_tolerance_modifier`, which RP 4.1 does not
+/// have: each is a [`ToleranceModifier::Other`].
+const IN_EDITION_4: [&str; 10] = [
+    "CONTINUOUS_FEATURES",
+    "DERIVED_FEATURE",
+    "EACH_ELEMENT",
+    "INDIVIDUALLY",
+    "OFFSET_ZONE",
+    "SEPARATE_ZONES",
+    "STOCK",
+    "UNSPECIFIED_ANGULAR_TOLERANCE_ZONE_OFFSET",
+    "UNSPECIFIED_LINEAR_TOLERANCE_ZONE_OFFSET",
+    "VARIABLE_ANGLE",
+];
+
 impl ToleranceModifier {
     /// Every modifier of the table, in its order.
     #[must_use]
@@ -264,6 +282,16 @@ impl ToleranceModifier {
             Self::EachRadialElement => true,
             Self::Other(word) => ["EACH_ELEMENT", "INDIVIDUALLY"].contains(&word.as_str()),
             _ => false,
+        }
+    }
+}
+
+impl ToleranceModifier {
+    /// Whether an edition of AP242 has it: the 34 of the table, and what edition 4 added.
+    pub(crate) fn in_an_edition(&self) -> bool {
+        match self {
+            Self::Other(word) => IN_EDITION_4.contains(&word.as_str()),
+            _ => true,
         }
     }
 }

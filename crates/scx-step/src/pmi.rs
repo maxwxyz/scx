@@ -157,7 +157,8 @@ pub enum Skip {
     /// A centre of symmetry derived from something that is not a face, or from nothing.
     CentreNotOfOneFace,
     /// A feature whose centres of symmetry derive from more items, one counted for each centre,
-    /// than the file has entities and 1024 more; or one past 64 times that for all features read.
+    /// than the file has entities and 1024 more. Or a record past 64 times that for all features
+    /// and all lists of the datum systems read, which records may share.
     TooManyItems,
     /// A datum feature with no datum letters, or a datum target related to no datum.
     NoLetters,
@@ -740,13 +741,16 @@ struct Reader<'a> {
     shapes: BTreeMap<u64, u64>,
     /// Datum target to the feature aspect it lies on (`FEATURE_FOR_DATUM_TARGET_RELATIONSHIP`).
     target_features: BTreeMap<u64, u64>,
-    /// The letters of each part's datums, found when a tolerance first names another part's.
-    part_letters: OnceCell<BTreeMap<u64, BTreeSet<&'a str>>>,
+    /// [`Reader::bindings`], found when they are first asked for.
+    bindings: OnceCell<Bindings<'a>>,
     /// [`body_contexts`]' answers, found when one is first asked for.
     body_contexts: OnceCell<BTreeMap<u64, u64>>,
 }
 
 type Why<T> = Result<T, Skip>;
+
+/// The `DATUM`s each part has by their letters.
+type Bindings<'a> = BTreeMap<u64, BTreeMap<&'a str, BTreeSet<u64>>>;
 
 impl<'a> Reader<'a> {
     fn new(ex: &'a Exchange) -> Self {
@@ -771,7 +775,7 @@ impl<'a> Reader<'a> {
             properties: BTreeMap::new(),
             shapes: BTreeMap::new(),
             target_features: BTreeMap::new(),
-            part_letters: OnceCell::new(),
+            bindings: OnceCell::new(),
             body_contexts: OnceCell::new(),
         };
         let all = ex.in_id_order();
@@ -984,8 +988,14 @@ impl<'a> Reader<'a> {
 
     /// The datum a datum reference compartment or element `r` names, with its
     /// modifiers; its `DATUM` goes into `ids`.
-    fn datum_ref(&self, r: &Instance, ids: &mut FrameIds) -> Why<DatumRef> {
+    fn datum_ref(
+        &self,
+        r: &Instance,
+        ids: &mut FrameIds,
+        room: &mut losses::Room,
+    ) -> Why<DatumRef> {
         let (letters, datum) = self.referred(r).ok_or(Skip::DatumReference)?;
+        room.take(Self::looked_at(r, letters))?;
         ids.datums.push(datum);
         Ok(DatumRef {
             letters: letters.to_owned(),
@@ -1011,25 +1021,61 @@ impl<'a> Reader<'a> {
 
     /// The letters of the datum the datum feature `feature` establishes, and its `DATUM`.
     fn letters(&self, feature: u64) -> Option<(String, u64)> {
+        let (letters, datum) = self.established(feature)?;
+        Some((letters.to_owned(), datum))
+    }
+
+    /// [`Reader::letters`], the file's own.
+    fn established(&self, feature: u64) -> Option<(&'a str, u64)> {
         self.related
             .get(&feature)?
             .iter()
-            .find_map(|&d| Some((self.datum_letters(d)?.to_owned(), d)))
+            .find_map(|&d| Some((self.datum_letters(d)?, d)))
     }
 
-    /// The letters of the datums of the part `shape`.
-    fn letters_of(&self, shape: u64) -> &BTreeSet<&'a str> {
-        static NONE: BTreeSet<&str> = BTreeSet::new();
-        let all = self.part_letters.get_or_init(|| {
-            let mut all: BTreeMap<u64, BTreeSet<&str>> = BTreeMap::new();
+    /// The `DATUM`s of each part's shape by their letters: those that are of it, and those a
+    /// datum feature, a size or a datum target of it establishes, whichever part they say they are
+    /// of, as the record is of the part of that feature.
+    fn bindings(&self) -> &Bindings<'a> {
+        self.bindings.get_or_init(|| {
+            let mut all = Bindings::new();
+            let mut bind = |aspect: u64, datum: u64| {
+                if let (Some(shape), Some(letters)) =
+                    (self.shape(aspect), self.datum_letters(datum))
+                {
+                    let of_part = all.entry(shape).or_default();
+                    of_part.entry(letters).or_default().insert(datum);
+                }
+            };
             for (id, e) in self.all.iter() {
-                if let (Some(letters), Some(shape)) = (losses::identification(e), self.shape(id)) {
-                    all.entry(shape).or_default().insert(letters);
+                if e.has("DATUM") {
+                    bind(id, id);
+                }
+                let establishes = [
+                    "DATUM_FEATURE",
+                    "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
+                    "DATUM_TARGET",
+                    "PLACED_DATUM_TARGET_FEATURE",
+                ];
+                if establishes.iter().any(|n| e.has(n))
+                    && let Some((_, datum)) = self.established(id)
+                {
+                    bind(id, datum);
                 }
             }
             all
-        });
-        all.get(&shape).unwrap_or(&NONE)
+        })
+    }
+
+    /// Whether the letters of the `DATUM` `datum` name another one in the part `shape`, and it is
+    /// none of the part's own. A part may have two of the same letters, each a
+    /// [`Loss::DuplicateDatumLetters`].
+    fn names_another(&self, datum: u64, shape: u64) -> bool {
+        let letters = self.datum_letters(datum).unwrap_or("");
+        self.bindings()
+            .get(&shape)
+            .and_then(|all| all.get(letters))
+            .is_some_and(|ids| !ids.contains(&datum))
     }
 
     /// The letters of the `DATUM` `datum`, where it has some.
@@ -1258,7 +1304,7 @@ impl<'a> Reader<'a> {
                         .and_then(Param::as_str)
                         == Some("pattern of features"));
             if pattern {
-                let members = self.components(aspect);
+                let members = self.components_within(aspect, room)?;
                 if members.len() < 2 {
                     return Err(Skip::PatternTooSmall);
                 }
@@ -1389,10 +1435,14 @@ impl<'a> Reader<'a> {
         };
         let (mut datums, mut ids) = (Vec::new(), FrameIds::default());
         ids.entity = id;
-        let systems = losses::members(Self::systems(e)).iter();
-        for system in systems.filter_map(Param::as_ref_id) {
+        // Any number of tolerances may name one system, and a list one reference many times:
+        // each list is counted before it is gone through.
+        let systems = losses::members(Self::systems(e));
+        room.take(systems.len())?;
+        for system in systems.iter().filter_map(Param::as_ref_id) {
             let s = self.get(system)?;
             let compartments = losses::compartments(s).ok_or(Skip::DatumReference)?;
+            room.take(compartments.len())?;
             for c in compartments.iter().filter_map(Param::as_ref_id) {
                 let c = self.get(c)?;
                 let reference = losses::reference(c);
@@ -1404,27 +1454,24 @@ impl<'a> Reader<'a> {
                             return Err(Skip::DatumReference);
                         }
                         let elements = value.as_list().ok_or(Skip::DatumReference)?;
+                        room.take(elements.len())?;
                         let datums = elements
                             .iter()
                             .map(|e| {
                                 let e = e.as_ref_id().ok_or(Skip::DatumReference)?;
-                                self.datum_ref(self.get(e)?, &mut ids)
+                                self.datum_ref(self.get(e)?, &mut ids, room)
                             })
                             .collect::<Why<Vec<_>>>()?;
                         Compartment(datums)
                     }
-                    _ => self.datum_ref(c, &mut ids)?.into(),
+                    _ => self.datum_ref(c, &mut ids, room)?.into(),
                 };
                 datums.push(compartment);
             }
         }
         // The record names a datum by its letters. A datum of another part may be meant (NIST
         // ftc_09 #11143), but not where this part has one of those letters.
-        let another = |d: &u64| {
-            let letters = self.datum_letters(*d).unwrap_or("");
-            self.shape(*d) != Some(shape) && self.letters_of(shape).contains(letters)
-        };
-        if ids.datums.iter().any(another) {
+        if ids.datums.iter().any(|&d| self.names_another(d, shape)) {
             return Err(Skip::DatumReference);
         }
         let zone = self.held_zone(id);

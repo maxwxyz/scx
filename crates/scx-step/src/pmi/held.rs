@@ -90,6 +90,7 @@ impl Reader<'_> {
     }
 
     /// The modifiers a record holds of the datum reference compartment or element `e`.
+    /// They are looked at each time: [`Reader::looked_at`] has how many.
     pub(super) fn held_datum_modifiers(&self, e: &Instance) -> Vec<DatumModifier> {
         let mut out: Vec<DatumModifier> = Vec::new();
         for m in members(reference(e).get(1)).iter().take(MAX_HELD) {
@@ -101,6 +102,13 @@ impl Reader<'_> {
             }
         }
         out
+    }
+
+    /// How much of the datum reference compartment or element `e`, which names the datum
+    /// `letters`, a record copies: itself, its modifiers and its letters, which may be long.
+    pub(super) fn looked_at(e: &Instance, letters: &str) -> usize {
+        let modifiers = members(reference(e).get(1)).len().min(MAX_HELD);
+        1 + modifiers + letters.len() / MAX_TEXT
     }
 
     /// The unit the value of the tolerance `e` holds for; none for no unit, and for one that
@@ -148,7 +156,7 @@ impl Reader<'_> {
         let (mut items, mut sizes) = (Vec::new(), Vec::new());
         if group && !self.usages.contains_key(&feature) {
             let mut seen = BTreeSet::new();
-            for element in self.components(feature) {
+            for element in self.components_within(feature, room)? {
                 if seen.insert(element) {
                     let element = self.items(element, room)?;
                     sizes.push(element.len());
