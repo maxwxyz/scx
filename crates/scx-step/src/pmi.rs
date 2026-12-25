@@ -678,6 +678,16 @@ struct Reader<'a> {
 
 type Why<T> = Result<T, Skip>;
 
+/// What stands for a reference the file leaves out where one has to be: no instance has the id 0
+/// (ISO 10303-21 §6.4.4), so looking it up is [`Skip::Broken`], as for an id the file does not
+/// have.
+const NOWHERE: u64 = 0;
+
+/// The id `p` refers to, or [`NOWHERE`].
+fn refers(p: &Param) -> u64 {
+    p.as_ref_id().unwrap_or(NOWHERE)
+}
+
 impl<'a> Reader<'a> {
     fn new(ex: &'a Exchange) -> Self {
         let mut r = Self {
@@ -761,20 +771,21 @@ impl<'a> Reader<'a> {
                         };
                         match item {
                             Some(Param::List(l)) => {
-                                items.extend(l.iter().filter_map(Param::as_ref_id));
+                                items.extend(l.iter().map(refers));
                             }
-                            Some(x) => items.extend(x.as_ref_id()),
-                            None => {}
+                            Some(x) => items.push(refers(x)),
+                            None => items.push(NOWHERE),
                         }
                     }
                 }
                 "SHAPE_ASPECT_RELATIONSHIP" => {
-                    if let (Some(a), Some(b)) = (at(2), at(3)) {
-                        if losses::affected_plane(p) {
-                            planes.push((a, b));
-                        } else {
-                            r.related.entry(a).or_default().push(b);
+                    let plane = losses::affected_plane(p);
+                    match (at(2), at(3)) {
+                        (Some(a), Some(b)) if plane => planes.push((a, b)),
+                        (Some(a), b) if !plane => {
+                            r.related.entry(a).or_default().push(b.unwrap_or(NOWHERE));
                         }
+                        _ => {}
                     }
                 }
                 "SHAPE_ASPECT_DERIVING_RELATIONSHIP" => {
@@ -979,9 +990,11 @@ impl<'a> Reader<'a> {
             }
             return Ok(Vec::new());
         }
-        let parts = self.components(aspect);
-        if !parts.is_empty() && COMPOSITES.iter().any(|n| e.has(n)) {
-            return Ok(parts);
+        if COMPOSITES.iter().any(|n| e.has(n)) {
+            let parts = self.components(aspect)?;
+            if !parts.is_empty() {
+                return Ok(parts);
+            }
         }
         // A datum feature with neither: some writers name its items on the `DATUM` it
         // establishes (NIST ctc_02, ftc_06, stc_08).
@@ -1003,15 +1016,15 @@ impl<'a> Reader<'a> {
     }
 
     /// The component aspects of `aspect`: what it relates to, but the `DATUM` a datum feature
-    /// establishes.
-    fn components(&self, aspect: u64) -> Vec<u64> {
-        self.related
-            .get(&aspect)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|m| self.find(*m).is_some_and(|e| !e.has("DATUM")))
-            .collect()
+    /// establishes. One the file does not have is a cause: the others are not all of it.
+    fn components(&self, aspect: u64) -> Why<Vec<u64>> {
+        let mut out = Vec::new();
+        for &m in self.related.get(&aspect).into_iter().flatten() {
+            if !self.get(m)?.has("DATUM") {
+                out.push(m);
+            }
+        }
+        Ok(out)
     }
 
     /// The face, edge or vertex `id`.
@@ -1241,7 +1254,7 @@ impl<'a> Reader<'a> {
                         .and_then(Param::as_str)
                         == Some("pattern of features"));
             if pattern {
-                let members = self.components(aspect);
+                let members = self.components(aspect)?;
                 if members.len() < 2 {
                     return Err(Skip::PatternTooSmall);
                 }
