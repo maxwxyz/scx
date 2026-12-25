@@ -18,6 +18,16 @@ pub(crate) const MAX_ELEMENTS: usize = 8;
 /// The largest exponent of a derived unit's element read, either way.
 pub(crate) const MAX_EXPONENT: i64 = 9;
 
+/// The quantities that are converted ([`sized`]), each under what its unit measures ([`measured`]).
+const SIZED: [(&str, Quantity); 6] = [
+    ("LENGTH", Quantity::Length),
+    ("PLANE_ANGLE", Quantity::Angle),
+    ("AREA", Quantity::Area),
+    ("VOLUME", Quantity::Volume),
+    ("MASS", Quantity::Mass),
+    ("TIME", Quantity::Time),
+];
+
 /// What a `CELSIUS_TEMPERATURE_MEASURE` measures ([`measured`]).
 const CELSIUS: &str = "CELSIUS_TEMPERATURE";
 
@@ -326,30 +336,75 @@ fn kinds(ex: &Exchange, id: u64) -> Vec<(&str, Option<f64>)> {
         };
         match kind.strip_prefix("SI_").unwrap_or(kind) {
             "NAMED" | "DERIVED" | "SI" | "CONVERSION_BASED" | "CONTEXT_DEPENDENT" => {}
-            "LENGTH" => out.push(("LENGTH", size(Quantity::Length))),
-            "PLANE_ANGLE" => out.push(("PLANE_ANGLE", size(Quantity::Angle))),
-            "AREA" => out.push(("AREA", size(Quantity::Area))),
-            "VOLUME" => out.push(("VOLUME", size(Quantity::Volume))),
-            "MASS" => out.push(("MASS", size(Quantity::Mass))),
-            "TIME" => out.push(("TIME", size(Quantity::Time))),
-            kind if kind.len() <= MAX_KNOWN_NAME => out.push((kind, None)),
+            kind if kind.len() <= MAX_KNOWN_NAME => {
+                let sized = SIZED.into_iter().find(|(name, _)| *name == kind);
+                out.push((kind, sized.and_then(|(_, quantity)| size(quantity))));
+            }
             _ => {}
         }
     }
-    // A temperature in degrees Celsius is in no other unit of temperature.
-    let si = e.record("SI_UNIT").and_then(|p| p.get(1)?.as_enum());
-    if si == Some("DEGREE_CELSIUS") {
-        out.push((CELSIUS, None));
-    }
+    let si = units::declared(e, "SI_UNIT").and_then(|p| p.get(1)?.as_enum());
     if out.is_empty() {
-        // Of a derived unit the elements may say it.
-        out.extend(size(Quantity::Area).map(|size| ("AREA", Some(size))));
-        out.extend(size(Quantity::Volume).map(|size| ("VOLUME", Some(size))));
+        // No type says it, as of any simple instance: what its size is of, or what it is made of.
+        let stated = |(kind, quantity)| Some((kind, Some(size(quantity)?)));
+        out.extend(SIZED.into_iter().filter_map(stated));
+        if out.is_empty() {
+            let kind = si.and_then(si_kind).or_else(|| factor_kind(ex, e));
+            out.extend(kind.map(|kind| (kind, None)));
+        }
         if e.has("CONTEXT_DEPENDENT_UNIT") {
             out.push(("CONTEXT_DEPENDENT", None));
         }
     }
+    // A temperature in degrees Celsius is in no other unit of temperature.
+    if si == Some("DEGREE_CELSIUS") {
+        out.push((CELSIUS, None));
+    }
     out
+}
+
+/// What the factor of conversion based unit `e` measures, as the type of its value says.
+fn factor_kind<'a>(ex: &'a Exchange, e: &Instance) -> Option<&'a str> {
+    let factor = units::declared(e, "CONVERSION_BASED_UNIT")?.get(1)?;
+    let mut records = ex.get(factor.as_ref_id()?)?.records().iter();
+    records.find_map(|r| match r.params.first()? {
+        Param::Typed { name, .. } if name.len() <= MAX_KNOWN_NAME => Some(measured(name)),
+        _ => None,
+    })
+}
+
+/// What the SI unit `name` measures ([`measured`]; ISO 10303-41 `si_unit_name`).
+fn si_kind(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "METRE" => "LENGTH",
+        "GRAM" => "MASS",
+        "SECOND" => "TIME",
+        "AMPERE" => "ELECTRIC_CURRENT",
+        "KELVIN" | "DEGREE_CELSIUS" => "THERMODYNAMIC_TEMPERATURE",
+        "MOLE" => "AMOUNT_OF_SUBSTANCE",
+        "CANDELA" => "LUMINOUS_INTENSITY",
+        "RADIAN" => "PLANE_ANGLE",
+        "STERADIAN" => "SOLID_ANGLE",
+        "HERTZ" => "FREQUENCY",
+        "NEWTON" => "FORCE",
+        "PASCAL" => "PRESSURE",
+        "JOULE" => "ENERGY",
+        "WATT" => "POWER",
+        "COULOMB" => "ELECTRIC_CHARGE",
+        "VOLT" => "ELECTRIC_POTENTIAL",
+        "FARAD" => "CAPACITANCE",
+        "OHM" => "RESISTANCE",
+        "SIEMENS" => "CONDUCTANCE",
+        "WEBER" => "MAGNETIC_FLUX",
+        "TESLA" => "MAGNETIC_FLUX_DENSITY",
+        "HENRY" => "INDUCTANCE",
+        "LUMEN" => "LUMINOUS_FLUX",
+        "LUX" => "ILLUMINANCE",
+        "BECQUEREL" => "RADIOACTIVITY",
+        "GRAY" => "ABSORBED_DOSE",
+        "SIEVERT" => "DOSE_EQUIVALENT",
+        _ => return None,
+    })
 }
 
 /// What a measure of type `name` measures, as the type of its unit has it: `LENGTH` for a
@@ -423,26 +478,18 @@ fn quantity(name: &str) -> Option<Quantity> {
     })
 }
 
-/// The quantity of a number the file gives no measure type, by its unit `#id`.
+/// The quantity of a number the file gives no measure type, by what its unit `#id` measures.
 fn quantity_of_unit(ex: &Exchange, id: u64) -> Quantity {
-    let is = |n: &str| ex.get(id).is_some_and(|e| e.has(n));
-    if is("LENGTH_UNIT") {
-        Quantity::Length
-    } else if is("PLANE_ANGLE_UNIT") {
-        Quantity::Angle
-    } else if is("AREA_UNIT") {
-        Quantity::Area
-    } else if is("VOLUME_UNIT") {
-        Quantity::Volume
-    } else if is("MASS_UNIT") {
-        Quantity::Mass
-    } else if is("TIME_UNIT") {
-        Quantity::Time
-    } else if is("RATIO_UNIT") {
-        Quantity::Ratio
-    } else {
-        Quantity::Number
-    }
+    let quantity = |kind: &str| {
+        let mut sized = SIZED.into_iter();
+        sized
+            .find_map(|(name, quantity)| (name == kind).then_some(quantity))
+            .or_else(|| (kind == "RATIO").then_some(Quantity::Ratio))
+    };
+    kinds(ex, id)
+        .into_iter()
+        .find_map(|(kind, _)| quantity(kind))
+        .unwrap_or(Quantity::Number)
 }
 
 /// The elements of derived unit `#id` (`DERIVED_UNIT`, `AREA_UNIT`, `VOLUME_UNIT`): each named
@@ -565,8 +612,7 @@ fn unit_name(
 /// # Errors
 /// [`Reason::TooLong`] past `most` bytes.
 fn stated_name<'a>(e: &'a Instance, most: usize) -> Result<String, Reason> {
-    // A simple instance has the dimensions before it.
-    let label = |n: &str| e.record(n)?.iter().take(2).find_map(Param::as_str);
+    let label = |record: &str| units::declared(e, record)?.first()?.as_str();
     let label = label("CONVERSION_BASED_UNIT").or_else(|| label("CONTEXT_DEPENDENT_UNIT"));
     let mut out = String::new();
     if let Some(label) = label.map(str::trim).filter(|l| !l.is_empty()) {
