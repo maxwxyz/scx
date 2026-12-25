@@ -12,21 +12,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use scx_brep::Brep;
+use scx_brep::{Brep, Entity};
 use scx_mass::RelAccuracy;
 use scx_num::units::Length;
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
-use scx_step::ClosedModels;
 use scx_step::validation::{
     Kind, Limits, Near, On, Outcome, Report, Unchecked, Value, Why, compare, measure_items, needed,
 };
-use scx_step::write::{Body, ItemValidation, Part, WriteOptions};
+use scx_step::write::{Body, ItemValidation, Omitted, Part, WriteOptions, write};
+use scx_step::{ClosedModels, Note};
 
 mod validation_files;
 
 use validation_files::{
-    Opened, at, block, cells, cube_with_a_flap, file, frame, open, open_as, run, sheet,
+    Opened, at, block, cells, cube_with_a_flap, file, frame, gaps_inside, open, open_as,
+    round_in_a_cube, run, sheet,
 };
 
 /// The file of one part of `bodies`, with the values of the items `which` has.
@@ -841,11 +842,71 @@ fn a_sheet_inside_a_solid_has_a_sheets_values() {
     let solids = measures(&opened.ex, "surface area measure");
     let walls = [100.0; 6].into_iter().chain([600.0; 2]);
     assert!(same(&solids, &walls.collect::<Vec<_>>()), "{solids:?}");
-    let report = opened.compare();
-    assert!(
-        report.answers.iter().all(|a| a.outcome == Outcome::Matches),
-        "{report:#?}"
-    );
+    // The sheet's side on the wall is a slit in it: the reader leaves that out, as it bounds
+    // nothing, and has no edge to measure for the length the file states of it.
+    let dropped = |n: &Note| matches!(n, Note::SlitDropped { edges: 1, .. });
+    let mut notes = opened.import.built.iter().flat_map(|b| &b.notes);
+    assert!(notes.any(dropped));
+    let others = (opened.compare().answers.into_iter())
+        .filter(|a| a.outcome != Outcome::Matches)
+        .collect::<Vec<_>>();
+    let [slit] = &others[..] else {
+        panic!("{others:#?}")
+    };
+    assert_eq!(slit.kind, Kind::Length);
+    let Outcome::NotChecked { why } = slit.outcome else {
+        panic!("{slit:?}")
+    };
+    assert!(matches!(why, Why::ItemUnmeasured { .. }), "{why:?}");
+}
+
+/// The part, its body and each face state no area whose error is no bound, and the report has them:
+/// a cylinder that is a solid inside another, with its gaps only sampled, and a cone, whose wall's
+/// area is an estimate about the apex with proved ones. The cube's walls and all edges have theirs.
+#[test]
+fn an_items_area_that_no_bound_stands_behind_is_left_out() {
+    let states = |body: &Brep| {
+        let parts = [Part {
+            name: "part",
+            bodies: vec![Body::new("body", body)],
+            ..Part::default()
+        }];
+        let mut opts = WriteOptions::default();
+        opts.validation = Some(RelAccuracy::new(1e-2).unwrap());
+        opts.item_validation = ItemValidation::ALL;
+        let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        let omitted = w.omitted.clone();
+        let ex = scx_p21::parse(&w.into_parts().0.text).unwrap().exchange;
+        let areas = measures(&ex, "surface area measure");
+        (areas, measures(&ex, "curve length measure").len(), omitted)
+    };
+    // Of the part, its two solids and the faces: six walls, and an inner one for each solid.
+    for (cone, sampled, faces, bare) in [(false, true, 6, 6), (true, false, 4, 2)] {
+        let (areas, edges, omitted) = states(&round_in_a_cube(cone));
+        assert_eq!((areas.len(), omitted.len()), (2 + 6 + faces, 0));
+        let (left, same_edges, omitted) = states(&gaps_inside(round_in_a_cube(cone), sampled));
+        assert_eq!(left.len(), 6 + faces - bare, "{left:?}");
+        assert_eq!(same_edges, edges);
+        let [(0, Omitted::Inexact(v)), items @ ..] = &omitted[..] else {
+            panic!("{omitted:?}")
+        };
+        assert_eq!((v.gaps_proved, v.area_owed.is_some()), (!sampled, cone));
+        let mut ats = Vec::new();
+        for (_, item) in items {
+            let Omitted::Item {
+                body: 0,
+                at,
+                error: None,
+            } = item
+            else {
+                panic!("{item:?}")
+            };
+            ats.push(*at);
+        }
+        assert_eq!(ats.len(), 1 + bare);
+        assert_eq!(ats[0], None);
+        assert!(ats[1..].iter().all(|a| matches!(a, Some(Entity::Face(_)))));
+    }
 }
 
 /// A cube of a thousandth of a millimetre states the box its corners reach. The certified box the
