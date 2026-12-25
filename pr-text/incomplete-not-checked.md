@@ -57,7 +57,7 @@ The answers of `compare` before (b761c2d6) and after were compared as text:
 
 - 33 STEP files of the NIST PMI set, 230 answers: the same.
 - 128 STEP files in the repository, 224 answers: the same.
-- 20,000 variants of two written files (a part; an assembly in an assembly), each with one or two records dropped or a reference turned to another entity. 3 answers went from matching to not checked, all in one file: an assembly there had got a cyclic use. 651 went from differing to not checked.
+- 20,000 variants of two written files (a part; an assembly in an assembly), each with one or two records dropped or a reference turned to another entity. The reader refuses 495 of them before and after, for units it does not find. In the others, 3 answers went from matching to not checked, all in one file: an assembly there had got a cyclic use. 651 went from differing to not checked.
 - 3,000 variants with one to three mapped items put into their shapes, about half of them unreadable. For each of the 41,792 answers a separate script worked out from the text alone whether a body of the kind asked for is missing. Its result is that of `compare`, but for 58 answers: there the limit was reached in an earlier part, and the values of the parts after it are `Why::TooMany`. Before, these said that the part has no body.
 
 ## Limits
@@ -68,7 +68,7 @@ The answers of `compare` before (b761c2d6) and after were compared as text:
 - Solids of kinds that are not read (a CSG solid, for example) do not make a part incomplete, since they may be the same shape written once more.
 - Where a limit ends the walk within a part, a body that another representation of the part has placed already may count as missing. The value is then not checked though it could be.
 - A left out item that the file hides counts for the box too.
-- #492 and `main` have moved apart (`products.rs`, `read.rs`, `lib.rs` and others), so #492 has to take over `main` first. The change that finds related representations once per file (part of #436) touches the same functions of `products.rs`.
+- #492 and `main` have moved apart (`products.rs`, `read.rs`, `lib.rs` and others), so #492 has to take over `main` first. The change that finds the representations that are one shape once per file (part of #436) touches the same functions of `products.rs`. With both in, `src/complete.rs` can take the groups from there instead of its own `related`.
 
 ## Tests
 
@@ -77,5 +77,14 @@ The answers of `compare` before (b761c2d6) and after were compared as text:
 - parts: `a_part_that_lacks_an_item_has_its_values_unchecked`, `a_part_that_lacks_nothing_of_a_value_is_compared`, `a_copy_too_deep_leaves_the_values_of_its_part_unchecked`, `a_part_with_bodies_past_the_limit_has_its_values_unchecked`, `a_part_that_lists_what_is_not_in_the_file_has_no_value_that_differs`, `a_part_whose_body_is_not_in_the_file_has_no_value_that_differs`
 - assemblies: `an_assembly_with_a_use_in_itself_has_its_children_unchecked`, `an_assembly_with_uses_too_deep_has_its_children_unchecked`, `an_assembly_the_tree_ends_in_has_its_children_unchecked`, `a_placed_assembly_with_a_use_in_itself_has_its_values_unchecked`, `an_assembly_with_nothing_in_the_tree_is_an_assembly`
 
-The first forms of five of them were run on the code before the change: all five failed, with the outcomes in the table.
+The first forms of five of them were run on the code before the change. All five failed: the volume of the part and the centre of the placed assembly matched, and the three numbers of children differed.
 
+## Checks
+
+On 7f9b56d8, which is on #492 at b761c2d6:
+
+- `cargo metadata --locked` for the workspace and for `crates/scx-lab`, `cargo xtask lint`, `cargo clippy --workspace --all-targets -- -D warnings`: passed.
+- The whole tests of `scx-step`, `scx-p21`, `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, with the 33 NIST files: 1,485 passed, 0 failed, 9 not run (those the crates mark as ignored). The long ones of `coil_groove_tip_chamfer` and `coil_groove_tip_feet` are among them.
+- Time of `scx_step::read` for 98,051 instances of parts, before and after: 24 ms and 22 to 27 ms.
+
+The answers before and after were compared on 341bf7b5. The commit after it changes only how four expressions are written, for clippy.
