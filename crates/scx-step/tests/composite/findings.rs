@@ -1597,3 +1597,66 @@ fn a_tolerance_is_no_thickness() {
         (Some(0.5), None)
     );
 }
+
+/// A shape's representation placed by a `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` that is of the
+/// ply and of no occurrence is not placed in an assembly: its transformation is said.
+#[test]
+fn a_placement_of_no_occurrence_is_said() {
+    for of_occurrence in [false, true] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let o = f.point([1.0, 2.0, 3.0]);
+        let [own, laid] = [0; 2].map(|_| f.add(format!("SHAPE_REPRESENTATION('',(#{o}),#4)")));
+        f.aspect(p.plies[0], "outer edge", laid);
+        let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+        let by = f.add(format!("ITEM_DEFINED_TRANSFORMATION('','',#{at},#{at})"));
+        let link = f.add(format!(
+            "(REPRESENTATION_RELATIONSHIP('','',#{own},#{laid})\
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{by})\
+             SHAPE_REPRESENTATION_RELATIONSHIP())"
+        ));
+        let (_, wing) = f.product("wing", "part");
+        let occurrence = f.uses(wing, p.plies[0]);
+        let of = if of_occurrence {
+            occurrence
+        } else {
+            p.plies[0]
+        };
+        let pds = f.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{of})"));
+        f.add(format!(
+            "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{link},#{pds})"
+        ));
+        let c = f.composites();
+        assert_eq!(said(&c, laid, &UnreadKind::Transformed), !of_occurrence);
+    }
+}
+
+/// A surface model of a thousand closed shells beside an open one is as many bodies: each shape
+/// that lists it is charged for all of them, and past the limit that is said.
+#[test]
+fn the_pieces_of_a_shared_body_are_counted() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let model = f.sheet([1.0, 1.0], 0.0);
+    // The records before a sheet's model are its shell and its face.
+    let (open, face) = (model - 1, model - 2);
+    let mut shells = vec![format!("#{open}")];
+    for _ in 0..1_000 {
+        shells.push(format!("#{}", f.add(format!("CLOSED_SHELL('',(#{face}))"))));
+    }
+    let model = f.add(format!(
+        "SHELL_BASED_SURFACE_MODEL('',({}))",
+        shells.join(",")
+    ));
+    let rep = f.laid(model);
+    for _ in 0..1_100 {
+        f.aspect(p.plies[0], "outer edge", rep);
+    }
+    let c = f.composites();
+    let shapes = &c.plies[0].shapes[1..];
+    let kept: usize = shapes.iter().map(|s| s.bodies.len()).sum();
+    assert_eq!(shapes[0].bodies.len(), 1_001);
+    assert!(kept <= 1_001_000, "{kept}");
+    assert!(said(&c, model, &UnreadKind::TooMany));
+    assert!(shapes.iter().all(|s| s.whole == (s.bodies.len() == 1_001)));
+}

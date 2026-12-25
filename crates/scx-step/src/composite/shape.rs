@@ -143,6 +143,9 @@ pub(super) struct Geometry<'a> {
     met: BTreeSet<u64>,
     met_in: BTreeSet<(Context, u64)>,
     again: Links,
+    /// How many bodies shapes may still list beside one for each item: a surface model can be
+    /// many, and many shapes can list it.
+    pieces: Links,
     /// What each entity met refers to, and how much it holds ([`refer`]).
     refers: BTreeMap<u64, (usize, Vec<u64>)>,
     contexts: BTreeMap<Context, Option<Resolved>>,
@@ -161,6 +164,7 @@ impl<'a> Geometry<'a> {
             met: BTreeSet::new(),
             met_in: BTreeSet::new(),
             again: Links(super::MAX_LINKS),
+            pieces: Links(super::MAX_LINKS),
             refers: BTreeMap::new(),
             contexts: BTreeMap::new(),
             readers: BTreeMap::new(),
@@ -303,14 +307,19 @@ impl<'a> Geometry<'a> {
     }
 
     fn body(&mut self, rep: u64, context: Context, id: u64) -> Result<Vec<Arc<ImportedBody>>> {
-        if let Some(b) = self.bodies.get(&(context, id)) {
-            return b.clone();
+        if !self.bodies.contains_key(&(context, id)) {
+            let b = self
+                .charge(context, id)
+                .and_then(|()| self.read_body(rep, context, id));
+            self.bodies.insert((context, id), b);
         }
-        let b = self
-            .charge(context, id)
-            .and_then(|()| self.read_body(rep, context, id));
-        self.bodies.insert((context, id), b.clone());
-        b
+        match self.bodies.get(&(context, id)) {
+            Some(Ok(b)) if !self.pieces.take(b.len().saturating_sub(1)) => {
+                Err(too_many(id, super::MAX_LINKS))
+            }
+            Some(b) => b.clone(),
+            None => Ok(Vec::new()),
+        }
     }
 
     fn read_body(&mut self, rep: u64, context: Context, id: u64) -> Result<Vec<Arc<ImportedBody>>> {
