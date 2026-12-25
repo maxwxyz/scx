@@ -89,6 +89,12 @@ pub struct Shape {
     /// The angle it states (radians): the bevel of a core's sheet. Of several that differ,
     /// none ([`UnreadKind::Angle`]).
     pub angle: Option<f64>,
+    /// Every body it lists is in [`bodies`](Self::bodies): none was one that does not read, and
+    /// no limit ended the list.
+    pub whole: bool,
+    /// It states a length that is none, or several that differ, which [`length`](Self::length)
+    /// cannot tell from none.
+    pub(super) length_rejected: bool,
 }
 
 /// The surface a table's first layer lies on.
@@ -260,6 +266,10 @@ impl<'a> Geometry<'a> {
         if depth >= MAX_JOINED {
             return Err(too_many(id, MAX_JOINED));
         }
+        // Before the list is copied, which wrappers of one curve would each do.
+        if depth > 0 && self.joined.0 == 0 {
+            return Err(too_many(id, super::MAX_LINKS));
+        }
         let mut listed = skeleton::refs(id, p, usize::from(!e.is_complex()))?;
         if !forward {
             listed.reverse();
@@ -353,11 +363,17 @@ impl<'a> Geometry<'a> {
             directions: Vec::new(),
             length: None,
             angle: None,
+            whole: true,
+            length_rejected: false,
         };
         let mut stated = Measures::default();
         if self.items(rep, more, &mut shape, &mut stated, links, unread) {
             shape.length = Measures::one(&stated.lengths, rep, UnreadKind::Length, unread);
             shape.angle = Measures::one(&stated.angles, rep, UnreadKind::Angle, unread);
+            shape.length_rejected = shape.length.is_none() && !stated.lengths.is_empty();
+        } else {
+            shape.whole = false;
+            shape.length_rejected = true;
         }
         Some(shape)
     }
@@ -413,7 +429,15 @@ impl<'a> Geometry<'a> {
         to: (&mut Shape, &mut Measures),
         unread: &mut Unsaid,
     ) {
-        if let Err(what) = self.add(rep, context, id, to) {
+        let (shape, stated) = to;
+        if let Err(what) = self.add(rep, context, id, (shape, stated)) {
+            // What is none of these may be a body, or hold one.
+            let none = |e: &Instance| {
+                is_geometry(e)
+                    || e.has("MEASURE_REPRESENTATION_ITEM")
+                    || e.has("DESCRIPTIVE_REPRESENTATION_ITEM")
+            };
+            shape.whole &= self.ex.get(id).is_some_and(none);
             unread.say(id, what);
         }
     }

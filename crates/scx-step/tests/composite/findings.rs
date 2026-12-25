@@ -1205,3 +1205,91 @@ fn a_complex_surface_of_a_surface_is_read() {
         assert_eq!(c.plies[0].shapes[1].surfaces.len(), 1);
     }
 }
+
+/// What a base surface's representation has beside the surface and its side stays.
+#[test]
+fn what_stands_beside_a_base_surface_stays() {
+    for beside in 0..4 {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let t = f.definition("PLY_LAMINATE_TABLE", "", "", p.formation);
+        let (plane, up) = (f.plane("", 0.0), f.direction([0.0, 0.0, 1.0]));
+        let o = f.point([0.0; 3]);
+        let more = match beside {
+            0 => String::new(),
+            1 => format!(",#{}", f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"))),
+            2 => format!(
+                ",#{}",
+                f.add("MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.),#1)")
+            ),
+            _ => format!(
+                ",#{}",
+                f.add("MEASURE_REPRESENTATION_ITEM('',PLANE_ANGLE_MEASURE(2.),#10)")
+            ),
+        };
+        let rep = f.add(format!(
+            "SHAPE_REPRESENTATION('',(#{plane},#{up}{more}),#4)"
+        ));
+        f.aspect(t, "base surface", rep);
+        let c = f.composites();
+        let t = c.table(t).unwrap();
+        assert!(t.base_surface.as_ref().unwrap().side.is_some());
+        assert_eq!(t.shapes.len(), usize::from(beside > 0));
+        let left = t.shapes.first();
+        assert_eq!(
+            left.map_or(0, |s| s.placements.len()),
+            usize::from(beside == 1)
+        );
+        assert_eq!(left.and_then(|s| s.length).is_some(), beside == 2);
+        assert_eq!(left.and_then(|s| s.angle).is_some(), beside == 3);
+    }
+}
+
+/// A core with one bevelled sheet that states two heights and one that states a third: the two
+/// are not settled by the other. One that states none leaves it.
+#[test]
+fn a_rejected_height_is_not_settled_by_another() {
+    for (heights, read) in [(vec![1.0, 3.0], None), (vec![], Some(2.0))] {
+        let mut p = plate("COMPOSITE_ASSEMBLY", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let (_, core) = f.product("core", "processed core");
+        f.uses(p.sequences[0], core);
+        for heights in [heights, vec![2.0]] {
+            let items: Vec<String> = heights
+                .iter()
+                .map(|h| {
+                    let m = format!("MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE({h:?}),#1)");
+                    format!("#{}", f.add(m))
+                })
+                .collect();
+            let rep = f.add(format!(
+                "BEVELED_SHEET_REPRESENTATION('',({}),#4)",
+                items.join(",")
+            ));
+            f.aspect(core, "core shape", rep);
+        }
+        let c = f.composites();
+        assert_eq!(c.plies[1].thickness, read);
+        assert_eq!(said(&c, core, &UnreadKind::Thickness), read.is_none());
+    }
+}
+
+/// A shape says whether every body it lists was read: a shell that is not in the file, or a
+/// mapped item, is one that was not; a text or a point beside it is none.
+#[test]
+fn a_shape_says_whether_it_is_whole() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let model = f.sheet([10.0, 10.0], 1.0);
+    let broken = f.add("SHELL_BASED_SURFACE_MODEL('',(#999999))");
+    let text = f.add("DESCRIPTIVE_REPRESENTATION_ITEM('','')");
+    let mapped = f.add("MAPPED_ITEM('',$,$)");
+    for beside in [text, broken, mapped, 999_998] {
+        let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{model},#{beside}),#4)"));
+        f.aspect(p.plies[0], "projected surface ply shape", rep);
+    }
+    let c = f.composites();
+    let whole: Vec<_> = c.plies[0].shapes.iter().map(|s| s.whole).collect();
+    assert_eq!(whole, [true, true, false, false, false]);
+    assert!(c.plies[0].shapes.iter().all(|s| s.bodies.len() == 1));
+}

@@ -11,8 +11,8 @@ use scx_p21::part42::read::Reader;
 use scx_p21::units::Units;
 use scx_p21::{DataSection, P21Error, parse};
 
-use super::super::{Composites, read};
-use super::{CARRIERS, COMPOSITES, PARAMETRIC};
+use super::super::{Composites, UnreadKind, read};
+use super::{CARRIERS, COMPOSITES, Geometry, Links, PARAMETRIC, normalised};
 use crate::ReadOptions;
 
 /// The items and what they stand on. #100 is the entity a [`Row`] writes, #101 to #109 are free
@@ -321,4 +321,22 @@ fn the_rows_are_what_the_code_and_the_reader_take() {
     // The splines' four forms of each, and of the carriers those that are a curve or surface of
     // their own: no point, direction, vector, placement, operator or curve in a surface.
     assert_eq!(known, 8 + CARRIERS.len() - 9);
+}
+
+/// Once the limit of nested curves is spent, the list of a further one is not looked at: one
+/// that is no list is told of the limit, not of its fault.
+#[test]
+fn a_nested_curve_past_the_limit_is_not_copied() {
+    let uses = "#101=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#100);\n\
+                #102=COMPOSITE_CURVE('',(#101),.F.);\n";
+    let ex = exchange(&used("", "", "", 102, uses), "COMPOSITE_CURVE('',.F.,.F.)");
+    let (normal, opts) = (normalised(&ex), ReadOptions::default());
+    for spent in [false, true] {
+        let mut g = Geometry::new(&ex, &normal, &opts);
+        if spent {
+            g.joined = Links(0);
+        }
+        let why = UnreadKind::of(g.outline(Some(4), 102).unwrap_err());
+        assert_eq!(why == UnreadKind::TooMany, spent, "{why:?}");
+    }
 }
