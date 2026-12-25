@@ -7,6 +7,7 @@ use scx_brep::Entity;
 use scx_mass::MassError;
 use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
+use scx_p21::protocol::Ap242Edition;
 
 use crate::pmi::{Item, On, Record};
 
@@ -143,10 +144,45 @@ pub enum PmiCause {
     /// An `area` or `curve` datum target: its geometry is supplemental, which is not written
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
+    /// A datum target whose area or length is past the largest number, so that its validation
+    /// property (RP 4.1 §10.1.2) has no form. Not where no such properties are written.
+    TargetExtent,
+    /// The edition of AP242 asked for does not hold the record
+    /// ([`EditionChoice::Named`](crate::write::EditionChoice::Named)).
+    Edition {
+        /// The first edition that does.
+        first: Ap242Edition,
+    },
+    /// The edition of AP242 asked for does not take the validation properties of the record (RP
+    /// 4.1 §10.1.2), though it holds the record.
+    CheckEdition {
+        /// The first edition that does.
+        first: Ap242Edition,
+    },
+    /// A reference to a datum whose own record was left out: to no datum, or to another, it
+    /// would be a different requirement.
+    DatumLeftOut {
+        /// The letters.
+        letters: String,
+    },
+    /// A frame's reference to a datum one of whose datum targets was left out: the targets
+    /// left establish another datum.
+    DatumTargetLeftOut {
+        /// The datum's letters.
+        letters: String,
+    },
+    /// A datum, or a size that establishes one, all of whose datum targets were left out:
+    /// without them the file would say that the whole feature is the datum.
+    NoTargetLeft {
+        /// The datum's letters.
+        letters: String,
+    },
     /// A text note with no text.
     NoteText,
     /// A text note on a record the part does not have, or on another note.
     NoteRecord,
+    /// A text note on a record that was left out.
+    RecordLeftOut,
 }
 
 impl PmiCause {
@@ -175,8 +211,15 @@ impl PmiCause {
             Self::TargetId { .. } => "step_pmi_target_id",
             Self::TargetMovable => "step_pmi_target_movable",
             Self::TargetGeometry => "step_pmi_target_geometry",
+            Self::TargetExtent => "step_pmi_target_extent",
+            Self::Edition { .. } => "step_pmi_edition",
+            Self::CheckEdition { .. } => "step_pmi_check_edition",
+            Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
+            Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
+            Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
             Self::NoteText => "step_pmi_note_text",
             Self::NoteRecord => "step_pmi_note_record",
+            Self::RecordLeftOut => "step_pmi_record_left_out",
         }
     }
 }
@@ -241,8 +284,32 @@ impl fmt::Display for PmiCause {
             Self::TargetGeometry => {
                 f.write_str("an area or curve datum target names geometry that is not written")
             }
+            Self::TargetExtent => {
+                f.write_str("the area or length of a datum target is not a finite number")
+            }
+            Self::Edition { first } => {
+                write!(f, "it needs edition {} of AP242", first.number())
+            }
+            Self::CheckEdition { first } => {
+                write!(
+                    f,
+                    "its validation properties need edition {} of AP242",
+                    first.number()
+                )
+            }
             Self::NoteText => f.write_str("a note has no text"),
             Self::NoteRecord => f.write_str("a note is on a record the part does not have"),
+            Self::RecordLeftOut => f.write_str("the record the note is on was left out"),
+            Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
+            Self::DatumTargetLeftOut { letters } => {
+                write!(f, "a datum target of its datum `{letters}` was left out")
+            }
+            Self::NoTargetLeft { letters } => {
+                write!(
+                    f,
+                    "every datum target of the datum `{letters}` was left out"
+                )
+            }
         }
     }
 }
@@ -273,7 +340,15 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
-    /// A part's semantic PMI does not write; nothing of the file is written.
+    /// The name of a file of [`write_files`](crate::write::write_files) is missing, is another
+    /// file's too, or is no plain path below the structure file's folder
+    /// ([`Location::Marked`](crate::external::Location::Marked)).
+    FileName {
+        /// The part whose file it is; `None` for the structure file.
+        part: Option<usize>,
+    },
+    /// A part's semantic PMI does not write, and the options leave nothing out
+    /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Pmi {
         /// The part.
         part: usize,
@@ -320,9 +395,11 @@ impl WriteError {
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Pmi { .. } => {
-                ErrorKind::Refused
-            }
+            Self::Nothing
+            | Self::BadReference { .. }
+            | Self::Recursive
+            | Self::FileName { .. }
+            | Self::Pmi { .. } => ErrorKind::Refused,
             Self::Body { cause, .. } => cause.kind(),
             Self::Exchange(e) => e.kind(),
         }
@@ -335,6 +412,7 @@ impl WriteError {
             Self::Nothing => "step_write_nothing",
             Self::BadReference { .. } => "step_write_bad_reference",
             Self::Recursive => "step_write_recursive",
+            Self::FileName { .. } => "step_write_file_name",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Pmi { cause, .. } => cause.name(),
@@ -401,6 +479,13 @@ impl fmt::Display for WriteError {
             Self::Nothing => f.write_str("nothing to write"),
             Self::BadReference { part } => write!(f, "part {part} has a child that is not a part"),
             Self::Recursive => f.write_str("the part tree contains a part inside itself"),
+            Self::FileName { part } => {
+                match part {
+                    Some(part) => write!(f, "the file name of part {part}")?,
+                    None => f.write_str("the structure file's name")?,
+                }
+                f.write_str(" is missing, not the only one, or leads out of the folder")
+            }
             Self::Body { part, body, cause } => {
                 write!(f, "body {body} of part {part}: {cause}")
             }
@@ -482,8 +567,15 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetId { .. }
             | Self::TargetMovable
             | Self::TargetGeometry
+            | Self::TargetExtent
+            | Self::Edition { .. }
+            | Self::CheckEdition { .. }
             | Self::NoteText
-            | Self::NoteRecord => Vec::new(),
+            | Self::NoteRecord
+            | Self::RecordLeftOut
+            | Self::DatumLeftOut { .. }
+            | Self::DatumTargetLeftOut { .. }
+            | Self::NoTargetLeft { .. } => Vec::new(),
         }
     }
 }
@@ -493,9 +585,11 @@ impl scx_brep::Located for WriteError {
         match self {
             Self::Body { cause, .. } => cause.loci(),
             Self::Pmi { cause, .. } => cause.loci(),
-            Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Exchange(..) => {
-                Vec::new()
-            }
+            Self::Nothing
+            | Self::BadReference { .. }
+            | Self::Recursive
+            | Self::FileName { .. }
+            | Self::Exchange(..) => Vec::new(),
         }
     }
 }

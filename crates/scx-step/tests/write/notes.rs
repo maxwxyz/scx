@@ -4,6 +4,7 @@
 
 use super::pmi::{every_kind, export, named, nist_dir, on, on_file};
 use super::*;
+use scx_p21::protocol::Ap242Edition;
 use scx_step::pmi::counts::{self, Count};
 use scx_step::pmi::{
     FileItem, Item, Line, Note, NoteOn, On, Pmi, Record, Skip, Skipped, on_bodies, read as read_pmi,
@@ -68,8 +69,9 @@ fn notes_read_back_as_they_were_written() {
     assert_eq!(got.skipped, vec![]);
     assert_eq!(got.parts.len(), 1);
     assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
-    let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
-    assert_eq!(left, vec![]);
+    let back = on_bodies(&got, &imp.built).parts.remove(0);
+    assert_eq!(back.left, vec![]);
+    let back = back.pmi;
     assert_eq!(back.notes.len(), pmi.notes.len());
     for (a, b) in back.notes.iter().zip(&pmi.notes) {
         assert_eq!(a.lines, b.lines);
@@ -105,10 +107,14 @@ fn a_part_may_have_notes_alone() {
     assert!(!pmi.is_empty());
     let w = export(&bodies, pmi.clone()).unwrap();
     let got = read_pmi(&parse(&w.clone().into_parts().0.text).unwrap().exchange);
-    assert_eq!((got.parts.len(), got.skipped), (1, vec![]));
+    assert_eq!((got.parts.len(), &got.skipped), (1, &vec![]));
     assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
-    let (none, left) = on_bodies(&got.parts[0].pmi, &[]);
-    assert_eq!(none.notes, [Note::new(&pmi.notes[0].text(), NoteOn::Part)]);
+    let none = on_bodies(&got, &[]).parts.remove(0);
+    let left = none.left;
+    assert_eq!(
+        none.pmi.notes,
+        [Note::new(&pmi.notes[0].text(), NoteOn::Part)]
+    );
     let NoteOn::Items(items) = &got.parts[0].pmi.notes[1].on else {
         panic!()
     };
@@ -493,4 +499,99 @@ fn a_line_is_an_item_whichever_way_it_came() {
     }));
     assert_eq!(got.lines.len(), 2);
     assert!(got.lines.iter().all(|l| l.name == "Text.1"));
+}
+
+/// A note on a tolerance or an ordinary size is a property on that record, which AP242 takes
+/// from edition 2 on: it takes the file there, and in edition 1 it is left out and listed. The
+/// other notes ask for none.
+#[test]
+fn a_note_on_a_tolerance_or_a_size_needs_edition_2() {
+    let (bodies, pmi) = every_note();
+    let write_it = |notes: Vec<Note<On>>, edition: Option<Ap242Edition>| {
+        let part = Part {
+            name: "Part",
+            bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+            pmi: Pmi {
+                notes,
+                ..pmi.clone()
+            },
+            ..Part::default()
+        };
+        let opts = WriteOptions::default().without_validation();
+        let opts = match edition {
+            Some(edition) => opts.in_edition(edition),
+            None => opts,
+        };
+        run(|cx| write(&[part], 0, &opts, cx)).unwrap()
+    };
+    let asks = |n: &&Note<On>| match n.on {
+        NoteOn::Record(Record::Tolerance(_)) => true,
+        NoteOn::Record(Record::Dimension(k)) => {
+            let d = &pmi.dimensions[k];
+            use scx_step::pmi::Measured::{Pattern, Size};
+            matches!(d.measured, Size { .. } | Pattern { .. }) && d.datum.is_none()
+        }
+        _ => false,
+    };
+    let (some, others): (Vec<_>, Vec<_>) = pmi.notes.iter().partition(asks);
+    assert!(some.len() > 6 && others.len() > 9);
+    let own = |notes: &[&Note<On>]| notes.iter().map(|n| (*n).clone()).collect::<Vec<_>>();
+    let plain = write_it(own(&others), None);
+    assert_eq!(plain.edition, Ap242Edition::First);
+    for note in &some {
+        let w = write_it(own(&[note]), None);
+        assert_eq!(w.edition, Ap242Edition::Second, "{:?}", note.on);
+    }
+    let first = write_it(pmi.notes.clone(), Some(Ap242Edition::First));
+    assert_eq!(first.edition, Ap242Edition::First);
+    let left: Vec<_> = first.omitted.iter().map(|(_, o)| o.clone()).collect();
+    let want: Vec<_> = (0..pmi.notes.len())
+        .filter(|&k| asks(&&pmi.notes[k]))
+        .map(|k| Omitted::Pmi {
+            record: Record::Note(k),
+            cause: PmiCause::Edition {
+                first: Ap242Edition::Second,
+            },
+        })
+        .collect();
+    assert_eq!(left, want);
+    let got = read_pmi(&first.into_parts().0.exchange);
+    assert_eq!(got.parts[0].pmi.notes.len(), others.len());
+}
+
+/// A note on a record that is left out goes with it, and the notes after it stay on theirs.
+#[test]
+fn a_note_goes_with_the_record_it_is_on() {
+    let (bodies, mut pmi) = every_note();
+    pmi.tolerances[1].value_mm = -1.0;
+    let on = |k: usize| Record::Tolerance(k);
+    pmi.notes = vec![
+        Note::new("first", NoteOn::Record(on(1))),
+        Note::new("second", NoteOn::Record(on(2))),
+    ];
+    let part = Part {
+        name: "Part",
+        bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+        pmi: pmi.clone(),
+        ..Part::default()
+    };
+    let opts = WriteOptions::default().without_validation();
+    let w = run(|cx| write(&[part], 0, &opts, cx)).unwrap();
+    let left: Vec<_> = w.omitted.iter().map(|(_, o)| o.clone()).collect();
+    assert_eq!(
+        left,
+        [
+            Omitted::Pmi {
+                record: Record::Tolerance(1),
+                cause: PmiCause::NotALength { value: -1.0 }
+            },
+            Omitted::Pmi {
+                record: Record::Note(0),
+                cause: PmiCause::RecordLeftOut
+            }
+        ]
+    );
+    let got = read_pmi(&w.into_parts().0.exchange).parts.remove(0).pmi;
+    assert_eq!(got.tolerances.len(), pmi.tolerances.len() - 1);
+    assert_eq!(got.notes, [Note::new("second", NoteOn::Record(on(1)))]);
 }
