@@ -757,7 +757,7 @@ impl<'a> Item<'a> {
                 (false, _) => self
                     .w
                     .add_distinct(Instance::simple("EDGE_LOOP", vec![s(), list(oriented)]))?,
-                (true, Some(v)) => self.vertex_loop(v)?,
+                (true, Some(v)) => self.vertex_loop(v, None)?,
                 (true, None) => continue,
             };
             let kind = if outer_first && !seamless && i == 0 {

@@ -624,7 +624,11 @@ fn a_pole_off_by_more_than_the_file_says_is_written_where_the_sphere_has_it() {
                 let stated = w.uncertainty;
                 let (ex, _) = reads_as(&w.into_parts().0.text, faces, volume, area, &what);
                 assert_eq!(boundaries(&ex)[0], 1, "{what}");
-                let at = vertex(&ex, refs(&ex, of_type(&ex, "VERTEX_LOOP")[0])[0]);
+                let (_, bound) = ex
+                    .instances()
+                    .find(|(_, e)| e.name() == "VERTEX_LOOP")
+                    .unwrap();
+                let at = vertex(&ex, rid(&bound.params()[1]));
                 // The lower pole is not in the file.
                 let own = upper && off.abs() <= stated;
                 let from_pole = sub(at, [0.0, 0.0, r]);
