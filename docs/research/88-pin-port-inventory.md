@@ -166025,3 +166025,12 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - **Tests:** `parallel::tests::a_flat_wall_a_hair_beside_the_plane_all_the_way_is_in_it`, scx-boolean
   `line_join::a_net_tool_s_side_a_hair_beside_the_block_s_opens_it`.
 - sampled: none. retries: none. Cost: the control points of the near stretches read once more, only where the search answered no zero there.
+
+## PF9175 as looked at (2026-12-25): a rod sunk just under the zone, two forms and two answers
+
+- `pt-3b8bf0258c7598a8`, a rod sunk 9.99999999962e-6 into a box's top, united: 7005.398 of area on the analytic bodies and 7003.788 on their nets.
+  **The net form is right** (docs/12 `rod-sunk-just-under-the-zone-two-lumps` has the figures). Nothing in the kernel changed here.
+- The net form has given one solid since PF8248 (c2c1c44336; its first parent gave two), which holds a lens of two nets to the zone. The form-twin pass read it as
+  held while four edges were undecided and its size could not be measured.
+- The analytic form is read by the plane-and-cylinder rule of `section.rs`, which holds the depth to the search reach: open row PF6252, with the mouth, `leaning_touch` and `line_circle`.
+- The count file names the call under PF6252 and `t_booleans.rs` holds the net form to the truth.
