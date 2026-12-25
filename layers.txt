@@ -145,6 +145,11 @@ scx-lab
 [lab-pin]
 scx-lab-pin
 scx-lab-view
+# The fuzz targets of the file readers (issue #436, decision 7): may depend on any library and on
+# a test kit for its tests, on no crate outside the repository; nothing may depend on it; never
+# published. Its own workspace (`exclude`), run on a schedule (.github/workflows/fuzz.yml).
+[fuzz]
+scx-fuzz
 
 # Crates outside the workspace that a library or tool may depend on, one per line. Empty:
 # the libraries use only the standard library. The pinned solidcore may never be listed
