@@ -5,12 +5,12 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, FaceId};
-use scx_surface::Surface;
+use scx_brep::Brep;
 
 use super::super::Body;
 use super::super::error::PmiCause;
 use super::super::topology::{Named, writable};
+use super::centre;
 use super::records::{Check, Held, One};
 use crate::pmi::{
     Datum, Dimension, Item, Limits, Measured, On, Pmi, Qualifier, Target, TargetKind, TargetShape,
@@ -63,14 +63,14 @@ struct Seen<'a, 'p> {
 impl<'p> Seen<'_, 'p> {
     /// That `on` has an entity in the file: every face has, and the edges and vertices its
     /// faces' loops run on.
-    fn item(&self, on: On) -> Check {
-        let not = || PmiCause::NotWritten { item: on };
+    fn item(&self, on: &On) -> Check {
+        let not = || PmiCause::NotWritten { item: on.clone() };
         let (b, named) = self.bodies.get(on.body).ok_or_else(not)?;
-        let written = match on.item {
-            Item::Face(f) => b.face(f).is_some(),
-            Item::Edge(e) => named.edges.contains(&e),
-            Item::Vertex(v) => named.vertices.contains(&v),
-            Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
+        let written = match &on.item {
+            Item::Face(f) => b.face(*f).is_some(),
+            Item::Edge(e) => named.edges.contains(e),
+            Item::Vertex(v) => named.vertices.contains(v),
+            Item::Centre(_) | Item::CentreOf(_) => return Err(PmiCause::CentreNotAlone),
         };
         if written { Ok(()) } else { Err(not()) }
     }
@@ -80,35 +80,18 @@ impl<'p> Seen<'_, 'p> {
         if items.is_empty() {
             return Err(PmiCause::NoItems);
         }
-        items.iter().try_for_each(|on| self.item(*on))
+        items.iter().try_for_each(|on| self.item(on))
     }
 
-    /// The items of a feature, or the lone centre of a cylinder face.
+    /// The items of a feature, or centres and nothing else.
     fn feature(&self, items: &[On]) -> Check {
-        match items {
-            [
-                On {
-                    body,
-                    item: Item::Centre(face),
-                },
-            ] => self.cylinder(*body, *face),
-            _ => self.items(items),
+        if !centre::only(items) {
+            return self.items(items);
         }
-    }
-
-    fn cylinder(&self, body: usize, face: FaceId) -> Check {
-        let on = On {
-            body,
-            item: Item::Face(face),
-        };
-        let (b, _) = self
-            .bodies
-            .get(body)
-            .ok_or(PmiCause::NotWritten { item: on })?;
-        match b.face(face).map(scx_brep::Face::surface) {
-            Some(Surface::Cylinder(_)) => Ok(()),
-            _ => Err(PmiCause::NotACylinder { item: on }),
-        }
+        items.iter().try_for_each(|on| {
+            let brep = self.bodies.get(on.body).map(|b| b.0);
+            centre::of(brep, on).map(|_| ())
+        })
     }
 
     /// `letters` for a datum of their own.
@@ -254,6 +237,15 @@ impl<'p> Seen<'_, 'p> {
     }
 
     fn frame(&self, t: &Tolerance<On>) -> Check {
+        if let Some(c) = t.contradiction() {
+            return Err(PmiCause::Contradiction(c));
+        }
+        super::tolerance::modifiers_fit(t)?;
+        // A plane lies beside the representation of a body, and one without a face has none.
+        let shown = |b: &(&Brep, Named)| b.0.faces().next().is_some();
+        if !t.affected_planes.is_empty() && !self.bodies.iter().any(shown) {
+            return Err(PmiCause::NoItems);
+        }
         if t.datums.len() > 3 {
             return Err(PmiCause::TooManyDatums);
         }
@@ -266,7 +258,18 @@ impl<'p> Seen<'_, 'p> {
         if !(t.value_mm.is_finite() && t.value_mm >= 0.0) {
             return Err(PmiCause::NotALength { value: t.value_mm });
         }
-        self.feature(&t.items)?;
+        if !t.all_over {
+            self.feature(&t.items)?;
+        }
+        // A zone may project from a feature that names nothing.
+        let mut from = t.projected.iter().map(|p| &p.from);
+        from.try_for_each(|f| {
+            if f.is_empty() {
+                Ok(())
+            } else {
+                self.feature(f)
+            }
+        })?;
         for c in &t.datums {
             let mut letters = BTreeSet::new();
             if c.0.is_empty() || !c.0.iter().all(|d| letters.insert(&d.letters)) {

@@ -4,8 +4,9 @@
 //! systems, and dimensions (sizes, distances, angles, a size of a pattern of like features),
 //! each on the faces, edges and vertices it names.
 //!
-//! The records are plain data in a module per group (`datum`, `tolerance`, `dimension`, `target`,
-//! `standard`, and `part` for [`Pmi`]), generic over the item they name; those modules
+//! The records are plain data in a module per group (`datum` and `datum_modifier`, `tolerance`
+//! with `zone`, `modifier`, `per_unit` and `contradiction`, `dimension`, `target`, `standard`, and
+//! `part` for [`Pmi`]), generic over the item they name; those modules
 //! read no file and know no body. What names either ([`On`], [`Item`], [`FileItem`]) is here, with
 //! the reader.
 //!
@@ -32,8 +33,13 @@
 //!   named by its references (UR1 is name and shape); equal systems are one; a common datum
 //!   (`A-B`) is a compartment whose base is a `COMMON_DATUM_LIST` of datum reference elements
 //!   (RP 4.1 §6.9.8);
-//! - a diameter or spherical zone is a `TOLERANCE_ZONE` with its `TOLERANCE_ZONE_FORM`; Ⓜ and
-//!   Ⓛ are `GEOMETRIC_TOLERANCE_WITH_MODIFIERS` and simple datum reference modifiers;
+//! - a zone that is no plain width is a `TOLERANCE_ZONE` with its `TOLERANCE_ZONE_FORM`; its
+//!   projections and that it is not uniform are zone definitions, the planes it lies by shape
+//!   aspects related to it (RP 4.1 §6.9.2);
+//! - Ⓜ, Ⓛ and the other modifiers are `GEOMETRIC_TOLERANCE_WITH_MODIFIERS` and simple datum
+//!   reference modifiers (§6.9.3, §6.9.7), a value per unit, an unequal disposition and an upper
+//!   limit records of the tolerance beside them (§6.9.4-6);
+//! - a tolerance all over is on the `PRODUCT_DEFINITION_SHAPE` itself (§6.3);
 //! - a size is a `DIMENSIONAL_SIZE`, a distance a `DIMENSIONAL_LOCATION`, an angle an
 //!   `ANGULAR_LOCATION`; the nominal value is a `SHAPE_DIMENSION_REPRESENTATION`, deviations a
 //!   `PLUS_MINUS_TOLERANCE` of a `TOLERANCE_VALUE` and an ISO 286 class one of a
@@ -43,7 +49,8 @@
 //! - a distance from a hole's centre ends on a `CENTRE_OF_SYMMETRY` derived from its cylinder
 //!   face, not product definitional, and identified with the cylinder's axis, an
 //!   `AXIS1_PLACEMENT` in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` related to the face's
-//!   representation (RP 4.1 §5.1.4). It reads back as the centre of that face;
+//!   representation (RP 4.1 §5.1.4). It reads back as the centre of that face; a centre of
+//!   several faces derives from one aspect of them all, its geometry an axis or a placement in the middle plane;
 //! - a size whose feature is a datum feature is one `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE`
 //!   whose `applies_to` is itself (WR1).
 
@@ -58,28 +65,40 @@ use scx_p21::units::UnitKind;
 use crate::import::Built;
 
 mod body_contexts;
+mod contradiction;
 pub mod counts;
 mod datum;
+mod datum_modifier;
 mod dimension;
 pub mod elements;
+mod held;
+mod held_zone;
+mod items;
 mod losses;
-
-use body_contexts::body_contexts;
+mod modifier;
 mod part;
+mod per_unit;
 mod standard;
 mod target;
 mod tolerance;
+mod zone;
 
+use body_contexts::body_contexts;
+pub use contradiction::Contradiction;
 pub use datum::{Compartment, Datum, DatumRef, Material};
+pub use datum_modifier::{DatumModifier, DatumValue};
 pub use dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
 pub use losses::{Loss, Partial};
+pub use modifier::ToleranceModifier;
 pub use part::{Pmi, Record};
+pub use per_unit::PerUnit;
 pub use standard::Standard;
 pub use target::{Target, TargetKind, TargetShape};
-pub use tolerance::{Tolerance, ToleranceKind, Zone};
+pub use tolerance::{Tolerance, ToleranceKind};
+pub use zone::{AffectedPlane, Projection, Zone};
 
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Item {
     /// A face.
     Face(FaceId),
@@ -87,12 +106,16 @@ pub enum Item {
     Edge(EdgeId),
     /// A vertex.
     Vertex(VertexId),
-    /// The axis of a cylinder face (a hole or boss seen end on); only a distance's end, alone.
+    /// The axis of a cylinder face (a hole or boss seen end on); in its feature with other
+    /// centres only.
     Centre(FaceId),
+    /// The one centre of two faces or more together, in the file's order: the axis of a hole in
+    /// halves, the middle plane of a slot's two sides. In its feature with other centres only.
+    CentreOf(Vec<FaceId>),
 }
 
 /// An item of one body of a part: the body's index in the part (or in the imported bodies).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct On {
     /// The body's index.
     pub body: usize,
@@ -102,7 +125,7 @@ pub struct On {
 
 /// An item as the file names it: the entity id of an `ADVANCED_FACE`, `EDGE_CURVE` or
 /// `VERTEX_POINT`, or the `ADVANCED_FACE` a centre of symmetry derives from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FileItem {
     /// An `ADVANCED_FACE`.
     Face(u64),
@@ -112,6 +135,8 @@ pub enum FileItem {
     Vertex(u64),
     /// The centre of symmetry of an `ADVANCED_FACE`.
     Centre(u64),
+    /// The one centre of symmetry of several `ADVANCED_FACE`s together.
+    CentreOf(Vec<u64>),
     /// Supplemental geometry the file names instead of a face, an edge or a vertex (RP 4.1
     /// §6.8: a point, a curve or a curve set, a surface, an axis, or a whole solid), by its
     /// entity id. No imported body has it, so [`on_bodies`] leaves a record with it out.
@@ -129,8 +154,11 @@ pub enum Skip {
         /// The entity named.
         entity: u64,
     },
-    /// A centre of symmetry not derived from one face.
+    /// A centre of symmetry derived from something that is not a face, or from nothing.
     CentreNotOfOneFace,
+    /// A feature whose centres of symmetry derive from more items, one counted for each centre,
+    /// than the file has entities and 1024 more.
+    TooManyItems,
     /// A datum feature with no datum letters, or a datum target related to no datum.
     NoLetters,
     /// A datum target whose description is none of the placed shapes (RP 4.1 Table 10) or the
@@ -366,7 +394,7 @@ pub fn read(ex: &Exchange) -> Read {
         } else if r.lowers.contains(&id) {
             // A frame below another is read with it.
         } else if let Some(kind) = e.records().iter().find_map(|x| ToleranceKind::of(&x.name)) {
-            match r.tolerance(id, e, kind) {
+            match r.tolerance(id, e, kind, &mut done.room) {
                 Ok((shape, mut t)) => {
                     done.frames.insert(id);
                     r.keep(id, &mut done);
@@ -510,28 +538,47 @@ pub fn on_bodies(read: &Read, built: &[Built]) -> OnBodies {
             }
         }
     }
+    // The one face a file's face came in as, with its body; none for several.
+    let one_face = |id: &u64| match faces.get(id).map(Vec::as_slice) {
+        Some(
+            [
+                On {
+                    body,
+                    item: Item::Face(f),
+                },
+            ],
+        ) => Some((*body, *f)),
+        _ => None,
+    };
     let on = |item: &FileItem| {
-        let found = match *item {
-            FileItem::Face(id) => faces.get(&id).cloned(),
-            FileItem::Edge(id) => edges.get(&id).cloned(),
-            FileItem::Vertex(id) => vertices.get(&id).cloned(),
+        let found = match item {
+            FileItem::Face(id) => faces.get(id).cloned(),
+            FileItem::Edge(id) => edges.get(id).cloned(),
+            FileItem::Vertex(id) => vertices.get(id).cloned(),
             FileItem::Geometry(_) => None,
-            FileItem::Centre(id) => match faces.get(&id).map(Vec::as_slice) {
-                Some(
-                    [
-                        On {
+            FileItem::Centre(id) => one_face(id).map(|(body, f)| {
+                vec![On {
+                    body,
+                    item: Item::Centre(f),
+                }]
+            }),
+            // All on one body, as the item is.
+            FileItem::CentreOf(ids) => ids
+                .iter()
+                .map(one_face)
+                .collect::<Option<Vec<_>>>()
+                .and_then(|found| {
+                    let body = found.first()?.0;
+                    let same = found.iter().all(|x| x.0 == body);
+                    same.then(|| {
+                        vec![On {
                             body,
-                            item: Item::Face(f),
-                        },
-                    ],
-                ) => Some(vec![On {
-                    body: *body,
-                    item: Item::Centre(*f),
-                }]),
-                _ => None,
-            },
+                            item: Item::CentreOf(found.iter().map(|x| x.1).collect()),
+                        }]
+                    })
+                }),
         };
-        found.filter(|v| !v.is_empty()).ok_or(*item)
+        found.filter(|v| !v.is_empty()).ok_or_else(|| item.clone())
     };
     OnBodies {
         parts: read
@@ -588,13 +635,6 @@ pub(crate) const SUPPLEMENTAL: [&str; 19] = [
     "BREP_WITH_VOIDS",
 ];
 
-/// Push `item` unless `out` has it.
-fn push_new(out: &mut Vec<FileItem>, item: FileItem) {
-    if !out.contains(&item) {
-        out.push(item);
-    }
-}
-
 /// The documents the dimensioning standards of the file's parts are read from
 /// ([`Pmi::standard`]), also of a part without other PMI.
 pub(crate) fn standard_documents(ex: &Exchange) -> BTreeSet<u64> {
@@ -603,6 +643,28 @@ pub(crate) fn standard_documents(ex: &Exchange) -> BTreeSet<u64> {
         .into_values()
         .map(|(document, _)| document)
         .collect()
+}
+
+/// The lines the tolerances' affected planes are given by ([`AffectedPlane::Line`]), where a
+/// record holds them: geometry whose shape the read has, not only its entity's id.
+pub(crate) fn plane_lines(ex: &Exchange) -> BTreeSet<u64> {
+    let relates = |e: &Instance| {
+        let relationship = e.record("SHAPE_ASPECT_RELATIONSHIP");
+        relationship.is_some_and(losses::affected_plane)
+    };
+    // Few files have one, and the relations below take a pass of their own.
+    if !ex.instances().any(|(_, e)| relates(e)) {
+        return BTreeSet::new();
+    }
+    let r = Reader::new(ex);
+    let zones = r.zones.values().filter_map(|zones| zones.last().copied());
+    let zones: BTreeSet<u64> = zones.collect();
+    let mut units = held_zone::ContextUnits::new();
+    let planes = zones.into_iter();
+    let planes = planes.flat_map(|zone| r.affected_planes(zone, &mut units));
+    let lines = planes.filter(|(_, plane)| matches!(plane, AffectedPlane::Line { .. }));
+    let items = lines.filter_map(|(aspect, _)| r.usages.get(&aspect)?.first().copied());
+    items.collect()
 }
 
 /// [`Limits`] with the class of a fit in the file's own text, which may be long and which many
@@ -637,14 +699,18 @@ impl From<FileLimits<'_>> for Limits {
 /// The file's relations the records need, gathered once.
 struct Reader<'a> {
     ex: &'a Exchange,
+    /// The most aspects and items looked at for one feature: more than the file has, each once.
+    most_items: usize,
     /// The file's instances in one id space.
     all: InIdOrder<'a>,
     /// Each shape aspect's items, in file order.
     usages: BTreeMap<u64, Vec<u64>>,
+    /// Each shape aspect's representation, that of its first usage.
+    representations: BTreeMap<u64, u64>,
     /// Shape aspect relationships, relating to related, in file order.
     related: BTreeMap<u64, Vec<u64>>,
-    /// Derived shape aspect to the aspect it derives from.
-    derived_from: BTreeMap<u64, u64>,
+    /// Derived shape aspect to the aspects it derives from.
+    derived_from: BTreeMap<u64, Vec<u64>>,
     /// Dimension to its value's `SHAPE_DIMENSION_REPRESENTATION`.
     values: BTreeMap<u64, u64>,
     /// Dimension to its `PLUS_MINUS_TOLERANCE` ranges.
@@ -682,8 +748,10 @@ impl<'a> Reader<'a> {
     fn new(ex: &'a Exchange) -> Self {
         let mut r = Self {
             ex,
+            most_items: ex.instances().count().saturating_add(losses::ROOM),
             all: InIdOrder::One(&[]),
             usages: BTreeMap::new(),
+            representations: BTreeMap::new(),
             related: BTreeMap::new(),
             derived_from: BTreeMap::new(),
             values: BTreeMap::new(),
@@ -748,6 +816,9 @@ impl<'a> Reader<'a> {
                         .record("ITEM_IDENTIFIED_REPRESENTATION_USAGE")
                         .unwrap_or(p);
                     if let Some(aspect) = usage.get(2).and_then(Param::as_ref_id) {
+                        if let Some(rep) = usage.get(3).and_then(Param::as_ref_id) {
+                            r.representations.entry(aspect).or_insert(rep);
+                        }
                         let items = r.usages.entry(aspect).or_default();
                         // A set of items is a `SET_REPRESENTATION_ITEM` (a defined type in a
                         // select, so typed: ISO 10303-21 §12.1.8); a bare list is read too.
@@ -780,7 +851,7 @@ impl<'a> Reader<'a> {
                 }
                 "SHAPE_ASPECT_DERIVING_RELATIONSHIP" => {
                     if let (Some(a), Some(b)) = (at(2), at(3)) {
-                        r.derived_from.insert(a, b);
+                        r.derived_from.entry(a).or_default().push(b);
                     }
                 }
                 "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION" => {
@@ -906,14 +977,14 @@ impl<'a> Reader<'a> {
         Some((losses::identification(e)?, datum))
     }
 
-    /// The datum a datum reference compartment or element `r` names, with its material
-    /// modifier; its `DATUM` goes into `ids`.
+    /// The datum a datum reference compartment or element `r` names, with its
+    /// modifiers; its `DATUM` goes into `ids`.
     fn datum_ref(&self, r: &Instance, ids: &mut FrameIds) -> Why<DatumRef> {
         let (letters, datum) = self.referred(r).ok_or(Skip::DatumReference)?;
         ids.datums.push(datum);
         Ok(DatumRef {
             letters: letters.to_owned(),
-            material: losses::material(losses::members(losses::reference(r).get(1))),
+            modifiers: self.held_datum_modifiers(r),
         })
     }
 
@@ -931,96 +1002,6 @@ impl<'a> Reader<'a> {
     /// The `of_shape` of the shape aspect `id`.
     fn shape(&self, id: u64) -> Option<u64> {
         self.aspect(id)?.get(2)?.as_ref_id()
-    }
-
-    /// The items of the shape aspect `aspect`, in file order, each once: those its usages
-    /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
-    /// geometric elements, a group, all around, between), those of its component aspects.
-    fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
-        let mut out = Vec::new();
-        self.gather(aspect, &mut out, &mut BTreeSet::new())?;
-        if out.is_empty() {
-            return Err(Skip::NoItems);
-        }
-        Ok(out)
-    }
-
-    fn gather(&self, aspect: u64, out: &mut Vec<FileItem>, seen: &mut BTreeSet<u64>) -> Why<()> {
-        if !seen.insert(aspect) {
-            return Ok(());
-        }
-        let e = self.get(aspect)?;
-        if e.has("CENTRE_OF_SYMMETRY") {
-            let source = self
-                .derived_from
-                .get(&aspect)
-                .ok_or(Skip::CentreNotOfOneFace)?;
-            return match self.usages.get(source).map(Vec::as_slice) {
-                Some([face]) if self.get(*face)?.name() == "ADVANCED_FACE" => {
-                    push_new(out, FileItem::Centre(*face));
-                    Ok(())
-                }
-                _ => Err(Skip::CentreNotOfOneFace),
-            };
-        }
-        if let Some(list) = self.usages.get(&aspect) {
-            for &id in list {
-                push_new(out, self.item(id)?);
-            }
-            return Ok(());
-        }
-        let parts = self.components(aspect);
-        if !parts.is_empty() && COMPOSITES.iter().any(|n| e.has(n)) {
-            for m in parts {
-                self.gather(m, out, seen)?;
-            }
-            return Ok(());
-        }
-        // A datum feature with neither: some writers name its items on the `DATUM` it
-        // establishes (NIST ctc_02, ftc_06, stc_08).
-        if e.has("DATUM_FEATURE") {
-            for d in self.related.get(&aspect).into_iter().flatten() {
-                if self.get(*d)?.has("DATUM")
-                    && let Some(list) = self.usages.get(d)
-                {
-                    for &id in list {
-                        push_new(out, self.item(id)?);
-                    }
-                }
-            }
-            if !out.is_empty() {
-                return Ok(());
-            }
-        }
-        Err(Skip::NoItems)
-    }
-
-    /// The component aspects of `aspect`: what it relates to, but the `DATUM` a datum feature
-    /// establishes.
-    fn components(&self, aspect: u64) -> Vec<u64> {
-        self.related
-            .get(&aspect)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|m| self.find(*m).is_some_and(|e| !e.has("DATUM")))
-            .collect()
-    }
-
-    /// The face, edge or vertex `id`.
-    fn item(&self, id: u64) -> Why<FileItem> {
-        let e = self.get(id)?;
-        if e.has("ADVANCED_FACE") {
-            Ok(FileItem::Face(id))
-        } else if e.has("EDGE_CURVE") {
-            Ok(FileItem::Edge(id))
-        } else if e.has("VERTEX_POINT") {
-            Ok(FileItem::Vertex(id))
-        } else if SUPPLEMENTAL.iter().any(|n| e.has(n)) {
-            Ok(FileItem::Geometry(id))
-        } else {
-            Err(Skip::NotAnItem { entity: id })
-        }
     }
 
     /// The letters of the datum the datum feature `feature` establishes, and its `DATUM`.
@@ -1342,7 +1323,13 @@ impl<'a> Reader<'a> {
         Ok(limits)
     }
 
-    fn tolerance(&self, id: u64, e: &Instance, kind: ToleranceKind) -> Why<(u64, FrameRead)> {
+    fn tolerance(
+        &self,
+        id: u64,
+        e: &Instance,
+        kind: ToleranceKind,
+        room: &mut losses::Room,
+    ) -> Why<(u64, FrameRead)> {
         let gt = e
             .record("GEOMETRIC_TOLERANCE")
             .unwrap_or_else(|| e.params());
@@ -1356,8 +1343,14 @@ impl<'a> Reader<'a> {
             return Err(Skip::NoMagnitude);
         }
         let aspect = gt.get(3).and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
-        let shape = self.shape(aspect).ok_or(Skip::Broken)?;
-        let items = self.items(aspect)?;
+        // All over (RP 4.1 §6.3): the tolerance is on the part's shape itself.
+        let all_over = self.get(aspect)?.has("PRODUCT_DEFINITION_SHAPE");
+        let (shape, items) = if all_over {
+            (aspect, Vec::new())
+        } else {
+            let shape = self.shape(aspect).ok_or(Skip::Broken)?;
+            (shape, self.items(aspect)?)
+        };
         let (mut datums, mut ids) = (Vec::new(), FrameIds::default());
         ids.entity = id;
         let systems = losses::members(Self::systems(e)).iter();
@@ -1389,16 +1382,34 @@ impl<'a> Reader<'a> {
                 datums.push(compartment);
             }
         }
+        let zone = self.held_zone(id);
+        let (projected, affected_planes) = zone.map_or_else(Default::default, |z| {
+            self.of_zone(id, z, &mut room.zones, &mut room.visits)
+        });
+        let element_sizes = if all_over {
+            Vec::new()
+        } else {
+            self.element_sizes(e, &items).unwrap_or_default()
+        };
         let tolerance = Tolerance {
             kind,
             name,
             value_mm,
             zone: self.zone(id),
-            material: losses::material(losses::modifiers(e)),
+            non_uniform: zone.is_some_and(|z| self.non_uniform(z)),
+            projected,
+            affected_planes,
+            modifiers: held::held_modifiers(e),
+            per_unit: self.per_unit(e),
+            unequal_mm: self.unequal(e),
+            upper_limit_mm: self.upper_limit(e),
             datums,
             items,
+            element_sizes,
+            all_over,
             lower: Vec::new(),
         };
+        debug_assert_eq!(tolerance.contradiction(), None);
         Ok((shape, (tolerance, ids)))
     }
 
@@ -1415,7 +1426,7 @@ impl<'a> Reader<'a> {
 
     /// Lists what the record read of `id` does not hold.
     fn keep(&self, id: u64, done: &mut Done) {
-        let lost = self.losses_within(id, &mut done.room);
+        let lost = self.losses_within(id, true, &mut done.room);
         let partial = lost.into_iter().map(|lost| Partial { entity: id, lost });
         done.partial.extend(partial);
     }
@@ -1425,7 +1436,7 @@ impl<'a> Reader<'a> {
         skipped.push(Skipped {
             entity: id,
             why,
-            lost: self.losses_within(id, &mut done.room),
+            lost: self.losses_within(id, false, &mut done.room),
         });
     }
 
@@ -1483,7 +1494,7 @@ impl<'a> Reader<'a> {
             .iter()
             .find_map(|x| ToleranceKind::of(&x.name))
             .ok_or_else(|| losses::unread(e).map_or(Skip::Broken, |k| Skip::Kind(k.to_owned())))?;
-        let (_, mut t) = self.tolerance(id, e, kind)?;
+        let (_, mut t) = self.tolerance(id, e, kind, &mut done.room)?;
         done.frames.insert(id);
         self.keep(id, done);
         self.lower_frames(id, &mut t, depth, done, skipped);
@@ -1574,6 +1585,7 @@ impl scx_brep::Located for Item {
             Self::Face(c0) | Self::Centre(c0) => c0.loci(),
             Self::Edge(c0) => c0.loci(),
             Self::Vertex(c0) => c0.loci(),
+            Self::CentreOf(c0) => c0.loci(),
         }
     }
 }

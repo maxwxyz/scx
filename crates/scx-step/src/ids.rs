@@ -406,7 +406,7 @@ impl OnBodies {
     pub fn of(&self, identifier: &Identifier) -> Vec<On> {
         let mut seen = BTreeSet::new();
         let all = identifier.on.iter().flat_map(|t| self.target(t));
-        all.filter(|on| seen.insert(**on)).copied().collect()
+        all.filter(|on| seen.insert(*on)).cloned().collect()
     }
 }
 
@@ -435,7 +435,7 @@ pub fn on_bodies(identifiers: &[Identifier], built: &[Built]) -> OnBodies {
         let mut seen = BTreeSet::new();
         for (t, item) in faces.chain(edges) {
             if let Some(v) = found.get_mut(&t)
-                && seen.insert((t, item))
+                && seen.insert((t, item.clone()))
             {
                 v.push(On { body, item });
             }

@@ -28,10 +28,16 @@ use crate::pmi::{Datum, Dimension, On, Pmi, Record, Standard, Target, Tolerance}
 /// The first edition of AP242 that holds a record of a part's PMI.
 pub(crate) type First<'a> = &'a dyn Fn(&Pmi<On>, Record) -> Ap242Edition;
 
-/// Edition 1 holds every record there is: a kind or a value a later one brought is told apart
-/// here. A composite tolerance is one record, so it needs what the latest of its frames does.
-pub(crate) const fn first(_: &Pmi<On>, _: Record) -> Ap242Edition {
-    Ap242Edition::First
+/// Edition 1 holds every datum, dimension and target there is, and a tolerance by what it says
+/// ([`super::tolerance::first`]). A composite tolerance is one record, so it needs what the latest
+/// of its frames does.
+pub(crate) fn first(pmi: &Pmi<On>, record: Record) -> Ap242Edition {
+    let frames = match record {
+        Record::Tolerance(k) => pmi.tolerances.get(k).map_or_else(Vec::new, |t| t.frames()),
+        Record::Datum(_) | Record::Dimension(_) | Record::Target(_) => Vec::new(),
+    };
+    let firsts = frames.into_iter().map(super::tolerance::first);
+    firsts.max().unwrap_or(Ap242Edition::First)
 }
 
 /// Reports each of `records`, of the PMI `pmi` of the part `part`, with the edition it needs.
@@ -96,6 +102,19 @@ pub(super) enum One<'p> {
     Dimension(&'p Dimension<On>),
     Target(&'p Target<On>),
     Tolerance(&'p Tolerance<On>),
+}
+
+impl One<'_> {
+    /// That the rules of `edition` are not against it: they are of tolerances alone.
+    fn fits(self, edition: Ap242Edition) -> Check {
+        match self {
+            Self::Tolerance(t) => {
+                let mut frames = t.frames().into_iter();
+                frames.try_for_each(|t| super::tolerance::edition_fits(t, edition))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 pub(super) type Check = Result<(), PmiCause>;
@@ -173,12 +192,19 @@ impl<'p> Held<'p> {
     }
 
     /// Leaves out the records that a file in the edition `taken` does not hold, `first` saying
-    /// which each of `pmi` needs.
+    /// which each of `pmi` needs, and those that edition's rules are against, though an earlier
+    /// one holds them.
     pub fn within(&mut self, pmi: &Pmi<On>, first: First<'_>, taken: &Taken) {
-        self.sift(|record, _| match first(pmi, record) {
-            first if taken.holds(first) => Ok(()),
+        self.sift(|record, one| match first(pmi, record) {
+            first if taken.holds(first) => one.fits(taken.edition),
             first => Err(PmiCause::Edition { first }),
         });
+    }
+
+    /// Leaves out the records that the rules of the first edition to hold them are against: no
+    /// file has them, so they are not to take one to that edition.
+    pub fn within_own(&mut self, pmi: &Pmi<On>, first: First<'_>) {
+        self.sift(|record, one| one.fits(first(pmi, record)));
     }
 
     /// Leaves out the records `own` gives a cause for, in the order they are written, and those

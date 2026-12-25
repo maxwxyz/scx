@@ -12,7 +12,7 @@ use scx_p21::protocol::Ap242Edition;
 use super::ids::Target;
 
 use super::mesh::MeshCause;
-use crate::pmi::{Item, On, Record};
+use crate::pmi::{Contradiction, Item, On, Record};
 
 /// A curve or surface kind that has no form in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +83,7 @@ pub enum PmiCause {
         /// The face.
         item: On,
     },
-    /// A centre among other items: only a lone centre is a distance's end.
+    /// A centre among other items: a feature has centres alone or none.
     CentreNotAlone,
     /// A feature with no item.
     NoItems,
@@ -96,6 +96,24 @@ pub enum PmiCause {
     UnknownDatum {
         /// The letters.
         letters: String,
+    },
+    /// Faces that have no one centre: they are neither cylinders about one axis nor two parallel
+    /// planes apart, each of one face or more. Or they are not two faces or more, each once.
+    NoCentre {
+        /// The centre.
+        item: On,
+    },
+    /// A tolerance, or one of its datum references, that says two things that exclude each other.
+    Contradiction(Contradiction),
+    /// A tolerance modifier that AP242's rules do not have on such a feature or beside another of
+    /// the tolerance's (`geometric_tolerance_with_modifiers`): the derived feature (Ⓐ) of several
+    /// centres or of the whole part, two of `EACH_RADIAL_ELEMENT`, `EACH_ELEMENT` and
+    /// `INDIVIDUALLY`, or one of the last two on fewer than two items. In a file of edition 4,
+    /// also where another record takes it there, Ⓐ on anything but a centre and
+    /// `EACH_RADIAL_ELEMENT` on one item too.
+    ModifierRule {
+        /// The modifier's word.
+        word: String,
     },
     /// More than three datum references.
     TooManyDatums,
@@ -193,6 +211,9 @@ impl PmiCause {
             Self::NoItems => "step_pmi_no_items",
             Self::Letters { .. } => "step_pmi_letters",
             Self::UnknownDatum { .. } => "step_pmi_unknown_datum",
+            Self::NoCentre { .. } => "step_pmi_no_centre",
+            Self::Contradiction(c) => c.name(),
+            Self::ModifierRule { .. } => "step_pmi_modifier_rule",
             Self::TooManyDatums => "step_pmi_too_many_datums",
             Self::NeedsDatum => "step_pmi_needs_datum",
             Self::TakesNoDatum => "step_pmi_takes_no_datum",
@@ -219,12 +240,13 @@ impl PmiCause {
 }
 
 /// A PMI item's kind as words, with its article.
-const fn item_word(item: Item) -> &'static str {
+const fn item_word(item: &Item) -> &'static str {
     match item {
         Item::Face(_) => "a face",
         Item::Edge(_) => "an edge",
         Item::Vertex(_) => "a vertex",
         Item::Centre(_) => "the centre of a face",
+        Item::CentreOf(_) => "the centre of several faces",
     }
 }
 
@@ -235,20 +257,33 @@ impl fmt::Display for PmiCause {
                 write!(
                     f,
                     "{} of body {} was not written",
-                    item_word(item.item),
+                    item_word(&item.item),
                     item.body
                 )
             }
             Self::NotACylinder { item } => write!(
                 f,
                 "{} of body {} is not a cylinder, so it has no centre",
-                item_word(item.item),
+                item_word(&item.item),
                 item.body
             ),
-            Self::CentreNotAlone => f.write_str("a centre is only a lone end of a distance"),
+            Self::CentreNotAlone => {
+                f.write_str("a centre is in one feature with something that is none")
+            }
             Self::NoItems => f.write_str("a feature names no face, edge or vertex"),
             Self::Letters { letters } => write!(f, "datum `{letters}` is empty or repeated"),
             Self::UnknownDatum { letters } => write!(f, "no datum `{letters}` is written"),
+            Self::NoCentre { item } => write!(
+                f,
+                "{} of body {} is no axis and no middle plane of two faces or more",
+                item_word(&item.item),
+                item.body
+            ),
+            Self::Contradiction(c) => c.fmt(f),
+            Self::ModifierRule { word } => write!(
+                f,
+                "the modifier {word} does not go with its feature or the other modifiers"
+            ),
             Self::TooManyDatums => f.write_str("more than three datums"),
             Self::NeedsDatum => f.write_str("its kind needs a datum"),
             Self::TakesNoDatum => f.write_str("its kind takes no datum"),
@@ -440,7 +475,7 @@ impl fmt::Display for IdCause {
                 Target::Item { part, on } => write!(
                     f,
                     "{} of body {} of part {part} was not written",
-                    item_word(on.item),
+                    item_word(&on.item),
                     on.body
                 ),
                 Target::Record { part, record } => {
@@ -723,8 +758,12 @@ impl scx_brep::Located for BodyCause {
 impl scx_brep::Located for PmiCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::NotWritten { item } | Self::NotACylinder { item } => item.loci(),
+            Self::NotWritten { item } | Self::NotACylinder { item } | Self::NoCentre { item } => {
+                item.loci()
+            }
             Self::CentreNotAlone
+            | Self::Contradiction(_)
+            | Self::ModifierRule { .. }
             | Self::NoItems
             | Self::Letters { .. }
             | Self::UnknownDatum { .. }
