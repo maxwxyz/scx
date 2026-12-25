@@ -373,7 +373,7 @@ impl Slit<'_> {
             };
             // the blend's own chamfer of the wall's whole rim (row PF6269 holds its setbacks)
             let chamfered = cx.metered(budget, |cx| {
-                crate::insert::blend_step(&alone, &[whole], opts, cx)
+                crate::insert::blend_step(&alone, &[whole], &keeping_creases(opts), cx)
             })?;
             if !holds(host, (t0, axis), &chamfered.made, s, zone) {
                 return Err(refused(GrooveTipError::NotHeld, tip, cx));
@@ -485,7 +485,7 @@ impl Slit<'_> {
             };
             // the blend's own chamfer of the wall's whole rim
             let chamfered = cx.metered(budget, |cx| {
-                crate::insert::blend_step(&cut.done.body, &[whole], opts, cx)
+                crate::insert::blend_step(&cut.done.body, &[whole], &keeping_creases(opts), cx)
             })?;
             if !holds(host, wall.plane(), &chamfered.made, s, zone) {
                 return Err(refused(GrooveTipError::NotHeld, tip, cx));
@@ -827,6 +827,18 @@ impl Wall {
         // the slab is no operand of the blend's: what came of it is new
         done.changes = own(done.changes, &[]);
         Ok(Cut { done, rim })
+    }
+}
+
+/// `opts` for a wall's own chamfer, a part to be united with the other wall's: it keeps every
+/// crease of its rim. The two bevels cross nearly along the groove's middle plane, and such a
+/// crossing is certified between the faces the creases part, where over one face of the whole
+/// turn it is refused (row `PF6109`; a slit turned by 0.01 degrees). Always, whatever the size, the
+/// tilt or the mode.
+fn keeping_creases(opts: &BlendOptions) -> BlendOptions {
+    BlendOptions {
+        small_turns: crate::SmallTurns::Crease,
+        ..opts.clone()
     }
 }
 
@@ -1399,6 +1411,138 @@ mod tests {
             let twice = [inner.clone(), inner];
             assert_eq!(pick(&twice, 25.0), Err(GrooveTipError::RimLoop(None)));
             loops.reverse();
+        }
+    }
+
+    /// Row `PF7141`: a wall's chamfer is a part to be united, and its net, as it is stored before
+    /// the union, keeps every crease of its rim. On slits turned by 0.01 and 0.001 degrees, half 5, at
+    /// 0.99 of `s*`: bent as a chamfer asked by itself is, the nets have none of the creases counted
+    /// here (and at 0.01 the union is refused). That an edit of a net leaves the creases it stores is
+    /// `a_crease_a_net_stores_stays_one` in scx-surface.
+    #[test]
+    fn a_walls_chamfer_keeps_its_creases_until_the_union() {
+        use scx_num::cert::Proofs;
+        use scx_nurbs::Approach;
+        use scx_surface::Definition;
+        use scx_surface::blend::BlendNet;
+
+        // at how many knots the net's normals part by more than rounding, 1e-6: the turns are 2.5e-6
+        // to 2.3e-5, and what a sampled knot shows is under 4e-7
+        let parts = |n: &BlendNet| -> usize {
+            let inner = n.spans().iter().skip(1).map(|s| s.along().min());
+            inner
+                .filter(|&t| {
+                    let normal = |side, tau| {
+                        let j = n.net().jet::<1>([t, tau], [side, Approach::Above]).unwrap();
+                        let v = |a, b| Vec3::from_array(j.get(a, b).unwrap());
+                        v(1, 0).cross(v(0, 1)).normalized().unwrap().as_vec()
+                    };
+                    let at = |tau| {
+                        let [a, b] = [Approach::Below, Approach::Above].map(|x| normal(x, tau));
+                        a.cross(b).length()
+                    };
+                    let most = [0.0, 0.5, 1.0].map(at).into_iter().fold(0.0, f64::max);
+                    most > 1e-6
+                })
+                .count()
+        };
+        let nets = |surfaces: &[(Surface, crate::MadeBlend)]| -> Vec<BlendNet> {
+            surfaces
+                .iter()
+                .map(|(s, _)| match s {
+                    Surface::Procedural(p) => match p.definition() {
+                        Definition::Blend(b) => b.base().clone(),
+                        _ => panic!("no blend"),
+                    },
+                    _ => panic!("no net"),
+                })
+                .collect()
+        };
+        let lean = 5.0_f64.to_radians();
+        let s = 0.99 * 16.15 * fmath::tan(lean);
+        // The slit is always cut under Prove, whose rims have the turns, and each wall's creases are
+        // counted, more first. (Under Sample the bevels' crossing is refused at 0.01 degrees, row
+        // `PF6109`.)
+        for (proofs, tilt, want) in [
+            (Proofs::Prove, 0.01_f64, [2, 0]),
+            (Proofs::Prove, 0.001, [3, 2]),
+            (Proofs::Sample, 0.001, [3, 0]),
+        ] {
+            let tilt = tilt.to_radians();
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(Proofs::Prove);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut budget = Budget::unlimited();
+            let ring = ring();
+            let host = surface(&ring);
+            let at = Point3::new(0.0, 0.0, 6.15);
+            let ((sn, c), (st, ct)) = (fmath::sin_cos(lean), fmath::sin_cos(tilt));
+            let into = [1.0, -1.0].map(|x| Vec3::new(x * c * ct, x * c * st, -sn));
+            // the slit's air, on the tube's near side alone
+            let mut half =
+                |at: Point3, n: Vec3| half_space(at, n, 120.0, &mut budget, &mut cx).unwrap();
+            let [a, b] = into.map(|n| half(at, -n));
+            let near = half(Point3::new(0.0, -20.0, 0.0), Vec3::Y);
+            let mut op =
+                |a: &Brep, b: &Brep, op| booled(a, b, op, &mut budget, &mut cx).unwrap().body;
+            let both = op(&a, &b, BooleanOp::Intersect);
+            let wedge = op(&both, &near, BooleanOp::Intersect);
+            let body = op(&ring, &wedge, BooleanOp::Subtract);
+            let edges: Vec<EdgeId> = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&e| {
+                    let on = faces_of(&body, e);
+                    let flat =
+                        |&f: &FaceId| matches!(body.face(f).unwrap().surface(), Surface::Plane(_));
+                    on.iter().any(flat) && !on.iter().all(flat)
+                })
+                .collect();
+            let g = super::super::groove(&body, &edges).unwrap();
+            let [(w0, _), (w1, _)] = &g.walls;
+            // each wall's own of the two normals
+            let axes = [*w0, *w1].map(|w| {
+                let p = wall_plane(body.face(w).unwrap().surface(), 1e-5).unwrap();
+                let z = Vec3::from(p.frame().z());
+                into.into_iter()
+                    .find(|n| z.cross(*n).length() < 1e-9)
+                    .unwrap()
+            });
+            let slit = Slit {
+                body: &body,
+                host: &host,
+                tips: g.tips.map(|v| body.vertex(v).unwrap().point()),
+                axes,
+                n: (axes[0] - axes[1]).normalized().unwrap().as_vec(),
+                reach: 120.0,
+                zone: body.resolution().zone().mm(),
+                walls: &g.walls,
+            };
+            let ask = BlendAsk {
+                edges,
+                size: crate::Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(s))),
+                section: scx_surface::blend::Section::Chord,
+            };
+            let opts = BlendOptions::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = slit.united(&[ask], &opts, g.tips[0], &mut budget, &mut cx);
+            let mut has: Vec<usize> = made
+                .unwrap()
+                .unwrap()
+                .made_by
+                .iter()
+                .map(|(_, _, surfaces)| {
+                    // every face of a wall's bevel lies on the wall's one net
+                    let has: Vec<usize> = nets(surfaces).iter().map(&parts).collect();
+                    assert!(has.iter().all(|&n| n == has[0]), "{has:?}");
+                    has[0]
+                })
+                .collect();
+            has.sort_unstable_by(|a, b| b.cmp(a));
+            assert_eq!(has, want, "{proofs:?} {tilt}");
         }
     }
 

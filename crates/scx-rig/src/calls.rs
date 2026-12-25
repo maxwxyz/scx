@@ -190,6 +190,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ),
     ("opts", ", closed_models: Solids"),
     ("opts", ", mixed_chamfers: FillFirst"),
+    ("opts", ", small_turns: Bend"),
 ];
 
 /// How a case's replay landed.

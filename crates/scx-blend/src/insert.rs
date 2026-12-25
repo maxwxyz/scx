@@ -17496,6 +17496,7 @@ fn once_routed(
         turned: &turned,
         proofs: cx.settings.proofs,
         balls: &balls,
+        small_turns: opts.small_turns,
     };
     let mut all = Vec::with_capacity(plan.chains().len());
     let mut blends_of = Vec::with_capacity(plan.chains().len());

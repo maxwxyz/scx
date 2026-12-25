@@ -1096,6 +1096,7 @@ impl Blend {
         .ok()?;
         Some(Self {
             uncut: Some(Arc::new(uncut)),
+            creases: self.creases,
             ..piece
         })
     }

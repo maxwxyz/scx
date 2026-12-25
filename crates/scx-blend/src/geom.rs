@@ -2130,6 +2130,7 @@ pub fn faces_under(
         turned: &[],
         proofs,
         balls: &[],
+        small_turns: crate::SmallTurns::Bend,
     };
     chain_faces(body, plan, chain, tolerance, fit, nets, budget, stop).map(|(faces, _)| faces)
 }
@@ -2301,6 +2302,9 @@ pub(crate) struct NetPlan<'a> {
     /// faces (row `PF7169`, [`crate::corner::quadric_ball`]). At any other corner where rounds
     /// meet such a net is refused.
     pub(crate) balls: &'a [VertexId],
+    /// Whether a held chamfer's nets bend over the small turns of their edge
+    /// ([`crate::corner::BlendOptions`], row `PF7141`).
+    pub(crate) small_turns: crate::SmallTurns,
 }
 
 impl NetPlan<'_> {
@@ -2311,6 +2315,7 @@ impl NetPlan<'_> {
         turned: &[],
         proofs: Proofs::Prove,
         balls: &[],
+        small_turns: crate::SmallTurns::Bend,
     };
 
     /// How the net of the run of `edge` is fitted, and under which proofs.
@@ -2507,6 +2512,11 @@ pub(crate) fn chain_faces(
                 .chain(seams_owe(planned, s.piece))
                 .collect(),
         });
+    }
+    if nets.small_turns == crate::SmallTurns::Crease {
+        for item in &mut items {
+            item.run = std::borrow::Cow::Owned(item.run.clone().into_owned().keeping_creases());
+        }
     }
     let mut built = groups::shared(body, chain, &mut items, tol, fit, res, budget, stop)?;
     let one_round = groups::rounds(body, chain, &mut items, &built, tol, res);
@@ -15499,6 +15509,7 @@ mod tests {
                 turned: &[turn],
                 proofs,
                 balls: &[],
+                small_turns: crate::SmallTurns::Bend,
             };
             assert_eq!(nets.of(turn), (NetBy::Turn, proofs));
             assert_eq!(nets.of(other), (NetBy::Fit, proofs));

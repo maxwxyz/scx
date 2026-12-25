@@ -519,6 +519,7 @@ pub(crate) fn ring(
         turned: &[run.lead()],
         proofs: cx.settings.proofs,
         balls: &[],
+        small_turns: crate::SmallTurns::Bend,
     };
     let (faces, _) = crate::geom::chain_faces(
         body,

@@ -29,7 +29,8 @@ use super::super::{
 };
 use super::{
     BlendNet, Folding, Laid, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim,
-    SpanProof, Turn, Undecided,
+    SpanProof, Undecided,
+    bend::{REACH, Turn},
     forward::{End, keep_forward, regular},
 };
 use crate::sweep_along::SMOOTH_ANGLE;
@@ -520,6 +521,15 @@ fn turn(below: [[f64; 2]; 2], above: [[f64; 2]; 2]) -> Turn {
     Turn::of(&RULING, &below.map(row), &above.map(row)).unwrap()
 }
 
+/// Room for any bend, below and above the knot.
+const ROOM: [f64; 2] = [f64::INFINITY; 2];
+
+/// Whether the net bends over `t` at [`TURNED`]'s knot of `spine`, the spans beside it `room` long.
+fn bends_at(t: &Turn, spine: &Spine, tolerance: f64, room: [f64; 2]) -> bool {
+    let h = room.map(|room| t.length(tolerance, room));
+    t.bends(spine, TURNED.0, tolerance, h)
+}
+
 /// Both feet turned by `angle`, no speed changed.
 fn swung(angle: f64) -> Turn {
     let v = TURNED.1;
@@ -546,16 +556,16 @@ fn a_turn_of_half_a_degree_keeps_its_edge() {
         for angle in [share * SMOOTH_ANGLE, -share * SMOOTH_ANGLE] {
             let t = swung(angle);
             assert!((t.normal - angle.abs()).abs() <= 1e-15, "{t:?}");
-            assert_eq!(t.bends(&spine, TURNED.0, 8e-3), bends, "{share}: {t:?}");
+            assert_eq!(bends_at(&t, &spine, 8e-3, ROOM), bends, "{share}: {t:?}");
         }
     }
     // no edge is there to lose where the normal opens by no more than the tolerance
-    assert!(!swung(7.9e-3).bends(&spine, TURNED.0, 8e-3));
+    assert!(!bends_at(&swung(7.9e-3), &spine, 8e-3, ROOM));
     // each foot's own path counts too: here both turn along the ruling, where no normal shows it
     let v = TURNED.1;
     let along = |a: f64| [v * fmath::cos(a), v * fmath::sin(a), 0.0, 0.0];
     let slid = Turn::of(&RULING, &[along(0.0); 2], &[along(1.1 * SMOOTH_ANGLE); 2]).unwrap();
-    assert!(slid.normal <= 1e-15 && slid.path > SMOOTH_ANGLE, "{slid:?}");
+    assert!(slid.normal <= 1e-15 && !slid.small, "{slid:?}");
 }
 
 /// Row `PF7141`: the angle a ruling turns by is its largest anywhere on it. Two feet keep their
@@ -582,9 +592,9 @@ fn a_turn_is_read_at_its_peak_inside_the_ruling() {
             t.normal >= most - 1e-15 && t.normal <= most * (1.0 + 1e-6),
             "{k}: {t:?} {most}"
         );
-        assert!(at(0.0) <= 1e-15 && at(1.0) <= 1e-15 && t.path <= 1e-15);
+        assert!(at(0.0) <= 1e-15 && at(1.0) <= 1e-15);
         if most >= SMOOTH_ANGLE {
-            assert!(!t.bends(&spine, TURNED.0, 8e-3), "{k}: {t:?}");
+            assert!(!bends_at(&t, &spine, 8e-3, ROOM), "{k}: {t:?}");
         }
         seen[usize::from(most >= SMOOTH_ANGLE)] += 1;
     }
@@ -611,22 +621,53 @@ fn a_kink_between_the_stations_of_a_ruling_keeps_its_edge() {
         }
         let most = parted(a, 0.5 * (0.125 + a));
         assert!((t.normal - most).abs() <= 1e-12, "{a}: {t:?} {most}");
-        assert!(t.path < SMOOTH_ANGLE / 3.0, "{a}: {t:?}");
-        assert_eq!(t.bends(&spine, TURNED.0, 4e-3), bends, "{a}: {t:?}");
+        assert_eq!(bends_at(&t, &spine, 4e-3, ROOM), bends, "{a}: {t:?}");
     }
 }
 
-/// Row `PF7141`: the bend needs room along the spine. Another knot of the spine beside this one,
-/// on either side, leaves the bend that much less length, so it is tighter in proportion: the edge
-/// stays from where the bend would be tighter than the spine's own radius of 1, and a knot
-/// farther than the bend is long changes nothing.
+/// Row `PF7141`: the limit on the turn is proved, not read at one computed peak. Two sides whose
+/// normals are `1e-8` long beside derivatives of order one, parted by 0.51566 degrees halfway
+/// between `a` and `b`: the dot there is `1e-16` left of terms of order one, so the computed peak
+/// is 0.464 degrees read from one end of the ruling and 0.5125 from the other. The edge is kept
+/// from either end; with room for the rounding (`1e-5`, the same angle) it is as well, and at
+/// half of that angle the net bends.
+#[test]
+fn a_turn_lost_in_rounding_keeps_its_edge_from_either_end() {
+    let ruling = [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+    let spine = Spine::from(ring());
+    let swap = |[x, y]: [[f64; 4]; 2]| [y, x];
+    for (thin, apart, bends) in [
+        (1e-8, 9e-11, false),
+        (1e-5, 9e-8, false),
+        (1e-5, 4.5e-8, true),
+    ] {
+        let side = |a: f64| [0.0, 1.0].map(|v| [-thin, v - a, 0.0, 0.0]);
+        let (below, above) = (side(0.875), side(0.875 + apart));
+        let peak = 2.0 * fmath::atan2(apart, 2.0 * thin);
+        assert_eq!(peak < SMOOTH_ANGLE, bends, "{peak}");
+        for t in [
+            Turn::of(&ruling, &below, &above),
+            Turn::of(&swap(ruling), &swap(below), &swap(above)),
+        ] {
+            let t = t.unwrap();
+            assert_eq!(t.small, bends, "{t:?}");
+            assert!(bends || !bends_at(&t, &spine, 4e-3, ROOM), "{t:?}");
+        }
+    }
+}
+
+/// Row `PF7141`: the bend needs room along the spine. A cut beside the knot, on either side,
+/// leaves the bend that much less length, so it is tighter in proportion: the edge stays from
+/// where the bend would be tighter than the spine's own radius of 1, and a cut farther than the
+/// bend is long changes nothing.
 #[test]
 fn a_bend_needs_room_beside_its_knot() {
-    let (t, tolerance) = (TURNED.0, 8e-3);
+    let (spine, tolerance) = (Spine::from(ring()), 8e-3);
     let turn = swung(0.95 * SMOOTH_ANGLE);
-    let reach = 27.0 / 4.0 * tolerance / turn.moved;
+    let reach = REACH * tolerance / turn.moved;
+    let of = |room: [f64; 2]| turn.radius(room.map(|r| turn.length(tolerance, r)));
     // the bend with room to spare, against the radius of 1 it may not go under
-    let free = reach * turn.slowest / (4.0 * turn.normal.max(turn.path));
+    let free = of(ROOM);
     assert!(free > 100.0, "{free}");
     for (lengths, bends) in [
         (0.1 / free, false),
@@ -635,12 +676,234 @@ fn a_bend_needs_room_beside_its_knot() {
         (1.0, true),
         (3.0, true),
     ] {
-        for (after, at) in [(true, t + lengths * reach), (false, t - lengths * reach)] {
-            let spine = Spine::from(ring())
-                .joined(after, at, ring(), at, after, 1e-9)
-                .unwrap();
-            assert_eq!(turn.bends(&spine, t, tolerance), bends, "{after} {lengths}");
+        for room in [
+            [lengths * reach, f64::INFINITY],
+            [f64::INFINITY, lengths * reach],
+        ] {
+            let want = free * lengths.min(1.0);
+            assert!((of(room) - want).abs() <= 1e-9 * want, "{room:?}");
+            assert_eq!(bends_at(&turn, &spine, tolerance, room), bends, "{room:?}");
         }
+    }
+    // a held station 0.0005 past the knot, the next cuts 1 away: a radius of 0.125 beside a
+    // ruling 1 wide
+    let near = turn_of_unit_feet();
+    assert!(!bends_at(&near, &spine, 5e-6, [1.0, 0.0005]), "{near:?}");
+    let radius = near.radius([1.0, 0.0005].map(|r| near.length(5e-6, r)));
+    assert!((radius - 0.125).abs() <= 1e-3, "{radius}");
+}
+
+/// Both feet of [`RULING`] at speed 1, turned by a milliradian.
+fn turn_of_unit_feet() -> Turn {
+    turn([[0.0, 1.0]; 2], [[0.001, 1.0]; 2])
+}
+
+/// A plan curve that bends to a radius of 10 up to `t = 1` and runs on straight along `x`, its
+/// cubic pieces each a unit of `t`, 3 long.
+fn cove_line() -> Vec<[f64; 2]> {
+    let (a, r) = (0.3_f64, 10.0);
+    let k = 4.0 / 3.0 * fmath::sin(0.25 * a) / fmath::cos(0.25 * a) * r;
+    let (s, c) = (fmath::sin(a), fmath::cos(a));
+    vec![
+        [-r * s, r - r * c],
+        [-r * s + k * c, r - r * c - k * s],
+        [-k, 0.0],
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [2.0, 0.0],
+        [3.0, 0.0],
+    ]
+}
+
+/// The twist of a [`cove`]'s floor, `z = TWIST x y`.
+const TWIST: f64 = 0.12;
+
+/// The product of two cubics by their Bernstein coefficients, of degree 6.
+fn product(a: [f64; 4], b: [f64; 4]) -> [f64; 7] {
+    let (three, six) = ([1.0, 3.0, 3.0, 1.0], [1.0, 6.0, 15.0, 20.0, 15.0, 6.0, 1.0]);
+    let mut out = [0.0; 7];
+    for i in 0..4 {
+        for j in 0..4 {
+            out[i + j] += three[i] * a[i] * three[j] * b[j] / six[i + j];
+        }
+    }
+    out
+}
+
+/// The chamfer of `d` held from the edge where an upright wall over [`cove_line`] meets a floor
+/// that twists about the straight stretch of the edge: the two feet run in directions a little
+/// apart, and their speeds are in another ratio on the bent stretch than on the straight one, so
+/// the chamfer's normal turns at the knot between them.
+fn cove(d: f64) -> Blend {
+    let cubic = || KnotVector::new(3, [vec![0.0; 4], vec![1.0; 3], vec![2.0; 4]].concat()).unwrap();
+    let line = cove_line();
+    // the edge on the floor, exactly: a cubic in plan, of degree 6 in height
+    let mut on_edge = Vec::new();
+    for from in [0, 3] {
+        let of = |k: usize| core::array::from_fn(|i| line[from + i][k]);
+        let (x, y, one) = (of(0), of(1), [1.0; 4]);
+        let (px, py, pz) = (product(x, one), product(y, one), product(x, y));
+        let skip = usize::from(from > 0);
+        on_edge.extend((skip..7).map(|i| [px[i], py[i], TWIST * pz[i]]));
+    }
+    let sixth = KnotVector::new(6, [vec![0.0; 7], vec![1.0; 6], vec![2.0; 7]].concat()).unwrap();
+    let edge = Curve::Nurbs(Arc::new(NurbsCurve::new(sixth, on_edge, None).unwrap()));
+    // each foot is sought from its distance off the edge: the floor's on the side the wall's
+    // normal shows to, the wall's above the floor
+    let off = line.iter().map(|&[x, y]| [x, y - d]).collect();
+    let on_floor = Curve2::Nurbs(Arc::new(NurbsCurve::new(cubic(), off, None).unwrap()));
+    let on_wall = Curve2::Line(Line2::new(Point2::new(0.0, d), Vec2::new(1.0, 0.0)).unwrap());
+    let straight = || KnotVector::new(1, vec![-5.0, -5.0, 5.0, 5.0]).unwrap();
+    let points = (line.iter())
+        .flat_map(|&[x, y]| [[x, y, -5.0], [x, y, 5.0]])
+        .collect();
+    let net = Net::new(7, 2, points).unwrap();
+    let wall = NurbsSurface::new(cubic(), straight(), net, None).unwrap();
+    let points = [-5.0, 5.0]
+        .into_iter()
+        .flat_map(|x| [-5.0, 5.0].map(|y| [x, y, TWIST * x * y]))
+        .collect();
+    let net = Net::new(2, 2, points).unwrap();
+    let floor = NurbsSurface::new(straight(), straight(), net, None).unwrap();
+    let support = |s, rail| Support::new(Arc::new(Surface::Nurbs(Arc::new(s))), Side::Front, rail);
+    Blend::new(
+        [support(floor, on_floor), support(wall, on_wall)],
+        edge,
+        Size::Chords([mm(d); 2]),
+        Section::Chord,
+    )
+    .unwrap()
+}
+
+/// How the net of a [`cove`] stands at its knot: the largest angle its normals part by there, and
+/// the largest curvature across its ruling on either side, both over nine points of the ruling.
+fn at_the_knot(n: &BlendNet) -> (f64, f64) {
+    let (mut parted, mut bend) = (0.0_f64, 0.0_f64);
+    for i in 0..=8 {
+        let tau = f64::from(i) / 8.0;
+        let normals = [Approach::Below, Approach::Above].map(|side| {
+            let j = (n.net())
+                .jet::<2>([1.0, tau], [side, Approach::Above])
+                .unwrap();
+            let v = |a, b| Vec3::from_array(j.get(a, b).unwrap());
+            let along = v(0, 1).normalized().unwrap().as_vec();
+            let m = v(1, 0).cross(along);
+            let l = m.length();
+            bend = bend.max(v(2, 0).dot(m).abs() / (l * l * l));
+            m * (1.0 / l)
+        });
+        parted = parted.max(normals[0].cross(normals[1]).length());
+    }
+    (parted, bend)
+}
+
+/// Row `PF7141`: what the net stores beside a bent knot is the bend the rule allowed. On a chamfer
+/// of 0.2 over the end of a cove of radius 10, by both sampled fits: one normal at the knot, and
+/// the face bends there to no less than the cove's radius beyond what the cove itself bends to.
+/// A station held 0.0005 past the knot leaves no room, so the crease stays; and a net edited over
+/// another run has one normal at the knot or the whole crease, never a part of it.
+#[test]
+fn a_bend_stands_on_the_spans_the_net_stores() {
+    let (b, tolerance) = (cove(0.2), 5e-6);
+    let whole = run(0.0, 2.0);
+    for how in [super::How::Sampled, super::How::Deferred] {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut build = |along: Extent1d, stations: &[f64]| {
+            b.nurbs(
+                along,
+                stations,
+                tolerance,
+                NetFit::Exact,
+                &mut budget,
+                &stop,
+                how,
+            )
+            .unwrap()
+        };
+        let free = build(whole, &[]);
+        let (parted, bend) = at_the_knot(&free);
+        assert!(parted <= 1e-9, "{how:?}: {parted}");
+        assert!(bend <= 1.0 / 9.7 + 1.0 / 10.0, "{how:?}: {bend}");
+        assert!(!free.is_over_tolerance(), "{how:?}");
+        let held = build(whole, &[1.0005]);
+        let (crease, bend) = at_the_knot(&held);
+        // by the feet solved from the curve, the two surfaces and the distance alone, differenced
+        assert!((crease / 8.400e-5 - 1.0).abs() <= 1e-2, "{how:?}: {crease}");
+        assert!(bend <= 1.0 / 9.7, "{how:?}: {bend}");
+        // where the bend ends above the knot
+        let ends = free.spans().iter().map(|s| s.along().max());
+        let end = ends.filter(|&t| t > 1.0).fold(f64::INFINITY, f64::min);
+        assert!(end < 1.1, "{how:?}: {end}");
+        let half = build(run(0.0, 1.0), &[]);
+        for (from, along, bent) in [
+            (&free, run(0.5, 1.5), true),
+            (&free, run(0.0, end), true),
+            (&free, run(0.0, 1.0 + 0.1 * (end - 1.0)), false),
+            (&half, whole, true),
+        ] {
+            let n = from.edited(along, &mut Budget::unlimited(), &stop).unwrap();
+            let (parted, _) = at_the_knot(&n);
+            if bent {
+                assert!(parted <= 1e-9, "{how:?} {along:?}: {parted}");
+            } else {
+                assert!(
+                    (parted - crease).abs() <= 1e-3 * crease,
+                    "{how:?} {along:?}: {parted} {crease}"
+                );
+            }
+        }
+    }
+}
+
+/// Row `PF7141`: a blend told to keep the creases of its spine ([`Blend::keeping_creases`]) has the whole one
+/// at the knot, in its net and in every edit of it. So has the net alone, once stored: read back,
+/// the blend no longer says it was told, and an edit still leaves the crease. New ground bends.
+#[test]
+fn a_crease_a_net_stores_stays_one() {
+    let (tolerance, whole, stop) = (5e-6, run(0.0, 2.0), Stop::new());
+    for how in [super::How::Sampled, super::How::Deferred] {
+        let build = |b: &Blend, along: Extent1d| {
+            let mut budget = Budget::unlimited();
+            b.nurbs(
+                along,
+                &[],
+                tolerance,
+                NetFit::Exact,
+                &mut budget,
+                &stop,
+                how,
+            )
+            .unwrap()
+        };
+        let edited = |n: &BlendNet, along: Extent1d| {
+            n.edited(along, &mut Budget::unlimited(), &stop).unwrap()
+        };
+        let creased = |n: &BlendNet, what: &str| {
+            let (parted, _) = at_the_knot(n);
+            // as in `a_bend_stands_on_the_spans_the_net_stores`
+            assert!(
+                (parted / 8.400e-5 - 1.0).abs() <= 1e-2,
+                "{how:?} {what}: {parted}"
+            );
+        };
+        let told = build(&cove(0.2).keeping_creases(), whole);
+        creased(&told, "told");
+        assert_eq!(told.blend(), &cove(0.2));
+        // as read back from a record
+        let mut stored = told.clone();
+        stored.blend = cove(0.2);
+        assert!(told.blend().keeps_creases() && !stored.blend().keeps_creases());
+        for n in [&told, &stored] {
+            creased(&edited(n, run(0.5, 1.5)), "less");
+            creased(&edited(&edited(n, run(0.5, 1.5)), whole), "less and more");
+            creased(&edited(n, run(0.0, 1.001)), "cut close");
+        }
+        let half = build(&cove(0.2).keeping_creases(), run(0.0, 1.0));
+        creased(&edited(&half, whole), "told, new ground");
+        let mut half = half;
+        half.blend = cove(0.2);
+        let (parted, _) = at_the_knot(&edited(&half, whole));
+        assert!(parted <= 1e-9, "{how:?}: {parted}");
     }
 }
 
@@ -662,20 +925,18 @@ fn a_turn_reads_the_same_from_every_side() {
         for (x, y) in [
             (first.wide, other.wide),
             (first.normal, other.normal),
-            (first.path, other.path),
             (first.moved, other.moved),
-            (first.slowest, other.slowest),
+            (first.radius([1.0; 2]), other.radius([1.0; 2])),
         ] {
             assert!((x - y).abs() <= 1e-12 * v, "{first:?} {other:?}");
         }
     }
 }
 
-/// Row `PF7141`: the bend a turn is allowed by is no wider than the one built. A straight
-/// stretch before the knot and one after it, each fitted with the shortest cubic the halving can
-/// leave, half of the longest the tolerance allows: at every point of the ruling the path bends
-/// to no less than the radius the rule reads, and the longest cubic leaves its line by no more
-/// than the tolerance.
+/// Row `PF7141`: the radius the rule reads is the one its spans bend to. A straight stretch before
+/// the knot and one after it, each a cubic of the length the rule gives it: at every point of the
+/// ruling the path bends to no less than that radius, and leaves its line by no more than 0.95 of
+/// half the tolerance. The radius is the less the more the feet's speeds differ, up to a fifth here.
 #[test]
 fn a_bend_built_is_no_tighter_than_the_one_allowed() {
     let v = TURNED.1;
@@ -689,8 +950,9 @@ fn a_bend_built_is_no_tighter_than_the_one_allowed() {
             ]
             .map(|side| side.map(|[a, s]| [a, s * v]));
             let t = turn(was[0], was[1]);
-            let reach = 27.0 / 4.0 * tolerance / t.moved;
-            let radius = reach * t.slowest / (4.0 * t.normal.max(t.path));
+            let h = t.length(tolerance, f64::INFINITY);
+            let radius = t.radius([h; 2]);
+            let mut tightest = f64::INFINITY;
             for (was, now) in was.into_iter().zip(t.now) {
                 let was = was.map(|[a, s]| Vec3::new(fmath::cos(a) * s, 0.0, fmath::sin(a) * s));
                 for i in 0..=20 {
@@ -698,18 +960,19 @@ fn a_bend_built_is_no_tighter_than_the_one_allowed() {
                     let mix = |x: [Vec3; 2]| x[0] * (1.0 - share) + x[1] * share;
                     let (line, end) = (mix(was), mix(now));
                     let d = end - line;
-                    assert!(4.0 / 27.0 * reach * d.length() <= tolerance * (1.0 + 1e-12));
+                    let off = 4.0 / 27.0 * h * d.length();
+                    assert!(off <= 0.95 * 0.5 * tolerance * (1.0 + 1e-12), "{off}");
                     // the cubic's second derivative at the knot, across its path
-                    let second = d * (4.0 / (0.5 * reach));
+                    let second = d * (4.0 / h);
                     let along = end * (1.0 / end.length());
                     let across = (second - along * along.dot(second)).length();
-                    assert!(
-                        across * radius <= end.dot(end) * (1.0 + 1e-2),
-                        "{speeds:?} {angle} {share}: {} under {radius}",
-                        end.dot(end) / across
-                    );
+                    tightest = tightest.min(end.dot(end) / across);
                 }
             }
+            assert!(
+                radius <= tightest * (1.0 + 1e-12) && radius >= 0.8 * tightest,
+                "{speeds:?} {angle}: {radius} for {tightest}"
+            );
         }
     }
 }
