@@ -82,31 +82,6 @@ impl Related {
             .is_some_and(|groups| groups.binary_search(&self.group(rep)).is_ok())
     }
 
-    /// The `same` representations of the group of `start` that `is` has, `start` among them, in
-    /// the order a search from it finds them: those related to it, then those related to the
-    /// first of these, and so on. With it, how many others the search passed.
-    fn search(&self, start: usize, same: usize, is: impl Fn(usize) -> bool) -> (Vec<usize>, usize) {
-        let mut met = vec![start];
-        let mut seen = BTreeSet::from([start]);
-        let mut found = vec![start];
-        let mut at = 0;
-        while let Some(&r) = met.get(at).filter(|_| found.len() < same) {
-            at += 1;
-            let next = self.links(r);
-            self.looked_at(next.len());
-            for &next in next {
-                if seen.insert(next) {
-                    met.push(next);
-                    if is(next) {
-                        found.push(next);
-                    }
-                }
-            }
-        }
-        let passed = met.len() - found.len();
-        (found, passed)
-    }
-
     #[cfg(test)]
     pub(crate) fn looked_at(&self, more: usize) {
         self.looked_at.fetch_add(more, Ordering::Relaxed);
@@ -117,29 +92,195 @@ impl Related {
     pub(crate) const fn looked_at(&self, _: usize) {}
 }
 
+/// The shapes a mapped item can copy: a group of [`Related`] each, or the part of one that is kept
+/// apart from the rest of it, as an alternative of a part is from its main shape.
+pub(super) struct Copies {
+    /// The shape of each representation.
+    of: Vec<usize>,
+    /// The representations of each shape, ascending.
+    members: Vec<Vec<usize>>,
+    /// The representations of its own shape each is related to, in the order of the relationships.
+    own: Vec<Vec<usize>>,
+    /// Whether a search of each shape need look at its own representations only: they are joined
+    /// among themselves, and no way out of the shape leads back to another of them. What a search
+    /// passes outside then finds none of them, and leaves their order as it is.
+    closed: Vec<bool>,
+}
+
+impl Copies {
+    /// Those of `related`, two of one group kept apart where `apart` has another number for each.
+    pub(super) fn new(related: &Related, apart: &[usize]) -> Self {
+        let mut numbers = BTreeMap::new();
+        let mut members: Vec<Vec<usize>> = Vec::new();
+        let mut of = Vec::with_capacity(related.links.len());
+        for rep in 0..related.links.len() {
+            let new = members.len();
+            let key = (related.group(rep), apart.get(rep));
+            let shape = *numbers.entry(key).or_insert(new);
+            if shape == new {
+                members.push(Vec::new());
+            }
+            if let Some(all) = members.get_mut(shape) {
+                all.push(rep);
+            }
+            of.push(shape);
+        }
+        let inside = |rep: usize| {
+            let next = related.links(rep).iter().copied();
+            next.filter(|&next| of.get(next) == of.get(rep)).collect()
+        };
+        let own: Vec<Vec<usize>> = (0..of.len()).map(inside).collect();
+        let closed = closed(related, &of, &members, &own);
+        Self {
+            of,
+            members,
+            own,
+            closed,
+        }
+    }
+
+    /// The shape of `rep`.
+    pub(super) fn shape(&self, rep: usize) -> usize {
+        self.of.get(rep).copied().unwrap_or(usize::MAX)
+    }
+
+    /// What a mapped item of `rep` copies: it and those of its shape, ascending.
+    pub(super) fn copied(&self, rep: usize) -> &[usize] {
+        let members = self.members.get(self.shape(rep));
+        members.map_or(&[][..], Vec::as_slice)
+    }
+
+    /// The representations of the shape of `start`, in the order a search from it finds them:
+    /// those related to it, then those related to the first of these, and so on. Where the way
+    /// can lead through other shapes, each relationship looked at is taken from `left`; `None`
+    /// where that does not suffice.
+    fn search(&self, related: &Related, start: usize, left: &mut usize) -> Option<Vec<usize>> {
+        let shape = self.shape(start);
+        let closed = self.closed.get(shape) == Some(&true);
+        let same = self.copied(start).len();
+        let mut met = vec![start];
+        let mut seen = BTreeSet::from([start]);
+        let mut found = vec![start];
+        let mut at = 0;
+        while let Some(&r) = met.get(at).filter(|_| found.len() < same) {
+            at += 1;
+            let next = if closed {
+                self.own.get(r).map_or(&[][..], Vec::as_slice)
+            } else {
+                let next = related.links(r);
+                *left = left.checked_sub(next.len())?;
+                next
+            };
+            related.looked_at(next.len());
+            for &next in next {
+                if seen.insert(next) {
+                    met.push(next);
+                    if self.shape(next) == shape {
+                        found.push(next);
+                    }
+                }
+            }
+        }
+        Some(found)
+    }
+}
+
+/// [`Copies::closed`], in one pass. Pieces of shapes that are joined inside are nodes, and the
+/// relationships between them edges. A piece with one edge at most is taken away with its edge,
+/// and so on. All edges of a piece that goes so are the only way between their two sides; it is
+/// closed if it is all of its shape. One that stays may have a loop through it.
+fn closed(
+    related: &Related,
+    of: &[usize],
+    members: &[Vec<usize>],
+    own: &[Vec<usize>],
+) -> Vec<bool> {
+    let mut piece: Vec<Option<usize>> = vec![None; own.len()];
+    let mut pieces: Vec<Vec<usize>> = Vec::new();
+    for start in 0..own.len() {
+        let mut all = Vec::new();
+        let mut todo = vec![start];
+        while let Some(r) = todo.pop() {
+            let Some(free) = piece.get_mut(r).filter(|p| p.is_none()) else {
+                continue;
+            };
+            *free = Some(pieces.len());
+            all.push(r);
+            todo.extend(own.get(r).into_iter().flatten());
+        }
+        if !all.is_empty() {
+            pieces.push(all);
+        }
+    }
+    let outside = |piece: &[usize]| -> Vec<usize> {
+        let next = piece.iter().flat_map(|&r| {
+            let next = related.links(r).iter().copied();
+            next.filter(move |&next| of.get(next) != of.get(r))
+        });
+        next.collect()
+    };
+    let mut edges: Vec<usize> = pieces.iter().map(|p| outside(p).len()).collect();
+    let mut gone = vec![false; pieces.len()];
+    let mut closed = vec![false; members.len()];
+    let mut todo: Vec<usize> = (0..pieces.len()).collect();
+    while let Some(p) = todo.pop() {
+        let (Some(all), Some(gone)) = (pieces.get(p), gone.get_mut(p)) else {
+            continue;
+        };
+        if *gone || edges.get(p).is_none_or(|&n| n > 1) {
+            continue;
+        }
+        *gone = true;
+        let shape = all.first().and_then(|&r| of.get(r)).copied();
+        if let Some(shape) = shape
+            && let Some(closed) = closed.get_mut(shape)
+        {
+            *closed = members.get(shape).map(Vec::len) == Some(all.len());
+        }
+        for next in outside(all) {
+            if let Some(p) = piece.get(next).copied().flatten()
+                && let Some(n) = edges.get_mut(p)
+            {
+                *n = n.saturating_sub(1);
+                todo.push(p);
+            }
+        }
+    }
+    closed
+}
+
 /// The searches a walk has made, by the representation each starts at.
 ///
 /// The walk bounds what they hold. It visits all that a search found before it asks for the next
 /// beside it, and the visits have a limit; so what is held is at most that many representations,
 /// and one search more for each level of mapped items it is in.
-#[derive(Default)]
-pub(super) struct Searches(BTreeMap<usize, Rc<[usize]>>);
+pub(super) struct Searches {
+    made: BTreeMap<usize, Rc<[usize]>>,
+    /// The relationships that searches whose way can lead through other shapes may look at yet.
+    left: usize,
+}
 
 impl Searches {
-    /// [`Related::search`] from `rep`, and how many others it passed if it was made now.
-    pub(super) fn from(
-        &mut self,
-        related: &Related,
-        rep: usize,
-        (same, is): (usize, impl Fn(usize) -> bool),
-    ) -> (Rc<[usize]>, usize) {
-        if let Some(found) = self.0.get(&rep) {
-            return (Rc::clone(found), 0);
+    pub(super) const fn new(left: usize) -> Self {
+        Self {
+            made: BTreeMap::new(),
+            left,
         }
-        let (found, passed) = related.search(rep, same, is);
-        let found: Rc<[usize]> = found.into();
-        self.0.insert(rep, Rc::clone(&found));
-        (found, passed)
+    }
+
+    /// What a mapped item of `rep` copies, in the order of a search from it. Where the work for
+    /// that does not suffice, in the order of the file: all of them are there either way.
+    pub(super) fn from(&mut self, related: &Related, copies: &Copies, rep: usize) -> Rc<[usize]> {
+        if let Some(found) = self.made.get(&rep) {
+            return Rc::clone(found);
+        }
+        let found = copies.search(related, rep, &mut self.left);
+        if found.is_none() {
+            self.left = 0;
+        }
+        let found: Rc<[usize]> = found.map_or_else(|| copies.copied(rep).into(), Into::into);
+        self.made.insert(rep, Rc::clone(&found));
+        found
     }
 }
 

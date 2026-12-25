@@ -166008,3 +166008,15 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF9116 as built (12-25): the representations of a STEP file that are one shape are found once (PR #536)
+
+By maxwxyz (#536); the counting beside alternatives and the limit said once are ours.
+
+- `products::related::Related` forms the groups of representations joined by a relationship without a transformation, in one pass and before the walk. `Walk::closure`, a search at every use, is gone; `external.rs` and `shapes.rs` use the same groups and links.
+- The links are those the walk followed before: none with a transformation, and none that places an occurrence.
+- The order in which a mapped item's shape is walked is that of the search from the representation it maps (`Copies::search`), as before. The search is made once for each start. The representations of a part and the place of an occurrence are made once too.
+- Beside alternatives (PF8670) a way from one representation of a shape to another can lead through other shapes, and a search over all of them is long where a file has many. `Copies` finds in one pass the shapes that no such way leads back into, and those are searched by their own relationships, in the same order. This holds wherever the relationships between shapes have no loop through the shape.
+- The rest are searched as before, up to 10,000,000 relationships for a file (`MAX_SEARCHED`). Past that a shape is walked in the order of the file. All of it is placed; of two representations that list one body, the other can be the one it is placed from.
+- `MAX_LOOKED_AT` was said again by each level of mapped items that was open when it was met. It is said once.
+- Tests: scx-step `products::related::tests`, seven.
