@@ -213,11 +213,11 @@ pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb}
 /// The rounds alone, for tests that compare the whole sampled search with them (row PF6542).
 #[doc(hidden)]
 pub use contact::faces_nearest_by_rounds;
-// (on its own line, as a search of its own)
 pub use contact::{
     BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, NearSeed, Reached,
     Seeds, Witness, contact, curve_contact, faces_contact, faces_nearest,
 };
+// (a search of its own, over a whole motion)
 pub use contact::{FirstContact, Passing, Travel, first_contact};
 pub use continuity::{
     Continuity, ContinuityTolerances, Join, JoinTolerances, Limit, Measured, Order, Station,

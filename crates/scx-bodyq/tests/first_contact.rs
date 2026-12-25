@@ -249,9 +249,9 @@ fn a_ball_along_a_wall() {
     }
 }
 
-/// A way whose least gap is the clearance itself, half way: a ball on an arm that turns past a wall,
-/// and one that is shifted past another ball. It is never called clear, whether the precision ends
-/// or the budget, and the answer names the place.
+/// A way whose least gap is the clearance itself, half way: a ball on an arm that turns past a
+/// wall, and one that is shifted past another ball. It is never called clear, whether the precision
+/// ends or the budget, and the answer names the place.
 #[test]
 fn a_way_that_grazes_is_not_clear() {
     for f in frames() {

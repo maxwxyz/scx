@@ -256,7 +256,8 @@ fn no_two_insides(a: &Part<'_>, b: &Part<'_>, moves: &Pose) -> bool {
         return slanted(a, b, moves, world);
     }
     // (the normal of a round face is narrowest in the face's own axes: a cylinder that leans by a
-    // little against another has its normals told apart from the other's axis there and in no other)
+    // little against another has its normals told apart from the other's axis there and in no
+    // other)
     own_a.is_some_and(|axes| slanted(a, b, moves, axes))
         || own_b.is_some_and(|axes| slanted(a, b, moves, axes.map(|n| moves.direction(n))))
 }
