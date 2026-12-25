@@ -63,7 +63,7 @@ At 5c10b47c01, on x86-64 Linux:
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed at 344c20e0c7. After it only comments, notes and tests of `scx-num` changed. `cargo clippy -p scx-num --all-targets -- -D warnings` and `cargo xtask lint-static` passed at 5c10b47c01.
 - `cargo xtask tests` did not run to its end on the 4 cores here. The crates it had finished, or that ran alone, are green:
   - At 344c20e0c7, the integration tests of 23 library crates: 5,622 passed, 0 failed.
-  - At 5c10b47c01 merged with the pull request for the tolerance chain (d956ca1328), all tests of 19 crates that use `scx-algo` and the library tests of `scx-blend` and `scx-boolean`: 16,696 passed, 0 failed. The 34 other library crates, at the same state: 5,925 passed, 0 failed.
-  - Left to CI: the integration tests of `scx-blend` and `scx-boolean`, and the tools (`scx-lab`, `scx-difftest` and the like).
+  - At 5c10b47c01 merged with the pull request for the tolerance chain (d956ca1328), all tests of 20 crates that use `scx-algo` and the library tests of `scx-blend`: 18,206 passed, 0 failed. The 34 other library crates, at the same state: 5,925 passed, 0 failed.
+  - Left to CI: the integration tests of `scx-blend` (1,118 of 4,107 passed before a time limit, 0 failed), and the tools (`scx-lab`, `scx-difftest` and the like).
 
 No row in `docs/04-decisions.md`: the ruling is the maintainers'.
