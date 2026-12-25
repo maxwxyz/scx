@@ -1603,9 +1603,7 @@ impl Assembler<'_> {
                 }
                 // A rim [`Self::read_neighbours`] could not turn for a slit beside it, now left
                 // out.
-                if let Some(said) = self.rim_contradicted(fi, work)?
-                    && self.set_right(fi, said)
-                {
+                if self.rim_contradicted(fi, work)? == Some(true) && self.turn_rim(fi) {
                     return self.seam_face(fi, work);
                 }
                 // A torus face that is the outside of its loops: the torus less what they

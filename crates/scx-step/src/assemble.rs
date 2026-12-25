@@ -46,7 +46,7 @@
 //! The import check (`scx_check::check` under `Scope::Import`) is the caller's last step, after
 //! [`sew`] where the body was assembled face by face.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Scratch};
@@ -394,7 +394,7 @@ pub struct Assembler<'a> {
     left_to_fit: bool,
     /// The plan shells some of whose faces parity turned from the file's sides
     /// ([`Self::orient`]): their side is certified ([`Self::finish_draft`]).
-    reoriented: std::collections::BTreeSet<usize>,
+    reoriented: BTreeSet<usize>,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: ids::Vertices,
@@ -442,6 +442,8 @@ pub struct Assembler<'a> {
     meridians: Vec<Meridian>,
     /// The faces as they were before the seam pass, for what lies beside each ([`seam`]).
     neighbours: seam::Neighbours,
+    /// The faces whose one rim the seam pass turned, by index: each is turned once.
+    turned_rims: BTreeSet<usize>,
 }
 
 /// A piece of an edge split at a pole it passes off it, on a sphere face: the sphere's
@@ -507,7 +509,7 @@ impl<'a> Assembler<'a> {
             proved_to,
             mode: Proofs::Prove,
             left_to_fit: false,
-            reoriented: std::collections::BTreeSet::new(),
+            reoriented: BTreeSet::new(),
             shells,
             draft: Draft::new(),
             vertices: ids::Vertices::default(),
@@ -529,6 +531,7 @@ impl<'a> Assembler<'a> {
             pole_vertices: Vec::new(),
             meridians: Vec::new(),
             neighbours: seam::Neighbours::default(),
+            turned_rims: BTreeSet::new(),
             kept_past: None,
             split: Vec::new(),
             body: None,

@@ -202,11 +202,29 @@ fn directions() -> Vec<(Vec3, Vec3)> {
         .collect()
 }
 
-/// The uses of the longest loop of `text` (the ball's), as the file lists them.
+/// The line of `text` that defines `id`, and what it refers to.
+fn refers<'a>(text: &'a str, id: &str) -> (&'a str, Vec<&'a str>) {
+    let head = format!("#{id}=");
+    let l = text.lines().find(|l| l.starts_with(&head)).unwrap();
+    let digits = |s: &'a str| s.split(|c: char| !c.is_ascii_digit()).next().unwrap();
+    (l, l.split('#').skip(2).map(digits).collect())
+}
+
+/// The uses of the longest loop of the ball's face in `text`, as the file lists them.
 fn longest_loop(text: &str) -> &str {
-    text.split("EDGE_LOOP('',(")
-        .skip(1)
-        .filter_map(|l| l.split(')').next())
+    let faces = text.lines().filter(|l| l.contains("=ADVANCED_FACE("));
+    let ball = faces
+        .map(|l| refers(text, l[1..].split('=').next().unwrap()).1)
+        .find(|r| {
+            refers(text, r[r.len() - 1])
+                .0
+                .contains("=SPHERICAL_SURFACE(")
+        })
+        .unwrap();
+    ball[..ball.len() - 1]
+        .iter()
+        .map(|bound| refers(text, refers(text, bound).1[0]).0)
+        .map(|l| l.split_once("',(").unwrap().1.split(')').next().unwrap())
         .max_by_key(|l| l.matches('#').count())
         .unwrap()
 }
@@ -1109,79 +1127,43 @@ fn a_ball_under_a_cone_to_its_apex_is_the_ball_less_the_cap() {
 
 /// A ball of radius 5 cut at z = 3 by a spline surface through its circle there, the paraboloid
 /// z = 3 + k (16 - x² - y²): bulging out of the cut or hollowed into it, by 128 pi k.
+fn cut_by_a_spline((z, x): (Vec3, Vec3), k: f64, outer: bool) -> (String, f64) {
+    let mut p = Part::new();
+    let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+    let sphere = p.sphere(z, x, 5.0);
+    let b = p.marked(rim, false, outer);
+    p.face(&[b], sphere, true);
+    // The net over the square of side 12: each coordinate and its square.
+    let net = [(-6.0, 36.0), (0.0, -36.0), (6.0, 36.0)];
+    let rows = net.map(|(x, xx)| {
+        let row = net.map(|(y, yy)| {
+            let at = Vec3::new(x, y, 3.0 + k * (16.0 - xx - yy));
+            format!("#{}", p.point(at))
+        });
+        format!("({})", row.join(","))
+    });
+    let spline = p.add(&format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+        rows.join(",")
+    ));
+    let b = p.marked(rim, true, outer);
+    p.face(&[b], spline, true);
+    (p.file(1e-5), 448.0 * PI / 3.0 + 128.0 * PI * k)
+}
+
 #[test]
 fn a_ball_cut_by_a_spline_surface_is_the_ball_less_the_cap() {
     let mut cases = Vec::new();
     for (name, z, x) in AXES {
         for k in [0.05, -0.05] {
             for outer in [true, false] {
-                let mut p = Part::new();
-                let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
-                let sphere = p.sphere(vec(z), vec(x), 5.0);
-                let b = p.marked(rim, false, outer);
-                p.face(&[b], sphere, true);
-                // The net over the square of side 12: each coordinate and its square.
-                let net = [(-6.0, 36.0), (0.0, -36.0), (6.0, 36.0)];
-                let rows = net.map(|(x, xx)| {
-                    let row = net.map(|(y, yy)| {
-                        let at = Vec3::new(x, y, 3.0 + k * (16.0 - xx - yy));
-                        format!("#{}", p.point(at))
-                    });
-                    format!("({})", row.join(","))
-                });
-                let spline = p.add(&format!(
-                    "B_SPLINE_SURFACE_WITH_KNOTS('',2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.)",
-                    rows.join(",")
-                ));
-                let b = p.marked(rim, true, outer);
-                p.face(&[b], spline, true);
-                let volume = 448.0 * PI / 3.0 + 128.0 * PI * k;
-                cases.push((
-                    format!("axis {name}, k {k}, outer {outer}"),
-                    p.file(1e-5),
-                    volume,
-                    millionth(volume),
-                ));
+                let (text, volume) = cut_by_a_spline((vec(z), vec(x)), k, outer);
+                let what = format!("axis {name}, k {k}, outer {outer}");
+                cases.push((what, text, volume, millionth(volume)));
             }
         }
     }
     all_sound(cases);
-}
-
-/// A cone with a round tip, the tip's cap written with the wrong sense: the loop then says all of
-/// the ball but the cap, and the edge runs against the cone's as it should, but the ball meets
-/// the cone smoothly, and with that sense would fold back along it. The cap is the face, turned.
-/// Only where the rim runs round neither pole: about its own axis a cap is taken by its sense.
-#[test]
-fn a_round_tip_with_the_wrong_sense_stays_the_tip() {
-    let volume = frustum(6.0, 8.5, 4.0) + cap(5.0, 2.0);
-    for (name, z, x) in [AXES[0], AXES[1]] {
-        for same in [true, false] {
-            let rims = [(3.0, 4.0), (-3.0, 8.5)];
-            let text = ball_with_wall((vec(z), vec(x)), rims, (true, false), same);
-            let b = try_read(&text).unwrap_or_else(|e| panic!("axis {name}, sense {same}: {e}"));
-            let (v, _) = measured(&b.body);
-            assert!(
-                (v - volume).abs() < millionth(volume),
-                "axis {name}, sense {same}: {v}"
-            );
-            assert!(
-                b.findings.list.is_empty(),
-                "axis {name}: {:?}",
-                b.findings.list
-            );
-            let turned = b
-                .notes
-                .iter()
-                .filter(|n| matches!(n, Note::TurnedFace { .. }));
-            assert_eq!(
-                turned.count(),
-                usize::from(!same),
-                "axis {name}: {:?}",
-                b.notes
-            );
-        }
-    }
 }
 
 /// The seams say the side whatever the face's sense says: with the wrong one the ball is the same
@@ -1774,6 +1756,240 @@ fn a_hollow_with_a_knife_edge_keeps_its_side() {
         }
     }
     all_sound(cases);
+}
+
+/// A body of revolution about z by its profile, points at a height and a radius, from the axis to
+/// the axis with the material on its left. The part from point `ball` to the next lies on the
+/// ball of radius 5 about the origin and ends on the axis, with a `slit` across it there, an arc run
+/// out and back; every other is flat or on a cylinder or a cone. With the body's volume.
+fn revolved(
+    (z, x): (Vec3, Vec3),
+    profile: &[(f64, f64)],
+    ball: usize,
+    slit: bool,
+) -> (String, f64) {
+    let mut p = Part::new();
+    let rims: Vec<Option<u32>> = profile
+        .iter()
+        .map(|&(h, r)| (r > 0.0).then(|| p.circle(UP * h, UP, ACROSS, r)))
+        .collect();
+    let mut volume = 0.0;
+    for (i, w) in profile.windows(2).enumerate() {
+        let (from, to) = (w[0], w[1]);
+        let up = to.0 > from.0;
+        let mut bounds: Vec<u32> = [(rims[i], true), (rims[i + 1], false)]
+            .into_iter()
+            .filter_map(|(rim, forward)| Some((rim?, forward)))
+            .enumerate()
+            .map(|(k, (rim, forward))| p.marked(rim, forward, k == 0))
+            .collect();
+        if i == ball {
+            if slit {
+                let end = if from.1 == 0.0 { from.0 } else { to.0 };
+                let down = UP * end.signum();
+                let ends = [-0.1, 0.1_f64].map(|t| {
+                    let (sin, cos) = fmath::sin_cos(t);
+                    p.vertex((ACROSS * sin + down * cos) * 5.0)
+                });
+                let arc = p.arc(ends, (Vec3::default(), down.cross(ACROSS), down), 5.0);
+                bounds.push(p.round(&[(arc, true), (arc, false)], false));
+            }
+            let s = p.sphere(z, x, 5.0);
+            p.face(&bounds, s, up);
+            let part = |h: f64| PI * (25.0 * h - h * h * h / 3.0);
+            volume += part(to.0) - part(from.0);
+        } else if from.0 == to.0 {
+            let out = if to.1 > from.1 { UP * -1.0 } else { UP };
+            let s = p.plane(UP * from.0, out, ACROSS);
+            p.face(&bounds, s, true);
+        } else {
+            let (low, high) = if up { (from, to) } else { (to, from) };
+            let half = fmath::atan2((high.1 - low.1).abs(), high.0 - low.0);
+            // The narrow end's circle at the cone's own origin, its axis the way it widens.
+            let (o, way) = if high.1 < low.1 {
+                (high, UP * -1.0)
+            } else {
+                (low, UP)
+            };
+            let a = p.axes(UP * o.0, way, ACROSS);
+            let s = if low.1 == high.1 {
+                p.add(&format!("CYLINDRICAL_SURFACE('',#{a},{:?})", o.1))
+            } else {
+                p.add(&format!("CONICAL_SURFACE('',#{a},{:?},{half:?})", o.1))
+            };
+            p.face(&bounds, s, up);
+            let wall = frustum(high.0 - low.0, low.1, high.1);
+            volume += if up { wall } else { -wall };
+        }
+    }
+    (p.file(1e-5), volume)
+}
+
+/// A ball exactly tangent to the wall beside it that looks the other way there: a post hollowed
+/// out by a half ball of its own radius, a cone with a ball in it that opens where the two touch,
+/// a dome that fills a bore's floor. Its edge or its slot has no angle, and is right all the same.
+/// The post came in with the outer half ball on it, 890.118 mm³ for 366.519.
+#[test]
+fn a_ball_tangent_to_the_wall_it_looks_away_from_keeps_its_side() {
+    let mut cases = Vec::new();
+    for (name, z, x) in AXES {
+        for (what, profile, ball) in [
+            (
+                "post",
+                &[(5.0, 0.0), (0.0, 5.0), (8.0, 5.0), (8.0, 0.0)][..],
+                0,
+            ),
+            (
+                "cone",
+                &[(-6.0, 0.0), (-6.0, 10.75), (3.0, 4.0), (-5.0, 0.0)],
+                2,
+            ),
+            (
+                "bore",
+                &[
+                    (-5.0, 0.0),
+                    (-5.0, 8.0),
+                    (6.0, 8.0),
+                    (6.0, 5.0),
+                    (0.0, 5.0),
+                    (5.0, 0.0),
+                ],
+                4,
+            ),
+        ] {
+            for slit in [false, true] {
+                let (text, volume) = revolved((vec(z), vec(x)), profile, ball, slit);
+                let what = format!("{what}, axis {name}, slit {slit}");
+                cases.push((what, text, volume, millionth(volume)));
+            }
+        }
+    }
+    let post = 200.0 * PI - 250.0 * PI / 3.0;
+    assert!((cases[0].2 - post).abs() < 1e-9, "{}", cases[0].2);
+    all_sound(cases);
+}
+
+/// `text` with every face on a surface of a `kind` turned over: its `sense`, the way round of its
+/// `bounds`, or both.
+fn turned_over(text: &str, kind: &str, (sense, bounds): (bool, bool)) -> String {
+    let flip = |l: &str| {
+        let (head, way) = l.rsplit_once(',').unwrap();
+        let way = if way == ".T.);" { ".F.);" } else { ".T.);" };
+        format!("{head},{way}")
+    };
+    let mut out: Vec<String> = text.lines().map(str::to_owned).collect();
+    for l in text.lines().filter(|l| l.contains("=ADVANCED_FACE(")) {
+        let (list, rest) = l.split_once("',(").unwrap().1.split_once("),#").unwrap();
+        if !line_of(text, rest.split(',').next().unwrap()).contains(kind) {
+            continue;
+        }
+        let turned = list.split(',').map(|b| line_of(text, &b[1..]));
+        let turned: Vec<String> = turned.filter(|_| bounds).collect();
+        for m in &mut out {
+            if turned.contains(m) || (sense && m == l) {
+                *m = flip(m);
+            }
+        }
+    }
+    out.join("\n") + "\n"
+}
+
+/// A tip whose ball has the wrong sense and an edge run out and back in it. A cone with a ball in
+/// it that opens where the two touch is written so, and the reader takes it for one, with the
+/// slit as without. It turned the face to and fro for ever, and the process was aborted.
+#[test]
+fn a_slit_in_a_tip_with_the_wrong_sense_comes_to_an_end() {
+    for (name, z, x) in AXES {
+        let [with, without] = [true, false].map(|slit| {
+            let profile = [(-6.0, 0.0), (-6.0, 10.75), (3.0, 4.0), (5.0, 0.0)];
+            let (text, tip) = revolved((vec(z), vec(x)), &profile, 2, slit);
+            let text = turned_over(&text, "SPHERICAL_SURFACE", (true, false));
+            let b = try_read(&text).unwrap_or_else(|e| panic!("axis {name}, slit {slit}: {e}"));
+            (measured(&b.body).0, tip - 500.0 * PI / 3.0)
+        });
+        for (v, hollow) in [with, without] {
+            assert!((v - hollow).abs() < millionth(v), "axis {name}: {v}");
+        }
+    }
+}
+
+/// A face turned over as a whole, its sense and its loops, is right in itself and runs its rim the
+/// way the ball does. A flat a hair off the rim, a spline and a bulging wall say that something is
+/// wrong there, not which of the two faces, so the ball's rim stays as it is written. About its own
+/// axis the ball is then right, as it was before those told anything.
+#[test]
+fn a_face_turned_over_as_a_whole_does_not_turn_the_ball_beside_it() {
+    let (_, z, x) = AXES[2];
+    let axes = (vec(z), vec(x));
+    let hair = 1e-4;
+    let (spline, cut) = cut_by_a_spline(axes, 0.05, true);
+    for (what, text, beside, volume) in [
+        (
+            "a flat a hair off",
+            cut_ball(axes, hair, 1e-5, true),
+            "PLANE(",
+            448.0 * PI / 3.0 + 16.0 * PI * hair,
+        ),
+        ("a spline", spline, "B_SPLINE_SURFACE_WITH_KNOTS(", cut),
+        (
+            "a bulging spline",
+            ball_on_a_barrel(axes, Barrel::Spline, [true, false], false, true),
+            "RATIONAL_B_SPLINE_SURFACE(",
+            on_a_barrel(),
+        ),
+        (
+            "a turned profile",
+            ball_on_a_barrel(axes, Barrel::Turned, [true, false], false, true),
+            "SURFACE_OF_REVOLUTION(",
+            on_a_barrel(),
+        ),
+    ] {
+        for kind in ["SPHERICAL_SURFACE(", beside] {
+            let turned = turned_over(&text, kind, (true, true));
+            assert_ne!(turned, text);
+            let b = try_read(&turned).unwrap_or_else(|e| panic!("{what}, {kind}: {e}"));
+            let (v, _) = measured(&b.body);
+            assert!((v - volume).abs() < millionth(v), "{what}, {kind}: {v}");
+        }
+    }
+}
+
+/// A domed post: a ball of radius near 8 on the rounded edge of a post, a ring of radii 3 and 2,
+/// the ball's sense wrong. Where the two are tangent within what each may be off, the ball says
+/// nothing by itself and is the dome. An edge a hair off turns the ring's normal by more than the
+/// larger ball's, so both radii count: here the normals are 0.004 apart, over twice the
+/// allowance by the ball's radius.
+#[test]
+fn a_dome_nearly_tangent_to_a_small_round_is_the_dome() {
+    let at = 3.0_f64.sqrt();
+    // About its own axis a cap is taken by its sense, as before.
+    for (name, z, x) in [AXES[0], AXES[1]] {
+        // The rim of radius 4 lies on the ball, whose normal leans 0.004 further out there.
+        let r = 4.0 / fmath::sin(PI / 6.0 + 0.004);
+        let middle = at - (r * r - 16.0).sqrt();
+        let mut p = Part::new();
+        let [foot, belt] = [-6.0, 0.0].map(|h| p.circle(UP * h, UP, ACROSS, 5.0));
+        let rim = p.circle(UP * at, UP, ACROSS, 4.0);
+        let a = p.axes(UP * middle, vec(z), vec(x));
+        let ball = p.add(&format!("SPHERICAL_SURFACE('',#{a},{r:?})"));
+        let b = p.marked(rim, true, true);
+        p.face(&[b], ball, false);
+        let a = p.axes(Vec3::default(), UP, ACROSS);
+        let ring = p.add(&format!("TOROIDAL_SURFACE('',#{a},3.,2.)"));
+        let bounds = [p.bound(belt, true), p.bound(rim, false)];
+        p.face(&bounds, ring, true);
+        let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},5.)"));
+        let bounds = [p.bound(foot, true), p.bound(belt, false)];
+        p.face(&bounds, wall, true);
+        let floor = p.plane(UP * -6.0, UP * -1.0, ACROSS);
+        let b = p.marked(foot, false, true);
+        p.face(&[b], floor, true);
+        let round = PI * (15.0 * at + 4.0 * PI);
+        let volume = 150.0 * PI + round + cap(r, middle + r - at);
+        let b = try_read(&p.file(1e-2)).unwrap_or_else(|e| panic!("axis {name}: {e}"));
+        let (v, _) = measured(&b.body);
+        assert!((v - volume).abs() < millionth(v), "axis {name}: {v}");
+    }
 }
 
 /// How the wall of a bulging post is written.
