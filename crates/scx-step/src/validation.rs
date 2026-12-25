@@ -36,7 +36,7 @@ use scx_num::fmath::{cbrt, powi};
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
-use scx_p21::units::length_mm;
+use scx_p21::units::{UnitKind, length_mm, listed};
 
 mod assembly;
 mod compare;
@@ -154,17 +154,10 @@ impl Property<'_> {
 /// The millimetres in the length unit of representation context `#id`, when it names one length
 /// and the file states its size ([`length_mm`]).
 fn stated_length(ex: &Exchange, id: u64) -> Option<f64> {
-    let context = ex.get(id)?;
-    // A context that is nothing else has its identifier and type first.
-    let units = context
-        .record("GLOBAL_UNIT_ASSIGNED_CONTEXT")?
-        .get(if context.is_complex() { 0 } else { 2 })?
-        .as_list()?;
-    let mut lengths = units
-        .iter()
-        .filter_map(Param::as_ref_id)
-        .filter(|&unit| ex.get(unit).is_some_and(|u| u.has("LENGTH_UNIT")))
-        .map(|unit| length_mm(ex, unit));
+    let mut lengths = listed(ex, id)
+        .into_iter()
+        .filter(|(kind, _)| *kind == UnitKind::Length)
+        .map(|(_, unit)| length_mm(ex, unit));
     let mm = lengths.next()??;
     lengths.all(|other| other == Some(mm)).then_some(mm)
 }

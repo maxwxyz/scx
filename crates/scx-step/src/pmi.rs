@@ -53,7 +53,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_p21::Exchange;
 use scx_p21::exchange::{InIdOrder, Instance, Param};
-use scx_p21::units::UnitKind;
+use scx_p21::units::{UnitKind, unit_factor};
 
 use crate::import::Built;
 
@@ -316,11 +316,15 @@ pub struct Read {
 /// with what a record does not hold in [`Read::partial`].
 #[must_use]
 pub fn read(ex: &Exchange) -> Read {
-    let r = Reader::new(ex);
+    read_by(&Reader::new(ex), losses::Room::new(ex.instances().count()))
+}
+
+/// [`read`], of the file `r` was made of, with `room` for what the records do not hold.
+fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
     let mut parts: BTreeMap<u64, (Pmi<FileItem>, RecordIds)> = BTreeMap::new();
     let mut skipped = Vec::new();
     let mut done = Done {
-        room: losses::Room::new(ex.instances().count()),
+        room,
         ..Done::default()
     };
     let shape_of = |aspect: u64| r.shape(aspect).unwrap_or(0);
@@ -637,7 +641,8 @@ impl From<FileLimits<'_>> for Limits {
 /// The file's relations the records need, gathered once.
 struct Reader<'a> {
     ex: &'a Exchange,
-    /// The file's instances in one id space.
+    /// The file's instances in one id space. An entity, a unit included, is looked up here: a file
+    /// may have as many DATA sections as entities, and [`Exchange::get`] asks each in turn.
     all: InIdOrder<'a>,
     /// Each shape aspect's items, in file order.
     usages: BTreeMap<u64, Vec<u64>>,
@@ -1082,12 +1087,13 @@ impl<'a> Reader<'a> {
             .ok_or(Skip::Broken)?;
         let rep = self.get(*rep)?;
         let context = rep.params().get(2).and_then(Param::as_ref_id);
-        let resolved = crate::units::resolve(self.ex, context, None).map_err(|_| Skip::NoValue)?;
+        let resolved =
+            crate::units::resolve(&self.all, context, None).map_err(|_| Skip::NoValue)?;
         if resolved.guessed.length
             && let Some(own) = context
             && (self.body_contexts.get_or_init(|| body_contexts(self))).get(&part) != Some(&own)
         {
-            let read = scx_p21::units::context(self.ex, own).undefined_prefixes;
+            let read = scx_p21::units::context(&self.all, own).undefined_prefixes;
             let length = read.iter().find(|u| u.kind == UnitKind::Length);
             return Err(length.map_or(Skip::NoValue, |u| Skip::TargetUnit { unit: u.unit }));
         }
@@ -1189,7 +1195,9 @@ impl<'a> Reader<'a> {
             return Err(Skip::Broken);
         };
         let v = value.as_f64().ok_or(Skip::Broken)?;
-        let scale = self.unit_scale(unit, 0).ok_or(Skip::NoValue)?;
+        let Some((UnitKind::Length | UnitKind::Angle, scale)) = unit_factor(&self.all, unit) else {
+            return Err(Skip::NoValue);
+        };
         let label = e
             .record("REPRESENTATION_ITEM")
             .and_then(|p| p.first())
@@ -1510,43 +1518,6 @@ impl<'a> Reader<'a> {
             }
         }
     }
-
-    /// How many mm (or radians, for a plane angle unit) one of `unit` is: an SI unit with its
-    /// prefix, or a conversion-based unit (an inch, a degree) through its measure.
-    fn unit_scale(&self, unit: u64, depth: u8) -> Option<f64> {
-        let e = self.find(unit)?;
-        if let Some(si) = e.record("SI_UNIT") {
-            // A simple instance has the dimensions of every named unit before its prefix, and no
-            // record that says it is a length.
-            let si = if e.is_complex() { si } else { si.get(1..)? };
-            let metre = si.get(1).and_then(Param::as_enum) == Some("METRE");
-            let prefix = match si.first() {
-                None | Some(Param::Unset) => 1.0,
-                Some(p) => match p.as_enum()? {
-                    "MILLI" => 1e-3,
-                    "CENTI" => 1e-2,
-                    "DECI" => 1e-1,
-                    "KILO" => 1e3,
-                    "MICRO" => 1e-6,
-                    _ => return None,
-                },
-            };
-            return Some(if metre || e.has("LENGTH_UNIT") {
-                prefix * 1e3
-            } else {
-                prefix
-            });
-        }
-        let conversion = e.record("CONVERSION_BASED_UNIT")?;
-        if depth > 4 {
-            return None;
-        }
-        let measure = self.find(conversion.get(1)?.as_ref_id()?)?;
-        let params = measure
-            .record("MEASURE_WITH_UNIT")
-            .unwrap_or_else(|| measure.params());
-        Some(params.first()?.as_f64()? * self.unit_scale(params.get(1)?.as_ref_id()?, depth + 1)?)
-    }
 }
 
 /// A frame as it is read: the tolerance and the `DATUM`s it names.
@@ -1581,48 +1552,5 @@ impl scx_brep::Located for Item {
 impl scx_brep::Located for On {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         self.item.loci()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Reader;
-
-    /// A prefix STEP does not define, or one that is not even a name, states no size, nor does a
-    /// conversion of such a unit or one that leads back to itself; `$` is no prefix.
-    #[test]
-    fn a_unit_with_an_undefined_prefix_has_no_scale() {
-        let ex = scx_p21::parse(
-            "ISO-10303-21;\nHEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n\
-             #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\
-             #2=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));\
-             #3=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT('MILLI',.METRE.));\
-             #4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#2);\
-             #5=(CONVERSION_BASED_UNIT('INCH',#4)LENGTH_UNIT()NAMED_UNIT(*));\
-             #6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#7);\
-             #7=(CONVERSION_BASED_UNIT('LOOP',#6)LENGTH_UNIT()NAMED_UNIT(*));\n\
-             ENDSEC;\nEND-ISO-10303-21;\n",
-        )
-        .expect("a file")
-        .exchange;
-        let scales = [1, 2, 3, 5, 7].map(|id| Reader::new(&ex).unit_scale(id, 0));
-        assert_eq!(scales, [Some(1000.0), None, None, None, None]);
-    }
-
-    /// A simple `SI_UNIT` has its dimensions before the prefix, and has the size of the complex one.
-    #[test]
-    fn a_simple_unit_has_the_scale_of_the_complex_one() {
-        let ex = scx_p21::parse(
-            "ISO-10303-21;\nHEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n\
-             #1=SI_UNIT(*,.MILLI.,.METRE.);#2=SI_UNIT(*,.CENTI.,.METRE.);\
-             #3=SI_UNIT(*,$,.METRE.);#4=SI_UNIT(*,$,.RADIAN.);\
-             #5=SI_UNIT(*,.BOGUS.,.METRE.);\n\
-             ENDSEC;\nEND-ISO-10303-21;\n",
-        )
-        .expect("a file")
-        .exchange;
-        let scales = [1, 2, 3, 4, 5].map(|id| Reader::new(&ex).unit_scale(id, 0));
-        let mm = |prefix: f64| Some(prefix * 1e3);
-        assert_eq!(scales, [mm(1e-3), mm(1e-2), mm(1.0), Some(1.0), None]);
     }
 }

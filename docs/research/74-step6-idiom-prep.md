@@ -2280,6 +2280,43 @@ A unit that states its size goes first: beside one, the unit with the undefined 
 named (`IgnoredUnit`), as any unit whose size does not read. Millimetres beside such a metre were two
 different units, and the file was refused.
 
+### 23.10 One size of a unit for every reader (scx#436, 12-25)
+
+ISO 10303-41's `named_unit` has the attribute `dimensions`, so a simple instance of a subtype has it
+first: `SI_UNIT(*,.CENTI.,.METRE.)`, `CONVERSION_BASED_UNIT(#9,'INCH',#8)`. In a complex instance it is
+in `NAMED_UNIT` and the `SI_UNIT` has two values. The readers took the values by the place of the
+complex form. Since the unknown base of §23.7 is no unit, an inch of 2.54 such centimetres had no size
+to the geometry, and the import was refused (before that it was 2.54 mm). The PMI had a unit reader of
+its own, which took the `*` for no prefix and, with no `LENGTH_UNIT` beside it, the metre for 1: the
+same inch was 2.54 mm to a dimension and a tolerance. Validation properties and densities in it were
+not read.
+
+`units::reading` is now the one reader of a unit's size, and `unit_factor`, `length_mm` and `grams`
+are its lengths and angles, its lengths and its masses. `declared` gives the values a unit's own type
+declares in either form. The PMI's reader is gone. What follows:
+
+- A unit whose type does not say what it measures (a simple instance, or `(NAMED_UNIT(*)SI_UNIT(..))`)
+  is a length or an angle by its SI base, or that of the unit it is converted from. A context that
+  lists such a unit names it, unless it lists one of that kind whose type says so: beside a
+  `LENGTH_UNIT` it is ignored, as it was, and does not conflict with it.
+- A conversion factor that is a complex instance is read from its `...MEASURE_WITH_UNIT` record with
+  two values, wherever that is listed. Densities already did (pin #25702); the geometry read the first
+  record, and refused the file where that one is empty. A simple `MEASURE_REPRESENTATION_ITEM` is read
+  after its name.
+- A `LENGTH_UNIT` whose `SI_UNIT` names the radian has no size. The geometry read it as 1 mm, the PMI
+  as 1000 mm, and a validation property not at all.
+- The PMI knows every SI prefix (it knew five) and follows four conversions, as the geometry does (it
+  followed five). A value in a unit that is neither a length nor an angle, whose size it took to be
+  that of the prefix, is not read.
+
+The functions take the instances from whatever the caller has (`exchange::Lookup`): the exchange, or
+its list in id order. The PMI passes its list, as it does for every other entity. A file may have as
+many DATA sections as records, and `Exchange::get` asks each in turn. A unit and what it is converted
+from are looked up once, or twice where the unit's type does not say what it measures.
+
+`scx-step` `tests/inch_of_si_unit.rs` has the block of 1 x 2 x 3 inches in 160 spellings: volume,
+dimension, tolerance and validation properties agree in all of them.
+
 ## 20. SU7 as built (11-27)
 
 `scx_surface::recognize` and `scx_surface::recognize_written`, in `crates/scx-surface/src/recognize.rs`

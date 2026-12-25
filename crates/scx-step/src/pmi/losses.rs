@@ -986,6 +986,7 @@ pub(super) fn notes_and_callouts(all: &InIdOrder<'_>) -> Vec<Skipped> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::read_by;
     use super::*;
 
     /// Many records share a value whose label may be long: reading the value takes the label
@@ -1040,6 +1041,63 @@ END-ISO-10303-21;
         assert_eq!((deviation, grade), ("H", "7"));
         assert_eq!(deviation.as_ptr(), text(0).as_ptr());
         assert_eq!(grade.as_ptr(), text(2).as_ptr());
+    }
+
+    /// Each entity in a DATA section of its own, and every other tolerance in a unit of its own:
+    /// a unit is looked up in the reader's one list and not section by section, the shared one the
+    /// last sections define like the others. No look through the sections is needed: the reader
+    /// has none to look through here, and reads the same.
+    #[test]
+    fn the_units_of_many_tolerances_are_found_in_the_one_list() {
+        const N: u64 = 1000;
+        let inch = |id: u64| {
+            format!(
+                "#{id}=CONVERSION_BASED_UNIT(*,'INCH',#{});#{}=LENGTH_MEASURE_WITH_UNIT(\
+                 LENGTH_MEASURE(2.54),#1);",
+                id + 1,
+                id + 1
+            )
+        };
+        let frame = |k: u64| {
+            let id = 10 * k;
+            let (unit, own) = if k.is_multiple_of(2) {
+                (8, String::new())
+            } else {
+                (id + 2, inch(id + 2))
+            };
+            format!(
+                "#{id}=FLATNESS_TOLERANCE('','',#{},#4);#{}=LENGTH_MEASURE_WITH_UNIT(\
+                 LENGTH_MEASURE({k}.),#{unit});{own}",
+                id + 1,
+                id + 1
+            )
+        };
+        let frames: String = (1..=N).map(frame).collect();
+        let file = format!(
+            "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'4;1');FILE_NAME('','',(''),(''),'','','');\
+             FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));ENDSEC;DATA;\n{frames}\
+             #4=SHAPE_ASPECT('','',#7,.T.);#5=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#4,$,#6);\
+             #6=ADVANCED_FACE('',(),$,.T.);#7=PRODUCT_DEFINITION_SHAPE('','',$);{}\
+             #1=SI_UNIT(*,.CENTI.,.METRE.);ENDSEC;END-ISO-10303-21;",
+            inch(8)
+        );
+        let ex = scx_p21::parse(&file.replace(";#", ";ENDSEC;DATA;#"))
+            .unwrap()
+            .exchange;
+        assert_eq!(ex.sections.len() as u64, 3 * N + 7);
+        let whole = super::super::read(&ex);
+        assert_eq!((whole.parts.len(), whole.skipped.len()), (1, 0));
+        let tolerances = &whole.parts[0].pmi.tolerances;
+        assert_eq!(tolerances.len() as u64, N);
+        for (k, t) in (1_u32..).zip(tolerances) {
+            assert_eq!(t.value_mm, f64::from(k) * (2.54 * (1e-2 * 1000.0)), "{k}");
+        }
+        let none = scx_p21::Exchange::default();
+        let reader = Reader {
+            ex: &none,
+            ..Reader::new(&ex)
+        };
+        assert_eq!(read_by(&reader, Room::new(ex.len())), whole);
     }
 
     /// The reader finds what [`Exchange::get`](scx_p21::Exchange::get) finds, in one DATA section
