@@ -166033,6 +166033,15 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   where the contour leaves the wall it loses what that pass can be off by, read at both ends of the resolution in
   height; between two patches it loses nothing. Only a bound over half a turn brings the wall back: flats 60 degrees
   apart at half the radius leave exactly half, and give the square corner whichever way the bar is turned.
+- **How far the wall goes where the contour is not read** (`most`). The chart boxes of its patches at that height, laid
+  over each other. A round foot right under the wall is one face with it, and its box goes all the way round. So where
+  the boxes come to more than half a turn, a patch counts instead for what it holds in a thin slab about the section
+  (`held`): the arcs of its edges there, the seam and both sides of a level cut included, and what lies between two
+  of them where a point says the patch has it. The box stands where an edge near is neither a line nor a level circle,
+  where a point cannot be placed, and where no edge is near.
+- **Order in `construct`.** The flats that part are read first, then the join of a tip (`tip`), then the deletion. The
+  tip is what the neighbours' planes leave over the face, which is wrong where the wall comes back between two of them;
+  a search that finds no such corner builds nothing. All three pay from the one allowance.
 - **Nets are left out.** Rims on a circle prove neither what lies between them nor the side the material is on. A bar
   whose wall is written as nets keeps the local edit, and so the fault where that builds.
 - **Table**, volumes against an integral over the disk's sections, 2,604 edits in each of Prove and Sample, the
