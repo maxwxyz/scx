@@ -167084,3 +167084,13 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   listed are equal, against a limit past four.
 - **Open.** Within the limit a body may still have 10,000 uses in one place, and sewing those as surfaces takes over a minute and gigabytes, as
   before. A shell listed many times is planned once for each, and every face copies its spline surface.
+### PF9181 as built (12-25): one size of a STEP unit for every reader (PR #537, #436)
+
+- `scx-p21` `units::reading` reads the size of a unit in a simple or a complex instance, for the
+  geometry, the meshes, the PMI, the validation properties and the materials. `pmi.rs` had a reader of
+  its own (`unit_scale`), which took 1 inch of a simple centimetre for 2.54 mm; it is gone.
+- Joined with PF8750 (#485): an undefined SI prefix is read as none by the model alone, with
+  `ImportWarning::UnknownPrefix`, now in a simple instance as well.
+- Changed for files that opened: a length unit of the radian is refused, a PMI value whose unit is not
+  of what it measures is skipped, and an uncertainty in a simple SI unit is used.
+- The method, and what follows from it: research 74 §23.10. solidcore's readings: docs/12.
