@@ -88,8 +88,8 @@
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, Warning, carried, settle};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceSide, Operand, Origin,
-    RegionId, Tracked, UseGeom, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, RegionId, UseGeom,
+    VertexId,
 };
 use scx_make::{MakeError, Span, block, extrude};
 use scx_num::budget::{Budget, Stop};
