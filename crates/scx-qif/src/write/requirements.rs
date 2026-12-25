@@ -223,6 +223,16 @@ fn unit(v: V3) -> Made<V3> {
     }
 }
 
+/// `x`, a tolerance value: finite and not below 0. A zero one at a material condition gives the
+/// whole of the bonus.
+fn limit(x: f64) -> Made<f64> {
+    if x >= 0.0 && x.is_finite() {
+        Ok(x)
+    } else {
+        Err(RequirementCause::Value { value: x }.into())
+    }
+}
+
 fn finite(x: f64) -> Made<f64> {
     if x.is_finite() {
         Ok(x)
@@ -457,8 +467,9 @@ impl Work<'_, '_> {
     #[allow(clippy::too_many_lines)]
     fn tolerance(&mut self, t: &Tolerance<On>) -> Made<Result<Characteristic, Omission>> {
         use ToleranceKind as K;
-        let value =
-            |t: &Tolerance<On>| -> Made<El> { Ok(El::length("ToleranceValue", size(t.value_mm)?)) };
+        let value = |t: &Tolerance<On>| -> Made<El> {
+            Ok(El::length("ToleranceValue", limit(t.value_mm)?))
+        };
         let segments = match chain(t) {
             Ok(s) => s,
             Err(why) => return Ok(Err(why)),

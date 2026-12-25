@@ -20,7 +20,7 @@ pub enum RequirementCause {
         /// The item.
         on: On,
     },
-    /// A size or tolerance value that is not above 0, or a value that is not finite.
+    /// A size that is not above 0, a tolerance value below 0, or a value that is not finite.
     Value {
         /// The value.
         value: f64,
