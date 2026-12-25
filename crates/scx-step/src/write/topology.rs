@@ -137,6 +137,8 @@ struct Item<'a> {
     named: &'a Named,
     /// The distance uncertainty the file states, in mm: what a reader may take for one point.
     uncertainty: f64,
+    /// What the feet of a ball's rims are charged to, and what stops their search.
+    search: (&'a mut Budget, &'a Stop),
     vertices: BTreeMap<VertexId, u64>,
     /// Each `EDGE_CURVE` by its edge and the radial sector it bounds ([`sector`]).
     edges: BTreeMap<(EdgeId, usize), u64>,
@@ -377,8 +379,8 @@ fn inside<'b>(
 /// Writes `b`'s solids and sheets, each item named `name` and each face named by `face_name`
 /// (unnamed where it gives an empty name). What `named` holds has an entity of its own even
 /// where it is a sphere's seam or that seam's end. `uncertainty` is the one the file states, in
-/// mm. `budget` and `stop` serve the volume sign that tells a solid's outer shell from its voids'
-/// (only where a region has several shells).
+/// mm. `budget` and `stop` serve the rims of a ball, and the volume sign that tells a solid's outer
+/// shell from its voids' (only where a region has several shells).
 pub(crate) fn body(
     w: &mut Writer,
     b: &Brep,
@@ -393,7 +395,15 @@ pub(crate) fn body(
     let item_name = Param::Str(name.to_owned());
     let items = layout(b, budget, stop)?;
     for (outer, voids) in items.solids {
-        let mut item = Item::new(w, b, face_name, named, uncertainty, &mut out);
+        let mut item = Item::new(
+            w,
+            b,
+            face_name,
+            named,
+            uncertainty,
+            (&mut *budget, stop),
+            &mut out,
+        );
         let outer = item.shell(outer, true)?;
         let mut oriented = Vec::with_capacity(voids.len());
         for v in voids {
@@ -421,7 +431,15 @@ pub(crate) fn body(
         out.sheets_from = Some(w.len() as u64 + 1);
     }
     if !items.sheets.is_empty() || !open.is_empty() {
-        let mut item = Item::new(w, b, face_name, named, uncertainty, &mut out);
+        let mut item = Item::new(
+            w,
+            b,
+            face_name,
+            named,
+            uncertainty,
+            (&mut *budget, stop),
+            &mut out,
+        );
         for shell in items.sheets {
             open_ids.push(item.sheet_shell(shell)?);
         }
@@ -431,7 +449,15 @@ pub(crate) fn body(
         }
     }
     for piece in closed {
-        let mut item = Item::new(w, b, face_name, named, uncertainty, &mut out);
+        let mut item = Item::new(
+            w,
+            b,
+            face_name,
+            named,
+            uncertainty,
+            (&mut *budget, stop),
+            &mut out,
+        );
         item.sectors = piece.whole;
         closed_ids.push(item.piece(&piece)?);
     }
@@ -546,6 +572,7 @@ impl<'a> Item<'a> {
         face_name: &'a dyn Fn(FaceId) -> String,
         named: &'a Named,
         uncertainty: f64,
+        search: (&'a mut Budget, &'a Stop),
         out: &'a mut Out,
     ) -> Self {
         Self {
@@ -554,6 +581,7 @@ impl<'a> Item<'a> {
             face_name,
             named,
             uncertainty,
+            search,
             vertices: BTreeMap::new(),
             edges: BTreeMap::new(),
             sectors: true,

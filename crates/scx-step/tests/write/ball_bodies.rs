@@ -340,3 +340,42 @@ fn flats_as_close_as_the_writer_takes_them_are_built() {
         comes_back_coarse(&text, volume, "a rim beside a pole");
     }
 }
+
+/// Three caps close round the pole and one on the seam, their rims so near each other above that
+/// readers of different tolerances cut them into different pieces: whichever form a ball is
+/// written in, each reader from the file's uncertainty to a hundred times it builds it.
+#[test]
+fn caps_close_round_a_pole_come_back_at_every_tolerance() {
+    let r = 10.0;
+    let mut without = 0;
+    for theta in [
+        0.412_387_014_979_784_47,
+        0.412_421_539_001_230_3,
+        0.42,
+        0.45,
+        0.6,
+    ] {
+        let mut cuts = vec![Cut::Flat {
+            way: X,
+            at: r * fmath::cos(0.1),
+        }];
+        cuts.extend([1.0, 3.0, 5.0].map(|i| {
+            let (phi, out) = (PI * i / 3.0, fmath::sin(theta));
+            Cut::Flat {
+                way: [
+                    out * fmath::cos(phi),
+                    out * fmath::sin(phi),
+                    fmath::cos(theta),
+                ],
+                at: r * fmath::cos(0.3),
+            }
+        }));
+        let (body, volume, _) = cut_ball(Z, X, r, &cuts);
+        let file = written(&body, "Ball").into_parts().0;
+        without += boundaries(&file.exchange)[0];
+        let what = format!("caps {theta} from the pole");
+        comes_back(&file.text, volume, &what);
+        comes_back_coarse(&file.text, volume, &what);
+    }
+    assert!(without > 0, "each is written with its seam");
+}

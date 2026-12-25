@@ -17,8 +17,9 @@ use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
 use scx_surface::{Sphere, Surface};
 
+use super::super::geometry;
 use super::{Item, point};
-use crate::assemble::seam_has_room;
+use crate::assemble::{edge_as_read, seam_has_room};
 use crate::build::MAX_BOUNDS;
 
 /// The share of the file's uncertainty left for the rounding of its coordinates, and of a
@@ -26,9 +27,10 @@ use crate::build::MAX_BOUNDS;
 /// that something touches a face at. What a reader takes to the last digit is not left to it.
 const ROUNDING_SHARE: f64 = 1e-3;
 
-/// How many times the file's uncertainty the seam must have room at to be left out. A reader widens
-/// the rims by its own document's resolution where that is the coarser: a rim 1e-4 mm beside a pole
-/// leaves it no seam at 1e-4 mm, though the file states 1e-5. A file with the seam needs no room.
+/// Up to how many times the file's uncertainty the seam must have room, at every tolerance from the
+/// uncertainty on, to be left out. A reader widens the rims by its own document's resolution where
+/// that is the coarser: a rim 1e-4 mm beside a pole leaves it no seam at 1e-4 mm, though the file
+/// states 1e-5. A file with the seam needs no room.
 const COARSER_READER: f64 = 100.0;
 
 /// What bounds a sphere's face once its seam is left out.
@@ -128,10 +130,11 @@ impl Item<'_> {
     /// - where two rims share a vertex: a face's bounds share none;
     /// - where the point and the rims are more bounds than the reader takes ([`MAX_BOUNDS`]);
     /// - and where a reader, its document up to [`COARSER_READER`] times as coarse as the file, has
-    ///   no room to put a seam back ([`seam_has_room`]): the holes leave
-    ///   no meridian clear, or a rim passes so near a pole that a reader may take it for one that
-    ///   runs round it.
-    pub(super) fn unseamed<'b>(&self, face: Face<'b>) -> Option<Unseamed<'b>> {
+    ///   no room to put a seam back ([`seam_has_room`]): the holes leave no meridian clear, or a
+    ///   rim passes so near a pole that readers of different tolerances cut it into different
+    ///   pieces or may take it for one that runs round it;
+    /// - and where a rim is not plainly one run of the curve in the file ([`edge_as_read`]).
+    pub(super) fn unseamed<'b>(&mut self, face: Face<'b>) -> Option<Unseamed<'b>> {
         let Surface::Sphere(ball) = face.surface() else {
             return None;
         };
@@ -201,12 +204,24 @@ impl Item<'_> {
             .iter()
             .flatten()
             .map(|u| match &u.edge().geometry().shape {
-                EdgeShape::Curve { curve, interval } => Some((curve, *interval)),
+                EdgeShape::Curve { curve, .. } => {
+                    let ends = [u.edge().start(), u.edge().end()];
+                    edge_as_read(
+                        &geometry::curve(curve).ok()?,
+                        ends.map(Vertex::point),
+                        ends[0].id() == ends[1].id(),
+                        near,
+                        self.search.0,
+                        self.search.1,
+                    )
+                }
                 EdgeShape::Collapsed => None,
             })
-            .collect::<Option<Vec<(&Curve, Extent1d)>>>()?;
-        let wide = COARSER_READER * self.uncertainty * (1.0 + ROUNDING_SHARE);
-        seam_has_room(face.surface(), &edges, wide).then_some(Unseamed {
+            .collect::<Option<Vec<(Curve, Extent1d)>>>()?;
+        // The pieces are taken a rounding below the uncertainty: one halved there is halved by
+        // every reader.
+        let times = COARSER_READER * (1.0 + ROUNDING_SHARE) / (1.0 - ROUNDING_SHARE);
+        seam_has_room(face.surface(), &edges, near, times).then_some(Unseamed {
             pole: pole.id(),
             moved,
             rims,

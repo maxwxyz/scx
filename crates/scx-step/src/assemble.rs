@@ -197,6 +197,49 @@ pub fn allowance(doc: Document, uncertainty: Uncertainty) -> f64 {
     }
 }
 
+/// The end of an edge from `t0` to the foot `t1` of its last vertex on a curve of this `period`:
+/// forward, a whole turn where both ends are one vertex.
+fn once_round(t0: f64, t1: f64, period: f64, closed: bool) -> f64 {
+    if closed {
+        t0 + period
+    } else {
+        t0 + (t1 - t0).rem_euclid(period)
+    }
+}
+
+/// The curve and the interval the reader has of an edge written on `curve` from `ends[0]` to
+/// `ends[1]` (`closed`: one vertex), the curve's own way ([`Assembler::add_edge`]): a spline that is
+/// a circle is that circle, and the interval is from foot to foot. `None` for an edge that is not
+/// plainly one run of its curve (a piece over the closing point of a closed spline, a loop that
+/// starts off it), and where a foot is not found.
+pub(crate) fn edge_as_read(
+    curve: &scx_p21::part42::geom::Curve,
+    ends: [Point3; 2],
+    closed: bool,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(Curve, Extent1d)> {
+    let (curve, _) = crate::geom::edge_curve(curve).ok()?;
+    let curve =
+        crate::geom::circle::circle_edge(&curve, ends, true, closed, budget, stop).unwrap_or(curve);
+    let mut foot = |p| Assembler::foot(&curve, p, 0, budget, stop).ok();
+    let (t0, t1) = (foot(ends[0])?, foot(ends[1])?);
+    let over = match curve.domain() {
+        ParamDomain::Bounded(whole) if closed => {
+            let near = |t: f64| (curve.point(t) - ends[0]).length() <= tol;
+            (near(whole.min()) && near(whole.max())).then_some(whole)?
+        }
+        domain => {
+            let t1 = domain
+                .period()
+                .map_or(t1, |period| once_round(t0, t1, period, closed));
+            Extent1d::new(t0, t1).filter(|_| t0 < t1)?
+        }
+    };
+    Some((curve, over))
+}
+
 /// The pin's `VERTEX_GAP_MARGIN` (`assembly.rs`): a vertex whose gap to its straight edge
 /// times this passes 1 mm (the pin's `MAX_TOLERANCE`) is far off it.
 const VERTEX_GAP_MARGIN: f64 = 1.5;
@@ -806,11 +849,7 @@ impl<'a> Assembler<'a> {
             t1 = Self::foot(&curve, t.1, g, budget, stop)?;
         }
         if let Some(period) = curve.domain().period() {
-            t1 = if s.0 == t.0 {
-                t0 + period
-            } else {
-                t0 + (t1 - t0).rem_euclid(period)
-            };
+            t1 = once_round(t0, t1, period, s.0 == t.0);
         } else if s.0 == t.0 {
             // One vertex on a curve with no period: the edge is the whole of a curve whose
             // ends meet within the allowance (a closed B-spline), from its start to its end;
