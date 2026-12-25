@@ -31,6 +31,7 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 ## Review findings
 
+- **5051434156**: Correct, fixed in `552616fb`. A structure name that names no file is not reserved, so the parts still get their names and `write_files` refuses the structure name with `WriteError::FileName { part: None }`. The search for a free name is also bounded by the number of parts. Test: `a_structure_name_that_is_no_file_is_refused_when_written`, which did not end before.
 - **5051087377**: Correct, fixed in `8832c366`. A part with components of its own takes none through any further file. Test: `components_do_not_come_back_through_a_second_file`.
 - **5051087396**: Both parts are correct, fixed in `3c9dcade`. Part names are compared from the structure file's folder, without the dots and spaces a name ends with, by one rule for making and for checking names. A file that would be another's folder is refused too. Tests: `a_parts_file_may_not_be_the_structure_file_from_its_folder` and `file_names_that_cannot_be_used_are_refused`.
 - **5051087381**: Correct, fixed in `8832c366`. Levels are counted across files; what would stand below level 32 is left out with the new `JoinWarning::ComponentTooDeep`. The limit on files inside files stays. Tests: `levels_are_counted_across_files` and `a_cut_file_is_not_gone_through_at_every_use`. In `files_built_to_grow_without_end_are_cut_and_say_so` a chain of 40 files with one level each is now cut by its levels, one step earlier; the old case is kept with files that add no level.
@@ -43,12 +44,12 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 Each case of the issue's table is a test: 6200 mm³ from two bolts and a plate, 200 mm³ with the plate's file missing, three levels in one file each, a loop, a structure in inches with a part in millimetres, and the round trip. The marked names are tested in the first PR.
 
-At `a6657cdf`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
+At `552616fb`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `external_join` (new): 25 passed. `external_files`: 26 passed. `write`: 61 passed.
-- The whole `scx-step` tests: all 44 test programs passed, 888 passed, 0 failed, 11 ignored.
+- `external_join` (new): 26 passed. `external_files`: 26 passed. `write`: 61 passed.
+- The whole `scx-step` tests: **still running at this commit.** At `a6657cdf`, one commit before: 888 passed, 0 failed, 11 ignored.
 
 Not run: `scx-difftest` tests, and the other crates' tests.
 
-final: a6657cdf
+final: 552616fb
