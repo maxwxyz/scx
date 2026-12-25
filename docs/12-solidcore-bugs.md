@@ -142,6 +142,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`lobe-profile-extruded-inside-out`](#lobe-profile-extruded-inside-out): a square drawn as one loop with a disc touching its corner from outside extrudes to a body that passes its check with the disc's volume taken away, negative.
 - [`pin-merges-resolvable-lens`](#pin-merges-resolvable-lens): a round whose rail crosses the edge it runs beside merges the two edges from their shared vertex to the crossing, losing the thin face between them, though it is wider than the coincidence.
 - [`chamfer-notch-past-narrow-end-face`](#chamfer-notch-past-narrow-end-face): a chamfer wider than the small corner cut it ends on is capped on that cut's plane carried on, which notches the boss beyond the cut.
+- [`arm-past-a-bevel-blended-away`](#arm-past-a-bevel-blended-away): a long edge blended wider than the bevel it ends on also cuts an arm of the same body that hangs into the blend's section past the bevel.
 - [`pocket-under-a-hair-of-top-torn-or-dropped`](#pocket-under-a-hair-of-top-torn-or-dropped): a pocket whose tool's top edge lies a hair under the plate's top is returned as a body that is neither a manifold nor touching solids, or the pocket is dropped whole.
 - [`oblique-sweep-runs-into-its-return`](#oblique-sweep-runs-into-its-return): a disc swept leaning along a path that comes back behind its start is built and passes the check, though its start runs into the returning tube.
 - [`oblique-skin-rounds-joint-crease`](#oblique-skin-rounds-joint-crease): a disc swept leaning along a free-form path whose curvature jumps at a joint comes out a little too small or too big: the skin rounds off the crease the walls have there.
@@ -1689,6 +1690,17 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - Evidence: `narrow_end_round.rs` for rounds and for narrow ends of any length; `hell_chamfer.rs`, `a_chamfer_wider_than_its_end_face_runs_on_across_it_to_a_flat_cap`, `..._is_capped_flush_on_the_square_front_face_past_it`, `..._is_capped_on_the_turned_front_face_past_it`, `a_straight_chamfer_wider_than_its_end_faces_runs_on_to_flat_caps_at_both_ends`; research 88, "chamfer-beyond-pin slice 1 as built". Beyond the pin by the SolidCraft owner's ruling (12-10).
 - Seen: fixed in solidcore by #33634 (e7db481fbc) for straight edges between planes where the far edge is concave and square to the blended one, chamfers and rounds.
 - Left (pin d917cbe37f, row PF8811): the tab with its bevel and three rounds of one size (4, 5.018, 6) at the corner of the long edge's far end is refused `NotSolid`; with the bevel gone the same request builds. The bevel's end takes `int_0^3 A(t) dt` whatever that corner is; scx builds it (`narrow_end_round.rs`, `a_corner_of_three_leaves_the_blend_at_the_bevels_foot`).
+
+### `arm-past-a-bevel-blended-away`
+
+**A long edge blended wider than the bevel it ends on also cuts an arm of the same body that hangs into the blend's section past the bevel.**
+
+- Input: a tab `|y| <= 10`, `0 <= z <= 20`, `x` from -60 to 0, its end cut 3 at 45 degrees down to a narrower end, with an arm of the same solid standing out of the bevel (`x` -62 to -61.5, out to `y = -9.6`, `z` 0.5 to 1), inside the section of the bottom long edge's blend carried on. That edge alone is rounded or chamfered 4, 5.018 or 6. The body is in `crates/scx-blend/tests/narrow_end_round.rs`, `an_arm_in_the_long_edges_blend_past_the_bevel_is_refused_by_name`.
+- Truth: the blend takes the edge's section off the tab up to the bevel's foot (`chamfer-notch-past-narrow-end-face`); no face of the arm is beside the edge. The same tab with no arm gives the volume: 209.075131 for the round of 4, 490.5 for the chamfer of 4.
+- solidcore: takes 0.302248 more at the round of 4 and 0.3375 more at the other sizes, out of the arm, and returns a valid body. A round of 2.5, which ends on the bevel, is right; a chamfer of 2.5 is refused (`TrimLeaks`). A separate solid in the same place is kept whole, and an arm above the section too.
+- scx: refuses it by name (`InTheWay`, row PF9243). Beyond that, the blend could end at the arm; not planned.
+- Evidence: pin probe of the tab, a loose cube and the arm at sizes 2.5, 4, 5.018 and 6 (volumes, face counts, validity; a scratch crate, not kept).
+- Seen: pin d917cbe37f.
 
 ### `pocket-under-a-hair-of-top-torn-or-dropped`
 

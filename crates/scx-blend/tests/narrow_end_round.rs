@@ -1414,7 +1414,7 @@ fn the_long_edges_blend_alone_leaves_a_loose_solid_beside_the_bevel() {
 
 /// Row `PF9243`: an arm of the tab itself off the bevel. In the section of the blend that runs on
 /// there it is refused by name; above that, or flush on the side the section runs along, the tab
-/// is blended as without it.
+/// is blended as without it. solidcore cuts the arm (`bug:arm-past-a-bevel-blended-away`).
 #[test]
 fn an_arm_in_the_long_edges_blend_past_the_bevel_is_refused_by_name() {
     let arms: &[(&str, bool, &[Block])] = &[

@@ -16,6 +16,7 @@ use scx_bodyq::nurbs_twin;
 use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, Face, FaceId};
 use scx_num::budget::Stop;
+use scx_num::fmath;
 use scx_num::vector3d::Point3;
 
 use crate::sc::b5::{chamfer_ask, round_ask};
@@ -40,7 +41,7 @@ struct Route {
 /// top edge `x = 0`, and past its foot `y = 0` nothing.
 fn hollow_side() -> Route {
     let foot = 10.0 - 96.0_f64.sqrt();
-    let turn = (0.2_f64).asin();
+    let turn = fmath::asin(0.2);
     let outline = vec![
         line([foot, 0.0], [15.0, 0.0]),
         line([15.0, 0.0], [15.0, 2.0]),

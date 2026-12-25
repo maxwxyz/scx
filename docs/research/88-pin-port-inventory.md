@@ -163392,7 +163392,7 @@ No body changed.
   blended solid that stands in the fill or against its side is refused as `NarrowEnd` before the blend.
 - A split keeps solids only, so a body with a solid to set aside and a sheet, a wire or a lone vertex anywhere is refused as `NarrowEnd`, as is one of those in the fill's reach; clear of the fill and with no
   solid to set aside they stay. `set_aside.rs` holds the split for any tool: it looks for every face, edge and vertex on one side or the other before it is used.
-- Open, not of this row: on the crease trim's own route (one long edge asked alone) a loose solid beside the bevel is still cut away with the blend, silently, before and after this.
+- Left by this row: on the crease trim's own route (one long edge asked alone) a loose solid beside the bevel was still cut away with the blend, silently (cured since, PF9243 below).
 - The bevel goes with the fill and comes back with the cut: its new face is told as made of it. Made faces and corner fills name the asked edges as before.
 - Beside it, a leave past an end face also runs out where another corner of the plan is set back (`insert::runs_out_first`; it was refused as leaving partway): an edge ending on a square step, three unlike sizes
   at its other end. There only the leaves the analytic roll refuses run out; one it passes over ends as it did.
@@ -163404,6 +163404,30 @@ No body changed.
   plan, on requests refused before (`// perf:`); not measured. pin-shape: none. splits: none new.
 - Tests: `scx-blend/tests/narrow_end_round.rs`: `a_corner_of_three_leaves_the_blend_at_the_bevels_foot`, `unlike_rounds_beside_a_concave_edge_past_a_bevel_are_refused`, `a_loose_solid_beside_the_bevel_is_kept_as_it_was`,
   `an_arm_of_the_part_beside_the_bevel_is_not_blended_away`, `what_is_in_space_with_no_solid_stays_or_the_blend_is_refused`, `leaves_at_a_square_step_run_out_beside_a_distant_setback_in_either_order`, and PF8578's two, which now build (`.._stops_at_its_foot_..`).
+
+## PF9243 as built (12-25, area-lab-loose-solid-1): a blend's tools leave the body's other solids alone
+
+- Fault: the routes that cut or add a tool by a Boolean ran it on the whole body. On PF8811's tab with one long edge of 4 a loose cube of 0.5 in the section beside the bevel was cut away (0.125 mm3), an arm of the
+  tab itself there too (0.302 to 0.338 mm3), and both passed the full check.
+- Rule: a tool acts on the solid its pick is on. Another solid it reaches is set aside and put back as it was, told as itself. What is filled with material over another solid, and an arm of the blended solid
+  past a narrow end in the trim's section, are refused before the blend, `InsertError::InTheWay` ("something no pick is on stands in what the blend takes or adds").
+- A name of its own, not PF8811's `NarrowEnd`: that one says the end is not planned, and names a size that would help; here the size is right and the thing in the way is to be moved.
+- Found by survey, not by reading: every blend of the 166 test files that make a Boolean (1126 tests) was asked again with a grid of 40 small cubes clear of the part, and with 12 inside what the blend adds. Wrong before:
+  - `crease::take`, the trims: cubes cut away (a trim past a cylinder wall, full roll-overs, tops taken whole, a rail past a net wall) and, where it fills, swallowed (an apex or a rim under an earlier round);
+  - `round_into_wall`: a cube in a wall's column was cut out with it and joined back, made anew, some of them cut;
+  - `past_opening`: the same for a cube in a bore the round runs over.
+  The outline, cone wall and swept trims had none wrong; they go through the same function.
+- One function, PF8811's `set_aside.rs`: `in_the_way` (boxes first, then the exact intersection, so a box that only comes near leaves the body and its ids whole), `cut`, and `around` for a route that is run again on
+  the part alone. Last, `others_stay` reads each finished blend of a body of several solids or with sheets, wires or lone vertices, and refuses one where any of them is not found where it was.
+- As before: a solid that touches the blended one is not set aside; the pin's rule for a chip in a bore (`pin_c28_run_out`) stands.
+- The survey again, cured: none lost, none cut, none swallowed, and no blend refused that was built. The arm is looked for at narrow ends only; arms in the other routes' tools were not surveyed.
+- The pin (d917cbe37f) keeps the loose cube at every size tried and cuts the arm: docs/12, `arm-past-a-bevel-blended-away`.
+- A wire anywhere in the body: the trim's Boolean with stated contacts is refused (`Defect(Build)`), before and after this. Not cured here.
+- sampled: none new. retries: none. slow-downs: on a body of several solids, their boxes against the tools', an intersection for each one met, and for the wall and opening routes the columns planned again on the part;
+  at a capped narrow end two intersections for the arm; each finished blend's solids read once (`// perf:` at the sites). Not measured. pin-shape: none. splits: none new.
+- Tests: `scx-blend/tests/loose_beside_tools.rs`; `narrow_end_round.rs`, `the_long_edges_blend_alone_leaves_a_loose_solid_beside_the_bevel`,
+  `an_arm_in_the_long_edges_blend_past_the_bevel_is_refused_by_name`, `what_is_loose_in_space_stays_beside_the_long_edges_blend_or_it_is_refused`.
+
 ## PF7703 as built, the taper (2026-12-24, area-lab-ovals-cross-1): two ellipse arcs at a sharp corner
 
 - The case: two tapered ovals of one sketch, B 1 mm lower, so they only cross; A cut along B's top, as the user's picks leave it. A's own taper was
