@@ -616,6 +616,13 @@ fn the_layers_of_a_table_only_listed_stay_in_the_import() {
             let model = f.sheet([10.0, 10.0], 1.0);
             let rep = f.laid(model);
             f.aspect(ply, "laid ply shape", rep);
+            if read_too {
+                // Also where a table that is read leads to it.
+                let zone = f.definition("PERCENTAGE_LAMINATE_TABLE", "", "", formation);
+                let share = f.definition("PERCENTAGE_PLY_DEFINITION", "", "", formation);
+                f.uses(zone, share);
+                f.uses(share, t);
+            }
             let read = f.imported();
             assert!(read.products.parts.iter().any(|p| p.definition == ply));
             assert_eq!(read.bodies.len(), before.bodies.len() + 1);

@@ -122,12 +122,14 @@ impl Walk<'_> {
 
     fn layers(&self, ps: &ProductStructure) -> Found {
         let tables = || self.graph.followed();
-        // Everything a table uses, at any depth: the parts laminates are made for among it.
+        // Everything a table uses, at any depth, up to a table only listed: the parts laminates
+        // are made for among it.
         let mut all = BTreeSet::new();
         let mut next: Vec<u64> = tables().collect();
         while let Some(at) = next.pop() {
             for u in self.graph.used_by(at) {
-                if all.insert(u.child) {
+                let listed = matches!(self.role(u.child), Some(Role::OldTable(_) | Role::Smeared));
+                if !listed && all.insert(u.child) {
                     next.push(u.child);
                 }
             }
