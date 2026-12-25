@@ -405,11 +405,14 @@ impl<'a> Kinds<'a> {
             open.push(start);
             while let Some(id) = open.pop() {
                 let records = self.ex.get(id).map_or(&[][..], Instance::records);
-                // A tessellated item holds tessellated items and its placement; the exact shape
-                // it names is the one it stands for (`geometric_link`).
+                // A tessellated item holds tessellated items, its coordinates and its placement;
+                // the exact shape it names is the one it stands for (`geometric_link`).
                 let mesh = records.iter().any(|r| tessellated::is_name(&r.name));
                 let inside = |r: &Record| {
-                    !mesh || tessellated::is_name(&r.name) || r.name.contains("PLACEMENT")
+                    !mesh
+                        || tessellated::is_name(&r.name)
+                        || r.name == "COORDINATES_LIST"
+                        || r.name.contains("PLACEMENT")
                 };
                 for r in records.iter().flat_map(|r| &r.params).flat_map(refs) {
                     let holds = |e: &Instance| {
