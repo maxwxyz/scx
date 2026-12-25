@@ -1483,6 +1483,7 @@ fn a_shared_label_that_is_too_long_is_looked_through_once() {
     assert!(read.left_out.iter().all(|l| l.reason == reason));
 }
 
+/// A unit whose SI prefix STEP does not define has no stated size, nor has a conversion of it or
 /// the context that names it: the value stays as written under the unit's name.
 #[test]
 fn a_unit_with_an_undefined_prefix_has_no_size() {
@@ -1537,6 +1538,7 @@ fn a_unit_with_an_undefined_prefix_has_no_size() {
     assert_eq!(found, expected);
 }
 
+/// The material reader gives the first name and the first density of a part or of a set of solids.
 /// A property with another one stays an attribute, whole; one that says the same again is given.
 #[test]
 fn a_material_value_the_material_reader_discards_is_an_attribute() {
@@ -1605,6 +1607,7 @@ fn a_material_value_the_material_reader_discards_is_an_attribute() {
     );
 }
 
+/// A material on the shape of an aspect, which the file should not state and the material reader
 /// does not follow, stays an attribute, though it is found on the aspect.
 #[test]
 fn a_material_on_a_target_its_reader_does_not_follow_is_an_attribute() {
@@ -1624,6 +1627,7 @@ fn a_material_on_a_target_its_reader_does_not_follow_is_an_attribute() {
     assert_eq!((*aspect, &**items), (40, &[Item::Body(20)][..]));
 }
 
+/// Materials that share a long list of values, or aspects that share a long list of solids, are
 /// looked through no more often than the file has entities.
 #[test]
 fn materials_that_share_a_long_list_are_looked_through_in_time() {
@@ -1678,6 +1682,7 @@ fn materials_that_share_a_long_list_are_looked_through_in_time() {
     }
 }
 
+/// A usage or a shape's representation that is a complex instance has its aspect and its items in
 /// the record of its supertype.
 #[test]
 fn a_complex_usage_names_its_items() {
@@ -1708,6 +1713,8 @@ fn a_complex_usage_names_its_items() {
     );
 }
 
+/// Of a context's units of a kind those with a stated size count, whichever record of a complex
+/// conversion factor holds it: two that differ are none, one is the unit beside any without a
 /// size. Without a size there is a unit only where the context names one.
 #[test]
 fn a_contexts_unit_is_the_one_with_a_stated_size() {
