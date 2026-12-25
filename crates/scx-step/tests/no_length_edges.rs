@@ -617,10 +617,16 @@ fn a_face_of_no_size_does_not_hide_an_edge_at_another_corner() {
                 Err(e) => e,
                 Ok(b) => panic!("{on:?}, first {first}: built with {:?}", b.notes),
             };
-            assert!(
-                matches!(e, BuildError::Degenerate { edge } if still.contains(&edge)),
-                "{on:?}, first {first}: {e:?}"
-            );
+            // A line with no direction is refused as it is read, inside its edge.
+            let named = match &e {
+                BuildError::Degenerate { edge } if on != On::NoDirection => *edge,
+                BuildError::Malformed(e) if on == On::NoDirection => match **e {
+                    P21Error::Within { id, .. } => id,
+                    _ => 0,
+                },
+                _ => 0,
+            };
+            assert!(still.contains(&named), "{on:?}, first {first}: {e:?}");
         }
     }
 }
