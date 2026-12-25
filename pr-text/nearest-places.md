@@ -79,6 +79,6 @@ At e646c9d309, on x86-64 Linux:
 - The random tests with every case and not every fifth, in a run of their own: passed.
 - `cargo clippy -p scx-bodyq --all-targets -- -D warnings`, `cargo xtask lint`, `cargo xtask test-list` and `cargo xtask located`: passed.
 - Merged with #521 (161fce83e0) and with the change for #524 (a2ef9824a5) without a conflict: 159 library tests and 914 in `tests/all.rs` passed, 0 failed.
-- At f85338a5c8, before the last five commits and not repeated since: 270 of the 274 test programs of the crates that use it passed: 10,273 tests, 0 failed. The other four have not run to the end: `all` of scx-blend and scx-boolean take too long on this machine, `diff` of scx-difftest was stopped for want of memory, and `all` of scx-offset is at 1,230 of 1,852 tests. No test of theirs has failed so far. CI has to run them. The commits after it change only the files of this query and its tests.
+- At f85338a5c8, before the last five commits and not repeated since: 271 of the 274 test programs of the crates that use it passed: 12,083 tests, 0 failed. The other three have not run to the end: `all` of scx-blend and scx-boolean take too long on this machine, and `diff` of scx-difftest was stopped for want of memory. None of their tests that ran failed. CI has to run them. The commits after it change only the files of this query and its tests.
 
 No row in `docs/04-decisions.md`: the ruling is the maintainers'. The pages under `docs/api` are not regenerated, as they are behind the code for other changes too.

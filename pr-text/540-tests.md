@@ -44,7 +44,7 @@ The end of a walk on an area has to lie on two faces the place names, and not on
 | `cargo clippy -p scx-bodyq --all-targets -- -D warnings` | e646c9d309 | passed |
 | `cargo xtask lint` (its clippy builds the whole workspace), `cargo xtask test-list`, `cargo xtask located` | e646c9d309 | passed |
 | Merged with #521 (161fce83e0) and with the change for #524 (a2ef9824a5) without a conflict, `cargo test -p scx-bodyq` | the merge of the three | 159 library tests and 914 in `tests/all.rs` passed, 0 failed |
-| Tests of the crates that use scx-bodyq | f85338a5c8, not repeated since | 270 of the 274 test programs of the crates that use it passed: 10,273 tests, 0 failed. The other four have not run to the end: `all` of scx-blend and scx-boolean take too long on this machine, `diff` of scx-difftest was stopped for want of memory, and `all` of scx-offset is at 1,230 of 1,852 tests. No test of theirs has failed so far. CI has to run them |
+| Tests of the crates that use scx-bodyq | f85338a5c8, not repeated since | 271 of the 274 test programs of the crates that use it passed: 12,083 tests, 0 failed. The other three have not run to the end: `all` of scx-blend and scx-boolean take too long on this machine, and `diff` of scx-difftest was stopped for want of memory. None of their tests that ran failed. CI has to run them |
 
 `nearest_places` is new and nothing calls it yet. The changes since f85338a5c8 are in `contact/places.rs`, in `contact/places/` and in the tests alone.
 
