@@ -9,16 +9,21 @@
     clippy::indexing_slicing
 )]
 
+use std::sync::Arc;
+
 use scx_boolean::{Interference, interference};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape, Face, Use, UseGeom};
+use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
 use scx_num::budget::Stop;
+use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Bracket;
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{Bracket, Surface};
 use scx_testkit::bodies::made::{Region, Segment, Span, cylinder, extrude};
 
 /// The bore's radius, the pin's, and half the plate's thickness.
@@ -84,6 +89,79 @@ fn pin(at: &Frame, across: f64, degrees: f64, way: f64) -> Brep {
     let base = Frame::new(middle - axis * 10.0, axis, side).unwrap();
     let (r, h) = (Length::from_mm(PIN), Length::from_mm(20.0));
     cylinder(&base, r, h, &Document::default()).unwrap().body
+}
+
+fn proved(claim: Claim, off: f64) -> Arc<Recorded> {
+    let bound = Length::from_mm(off + 1e-13);
+    Arc::new(Recorded {
+        acc: Accuracy::new(bound).unwrap(),
+        basis: Basis::Certified(Cert {
+            claim,
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    })
+}
+
+/// `body` with the rims, the seam and the vertices of its one cylinder wall stored `off` further from the axis than the
+/// wall is, each within its recorded accuracy, and its plane faces trimmed there: an imported body's edges.
+fn loose(body: &Brep, off: f64) -> Brep {
+    let wall = |f: Face<'_>| match f.surface() {
+        Surface::Cylinder(c) => Some((f.id(), *c)),
+        _ => None,
+    };
+    let (wall, c) = body.faces().find_map(wall).unwrap();
+    let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+    let (r, e) = (c.radius().mm(), c.radius().mm() + off);
+    let out = |p: Point3| {
+        let foot = o + z * (p - o).dot(z);
+        foot + (p - foot) * (e / r)
+    };
+    let edges: Vec<_> = body.face(wall).unwrap().uses().map(Use::edge).collect();
+    let mut vertices: Vec<_> = edges.iter().map(|e| e.start().id()).collect();
+    vertices.extend(edges.iter().map(|e| e.end().id()));
+    let mut edges: Vec<_> = edges.iter().map(|e| e.id()).collect();
+    vertices.sort_unstable();
+    vertices.dedup();
+    edges.sort_unstable();
+    edges.dedup();
+    let faces: Vec<_> = body.faces().map(Face::id).collect();
+    let mut d = body.edit();
+    for id in vertices {
+        let v = d.vertex_mut(id).unwrap();
+        v.point = out(v.point);
+    }
+    for id in &edges {
+        let edge = d.edge_mut(*id).unwrap();
+        edge.accuracy = Some(proved(Claim::CurveOnSurfaces, off.abs()));
+        let EdgeShape::Curve { curve, .. } = &mut edge.shape else {
+            panic!("a round wall has no collapsed edge");
+        };
+        *curve = match &*curve {
+            Curve::Circle(k) => {
+                Curve::Circle(Circle::new(*k.frame(), Length::from_mm(e), k.sense()).unwrap())
+            }
+            Curve::Line(l) => Curve::Line(Line::new(out(l.origin()), l.direction()).unwrap()),
+            _ => panic!("a round wall's edges are circles and a line"),
+        };
+    }
+    for id in faces {
+        let face = d.face_mut(id).unwrap();
+        for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            if id == wall {
+                u.bound = Some(proved(Claim::PcurveOnSurface, off.abs()));
+            } else if let UseGeom::Pcurve {
+                curve: Curve2::Circle(k),
+                ..
+            } = &mut u.geom
+            {
+                *k = Circle2::new(*k.frame(), Length::from_mm(e), k.sense()).unwrap();
+            }
+        }
+    }
+    let doc = Document::default();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
 fn run(a: &Brep, b: &Brep, most: u64) -> Interference {
@@ -170,6 +248,100 @@ fn a_pin_leaning_across_the_way_it_is_off_is_pushed_clear_of_both_rims() {
         assert!(d.lower() <= want && want <= d.upper(), "{want}: {d:?}");
         assert!(d.upper() - want <= COIN && d.width() <= 0.002, "{d:?}");
     });
+}
+
+/// `pin`, 20 long, with its seam bowed out `off` at the middle of its height, within its recorded accuracy: a parabola
+/// between its two rims, which stay on the wall.
+fn bowed(pin: &Brep, off: f64) -> Brep {
+    let (id, start, end) = pin
+        .edges()
+        .find(|e| e.start().id() != e.end().id())
+        .map(|e| (e.id(), e.start().point(), e.end().point()))
+        .unwrap();
+    let wall = pin.faces().find_map(|f| match f.surface() {
+        Surface::Cylinder(c) => Some(c.frame().origin()),
+        _ => None,
+    });
+    let axis = (end - start).normalized().unwrap().as_vec();
+    let from = start - wall.unwrap();
+    let out = (from - axis * from.dot(axis)) * (1.0 / PIN);
+    let mut d = pin.edit();
+    let edge = d.edge_mut(id).unwrap();
+    edge.accuracy = Some(proved(Claim::CurveOnSurfaces, off));
+    let EdgeShape::Curve { curve, interval } = &mut edge.shape else {
+        panic!("a seam is a curve");
+    };
+    let (a, b) = (interval.min(), interval.max());
+    let (p, q) = (curve.point(a), curve.point(b));
+    let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+    let points = [p, p.lerp(q, 0.5) + out * (2.0 * off), q].map(|p| [p.x, p.y, p.z]);
+    *curve = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+    ));
+    let faces: Vec<_> = pin.faces().map(Face::id).collect();
+    for f in faces {
+        for u in d
+            .face_mut(f)
+            .unwrap()
+            .loops
+            .iter_mut()
+            .flat_map(|l| &mut l.uses)
+        {
+            if u.edge == id {
+                u.bound = Some(proved(Claim::PcurveOnSurface, off));
+            }
+        }
+    }
+    let doc = Document::default();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The pin's seam bowed out 0.0005 where it is sunk deepest, half way up the plate: the search's nearest point is on
+/// the seam, 0.0505 deep, with the pin's wall 0.05 deep behind it.
+#[test]
+fn a_bowed_seam_s_point_is_not_the_wall_s_depth() {
+    let off = 5e-4;
+    for at in frames() {
+        let (a, b) = (plate(&at), bowed(&pin(&at, 0.15, 0.0, 0.0), off));
+        for got in [run(&a, &b, 40 * MOST), run(&b, &a, 40 * MOST)] {
+            let d = depth(&got);
+            holds(d, 0.05);
+            assert!(d.width() <= 2.0 * off + 3.0 * COIN, "{d:?}");
+        }
+    }
+}
+
+/// The seam of the pin's wall, of the bore's or of both, stored 0.0005 off the wall on the side that meets: an edge's
+/// point is nearest there, and is as far off the material as its record says. What the lower end counts is less by
+/// that, so it is no more than the depth of the walls.
+#[test]
+fn a_seam_stored_off_its_wall_counts_for_no_depth() {
+    let off = 5e-4;
+    for at in frames() {
+        // (the bore's seam is where the pin's is)
+        let (a, b) = (plate(&at), pin(&at, 0.15, 0.0, 0.0));
+        for (of_a, of_b) in [
+            (0.0, off),
+            (0.0, -off),
+            (off, 0.0),
+            (-off, 0.0),
+            (-off, off),
+        ] {
+            let of = |body: &Brep, off: f64| {
+                if off == 0.0 {
+                    body.clone()
+                } else {
+                    loose(body, off)
+                }
+            };
+            let (a, b) = (of(&a, of_a), of(&b, of_b));
+            for got in [run(&a, &b, 4 * MOST), run(&b, &a, 4 * MOST)] {
+                let d = depth(&got);
+                holds(d, 0.05);
+                assert!(d.width() <= 2.0 * off + 3.0 * COIN, "{of_a} {of_b}: {d:?}");
+            }
+        }
+    }
 }
 
 /// Past 1.134753 degrees the pin is caught at both rims, and no push across the axes frees it.

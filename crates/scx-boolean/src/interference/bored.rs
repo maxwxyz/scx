@@ -9,10 +9,12 @@
 //!   disjoint and their boundaries at least `g > 0` apart, any push that differs from `w` by less than `g` leaves them
 //!   so too: along the straight way between the two no point of `b`'s boundary moves by `g`, so the boundaries never
 //!   meet. So a push of `|w| - g` along `w` frees `b`, and the depth is no more.
-//! - *Below.* Let `p` be a point of the boundary of `a`'s material and a depth `c` inside `b`'s. A push shorter than
-//!   `c` leaves `p` inside `b`, with a ball about it, and that ball holds points inside `a`: the interiors still
-//!   overlap, so the depth is at least `c`; and the same with the bodies changed over. The points are the nearest ones
-//!   the search at the last push found, `b`'s taken back by it: where the bodies come free is where they were deepest.
+//! - *Below.* A point inside both bodies bounds the depth by the sum of its clearances from their boundaries
+//!   ([`clearances`]). Where the bodies come free is where they were deepest, so the points tried are beside the nearest
+//!   ones the search at the last push found, `b`'s taken back by it. Each is moved a hair into its own body
+//!   ([`inward`]): what it loses to the other's boundary it gains from its own. A point the search found is on the
+//!   boundary as stored, which at an edge may stand off its faces by what the edge records, with no material there. So
+//!   it is moved further than that, and counts for nothing where it is not inside.
 //!
 //! The first push lays the pin's axis on the bore's at the middle of the stretch they share. The next are along the same
 //! way, each to where the one before proved it free, a hair further out so that the search can prove a gap there. A pin
@@ -21,16 +23,20 @@
 //! The two ends meet where the pin comes free of one place, along the push. One that comes free of two at once (off to
 //! one side and leaning across it) is deeper than either place shows, and the lower end stays below by that.
 
-use scx_bodyq::{ContactError, Interiors, contact, face_range_along};
-use scx_brep::{Brep, Document, Edge, Entity, Face, FaceId, FaceSide};
+use std::collections::BTreeSet;
+
+use scx_bodyq::{
+    ContactError, Foot, Interiors, contact, edge_distance, face_range_along, outward_normal_near,
+};
+use scx_brep::{Brep, Document, Edge, Entity, Face, FaceId, FaceSide, Vertex};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, Bracket, Cylinder, Short, Surface};
 
-use super::{clearance, query, solid_at};
+use super::{clearances, query, recorded, stand_off};
 use crate::error::BooleanError;
 use crate::geom::Operands;
 
@@ -48,8 +54,8 @@ const ALONG: f64 = 0.9;
 const ROUND: f64 = 16.0 * f64::EPSILON;
 
 /// `depth`'s bracket for operands whose interiors overlap, narrowed where one is a pin in a bore of the other's
-/// (module docs), to about `width` where that is reached. Where the budget's rest does not do, what is proved stands:
-/// the depth was bracketed without it.
+/// (module docs), to about `width` where that is reached. Where the budget's rest does not do, or a query does not take
+/// the bodies' geometry, what is proved stands: the depth was bracketed without it.
 pub(super) fn narrowed(
     ops: Operands<'_>,
     doc: Document,
@@ -72,7 +78,7 @@ pub(super) fn narrowed(
     })();
     budget.record(rest.used().min(rest.limit()));
     match found {
-        Ok(()) | Err(BooleanError::Exhausted { .. }) => Ok(depth),
+        Ok(()) | Err(BooleanError::Exhausted { .. } | BooleanError::Unsupported(_)) => Ok(depth),
         Err(e) => Err(e),
     }
 }
@@ -190,13 +196,16 @@ fn push_along(
         let upper = freed.min(depth.upper());
         let mut lower = depth.lower();
         if let Some(w) = near.closest.witness {
-            for (body, foot, other, p) in [
-                (ops.a, w.a.entity, ops.b, w.a.point),
-                (ops.b, w.b.entity, ops.a, w.b.point - push),
-            ] {
-                if bounds_material(body, foot) && solid_at(other, p, budget, stop)? {
+            let back = Foot {
+                point: w.b.point - push,
+                ..w.b
+            };
+            for (body, foot) in [(ops.a, w.a), (ops.b, back)] {
+                if let Some(p) = inward(body, foot, coin, budget, stop)?
+                    && let Some(both) = clearances(ops, p, budget, stop)?
+                {
                     // rounded down as `inscribed`'s clearances are
-                    lower = lower.max(clearance(other, p, budget, stop)? - 2.0 * coin);
+                    lower = lower.max(both - 2.0 * coin);
                 }
             }
         }
@@ -228,21 +237,59 @@ fn moved(
     Ok(draft.finish(&doc).ok().map(|(b, _)| b))
 }
 
-/// Whether a boundary point on `at` is one of `body`'s material: a face beside a solid region, an edge of such a face or
-/// a corner of one.
-fn bounds_material(body: &Brep, at: Entity) -> bool {
-    let face = |id: FaceId| {
-        body.face(id).is_some_and(|f| {
-            FaceSide::BOTH
-                .into_iter()
-                .any(|s| f.shell(s).region().is_solid())
-        })
-    };
-    let edge = |e: Edge<'_>| e.fins().any(|f| face(f.face));
-    match at {
-        Entity::Face(f) => face(f),
-        Entity::Edge(e) => body.edge(e).is_some_and(edge),
-        Entity::Vertex(v) => body.vertex(v).is_some_and(|v| v.edges().any(edge)),
-        _ => false,
+/// A point a hair inside the material of `body` beside the point `at` of its boundary, along the mean of the inward
+/// normals of the faces about it: by three times the coincidence and what an edge or a vertex records there, so that it
+/// is past what a stored edge may stand off to that side and past the zone of the edge there. `None` where the normals
+/// give no way in. Whether it is inside is the caller's to ask.
+fn inward(
+    body: &Brep,
+    at: Foot,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, BooleanError> {
+    let mut off = 0.0_f64;
+    let mut edges: Vec<Edge<'_>> = Vec::new();
+    let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+    match at.entity {
+        Entity::Face(f) => {
+            faces.insert(f);
+            // (a point of a face's trim is beside the edge that stands off it)
+            for u in body.face(f).into_iter().flat_map(Face::uses) {
+                let (e, most) = (u.edge(), stand_off(u));
+                if most > 0.0
+                    && edge_distance(body, e.id(), at.point, budget, stop)
+                        .map_err(query)?
+                        .mm()
+                        <= most + coin
+                {
+                    edges.push(e);
+                }
+            }
+        }
+        Entity::Edge(e) => edges.extend(body.edge(e)),
+        Entity::Vertex(v) => {
+            let v = body.vertex(v);
+            edges.extend(v.into_iter().flat_map(Vertex::edges));
+            off = recorded(v.and_then(Vertex::accuracy));
+        }
+        _ => {}
     }
+    for u in edges.iter().flat_map(|e| e.uses()) {
+        off = off.max(stand_off(u));
+        faces.insert(u.face().id());
+    }
+    let solid = |f: Face<'_>, side| f.shell(side).region().is_solid();
+    let mut out = Vec3::ZERO;
+    for id in faces {
+        let walls = |f| solid(f, FaceSide::Front) != solid(f, FaceSide::Back);
+        if body.face(id).is_some_and(walls) {
+            let n = outward_normal_near(body, id, at.point, budget, stop).map_err(query)?;
+            out += n.unwrap_or(Vec3::ZERO);
+        }
+    }
+    let step = 3.0 * (off + coin);
+    Ok(out
+        .length_and_unit()
+        .map(|(_, n)| at.point - n.as_vec() * step))
 }
