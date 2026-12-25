@@ -166018,9 +166018,11 @@ over, and the file came in as a solid of 1e-4 mm3 or less, or with its sign unde
   area. That cures the ring; this row holds it by tests and adds nothing to it. The pin decides from 16 samples an edge.
 - **What was left.** Where no side is settled the rest is still the patch: a contradictory file (the rest's `same_sense` or loop turned), and a spindle torus, whose apple is a spline of its own that no rule completes. Prove ended without a
   sign; Sample built a solid of 2e-13 mm3 with nothing found.
-- **The refusal** (`assemble/seam/folded.rs`, was `unfolded_spheres`): two faces of one shell on the same side of an edge only they use. It held on one sphere (PF8246). It now holds on one torus, within the reader's allowance, and on the very
-  same spline or revolution where that is closed all round: a pole at either end, or closed both ways. Such a surface has two sides, so the edge has one in each face. `BuildError::Folded` (`step_folded_faces`), in either mode, before any mass
-  is measured. It is topology and flags, no sample.
+- **The refusal** (`assemble/seam/folded.rs`, was `unfolded_spheres`): two faces of one shell on the same side of an edge only they use, on one surface that is closed all round. `BuildError::Folded` (`step_folded_faces`), in either mode,
+  before any mass is measured. One surface means the same ball or torus as numbers, to their last digits (centre, axis either way, radii; the meridian's start is free), or an identical spline or revolution that repeats both ways or ends in a
+  pole both ways. A spline's pole is one its control points prove, not one read from samples (`SplinePoleSampled`).
+- **Not the file's uncertainty** (t2 1295U). Two rings 0.02 apart that share both circles bound a sound layer of 6.031833 mm3. Held to one torus by an uncertainty of 0.021 it was refused. The rule for balls (PF8246) had the same fault: the
+  slab between two balls 0.02 apart was refused as well. Both build now, at gaps of 0.001 to 0.1 and uncertainties on either side.
 - **Table.** Rings with the patch clear of the seams, over either, over both, on the hole's side, most of the way round, 1 degree wide, and two patches; loops written backwards, inches, spline edges, the ring as a spline, two frames, R 1 to
   300, r 11.9 in R 12; balls, cones and cylinders the same way: edges 0 and 1e-6 to 5e-3 off, both ways. Every ring, ball and wall is right in both modes but one: the ring of R 1, r 0.2 at 5e-3 is refused as
   `step_gap_past_body`, as before, and so are some of the others from 0.02 off. The pin builds those.
