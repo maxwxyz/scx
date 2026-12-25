@@ -94,4 +94,13 @@ The assembly with every record is read back by the test in https://github.com/ta
 
 ## Checks run
 
-**Not final yet.** Head `a20d18af89a6fe505b6baed9bbcbd4056854ab22`; the whole tests are running on it.
+**final: `a20d18af89a6fe505b6baed9bbcbd4056854ab22`**, which has `328838dc` of https://github.com/tangency-labs/scx/pull/439 merged in. These ran on that commit:
+
+- `cargo xtask lint` (format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
+- All 42 test programs of `scx-step` (library and `tests/`): 861 tests passed, 0 failed, 11 ignored (all marked so on `main`). The NIST PMI files were there, so the tests that read them did. The crate has no doctests.
+- `cargo test -p scx-iges -p scx-cadir -p scx-cadir-model`: 95 passed, 0 failed.
+- `cargo test -p scx-rig`: 100 passed, 0 failed.
+
+`main` is at `b5333a66` now. Its commits since `3e3dc89396` do not touch `scx-step` or `scx-p21`, and the branch merges without conflict; the tests were not repeated on the merge.
+
+Not run: the tests of `scx-difftest`, which uses `scx-step` too (it passes Clippy), and `scx-bench`, which was not built.
