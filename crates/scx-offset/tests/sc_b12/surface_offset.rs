@@ -1334,3 +1334,49 @@ fn a_pole_of_an_older_format_is_built_as_a_stated_one() {
     let flat = 4.0 / 3.0 * PI * 0.8 * fmath::powi(r, 3);
     near("the wall", a.0[2], a.0[1] - flat, 1e-6);
 }
+
+/// Row `PF7215`: one face moved along its normals (`move_faces` of `scx_local` and of `scx_offset`) is
+/// given as a net fitted to its offset, so the body's note alone says that the offset's pole was
+/// an estimate. The body is [`turned_net`]'s with its meridian's weights at 1.8: a net is first run
+/// on past its ends, where the round one's normal turns over beyond the pole and the move is refused
+/// (`OffsetFit`); this one's weights fall to zero there, so it is offset as it stands. Truth: a convex
+/// body's volume moved out by `d` less that moved in is `2 A d + 8/3 pi d^3`.
+#[test]
+fn a_moved_face_with_a_pole_of_an_older_format_keeps_the_debt() {
+    let owes = |b: &scx_brep::Brep| {
+        let of = |n: &Basis| matches!(n, Basis::Sampled { owed } if *owed == Owed::LegacyPole);
+        b.noted().iter().any(of)
+    };
+    let d = 0.05;
+    let (stated, older) = turned_net(1.8);
+    let [stated, older] =
+        [stated, older].map(|n| with_cx(|cx| scx_make::nurbs_solid(n, cx)).unwrap().body);
+    let moved = |b: &scx_brep::Brep, d: f64, direct: bool| {
+        let is_net = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
+        let face = [b.faces().find(is_net).unwrap().id()];
+        let by = scx_local::Motion::Offset(mm(d));
+        let got = if direct {
+            with_cx(|cx| scx_offset::direct::move_faces(b, &face, by, cx))
+                .unwrap()
+                .body
+        } else {
+            with_cx(|cx| scx_local::move_faces(b, &face, by, cx))
+                .unwrap()
+                .body
+        };
+        assert_eq!(got.faces().count(), b.faces().count(), "by {d}");
+        got
+    };
+    assert!(!owes(&older), "a net itself is no estimate");
+    let (out, inward) = (moved(&older, d, false), moved(&older, -d, false));
+    assert!(owes(&out) && owes(&inward), "local");
+    let want = 2.0 * area(&older) * d + 8.0 / 3.0 * PI * d * d * d;
+    near("out less in", vol(&out) - vol(&inward), want, 1e-5);
+    // cut flat below the middle, by the other way in
+    let low = block([0.0, -120.0, -20.0], [80.0, 80.0, 34.0]);
+    let [stated, older] = [stated, older].map(|b| moved(&cut(&b, &low), d, true));
+    assert!(owes(&older) && !owes(&stated), "direct");
+    near("old and stated", vol(&older), vol(&stated), 1e-6);
+    let found = with_cx(|cx| scx_check::check(&older, cx, scx_check::Scope::Full)).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+}
