@@ -3,7 +3,7 @@
 
 use scx_num::budget::Stop;
 use scx_p21::units::Units;
-use scx_step::{AssumedUnits, Import, ImportWarning, ReadOptions, World};
+use scx_step::{AssumedUnits, Import, ImportWarning, PlacedMesh, ReadOptions, World};
 
 use crate::fixture::*;
 
@@ -130,4 +130,53 @@ fn a_prefix_that_is_not_known_is_said_of_a_second_representation_too() {
     };
     let said: Vec<u64> = got.read.report.warnings.iter().filter_map(of).collect();
     assert_eq!(said, [95]);
+}
+
+/// The meshes of a part whose shape is #90 of `first` in millimetres and #95 of `second`,
+/// related to it, in the context #2 of `context`, as placed: each with its representation and
+/// how many millimetres its file unit is there.
+fn in_two_units(first: &str, context: &str, second: &str) -> Vec<(u64, u64, f64)> {
+    let lists = |id, items| format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',({items})");
+    let data = twice(context, "#10")
+        .replace(&lists(90, "#10"), &lists(90, first))
+        .replace(&lists(95, "#10"), &lists(95, second))
+        // One part of both.
+        .replace("#114=SHAPE_DEFINITION_REPRESENTATION(#113,#95);", "")
+        + "#97=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#95);"
+        + &box_of_faces(|_| [0.; 3]);
+    let got = read(&data);
+    let read_at = |mesh| {
+        got.read
+            .meshes
+            .iter()
+            .find(|m| m.entity == mesh)
+            .unwrap()
+            .mm
+    };
+    let placed = got.read.products.meshes.iter();
+    let unit = |p: &PlacedMesh| read_at(p.mesh).unwrap() * scale(&p.world);
+    placed
+        .map(|p| (p.mesh, p.representation, unit(p)))
+        .collect()
+}
+
+#[test]
+fn a_face_beside_its_solid_in_another_unit_is_placed_in_that_unit() {
+    let placed = in_two_units("#10", &context(INCH), "#20");
+    assert_eq!(placed, [(10, 90, 1.0), (20, 95, 25.4)]);
+}
+
+#[test]
+fn a_mesh_a_shape_lists_in_two_units_is_placed_in_each() {
+    // The face is beside its solid in both.
+    let placed = in_two_units("#10,#20", &context(INCH), "#10,#20");
+    assert_eq!(placed, [(10, 90, 1.0), (10, 95, 25.4)]);
+}
+
+#[test]
+fn a_unit_written_in_two_ways_is_one() {
+    // A conversion to 1 mm that is a last bit off, as the product of two factors can be.
+    let odd = context(INCH).replace("LENGTH_MEASURE(25.4)", "LENGTH_MEASURE(1.0000000000000002)");
+    assert_eq!(in_two_units("#10", &odd, "#20").len(), 1);
+    assert_eq!(in_two_units("#10,#20", &odd, "#10,#20").len(), 1);
 }

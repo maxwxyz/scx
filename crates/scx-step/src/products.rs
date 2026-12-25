@@ -255,6 +255,7 @@ pub(crate) fn tree<'a>(
         left_out: BTreeSet::new(),
         meshes: Vec::new(),
         seen: BTreeSet::new(),
+        lengths,
         holders,
         had: None,
         known: BTreeMap::new(),
@@ -389,8 +390,13 @@ pub(crate) fn tree<'a>(
     ))
 }
 
-/// Meshes of a shape that others of it have.
-type Had = Option<Rc<BTreeSet<u64>>>;
+/// The length unit of a representation, as the bits of its millimetres in single precision: a
+/// foot of 304.8 mm and one of 12 inches are one unit, and differ in the last bit of an `f64`.
+/// `None` where it has none that reads.
+type Unit = Option<u32>;
+/// Meshes of a shape that others of it have, each with the unit both are listed in: in another
+/// unit it is a mesh of another size.
+type Had = Option<Rc<BTreeSet<(Unit, u64)>>>;
 
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
 struct Reach<'a> {
@@ -411,8 +417,10 @@ struct Reach<'a> {
     left_out: BTreeSet<u64>,
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
-    /// The body or mesh and the mapped items of each placed in the instance being walked.
-    seen: BTreeSet<(u64, Vec<u64>)>,
+    /// The body or mesh and the mapped items of each placed in the instance being walked, a
+    /// mesh with the unit it is placed in.
+    seen: BTreeSet<(u64, Unit, Vec<u64>)>,
+    lengths: &'a Lengths,
     holders: &'a mut Holders,
     /// The faces listed by the representations being walked that a solid or shell of theirs
     /// has.
@@ -431,24 +439,37 @@ impl Reach<'_> {
         if let Some(known) = self.known.get(&key) {
             return known.clone();
         }
-        let items = || {
-            let reps = reps.iter().filter_map(|&r| ps.representations.get(r));
-            reps.flat_map(|r| &r.items)
-        };
-        if !self.holders.take(items().count()) {
+        let reps = || reps.iter().filter_map(|&r| ps.representations.get(r));
+        if !self.holders.take(reps().map(|r| r.items.len()).sum()) {
             return None;
         }
-        let had = self.holders.had(&items().map(|i| i.entity).collect());
+        let mut listed: BTreeMap<Unit, BTreeSet<u64>> = BTreeMap::new();
+        for r in reps() {
+            let of = listed.entry(self.unit(r.entity)).or_default();
+            of.extend(r.items.iter().map(|i| i.entity));
+        }
+        let mut had = BTreeSet::new();
+        for (unit, items) in listed {
+            had.extend(self.holders.had(&items).into_iter().map(|i| (unit, i)));
+        }
         let had = (!had.is_empty()).then(|| Rc::new(had));
         self.known.insert(key, had.clone());
         had
     }
 
-    /// Places `mesh`, once in an instance: a shape written in several representations can list
-    /// it in each.
+    /// The length unit of representation `rep` (entity id).
+    #[allow(clippy::cast_possible_truncation)]
+    fn unit(&self, rep: u64) -> Unit {
+        let length = self.lengths.get(&rep)?;
+        length.as_ref().ok().map(|&mm| (mm as f32).to_bits())
+    }
+
+    /// Places `mesh`, once in an instance and unit: a shape written in several representations
+    /// can list it in each.
     fn place_mesh(&mut self, mesh: PlacedMesh) {
         let limit = tessellated::MAX_PLACED_MESHES;
-        let key = (mesh.mesh, mesh.mapped_by.clone());
+        let unit = self.unit(mesh.representation);
+        let key = (mesh.mesh, unit, mesh.mapped_by.clone());
         if self.seen.contains(&key) {
             return;
         }
@@ -882,6 +903,7 @@ impl Walk<'_> {
             ))));
             return;
         }
+        let unit = reach.unit(r.entity);
         for item in self.items.get(rep).map_or(&[][..], Vec::as_slice) {
             reach.looked_at += 1;
             if reach.looked_at > MAX_LOOKED_AT {
@@ -899,7 +921,7 @@ impl Walk<'_> {
             match &item.kind {
                 ItemKind::Body(_) if reach.no_bodies => {}
                 ItemKind::Body(kind) => {
-                    let key = (item.entity, via.clone());
+                    let key = (item.entity, None, via.clone());
                     if reach.seen.contains(&key) {
                         continue;
                     }
@@ -957,7 +979,9 @@ impl Walk<'_> {
                 // A mesh: `items` has no other item that holds no body.
                 _ => {
                     let had = reach.had.as_ref();
-                    if !reach.no_meshes && !had.is_some_and(|had| had.contains(&item.entity)) {
+                    if !reach.no_meshes
+                        && !had.is_some_and(|had| had.contains(&(unit, item.entity)))
+                    {
                         reach.place_mesh(PlacedMesh {
                             mesh: item.entity,
                             representation: r.entity,
