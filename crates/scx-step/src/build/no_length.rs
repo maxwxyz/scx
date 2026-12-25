@@ -14,9 +14,10 @@
 //! an edge between two `VERTEX_POINT`s and refuses one on a single vertex.
 //!
 //! It comes after the faces the build leaves out as too narrow ([`super::slivers`]), and looks
-//! only at what they leave: such an edge may be a side of one, and goes with it.
+//! only at what they leave: such an edge may be a side of one, and goes with it, by the same
+//! rule for the loops of the other faces.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::part42::read::MAX_GEOM_DEPTH;
 use scx_p21::{Exchange, Param};
@@ -57,19 +58,20 @@ pub(super) fn on_line(ex: &Exchange, edge: u64) -> bool {
 }
 
 impl Reading<'_> {
-    /// Leaves out each `EDGE_CURVE` of no length on a `LINE` ([`Joins::no_length`](super::Joins))
-    /// that `body` still uses and every loop using it runs on without, each noted
-    /// ([`Note::EdgeCollapsed`]). A body with none left is as it was.
-    pub(super) fn no_length(&mut self, body: &ImportedBody) {
+    /// The edges of no length ([`Joins::no_length`](super::Joins)) that a loop of `body` still
+    /// uses, each with the faces of the loops that do not run on without it: the use before it
+    /// does not end, or the use after it does not start, at the edge's own vertex. The loops are
+    /// taken as the build reads them, without the faces and edges left out so far.
+    pub(super) fn left_by_loops(&self, body: &ImportedBody) -> BTreeMap<u64, BTreeSet<u64>> {
         let joins = &self.joins;
         let gone = |e: &u64| joins.collapsed.contains(e) || joins.cut.contains(e);
         let none: BTreeSet<u64> = (joins.no_length.iter().copied())
             .filter(|e| !gone(e))
             .collect();
+        let mut held: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
         if none.is_empty() {
-            return;
+            return held;
         }
-        let (mut used, mut stays) = (BTreeSet::new(), BTreeSet::new());
         each_edge_loop(self.ex, body, |face, lp| {
             if joins.dropped.contains(&face) || !lp.iter().any(|(e, _)| none.contains(e)) {
                 return;
@@ -83,7 +85,9 @@ impl Reading<'_> {
                 })
                 .filter(|(e, _)| !gone(e))
                 .collect();
-            used.extend(lp.iter().map(|(e, _)| *e).filter(|e| none.contains(e)));
+            for (e, _) in lp.iter().filter(|(e, _)| none.contains(e)) {
+                held.entry(*e).or_default();
+            }
             // Each run of such edges, between the uses either side of it, round the loop's end.
             let Some(first) = lp.iter().position(|(e, _)| !none.contains(e)) else {
                 // A loop of nothing else is refused by the build.
@@ -105,14 +109,27 @@ impl Reading<'_> {
                     self.ends_of(*x)
                         .is_some_and(|[v, _]| before == Some(v) && start == Some(v))
                 };
-                stays.extend(run.drain(..).filter(|x| !met(x)));
+                for x in run.drain(..).filter(|x| !met(x)) {
+                    held.entry(x).or_default().insert(face);
+                }
                 before = end;
             }
         });
-        let left: Vec<(u64, [u64; 2])> = used
-            .difference(&stays)
-            .filter_map(|&e| Some((e, self.file_ends(e)?)))
+        held
+    }
+
+    /// Leaves out each `EDGE_CURVE` of no length on a `LINE` ([`Joins::no_length`](super::Joins))
+    /// that `body` still uses and every loop using it runs on without
+    /// ([`Self::left_by_loops`]), each noted ([`Note::EdgeCollapsed`]). A body with none left is
+    /// as it was.
+    pub(super) fn no_length(&mut self, body: &ImportedBody) {
+        let left: Vec<(u64, [u64; 2])> = (self.left_by_loops(body).into_iter())
+            .filter(|(_, wrong)| wrong.is_empty())
+            .filter_map(|(e, _)| Some((e, self.file_ends(e)?)))
             .collect();
+        if left.is_empty() {
+            return;
+        }
         self.joins.collapsed.extend(left.iter().map(|(e, _)| *e));
         // One between two vertices at one point was read as closed on its one vertex.
         let collapsed = &self.joins.collapsed;
