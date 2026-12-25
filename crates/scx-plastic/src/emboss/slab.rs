@@ -218,6 +218,32 @@ fn cones(
     (holes, shut)
 }
 
+/// Whether `run` goes round a flat milled in a round wall: one plane along the axis, between planes square to it.
+/// The wall is cut off there as at a chamfer and the slab stands square to it, as where a flat runs out
+/// through the wall's end.
+fn milled_flat(body: &Brep, run: &Run) -> bool {
+    let wall = run.edges.first().and_then(|&(e, by)| {
+        let fins = body.edge(e)?.fins().map(|f| f.face).find(|f| *f != by)?;
+        match body.face(fins)?.surface() {
+            Surface::Cylinder(c) => Some(Vec3::from(c.frame().z())),
+            _ => None,
+        }
+    });
+    let Some(axis) = wall else { return false };
+    let mut floors = BTreeSet::new();
+    let planes = run.edges.iter().all(|&(_, by)| {
+        let Some(Surface::Plane(p)) = body.face(by).map(Face::surface) else {
+            return false;
+        };
+        let along = Vec3::from(p.frame().z()).dot(axis).abs();
+        if along < 1e-9 {
+            floors.insert(by);
+        }
+        along < 1e-9 || along > 1.0 - 1e-9
+    });
+    planes && floors.len() == 1
+}
+
 /// The faces of the openings among `runs` that `holes` does not carry on, `shut` the edges of those that close.
 fn flares(
     body: &Brep,
@@ -228,7 +254,7 @@ fn flares(
 ) -> BTreeMap<FaceId, Flare> {
     let mut out = BTreeMap::new();
     for run in runs.iter().filter(|r| r.around != Around::End) {
-        if run.edges.iter().any(|&(e, _)| drills(holes, e)) {
+        if run.edges.iter().any(|&(e, _)| drills(holes, e)) || milled_flat(body, run) {
             continue;
         }
         let why = if run.edges.iter().any(|(e, _)| shut.contains(e)) {

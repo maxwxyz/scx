@@ -148,7 +148,13 @@ impl Nappe {
                 .map(|(x, y)| (c + square(side) * *x + square(up) * *y).length())
                 .fold(0.0, f64::max)
         };
-        let (mut lo, mut hi) = (0.0, at);
+        let widens = (start + step * at).dot(d) > 0.0;
+        // inwards from the rim, no further than right across
+        let (mut lo, mut hi) = if widens {
+            (0.0, at)
+        } else {
+            (at, at + 2.0 * most.hi / step.length())
+        };
         for _ in 0..100 {
             let (p, q) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
             if reach(p) <= reach(q) {
@@ -167,7 +173,6 @@ impl Nappe {
         };
         let near = whole(0.5 * (lo + hi));
         let inside = corners(near).iter().all(|c| away(*c, on).hi < least.lo);
-        let widens = (start + step * at).dot(d) > 0.0;
         let out = if widens { d } else { -d };
         let (from, lean) = (start.dot(out), self.slope * up.dot(d).abs());
         let past = most.hi + 1.0 - from;

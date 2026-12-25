@@ -220,7 +220,12 @@ fn channel(
                 .is_some_and(|d| d <= zone)
         });
         // all of the rim on the side the way goes out at: a flat's two edges are on two
-        let out = if ends[0] + ends[1] > 0.0 { 1.0 } else { -1.0 };
+        // the end inside the wall is the far one from the rim
+        let out = if ends[0].abs() > ends[1].abs() {
+            1.0
+        } else {
+            -1.0
+        };
         let one_side = chains.iter().flat_map(|(c, _)| c).all(|(e, _, _)| {
             [e.start().point(), e.end().point()]
                 .iter()
