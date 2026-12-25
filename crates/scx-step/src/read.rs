@@ -343,36 +343,42 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     }
     let mut contexts = Contexts::new(ex, opts);
     let (meshes, mut holders) = tessellated::listed(ex, &mut contexts);
-    let mut lengths: Lengths = products
-        .representations
-        .iter()
-        .filter(|r| r.items.iter().any(|i| matches!(i.kind, ItemKind::Body(_))))
-        .map(|r| {
-            let len = units::resolve(ex, r.context, opts.assume_units).map(|c| c.units.len);
-            (r.entity, len)
-        })
-        .collect();
     let read_in: BTreeMap<u64, u64> = meshes
         .iter()
         .map(|m| (m.entity, m.representation))
         .collect();
+    let mut lengths = Lengths::default();
+    let mut placing = Vec::new();
+    for m in &meshes {
+        let length = contexts.length(m.context);
+        lengths.meshes.insert(m.representation, length);
+        placing.push((m.representation, m.context));
+    }
+    for r in &products.representations {
+        let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_));
+        let mesh = |i: &product::Item| read_in.contains_key(&i.entity);
+        let (body, mesh) = (r.items.iter().any(body), r.items.iter().any(mesh));
+        if body {
+            let units = units::resolve(ex, r.context, opts.assume_units);
+            lengths.bodies.insert(r.entity, units.map(|c| c.units.len));
+        }
+        if mesh {
+            let length = contexts.length(r.context);
+            lengths.meshes.insert(r.entity, length);
+        }
+        if body || mesh {
+            placing.push((r.entity, r.context));
+        }
+    }
     // A body or mesh is read in the first representation that lists it and placed by each, scaled
     // by the length of both: so what the length rests on is said of each.
-    let first = meshes.iter().map(|m| (m.representation, m.context));
-    let each = products.representations.iter().filter(|r| {
-        let placed = |i: &product::Item| {
-            matches!(i.kind, ItemKind::Body(_)) || read_in.contains_key(&i.entity)
-        };
-        r.items.iter().any(placed)
-    });
-    for (representation, context) in first.chain(each.map(|r| (r.entity, r.context))) {
+    for (representation, context) in placing {
         if !said.insert(representation) {
             continue;
         }
-        let length = lengths
-            .entry(representation)
-            .or_insert_with(|| contexts.length(context));
-        let Ok(mm) = *length else {
+        let length = lengths.meshes.get(&representation);
+        let length = length.or_else(|| lengths.bodies.get(&representation));
+        let Some(&Ok(mm)) = length else {
             continue;
         };
         if let Some(units) = contexts.assumed(context) {
