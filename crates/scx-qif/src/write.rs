@@ -7,6 +7,7 @@ mod feature;
 mod geometry;
 mod model;
 mod requirements;
+mod xml;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity};
@@ -19,6 +20,7 @@ use crate::error::QifError;
 use crate::time::is_date_time;
 use crate::uuid::Uuid;
 use model::{Ids, Model};
+pub(crate) use xml::is_character;
 
 /// Who and what made the document, and when (`Header` and `Version`). An empty text is left
 /// out, except the application's name, which is then `solidcorex`.

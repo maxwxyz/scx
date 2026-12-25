@@ -221,7 +221,7 @@ pub fn results(
     bytes: &[u8],
     assume_units: Option<scx_p21::units::Units>,
 ) -> Result<Results, ReadError> {
-    let text = scx_xml::decode(bytes)?;
+    let text = super::xml::decode(bytes)?;
     // By the result set's place among them.
     let mut parts: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut set = 0;
