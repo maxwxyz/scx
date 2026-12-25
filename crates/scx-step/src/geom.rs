@@ -950,25 +950,10 @@ pub(crate) fn cornered(
         // A spindle torus's apple (`select_outer`) or lemon, exactly: the revolution of its
         // tube's arc on that side of the axis (PF1067). The lemon of a horn torus is a point,
         // refused.
-        geom::Surface::DegenerateTorus {
-            position,
-            major_radius,
-            minor_radius,
-            select_outer,
-        } => {
-            let part = if *select_outer {
-                TorusPart::Apple
-            } else {
-                TorusPart::Lemon
-            };
-            let made = SpindlePart::new(
-                &placed(position)?,
-                mm(*major_radius),
-                mm(*minor_radius),
-                part,
-            )
-            .map_err(surface_err)?;
-            exact(spindle(&made)?)
+        geom::Surface::DegenerateTorus { .. } => {
+            let at = spindle_named(s).ok_or(NotMade::Bad(GeomCause::Placement))?;
+            let made = SpindlePart::new(&at.frame, at.major, at.minor, at.part);
+            exact(spindle(&made.map_err(surface_err)?, &at)?)
         }
         // The basis surface (the pin's `map_surface_in`): the trim is the face's loops. A face
         // on it is built through [`untrimmed`], which also turns its normal by the senses.
@@ -1037,9 +1022,33 @@ fn replica_surface(
 
 /// The surface of a spindle torus's part: its revolution's exact NURBS form over the part
 /// (the form the gaps and the pole seams read; a procedural surface waits at the gaps),
-/// periodic round the axis.
-fn spindle(part: &SpindlePart) -> Result<Surface, NotMade> {
-    let n = part.to_nurbs().map_err(surface_err)?.with_periods();
+/// periodic round the axis. Each end of its arc is its apex, one point: rounded where the torus
+/// lies, the row there is a ring as wide as that rounding (1e-11 mm at 100,000 mm), which is
+/// neither a pole nor an edge.
+fn spindle(part: &SpindlePart, at: &Spindle) -> Result<Surface, NotMade> {
+    let n = part.to_nurbs().map_err(surface_err)?;
+    let (o, z) = (at.frame.origin(), at.frame.z().as_vec());
+    let (major, minor) = (at.major.mm(), at.minor.mm());
+    let high = ((minor - major) * (minor + major)).max(0.0).sqrt();
+    let last = n.points().ncols().saturating_sub(1);
+    let mut points = n.points().clone();
+    for i in 0..points.nrows() {
+        let Some(row) = points.row_mut(i) else {
+            continue;
+        };
+        for (_, p) in row
+            .iter_mut()
+            .enumerate()
+            .filter(|(j, _)| *j == 0 || *j == last)
+        {
+            let up = (Point3::from_array(*p) - o).dot(z);
+            *p = (o + z * high.copysign(up)).to_array();
+        }
+    }
+    let [u, v] = [ParamAxis::U, ParamAxis::V].map(|a| n.knot_vector(a).clone());
+    let n = NurbsSurface::new(u, v, points, n.weights().cloned())
+        .map_err(|e| surface_err(SurfaceError::Nurbs(e)))?
+        .with_periods();
     Ok(Surface::Nurbs(std::sync::Arc::new(n)))
 }
 
@@ -1149,7 +1158,7 @@ pub(crate) fn spindle_at(
             minor,
             part,
         };
-        Ok((spindle(&made)?, numbers))
+        Ok((spindle(&made, &numbers)?, numbers))
     }))
 }
 
