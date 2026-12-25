@@ -17,6 +17,8 @@ use super::{AffectedPlane, FileItem, Projection, Reader};
 struct HeldZone {
     projections: Vec<(u64, Projection<FileItem>)>,
     planes: Vec<(u64, AffectedPlane)>,
+    /// How many visits handing them to one tolerance takes.
+    size: usize,
 }
 
 /// The units of each representation context, none where they cannot be read.
@@ -55,16 +57,21 @@ impl Reader<'_> {
         left: &mut usize,
     ) -> (Vec<Projection<FileItem>>, Vec<AffectedPlane>) {
         let units = &mut zones.units;
-        let held = zones.zones.entry(zone).or_insert_with(|| HeldZone {
-            projections: self.projections(zone, left),
-            planes: self.affected_planes(zone, units),
+        let held = zones.zones.entry(zone).or_insert_with(|| {
+            let projections = self.projections(zone, left);
+            let planes = self.affected_planes(zone, units);
+            let from = projections.iter().map(|(_, p)| match &*p.from {
+                [] => 1,
+                from => from.iter().map(size).sum(),
+            });
+            let size = from.sum::<usize>() + planes.len();
+            HeldZone {
+                projections,
+                planes,
+                size,
+            }
         });
-        let from = held.projections.iter().map(|(_, p)| match &*p.from {
-            [] => 1,
-            from => from.iter().map(size).sum(),
-        });
-        let size = from.sum::<usize>() + held.planes.len();
-        let Some(rest) = left.checked_sub(size) else {
+        let Some(rest) = left.checked_sub(held.size) else {
             zones.without.insert(id);
             return Default::default();
         };

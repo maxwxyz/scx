@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use super::losses::Room;
 use super::{COMPOSITES, FileItem, Reader, Skip, Why};
 
 /// What a walk over the aspects of one feature has found.
@@ -59,14 +60,17 @@ impl Reader<'_> {
     /// The items of the shape aspect `aspect`, in file order, each once: those its usages
     /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
     /// geometric elements, a group, all around, between), those of its component aspects.
-    pub(super) fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
-        let mut left = self.most_items;
+    pub(super) fn items(&self, aspect: u64, room: &mut Room) -> Why<Vec<FileItem>> {
+        let most = room.items.min(self.most_items);
+        let mut left = most;
         let mut found = Found::new(&mut left);
         let walked = self.walk(aspect, &mut found, false);
-        if found.missing || (walked.is_ok() && found.items.is_empty()) {
+        let (items, missing) = (found.items, found.missing);
+        room.items -= most - left;
+        if missing || (walked.is_ok() && items.is_empty()) {
             return Err(Skip::NoItems);
         }
-        walked.map(|()| found.items)
+        walked.map(|()| items)
     }
 
     /// The items of the shape aspect `aspect`, which may stand for nothing at all: none then, and

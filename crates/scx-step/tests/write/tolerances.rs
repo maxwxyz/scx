@@ -243,6 +243,75 @@ fn datum_systems_that_differ_in_a_modifier_are_two() {
     assert_eq!(named(&ex, "DATUM_SYSTEM").len(), 4);
 }
 
+/// Letters may hold the `-` that joins those of a common datum in a system's name: the datum
+/// `A-B` and the common datum of `A` and `B` are two systems, under two names.
+#[test]
+fn a_datum_with_the_letters_of_a_common_datum_is_another_system() {
+    let (b, _) = plain();
+    let datum = |letters: &str, k, v| Datum {
+        letters: letters.into(),
+        items: vec![on(0, Item::Face(plane(&b, k, v)))],
+    };
+    let to = |compartment| Tolerance {
+        datums: vec![compartment],
+        ..position()
+    };
+    let common = || Compartment(vec![DatumRef::new("A"), DatumRef::new("B")]);
+    let pmi = Pmi {
+        datums: vec![datum("A", 0, 0.0), datum("B", 1, 0.0), datum("A-B", 2, 0.0)],
+        tolerances: vec![to(common()), to(DatumRef::new("A-B").into()), to(common())],
+        ..Pmi::default()
+    };
+    let ex = returned(&b, &pmi);
+    let systems = named(&ex, "DATUM_SYSTEM");
+    let names: Vec<_> = systems.iter().map(|s| s.1.params()[0].as_str()).collect();
+    assert_eq!(names, [Some("A-B"), Some("A-B #2")]);
+}
+
+/// A tolerance to the datum `A` of another part, or a frame of another part below it, is none of
+/// this part's: the letters would name this part's own `A`, on another face.
+#[test]
+fn what_is_of_another_part_is_not_read_as_this_ones() {
+    let other = "#60=PRODUCT_DEFINITION_SHAPE('','',$);
+#61=DATUM('',$,#60,.F.,'A');
+#62=SHAPE_ASPECT('',$,#60,.T.);
+#63=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#62,#10,#13);\n";
+    let to = "#64=DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,#61,$);
+#65=DATUM_SYSTEM('A',$,#1,.F.,(#64));
+#66=PERPENDICULARITY_TOLERANCE('','',#40,#22,(#65));";
+    let below = "#66=FLATNESS_TOLERANCE('','',#40,#62);
+#67=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',#46,#66);";
+    for (more, want) in [
+        (to, vec![(66, Skip::DatumReference)]),
+        (
+            below,
+            vec![
+                (67, Skip::ToleranceRelationship),
+                (66, Skip::ToleranceRelationship),
+            ],
+        ),
+    ] {
+        let got = changed("", "", &format!("{other}{more}"));
+        let skipped: Vec<_> = got
+            .skipped
+            .iter()
+            .map(|s| (s.entity, s.why.clone()))
+            .collect();
+        assert_eq!(skipped, want);
+        // What was read before is read as before.
+        let whole = changed("", "", "");
+        assert_eq!(got.parts[0].pmi.tolerances, whole.parts[0].pmi.tolerances);
+    }
+    // Letters that this part has not are no other datum's (NIST ftc_09 has such a tolerance).
+    let got = changed("", "", &format!("{other}{to}").replace("'A'", "'Z'"));
+    assert_eq!(got.skipped, vec![]);
+    let ids = &got.parts[0].ids.tolerances;
+    let k = ids.iter().position(|t| t.entity == 66).unwrap();
+    assert_eq!(ids[k].datums, [61]);
+    let datums = &got.parts[0].pmi.tolerances[k].datums;
+    assert_eq!(*datums, [Compartment::from(DatumRef::new("Z"))]);
+}
+
 /// The rules edition 4 has for a tolerance's modifiers (`geometric_tolerance_with_modifiers`):
 /// those that take a feature's elements one by one are on a group of them and one at a time, and
 /// Ⓐ is on one centre. What fits no edition is left out.
@@ -338,13 +407,38 @@ fn the_elements_a_modifier_takes_one_by_one_keep_their_faces() {
     };
     assert_eq!(split(vec![2, 2]), [3, 2]);
     assert_eq!(split(vec![]), [2, 1, 1, 1]);
+
+    // An element none of whose faces is kept is no element.
+    let pmi = Pmi {
+        tolerances: vec![with("EACH_ELEMENT", vec![2, 1, 1])],
+        ..Pmi::default()
+    };
+    let first = &items[..2];
+    let (kept, _) = pmi.map(|i| -> Result<_, ()> {
+        Ok(if first.contains(i) {
+            vec![]
+        } else {
+            vec![i.clone()]
+        })
+    });
+    let kept = &kept.tolerances[0];
+    assert_eq!((&*kept.items, kept.contradiction()), (&items[2..], None));
+
+    // Elements of centres: a group of groups. One element of several would be a group whose
+    // centres are an element each, so it is not written.
+    let centre = |k, v| on(0, Item::CentreOf(vec![plane(&b, k, 0.0), plane(&b, k, v)]));
+    let centres = |element_sizes| Tolerance {
+        items: vec![centre(0, 40.0), centre(1, 30.0), centre(2, 10.0)],
+        ..with("EACH_RADIAL_ELEMENT", element_sizes)
+    };
+    back(vec![centres(vec![2, 1]), centres(vec![])]);
+    assert_eq!(refused(centres(vec![3])).name(), "step_pmi_modifier_rule");
 }
 
-/// Two elements of a group that share a face cannot be told apart by the faces of the whole: the
-/// record has each face as an element, and that is said. Without a modifier that takes them one by
-/// one nothing is.
+/// Two elements of a group that share a face each have it, in the record and written again. Without
+/// a modifier that takes them one by one the feature has each face once.
 #[test]
-fn elements_that_share_a_face_are_said() {
+fn elements_that_share_a_face_each_have_it() {
     let group = "#60=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#1,.T.);
 #61=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#20);
 #62=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#63);
@@ -359,19 +453,27 @@ GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.{modifier}.)));"
         let got = changed("", "", &more);
         assert_eq!(got.skipped, vec![]);
         let tolerances = &got.parts[0].pmi.tolerances;
-        let t = tolerances.iter().find(|t| t.items.len() == 3).unwrap();
-        let sizes = t.element_sizes.clone();
-        (sizes, got.partial)
+        let t = tolerances.iter().find(|t| t.items.len() >= 3).unwrap();
+        assert_eq!(got.partial, vec![]);
+        (t.items.clone(), t.element_sizes.clone())
     };
-    assert_eq!(read("EACH_ELEMENT", ""), (vec![1, 2], vec![]));
-    assert_eq!(read("FREE_STATE", ""), (vec![], vec![]));
+    let faces = |ids: &[u64]| -> Vec<_> { ids.iter().map(|id| FileItem::Face(*id)).collect() };
+    let three = faces(&[11, 12, 13]);
+    assert_eq!(read("EACH_ELEMENT", ""), (three.clone(), vec![1, 2]));
+    assert_eq!(read("FREE_STATE", ""), (three.clone(), vec![]));
     let shared = "#67=SHAPE_ASPECT_RELATIONSHIP('',$,#63,#20);\n";
-    let said = scx_step::pmi::Partial {
-        entity: 66,
-        lost: Loss::Elements,
-    };
-    assert_eq!(read("EACH_ELEMENT", shared), (vec![], vec![said]));
-    assert_eq!(read("FREE_STATE", shared), (vec![], vec![]));
+    let each = (faces(&[11, 12, 13, 11]), vec![1, 3]);
+    assert_eq!(read("EACH_ELEMENT", shared), each);
+    assert_eq!(read("FREE_STATE", shared), (three, vec![]));
+
+    let (b, top) = plain();
+    let side = on(0, Item::Face(plane(&b, 0, 0.0)));
+    back(vec![Tolerance {
+        modifiers: vec![ToleranceModifier::of("EACH_ELEMENT")],
+        items: vec![top.clone(), side.clone(), top],
+        element_sizes: vec![1, 2],
+        ..position()
+    }]);
 }
 
 /// A plane a zone lies by is beside the representation of a body: on a part without one the
@@ -1108,6 +1210,39 @@ fn the_projections_many_tolerances_share_are_within_the_room_of_the_file() {
             id.entity
         );
     }
+}
+
+/// Any number of tolerances may be on one feature of many faces, and each has them all: what a
+/// read holds of features is 64 times the file's entities and 1024, and a tolerance past that is
+/// listed.
+#[test]
+fn the_faces_many_tolerances_share_are_within_the_room_of_the_file() {
+    const TOLERANCES: usize = 700;
+    const FACES: usize = 1000;
+    let faces: Vec<String> = (2000..2000 + FACES).map(|id| format!("#{id}")).collect();
+    let mut more: Vec<String> = faces
+        .iter()
+        .map(|id| format!("{id}=ADVANCED_FACE('',(),$,.T.);"))
+        .collect();
+    more.push("#60=SHAPE_ASPECT('',$,#1,.T.);".into());
+    more.push(format!(
+        "#61=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#60,#10,SET_REPRESENTATION_ITEM(({})));",
+        faces.join(",")
+    ));
+    more.extend(
+        (4000..4000 + TOLERANCES).map(|id| format!("#{id}=FLATNESS_TOLERANCE('','',#40,#60);")),
+    );
+    let got = changed("", "", &more.join("\n"));
+    let on_all = |t: &&Tolerance<FileItem>| t.items.len() == FACES;
+    let held = got.parts[0].pmi.tolerances.iter().filter(on_all).count();
+    let room = 64 * (more.len() + 60 + 1024);
+    assert!(
+        held >= 64 && held * FACES <= room,
+        "{held} tolerances, {room}"
+    );
+    let too_many = |s: &&Skipped| s.why == Skip::TooManyItems;
+    let skipped = got.skipped.iter().filter(too_many).count();
+    assert_eq!(held + skipped, TOLERANCES);
 }
 
 /// The boundaries of a zone definition have no place in a record: they are said, and the

@@ -85,9 +85,6 @@ pub enum Loss {
         /// The part of the zone that lies outside the material.
         displacement_mm: Option<f64>,
     },
-    /// Which items are one element of the feature, where a modifier takes the elements one by one
-    /// (`EACH_ELEMENT`) and two of them share an item: the record has each item as an element.
-    Elements,
     /// The most a tolerance with a material condition may grow to (RP 4.1 §6.9.5).
     MaximumTolerance {
         /// That value.
@@ -167,6 +164,10 @@ pub(super) const ROOM: usize = 1024;
 /// A drawing's tolerance has about ten: its datum system, zone and what they are made of.
 const VISITS: usize = 16;
 
+/// How many aspects and items of features a read looks at, for each loss it may list: any number of
+/// records may be on one feature of thousands of faces, and each has them all.
+const ITEMS: usize = 64;
+
 /// The most characters kept of a word or a text of the file: more than any name of RP 4.1 has.
 /// Records share those too.
 pub(super) const MAX_TEXT: usize = 200;
@@ -180,6 +181,8 @@ const ROUNDING: f64 = 1e-6;
 pub(super) struct Room {
     losses: usize,
     pub(super) visits: usize,
+    /// How many aspects and items more are looked at for the records' features.
+    pub(super) items: usize,
     /// What the zones hold, and which tolerances there was no room for it.
     pub(super) zones: HeldZones,
 }
@@ -191,6 +194,7 @@ impl Room {
         Self {
             losses,
             visits: losses.saturating_mul(VISITS),
+            items: losses.saturating_mul(ITEMS),
             zones: HeldZones::default(),
         }
     }
@@ -547,13 +551,6 @@ impl Reader<'_> {
         self.datum_losses(e, read, lost);
         self.zone_losses(id, read, lost);
         let toleranced = toleranced(e);
-        let each = held.iter().any(ToleranceModifier::one_by_one);
-        if let Some(aspect) = toleranced.filter(|_| read && each)
-            && let Ok(items) = self.items(aspect)
-            && self.element_sizes(e, &items).is_none()
-        {
-            lost.push(Loss::Elements);
-        }
         if let Some(aspect) = toleranced {
             self.plane_losses(aspect, &[], lost);
         }

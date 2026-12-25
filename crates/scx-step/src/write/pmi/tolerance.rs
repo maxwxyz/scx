@@ -17,8 +17,8 @@ use crate::pmi::{
 };
 
 /// A datum reference in a datum system's name: its letters and each modifier in parentheses,
-/// `A(M)`. Two systems with one name are one, so a name says every modifier, and one of no table so
-/// that it is none of these short ones.
+/// `A(M)`. A name says every modifier, and one of no table so that it is none of these short
+/// ones.
 pub(super) fn reference_name(d: &DatumRef) -> String {
     let mut name = d.letters.clone();
     for m in &d.modifiers {
@@ -107,6 +107,14 @@ pub(super) fn modifiers_fit(t: &Tolerance<On>) -> Check {
     // The two that came with edition 4: a group has two components or more.
     if let Some(m) =
         first.filter(|m| matches!(m, ToleranceModifier::Other(_)) && t.elements().len() < 2)
+    {
+        return Err(no(m));
+    }
+    // One element of several centres would be a group of them, each an element of its own.
+    if let Some(m) = first
+        && centre::only(&t.items)
+        && t.items.len() > 1
+        && t.elements().len() < 2
     {
         return Err(no(m));
     }

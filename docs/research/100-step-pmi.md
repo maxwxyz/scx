@@ -754,6 +754,15 @@ begun which tolerances write.
   for the product of two counts, so one that looks at more items than the file has entities and 1024
   more is skipped (`Skip::TooManyItems`). A zone projects from a feature that names nothing only
   where nothing at all is found; one found in part is a `Loss::ProjectedZone`.
+- **All features of a read** look at 64 times as many aspects and items as one may: any number of
+  records may be on one feature of thousands of faces, and each has them all. A record past that is
+  skipped (`Skip::TooManyItems`).
+- **Another part's.** A tolerance to a `DATUM` of another part, where its own part has one of the same
+  letters, is skipped (`Skip::DatumReference`): the letters would name that one. Without one it is
+  read, as NIST's ftc_09 #11143 is, and `FrameIds::datums` has the `DATUM`. A composite
+  tolerance's lower frame on another part is skipped too (`Skip::ToleranceRelationship`).
+- **A datum system's name** is its references, numbered (`A-B #2`) where another system has that name:
+  the datum `A-B` and the common datum of `A` and `B` are two systems.
 - **`boundaries`** of a zone definition, which §6.9.2 says is not used, is a `Loss::ZoneBoundaries`.
 
 `unused.rs` knows the entities that are read now, so an import no longer lists them as content no
@@ -783,7 +792,8 @@ editions of AP242"):
 - The elements those three take one by one: `Tolerance::element_sizes` says how many items each has
   (two slots of two faces are `[2, 2]`), empty where each item is one. They are read off the
   components of the group and written as one component each; a feature that is no group is one
-  element. Two elements that share an item are a `Loss::Elements`.
+  element. An item that two elements share is in the items of each. One element of several centres
+  does not write: its group would be the one whose centres are an element each.
 - A tolerance that no edition holds by its rules (Ⓐ on faces with a word of edition 4) is left out
   before the edition is taken, so that it takes the file nowhere.
 - Everything else (projected and non-uniform zones, affected planes, unit bases, Ⓤ, upper limits,

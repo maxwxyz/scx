@@ -157,7 +157,7 @@ pub enum Skip {
     /// A centre of symmetry derived from something that is not a face, or from nothing.
     CentreNotOfOneFace,
     /// A feature whose centres of symmetry derive from more items, one counted for each centre,
-    /// than the file has entities and 1024 more.
+    /// than the file has entities and 1024 more; or one past 64 times that for all features read.
     TooManyItems,
     /// A datum feature with no datum letters, or a datum target related to no datum.
     NoLetters,
@@ -181,7 +181,8 @@ pub enum Skip {
     /// A `GEOMETRIC_TOLERANCE_RELATIONSHIP` that is not `composite` (`precedence` and
     /// `simultaneity` are not recommended, RP 4.1 §6.9.9), or a composite one whose frames
     /// cannot be read as a chain below a frame (a cycle, a frame below two, or one too deep),
-    /// or whose frame below was itself skipped (that frame is listed with its cause).
+    /// or whose frame below was itself skipped (that frame is listed with its cause) or is of
+    /// another part.
     ToleranceRelationship,
     /// A dimension with no nominal value, or one in the wrong unit.
     NoValue,
@@ -190,7 +191,8 @@ pub enum Skip {
     /// A tolerance with no length magnitude.
     NoMagnitude,
     /// A datum reference this reader does not read: one not on a `DATUM`, a nested common
-    /// datum, or a common datum with a modifier of its own.
+    /// datum, a common datum with a modifier of its own, or a datum of another part where the
+    /// tolerance's own has one of the same letters, which they would name.
     DatumReference,
     /// An entity missing or of the wrong kind where a reference points.
     Broken,
@@ -356,7 +358,7 @@ pub fn read(ex: &Exchange) -> Read {
     for (id, e) in r.all.iter() {
         let is = |n: &str| e.has(n);
         if is("DATUM_FEATURE") && !is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
-            match r.datum(id) {
+            match r.datum(id, &mut done.room) {
                 Ok((d, datum)) => {
                     let (pmi, ids) = parts.entry(shape_of(id)).or_default();
                     pmi.datums.push(d);
@@ -371,7 +373,7 @@ pub fn read(ex: &Exchange) -> Read {
             || is("DIRECTED_DIMENSIONAL_LOCATION")
             || is("ANGULAR_LOCATION")
         {
-            match r.dimension(id, e) {
+            match r.dimension(id, e, &mut done.room) {
                 Ok((shape, d, datum)) => {
                     r.keep(id, &mut done);
                     let (pmi, ids) = parts.entry(shape).or_default();
@@ -382,7 +384,7 @@ pub fn read(ex: &Exchange) -> Read {
                 Err(why) => r.skip(id, why, &mut done, &mut skipped),
             }
         } else if is("PLACED_DATUM_TARGET_FEATURE") || is("DATUM_TARGET") {
-            match r.target(id, e) {
+            match r.target(id, e, &mut done.room) {
                 Ok((shape, t, datum)) => {
                     let (pmi, ids) = parts.entry(shape).or_default();
                     pmi.targets.push(t);
@@ -398,7 +400,7 @@ pub fn read(ex: &Exchange) -> Read {
                 Ok((shape, mut t)) => {
                     done.frames.insert(id);
                     r.keep(id, &mut done);
-                    r.lower_frames(id, &mut t, 0, &mut done, &mut skipped);
+                    r.lower_frames(id, shape, &mut t, 0, &mut done, &mut skipped);
                     let (pmi, ids) = parts.entry(shape).or_default();
                     pmi.tolerances.push(t.0);
                     ids.tolerances.push(t.1);
@@ -738,6 +740,8 @@ struct Reader<'a> {
     shapes: BTreeMap<u64, u64>,
     /// Datum target to the feature aspect it lies on (`FEATURE_FOR_DATUM_TARGET_RELATIONSHIP`).
     target_features: BTreeMap<u64, u64>,
+    /// The letters of each part's datums, found when a tolerance first names another part's.
+    part_letters: OnceCell<BTreeMap<u64, BTreeSet<&'a str>>>,
     /// [`body_contexts`]' answers, found when one is first asked for.
     body_contexts: OnceCell<BTreeMap<u64, u64>>,
 }
@@ -767,6 +771,7 @@ impl<'a> Reader<'a> {
             properties: BTreeMap::new(),
             shapes: BTreeMap::new(),
             target_features: BTreeMap::new(),
+            part_letters: OnceCell::new(),
             body_contexts: OnceCell::new(),
         };
         let all = ex.in_id_order();
@@ -1012,6 +1017,21 @@ impl<'a> Reader<'a> {
             .find_map(|&d| Some((self.datum_letters(d)?.to_owned(), d)))
     }
 
+    /// The letters of the datums of the part `shape`.
+    fn letters_of(&self, shape: u64) -> &BTreeSet<&'a str> {
+        static NONE: BTreeSet<&str> = BTreeSet::new();
+        let all = self.part_letters.get_or_init(|| {
+            let mut all: BTreeMap<u64, BTreeSet<&str>> = BTreeMap::new();
+            for (id, e) in self.all.iter() {
+                if let (Some(letters), Some(shape)) = (losses::identification(e), self.shape(id)) {
+                    all.entry(shape).or_default().insert(letters);
+                }
+            }
+            all
+        });
+        all.get(&shape).unwrap_or(&NONE)
+    }
+
     /// The letters of the `DATUM` `datum`, where it has some.
     fn datum_letters(&self, datum: u64) -> Option<&'a str> {
         self.identification(datum).filter(|s| !s.is_empty())
@@ -1026,7 +1046,12 @@ impl<'a> Reader<'a> {
     /// part's shape: its datum's letters, its number, and a placed shape's placement and sizes
     /// (the `SHAPE_REPRESENTATION_WITH_PARAMETERS` of its property definition) or an explicit
     /// target's geometry (its usages).
-    fn target(&self, id: u64, e: &Instance) -> Why<(u64, Target<FileItem>, u64)> {
+    fn target(
+        &self,
+        id: u64,
+        e: &Instance,
+        room: &mut losses::Room,
+    ) -> Why<(u64, Target<FileItem>, u64)> {
         let shape = self.shape(id).ok_or(Skip::Broken)?;
         let word = self.aspect(id).and_then(|p| p.get(1)?.as_str());
         let word = word.unwrap_or("");
@@ -1034,10 +1059,10 @@ impl<'a> Reader<'a> {
         let number = number.and_then(Param::as_str).unwrap_or("").to_owned();
         let (datum, of) = self.letters(id).ok_or(Skip::NoLetters)?;
         let kind = match (!e.has("PLACED_DATUM_TARGET_FEATURE"), word) {
-            (true, "area") => TargetKind::Area(self.items(id)?),
-            (true, "curve") => TargetKind::Curve(self.items(id)?),
+            (true, "area") => TargetKind::Area(self.items(id, room)?),
+            (true, "curve") => TargetKind::Curve(self.items(id, room)?),
             (true, _) => return Err(Skip::TargetKind(word.to_owned())),
-            (false, _) => self.placed(id, shape, word)?,
+            (false, _) => self.placed(id, shape, word, room)?,
         };
         Ok((
             shape,
@@ -1053,7 +1078,13 @@ impl<'a> Reader<'a> {
     /// A placed datum target of description `word`: where it is and how big, from the
     /// representation of its property definition (RP 4.1 §6.6.1, Table 10), and the feature it
     /// lies on. `part` is the shape of the part it is of.
-    fn placed(&self, id: u64, part: u64, word: &str) -> Why<TargetKind<FileItem>> {
+    fn placed(
+        &self,
+        id: u64,
+        part: u64,
+        word: &str,
+        room: &mut losses::Room,
+    ) -> Why<TargetKind<FileItem>> {
         let rep = self
             .properties
             .get(&id)
@@ -1134,7 +1165,7 @@ impl<'a> Reader<'a> {
             other => return Err(Skip::TargetKind(other.to_owned())),
         };
         let on = match self.target_features.get(&id) {
-            Some(feature) => self.items(*feature)?,
+            Some(feature) => self.items(*feature, room)?,
             None => Vec::new(),
         };
         Ok(TargetKind::Placed {
@@ -1145,9 +1176,9 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn datum(&self, id: u64) -> Why<(Datum<FileItem>, u64)> {
+    fn datum(&self, id: u64, room: &mut losses::Room) -> Why<(Datum<FileItem>, u64)> {
         let (letters, of) = self.letters(id).ok_or(Skip::NoLetters)?;
-        let items = self.items(id)?;
+        let items = self.items(id, room)?;
         Ok((Datum { letters, items }, of))
     }
 
@@ -1179,7 +1210,12 @@ impl<'a> Reader<'a> {
         Ok((v * scale, label, name == "PLANE_ANGLE_MEASURE"))
     }
 
-    fn dimension(&self, id: u64, e: &Instance) -> Why<(u64, Dimension<FileItem>, Option<u64>)> {
+    fn dimension(
+        &self,
+        id: u64,
+        e: &Instance,
+        room: &mut losses::Room,
+    ) -> Why<(u64, Dimension<FileItem>, Option<u64>)> {
         let size_of = |name: Option<&str>| {
             let name = name.unwrap_or("");
             Size::of(name).ok_or_else(|| Skip::SizeName(name.to_owned()))
@@ -1205,7 +1241,7 @@ impl<'a> Reader<'a> {
                 shape.ok_or(Skip::Broken)?,
                 Measured::Size {
                     size: size_of(name)?,
-                    items: self.items(id)?,
+                    items: self.items(id, room)?,
                 },
             )
         } else if e.has("DIMENSIONAL_SIZE") {
@@ -1228,7 +1264,7 @@ impl<'a> Reader<'a> {
                 }
                 let features = members
                     .iter()
-                    .map(|m| self.items(*m))
+                    .map(|m| self.items(*m, room))
                     .collect::<Why<Vec<_>>>()?;
                 (shape, Measured::Pattern { size, features })
             } else {
@@ -1236,7 +1272,7 @@ impl<'a> Reader<'a> {
                     shape,
                     Measured::Size {
                         size,
-                        items: self.items(aspect)?,
+                        items: self.items(aspect, room)?,
                     },
                 )
             }
@@ -1249,7 +1285,7 @@ impl<'a> Reader<'a> {
                 return Err(Skip::Broken);
             };
             let shape = self.shape(from).ok_or(Skip::Broken)?;
-            let (from, to) = (self.items(from)?, self.items(to)?);
+            let (from, to) = (self.items(from, room)?, self.items(to, room)?);
             if e.has("ANGULAR_LOCATION") {
                 (shape, Measured::Angle { from, to })
             } else {
@@ -1345,11 +1381,11 @@ impl<'a> Reader<'a> {
         let aspect = gt.get(3).and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
         // All over (RP 4.1 §6.3): the tolerance is on the part's shape itself.
         let all_over = self.get(aspect)?.has("PRODUCT_DEFINITION_SHAPE");
-        let (shape, items) = if all_over {
-            (aspect, Vec::new())
+        let (shape, (items, element_sizes)) = if all_over {
+            (aspect, Default::default())
         } else {
             let shape = self.shape(aspect).ok_or(Skip::Broken)?;
-            (shape, self.items(aspect)?)
+            (shape, self.by_element(e, aspect, room)?)
         };
         let (mut datums, mut ids) = (Vec::new(), FrameIds::default());
         ids.entity = id;
@@ -1382,15 +1418,19 @@ impl<'a> Reader<'a> {
                 datums.push(compartment);
             }
         }
+        // The record names a datum by its letters. A datum of another part may be meant (NIST
+        // ftc_09 #11143), but not where this part has one of those letters.
+        let another = |d: &u64| {
+            let letters = self.datum_letters(*d).unwrap_or("");
+            self.shape(*d) != Some(shape) && self.letters_of(shape).contains(letters)
+        };
+        if ids.datums.iter().any(another) {
+            return Err(Skip::DatumReference);
+        }
         let zone = self.held_zone(id);
         let (projected, affected_planes) = zone.map_or_else(Default::default, |z| {
             self.of_zone(id, z, &mut room.zones, &mut room.visits)
         });
-        let element_sizes = if all_over {
-            Vec::new()
-        } else {
-            self.element_sizes(e, &items).unwrap_or_default()
-        };
         let tolerance = Tolerance {
             kind,
             name,
@@ -1446,11 +1486,12 @@ impl<'a> Reader<'a> {
     }
 
     /// The frames below the frame `id` (RP 4.1 §6.9.9) read onto `t`, each with the frames
-    /// below it. A frame that cannot be read, or that is already below another, is listed in
+    /// below it. A frame that cannot be read, is not of the part `shape` as the first is, or that is already below another, is listed in
     /// `skipped` with its relationship, and the frames below it with it.
     fn lower_frames(
         &self,
         id: u64,
+        shape: u64,
         t: &mut FrameRead,
         depth: usize,
         done: &mut Done,
@@ -1461,7 +1502,7 @@ impl<'a> Reader<'a> {
             let read = if depth >= MAX_COMPOSITE_DEPTH || done.frames.contains(&lower) {
                 Err(Skip::ToleranceRelationship)
             } else {
-                self.frame(lower, depth + 1, done, skipped)
+                self.frame(lower, shape, depth + 1, done, skipped)
             };
             match read {
                 Ok((frame, ids)) => {
@@ -1484,6 +1525,7 @@ impl<'a> Reader<'a> {
     fn frame(
         &self,
         id: u64,
+        shape: u64,
         depth: usize,
         done: &mut Done,
         skipped: &mut Vec<Skipped>,
@@ -1494,10 +1536,13 @@ impl<'a> Reader<'a> {
             .iter()
             .find_map(|x| ToleranceKind::of(&x.name))
             .ok_or_else(|| losses::unread(e).map_or(Skip::Broken, |k| Skip::Kind(k.to_owned())))?;
-        let (_, mut t) = self.tolerance(id, e, kind, &mut done.room)?;
+        let (own, mut t) = self.tolerance(id, e, kind, &mut done.room)?;
+        if own != shape {
+            return Err(Skip::ToleranceRelationship);
+        }
         done.frames.insert(id);
         self.keep(id, done);
-        self.lower_frames(id, &mut t, depth, done, skipped);
+        self.lower_frames(id, shape, &mut t, depth, done, skipped);
         Ok(t)
     }
 

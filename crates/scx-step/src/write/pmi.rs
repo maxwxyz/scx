@@ -124,7 +124,10 @@ struct Out<'w, 'a, 'm> {
     w: &'w mut Writer,
     at: &'a Anchors<'a>,
     datums: BTreeMap<String, u64>,
+    /// Each datum system written, by what it refers to: a name of letters with a `-` in them may be
+    /// that of another.
     systems: BTreeMap<String, u64>,
+    system_names: BTreeSet<String>,
     /// With validation properties: how to measure what each element affects.
     measure: Option<Measure<'m>>,
     /// With them: those on a tolerance or an ordinary size itself.
@@ -166,6 +169,7 @@ pub(crate) fn write(
         at,
         datums: BTreeMap::new(),
         systems: BTreeMap::new(),
+        system_names: BTreeSet::new(),
         measure,
         checks,
         on_records: checks.is_some_and(|c| c.held),
@@ -604,9 +608,14 @@ impl Out<'_, '_, '_> {
     }
 
     /// The datum system of `refs`, shared with an equal one written before: named by its
-    /// references, as a system's name and shape are unique (UR1).
+    /// references, and numbered where another has that name, as a system's name and shape are
+    /// unique (UR1).
     fn system(&mut self, rec: Record, refs_: &[Compartment]) -> R<u64> {
-        let name = refs_
+        let key = format!("{refs_:?}");
+        if let Some(&id) = self.systems.get(&key) {
+            return Ok(id);
+        }
+        let plain = refs_
             .iter()
             .map(|c| {
                 c.0.iter()
@@ -616,8 +625,11 @@ impl Out<'_, '_, '_> {
             })
             .collect::<Vec<_>>()
             .join("|");
-        if let Some(&id) = self.systems.get(&name) {
-            return Ok(id);
+        let mut name = plain.clone();
+        let mut number = 1_u64;
+        while !self.system_names.insert(name.clone()) {
+            number += 1;
+            name = format!("{plain} #{number}");
         }
         let mut compartments = Vec::with_capacity(refs_.len());
         for c in refs_ {
@@ -646,7 +658,7 @@ impl Out<'_, '_, '_> {
         let mut p = self.four(&name, false);
         p.push(refs(&compartments));
         let id = self.add("DATUM_SYSTEM", p)?;
-        self.systems.insert(name, id);
+        self.systems.insert(key, id);
         Ok(id)
     }
 

@@ -9,14 +9,18 @@
 //! itself is not held whole: of Ⓜ and Ⓛ the first, no upper limit without either. So a tolerance
 //! that was read has no [`Contradiction`](super::Contradiction) and can be written.
 
+use std::collections::BTreeSet;
+
 use scx_p21::exchange::{Instance, Param};
 
 use super::held_zone::ContextUnits;
-use super::losses::{MAX_TEXT, defined_zone, members, modifiers, reference, representation, word};
+use super::losses::{
+    MAX_TEXT, Room, defined_zone, members, modifiers, reference, representation, word,
+};
 use super::modifier::is_word;
 use super::{
-    AffectedPlane, DatumModifier, DatumValue, FileItem, PerUnit, Projection, Reader,
-    ToleranceModifier, Zone,
+    AffectedPlane, DatumModifier, DatumValue, FileItem, PerUnit, Projection, Reader, Skip,
+    ToleranceModifier, Why, Zone,
 };
 
 /// The most modifiers, projections and planes one record holds, more than the tables have: a
@@ -128,35 +132,40 @@ impl Reader<'_> {
         (limit > value && held.any(|m| m.material().is_some())).then_some(limit)
     }
 
-    /// How many of `items`, those of the tolerance `e`, each element of its feature has, where a
-    /// modifier takes them one by one: the elements are the components of a group, and any other
-    /// feature is one. Empty where each has one; none where two elements share an item, or one
-    /// cannot be told.
-    pub(super) fn element_sizes(&self, e: &Instance, items: &[FileItem]) -> Option<Vec<usize>> {
-        let each = held_modifiers(e).iter().any(ToleranceModifier::one_by_one);
-        if !each || items.len() < 2 {
-            return Some(Vec::new());
+    /// The items of the shape aspect `feature` the tolerance `e` is on, and how many of them each of
+    /// its elements has where a modifier takes those one by one (`Tolerance::element_sizes`): the elements are the components of a group, each with
+    /// all its items, and any other feature is one.
+    pub(super) fn by_element(
+        &self,
+        e: &Instance,
+        feature: u64,
+        room: &mut Room,
+    ) -> Why<(Vec<FileItem>, Vec<usize>)> {
+        if !held_modifiers(e).iter().any(ToleranceModifier::one_by_one) {
+            return Ok((self.items(feature, room)?, Vec::new()));
         }
-        let feature = toleranced(e)?;
-        let group = self.find(feature)?.has("COMPOSITE_GROUP_SHAPE_ASPECT");
-        if !group || self.usages.contains_key(&feature) {
-            return Some(vec![items.len()]);
-        }
-        let (mut sizes, mut rest) = (Vec::new(), items);
-        let mut left = self.most_items;
-        for element in self.components(feature) {
-            let element = self.items_or_nothing(element, &mut left).ok()?;
-            // Each item is in the feature once, by the first element that has it.
-            rest = rest.strip_prefix(element.as_slice())?;
-            sizes.push(element.len());
-        }
-        if !rest.is_empty() || sizes.contains(&0) {
-            return None;
+        let group = self.get(feature)?.has("COMPOSITE_GROUP_SHAPE_ASPECT");
+        let (mut items, mut sizes) = (Vec::new(), Vec::new());
+        if group && !self.usages.contains_key(&feature) {
+            let mut seen = BTreeSet::new();
+            for element in self.components(feature) {
+                if seen.insert(element) {
+                    let element = self.items(element, room)?;
+                    sizes.push(element.len());
+                    items.extend(element);
+                }
+            }
+            if items.is_empty() {
+                return Err(Skip::NoItems);
+            }
+        } else {
+            items = self.items(feature, room)?;
+            sizes.push(items.len());
         }
         if sizes.iter().all(|n| *n == 1) {
             sizes.clear();
         }
-        Some(sizes)
+        Ok((items, sizes))
     }
 
     /// The `TOLERANCE_ZONE` the record of the tolerance `id` holds: its last.

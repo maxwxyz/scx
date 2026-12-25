@@ -193,7 +193,7 @@ pub(super) fn share(ids: &Ids, own: &BTreeSet<usize>) -> (Share, BTreeMap<usize,
     let mut files: BTreeMap<usize, Share> = BTreeMap::new();
     let given = times_given(ids);
     for (k, id) in ids.identifiers.iter().enumerate() {
-        let part = id.on.first().map(|t| t.part());
+        let part = id.on.first().map(Target::part);
         let part = part.filter(|p| {
             own.contains(p)
                 && given.get(&key(&id.uuid)).is_none_or(|n| *n < 2)

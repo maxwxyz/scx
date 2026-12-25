@@ -126,7 +126,8 @@ pub struct Tolerance<I> {
     /// How many of [`Self::items`] each element of the feature has, in their order, where a
     /// modifier takes the elements one by one (`EACH_RADIAL_ELEMENT`, `EACH_ELEMENT`,
     /// `INDIVIDUALLY`): two slots of two faces are `[2, 2]`. Empty where each item is an element
-    /// of its own, and with any other modifier.
+    /// of its own, and with any other modifier. An item that two elements share is in the items of
+    /// each.
     pub element_sizes: Vec<usize>,
     /// It is of the whole part (all over, RP 4.1 §6.3), and names no items.
     pub all_over: bool,
@@ -216,12 +217,14 @@ impl<I> Tolerance<I> {
         &self,
         all: &mut impl FnMut(&[I]) -> Result<Vec<J>, X>,
     ) -> Result<Tolerance<J>, X> {
-        // An item may become several: they stay one element.
+        // An item may become several: they stay one element. One that becomes none is no element.
         let mut items = Vec::new();
         let mut element_sizes = Vec::new();
         for element in self.elements() {
             let element = all(element)?;
-            element_sizes.push(element.len());
+            if !element.is_empty() {
+                element_sizes.push(element.len());
+            }
             items.extend(element);
         }
         let one_by_one = self.modifiers.iter().any(ToleranceModifier::one_by_one);
