@@ -167236,3 +167236,27 @@ stated; r 80, 1e-6 off: a sixth of the volume).
   nothing to act on here.
 - Tests: `scx-step` `a_ball_cut_flat_with_a_trim_beside_its_pole_measures_as_asked`; `scx-mass`
   `a_turn_between_the_nodes_and_the_end_is_not_left_out`, `a_jump_no_halving_resolves_is_stated`.
+## PF9109 as built (2026-12-25): the edge a taken strip leaves says how far it stands off the chamfer
+
+- **What was wrong.** A chamfer of 10 - 1e-6 on a side 10 wide leaves a strip 1e-6 wide, which goes with the chamfer. On planes the edge kept is
+  put on the line the two faces meet in (`Insert::ridge`). On NURBS faces the strip's far edge stays where it was, 7.1e-7 off the chamfer (the strip's
+  width times the sine of the slope), and nothing said so: `Insert::merge_edge` recorded a lift only past the approximation tolerance, 1e-5.
+  A use with no record is read as exact and the volume closes a face onto its edges only where a record says there is a gap (01 §2.1, PF6670).
+  So a turned part's volume was off by up to the strip's width over the chamfer's area, by where the part stood, the body clean: on columns on
+  slopes -1 and 3 turned about (1, 2, 3), 3.8e-5 and 7.0e-5 mm³ for 1.5e-5 and 2.2e-5 stated. At the origin and square to the axes the
+  leak is nothing, which is why the drawn parts agreed.
+- **Now.** Each use the merged edge takes over records the proved bound of its lift (`lift_record`): the fit's own, or a gap search where the pcurve
+  has a closed form. Nothing is recorded where the lift is proved within the fine width of an exact use and no sample shows it past rounding.
+  The faces and edges are the ones they were; what changed is what they say.
+- **A use moved by whole periods is measured on the curve it then has** (`in_place`, and `lifts_again` in `fit_face`): the move is rounded, and so is a
+  surface read at a far parameter. A line 1e-6 off a unit cylinder, moved 1e8 turns, no longer keeps the lift it was recorded with. One not moved keeps
+  the bound proved before; a use the face already had on the kept edge is left alone; a record that is no proof stays a debt,
+  and one that is a proof gives way to the bound measured now where that is larger, however small. Out there no cut
+  meets the width asked, so the search reads at most 4096 points and gives the bound reached by then, proved too (`strip::lift_gap_capped`).
+- **Measured** (`column_on_slope` at -1, -0.5, 3 and 6; as drawn, and turned with the nets made before and after the turn; 10 - 3e-6, 10 - 1e-6 and
+  10 - 1e-7; both modes): 72 of 72 within 7.3e-8 mm³ of the planes' body, none refused. A turned box
+  10 by 10 by 20 lost 1.6e-5 mm³ at 10 - 1e-6 and now stands within 3.2e-8 of its closed form.
+- Tests: `strip_lift_recorded` (a box, its closed form to a regression threshold, each use against its record); `moved_use_tests` (two copies of one edge
+  with different starts, a use moved after it was recorded, a debt kept).
+- slow-downs: a gap search a face of each merged edge with a closed form, and one for each use moved: 61 k instructions (0.07%) on a chamfer of
+  9.999999 on planes, nothing past noise on the lab's other blend points (release, base against this). sampled: none new. retries, splits, pin-shape: none.
