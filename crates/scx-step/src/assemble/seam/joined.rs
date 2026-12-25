@@ -25,9 +25,9 @@ use scx_brep::{EdgeId, UvSide};
 use scx_num::frame::Sense;
 use scx_surface::{Sphere, Surface};
 
-use super::Work;
 use super::slit::slit_path;
 use super::sphere_run::outwards;
+use super::{Work, poles};
 use crate::assemble::{Assembler, FaceIn, Result, reversed};
 use crate::import::Note;
 
@@ -125,7 +125,14 @@ impl Assembler<'_> {
             let said = match &f.surface {
                 // Bounded by seams alone it is the whole surface, whichever way they run.
                 _ if rims.is_empty() => Some(Between::Seams),
-                Surface::Sphere(s) => self.joined_on_sphere(f, s, &rims, &between),
+                Surface::Sphere(s) => {
+                    let ps = poles(&f.surface);
+                    let winds = loops.iter().any(|l| {
+                        self.lift(l, &f.surface, &ps, work)
+                            .is_some_and(|x| x.turns != [0, 0])
+                    });
+                    self.joined_on_sphere(f, s, &rims, &between, winds)
+                }
                 Surface::Torus(t) if t.pole().is_none() => {
                     self.joined_on_ring(f, &loops, &rims, &between, work)?
                 }
@@ -167,6 +174,7 @@ impl Assembler<'_> {
         sphere: &Sphere,
         rims: &[Loop],
         between: &BTreeSet<EdgeId>,
+        winds: bool,
     ) -> Option<Between> {
         let centre = sphere.frame().origin();
         let rims = if outwards(f, sphere) {
@@ -178,7 +186,7 @@ impl Assembler<'_> {
             (Between::Right, rims.clone()),
             (Between::Reversed, turned(&rims)),
         ] {
-            if self.seamed_at_poles(sphere, &rims, between) {
+            if self.seamed_at_poles(sphere, &rims, between, winds) {
                 return Some(Between::Seams);
             }
             if rims
@@ -196,8 +204,16 @@ impl Assembler<'_> {
     /// at once at a pole, so a face that holds one must have it on its loop, where a collapsed
     /// edge spans the turn. Each pole must be at an end of one of the edges and off no rim's
     /// side, or off one rim's side alone (off two, the rims contradict each other). `false` too
-    /// where a rim comes too near a pole: nothing is known by this frame.
-    fn seamed_at_poles(&self, sphere: &Sphere, rims: &[Loop], between: &BTreeSet<EdgeId>) -> bool {
+    /// where a rim comes too near a pole, for nothing is known by this frame; and where no edge
+    /// reaches a pole and one of the file's loops still `winds` round the axis with the edges in
+    /// it: the face needs a seam of the sphere then, and they are none.
+    fn seamed_at_poles(
+        &self,
+        sphere: &Sphere,
+        rims: &[Loop],
+        between: &BTreeSet<EdgeId>,
+        winds: bool,
+    ) -> bool {
         let centre = sphere.frame().origin();
         let up = sphere.frame().z().as_vec();
         let held: Option<Vec<[bool; 2]>> =
@@ -215,6 +231,9 @@ impl Assembler<'_> {
                 .filter_map(|v| self.point_of(v))
                 .any(|p| (p - pole).length() <= reach)
         });
+        if winds && reached == [false, false] {
+            return false;
+        }
         let off = |k: fn(&[bool; 2]) -> bool| held.iter().filter(|h| !k(h)).count();
         [off(|h| h[0]), off(|h| h[1])] == reached.map(|r| usize::from(!r))
     }
