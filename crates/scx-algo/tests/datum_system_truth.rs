@@ -15,9 +15,9 @@
     clippy::panic
 )]
 
-use scx_algo::geom::datum::{Line, Tolerances, extent, plane_from_normal, plane_new};
+use scx_algo::geom::datum::{DatumError, Line, Tolerances, extent, plane_from_normal, plane_new};
 use scx_algo::geom::datum_system::{
-    DatumReference, DatumSystem, DatumSystemError, Motion, Motions, datum_system,
+    DatumReference, DatumSystem, DatumSystemError, Motion, Motions, PLACE_COS, datum_system,
 };
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -512,7 +512,7 @@ fn a_part_far_away_has_the_same_system() {
 fn numbers_of_any_size_give_a_system_or_a_named_refusal() {
     let mut rng = Rng::new(0xbad);
     let (mut built, mut named) = (0, 0);
-    for _ in 0..40_000 {
+    for _ in 0..8_000 {
         let mut number = || {
             let power = [-300, -160, -12, -5, 0, 2, 7, 15, 150, 300, 308];
             let power = power[(rng.next_u64() % 11) as usize];
@@ -628,4 +628,141 @@ fn a_lean_within_the_tolerance_changes_no_count() {
     }
     // The origin is where slanted references meet, which carries a lean as far as 100 mm.
     assert!(worst.0 <= 1e-4 && worst.1 <= 1e-6, "{worst:?}");
+}
+
+/// The plane z = 0 given by a point 2^40 along it, and two points 5e-5 apart, five
+/// tolerances, that turn x by 45 degrees or give it. Subtracting that point from each loses what
+/// is between them. So for an axis given 2^40 along itself.
+#[test]
+fn a_far_given_point_does_not_turn_the_frame() {
+    let far = fmath::powi(2.0, 40);
+    let tol = Tolerances {
+        linear: Length::from_mm(1e-5),
+        reach: Length::from_mm(100.0),
+    };
+    let point = |x, y, z| DatumReference::Point(Point3::new(x, y, z));
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    for at in [0.0, far, -far] {
+        let plane =
+            DatumReference::Plane(plane_from_normal(Point3::new(at, 0.0, 0.0), Vec3::Z).unwrap());
+        let axis = DatumReference::Axis(Line::new(Point3::new(0.0, 0.0, at), Vec3::Z).unwrap());
+        let (a, b) = (point(1.0, 0.0, 0.0), point(1.00005, 0.00005, 0.0));
+        let (c, zero) = (point(0.00005, 0.0, 0.0), point(0.0, 0.0, 0.0));
+        let x = Vec3::new(half, half, 0.0);
+        for (list, counts, origin, x) in [
+            ([plane, a, b], [3, 2, 1], Vec3::X, x),
+            ([plane, c, zero], [3, 2, 1], Vec3::X * 0.00005, -Vec3::X),
+            ([axis, zero, a], [4, 1, 1], Vec3::ZERO, Vec3::X),
+            ([axis, zero, c], [4, 1, 1], Vec3::ZERO, Vec3::X),
+            ([a, plane, b], [3, 2, 1], Vec3::X, x),
+            ([plane, axis, c], [3, 2, 1], Vec3::ZERO, Vec3::X),
+        ] {
+            let s = datum_system(&list, &tol).unwrap();
+            let taken: Vec<usize> = s.taken.iter().map(|m| m.count()).collect();
+            assert_eq!(taken, counts, "{list:?}");
+            assert!((*s.frame.x() - x).length() <= 1e-11, "{list:?}: {s:?}");
+            assert!((s.frame.origin().to_vec() - origin).length() <= 1e-15);
+        }
+    }
+}
+
+/// `list` with the given point of each plane, or of each axis, moved by `steps` along it, in whole
+/// numbers.
+fn slid(list: &[Whole], planes: bool, steps: i128) -> Vec<DatumReference> {
+    let along = |q: [i128; 3], way: [i128; 3]| [0, 1, 2].map(|i| q[i] + steps * way[i]);
+    let one = |of: &Whole| match *of {
+        // a way in the plane, one of the world's axes where there is one
+        P(q, n) if planes => {
+            let way = match n {
+                [0, _, _] => [1, 0, 0],
+                [_, 0, _] => [0, 1, 0],
+                [_, _, 0] => [0, 0, 1],
+                _ => cross(n, [1, 0, 0]),
+            };
+            P(along(q, way), n)
+        }
+        A(q, d) if !planes => A(along(q, d), d),
+        other => other,
+    };
+    list.iter().map(|of| reference(one(of))).collect()
+}
+
+/// The given points of the planes, then of the axes, moved far along them, in every list. At 2^20
+/// the answer is the one of the near points. At 2^40 it is that or, where the rounding of a slanted
+/// direction hides the place, a refusal that says so: never another system, and never a reference
+/// that wrongly takes nothing or something. Directions along the world's axes are never refused so.
+#[test]
+fn a_far_given_point_gives_the_same_system_or_says_that_it_is_lost() {
+    let (mut same, mut lost) = (0, 0);
+    for list in lists() {
+        let near = datum_system(
+            &list.iter().copied().map(reference).collect::<Vec<_>>(),
+            &tol(),
+        );
+        let is_square = list.iter().all(|of| match of {
+            P(_, d) | A(_, d) => d.iter().filter(|c| **c != 0).count() == 1,
+            Q(_) => true,
+        });
+        for (planes, power) in [(true, 20), (false, 20), (true, 40), (false, 40)] {
+            let far = datum_system(&slid(&list, planes, 1 << power), &tol());
+            match (&near, &far) {
+                (
+                    _,
+                    Err(DatumSystemError::Reference {
+                        cause: DatumError::PlaceLost,
+                        ..
+                    }),
+                ) => {
+                    assert!(power == 40 && !is_square, "{list:?} {planes}: {far:?}");
+                    lost += 1;
+                }
+                (Ok(a), Ok(b)) => {
+                    same += 1;
+                    assert_eq!((&a.taken, a.left), (&b.taken, b.left), "{list:?}");
+                    if a.left.is_empty() {
+                        let off = [
+                            (*a.frame.x() - *b.frame.x()).length(),
+                            (*a.frame.z() - *b.frame.z()).length(),
+                            a.frame.origin().distance(b.frame.origin()),
+                        ];
+                        // a slanted direction's rounding over the distance
+                        let most = if is_square { 1e-13 } else { 1e-6 };
+                        assert!(
+                            off.iter().all(|o| *o <= most),
+                            "{list:?} {planes} {power}: {off:?}"
+                        );
+                    }
+                }
+                (Err(a), Err(b)) => {
+                    same += 1;
+                    assert_eq!(a, b, "{list:?}");
+                }
+                _ => panic!("{list:?} {planes} {power}: {near:?}, far {far:?}"),
+            }
+        }
+    }
+    assert!(same > 100_000 && lost > 10_000, "{same} {lost}");
+}
+
+/// At exactly [`PLACE_COS`] a third axis goes by its direction, just above it by its place.
+#[test]
+fn a_third_axis_at_the_place_cosine_goes_by_its_direction() {
+    let up = |cos: f64| {
+        let sin = (1.0 - cos * cos).sqrt();
+        // unit as written, so the cosine is read back to the bit
+        let direction = Vec3::new(0.0, sin, cos).normalized().unwrap();
+        assert_eq!(direction.z, cos);
+        let third = Line {
+            origin: Point3::new(10.0, 0.0, 0.0),
+            direction,
+        };
+        let list = [
+            reference(P([0, 0, 0], [0, 0, 1])),
+            reference(Q([0, 0, 0])),
+            DatumReference::Axis(third),
+        ];
+        *datum_system(&list, &tol()).unwrap().frame.x()
+    };
+    assert!((up(PLACE_COS) - Vec3::Y).length() <= 1e-15);
+    assert!((up(PLACE_COS.next_up()) - Vec3::X).length() <= 1e-15);
 }

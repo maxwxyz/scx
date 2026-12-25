@@ -128,6 +128,9 @@ pub enum DatumError {
     NotFinite,
     /// Fewer than two points to take the centroid of.
     TooFewPoints,
+    /// A datum is given so far from where it is read, or from the others, that the rounding of a
+    /// direction moves it by more than the linear tolerance.
+    PlaceLost,
 }
 
 impl DatumError {
@@ -174,6 +177,7 @@ impl DatumError {
             Self::NoPieces => "datum_no_pieces",
             Self::NotFinite => "datum_not_finite",
             Self::TooFewPoints => "datum_too_few_points",
+            Self::PlaceLost => "datum_place_lost",
         }
     }
 }
@@ -215,6 +219,9 @@ impl fmt::Display for DatumError {
             Self::NoPieces => f.write_str("a chain of no pieces"),
             Self::NotFinite => f.write_str("a number is not finite"),
             Self::TooFewPoints => f.write_str("fewer than two points"),
+            Self::PlaceLost => f.write_str(
+                "it is given too far from the others: the rounding of a direction hides where it is",
+            ),
         }
     }
 }
@@ -407,7 +414,7 @@ pub fn unit_or_no_direction(v: Vec3) -> Result<UnitVec3> {
 
 /// Whether two unit directions are parallel over `ext` ([`tilt_within`] of their cross
 /// product).
-pub(super) fn parallel(u: Vec3, v: Vec3, ext: f64, tol: &Tolerances) -> bool {
+fn parallel(u: Vec3, v: Vec3, ext: f64, tol: &Tolerances) -> bool {
     tilt_within(u.cross(v).length(), ext, tol)
 }
 
@@ -521,14 +528,8 @@ pub fn line_meets_plane(l: &Line, p: &Frame, tol: &Tolerances) -> Result<Point3>
     if tilt_within(denom, ext, tol) || denom == 0.0 {
         return Err(DatumError::LineParallelToPlane);
     }
-    Ok(l.origin + *l.direction * crossing_parameter(l, p.origin(), *p.z()))
-}
-
-/// The parameter at which `l` crosses the plane through `point` square to `normal`. No angle is
-/// cut here: the caller has decided from the tolerances that the line meets the plane. For a line
-/// exactly along it the answer is infinite or NaN.
-pub(super) fn crossing_parameter(l: &Line, point: Point3, normal: Vec3) -> f64 {
-    (point - l.origin).dot(normal) / l.direction.dot(normal)
+    let t = (p.origin() - l.origin).dot(*p.z()) / denom;
+    Ok(l.origin + *l.direction * t)
 }
 
 /// The midpoint of the closest points of two lines, and their gap (the distance between
