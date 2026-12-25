@@ -166008,3 +166008,17 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF8955 as built (12-25)
+
+The pin's offset, transform and thicken changes from d917cbe37f to 0b976da3bc, first part. The pin tests' bodies were made in scx from plain values and asked first (`crates/scx-offset/tests/sc_repin_c32_offset.rs`).
+
+Right already: a round beside a moved face stays a cylinder (#37519); an end moved in under a wall that reaches past it, once or more (#38255, #38280); a face moved over, onto or along a separate piece or a hollow (#37791, #38507, but for a ball grown over a loose cube, refused); a round on one stretch of a notched rim (#38836, but for seven rounds in one run, refused); a prism of bluntly meeting arcs (#37631).
+
+Ported:
+- #38370, `scx_local::ring::choose_cut` (the pin's `cut_cylinder_wall`): all the arcs of a cylinder wall that parallel holes cut, moved past one of the holes, are moved by the ring between the two radii, taken away, or added less the holes. The pin asks after its general move refused; here the place of the holes decides, so there is no retry. A wall that touches a hole within the tolerance, or an arc left out, is refused as before.
+- #38892, `scx_local::swept`: the foot of a boss on the wall beside a moved plane is no foot where the plane crosses a rail along which a round is tangent to that wall. The round was left whole, thinning to nothing along the rail; the move is now refused (`PassesEnd`). The pin refuses by its own reason, `RoundPastEdge`. A sharp leg, or a rail the plane does not cross, builds as before.
+
+Refused by scx and built by the pin, held by the tests to be no wrong body: a crease at an inside corner, moved or drafted (#39690); a slanted corner sheet thickened inward (#37601, #39565); a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621); an end beside a law round with a corner (#39879).
+
+Not settled: a round between a block's side and the top of a boss on it, where the block's top moves in past the boss's top. The pull of PF7643 uses the round up with the post; the pin keeps it. No test asserts either.
