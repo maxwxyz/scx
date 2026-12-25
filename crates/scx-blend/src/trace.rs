@@ -6377,17 +6377,18 @@ fn run<R: Reach>(
                     .all(|f| matches!(rims.rolled_link(e, *f), Ok(None))) =>
         {
             let stand_in = |f: FaceId| rims.analytic(f).map(scx_surface::StandIn::surface);
-            // both edges of a pair lie on one curve between the same two faces (row PF7118)
-            let mut constant = None;
+            // of a pair, one closed form only where both its edges give it (row PF7118)
+            let mut each = Vec::with_capacity(2);
             for part in EdgePieces::from(*e).iter() {
-                constant = crate::chamfer_section::held_constant(
+                each.push(crate::chamfer_section::held_constant(
                     body, part, &reading, asked, stand_in, budget, stop,
-                )?;
-                if constant.is_none() {
-                    break;
-                }
+                )?);
             }
-            constant
+            match each[..] {
+                [one] => one,
+                [a, b] if a == b => a,
+                _ => None,
+            }
         }
         _ => None,
     };

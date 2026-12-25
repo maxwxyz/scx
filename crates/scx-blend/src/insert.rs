@@ -24991,7 +24991,8 @@ impl Insert<'_> {
     /// # Errors
     ///
     /// [`InsertError::SeamUndecided`] where the seam's exit does not say which edge goes;
-    /// [`InsertError::Loop`] where that one has no single use on `face`.
+    /// [`InsertError::Loop`] where that one has no single use on `face`, or where no seam is
+    /// between the two uses and they are not neighbours on one loop.
     fn gives_place(
         &mut self,
         f: &BlendFace,
@@ -25009,7 +25010,10 @@ impl Insert<'_> {
         let inner = (self.all_ends(f)).find(|v| ends.is_some_and(|e| !e.contains(v)));
         let exit = self.exits.at(inner, on_face);
         let goes = match exit {
-            None => last,
+            // nothing leaves the face between them, so nothing else is to lie there either: the
+            // rail stands for both only where the one use follows the other
+            None if self.follow_each_other(face, [first, last]) => last,
+            None => return Err(InsertError::Loop { face }),
             Some(x) if x.rail == rail => match x.at {
                 seam_exit::At::Inside(_) => last,
                 seam_exit::At::End(k) => edges.at_end((k == 1) != f.against),
@@ -25037,6 +25041,17 @@ impl Insert<'_> {
         };
         self.replace_use(face, goes, &[], false)?;
         Ok(if goes == first { last } else { first })
+    }
+
+    /// Whether the uses of `a` and `b` are neighbours on one loop of `face`, in either order.
+    fn follow_each_other(&self, face: FaceId, [a, b]: [EdgeId; 2]) -> bool {
+        self.draft.face(face).is_some_and(|f| {
+            f.loops().any(|lp| {
+                let on: Vec<EdgeId> = lp.uses().map(|u| u.record().edge).collect();
+                let next = on.iter().cycle().skip(1);
+                (on.iter().zip(next)).any(|(&x, &y)| [x, y] == [a, b] || [x, y] == [b, a])
+            })
+        })
     }
 
     /// The ends of each edge `f` rounds: its two ends, and the vertex a seam parts a pair at.
