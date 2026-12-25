@@ -18,7 +18,7 @@ use std::f64::consts::PI;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, FaceId};
-use scx_mass::{RelAccuracy, area, face_area, volume};
+use scx_mass::{MassSpec, RelAccuracy, area, face_area, face_area_moment, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -225,5 +225,53 @@ fn made_primitives_hold_their_volume_and_area() {
             (got - a).abs() <= 1e-9 * a,
             "{name}: area {got} against {a}"
         );
+    }
+}
+
+/// A face's moment is its area at its centre: the cylinder's wall and caps, whose centres are on
+/// its axis at half and full height, about a point off it. The three add to the body's.
+#[test]
+fn a_faces_moment_is_its_area_at_its_centre() {
+    let d = Document::default();
+    let (r, h) = (5.0, 12.0);
+    let acc = RelAccuracy::new(1e-10).unwrap();
+    let about = Point3::new(3.0, -7.0, 2.0);
+    for frame in [at(), tilted()] {
+        let cyl = cylinder(&frame, mm(r), mm(h), &d).unwrap();
+        let (mut area, mut first) = (0.0, Vec3::ZERO);
+        for (id, z, want) in [
+            (cyl.faces.wall, h / 2.0, 2.0 * PI * r * h),
+            (cyl.faces.top, h, PI * r * r),
+            (cyl.faces.bottom, 0.0, PI * r * r),
+        ] {
+            let (a, m) = face_area_moment(
+                cyl.body.face(id).unwrap(),
+                about,
+                acc,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(
+                (a.value - want).abs() <= 1e-9 * want,
+                "{a:?} against {want}"
+            );
+            let centre = frame.to_world(Point3::new(0.0, 0.0, z)) - about;
+            let off = (m - centre * want).length();
+            assert!(off <= 1e-9 * want * centre.length().max(1.0), "{off:e}");
+            area += a.value;
+            first += m;
+        }
+        let whole = mass(
+            &cyl.body,
+            &MassSpec::new(acc).with_about(about),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!((whole.area - area).abs() <= 1e-12 * area);
+        assert!((whole.area_first - first).length() <= 1e-12 * first.length().max(area));
     }
 }

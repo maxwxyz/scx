@@ -15,11 +15,11 @@ use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_step::validation::{Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
 use scx_step::write::{Body, Child, Part, WriteOptions};
-use scx_step::{ProductTree, World};
+use scx_step::{ClosedModels, ProductTree, World};
 
 mod validation_files;
 
-use validation_files::{Opened, at, block, file, frame, open, plate, run, sheet};
+use validation_files::{Opened, at, block, cells, file, frame, open, open_as, plate, run, sheet};
 
 /// A cube of 20 mm with a corner at its origin (its centre at (10, 10, 10)), placed at each of
 /// `frames`: the text of the file.
@@ -715,8 +715,8 @@ fn sheets_have_an_area_and_a_centre_of_their_own() {
 }
 
 /// One body with solids and a sheet: two unit cubes that meet along an edge, and a unit sheet
-/// from that edge. The areas are stated apart, 12 and 1; the sheet's centre, which is not
-/// integrated apart from the cubes', is not stated, of the part and of it placed.
+/// from that edge. The areas are stated apart, 12 and 1, and the sheet's centre, of the part and
+/// of it placed.
 #[test]
 fn a_body_of_solids_and_a_sheet_states_both_areas() {
     let a = block([1.0; 3]);
@@ -751,17 +751,207 @@ fn a_body_of_solids_and_a_sheet_states_both_areas() {
         },
     ];
     let report = open(&file(&parts, &WriteOptions::default())).compare();
-    let missing: Vec<Kind> = report
-        .answers
-        .iter()
-        .filter(|a| a.outcome != Outcome::Matches)
-        .map(|a| {
-            assert_eq!(a.outcome, Outcome::NotStated, "{report:#?}");
-            a.kind
+    assert!(
+        report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+        "{report:#?}"
+    );
+    for kind in [Kind::Area, Kind::SheetArea] {
+        assert_eq!(of_kind(&report, kind).len(), 1);
+    }
+    for kind in [Kind::Centre, Kind::SheetCentre] {
+        assert_eq!(of_kind(&report, kind).len(), 2);
+    }
+}
+
+/// The value of the file's one `MEASURE_REPRESENTATION_ITEM` named `name`.
+fn measure(ex: &Exchange, name: &str) -> Option<f64> {
+    let mut found = ex.instances().filter_map(|(_, e)| {
+        let item = e.record("MEASURE_REPRESENTATION_ITEM")?;
+        match &item[1] {
+            Param::Typed { value, .. } if item[0].as_str() == Some(name) => value.as_f64(),
+            _ => None,
+        }
+    });
+    let value = found.next();
+    assert!(found.next().is_none(), "{name}");
+    value
+}
+
+/// One body of two cells side by side, 1 x 1 x 1 at x = 0 and 2 x 1 x 1 at x = 1, with the face
+/// between them. Their surfaces are 6 and 10.
+/// - Both solid, or both empty: the file has the face for each, and the area is 16. The centre of
+///   the empty ones' is at x = (6 * 0.5 + 10 * 2) / 16 = 1.4375.
+/// - The first solid: the face is that one's alone, whose area is 6. The other's five walls have
+///   9, with their centre at x = (4 * 2 * 2 + 3) / 9 = 19 / 9.
+#[test]
+fn a_face_written_twice_counts_twice() {
+    let cases = [
+        ([true, true], [Some(16.0), None], 0.0),
+        ([false, false], [None, Some(16.0)], 23.0 / 16.0),
+        ([true, false], [Some(6.0), Some(9.0)], 19.0 / 9.0),
+    ];
+    for (solid, [solids, sheets], x) in cases {
+        let body = cells(solid);
+        assert_eq!(body.faces().len(), 11);
+        let parts = [Part {
+            name: "cells",
+            bodies: vec![Body::new("cells", &body)],
+            ..Part::default()
+        }];
+        let text = file(&parts, &WriteOptions::default());
+        let opened = open(&text);
+        for (name, want) in [
+            ("surface area measure", solids),
+            ("independent surface area measure", sheets),
+        ] {
+            let stated = measure(&opened.ex, name);
+            assert_eq!(stated.is_some(), want.is_some(), "{name} {solid:?}");
+            if let (Some(stated), Some(want)) = (stated, want) {
+                assert!((stated - want).abs() < 1e-9, "{name} {solid:?}: {stated}");
+            }
+        }
+        if sheets.is_some() {
+            let centre = points(&opened.ex, "independent surface centroid");
+            assert!(
+                near(centre[0], [x, 0.5, 0.5], 1e-9),
+                "{solid:?}: {centre:?}"
+            );
+        }
+        let report = open_as(&text, ClosedModels::Surfaces).compare();
+        assert!(
+            report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+            "{solid:?}: {report:#?}"
+        );
+        // Read as the solids they enclose, the closed ones have the centre of their volume, at
+        // x = (0.5 + 2 * 2) / 3 = 1.5: nothing to hold against the file's.
+        if solid == [false, false] {
+            let why = Why::CentreOfVolume;
+            let report = opened.compare();
+            assert_eq!(of_kind(&report, Kind::SheetArea)[0].1, Outcome::Matches);
+            let centre = of_kind(&report, Kind::SheetCentre)[0].1;
+            assert_eq!(centre, Outcome::NotChecked { why });
+        }
+    }
+}
+
+/// A cube of a thousandth of a millimetre, 6e-6 mm² of area, beside a sheet of a million: taken
+/// from the sum of both its area would have lost ten of its digits.
+#[test]
+fn a_small_solids_area_is_not_lost_in_a_sheets() {
+    let (cube, flat) = (block([1e-3; 3]), sheet(&at([0.0; 3]), [1e3, 1e3]));
+    let parts = [Part {
+        name: "part",
+        bodies: vec![Body::new("cube", &cube), Body::new("flat", &flat)],
+        ..Part::default()
+    }];
+    let ex = scx_p21::parse(&file(&parts, &WriteOptions::default()))
+        .unwrap()
+        .exchange;
+    let solids = measure(&ex, "surface area measure").unwrap();
+    assert!((solids - 6e-6).abs() < 1e-9 * 6e-6, "{solids:e}");
+    let sheets = measure(&ex, "independent surface area measure").unwrap();
+    assert!((sheets - 1e6).abs() < 1e-9 * 1e6, "{sheets:e}");
+}
+
+/// Assemblies each placing the next one a millimetre along x, ten thousand deep, and a root that
+/// places all of them, the last first. The writer comes to each through the root and goes no
+/// deeper than two levels; the sums of what the first of them holds go all the way down, and need
+/// no more of the call stack for it. The cube at the bottom has its centre at (10, 10, 10).
+#[test]
+fn a_deep_chain_of_shared_assemblies_is_summed() {
+    const DEEP: usize = 10_000;
+    let cube = block([20.0; 3]);
+    let child = |part, x: f64| Child {
+        part,
+        placement: at([x, 0.0, 0.0]),
+        name: "",
+    };
+    let mut parts: Vec<Part<'_>> = (0..DEEP)
+        .map(|i| Part {
+            name: "link",
+            children: vec![child(i + 1, 1.0)],
+            ..Part::default()
         })
         .collect();
-    assert_eq!(missing, [Kind::SheetCentre]);
-    assert_eq!(of_kind(&report, Kind::Area).len(), 1);
-    assert_eq!(of_kind(&report, Kind::SheetArea).len(), 1);
-    assert_eq!(placed(&report), [Outcome::Matches]);
+    parts.push(Part {
+        name: "cube",
+        bodies: vec![Body::new("cube", &cube)],
+        ..Part::default()
+    });
+    parts.push(Part {
+        name: "root",
+        children: (0..=DEEP).rev().map(|i| child(i, 0.0)).collect(),
+        ..Part::default()
+    });
+    let ex = scx_p21::parse(&file(&parts, &WriteOptions::default()))
+        .unwrap()
+        .exchange;
+    let far = points(&ex, "centroid")
+        .into_iter()
+        .map(|[x, ..]| x)
+        .fold(0.0, f64::max);
+    assert!((far - (10.0 + 1e4)).abs() < 1e-6, "{far}");
+}
+
+/// A complex item has its name in one record and its number in another, where it has no name
+/// before it: a count of a measure, an integer whose number is the literal's it is, and one that
+/// has it with the integer item. The file's assembly has two children.
+#[test]
+fn a_complex_items_number_of_children_is_read() {
+    let literal = |n: u64| {
+        format!(
+            "( EXPRESSION() GENERIC_EXPRESSION() GENERIC_LITERAL() INTEGER_REPRESENTATION_ITEM() \
+             INT_LITERAL() LITERAL_NUMBER({n}.) NUMERIC_EXPRESSION() \
+             REPRESENTATION_ITEM('number of children') SIMPLE_GENERIC_EXPRESSION() \
+             SIMPLE_NUMERIC_EXPRESSION() )"
+        )
+    };
+    let own = |n: u64| {
+        format!("( INTEGER_REPRESENTATION_ITEM({n}.) REPRESENTATION_ITEM('number of children') )")
+    };
+    let count = |n: u64| {
+        format!(
+            "( REPRESENTATION_ITEM('number of children') \
+             VALUE_REPRESENTATION_ITEM(COUNT_MEASURE({n}.)) )"
+        )
+    };
+    let forms: [&dyn Fn(u64) -> String; 3] = [&literal, &own, &count];
+    for item in forms {
+        let outcome = |n| stated(&pair(MM, "40.", &stating(ASSEMBLY, 12, &item(n)))).2;
+        assert_eq!(outcome(2), Outcome::Matches, "{}", item(2));
+        let (stated, found) = (Value::Count(3), Value::Count(2));
+        assert_eq!(outcome(3), Outcome::Differs { stated, found });
+    }
+    // An item without a number says nothing.
+    let none = "( INTEGER_REPRESENTATION_ITEM() REPRESENTATION_ITEM('number of children') )";
+    let why = Why::Unreadable { entity: 102 };
+    assert_eq!(
+        stated(&pair(MM, "40.", &stating(ASSEMBLY, 12, none))).2,
+        Outcome::NotChecked { why }
+    );
+}
+
+/// The shape a value is of may be a complex instance, with what it is the shape of in its
+/// `PROPERTY_DEFINITION`, and the context of its units may be nothing but that, with its identifier
+/// and type first.
+#[test]
+fn a_complex_shape_and_a_plain_context_are_read() {
+    let point = "CARTESIAN_POINT('centre point',(30.,10.,10.))";
+    let shape = "#60=( PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#12) );\n";
+    let text = pair(
+        MM,
+        "40.",
+        &format!("{shape}{}", stating(ASSEMBLY, 60, point)),
+    );
+    let matches = (On::Part(12), Kind::NotionalCentre, Outcome::Matches);
+    assert_eq!(stated(&text), matches);
+    let context = "#61=GLOBAL_UNIT_ASSIGNED_CONTEXT('','3D',(#1));\n";
+    let stating = replaced(&stating(ASSEMBLY, 13, point), "(#102),#5", "(#102),#61");
+    let text = pair(MM, "40.", &format!("{context}{stating}"));
+    assert_eq!(stated(&text), matches);
+    // So may a unit, which has its dimensions before its name.
+    let unit = "#62=CONTEXT_DEPENDENT_UNIT(#63,'SPAN');\n\
+                #63=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
+    let ex = scx_p21::parse(&pair(MM, "40.", unit)).unwrap().exchange;
+    assert_eq!(scx_step::validation::unit_name(&ex, 62), Some("SPAN"));
 }

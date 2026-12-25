@@ -8,6 +8,7 @@ use std::sync::Arc;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::cbrt;
 use scx_p21::Exchange;
+use scx_p21::exchange::Param;
 
 use super::assembly::{self, Placed};
 use super::items::{self, Aspects, Group};
@@ -354,16 +355,18 @@ impl<'a> Comparison<'a> {
         let part = part.ok_or(Why::NotRead)?;
         let mut out = Vec::new();
         for &id in ids {
-            let shells = items::shells(self.ex, id);
             let own = part.items.get(&id).into_iter().flatten();
             let before = out.len();
             out.extend(own);
             if out.len() == before {
-                for shell in shells {
+                for shell in items::shells(self.ex, id)? {
                     if !walk.step() {
                         return Err(Why::TooMany);
                     }
-                    out.extend(part.items.get(&shell).into_iter().flatten());
+                    let shell = shell.as_ref_id().ok_or(Why::Unreadable { entity: id })?;
+                    // One the caller has nothing of is missing from the total of the others.
+                    let read = part.items.get(&shell).ok_or(Why::Item { item: shell })?;
+                    out.extend(read);
                 }
             }
             if out.len() == before {
@@ -688,7 +691,7 @@ pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
         let e = ex.get(id)?;
         ["CONVERSION_BASED_UNIT", "CONTEXT_DEPENDENT_UNIT"]
             .into_iter()
-            .find_map(|n| e.record(n)?.first()?.as_str())
+            .find_map(|n| e.record(n)?.iter().find_map(Param::as_str))
     };
     own(id).or_else(|| {
         super::elements(ex, id)?

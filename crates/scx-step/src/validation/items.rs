@@ -51,23 +51,46 @@ pub(super) fn name(ex: &Exchange, id: u64) -> Option<&str> {
     ex.get(id)?.record("SHAPE_ASPECT")?.first()?.as_str()
 }
 
-/// The shells of surface model `#id` (entity ids); none for anything else.
-pub(super) fn shells(ex: &Exchange, id: u64) -> impl Iterator<Item = u64> + '_ {
-    let list = ex
-        .get(id)
-        .and_then(|e| {
-            ["SHELL_BASED_SURFACE_MODEL", "FACE_BASED_SURFACE_MODEL"]
-                .into_iter()
-                .find_map(|n| e.record(n)?.get(1)?.as_list())
-        })
-        .unwrap_or(&[]);
-    list.iter().filter_map(Param::as_ref_id)
+/// The shells surface model `#id` lists; none for anything else. `Err`: its list does not read.
+pub(super) fn shells(ex: &Exchange, id: u64) -> Result<&[Param], Why> {
+    let model = ex.get(id).and_then(|e| {
+        let own = ["SHELL_BASED_SURFACE_MODEL", "FACE_BASED_SURFACE_MODEL"]
+            .into_iter()
+            .find_map(|n| e.record(n))?;
+        Some(own.get(usize::from(!e.is_complex())))
+    });
+    match model {
+        Some(list) => list
+            .and_then(Param::as_list)
+            .ok_or(Why::Unreadable { entity: id }),
+        None => Ok(&[]),
+    }
+}
+
+/// The faces shell `e` lists, `None` for anything else. `Err`: its list does not read.
+fn faces(e: &Instance, id: u64) -> Option<Result<&[Param], Why>> {
+    let shell = ["OPEN_SHELL", "CLOSED_SHELL"]
+        .into_iter()
+        .find_map(|n| e.record(n))?;
+    // A complex shell has them in the set of faces it is.
+    let list = if e.is_complex() {
+        e.record("CONNECTED_FACE_SET").and_then(<[Param]>::first)
+    } else {
+        shell.get(1)
+    };
+    let why = Why::Unreadable { entity: id };
+    Some(list.and_then(Param::as_list).ok_or(why))
 }
 
 /// The face `item` is, or that the oriented face it is turns.
 fn face(ex: &Exchange, item: &Param) -> Option<u64> {
     let id = item.as_ref_id()?;
-    let turned = |e: &Instance| e.record("ORIENTED_FACE")?.get(2)?.as_ref_id();
+    // A simple one has a name and the bounds it derives before it.
+    let turned = |e: &Instance| {
+        e.record("ORIENTED_FACE")?
+            .get(if e.is_complex() { 0 } else { 2 })?
+            .as_ref_id()
+    };
     Some(ex.get(id).and_then(turned).unwrap_or(id))
 }
 
@@ -84,27 +107,42 @@ pub(super) enum Group {
     Meshes(BTreeSet<u64>),
 }
 
-/// What the aspects of a file name: the parameters that hold the items, not yet looked at.
-pub(super) struct Aspects<'e>(BTreeMap<u64, Vec<&'e Param>>);
+/// What the aspects of a file name: the parameters that hold the items, not yet looked at; `None`
+/// for one the file does not have where it says there is one.
+pub(super) struct Aspects<'e>(BTreeMap<u64, Vec<Option<&'e Param>>>);
 
 impl<'e> Aspects<'e> {
     pub(super) fn new(ex: &'e Exchange) -> Self {
-        let mut out: BTreeMap<u64, Vec<&Param>> = BTreeMap::new();
+        let mut out: BTreeMap<u64, Vec<Option<&Param>>> = BTreeMap::new();
         for (_, e) in ex.instances() {
-            let usage = [
-                "GEOMETRIC_ITEM_SPECIFIC_USAGE",
-                "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
-            ]
-            .into_iter()
-            .find_map(|n| e.record(n));
+            // A complex instance has what it takes from another entity in that one's record.
+            let (usages, link): (&[&str], _) = if e.is_complex() {
+                (
+                    &["ITEM_IDENTIFIED_REPRESENTATION_USAGE"],
+                    "PROPERTY_DEFINITION_REPRESENTATION",
+                )
+            } else {
+                (
+                    &[
+                        "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+                        "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+                    ],
+                    "SHAPE_DEFINITION_REPRESENTATION",
+                )
+            };
+            let usage = usages.iter().find_map(|n| e.record(n));
+            let shape = e.has("SHAPE_DEFINITION_REPRESENTATION");
             let named = if let Some(usage) = usage {
                 // A set of items is a `SET_REPRESENTATION_ITEM`, a defined type.
                 let items = usage.get(4).map(|items| match items {
                     Param::Typed { value, .. } => &**value,
                     items => items,
                 });
-                usage.get(2).and_then(Param::as_ref_id).zip(items)
-            } else if let Some(link) = e.record("SHAPE_DEFINITION_REPRESENTATION") {
+                usage
+                    .get(2)
+                    .and_then(Param::as_ref_id)
+                    .map(|of| (of, items))
+            } else if let Some(link) = e.record(link).filter(|_| shape) {
                 let of = link
                     .first()
                     .and_then(|p| ex.get(p.as_ref_id()?))
@@ -112,7 +150,7 @@ impl<'e> Aspects<'e> {
                 let items = link
                     .get(1)
                     .and_then(|r| representation_params(ex.get(r.as_ref_id()?)?)?.get(1));
-                of.filter(|&of| is_aspect(ex, of)).zip(items)
+                of.filter(|&of| is_aspect(ex, of)).map(|of| (of, items))
             } else {
                 None
             };
@@ -133,15 +171,15 @@ impl<'e> Aspects<'e> {
         );
         let named = self.0.get(&aspect).map_or(&[][..], Vec::as_slice);
         for items in named {
+            // The total of what does read would not be the value, here and below.
+            let items = items.ok_or(Why::Unreadable { entity: aspect })?;
             let list = items
                 .as_list()
-                .unwrap_or_else(|| std::slice::from_ref(*items));
+                .unwrap_or_else(|| std::slice::from_ref(items));
             for item in list {
                 if !walk.step() {
                     return Err(Why::TooMany);
                 }
-                // What is no reference is an item nobody knows, and the total of the rest is not
-                // the value.
                 let id = item.as_ref_id().ok_or(Why::Unreadable { entity: aspect })?;
                 let e = ex.get(id).ok_or(Why::Item { item: id })?;
                 let any = |kinds: &[&str]| kinds.iter().any(|k| e.has(k));
@@ -153,12 +191,8 @@ impl<'e> Aspects<'e> {
                     edges.insert(id);
                 } else if is_item(e) {
                     meshes.insert(id);
-                } else if let Some(shell) = ["OPEN_SHELL", "CLOSED_SHELL"]
-                    .into_iter()
-                    .find_map(|n| e.record(n))
-                {
-                    let list = shell.get(1).and_then(Param::as_list).unwrap_or(&[]);
-                    for item in list {
+                } else if let Some(list) = self::faces(e, id) {
+                    for item in list? {
                         if !walk.step() {
                             return Err(Why::TooMany);
                         }
