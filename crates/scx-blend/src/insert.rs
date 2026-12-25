@@ -29532,15 +29532,33 @@ impl Insert<'_> {
         Some(())
     }
 
+    /// Whether the one blend that ends at `v` ends on its end face carried on whatever plane that face
+    /// is tangent to there: a chamfer, a round asked to follow the face
+    /// ([`crate::SurfaceExtension::Follow`]), or one no single plane goes straight on for
+    /// ([`Ledge::Turns`](crate::free_cap::Ledge)). Decided by the plan before anything is cut.
+    fn ends_on_carried(&self, v: VertexId) -> bool {
+        let Some(&[e]) = self.plan.corner(v).map(crate::plan::Corner::blended) else {
+            return false;
+        };
+        self.plan.chamfered(e)
+            || self.plan.follows(e)
+            || matches!(
+                self.plan.ledge(v, e),
+                crate::free_cap::Ledge::Turns | crate::free_cap::Ledge::Follows
+            )
+    }
+
     /// Whether an end at `v` running edge `x` on asks its use on face `f` again
     /// ([`Self::past_last_arc`]).
     ///
     /// A wall written as a net is asked where every other edge of it at `v` is proved to leave the
     /// wall's tangent plane there ([`crate::free_cap::leaves_plane`]): no one plane is the wall's
     /// along such an edge, and the blend ends on the wall carried on, as on a swept one (row PF7530).
-    /// Along an edge that stays in it, a straight one or a flat curve, that plane is where the end
+    /// Along an edge that stays in it, a straight one or a flat curve, that plane is where a round's end
     /// belongs, not the wall carried on (the tilted nose, rows PF6136 and PF6137): the use is left as
-    /// it is and the end stays refused. So is one the read leaves open.
+    /// it is and the end stays refused. So is one the read leaves open. A chamfer, and a round asked to
+    /// follow the wall, end on it carried on there too ([`Self::ends_on_carried`], rows PF8900 and
+    /// PF9053: a block on a log, both one net, cut past the log's top).
     fn asked_past_arc(
         &self,
         v: VertexId,
@@ -29548,7 +29566,7 @@ impl Insert<'_> {
         x: EdgeId,
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
-        if self.plan.turned(v, f, x) {
+        if self.plan.turned(v, f, x) || self.ends_on_carried(v) {
             return Ok(true);
         }
         let own = self.grown.iter().find(|g| g.0 == f).map(|g| &g.1);
@@ -29588,7 +29606,8 @@ impl Insert<'_> {
     /// written as NURBS arcs, the edge run 1 degree past its third quarter, stood 6e-4 off). The
     /// pcurve is then fitted on the grown surface over the whole interval, its bound recorded, as a
     /// run-on edge's is. How small the step past the last arc is does not matter: 1e-4 of a radian
-    /// is 2e-8 off, a distance no record of the use holds.
+    /// is 2e-8 off, a distance no record of the use holds. Up to the end of the last arc the angle's map
+    /// is that polynomial's own, whether or not the net was cut short of it, and the use stays as it is.
     ///
     /// The angle runs one way along the edge, so its two ends say whether it leaves the domain.
     /// A use fitted once is fitted again where the edge's other end moves, over the new interval.
@@ -29627,7 +29646,22 @@ impl Insert<'_> {
             return Ok(());
         }
         let domain = own.domain();
-        let past = |d: ParamDomain, x: f64| matches!(d, ParamDomain::Bounded(b) if !b.contains_value(x, 0.0));
+        // past the domain, and past the end of the quarter arc the domain ends in: up to there the
+        // angle's map and that arc's own polynomial are one. A domain that ends at a break, to
+        // rounding, ends its arc
+        let past = |d: ParamDomain, arcs: scx_curve::arcs::Arcs, x: f64| {
+            let ParamDomain::Bounded(b) = d else {
+                return false;
+            };
+            let quarter = arcs.span();
+            let slack = 1e-6;
+            let ends = if x > b.max() {
+                x > (b.max() / quarter - slack).ceil() * quarter
+            } else {
+                x < (b.min() / quarter + slack).floor() * quarter
+            };
+            !b.contains_value(x, 0.0) && (arcs.is_mobius() || ends)
+        };
         let approx = self.res.approx().mm();
         let again = self.refitted.contains(&(x, face));
         for (i, l) in rec.loops.iter().enumerate() {
@@ -29647,7 +29681,7 @@ impl Insert<'_> {
                         };
                         [interval.min(), interval.max()]
                             .iter()
-                            .any(|&t| past(along, at(a.point(t))))
+                            .any(|&t| past(along, a.arcs(), at(a.point(t))))
                     }
                     _ => again,
                 };
