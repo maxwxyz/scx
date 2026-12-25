@@ -30,7 +30,7 @@
 //
 // Deviations from SolidCraft: [`Units`] lives here (it was in `read.rs`, which is not carried
 // over yet). The nesting bound of a `CONVERSION_BASED_UNIT` chain is the named
-// `MAX_CONVERSION_DEPTH` (was the literal 4). Otherwise only formatting and doc comments on every
+// `MAX_CONVERSION_DEPTH` (was the literal 4, now 5). Otherwise only formatting and doc comments on every
 // public item.
 // Changes: `context` reads its records through `and_then`; the test helper
 // `parse` reads through this crate's `parse`. Paths otherwise. Results unchanged.
@@ -54,7 +54,7 @@
 //!
 //! Deviations from SolidCraft: [`Units`] lives here (it was in `read.rs`, which is not carried
 //! over yet). The nesting bound of a `CONVERSION_BASED_UNIT` chain is the named
-//! `MAX_CONVERSION_DEPTH` (was the literal 4). Otherwise only formatting and doc comments on every
+//! `MAX_CONVERSION_DEPTH` (was the literal 4, now 5). Otherwise only formatting and doc comments on every
 //! public item.
 
 use std::collections::BTreeMap;
@@ -62,8 +62,9 @@ use std::collections::BTreeMap;
 use crate::exchange::{Instance, Lookup, Param, Record};
 
 /// Most `CONVERSION_BASED_UNIT` links followed from one unit (a unit defined from a unit defined
-/// from …); a deeper chain, or a cycle, reads as no unit.
-const MAX_CONVERSION_DEPTH: usize = 4;
+/// from …); a deeper chain, or a cycle, reads as no unit. (The pin follows four; the PMI's own reader,
+/// which this one replaced, followed five.)
+const MAX_CONVERSION_DEPTH: usize = 5;
 
 /// The units of a representation context.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1075,10 +1076,10 @@ mod tests {
         }
         data += "#80=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#81);\
                  #81=(CONVERSION_BASED_UNIT('two',#80)LENGTH_UNIT()NAMED_UNIT(*));";
-        // Four conversions are followed, the bound, and a fifth is not.
+        // Five conversions are followed, the bound, and a sixth is not.
         let deepest = 10 * MAX_CONVERSION_DEPTH as u64 + 1;
         let c = ctx(&data, &format!("#{deepest}"), "");
-        assert_eq!(c.length, Unit::Named(16.0 * 1000.0));
+        assert_eq!(c.length, Unit::Named(32.0 * 1000.0));
         assert_eq!(c.undefined_prefixes[0].si, 1);
         for unit in [deepest + 10, 61, 81] {
             let c = ctx(&data, &format!("#{unit}"), "");
@@ -1156,8 +1157,8 @@ mod tests {
             .unwrap();
         }
         let ex = parse(&data);
-        assert_eq!(unit_factor(&ex, 5), Some((UnitKind::Length, 16.0)));
-        assert_eq!(unit_factor(&ex, 6), None);
+        assert_eq!(unit_factor(&ex, 6), Some((UnitKind::Length, 32.0)));
+        assert_eq!(unit_factor(&ex, 7), None);
     }
 
     #[test]
@@ -1559,7 +1560,7 @@ mod tests {
             ("SI_UNIT(*,.CENTI.,.FURLONG.)", vec![]),
             ("SI_UNIT(*,.METRE.,.CENTI.)", vec![]),
             ("SI_UNIT(*)", vec![]),
-            // Converted from a mass, from nothing, and from itself.
+            // Converted from a solid angle, from nothing, and from itself.
             ("CONVERSION_BASED_UNIT(#9,'U',#4)", vec![]),
             // A length in radians.
             (
@@ -1572,12 +1573,12 @@ mod tests {
             ("CONVERSION_BASED_UNIT(#9,'U')", vec![]),
             ("CONTEXT_DEPENDENT_UNIT(#9,'U')", vec![]),
         ] {
-            // `#3` and `#5` are 25.4 of the unit, `#4` is 3 of a gram, and `#6` is 2 of `#5`.
+            // `#3` and `#5` are 25.4 of the unit, `#4` is 3 of a steradian, and `#6` is 2 of `#5`.
             let data = format!(
                 "#1={unit};#2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);\
                  #3=(CONVERSION_BASED_UNIT('INCH',#2)LENGTH_UNIT()NAMED_UNIT(*));\
                  #4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(3.),#8);\
-                 #8=SI_UNIT(*,$,.GRAM.);\
+                 #8=SI_UNIT(*,$,.STERADIAN.);\
                  #5=CONVERSION_BASED_UNIT(#9,'V',#2);\
                  #6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#5);"
             );
@@ -1642,7 +1643,7 @@ mod tests {
     #[test]
     fn conversion_depth_is_bounded_in_the_simple_form() {
         let mut data = String::from("#1=SI_UNIT(*,.MILLI.,.METRE.);");
-        for k in 2..=7 {
+        for k in 2..=8 {
             write!(
                 data,
                 "#{m}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#{p});\
@@ -1653,8 +1654,8 @@ mod tests {
             .unwrap();
         }
         let ex = parse(&data);
-        assert_eq!(unit_factor(&ex, 5), Some((UnitKind::Length, 16.0)));
-        assert_eq!((length_mm(&ex, 6), length_mm(&ex, 7)), (None, None));
+        assert_eq!(unit_factor(&ex, 6), Some((UnitKind::Length, 32.0)));
+        assert_eq!((length_mm(&ex, 7), length_mm(&ex, 8)), (None, None));
     }
 
     /// Beside a `LENGTH_UNIT` an SI unit without a type is not a second length unit of the
@@ -1682,6 +1683,19 @@ mod tests {
         );
         assert_eq!(listed(&ex, 1), []);
         assert_eq!(listed(&ex, 99), []);
+    }
+
+    /// A context that is nothing else is a simple instance, its identifier and type first.
+    #[test]
+    fn a_context_of_units_alone_names_them() {
+        let ex = parse(&format!(
+            "{MM}#100=GLOBAL_UNIT_ASSIGNED_CONTEXT('','',(#1,#2,#3));"
+        ));
+        assert_eq!(units_of(&context(&ex, 100)), MM_RAD);
+        assert_eq!(
+            listed(&ex, 100),
+            [(UnitKind::Length, 1), (UnitKind::Angle, 2)]
+        );
     }
 
     /// An uncertainty in a simple SI unit is a distance: it was left out as one of another kind.

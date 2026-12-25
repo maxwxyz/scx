@@ -2305,8 +2305,8 @@ declares in either form. The PMI's reader is gone. What follows:
   after its name.
 - A `LENGTH_UNIT` whose `SI_UNIT` names the radian has no size. The geometry read it as 1 mm, the PMI
   as 1000 mm, and a validation property not at all.
-- The PMI knows every SI prefix (it knew five) and follows four conversions, as the geometry does (it
-  followed five). A value in a unit that is neither a length nor an angle, whose size it took to be
+- The PMI knows every SI prefix (it knew five) and follows five conversions, as it did; the
+  geometry followed four, and now takes the same bound. A value in a unit that is neither a length nor an angle, whose size it took to be
   that of the prefix, is not read.
 
 The functions take the instances from whatever the caller has (`exchange::Lookup`): the exchange, or
