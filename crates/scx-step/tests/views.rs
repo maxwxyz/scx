@@ -653,3 +653,24 @@ fn models_of_several_data_sections_are_found() {
     let shown: Vec<_> = v.views.iter().map(|v| v.model).collect();
     assert_eq!(shown, [100, 200, 300]);
 }
+
+/// A camera and the points a file states of it have lengths and directions: a context that names
+/// no angle unit gives both.
+#[test]
+fn a_view_needs_no_angle_unit() {
+    let ex = file(
+        "#90=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1)) REPRESENTATION_CONTEXT('','') );\n\
+         #100=DRAUGHTING_MODEL('m',(#101),#90);\n#101=CAMERA_MODEL_D3('v',#20,#22);\n\
+         #102=MODEL_GEOMETRIC_VIEW('v','',#101,#100);\n\
+         #110=PROPERTY_DEFINITION('pmi validation property','',#102);\n#111=PROPERTY_DEFINITION_REPRESENTATION(#110,#112);\n\
+         #112=REPRESENTATION('',(#113,#114),#90);\n\
+         #113=COORDINATES_LIST('saved view world coordinates',1,((1.,2.,3.)));\n\
+         #114=COORDINATES_LIST('saved view camera coordinates',1,((1.,2.,3.)));\n",
+    );
+    let (drawn, v) = views(&ex);
+    assert!(v.skipped.is_empty(), "{:?}", v.skipped);
+    assert_eq!((v.views.len(), v.views[0].at.distance), (1, 10.0));
+    let stated = counts::stated(&ex, &ReadOptions::default());
+    assert_eq!(stated.len(), 1);
+    assert_eq!(counts::check(&stated, &drawn, &v), []);
+}

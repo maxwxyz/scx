@@ -134,7 +134,7 @@ pub fn stated(ex: &Exchange, opts: &ReadOptions) -> Vec<Stated> {
                     "saved view camera coordinates" => &mut camera,
                     _ => continue,
                 };
-                let mm = readers.get(context).map(|r| r.units().len);
+                let mm = readers.lengths(context).map(|r| r.units().len);
                 *slot = mm.ok().and_then(|mm| points(p.get(2), mm, &mut left));
                 continue;
             }
