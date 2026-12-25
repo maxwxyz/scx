@@ -166018,10 +166018,11 @@ whether the edge runs as its curve. scx read the basis and dropped the first, as
   as before; only the edge's way along it changes. Nested trims, and `SURFACE_CURVE`s and replicas between, each count.
 - **Senses against trims.** The trims name the arc a second time. The middle of the arc decides which the trims cut, so no tolerance is needed. Where they cut the other arc the file contradicts itself: against the basis the trims' arc is built (what was built
   before), along the basis the arc of the senses (as before). Both are said, `Note::TrimsDisagree`.
-- Trims under a replica are not compared: the senses decide there, unsaid.
+- The comparison is made on the closed curve under every wrapper: a replica's trims and the edge's vertices are taken back through its map, and a parameter on a trimmed curve counts from its first trim (t2 1304P). It only chooses between the two arcs;
+  whether the trims hold the whole edge is not asked. Where a trim cannot be read on a curve against its basis, the senses' arc is built and `Note::TrimsUnread` says so. A stop or a spent budget is passed on.
 - On a whole circle (one vertex) no trim can tell. The senses decide; a file that says `same_sense` of the basis is mended by its loops, as the right file was before.
 - The profile of a swept surface already turned with its trim's sense; a replica of such a trim now does too.
 - pin: the same wrong solids at d917cbe37f. Our writer writes no `TRIMMED_CURVE`.
-- Tests: `scx-step/tests/trimmed_edges.rs`, files made in the test: nine arcs, both senses, both ways of the edge, trims by parameter, point and both, radians and degrees, past the start, `SURFACE_CURVE` outside and inside, one trim on another; replicas; a whole cylinder; one with its rims in two arcs, also
+- Tests: `scx-step/tests/trimmed_edges.rs`, files made in the test: nine arcs, both senses, both ways of the edge, trims by parameter, point and both, radians and degrees, past the start, `SURFACE_CURVE` outside and inside, one trim on another; a replica round the trim, in place and displaced, and a displaced one under it; a whole cylinder; one with its rims in two arcs, also
   with one arc's curve left out; the contradictions. On main 144 of the first 288 files gave a wrong solid, 112 by its volume and 32 mirrored at the right one. The repository's 144 STEP files and NIST's 33 build the same bodies, notes and warnings as before (none of the 144 has such a curve; NIST's 4 against their basis are on no edge of a body).
 - sampled: none. retries: none. slow-downs: up to four feet more for an edge on a trimmed closed curve, nothing for any other.

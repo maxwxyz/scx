@@ -115,17 +115,29 @@ enum Around {
     SurfaceCurve,
     /// Its basis is a `SURFACE_CURVE` on the closed curve.
     OnSurfaceCurve,
-    /// It is the parent of a `CURVE_REPLICA` in the same place, and the round face is on the
-    /// extrusion of such a replica.
+    /// It is the parent of a `CURVE_REPLICA` in the same place.
     Replica,
+    /// It is the parent of a `CURVE_REPLICA`, drawn [`away`], and the round face is on the
+    /// extrusion of such a replica.
+    ReplicaFromAway,
+    /// Its basis is a `CURVE_REPLICA` of the closed curve drawn [`away`].
+    OnReplica,
     /// Its basis is another `TRIMMED_CURVE` of this sense, a little longer at both ends.
     Trimmed(bool),
+}
+
+/// Where a point is on the parent of a replica that turns a quarter about z, doubles and moves
+/// by (7, -4, 5).
+fn away([x, y, z]: [f64; 3]) -> [f64; 3] {
+    [0.5 * (y + 4.0), -0.5 * (x - 7.0), 0.5 * (z - 5.0)]
 }
 
 /// A STEP file as it is written.
 struct File {
     text: String,
     next: u32,
+    /// Whether points, directions and radii are now written [`away`].
+    away: bool,
 }
 
 fn flag(b: bool) -> &'static str {
@@ -137,6 +149,7 @@ impl File {
         let mut f = Self {
             text: String::new(),
             next: 1,
+            away: false,
         };
         let mm = f.put("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
         let radian = "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))";
@@ -172,10 +185,16 @@ impl File {
     }
 
     fn point(&mut self, [x, y]: [f64; 2], z: f64) -> u32 {
+        let [x, y, z] = if self.away {
+            away([x, y, z])
+        } else {
+            [x, y, z]
+        };
         self.put(&format!("CARTESIAN_POINT('',({x:?},{y:?},{z:?}))"))
     }
 
     fn direction(&mut self, x: f64, y: f64, z: f64) -> u32 {
+        let (x, y) = if self.away { (y, -x) } else { (x, y) };
         self.put(&format!("DIRECTION('',({x:?},{y:?},{z:?}))"))
     }
 
@@ -197,15 +216,35 @@ impl File {
         self.put(&format!("LINE('',#{p},#{v})"))
     }
 
+    /// The `CURVE_REPLICA` of `curve`, which was written [`away`] or, without, in its place.
+    fn replica(&mut self, curve: u32, from_away: bool) -> u32 {
+        self.away = false;
+        let (at, x, scale) = if from_away {
+            let x = self.direction(0.0, 1.0, 0.0);
+            (self.point([7.0, -4.0], 5.0), format!("#{x}"), 2.0)
+        } else {
+            (self.point([0.0, 0.0], 0.0), "$".to_owned(), 1.0)
+        };
+        let map = self.put(&format!(
+            "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',{x},$,#{at},{scale:?},$)"
+        ));
+        self.put(&format!("CURVE_REPLICA('',#{curve},#{map})"))
+    }
+
     fn basis(&mut self, basis: Basis, z: f64) -> u32 {
+        let size = if self.away { 0.5 } else { 1.0 };
         match basis {
             Basis::Circle => {
                 let a = self.level(z);
-                self.put(&format!("CIRCLE('',#{a},2.)"))
+                self.put(&format!("CIRCLE('',#{a},{:?})", 2.0 * size))
             }
             Basis::Ellipse => {
                 let a = self.level(z);
-                self.put(&format!("ELLIPSE('',#{a},3.,1.5)"))
+                self.put(&format!(
+                    "ELLIPSE('',#{a},{:?},{:?})",
+                    3.0 * size,
+                    1.5 * size
+                ))
             }
             Basis::Spline => {
                 let round = [
@@ -256,7 +295,11 @@ impl File {
     /// The curve of the arc `w.arc` at height `z`, and whether the curve runs up the basis's
     /// parameter.
     fn arc(&mut self, w: &Written, z: f64) -> (u32, bool) {
+        self.away = matches!(w.around, Around::ReplicaFromAway | Around::OnReplica);
         let mut on = self.basis(w.basis, z);
+        if w.around == Around::OnReplica {
+            on = self.replica(on, true);
+        }
         let mut up = true;
         let on_surface = |f: &mut Self, c: u32| {
             let a = f.level(z);
@@ -312,12 +355,8 @@ impl File {
         if w.around == Around::SurfaceCurve {
             on = on_surface(self, on);
         }
-        if w.around == Around::Replica {
-            let o = self.point([0.0, 0.0], 0.0);
-            let still = self.put(&format!(
-                "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#{o},1.,$)"
-            ));
-            on = self.put(&format!("CURVE_REPLICA('',#{on},#{still})"));
+        if matches!(w.around, Around::Replica | Around::ReplicaFromAway) {
+            on = self.replica(on, w.around == Around::ReplicaFromAway);
         }
         (on, up)
     }
@@ -408,12 +447,12 @@ fn prism_of(w: &Written, swap: bool) -> (String, [u64; 2]) {
     let top = f.plane([0.0, 0.0], HEIGHT, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let bottom = f.plane([0.0, 0.0], 0.0, [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
     let flat = f.plane(p[1], 0.0, [way.y, -way.x, 0.0], [0.0, 0.0, 1.0]);
-    let round = if w.basis == Basis::Circle && w.around != Around::Replica {
+    let round = if w.basis == Basis::Circle && w.around != Around::ReplicaFromAway {
         let a = f.level(0.0);
         (f.put(&format!("CYLINDRICAL_SURFACE('',#{a},2.)")), true)
     } else {
         // The extrusion's normal turns with the way its curve runs.
-        let (c, up) = if w.around == Around::Replica {
+        let (c, up) = if w.around == Around::ReplicaFromAway {
             f.arc(w, 0.0)
         } else {
             (f.basis(w.basis, 0.0), true)
@@ -575,6 +614,8 @@ fn table() -> Vec<Written> {
                     Around::Trimmed(true),
                     Around::Trimmed(false),
                     Around::Replica,
+                    Around::ReplicaFromAway,
+                    Around::OnReplica,
                 ] {
                     for ends in [Ends::Points, Ends::Parameters] {
                         out.push(Written {
@@ -633,8 +674,7 @@ fn disagreeing(b: &Built) -> Vec<(u64, bool)> {
 #[test]
 fn senses_against_the_trims_are_noted() {
     let mut wrong = Vec::new();
-    // The trims under a replica are not compared.
-    for w in table().into_iter().filter(|w| w.around != Around::Replica) {
+    for w in table() {
         let turned = match w.around {
             Around::Trimmed(inner) => inner != w.sense,
             _ => !w.sense,
@@ -664,13 +704,18 @@ fn senses_against_the_trims_are_noted() {
     );
 }
 
-/// A whole cylinder, each rim one edge on one vertex, its circle trimmed to one turn.
+/// A whole cylinder, each rim one edge on one vertex, its circle trimmed to one turn. No trim
+/// tells which way such an edge runs: with `same_sense` said of the basis its loops do.
 #[test]
 fn a_whole_turn_runs_the_way_its_two_senses_say() {
     let mut wrong = Vec::new();
     for sense in [true, false] {
         for same in [true, false] {
-            for ends in [Ends::Parameters, Ends::Points] {
+            for (ends, of_basis) in [
+                (Ends::Parameters, false),
+                (Ends::Points, false),
+                (Ends::Points, true),
+            ] {
                 let w = Written {
                     basis: Basis::Circle,
                     arc: [0.0, TAU],
@@ -683,7 +728,8 @@ fn a_whole_turn_runs_the_way_its_two_senses_say() {
                 let mut f = File::new(false);
                 let v = [0.0, HEIGHT].map(|z| f.vertex([2.0, 0.0], z));
                 let rims = [0, 1].map(|k| {
-                    let c = f.arc(&w, [0.0, HEIGHT][k]);
+                    let mut c = f.arc(&w, [0.0, HEIGHT][k]);
+                    c.1 |= of_basis;
                     f.edge([v[k]; 2], c, same)
                 });
                 let l = f.line(Point3::new(2.0, 0.0, 0.0), Vec3::Z);
@@ -705,10 +751,12 @@ fn a_whole_turn_runs_the_way_its_two_senses_say() {
                     Ok(b) if (vol(&b) - want).abs() > 1e-8 * want => {
                         Some(format!("volume {}", vol(&b)))
                     }
+                    // The loops put such a rim right, and say so.
+                    Ok(_) if of_basis && !sense => None,
                     Ok(b) => repaired(&b),
                     Err(e) => Some(e),
                 };
-                wrong.extend(why.map(|why| format!("{sense} {same} {ends:?}: {why}")));
+                wrong.extend(why.map(|why| format!("{sense} {same} {ends:?} {of_basis}: {why}")));
             }
         }
     }

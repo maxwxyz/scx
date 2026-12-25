@@ -555,6 +555,13 @@ pub enum Note {
         /// senses name.
         other: bool,
     },
+    /// The edge is on a `TRIMMED_CURVE` that runs against its closed basis, and where its trims
+    /// cut cannot be read (row PF9324): the edge is the arc between its vertices that
+    /// `same_sense` and `sense_agreement` name, not held against the trims.
+    TrimsUnread {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+    },
     /// A straight edge (a line, or a B-spline whose control points lie on one line within
     /// the allowance) whose vertices both lie far off it: read as the segment between its
     /// vertices (the pin's "edges whose vertices lie off their curve read as the segment

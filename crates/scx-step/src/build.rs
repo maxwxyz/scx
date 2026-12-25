@@ -38,6 +38,7 @@ use crate::assemble::{
     Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance, along,
     feature_reach, reversed, sew_on,
 };
+use crate::geom::trims::Trims;
 use crate::geom::{self, NotMade};
 use crate::import::{
     AsSurfaces, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
@@ -1441,7 +1442,8 @@ impl Reading<'_> {
         let read = self.reader.curve(g).ok()?;
         let (curve, _) = geom::edge_curve(&read).ok()?;
         let near = self.asm.allowance();
-        let same = geom::trims::run(&read, &curve, ends, same, near, budget, stop).same;
+        let run = geom::trims::run(&read, &curve, ends, same, near, budget, stop);
+        let same = run.ok()?.same;
         let [s, t] = if same { ends } else { [ends[1], ends[0]] };
         Assembler::length_at_most(&curve, [s, t], zone, g, budget, stop)
     }
@@ -1490,8 +1492,12 @@ impl Reading<'_> {
             let g = reference(id, p, 3)?;
             let same = boolean(id, p, 4)?;
             let (curve, run) = self.written_curve(id, g, ends, same, closed, rec)?;
-            if let Some(geom::trims::Disagree { other }) = run.disagree {
-                self.asm.note(Note::TrimsDisagree { edge: id, other });
+            match run.trims {
+                Trims::Agree => {}
+                Trims::Disagree { other } => {
+                    self.asm.note(Note::TrimsDisagree { edge: id, other });
+                }
+                Trims::Unread => self.asm.note(Note::TrimsUnread { edge: id }),
             }
             (g, curve, run.same)
         };
@@ -1526,7 +1532,8 @@ impl Reading<'_> {
         // vertices, so the line's parameter need not be the file's.
         let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
         let near = self.asm.allowance();
-        let run = geom::trims::run(&read, &curve, ends, same, near, rec.budget, rec.stop);
+        let run = geom::trims::run(&read, &curve, ends, same, near, rec.budget, rec.stop)
+            .map_err(|e| made(g, NotMade::Bad(GeomCause::Curve(e))))?;
         let same = run.same;
         // A rational spline that is exactly a circle is that circle's arc (PF1123).
         let circle = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop);

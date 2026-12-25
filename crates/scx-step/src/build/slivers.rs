@@ -438,7 +438,8 @@ impl Reading<'_> {
         let (curve, _) = crate::geom::edge_curve(&read).ok()?;
         let [pa, pz] = [self.vertex_at(a)?, self.vertex_at(z)?];
         let near = self.asm.allowance();
-        let same = crate::geom::trims::run(&read, &curve, [pa, pz], same, near, budget, stop).same;
+        let run = crate::geom::trims::run(&read, &curve, [pa, pz], same, near, budget, stop);
+        let same = run.ok()?.same;
         let (from, to) = if same { (pa, pz) } else { (pz, pa) };
         let foot = |q: Point3, budget: &mut Budget| {
             curve
