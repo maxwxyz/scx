@@ -224,6 +224,9 @@ impl Imported {
     }
 }
 
+/// What a representation context says, with what of it cannot be read, or why it says no units.
+type ReadContext = Result<(Resolved, Arc<Unreadable>), UnitsFault>;
+
 /// Read the solids and sheets of an exchange.
 ///
 /// A file whose representation context names no length unit or plane angle unit is refused
@@ -244,8 +247,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     let doubts = declared.doubt.iter().cloned().map(ImportWarning::Protocol);
     let mut warnings: Vec<ImportWarning> = early.into_iter().chain(doubts).collect();
     // What a context says is read once, whether it reads or not: many representations share it.
-    let mut contexts: BTreeMap<Option<u64>, Result<(Resolved, Arc<Unreadable>), UnitsFault>> =
-        BTreeMap::new();
+    let mut contexts: BTreeMap<Option<u64>, ReadContext> = BTreeMap::new();
     let mut units_of = |ctx: Option<u64>| {
         let read = || units::resolve_noting(ex, ctx, opts.assume_units);
         contexts

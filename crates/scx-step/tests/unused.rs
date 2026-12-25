@@ -372,7 +372,8 @@ fn renumbered(text: &str) -> String {
 
 /// The plane of a body's face, listed as construction geometry, is reported also where the face
 /// is listed by itself or stands in a set: the face is used and hides nothing. Whichever record
-/// has the lower id, of the two lists and of the plane and its face.
+/// has the lower id, of the two lists and of the plane and its face. The list is the part's own
+/// shape here: a sketch beside that is read, with its plane.
 #[test]
 fn a_used_face_does_not_hide_its_plane_among_construction_geometry() {
     let plain = block();
@@ -383,10 +384,14 @@ fn a_used_face_does_not_hide_its_plane_among_construction_geometry() {
         let plane = e.params()[2].as_ref_id().unwrap();
         let shape = the(&ex, "ADVANCED_BREP_SHAPE_REPRESENTATION");
         let context = ex.get(shape).unwrap().params()[2].as_ref_id().unwrap();
+        let pds = the(&ex, "PRODUCT_DEFINITION_SHAPE");
         for (sketch, other) in [(10_001, 10_002), (10_002, 10_001)] {
-            let sketch = format!(
+            let read = format!(
                 "#{sketch}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#{plane}),#{context});"
             );
+            assert_eq!(groups(&report(&with(&text, &read))), []);
+            let sketch =
+                format!("{read}\n#10003=SHAPE_DEFINITION_REPRESENTATION(#{pds},#{sketch});");
             let alone = ("construction geometry", 1, plane);
             for (record, expected) in [
                 (String::new(), vec![alone]),
