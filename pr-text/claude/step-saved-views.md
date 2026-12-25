@@ -46,11 +46,11 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 
 ## Checks
 
-final: `7c508781b54e9a8d72aebcddc3ff87bc9cec0dc9`
+final: `ad242e74981fcb73c08bac58b942fbab5a50ff48`
 
 It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
 
-- `cargo test -p scx-step --no-fail-fast` (the crate whole, with the NIST PMI corpus): 992 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-step --test callouts --test views` with the NIST PMI corpus: pass. The whole crate passed at `7c508781`, before the last fix (992 passed, 0 failed, 11 ignored), and passes with that fix at the head of #478.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 
 The half box: a 10 x 20 x 30 box written by scx, with a section at x = 4, is cut in two; the half the view keeps has volume 3600 with the normal along x, and 2400 with it turned round.
@@ -65,3 +65,4 @@ The corpus test reads the views of all 22 NIST files with PMI and the callouts o
 - 5051727915: fixed. The test passes over a missing corpus only; #468's file list fails on part of one.
 - 5051727860, 5051727864, 5051727868, 5051727875, 5051727880, 5051727887, 5051727899: fixed in #468 and merged here; see its text.
 - 5051727891, 5051727894: in #466 and #487; merged with their final heads.
+- 5051844689 (on #468): fixed there and merged here. Cameras and the stated camera points had the same fault and need no angle unit now either. Test `a_view_needs_no_angle_unit`.

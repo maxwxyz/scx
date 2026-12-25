@@ -48,11 +48,11 @@ The other rows of the issue's table are in the two PRs below this one. All of th
 
 ## Checks
 
-final: `5adf84ceb90a67189cbec4f9704fc23c8420ab56`
+final: `d72d8604f2027347bc1fdb2a084828f1afb33ab8`
 
 It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
 
-- `cargo test -p scx-step -p scx-pmi-model --no-fail-fast` (both crates whole, with the NIST PMI corpus): 1031 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-step -p scx-pmi-model --no-fail-fast` (both crates whole, with the NIST PMI corpus): 1033 passed, 0 failed, 11 ignored.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo xtask lint`: clean.
 
 A plate with every form of drawn PMI reads back as given, and each callout finds the records it was written with, also after being written once more from what was read (`callouts_keep_their_records_from_file_to_file`). A section written on a box keeps the half its normal points to, both ways round. 32 broken inputs each give their cause and place: listed and left out by default, refused when asked. A file in a lower edition is the same to the byte as one written without the pieces that edition does not hold. The drawn PMI of the 22 NIST files is written again and reads back with the same lengths, areas and places.
@@ -62,3 +62,4 @@ A plate with every form of drawn PMI reads back as given, and each callout finds
 - 5051810478: fixed. A whole turn is always written as a circle, its axes turned to where the arc starts. Test `arcs_keep_their_turn_wherever_they_start`: eight starts with six sweeps, alone and between two lines.
 - 5051810484: fixed in #468 and merged here. Test `callouts_about_nothing_are_their_part_s`.
 - 5051810488: fixed in #468 and merged here (5051727875 there).
+- 5051844689 (on #468): fixed in #468 and merged here.

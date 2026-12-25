@@ -69,11 +69,11 @@ The limits are the issue's: 1,000,000 points, 2,000,000 triangles, 10,000 callou
 
 ## Checks
 
-final: `ed490317b7e1b67ba3824ab3bb8f357733273e62`
+final: `45cc348b21b3f2a31e568bd5ddbba9b47d9f8793`
 
 It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
 
-- `cargo test -p scx-step --no-fail-fast` (the crate whole, with the NIST PMI corpus): 974 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-step --test callouts` with the NIST PMI corpus: pass. The whole crate passed at `ed490317`, before the last fix (974 passed, 0 failed, 11 ignored), and passes with that fix at the head of #478.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
 
 The corpus test reads all 22 NIST files with PMI: every callout, plane, placeholder, leader line and link, against the files' entity counts. The drawings match 223 stated segment counts, 290 stated lengths and 41 stated areas (within 2e-5), and 20 stated polyline lengths of `ctc_05`, ten of them less the filling of leader ends that its writer leaves out. Without `SCX_CORPUS_CACHE` these tests say so and pass.
@@ -95,3 +95,4 @@ Numbers of the findings on #468, with those on #477 for the same point. Work is 
 - Found beside them: annotation planes of a file with several data sections were not in id order. Test `planes_of_several_data_sections_are_in_id_order`.
 - 5051810484 (on #478): fixed. A callout with no link is the part's whose shape its model maps; the view reader uses the same code. Tests `an_unlinked_callout_is_the_part_s_its_model_shows` and, in #478, `callouts_about_nothing_are_their_part_s`.
 - 5052122281 (on #487), the same here: fixed. The set a callout is drawn with took the place of the items listed beside it and was then left out itself. Test `a_set_in_what_a_callout_is_drawn_with_is_a_mesh_where_it_is_listed`.
+- 5051844689: fixed. Tessellated coordinates and their placements now ask a context for its length unit alone, as the meshes of a part do; curves still need the angle unit too. Test `a_tessellated_drawing_needs_no_angle_unit`.
