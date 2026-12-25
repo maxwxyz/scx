@@ -39,11 +39,14 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Checks
 
-Run at 3d57a28c87ab21363cf3b18cb82c460225193d0e:
+Run at 95f5cc25d1db2987f3caa4a28aaa19760f477877:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 920 passed, 0 failed, 11 ignored.
-- `cargo test -p scx-p21`: 120 passed, 0 failed.
-- `cargo xtask lint` (format, Clippy with `-D warnings` and the static checks): passed.
+- `cargo test -p scx-step --test composite`: 82 passed, 0 failed. `cargo test -p scx-step --lib`: 158 passed, 0 failed.
+- `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
+
+The other test programs of `scx-step` but the two `coil_groove` ones ran with this commit merged into #463 (23d47958): 967 passed, 0 failed, 7 ignored, and `cargo xtask lint` passed there.
+
+Run in full at 3d57a28c, before the last four findings: all 43 test programs of `scx-step`, the two `coil_groove` ones included, 920 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
@@ -70,6 +73,13 @@ With the bodies back in a list, a layer's context without units skips that body 
 ### Automatic reviews
 
 All of these findings are right and fixed, each with a test in `tests/composite/findings.rs`.
+
+On 3d57a28c (six; 5051826078 and 5051826088 were fixed in that commit already, the other four each have a test that failed before):
+
+- **5051826069** (parts.rs, a ply that a table read and one only listed share): fixed. What a table only listed uses stays a part, stock materials too. The composite data has such a ply as well, with its whole shape. `what_a_listed_table_shares_stays_in_the_import`
+- **5051826072** (read.rs, makeups by both ways): fixed. Two different tables give none and `UnreadKind::Table`. `makeups_by_both_ways_have_to_agree`
+- **5051826083** (shape.rs, limit before the parameters): fixed. A context without units is refused before any geometry is looked at, and what an entity refers to is taken from the file once, so a refused reading costs one step. The test covers the context; the cost past the limit is not measured. `a_context_without_units_costs_no_geometry`
+- **5051826092** (products.rs, scale in `placed_layers`): fixed. A placement has the scale of the unit the body is read in. `a_placed_layer_has_the_scale_of_the_unit_it_is_read_in`
 
 Found on #463, in the reader (each test failed before its fix):
 
@@ -133,4 +143,4 @@ Found beside those eight, on reading the diff for units, placements and nested t
 - Geometry placed by a transformation was given without a word. `a_transformed_representation_is_said`
 - The table of a percentage ply's makeup was dropped. `a_percentage_ply_has_its_makeup`
 
-final: 3d57a28c87ab21363cf3b18cb82c460225193d0e
+final: 95f5cc25d1db2987f3caa4a28aaa19760f477877
