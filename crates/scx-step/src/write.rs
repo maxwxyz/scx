@@ -33,7 +33,7 @@
 //!   ([`Written::omitted`]). [`Written::edition`] says which it is and [`Written::needing`] what
 //!   needed it. It changes the schema's identifier and the protocol's year alone.
 //!
-//! - **What cannot be written.** A PMI record that does not write is left out and listed in
+//! - **What cannot be written.** A PMI record or a piece of drawn PMI that does not write is left out and listed in
 //!   [`Written::omitted`] with its cause, with everything that goes because of it, or, where the
 //!   caller asks for [`OnUnwritable::Refuse`], refuses the file. [`plan`] gives that list and the
 //!   edition before anything is written. A fault in the shape always refuses.
@@ -97,7 +97,7 @@ pub enum ContextUncertainty {
 
 /// What a write does about a PMI record that does not write ([`PmiCause`]): one that states no
 /// requirement (a dimension of 0), one the writer has no form for, or one the edition named
-/// for the file does not hold. A fault in a body refuses the file in either case.
+/// for the file does not hold; and about such a piece of drawn PMI ([`drawn::DrawnCause`]). A fault in a body refuses the file in either case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OnUnwritable {
@@ -110,7 +110,8 @@ pub enum OnUnwritable {
     /// the file asks for [`Refuse`](Self::Refuse).
     #[default]
     LeaveOut,
-    /// Refuse the whole file with the first such record ([`WriteError::Pmi`]).
+    /// Refuse the whole file with the first such record ([`WriteError::Pmi`]) or piece
+    /// ([`WriteError::Drawn`]).
     Refuse,
 }
 
@@ -370,7 +371,7 @@ pub struct Written {
     /// What is not in the file, each with the index of its part and why. For a part, that none
     /// of its PMI is comes first ([`Omitted::WholePmi`]), then each record in the order the
     /// writer comes to them (datums, dimensions, datum targets, tolerances), the sets of datum
-    /// targets that got smaller, and its validation properties.
+    /// targets that got smaller, the drawn PMI, and its validation properties.
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -712,7 +713,7 @@ fn loosest(b: &Brep) -> f64 {
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
 /// (a procedural surface, a shell of wires), an instance the exchange structure refuses, or, only
-/// with [`OnUnwritable::Refuse`], a PMI record that does not write.
+/// with [`OnUnwritable::Refuse`], a PMI record or a piece of drawn PMI that does not write.
 pub fn write(
     parts: &[Part<'_>],
     root: usize,

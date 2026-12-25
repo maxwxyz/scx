@@ -105,11 +105,13 @@ impl Out<'_, '_> {
             let placed = d.placeholders.get(k).copied().unwrap_or(false);
             done.insert(k, self.callout(c, placed, &mut tessellated)?);
         }
+        let mut on: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+        for c in done.values() {
+            on.entry(c.of.plane).or_default().push(c.entity);
+        }
         let mut items = Vec::new();
         for (k, p) in d.planes() {
-            let on = done.values().filter(|c| c.of.plane == k);
-            let on: Vec<u64> = on.map(|c| c.entity).collect();
-            items.push(self.plane(p, &on)?);
+            items.push(self.plane(p, on.get(&k).map_or(&[], Vec::as_slice))?);
         }
         items.extend(self.shape()?);
         let global = self.add(

@@ -14,7 +14,7 @@ use scx_step::views::{self, Camera, Projection, Section, Setup, View as ViewRead
 use scx_step::write::drawn::{
     About, Callout, DrawnCause, Leader, LeaderTo, Piece, Placeholder, Plane, View,
 };
-use scx_step::write::{Drawn, Omitted};
+use scx_step::write::{Drawn, Element, Need, Omitted};
 
 #[path = "../callouts/files.rs"]
 mod files;
@@ -678,75 +678,152 @@ fn a_nested_section_keeps_the_same_points() {
     }
 }
 
-/// In the first edition a view has its name on the camera and no `MODEL_GEOMETRIC_VIEW`; a
-/// placeholder and a default view say which edition they need. A file with no drawn PMI has
-/// nothing of all this.
+/// What is left out of the drawn PMI, in the order listed.
+fn left(omitted: &[(usize, Omitted)]) -> Vec<(Piece, DrawnCause)> {
+    let of = |o: &Omitted| match o {
+        Omitted::Drawn { piece, cause } => Some((*piece, cause.clone())),
+        _ => None,
+    };
+    omitted.iter().filter_map(|(_, o)| of(o)).collect()
+}
+
+/// The file is in the lowest edition that has its pieces, and says which asked for it. In a
+/// lower one named for it, they are left out and listed, and the file is the one the rest gives;
+/// asked to refuse, it is refused. In the first edition a view has its name on the camera and no
+/// `MODEL_GEOMETRIC_VIEW`. A file with no drawn PMI has nothing of all this.
 #[test]
 fn each_piece_needs_the_edition_it_came_with() {
-    let (b, pmi, mut drawn) = everything();
-    let refused = |drawn: &Drawn, edition| {
-        put(
-            &b,
-            pmi.clone(),
-            &WriteOptions::default()
-                .in_edition(edition)
-                .drawing(drawn.clone()),
-        )
-        .unwrap_err()
+    use Ap242Edition::{First, Second, Third};
+    let (b, pmi, all) = everything();
+    let mut unplaced = all.clone();
+    unplaced.callouts[0].placeholder = None;
+    let mut plain = unplaced.clone();
+    plain.views[1].default = false;
+    let put =
+        |drawn: &Drawn, opts: WriteOptions| put(&b, pmi.clone(), &opts.drawing(drawn.clone()));
+    let auto = WriteOptions::default;
+    let needs = |piece, first| Need {
+        element: Element::Drawn { part: 0, piece },
+        first,
     };
-    let needs = |piece, needs| WriteError::Drawn {
-        part: 0,
-        piece,
-        cause: DrawnCause::Edition { needs },
-    };
-    for early in [Ap242Edition::First, Ap242Edition::Second] {
+    let placed = needs(Piece::Placeholder(0), Third);
+    let default = needs(Piece::DefaultView(1), Second);
+    for (drawn, edition, needing) in [
+        (&all, Third, vec![placed, default]),
+        (&unplaced, Second, vec![default]),
+        (&plain, First, vec![]),
+    ] {
+        let w = put(drawn, auto()).unwrap();
+        assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+        assert_eq!((w.edition, w.needing), (edition, needing));
+    }
+    let gone = |piece, first| (piece, DrawnCause::Edition { first });
+    let (no_place, no_default) = (
+        gone(Piece::Placeholder(0), Third),
+        gone(Piece::DefaultView(1), Second),
+    );
+    for (edition, same, lost) in [
+        (First, &plain, vec![no_place.clone(), no_default]),
+        (Second, &unplaced, vec![no_place]),
+    ] {
+        let w = put(&all, auto().in_edition(edition)).unwrap();
+        assert_eq!((w.edition, left(&w.omitted)), (edition, lost.clone()));
+        assert_eq!(w.omitted.len(), lost.len());
+        let rest = put(same, auto().in_edition(edition)).unwrap();
+        assert_eq!(w.needing, rest.needing);
+        assert_eq!(w.into_parts().0.text, rest.into_parts().0.text);
+        let (piece, cause) = lost[0].clone();
         assert_eq!(
-            refused(&drawn, early),
-            needs(Piece::Callout(0), Ap242Edition::Third)
+            put(&all, auto().in_edition(edition).refusing_unwritable()).unwrap_err(),
+            WriteError::Drawn {
+                part: 0,
+                piece,
+                cause
+            }
         );
     }
-    drawn.callouts[0].placeholder = None;
-    assert_eq!(
-        refused(&drawn, Ap242Edition::First),
-        needs(Piece::View(1), Ap242Edition::Second)
-    );
-    drawn.views[1].default = false;
-    let w = put(
-        &b,
-        pmi.clone(),
-        &WriteOptions::default().drawing(drawn.clone()),
-    )
-    .unwrap();
-    let ex = w.into_parts().0.exchange;
-    let (_, v) = back(&ex);
+    let (_, v) = back(&put(&plain, auto()).unwrap().into_parts().0.exchange);
     let names: Vec<_> = v
         .views
         .iter()
         .map(|v| (v.entity, v.name.as_str()))
         .collect();
     assert_eq!(names, [(None, "All"), (None, "Section A-A")]);
-    let w = put(
-        &b,
-        pmi.clone(),
-        &WriteOptions::default()
-            .in_edition(Ap242Edition::Second)
-            .drawing(drawn),
-    )
-    .unwrap();
+    let w = put(&plain, auto().in_edition(Second)).unwrap();
     let (_, v) = back(&w.into_parts().0.exchange);
     assert!(v.views.iter().all(|v: &ViewRead| v.entity.is_some()));
-    let empty = put(
-        &b,
-        pmi.clone(),
-        &WriteOptions::default().drawing(Drawn::default()),
-    )
-    .unwrap();
-    let none = put(&b, pmi.clone(), &WriteOptions::default()).unwrap();
+    let empty = put(&Drawn::default(), auto()).unwrap();
+    let none = drawn::put(&b, pmi.clone(), &auto()).unwrap();
     assert_eq!(empty.into_parts().0.text, none.into_parts().0.text);
 }
 
-/// Each way a piece can be wrong refuses the whole file with the piece and its cause; asked to
-/// leave out what does not write, the write lists it and writes the rest.
+/// A dimension of 0 mm is left out of the file. The callout drawn for it stays without the link,
+/// which is listed; a placeholder for it goes, with its callout where nothing is drawn, and asks
+/// for no edition. The plan says the same, and asked to refuse the record refuses the file.
+#[test]
+fn a_callout_whose_record_is_left_out_stays_as_drawn() {
+    let (b, mut pmi, all) = everything();
+    let Dimension { value, .. } = &mut pmi.dimensions[2];
+    *value = 0.0;
+    let record = Record::Dimension(2);
+    let place = |mut c: Callout| {
+        c.placeholder.clone_from(&all.callouts[0].placeholder);
+        c
+    };
+    let mut drawn = all.clone();
+    drawn.callouts[0].placeholder = None;
+    drawn.views[1].default = false;
+    let width = drawn.callouts[3].clone();
+    let mut empty = place(width.clone());
+    empty.name = "Empty".into();
+    empty.drawings.clear();
+    drawn.callouts.push(empty);
+    let mut both = place(width);
+    both.name = "Both".into();
+    drawn.callouts.push(both);
+    drawn.views[0].callouts = (0..9).collect();
+    let opts = WriteOptions::default().drawing(drawn);
+    let w = put(&b, pmi.clone(), &opts).unwrap();
+    let gone = |piece| (piece, DrawnCause::RecordLeftOut);
+    assert_eq!(
+        left(&w.omitted),
+        [gone(Piece::Callout(7)), gone(Piece::Placeholder(8))]
+    );
+    let links: Vec<_> = w
+        .omitted
+        .iter()
+        .filter(|(_, o)| matches!(o, Omitted::DrawnLink { .. }))
+        .collect();
+    let link = |callout| (0, Omitted::DrawnLink { callout, record });
+    assert_eq!(links, [&link(3), &link(8)]);
+    assert!(
+        w.omitted
+            .iter()
+            .any(|(_, o)| matches!(o, Omitted::Pmi { record: r, .. } if *r == record))
+    );
+    assert_eq!((w.edition, w.needing.len()), (Ap242Edition::First, 0));
+    let part = Part {
+        name: "Plate",
+        bodies: vec![Body::new("Plate", &b)],
+        pmi: pmi.clone(),
+        ..Part::default()
+    };
+    let plan = run(|cx| scx_step::write::plan(&[part], 0, &opts, cx)).unwrap();
+    assert_eq!((plan.edition, &plan.omitted), (w.edition, &w.omitted));
+    let (read, v) = back(&w.into_parts().0.exchange);
+    assert_eq!(read.callouts.len(), 8);
+    for c in &read.callouts {
+        let bare = matches!(c.name.as_str(), "Width" | "Both");
+        assert_eq!(c.links.is_empty(), bare, "{}", c.name);
+        assert!(c.placeholders.is_empty() && !c.drawings.is_empty());
+    }
+    assert_eq!(v.model(v.views[0].model).unwrap().callouts.len(), 8);
+    let e = put(&b, pmi, &opts.refusing_unwritable()).unwrap_err();
+    assert!(matches!(e, WriteError::Pmi { record: r, .. } if r == record));
+}
+
+/// Each way a piece can be wrong is listed with the piece and its cause, and the rest is written;
+/// asked to refuse, the write refuses the whole file with the same.
 #[test]
 fn what_does_not_write_refuses_the_file_or_is_left_out() {
     type Break = fn(&mut Drawn);
@@ -808,15 +885,15 @@ fn what_does_not_write_refuses_the_file_or_is_left_out() {
         ("font", Piece::Callout(1), |d| {
             d.callouts[1].drawings[0].look.font = Some("wavy".into())
         }),
-        ("needs_record", Piece::Callout(0), |d| {
+        ("needs_record", Piece::Placeholder(0), |d| {
             d.callouts[0].about.drain(..2);
         }),
-        ("leader", Piece::Callout(0), |d| {
+        ("leader", Piece::Placeholder(0), |d| {
             d.callouts[0].placeholder.as_mut().unwrap().leaders[0]
                 .points
                 .truncate(1)
         }),
-        ("leader", Piece::Callout(0), |d| {
+        ("leader", Piece::Placeholder(0), |d| {
             d.callouts[0]
                 .placeholder
                 .as_mut()
@@ -824,7 +901,7 @@ fn what_does_not_write_refuses_the_file_or_is_left_out() {
                 .leaders
                 .swap(0, 2)
         }),
-        ("number", Piece::Callout(0), |d| {
+        ("number", Piece::Placeholder(0), |d| {
             d.callouts[0].placeholder.as_mut().unwrap().line_spacing = 0.0
         }),
         ("items", Piece::Callout(0), |d| {
@@ -841,7 +918,7 @@ fn what_does_not_write_refuses_the_file_or_is_left_out() {
         ("view_name", Piece::View(1), |d| {
             d.views[1].name = "All".into()
         }),
-        ("two_defaults", Piece::View(1), |d| {
+        ("two_defaults", Piece::DefaultView(1), |d| {
             d.views[0].default = true
         }),
         ("camera", Piece::View(0), |d| {
@@ -860,7 +937,12 @@ fn what_does_not_write_refuses_the_file_or_is_left_out() {
     for (name, piece, spoil) in cases {
         let mut d = good.clone();
         spoil(&mut d);
-        let e = put(&b, pmi.clone(), &third().drawing(d.clone())).unwrap_err();
+        let e = put(
+            &b,
+            pmi.clone(),
+            &third().refusing_unwritable().drawing(d.clone()),
+        )
+        .unwrap_err();
         let WriteError::Drawn {
             part: 0, piece: at, ..
         } = &e
@@ -875,15 +957,9 @@ fn what_does_not_write_refuses_the_file_or_is_left_out() {
         assert!(!e.one_line().to_string().is_empty());
         seen.insert(name);
         // Left out, with what stands on it, and listed; the rest is there and counted right.
-        let w = put(&b, pmi.clone(), &third().drawing(d).leaving_out_drawn()).unwrap();
-        let out: Vec<_> = w
-            .omitted
-            .iter()
-            .map(|(_, o)| match o {
-                Omitted::Drawn { piece, .. } => *piece,
-                o => panic!("{o:?}"),
-            })
-            .collect();
+        let w = put(&b, pmi.clone(), &third().drawing(d)).unwrap();
+        let out: Vec<_> = left(&w.omitted).iter().map(|o| o.0).collect();
+        assert_eq!(out.len(), w.omitted.len());
         assert_eq!(out[0], piece, "{name}");
         let stands = usize::from(matches!(piece, Piece::Plane(_)));
         assert_eq!(out.len(), 1 + stands, "{name} {out:?}");

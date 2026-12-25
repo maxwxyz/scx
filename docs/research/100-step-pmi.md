@@ -576,12 +576,16 @@ callouts with drawings and placeholders, their links to the part's records, item
 and saved views with sections. It is an option as the face names are, not a field of `Part`, so
 no caller's `Part` changes; with none given a file is the same to the byte.
 
-- **All or nothing, unless asked.** Every plane, callout and view is checked before the first is
-  written; one that fails refuses the file with its place and one of 17 causes, or with
-  `leaving_out_drawn` is left out, with the callouts on a plane that fails, and listed.
-- **Editions.** A placeholder needs edition 3 (RP 4.1 §7.2.2), a default view edition 2; both are
-  refused in an earlier one. `MODEL_GEOMETRIC_VIEW` is written from edition 2 on; in edition 1 the
-  view's name is on the camera, as before practice 4.0.12.
+- **Left out and listed, or refused**, as `WriteOptions::unwritable` says for the records too.
+  Every piece is checked before the first instance; what does not write is in `Written::omitted`
+  with its place and one of 18 causes. With a plane go its callouts. A placeholder and the mark of
+  a default view go alone where the callout is drawn and the view stays. A placeholder whose record
+  is left out goes too; a drawn callout stays and loses the link, which is listed
+  (`Omitted::DrawnLink`).
+- **Editions.** A placeholder asks for edition 3 (RP 4.1 §7.2.2), a default view for edition 2;
+  a named edition without them leaves them out. `MODEL_GEOMETRIC_VIEW` alone asks for none: it is
+  written from edition 2 on, and in edition 1 the view's name is on the camera, as before practice
+  4.0.12.
 - **The schema before the practice's examples**, as in slice 5: an annotation plane has a fill area
   style or, on a box, a curve style (WR3), not a null style; the mapped shape has no style (WR2 of
   `DRAUGHTING_MODEL`); a placeholder for a datum is linked to the `DATUM`
