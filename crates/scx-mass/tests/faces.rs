@@ -236,6 +236,7 @@ fn a_faces_moment_is_its_area_at_its_centre() {
     let (r, h) = (5.0, 12.0);
     let acc = RelAccuracy::new(1e-10).unwrap();
     let about = Point3::new(3.0, -7.0, 2.0);
+    let axes = |v: Vec3| [v.x, v.y, v.z];
     for frame in [at(), tilted()] {
         let cyl = cylinder(&frame, mm(r), mm(h), &d).unwrap();
         let (mut area, mut first, mut error) = (0.0, Vec3::ZERO, Vec3::ZERO);
@@ -259,11 +260,14 @@ fn a_faces_moment_is_its_area_at_its_centre() {
                 "{a:?} against {want}"
             );
             let centre = frame.to_world(Point3::new(0.0, 0.0, z)) - about;
-            let off = (m.first - centre * want).length();
+            let off = m.first - centre * want;
             let moment = want * centre.length().max(1.0);
-            assert!(off <= 1e-9 * moment, "{off:e}");
-            // Within what it says of itself, but for the rounding of `want`.
-            assert!(off <= m.first_error.length() + 1e-15 * moment, "{off:e}");
+            assert!(off.length() <= 1e-9 * moment, "{off:?}");
+            // Each component within what it says of itself. The rounding of `want` is in there too:
+            // an allowance for it would hide an error stated too small.
+            for (off, error) in axes(off).into_iter().zip(axes(m.first_error)) {
+                assert!(off.abs() <= error, "{off:e} {error:e}");
+            }
             area += a.value;
             first += m.first;
             error += m.first_error;
@@ -279,8 +283,10 @@ fn a_faces_moment_is_its_area_at_its_centre() {
         assert!((whole.area - area).abs() <= 1e-12 * area);
         assert!((whole.area_first - first).length() <= 1e-12 * first.length().max(area));
         // The faces' errors are the body's, but for the rounding of its sum.
-        let rounding = 1e-14 * first.length().max(area);
-        assert!(error.length() > 0.0);
-        assert!((whole.error.area_first - error).length() <= rounding);
+        let rounding = 1e-15 * first.length().max(area);
+        for (whole, faces) in axes(whole.error.area_first).into_iter().zip(axes(error)) {
+            assert!(faces > 0.0, "{error:?}");
+            assert!((whole - faces).abs() <= rounding, "{whole:e} {faces:e}");
+        }
     }
 }
