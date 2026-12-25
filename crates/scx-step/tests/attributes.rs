@@ -2329,6 +2329,60 @@ fn read_in_unit(shared: &str, unit: &str, kind: &str, expected: &Value) {
     assert_eq!(found, [expected, expected, &without], "{shared}{unit}");
 }
 
+/// A derived unit of lengths is of an area or a volume by its exponents, also where the size of the
+/// lengths is not stated. The value stays as written, in the unit's name.
+#[test]
+fn a_derived_unit_without_a_size_keeps_its_kind() {
+    // A prefix that STEP does not define, simple, complex and in a conversion, and a unit known by
+    // its name alone.
+    let lengths = [
+        ("SI_UNIT(*,.KILOO.,.METRE.)", "kiloometre"),
+        (
+            "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.KILOO.,.METRE.) )",
+            "kiloometre",
+        ),
+        ("CONVERSION_BASED_UNIT(#40,'LEAGUE',#42)", "LEAGUE"),
+        (
+            "( CONTEXT_DEPENDENT_UNIT('block') LENGTH_UNIT() NAMED_UNIT(#40) )",
+            "block",
+        ),
+    ];
+    for (length, name) in lengths {
+        for (exponent, kind, quantity) in
+            [(2, "AREA", Quantity::Area), (3, "VOLUME", Quantity::Volume)]
+        {
+            let shared = format!(
+                "#40=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n#41=SI_UNIT(*,.KILOO.,.METRE.);\n\
+                 #42=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(4.8),#41);\n#43={length};\n\
+                 #44=DERIVED_UNIT_ELEMENT(#43,{exponent}.);\n"
+            );
+            let named = Unit::Named(format!("{name}^{exponent}").as_str().into());
+            let expected = measure(quantity, 2.0, named);
+            for unit in [
+                "DERIVED_UNIT((#44))".to_owned(),
+                format!("{kind}_UNIT((#44))"),
+                format!("( {kind}_UNIT() DERIVED_UNIT((#44)) )"),
+            ] {
+                read_in_unit(&shared, &unit, &format!("{kind}_MEASURE"), &expected);
+            }
+        }
+    }
+
+    // A length to the power 1, one per second and an angle squared are neither.
+    let shared = "#41=SI_UNIT(*,.KILOO.,.METRE.);\n#42=SI_UNIT(*,$,.SECOND.);\n#43=SI_UNIT(*,.KILOO.,.RADIAN.);\n\
+         #44=DERIVED_UNIT_ELEMENT(#41,1.);\n#45=DERIVED_UNIT_ELEMENT(#41,3.);\n\
+         #46=DERIVED_UNIT_ELEMENT(#42,-1.);\n#47=DERIVED_UNIT_ELEMENT(#43,2.);\n";
+    for list in ["#44", "#45,#46", "#47"] {
+        let entities = format!("{shared}#50=DERIVED_UNIT(({list}));\n")
+            + &attribute(100, "a", PART, "MEASURE_REPRESENTATION_ITEM('',2.,#50)");
+        let read = whole(&file(MM, &entities));
+        let Value::Measure(m) = &read[0].value else {
+            panic!("{read:?}")
+        };
+        assert_eq!((&m.quantity, m.value), (&Quantity::Number, 2.0), "{list}");
+    }
+}
+
 /// The factor of a conversion may be a measure item too: a simple one has its name before the value
 /// and the unit, a complex one has both in its `MEASURE_WITH_UNIT`.
 #[test]

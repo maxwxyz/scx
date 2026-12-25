@@ -329,42 +329,59 @@ fn kinds(ex: &Exchange, id: u64) -> Vec<(&str, Option<f64>)> {
         return Vec::new();
     };
     let size = |quantity| sized(ex, &quantity, id).map(|(size, _)| size);
-    let mut out = Vec::new();
-    for r in e.records() {
-        let Some(kind) = r.name.strip_suffix("_UNIT") else {
-            continue;
-        };
-        match kind.strip_prefix("SI_").unwrap_or(kind) {
-            "NAMED" | "DERIVED" | "SI" | "CONVERSION_BASED" | "CONTEXT_DEPENDENT" => {}
-            kind if kind.len() <= MAX_KNOWN_NAME => {
-                let sized = SIZED.into_iter().find(|(name, _)| *name == kind);
-                out.push((kind, sized.and_then(|(_, quantity)| size(quantity))));
-            }
-            _ => {}
-        }
-    }
-    let si = units::declared(e, "SI_UNIT").and_then(|p| p.get(1)?.as_enum());
+    let sized_type = |kind| {
+        let sized = SIZED.into_iter().find(|(name, _)| *name == kind);
+        (kind, sized.and_then(|(_, quantity)| size(quantity)))
+    };
+    let mut out: Vec<_> = types(e).map(sized_type).collect();
     if out.is_empty() {
         // No type says it, as of any simple instance: what its size is of, or what it is made of.
         let stated = |(kind, quantity)| Some((kind, Some(size(quantity)?)));
         out.extend(SIZED.into_iter().filter_map(stated));
         if out.is_empty() {
-            let kind = si.and_then(si_kind).or_else(|| factor_kind(ex, e));
-            out.extend(kind.map(|kind| (kind, None)));
+            let power = || match power_of_length(ex, id)? {
+                2 => Some("AREA"),
+                3 => Some("VOLUME"),
+                _ => None,
+            };
+            out.extend(untyped_kind(ex, e).or_else(power).map(|kind| (kind, None)));
         }
         if e.has("CONTEXT_DEPENDENT_UNIT") {
             out.push(("CONTEXT_DEPENDENT", None));
         }
     }
     // A temperature in degrees Celsius is in no other unit of temperature.
-    if si == Some("DEGREE_CELSIUS") {
+    if si_name(e) == Some("DEGREE_CELSIUS") {
         out.push((CELSIUS, None));
     }
     out
 }
 
-/// What the factor of conversion based unit `e` measures, as the type of its value says.
-fn factor_kind<'a>(ex: &'a Exchange, e: &Instance) -> Option<&'a str> {
+/// What unit `e` measures as its types say: `LENGTH` for a `LENGTH_UNIT`, nothing for the types
+/// that say how a unit is given.
+fn types(e: &Instance) -> impl Iterator<Item = &str> {
+    e.records().iter().filter_map(|r| {
+        let kind = r.name.strip_suffix("_UNIT")?;
+        let kind = kind.strip_prefix("SI_").unwrap_or(kind);
+        let given = matches!(
+            kind,
+            "NAMED" | "DERIVED" | "SI" | "CONVERSION_BASED" | "CONTEXT_DEPENDENT"
+        );
+        (!given && kind.len() <= MAX_KNOWN_NAME).then_some(kind)
+    })
+}
+
+/// The name of SI unit `e`, without its prefix.
+fn si_name(e: &Instance) -> Option<&str> {
+    units::declared(e, "SI_UNIT")?.get(1)?.as_enum()
+}
+
+/// What named unit `e` measures where none of its types says it: by its SI name, or as the type of
+/// the value of its conversion factor.
+fn untyped_kind<'a>(ex: &'a Exchange, e: &Instance) -> Option<&'a str> {
+    if let Some(name) = si_name(e) {
+        return si_kind(name);
+    }
     let factor = units::declared(e, "CONVERSION_BASED_UNIT")?.get(1)?;
     match units::measure_record(ex.get(factor.as_ref_id()?)?)?.first()? {
         Param::Typed { name, .. } if name.len() <= MAX_KNOWN_NAME => Some(measured(name)),
@@ -529,6 +546,18 @@ fn sized(ex: &Exchange, quantity: &Quantity, id: u64) -> Option<(f64, Unit)> {
         Quantity::Time => (units::seconds(ex, id)?, Unit::Second),
         _ => return None,
     })
+}
+
+/// The power of a length that derived unit `#id` is, whether or not the sizes of its elements are
+/// stated. `None` where one of them is no length.
+fn power_of_length(ex: &Exchange, id: u64) -> Option<i32> {
+    elements(ex, id)?
+        .into_iter()
+        .try_fold(0, |sum, (unit, exponent)| {
+            let e = ex.get(unit)?;
+            let kind = types(e).next().or_else(|| untyped_kind(ex, e));
+            (kind == Some("LENGTH")).then_some(sum + exponent)
+        })
 }
 
 /// The square or cubic millimetres in unit `#id`, a derived unit of lengths whose sizes are
