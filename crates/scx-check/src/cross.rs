@@ -3379,6 +3379,7 @@ fn pair<'n, 'b: 'n>(
         let procedural = |s: &Surface| matches!(s, Surface::Procedural(_));
         let refused = procedural(&nets[0]) || (!procedural(a.surface()) && procedural(&nets[1]));
         let band::Banded {
+            mut corner_reads,
             bands,
             trims: banded_trims,
             short,
@@ -3652,6 +3653,7 @@ fn pair<'n, 'b: 'n>(
                 })
                 .fold(least, f64::max);
             let Local::Ball { at, r, .. } = corner::local(
+                &mut corner_reads,
                 body,
                 [a, b],
                 charted,
@@ -3673,8 +3675,28 @@ fn pair<'n, 'b: 'n>(
             // not found (row `PF2715`: a short edge of the other face's at the vertex lies in
             // the ball whole, and its passage is not read).
             let found = [
-                corner::hole(a, charted[0], ea, k.vertex, at, r, &towards[0], kept_speeds),
-                corner::hole(b, charted[1], eb, k.vertex, at, r, &towards[1], kept_speeds),
+                corner::hole(
+                    &mut corner_reads,
+                    a,
+                    charted[0],
+                    ea,
+                    k.vertex,
+                    at,
+                    r,
+                    &towards[0],
+                    kept_speeds,
+                ),
+                corner::hole(
+                    &mut corner_reads,
+                    b,
+                    charted[1],
+                    eb,
+                    k.vertex,
+                    at,
+                    r,
+                    &towards[1],
+                    kept_speeds,
+                ),
             ];
             if found.iter().all(Option::is_none) {
                 continue;
@@ -7481,6 +7503,7 @@ impl Pair<'_> {
                 .enumerate()
                 .map(|(i, k)| {
                     corner::local(
+                        &mut corner::KeptCorners::default(),
                         self.body,
                         self.faces,
                         self.faces.map(Face::surface),
