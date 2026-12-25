@@ -32,6 +32,7 @@ use scx_brep::EdgeId;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -43,7 +44,7 @@ use super::beside::has_seam;
 use super::{Lifted, TURN, Work, meridian, poles, revolution};
 use crate::ShellRole;
 use crate::assemble::{Assembler, Result, reversed};
-use crate::import::Note;
+use crate::import::{BuildError, Note};
 
 /// The equal parts an edge's interval is read in, whose pieces' hulls lie close to its curve
 /// (the pin's `SAMPLES`).
@@ -55,6 +56,9 @@ const MAX_SEATS: usize = 12;
 
 /// The `v` of a sphere's equator, midway between its poles at 0 and 1.
 const EQUATOR: f64 = 0.5;
+
+/// Most pairs of edges [`Assembler::loops_apart`] looks at.
+const MAX_APART: usize = 10_000;
 
 /// What the faces beside a face of one rim say of it ([`Assembler::rim_contradicted`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -582,8 +586,110 @@ impl Assembler<'_> {
             {
                 self.flat_runs_right(&g.surface, &nat, rim, work)
             }
-            _ => Ok(None),
+            surface => self.band_runs_right(surface, &nat, rim, work),
         }
+    }
+
+    /// [`Self::runs_right`] on any other surface that closes round one way and has no
+    /// pole: the wall of a bulging post. There too a loop that does not wind round it bounds a face
+    /// one way only, and with the wall's own seam in it so does one that runs from rim to rim. Two
+    /// rims that wind have one region between them, where they nowhere meet
+    /// ([`Self::loops_apart`]): the wall is right where each has it on its left.
+    fn band_runs_right(
+        &self,
+        surface: &Surface,
+        nat: &[Vec<(EdgeId, Sense)>],
+        rim: &BTreeSet<EdgeId>,
+        work: &mut Work<'_>,
+    ) -> Result<Option<bool>> {
+        let domain = surface.domain();
+        // The coordinate across the winding.
+        let across = match [domain.u.period(), domain.v.period()] {
+            [Some(_), None] => 1,
+            [None, Some(_)] => 0,
+            _ => return Ok(None),
+        };
+        if !poles(surface).is_empty() {
+            return Ok(None);
+        }
+        let mut winding = Vec::new();
+        for l in nat {
+            let Some(x) = self.lift(l, surface, &[], work) else {
+                return Ok(None);
+            };
+            // Left of a loop that runs with `u` is greater `v`; of one with `v`, less `u`.
+            let left = match (across, x.turns) {
+                (_, [0, 0]) => continue,
+                (1, [t, 0]) => t,
+                (0, [0, t]) => -t,
+                _ => return Ok(None),
+            };
+            let Some(range) = self.across_range(&x, across, None) else {
+                return Ok(None);
+            };
+            winding.push((l, left, range));
+        }
+        let ((a, left_a, ra), (b, left_b, rb)) = match winding.as_slice() {
+            [] => return self.flat_runs_right(surface, nat, rim, work),
+            &[a, b] => (a, b),
+            _ => return Ok(None),
+        };
+        let inwards = if ra[1] < rb[0] {
+            [1, -1]
+        } else if rb[1] < ra[0] {
+            [-1, 1]
+        } else {
+            return Ok(None);
+        };
+        if !self.loops_apart(a, b, work)? {
+            return Ok(None);
+        }
+        if [left_a, left_b] != inwards {
+            return Ok(Some(false));
+        }
+        // A hole in the wall, on its rim.
+        for l in nat {
+            let hole = !core::ptr::eq(l, a) && !core::ptr::eq(l, b);
+            if hole && l.iter().any(|(e, _)| rim.contains(e)) {
+                match self.region(surface, core::slice::from_ref(l), work)? {
+                    Some(false) => {}
+                    said => return Ok(said.map(|_| false)),
+                }
+            }
+        }
+        Ok(Some(true))
+    }
+
+    /// Whether every edge of loop `a` is proved to keep twice the allowance from every edge of
+    /// loop `b` ([`scx_curve::Curve::proved_apart`], on enclosing hulls); `false` too for more
+    /// than [`MAX_APART`] pairs.
+    fn loops_apart(
+        &self,
+        a: &[(EdgeId, Sense)],
+        b: &[(EdgeId, Sense)],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        let pairs = a.len().saturating_mul(b.len());
+        if pairs > MAX_APART {
+            return Ok(false);
+        }
+        work.charge(pairs)?;
+        let gap = Length::from_mm(2.0 * self.allowance());
+        for &(p, _) in a {
+            for &(q, _) in b {
+                let (Some(p), Some(q)) = (self.edge_in(p), self.edge_in(q)) else {
+                    return Ok(false);
+                };
+                let apart = p
+                    .curve
+                    .proved_apart(p.interval, &q.curve, q.interval, gap, work.stop)
+                    .map_err(|_| BuildError::Cancelled)?;
+                if !apart {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// [`Self::runs_right`] on a plane or an open spline, by the certified signed area of the loops' exact
