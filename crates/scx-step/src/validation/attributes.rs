@@ -20,7 +20,7 @@ use scx_p21::exchange::{Instance, Param};
 use super::outcome::Kind;
 use super::outcome::{On, Why};
 use super::{Judged, Unread, count, counted, is_definition, is_occurrence, item_name, shape_of};
-use crate::attributes::{Attribute, Item, On as Place, Read, Reason, Value};
+use crate::attributes::{Attribute, Item, On as Place, Read, Reason, Value, filled};
 
 /// The name every attribute validation property carries.
 pub(super) const NAME: &str = "attribute validation property";
@@ -187,9 +187,13 @@ impl Loose {
 /// What was gone through while counting.
 #[derive(Default)]
 struct Seen {
-    /// The attributes and groups counted: an attribute can have several values, and a group
-    /// several members.
+    /// The attributes counted: one can have several values.
     counted: BTreeSet<u64>,
+    /// The groups counted, which can have several members: by the definition, or by the general
+    /// property and the part.
+    groups: BTreeSet<(u64, Option<u64>)>,
+    /// How many of them have been come to.
+    steps: usize,
     /// The number an attribute on each aspect is in, and one on each item that is no face, edge,
     /// vertex or body: many can share one with many items.
     elements: BTreeMap<u64, Option<AttributeCount>>,
@@ -228,23 +232,88 @@ fn other(ex: &Exchange, id: u64) -> Option<AttributeCount> {
     only(list.iter().map(of))
 }
 
-/// The groups of a file: the group each `PROPERTY_DEFINITION` is in, by a `decomposition`.
-fn groups(ex: &Exchange) -> BTreeMap<u64, u64> {
-    let mut out = BTreeMap::new();
-    for (_, e) in ex.instances() {
-        let Some(p) = e.record("PROPERTY_DEFINITION_RELATIONSHIP") else {
-            continue;
-        };
-        let decomposes = p
-            .first()
-            .and_then(Param::as_str)
-            .is_some_and(|n| n.trim().eq_ignore_ascii_case("decomposition"));
-        let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
-        if let (true, Some(group), Some(member)) = (decomposes, at(2), at(3)) {
-            out.entry(member).or_insert(group);
+/// The groups of a file, by the `decomposition`s of its properties (section 5.2.2) or of their
+/// general ones (section 5.2.1), as [`crate::attributes::read`] has them.
+///
+/// Both forms give the same groups: one is known by the `PROPERTY_DEFINITION` that defines it, where
+/// the file has its own number of attributes. A general property can be the group of many parts and
+/// have such a definition on each. One without any is a group of each part all the same.
+#[derive(Default)]
+struct Groups {
+    /// Each property, general or of an element, to the group that decomposes into it.
+    above: BTreeMap<u64, u64>,
+    /// Each `PROPERTY_DEFINITION` to its `GENERAL_PROPERTY`, by the first association.
+    general: BTreeMap<u64, u64>,
+    /// The first `PROPERTY_DEFINITION` of a group's general property on each element.
+    on_element: BTreeMap<(u64, u64), u64>,
+    /// And on each part, by its definition or its shape.
+    on_part: BTreeMap<(u64, u64), u64>,
+    /// The one `PROPERTY_DEFINITION` of a group's general property; `None` where it has several.
+    only: BTreeMap<u64, Option<u64>>,
+    /// The definitions of the groups.
+    heads: BTreeSet<u64>,
+}
+
+impl Groups {
+    fn new(ex: &Exchange) -> Self {
+        let mut out = Self::default();
+        let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
+        for (_, e) in ex.instances() {
+            if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
+                if let (Some(general), Some(own)) = (at(p, 2), at(p, 3)) {
+                    out.general.entry(own).or_insert(general);
+                }
+            } else if let Some(p) = e
+                .record("GENERAL_PROPERTY_RELATIONSHIP")
+                .or_else(|| e.record("PROPERTY_DEFINITION_RELATIONSHIP"))
+                && p.first()
+                    .and_then(Param::as_str)
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case("decomposition"))
+                && let (Some(group), Some(member)) = (at(p, 2), at(p, 3))
+            {
+                out.above.entry(member).or_insert(group);
+            }
         }
+        let groups: BTreeSet<u64> = out.above.values().copied().collect();
+        for (&own, &general) in &out.general {
+            if !groups.contains(&general) {
+                continue;
+            }
+            out.heads.insert(own);
+            out.only
+                .entry(general)
+                .and_modify(|only| *only = None)
+                .or_insert(Some(own));
+            if let Some(element) = element_of(ex, own) {
+                out.on_element.entry((general, element)).or_insert(own);
+                if let Some(On::Part(part)) = on(ex, element) {
+                    out.on_part.entry((general, part)).or_insert(own);
+                }
+            }
+        }
+        out.heads.extend(groups);
+        out
     }
-    out
+
+    /// The group that property `#own`, whose general property is `general`, is in at part `#part`:
+    /// its definition, or its general property where the file has no definition of it there.
+    fn of(&self, ex: &Exchange, own: u64, general: Option<u64>, part: u64) -> Option<u64> {
+        let group = *(self.above.get(&own)).or_else(|| self.above.get(&general?))?;
+        let there = || self.on_element.get(&(group, element_of(ex, own)?));
+        Some(
+            there()
+                .or_else(|| self.on_part.get(&(group, part)))
+                .copied()
+                .or_else(|| *self.only.get(&group)?)
+                .unwrap_or(group),
+        )
+    }
+}
+
+/// What property `#id` is of.
+fn element_of(ex: &Exchange, id: u64) -> Option<u64> {
+    let records = ["PROPERTY_DEFINITION", "PRODUCT_DEFINITION_SHAPE"];
+    filled(ex.get(id)?, records)?.get(2)?.as_ref_id()
 }
 
 /// The attributes read, counted as the practice counts them.
@@ -260,6 +329,9 @@ pub(super) struct Attributes {
     unsure: Loose,
     /// Those on geometric sets a program keeps for itself, which are counted by type.
     sets: Loose,
+    /// Whether not all groups were counted: general properties in each other can make many groups
+    /// of each of many parts.
+    cut: bool,
     /// The definitions of the file's groups.
     heads: BTreeSet<u64>,
 }
@@ -267,14 +339,15 @@ pub(super) struct Attributes {
 impl Attributes {
     /// Without `read` only the groups are known.
     pub(super) fn new(ex: &Exchange, read: Option<&Read>) -> Self {
-        let groups = groups(ex);
+        let mut groups = Groups::new(ex);
         let mut out = Self {
             counts: BTreeMap::new(),
             unsorted: BTreeMap::new(),
             whole: BTreeMap::new(),
             unsure: Loose::default(),
             sets: Loose::default(),
-            heads: groups.values().copied().collect(),
+            cut: false,
+            heads: core::mem::take(&mut groups.heads),
         };
         let Some(read) = read else { return out };
         for left in &read.left_out {
@@ -292,7 +365,7 @@ impl Attributes {
         out
     }
 
-    fn add(&mut self, ex: &Exchange, a: &Attribute, groups: &BTreeMap<u64, u64>, seen: &mut Seen) {
+    fn add(&mut self, ex: &Exchange, a: &Attribute, groups: &Groups, seen: &mut Seen) {
         // The practice counts attributes in its own form (section 5.1), which a property that
         // stands alone does not have.
         let Some(link) = ex
@@ -334,18 +407,24 @@ impl Attributes {
             return;
         }
         // The group it is in, and the groups that one is in.
-        let mut member = link.get(3).and_then(Param::as_ref_id);
-        let mut direct = true;
-        while let Some(&group) = member.and_then(|m| groups.get(&m)) {
-            if direct {
-                one(group, AttributeCount::InGroup);
+        let at = |k: usize| link.get(k).and_then(Param::as_ref_id);
+        let Some(own) = at(3) else { return };
+        let mut above = groups.of(ex, own, at(2), part);
+        if let Some(group) = above {
+            one(group, AttributeCount::InGroup);
+        }
+        while let Some(group) = above {
+            if seen.steps >= ex.len() {
+                self.cut = true;
+                return;
             }
-            direct = false;
-            if !seen.counted.insert(group) {
-                break;
+            seen.steps += 1;
+            let defined = element_of(ex, group).is_some();
+            if !seen.groups.insert((group, (!defined).then_some(part))) {
+                return;
             }
             one(part, AttributeCount::Groups);
-            member = Some(group);
+            above = groups.of(ex, group, groups.general.get(&group).copied(), part);
         }
     }
 
@@ -356,6 +435,9 @@ impl Attributes {
 
     /// The outcome for `stated` attributes of `count`, of part or group `#of`.
     pub(super) fn judged(&self, of: u64, count: AttributeCount, stated: u64) -> Judged {
+        if count == AttributeCount::Groups && self.cut {
+            return Judged::Skipped(Why::TooMany);
+        }
         let found = self.counts.get(&(of, count)).copied().unwrap_or(0);
         // Attributes that were read and may be the ones missing.
         let mut loose = vec![self.unsure];
@@ -439,12 +521,15 @@ pub(super) fn group_name(ex: &Exchange, id: u64) -> Option<&str> {
 /// or the group `#id` defines.
 pub(super) fn on(ex: &Exchange, id: u64) -> Option<On> {
     if is_definition(ex, id) {
-        Some(On::Part(id))
-    } else if is_occurrence(ex, id) {
-        Some(On::Occurrence(id))
-    } else if ex.get(id).is_some_and(|e| e.has("PROPERTY_DEFINITION")) {
-        Some(On::Group(id))
-    } else {
-        shape_of(ex, id)
+        return Some(On::Part(id));
     }
+    if is_occurrence(ex, id) {
+        return Some(On::Occurrence(id));
+    }
+    // A shape is a PROPERTY_DEFINITION too, and says so where it is a complex instance.
+    shape_of(ex, id).or_else(|| {
+        let e = ex.get(id)?;
+        let group = e.has("PROPERTY_DEFINITION") && !e.has("PRODUCT_DEFINITION_SHAPE");
+        group.then_some(On::Group(id))
+    })
 }

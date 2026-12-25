@@ -489,8 +489,10 @@ const SAME_UNIT: f64 = 1.000_000_000_001;
 
 /// The unit of each representation of `lengths` that has one, as a number that those of one
 /// unit share. The factors are compared, as two a last bit apart can round to two numbers: each
-/// with the least of a unit, so that no unit is wider than [`SAME_UNIT`], and at that edge with
-/// the one before, so that it is not between two that are a rounding apart.
+/// with the least of a unit, which reaches as far as [`SAME_UNIT`], and past that edge with the
+/// one before, so that the edge is not between two that are a rounding apart. So a unit is wider
+/// than [`SAME_UNIT`] where a chain of factors goes on past the edge, each no more than a rounding
+/// above the one before: such a chain is one unit, however long it is.
 fn same_units(lengths: &LengthOf) -> BTreeMap<u64, usize> {
     let mut factors: Vec<(f64, u64)> = lengths
         .iter()

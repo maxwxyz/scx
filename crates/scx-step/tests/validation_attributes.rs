@@ -445,6 +445,153 @@ fn groups_and_their_attributes_are_counted() {
     );
 }
 
+/// The answers for the groups of [`PART`] and of the assembly, and for the attributes in each.
+fn of_groups(entities: &str) -> Vec<(On, Of, Outcome)> {
+    let mut said = said(&report(&exchange(entities)));
+    said.retain(|a| matches!(a.1, Of::Groups | Of::InGroup));
+    said
+}
+
+/// A group among the general properties (section 5.2.1) counts as one among the properties (5.2.2):
+/// a file that has both forms of it has one group, known by the property that defines it. A general
+/// property that is a group of two parts is one of each.
+#[test]
+fn a_group_of_general_properties_is_counted_too() {
+    let general = |id: u64, group: u64, member: u64| {
+        format!("#{id}=GENERAL_PROPERTY_RELATIONSHIP('decomposition','',#{group},#{member});\n")
+    };
+    let own = |id: u64, group: u64, member: u64| {
+        format!("#{id}=PROPERTY_DEFINITION_RELATIONSHIP('decomposition','',#{group},#{member});\n")
+    };
+    // The general property #300, which `property` #id defines on #target with its members' number.
+    let defined = |id: u64, target: u64, members: &str| {
+        property(id, "finish", target, &[("group user attributes", members)])
+            + &format!(
+                "#{}=GENERAL_PROPERTY_ASSOCIATION('','',#300,#{id});\n",
+                id + 3
+            )
+    };
+    let two =
+        "#300=GENERAL_PROPERTY('','finish',$);\n".to_owned() + &text(100, PART) + &text(110, PART);
+    let one = || stated(PART, &[("user attribute groups", "1.")]);
+    let right = Outcome::Matches;
+    let members = |id| (On::Group(id), Of::InGroup, right);
+    let groups = |id| (On::Part(id), Of::Groups, right);
+
+    let among_general = general(240, 300, 100) + &general(241, 300, 110);
+    let on_part = defined(200, PART, "2.");
+    let mut entities = two.clone() + &among_general + &on_part + &one();
+    assert_eq!(of_groups(&entities), [groups(PART), members(200)]);
+    // Both forms of the one, and one form for each member.
+    entities += &(own(250, 200, 101) + &own(251, 200, 111));
+    assert_eq!(of_groups(&entities), [groups(PART), members(200)]);
+    let mixed = two.clone() + &general(240, 300, 100) + &own(251, 200, 111) + &on_part + &one();
+    assert_eq!(of_groups(&mixed), [groups(PART), members(200)]);
+    // By the shape of the part, and with no definition.
+    let on_shape = two.clone() + &among_general + &defined(200, 13, "2.") + &one();
+    assert_eq!(of_groups(&on_shape), [groups(PART), members(200)]);
+    let bare = two.clone() + &among_general + &one();
+    assert_eq!(of_groups(&bare), [groups(PART)]);
+
+    // One attribute of each part, in a group of the same general property.
+    let shared = two.replace("'','x'", "'','y'").replace(
+        "#111=PROPERTY_DEFINITION('t110','',#12)",
+        "#111=PROPERTY_DEFINITION('t110','',#42)",
+    ) + &among_general;
+    let counts = [("user attribute groups", "1.")];
+    let both = one() + &property(950, "attribute validation property", PAIR, &counts);
+    assert_eq!(
+        of_groups(&(shared.clone() + &both)),
+        [groups(PART), groups(PAIR)]
+    );
+    let each = defined(200, PART, "1.") + &defined(220, PAIR, "1.");
+    assert_eq!(
+        of_groups(&(shared + &each + &both)),
+        [groups(PART), groups(PAIR), members(200), members(220)]
+    );
+}
+
+/// General properties in each other, a group of many parts each, are counted no further than the
+/// file has entities. The numbers of groups are not compared then, and those of attributes are.
+#[test]
+fn groups_that_many_parts_share_end() {
+    let long = 2000;
+    let mut entities = String::new();
+    for k in 0..long {
+        let (group, link) = (10_000 + 2 * k, 10_001 + 2 * k);
+        writeln!(
+            entities,
+            "#{group}=GENERAL_PROPERTY('','g',$);\n\
+             #{link}=GENERAL_PROPERTY_RELATIONSHIP('decomposition','',#{},#{group});",
+            group + 2
+        )
+        .unwrap();
+    }
+    writeln!(
+        entities,
+        "#{}=GENERAL_PROPERTY('','g',$);",
+        10_000 + 2 * long
+    )
+    .unwrap();
+    let mut last = 0;
+    for k in 0..long {
+        let part = 20_000 + 10 * k;
+        writeln!(
+            entities,
+            "#{part}=PRODUCT_DEFINITION('design','',#11,$);\n\
+             #{}=GENERAL_PROPERTY_RELATIONSHIP('decomposition','',#10000,#{});\n{}",
+            part + 7,
+            part + 1,
+            text(part + 1, part)
+        )
+        .unwrap();
+        last = part;
+    }
+    let counts = [
+        ("user attribute groups", "2001."),
+        ("text user attributes", "1."),
+    ];
+    let ex = exchange(&(entities + &stated(last, &counts)));
+    let of_last: Vec<_> = said(&report(&ex))
+        .into_iter()
+        .filter(|a| a.0 == On::Part(last) && a.2 != Outcome::NotStated)
+        .collect();
+    assert_eq!(
+        of_last,
+        [
+            (On::Part(last), Of::Groups, not(Why::TooMany)),
+            (On::Part(last), Of::Text, Outcome::Matches),
+        ]
+    );
+}
+
+/// The numbers of a part may be on its shape, also where that is a complex instance: a property by
+/// its supertype, and no group of attributes.
+#[test]
+fn a_complex_shape_is_no_group() {
+    let shape = "#14=( PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#12) );\n";
+    let counts = [
+        ("part user attributes", "2."),
+        ("user attribute groups", "1."),
+    ];
+    let entities = shape.to_owned()
+        + &text(100, 14)
+        + &text(110, PART)
+        + &property(200, "finish", 14, &[("group user attributes", "1.")])
+        + "#240=PROPERTY_DEFINITION_RELATIONSHIP('decomposition','',#200,#101);\n"
+        + &stated(14, &counts);
+    let on = On::Part(PART);
+    assert_eq!(
+        said(&report(&exchange(&entities))),
+        [
+            (on, Of::Part, Outcome::Matches),
+            (on, Of::Groups, Outcome::Matches),
+            (On::Group(200), Of::InGroup, Outcome::Matches),
+            (on, Of::Text, Outcome::NotStated),
+        ]
+    );
+}
+
 /// The older form of a count, a `VALUE_REPRESENTATION_ITEM` of a `NUMERIC_MEASURE`, reads as the
 /// newer one. A number that is no whole one reads as none, and an attribute that a property alone
 /// states, which is not in the practice's form, is not counted.
@@ -684,4 +831,50 @@ fn the_numbers_of_the_nist_files_match() {
     }
     assert_eq!((files, all, sets), (9, 41, 1));
     assert_eq!(others, [(Of::Integer, not(Why::Attribute { entity: 17 }))]);
+}
+
+/// The numbers of a part's PMI are read in every form those of its attributes are, by the check of
+/// the PMI too: a value item of a count or of a plain number, and complex instances.
+#[test]
+fn a_number_of_pmi_records_reads_in_every_form() {
+    let simple = |item: &str| format!("#910={item};\n");
+    let complex =
+        |item: &str| format!("#910=( {item} REPRESENTATION_ITEM('number of datums') );\n");
+    let property = "#900=PROPERTY_DEFINITION('pmi validation property','',#13);\n\
+                    #901=REPRESENTATION('',(#910),#5);\n\
+                    #902=PROPERTY_DEFINITION_REPRESENTATION(#900,#901);\n";
+    let name = "'number of datums'";
+    for (n, outcome) in [(0, Outcome::Matches), (3, off(3, 0))] {
+        for item in [
+            simple(&format!("INTEGER_REPRESENTATION_ITEM({name},{n}.)")),
+            simple(&format!(
+                "VALUE_REPRESENTATION_ITEM({name},COUNT_MEASURE({n}.))"
+            )),
+            simple(&format!(
+                "VALUE_REPRESENTATION_ITEM({name},NUMERIC_MEASURE({n}.))"
+            )),
+            complex(&format!("INTEGER_REPRESENTATION_ITEM({n}.)")),
+            complex(&format!(
+                "INTEGER_REPRESENTATION_ITEM() LITERAL_NUMBER({n})"
+            )),
+            complex(&format!("VALUE_REPRESENTATION_ITEM(COUNT_MEASURE({n}.))")),
+        ] {
+            let ex = exchange(&(item.clone() + property));
+            let answers: Vec<_> = report(&ex)
+                .answers
+                .into_iter()
+                .map(|a| (a.on, a.kind, a.outcome))
+                .collect();
+            let datums = Kind::Pmi(Count::Datums);
+            assert_eq!(answers, [(On::Part(PART), datums, outcome)], "{item}");
+            let stated = pmi::counts::stated(&ex);
+            let [figure] = &stated[..] else {
+                panic!("{item}: {stated:?}")
+            };
+            assert_eq!(
+                (figure.shape, figure.count, figure.value),
+                (13, Count::Datums, n)
+            );
+        }
+    }
 }

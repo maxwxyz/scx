@@ -13,6 +13,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
 use super::{Dimension, Pmi, Read, Reader, Tolerance, ToleranceKind};
+use crate::validation::{count as whole, item_name};
 
 /// The name every PMI validation property carries.
 const PROPERTY: &str = "pmi validation property";
@@ -132,7 +133,8 @@ pub struct Stated {
     pub shape: u64,
     /// Which count.
     pub count: Count,
-    /// The figure (the file writes it as a real).
+    /// The figure (the file writes it as a real, in an `INTEGER_REPRESENTATION_ITEM` or in a
+    /// `VALUE_REPRESENTATION_ITEM`).
     pub value: u64,
 }
 
@@ -176,23 +178,12 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
             .and_then(Param::as_list)
             .unwrap_or(&[]);
         for item in items.iter().filter_map(Param::as_ref_id) {
-            let Some(e) = ex
-                .get(item)
-                .and_then(|e| e.record("INTEGER_REPRESENTATION_ITEM"))
-            else {
-                continue;
-            };
-            let count = e.first().and_then(Param::as_str).and_then(Count::of);
-            let value = e
-                .get(1)
-                .and_then(Param::as_f64)
-                .filter(|v| *v >= 0.0 && v.fract() == 0.0 && *v <= f64::from(u32::MAX));
-            if let (Some(count), Some(value)) = (count, value) {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let Some(e) = ex.get(item) else { continue };
+            if let (Some(count), Some(value)) = (Count::of(item_name(e)), whole(e)) {
                 out.push(Stated {
                     shape,
                     count,
-                    value: value as u64,
+                    value,
                 });
             }
         }

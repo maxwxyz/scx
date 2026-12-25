@@ -354,8 +354,8 @@ pub enum Why {
     /// solid, of which the centre of the volume is measured.
     CentreOfVolume,
     /// The file's validation properties list more items than it has entities, several times over,
-    /// or its parts have more representations, items or meshes than are placed or measured: the
-    /// rest is not read.
+    /// or its parts have more representations, items or meshes than are placed or measured, or more
+    /// groups of attributes than are counted: the rest is not read.
     TooMany,
 }
 

@@ -395,7 +395,7 @@ enum Unread<'e> {
 }
 
 /// The name of a representation item (empty: it has none).
-fn item_name(e: &Instance) -> &str {
+pub(crate) fn item_name(e: &Instance) -> &str {
     // A simple item carries its name first; a complex one in its REPRESENTATION_ITEM record.
     let name = if e.is_complex() {
         e.record("REPRESENTATION_ITEM").and_then(<[Param]>::first)
@@ -488,7 +488,7 @@ fn figure<'e>(
 /// write it, of a `NUMERIC_MEASURE`. A simple item has its name before it; a complex one has the
 /// name in its `REPRESENTATION_ITEM`, and an integer item's number in the `LITERAL_NUMBER` it is
 /// (some files have it in the `INTEGER_REPRESENTATION_ITEM`).
-fn count(e: &Instance) -> Option<u64> {
+pub(crate) fn count(e: &Instance) -> Option<u64> {
     let at = usize::from(!e.is_complex());
     let count = if let Some(item) = e.record("INTEGER_REPRESENTATION_ITEM") {
         let own = item.get(at);
