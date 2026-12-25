@@ -16,13 +16,15 @@
 
 use super::flat::support::Wall;
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surface};
-use super::{edge_top, flat, scan, section, without};
+use super::{capped, edge_top, flat, scan, section, without};
+use crate::breakthrough::Read;
 use crate::direct::{Request, construct, stage, topology};
 use crate::thin::outward_plane;
 use scx_brep::op::Report;
-use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceSide, Use, UvSide, Vertex};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceSide, RegionId, Use, UvSide, Vertex};
 use scx_curve::Curve;
 use scx_local::{Motion, TANGENT_ANGLE};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -32,7 +34,7 @@ use std::f64::consts::{PI, TAU};
 
 type Side = (Point3, Vec3);
 
-/// An outer round wall: the cylinder, and its patches all over the body.
+/// An outer round wall: the cylinder, and its patches all over its lump.
 struct Round {
     at: Frame,
     r: f64,
@@ -49,6 +51,31 @@ struct Plan {
     pair: [FaceId; 2],
     at: Frame,
     r: f64,
+}
+
+/// The solid on one side of `f`; None where both sides are solid, or neither.
+fn lump(f: Face<'_>) -> Option<RegionId> {
+    let [a, b] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region());
+    (a.is_solid() != b.is_solid()).then(|| if a.is_solid() { a.id() } else { b.id() })
+}
+
+/// The edges of the faces of `lumps`, an edge once for each of its uses.
+fn edges<'a>(b: &'a Brep, lumps: &'a BTreeSet<RegionId>) -> impl Iterator<Item = Edge<'a>> {
+    b.faces()
+        .filter(|f| {
+            [FaceSide::Front, FaceSide::Back]
+                .iter()
+                .any(|&s| lumps.contains(&f.shell(s).region().id()))
+        })
+        .flat_map(|f| f.uses().map(Use::edge))
+}
+
+/// Whether two cylinders are one.
+fn same((at, r): (Frame, f64), (to, s): (Frame, f64), zone: f64) -> bool {
+    let z = at.z().as_vec();
+    (r - s).abs() <= zone
+        && to.z().as_vec().cross(z).length() <= TANGENT_ANGLE
+        && z.cross(to.origin() - at.origin()).length() <= zone
 }
 
 /// The plane each picked face goes to, with its outward side.
@@ -81,24 +108,21 @@ fn targets(
     Some(out)
 }
 
-/// The outer cylinders the flats of `pair` bound. A wall written as a net is
-/// left out: its rims prove neither what lies between them nor on which side
-/// the material is, so its body keeps the local edit.
+/// The outer cylinders the flats of `pair` bound, on their lump. A wall
+/// written as a net is left out: its rims prove neither what lies between them
+/// nor on which side the material is, so its body keeps the local edit.
 fn rounds(b: &Brep, pair: [FaceId; 2], tick: &mut dyn FnMut() -> Option<()>) -> Option<Vec<Round>> {
     let zone = b.resolution().zone().mm();
+    let own = lump(b.face(pair[0])?);
     let outer = |id: FaceId| {
         let w = b.face(id)?;
-        let Surface::Cylinder(c) = w.surface() else {
-            return None;
-        };
-        (w.shell(FaceSide::Front).region().is_solid() != (c.sense().sign() > 0.))
-            .then(|| (*c.frame(), c.radius().mm()))
-    };
-    let same = |(at, r): (Frame, f64), (to, s): (Frame, f64)| {
-        let z = at.z().as_vec();
-        (r - s).abs() <= zone
-            && to.z().as_vec().cross(z).length() <= TANGENT_ANGLE
-            && z.cross(to.origin() - at.origin()).length() <= zone
+        match w.surface() {
+            _ if own.is_none() || lump(w) != own => None,
+            Surface::Cylinder(c) => (w.shell(FaceSide::Front).region().is_solid()
+                != (c.sense().sign() > 0.))
+                .then(|| (*c.frame(), c.radius().mm())),
+            _ => None,
+        }
     };
     let mut out: Vec<Round> = Vec::new();
     for id in pair {
@@ -106,7 +130,7 @@ fn rounds(b: &Brep, pair: [FaceId; 2], tick: &mut dyn FnMut() -> Option<()>) -> 
             tick()?;
             for fin in u.edge().fins().filter(|f| f.face != id) {
                 if let Some((at, r)) = outer(fin.face)
-                    && !out.iter().any(|o| same((o.at, o.r), (at, r)))
+                    && !out.iter().any(|o| same((o.at, o.r), (at, r), zone))
                 {
                     let patches = Vec::new();
                     out.push(Round { at, r, patches });
@@ -119,7 +143,7 @@ fn rounds(b: &Brep, pair: [FaceId; 2], tick: &mut dyn FnMut() -> Option<()>) -> 
             tick()?;
             if let Some(wall) = outer(f.id()) {
                 for o in &mut out {
-                    if same((o.at, o.r), wall) {
+                    if same((o.at, o.r), wall, zone) {
                         o.patches.push(f.id());
                     }
                 }
@@ -691,9 +715,6 @@ fn plan(
     to: &[(FaceId, Surface, Side)],
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Plan> {
-    if b.lumps().take(2).count() != 1 {
-        return None;
-    }
     if !b
         .faces()
         .any(|f| matches!(f.surface(), Surface::Cylinder(_)))
@@ -809,7 +830,7 @@ fn plan(
 }
 
 /// Whether `id` can be taken off, so that the wall closes over it, and cut
-/// again at its plane without reaching anything else of the body.
+/// again at its plane without reaching anything else of its lump.
 fn ready(
     b: &Brep,
     id: FaceId,
@@ -832,7 +853,8 @@ fn ready(
     if !wall || face.loops().len() != 1 {
         return Some(false);
     }
-    for e in b.edges() {
+    let own = BTreeSet::from([lump(face)?]);
+    for e in edges(b, &own) {
         tick()?;
         // Nothing stands in front of the flat, nor of where it goes.
         for (p, n) in [Some((p, n)), to].into_iter().flatten() {
@@ -875,6 +897,12 @@ pub(in crate::direct) fn leaves(
         },
         |v| Some(&v.report),
     )?;
+    // Another lump may stand where the wall is back.
+    let many = b.lumps().take(2).count() > 1;
+    if many {
+        cx.metered(&mut budget, |cx| alone(b, lift, &made, cx))?
+            .ok_or_else(refused)?;
+    }
     // The rest of the edit, on the stock without that flat.
     let mut rest = Vec::new();
     let mut with = Vec::new();
@@ -895,11 +923,16 @@ pub(in crate::direct) fn leaves(
             construct(&made.body, &rest, ask, None, cx)
         })?;
         made = made.then(moved);
+        if many {
+            cx.metered(&mut budget, |cx| alone(b, lift, &made, cx))?
+                .ok_or_else(refused)?;
+        }
     }
+    let own = owned(b, lift, &made).ok_or_else(refused)?;
     let face = b.face(lift).ok_or_else(refused)?;
-    let own = to.iter().find(|t| t.0 == lift);
-    let target = own.map_or_else(|| face.surface(), |t| &t.1);
-    let side = own
+    let asked = to.iter().find(|t| t.0 == lift);
+    let target = asked.map_or_else(|| face.surface(), |t| &t.1);
+    let side = asked
         .map(|t| t.2)
         .or_else(|| outward_plane(face))
         .ok_or_else(refused)?;
@@ -909,7 +942,7 @@ pub(in crate::direct) fn leaves(
     // How far the stock reaches past that plane.
     let high = scan(cx, &mut budget, |tick| {
         let mut high = f64::NEG_INFINITY;
-        for e in made.body.edges() {
+        for e in edges(&made.body, &own) {
             tick()?;
             high = high.max(edge_top(e, side.0, side.1)?);
         }
@@ -918,7 +951,7 @@ pub(in crate::direct) fn leaves(
     .ok_or_else(refused)?;
     if high <= b.resolution().zone().mm() {
         if high > 0. {
-            let left = segment(&made.body, &plan, high, side.1).ok_or_else(refused)?;
+            let left = segment(&made.body, &own, &plan, high, side.1).ok_or_else(refused)?;
             made = without(made, lift, left, cx)?;
         }
         cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
@@ -929,23 +962,136 @@ pub(in crate::direct) fn leaves(
         return Ok(Some(made));
     }
     let chart = [(lift, target.clone())];
-    section(
-        made,
-        lift,
-        target,
-        plane.frame().z().as_vec().dot(side.1) > 0.,
-        Some((Request::Supports(&chart), None)),
-        cx,
-        budget,
-    )
+    let behind = plane.frame().z().as_vec().dot(side.1) > 0.;
+    let ask = Request::Supports(&chart);
+    if many {
+        // A plane has no end, and would part the other lumps too: what stands
+        // past it of this one is taken off.
+        let part = |b: &Brep, of: &[RegionId]| b.part(of, cx.doc).map(|p| p.0);
+        let all: Vec<RegionId> = own.into_iter().collect();
+        let stock = part(&made.body, &all).map_err(|_| refused())?;
+        let cut = stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_boolean::split(&stock, &scx_boolean::Tool::Surface(target), cx)
+                    .map_err(OffsetError::Boolean)
+            },
+            |s| Some(&s.done.report),
+        )?;
+        let past = if behind { &cut.front } else { &cut.back };
+        let waste = cut.done.body.part(past, cx.doc).map_err(|_| refused())?.0;
+        let clipped = stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_boolean::boolean(&made.body, &waste, scx_boolean::BooleanOp::Subtract, cx)
+                    .map_err(OffsetError::Boolean)
+            },
+            |d| Some(&d.report),
+        )?;
+        return capped(
+            made.then(clipped.kind()),
+            lift,
+            target,
+            Some(ask),
+            cx,
+            budget,
+        );
+    }
+    section(made, lift, target, behind, Some((ask, None)), cx, budget)
 }
 
-/// The record of a segment of the wall no higher than `high`.
-fn segment(b: &Brep, plan: &Plan, high: f64, n: Vec3) -> Option<scx_brep::op::Removed> {
+/// The lump the flat `lift` of `b` was on, in `made`, which has no such face.
+fn owned(b: &Brep, lift: FaceId, made: &Done<Moved>) -> Option<BTreeSet<RegionId>> {
+    let was = lump(b.face(lift)?)?;
+    let mut out = BTreeSet::new();
+    for f in b.faces().filter(|f| lump(*f) == Some(was)) {
+        for now in made.changes.faces.kept(f.id()) {
+            out.extend(lump(made.body.face(now)?));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Whether the lump the flat `lift` was on is proved clear of every other in
+/// `made`: no two of their faces meet, and no other stands inside it.
+fn alone(
+    b: &Brep,
+    lift: FaceId,
+    made: &Done<Moved>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<()>, OffsetError> {
+    let Some(own) = owned(b, lift, made) else {
+        return Ok(None);
+    };
+    let body = &made.body;
+    let of = |id: FaceId| body.face(id).and_then(lump);
+    let mut asked: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
+    for (f, g) in scx_check::pairs_since(body, b) {
+        let (Some(a), Some(c)) = (of(f), of(g)) else {
+            return Ok(None);
+        };
+        if own.contains(&a) != own.contains(&c) {
+            asked.insert((f, g));
+        }
+    }
+    let mut budget = cx.budget();
+    let read = cx.metered(&mut budget, |cx| {
+        crate::join::pairs_cross(b, body, asked.clone(), cx)
+    })?;
+    let Read::Clear(clear) = read else {
+        return Ok(None);
+    };
+    if !asked.is_subset(&clear) {
+        return Ok(None);
+    }
+    let all: Vec<RegionId> = own.iter().copied().collect();
+    let Ok((stock, _)) = body.part(&all, cx.doc) else {
+        return Ok(None);
+    };
+    // Clear of its boundary, a lump is inside it or outside it as one.
+    for other in body.lumps().filter(|r| !own.contains(r)) {
+        let one = BTreeSet::from([other]);
+        let Some(e) = edges(body, &one).next() else {
+            return Ok(None);
+        };
+        let before = budget.used();
+        let at = e.start().point();
+        let class =
+            scx_bodyq::classify_point_under(&stock, at, cx.settings.proofs, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used() - before);
+        match class {
+            Ok(scx_bodyq::PointClass::In(r))
+                if !stock.region(r).is_some_and(scx_brep::Region::is_solid) => {}
+            Ok(_) => return Ok(None),
+            Err(e) => {
+                return match e.kind() {
+                    ErrorKind::Exhausted => Err(OffsetError::Exhausted),
+                    ErrorKind::Cancelled => Err(OffsetError::Stopped),
+                    _ => Ok(None),
+                };
+            }
+        }
+    }
+    Ok(Some(()))
+}
+
+/// The record of a segment of the wall no higher than `high`, on the lump `own`.
+fn segment(
+    b: &Brep,
+    own: &BTreeSet<RegionId>,
+    plan: &Plan,
+    high: f64,
+    n: Vec3,
+) -> Option<scx_brep::op::Removed> {
     let z = plan.at.z().as_vec();
     // The outermost end each way holds the whole wall behind it.
     let mut caps: [Option<Side>; 2] = [None; 2];
     for f in b.faces() {
+        if !lump(f).is_some_and(|r| own.contains(&r)) {
+            continue;
+        }
         let Some((q, m)) = outward_plane(f) else {
             continue;
         };

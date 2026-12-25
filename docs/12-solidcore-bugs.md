@@ -7805,7 +7805,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the disk less the two segments, which no longer overlap: 6340.0038682, six faces.
 - solidcore (`offset_faces`): five faces and 6340.1997264; its validity check finds nothing. With one end also cut by a plane tilted by 0.04 (8.85 from the middle): 6339.7145480, truth 6339.5194927. Flats at 10.5, 34 degrees apart, one out by 0.5: 6430.4181132, truth 6424.9250082. Both flats, or a flat and an end, moved in one edit do the same. Once the moved flat is past the wall it refuses.
 - scx: the truth in each of these (scx-offset `direct/parting.rs::two_flats_that_part_leave_the_wall_between_them`). It gave solidcore's figures before PF7700.
-- Row: PF7700, PF8021. Seen: pin d917cbe37f.
+- The same with another lump in the body: with a loose 5 mm cube beside that bar solidcore gives 6465.199726 for 6465.003868 at 0.7, and 6473.825060 for 6472.918520 at 0.8, valid. scx gives the truth (`flats_part_on_a_bar_beside_other_lumps`).
+- Row: PF7700, PF8021, PF9306. Seen: pin d917cbe37f.
 
 ### `offset-end-past-an-oblique-flat-s-chord-oversized`
 

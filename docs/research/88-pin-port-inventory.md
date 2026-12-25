@@ -166054,3 +166054,15 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   chamfered rim.
 - **Cost** (instructions, optimised test build): a plain block's end under 0.01%, a bar's flat short of parting
   1.7% (3.30 M to 3.36 M), an edit that parts them 12.0 M.
+
+## PF9306 and PF9167 as built (2026-12-25)
+
+One fault: the reading of flats that part took bodies of one lump only, and any other kept the local edit, silently.
+- **The reading is of one lump**: the wall's patches, what stands in front of a flat, and how far the stock reaches past
+  the plane asked for are read on the lump of the two flats. A second bar in the same edit is read in its own turn.
+- **The cut**: a plane has no end and would part the other lumps too. With more than one lump, the bar's own part past
+  the plane is taken off by itself. A body of one lump is cut as before.
+- **Another lump where the wall would be back** (`alone`): the bar without its flat has to be proved clear of every other
+  lump, no two faces meeting and none inside the other, else the edit is refused and names the two flats. So a lump in
+  front of the flat but short of the wall is refused also where the flat would stop before it.
+- perf: only a body of several lumps pays, and only where flats part: that proof, and two booleans for one split.

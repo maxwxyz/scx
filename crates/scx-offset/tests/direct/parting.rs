@@ -22,17 +22,7 @@ fn segment(h: f64) -> f64 {
 
 /// The face with outward normal `n`.
 fn facing(b: &Brep, n: Vec3) -> FaceId {
-    b.faces()
-        .find(|f| {
-            let Surface::Plane(p) = f.surface() else {
-                return false;
-            };
-            let z = p.frame().z().as_vec();
-            let out = f.shell(scx_brep::FaceSide::Back).region().is_solid();
-            ((if out { z } else { -z }) - n).length() < 1e-9
-        })
-        .unwrap()
-        .id()
+    all_facing(b, n).next().unwrap()
 }
 
 fn at(degrees: f64) -> Vec3 {
@@ -574,6 +564,119 @@ fn a_bar_right_on_a_foot_is_refused_read_or_not() {
                 for id in ids {
                     assert!(said.contains(&format!("{id:?}")), "{said}");
                 }
+            }
+        }
+    });
+}
+
+/// `a` and `b`, apart from each other, as one body.
+fn beside(a: &Brep, b: &Brep, cx: &Cx<'_>) -> Brep {
+    scx_brep::compound(&[a, b], cx.doc).unwrap().0
+}
+
+fn block(x: f64, y: f64, z: f64, sides: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+    scx_make::block(&frame(x, y, z), sides.map(mm), cx)
+        .unwrap()
+        .body
+}
+
+/// PF9306, PF9167. The wall comes back whatever else is in the body: a loose cube before the bar
+/// or after it, one with a side in the plane the flat goes to, a second bar edited with it, and a
+/// box around the bar.
+#[test]
+fn flats_part_on_a_bar_beside_other_lumps() {
+    in_both(|cx| {
+        let bar = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        for d in [0.7, 0.8] {
+            let want = apart(17., &[10. + d, 10.]);
+            // The cube's side at 10 + d lies in the plane asked for.
+            for x in [30., 10. + d] {
+                let cube = block(x, 20., 0., [5.; 3], cx);
+                for b in [beside(&bar, &cube, cx), beside(&cube, &bar, cx)] {
+                    let made =
+                        direct::move_faces(&b, &[facing_at(&b, 10.)], Motion::Offset(mm(d)), cx)
+                            .unwrap();
+                    no_tool(&made.changes);
+                    assert!(
+                        (valid(&made.body, cx) - want - 125.).abs() < 1e-6,
+                        "{d} {x}"
+                    );
+                    assert_eq!(made.body.lumps().count(), 2);
+                    assert_eq!(made.body.faces().count(), 12);
+                }
+            }
+            // Both bars, the second 50 along Y.
+            let far = Affine::translation(Vec3::Y * 50.);
+            let mut other = bar.edit();
+            other.transform(&far, cx.doc).unwrap();
+            let other = other.finish(cx.doc).unwrap().0;
+            let b = beside(&bar, &other, cx);
+            let picks: Vec<FaceId> = all_facing(&b, Vec3::X).collect();
+            assert_eq!(picks.len(), 2);
+            let made = direct::move_faces(&b, &picks, Motion::Offset(mm(d)), cx).unwrap();
+            no_tool(&made.changes);
+            assert!((valid(&made.body, cx) - 2. * want).abs() < 1e-6, "{d}");
+            assert_eq!(made.body.lumps().count(), 2);
+            // In the cavity of a box.
+            let shell = scx_boolean::boolean(
+                &block(-20., -20., -20., [40.; 3], cx),
+                &block(-15., -15., -15., [30.; 3], cx),
+                scx_boolean::BooleanOp::Subtract,
+                cx,
+            )
+            .unwrap()
+            .body;
+            let b = scx_boolean::boolean(&shell, &bar, scx_boolean::BooleanOp::Union, cx)
+                .unwrap()
+                .body;
+            assert_eq!(b.lumps().count(), 2);
+            let made =
+                direct::move_faces(&b, &[facing_at(&b, 10.)], Motion::Offset(mm(d)), cx).unwrap();
+            assert!((valid(&made.body, cx) - want - 37000.).abs() < 1e-6, "{d}");
+        }
+    });
+}
+
+/// The plane faces with outward normal `n`.
+fn all_facing(b: &Brep, n: Vec3) -> impl Iterator<Item = FaceId> {
+    b.faces()
+        .filter(move |f| {
+            let Surface::Plane(p) = f.surface() else {
+                return false;
+            };
+            let z = p.frame().z().as_vec();
+            let out = f.shell(scx_brep::FaceSide::Back).region().is_solid();
+            ((if out { z } else { -z }) - n).length() < 1e-9
+        })
+        .map(scx_brep::Face::id)
+}
+
+/// The face with outward normal X at `x`.
+fn facing_at(b: &Brep, x: f64) -> FaceId {
+    all_facing(b, Vec3::X)
+        .find(|&f| {
+            b.face(f)
+                .unwrap()
+                .uses()
+                .all(|u| (u.edge().start().point().x - x).abs() < 1e-9)
+        })
+        .unwrap()
+}
+
+/// A lump that stands where the wall would be back, in front of the flat, is not run into: the
+/// move is refused, or right.
+#[test]
+fn a_lump_in_front_of_the_flat_is_not_swallowed() {
+    in_both(|cx| {
+        let bar = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        for (x, side) in [(10.2, 0.1), (10.75, 0.1), (10.2, 3.)] {
+            let cube = block(x, -0.05, 0., [side; 3], cx);
+            let b = beside(&bar, &cube, cx);
+            let made = direct::move_faces(&b, &[facing_at(&b, 10.)], Motion::Offset(mm(0.7)), cx);
+            if let Ok(made) = made {
+                let want = apart(17., &[10.7, 10.]) + side * side * side;
+                assert!(x > 10.7, "{x} {side}");
+                assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{x} {side}");
             }
         }
     });
