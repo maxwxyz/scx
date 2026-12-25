@@ -11,7 +11,7 @@ The importer gives a part one of its three descriptions and none of the user att
 **Attributes.** `scx_step::attributes::read(&Exchange, &Limits)` returns the attributes and a list of what is not among them, following the CAx-IF recommended practices for user defined attributes 1.8. It is a reader of the parsed file, as `material`, `validation` and `pmi` are. It needs no body and cannot fail, so it cannot stop an import.
 
 - The value is a text, an integer, a real, yes or no, or a measure with its quantity and unit.
-- Lengths and angles are in millimetres and radians, as the geometry is (0.02 in reads as 0.508 mm). Areas, volumes, masses and times are in mm², mm³, g and s. A unit whose size the file does not state, or whose SI prefix STEP does not define, is never taken for 1: the value stays as written, with the unit's name.
+- Lengths and angles are in millimetres and radians, as the geometry is (0.02 in reads as 0.508 mm). Areas, volumes, masses and times are in mm², mm³, g and s. A unit whose size the file does not state, or whose SI prefix STEP does not define, is never taken for 1: the value stays as written, with the unit's name. A value without a unit of its own is in the unit its context gives for that quantity.
 - An attribute is on a part, an occurrence, faces, edges, vertices or bodies, or a PMI record. It carries the name of its group.
 - Both written forms are read: the `GENERAL_PROPERTY` with its association, and the older `PROPERTY_DEFINITION` alone.
 - The default limits are 256 attributes for each part and 4,096 bytes for each text. What is over them is listed with its reason, as is an attribute without a value.
@@ -19,7 +19,12 @@ The importer gives a part one of its three descriptions and none of the user att
 
 In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle_rad` and `seconds`, which share the code of `length_mm` and `grams`. All four give `None` for a prefix STEP does not define, also through conversions. How geometry reads such a unit (`unit_factor`, `context`) is unchanged here; `claude/step-unknown-si-prefix` (https://github.com/tangency-labs/scx/issues/292) changes that.
 
-`material::read` is rebuilt without a change in what it returns: it now notes which properties it gives in full, and the attribute reader asks for that instead of repeating the rules.
+**Materials.** `material::read` now notes which properties it gives in full, and the attribute reader asks for that instead of repeating the rules. What it returns changes in two cases:
+
+- A material on a complex `PRODUCT_DEFINITION_SHAPE`, or on an aspect whose shape is given by complex instances, is read. So is the id of a complex item without a description.
+- Many aspects can share one long list of solids. The reader takes up to four items for each entity of the file from these lists. A material past that is not returned there and is an attribute instead. A file whose aspects list solids of their own does not get near this.
+
+**Complex instances.** An entity may be written with one record for each of its types. Properties, values, units, targets and materials written that way read as the simple ones do. The reader of products and occurrences in `scx-p21` takes simple instances only, as before.
 
 ## Decisions to look at
 
@@ -35,10 +40,11 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 
 - Density, force, temperature and other quantities are returned in the file's unit, with its name.
 - Representation items other than text, integer, real, boolean and measure are listed as not read.
+- An area or a volume without a unit of its own needs an area or volume unit in its context. None is made up from the context's length unit.
 
 ## Tests
 
-`crates/scx-step/tests/attributes.rs`, 36 tests. The small files are written in the test, so no data file is added.
+`crates/scx-step/tests/attributes.rs`, 46 tests. The small files are written in the test, so no data file is added.
 
 - All 611 associations of the 17 NIST AP242 files end as an attribute or as an entry with a reason: 367 attributes, 56 PMI notes, 184 past the limit of one part and 4 on a geometric set the writing program keeps for itself. The expected numbers for each file come from a separate script that does not use this code. The test also compares with the counts the files state about themselves. It reads the files from `SCX_CORPUS_CACHE` and passes without them.
 - The three attributes of `nist_ctc_01` by name, value and target.
@@ -48,6 +54,8 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 - Two occurrences with their designators and attributes, text outside ASCII in both encodings, each of the three descriptions alone, groups, both written forms, reference cycles.
 
 `scx-p21`: the formation's description, plane angle units and time units.
+
+**One-off check of complex instances,** not part of the branch: a script wrote every simple instance whose type has supertypes as a complex one, each record with the attributes its own type declares in the AP242 schema. In the 33 NIST files (17 AP242, 16 AP203) these are 405,112 instances. Attributes, left out entries and materials were then the same as for the original, in each of these files and in 57 small files of the tests. The first run had 716 differences in the NIST files. They led to four of the fixes under "Third round" below.
 
 ## Review findings
 
@@ -68,7 +76,7 @@ First round:
 - 5050429959 (the name a unit has from its kind was not under the limit of a text): fixed in `b58a63cc`.
 - 5050429965 (the crate's summary promised that everything left out is listed): fixed in `a9fd2bed`, see 5050429920.
 
-Second round, final:
+Second round:
 
 - Maintainer, 24 December 21:55 UTC, and 5050591248 (a unit with a prefix such as `.KILOO.` was read as if it had none): fixed in `798dbfb5`.
 - 5050589714, 5050591243 (material values the material reader discards were in neither reader): fixed in `9fe9bbf5`.
@@ -92,13 +100,36 @@ Second round, final:
 
 **5050591255:** Correct, fixed in `571b0ba3` with the strict size as the filter. In addition, a context with several units that all have no stated size now gives none, instead of the first.
 
+### Third round
+
+**5050993162:** Correct, fixed in `a0a83410`. Every entry of a shared list now counts against the budget before it is looked at, also one that names nothing.
+
+**5050991146:** Correct, fixed in `e39cef24`. The context's unit is chosen by what the value measures: masses, times, areas and volumes are converted like lengths, any other quantity gets the unit's name. A context with two different units of one quantity gives none.
+
+**5050991155:** Correct, fixed in `2064f7a5`. What a complex `PRODUCT_DEFINITION_SHAPE` is of is taken from its `PROPERTY_DEFINITION` record, for an attribute on the shape and for one on an aspect of it. The same goes for the part number of a complex `PRODUCT_DEFINITION`.
+
+**5050993166:** Correct, fixed in `8794fb73`. The material reader and the exclusion now use one budget and one pass, so a material is given by exactly one of them. A shared list of values is looked through once and needs no budget; only the lists of solids do, see "Materials" above.
+
+Found while reading the whole diff again for the same patterns, each with a test that failed before:
+
+- `548b3fef`: a complex integer, real, boolean or logical item was listed as having no value, and a complex derived SI unit lost its name.
+- `9b369221`: a complex edge, vertex, solid or oriented use was `Item::Other`. An oriented shell was too, also as a simple instance.
+- `5830a912`: a long label of a named unit was looked through for each derived unit that shares it (18.8 s for 20,000 of them), and a long part number compared for each property that gives it again.
+- `b3ed2ec2`: a simple `CONTEXT_DEPENDENT_UNIT` or `CONVERSION_BASED_UNIT` has its label after the dimensions and lost it. A `VELOCITY_UNIT((..))` is now named by its elements.
+- `3d2f132d`: a material on a complex shape was not read as one.
+- `1858308c`: a complex `DRAUGHTING_MODEL_ITEM_ASSOCIATION` gave its drawing as geometry of the aspect.
+- `41c4ec70`: the id of a complex material item without a description was lost.
+
+## Merging
+
+This branch conflicts in `crates/scx-p21/src/units.rs` with https://github.com/tangency-labs/scx/pull/437 and https://github.com/tangency-labs/scx/pull/485, which give a unit with an undefined SI prefix no size as well. The version of https://github.com/tangency-labs/scx/pull/485 applies: there such a unit has no size for geometry either, and only a length unit that the context itself names is still read as 1000 mm, with a warning. Nothing of either branch is merged here. To resolve it:
+
+- Take the side of https://github.com/tangency-labs/scx/pull/485 in all five conflicts. `stated_prefix()` goes with that; its `si_prefix()` returns the same `Option`.
+- In `in_si`, which reads masses and times here, write `return si_prefix(si.first()).filter(|_| si.get(1).and_then(Param::as_enum) == Some(kind.1));`
+- The last line of the test `a_prefix_step_does_not_define_states_no_size` says that geometry still reads the unit as 1000 mm. That is the behaviour https://github.com/tangency-labs/scx/pull/485 changes on purpose, so the line has to expect `None`.
+
+Tried in a local merge of `41c4ec70` with https://github.com/tangency-labs/scx/pull/485 at `ecd6403c`, not pushed: with the first two steps that line is the only failure in the whole tests of `scx-p21`, and the library tests, `attributes` and `write` of `scx-step` pass.
+
 ## Checks run
 
-Final. All on the head, `571b0ba3`, based on `main` at `3e3dc89396`, with `SCX_CORPUS_CACHE` set:
-
-- Whole tests of `scx-step`: 872 passed in 43 test programs (the library and all 42 of `tests/`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them); 11 ignored, all marked so on `main`; 0 failed.
-- Whole tests of `scx-p21`: 123 passed, 0 failed.
-- `cargo fmt --all --check`: clean.
-- `cargo xtask lint` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
-- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- `material::read` before and after: the same result on 40,000 small files made at random (8,190 materials). This comparison was run once and is not part of the branch.
+The whole tests are running on the head, `41c4ec70`. Results follow here.
