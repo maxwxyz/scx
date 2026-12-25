@@ -6215,9 +6215,10 @@ impl BlendNet {
 
     /// A revolution net's parts ([`NetParts::revolved`]): the net is exact from the
     /// definition, so it is built again over its run and must be the one read, to the bit,
-    /// with every span claimed certified; its bounds are the build's. A net written before row
-    /// `PF9133` had a span of its own past a quarter by a hair, and is read as it was built then
-    /// (compatibility read only).
+    /// with every span claimed certified; its bounds are the build's. Today's build and the
+    /// one before row `PF9133` ([`revolve::Writer`]) are each tried by themselves, so a net of
+    /// either writer reads back at any tolerance that writer kept; where neither is the net
+    /// read, the cause is today's.
     fn revolved_from(
         blend: &Blend,
         along: Extent1d,
@@ -6230,25 +6231,23 @@ impl BlendNet {
         if fit != NetFit::Exact || !joints.is_empty() {
             return Err(NetError::Parts(PartsCause::Section));
         }
-        let mut built = blend
-            .to_nurbs_revolved(along, tolerance)?
-            .ok_or(NetError::Parts(PartsCause::Section))?;
-        if built.net != *net
-            && let Some(split) = blend.to_nurbs_revolved_split(along, tolerance)?
-            && split.net == *net
-        {
-            built = split;
-        }
-        if built.spans.len() != claims.len() {
-            return Err(NetError::Parts(PartsCause::ProofCount));
-        }
-        if claims.iter().any(|c| *c != SpanClaim::Certified) {
-            return Err(NetError::Parts(PartsCause::Proof));
-        }
-        if built.net != *net {
-            return Err(NetError::Parts(PartsCause::Spans));
-        }
-        Ok(built)
+        let read = |writer| {
+            let built = blend
+                .revolved_by(along, tolerance, writer)?
+                .ok_or(NetError::Parts(PartsCause::Section))?;
+            if built.spans.len() != claims.len() {
+                return Err(NetError::Parts(PartsCause::ProofCount));
+            }
+            if claims.iter().any(|c| *c != SpanClaim::Certified) {
+                return Err(NetError::Parts(PartsCause::Proof));
+            }
+            if built.net != *net {
+                return Err(NetError::Parts(PartsCause::Spans));
+            }
+            Ok(built)
+        };
+        read(revolve::Writer::Now)
+            .or_else(|now| read(revolve::Writer::SpanPastQuarter).map_err(|_| now))
     }
 
     /// The bound of each certified span, proved from the net's stored rows as its build did:

@@ -166082,7 +166082,8 @@ such an end (PF1246). A quarter pie, radius 10 and 10 high, its rim edge written
   1e-12 off, the run ends 1e-13 rad past the quarter, a little over the 64 ulps that `Arcs::bezier` takes for one, and the net had a last span 1e-12 mm
   long. It lies on the face, between the arc's end and the end face, and its points are the torus's, but its tangent is the rounding of its rows: the Full
   check read a crease (`SurfaceFlaw`). Now the arc before it runs on to the end where that stays the circle to a rounding of the angle
-  (`Arcs::bezier_past`, the rule face boxes have had since PF8396). A net saved with the short span is read back as it was.
+  (`Arcs::bezier_past`, the rule face boxes have had since PF8396). A saved net is built again to be read, by today's rule or,
+  where that does not give it, by the arcs and the bound it was written with (`revolve::Writer`), so it reads at the tolerance it was kept to.
 - **Open.** An edge with no speed at an end that is no line, arc or square of a parameter, its end face leaning out, is refused: its spine would have to be
   run on past the end. So, mostly, is an arc run by another pace than the square where it is 1e-9
   longer than a top net it bounds; with its end on the net it is built.

@@ -31,6 +31,7 @@ use super::{
     BlendNet, Folding, Laid, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim,
     SpanProof, Undecided,
     forward::{End, keep_forward, regular},
+    revolve::Writer,
 };
 use crate::{Cylinder, Plane, Surface};
 
@@ -2701,7 +2702,7 @@ fn a_revolved_round_a_hair_past_a_quarter_has_no_short_span() {
             x.cross(y).length() / (x.length() * y.length())
         };
         let split = b
-            .to_nurbs_revolved_split(run(lo, hi), 1e-9)
+            .revolved_by(run(lo, hi), 1e-9, Writer::SpanPastQuarter)
             .unwrap()
             .unwrap();
         assert_eq!(split.spans().len(), 2);
