@@ -33,6 +33,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::blend::Blend;
 
 use crate::chain::Chain;
+use crate::closed::Rims;
 use crate::error::TraceError;
 use crate::law_split::Cut;
 use crate::{BlendAsk, Chamfer, InsertError, Size};
@@ -139,7 +140,13 @@ fn starts(
     }
     let traced = Chain::new(body, &[e]).and_then(|chain| {
         let (size, section) = (&ask.size, ask.section);
-        crate::trace::trace(body, &chain, size, section, tolerance, budget, stop)
+        // no farther than the edge: only its own rails are read. Run on past it, a run went over
+        // the next edge and crept up to a tangent end there (row PF9016)
+        let over = [ta, tb].map(Some);
+        let rims = Rims::new(body);
+        crate::trace::trace_to(
+            body, &chain, size, section, tolerance, over, &rims, budget, stop,
+        )
     });
     let traced = match traced {
         Ok(traced) => traced,

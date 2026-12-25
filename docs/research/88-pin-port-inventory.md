@@ -167029,3 +167029,10 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+
+## PF9016 as built (2026-12-25)
+
+- `narrow_split::starts` traces an edge with a tangent end alone, to read off its rails where the chamfer starts to narrow. Alone, the edge's other end is open, so the run went on past it, over the next edge of the same crease, and crept up to that edge's tangent end, which its blend does not know it closes at: on a joint of two pipes leaning 150 degrees, 21135 and 25048 spans down to `7e-11` long, none of them read.
+- The trace now stops at the edge's own ends (`trace::trace_to`). No step rule, tolerance or bound changed. That blend: 19.4 s to 0.17 s under Sample, 0.21 s under Prove.
+- Over 13 leans from 10 to 170 and six pairs of distances, both modes: every place read is the same to the last bit, and every result the same. One edge of an elbow's test that did not trace alone before does now, and is cut where it starts to narrow.
+- Pin: no such law (its chamfer has no narrowing). Owed as before: `ChamferAlong` (67).

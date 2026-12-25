@@ -1588,6 +1588,38 @@ pub(crate) fn traced_past_to(
     .0
 }
 
+/// [`trace_on_rims`] with each run's march past its open ends stopped at `to` where given, as
+/// [`traced_past_to`]'s is (row `PF9016`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_to(
+    body: &Brep,
+    chain: &Chain,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    to: [Option<f64>; 2],
+    rims: &closed::Rims<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
+    traced_off(
+        body,
+        chain,
+        size,
+        section,
+        tolerance,
+        &[],
+        None,
+        false,
+        None,
+        to,
+        rims,
+        budget,
+        stop,
+    )
+    .0
+}
+
 /// Row `PF997`: [`trace_on_rims`] with the chain's end link `link`, whose first station is off
 /// its face ([`TraceError::StartsOutside`]), traced with both rails on their supports
 /// continued ([`Run::past`]), as [`trace_past`] continues a face of every link: the pin's rail
