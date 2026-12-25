@@ -166091,6 +166091,10 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   whole face (`flat::holds_net`, recognition's own certificates against the final plane): a top 10 x 10 raised 7e-6 at its middle is 3.8e-6 off
   the plane read and 7e-6 off its vertices'. Where one face of the blend's ends fails it, none is put on a plane and the blend of the full width is
   refused by name (`TraceError::Undecided`, `OnNets::else_refused`).
+  The box those proofs run over is cut at the net's ends. A face whose loops run on past one, by a rounding of a pcurve or by more, lies on
+  the end span continued, so height and side are proved on that strip too (`flat::strips`, `extended_within`, `partials_over_continued`): past
+  its net's last knot a face 2.2e-6 mm longer rose 7e-6 off the plane, and neither proof saw it. A strip cannot be refused outright: exact
+  copies of planes carry pcurves a rounding past the end (slopes -0.5 and -1 here).
   The width is read by the planes of the faces' vertices too, not only by the nets' normals at the edge: a back written of degree 2 and raised 1e-9
   at its middle leans there, so a round of 10 read 2e-9 wider than its face was taken for one past it, and stood on a shelf 7.7 to 73.9 mm³ off.
 - A normal refused while `far_ends` reads whether the end face runs on is recorded, with no end found too (`FarEnds`), on the

@@ -1762,7 +1762,9 @@ pub(crate) fn deleted(flat: FaceId, cause: scx_local::LocalError) -> InsertError
 mod tests {
     use super::*;
     use scx_brep::Document;
+    use scx_brep::UseGeom;
     use scx_brep::op::PlainCx;
+    use scx_curve::{Curve2, Line2};
     use scx_make::Span;
     use scx_num::frame::Sense;
     use scx_nurbs_surface::{Net, NurbsSurface};
@@ -1963,5 +1965,119 @@ mod tests {
             let set = through_its_vertices(&net, f, n, &read, budget, &cx).unwrap();
             assert_eq!(set.is_some(), taken, "{control}");
         }
+    }
+
+    /// Row `PF8754`, t2's 1296N: a face that runs on past the end of its net, by 15 of 2^-26 of the net's
+    /// width, lies on the end span continued. The plane of the vertices is taken where the net keeps to it
+    /// there too, along either parameter: not where that span rises 7e-6 off it and is back on it at the
+    /// face's edge, though the net itself keeps within 3.3e-6, nor where it turns back on itself in the plane.
+    #[test]
+    fn a_plane_through_the_vertices_is_taken_only_where_the_net_continued_keeps_to_it() {
+        let d = scx_num::fmath::powi(2.0, -26);
+        // 8 mm a side; the last span, 2^-26 long, runs from 8 (1 - d)
+        let a = 8.0 * (1.0 - d);
+        let straight = [0.0, a / 2.0, a, a + 4.0 * d, 8.0];
+        // as far as 8 (1 + d) and back again
+        let folded = [0.0, a / 2.0, a, a + 4.0 * d, a + 7.0 * d];
+        let flat = [0.0; 5];
+        let risen = [0.0, 0.0, 0.0, 1.75e-6, 3.281_25e-6];
+        let past = 1.0 + 15.0 * d;
+        for (what, long, rise, (end, size), taken) in [
+            ("ends with the net", straight, risen, (1.0, 8.0), true),
+            ("flat past it", straight, flat, (past, 8.0 * past), true),
+            ("rises past it", straight, risen, (past, 8.0 * past), false),
+            (
+                "turns back past it",
+                folded,
+                flat,
+                (past, a - 128.0 * d),
+                false,
+            ),
+        ] {
+            for swapped in [false, true] {
+                let set = put_through_its_vertices((long, rise), (end, size), swapped);
+                assert_eq!(set.is_some(), taken, "{what}, swapped {swapped}");
+            }
+        }
+    }
+
+    /// [`through_its_vertices`] for the top of a block, `size` by 8 and at z = 0, on a biquadratic net whose
+    /// rows along its longer side stand at `long`, the middle one raised by `rise`, and whose last span is
+    /// 2^-26 long; the face runs to the parameter `end` of it. That side is `v` where `swapped`.
+    fn put_through_its_vertices(
+        (long, rise): ([f64; 5], [f64; 5]),
+        (end, size): (f64, f64),
+        swapped: bool,
+    ) -> Option<Plane> {
+        let doc = Document::default();
+        let d = scx_num::fmath::powi(2.0, -26);
+        let kv = |k: Vec<f64>| scx_nurbs::KnotVector::new(2, k).unwrap();
+        let longer = kv(vec![0.0, 0.0, 0.0, 1.0 - d, 1.0 - d, 1.0, 1.0, 1.0]);
+        let short = kv(vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        let across = [0.0, 4.0, 8.0];
+        let up = |i: usize, j: usize| if j == 1 { rise[i] } else { 0.0 };
+        let s = if swapped {
+            let at = |k: usize| [across[k / 5], long[k % 5], up(k % 5, k / 5)];
+            let net = Net::new(3, 5, (0..15).map(at).collect()).unwrap();
+            NurbsSurface::new(short, longer, net, None)
+        } else {
+            let at = |k: usize| [long[k / 3], across[k % 3], up(k / 3, k % 3)];
+            let net = Net::new(5, 3, (0..15).map(at).collect()).unwrap();
+            NurbsSurface::new(longer, short, net, None)
+        };
+        let (sizes, ends) = if swapped {
+            ([8.0, size, 8.0], [1.0, end])
+        } else {
+            ([size, 8.0, 8.0], [end, 1.0])
+        };
+        let at = Frame::new(Point3::new(0.0, 0.0, -8.0), Vec3::Z, Vec3::X).unwrap();
+        let made = scx_make::block(
+            &at,
+            sizes.map(Length::from_mm),
+            &mut PlainCx::new().cx(&doc),
+        );
+        let b = made.unwrap().body;
+        let on = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z == 0.0);
+        let f = b.faces().find(on).unwrap().id();
+        let Surface::Plane(top) = *b.face(f).unwrap().surface() else {
+            panic!("a block's top is a plane");
+        };
+        // `finish` takes a use past the end only within its own accuracy, and the span that rises is steep
+        let bound = std::sync::Arc::new(scx_num::cert::Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-4)).unwrap(),
+            basis: scx_num::cert::Basis::Measured,
+        });
+        let mut draft = b.edit();
+        let r = draft.face_mut(f).unwrap();
+        for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                panic!("a block's use has a pcurve");
+            };
+            // each corner at its own corner of the parameters
+            let corner = |t: f64| {
+                let q = top.point(curve.point(t));
+                let on = |x: f64, end: f64| if x < 4.0 { 0.0 } else { end };
+                Point2::new(on(q.x, ends[0]), on(q.y, ends[1]))
+            };
+            let (from, to) = (corner(interval.min()), corner(interval.max()));
+            let speed = (to - from) / (interval.max() - interval.min());
+            let line = Line2::new(from - speed * interval.min(), speed).unwrap();
+            u.geom = UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval: *interval,
+            };
+            u.bound = Some(std::sync::Arc::clone(&bound));
+        }
+        r.surface = Surface::Nurbs(std::sync::Arc::new(s.unwrap()));
+        let net = draft.finish(&doc).unwrap().0;
+        let budget = &mut Budget::unlimited();
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let mut flats = crate::flat::Flats::default();
+        let read = flats.plane(&net, f, 0, budget, &cx).unwrap();
+        let read = read.expect("the net is within the tolerance of a plane");
+        let n = flats.outward(&net, f, budget, &cx).unwrap().unwrap();
+        assert!(plane_of_vertices(&net, f, n).is_some());
+        through_its_vertices(&net, f, n, &read, budget, &cx).unwrap()
     }
 }
