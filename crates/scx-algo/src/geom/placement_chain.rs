@@ -20,8 +20,7 @@
 //! **What is exact.** The result is one number read at the chain's end ([`Measure`]). It is
 //! computed in [`Ivl`], whose every operation rounds outward, so each interval returned holds the
 //! exact result for the numbers given. An axis stands for the exact unit vector along the vector
-//! given, and a fixed placement for the map its rounded entries are, which moves lengths by at
-//! most [`RIGID`] of themselves.
+//! given, and a fixed placement for the rigid motion nearest to its rounded entries.
 //!
 //! **The range** is found by dividing the box of inputs (branch and bound). On each part an input
 //! whose effect keeps one sign is set to the end that is extreme. What is left is bounded by the
@@ -30,6 +29,15 @@
 //! offset have no derivative where they are 0 (an angle also at a half turn). Every slope they have
 //! round such a point is held there instead, which is all that the mean value form and the test for
 //! one sign need.
+//!
+//! A motion of the start and the end together changes no result, so the result is read in the frame
+//! of every link and lies in all it is read to be there. A wide turn far up the chain then does not
+//! widen the effects of the links below it, and a turn about the start has no effect on a distance.
+//!
+//! **Where the search is slow.** An extreme taken along a whole curve of inputs is divided along all
+//! of it: two turns about one axis with nothing between them, of which only the difference counts,
+//! or two that share an input and undo each other. Such a range may stay open by more than the gap
+//! asked for when the budget runs out. It holds the result all the same.
 //!
 //! **Work.** Reading the chain once charges one unit a link and one for the measure, and the
 //! [`Stop`] is asked after each charge. A part takes at most three readings. The searches for the
@@ -61,11 +69,6 @@ pub const MAX_INPUTS: usize = 64;
 /// How far the images of the axes under a [`Link::Fixed`] may be from unit and from square to each
 /// other.
 pub const RIGID: f64 = 1e-9;
-
-/// The squared length of a direction the chain has turned, around 1. A map rigid within [`RIGID`]
-/// has `AᵀA = I + E` with the entries of `E` at most 2.1e-9 on the diagonal and 1.1e-9 off it, so
-/// it changes a squared length by at most 4.3e-9 of itself, and [`MAX_LINKS`] of them by 1.2e-6.
-const TURNED_SQUARED: Ivl = Ivl::new(1.0 - 2e-6, 1.0 + 2e-6);
 
 /// The sines and cosines there are, and the components of a unit vector.
 const UNIT: Ivl = Ivl::new(-1.0, 1.0);
@@ -351,7 +354,7 @@ enum Ready {
     Turn { axis: Vec3<Ivl>, input: usize },
 }
 
-/// A turn as the images of the three axes: the columns of its matrix.
+/// An enclosure of a turn: the images of the three axes, the columns of its matrix.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Turned {
     x: Vec3<Ivl>,
@@ -361,9 +364,8 @@ struct Turned {
 
 impl Turned {
     /// Rodrigues' formula `k kᵀ + cos (I - k kᵀ) + sin [k]×` about the unit `k`, each entry with one
-    /// cosine and one sine in it. So a wide angle or a wide vector is enclosed about as tightly as
-    /// the entries allow, and a coordinate along an axis of the frame that is also the axis of the
-    /// turn stays as it is.
+    /// cosine and one sine in it. So a wide angle is enclosed about as tightly as the entries
+    /// allow, and a turn about an axis of the frame leaves the coordinate along it as it is.
     fn about(k: Vec3<Ivl>, sin: Ivl, cos: Ivl) -> Self {
         let one = Ivl::from(1.0);
         let versed = one - cos;
@@ -377,13 +379,42 @@ impl Turned {
         }
     }
 
+    /// The turn nearest to the matrix `A` of these columns, which is rigid within [`RIGID`] and no
+    /// mirror. `A = U H` with `U` that turn and `H` the root of `AᵀA`, so `|A - U| = |H - I|`, which
+    /// is at most `|AᵀA - I|`: `|sqrt(1 + e) - 1| <= |e|`. The greatest row sum bounds that norm, and
+    /// the norm every entry.
+    fn nearest(x: Vec3, y: Vec3, z: Vec3) -> Self {
+        let columns = [x, y, z].map(enclosed);
+        let whole = |c: f64| c == 0.0 || c.abs() == 1.0;
+        let [ex, ey, ez] = if [x, y, z]
+            .iter()
+            .all(|v| v.to_array().into_iter().all(whole))
+        {
+            // The axes of the frame, in any order and sense, are a turn as written.
+            columns
+        } else {
+            let [x, y, z] = columns;
+            let one = Ivl::from(1.0);
+            let own = |v: Vec3<Ivl>| Ivl::from((v.dot(v) - one).mag());
+            let across = |a: Vec3<Ivl>, b: Vec3<Ivl>| Ivl::from(a.dot(b).mag());
+            let (xy, yz, zx) = (across(x, y), across(y, z), across(z, x));
+            let rows = [own(x) + xy + zx, own(y) + xy + yz, own(z) + yz + zx];
+            let off = rows.iter().fold(0.0, |most, row| cmax(most, row.hi));
+            columns.map(|v| v.map(|c| both(c + Ivl::new(-off, off), UNIT)))
+        };
+        Self {
+            x: ex,
+            y: ey,
+            z: ez,
+        }
+    }
+
     fn apply(&self, v: Vec3<Ivl>) -> Vec3<Ivl> {
         self.x * v.x + self.y * v.y + self.z * v.z
     }
 
-    /// The transposed matrix's image of `v`: what takes a gradient by the turned vector to the one
-    /// by the vector before the turn, whether the matrix is exactly a turn or one but for rounding.
-    fn apply_transposed(&self, v: Vec3<Ivl>) -> Vec3<Ivl> {
+    /// The reverse turn, whose matrix is the transposed one.
+    fn undo(&self, v: Vec3<Ivl>) -> Vec3<Ivl> {
         Vec3::new(self.x.dot(v), self.y.dot(v), self.z.dot(v))
     }
 }
@@ -392,9 +423,12 @@ impl Turned {
 #[derive(Clone, Copy)]
 struct Step {
     turn: Option<Turned>,
+    /// None where the measure follows a direction, which no shift moves.
+    shift: Option<Vec3<Ivl>>,
     moved: Moved,
-    /// What the measure follows, in the frame before the link.
+    /// What the measure follows, in the frame before the link and in the one it leaves.
     before: Vec3<Ivl>,
+    after: Vec3<Ivl>,
 }
 
 /// How a link's input moves what the measure follows.
@@ -407,21 +441,53 @@ enum Moved {
     About(Vec3<Ivl>, usize),
 }
 
-/// A measure with its directions enclosed.
+/// A measure from what it is measured from, in one frame of the chain.
 #[derive(Clone, Copy)]
 enum Sight {
-    Along(Vec3<Ivl>),
-    Distance,
+    Along {
+        start: Vec3<Ivl>,
+        direction: Vec3<Ivl>,
+    },
+    Distance {
+        start: Vec3<Ivl>,
+    },
     Angle {
-        end: Vec3<Ivl>,
         start: Vec3<Ivl>,
     },
     AxisOffset {
-        /// The point on the end frame's axis, in that frame.
-        point: Vec3<Ivl>,
         origin: Vec3<Ivl>,
         direction: Vec3<Ivl>,
     },
+}
+
+/// A measure checked and made ready.
+#[derive(Clone, Copy)]
+struct Question {
+    /// The measure in the start frame.
+    sight: Sight,
+    /// The point or direction it follows, in the end frame.
+    followed: Vec3<Ivl>,
+    /// Whether that is a direction, which no shift moves.
+    is_of_direction: bool,
+}
+
+/// What a measure reads in one frame.
+struct Seen {
+    value: Ivl,
+    /// The result's gradient by what the measure follows.
+    gradient: Vec3<Ivl>,
+    /// For an angle the unit vector it opens about, along which a turn changes it at its full rate.
+    hinge: Option<Vec3<Ivl>>,
+    /// None for a coordinate.
+    base: Option<Base>,
+}
+
+/// The place or the direction a result is measured from: the start, the foot of the end on the start
+/// frame's axis, or the start frame's direction.
+struct Base {
+    place: Vec3<Ivl>,
+    /// The way that place moves to make the result smaller at its full rate.
+    pull: Vec3<Ivl>,
 }
 
 /// A result and its derivatives over a part of the input box.
@@ -464,15 +530,42 @@ fn direction(v: Vec3) -> Option<Vec3<Ivl>> {
     enclosed(v).unit().map(|u| u.map(|c| both(c, UNIT)))
 }
 
-/// The unit vector along `v`, whose length is `length`; the box of all of them where `v` may be 0.
-fn unit_or_any(v: Vec3<Ivl>, length: Ivl) -> Vec3<Ivl> {
-    v.map(|c| both(numbered(c / length), UNIT))
+/// The unit vector along `v`; the box of all of them where `v` may be 0. A component `x` is
+/// `x / sqrt(x² + r²)` with `r` the length of the other two, which grows with `x` and nears 0 as `r`
+/// grows. So each end is read at one end of `x` and of `r`, with no width lost to `x` standing both
+/// above and below the line.
+fn unit_or_any(v: Vec3<Ivl>) -> Vec3<Ivl> {
+    let part = |x: Ivl, a: Ivl, b: Ivl| {
+        let rest = a.square() + b.square();
+        let (near, far) = (Ivl::from(rest.lo.max(0.0)), Ivl::from(rest.hi));
+        let at = |x: f64, rest: Ivl| {
+            let x = Ivl::from(x);
+            numbered(x / (x.square() + rest).sqrt())
+        };
+        let low = at(x.lo, if x.lo < 0.0 { near } else { far });
+        let high = at(x.hi, if x.hi > 0.0 { near } else { far });
+        both(Ivl::new(low.lo, high.hi), UNIT)
+    };
+    Vec3::new(
+        part(v.x, v.y, v.z),
+        part(v.y, v.z, v.x),
+        part(v.z, v.x, v.y),
+    )
 }
 
 /// A length, which is never negative.
 fn length(v: Vec3<Ivl>) -> Ivl {
     let l = numbered(v.norm());
     Ivl::new(l.lo.max(0.0), l.hi)
+}
+
+/// The triple product `g . (axis x v)`, read two ways: the first is tight where `v` is along the
+/// axis, the second where `g` is.
+fn triple(g: Vec3<Ivl>, axis: Vec3<Ivl>, v: Vec3<Ivl>) -> Ivl {
+    both(
+        numbered(g.dot(axis.cross(v))),
+        numbered(g.cross(axis).dot(v)),
+    )
 }
 
 /// The angle whose sine and cosine are as `sin`, not negative, to `cos`. Past a right angle it is
@@ -487,8 +580,8 @@ fn angle(sin: Ivl, cos: Ivl) -> Ivl {
     both(turned, Ivl::new(0.0, half_turn.hi))
 }
 
-impl Sight {
-    fn new(measure: Measure) -> Result<Self, ChainError> {
+impl Measure {
+    fn question(&self) -> Result<Question, ChainError> {
         let unit = |v: Vec3| {
             if v.is_finite() {
                 direction(v).ok_or(ChainError::MeasureNoDirection)
@@ -503,14 +596,26 @@ impl Sight {
                 Err(ChainError::MeasureNotFinite)
             }
         };
-        match measure {
-            Measure::Along(v) => unit(v).map(Self::Along),
-            Measure::Distance => Ok(Self::Distance),
-            Measure::Angle { end, start } => Ok(Self::Angle {
-                end: unit(end)?,
-                start: unit(start)?,
-            }),
-            Measure::AxisOffset {
+        let here = enclosed(Vec3::ZERO);
+        let (sight, followed) = match *self {
+            Self::Along(v) => {
+                let direction = unit(v)?;
+                (
+                    Sight::Along {
+                        start: here,
+                        direction,
+                    },
+                    here,
+                )
+            }
+            Self::Distance => (Sight::Distance { start: here }, here),
+            Self::Angle { end, start } => (
+                Sight::Angle {
+                    start: unit(start)?,
+                },
+                unit(end)?,
+            ),
+            Self::AxisOffset {
                 end,
                 station,
                 start,
@@ -519,56 +624,20 @@ impl Sight {
                     return Err(ChainError::MeasureNotFinite);
                 }
                 let along = unit(end.direction.as_vec())?;
-                Ok(Self::AxisOffset {
-                    point: place(end.origin)? + along * Ivl::from(station),
-                    origin: place(start.origin)?,
-                    direction: unit(start.direction.as_vec())?,
-                })
+                (
+                    Sight::AxisOffset {
+                        origin: place(start.origin)?,
+                        direction: unit(start.direction.as_vec())?,
+                    },
+                    place(end.origin)? + along * Ivl::from(station),
+                )
             }
-        }
-    }
-
-    /// What the measure follows through the chain, in the end frame.
-    fn followed(&self) -> Vec3<Ivl> {
-        match *self {
-            Self::Along(_) | Self::Distance => enclosed(Vec3::ZERO),
-            Self::Angle { end, .. } => end,
-            Self::AxisOffset { point, .. } => point,
-        }
-    }
-
-    /// Whether it follows a direction, which a shift does not move.
-    fn is_direction(&self) -> bool {
-        matches!(self, Self::Angle { .. })
-    }
-
-    /// The result, and its gradient by what is followed, `end` being that in the start frame.
-    fn read(&self, end: Vec3<Ivl>) -> (Ivl, Vec3<Ivl>) {
-        match *self {
-            Self::Along(direction) => (direction.dot(end), direction),
-            Self::Distance => {
-                let l = length(end);
-                (l, unit_or_any(end, l))
-            }
-            // With `n` the unit vector along `start x end`, `end` moving by `d` changes the angle
-            // by `(n x end) . d / |end|²`.
-            Self::Angle { start, .. } => {
-                let across = start.cross(end);
-                let l = length(across);
-                let size = both(end.norm_squared(), TURNED_SQUARED);
-                let gradient = unit_or_any(across, l).cross(end) / size;
-                (angle(l, start.dot(end)), gradient)
-            }
-            // `|w x t|` with `w` from the axis's origin to the point and `t` along the axis; its
-            // gradient is the unit vector from the axis to the point, `t x n`.
-            Self::AxisOffset {
-                origin, direction, ..
-            } => {
-                let across = (end - origin).cross(direction);
-                let l = length(across);
-                (l, direction.cross(unit_or_any(across, l)))
-            }
-        }
+        };
+        Ok(Question {
+            sight,
+            followed,
+            is_of_direction: matches!(self, Self::Angle { .. }),
+        })
     }
 
     /// Whether the result has no derivative at a value that `value` holds.
@@ -578,6 +647,111 @@ impl Sight {
             Self::Distance | Self::AxisOffset { .. } => value.lo <= 0.0,
             Self::Angle { .. } => value.lo <= 0.0 || value.hi >= PI,
         }
+    }
+}
+
+impl Sight {
+    /// The result with what the measure follows at `end`, both in this frame.
+    fn read(&self, end: Vec3<Ivl>) -> Seen {
+        match *self {
+            Self::Along { start, direction } => Seen {
+                value: direction.dot(end - start),
+                gradient: direction,
+                hinge: None,
+                base: None,
+            },
+            Self::Distance { start } => {
+                let w = end - start;
+                let gradient = unit_or_any(w);
+                Seen {
+                    value: length(w),
+                    gradient,
+                    hinge: None,
+                    base: Some(Base {
+                        place: start,
+                        pull: gradient,
+                    }),
+                }
+            }
+            // With `n` the unit vector along `start x end`, moving `end` by `d` changes the angle by
+            // `(n x end) . d`, and moving `start` by `-(n x start) . d`.
+            Self::Angle { start } => {
+                let across = start.cross(end);
+                let n = unit_or_any(across);
+                Seen {
+                    value: angle(length(across), start.dot(end)),
+                    gradient: n.cross(end),
+                    hinge: Some(n),
+                    base: Some(Base {
+                        place: start,
+                        pull: n.cross(start),
+                    }),
+                }
+            }
+            // `|w x t|` with `w` from the axis's origin to the point and `t` along the axis. Its
+            // gradient is the unit vector from the axis to the point, `t x n` with `n` that along
+            // `w x t`.
+            Self::AxisOffset { origin, direction } => {
+                let w = end - origin;
+                let across = w.cross(direction);
+                let gradient = direction.cross(unit_or_any(across));
+                Seen {
+                    value: length(across),
+                    gradient,
+                    hinge: None,
+                    base: Some(Base {
+                        place: origin + direction * w.dot(direction),
+                        pull: gradient,
+                    }),
+                }
+            }
+        }
+    }
+
+    /// The same measure in the frame a step leaves.
+    fn through(&self, step: &Step) -> Self {
+        let direction = |v| step.turn.map_or(v, |turn| turn.undo(v));
+        let place = |p| direction(step.shift.map_or(p, |shift| p - shift));
+        match *self {
+            Self::Along {
+                start,
+                direction: d,
+            } => Self::Along {
+                start: place(start),
+                direction: direction(d),
+            },
+            Self::Distance { start } => Self::Distance {
+                start: place(start),
+            },
+            Self::Angle { start } => Self::Angle {
+                start: direction(start),
+            },
+            Self::AxisOffset {
+                origin,
+                direction: d,
+            } => Self::AxisOffset {
+                origin: place(origin),
+                direction: direction(d),
+            },
+        }
+    }
+}
+
+impl Seen {
+    /// The effect of a turn about `axis` through the origin of this frame, `end` being what the
+    /// measure follows. Turning the start and the end together changes no distance, angle or
+    /// offset, so turning the end acts as turning what the result is measured from the other way.
+    /// That second reading is 0 for a turn about the start, where the first is 0 only but for the
+    /// width of the box.
+    fn effect_of_turn(&self, axis: Vec3<Ivl>, end: Vec3<Ivl>) -> Ivl {
+        let mut effect = triple(self.gradient, axis, end);
+        if let Some(Base { place, pull }) = self.base {
+            effect = both(effect, triple(pull, axis, place));
+        }
+        if let Some(hinge) = self.hinge {
+            effect = both(effect, numbered(hinge.dot(axis)));
+        }
+        effect
     }
 }
 
@@ -603,11 +777,7 @@ impl Ready {
                     return Err(ChainError::NotRigid { link: index });
                 }
                 Ok(Self::Fixed {
-                    turn: Turned {
-                        x: enclosed(x),
-                        y: enclosed(y),
-                        z: enclosed(z),
-                    },
+                    turn: Turned::nearest(x, y, z),
                     shift: enclosed(place.translation_part()),
                 })
             }
@@ -622,37 +792,33 @@ impl Ready {
         }
     }
 
-    /// The link with its input in the range `inputs` gives, and `followed`, a point of the frame it
-    /// leaves or a direction in it, taken to the frame before it.
-    fn step(&self, inputs: &[Ivl], followed: Vec3<Ivl>, is_direction: bool) -> Step {
+    /// The link with its input in the range `inputs` gives, `after` being what the measure follows
+    /// in the frame it leaves: a direction, or a point.
+    fn step(&self, inputs: &[Ivl], after: Vec3<Ivl>, is_direction: bool) -> Step {
         // The constructor checked every index; the whole line proves nothing.
         let of = |input: usize| inputs.get(input).copied().unwrap_or(Ivl::whole());
-        // No shift moves a direction.
-        let shifted = |v: Vec3<Ivl>, by: Vec3<Ivl>| if is_direction { v } else { v + by };
-        match *self {
-            Self::Fixed { turn, shift } => Step {
-                turn: Some(turn),
-                moved: Moved::Not,
-                before: shifted(turn.apply(followed), shift),
-            },
-            Self::Shift { axis, input } => Step {
-                turn: None,
-                moved: if is_direction {
-                    Moved::Not
-                } else {
-                    Moved::Along(axis, input)
-                },
-                before: shifted(followed, axis * of(input)),
-            },
+        let (turn, shift, moved) = match *self {
+            Self::Fixed { turn, shift } => (Some(turn), Some(shift), Moved::Not),
+            Self::Shift { axis, input } => {
+                (None, Some(axis * of(input)), Moved::Along(axis, input))
+            }
             Self::Turn { axis, input } => {
                 let (sin, cos) = Trig::sin_cos(of(input));
                 let turn = Turned::about(axis, sin, cos);
-                Step {
-                    turn: Some(turn),
-                    moved: Moved::About(axis, input),
-                    before: turn.apply(followed),
-                }
+                (Some(turn), None, Moved::About(axis, input))
             }
+        };
+        let turned = turn.map_or(after, |turn| turn.apply(after));
+        let shift = shift.filter(|_| !is_direction);
+        Step {
+            turn,
+            shift,
+            moved: match moved {
+                Moved::Along(..) if is_direction => Moved::Not,
+                moved => moved,
+            },
+            before: shift.map_or(turned, |shift| turned + shift),
+            after,
         }
     }
 }
@@ -737,12 +903,12 @@ impl Chain {
     /// finite value for each input, a result past the largest number, or one without a derivative
     /// here ([`ChainError::NoSlope`]).
     pub fn effects(&self, measure: Measure, values: &[f64]) -> Result<Effects, ChainError> {
-        let sight = Sight::new(measure)?;
-        let Reading { value, by_input } = self.read(&sight, &self.points(values)?);
+        let question = measure.question()?;
+        let Reading { value, by_input } = self.read(&question, &self.points(values)?);
         if !value.is_finite() {
             return Err(ChainError::TooLarge);
         }
-        if sight.is_kink(value) {
+        if measure.is_kink(value) {
             return Err(ChainError::NoSlope);
         }
         if !by_input.iter().all(|effect| effect.is_finite()) {
@@ -768,11 +934,11 @@ impl Chain {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Range, ChainError> {
-        let sight = Sight::new(measure)?;
+        let question = measure.question()?;
         self.check_ranges(inputs)?;
         search::Ask {
             chain: self,
-            sight,
+            question,
             limits: None,
             gap: checked_gap(gap)?,
         }
@@ -798,7 +964,7 @@ impl Chain {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Verdict, ChainError> {
-        let sight = Sight::new(measure)?;
+        let question = measure.question()?;
         self.check_ranges(inputs)?;
         // !(lo <= hi): a NaN end fails it too
         let ordered = limits.lo <= limits.hi;
@@ -807,7 +973,7 @@ impl Chain {
         }
         search::Ask {
             chain: self,
-            sight,
+            question,
             limits: Some(limits),
             gap: checked_gap(gap)?,
         }
@@ -853,48 +1019,42 @@ impl Chain {
     }
 
     /// The result and its derivatives over the box `inputs`. What the measure follows is carried
-    /// back to the start link by link, then the result's gradient by it forward, so an input's
-    /// effect is that gradient along the way its link moves what follows it.
-    fn read(&self, sight: &Sight, inputs: &[Ivl]) -> Reading {
-        let mut end = sight.followed();
-        let is_direction = sight.is_direction();
+    /// back to the start link by link, then what it is measured from forward. A motion of both
+    /// changes no result, so the result is read in every frame on the way and is in all it is read
+    /// to be. In a link's own frame neither end carries the width of the links on its other side,
+    /// so a wide turn far up the chain does not blur the effects below it.
+    fn read(&self, question: &Question, inputs: &[Ivl]) -> Reading {
+        let mut end = question.followed;
         let steps: Vec<Step> = self
             .ready
             .iter()
             .rev()
             .map(|link| {
-                let step = link.step(inputs, end, is_direction);
+                let step = link.step(inputs, end, question.is_of_direction);
                 end = step.before;
                 step
             })
             .collect();
-        let (value, mut gradient) = sight.read(end);
+        let mut sight = question.sight;
+        let mut seen = sight.read(end);
+        let mut value = numbered(seen.value);
         let mut by_input = vec![Ivl::from(0.0); self.inputs];
         for step in steps.iter().rev() {
             let effect = match step.moved {
                 Moved::Not => None,
-                Moved::Along(axis, input) => Some((input, gradient.dot(axis))),
-                // One triple product read two ways: the second is tight where the axis is the way
-                // the result is read, which such a turn does not change.
-                Moved::About(axis, input) => {
-                    let moved = gradient.dot(axis.cross(step.before));
-                    let lever = gradient.cross(axis).dot(step.before);
-                    Some((input, both(numbered(moved), numbered(lever))))
-                }
+                Moved::Along(axis, input) => Some((input, seen.gradient.dot(axis))),
+                Moved::About(axis, input) => Some((input, seen.effect_of_turn(axis, step.before))),
             };
             if let Some((input, effect)) = effect
                 && let Some(sum) = by_input.get_mut(input)
             {
                 *sum = numbered(sum.add_ulp(numbered(effect)));
             }
-            if let Some(turn) = step.turn {
-                gradient = turn.apply_transposed(gradient);
-            }
+            sight = sight.through(step);
+            seen = sight.read(step.after);
+            value = both(value, numbered(seen.value));
         }
-        Reading {
-            value: numbered(value),
-            by_input,
-        }
+        Reading { value, by_input }
     }
 }
 

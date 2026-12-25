@@ -11,7 +11,7 @@ use std::collections::BinaryHeap;
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::{Ivl, cmax, cmin};
 
-use super::{Chain, ChainError, Extreme, Range, Reached, Reading, Sight, Verdict, numbered};
+use super::{Chain, ChainError, Extreme, Question, Range, Reached, Reading, Verdict, numbered};
 
 /// The most parts of the input box one hunt keeps: with the most inputs a chain has this bounds the
 /// memory of both to about 32 MB. A hunt that has this many stops, as if its budget had run out.
@@ -24,7 +24,7 @@ const ROUNDINGS: f64 = 4.0;
 /// A question about a chain's range.
 pub(super) struct Ask<'a> {
     pub(super) chain: &'a Chain,
-    pub(super) sight: Sight,
+    pub(super) question: Question,
     pub(super) limits: Option<Ivl>,
     pub(super) gap: f64,
 }
@@ -53,7 +53,7 @@ impl Work<'_> {
             .charge(ask.chain.cost())
             .map_err(|_| Halt::Spent)?;
         self.stop.check().map_err(|_| Halt::Stopped)?;
-        Ok(ask.chain.read(&ask.sight, inputs))
+        Ok(ask.chain.read(&ask.question, inputs))
     }
 }
 
