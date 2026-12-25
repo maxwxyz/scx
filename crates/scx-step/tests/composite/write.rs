@@ -1115,11 +1115,13 @@ fn kept_come_back(c: &Composite<'_>) -> (usize, Option<CompositeCause>) {
     let mut left: Vec<usize> = Vec::new();
     let mut why = None;
     for (_, o) in &w.omitted {
-        if let Omitted::Composite { record, cause } = o {
-            if let Record::Table(t) = record {
-                left.push(*t);
-                why = why.or_else(|| Some(cause.clone()));
-            }
+        if let Omitted::Composite {
+            record: Record::Table(t),
+            cause,
+        } = o
+        {
+            left.push(*t);
+            why = why.or_else(|| Some(cause.clone()));
         }
     }
     let text = w.into_parts().0.text;
@@ -1152,7 +1154,7 @@ fn kept_come_back(c: &Composite<'_>) -> (usize, Option<CompositeCause>) {
         for (p, r) in entries.iter().zip(read) {
             assert_eq!(p.kind, r.kind, "{c:?}");
             let o = back.orientation(&back.tables[0], r);
-            let o = o.or(r.orientations.first());
+            let o = o.or_else(|| r.orientations.first());
             assert_eq!(p.angle.map(|a| a.radians), o.map(|o| o.angle), "{c:?}");
             assert_eq!(p.angle.is_some(), !r.orientations.is_empty());
             assert!(r.orientations.len() <= 1, "{c:?}");
@@ -1243,17 +1245,16 @@ fn every_ply_in_every_table_comes_back_or_is_left_out() {
             }
         }
     }
-    use PlyKind::{Core, FilamentLaminate, Laminate, Percentage};
     let expected = [
         (TableKind::Ply, PlyKind::Ply),
         (TableKind::CompositeAssembly, PlyKind::Ply),
-        (TableKind::CompositeAssembly, Core),
-        (TableKind::CompositeAssembly, FilamentLaminate),
-        (TableKind::CompositeAssembly, Laminate),
+        (TableKind::CompositeAssembly, PlyKind::Core),
+        (TableKind::CompositeAssembly, PlyKind::FilamentLaminate),
+        (TableKind::CompositeAssembly, PlyKind::Laminate),
         (TableKind::Thickness, PlyKind::Ply),
-        (TableKind::Thickness, Core),
-        (TableKind::Thickness, FilamentLaminate),
-        (TableKind::Percentage, Percentage),
+        (TableKind::Thickness, PlyKind::Core),
+        (TableKind::Thickness, PlyKind::FilamentLaminate),
+        (TableKind::Percentage, PlyKind::Percentage),
     ];
     assert_eq!(kept, expected.into_iter().collect());
     assert!(count[0] > 0 && count[1] > 0, "{count:?}");
