@@ -20,11 +20,11 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
 use crate::SsiError;
-use crate::general::march::{ArmSight, Marched, Unmet, arms_of};
+use crate::general::march::{ArmSight, Marched, Rule, Unmet, arms_of};
 use crate::general::rim_curves::on_branch;
 use crate::general::rims::Cut;
 use crate::general::touch_end::TouchEnd;
-use crate::general::{Branch, End, Ends, Traced, intersect};
+use crate::general::{Branch, End, Ends, Traced, intersect, intersect_sampled};
 
 const TOL: f64 = 1e-6;
 
@@ -314,7 +314,7 @@ fn an_arm_not_read_is_owed() {
         if owed.is_some() {
             m.owe_found_end();
         }
-        m.settle_arms(&states).unwrap();
+        m.settle_arms(&states, Rule::CERTIFIED).unwrap();
         let done = m.traced(Vec::new(), None);
         assert_eq!(done.owed, owed);
         let want = [owed, Some(Owed::NodeArmUnread)];
@@ -365,7 +365,7 @@ fn a_branch_that_stops_short_of_a_place_on_its_arm_lacks_it() {
             let x = at.x - x0;
             assert!(x > end && (at.y - 0.1 * x).abs() < 1e-9, "{x0} {at:?}");
             assert!(matches!(
-                m.settle_arms(&[(t, state)]),
+                m.settle_arms(&[(t, state)], Rule::CERTIFIED),
                 Err(SsiError::Unresolved { at, .. }) if at == t.point
             ));
         }
@@ -416,7 +416,8 @@ fn a_place_not_told_on_or_off_its_branch_is_owed() {
                 owed: marched,
                 ..answer(&Traced::default())
             };
-            m.settle_arms(&[(t, state.clone())]).unwrap();
+            m.settle_arms(&[(t, state.clone())], Rule::CERTIFIED)
+                .unwrap();
             let done = m.traced(Vec::new(), added);
             let least = [marched, added].into_iter().flatten().min();
             assert_eq!(done.owed, Some(least.unwrap_or(Owed::FoundCurveEnd)));
@@ -512,9 +513,112 @@ fn an_arm_steeply_out_by_its_tangent_alone_is_owed() {
         assert_eq!(state.unread, bend > 0.0, "{bend}: {state:?}");
         assert!(bend == 0.0 || state.lost.is_empty(), "{state:?}");
         if bend > 0.0 {
-            m.settle_arms(&[(t, state)]).unwrap();
+            m.settle_arms(&[(t, state)], Rule::CERTIFIED).unwrap();
             let done = m.traced(Vec::new(), None);
             assert_eq!(done.debts().collect::<Vec<_>>(), [Owed::NodeArmUnread]);
         }
+    }
+}
+
+/// Row PF7255: an arm that runs into both windows, on no branch and with no place found on it, is
+/// lost: refused under Prove, owed under Sample. One the march has matched to a curve is there, and
+/// so is one a branch leaves along.
+#[test]
+fn an_answer_short_of_an_arm_that_runs_in_is_refused_under_prove() {
+    let (t, mut arms, mut m, of) = at(0.0);
+    let line = m.branches[0].clone();
+    let whole = through(&of, &[[0.0; 3], [0.9, 0.09, 0.0]]);
+    m.branches = vec![line.clone(), whole];
+    let full = unmet(&m, &t, &arms, TOL);
+    assert_eq!(full, Unmet::default());
+    m.settle_arms(&[(t, full)], Rule::CERTIFIED).unwrap();
+
+    m.branches = vec![line];
+    let state = unmet(&m, &t, &arms, TOL);
+    assert_eq!(state.lost.len(), 1, "the places are asked for");
+    for arm in &mut arms {
+        arm.places.clear();
+    }
+    let state = unmet(&m, &t, &arms, TOL);
+    assert!(state.short && state.lost.is_empty(), "{state:?}");
+    let states = [(t, state)];
+    assert!(matches!(
+        m.settle_arms(&states, Rule::CERTIFIED),
+        Err(SsiError::Unresolved { at, .. }) if at == t.point
+    ));
+    m.settle_arms(&states, Rule::SAMPLED).unwrap();
+    let debts: Vec<_> = m.traced(Vec::new(), None).debts().collect();
+    assert_eq!(debts, [Owed::NodeArmUnread]);
+
+    let (_, _, mut m, _) = at(0.0);
+    m.by_each = vec![t.point];
+    assert!(!unmet(&m, &t, &arms, TOL).short);
+}
+
+/// Row PF7255, the floor of review 1293H: `z = y (x - 0.1 y + 0.0015 y^2)`, `x` and `y` in
+/// tolerances in the bracket, over `x >= 0`. Beside the arm `y = 0` one goes in and comes back to
+/// the side at `y = 66 2/3`, 1 2/3 in at most: no place of it is two tolerances inside. The answer
+/// holds it, or is refused, or owes it under Sample.
+#[test]
+fn an_arm_that_soon_comes_back_to_the_side_is_never_dropped() {
+    let k = |t: f64| t * TOL;
+    let (x, y) = ([0.0, 0.1], [-0.05, 0.05]);
+    let ends = |i: usize| -> Vec<f64> { (0..3).map(|k| y[usize::from(k < i)]).collect() };
+    let mut graph = Vec::new();
+    for x in x {
+        for j in 0..4 {
+            let [_, y1, y2, y3] = [0, 1, 2, 3].map(|k| blossom(&ends(j), k));
+            graph.push([x, y1, x * y1 - 0.1 * y2 + 0.0015 / TOL * y3]);
+        }
+    }
+    let flat = [[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]].map(|[x, y]| [x, y, 0.0]);
+    let wide = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let mut p = [
+        (net([2, 2], [-1.0, 1.0], [-1.0, 1.0], flat.to_vec()), wide),
+        (
+            net([2, 4], x, y, graph),
+            Extent2d::from_bounds(x[0], y[0], x[1], y[1]).unwrap(),
+        ),
+    ];
+    let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+    for order in 0..2 {
+        let [(a, ae), (b, be)] = &p;
+        let end = TouchEnd {
+            uv: [0, 1].map(|_| Point2::ORIGIN),
+            ..node()
+        };
+        let arms = arms_of([a, b], [ae, be], &end, TOL).unwrap();
+        // The arm has no place, whichever it is.
+        assert_eq!(arms.iter().filter(|a| !a.places.is_empty()).count(), 1);
+        let bare = answer(&Traced::default());
+        assert!(unmet(&bare, &end, &arms, TOL).short);
+        for sampled in [false, true] {
+            let (mut budget, stop) = (Budget::new(1 << 26), Stop::new());
+            let (acc, zone) = ([Accuracy::ZERO; 2], res.zone());
+            let got = if sampled {
+                intersect_sampled(a, ae, b, be, acc, res, zone, &mut budget, &stop).map(|t| t.0)
+            } else {
+                intersect(a, ae, b, be, acc, res, zone, &mut budget, &stop)
+            };
+            let what = format!("order {order}, sampled {sampled}");
+            let t = match got {
+                Ok(t) => t,
+                Err(SsiError::Unresolved { at, .. }) => {
+                    let off = (at - Point3::ORIGIN).length();
+                    assert!(off < 1e-3, "{what}: {at:?}");
+                    continue;
+                }
+                Err(e) => panic!("{what}: {e:?}"),
+            };
+            for x in [0.001, 0.01, 0.09] {
+                let off = away(&t, Point3::new(x, 0.0, 0.0));
+                assert!(off < 1e-5, "{what}: {x} {off:e}");
+            }
+            let s = 100.0 / 3.0;
+            let back = away(&t, Point3::new(k(0.1 * s - 0.0015 * s * s), k(s), 0.0));
+            let owed = sampled && t.debts().any(|o| o == Owed::NodeArmUnread);
+            assert!(back < 2.0 * TOL || owed, "{what}: {back:e}");
+        }
+        p.swap(0, 1);
     }
 }

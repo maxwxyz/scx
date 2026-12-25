@@ -862,7 +862,7 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
     let (mut m, _) = go(&[up, back], None);
     let whole = lacks(&m);
     assert_eq!(whole, Unmet::default());
-    assert_eq!(m.settle_arms(&[(end, whole)]), Ok(()));
+    assert_eq!(m.settle_arms(&[(end, whole)], Rule::CERTIFIED), Ok(()));
     let node = (m.nodes.iter())
         .position(|n| (n.point - end.point).length() <= RES)
         .unwrap_or_else(|| panic!("no node"));
@@ -883,7 +883,10 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
             at: end.point,
             size: Length::from_mm(end.err),
         };
-        assert_eq!(m.settle_arms(&[(end, state)]), Err(refused));
+        assert_eq!(
+            m.settle_arms(&[(end, state)], Rule::CERTIFIED),
+            Err(refused)
+        );
     }
 }
 

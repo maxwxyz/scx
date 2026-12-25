@@ -312,7 +312,7 @@ impl Rule {
         self.corner_tries
     }
 
-    /// Whether a part of the survey passed over without a proof may be owed: the sampled arm's
+    /// Whether a part of the survey passed over without a proof, or an arm the answer is short of, may be owed: the sampled arm's
     /// asks, and the certified ones a sampled pass makes on the way in an ask under
     /// [`Proofs::Sample`] (the tangent curve pass surveys what is left of the pair, row PF7255).
     pub(crate) const fn owes_passed(self) -> bool {
@@ -600,14 +600,20 @@ impl Marched {
     /// Holds the answer to the arms of its crossing nodes by a side, each end with what the
     /// answer lacks of its own: a meeting on no branch refuses it. What is not told apart from
     /// the end is owed ([`Owed::FoundCurveEnd`]), and so is an arm not accounted for
-    /// ([`Self::arm_unread`]), each by itself.
+    /// ([`Self::arm_unread`]), each by itself; but one that runs into both extents ([`Unmet::short`])
+    /// is lost, and refuses the answer where `rule` does not let it be owed ([`Rule::owes_passed`]).
     ///
     /// # Errors
     ///
-    /// [`SsiError::Unresolved`] at a node with a meeting on no branch.
-    pub(crate) fn settle_arms(&mut self, states: &[(TouchEnd, Unmet)]) -> Result<(), SsiError> {
+    /// [`SsiError::Unresolved`] at a node with a meeting on no branch, or short of an arm.
+    pub(crate) fn settle_arms(
+        &mut self,
+        states: &[(TouchEnd, Unmet)],
+        rule: Rule,
+    ) -> Result<(), SsiError> {
         for (t, state) in states {
-            if !state.lost.is_empty() {
+            let short = state.short && !rule.owes_passed();
+            if short || !state.lost.is_empty() {
                 return Err(SsiError::Unresolved {
                     at: t.point,
                     size: Length::from_mm(t.err),
@@ -713,7 +719,9 @@ impl Marched {
         }
         let mut out = Unmet::default();
         for (arm, left) in arms.iter().zip(left) {
-            out.unread |= !matched && !left && !arm.gone && arm.places.is_empty();
+            let unread = !matched && !left && !arm.gone && arm.places.is_empty();
+            out.unread |= unread;
+            out.short |= unread && arm.inward;
             // The first miss past what the end may take for its own, else the farthest: a walk from
             // a start nearer the end can stall where the branches are close.
             let mut miss: Option<&ArmPlace> = None;
@@ -2288,6 +2296,11 @@ pub(crate) struct ArmSight {
     way: Vec3,
     /// Proved out of an extent within the end's own reach ([`way_out`]).
     gone: bool,
+    /// Whether it runs into both extents: from each side the end is not already clear of by its own
+    /// reach (`NEAR` times its error), it turns in by enough to be past that reach at a touch's
+    /// ([`node_reach`]), over which it bends by no more than about the coincidence. A guard, no proof
+    /// of the whole curve between. An arm along a side is not told.
+    inward: bool,
     /// Meetings of the surfaces found on it inside both extents.
     pub(super) places: Vec<ArmPlace>,
 }
@@ -2314,6 +2327,8 @@ pub(crate) struct Unmet {
     /// extents and no place was found on it; or a place's distance to the branches decides
     /// nothing.
     pub unread: bool,
+    /// An arm not accounted for runs into both extents ([`ArmSight::inward`]): the answer has lost it.
+    pub short: bool,
 }
 
 /// The most places sought on an arm, each twice as far out as the one before ([`arms_of`]).
@@ -2358,6 +2373,8 @@ pub(crate) fn arms_of(
     };
     let st = eval(t.uv)?;
     let (dirs, _) = null_directions(&st)?;
+    let told = branches(&st).filter(|b| b.least > b.noise);
+    let touch = node_reach(tol, t.point.max_dimension()).1;
     // No certificate is made here: the NURBS forms are not built.
     let side = |s, e: &Extent2d| Side {
         s,
@@ -2399,6 +2416,17 @@ pub(crate) fn arms_of(
                 && room * speed <= near
                 && way_out(surfaces, &st, way, &edge, Start::Node, [near, longest]).unwrap_or(false)
         });
+        let inward = told.as_ref().is_some_and(|b| {
+            at_end.iter().all(|&(k, axis, sign, room, speed)| {
+                let velocity = st.j.get(k).and_then(|j| j.velocity(way));
+                velocity.is_some_and(|v| {
+                    let rate = if axis == 0 { v.x } else { v.y };
+                    let turn = -sign * rate * speed;
+                    let from = room * speed;
+                    from > near + touch || from.min(0.0) + (turn - b.off) * touch > near
+                })
+            })
+        });
         let mut places = Vec::new();
         let mut far = 2.0 * near;
         for _ in 0..if gone { 0 } else { ARM_PLACES } {
@@ -2434,7 +2462,12 @@ pub(crate) fn arms_of(
             }
             far *= 2.0;
         }
-        ArmSight { way, gone, places }
+        ArmSight {
+            way,
+            gone,
+            inward,
+            places,
+        }
     };
     Some(dirs.map(arm).into_iter().collect())
 }

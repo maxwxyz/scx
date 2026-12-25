@@ -2602,7 +2602,7 @@ fn settled_to(
     if passed_beside {
         m.owe_found_end();
     }
-    m.settle_arms(&states)?;
+    m.settle_arms(&states, rule)?;
     // A thin lens's touch inside a traced loop: the loop left the pair whose proof bounds
     // the lens's depth, so it is answered as traced (module docs of `loops`).
     let mut touches: Vec<Touch> = touches

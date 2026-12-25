@@ -163495,6 +163495,8 @@ of any size proved to hold the node's four arms alone. One is kept, `loops::Alon
   searched from their middles with the others. A start found in the proved ball is on an arm and starts no march (`Proved::holds`): the arc of 0.005 mm in `ring_corner` was lost to one.
 - **An arc that leaves the extents in a ball** passed over ends there unseeded (`LeftOut::unread`), now for the balls really passed over and on every march of the survey: the march again from a start found in a pair's middles did not know the balls, and stalled at such an end.
 - **What stays open** has one place each: a part with no proof is `InteriorStart` under Sample and refused under Prove; an arm at a side is `NodeArmUnread` or `FoundCurveEnd`
-  (`Marched::unmet`). PF7255's count of the arms that run in (`arms_within`) is gone: `arms_of` finds the same arms and a meeting on each.
+  (`Marched::unmet`). An arm that runs into both extents by PF7255's measure (`ArmSight::inward`), on no branch, not matched, not proved to leave and with no place found on it, is
+  lost: `Marched::settle_arms` refuses it under Prove after the last march (`Unmet::short`), and it is owed as `NodeArmUnread` under Sample. No place found is no evidence that no arm is there: beside
+  the floor, `z = y (x - 0.1 y + 0.0015 y^2)` over `x >= 0`, in tolerances, has an arm that goes in and is back at the side after 66 2/3, never two tolerances inside.
 
-Tests: `a_crossing_answers_for_its_own_reach_alone`, `a_large_node_beside_an_edge_keeps_its_two_arms`, `a_last_part_that_reaches_past_the_crossing_is_passed_with_no_proof`, and both rows' own.
+Tests: `an_answer_short_of_an_arm_that_runs_in_is_refused_under_prove`, `an_arm_that_soon_comes_back_to_the_side_is_never_dropped`, `a_crossing_answers_for_its_own_reach_alone`, `a_large_node_beside_an_edge_keeps_its_two_arms`, `a_last_part_that_reaches_past_the_crossing_is_passed_with_no_proof`, and both rows' own.
