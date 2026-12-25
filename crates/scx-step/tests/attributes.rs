@@ -2198,3 +2198,121 @@ fn a_link_to_a_drawing_names_no_items() {
     };
     assert_eq!(read[0].on, on);
 }
+
+/// A unit that is a simple instance has the dimensions of every named unit before its own
+/// attributes, and no type that says what it measures. It reads as the complex one all the same,
+/// as a value's own unit and as its context's.
+#[test]
+fn a_simple_unit_reads_as_the_complex_one() {
+    let shared = "#40=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n\
+         #41=SI_UNIT(*,.MILLI.,.METRE.);\n\
+         #42=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#41);\n\
+         #43=SI_UNIT(*,$,.SECOND.);\n#44=TIME_MEASURE_WITH_UNIT(TIME_MEASURE(60.),#43);\n\
+         #45=SI_UNIT(*,$,.NEWTON.);\n#46=FORCE_MEASURE_WITH_UNIT(FORCE_MEASURE(4.448),#45);\n\
+         #47=DERIVED_UNIT_ELEMENT(#41,2.);\n";
+    let other = |name: &str| Quantity::Other(name.into());
+    let named = |name: &str| Unit::Named(name.into());
+    // The simple form, the complex one, a measure in it and what it is of 2.
+    let cases = [
+        (
+            "SI_UNIT(*,.CENTI.,.METRE.)",
+            "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.) )",
+            "LENGTH_MEASURE",
+            measure(Quantity::Length, 20.0, Unit::Millimetre),
+        ),
+        (
+            "SI_UNIT(*,$,.RADIAN.)",
+            "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )",
+            "PLANE_ANGLE_MEASURE",
+            measure(Quantity::Angle, 2.0, Unit::Radian),
+        ),
+        (
+            "SI_UNIT(*,.KILO.,.GRAM.)",
+            "( MASS_UNIT() NAMED_UNIT(*) SI_UNIT(.KILO.,.GRAM.) )",
+            "MASS_MEASURE",
+            measure(Quantity::Mass, 2000.0, Unit::Gram),
+        ),
+        (
+            "CONVERSION_BASED_UNIT(#40,'INCH',#42)",
+            "( CONVERSION_BASED_UNIT('INCH',#42) LENGTH_UNIT() NAMED_UNIT(#40) )",
+            "LENGTH_MEASURE",
+            measure(Quantity::Length, 50.8, Unit::Millimetre),
+        ),
+        (
+            "CONVERSION_BASED_UNIT(#40,'MINUTE',#44)",
+            "( CONVERSION_BASED_UNIT('MINUTE',#44) NAMED_UNIT(#40) TIME_UNIT() )",
+            "TIME_MEASURE",
+            measure(Quantity::Time, 120.0, Unit::Second),
+        ),
+        (
+            "DERIVED_UNIT((#47))",
+            "AREA_UNIT((#47))",
+            "AREA_MEASURE",
+            measure(Quantity::Area, 2.0, Unit::SquareMillimetre),
+        ),
+        (
+            "SI_UNIT(*,$,.DEGREE_CELSIUS.)",
+            "( NAMED_UNIT(*) SI_UNIT($,.DEGREE_CELSIUS.) THERMODYNAMIC_TEMPERATURE_UNIT() )",
+            "CELSIUS_TEMPERATURE_MEASURE",
+            measure(
+                other("CELSIUS_TEMPERATURE_MEASURE"),
+                2.0,
+                named("degree celsius"),
+            ),
+        ),
+        (
+            "SI_UNIT(*,$,.DEGREE_CELSIUS.)",
+            "( NAMED_UNIT(*) SI_UNIT($,.DEGREE_CELSIUS.) THERMODYNAMIC_TEMPERATURE_UNIT() )",
+            "THERMODYNAMIC_TEMPERATURE_MEASURE",
+            measure(
+                other("THERMODYNAMIC_TEMPERATURE_MEASURE"),
+                2.0,
+                named("degree celsius"),
+            ),
+        ),
+        (
+            "SI_UNIT(*,.MEGA.,.PASCAL.)",
+            "( NAMED_UNIT(*) PRESSURE_UNIT() SI_UNIT(.MEGA.,.PASCAL.) )",
+            "PRESSURE_MEASURE",
+            measure(other("PRESSURE_MEASURE"), 2.0, named("megapascal")),
+        ),
+        // No size of its own that a quantity here is converted by.
+        (
+            "CONVERSION_BASED_UNIT(#40,'lbf',#46)",
+            "( CONVERSION_BASED_UNIT('lbf',#46) FORCE_UNIT() NAMED_UNIT(#40) )",
+            "FORCE_MEASURE",
+            measure(other("FORCE_MEASURE"), 2.0, named("lbf")),
+        ),
+        // A prefix that STEP does not define: no size, but still a length.
+        (
+            "SI_UNIT(*,.KILOO.,.METRE.)",
+            "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.KILOO.,.METRE.) )",
+            "LENGTH_MEASURE",
+            measure(Quantity::Length, 2.0, named("kiloometre")),
+        ),
+        (
+            "CONTEXT_DEPENDENT_UNIT(#40,'HRC')",
+            "( CONTEXT_DEPENDENT_UNIT('HRC') NAMED_UNIT(#40) )",
+            "CONTEXT_DEPENDENT_MEASURE",
+            measure(other("CONTEXT_DEPENDENT_MEASURE"), 2.0, named("HRC")),
+        ),
+    ];
+    for (simple, complex, kind, expected) in cases {
+        for unit in [simple, complex] {
+            let own = format!("MEASURE_REPRESENTATION_ITEM('',{kind}(2.),#50)");
+            let inherited = format!("VALUE_REPRESENTATION_ITEM('',{kind}(2.))");
+            let entities = shared.to_owned()
+                + &format!(
+                    "#50={unit};\n#51=( GLOBAL_UNIT_ASSIGNED_CONTEXT((#50)) \
+                     REPRESENTATION_CONTEXT('','') );\n"
+                )
+                + &attribute(100, "a", PART, &own)
+                + &attribute(110, "a", PART, &inherited).replace("),#5);", "),#51);");
+            let found: Vec<Value> = whole(&file(MM, &entities))
+                .into_iter()
+                .map(|a| a.value)
+                .collect();
+            assert_eq!(found, [&expected, &expected].map(Clone::clone), "{unit}");
+        }
+    }
+}
