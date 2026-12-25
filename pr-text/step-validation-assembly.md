@@ -46,7 +46,7 @@ A centroid is written only where its own error is within the accuracy too, for t
 - A file with assemblies grows by eight entities for each assembly and four for each occurrence.
 - The NIST files have no assemblies, so the assembly cases are files the tests write.
 
-- Very far from the origin, the rounding of a placement is not in any error: at 1e12 mm neighbouring numbers are 0.00012 mm apart, so a right notional centroid under a turned assembly there can be called a difference, and the centroid of an instance is written without its accuracy being checked again (5052445408, 5052445417).
+- Very far from the origin, the rounding of a placement is not in any error: at 1e12 mm neighbouring numbers are 0.00012 mm apart, so a right notional centroid under a turned assembly there can be called a difference, and the centroid of an instance is written without its accuracy being checked again (5052445408, 5052445417). For a part of 1 mm that rounding passes the default accuracy of a millionth from about 1e10 mm on.
 - A sheet inside a solid that touches none of its walls is not written at all: the export refuses the body (`BodyCause::NoOuterShell`), as on `main`. This is left as it is.
 - The guard in `write.rs` against deep nesting (`reached`, not part of this change) measures the depth at which it first comes to a part, so whether it stops at a deep file depends on the order of the children. It is left as it is; the code added here does not rely on it any more.
 
@@ -63,7 +63,7 @@ The first five were right on `18d82809`, 5051624604 on `cbf086bc`, 5051697549 (m
 - **5051697549, a volume's centre accepted as a surface's.** Fixed. Where a closed surface was read as a solid, the centre is not compared at all. Test: `a_face_written_twice_counts_twice`, with a file that states the volume's centre: `NotChecked`, and `Differs` where the surfaces are read as surfaces.
 - **5052096765, a sheet's centroid written without a look at its error.** Fixed, and the same for the solids, where `main` has it too. `face_area_moment` returns the moment's error, the sums keep it with their rounding, and `within` checks it. The example named, three sheets at x = 1e16, 1 and -1e16, does lose the middle one: the centroid comes out at x = 0, not 1/3. The error now says so (37 mm), and as that is far below a millionth of the size, 2e16 mm, it is written all the same. Tests: `a_centroid_that_is_not_known_well_enough_is_left_out`, `what_a_sum_loses_is_in_the_centroids_error`, `a_far_parts_centroid_is_known_as_well_as_a_near_ones`, and one of `scx-mass`.
 - **5052385983, the moment's error compared by its length.** Fixed in the test `a_faces_moment_is_its_area_at_its_centre` of `scx-mass`: each axis by itself, for the face and for the body. No bound was too small. The allowance for rounding is gone too, as it was larger than what is off and would have hidden a bound of zero.
-- **5052445408 and 5052445417, placements at 1e12 mm.** Right, and left as a limit (see above): it takes places where the numbers themselves are 0.00012 mm apart.
+- **5052445408 and 5052445417, placements at 1e12 mm.** Right, and left as a limit (see above): the numbers themselves are 0.00012 mm apart there.
 
 Reading the whole change again for the same three patterns gave three more, fixed with it:
 
