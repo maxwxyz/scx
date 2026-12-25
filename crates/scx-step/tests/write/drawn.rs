@@ -1549,7 +1549,7 @@ fn a_view_shows_the_meshes_of_its_part() {
                 scx_step::ids::FileTarget::Pmi(id) => ex.get(*id).unwrap().has("DATUM_FEATURE"),
                 _ => false,
             };
-            assert!(on.iter().all(feature), "{on:?}");
+            assert!(!on.is_empty() && on.iter().all(feature), "{on:?}");
         }
     }
 }
@@ -1614,4 +1614,110 @@ fn views_of_a_part_whose_components_are_elsewhere_are_left_out() {
         ),
         "{e:?}"
     );
+}
+
+/// In several files a view shows its own part's meshes only, whichever of the two parts comes
+/// first: a triangle of the parent is in the parent's file, once, and not in the peg's.
+#[test]
+fn a_view_of_a_part_s_file_shows_no_mesh_of_another() {
+    let b = block([0.0; 3], [8.0; 3]);
+    for (parent, peg) in [(0, 1), (1, 0)] {
+        let mut parts = ["Peg"; 2].map(|name| Part {
+            name,
+            bodies: vec![Body::new("b", &b)],
+            ..Part::default()
+        });
+        parts[parent].name = "Mixed";
+        parts[parent].children = vec![Child {
+            part: peg,
+            placement: at([20.0, 0.0, 0.0]),
+            name: "",
+        }];
+        let opts = WriteOptions::default()
+            .with_meshes([triangle(parent)])
+            .drawing(all_of(peg));
+        let names = FileNames::of_parts("all.stp", &parts);
+        let files = run(|cx| write_files(&parts, parent, &names, &opts, cx)).unwrap();
+        assert!(files.structure.omitted.is_empty() && files.structure.meshes.is_empty());
+        let text = files.structure.into_parts().0.text;
+        assert!(!text.contains("TESSELLATED"));
+        assert_eq!(files.parts.len(), 2);
+        for of in files.parts {
+            assert!(of.written.omitted.is_empty(), "{:?}", of.written.omitted);
+            let own = usize::from(of.part == parent);
+            let (ex, imp) = read_drawn(&of.written.into_parts().0.text);
+            assert_eq!(imp.meshes.len(), own);
+            // The peg's global model and its view; the parent has neither.
+            let views = 1 - own;
+            assert_eq!(shown_in(&ex, &imp), (views, vec![(1, 0); 2 * views]));
+        }
+    }
+}
+
+/// A part with a mesh and no body has no file: its views are in the structure file and show the
+/// mesh there, and so does a view of the assembly, for which the bodies are in their own files.
+#[test]
+fn a_view_in_the_structure_file_shows_the_meshes_there() {
+    let b = block([0.0; 3], [8.0; 3]);
+    let child = |part| Child {
+        part,
+        placement: at([20.0, 0.0, 0.0]),
+        name: "",
+    };
+    let parts = [
+        Part {
+            name: "All",
+            children: vec![child(1), child(2)],
+            ..Part::default()
+        },
+        Part {
+            name: "Peg",
+            bodies: vec![Body::new("b", &b)],
+            ..Part::default()
+        },
+        Part {
+            name: "Skin",
+            ..Part::default()
+        },
+    ];
+    let names = FileNames::of_parts("all.stp", &parts);
+    for of in [0, 2] {
+        let opts = WriteOptions::default()
+            .with_meshes([triangle(1), triangle(2)])
+            .drawing(all_of(of));
+        let files = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+        assert!(files.structure.omitted.is_empty());
+        let places: Vec<_> = files.structure.meshes.iter().map(|m| m.0).collect();
+        assert_eq!(places, [1]);
+        let ex = parse(&files.structure.into_parts().0.text)
+            .unwrap()
+            .exchange;
+        let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+        assert_eq!(shown_in(&ex, &imp), (1, vec![(0, 1); 2]), "{of}");
+    }
+}
+
+/// A triangle of no body, for part `part`.
+fn triangle(part: usize) -> Mesh {
+    let corners = vec![p(0.0, 0.0, 50.0), p(10.0, 0.0, 50.0), p(0.0, 10.0, 50.0)];
+    let mut mesh = Mesh::new("one", corners, vec![MeshFace::new(vec![[0, 1, 2]])]);
+    mesh.part = part;
+    mesh
+}
+
+/// One view of the part `part`.
+fn all_of(part: usize) -> Drawn {
+    Drawn {
+        part,
+        views: vec![view("All", vec![])],
+        ..Drawn::default()
+    }
+}
+
+/// The number of views of a file, and of bodies and meshes each of its models shows.
+fn shown_in(ex: &Exchange, imp: &Import) -> (usize, Vec<(usize, usize)>) {
+    let (_, v) = back(ex);
+    let shown = v.shown(ex, &imp.read, &imp.built);
+    let counts = shown.values().map(|s| (s.bodies.len(), s.meshes.len()));
+    (v.views.len(), counts.collect())
 }
