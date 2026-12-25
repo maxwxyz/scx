@@ -30,7 +30,7 @@ The module follows 40178 at 1ddad36fb4, which is ready for review and not merged
 | `Box3`, `sin_cos_certified` | `Vec3<Ivl>`, `Trig::sin_cos` |
 | A private counter that charges a fixed amount for each part of the box | `Budget`: one unit a link and one for the measure, for each reading made. `Stop` is asked after each charge |
 | The result is read at the end of the chain | It is read in the frame of every link and lies in all of these. A wide turn far up the chain no longer widens the effects below it, and a turn about the start costs a distance nothing |
-| First one end of the range, then the other | Both in turn, so a small budget leaves neither end without a bound |
+| First one end of the range, then the other | The first reading bounds both ends, then both are searched in turn. So a budget for one reading leaves neither end without a bound |
 | Coordinate and distance | Angle and axis offset as well |
 
 `process_spread`, `normal_tail`, `failure_limit` and `correlation` of 40179 stay with the application, as the issue recommends: they are statistics without geometry.
@@ -49,30 +49,32 @@ Lengths in mm. `range` and `verdict` were asked for a gap of 1e-9.
 | Case | Expected | Measured |
 |---|---|---|
 | Shift 3, turn 90°, shift 4: distance | 5, effects 0.6 and 0.8 mm/mm, −2.4 mm/rad | the same, each held in an interval narrower than 2e-14 |
-| Shift 3 ±0.1, turn 90 ±1°, shift 4 ±0.1 | 4.819256 to 5.183015, low end at 2.9, 91°, 3.9, high end at 3.1, 89°, 4.1 | 4.81925581 to 5.18301458 at those inputs, 24 units |
-| The same, limit 5.2 above | `Within` | `Within`, 24 units |
+| Shift 3 ±0.1, turn 90 ±1°, shift 4 ±0.1 | 4.819256 to 5.183015, low end at 2.9, 91°, 3.9, high end at 3.1, 89°, 4.1 | 4.81925581 to 5.18301458 at those inputs, 20 units |
+| The same, limit 5.2 above | `Within` | `Within`, 20 units |
 | The same, limit 5.18 above | `Outside`, with inputs that give more than 5.18 | `Outside` at 3.1, 89°, 4.1, which give 5.18301458, 12 units |
 | 100 along x, turned about +y by 1° | z = −1.745241, effect −99.984770 mm/rad, at 0° −100 | −1.74524064, −99.98476952, −100 |
-| 100 along x, turned by 0 ±1° | largest x is 100, inside the range, both ends 99.984770 | 100 at 0°, ends 99.98476952, 39 units |
-| Turns of ±1° about x, then ±1° about y | the z axis leans by at most 1.414178° | 1.41417766°, 123 units |
+| 100 along x, turned by 0 ±1° | largest x is 100, inside the range, both ends 99.984770 | 100 at 0°, ends 99.98476952, 36 units |
+| Turns of ±1° about x, then ±1° about y | the z axis leans by at most 1.414178° | 1.41417766°, 120 units |
 | An axis turned by 0.1° about its start | offset 0.087266 at station 50 | 0.08726642 |
 | Dense samples of random chains lie in their proved ranges | all | all: 60 chains in the plane and 60 in space, 4 measures each, fixed seeds |
-| Budget too small | `Undecided` with the range reached | the range of each smaller budget holds that of a larger one, down to a budget of 0 |
-| `Stop` set | the search ends | after one reading, with `Stopped` |
+| Budget too small | `Undecided` with the range reached | the range of each smaller budget holds that of a larger one, down to a budget of 0. For the two arms above 4 units prove 4.8172 to 5.1833 |
+| `Stop` set | the search ends | at the next reading, which is charged and not made, with `Stopped` |
 | Same bits on every platform | the same | x86-64 and wasm32-wasip1 give the hash pinned in `xplat_pin` |
 | More than 256 links or 64 inputs | refused by name | `TooManyLinks`, `TooManyInputs` |
 
 ## Limits
 
 - An extreme taken along a whole curve of inputs is divided along all of it, and the gap may stay open when the budget runs out. This happens with two turns about one axis with nothing between them, of which only the difference counts. Of the 480 random ranges five stay open after 100,000 units, by at most 1e-4. The range holds the result all the same.
-- Each search keeps at most 16,384 open parts of the box. After that it ends as if the budget had run out.
+- The search for one end keeps at most 16,384 parts of the box (`MAX_PARTS`), about 32 MB for both ends with the most inputs. One that would keep more ends with its gap open, with any budget. Two turns about z (−5 to 7° and −6 to 5°) before 100 mm along x end so at the upper end after 750,112 units, with a gap of 1.4e-7 where 1e-9 was asked for.
+- `effects` answers `NoSlope` also where the result is so close to a point without a derivative that its enclosure holds it.
 - Closed loops of dimensions are not covered.
 
 ## Checks
 
-At 21c28509c7, on x86-64 Linux:
+At 41a29c2733, on x86-64 Linux:
 
-- `cargo test -p scx-algo`: 483 passed, 0 failed.
-- `scx-algo`'s library tests and `xplat_pin` on wasm32-wasip1 under wasmtime 51: 322 passed, 0 failed.
+- `cargo test -p scx-algo`: 485 passed, 0 failed.
+- `scx-algo`'s library tests and `xplat_pin` on wasm32-wasip1 under wasmtime 51: 324 passed, 0 failed.
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed.
 
 No row in `docs/04-decisions.md`: the ruling is the maintainers'. `docs/research/107-app-geometry-onto-scx.md` has a line for the module.

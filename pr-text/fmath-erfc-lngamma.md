@@ -24,7 +24,7 @@ Each value returned after a passed rounding test is proved: every number within 
 | | nearest to a halfway point, relative to the value | decided from |
 |---|---|---|
 | `erfc` | 2^-113, at `0x1.32cf39dceda5ap-16` | 2^-119 (192 bits), 2^-439 (512 bits) |
-| `ln_gamma` | about 2^-117, at `0x1.129b17eed6bebp+579` | 2^-143 (192 bits), 2^-463 (512 bits), of max(\|value\|, 1) |
+| `ln_gamma` | 2^-118.05, at `0x1.129b17eed6bebp+579` | 2^-143 (192 bits), 2^-463 (512 bits), of max(\|value\|, 1) |
 
 The docs of the module say this too.
 
@@ -38,6 +38,7 @@ The docs of the module say this too.
 | `ln_gamma(1/2)` | 0.572364942924700 | 0.5723649429247001 |
 | `ln_gamma(10001)` | 82108.9278368144 | 82108.92783681436 |
 | 0, ±∞, NaN, negative integers, underflow | C99's values | the same, to the bit |
+| `ln_gamma` at the edge of overflow | finite up to 2.5599833278516383e305 | `f64::MAX` there, `∞` at the next double |
 | CORE-MATH's 1,000 worst cases of each (`tests/fmath_worst.rs`) | 0 misrounded | 0 |
 | All of CORE-MATH's `erfc.wc`, 118,638 inputs | 0 misrounded | 0 |
 | All of CORE-MATH's `lgamma.wc`, 1,618,159 inputs | 0 misrounded | 0 |
@@ -54,10 +55,11 @@ Time per call, release build, one machine under other load, so only its order co
 
 ## Checks
 
-At 344c20e0c7, on x86-64 Linux:
+At 5c10b47c01, on x86-64 Linux:
 
 - `cargo test -p scx-num -p scx-testkit`: 805 passed, 0 failed, 19 ignored (slow sweeps that were ignored before).
-- `scx-num`'s library tests and `fmath_pin` on wasm32-wasip1 under wasmtime 51: 371 passed, 0 failed (at fbf76353c7, whose `fmath` is the same).
-- The full `erfc.wc` and `lgamma.wc` against the references of `scx-testkit`, by a program outside the repository: at c289cbe2da, whose code of the two functions is the same.
+- `scx-num`'s library tests and `fmath_pin` on wasm32-wasip1 under wasmtime 51: 371 passed, 0 failed.
+- The full `erfc.wc` and `lgamma.wc` against the references of `scx-testkit`, by a program outside the repository: at c289cbe2da, since which only comments of the two functions changed.
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed at 344c20e0c7. After it only comments, notes and tests of `scx-num` changed.
 
 No row in `docs/04-decisions.md`: the ruling is the maintainers'.
