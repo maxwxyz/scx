@@ -1038,8 +1038,9 @@ pub(crate) fn something_left<K>(made: Done<K>) -> Result<Done<K>, OffsetError> {
 /// The most places a sentence names; [`Located::loci`](scx_brep::Located::loci) holds them all.
 const PLACES_SAID: usize = 8;
 
-/// Writes the entities and points of `loci` after a sentence, in their order and each once: the
-/// first [`PLACES_SAID`] and how many more there are; nothing for none.
+/// Writes the entities and points of `loci` after a sentence, in their order: the first
+/// [`PLACES_SAID`], each once, and how many more there are; nothing for none. Past those named an
+/// entity counts once and a point as often as it is listed.
 fn places(f: &mut fmt::Formatter<'_>, loci: &[scx_brep::Locus]) -> fmt::Result {
     let mut said: Vec<scx_brep::Locus> = Vec::new();
     // the entities past the places said, each once (points past them are few and all counted)

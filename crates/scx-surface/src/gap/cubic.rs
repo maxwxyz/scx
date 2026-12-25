@@ -95,8 +95,9 @@ fn bound(s: &Cylinder, pts: &[[Ivl; 5]], target: f64, depth: u32) -> Option<f64>
 }
 
 /// The bound over `[lo, hi]`, where every span's is at or under `target`; else `None`.
-// perf: a pass that ends in `None` is not charged. It stops at the first piece that fails, at
-// most 63 pieces a span, and the stop is read before each span.
+// perf: a pass that ends in `None` is not charged. It stops at the first piece that fails, so
+// it takes at most 63 pieces for each of the edge's spans, all of them where the last piece or the
+// width at the end fails. The stop is read before each span.
 pub(super) fn gap(
     surface: &Surface,
     pcurve: &Curve2,
