@@ -2,8 +2,8 @@
 //! QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it
 //! and what was measured.
 //!
-//! - [`write`](write()): a header, the units (mm or inches, and radians) and one part with its surfaces, curves,
-//!   vertices, edges, loops, faces, shells and bodies.
+//! - [`write`](write()): a header, the units (mm or inches, and radians) and one part with its
+//!   surfaces, curves, vertices, edges, loops, faces, shells and bodies.
 //! - [`Requirements`]: the part's PMI ([`scx_step::pmi`]) as features, datums,
 //!   datum targets and characteristics with their designators and identifiers.
 //! - [`Uuid`]: the persistent identifiers (`QPId`) of the document, the part and its entities.

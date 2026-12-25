@@ -700,13 +700,21 @@ mod tests {
         assert_eq!(round.turn, None);
         assert_eq!((round.at, length), ([1.0, 2.0, 0.0], 12.0));
         // The first piece need not be the one the wall starts with.
-        let below = wall([1.0, 2.0, -5.0], 1.0, 4.0, Some([0.0, PI]));
+        let below = wall([1.0, 2.0, -5.0], 1.0, 4.0, Some([PI, 2.0 * PI]));
         let Some(Form::Cylinder { round, length }) = Form::joined(&[a, below]) else {
             panic!("not joined")
         };
         assert_eq!((round.at, length), ([1.0, 2.0, -5.0], 15.0));
         let quarter = wall([1.0, 2.0, 0.0], 1.0, 10.0, Some([PI, 1.5 * PI]));
         assert_eq!(Form::joined(&[a, quarter]), None);
+        // Two bands over the same half, and one that says it from another start.
+        let band = wall([1.0, 2.0, 11.0], 1.0, 4.0, Some([0.0, PI]));
+        assert_eq!(Form::joined(&[a, band]), None);
+        let same = wall([1.0, 2.0, 11.0], -1.0, 4.0, Some([-PI, 0.0]));
+        assert_eq!(Form::joined(&[a, same]), None);
+        // Two thirds twice are all of it, with a third in both.
+        let [p, q] = [0.0, 1.5].map(|t| wall([1.0, 2.0, 0.0], 1.0, 4.0, Some([t, t + 4.8])));
+        assert!(Form::joined(&[p, q]).is_some());
     }
 
     #[test]
