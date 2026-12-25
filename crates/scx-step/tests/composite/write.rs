@@ -1482,10 +1482,100 @@ fn a_part_in_itself_is_told_before_its_tables() {
         ],
         ..Composite::default()
     };
-    for c in [own, other] {
+    let mut thick = own.clone();
+    thick.tables.pop();
+    thick.plies[0].thickness = Some(1.0);
+    for c in [own, other, thick] {
         for opts in [WriteOptions::default(), strict()] {
             let e = written(&parts, &c, &opts).unwrap_err();
             assert_eq!(e, WriteError::Recursive);
         }
     }
+}
+
+/// Of a laminate the file has the part and the angle alone, and its thickness is its table's.
+/// What else is given of it would be lost: a thickness may be given where it is that one.
+#[test]
+fn a_laminate_loses_nothing_it_is_given() {
+    let b = sheet(0.0);
+    let layers = |change: &dyn Fn(&mut Ply<'_>), thin: Option<f64>| {
+        let mut c = Composite {
+            materials: vec![Stock {
+                name: "tape",
+                ..Stock::default()
+            }],
+            plies: vec![
+                Ply {
+                    part: Some(1),
+                    ..Ply::new(PlyKind::Laminate, "")
+                },
+                Ply {
+                    thickness: Some(0.1),
+                    material: Some(0),
+                    ..Ply::new(PlyKind::Ply, "a")
+                },
+                Ply {
+                    thickness: thin,
+                    ..Ply::new(PlyKind::Ply, "b")
+                },
+            ],
+            tables: vec![
+                table(0, TableKind::CompositeAssembly, &[0]),
+                table(1, TableKind::Ply, &[1, 2]),
+            ],
+            ..Composite::default()
+        };
+        change(&mut c.plies[0]);
+        c
+    };
+    let sum = 0.1 + 0.2;
+    let kept = kept_come_back(&layers(&|p| p.thickness = Some(sum), Some(0.2)));
+    assert_eq!(kept, (2, None));
+    let misplaced = Some(CompositeCause::Misplaced { ply: 0 });
+    let changes: [&dyn Fn(&mut Ply<'_>); 4] = [
+        &|p| p.thickness = Some(1.0),
+        &|p| p.percentage = Some(40.0),
+        &|p| p.material = Some(0),
+        &|p| {
+            p.shapes = vec![PlyShape {
+                kind: ShapeKind::Laid,
+                manufacturing: false,
+                bodies: Vec::new(),
+                curves: Vec::new(),
+            }];
+        },
+    ];
+    for change in changes {
+        assert_eq!(kept_come_back(&layers(change, Some(0.2))).1, misplaced);
+    }
+    // One of a layer that states none has no sum it could be.
+    let c = layers(&|p| p.thickness = Some(sum), None);
+    assert_eq!(kept_come_back(&c).1, misplaced);
+    let e = written(&parts(&b), &c, &strict());
+    assert!(e.is_err());
+}
+
+/// A part that is none, named by a table that is left out anyway, does not refuse the file.
+#[test]
+fn a_bad_part_in_a_table_left_out_refuses_nothing() {
+    let laminate = |part| Ply {
+        part: Some(part),
+        ..Ply::new(PlyKind::Laminate, "")
+    };
+    let c = Composite {
+        plies: vec![
+            laminate(1),
+            laminate(99),
+            Ply::new(PlyKind::Ply, "a"),
+            Ply::new(PlyKind::Ply, "b"),
+        ],
+        tables: vec![
+            table(0, TableKind::CompositeAssembly, &[0, 1]),
+            table(1, TableKind::Ply, &[2]),
+            table(1, TableKind::Ply, &[3]),
+        ],
+        ..Composite::default()
+    };
+    let why = kept_come_back(&c);
+    assert_eq!(why, (0, Some(CompositeCause::Tables { ply: 0 })));
 }

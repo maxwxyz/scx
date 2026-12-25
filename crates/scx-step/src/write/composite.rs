@@ -98,7 +98,9 @@ pub struct Ply<'a> {
     /// Its shapes.
     pub shapes: Vec<PlyShape<'a>>,
     /// The part a [`PlyKind::Laminate`] is (an index into the parts written). The layer is that
-    /// part: of the ply's other fields only the angle is written.
+    /// part: the file has only the angle beside it, and its thickness is its table's. A laminate
+    /// with another thickness, or with a material, share, shape or piece, is
+    /// [`CompositeCause::Misplaced`].
     pub part: Option<usize>,
     /// The pieces it is put together from, in order (indices into [`Composite::plies`]).
     pub pieces: Vec<usize>,
@@ -120,11 +122,6 @@ impl<'a> Ply<'a> {
             pieces: Vec::new(),
         }
     }
-}
-
-/// The material of `p` that is written: of a laminate none is, it is its layers'.
-fn stock(p: &Ply<'_>) -> Option<usize> {
-    p.material.filter(|_| p.kind != PlyKind::Laminate)
 }
 
 /// A fibre angle.
@@ -206,7 +203,7 @@ impl Composite<'_> {
             Some(Entry {
                 ply: p,
                 kind: of.kind,
-                material: stock(of),
+                material: of.material,
                 angle: of.angle.map(|a| a.radians),
                 rosette: of.angle.map(|a| a.rosette),
             })
@@ -341,11 +338,11 @@ impl Held {
         placed: &[bool],
     ) -> Result<Vec<bool>, WriteError> {
         // A part in itself is told also through a table left out only for a laminate of several
-        // tables, or for one that rests on such a table: the loop is there whichever is meant.
+        // tables or with something misplaced, or for one that rests on such a table: the loop is there whichever is meant.
         let mut several = BTreeSet::new();
         for (_, record, cause) in &self.left {
             let rests = match cause {
-                CompositeCause::Tables { .. } => true,
+                CompositeCause::Tables { .. } | CompositeCause::Misplaced { .. } => true,
                 CompositeCause::LaminateLeftOut { table } => several.contains(table),
                 _ => false,
             };
@@ -384,7 +381,9 @@ impl Held {
         let mut below: Vec<Vec<usize>> = parts.iter().map(children).collect();
         for (table, t) in c.tables.iter().enumerate() {
             if let Some(b) = below.get_mut(t.part).filter(|_| counts(table)) {
-                b.extend(Composite::entries(t).filter_map(|p| c.plies.get(p)?.part));
+                let laminates = Composite::entries(t).filter_map(|p| c.plies.get(p)?.part);
+                // One that is no part is told of the table, where that is not left out anyway.
+                b.extend(laminates.filter(|q| *q < parts.len()));
             }
         }
         below
@@ -406,7 +405,7 @@ impl Held {
             let plies = plies.iter().filter_map(|&p| c.plies.get(p));
             plies.filter_map(f).collect::<BTreeSet<usize>>()
         };
-        let materials = used(stock);
+        let materials = used(|p| p.material);
         rosettes.extend(used(|p| p.angle.map(|a| a.rosette)));
         // The new index of each kept, in order.
         let index = |of: &BTreeSet<usize>| -> BTreeMap<usize, usize> {
@@ -539,6 +538,8 @@ struct Sift<'a, 'c> {
     pieces: BTreeSet<usize>,
     /// The parts that have a table, and whether that is the only one.
     laminates: BTreeMap<usize, bool>,
+    /// The thickness each of these has by its only table, where every layer has one.
+    thicknesses: BTreeMap<usize, f64>,
     /// The angle each part is a layer at, of the tables that write.
     angles: BTreeMap<usize, Option<Angle<'a>>>,
     /// The descriptions of the zones that write.
@@ -555,6 +556,7 @@ impl<'a, 'c> Sift<'a, 'c> {
             faults: Vec::new(),
             pieces: BTreeSet::new(),
             laminates: BTreeMap::new(),
+            thicknesses: thicknesses(c),
             angles: BTreeMap::new(),
             zones: BTreeSet::new(),
             owner: BTreeMap::new(),
@@ -589,13 +591,18 @@ impl<'a, 'c> Sift<'a, 'c> {
         if laminate == Some(&false) {
             return Err(CompositeCause::Tables { ply });
         }
-        if p.percentage.is_some() && !matches!(p.kind, PlyKind::Percentage | PlyKind::Laminate)
-            || p.kind == PlyKind::Laminate && !p.pieces.is_empty()
-        {
-            return Err(CompositeCause::Misplaced { ply });
-        }
         size(p.thickness, 0.0)?;
         size(p.percentage, 0.0)?;
+        // The file has no place for these, or another value in it.
+        let laminate = p.kind == PlyKind::Laminate;
+        let other = p.thickness.is_some_and(|given| {
+            let own = p.part.and_then(|q| self.thicknesses.get(&q));
+            own.is_none_or(|own| (given - own).abs() > SAME * own.abs())
+        });
+        let more = p.material.is_some() || !p.pieces.is_empty() || !p.shapes.is_empty();
+        if laminate && (other || more) || p.percentage.is_some() && p.kind != PlyKind::Percentage {
+            return Err(CompositeCause::Misplaced { ply });
+        }
         if let Some(m) = p.material {
             let m = c.materials.get(m).ok_or_else(|| missing.clone())?;
             size(m.density, f64::MIN_POSITIVE)?;
@@ -759,7 +766,7 @@ impl<'a, 'c> Sift<'a, 'c> {
             .flat_map(|p| p.pieces.iter().copied())
             .collect();
         plies.extend(pieces);
-        let materials: BTreeSet<usize> = c.plies.iter().filter_map(stock).collect();
+        let materials: BTreeSet<usize> = c.plies.iter().filter_map(|p| p.material).collect();
         let angles = c.plies.iter().filter_map(|p| Some(p.angle?.rosette));
         let listed = c.tables.iter().flat_map(|t| t.rosettes.iter().copied());
         let rosettes: BTreeSet<usize> = angles.chain(listed).collect();
@@ -772,6 +779,69 @@ impl<'a, 'c> Sift<'a, 'c> {
         out.extend(not(c.rosettes.len(), &rosettes, Record::Rosette));
         out
     }
+}
+
+/// How far apart, in parts of it, two thicknesses are that are one.
+const SAME: f64 = 1e-12;
+
+/// The thickness of each part with one table, as the reader has it: each sequence as thick as its
+/// thickest entry, that of a laminate its own table's. A part with a layer of none has none.
+fn thicknesses(c: &Composite<'_>) -> BTreeMap<usize, f64> {
+    let mut of_part: BTreeMap<usize, Option<&Table<'_>>> = BTreeMap::new();
+    for t in &c.tables {
+        let only = !of_part.contains_key(&t.part);
+        of_part.insert(t.part, only.then_some(t));
+    }
+    // The parts whose tables wait for each laminate's, and how many each waits for.
+    let mut above: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut open: BTreeMap<usize, usize> = BTreeMap::new();
+    let laminates = |t: &Table<'_>| -> Vec<usize> {
+        let entries = Composite::entries(t);
+        entries.filter_map(|p| c.plies.get(p)?.part).collect()
+    };
+    for (&part, t) in &of_part {
+        let below = t.map_or_default(laminates);
+        open.insert(part, below.len());
+        for q in below {
+            above.entry(q).or_default().push(part);
+        }
+    }
+    let mut out: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut ready: Vec<usize> = open.iter().filter(|o| *o.1 == 0).map(|o| *o.0).collect();
+    while let Some(part) = ready.pop() {
+        let entry = |p: usize| {
+            let p = c.plies.get(p)?;
+            match p.part {
+                Some(q) => out.get(&q).copied(),
+                None => p.thickness,
+            }
+        };
+        let layer = |q: &Sequence<'_>| {
+            let mut entries = q.entries.iter().map(|&p| entry(p));
+            let first = entries.next()??;
+            entries.try_fold(first, |thickest, e| Some(thickest.max(e?)))
+        };
+        let whole = of_part.get(&part).copied().flatten().and_then(|t| {
+            if t.kind == TableKind::Percentage {
+                return t.thickness;
+            }
+            let mut layers = t.sequences.iter().map(layer);
+            let first = layers.next()??;
+            layers.try_fold(first, |sum, l| Some(sum + l?))
+        });
+        if let Some(whole) = whole {
+            out.insert(part, whole);
+        }
+        for a in above.remove(&part).into_iter().flatten() {
+            if let Some(n) = open.get_mut(&a) {
+                *n -= 1;
+                if *n == 0 {
+                    ready.push(a);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Refuses a number that is not finite or below `least`.

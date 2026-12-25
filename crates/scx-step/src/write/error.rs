@@ -363,8 +363,8 @@ pub enum CompositeCause {
         /// The ply that has another than the layers before it.
         ply: usize,
     },
-    /// A ply has something its kind does not write: a share that is no percentage ply's, or a
-    /// laminate's pieces.
+    /// A ply has something the file has no place for: a share that is no percentage ply's, or a
+    /// laminate's material, shape, piece or a thickness that is not its table's.
     Misplaced {
         /// The ply.
         ply: usize,
