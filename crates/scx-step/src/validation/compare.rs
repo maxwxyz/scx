@@ -316,7 +316,7 @@ impl<'a> Comparison<'a> {
             On::Aspect(aspect) => self.named_meshes(aspect, walk),
             On::Other(_) => Err(Why::NotOfAPart),
         };
-        meshes::judged(stated, found, &self.found.limits)
+        meshes::judged(stated, &found, &self.found.limits)
     }
 
     /// What the tessellated items aspect `#aspect` names add up to.
@@ -487,6 +487,19 @@ impl<'a> Comparison<'a> {
         }
     }
 
+    /// `judged` of a part, unless it is a difference and the part lacks something: a mapped item the
+    /// reader left out, which is none of the caller's items, may have the rest of the value.
+    fn complete(&self, on: On, judged: Judged) -> Judged {
+        let left_out = match (on, &self.placed) {
+            (On::Part(definition), Some(placed)) => placed.left_out(definition),
+            _ => None,
+        };
+        match (judged, left_out) {
+            (Judged::Off { .. }, Some(item)) => Judged::Skipped(Why::LeftOut { item }),
+            (judged, _) => judged,
+        }
+    }
+
     /// What item `#item` of an assembly's property says of `on`.
     fn structural(
         &self,
@@ -510,7 +523,8 @@ impl<'a> Comparison<'a> {
         if family == Family::Mesh {
             self.mesh(on, stated, walk)
         } else {
-            self.figure(on, stated, walk)
+            let judged = self.figure(on, stated, walk);
+            self.complete(on, judged)
         }
     }
 

@@ -109,6 +109,8 @@ pub(super) struct Placed<'a> {
     children: Vec<Vec<usize>>,
     /// The definition of each instance that does not have all the file places in it.
     lacking: Vec<Option<u64>>,
+    /// The first mapped item left out of the main shape of each instance that lacks one.
+    left_out: BTreeMap<usize, u64>,
     /// What is placed in each definition that is an assembly.
     assemblies: BTreeMap<u64, Assembly>,
 }
@@ -130,6 +132,10 @@ impl<'a> Placed<'a> {
             occurrences: BTreeMap::new(),
             children: vec![Vec::new(); n],
             lacking: vec![None; n],
+            left_out: (tree.lacking.iter().rev())
+                .filter(|l| l.alternative.is_none())
+                .map(|l| (l.instance, l.item))
+                .collect(),
             assemblies: BTreeMap::new(),
         };
         for (i, instance) in tree.instances.iter().enumerate() {
@@ -243,6 +249,13 @@ impl<'a> Placed<'a> {
         Some((i, self.assemblies.contains_key(&definition)))
     }
 
+    /// The first mapped item the reader left out of the main shape of the part of definition
+    /// `#definition`; `None` where it left out none.
+    pub(super) fn left_out(&self, definition: u64) -> Option<u64> {
+        let (instance, _) = self.part(definition)?;
+        self.left_out.get(&instance).copied()
+    }
+
     /// The definitions that are assemblies, in entity order.
     pub(super) fn assemblies(&self) -> impl Iterator<Item = u64> {
         self.assemblies.keys().copied()
@@ -283,22 +296,12 @@ impl<'a> Placed<'a> {
         self.incomplete(i).map_or(Ok(notional), Err)
     }
 
-    /// How far [`Self::local`] of instance `i` may be off by rounding: its origin, and what it
-    /// makes of the vector (1, 1, 1). A parent that does not scale every direction alike has the
-    /// more of it, by its conditioning.
+    /// How far [`Self::local`] of instance `i` may be off by rounding ([`rounding`]).
     fn rounding(&self, i: usize) -> Option<[f64; 2]> {
-        let size = |map: &Affine| {
-            norm([map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array())))
-        };
-        let from = |map: &Affine| norm(map.translation_part().to_array());
         let instance = self.tree.instances.get(i)?;
         let world = instance.world.placed()?;
         let parent = self.tree.instances.get(instance.parent?)?.world.placed()?;
-        let back = size(&parent.inverse()?);
-        // Three for a map that turns and scales alike.
-        let uneven = size(parent) * back / 3.0;
-        let each = ROUNDING * uneven * uneven * back;
-        Some([each * (from(world) + from(parent)), each * size(world)])
+        rounding(parent, world)
     }
 
     /// The map from the frame of what instance `i` places to that of the instance it is placed
@@ -467,6 +470,20 @@ impl Sum {
             ..*self
         })
     }
+}
+
+/// How far the map from what stands at `world` to the frame of `parent` may be off by rounding, made
+/// of the two: its origin, and what it makes of the vector (1, 1, 1). A parent that does not scale
+/// every direction alike has the more of it, by its conditioning.
+pub(super) fn rounding(parent: &Affine, world: &Affine) -> Option<[f64; 2]> {
+    let size =
+        |map: &Affine| norm([map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array())));
+    let from = |map: &Affine| norm(map.translation_part().to_array());
+    let back = size(&parent.inverse()?);
+    // Three for a map that turns and scales alike.
+    let uneven = size(parent) * back / 3.0;
+    let each = ROUNDING * uneven * uneven * back;
+    Some([each * (from(world) + from(parent)), each * size(world)])
 }
 
 /// The assembly an occurrence the practice counts (`e`) is in: the definition's entity id.

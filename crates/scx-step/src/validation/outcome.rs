@@ -319,6 +319,12 @@ pub enum Why {
         /// The item (entity id).
         item: u64,
     },
+    /// The part's bodies do not have the value, but a mapped item of its shape was left out
+    /// ([`ProductTree::lacking`](crate::ProductTree::lacking)), and what it copies is not there.
+    LeftOut {
+        /// The mapped item (entity id).
+        item: u64,
+    },
     /// The part has several alternative shapes with something the value could be of, and none in
     /// its main shape: which the file means is not said.
     Alternatives,
@@ -378,6 +384,7 @@ impl fmt::Display for Why {
             Self::NoBoxes => f.write_str("the bodies' boxes were not given"),
             Self::NoMeshes => f.write_str("the tessellated shapes were not given"),
             Self::Mesh { item } => write!(f, "its tessellated shape #{item} was not read"),
+            Self::LeftOut { item } => write!(f, "mapped item #{item} was left out of the part"),
             Self::Alternatives => f.write_str("the part has several alternative shapes"),
             Self::NoItem => f.write_str("the file does not say which items it is of"),
             Self::ItemUnmeasured { item } => write!(f, "#{item} was not measured"),

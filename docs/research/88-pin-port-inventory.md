@@ -165504,6 +165504,18 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
 - Not covered: tessellated items look up their unit themselves and name none.
 - docs/12 `step-si-prefix-unknown-enum-is-one`; research 74 §23.8. Tests: `scx-p21` `units`, `scx-step` `unknown_prefix`, `unreadable_units`, `synthetic`, `validation_outcomes`; difftest `t_p21`.
 
+## PF8970 as built (12-25): what a STEP file states of a part's meshes is compared and written (PR #492)
+
+- `validation::compare` with `Found::meshes(&Import::meshes)` also answers for `tessellated validation property`s (CAx-IF practice for tessellated geometry 1.1, section 8): the number, area and centre of triangles, the number, length and centre of the segments of curves, the centre of points, and the box, of a part or of the meshes an aspect names. A part with triangles whose file does not state their number, area and centre gets `NotStated` for each, only where the caller gives the meshes.
+- With validation properties on (the default) the writer states the number, area, centre and box of the meshes a part is given, and those of each mesh with `ItemValidation::meshes`. A file without meshes is unchanged but for the box below.
+- Every sum has a bound of its rounding (`Sizes`): the terms are added with what each addition loses, so the bound does not go by how many there are; a triangle's area goes by the squares of its sides, so a sliver's is not taken for known; a placed mesh has the rounding of its place too. A value that bound could decide is `Why::Uncertain`. The writer leaves an area out that is not known to the accuracy, and a centre not known as a part's box has to be, and lists them (`Omitted::MeshValue`).
+- A total is compared only where the shape is complete: `ProductTree::lacking` names the shapes a mapped item was left out of, `ProductTree::meshes_cut` the first instance at which a limit cut the meshes. A volume, area, centre or box of exact bodies that differs in such a shape is `Why::LeftOut`; one that matches still matches.
+- A part's values are of its main shape, or of the one alternative that has something they could be of; with several it is `Why::Alternatives`.
+- The box of a part is written also where its volume, area and centroid are left out, and they where the box is not known well enough or not found: neither rests on the other.
+- Ours on top of the PR: the bounds of the mesh sums, `Omitted::MeshValue`, `Why::LeftOut`. Not taken from it: its own bounds for the centroids of assemblies, as PF8662 has them (`Omitted::Notional`, `Omitted::Placed`, `Why::Uncertain`).
+- Not compared: whether a mesh agrees with the exact body beside it, and values of meshes on an occurrence.
+- Tests: `scx-step` `tests/validation_meshes.rs`, `tests/validation_items.rs`, `src/validation/sums.rs`.
+
 ## PF8670 as built (2026-12-25): tessellated faces, shells and solids are read, and placed beside the bodies (PR #466)
 - **As built.** `Import::meshes` has one `ImportedMesh` for each tessellated face, shell, solid and surface set a shape's representation lists:
   its triangles in millimetres, each with its face and normals, the exact entity it stands for, colours, layers and visibility, or the reason it

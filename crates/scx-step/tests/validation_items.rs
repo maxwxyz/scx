@@ -14,15 +14,20 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use scx_bodyq::BodyqError;
+use scx_brep::iso_face::{box_loops, iso_sheet};
 use scx_brep::{Brep, Entity};
+use scx_curve::Curve;
 use scx_mass::{MassError, RelAccuracy};
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
-use scx_nurbs::KnotVector;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
@@ -32,6 +37,7 @@ use scx_step::validation::{
 };
 use scx_step::write::{Body, ItemValidation, Omitted, Part, WriteError, WriteOptions, write};
 use scx_step::{ClosedModels, Note};
+use scx_surface::{Extrusion, Offset, Procedural, Surface};
 
 mod validation_files;
 
@@ -1118,6 +1124,61 @@ fn a_parts_box_does_not_go_by_its_totals() {
         panic!("{:?}", w.omitted)
     };
     assert!(!w.into_parts().0.text.contains("bounding box"));
+}
+
+/// The wall 1 mm outside a quarter cylinder of radius 5 whose weights are rounded has a box by its
+/// base alone, off by more than is stated: it is left out and said to be. The area rests on none
+/// of it and stands, and so does every value the file has when it is read.
+#[test]
+fn a_part_without_a_box_states_its_area() {
+    let arc = NurbsCurve::<3>::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[5.1, 0.3, 0.0], [5.1, 5.3, 0.0], [0.1, 5.3, 0.0]],
+        Some(vec![1.0, 0.5f64.sqrt(), 1.0]),
+    )
+    .unwrap();
+    let (along, up) = (Extent1d::new(0.0, 1.0), Extent1d::new(0.0, 10.0));
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let arc = Curve::Nurbs(Arc::new(arc));
+    let wall = Extrusion::new(&arc, along.unwrap(), z, up.unwrap()).unwrap();
+    let wall = Surface::Procedural(Arc::new(Procedural::new(wall).unwrap()));
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
+    let body = run(|cx| {
+        let (aim, one) = (cx.doc.resolution().approx().mm(), Length::from_mm(1.0));
+        let budget = &mut Budget::unlimited();
+        let wall = Offset::new(wall, one, over, aim, budget, cx.stop).unwrap();
+        let wall = Procedural::new(wall).unwrap();
+        let net = wall.net_over(&over).unwrap().0.clone();
+        let wall = Surface::Procedural(Arc::new(wall));
+        let loops = box_loops(&over).unwrap();
+        iso_sheet(&wall, &net, loops, true, budget, *cx.doc)
+    })
+    .unwrap()
+    .0;
+    let parts = [Part {
+        name: "part",
+        bodies: vec![Body::new("body", &body)],
+        ..Part::default()
+    }];
+    let mut opts = WriteOptions::default();
+    opts.validation = Some(RelAccuracy::new(1e-4).unwrap());
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let [(0, Omitted::InexactBox { error })] = w.omitted[..] else {
+        panic!("{:?}", w.omitted)
+    };
+    assert!(error > 0.1, "{error}");
+    let [v] = &w.validation[..] else {
+        panic!("{:?}", w.validation)
+    };
+    assert_eq!(v.bounding_box, None);
+    let area = v.sheet_area.unwrap();
+    let truth = 6.0 * std::f64::consts::FRAC_PI_2 * 10.0;
+    assert!((area - truth).abs() <= 1e-4 * truth, "{area} for {truth}");
+    let text = w.into_parts().0.text;
+    assert!(!text.contains("bounding box"));
+    let said = stated(&open(&text).compare());
+    assert!(said.iter().any(|s| s.1 == Kind::SheetArea));
+    assert!(said.iter().all(|s| s.2 == Outcome::Matches), "{said:?}");
 }
 
 /// Once the caller's stop is set there is no file. The values that are not measured any more would

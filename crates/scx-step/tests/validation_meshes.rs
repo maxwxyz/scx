@@ -12,11 +12,12 @@
 use std::fmt::Write as _;
 
 use scx_num::vector3d::Point3;
+use scx_step::World;
 use scx_step::validation::{
     Answer, Found, Kind, Limits, Near, On, Outcome, Report, Value, Why, compare,
 };
 use scx_step::write::{
-    Body, Child, ItemValidation, Mesh, MeshFace, MeshValidation, Part, WriteOptions, write,
+    Body, Child, ItemValidation, Mesh, MeshFace, MeshValidation, Omitted, Part, WriteOptions, write,
 };
 
 mod validation_files;
@@ -773,7 +774,7 @@ fn what_is_written_of_meshes_reads_back_and_matches() {
         bounding_box,
         ..
     } = v;
-    assert_eq!((part, facets, area), (0, 24, 44.0));
+    assert_eq!((part, facets, area), (0, 24, Some(44.0)));
     assert_eq!(centroid, Some([0.5, 1.0, 3.5]));
     assert_eq!(bounding_box, Some([[0.0; 3], [1.0, 2.0, 7.0]]));
     let text = written.into_parts().0.text;
@@ -830,6 +831,177 @@ fn a_mesh_beside_its_body_has_values_of_its_own() {
     assert_eq!(of(Kind::Volume).len(), 2);
     let none = file(&[part()], &opts.without_validation());
     assert!(!none.contains("validation property"));
+}
+
+/// A triangle 1000 mm long and 1e-10 mm high has 5e-8 mm² of area, of which rounding may take some
+/// percent: nothing is said of the 5e-8 a file states, nor of its centre, and 1 mm² is wrong.
+/// Written, both are left out and listed, and the number is stated.
+#[test]
+fn an_area_that_rounding_decides_is_not_compared_and_not_written() {
+    let data = "#50=TESSELLATED_SHELL('',(#51),$);\n\
+                #51=TRIANGULATED_FACE('',#52,3,(),$,(),((1,2,3)));\n\
+                #52=COORDINATES_LIST('',3,((0.,0.,0.),(1000.,0.,0.),(1000.,1.E-10,0.)));\n";
+    let area = |a: &str| {
+        format!("MEASURE_REPRESENTATION_ITEM|tessellated surface area|AREA_MEASURE({a}),#42")
+    };
+    assert_eq!(one("#50", data, &area("5.E-08")), not(Why::Uncertain));
+    assert!(matches!(
+        one("#50", data, &area("1.")),
+        Outcome::Differs { .. }
+    ));
+    let centre = "CARTESIAN_POINT|tessellated surface centre point|(666.6666666667,0.,0.)";
+    assert_eq!(one("#50", data, centre), not(Why::Uncertain));
+
+    let thin = Mesh::new(
+        "thin",
+        vec![
+            Point3::ORIGIN,
+            Point3::new(1000.0, 0.0, 0.0),
+            Point3::new(1000.0, 1e-10, 0.0),
+        ],
+        vec![MeshFace::new(vec![[0, 1, 2]])],
+    );
+    let parts = [Part {
+        name: "thin",
+        ..Part::default()
+    }];
+    let opts = WriteOptions::default().with_meshes([thin]);
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let left: Vec<_> = w.omitted.iter().collect();
+    let [
+        (
+            0,
+            Omitted::MeshValue {
+                mesh: None,
+                kind: Kind::MeshArea,
+                error,
+            },
+        ),
+        (
+            0,
+            Omitted::MeshValue {
+                mesh: None,
+                kind: Kind::MeshCentre,
+                ..
+            },
+        ),
+    ] = left[..]
+    else {
+        panic!("{left:?}")
+    };
+    assert!(*error > 1e-9 && *error < 5e-8, "{error}");
+    let [v] = &w.mesh_validation[..] else {
+        panic!()
+    };
+    assert_eq!((v.facets, v.area, v.centroid), (1, None, None));
+    let text = w.into_parts().0.text;
+    assert!(!text.contains("tessellated surface"));
+    let report = report(&text);
+    let on = |kind| report.answers.iter().find(|a| a.kind == kind).unwrap();
+    assert_eq!(on(Kind::Facets).outcome, Outcome::Matches);
+    assert_eq!(on(Kind::MeshArea).outcome, Outcome::NotStated);
+}
+
+/// A part that stands 1e12 mm out has its mapped box 10 mm along x of its origin, to some thousandths
+/// of a millimetre: that is more than the limit, so its centre is not compared. One 5 mm off is
+/// wrong all the same. The area does not go by the place.
+#[test]
+fn a_mapped_mesh_of_a_part_far_out_is_compared_as_well_as_it_is_known() {
+    let copy = mapped(60, 20, 62);
+    let data = format!(
+        "{}{FRAMES}{copy}#20=TESSELLATED_SHAPE_REPRESENTATION('',(#50),#5);\n",
+        solid(50)
+    );
+    let far = |item: &str| {
+        let text = part("#60", &format!("{data}{}", property(100, 13, 5, &[item])));
+        let mut o = open(&text);
+        let out = |x: f64| frame([x, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]).to_affine();
+        let tree = &mut o.import.read.products;
+        tree.instances[0].world = World::Placed(out(1e12));
+        tree.meshes[0].world = World::Placed(out(1e12 + 10.0));
+        let report = compare(&o.ex, &found(&o));
+        let mut stated = report
+            .answers
+            .iter()
+            .filter(|a| a.outcome != Outcome::NotStated);
+        stated.next().unwrap().outcome
+    };
+    let centre =
+        |x: f64| format!("CARTESIAN_POINT|tessellated surface centre point|({x:?},1.,1.5)");
+    assert_eq!(far(&centre(10.5)), not(Why::Uncertain));
+    assert!(matches!(far(&centre(15.5)), Outcome::Differs { .. }));
+    assert_eq!(far(BOX[1]), Outcome::Matches);
+}
+
+/// A flat grid of 70 x 70 squares on whole numbers, the kind of file whose text is widened so that
+/// it reads back, states 9800 facets, 4900 mm² and its centre, and they match.
+#[test]
+fn a_grid_of_whole_numbers_reads_back_and_matches() {
+    let n = 71_u32;
+    let at = |k: u32| Point3::new(f64::from(k % n), f64::from(k / n), 0.0);
+    let squares = (0..n * n).filter(|k| k % n < n - 1 && k / n < n - 1);
+    let triangles = squares.flat_map(|k| [[k, k + 1, k + n + 1], [k, k + n + 1, k + n]]);
+    let grid = Mesh::new(
+        "grid",
+        (0..n * n).map(at).collect(),
+        vec![MeshFace::new(triangles.collect())],
+    );
+    let parts = [Part {
+        name: "grid",
+        ..Part::default()
+    }];
+    let opts = WriteOptions::default().with_meshes([grid]);
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(w.omitted, []);
+    let v = w.mesh_validation[0];
+    assert_eq!(v.facets, 9800);
+    assert!((v.area.unwrap() - 4900.0).abs() <= v.area_error);
+    let off = v.centroid.unwrap().map(|x| x - 35.0);
+    assert!(off[0].abs() <= v.centroid_error && off[1].abs() <= v.centroid_error);
+    let report = report(&w.into_parts().0.text);
+    assert_eq!(report.outcome(), Outcome::Matches, "{report:?}");
+}
+
+/// A volume that is the double of the body's is wrong. Where the reader left out a mapped item of
+/// the part, the rest may be what that copies, and nothing is said; the volume of the body alone
+/// matches still.
+#[test]
+fn a_part_that_lacks_a_copy_is_not_said_to_differ() {
+    let body = block([1.0, 2.0, 3.0]);
+    let parts = [Part {
+        name: "box",
+        bodies: vec![Body::new("body", &body)],
+        ..Part::default()
+    }];
+    let text = file(&parts, &WriteOptions::default());
+    let volume = |text: &str| {
+        let report = report(text);
+        let mut all = report.answers.iter().filter(|a| a.kind == Kind::Volume);
+        all.next().unwrap().outcome
+    };
+    let from = text.find("VOLUME_MEASURE(").unwrap() + "VOLUME_MEASURE(".len();
+    let to = from + text[from..].find(')').unwrap();
+    let double = format!("{}12.{}", &text[..from], &text[to..]);
+    // #9069 is a point and no placement.
+    let lacking = |text: &str| {
+        let list = "ADVANCED_BREP_SHAPE_REPRESENTATION(";
+        let at = text.find(list).unwrap();
+        let open = at + list.len() + text[at + list.len()..].find('(').unwrap() + 1;
+        let rep = text[..at].rfind('#').unwrap();
+        let rep = text[rep..at].trim_end_matches('=');
+        let end = text.rfind("ENDSEC;").unwrap();
+        format!(
+            "{}#9060,{}#9060=MAPPED_ITEM('',#9061,#9069);\n#9061=REPRESENTATION_MAP(#9064,{rep});\n\
+             #9064=AXIS2_PLACEMENT_3D('',#9069,$,$);\n#9069=CARTESIAN_POINT('',(0.,0.,0.));\n{}",
+            &text[..open],
+            &text[open..end],
+            &text[end..],
+        )
+    };
+    assert_eq!(volume(&text), Outcome::Matches);
+    assert!(matches!(volume(&double), Outcome::Differs { .. }));
+    assert_eq!(volume(&lacking(&text)), Outcome::Matches);
+    assert_eq!(volume(&lacking(&double)), not(Why::LeftOut { item: 9060 }));
 }
 
 /// The answers in words.

@@ -420,7 +420,7 @@ pub struct Written {
     /// each record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, and its validation properties:
     /// those of single records that the edition does not take ([`Omitted::Check`]), then what
-    /// could not be measured. After all
+    /// could not be measured, then the values of its meshes that are not known well enough. After all
     /// parts come the persistent identifiers, in the order they were handed in ([`Omitted::Id`]).
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
@@ -546,6 +546,18 @@ pub enum Omitted {
         at: Option<Entity>,
         /// The integrator's refusal, if it refused.
         error: Option<MassError>,
+    },
+    /// A value of a part's meshes ([`Written::mesh_validation`]): rounding may take it further off
+    /// than the accuracy asked, or than a reader compares it by. That is the area of triangles so
+    /// thin that their sides say nothing of it, and a centre by such areas. The rest is written.
+    MeshValue {
+        /// The mesh whose own value it is, by its index in [`WriteOptions::meshes`]; `None`: that
+        /// of all the part's.
+        mesh: Option<usize>,
+        /// Which value.
+        kind: crate::validation::Kind,
+        /// How far it may be off, mm² or mm; infinite where nothing is known of it.
+        error: f64,
     },
     /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
     /// integrator refused a face or edge it names, or its estimate is past the accuracy asked or
@@ -1459,7 +1471,7 @@ fn instances(
             out.omitted
                 .extend(left.omitted.into_iter().map(|o| (pi, o)));
         }
-        if opts.validation.is_some() {
+        if let Some(accuracy) = opts.validation {
             let meshes = validation::meshes::Meshes {
                 part: pi,
                 name: &name,
@@ -1467,10 +1479,13 @@ fn instances(
                 items: &meshes.items,
                 rep: meshes.rep,
                 each: opts.item_validation.meshes,
+                accuracy,
                 pds,
                 ctx,
             };
-            out.mesh_validation.extend(meshes.write(&mut w)?);
+            let (stated, left) = meshes.write(&mut w)?;
+            out.mesh_validation.extend(stated);
+            out.omitted.extend(left.into_iter().map(|o| (pi, o)));
         }
         // It stays set: whatever above was not measured for it is not merely left out.
         if cx.stop.is_set() {
