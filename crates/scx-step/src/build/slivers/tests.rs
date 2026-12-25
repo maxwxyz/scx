@@ -165,8 +165,8 @@ fn random(rng: &mut Rng) -> Sheet {
 }
 
 /// Over seeded sheets, what the searches ask of the faces is what the walk over every face's own
-/// copy of its loops answers: the loops themselves, how often an edge is used, and the face
-/// across it.
+/// copy of its loops answers: the loops themselves, the body's edges, how often an edge is used,
+/// and the face across it.
 #[test]
 fn the_faces_answer_as_the_walk_over_their_copies() {
     let mut rng = Rng::new(0x51f7);
@@ -182,6 +182,12 @@ fn the_faces_answer_as_the_walk_over_their_copies() {
             *uses.entry(u.0).or_default() += 1;
         }
         assert_eq!(faces.listed.len(), plain.len());
+        // The body's edges, each where a face first uses it.
+        let mut seen = BTreeSet::new();
+        let used = plain.iter().flat_map(|(_, loops)| loops.iter().flatten());
+        let firsts: Vec<u64> = used.map(|u| u.0).filter(|e| seen.insert(*e)).collect();
+        let edges = super::super::body_edges(&ex, &body);
+        assert_eq!(edges.iter().map(|e| e.0).collect::<Vec<_>>(), firsts);
         for (k, (&at, (entity, loops))) in faces.listed.iter().zip(&plain).enumerate() {
             let face = &faces.faces[at];
             assert_eq!(face.entity, *entity);
