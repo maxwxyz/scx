@@ -840,6 +840,7 @@ fn each_edge_named_is_written_in_its_own_part_and_body() {
     assert_eq!(file.matches("=EDGE_CURVE(").count(), named.len());
     let (ex, imp) = read_back(&file);
     let on = ids::on_bodies(&ids::read(&ex).identifiers, &imp.built);
+    assert_eq!(on.len(), named.len());
     for (found, (part, body)) in on.iter().zip(named) {
         let [found] = found[..] else {
             panic!("{found:?}")
