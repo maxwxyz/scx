@@ -1,6 +1,6 @@
 scx-step: write composite parts in AP242 edition 4 and check their stated counts
 
-Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 0b2265f5), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
+Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 7e5bac51), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
 
 ## What changes
 
@@ -41,7 +41,7 @@ One existing test helper in `src/write/edition/tests.rs` (#439) took the only ki
 
 ## Checks
 
-Run at 1167f3b5e53b6f36334b8fdd38a393863ea37d4f, which has the maintainer's seven points on #457 (0b2265f5) merged in:
+Run at 4b27c363bcb4419d631ef38e9dac1f151adc1890, which has #457 at 7e5bac51 merged in:
 
 - `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
 - `cargo test -p scx-p21`: STILL RUNNING.
