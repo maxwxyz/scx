@@ -16,6 +16,7 @@ publish.workspace = true
 # makes (74 §29). SP2b adds nurbs and nurbs-surface: a file's B-spline surface becomes a
 # `Surface::Nurbs` only through their `KnotVector`, `Net` and `NurbsSurface` (74 §38).
 [dependencies]
+scx-algo = { path = "../scx-algo" }
 scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }

@@ -28,6 +28,8 @@ use scx_step::{ReadOptions, import};
 mod corpus;
 #[path = "callouts/files.rs"]
 mod files;
+#[path = "views/shown.rs"]
+mod shown;
 
 /// Runs `f` with a context in the default document.
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {

@@ -178,3 +178,57 @@ fn the_one_section_view_and_the_number_of_views() {
     }
     assert_eq!([plain, cut, old], [131, 1, 8]);
 }
+
+/// What each view of the NIST files shows of the part: its one body the file does not hide, or
+/// its mesh. The files with several bodies hide the others (surfaces). `ftc_09`'s views map the
+/// shape of a product that has nothing, and the views of the five AP203 files and of `ctc_05` map
+/// none. All callouts are in a view but one of `ctc_02` and the 60 placeholders `stc_07` gives
+/// beside those that are drawn.
+#[test]
+fn the_views_of_the_nist_files_show_one_body() {
+    let files = files();
+    if files.is_empty() {
+        return;
+    }
+    let (mut one, mut silent) = (0, 0);
+    for (name, ex) in files {
+        let opts = ReadOptions::default();
+        let (drawn, v) = views(&ex);
+        let read = scx_step::read(&ex, &opts).unwrap();
+        let shown = v.shown(&ex, &read, &[]);
+        let want = match name.as_str() {
+            "ftc_08_asme1_ap242-e1-tg" => (0, 1),
+            "ftc_09_asme1_ap242-e1" => (0, 0),
+            _ => (1, 0),
+        };
+        for x in &v.views {
+            let Some(s) = shown.get(&x.model) else {
+                assert!(
+                    name.ends_with("ap203") || name.starts_with("ctc_05"),
+                    "{name}"
+                );
+                silent += 1;
+                continue;
+            };
+            assert_eq!((s.bodies.len(), s.meshes.len()), want, "{name} {}", x.name);
+            for b in &s.bodies {
+                assert_eq!(read.products.placed[b.placed.unwrap()].body, b.entity);
+            }
+            one += 1;
+        }
+        let unshown = match name.as_str() {
+            "ctc_02_asme1_ap242-e2" => 1,
+            "stc_07_asme1_ap242-e3" => 60,
+            _ => 0,
+        };
+        assert_eq!(v.unshown.len(), unshown, "{name}");
+        if unshown == 60 {
+            let is = |c: &u64| {
+                let c = drawn.callout(*c).unwrap();
+                c.drawings.is_empty() && !c.placeholders.is_empty()
+            };
+            assert!(v.unshown.iter().all(is));
+        }
+    }
+    assert_eq!((one, silent), (130, 10));
+}

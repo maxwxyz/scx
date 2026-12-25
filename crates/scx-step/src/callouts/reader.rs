@@ -9,6 +9,7 @@ use scx_p21::part42::read::Reader as P42;
 use scx_p21::product::representation_params;
 use scx_p21::units::UnitsFault;
 
+use super::component::path as path_to;
 use super::placeholder::{boxed, frame, placeholder};
 use super::shapes::{Shapes, mapped, one};
 use super::strokes::{path, take};
@@ -139,6 +140,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
         out.callouts.push(callout);
     }
     aspects(ex, &mut out);
+    paths(ex, &mut left.entries, &mut out);
     out
 }
 
@@ -825,6 +827,27 @@ fn drawing(
             },
         },
     })
+}
+
+/// The ways to the components the links name, each once.
+fn paths(ex: &Exchange, left: &mut usize, out: &mut Read) {
+    let links = out.callouts.iter().flat_map(|c| &c.links);
+    let named: BTreeSet<u64> = links
+        .filter(|l| matches!(l.to, LinkTo::Component { .. }))
+        .map(|l| l.definition)
+        .collect();
+    for id in named {
+        match ex
+            .get(id)
+            .ok_or(Skip::Broken)
+            .and_then(|e| path_to(ex, e, left))
+        {
+            Ok(path) => {
+                out.paths.insert(id, path);
+            }
+            Err(why) => out.skipped.push(Skipped { entity: id, why }),
+        }
+    }
 }
 
 /// The items of the shape aspects the links name, each aspect once.

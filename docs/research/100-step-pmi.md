@@ -440,8 +440,20 @@ on, its links and its placeholders. It is not on the import's path: a caller ask
   hold) and are listed.
 - **Links** name the PMI record, shape aspect, property or part by the file's entity id
   (`Link::definition`). The items of a linked aspect come from the same walk `pmi::read` uses.
-- **A callout's part** is the one its links lead to; a callout with no such link belongs to the one
-  part whose shape has its representation's context, and to none where several have.
+- **To the record.** `pmi::read` keeps the entities each record comes from (`PartPmi::entities`), a
+  datum's `DATUM` and the frames of a composite tolerance too; `Read::records_of` finds the record a
+  link names. Of the NIST files' links to dimensions, tolerances, datums and targets 976 find
+  theirs; 23 name one that is not read.
+- **To a component** (§9.3.4). `Read::paths` has the occurrences a `COMPONENT_PATH_SHAPE_ASPECT`
+  goes through, checked to lead from one to the next, and `Read::components` the instances of the
+  product tree they end at. No NIST file has one; the test is an assembly this crate writes.
+- **A callout's part** is the one its links lead to, else the one part whose shape its models map,
+  else the one part of its context.
+- **For a display** `Drawing::polylines` and `Drawing::areas` give lines and triangles within a
+  distance the caller chooses. Boundaries that cross are refused, not guessed.
+- **Figures** (§10.2.3.1-2). `callouts::figures` compares what a file states of each annotation
+  (lengths, areas, numbers, centres) with what is read. The NIST files state 1026; all agree but
+  the lengths and centres of ten callouts of ctc_05, which leave out what fills a leader's end.
 - **Placeholders** keep edition 3's leader lines with their symbols and faces.
 - **Not guessed.** A representation with no units draws nothing unless the caller assumes them.
 - **Units of tessellated drawings.** Their coordinates are plain numbers (§8.2): the unit is that of
@@ -475,6 +487,12 @@ marked.
   `up` and `right` answer for both; seen from the eye, x of the practice's system is to the left.
 - **A section leaves the side a plane's normal points to** (§9.4.3); unions, intersections and
   nests of them are kept as they are. `View::keeps` answers for a point.
+- **`Views::shown`** gives the bodies and meshes each model shows as places in the product tree and
+  among the built bodies: those the mapped representations list; all of a part's where its own
+  shape is mapped and lists none (most NIST files), and an assembly's components (§9.4.2.3);
+  without what an override hides on its way through the assembly, or an `INVISIBILITY`. Of the NIST
+  files' 140 views 130 say what they show.
+- **`Views::unshown`** lists the callouts in no view: 61 in the NIST files.
 - **`views::counts`** compares what a file states (§10.2.1-2) with what was read: numbers of
   views and annotations, the scale, and the camera's mapping.
 - **Bounds.** Sections have 100 000 parts together and are 32 deep; the paths and styles of the

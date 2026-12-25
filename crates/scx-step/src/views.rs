@@ -23,10 +23,12 @@ mod camera;
 pub mod counts;
 mod reader;
 mod section;
+mod shown;
 
 pub use camera::{Camera, Projection, Setup, Window};
 pub use reader::read;
 pub use section::{MAX_SECTION_PARTS, Section};
+pub use shown::{MAX_SHOWN, Shown, ShownBody};
 
 /// Most entries of the paths and styles of the overrides of one file's models, one shared by
 /// several models counted once for each; a camera's name counts as one for every 16 bytes.
@@ -39,6 +41,8 @@ pub struct Views {
     pub views: Vec<View>,
     /// Every `DRAUGHTING_MODEL`, by entity id.
     pub models: Vec<Model>,
+    /// The callouts no view shows, by entity id: no model that lists a camera has them.
+    pub unshown: Vec<u64>,
     /// What was not read.
     pub skipped: Vec<Skipped>,
 }
@@ -96,6 +100,9 @@ pub struct Override {
     /// The way to it through the assembly: the mapped item, then the relationships between the
     /// representations down to the component.
     pub path: Vec<u64>,
+    /// The same way as the `NEXT_ASSEMBLY_USAGE_OCCURRENCE`s it goes through, the outermost
+    /// first; none where a relationship of it places no component.
+    pub occurrences: Option<Vec<u64>>,
     /// Whether it is hidden: a null style, or an `INVISIBILITY` of it. If not, its look is
     /// another one.
     pub hidden: bool,
