@@ -9,6 +9,8 @@ use scx_brep::{Brep, Entity};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_qif::{Body, Header, Identified, Part, QifError, Uuid, Written, write};
+use scx_step::write::{BodyCause, Unwritable};
+use scx_surface::Surface;
 
 use crate::bodies::{self, V, all, block, run};
 use crate::tree::{Node, numbers};
@@ -695,6 +697,65 @@ fn what_cannot_be_written_is_refused_by_name() {
     let e = of(&part, &plain);
     assert_eq!(e, QifError::TwoIdentifiers { body: 0, at });
     assert_eq!(e.name(), "qif_two_identifiers");
+}
+
+/// A plane, cylinder or cone reaches without end where a face's loops are holes alone, and QIF
+/// has only bounded ones: such a face is refused by name, not cut to the size of its hole. The
+/// same boundary run the other way bounds a face that is written.
+#[test]
+fn a_face_with_no_outer_bound_on_an_endless_surface_is_refused() {
+    let half = |body: &Brep| bodies::cut(body, &block([-9.0, -9.0, -1.0], [18.0, 9.0, 12.0]));
+    let up = bodies::frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let can = half(&bodies::cylinder(&up, 4.0, 10.0));
+    let horn = half(&bodies::cone(&up, [4.0, 2.0], 10.0));
+    let cube = block([0.0; 3], [10.0; 3]);
+    let wall = |s: &Surface| matches!(s, Surface::Cylinder(_) | Surface::Cone(_));
+    let side = |b: &Brep, outside: bool| {
+        let any = !b.faces().any(|f| wall(f.surface()));
+        bodies::alone(b, |f| any || wall(f.surface()), outside)
+    };
+    for (body, element) in [(&cube, "Plane23"), (&can, "Cylinder23"), (&horn, "Cone23")] {
+        let piece = side(body, false);
+        let root = Node::read(&written("piece", &piece));
+        assert_eq!(root.named(element).len(), 1);
+
+        let rest = side(body, true);
+        let face = rest.faces().next().unwrap();
+        assert_eq!(face.record().is_bounded_region(), Some(false), "{element}");
+        let part = Part::new("rest", vec![Body::new("rest", &rest)]);
+        let e = run(|cx| write(&document(), &Header::default(), &part, cx)).unwrap_err();
+        let cause = BodyCause::Unwritable {
+            at: Entity::Face(face.id()),
+            what: Unwritable::Surface,
+        };
+        assert_eq!(e, QifError::Body { body: 0, cause }, "{element}");
+    }
+}
+
+/// A closed surface without material is one shell of the document, the lining of the hollow it
+/// encloses, and has that shell's identifier. The shell on its other side has no element.
+#[test]
+fn a_closed_surface_has_its_shells_identifier() {
+    let skin = bodies::emptied(&block([0.0; 3], [10.0, 20.0, 30.0]));
+    let shell = |outside: bool| {
+        let r = skin.regions().find(|r| r.is_outside() == outside).unwrap();
+        Entity::Shell(r.shells().next().unwrap().id())
+    };
+    let named = [(shell(false), uuid(1)), (shell(true), uuid(2))];
+    let named = named.map(|(entity, uuid)| Identified { entity, uuid });
+    let part = Part::new("Skin", vec![Body::new("Skin", &skin).identified(&named)]);
+    let w = run(|cx| write(&document(), &Header::default(), &part, cx)).unwrap();
+    assert_eq!(w.unwritten, [(0, shell(true))]);
+    let at = w.entities.iter().find(|n| n.entity == shell(false));
+    let id = at.unwrap().id;
+    let root = Node::read(&kept("skin", certified(w)));
+    let doc = Doc::new(&root);
+    assert_eq!(root.named("Shell").len(), 1);
+    let element = doc.by_id[&id];
+    assert_eq!(element.name, "Shell");
+    assert_eq!(element.given("closed"), Some("true"));
+    let given = element.at("Attributes/AttributeQPId");
+    assert_eq!(given.at("Value").text, uuid(1).as_str());
 }
 
 /// Two identifiers that differ only in case are one, and keep their letters.
