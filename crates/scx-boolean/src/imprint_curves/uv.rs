@@ -788,10 +788,12 @@ fn shared_end(
 /// The one meet of two curves over the ranges `r` of their spans `t` where one, ending in its
 /// range, touches the other there (row `PF7501`): the parameters of the end and of the other's
 /// foot of it, their points within `coin`. Proved from the two as graphs over the ending curve's
-/// tangent, `x` along it from the end: both run steadily along it over their ranges, so the
-/// height `h` of one over the other is `h(0) + h'(0) x + h''(x*) x^2 / 2`, and where `h''` keeps
-/// one sign over the ranges, at least `c` in size, `h` is 0 nowhere past
-/// `x0 = (|h'(0)| + sqrt(h'(0)^2 + 2 c |h(0)|)) / c`.
+/// tangent, `x` along it from the end: both run steadily along it over their ranges, so at a
+/// common point each is its Taylor polynomial about its own end or foot, the second derivative
+/// taken between there and the point. Collected in powers of `x`, the height of one over the
+/// other is `g + m x + c x^2 / 2`; where `c` keeps one sign over the ranges, at least `c0` in
+/// size, that is 0 nowhere past `x0 = (|m| + sqrt(m^2 + 2 c0 |g|)) / c0`. The other's foot need
+/// not be at `x = 0`: where it ends short of there, `g` and `m` are its polynomial's, not its own.
 ///
 /// Every common point then lies on the ending curve within `x0` of its end. It is the end's meet
 /// only where the surface's certified box over that stretch stands within `coin` of the end's
@@ -875,7 +877,7 @@ fn touches(
         let turn = (d1.x * d2.y - d1.y * d2.x) * size;
         Some([up / along, turn / (along * along * along)])
     };
-    let (Some([sa, ka]), Some([sb, kb])) = (graph(a, over(ra)), graph(b, over(rb))) else {
+    let (Some([sa, ka]), Some([_, kb])) = (graph(a, over(ra)), graph(b, over(rb))) else {
         return false;
     };
     let (Some([s0, _]), Some([s1, _])) = (graph(a, Ivl::from(end)), graph(b, Ivl::from(u))) else {
@@ -885,10 +887,14 @@ fn touches(
         a.enclose_derivs_over::<1>(Ivl::from(end)).point,
         b.enclose_derivs_over::<1>(Ivl::from(u)).point,
     );
-    // the height and slope of `b` over `a` at the end, `b` carried from its foot to there
+    // The height over `a`, as a polynomial in `x`, of `b` written about its own foot, at
+    // `x = short`: `h + s1 (x - short) + k (x - short)^2 / 2`, `k` its second derivative at some
+    // place between the foot and `x`. For a common point that place is on `b` over `rb`, which
+    // holds both, so `k` is in `kb` though `b` may end at its foot and never come to `x = 0`.
     let (gx, gy) = (foot.x - at.x, foot.y - at.y);
     let short = gx.times_point(dx) + gy.times_point(dy);
-    let gap = (gy.times_point(dx) - gx.times_point(dy) - sb * short).mag();
+    let height = gy.times_point(dx) - gx.times_point(dy);
+    let gap = (height - s1 * short + (kb * short.square()).times_point(0.5)).mag();
     let slope = (s1 - s0 - kb * short).mag();
     let least = (kb - ka).mig();
     let split = Ivl::from(least) * Ivl::from(gap).times_point(2.0);
@@ -1276,7 +1282,11 @@ mod tests {
 
     /// A parabola `y = k x^2 + gap` over `[-far, far]`, or from 0 where `half`, on a plane.
     fn parabola(k: f64, gap: f64, far: f64, half: bool) -> (Curve2, Extent1d) {
-        let from = if half { 0.0 } else { -far };
+        parabola_over(k, gap, [if half { 0.0 } else { -far }, far])
+    }
+
+    /// The parabola `y = k x^2 + gap` over `[from, far]`, on a plane.
+    fn parabola_over(k: f64, gap: f64, [from, far]: [f64; 2]) -> (Curve2, Extent1d) {
         let knots = KnotVector::new(2, vec![from, from, from, far, far, far]).unwrap();
         let points = vec![
             [from, k * from * from + gap],
@@ -1431,6 +1441,45 @@ mod tests {
         let b = parabola(1e4, -2.5e-7, 1e-4, false);
         let found = met_at(&a, &b, &chart);
         assert!(kept(&found, 5e-6, 1e-5 / 1024.0), "{found:?}");
+    }
+
+    /// A curve that begins past the other's end, its foot of that end clamped to its own: the two
+    /// cross at 1.08e-5, just past both ends, and only the bend from the foot on tells how far off.
+    /// In uv it is 1.8e-6 from the nearer end, but the chart runs so fast there that in space it
+    /// stands more than 1e-5 from both: a meet of its own.
+    #[test]
+    fn a_crossing_past_a_clamped_foot_is_kept() {
+        let (q, k) = (9e-6, 1000.0);
+        let far = 1.6 * q;
+        let sixth = (1.6 * 1.6 * 1.6) * (1.6 * 1.6 * 1.6);
+        let knots = |degree: usize, lo: f64, hi: f64| {
+            let ends = [lo, hi].into_iter();
+            let all = ends.flat_map(|x| std::iter::repeat_n(x, degree + 1));
+            KnotVector::new(degree, all.collect()).unwrap()
+        };
+        // x = 0.26 u + 0.74 q (u / q)^6
+        let row = |j: usize| {
+            let steep = if j == 6 { 0.74 * q * sixth } else { 0.0 };
+            0.26 * far * j as f64 / 6.0 + steep
+        };
+        let net = (0..7).flat_map(|j| [[row(j), -1.0, 0.0], [row(j), 1.0, 0.0]]);
+        let net = scx_nurbs_surface::Net::new(7, 2, net.collect()).unwrap();
+        let (ku, kv) = (knots(6, 0.0, far), knots(1, -1.0, 1.0));
+        let made = scx_nurbs_surface::NurbsSurface::new(ku, kv, net, None);
+        let steep = Surface::Nurbs(Arc::new(made.unwrap()));
+        let along = |u: f64| steep.point(Point2::new(u, 0.0)).x;
+        let crossing = along(1.2 * q);
+        assert!((crossing - 2.269465344e-5).abs() < 1e-13, "{crossing:e}");
+        assert!(crossing - along(q) > 1e-5);
+
+        let a = parabola_over(k * (1.0 + 1.0 / 1.44), 0.0, [0.0, far]);
+        let b = parabola_over(k, k * q * q, [q, 1.26 * q]);
+        let found = met_at(&a, &b, &steep);
+        let places: Vec<_> = (found.iter())
+            .map(|f| (f.as_ref()).map(|f| f.iter().map(|m| m.map(along)).collect()))
+            .collect();
+        assert!(kept(&places, crossing, 1e-5), "{places:?}");
+        assert!(found.iter().all(Option::is_some), "{found:?}");
     }
 
     /// A curve bent one way on both sides of a corner turns back at the corner and crosses the
