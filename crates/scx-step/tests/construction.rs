@@ -629,14 +629,14 @@ fn free_geometry_of_a_part_is_read_in_the_parts_units() {
     for (own, sketch) in [(20, 21), (21, 20)] {
         let text = |own_units: usize| {
             format!(
-                "{}#30={}('',#8,#{own});
+                "#30=SHAPE_DEFINITION_REPRESENTATION(#8,#{own});
+#100=CARTESIAN_POINT('',(0.,0.,0.));
+#103=PLANE('',#104);
+#104=AXIS2_PLACEMENT_3D('',#100,$,$);
 #{own}={SHAPE}('',(#103),#{own_units});
 #{sketch}={SKETCH}('',(#103),#14);
-#22={TIE}('','',#{own},#{sketch});",
-                square(100, 0.0),
-                "SHAPE_DEFINITION_REPRESENTATION"
+#22={TIE}('','',#{own},#{sketch});"
             )
-            .replace("'',#8,#", "#8,#")
         };
         let read_with = |units: usize| {
             let ex = file(&text(units));
