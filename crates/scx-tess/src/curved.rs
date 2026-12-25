@@ -41,7 +41,7 @@ mod history;
 pub(crate) use history::{Bounds as TriangleBounds, Checks, Samples};
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::BuildHasherDefault;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -3714,7 +3714,7 @@ pub(crate) fn refine(
             };
             let strip = l.cdt.is_none();
             if spline && in_place && !strip {
-                lay_ears(s, &mut tris, surface).ok_or_else(lost)?;
+                lay_ears(s, &mut tris, surface, stop, &lost)?;
             }
             // A restarted walk can shift points or edit constrained sides.
             // Keep the first walk only while each round appends points.
@@ -4701,9 +4701,11 @@ pub(crate) struct Strip {
     /// second chain, its place in space and the strip's width there (across the strip on the
     /// surface, to the facing chord).
     walked: Vec<(bool, Point3, f64)>,
-    /// How far the two edges stand off the face between them: the sum of what their records on
-    /// it state (one that states none is measured at its points) and rounding, at most the
-    /// body's resolution. Narrower than this the strip is not resolved.
+    /// The width from which the strip is taken as resolved, for the display: the sum of the
+    /// lengths the two uses state (one that states none: the largest gap measured at its mesh
+    /// points) and the rounding of the chains' largest coordinate, at most the body's resolution.
+    /// A stated length is an upper limit and the measured one is of samples, so it does not say
+    /// how far the edges are off the face.
     off: f64,
 }
 
@@ -4767,8 +4769,9 @@ fn strips(
     }
 }
 
-/// How far the edge of the chain `ch` stands off `surface`: what its record states, else the
-/// most any of its points does. `None` for an index out of range.
+/// The length read for how far the edge of the chain `ch` stands off `surface`: what its record
+/// states, an upper limit, else the largest gap at its points, a sample. `None` for an index out
+/// of range.
 fn stands_off(
     s: &Points,
     ch: &[(f64, usize)],
@@ -6274,24 +6277,37 @@ fn stands(surface: &Surface, c: &Corners) -> bool {
 /// of its points can make a triangle where no lattice point is near. In space they lie in the
 /// edge's own plane: where an edge cuts the face square, the triangle stands on the face, and
 /// halving the edge only makes more of them.
-fn lay_ears(s: &Points, tris: &mut [[u32; 3]], surface: &Surface) -> Option<()> {
+///
+/// Returns how many ears were tried. One that cannot be laid is tried again only once a flip has
+/// changed a triangle beside it: `n` ears are tried once each, and at most four again after each
+/// flip, so under `5 n` times. Each try asks `stop`, under a display cap too. `lost` is the
+/// error for an index out of range.
+fn lay_ears(
+    s: &Points,
+    tris: &mut [[u32; 3]],
+    surface: &Surface,
+    stop: &Stop,
+    lost: &dyn Fn() -> TessError,
+) -> Result<usize, TessError> {
     let ear = |t: [u32; 3]| {
         t.iter()
             .all(|&i| s.mesh.get(i as usize).is_some_and(Option::is_some))
             && corners(s, t).is_some_and(|c| stands(surface, &c))
     };
-    let mut ears = Vec::new();
+    // The ears to try: by index, then as the flips free them.
+    let mut queue = VecDeque::new();
     for (i, &t) in tris.iter().enumerate() {
         if ear(t) {
-            ears.push(u32::try_from(i).ok()?);
+            queue.push_back(u32::try_from(i).map_err(|_| lost())?);
         }
     }
-    if ears.is_empty() {
-        return Some(());
+    if queue.is_empty() {
+        return Ok(0);
     }
+    let mut standing: std::collections::BTreeSet<u32> = queue.iter().copied().collect();
     let mut sides = Sides::default();
     for (i, t) in tris.iter().enumerate() {
-        let i = u32::try_from(i).ok()?;
+        let i = u32::try_from(i).map_err(|_| lost())?;
         for [a, b] in turns(*t) {
             sides.entry(side_of(a, b)).or_default().push(i);
         }
@@ -6300,28 +6316,30 @@ fn lay_ears(s: &Points, tris: &mut [[u32; 3]], surface: &Surface) -> Option<()> 
     kept.sort_unstable();
     let free = |e| kept.binary_search(&e).is_err();
     let laid = |c: &Corners| !stands(surface, c);
-    // An ear on another ear waits for that one. Each flip leaves one ear less.
-    loop {
-        let before = ears.len();
-        let mut left = Vec::new();
-        for i in ears {
-            let t = *tris.get(i as usize)?;
-            // Laid down with the ear across it.
-            if !ear(t) {
-                continue;
-            }
-            let [a, b, c] = corners(s, t)?.at;
-            let len = [a.distance(b), b.distance(c), c.distance(a)];
-            match flip_for(s, &laid, tris, &sides, &free, i, len) {
-                Some(f) => f.join(i, tris, &mut sides)?,
-                None => left.push(i),
-            }
+    let mut tried = 0;
+    while let Some(i) = queue.pop_front() {
+        // Laid down with the ear across it.
+        if !standing.contains(&i) {
+            continue;
         }
-        if left.is_empty() || left.len() == before {
-            return Some(());
+        stop.check()?;
+        tried += 1;
+        let t = *tris.get(i as usize).ok_or_else(lost)?;
+        let [a, b, c] = corners(s, t).ok_or_else(lost)?.at;
+        let len = [a.distance(b), b.distance(c), c.distance(a)];
+        let Some(f) = flip_for(s, &laid, tris, &sides, &free, i, len) else {
+            continue;
+        };
+        let (made, across) = (f.tris, f.across);
+        f.join(i, tris, &mut sides).ok_or_else(lost)?;
+        standing.remove(&i);
+        standing.remove(&across);
+        for [a, b] in made.into_iter().flat_map(turns) {
+            let on = sides.get(&side_of(a, b)).into_iter().flatten();
+            queue.extend(on.filter(|o| standing.contains(o)));
         }
-        ears = left;
     }
+    Ok(tried)
 }
 
 /// The flip that lays down triangle `ti`, or `None`
@@ -7012,6 +7030,109 @@ mod tests {
         }
         s.segments = vec![[0, 1], [1, 2], [2, 0]];
         (s, surface)
+    }
+
+    /// `n` triangles along the edge `y = 0` of a face it cuts square, all from its first point, and
+    /// an apex off the edge: every triangle but the last stands, and each can only be laid once
+    /// the one after it is.
+    fn stack(n: u32) -> (Points, Surface, Vec<[u32; 3]>) {
+        let net = [0.0, 200.0].map(|v| [[0.0, v, 0.0], [0.5, v, 0.0], [1.0, v - 0.01, 0.01]]);
+        let net = (0..3).flat_map(|i| net.map(|row| row[i])).collect();
+        let surface = NurbsSurface::new(
+            scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 200.0, 200.0]).unwrap(),
+            scx_nurbs_surface::Net::new(3, 2, net).unwrap(),
+            None,
+        );
+        let surface: Surface = surface.unwrap().into();
+        let mut s = Points::default();
+        let along = (0..=n).map(|i| f64::from(i) / f64::from(n));
+        let edge = along.map(|u| Point2::new(u, 0.01 * u * u));
+        for (k, uv) in (0..).zip(edge.chain([Point2::new(0.5, 200.0)])) {
+            s.push(uv, surface.point(uv), Some(k), false);
+        }
+        s.segments = (0..n + 2).map(|i| [i, (i + 1) % (n + 2)]).collect();
+        let tris = (1..=n).map(|k| [0, k, k + 1]).collect();
+        (s, surface, tris)
+    }
+
+    /// Ears stacked on one another are each tried twice, not once for every flip, and all are
+    /// laid. Where nothing stands nothing is tried, and a stop is heard at once.
+    #[test]
+    fn stacked_ears_are_laid_in_linear_work() {
+        let lost = || TessError::Exhausted { limit: 0 };
+        for n in [16, 32, 64, 128, 256] {
+            let (s, surface, mut tris) = stack(n);
+            let mut idle = tris.clone();
+            let tried = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+            // All but the last wait for the one after them.
+            assert_eq!(tried, 2 * (n as usize - 1) - 1, "{n}");
+            assert!(tris.iter().all(|t| t.contains(&(n + 1))), "{n}: {tris:?}");
+            let again = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+            assert_eq!(again, 0, "{n}");
+            let stop = Stop::new();
+            stop.set();
+            let e = lay_ears(&s, &mut idle, &surface, &stop, &lost).unwrap_err();
+            assert_eq!(e, TessError::from(scx_num::budget::Stopped), "{n}");
+        }
+        // One ear beside one triangle: one try.
+        let (s, surface, mut tris) = stack(2);
+        let tried = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+        assert_eq!(tried, 1);
+    }
+
+    /// The rounding of a strip's width is that of the largest coordinate on its two edges: a
+    /// line and a circle of radius 1 that touch at the cusp, exact by their records. At the origin
+    /// the vertex itself has none; moved, it grows with the place.
+    #[test]
+    fn a_strip_is_rounded_by_its_largest_coordinate() {
+        use scx_num::vector2d::Vec2;
+        let surface: Surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        for x0 in [0.0, 1000.0] {
+            let at = Point3::new(x0, 0.0, 0.0);
+            let mut s = Points {
+                tol: 1.0,
+                ..Points::default()
+            };
+            let ts = [0.0, 0.25, 0.5];
+            let place = |second: bool, t: f64| {
+                if second {
+                    Point3::new(x0 + sin(t), 1.0 - cos(t), 0.0)
+                } else {
+                    Point3::new(x0 + t, 0.0, 0.0)
+                }
+            };
+            let mut chains = [vec![(0.0, 0)], vec![(0.0, 0)]];
+            s.push(Point2::new(x0, 0.0), at, Some(0), false);
+            for (second, ch) in [false, true].into_iter().zip(&mut chains) {
+                for &t in &ts[1..] {
+                    let p = place(second, t);
+                    let k = s.uv.len();
+                    s.push(Point2::new(p.x, p.y), p, Some(k as u32), false);
+                    ch.push((t, k));
+                }
+            }
+            let line: Curve = scx_curve::Line::new(at, Vec3::X).unwrap().into();
+            let line2: Curve2 = scx_curve::Line2::new(Point2::new(x0, 0.0), Vec2::new(1.0, 0.0))
+                .unwrap()
+                .into();
+            let up = Frame::new(Point3::new(x0, 1.0, 0.0), Vec3::Z, -Vec3::Y).unwrap();
+            let arc: Curve = scx_curve::Circle::new(up, Length::from_mm(1.0), Sense::Forward)
+                .unwrap()
+                .into();
+            let up = scx_num::frame::Frame2::new(Point2::new(x0, 1.0), Vec2::new(0.0, -1.0));
+            let arc2: Curve2 =
+                scx_curve::Circle2::new(up.unwrap(), Length::from_mm(1.0), Sense::Forward)
+                    .unwrap()
+                    .into();
+            let zone = 1e-5;
+            let exact = [Some(0.0); 2];
+            let a = ((&line, &line2), &chains[0][..]);
+            let b = ((&arc, &arc2), &chains[1][..]);
+            let strip = strip(&s, a, b, &surface, (zone, exact)).unwrap();
+            let size = x0 + 0.5;
+            assert_eq!(strip.off, rounding_of_copies(size).mm(), "{x0}");
+        }
     }
 
     /// An edge with no record is not taken to be exact on its face (01 §2.1): it stands off by
