@@ -14,7 +14,7 @@ use crate::callouts::frame;
 /// several counted once for each.
 pub const MAX_SECTION_PARTS: usize = 100_000;
 /// Deepest unions and intersections are nested.
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_DEPTH: usize = 32;
 
 /// The part of space a section view shows.
 #[derive(Clone, Debug, PartialEq)]

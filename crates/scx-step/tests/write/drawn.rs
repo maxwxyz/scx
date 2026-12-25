@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use scx_p21::protocol::Ap242Edition;
 use scx_step::callouts::{
-    self, Arc, Drawing, Extent, LeaderEnd, LinkTo, Look, Role, Stroke, Symbol, Triangles,
+    self, Arc, Drawing, Extent, LeaderEnd, LinkTo, Look, Role, Shows, Stroke, Symbol, Triangles,
 };
 use scx_step::pmi::Record;
 use scx_step::views::{self, Camera, Projection, Section, Setup, View as ViewRead, Window, counts};
@@ -757,6 +757,24 @@ fn each_piece_needs_the_edition_it_came_with() {
     assert_eq!(empty.into_parts().0.text, none.into_parts().0.text);
 }
 
+/// The kind of annotation a view is said to show is that of what is in the file: a placeholder
+/// left out no longer says it.
+#[test]
+fn a_placeholder_left_out_is_not_counted() {
+    let (b, pmi, mut drawn) = everything();
+    for d in &mut drawn.callouts[0].drawings {
+        d.presents.clear();
+    }
+    for edition in [Ap242Edition::First, Ap242Edition::Third] {
+        let opts = WriteOptions::default().in_edition(edition);
+        let w = put(&b, pmi.clone(), &opts.drawing(drawn.clone())).unwrap();
+        // The figures are checked there.
+        let (read, _) = back(&w.into_parts().0.exchange);
+        let shows = read.callouts[0].shows();
+        assert_eq!(shows == Shows::Tolerance, edition == Ap242Edition::Third);
+    }
+}
+
 /// A dimension of 0 mm is left out of the file. The callout drawn for it stays without the link,
 /// which is listed; a placeholder for it goes, with its callout where nothing is drawn, and asks
 /// for no edition. The plan says the same, and asked to refuse the record refuses the file.
@@ -930,6 +948,13 @@ fn what_does_not_write_refuses_the_file_or_is_left_out() {
         ("number", Piece::View(0), |d| d.views[0].at.distance = 0.0),
         ("section", Piece::View(1), |d| {
             d.views[1].section = Some(Section::Union(vec![]))
+        }),
+        ("section", Piece::View(1), |d| {
+            let mut s = d.views[1].section.take().unwrap();
+            for _ in 0..32 {
+                s = Section::Union(vec![s]);
+            }
+            d.views[1].section = Some(s);
         }),
     ];
     let (b, pmi, good) = everything();

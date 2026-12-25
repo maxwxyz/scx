@@ -26,6 +26,7 @@ mod section;
 
 pub use camera::{Camera, Projection, Setup, Window};
 pub use reader::read;
+pub(crate) use section::MAX_DEPTH;
 pub use section::{MAX_SECTION_PARTS, Section};
 
 /// Most entries of the paths and styles of the overrides of one file's models, one shared by

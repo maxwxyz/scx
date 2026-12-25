@@ -47,19 +47,31 @@ pub(in crate::write) struct RecordOut {
 }
 
 impl Context<'_> {
-    fn record(&self, record: Record) -> Option<RecordOut> {
-        self.records.iter().find(|x| x.0 == record).map(|x| x.1)
+    /// The records by kind and place.
+    fn by_key(&self) -> BTreeMap<(u8, usize), RecordOut> {
+        self.records.iter().map(|x| (key(x.0), x.1)).collect()
     }
 }
 
 /// Writes what is held of a part's drawn PMI.
 pub(in crate::write) fn write(w: &mut Writer, cx: &Context<'_>, held: &Held<'_>) -> R<()> {
-    Out { w, cx }.part(held)
+    let records = cx.by_key();
+    Out { w, cx, records }.part(held)
+}
+
+const fn key(record: Record) -> (u8, usize) {
+    match record {
+        Record::Datum(k) => (0, k),
+        Record::Dimension(k) => (1, k),
+        Record::Target(k) => (2, k),
+        Record::Tolerance(k) => (3, k),
+    }
 }
 
 struct Out<'w, 'a> {
     w: &'w mut Writer,
     cx: &'a Context<'a>,
+    records: BTreeMap<(u8, usize), RecordOut>,
 }
 
 /// A callout that is written.
@@ -510,7 +522,7 @@ impl Out<'_, '_> {
         for a in &c.of.about {
             let (name, definition, placed) = match a {
                 About::Record(rec) => {
-                    let Some(out) = self.cx.record(*rec) else {
+                    let Some(out) = self.records.get(&key(*rec)).copied() else {
                         continue;
                     };
                     match placeholder.take() {
@@ -602,7 +614,7 @@ impl Out<'_, '_> {
         if !self.cx.counts {
             return Ok(());
         }
-        let of = |kind| shown.iter().filter(|c| shows(c.of) == kind).count();
+        let of = |kind| shown.iter().filter(|c| shows(c) == kind).count();
         let figures = [
             (Count::Annotations, shown.len()),
             (Count::Tolerances, of(Shows::Tolerance)),
@@ -714,10 +726,11 @@ impl Out<'_, '_> {
 }
 
 /// What a callout shows, as [`crate::callouts::Callout::shows`] reads it.
-fn shows(c: &Callout) -> Shows {
-    let drawn = c.drawings.iter().map(|d| &d.presents);
+fn shows(c: &CalloutOut<'_>) -> Shows {
+    let drawn = c.of.drawings.iter().map(|d| &d.presents);
+    let placed = c.of.placeholder.iter().filter(|_| c.placeholder.is_some());
     drawn
-        .chain(c.placeholder.iter().map(|p| &p.presents))
+        .chain(placed.map(|p| &p.presents))
         .find(|p| !p.is_empty())
         .map_or(Shows::Other, |p| Shows::of(p))
 }

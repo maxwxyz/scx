@@ -12,7 +12,7 @@ use scx_p21::protocol::Ap242Edition;
 use super::{About, Callout, Drawn, LeaderTo, Placeholder, Plane, View};
 use crate::callouts::{Drawing, Extent, Look, Role, Stroke};
 use crate::pmi::{Item, On, Pmi, Record};
-use crate::views::{Section, Setup};
+use crate::views::{MAX_DEPTH, Section, Setup};
 use crate::write::error::PmiCause;
 use crate::write::pmi::written;
 use crate::write::topology::Named;
@@ -75,7 +75,7 @@ pub enum DrawnCause {
     /// The camera is not set up as the practice says: its projection point is not at the origin
     /// of its axes.
     Camera,
-    /// A section of nothing.
+    /// A union or an intersection of nothing in the section, or one nested deeper than 31.
     Section,
 }
 
@@ -134,7 +134,7 @@ impl fmt::Display for DrawnCause {
             Self::ViewName => "the view has no name, or another view's",
             Self::TwoDefaults => "another view is the default one already",
             Self::Camera => "the camera's projection point is not at its origin",
-            Self::Section => "the section is of nothing",
+            Self::Section => "the section has a part of nothing, or is nested too deep",
         })
     }
 }
@@ -367,19 +367,21 @@ pub(super) fn view<'d>(of: &Drawn, v: &'d View, names: &mut BTreeSet<&'d str>) -
             .all(|x| x.is_finite()),
         DrawnCause::Number,
     )?;
-    v.section.as_ref().map_or(Ok(()), section)?;
+    v.section.as_ref().map_or(Ok(()), |s| section(s, 0))?;
     hold(
         !v.name.trim().is_empty() && names.insert(&v.name),
         DrawnCause::ViewName,
     )
 }
 
-fn section(s: &Section) -> Check {
+/// Every plane is finite, no union or intersection is empty, and none is nested deeper than a
+/// reader follows.
+fn section(s: &Section, depth: usize) -> Check {
     match s {
         Section::Plane(f) => finite([f.origin()].into_iter()),
         Section::Union(of) | Section::Intersection(of) => {
-            hold(!of.is_empty(), DrawnCause::Section)?;
-            of.iter().try_for_each(section)
+            hold(!of.is_empty() && depth + 1 < MAX_DEPTH, DrawnCause::Section)?;
+            of.iter().try_for_each(|s| section(s, depth + 1))
         }
     }
 }
