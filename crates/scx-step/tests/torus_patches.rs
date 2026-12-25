@@ -1,0 +1,485 @@
+// Written for solidcorex. Apache-2.0.
+//! PF9043: a ring written as a patch and the rest round it, the edges they share a little off it.
+//! The rest is the outside of its loops. Read as the patch turned over, the solid had both faces on
+//! the patch and next to no volume. A body here is the whole ring (`2 pi^2 R r^2`), or it is refused
+//! by name. Every file is written here from plain numbers: each edge is the circle through its
+//! two corners, which lie on the surface, and a middle point set off it by the gap.
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+use std::fmt::Write as _;
+
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::fmath;
+use scx_num::vector3d::Vec3;
+use scx_step::{Import, ReadOptions, SolidOrSheet, import};
+
+const FIXTURE: &str = include_str!("data/b19_torus_patch_and_rest.step");
+
+/// The `(u, v)` box of a patch, in degrees: `[u0, u1, v0, v1]`.
+type Patch = [f64; 4];
+
+/// A patch clear of both seams of its surface.
+const CLEAR: Patch = [20.0, 80.0, 20.0, 80.0];
+
+/// The entities of a STEP file, its lengths written in `unit` millimetres.
+struct File {
+    data: String,
+    last: usize,
+    unit: f64,
+}
+
+/// An edge's entity, and whether a loop runs it the way it is written.
+type Use = (usize, bool);
+
+impl File {
+    fn new(unit: f64) -> Self {
+        Self {
+            data: String::new(),
+            last: 100,
+            unit,
+        }
+    }
+
+    fn add(&mut self, entity: &str) -> usize {
+        self.last += 1;
+        writeln!(self.data, "#{}={entity};", self.last).unwrap();
+        self.last
+    }
+
+    fn point(&mut self, p: Vec3) -> usize {
+        let p = p * (1.0 / self.unit);
+        self.add(&format!(
+            "CARTESIAN_POINT('',({:?},{:?},{:?}))",
+            p.x, p.y, p.z
+        ))
+    }
+
+    /// A length as the file writes it.
+    fn length(&self, mm: f64) -> String {
+        format!("{:?}", mm / self.unit)
+    }
+
+    fn axes(&mut self, at: Vec3, z: Vec3, x: Vec3) -> usize {
+        let at = self.point(at);
+        let [z, x] =
+            [z, x].map(|d| self.add(&format!("DIRECTION('',({:?},{:?},{:?}))", d.x, d.y, d.z)));
+        self.add(&format!("AXIS2_PLACEMENT_3D('',#{at},#{z},#{x})"))
+    }
+
+    /// The edge from `a` to `b` on the circle through `a`, `m` and `b`, between the vertices `ends`.
+    fn edge(&mut self, ends: [usize; 2], [a, m, b]: [Vec3; 3]) -> usize {
+        let (u, v) = (m - a, b - a);
+        let n = u.cross(v);
+        let to_centre = (n.cross(u) * v.dot(v) + v.cross(n) * u.dot(u)) * (1.0 / (2.0 * n.dot(n)));
+        let radius = to_centre.length();
+        let axes = self.axes(
+            a + to_centre,
+            n * (1.0 / n.length()),
+            to_centre * (-1.0 / radius),
+        );
+        let radius = self.length(radius);
+        let circle = self.add(&format!("CIRCLE('',#{axes},{radius})"));
+        self.add(&format!(
+            "EDGE_CURVE('',#{},#{},#{circle},.T.)",
+            ends[0], ends[1]
+        ))
+    }
+
+    /// A bound that runs `uses`, or written backwards with the bound's flag turned.
+    fn bound(&mut self, uses: &[Use], backwards: bool) -> usize {
+        let uses = if backwards {
+            turned(uses)
+        } else {
+            uses.to_vec()
+        };
+        let run: Vec<usize> = uses
+            .iter()
+            .map(|&(e, way)| self.add(&format!("ORIENTED_EDGE('',*,*,#{e},{})", flag(way))))
+            .collect();
+        let l = self.add(&format!("EDGE_LOOP('',{})", list(&run)));
+        self.add(&format!("FACE_OUTER_BOUND('',#{l},{})", flag(!backwards)))
+    }
+
+    fn face(&mut self, bounds: &[usize], surface: usize) -> usize {
+        self.add(&format!(
+            "ADVANCED_FACE('',{},#{surface},.T.)",
+            list(bounds)
+        ))
+    }
+
+    /// The edges of `patch` on the surface `on` (its point and its unit normal at two angles),
+    /// anticlockwise, each `off` it in the middle.
+    fn patch(&mut self, on: &dyn Fn(f64, f64) -> (Vec3, Vec3), patch: Patch, off: f64) -> Vec<Use> {
+        let [u0, u1, v0, v1] = patch.map(f64::to_radians);
+        let (u, v) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+        let corners = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)].map(|(u, v)| on(u, v).0);
+        let middles = [(u, v0), (u1, v), (u, v1), (u0, v)].map(|(u, v)| {
+            let (p, n) = on(u, v);
+            p + n * off
+        });
+        let at = corners.map(|p| {
+            let p = self.point(p);
+            self.add(&format!("VERTEX_POINT('',#{p})"))
+        });
+        (0..4)
+            .map(|i| {
+                let j = (i + 1) % 4;
+                let through = [corners[i], middles[i], corners[j]];
+                (self.edge([at[i], at[j]], through), true)
+            })
+            .collect()
+    }
+
+    /// The file, its one solid bounded by `faces`.
+    fn solid(mut self, faces: &[usize]) -> String {
+        let shell = self.add(&format!("CLOSED_SHELL('',{})", list(faces)));
+        let solid = self.add(&format!("MANIFOLD_SOLID_BREP('T',#{shell})"));
+        let unit = if self.unit == 1.0 {
+            "#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));".to_owned()
+        } else {
+            format!(
+                "#5=(CONVERSION_BASED_UNIT('INCH',#90)LENGTH_UNIT()NAMED_UNIT(#91));
+#90=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({:?}),#92);
+#91=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);
+#92=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));",
+                self.unit
+            )
+        };
+        format!(
+            "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP214E3'));
+ENDSEC;
+DATA;
+#1=APPLICATION_CONTEXT('mechanical design');
+#2=APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);
+#3=PRODUCT_CONTEXT('',#1,'mechanical');
+#4=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+{unit}
+#6=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#7=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#8=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#5,'distance_accuracy_value','');
+#9=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#8))GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#6,#7))REPRESENTATION_CONTEXT('',''));
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=DIRECTION('',(0.,0.,1.));
+#12=DIRECTION('',(1.,0.,0.));
+#13=AXIS2_PLACEMENT_3D('',#10,#11,#12);
+#14=PRODUCT('part','part','',(#3));
+#15=PRODUCT_DEFINITION_FORMATION('','',#14);
+#16=PRODUCT_DEFINITION('design','',#15,#4);
+#17=PRODUCT_DEFINITION_SHAPE('','',#16);
+#18=ADVANCED_BREP_SHAPE_REPRESENTATION('part',(#{solid},#13),#9);
+#19=SHAPE_DEFINITION_REPRESENTATION(#17,#18);
+{}ENDSEC;
+END-ISO-10303-21;
+",
+            self.length(1e-6),
+            self.data
+        )
+    }
+}
+
+fn flag(on: bool) -> &'static str {
+    if on { ".T." } else { ".F." }
+}
+
+fn list(ids: &[usize]) -> String {
+    let ids: Vec<String> = ids.iter().map(|i| format!("#{i}")).collect();
+    format!("({})", ids.join(","))
+}
+
+fn turned(uses: &[Use]) -> Vec<Use> {
+    uses.iter().rev().map(|&(e, way)| (e, !way)).collect()
+}
+
+/// A direction square to the axis at angle `u`.
+fn about(u: f64) -> Vec3 {
+    let (s, c) = fmath::sin_cos(u);
+    Vec3::new(c, s, 0.0)
+}
+
+/// A ring as patches and the rest round them.
+struct Ring<'a> {
+    major: f64,
+    minor: f64,
+    patches: &'a [Patch],
+    /// How far each edge's middle lies off the ring, outwards.
+    off: f64,
+    /// The angle the patches' own torus starts at; the rest's starts at 0.
+    starts: f64,
+    /// Whether every loop is written backwards, its bound's flag turned.
+    backwards: bool,
+    /// The file's unit in millimetres.
+    unit: f64,
+    /// Whether each face lies on a rational spline of the ring.
+    spline: bool,
+}
+
+const RING: Ring<'static> = Ring {
+    major: 12.0,
+    minor: 2.0,
+    patches: &[CLEAR],
+    off: 1e-3,
+    starts: 0.0,
+    backwards: false,
+    unit: 1.0,
+    spline: false,
+};
+
+impl Ring<'_> {
+    fn volume(&self) -> f64 {
+        2.0 * PI * PI * self.major * self.minor * self.minor
+    }
+
+    fn surface(&self, file: &mut File, start: f64) -> usize {
+        let start = start.to_radians();
+        if !self.spline {
+            let at = file.axes(
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                about(start),
+            );
+            let [major, minor] = [self.major, self.minor].map(|r| file.length(r));
+            return file.add(&format!("TOROIDAL_SURFACE('',#{at},{major},{minor})"));
+        }
+        // Nine points round each circle: its quarter points and the corners of its square.
+        let round: Vec<(Vec3, f64)> = (0..9)
+            .map(|k| {
+                let (reach, weight) = if k % 2 == 0 {
+                    (1.0, 1.0)
+                } else {
+                    (2.0_f64.sqrt(), FRAC_1_SQRT_2)
+                };
+                (about(f64::from(k % 8) * TAU / 8.0) * reach, weight)
+            })
+            .collect();
+        let (x, y) = (about(start), about(start + 0.5 * PI));
+        let (mut rows, mut weights) = (Vec::new(), Vec::new());
+        for (a, wa) in &round {
+            let out = x * a.x + y * a.y;
+            let row: Vec<usize> = round
+                .iter()
+                .map(|(t, _)| {
+                    let up = Vec3::new(0.0, 0.0, self.minor * t.y);
+                    file.point(out * (self.major + self.minor * t.x) + up)
+                })
+                .collect();
+            rows.push(list(&row));
+            let row: Vec<String> = round.iter().map(|(_, w)| format!("{:?}", wa * w)).collect();
+            weights.push(format!("({})", row.join(",")));
+        }
+        let knots = "(3,2,2,2,3),(3,2,2,2,3),(0.,1.,2.,3.,4.),(0.,1.,2.,3.,4.),.UNSPECIFIED.";
+        file.add(&format!(
+            "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({}),.UNSPECIFIED.,.T.,.T.,.F.)B_SPLINE_SURFACE_WITH_KNOTS({knots})GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))REPRESENTATION_ITEM('')SURFACE())",
+            rows.join(","),
+            weights.join(",")
+        ))
+    }
+
+    fn text(&self) -> String {
+        let mut file = File::new(self.unit);
+        let on = |u: f64, v: f64| {
+            let (s, c) = fmath::sin_cos(v);
+            let n = about(u) * c + Vec3::new(0.0, 0.0, s);
+            (about(u) * self.major + n * self.minor, n)
+        };
+        let (own, rest) = (
+            self.surface(&mut file, self.starts),
+            self.surface(&mut file, 0.0),
+        );
+        let (mut faces, mut holes) = (Vec::new(), Vec::new());
+        for &p in self.patches {
+            let edges = file.patch(&on, p, self.off);
+            let bound = file.bound(&edges, self.backwards);
+            faces.push(file.face(&[bound], own));
+            holes.push(file.bound(&turned(&edges), self.backwards));
+        }
+        faces.push(file.face(&holes, rest));
+        file.solid(&faces)
+    }
+}
+
+fn read(text: &str, proofs: Proofs) -> Import {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ex = scx_p21::parse(text).unwrap().exchange;
+    import(&ex, &ReadOptions::default(), &mut cx).unwrap()
+}
+
+/// `text` reads to one sound solid of `faces` faces and `truth` mm3, in either mode.
+fn whole(what: &str, text: &str, faces: usize, truth: f64) {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let imp = read(text, proofs);
+        assert!(
+            imp.unbuilt.is_empty(),
+            "{what} {proofs:?}: {}",
+            imp.unbuilt[0].why
+        );
+        let [b] = &imp.built[..] else {
+            panic!("{what} {proofs:?}: {} bodies", imp.built.len());
+        };
+        assert_eq!(b.kind, SolidOrSheet::Solid, "{what} {proofs:?}");
+        assert_eq!(b.body.faces().len(), faces, "{what} {proofs:?}");
+        let found = &b.findings.list;
+        assert!(found.is_empty(), "{what} {proofs:?}: {found:?}");
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let check = scx_check::check(&b.body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(
+            check.list.is_empty() && check.undecided.is_empty(),
+            "{what} {proofs:?}: {check:?}"
+        );
+        let accuracy = RelAccuracy::new(1e-9).unwrap();
+        let mut budget = cx.budget();
+        let v = volume(&b.body, accuracy, cx.scratch, &mut budget, cx.stop).unwrap();
+        // Both faces lie on one surface and part it along one curve, so where that curve lies takes
+        // nothing from the volume.
+        assert!(
+            (v.value - truth).abs() <= 1e-6 * truth,
+            "{what} {proofs:?}: {} for {truth}",
+            v.value
+        );
+    }
+}
+
+#[test]
+fn a_patch_and_the_rest_are_the_whole_ring_however_far_their_edges_lie_off_it() {
+    for off in [0.0, 1e-6, 1e-4, 1e-3, -1e-3, 5e-3] {
+        let ring = Ring { off, ..RING };
+        whole(&format!("{off} off"), &ring.text(), 2, ring.volume());
+    }
+}
+
+/// Over the seam round the axis, the one round the tube and both, on the hole's side, and two
+/// patches with the rest round them both.
+#[test]
+fn the_rest_of_a_ring_is_read_wherever_the_patches_lie() {
+    let places: [(&str, &[Patch]); 5] = [
+        ("over u = 0", &[[-30.0, 40.0, 20.0, 80.0]]),
+        ("over v = 0", &[[20.0, 80.0, -40.0, 50.0]]),
+        ("over both", &[[-30.0, 40.0, -40.0, 50.0]]),
+        ("in the hole", &[[100.0, 190.0, 130.0, 230.0]]),
+        (
+            "two",
+            &[[-30.0, 40.0, 20.0, 80.0], [100.0, 200.0, -40.0, 60.0]],
+        ),
+    ];
+    for (what, patches) in places {
+        let ring = Ring { patches, ..RING };
+        whole(what, &ring.text(), patches.len() + 1, ring.volume());
+    }
+}
+
+/// Loops written backwards under a turned flag, the patch's torus started elsewhere than the
+/// rest's, a file in inches, a ring with next to no hole, and the ring as a rational spline.
+#[test]
+fn the_rest_of_a_ring_is_read_however_it_is_written() {
+    let written = [
+        (
+            "backwards",
+            Ring {
+                backwards: true,
+                ..RING
+            },
+        ),
+        (
+            "started apart",
+            Ring {
+                starts: 50.0,
+                ..RING
+            },
+        ),
+        ("in inches", Ring { unit: 25.4, ..RING }),
+        (
+            "fat",
+            Ring {
+                minor: 11.9,
+                ..RING
+            },
+        ),
+        (
+            "a spline",
+            Ring {
+                spline: true,
+                ..RING
+            },
+        ),
+    ];
+    for (what, ring) in written {
+        whole(what, &ring.text(), 2, ring.volume());
+    }
+}
+
+/// A ball in the same two faces: its rest is found another way (`sphere_outside`).
+#[test]
+fn a_patch_and_the_rest_of_a_ball_are_the_whole_ball() {
+    let on = |u: f64, v: f64| {
+        let (s, c) = fmath::sin_cos(v);
+        let n = about(u) * c + Vec3::new(0.0, 0.0, s);
+        (n * 5.0, n)
+    };
+    for (what, patch) in [("clear", CLEAR), ("over u = 0", [-30.0, 40.0, -20.0, 50.0])] {
+        let mut file = File::new(1.0);
+        let at = file.axes(
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            about(0.0),
+        );
+        let ball = file.add(&format!("SPHERICAL_SURFACE('',#{at},5.)"));
+        let edges = file.patch(&on, patch, 1e-3);
+        let [own, rest] = [edges.clone(), turned(&edges)].map(|l| {
+            let bound = file.bound(&l, false);
+            file.face(&[bound], ball)
+        });
+        whole(what, &file.solid(&[own, rest]), 2, 500.0 * PI / 3.0);
+    }
+}
+
+/// The committed file with one number changed, each of which came in as a solid of 1e-4 mm3 or
+/// less, or with its shell's sign undecided: a point of the edge #44 0.1 off the edge's plane, and
+/// one of #34's 1e-4 off.
+#[test]
+fn a_ring_with_a_damaged_edge_is_still_the_whole_ring() {
+    let changes = [
+        ("(14.099182298059022,0.0,", "(14.099182298059022,0.1,"),
+        (
+            "#24=CARTESIAN_POINT('',(10.169122840865345,",
+            "#24=CARTESIAN_POINT('',(10.169222840865345,",
+        ),
+    ];
+    for (from, to) in changes {
+        assert_eq!(FIXTURE.matches(from).count(), 1);
+        whole(to, &FIXTURE.replace(from, to), 2, RING.volume());
+    }
+}
+
+/// The rest with its `same_sense` turned is the patch again, looking the other way: the two faces
+/// lie on each other. Refused by the edge they share, in either mode; under Sample it came in as
+/// a solid of 2e-13 mm3.
+#[test]
+fn a_ring_whose_rest_is_the_patch_again_is_refused_by_name() {
+    let (from, to) = ("(#76),#70,.T.)", "(#76),#70,.F.)");
+    assert_eq!(FIXTURE.matches(from).count(), 1);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let imp = read(&FIXTURE.replace(from, to), proofs);
+        assert!(imp.built.is_empty(), "{proofs:?}");
+        assert_eq!(imp.unbuilt[0].why.name(), "step_folded_faces", "{proofs:?}");
+    }
+}
