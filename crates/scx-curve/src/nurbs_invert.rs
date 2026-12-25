@@ -69,6 +69,15 @@ const DEPTH_FLOOR: f64 = 1.0 / 1_073_741_824.0;
 const NEWTON_STEPS: u32 = 40;
 const HALVINGS: u32 = 30;
 
+/// The weights between which [`linear`] takes a segment's fraction as it is written: the products
+/// of a weight and a part of the segment then keep their digits.
+const PLAIN_WEIGHTS: core::ops::RangeInclusive<f64> = 1e-90..=1e90;
+
+/// How much farther than the segment's own nearest place [`linear`]'s answer may be past those
+/// weights, relative to the segment and the distance: past it a term of the curve is lost at every
+/// parameter near the foot, and the foot is refused.
+const FOOT_REL: f64 = 1e-9;
+
 const UNSUPPORTED: CurveError = CurveError::Unsupported(Unsupported::NurbsInversion);
 
 fn mid(x: Ivl) -> f64 {
@@ -543,17 +552,57 @@ impl Walk<'_> {
 
 /// The nearest point of a degree-1 `curve` to `p` over `over`, in closed form (no search).
 ///
-/// Each span `[a, b]` is the segment `A B` of its two control points, reached by the
+/// Each span `[a, b]` is the segment `A B` of its two control points as a point is read, the
+/// stored numerators over their weights (a numerator that underflowed is far from its control
+/// point's: row PF8858), reached by the
 /// fraction `l(s) = wb s / (wa (1 - s) + wb s)` of `s = (t - a)/(b - a)`, increasing in `s`
 /// (the weights are positive). The span's part in `over` is `l` over `[l(sx), l(sy)]`; the
 /// nearest point of a segment is the projection `(p - A).(B - A) / |B - A|^2` clamped to it,
 /// and `s = l wa / (wb (1 - l) + l wa)` inverts the fraction exactly. A clamped foot is the
 /// range's end itself, never a round trip through `l`. The nearest of the spans' feet is the
 /// answer, the first (least `t`) of equal ones.
+///
+/// Past [`PLAIN_WEIGHTS`] the fraction and its inverse are formed with their products' exponents
+/// apart ([`share`]), and the answer is held to the segments' own nearest place ([`FOOT_REL`]): the
+/// weights may be so few of the least double, or so far apart, that no parameter reaches it.
+///
+/// # Errors
+///
+/// [`Unsupported::NurbsInversion`] for a malformed curve and for such a foot.
 fn linear(curve: &NurbsCurve<3>, p: Point3, over: Extent1d) -> Result<Foot, CurveError> {
+    // perf: within these weights a stored numerator is its control point's to a rounding, or to
+    // 1e-200 of a unit where it underflowed, and no product loses bits: the same segments, read
+    // with no quotients, in a loop of their own.
+    let plain = |w: &[f64]| w.iter().all(|w| PLAIN_WEIGHTS.contains(w));
+    if curve.weights().is_none_or(plain) {
+        linear_by::<false>(curve, p, over)
+    } else {
+        linear_apart(curve, p, over)
+    }
+}
+
+/// [`linear`] past [`PLAIN_WEIGHTS`].
+#[cold]
+#[inline(never)]
+fn linear_apart(curve: &NurbsCurve<3>, p: Point3, over: Extent1d) -> Result<Foot, CurveError> {
+    linear_by::<true>(curve, p, over)
+}
+
+/// [`linear`], with the products' exponents taken `APART` or not.
+#[inline]
+fn linear_by<const APART: bool>(
+    curve: &NurbsCurve<3>,
+    p: Point3,
+    over: Extent1d,
+) -> Result<Foot, CurveError> {
     let knots = curve.knots();
     let points = curve.points();
     let weight = |i: usize| curve.weights().map_or(Some(1.0), |w| w.get(i).copied());
+    let stored = |i: usize, w: f64| -> Option<[f64; 3]> {
+        Some(curve.weighted_points()?.get(i)?.map(|x| x / w))
+    };
+    // the nearest place of the segments themselves, and how far past it a foot may be
+    let mut nearest = (f64::INFINITY, 0.0);
     let side = |t: f64| {
         if t >= over.max() {
             Approach::Below
@@ -571,13 +620,25 @@ fn linear(curve: &NurbsCurve<3>, p: Point3, over: Extent1d) -> Result<Foot, Curv
         if !(a < b && x <= y) {
             continue;
         }
-        let (Some(pa), Some(pb), Some(wa), Some(wb)) =
+        let (Some(mut pa), Some(mut pb), Some(wa), Some(wb)) =
             (points.get(s - 1), points.get(s), weight(s - 1), weight(s))
         else {
             return Err(UNSUPPORTED);
         };
+        let ends;
+        if APART {
+            let (Some(a), Some(b)) = (stored(s - 1, wa), stored(s, wb)) else {
+                return Err(UNSUPPORTED);
+            };
+            ends = [a, b];
+            let [a, b] = &ends;
+            (pa, pb) = (a, b);
+        }
         let frac = |t: f64| {
             let u = (t - a) / (b - a);
+            if APART {
+                return share([wb, u], [wa, 1.0 - u]);
+            }
             wb * u / (wa * (1.0 - u) + wb * u)
         };
         let ab = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
@@ -587,12 +648,27 @@ fn linear(curve: &NurbsCurve<3>, p: Point3, over: Extent1d) -> Result<Foot, Curv
         let (lx, ly) = (frac(x), frac(y));
         // A point segment (`len_sq` 0) is nearest everywhere: its range's start.
         let l = if len_sq > 0.0 { along / len_sq } else { lx };
+        if APART {
+            let l = l.max(lx).min(ly);
+            let off = ap.iter().zip(&ab).map(|(p, d)| (p - l * d) * (p - l * d));
+            let off = off.sum::<f64>().sqrt();
+            if off < nearest.0 {
+                let scale = pa.iter().chain(pb).chain(&q);
+                let scale = scale.fold(0.0_f64, |m, c| m.max(c.abs()));
+                let gap = FOOT_REL * (len_sq.sqrt() + off);
+                nearest = (off, gap.max(NOISE * scale));
+            }
+        }
         let t = if l <= lx {
             x
         } else if l >= ly {
             y
         } else {
-            let u = l * wa / (wb * (1.0 - l) + l * wa);
+            let u = if APART {
+                share([l, wa], [wb, 1.0 - l])
+            } else {
+                l * wa / (wb * (1.0 - l) + l * wa)
+            };
             (a + (b - a) * u).clamp(x, y)
         };
         let c = curve.point(t, side(t)).map_err(|_| UNSUPPORTED)?;
@@ -607,8 +683,59 @@ fn linear(curve: &NurbsCurve<3>, p: Point3, over: Extent1d) -> Result<Foot, Curv
         }
     }
     match best {
-        Some(foot) => Ok(foot),
-        None => Err(UNSUPPORTED),
+        Some(foot) if !APART || foot.distance <= nearest.0 + nearest.1 => Ok(foot),
+        _ => Err(UNSUPPORTED),
+    }
+}
+
+/// `p q / (p q + r s)` for finite factors not below zero, not both products zero: the
+/// mantissas and the exponents of the products are taken apart, so none underflows or overflows,
+/// and the quotient is rounded among the subnormals only as the answer is.
+fn share([p, q]: [f64; 2], [r, s]: [f64; 2]) -> f64 {
+    let ((m, e), (n, f)) = (product(p, q), product(r, s));
+    if m == 0.0 {
+        return 0.0;
+    }
+    if n == 0.0 {
+        return 1.0;
+    }
+    // `2^e m / (2^e m + 2^f n)`, below `2^-1074` of the greater the other adds nothing
+    let d = f - e;
+    if d <= 0 {
+        return m / (m + n * two_to(d.max(-1074)));
+    }
+    let part = m / (n + m * two_to((-d).max(-1074)));
+    let k = d.min(1000);
+    part * two_to(-k) * two_to((k - d).max(-1074))
+}
+
+/// `x y` as `m 2^e`, `m` rounded once and in `[1, 4)`, or 0.
+fn product(x: f64, y: f64) -> (f64, i32) {
+    let ((m, e), (n, f)) = (parts(x), parts(y));
+    (m * n, e + f)
+}
+
+/// `x`, finite and not below zero, as `m 2^e` exactly, `m` in `[1, 2)`, or 0.
+fn parts(x: f64) -> (f64, i32) {
+    let (x, by) = if x < f64::MIN_POSITIVE {
+        (x * two_to(64), -64)
+    } else {
+        (x, 0)
+    };
+    if x == 0.0 {
+        return (0.0, 0);
+    }
+    let e = ((x.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+    // two steps: `2^-1023` is no normal number
+    (x * two_to(-(e / 2)) * two_to(-(e - e / 2)), e + by)
+}
+
+/// `2^e` for `e` in `-1074..=1023`, exactly.
+fn two_to(e: i32) -> f64 {
+    if e < -1022 {
+        f64::from_bits(1 << (e + 1074).max(0))
+    } else {
+        f64::from_bits(((e + 1023) as u64) << 52)
     }
 }
 
@@ -943,6 +1070,85 @@ mod tests {
         assert_eq!(c.point(2.5, Approach::Above).unwrap(), [0.0; 3]);
         let (r, _) = run(&c, [0.0; 3], None);
         assert_eq!((r.foot().at, r.foot().distance), (2.5, 0.0));
+    }
+
+    /// Degree one: control points 2^-16 either side of the axis at a weight of `2^-1060`, which
+    /// stores them on it. The foot of `(1/4, 1000)` is at `x = 1/4`, `t = 0.625`; along the
+    /// control points' own segment it was `2000 / 2^18` of the length short (row PF8858).
+    #[test]
+    fn a_segment_whose_numerators_underflow_is_read_as_stored() {
+        let y = 1.0 / 65_536.0;
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![[-1.0, y, 0.0], [1.0, -y, 0.0]];
+        let c = NurbsCurve::new(knots, points, Some(vec![f64::from_bits(1 << 14); 2])).unwrap();
+        let (r, _) = run(&c, [0.25, 1000.0, 0.0], None);
+        assert!((r.foot().at - 0.625).abs() < 1e-12, "{:?}", r.foot());
+    }
+
+    /// Two subnormal weights, 3 and 5 of the least double: the fraction's products are read to
+    /// full precision, so the foot of `(1/2, 1)` on the segment from the origin to `(1, 0)` is
+    /// `s = 3 / (3 + 5)` and not an end (row PF8858).
+    #[test]
+    fn a_segment_of_the_least_weights_has_its_own_foot() {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let weights = Some(vec![f64::from_bits(3), f64::from_bits(5)]);
+        let points = vec![[0.0; 3], [1.0, 0.0, 0.0]];
+        let c = NurbsCurve::new(knots, points, weights).unwrap();
+        let foot = linear(&c, Point3::new(0.5, 1.0, 0.0), c.domain()).unwrap();
+        assert!((foot.at - 0.375).abs() < 1e-15, "{foot:?}");
+    }
+
+    /// A weight a few of the least double beside a common one (t2 1294B): the segment from the
+    /// origin to `(1, 0, 0)` turns within a few of the least double of its start, and the curve's
+    /// own point there is its foot. Scaled together the lesser weight lost its digits.
+    #[test]
+    fn a_segment_of_a_least_and_a_common_weight_has_its_own_foot() {
+        let m = f64::from_bits(1);
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let curve = |wa: f64, wb: f64| {
+            let points = vec![[0.0; 3], [1.0, 0.0, 0.0]];
+            NurbsCurve::new(knots.clone(), points, Some(vec![wa, wb])).unwrap()
+        };
+        for (wa, x) in [(3.0 * m, 4.0 / 7.0), (m, 0.8), (4.0 * m, 0.5)] {
+            let c = curve(wa, 4.0);
+            let own = c.point(m, Approach::Above).unwrap();
+            assert!((own[0] - x).abs() < 1e-15, "{own:?}");
+            for y in [0.0, 1.0] {
+                let foot = linear(&c, Point3::new(own[0], y, 0.0), c.domain()).unwrap();
+                assert_eq!((foot.at, foot.distance), (m, y), "{x}: {foot:?}");
+            }
+            // the other way round it turns within the last rounding of its end: no parameter
+            // is near the place, so there is no foot; the ends' own are there
+            let c = curve(4.0, wa);
+            for (x, foot) in [(1.0 - x, None), (-1.0, Some(0.0)), (2.0, Some(1.0))] {
+                let got = linear(&c, Point3::new(x, 1.0, 0.0), c.domain());
+                assert_eq!(got.ok().map(|f| f.at), foot, "{x}");
+            }
+        }
+        // between two parameters the least double apart there is no foot either
+        let c = curve(m, 4.0);
+        assert!(linear(&c, Point3::new(0.4, 0.0, 0.0), c.domain()).is_err());
+        // and the greatest weights, whose sum is past the greatest double
+        let c = curve(1e308, 1.5e308);
+        if let Ok(foot) = linear(&c, Point3::new(0.6, 1.0, 0.0), c.domain()) {
+            assert!((foot.at - 0.5).abs() < 1e-15, "{foot:?}");
+        }
+    }
+
+    /// The fraction against its value by hand at the exponents' ends.
+    #[test]
+    fn a_share_keeps_both_products() {
+        let m = f64::from_bits(1);
+        assert_eq!(share([4.0, m], [3.0 * m, 1.0]), 4.0 / 7.0);
+        assert_eq!(share([4.0, m], [4.0 * m, 1.0]), 0.5);
+        assert_eq!(share([0.5, 3.0 * m], [1.0, 1.0]), 2.0 * m);
+        assert_eq!(share([m, m], [1.0, 1.0]), 0.0);
+        assert_eq!(share([1.0, 1.0], [m, m]), 1.0);
+        assert_eq!(share([0.0, 1.0], [m, 1.0]), 0.0);
+        assert_eq!(share([m, 1.0], [4.0, 0.0]), 1.0);
+        assert_eq!(share([1.5e308, 0.5], [1.5e308, 0.5]), 0.5);
+        assert_eq!(share([f64::MAX, f64::MAX], [f64::MAX, f64::MAX]), 0.5);
+        assert_eq!(share([1.0, 3.0], [1.0, 1.0]), 0.75);
     }
 
     #[test]

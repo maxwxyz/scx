@@ -166025,3 +166025,13 @@ Not every false bound is closed by these: the one at ordinary weights stays (PF9
 - **PF8573, the other boxes of control points.** The places of the row (`gap.rs` `nearest_of_many`, `nurbs_invert.rs`, `pick/least.rs`) were cured at the source by PF8613's `SpanBox`. Three more took the control points
   alone: `scx_boolean::geom::hull_beyond`, `scx_bodyq::geom::may_reach` (both rule a curve out by its box; now `span_box`), and `Reparam`'s two gaps in `scx_curve::proximity` (now between stored numerators).
 - sampled: none new. retries: none. splits: none.
+
+## PF8858 as built (2026-12-25): a degree-one spline's foot is on its segments as they are stored
+
+- `nurbs_invert::linear` past weights of 1e-90 to 1e90 takes a segment between the stored numerators over their weights. Before, the place along it came from the control points: two of them 2^-16 either side of the axis, stored on
+  it, gave the foot of a point 1000 off 0.0076 of the length away from the nearest place.
+- There the fraction along the segment and its inverse are formed with the mantissas and the exponents of their products apart (`share`), so no weight is scaled and no product underflows or overflows before the quotient. A common
+  scale of the two weights rounded the lesser one: at weights of three of the least double and 4, the foot of the curve's own point at x = 4/7 came out at 8/11 (t2 1294B).
+- The answer is held to the segments' own nearest place, to 1e-9 of the segment and the distance. Past that the foot is refused (`NurbsInversion`): with weights so few of the least double, or so far apart, that no parameter
+  reaches the place, the nearest parameter's point is another place. Within 1e-90 to 1e90 the bits are as they were.
+- sampled: none new. retries: none. splits: none.
