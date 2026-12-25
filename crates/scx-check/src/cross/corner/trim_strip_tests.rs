@@ -214,6 +214,79 @@ fn a_corner_graph_keeps_its_own_reach() {
     }
 }
 
+/// A kept answer is handed out only where every part of its key is the one asked: with a wrong
+/// answer kept in its place, the ball is lost; with any one part changed as well, it is read
+/// afresh and is the ball of a fresh memo.
+#[test]
+fn a_kept_answer_is_read_only_under_its_whole_key() {
+    let stand = Stand {
+        form: Form::Net,
+        far: true,
+    };
+    let (body, tip) = upright(
+        stand,
+        &[[SIDE, 0.0, 0.2 * SIDE], [SIDE, 0.0, SIDE], [0.0, 0.0, SIDE]],
+        REACH,
+    );
+    // every digit is printed, so bit for bit
+    let ask = |memo: &mut KeptCorners| format!("{:?}", ball_with(&body, tip, REACH, memo));
+    let fresh = ask(&mut KeptCorners::default());
+    assert!(fresh.starts_with("Ball"), "{fresh}");
+    // The graphs kept wrong, `change` made to each.
+    let graphs = |change: &dyn Fn(&mut KeptGraph)| {
+        let mut memo = KeptCorners::default();
+        ask(&mut memo);
+        assert_eq!(memo.graphs.len(), 2);
+        for g in memo.graphs.values_mut() {
+            let wide = Ivl::new(-1e9, 1e9);
+            g.graph.grad = (wide, wide);
+            change(g);
+        }
+        ask(&mut memo)
+    };
+    assert_ne!(graphs(&|_| {}), fresh);
+    for k in 0..20 {
+        assert_eq!(graphs(&|g| g.inputs[k] ^= 1), fresh, "input {k}");
+    }
+    let copied = |g: &mut KeptGraph| g.net = Arc::new((*g.net).clone());
+    assert_eq!(graphs(&copied), fresh);
+}
+
+/// The same of an edge's kept directions, on a loft whose edges are nets' curves.
+#[test]
+fn kept_directions_are_read_only_under_their_whole_ball() {
+    let doc = Document::default();
+    let text = include_str!("../../../tests/data/loft_tangent_tip.scx.txt");
+    let body = scx_record::read_text(text, &doc, scx_record::Limits::default()).unwrap();
+    let mut seen = 0;
+    for e in body.edges() {
+        let (id, at) = (e.start().id(), e.start().point());
+        let mut memo = KeptCorners::default();
+        let Some(fresh) = memo.directions(e, id, true, at, 0.1) else {
+            continue;
+        };
+        if memo.ends.is_empty() {
+            continue;
+        }
+        seen += 1;
+        let mut kept = |k: Option<usize>| {
+            for d in memo.ends.values_mut() {
+                d.ball = [at.x, at.y, at.z, 0.1].map(f64::to_bits);
+                d.directions.clear();
+                if let Some(k) = k {
+                    d.ball[k] ^= 1;
+                }
+            }
+            memo.directions(e, id, true, at, 0.1).unwrap()
+        };
+        assert!(kept(None).is_empty());
+        for k in 0..4 {
+            assert_eq!(kept(Some(k)), fresh, "part {k} of the ball");
+        }
+    }
+    assert!(seen > 0);
+}
+
 /// The square with its low corner `y` off its plane and `low` under the x axis.
 fn lowered(y: f64, low: f64, mm: f64) -> (Brep, VertexId) {
     upright(
