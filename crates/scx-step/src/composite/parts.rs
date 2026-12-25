@@ -129,7 +129,7 @@ impl Walk<'_> {
             let tables = tables
                 .map(|&(_, t)| t)
                 .filter(|&t| !matches!(self.role(t), Some(Role::Plain) | None));
-            let used = self.graph.used_by(at).iter().map(|u| u.child);
+            let used = self.graph.used_by(at).iter().filter_map(|u| u.child);
             for d in tables.chain(used) {
                 if reached.insert(d) {
                     next.push(d);
@@ -145,10 +145,10 @@ impl Walk<'_> {
         let mut all = BTreeSet::new();
         let mut next: Vec<u64> = tables().collect();
         while let Some(at) = next.pop() {
-            for u in self.graph.used_by(at) {
-                let listed = matches!(self.role(u.child), Some(Role::OldTable(_) | Role::Smeared));
-                if !listed && all.insert(u.child) {
-                    next.push(u.child);
+            for child in self.graph.used_by(at).iter().filter_map(|u| u.child) {
+                let listed = matches!(self.role(child), Some(Role::OldTable(_) | Role::Smeared));
+                if !listed && all.insert(child) {
+                    next.push(child);
                 }
             }
         }
@@ -216,13 +216,13 @@ impl Walk<'_> {
         let mut seen: BTreeSet<u64> = next.iter().copied().collect();
         let mut out = BTreeSet::new();
         while let Some(at) = next.pop() {
-            for u in self.graph.used_by(at) {
-                match self.role(u.child) {
+            for child in self.graph.used_by(at).iter().filter_map(|u| u.child) {
+                match self.role(child) {
                     Some(Role::Plain) => {
-                        out.insert(u.child);
+                        out.insert(child);
                     }
                     Some(Role::Table(_)) | None => {}
-                    Some(_) if seen.insert(u.child) => next.push(u.child),
+                    Some(_) if seen.insert(child) => next.push(child),
                     Some(_) => {}
                 }
             }
@@ -456,7 +456,7 @@ impl Walk<'_> {
             .flat_map(|(parent, used)| used.iter().map(move |u| (*parent, u)))
             .filter(|(parent, u)| {
                 (layers.contains(parent) || found.structure.contains(parent))
-                    && self.role(u.child).is_some()
+                    && u.child.and_then(|c| self.role(c)).is_some()
             })
             .map(|(_, u)| u.entity)
             .collect();

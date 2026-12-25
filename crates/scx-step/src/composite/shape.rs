@@ -156,6 +156,8 @@ pub(super) struct Geometry<'a> {
     /// How many bodies shapes may still list beside one for each item: a surface model can be
     /// many, and many shapes can list it.
     pieces: Links,
+    /// The shells that a plan of a body has.
+    planned: BTreeSet<u64>,
     /// What each entity met refers to, and how much it holds ([`refer`]).
     refers: BTreeMap<u64, (usize, Vec<u64>)>,
     contexts: BTreeMap<Context, Option<Resolved>>,
@@ -179,6 +181,7 @@ impl<'a> Geometry<'a> {
             met_in: BTreeSet::new(),
             again: Links(super::MAX_LINKS),
             pieces: Links(super::MAX_LINKS),
+            planned: BTreeSet::new(),
             refers: BTreeMap::new(),
             contexts: BTreeMap::new(),
             readers: BTreeMap::new(),
@@ -352,6 +355,33 @@ impl<'a> Geometry<'a> {
         }
     }
 
+    /// Takes from the limit the faces of each shell body `e` (`#id`) lists that a plan has
+    /// already: a plan has all the faces of its shells, however many bodies share them. The
+    /// first plan of a shell is the file's own size.
+    fn charge_plan(&mut self, id: u64, e: &Instance) -> Result<()> {
+        let ex = self.ex;
+        let listed = e.params().iter().skip(1).flat_map(|p| match p {
+            Param::List(l) => l.as_slice(),
+            p => core::slice::from_ref(p),
+        });
+        for shell in listed.filter_map(Param::as_ref_id) {
+            let inner = |e: &Instance| {
+                let turned = ["ORIENTED_CLOSED_SHELL", "ORIENTED_OPEN_SHELL"];
+                turned.iter().find_map(|n| e.record(n)?.get(2)?.as_ref_id())
+            };
+            let shell = ex.get(shell).and_then(inner).unwrap_or(shell);
+            let faces = ex.get(shell).and_then(|e| {
+                let p = e.record("CLOSED_SHELL").or_else(|| e.record("OPEN_SHELL"));
+                p?.get(1)?.as_list()
+            });
+            let size = faces.map_or(0, <[Param]>::len) + 1;
+            if !self.planned.insert(shell) && !self.again.take(size) {
+                return Err(too_many(id, super::MAX_LINKS));
+            }
+        }
+        Ok(())
+    }
+
     fn read_body(&mut self, rep: u64, context: Context, id: u64) -> Result<Vec<Arc<ImportedBody>>> {
         let e = self.get(id)?;
         let kind = body_kind(e.name()).ok_or_else(|| wrong(e, id, "a body"))?;
@@ -359,6 +389,7 @@ impl<'a> Geometry<'a> {
         let resolved = self
             .resolved(context)
             .ok_or_else(|| wrong(e, id, "a body with units"))?;
+        self.charge_plan(id, e)?;
         let plan = skeleton::body(self.ex, id, kind, self.opts.closed_models)?;
         let name = text(e.params(), 0);
         let pieces = skeleton::pieces(plan);

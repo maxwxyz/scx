@@ -132,7 +132,8 @@ impl<'a> Categories<'a> {
 pub(super) struct Usage<'a> {
     pub entity: u64,
     pub description: &'a str,
-    pub child: u64,
+    /// `None` where it names none.
+    pub child: Option<u64>,
 }
 
 /// A representation a property gives, and the property's name.
@@ -374,7 +375,9 @@ impl<'a> Graph<'a> {
             "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
             "PRODUCT_DEFINITION_RELATIONSHIP",
         ) {
-            if let (Some(parent), Some(child)) = (reference(p, 3), reference(p, 4)) {
+            // One that says no child is a layer the file does not say, and no layer less.
+            if let Some(parent) = reference(p, 3) {
+                let child = reference(p, 4);
                 self.below.entry(parent).or_default().push(Usage {
                     entity: id,
                     description: text(p, 2),
