@@ -38,4 +38,4 @@ Two gaps in reading files are noted on existing issues: dimensions between parts
 
 ## Open question
 
-`docs/04-decisions.md` lets a capability beyond the pin wait unless it fixes a wrong body. By that rule only the first row could start now, because it makes existing queries usable, and the rest would wait for parity. The recommendation is to do the first row now and to decide the others when SolidCraft starts on 36601.
+`docs/04-decisions.md` lets a capability beyond the pin wait unless it fixes a wrong body. By that rule most of this list waits. The first row adds no capability, it makes two existing queries usable for pins. The recommendation is to do the first row now and to decide the others when SolidCraft starts on 36601.
