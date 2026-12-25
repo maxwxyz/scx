@@ -163596,3 +163596,24 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF9039 as built (12-25): the end of a round on a bore's wall takes the arc that runs over the round
+
+- **Wrong before.** A round's cylinder and the wall of a bore through its edge meet in one closed curve, and two arcs of it join the ends of the
+  rails. `Ctx::inner_arc` (BL41) compared the two only where a rail's end lay at the point where the curve closes. Where the curve closed inside the
+  wanted arc, the other one, out over a rail and round the bore's far side, was taken unasked: a wall's foot, bore of radius 1 leaning 45 degrees
+  0.3 off it, round 1.0, came 0.397 mm3 short with its faces crossing. Where the curve closes moves with the seam of the bore's wall.
+- **Now.** The arc wanted leaves each rail toward the other: read from the curve's direction at both feet, across the round in its section
+  parameter (`rib_march::section_of`). Feet that disagree are refused. Where the wanted arc runs past the closing point, the curve and its pcurves
+  are split in the other arc and joined there (`CutPiece::closed_at`): the same curve, closing elsewhere. Nothing is traced again, and the seam of
+  the wall stays where it is. Where a round has no section parameter the arcs' middles answer, as before.
+- **Still wrong: the wall's own seam across the end.** Its two pieces are one cut by one surface, so together they run from rail to rail once. Where
+  the seam crosses the end twice (an opening parts it at the edge, and both its parts reach the end), or only past a rail, the end is cut in two
+  all the same: a wrong round whose faces cross, or a chamfer whose end runs out and back along itself (`EdgesOverlap`, its volume right). Both
+  as before this change. The end is then in three pieces, or in one with the seam's two parts joined under the blend; neither is built.
+- **Pin.** It marches the end's cut from rail to rail (`calc_fillet_int_side_face`), so it has no arc to choose; on 960 blends of this foot none is
+  wrong against the integral.
+- **Measured**, both pieces of the foot, 5 leans, 5 offsets, 8 seams, sizes 0.3 to 1.5, both kinds and modes, 5600 blends against the integral over
+  the section: 392 wrong and faulted before and right now, 3239 right before and after, 1921 refused before and after by the same names; 14 rounds
+  wrong and faulted and 34 chamfers faulted before and after, all where the wall's seam does not cross the end just once.
+- **Tests**, `closed_end_cut`.

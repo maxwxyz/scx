@@ -6475,6 +6475,115 @@ struct CutPiece {
     walls: Option<Length>,
 }
 
+impl CutPiece {
+    /// This closed piece written to close within `over` instead, and there the parameters of
+    /// its arc past its own closing point, from `over`'s end round to its start: split at
+    /// `over`'s middle and joined where it closed, the curve and its pcurves alike. `None`
+    /// where it is not a NURBS curve, or its ends or a pcurve's do not meet within `tol`.
+    fn closed_at(
+        self,
+        over: Extent1d,
+        surfaces: [&Surface; 2],
+        tol: f64,
+    ) -> Option<(Self, Extent1d)> {
+        let Curve::Nurbs(n) = &self.curve else {
+            return None;
+        };
+        let (dom, at) = (n.domain(), over.mid());
+        let (first, second) = n.split(at).ok()?;
+        let curve = Curve::Nurbs(Arc::new(second.joined(&first, tol).ok()?));
+        let traced = match self.traced {
+            None => None,
+            Some(images) => {
+                let [on_round, on_face] = images;
+                let [s0, s1] = surfaces;
+                Some([
+                    image_closed_at(&on_round, s0, (dom, at), tol)?,
+                    image_closed_at(&on_face, s1, (dom, at), tol)?,
+                ])
+            }
+        };
+        let arc = Extent1d::new(over.max(), over.min() + dom.length())?;
+        Some((
+            Self {
+                curve,
+                traced,
+                ..self
+            },
+            arc,
+        ))
+    }
+}
+
+/// The pcurve `on` of a closed curve on `s`, over its domain `dom`, split at `at` and joined
+/// where it closed, as [`CutPiece::closed_at`]: the part moved past the join on the turn of a
+/// periodic surface where the other left off. `None` where it runs by another parameter, or
+/// its ends do not meet on `s` within `tol`.
+fn image_closed_at(
+    on: &Curve2,
+    s: &Surface,
+    (dom, at): (Extent1d, f64),
+    tol: f64,
+) -> Option<Curve2> {
+    let Curve2::Nurbs(n) = on else {
+        return None;
+    };
+    if n.domain() != dom {
+        return None;
+    }
+    let (first, second) = n.split(at).ok()?;
+    let (end, start) = (on.point(dom.max()), on.point(dom.min()));
+    let onward = crate::rib_march::turned_to(s, end, start);
+    if !(s.point(end).distance(s.point(onward)) <= tol) {
+        return None;
+    }
+    let by = onward - start;
+    let moved = first
+        .points()
+        .iter()
+        .map(|[u, v]| [u + by.x, v + by.y])
+        .collect();
+    let first = NurbsCurve::new(
+        first.knot_vector().clone(),
+        moved,
+        first.weights().map(<[f64]>::to_vec),
+    )
+    .ok()?;
+    // the ends' distance in the chart, their distance on `s` having been read above
+    let gap = (onward - end).length();
+    Some(Curve2::Nurbs(Arc::new(second.joined(&first, gap).ok()?)))
+}
+
+/// Which arc of a closed cut joins its feet ([`Ctx::inner_arc`]).
+#[derive(Debug, Clone, Copy)]
+enum CutArc {
+    /// The one over these parameters.
+    Between(Extent1d),
+    /// The one past the point where the curve's domain closes, outside these parameters.
+    Past(Extent1d),
+}
+
+impl CutArc {
+    /// Its length in the parameter of a curve closing over `dom`.
+    fn length(self, dom: Extent1d) -> f64 {
+        match self {
+            Self::Between(x) => x.length(),
+            Self::Past(x) => dom.length() - x.length(),
+        }
+    }
+
+    /// Its middle parameter on that curve.
+    fn middle(self, dom: Extent1d) -> f64 {
+        match self {
+            Self::Between(x) => x.mid(),
+            Self::Past(x) => {
+                let t = x.max() + 0.5 * self.length(dom);
+                if t > dom.max() { t - dom.length() } else { t }
+            }
+        }
+    }
+}
+
 impl Ctx<'_> {
     fn lead(&self) -> EdgeId {
         self.run.lead()
@@ -10451,7 +10560,15 @@ impl Ctx<'_> {
             else {
                 continue;
             };
-            let over = self.inner_arc(&piece.curve, over, [surface, fs], [re, &raw], f, budget)?;
+            let arc = self.inner_arc(&piece.curve, over, [surface, fs], [re, &raw], f, budget)?;
+            let (piece, over) = match arc {
+                CutArc::Between(over) => (piece, over),
+                // perf: PF9039: only where the wanted arc runs past the closing point, one split
+                // and join of the cut and of its two pcurves, nothing traced again
+                CutArc::Past(over) => piece
+                    .closed_at(over, [surface, fs], self.tol)
+                    .ok_or(general)?,
+            };
             if piece.loose {
                 let at = piece.curve.point(over.min());
                 return Err(GeomError::RibTrace {
@@ -10804,13 +10921,19 @@ impl Ctx<'_> {
     }
 
     /// The arc of a cut piece between its feet `over` that runs over the round (row `BL41`).
-    /// A closed form may give the whole closed cut over a bounded domain (two cylinders
-    /// crossing): a foot on its seam reads either end, so `over` may be the arc round the
-    /// far side of the round. Where the piece is closed, a foot is at an end of its domain
-    /// and `over`'s middle falls outside the round's box `re`, the arc to the other end is
-    /// the one between the rails; where both middles fall in it, the arc whose middle falls
-    /// in the end face's box (row `BL7n-b`: the cut of a round over a cylinder end face
-    /// closes round the cylinder, inside the round's box both ways).
+    /// A cut may be a whole closed curve over a bounded domain (two cylinders crossing, by the
+    /// closed form or traced): two arcs of it join the feet, the one between them in its
+    /// parameter and the one past the point where its domain closes ([`Arc::Past`]).
+    ///
+    /// The one wanted runs between the rails, so it leaves each rail toward the other: read from
+    /// the curve's direction at the feet, in the round's section parameter
+    /// ([`crate::rib_march::section_of`]), exact but for rounding (row `PF9039`: the middles of
+    /// the arcs do not tell them apart, as the long arc runs out over a rail and back onto the
+    /// round's far side). A foot where the curve runs along the rail to [`TOUCH`] says nothing;
+    /// feet that disagree are a cut that is not one arc, refused. Where the round has no such
+    /// parameter the arcs' middles answer: the arc whose middle falls in the round's box `re`,
+    /// where both do the one whose middle falls in the end face's box `fb` (row `BL7n-b`).
+    #[allow(clippy::too_many_arguments)]
     fn inner_arc(
         &self,
         curve: &Curve,
@@ -10819,48 +10942,98 @@ impl Ctx<'_> {
         [re, fb]: [&Extent2d; 2],
         f: FaceId,
         budget: &mut Budget,
-    ) -> Result<Extent1d, GeomError> {
+    ) -> Result<CutArc, GeomError> {
         let ParamDomain::Bounded(dom) = curve.domain() else {
-            return Ok(over);
+            return Ok(CutArc::Between(over));
         };
         let (lo, hi) = (dom.min(), dom.max());
         if !((curve.point(lo) - curve.point(hi)).length() <= self.tol) {
-            return Ok(over);
+            return Ok(CutArc::Between(over));
         }
         // a foot at an end of the domain lies on the curve's closing point to the tolerance
         // (its inversion answers a few parameter ulps in; row `BL7n-b`)
         let at_end = |t: f64, end: f64| (curve.point(t) - curve.point(end)).length() <= self.tol;
-        let other = if at_end(over.min(), lo) {
-            Extent1d::new(over.max(), hi)
-        } else if at_end(over.max(), hi) {
-            Extent1d::new(lo, over.min())
-        } else {
-            None
+        let other = match (at_end(over.min(), lo), at_end(over.max(), hi)) {
+            (true, true) => None,
+            (true, false) => Extent1d::new(over.max(), hi).map(CutArc::Between),
+            (false, true) => Extent1d::new(lo, over.min()).map(CutArc::Between),
+            (false, false) => Some(CutArc::Past(over)),
         };
-        let Some(other) = other.filter(|x| x.length() > 0.0) else {
-            return Ok(over);
+        let Some(other) = other.filter(|x| x.length(dom) > 0.0) else {
+            return Ok(CutArc::Between(over));
         };
+        let general = GeomError::RibNeedsGeneral {
+            edge: self.lead(),
+            face: f,
+        };
+        let refused = |cause| match cause {
+            SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
+            SurfaceError::Stopped => GeomError::Stopped,
+            _ => general,
+        };
+        let ends = [over.min(), over.max()];
+        let mut uv = [Point2::new(0.0, 0.0); 2];
+        for (slot, t) in uv.iter_mut().zip(ends) {
+            *slot = surface
+                .invert(curve.point(t), None, None, budget, self.stop)
+                .map_err(refused)?
+                .foot()
+                .at;
+        }
+        let [a, b] = uv;
+        let b = crate::rib_march::turned_to(surface, a, b);
+        if let Some(section) = crate::rib_march::section_of(surface, re, a, b) {
+            let across = |uv: Point2| if section == 0 { uv.x } else { uv.y };
+            let toward = (across(b) - across(a)).signum();
+            // the share of the curve's direction that runs across the round at each foot, along
+            // `over`, positive from the first foot's rail to the second's
+            let mut share = [0.0_f64; 2];
+            for ((slot, t), (at, side)) in share
+                .iter_mut()
+                .zip(ends)
+                .zip([(a, Approach::Above), (b, Approach::Below)])
+            {
+                let d = curve.jet::<1>(t, side).d[0];
+                let j = surface.jet::<1>(at, [Approach::Above; 2]);
+                let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+                    return Err(general);
+                };
+                let (s, along) = if section == 0 { (su, sv) } else { (sv, su) };
+                // square to the rail in the tangent plane
+                let w = s - along * (s.dot(along) / along.dot(along));
+                *slot = toward * d.dot(w) / (d.length() * w.length());
+            }
+            let clear = |x: f64| x.abs() > TOUCH;
+            return match share {
+                [x, y] if clear(x) && clear(y) && (x > 0.0) != (y > 0.0) => Err(general),
+                [x, _] if clear(x) => Ok(if x > 0.0 {
+                    CutArc::Between(over)
+                } else {
+                    other
+                }),
+                [_, y] if clear(y) => Ok(if y > 0.0 {
+                    CutArc::Between(over)
+                } else {
+                    other
+                }),
+                _ => Err(general),
+            };
+        }
         let mut on = |s: &Surface, b: &Extent2d, t: f64| -> Result<bool, GeomError> {
             let d = s.domain();
             let periods = [d.u.period(), d.v.period()];
             let foot = s
                 .invert(curve.point(t), None, None, budget, self.stop)
-                .map_err(|cause| match cause {
-                    SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
-                    SurfaceError::Stopped => GeomError::Stopped,
-                    _ => GeomError::RibNeedsGeneral {
-                        edge: self.lead(),
-                        face: f,
-                    },
-                })?;
+                .map_err(refused)?;
             Ok(in_box(foot.foot().at, b, periods))
         };
-        let round = [on(surface, re, over.mid())?, on(surface, re, other.mid())?];
+        let far = other.middle(dom);
+        let round = [on(surface, re, over.mid())?, on(surface, re, far)?];
         let take = match round {
-            [true, true] => !on(fs, fb, over.mid())? && on(fs, fb, other.mid())?,
+            [true, true] => !on(fs, fb, over.mid())? && on(fs, fb, far)?,
             [over_on, other_on] => !over_on && other_on,
         };
-        Ok(if take { other } else { over })
+        Ok(if take { other } else { CutArc::Between(over) })
     }
 
     /// The pieces of the round `surface` over `re` cut by end face `f` (surface `fs`): the
