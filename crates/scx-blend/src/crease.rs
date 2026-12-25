@@ -8562,8 +8562,10 @@ fn changed_off(
 /// `changes`, a Boolean's edit from `at` to `out`, less the net faces it wrote as the plane,
 /// cone or ball each is (geometry promotion, row `PF6194`) and did not cut: the Boolean writes
 /// every net of its result so, however far from the region, and the face keeps its edges, each
-/// as it was. For the checks of what a region reached ([`changed_off`], [`changed_on`]; row
-/// PF6508).
+/// as it was; and less the faces whose whole circles only start at another point (row `PF9205`:
+/// the region takes the vertex at a hole's mouth, the wall's seam moves round, and the floor's circle
+/// starts under the new one). For the checks of what a region reached ([`changed_off`],
+/// [`changed_on`]; row PF6508).
 ///
 /// perf: a pass over the edges of the faces replaced, on each region's Boolean.
 fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c, Changes> {
@@ -8583,11 +8585,11 @@ fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c,
                 .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
         };
         let same = |(e, _): &(EdgeId, Sense)| match (at.edge(*e), out.edge(*e)) {
-            (Some(a), Some(b)) => a.shape() == b.shape(),
+            (Some(a), Some(b)) => a.shape() == b.shape() || same_circle(&a, &b),
             _ => false,
         };
-        net(at)
-            && !net(out)
+        let surface = |b: &Brep| b.face(f).map(|x| x.surface().clone());
+        ((net(at) && !net(out)) || surface(at) == surface(out))
             && edges(at, f).is_some_and(|was| {
                 was.iter().flatten().all(same) && edges(out, f).is_some_and(|now| now == was)
             })
@@ -8598,6 +8600,18 @@ fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c,
     let mut cut = changes.clone();
     cut.faces.replaced.retain(|(f, _)| !rewritten(*f));
     Cow::Owned(cut)
+}
+
+/// Whether the edges `a` and `b` are the whole of one circle, wherever each starts.
+fn same_circle(a: &scx_brep::Edge<'_>, b: &scx_brep::Edge<'_>) -> bool {
+    let whole = |e: &scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve {
+            curve: curve @ Curve::Circle(_),
+            ..
+        } if e.ends()[0] == e.ends()[1] => Some(curve.clone()),
+        _ => None,
+    };
+    whole(a).is_some_and(|c| whole(b) == Some(c))
 }
 
 /// Whether a step (`changes`, an edit of its input `at`) changed face `g` of `body`, or any
@@ -11669,11 +11683,11 @@ fn turned_region(
         let s = f.surface();
         let kind = match (s, r.circle) {
             (Surface::Sphere(_), Some(_)) => ball(s),
-            (Surface::Torus(_), Some(_))
+            // a ball wider than its centre's circle: its torus crosses itself, and its arc is
+            // turned as it is, cut off at a floor or whole (row PF9205: a hole across the
+            // contact circle of a rim rounded wider than half its bar)
+            (Surface::Torus(_) | Surface::Procedural(_), Some(_))
             | (Surface::Cone(_) | Surface::Plane(_) | Surface::Cylinder(_), None) => true,
-            // cut off at a floor, a ball wider than its centre's circle: its torus crosses
-            // itself, and its arc is turned as it is
-            (Surface::Procedural(_), Some(_)) => r.floors != [None; 2],
             _ => false,
         };
         if !kind {

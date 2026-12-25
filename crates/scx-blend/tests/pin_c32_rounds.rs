@@ -63,6 +63,24 @@ impl Wrong {
         }
     }
 
+    /// As [`Self::volume`], but the Full check may leave a crossing of two faces undecided. It may
+    /// find nothing.
+    fn volume_undecided(&mut self, what: &str, r: &Result<Brep, InsertError>, want: f64, by: f64) {
+        let Ok(o) = r else {
+            return self.volume(what, r, want, by);
+        };
+        let got = vol(o);
+        let report = with_cx(|cx| scx_check::check(o, cx, scx_check::Scope::Full).unwrap());
+        let crossings =
+            (report.undecided.iter()).all(|u| matches!(u, scx_check::Undecided::SsiRefused { .. }));
+        if (got - want).abs() > by || !report.list.is_empty() || !crossings {
+            self.say(format!(
+                "{what}: {got}, not {want}: {:.400}",
+                format!("{report:?}")
+            ));
+        }
+    }
+
     /// `r` refused, or as [`Self::volume`].
     fn volume_or_refused(&mut self, what: &str, r: &Result<Brep, InsertError>, want: f64, by: f64) {
         match r {
@@ -1560,6 +1578,116 @@ fn a_blind_hole_round_all_of_what_the_blend_leaves_is_kept() {
         &[11.9],
         &[false, true],
     );
+    wrong.done();
+}
+
+/// A bore on through the body round the axis of a convex rim: its walls trim the rim's round, which
+/// is the round of the part without it, as wide as the wall it leaves or a hair to either side, and wider than half the bar
+/// (solidcore's cases `5300-fillet-tube-rim-as-wide-as-its-wall` and
+/// `29970-cone-rim-bore-d24-41`, `-d24-4001` and `-d24-4`; the last is refused as before).
+#[test]
+fn a_through_bore_trims_the_round_of_the_rim_about_it() {
+    let mut wrong = Wrong::default();
+    for (wall, r) in [
+        (1.0, 1.0),
+        (1.0, 0.9),
+        (1.0, 1.1),
+        (4.0, 3.0),
+        (4.0, 5.0),
+        (11.0, 11.9),
+        (11.0, 12.0),
+    ] {
+        let bore = 12.0 - wall;
+        let b = cut(
+            &cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0),
+            &cylinder([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], bore, 40.0),
+        );
+        let want = summed(bore, 12.0, |rho| {
+            2.0 * PI * rho * (24.0 - round_height(r, rho))
+        });
+        for proofs in MODES {
+            let got = round(&b, &[edge_at(&b, [-12.0, 0.0, 24.0])], r, proofs);
+            let what = format!("wall {wall}, {r}, {proofs:?}");
+            wrong.volume(&what, &got, want, 1e-3);
+        }
+    }
+    // a frustum 20 to 14.6 and 24 high on a disc 40 by 8; the round of 3 at its top takes
+    // 100.53881526421513 beyond the bore 12.2 it just reaches
+    let foot = frame([0.0, 0.0, 8.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let doc = Document::default();
+    let top = scx_testkit::bodies::made::cone(&foot, [mm(20.0), mm(14.6)], mm(24.0), &doc)
+        .unwrap()
+        .body;
+    let part = union(&cylinder([0.0; 3], [0.0, 0.0, 1.0], 40.0, 8.0), &top);
+    for bore in [12.205, 12.200_05, 12.2] {
+        let b = cut(
+            &part,
+            &cylinder([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], bore, 40.0),
+        );
+        let want = 47_897.970_383_342_05 - 32.0 * PI * (bore * bore - 12.2 * 12.2);
+        for proofs in MODES {
+            let got = round(&b, &[edge_at(&b, [-14.6, 0.0, 32.0])], 3.0, proofs);
+            let what = format!("cone, bore {bore}, {proofs:?}");
+            if bore > 12.2 {
+                wrong.volume(&what, &got, want, 2e-3);
+            } else {
+                wrong.volume_or_refused(&what, &got, want, 2e-3);
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// Row `PF9205`: a hole or a bore across the contact circle of a rim's blend (solidcore: 10339.707926
+/// for one 0.24 wide and 3 deep at 6.219, the round 6), at every place round the axis: where the blend
+/// takes the point the mouth's circle starts at, only the start of the hole's other circles moves, and
+/// its floor and the bar's far end were read as reached. The circle touches the mouth from inside
+/// and outside at 5.76 and 6.24. At 6.1 the ball is wider than its centre's circle: its sampled round's
+/// crossing with a face beside it is not decided at some angles.
+#[test]
+fn a_hole_across_the_contact_circle_of_a_rim_is_kept_at_every_angle() {
+    let mut wrong = Wrong::default();
+    let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0);
+    for (off, foot, sizes) in [
+        (5.76, 0.24, &[6.0][..]),
+        (6.0, 0.24, &[6.0, 6.1]),
+        (6.219, 0.24, &[6.0]),
+        (6.24, 0.24, &[6.0]),
+        (0.5, 1.0, &[11.0, 11.1]),
+        (9.0, 1.5, &[2.0]),
+        (10.4, 1.2, &[2.0]),
+    ] {
+        for (angle, deep) in [(0.0, 3.0), (0.8, 24.0), (PI, 3.0)] {
+            let at = [
+                off * fmath::cos(angle),
+                off * fmath::sin(angle),
+                24.0 - deep,
+            ];
+            let b = cut(&bar, &cylinder(at, [0.0, 0.0, 1.0], foot, 30.0));
+            let edge = [edge_at(&b, [-12.0, 0.0, 24.0])];
+            for &r in sizes {
+                for bevel in [false, true] {
+                    let more = PI * foot * foot * (deep - 3.0);
+                    let want = bar_with(off, foot, false, r, bevel) - more;
+                    for proofs in MODES {
+                        let got = if bevel {
+                            chamfer(&b, &edge, r, proofs)
+                        } else {
+                            round(&b, &edge, r, proofs)
+                        };
+                        let what = format!(
+                            "{foot} at {off}, {angle}, deep {deep}, {r}, bevel {bevel}, {proofs:?}"
+                        );
+                        if proofs == Proofs::Sample && !bevel && r > 12.0 - r {
+                            wrong.volume_undecided(&what, &got, want, 1e-3);
+                        } else {
+                            wrong.volume(&what, &got, want, 1e-3);
+                        }
+                    }
+                }
+            }
+        }
+    }
     wrong.done();
 }
 
