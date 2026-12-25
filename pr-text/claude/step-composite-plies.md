@@ -32,21 +32,21 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 ## Limits
 
 - The test files are written by the tests from the practice's figures. No file of another program was at hand, so this shows that the reader follows the text, not that it reads what others write.
-- The practice names no property for a ply's thickness. The reader takes the length whose item, representation or property is named `thickness`, else one with no name at all. One under any other name, such as a thickness named in another language, is not taken but listed (`UnreadKind::OtherMeasure`). A percentage ply's share goes the same way, by `percent`.
+- The practice names no property for a ply's thickness. The reader takes the length whose item, representation or property is named exactly `thickness`, or `ply`, `core` or `total thickness`, else one with no name at all. One under any other name, such as a thickness named in another language, is not taken but listed (`UnreadKind::OtherMeasure`). A percentage ply's share goes the same way, by `percentage` or `percent`.
 - Limited length or area indicators, courses, sectors and tessellated ply shapes are not read.
 - `docs/api` is not regenerated: it is already behind on `main`, and doing so rewrites 47 files.
 - A stock material's density comes from the existing `material::read`, which still reads an unknown SI prefix as none.
 
 ## Checks
 
-Run at 20dd860599ae6a7af6e0c23b22fa8f923602949c:
+Run at 17b9fae623b882b6cea0e60cb2ac1bfb6a407290:
 
-- `cargo test -p scx-step --test composite`: 86 passed, 0 failed. `cargo test -p scx-step --lib`: 159 passed, 0 failed.
+- `cargo test -p scx-step --test composite`: 87 passed, 0 failed. `cargo test -p scx-step --lib`: 159 passed, 0 failed.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
 
 The other test programs of `scx-step` but the two `coil_groove` ones ran with an earlier commit, 95f5cc25, merged into #463 (23d47958): 967 passed, 0 failed, 7 ignored, and `cargo xtask lint` passed there.
 
-Run in full at 3d57a28c, before the last nine findings: all 43 test programs of `scx-step`, the two `coil_groove` ones included, 920 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed.
+Run in full at 3d57a28c, before the last ten findings: all 43 test programs of `scx-step`, the two `coil_groove` ones included, 920 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
@@ -73,6 +73,10 @@ With the bodies back in a list, a layer's context without units skips that body 
 ### Automatic reviews
 
 All of these findings are right and fixed, each with a test in `tests/composite/findings.rs`.
+
+On #463 at 211f4e68:
+
+- **5052376614** (read.rs, a thickness tolerance taken for the thickness): fixed. The names of item, representation and property are compared each for itself and whole, for a share too. Failed before: `a_tolerance_is_no_thickness`
 
 On 1acaf108, by Codex (each test failed before its fix):
 
@@ -159,4 +163,4 @@ Found beside those eight, on reading the diff for units, placements and nested t
 - Geometry placed by a transformation was given without a word. `a_transformed_representation_is_said`
 - The table of a percentage ply's makeup was dropped. `a_percentage_ply_has_its_makeup`
 
-final: 20dd860599ae6a7af6e0c23b22fa8f923602949c
+final: 17b9fae623b882b6cea0e60cb2ac1bfb6a407290

@@ -1,6 +1,6 @@
 scx-step: write composite parts in AP242 edition 4 and check their stated counts
 
-Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 20dd8605), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
+Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 17b9fae6), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
 
 ## What changes
 
@@ -14,7 +14,7 @@ Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 
 - The kernel side stands on its own. Whether and how SolidCraft shows the data is decided later (tangency-labs/solidcraft#36640).
 - **A table goes whole.** With one ply less it would be another laminate. With it go the tables its part is a layer of (`LaminateLeftOut`), and the plies, materials and rosettes only it has. A ply, material or rosette no table has is listed as `Unused`.
 - **A ply's body that does not write refuses the file with either setting**, as a part's body does (the shape is never left out). So does a part that is a layer of itself.
-- Not read back as given, and so left out: two zones of one description, a blank one beside others or over a ply of pieces, a ply twice in one chain, a piece in two plies, a percentage ply of two parts or as a piece, a laminate whose part has no table or several, two layers of one part at different angles, a share of a ply that is no percentage ply, and geometry that the geometry writer refuses or the reader would not take back.
+- Not read back as given, and so left out: two zones of one description, a blank one beside others or over a ply of pieces, a ply twice in one chain, a piece in two plies, a percentage ply of two parts or as a piece, a laminate whose part has no table or several, two layers of one part at different angles, a share of a ply that is no percentage ply, a laminate given with a material, shape, piece or a thickness other than its layers' sum, and geometry that the geometry writer refuses or the reader would not take back.
 - Most of these entities are in edition 3's schema too. The practice is written for edition 4, and #435 asks for it.
 - The practice leaves open how a shared ply counts. Here each ply, core and material counts once however many tables use it, a core is not a ply, and a nested laminate's plies count for its own part.
 - The practice's text still prints the identification string of version 4.3. The file states 4.4 with that version's date, 2025-12-03.
@@ -54,7 +54,7 @@ All seven that concern this PR are right and fixed, each with a test that failed
 - **5051817358** (a vector in mixed units): fixed for all geometry: bases, base surfaces and ply curves are written and read once for themselves before a table is kept. `geometry_with_no_form_leaves_the_table_out`
 - **5051817364** (two layers that are one part): fixed. One angle for both is written once; different ones leave the later table out with `CompositeCause::Angles`. `layers_of_one_part_need_one_angle`
 
-The grid over all kinds covers three more: a share given for a ply that is no percentage ply was written and never read, and a laminate given with pieces did not come back with the count stated for them. Both are `CompositeCause::Misplaced` now. The material given for a laminate, which is not written, was counted; it no longer is.
+The grid over all kinds covers three more: a share given for a ply that is no percentage ply was written and never read, and a laminate given with pieces did not come back with the count stated for them. Both are `CompositeCause::Misplaced` now. The material given for a laminate, which is not written, was counted; such a laminate is `Misplaced` too since bed9ac99.
 
 On a3c33add:
 
@@ -63,20 +63,26 @@ On a3c33add:
 - **5052233708** (angles of tables that are left out later): right, and kept as a limit, see above. Which tables write depends on the angles and the other way round, so it needs a decision over all of them together.
 - **5052233687** (a bevelled height below 0): in the reader, fixed in #457.
 
+On 211f4e68 (each test failed before its fix):
+
+- **5052376625** (a laminate's own thickness): fixed. One that is not its table's is `Misplaced`; the same one may stay. A material, share or shape given for a laminate was lost the same way and is `Misplaced` too. `a_laminate_loses_nothing_it_is_given`
+- **5052376619** (a bad part number in a table left out): fixed. It refuses nothing with `LeaveOut`; a part in itself still does. `a_bad_part_in_a_table_left_out_refuses_nothing`
+- **5052376614** (a thickness tolerance): in the reader, fixed in #457.
+
 ## Checks
 
-Run at 211f4e68114acbf1bd79bd6decdfd0c1734fe374, which has #457 at 20dd8605 merged in:
+Run at bed9ac99988cbf9bb604fedc3ebe42afbbd4bb73, which has #457 at 17b9fae6 merged in:
 
-- `cargo test -p scx-step --test composite`: 110 passed, 0 failed. `cargo test -p scx-step --lib`: 166 passed, 0 failed.
+- `cargo test -p scx-step --test composite`: 113 passed, 0 failed. `cargo test -p scx-step --lib`: 166 passed, 0 failed.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
 
-At 23d47958, three merges earlier:
+At 23d47958, four merges earlier:
 
 - `cargo test -p scx-step`, 41 of 43 test programs, all but the two `coil_groove` ones: 967 passed, 0 failed, 7 ignored.
 - `cargo xtask lint`: passed.
 
-At 668bcb01, four merges earlier: all 43 programs, the two `coil_groove` ones included, 967 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed.
+At 668bcb01, five merges earlier: all 43 programs, the two `coil_groove` ones included, 967 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed.
 
 - By hand, outside the tests, at f1c0f1c3 (since then the writer leaves more out and writes an angle two layers share once; it has no new kind of record): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
 
-final: 211f4e68114acbf1bd79bd6decdfd0c1734fe374
+final: bed9ac99988cbf9bb604fedc3ebe42afbbd4bb73
