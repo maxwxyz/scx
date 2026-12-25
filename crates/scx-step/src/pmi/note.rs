@@ -31,7 +31,8 @@ pub enum NoteOn<I> {
     /// A feature: its items, at least one.
     Items(Vec<I>),
     /// Another record of the same part. A note on a frame of a composite tolerance is on that
-    /// tolerance. Never a note.
+    /// tolerance. Never a note, nor a general tolerance ([`Record::General`]): that is a property
+    /// itself, and no property is on another.
     Record(Record),
 }
 

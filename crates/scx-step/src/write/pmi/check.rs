@@ -13,8 +13,8 @@ use super::super::error::PmiCause;
 use super::super::topology::{Named, writable};
 use super::records::{Check, Held, One};
 use crate::pmi::{
-    Allowed, Applies, Datum, Dimension, General, Item, Limits, Measured, Note, NoteOn, On, Pmi,
-    Qualifier, Record, Target, TargetKind, TargetShape, Tolerance,
+    Cell, Datum, Dimension, General, Item, Limits, Measured, Note, NoteOn, On, Pmi, Qualifier,
+    Record, Target, TargetKind, TargetShape, Tolerance,
 };
 
 /// The records of `pmi`, on the part's `bodies`, that write, and why the others do not. With
@@ -358,19 +358,7 @@ fn general(g: &General) -> Check {
     if g.is_empty() {
         return Err(PmiCause::GeneralEmpty);
     }
-    let ordered = |lower: f64, upper: f64| lower.is_finite() && upper.is_finite() && lower < upper;
-    let right = g.cells.iter().all(|c| {
-        let of = match c.of {
-            Applies::Sizes { from, to } => 0.0 <= from && ordered(from, to),
-            Applies::Decimals(_) | Applies::Digits(_) => true,
-        };
-        of && match c.limits {
-            None => matches!(c.of, Applies::Decimals(_)),
-            Some(Allowed::Length { lower, upper } | Allowed::Angle { lower, upper }) => {
-                ordered(lower, upper)
-            }
-        }
-    });
+    let right = g.cells.iter().all(Cell::in_order);
     if right {
         Ok(())
     } else {

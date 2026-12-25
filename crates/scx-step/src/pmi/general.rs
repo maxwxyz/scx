@@ -65,6 +65,24 @@ pub enum Allowed {
     },
 }
 
+impl Cell {
+    /// Whether its values are in order: a range that goes up from zero or more, deviations of
+    /// which the lower is less, or none for decimal places alone.
+    pub(crate) fn in_order(&self) -> bool {
+        let up = |lower: f64, upper: f64| lower.is_finite() && upper.is_finite() && lower < upper;
+        let of = match self.of {
+            Applies::Sizes { from, to } => 0.0 <= from && up(from, to),
+            Applies::Decimals(_) | Applies::Digits(_) => true,
+        };
+        of && match self.limits {
+            None => matches!(self.of, Applies::Decimals(_)),
+            Some(Allowed::Length { lower, upper } | Allowed::Angle { lower, upper }) => {
+                up(lower, upper)
+            }
+        }
+    }
+}
+
 impl General {
     /// The general tolerance named alone: the class `class` of `standard`.
     #[must_use]

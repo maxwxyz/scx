@@ -179,7 +179,8 @@ pub enum PmiCause {
     },
     /// A text note with no text.
     NoteText,
-    /// A text note on a record the part does not have, or on another note.
+    /// A text note on a record the part does not have, on another note or on a general tolerance,
+    /// which is a property as a note is.
     NoteRecord,
     /// A text note on a record that was left out.
     RecordLeftOut,

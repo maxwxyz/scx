@@ -345,12 +345,14 @@ impl Reader<'_> {
             }
             _ => return Err(Skip::NoValue),
         };
-        Ok(Cell {
+        let cell = Cell {
             class: budget.copy(text(attributes(e, "REPRESENTATION_ITEM", 0), 0))?,
             of,
             limits,
             text: out,
-        })
+        };
+        // Limits the wrong way round are no tolerance, and none that would write.
+        cell.in_order().then_some(cell).ok_or(Skip::NoValue)
     }
 
     /// The name and value of the measure `e`, a finite number.

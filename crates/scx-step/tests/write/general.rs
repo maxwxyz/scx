@@ -765,3 +765,109 @@ fn a_general_tolerance_that_refers_to_what_the_file_lacks_is_skipped() {
     let got = read_pmi(&file_with(&format!("{property}{own}")));
     assert_eq!(got.skipped, vec![]);
 }
+
+/// A cell whose range or deviations are the wrong way round, or the same, is no tolerance: the
+/// general tolerance is skipped, as the writer refuses it.
+#[test]
+fn a_cell_with_its_limits_the_wrong_way_round_is_skipped() {
+    let ex = file_with("");
+    let unit = |name: &str| {
+        let mut units = ex.instances().filter(|(_, e)| e.has(name));
+        units.next().unwrap().0
+    };
+    let (mm, rad) = (unit("LENGTH_UNIT"), unit("PLANE_ANGLE_UNIT"));
+    let read = |from: f64, to: f64, lower: f64, upper: f64, kind: &str, unit: u64| {
+        read_pmi(&file_with(&format!(
+            "#90001=PROPERTY_DEFINITION('',$,$PDS);\n\
+             #90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);\n\
+             #90003=DEFAULT_TOLERANCE_TABLE('',(#90004),$);\n\
+             #90004=DEFAULT_TOLERANCE_TABLE_CELL('m',SET_REPRESENTATION_ITEM((#90005,#90006,#90007,#90008)));\n\
+             #90005=MEASURE_REPRESENTATION_ITEM('lower limit',LENGTH_MEASURE({from:?}),#{mm});\n\
+             #90006=MEASURE_REPRESENTATION_ITEM('upper limit',LENGTH_MEASURE({to:?}),#{mm});\n\
+             #90007=MEASURE_REPRESENTATION_ITEM('lower tolerance value',{kind}({lower:?}),#{unit});\n\
+             #90008=MEASURE_REPRESENTATION_ITEM('upper tolerance value',{kind}({upper:?}),#{unit});\n"
+        )))
+    };
+    for (kind, unit) in [("LENGTH_MEASURE", mm), ("PLANE_ANGLE_MEASURE", rad)] {
+        let got = read(0.0, 6.0, -0.1, 0.2, kind, unit);
+        assert_eq!(got.skipped, vec![]);
+        assert_eq!(got.parts[0].pmi.general.len(), 1);
+        for (from, to, lower, upper) in [
+            (0.0, 6.0, 0.2, 0.1),
+            (0.0, 6.0, 0.1, 0.1),
+            (6.0, 3.0, -0.1, 0.1),
+            (3.0, 3.0, -0.1, 0.1),
+            (-1.0, 3.0, -0.1, 0.1),
+        ] {
+            let got = read(from, to, lower, upper, kind, unit);
+            assert!(got.parts.iter().all(|p| p.pmi.general.is_empty()));
+            let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+            assert_eq!(
+                skipped,
+                [(90_001, &Skip::NoValue)],
+                "{from} {to} {lower} {upper}"
+            );
+        }
+    }
+}
+
+/// A face that only a frame below a tolerance of the whole part names has a tolerance of its own:
+/// the group of the others that is written does not have it.
+#[test]
+fn a_face_refined_below_the_whole_part_is_not_in_the_group() {
+    let bodies = [block([0.0; 3], [40.0, 30.0, 10.0])];
+    let faces: Vec<On> = bodies[0]
+        .faces()
+        .map(|f| on(0, Item::Face(f.id())))
+        .collect();
+    let profile = |value: f64, items: Vec<On>| {
+        let kind = ToleranceKind::SurfaceProfile;
+        tol(kind, "", value, Zone::Width, None, vec![], items)
+    };
+    let mut whole = profile(0.5, vec![]);
+    whole.lower = vec![profile(0.1, vec![faces[2]])];
+    let pmi = Pmi {
+        overall: vec![whole],
+        unspecified: vec![profile(0.2, vec![])],
+        ..Pmi::default()
+    };
+    let text = export(&bodies, pmi).unwrap().into_parts().0.text;
+    let (ex, imp) = read_back(&text);
+    let got = read_pmi(&ex);
+    assert_eq!(got.skipped, vec![]);
+    let back = on_bodies(&got, &imp.built).parts.remove(0).pmi;
+    // Read, the group is a tolerance of its faces.
+    let all = back.tolerances.iter().chain(&back.unspecified);
+    let group: Vec<_> = all.filter(|t| t.value_mm == 0.2).collect();
+    let [group] = group[..] else {
+        panic!("{back:?}")
+    };
+    assert_eq!(group.items.len(), 5);
+    let refined = &back.overall[0].lower[0].items;
+    assert_eq!(refined.len(), 1);
+    assert!(!group.items.contains(&refined[0]));
+}
+
+/// A note on a general tolerance has no place in a file, where that is a property as the note is:
+/// it is left out and named, and the general tolerance is written.
+#[test]
+fn a_note_on_a_general_tolerance_is_left_out_and_named() {
+    let (bodies, _) = every_kind();
+    let pmi = Pmi {
+        general: vec![General::new("ISO 2768-1", "m")],
+        notes: vec![Note::new("x", NoteOn::Record(Record::General(0)))],
+        ..Pmi::default()
+    };
+    let part = Part {
+        name: "Part",
+        bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+        pmi,
+        ..Part::default()
+    };
+    let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+    let left = format!("{:?}", w.omitted);
+    assert!(left.contains("NoteRecord"), "{left}");
+    let got = read_pmi(&parse(&w.into_parts().0.text).unwrap().exchange);
+    assert_eq!(got.parts[0].pmi.general, [General::new("ISO 2768-1", "m")]);
+    assert!(got.parts[0].pmi.notes.is_empty());
+}
