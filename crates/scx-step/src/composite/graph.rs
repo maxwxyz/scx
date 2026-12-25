@@ -333,7 +333,9 @@ impl<'a> Graph<'a> {
             }
         }
         for (p, representation) in represented {
-            let Some(&(name, of)) = property.get(&p) else {
+            // One given to an aspect itself, with no property between, is the aspect's.
+            let direct = || ex.get(p).and_then(|e| aspect(ex, e)).map(|_| ("", p));
+            let Some((name, of)) = property.get(&p).copied().or_else(direct) else {
                 continue;
             };
             // What a property of a product's shape states is the product's; only what
