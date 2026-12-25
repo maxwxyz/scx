@@ -22,6 +22,20 @@ mod files;
 use super::edition::plate;
 use super::*;
 
+/// [`read_back`] for a file with drawn PMI, which has readers of its own: the import reports
+/// that it did not take it, and nothing else.
+fn read_drawn(text: &str) -> (Exchange, Import) {
+    let ex = parse(text).unwrap().exchange;
+    let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+    let mut report = imp.read.report.clone();
+    report.warnings.retain(|w| {
+        let own = |what: &str| matches!(what, "drawn annotations" | "saved views");
+        !matches!(w, ImportWarning::Unused { what, .. } if own(what))
+    });
+    assert_all_used(&report);
+    (ex, imp)
+}
+
 fn p(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
 }
@@ -311,7 +325,7 @@ fn drawn_pmi_reads_back_as_written() {
     let w = put(&b, pmi.clone(), &third().drawing(given.clone())).unwrap();
     assert!(w.omitted.is_empty(), "{:?}", w.omitted);
     let faces = w.faces[0][0].clone();
-    let (ex, imp) = read_back(&w.clone().into_parts().0.text);
+    let (ex, imp) = read_drawn(&w.clone().into_parts().0.text);
     assert_eq!(imp.built.len(), 1);
     assert!(imp.meshes.is_empty(), "{:?}", imp.meshes);
     let (read, v) = back(&ex);
@@ -554,7 +568,7 @@ fn says<I>(pmi: &Pmi<I>, record: Record) -> String {
 fn callouts_keep_their_records_from_file_to_file() {
     let (b, pmi, given) = everything();
     let w = put(&b, pmi, &third().drawing(given.clone())).unwrap();
-    let (ex, imp) = read_back(&w.into_parts().0.text);
+    let (ex, imp) = read_drawn(&w.into_parts().0.text);
     let (read, _) = back(&ex);
     let semantic = pmi::read(&ex);
     let first = records(&read, &semantic.records());
@@ -649,7 +663,7 @@ fn a_square_about_a_hole_in_two_views_reads_back() {
     };
     let w = put(&b, Pmi::default(), &WriteOptions::default().drawing(drawn)).unwrap();
     let faces = w.faces[0][0].clone();
-    let (ex, _) = read_back(&w.into_parts().0.text);
+    let (ex, _) = read_drawn(&w.into_parts().0.text);
     let (read, v) = back(&ex);
     let [c] = &read.callouts[..] else {
         panic!("{:?}", read.callouts)
@@ -691,7 +705,7 @@ fn a_written_section_leaves_the_side_given() {
             ..Drawn::default()
         };
         let w = put(&b, Pmi::default(), &WriteOptions::default().drawing(drawn)).unwrap();
-        let (ex, imp) = read_back(&w.into_parts().0.text);
+        let (ex, imp) = read_drawn(&w.into_parts().0.text);
         let (_, v) = back(&ex);
         let halves = [
             ([-1.0, -1.0, -1.0], [5.0, 22.0, 32.0]),
@@ -903,9 +917,7 @@ fn a_callout_whose_record_is_left_out_stays_as_drawn() {
     both.name = "Both".into();
     drawn.callouts.push(both);
     drawn.views[0].callouts = (0..9).collect();
-    let opts = WriteOptions::default()
-        .without_validation()
-        .drawing(drawn);
+    let opts = WriteOptions::default().without_validation().drawing(drawn);
     let w = put(&b, pmi.clone(), &opts).unwrap();
     let gone = |piece| (piece, DrawnCause::RecordLeftOut);
     assert_eq!(
