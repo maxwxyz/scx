@@ -165,7 +165,7 @@ pub(super) fn slab(
         thickened(body, &wall, &beside, &closing, depth, cx)?
     };
     let mut whole = drilled(body, whole, &holes, cx)?;
-    whole.flared = flares(body, &runs, &holes, &closing_in, flat.is_some());
+    whole.flared = flares(body, &runs, &holes, &closing_in, flat, cx, depth);
     let met = met(&whole, &holes, &runs);
     whole.flared.extend(met);
     Ok(whole)
@@ -250,7 +250,9 @@ fn flares(
     runs: &[Run],
     holes: &[Hole],
     shut: &BTreeSet<EdgeId>,
-    flat: bool,
+    flat: Option<&Frame>,
+    cx: &Cx<'_>,
+    depth: f64,
 ) -> BTreeMap<FaceId, Flare> {
     let mut out = BTreeMap::new();
     for run in runs.iter().filter(|r| r.around != Around::End) {
@@ -270,7 +272,20 @@ fn flares(
                 .filter_map(|&(_, by)| body.face(by))
                 .all(|f| straight::fans(f.surface()))
         };
-        if !flat || why == Flare::Closes || why == Flare::NotStraight && fans() {
+        // on a flat wall the slab's own side is right where the opening's are all square to it
+        let zone = cx.doc.resolution().zone().mm();
+        let square = |n: Vec3| {
+            run.edges
+                .iter()
+                .filter_map(|&(_, by)| body.face(by))
+                .filter_map(|f| straight::drift(f.surface(), n, depth.abs()))
+                .filter(|d| *d <= zone)
+                .count()
+                == run.edges.len()
+        };
+        let named =
+            flat.is_none_or(|on| why == Flare::NotStraight && fans() && !square(on.z().into()));
+        if named || why == Flare::Closes {
             out.extend(run.edges.iter().map(|&(_, by)| (by, why)));
         }
     }
@@ -443,7 +458,7 @@ pub(super) fn outlined(
         faces,
         body: made.body,
         rims: of,
-        flared: flares(body, &runs, &holes, &shut, true),
+        flared: flares(body, &runs, &holes, &shut, Some(on), cx, depth),
     };
     let mut whole = drilled(body, whole, &holes, cx)?;
     let met = met(&whole, &holes, &runs);

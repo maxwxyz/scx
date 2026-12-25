@@ -2184,6 +2184,30 @@ fn raised_text_over_a_tapered_hole_of_a_round_wall_goes_on_along_its_cone() {
     ));
 }
 
+/// An opening square to a block's top is one whatever holds its sides: raised text over it builds.
+#[test]
+fn raised_text_over_a_square_opening_held_as_nets_builds() {
+    let (block, _) = slab();
+    let at = p(20.0, 15.0, 10.0);
+    for (shape, area) in [("circle", PI * 0.25), ("square", 1.0)] {
+        let tool = through(shape, at, Vec3::Z, Vec3::X);
+        let body = with_cx(|cx| boolean(&block, &tool, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let body = sides_as_nets(&body, at, Vec3::Z);
+        let r = rect(6.0, 4.0);
+        let e = Emboss {
+            regions: std::slice::from_ref(&r),
+            plane: frame([20.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            face: the_face(&body, |f| f.bounding_box().unwrap().min().z > 9.9),
+            at: p(17.5, 15.0, 10.0),
+            depth: 1.0,
+        };
+        let (got, _) = built(&body, &e).unwrap();
+        near(volume(&got) - volume(&body), 24.0 - area, 1e-6);
+    }
+}
+
 /// On a block's top a tapered hole goes on along its cone: the letter less a frustum. Where the cone comes to
 /// its apex under the letter's top, or runs into the hole beside it, the letter is refused by that name.
 #[test]
