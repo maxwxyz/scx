@@ -40,4 +40,24 @@ Products, categories, usages and shapes that are complex instances read as the s
 
 ## Checks run
 
-Not final yet. The whole tests, lint and Clippy are running on `5fe46626`; the results follow here.
+**final: `5fe46626`**, which contains `claude/step-attributes-write` at `5ead8e82`, `claude/step-attributes-read` at `fd61b886` and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
+
+On `5fe46626`:
+
+- `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 925 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.
+- Whole tests of `scx-p21`: 125 passed, 0 failed.
+- `t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed.
+- `cargo fmt --all --check`: clean.
+- `cargo xtask lint`: passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+
+On `f43e50a0`, before the last merge of `claude/step-attributes-write`:
+
+- Whole tests of `scx-step`: 927 passed in 43 test programs, the two long ones among them; 11 ignored, all marked so on `main`; 0 failed.
+- Whole tests of `scx-p21`: 124 passed, 0 failed.
+
+Since then came `b6cc3d09` and `fd61b886` of `claude/step-attributes-read`, which change how the units of attributes and material densities are read, and `5fe46626`, a Clippy fix in one test. The two long tests do not use any of that.
+
+On `1f63c4a8`, run once and not part of the branch: the check of complex instances described in `claude/step-attributes-read`, here also for `products` and `occurrences`. No difference in the 33 NIST files and in 59 small files of the tests.
+
+Not run: the other tests of `scx-difftest`, and `scx-bench`.
