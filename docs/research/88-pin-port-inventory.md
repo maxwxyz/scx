@@ -166038,10 +166038,14 @@ such an end (PF1246). A quarter pie, radius 10 and 10 high, its rim edge written
 - **Table.** End faces leaning 3, 10, 20 and 30 degrees in and out, planes and nets of degree 1, 2 and 3; rounds and chamfers of 0.1 to 9.9, still at
   either end, both modes, Full check: 7,404 cells give the plain arc's body to its volume with nothing found, 1,044 are refused where the plain arc is.
   Before, 6,032 of the first were refused, 80 were wrong and 1,292 were left undecided or with a finding. Square and 13 degree ends, laws and nets as the top face: a second table, the same but for the open cases.
+- **A round that ends a hair past a quarter turn** (a radius over half the rim's, so a spindle torus's band, whose net is its section revolved). With an end
+  1e-12 off, the run ends 1e-13 rad past the quarter, a little over the 64 ulps that `Arcs::bezier` takes for one, and the net had a last span 1e-12 mm
+  long. It lies on the face, between the arc's end and the end face, and its points are the torus's, but its tangent is the rounding of its rows: the Full
+  check read a crease (`SurfaceFlaw`). Now the arc before it runs on to the end where that stays the circle to a rounding of the angle
+  (`Arcs::bezier_past`, the rule face boxes have had since PF8396). A net saved with the short span is read back as it was.
 - **Open.** An edge with no speed at an end that is no line, arc or square of a parameter, its end face leaning out, is refused: its spine would have to be
   run on past the end. So, mostly, is an arc run by another pace than the square where it is 1e-9
   longer than a top net it bounds; with its end on the net it is built.
-  Rounds of 8 and 9.5 on this rim with an end off by 1e-12 have the right volume and a `SurfaceFlaw`, as before.
 - Tests: `zero_speed_spine` (volumes against an integral taken outside the kernel, and against the same body on planes), scx-curve
   `an_arc_run_by_a_square_runs_along_the_arc`, scx-nurbs `squared`.
 - pin-shape: none. sampled: none new. retries: none. splits: none.

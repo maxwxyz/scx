@@ -6215,7 +6215,9 @@ impl BlendNet {
 
     /// A revolution net's parts ([`NetParts::revolved`]): the net is exact from the
     /// definition, so it is built again over its run and must be the one read, to the bit,
-    /// with every span claimed certified; its bounds are the build's.
+    /// with every span claimed certified; its bounds are the build's. A net written before row
+    /// `PF9133` had a span of its own past a quarter by a hair, and is read as it was built then
+    /// (compatibility read only).
     fn revolved_from(
         blend: &Blend,
         along: Extent1d,
@@ -6228,9 +6230,15 @@ impl BlendNet {
         if fit != NetFit::Exact || !joints.is_empty() {
             return Err(NetError::Parts(PartsCause::Section));
         }
-        let built = blend
+        let mut built = blend
             .to_nurbs_revolved(along, tolerance)?
             .ok_or(NetError::Parts(PartsCause::Section))?;
+        if built.net != *net
+            && let Some(split) = blend.to_nurbs_revolved_split(along, tolerance)?
+            && split.net == *net
+        {
+            built = split;
+        }
         if built.spans.len() != claims.len() {
             return Err(NetError::Parts(PartsCause::ProofCount));
         }

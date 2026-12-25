@@ -295,6 +295,42 @@ fn an_arc_past_the_end_of_a_net_is_refused_and_on_it_is_built() {
     assert!((v - want).abs() < 1e-6 * want, "{v} for {want}");
 }
 
+/// The pie's top arc run by `(u^2 + u^3) / 2` from an end 1e-12 past its vertex, and 1e-12 short of
+/// it, rounded by more than half its radius (a spindle torus's band): the round ends 1e-13 rad past
+/// a quarter turn, at its start or at its end, and has no span that long, whose tangent the Full
+/// check read as a crease of the patch. The volume is the plain arc's.
+#[test]
+fn a_round_a_hair_past_a_quarter_turn_has_no_crease() {
+    use scx_brep::op::Proofs;
+    let ends = [Point3::new(ARC, 0.0, SIDE), Point3::new(0.0, ARC, SIDE)];
+    let plain = pie();
+    let g = edge_at(&plain, ends[0], ends[1]);
+    for r in [8.0, 9.5] {
+        let want = vol(&rounded(&plain, g, r, Proofs::Prove).unwrap());
+        for (off, proofs) in [
+            (1e-12, Proofs::Prove),
+            (1e-12, Proofs::Sample),
+            (-1e-12, Proofs::Prove),
+            (-1e-12, Proofs::Sample),
+        ] {
+            let b = mixed_arc(&plain, g, Still::Start, off);
+            let done = rounded(&b, g, r, proofs).unwrap();
+            let report = with(|cx| scx_check::check(&done, cx, Scope::Full).unwrap());
+            assert!(
+                report.list.is_empty() && report.undecided.is_empty(),
+                "{r} {off:e} {proofs:?}: {:?} {:?}",
+                report.list,
+                report.undecided
+            );
+            let v = vol(&done);
+            assert!(
+                (v - want).abs() < 1e-9 * want,
+                "{r} {off:e}: {v} for {want}"
+            );
+        }
+    }
+}
+
 /// The radius of [`pie`]'s arc.
 const ARC: f64 = 10.0;
 
