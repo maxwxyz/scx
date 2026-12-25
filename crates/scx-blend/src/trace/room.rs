@@ -37,6 +37,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQRT;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -366,17 +367,37 @@ impl EndCut {
 
     /// Whether a ball's section, the arc about `centre` between its feet, lies wholly past every
     /// plane (row `PF9238`): it is inside the triangle of its feet and the point their two tangents
-    /// meet at. [`EndCut::past`] where the feet are a half turn apart, which have no such point.
+    /// meet at. Everything is read relative to the centre and enclosed, so nothing of the arc's
+    /// height is lost far from the origin. With the feet at `a` and `b` from the centre, `ra` and
+    /// `rb` long, `m = rb a + ra b` runs along the bisector, and a radius `r` puts the tangents'
+    /// point at `2 r ra rb m / |m|^2`; `r` stands for every radius between the two.
+    /// [`EndCut::past`], by the chord alone, where the two radii differ, where the feet are near a
+    /// half turn apart, which have no such point, and where the triangle isn't proved past.
+    ///
+    /// This only sizes how far a run is carried on. It proves nothing of the end built there: the
+    /// station's solve and the plane that stands for an end wall have errors of their own.
     pub(crate) fn arc_past(&self, centre: Point3, [p, q]: [Point3; 2]) -> bool {
-        let to = p + (q - p) * 0.5 - centre;
-        let r2 = (p - centre).length_squared();
-        let apex = centre + to * (r2 / to.length_squared());
-        if !(apex - centre).length().is_finite() {
-            return self.past(p, q);
-        }
-        self.outs
-            .iter()
-            .all(|&(o, n)| [p, q, apex].iter().all(|x| (*x - o).dot(n) > 0.0))
+        let from = |x: Point3, o: Point3| {
+            [(x.x, o.x), (x.y, o.y), (x.z, o.z)].map(|(x, o)| Ivl::difference(x, o))
+        };
+        let dot = |[ax, ay, az]: [Ivl; 3], [bx, by, bz]: [Ivl; 3]| ax * bx + ay * by + az * bz;
+        let length = |[x, y, z]: [Ivl; 3]| (x.square() + y.square() + z.square()).sqrt();
+        let (a, b) = (from(p, centre), from(q, centre));
+        let (ra, rb) = (length(a), length(b));
+        let r = ra.hull(rb);
+        let round = r.is_finite() && r.hi - r.lo <= EFF_ZERO_SQRT * r.lo;
+        let ([ax, ay, az], [bx, by, bz]) = (a, b);
+        let m = [ax * rb + bx * ra, ay * rb + by * ra, az * rb + bz * ra];
+        let [mx, my, mz] = m;
+        let m2 = mx.square() + my.square() + mz.square();
+        let clear = |&(o, n): &(Point3, Vec3)| {
+            let n = [n.x, n.y, n.z].map(Ivl::from);
+            let c = dot(from(centre, o), n);
+            (ra * c + r * dot(a, n)).is_positive()
+                && (rb * c + r * dot(b, n)).is_positive()
+                && (m2 * c + Ivl::from(2.0) * r * ra * rb * dot(m, n)).is_positive()
+        };
+        (round && m2.is_positive() && self.outs.iter().all(clear)) || self.past(p, q)
     }
 }
 
@@ -976,6 +997,61 @@ mod tests {
             assert!(!cut.past(Point3::new(0.0, 0.0, -4.5), Point3::new(2.0, 0.0, -4.5)));
         }
         assert!(EndCut::new(&[], Point3::new(0.0, 0.0, 0.0)).is_none());
+    }
+
+    /// Row `PF9238`: feet a hair short of a half turn apart, both past a plane that the arc between
+    /// them reaches 0.002 back over, are not past it; nor is that lost 2^30 from the origin, where
+    /// the arc's middle, formed there, rounds onto the centre. Past it by more than their chord
+    /// they are.
+    #[test]
+    fn an_arc_that_reaches_back_over_a_plane_is_not_past_it_far_from_the_origin() {
+        let h = scx_num::fmath::powi(0.5, 22);
+        for far in [0.0, scx_num::fmath::powi(2.0, 30)] {
+            let at = |x: f64, y: f64, z: f64| Point3::new(far + x, y, z);
+            let cut = |x: f64| {
+                let (n, up) = (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+                EndCut::new(
+                    &[Frame::new(at(x, 0.0, 0.0), n, up).unwrap()],
+                    at(5.0, 0.0, 0.0),
+                )
+                .unwrap()
+            };
+            let (p, q) = (at(h, 0.01, 0.0), at(0.0, -0.01, h));
+            for feet in [[p, q], [q, p]] {
+                assert!(!cut(0.005).arc_past(at(0.0, 0.0, 0.0), feet), "{far}");
+                assert!(cut(0.03).arc_past(at(0.0, 0.0, 0.0), feet), "{far}");
+            }
+        }
+    }
+
+    /// Row `PF9238`: a quarter turn of radius 1 is past a plane its feet and its tangents' point
+    /// are past, though its chord is longer than a foot's distance; not past one its middle reaches
+    /// over, and with feet at two radii only the chord counts.
+    #[test]
+    fn a_quarter_turn_is_past_a_plane_its_tangents_point_is_past() {
+        for far in [0.0, scx_num::fmath::powi(2.0, 30)] {
+            let at = |x: f64, y: f64| Point3::new(far + x, y, 0.0);
+            let cut = |x: f64, y: f64, n: Vec3, inner: Point3| {
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                EndCut::new(&[Frame::new(at(x, y), n, up).unwrap()], inner).unwrap()
+            };
+            let (c, p, q) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+            let side = cut(-0.25, 0.0, Vec3::new(1.0, 0.0, 0.0), at(-5.0, 0.0));
+            // across the bisector, `d` from the centre: the arc's middle is 1 from it
+            let across = |d: f64| {
+                let s = d * core::f64::consts::FRAC_1_SQRT_2;
+                cut(s, s, Vec3::new(1.0, 1.0, 0.0), at(5.0, 5.0))
+            };
+            for feet in [[p, q], [q, p]] {
+                assert!(
+                    side.arc_past(c, feet) && !side.past(feet[0], feet[1]),
+                    "{far}"
+                );
+                assert!(!across(0.8).arc_past(c, feet), "{far}");
+                assert!(across(1.5).arc_past(c, feet), "{far}");
+            }
+            assert!(!side.arc_past(c, [p, at(0.0, 1.5)]), "{far}");
+        }
     }
 
     /// Row PF1992: a flat patch is carried on over the whole reach asked, twice its height, and

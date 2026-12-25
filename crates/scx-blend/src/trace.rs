@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, INNER_POLE_ZONE, Inversion};
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{DecisionSite, Mark, Owed, Proofs};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
@@ -13008,7 +13008,9 @@ fn seam_beside(
                     continue;
                 };
                 let mut apart = true;
-                for part in off_ends(&past, (cut, *run), tol) {
+                for part in
+                    off_ends(&past, (cut, *run), tol, stop).map_err(|_| TraceError::Stopped)?
+                {
                     apart &= curve
                         .proved_apart(*interval, cut, part, Length::from_mm(far), stop)
                         .map_err(|_| TraceError::Stopped)?;
@@ -13064,7 +13066,12 @@ const SEAM_HALVINGS: u32 = 20;
 /// The parts of the curve `cut` not proved to lie past one of an edge's `ends` ([`past_ends`], to
 /// the tolerance `tol` along the edge) on the side of it away from the face. A part not told after
 /// [`SEAM_HALVINGS`] halvings is left in.
-fn off_ends(ends: &[[Vec3; 3]], (cut, over): (&Curve, Extent1d), tol: f64) -> Vec<Extent1d> {
+fn off_ends(
+    ends: &[[Vec3; 3]],
+    (cut, over): (&Curve, Extent1d),
+    tol: f64,
+    stop: &Stop,
+) -> Result<Vec<Extent1d>, Stopped> {
     let off = |(a, b): (f64, f64)| {
         let q = cut.enclose_over(a, b);
         ends.iter().any(|[p, out, into]| {
@@ -13084,6 +13091,7 @@ fn off_ends(ends: &[[Vec3; 3]], (cut, over): (&Curve, Extent1d), tol: f64) -> Ve
     let mut open = vec![(over.min(), over.max(), 0_u32)];
     let mut left: Vec<Extent1d> = Vec::new();
     while let Some((a, b, depth)) = open.pop() {
+        stop.check()?;
         if off((a, b)) {
             continue;
         }
@@ -13096,7 +13104,7 @@ fn off_ends(ends: &[[Vec3; 3]], (cut, over): (&Curve, Extent1d), tol: f64) -> Ve
         open.push((m, b, depth + 1));
         open.push((a, m, depth + 1));
     }
-    left
+    Ok(left)
 }
 
 /// The axis the closed edge `e` runs once round face `f`'s net along: the one its pcurve's ends
