@@ -79,6 +79,27 @@ pub(crate) enum Facets<'a> {
 }
 
 impl Facets<'_> {
+    /// How many entries its lists have: triangles, or strips and fans.
+    pub(crate) fn runs(&self) -> usize {
+        match self {
+            Self::Triangles(list) => list.len(),
+            Self::Strips { strips, fans } => strips.len() + fans.len(),
+        }
+    }
+
+    /// How many triangles it has, by the lengths of its lists alone: one or more for each run;
+    /// `None` where a run is none.
+    pub(crate) fn count(&self) -> Option<usize> {
+        match self {
+            Self::Triangles(list) => Some(list.len()),
+            Self::Strips { strips, fans } => strips
+                .iter()
+                .chain(*fans)
+                .map(|run| run.as_list()?.len().checked_sub(2).filter(|n| *n > 0))
+                .sum(),
+        }
+    }
+
     /// Calls `f` with the couples (0-based, below `couples`) of each triangle, in order.
     pub(crate) fn each(
         &self,

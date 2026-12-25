@@ -355,6 +355,8 @@ const SUPPLEMENTAL: [&str; 19] = [
 struct Items {
     list: Vec<FileItem>,
     seen: BTreeSet<FileItem>,
+    /// The entries looked at for them.
+    walked: usize,
 }
 
 impl Items {
@@ -610,7 +612,7 @@ impl<'a> Reader<'a> {
             .unwrap_or(Err(Skip::NoItems))
     }
 
-    /// [`Reader::items`], each aspect followed and each item found taken from `left`; `None`
+    /// [`Reader::items`], each aspect followed and each entry looked at taken from `left`; `None`
     /// where it runs out.
     pub(crate) fn items_within(&self, aspect: u64, left: &mut usize) -> Option<Why<Vec<FileItem>>> {
         let mut out = Items::default();
@@ -619,11 +621,12 @@ impl<'a> Reader<'a> {
         let mut seen = BTreeSet::new();
         while let Some(next) = todo.pop() {
             if seen.insert(next) {
-                let before = out.list.len();
-                if let Err(why) = self.gather(next, &mut out, &mut todo) {
+                let before = out.walked;
+                let said = self.gather(next, &mut out, &mut todo);
+                *left = left.checked_sub(1 + out.walked - before)?;
+                if let Err(why) = said {
                     return Some(Err(why));
                 }
-                *left = left.checked_sub(1 + out.list.len() - before)?;
             }
         }
         Some(if out.list.is_empty() {
@@ -651,10 +654,7 @@ impl<'a> Reader<'a> {
             };
         }
         if let Some(list) = self.usages.get(&aspect) {
-            for &id in list {
-                out.push(self.item(id)?);
-            }
-            return Ok(());
+            return self.push_all(list, out);
         }
         let parts = self.components(aspect);
         if !parts.is_empty() && COMPOSITES.iter().any(|n| e.has(n)) {
@@ -668,9 +668,7 @@ impl<'a> Reader<'a> {
                 if self.get(*d)?.has("DATUM")
                     && let Some(list) = self.usages.get(d)
                 {
-                    for &id in list {
-                        out.push(self.item(id)?);
-                    }
+                    self.push_all(list, out)?;
                 }
             }
             if !out.list.is_empty() {
@@ -678,6 +676,14 @@ impl<'a> Reader<'a> {
             }
         }
         Err(Skip::NoItems)
+    }
+
+    fn push_all(&self, list: &[u64], out: &mut Items) -> Why<()> {
+        for &id in list {
+            out.walked += 1;
+            out.push(self.item(id)?);
+        }
+        Ok(())
     }
 
     /// The component aspects of `aspect`: what it relates to, but the `DATUM` a datum feature

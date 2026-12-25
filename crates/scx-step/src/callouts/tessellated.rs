@@ -13,7 +13,7 @@ use scx_p21::part42::read::Reader;
 
 use super::placeholder::frame;
 use super::strokes::take;
-use super::{Budget, MAX_DEPTH, Skip, Skipped, Stroke, Triangles};
+use super::{Budget, MAX_DEPTH, Skip, Skipped, Stroke, Triangles, word};
 use crate::tessellated::facets::{Written, coordinates, point};
 
 /// What a tessellated drawing is made of.
@@ -75,7 +75,7 @@ impl Read<'_, '_> {
             let children = attribute(e, "TESSELLATED_GEOMETRIC_SET", 0)
                 .and_then(Param::as_list)
                 .ok_or(Skip::Broken)?;
-            take(&mut self.left.points, children.len())?;
+            take(&mut self.left.entries, children.len())?;
             for c in children {
                 match c.as_ref_id() {
                     Some(c) => self.item(c, places, depth + 1),
@@ -103,6 +103,7 @@ impl Read<'_, '_> {
         let strips = attribute(e, "TESSELLATED_CURVE_SET", 1)
             .and_then(Param::as_list)
             .ok_or(Skip::Broken)?;
+        take(&mut self.left.entries, strips.len())?;
         let strips = strips
             .iter()
             .map(|s| s.as_list().filter(|s| s.len() >= 2).ok_or(Skip::Broken))
@@ -130,36 +131,34 @@ impl Read<'_, '_> {
     fn triangles(&mut self, id: u64, e: &Instance, places: &[Frame]) -> Result<(), Skip> {
         let set = Written::of(self.ex, id, e).map_err(|_| Skip::Broken)?;
         let points = listed(self.ex, set.list)?;
-        // Counted before memory is taken. A strip goes from one patch to the next through
+        // Counted before they are walked or memory is taken. A strip goes from one patch to the next through
         // triangles with a corner twice; they are no area, and are left out.
         let corners = |c: [usize; 3]| {
             let [a, b, c] = c.map(|i| set.point(i));
             Some([a?, b?, c?])
         };
         let flat = |[a, b, c]: [usize; 3]| a == b || b == c || c == a;
-        let (mut n, mut lost) = (0, false);
-        set.facets
-            .each(set.couples, |c| match corners(c) {
-                Some(c) => n += usize::from(!flat(c)),
-                None => lost = true,
-            })
-            .map_err(|_| Skip::Broken)?;
-        if lost {
-            return Err(Skip::Broken);
-        }
-        take(&mut self.left.triangles, n)?;
+        let left = &mut self.left.triangles;
+        take(left, set.facets.runs())?;
+        let n = set.facets.count().ok_or(Skip::Broken)?;
+        // Each run has one or more.
+        take(left, n - set.facets.runs())?;
         let mm = self.p42.units().len;
         let start = self.out.triangles.points.len();
         let mut used: BTreeMap<usize, u32> = BTreeMap::new();
         let mut made: Vec<Point3> = Vec::new();
         let mut triangles = Vec::with_capacity(n);
         let left = &mut self.left.points;
-        let mut bad = None;
+        let mut bad: Option<Skip> = None;
         set.facets
             .each(set.couples, |c| {
-                let Some(c) = corners(c).filter(|c| !flat(*c) && bad.is_none()) else {
+                let Some(c) = corners(c) else {
+                    bad.get_or_insert(Skip::Broken);
                     return;
                 };
+                if flat(c) || bad.is_some() {
+                    return;
+                }
                 let mut out = [0; 3];
                 for (slot, i) in out.iter_mut().zip(c) {
                     *slot = if let Some(k) = used.get(&i) {
@@ -225,10 +224,11 @@ fn kind(e: &Instance) -> String {
                 | "REPOSITIONED_TESSELLATED_ITEM"
         )
     };
-    e.records()
+    let name = e
+        .records()
         .iter()
         .map(|r| r.name.as_str())
         .find(|n| says(n))
-        .unwrap_or_else(|| e.name())
-        .to_owned()
+        .unwrap_or_else(|| e.name());
+    word(name)
 }

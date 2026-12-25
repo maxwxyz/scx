@@ -444,8 +444,11 @@ on, its links and its placeholders. It is not on the import's path: a caller ask
   part whose shape has its representation's context, and to none where several have.
 - **Placeholders** keep edition 3's leader lines with their symbols and faces.
 - **Not guessed.** A representation with no units draws nothing unless the caller assumes them.
+- **Units of tessellated drawings.** Their coordinates are plain numbers (§8.2): the unit is that of
+  the `TESSELLATED_SHAPE_REPRESENTATION` that lists the occurrence or its set, else the model's.
 - **Bounds.** A file may name one curve, point list or aspect any number of times, so points,
-  triangles and items each have a budget for the whole read, asked before memory is taken.
+  triangles and items each have a budget for the whole read, asked before memory is taken. So have
+  the entries of the lists, a shared list counted before each walk, whatever comes of its entries.
 
 Found on the way: the walk from an aspect to its items was recursive, so a chain of 200 000
 composite aspects overflowed the stack of `pmi::read`; it is a loop now, with the same order.

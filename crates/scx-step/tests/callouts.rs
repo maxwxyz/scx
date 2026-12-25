@@ -458,6 +458,70 @@ fn a_callout_without_units_draws_nothing_unless_they_are_assumed() {
 }
 
 /// The drawing a callout has, for the modules here.
+/// The coordinates of a tessellated drawing are plain numbers in the unit of the
+/// `TESSELLATED_SHAPE_REPRESENTATION` that lists it (RP 4.1 §8.2), here inches, and not of the
+/// model that shows it; a polyline beside it is in the model's.
+#[test]
+fn a_tessellated_drawing_has_the_unit_of_its_own_representation() {
+    for listed in ["#102", "#103"] {
+        let ex = file(
+            AP242,
+            MM,
+            &format!(
+                "#90=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#2)) \
+                 REPRESENTATION_CONTEXT('','') );\n\
+                 #91=( CONVERSION_BASED_UNIT('INCH',#92) LENGTH_UNIT() NAMED_UNIT(*) );\n\
+                 #92=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#93);\n\
+                 #93=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n\
+                 #99=TESSELLATED_SHAPE_REPRESENTATION('',({listed}),#90);\n\
+                 #100=DRAUGHTING_MODEL('',(#101),#5);\n#101=DRAUGHTING_CALLOUT('c',(#102,#110));\n\
+                 #102=TESSELLATED_ANNOTATION_OCCURRENCE('c',(),#103);\n\
+                 #103=TESSELLATED_GEOMETRIC_SET('note',(#104));\n\
+                 #104=TESSELLATED_CURVE_SET('',#105,((1,2)));\n\
+                 #105=COORDINATES_LIST('',2,((0.,0.,0.),(3.,0.,0.)));\n\
+                 #110=ANNOTATION_CURVE_OCCURRENCE('c',(),#111);\n#111=POLYLINE('',(#112,#113));\n\
+                 #112=CARTESIAN_POINT('',(0.,0.,0.));\n#113=CARTESIAN_POINT('',(3.,0.,0.));\n"
+            ),
+        );
+        let r = read(&ex, &ReadOptions::default());
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        let lengths: Vec<f64> = r.callouts[0].drawings.iter().map(Drawing::length).collect();
+        assert!((lengths[0] - 76.2).abs() < 1e-12, "{lengths:?}");
+        assert!((lengths[1] - 3.0).abs() < 1e-12, "{lengths:?}");
+    }
+}
+
+/// A link and a placeholder written as complex instances read as simple ones do.
+#[test]
+fn complex_links_and_placeholders_read() {
+    let ex = file(
+        AP242,
+        MM,
+        "#100=DRAUGHTING_MODEL('',(#101),#5);\n#101=DRAUGHTING_CALLOUT('c',(#102));\n\
+         #102=( ANNOTATION_OCCURRENCE() ANNOTATION_PLACEHOLDER_OCCURRENCE(.GPS_DATA.,2.) \
+         ANNOTATION_PLACEHOLDER_OCCURRENCE_WITH_LEADER_LINE((#106)) \
+         GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('c') STYLED_ITEM((),#103) );\n\
+         #103=( GEOMETRIC_REPRESENTATION_ITEM() GEOMETRIC_SET((#104)) REPRESENTATION_ITEM('note') );\n\
+         #104=AXIS2_PLACEMENT_3D('',#105,$,$);\n#105=CARTESIAN_POINT('',(1.,2.,3.));\n\
+         #106=ANNOTATION_TO_MODEL_LEADER_LINE('',(#107));\n#107=APLL_POINT('',(0.,0.,0.),.DOT.);\n\
+         #108=( DRAUGHTING_MODEL_ITEM_ASSOCIATION() \
+         DRAUGHTING_MODEL_ITEM_ASSOCIATION_WITH_PLACEHOLDER(#102) \
+         ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#13,#100,#101) );\n",
+    );
+    let r = read(&ex, &ReadOptions::default());
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    let c = &r.callouts[0];
+    let p = &c.placeholders[0];
+    assert_eq!((p.presents.as_str(), p.line_spacing), ("note", Some(2.0)));
+    near(p.at.origin(), [1.0, 2.0, 3.0]);
+    assert_eq!(p.leaders.len(), 1);
+    let link = c.links[0];
+    assert_eq!(
+        (link.to, link.definition, link.placeholder),
+        (LinkTo::Part, 13, Some(102))
+    );
+}
+
 fn drawn(c: &Callout) -> bool {
     !c.drawings.is_empty()
 }
