@@ -963,16 +963,24 @@ fn scale_of(size: &BlendSize) -> Option<f64> {
 
 /// `ready` read on the joined spine through `map` (a member's own parameter to the spine's):
 /// its span, rails and ends' parameters mapped, and its ends swapped where the map runs
-/// backwards, so end 0 is the spine's lower, and its rails swapped where `flip` (its
-/// supports in the other order from the group's). With whether its ends were swapped.
+/// backwards, so end 0 is the spine's lower, and turned over where `flip` (its supports in the
+/// other order from the group's, [`Ready::other_way`]). With whether its ends were swapped.
 fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option<(Ready, bool)> {
+    // a member whose supports are the group's in the other order: turned to the group's first
+    let other;
+    let ready = if flip {
+        other = ready.other_way()?;
+        &other
+    } else {
+        ready
+    };
     let span = |x: Extent1d| -> Option<(Extent1d, bool)> {
         let (a, b) = (map(x.min())?, map(x.max())?);
         Some((Extent1d::new(a.min(b), a.max(b))?, a > b))
     };
     let (along, swapped) = span(ready.along)?;
     let [o0, o1] = ready.overs;
-    let mut overs = [span(o0)?.0, span(o1)?.0];
+    let overs = [span(o0)?.0, span(o1)?.0];
     let end = |e: &EndAt| -> Option<EndAt> {
         Some(match e {
             EndAt::Join(v, t) => EndAt::Join(*v, map(*t)?),
@@ -991,12 +999,6 @@ fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option
     let (mut crossed, mut turned, mut ahead) = (ready.crossed, ready.turned, ready.ahead);
     let mut mixed = ready.mixed;
     let mut owed = ready.owed;
-    // a member whose supports are the group's in the other order: its rails swapped to the
-    // group's
-    if flip {
-        overs.swap(0, 1);
-        owed.swap(0, 1);
-    }
     if swapped {
         ends.swap(0, 1);
         crossed.swap(0, 1);

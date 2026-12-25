@@ -383,6 +383,7 @@ const PAD: f64 = 0.25;
 
 mod groups;
 pub(crate) use groups::EndSlots;
+mod other_way;
 mod plane_side;
 mod sampled;
 
@@ -14564,6 +14565,7 @@ fn arc_between(
 /// A crest end's cap as measured in [`ready`] ([`crest_at`]): the
 /// run-out rail's support and its edge on the end face, the section's centre and radius,
 /// `T`, `Q` and `D`, and the section's plane with the square its side is traced over.
+#[derive(Clone)]
 struct CrestAt {
     support: FaceId,
     edge: EdgeId,
