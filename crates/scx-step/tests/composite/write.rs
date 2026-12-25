@@ -1416,3 +1416,76 @@ fn layers_of_one_part_need_one_angle() {
     let why = kept_come_back(&c).1;
     assert_eq!(why, Some(CompositeCause::Repeated { ply: 1 }));
 }
+
+/// A body that has neither a solid nor a sheet does not write, and refuses the file with either
+/// setting, as a part's does.
+#[test]
+fn a_body_of_a_ply_that_does_not_write_refuses_the_file() {
+    let doc = Document::default();
+    let mut draft = scx_brep::Draft::new();
+    let at = scx_num::vector3d::Point3::ORIGIN;
+    let v = draft.add_vertex(scx_brep::VertexRecord::new(at)).unwrap();
+    let mut shell = scx_brep::ShellRecord::new(scx_brep::RegionId::OUTSIDE);
+    shell.lone_vertices.push(v);
+    draft.add_shell(shell).unwrap();
+    let (lone, _) = draft.finish(&doc).unwrap();
+    let (sheets, b) = (sheets(), sheet(0.0));
+    for beside in [false, true] {
+        let mut c = four(&sheets);
+        let bodies = &mut c.plies[1].shapes[0].bodies;
+        if beside {
+            bodies.push(&lone);
+        } else {
+            *bodies = vec![&lone];
+        }
+        for opts in [WriteOptions::default(), strict()] {
+            let e = written(&parts(&b), &c, &opts).unwrap_err();
+            assert!(
+                matches!(
+                    &e,
+                    WriteError::Composite {
+                        cause: CompositeCause::Body { ply: 1, .. }
+                    }
+                ),
+                "{e:?}"
+            );
+        }
+    }
+}
+
+/// A part that is a layer of itself refuses the file also where it has several tables, or where
+/// the loop goes through another part that has.
+#[test]
+fn a_part_in_itself_is_told_before_its_tables() {
+    let b = sheet(0.0);
+    let mut parts = parts(&b);
+    parts.push(Part {
+        name: "skin",
+        ..Part::default()
+    });
+    let laminate = |part| Ply {
+        part: Some(part),
+        ..Ply::new(PlyKind::Laminate, "")
+    };
+    let assembly = TableKind::CompositeAssembly;
+    let own = Composite {
+        plies: vec![laminate(0), Ply::new(PlyKind::Ply, "a")],
+        tables: vec![table(0, assembly, &[0]), table(0, TableKind::Ply, &[1])],
+        ..Composite::default()
+    };
+    let other = Composite {
+        plies: vec![laminate(1), laminate(0), Ply::new(PlyKind::Ply, "a")],
+        tables: vec![
+            table(0, assembly, &[0]),
+            table(1, assembly, &[1]),
+            table(1, TableKind::Ply, &[2]),
+        ],
+        ..Composite::default()
+    };
+    for c in [own, other] {
+        for opts in [WriteOptions::default(), strict()] {
+            let e = written(&parts, &c, &opts).unwrap_err();
+            assert_eq!(e, WriteError::Recursive);
+        }
+    }
+}

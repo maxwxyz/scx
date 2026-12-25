@@ -340,48 +340,54 @@ impl Held {
         parts: &[Part<'_>],
         placed: &[bool],
     ) -> Result<Vec<bool>, WriteError> {
+        // A part in itself is told also through a table left out only for a laminate of several
+        // tables, or for one that rests on such a table: the loop is there whichever is meant.
+        let mut several = BTreeSet::new();
+        for (_, record, cause) in &self.left {
+            let rests = match cause {
+                CompositeCause::Tables { .. } => true,
+                CompositeCause::LaminateLeftOut { table } => several.contains(table),
+                _ => false,
+            };
+            if let Record::Table(table) = record
+                && rests
+            {
+                several.insert(*table);
+            }
+        }
+        if !several.is_empty() {
+            let below = Self::below(c, parts, |t| self.holds(t) || several.contains(&t));
+            reached(below, placed)?;
+        }
         let mut reach = placed.to_vec();
         if !self.tables.contains(&true) {
             return Ok(reach);
         }
-        let mut below: Vec<Vec<usize>> = parts
-            .iter()
-            .map(|p| p.children.iter().map(|c| c.part).collect())
-            .collect();
-        for (table, t) in c.tables.iter().enumerate() {
-            if let Some(b) = below.get_mut(t.part).filter(|_| self.holds(table)) {
-                b.extend(Composite::entries(t).filter_map(|p| c.plies.get(p)?.part));
-            }
-        }
-        let mut next: Vec<usize> = (0..parts.len())
-            .filter(|&p| reach.get(p) == Some(&true))
-            .collect();
-        while let Some(at) = next.pop() {
-            for &p in below.get(at).into_iter().flatten() {
-                match reach.get_mut(p) {
-                    Some(r) if !*r => {
-                        *r = true;
-                        next.push(p);
-                    }
-                    Some(_) => {}
-                    None => return Err(WriteError::BadReference { part: at }),
-                }
-            }
-        }
+        let below = Self::below(c, parts, |t| self.holds(t));
+        reach = reached(below, &reach)?;
         for (table, t) in c.tables.iter().enumerate() {
             if self.holds(table) && reach.get(t.part) != Some(&true) {
                 self.leave(c, table, CompositeCause::BadTable { table });
             }
         }
-        for (p, b) in below.iter_mut().enumerate() {
-            if reach.get(p) != Some(&true) {
-                b.clear();
+        Ok(reach)
+    }
+
+    /// The parts directly below each: its children, and the laminates in those of its tables
+    /// that `counts` takes.
+    fn below(
+        c: &Composite<'_>,
+        parts: &[Part<'_>],
+        counts: impl Fn(usize) -> bool,
+    ) -> Vec<Vec<usize>> {
+        let children = |p: &Part<'_>| p.children.iter().map(|c| c.part).collect();
+        let mut below: Vec<Vec<usize>> = parts.iter().map(children).collect();
+        for (table, t) in c.tables.iter().enumerate() {
+            if let Some(b) = below.get_mut(t.part).filter(|_| counts(table)) {
+                b.extend(Composite::entries(t).filter_map(|p| c.plies.get(p)?.part));
             }
         }
-        if loops(&below) {
-            return Err(WriteError::Recursive);
-        }
-        Ok(reach)
+        below
     }
 
     /// The tables written with what they use, and which ply of `c` each ply of that is.
@@ -457,6 +463,40 @@ impl Held {
 
 fn pick<T: Clone>(all: &[T], which: &BTreeSet<usize>) -> Vec<T> {
     which.iter().filter_map(|&i| all.get(i).cloned()).collect()
+}
+
+/// The parts reached from `placed` through `below`.
+///
+/// # Errors
+///
+/// [`WriteError::Recursive`] where one of them is below itself, and
+/// [`WriteError::BadReference`] where one has a part below it that is none.
+fn reached(mut below: Vec<Vec<usize>>, placed: &[bool]) -> Result<Vec<bool>, WriteError> {
+    let mut reach = placed.to_vec();
+    let mut next: Vec<usize> = (0..below.len())
+        .filter(|&p| reach.get(p) == Some(&true))
+        .collect();
+    while let Some(at) = next.pop() {
+        for &p in below.get(at).into_iter().flatten() {
+            match reach.get_mut(p) {
+                Some(r) if !*r => {
+                    *r = true;
+                    next.push(p);
+                }
+                Some(_) => {}
+                None => return Err(WriteError::BadReference { part: at }),
+            }
+        }
+    }
+    for (p, b) in below.iter_mut().enumerate() {
+        if reach.get(p) != Some(&true) {
+            b.clear();
+        }
+    }
+    if loops(&below) {
+        return Err(WriteError::Recursive);
+    }
+    Ok(reach)
 }
 
 /// Whether a part of `below` is below itself.
@@ -571,16 +611,17 @@ impl<'a, 'c> Sift<'a, 'c> {
             let empty = shape.bodies.is_empty() && shape.curves.is_empty();
             let both = !shape.bodies.is_empty() && !shape.curves.is_empty();
             let curves = || shape.curves.iter().all(|o| joinable(o) && has_form(o));
-            // One representation has solids or sheets, never both.
-            let one = shape
-                .bodies
-                .iter()
-                .map(|b| topology::forms(b))
-                .all(|f| f == [true, false] || f == [false, true])
-                && shape.bodies.windows(2).all(|b| match b {
-                    [a, b] => topology::forms(a) == topology::forms(b),
-                    _ => true,
-                });
+            // One representation has solids or sheets, never both. A body of neither that is not
+            // empty does not write: that refuses the file, where the bodies are written.
+            let forms: Vec<_> = shape.bodies.iter().map(|b| topology::forms(b)).collect();
+            let unwritten = |b: &&Brep| {
+                topology::forms(b) == [false; 2]
+                    && (b.faces().len() > 0 || b.edges().len() > 0 || b.vertices().len() > 0)
+            };
+            let one = shape.bodies.iter().any(unwritten)
+                || forms
+                    .iter()
+                    .all(|f| f[0] != f[1] && Some(f) == forms.first());
             if empty || both || !one || aspect(shape).is_none() || !curves() {
                 return Err(CompositeCause::Shape { ply });
             }
