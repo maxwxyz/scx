@@ -663,7 +663,7 @@ pub(crate) fn apart_at_zeros(
                 }
                 // perf: PF8082: on rails not read apart only, the walls' reading at `v` and one
                 // overlap proved a pair of them
-                let pair = [f.sole(), g.sole()];
+                let pair = [f, g].map(|x| x.at_vertex(body, v));
                 let Some(face) = meet_along(body, asks, v, pair, budget, stop)? else {
                     return Err(not_apart(v));
                 };

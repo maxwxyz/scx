@@ -176,7 +176,8 @@ pub(crate) fn overflow(
 pub(crate) fn open_ledge(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Overflow> {
     for (chain, planned) in plan.chains().iter().enumerate() {
         for link in planned.chain().links() {
-            let e = link.sole();
+            // a pair a seam parts stands between two other edges of the blend: no end is free
+            let Ok(e) = link.one() else { continue };
             let (Some(edge), Some(ask)) = (body.edge(e), asks.get(planned.ask())) else {
                 continue;
             };

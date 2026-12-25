@@ -5454,7 +5454,7 @@ impl BlendFace {
             return Ok(());
         };
         let refused = |at| GeomError::JointPastRail {
-            edge: self.sole(),
+            edge: self.lead(),
             at,
         };
         let span = self.boundary_span(tol).ok_or_else(|| refused(first))?;
@@ -9303,8 +9303,9 @@ impl Ctx<'_> {
         let (&[first, ..], &[.., last]) = (chain.faces(), chain.faces()) else {
             return Ok(None);
         };
-        let at_cusp = self.body.edge(self.sole()).is_some_and(|e| {
-            e.ends().into_iter().any(|v| {
+        let ends = self.run.along(self.body).and_then(|e| e.ends(self.body));
+        let at_cusp = ends.is_ok_and(|ends| {
+            ends.into_iter().any(|v| {
                 crate::corner::cusp_patch(self.body, v, supports).is_some_and(|f| {
                     crate::corner::one_between(self.body, f, first, supports).is_some()
                 })
@@ -9320,7 +9321,7 @@ impl Ctx<'_> {
         loop {
             budget.charge(1)?;
             let refused = GeomError::Crossing {
-                edge: self.sole(),
+                edge: self.lead(),
                 other: chain.head.1,
             };
             let mut next: Option<(f64, Point3, EdgeId, FaceId)> = None;
@@ -9351,7 +9352,7 @@ impl Ctx<'_> {
         }
         if face != last {
             return Err(GeomError::Crossing {
-                edge: self.sole(),
+                edge: self.lead(),
                 other: edges.last().copied().unwrap_or(chain.head.1),
             });
         }
@@ -13337,7 +13338,10 @@ fn ends_apart(
     kinds: [Option<CornerKind>; 2],
     tv: [f64; 2],
 ) -> Result<(), GeomError> {
-    let e = run.sole();
+    // a pair a seam parts ends at two corners with other blended edges
+    let Some(e) = run.pieces().single() else {
+        return Ok(());
+    };
     let Some(edge) = body.edge(e) else {
         return Ok(());
     };
@@ -14218,13 +14222,12 @@ pub(crate) fn passes_over_beside(
         return Ok(None);
     }
     let links = piece.chain().links();
-    let loose: Vec<EdgeId> = links.iter().map(crate::chain::Link::sole).collect();
+    let loose: Vec<EdgeId> = (links.iter().flat_map(|l| l.pieces().iter())).collect();
     let (Some(first), Some(last)) = (links.first(), links.last()) else {
         return Ok(None);
     };
     let end_of = |l: &crate::chain::Link, last: bool| {
-        let [a, b] = body.edge(l.sole())?.ends();
-        Some((l.sole(), if l.is_forward() == last { b } else { a }))
+        Some((l.end_piece(last), l.end_vertex(body, last).ok()?))
     };
     let (Some(from), Some(to)) = (end_of(first, false), end_of(last, true)) else {
         return Ok(None);
@@ -14234,20 +14237,19 @@ pub(crate) fn passes_over_beside(
             continue;
         }
         for run in planned.trace().map_or(&[][..], crate::trace::Trace::runs) {
-            let (e, run_ends) = (run.sole(), run.ends());
-            let Some(edge) = body.edge(e) else {
+            let run_ends = run.ends();
+            let Ok(along) = run.along(body) else {
                 continue;
             };
-            let scx_brep::EdgeShape::Curve { interval, .. } = edge.shape() else {
+            let (Ok((_, over)), Ok(vs)) = (along.curve(body), along.ends(body)) else {
                 continue;
             };
-            let reach = run.one_point(crate::chain::accuracy(body, edge));
-            for (end, (v, t_v)) in edge
-                .ends()
-                .into_iter()
-                .zip([interval.min(), interval.max()])
-                .enumerate()
-            {
+            for (end, (v, t_v)) in vs.into_iter().zip(over).enumerate() {
+                let e = along.at_end(end);
+                let Some(edge) = body.edge(e) else {
+                    continue;
+                };
+                let reach = run.one_point(crate::chain::accuracy(body, edge));
                 let Some(face) = end_face(body, plan, v, run.faces()) else {
                     continue;
                 };

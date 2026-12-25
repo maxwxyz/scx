@@ -2364,7 +2364,11 @@ fn cap_cuts(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
 /// ([`crate::corner::held_out`]) alike, not before either by more than the approximation
 /// tolerance.
 fn cap_cuts_short_of(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
-    let (Some(edge), Some(vertex)) = (body.edge(run.sole()), body.vertex(v)) else {
+    // a pair a seam parts ends at a corner, not at a smooth vertex's cap
+    let Some(e) = run.pieces().single() else {
+        return false;
+    };
+    let (Some(edge), Some(vertex)) = (body.edge(e), body.vertex(v)) else {
         return false;
     };
     if body.edge(l.edge()).is_none_or(|g| g.ends().contains(&v)) {
@@ -7696,7 +7700,11 @@ fn past_split(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
-    let (Some(edge), Some(vertex)) = (body.edge(run.sole()), body.vertex(v)) else {
+    // a pair a seam parts has another blended edge at each end: none of the splits read here
+    let Some(e) = run.pieces().single() else {
+        return Ok(false);
+    };
+    let (Some(edge), Some(vertex)) = (body.edge(e), body.vertex(v)) else {
         return Ok(false);
     };
     let EdgeShape::Curve { interval, .. } = edge.shape() else {
@@ -7708,7 +7716,7 @@ fn past_split(
         0 => (hi < interval.min(), hi),
         _ => (lo > interval.max(), lo),
     };
-    if !past || bend_of.get(&run.sole()) != Some(&Bend::Convex) {
+    if !past || bend_of.get(&e) != Some(&Bend::Convex) {
         return Ok(false);
     }
     let others: Vec<EdgeId> = vertex
@@ -7720,7 +7728,7 @@ fn past_split(
     if others.len() != 3 || others.iter().any(asked) {
         return Ok(false);
     }
-    let sides = crate::free_cap::ledge_sides(body, v, run.sole(), &others, budget, stop);
+    let sides = crate::free_cap::ledge_sides(body, v, e, &others, budget, stop);
     let (end, sides) = match sides {
         Ok(Some(found)) => found,
         Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
@@ -8163,7 +8171,7 @@ fn past_end_faces(
     if let Some(slot) = onto.get_mut(other.rail()) {
         *slot = other.onto();
     }
-    let supports = crate::tangent_roll::at_ends(rolled, run.sole(), run.faces());
+    let supports = crate::tangent_roll::at_ends(rolled, run.lead(), run.faces());
     let Some((faces, edges)) = crate::corner::end_chain(body, &others, supports, onto) else {
         return Ok(false);
     };

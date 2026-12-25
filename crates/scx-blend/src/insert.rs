@@ -4488,7 +4488,15 @@ fn unhonoured_setbacks(
         // retry (RD77), sweeps the turn as named
         let mut unread = |v: VertexId, edge: EdgeId| -> Result<Option<(NotHonoured, bool)>, Halt> {
             let Some(c) = plan.corner(v) else {
-                return Ok(None);
+                // where a seam parts one edge in two the blend runs on, as at a join (PF7118)
+                let inside = |p: &EdgePieces| {
+                    p.single().is_none()
+                        && p.iter().any(|e| asked_as(&e) == edge)
+                        && p.ends(plan_body).is_some_and(|at| !at.contains(&v))
+                };
+                let runs_on = (plan.chains().iter())
+                    .any(|c| c.chain().links().iter().any(|l| inside(l.pieces())));
+                return Ok(runs_on.then_some((NotHonoured::SetbackAtJoin { vertex: v }, true)));
             };
             if let CornerKind::End(_) = c.kind() {
                 let at_end = c.blended().iter().any(|e| asked_as(e) == edge);

@@ -105,6 +105,31 @@ impl Link {
     }
 }
 
+/// Whether the seam that parts the pair `edge` is the cut of a net with no period: such a net ends
+/// there, and is unrolled for the rail that crosses only where a link's own end is at the cut.
+fn at_a_nets_cut(body: &Brep, edge: &LinkEdge<'_>) -> bool {
+    let [a, b] = edge.edges();
+    let (Some(a), Some(b)) = (body.edge(a), body.edge(b)) else {
+        return false;
+    };
+    let of_b = b.ends();
+    let joints = a.ends().into_iter().filter(|v| of_b.contains(v));
+    let seams = joints
+        .filter_map(|v| body.vertex(v))
+        .flat_map(scx_brep::Vertex::edges);
+    let mut faces = seams.filter_map(|x| {
+        let on: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+        match on[..] {
+            [f, g] if f == g => body.face(f),
+            _ => None,
+        }
+    });
+    faces.any(|f| {
+        let d = f.surface().domain();
+        matches!(f.surface(), Surface::Nurbs(_)) && d.u.period().is_none() && d.v.period().is_none()
+    })
+}
+
 /// Tangent-continuous edges joined end to end, open or closed: validated once, read by
 /// [`crate::trace`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -173,7 +198,9 @@ impl Chain {
     /// and the chain is nothing else (rows `PF7118`, `PF7209`): open, no vertex of it turned or
     /// joined across a side edge, no wedge of another chain, and at each of its two ends another
     /// edge is blended (`asked`), so it ends at a corner of the blend. Any other chain is as it was:
-    /// where a pair runs out at an end, its ends are not read as one edge's yet.
+    /// where a pair runs out at an end, its ends are not read as one edge's yet, and where the seam
+    /// is the cut of a net with no period, the rail on that net is carried over it at the two
+    /// links' joint ([`at_a_nets_cut`]).
     ///
     /// # Errors
     ///
@@ -199,7 +226,7 @@ impl Chain {
                             v.edges().any(|x| !pieces.covers(x.id()) && asked(x.id()))
                         })
                     };
-                    if edge.ends(body)?.into_iter().all(corner) {
+                    if edge.ends(body)?.into_iter().all(corner) && !at_a_nets_cut(body, &edge) {
                         let forward = a.forward;
                         self.links = vec![Link { pieces, forward }];
                     }

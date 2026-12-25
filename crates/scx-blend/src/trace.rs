@@ -2553,9 +2553,9 @@ fn trace_links<'a>(
                 crossed: cr,
                 ..ask_of(LinkEdge::of(body, r.pieces())?, m, joins, beside, across)
             };
-            let over = curve_of(body, r.sole())?.1;
+            let over = LinkEdge::of(body, r.pieces())?.curve(body)?.1;
             *r = (ask.run_from::<Whole>(first, true, on, budget))
-                .map_err(|e| of_the_fold(e, r.sole(), over, on, ran))?;
+                .map_err(|e| of_the_fold(e, r.lead(), over, on, ran))?;
             *off |= off_own(body, r);
         }
     }
