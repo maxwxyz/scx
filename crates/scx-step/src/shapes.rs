@@ -14,7 +14,7 @@ use std::sync::Arc;
 use scx_p21::product::{Definition, ItemKind, ProductStructure};
 use scx_p21::{Exchange, Param};
 
-use crate::products::ProductTree;
+use crate::products::{ProductTree, Related};
 
 /// What the `NAME_ATTRIBUTE` of an alternative says.
 const ALTERNATIVE: &str = "alternative shape representation";
@@ -81,14 +81,14 @@ pub(crate) fn alternatives(ex: &Exchange, ps: &ProductStructure) -> (Alternative
 /// alternative, also where the file gives no shape without the mark.
 pub(crate) fn kept_apart(
     ps: &ProductStructure,
-    plain: &[Vec<usize>],
+    related: &Related,
     marked: Alternatives,
 ) -> Alternatives {
     let mut alternatives = marked;
     if alternatives.is_empty() {
         return alternatives;
     }
-    let apart = apart(ps, plain, &alternatives);
+    let apart = apart(ps, related, &alternatives);
     // The representations that map each, and those that list a body.
     let mut mapped_by: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
     let mut has = vec![false; ps.representations.len()];
@@ -113,8 +113,8 @@ pub(crate) fn kept_apart(
             _ => continue,
         }
         todo.extend(mapped_by.get(rep).into_iter().flatten());
-        let related = plain.get(rep).into_iter().flatten();
-        todo.extend(related.filter(|&&r| apart.get(r) == apart.get(rep)));
+        let next = related.links(rep).iter();
+        todo.extend(next.filter(|&&r| apart.get(r) == apart.get(rep)));
     }
     let marked: BTreeSet<u64> = alternatives.iter().map(|&(d, _)| d).collect();
     let assemblies: BTreeSet<usize> = ps.occurrences.iter().map(|o| o.parent).collect();
@@ -122,7 +122,7 @@ pub(crate) fn kept_apart(
         if !marked.contains(&d.entity) || assemblies.contains(&at) {
             continue;
         }
-        let all = given(ps, d, plain, &alternatives);
+        let all = given(ps, d, related, &alternatives);
         let mut with = all.iter().filter(|g| has.get(g.rep) == Some(&true));
         let first = match with.next() {
             // Those of the main shape are before the others.
@@ -154,12 +154,11 @@ impl Given {
 }
 
 /// The representations of `d`'s shape, each once: those of the main shape by id, then each
-/// alternative with those related to it and to no shape before it. `plain` has the
-/// representations each is related to as the same shape.
+/// alternative with those related to it and to no shape before it.
 pub(crate) fn given(
     ps: &ProductStructure,
     d: &Definition,
-    plain: &[Vec<usize>],
+    related: &Related,
     alternatives: &Alternatives,
 ) -> Vec<Given> {
     let alternative = |rep: usize| {
@@ -179,8 +178,8 @@ pub(crate) fn given(
                 root,
                 alternative,
             });
-            let related = plain.get(rep).into_iter().flatten();
-            todo.extend(related.filter(|&&next| met.insert(next)));
+            let next = related.links(rep).iter();
+            todo.extend(next.filter(|&&next| met.insert(next)));
         }
     };
     for root in main {
@@ -194,6 +193,7 @@ pub(crate) fn given(
             own.sort_unstable_by_key(|g| g.rep);
         }
     }
+    related.looked_at(all.len());
     all
 }
 
@@ -202,7 +202,7 @@ pub(crate) fn given(
 /// that are related as the same shape and have one number are one shape of every part.
 pub(crate) fn apart(
     ps: &ProductStructure,
-    plain: &[Vec<usize>],
+    related: &Related,
     alternatives: &Alternatives,
 ) -> Vec<usize> {
     let mut numbers = vec![0; ps.representations.len()];
@@ -211,7 +211,7 @@ pub(crate) fn apart(
     for d in ps.definitions.iter().filter(|d| marked.contains(&d.entity)) {
         // Those of one number so far that this part keeps apart have two after it.
         let mut new = BTreeMap::new();
-        for g in given(ps, d, plain, alternatives) {
+        for g in given(ps, d, related, alternatives) {
             if let Some(number) = numbers.get_mut(g.rep) {
                 *number = *new.entry((*number, g.shape())).or_insert_with(|| {
                     last += 1;
