@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 
+use super::losses::attributes;
 use super::{
     COMPOSITES, FileItem, Line, Note, NoteOn, Pmi, Reader, Record, RecordIds, Skip, Skipped, Why,
     is_record,
@@ -62,6 +63,20 @@ pub(crate) fn is_note(e: &Instance) -> bool {
         .and_then(|p| p.first())
         .and_then(Param::as_str)
         .is_some_and(|name| name.trim().eq_ignore_ascii_case(PROPERTY))
+}
+
+/// What the `PRODUCT_DEFINITION_SHAPE` `e` is the shape of; `None` for any other entity. A complex
+/// instance has it in its `PROPERTY_DEFINITION` record.
+fn shape_of(e: &Instance) -> Option<u64> {
+    let p = e
+        .has("PRODUCT_DEFINITION_SHAPE")
+        .then(|| attributes(e, "PROPERTY_DEFINITION", 0))?;
+    p.get(2)?.as_ref_id()
+}
+
+/// Whether `e` is a part.
+fn is_part(e: &Instance) -> bool {
+    PARTS.iter().any(|n| e.has(n))
 }
 
 /// What may still be read for the notes of a file.
@@ -147,9 +162,7 @@ impl Reader<'_> {
                 if let (Some(property), Some(rep)) = (at(p, 0), at(p, 1)) {
                     notes.representations.entry(property).or_default().push(rep);
                 }
-            } else if e.name() == "PRODUCT_DEFINITION_SHAPE"
-                && let Some(part) = at(e.params(), 2)
-            {
+            } else if let Some(part) = shape_of(e) {
                 notes.shapes.entry(part).or_insert(id);
             }
         }
@@ -231,16 +244,13 @@ impl Reader<'_> {
     ) -> Why<(u64, NoteOn<FileItem>)> {
         let e = self.get(definition)?;
         let other = || Skip::NotePlace { entity: definition };
-        if e.name() == "PRODUCT_DEFINITION_SHAPE" {
+        if e.has("PRODUCT_DEFINITION_SHAPE") {
             // A shape of an occurrence of a part is none of a part.
-            let of = e.params().get(2).and_then(Param::as_ref_id);
-            let part = of
-                .and_then(|p| self.find(p))
-                .is_some_and(|p| PARTS.contains(&p.name()));
+            let part = shape_of(e).and_then(|p| self.find(p)).is_some_and(is_part);
             return part.then_some((definition, NoteOn::Part)).ok_or_else(other);
         }
         if let Some(&shape) = notes.shapes.get(&definition)
-            && PARTS.contains(&e.name())
+            && is_part(e)
         {
             return Ok((shape, NoteOn::Part));
         }
@@ -284,13 +294,13 @@ impl Reader<'_> {
         let (mut missing, mut any) = (false, false);
         let mut seen = BTreeSet::new();
         let mut open = vec![aspect];
+        let mut visit = |n: usize| -> Why<()> {
+            let after = left.checked_sub(n);
+            *left = after.unwrap_or(0);
+            after.map(|_| ()).ok_or(Skip::TooManyNotes)
+        };
+        visit(1)?;
         while let Some(aspect) = open.pop() {
-            let mut visit = |n: usize| -> Why<()> {
-                let after = left.checked_sub(n);
-                *left = after.unwrap_or(0);
-                after.map(|_| ()).ok_or(Skip::TooManyNotes)
-            };
-            visit(1)?;
             if !seen.insert(aspect) {
                 continue;
             }
@@ -307,6 +317,8 @@ impl Reader<'_> {
                 continue;
             }
             if COMPOSITES.iter().any(|n| e.has(n)) {
+                // All it relates to is looked at, whether or not it is of use.
+                visit(self.related.get(&aspect).map_or(0, Vec::len))?;
                 let parts = self.components(aspect);
                 if !parts.is_empty() {
                     open.extend(parts);
