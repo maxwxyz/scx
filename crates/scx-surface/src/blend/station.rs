@@ -9,6 +9,7 @@ use scx_algo::krawczyk::{
     newton_in_systems, newton_until, plus_c_times, scaled_contraction, start_minus_y,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::CurveJet;
 use scx_num::ring::Ring;
@@ -312,12 +313,45 @@ const GAUSS3: [(f64, f64); 3] = [
     (0.887_298_334_620_741_7, 5.0 / 18.0),
 ];
 
-/// How far apart the rounding of `f`, the point of `s` at `uv`, and of `from`, one solved to it in
-/// the plane through `c`, may put the two where they are one point: 64 ulps of the largest
-/// number either is summed from ([`summed_from`]). It scales with the model, grows with its distance
-/// from the origin, and is the same however the surface is parametrized.
-fn section_rounding(s: &Surface, [from, f]: [Vec3; 2], uv: Point2) -> f64 {
-    64.0 * f64::EPSILON * summed_from(s, f, uv).max(from.length())
+/// The chord from `from` to `f`, the point of `s` at `uv`, where the two are one point of the section
+/// by the plane square to `d`: no further apart in that plane than twice what the evaluation of
+/// `f` may be off by there ([`astray`]), once for each end. `None` where they are two points or that
+/// is not known, for the section to be measured or refused.
+fn one_point(s: &Surface, d: Vec3, [from, f]: [Vec3; 2], uv: Point2) -> Option<f64> {
+    let e = f - from;
+    let whole = e.length();
+    // perf: far most feet are past any rounding of the numbers they are summed from, which costs no
+    // enclosure
+    if whole > 64.0 * f64::EPSILON * summed_from(s, f, uv).max(from.length()) {
+        return None;
+    }
+    let across = unit(d)?;
+    let off = 2.0 * astray(s, across, f, uv)?;
+    let chord = (e - across * e.dot(across)).length();
+    (chord <= off).then_some(if whole <= off { whole } else { chord })
+}
+
+/// The most `f`, the computed point of `s` at `uv`, may lie from the surface's own, in the plane square
+/// to the unit `across`: from the surface's formula there in intervals, so a number that takes no
+/// part in the point, or lies across the plane, adds nothing.
+fn astray(s: &Surface, across: Vec3, f: Vec3, uv: Point2) -> Option<f64> {
+    let [u, v] = [uv.x, uv.y].map(Ivl::from);
+    let off = match s {
+        Surface::Nurbs(n) => Vec3::from(n.point_less([u, v], ABOVE, [f.x, f.y, f.z])),
+        Surface::Procedural(p) => p.eval(u, v, uv).to_vec() - f.map(Ivl::from),
+        _ => {
+            let here = Extent2d::from_corners(uv, uv)?;
+            let along = |axis: Vec3, x: f64| Some(s.range_along(axis, here)? - Ivl::from(x));
+            Vec3::new(
+                along(Vec3::X, f.x)?,
+                along(Vec3::Y, f.y)?,
+                along(Vec3::Z, f.z)?,
+            )
+        }
+    };
+    let n = across.map(Ivl::from);
+    let off = (off - n * off.dot(n)).norm().hi;
+    off.is_finite().then_some(off)
 }
 
 /// The largest number `f`, the point of `s` at `uv`, is summed from: the point, a quadric's origin
@@ -368,7 +402,7 @@ fn net_reach(n: &NurbsSurface<3>, uv: Point2) -> f64 {
 /// |e|^2` on `s` by Newton, seeded from the foot's end by the last node's tangent, and the
 /// length is the sum of the weighted speeds `|S_u u' + S_v v'|`, `(u', v')` from the same
 /// system's Jacobian. A plane's section is its chord (`// perf:` the same length, no solve).
-/// Where the two are one point to its rounding the length is their distance. `None` where a jet
+/// Where the two are one point ([`one_point`]) the length is their distance. `None` where a jet
 /// is missing or the system is singular (the section turns square to its chord, past any
 /// chamfer's bend), where the spans it runs over are not known, and where `work` ended. Sampled:
 /// the quadrature has no enclosure
@@ -383,14 +417,13 @@ pub(super) fn section_arc(
 ) -> Option<f64> {
     let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
     let ee = (f - from).dot(f - from);
-    // the chord of two readings of one point is their rounding, in any direction (along `d` on
-    // the slanted strip's round, at a foot on its seam: the system below is singular): its
-    // length is the arc's to that rounding. By the numbers the points are summed from, never the
-    // face's speed or domain (t2 1246W): what is left off is no longer than the arc of so short a chord, of which
-    // `k^2 chord^3 / 24` is only the leading term
-    let rounding = section_rounding(s, [from, f], uv);
-    if matches!(s, Surface::Plane(_)) || ee <= rounding * rounding {
+    if matches!(s, Surface::Plane(_)) {
         return Some(ee.sqrt());
+    }
+    // the chord of two readings of one point is their rounding, in any direction, and the system
+    // below is singular; two points are measured, however near (t2 1288Z, 1292I)
+    if let Some(chord) = one_point(s, d, [from, f], uv) {
+        return Some(chord);
     }
     let mut len = 0.0;
     walk_section(s, (c, d), from, uv, work, |_, weight, _, along| {

@@ -148,17 +148,25 @@ impl<'a> Graph<'a> {
     }
 
     /// Newton from `x` onto the node's point, and the system there; `None` where it does not settle.
+    /// A step small beside the parameters ends it only on the section: where one parameter is large
+    /// (a height on a cylinder whose frame stands far along its axis) it says nothing of the other.
     pub(super) fn settled(&self, mut x: Point2, node: f64) -> Option<Place> {
         for _ in 0..8 {
             let Read { g, inv, .. } = self.read(x, node, ABOVE)?;
             let du = inv[0] * g[0] + inv[1] * g[1];
             let dv = inv[2] * g[0] + inv[3] * g[1];
             x = Point2::new(x.x - du, x.y - dv);
-            if du.abs() + dv.abs() <= f64::EPSILON * (1.0 + x.x.abs() + x.y.abs()) {
-                break;
+            if du.abs() + dv.abs() <= f64::EPSILON * (1.0 + x.x.abs() + x.y.abs())
+                && let Some(at) = self.landed(x, node, self.read(x, node, ABOVE)?)
+            {
+                return Some(at);
             }
         }
-        let at = self.read(x, node, ABOVE)?;
+        self.landed(x, node, self.read(x, node, ABOVE)?)
+    }
+
+    /// The place `at`, read at `x`, where its point is the node's.
+    fn landed(&self, x: Point2, node: f64, at: Read) -> Option<Place> {
         let off = (at.g[0].abs() / self.d.length()).max(at.g[1].abs() / self.ee.sqrt());
         (off <= WALKED + 64.0 * f64::EPSILON * at.p.length()).then_some((node, x, at))
     }

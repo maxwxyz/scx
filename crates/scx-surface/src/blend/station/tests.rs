@@ -2766,7 +2766,8 @@ fn a_section_that_starts_at_its_foot_has_a_length_whichever_way_it_rounds() {
         let over = scx_num::extent2d::Extent2d::from_bounds(-r, -r, r, r).unwrap();
         let net = exact.to_nurbs(&over).unwrap();
         let uv = cyl.invert(Point3::ORIGIN + at + x * r, None).foot().at;
-        let ulps = 4.0 * f64::EPSILON * (r + at.length());
+        // two readings of one point: no more apart than two evaluations round
+        let ulps = 2.0 * f64::EPSILON * (r + at.length());
         for s in [exact, Surface::Nurbs(Arc::new(net))] {
             let what = format!("r {r}, at {at:?}, net {}", matches!(s, Surface::Nurbs(_)));
             let foot = s.jet::<0>(uv, [Approach::Above; 2]).get(0, 0).unwrap();
@@ -2774,8 +2775,10 @@ fn a_section_that_starts_at_its_foot_has_a_length_whichever_way_it_rounds() {
                 let from = foot + off * ulps;
                 let got = super::alone(|work| super::section_arc(&s, from, z, from, uv, work));
                 let got = got.unwrap_or_else(|| panic!("{what}, {off:?}: no length"));
+                // measured aslant of the section it is up to twice the way between them, and their
+                // coordinates round
                 assert!(
-                    (0.0..=2.0 * ulps).contains(&got),
+                    (0.0..=3.0 * ulps).contains(&got),
                     "{what}, {off:?}: {got:e}"
                 );
             }
@@ -2783,7 +2786,7 @@ fn a_section_that_starts_at_its_foot_has_a_length_whichever_way_it_rounds() {
             let (sin, cos) = (sin(1e-3), scx_num::fmath::cos(1e-3));
             let from = at + (x * cos - y * sin) * r;
             let got = super::alone(|work| super::section_arc(&s, from, z, from, uv, work)).unwrap();
-            assert!((got - 1e-3 * r).abs() <= 8.0 * ulps, "{what}: {got:e}");
+            assert!((got - 1e-3 * r).abs() <= 16.0 * ulps, "{what}: {got:e}");
         }
     }
 }
@@ -2795,11 +2798,16 @@ fn a_section_that_starts_at_its_foot_has_a_length_whichever_way_it_rounds() {
 #[test]
 fn a_sections_length_does_not_read_the_knots_across_it() {
     let want = (2.0_f64.sqrt() + scx_num::fmath::asinh(1.0)) / 4.0;
-    for h in [scx_num::fmath::powi(0.5, 48), 0.5] {
+    let two = |n: i32| scx_num::fmath::powi(2.0, n);
+    // the wall's heights, its inner knot and the foot's `v` at the height 1/2: the last wall stands
+    // 2^47 tall, all of it across the section, whose points are summed from numbers of one there
+    for (heights, h, v) in [
+        ([0.0, 1.0, 2.0], two(-48), two(-49)),
+        ([0.0, 1.0, 2.0], 0.5, 0.25),
+        ([0.0, two(46), two(47)], 0.5, two(-48)),
+    ] {
         let xy = [[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]];
-        let pts = xy
-            .iter()
-            .flat_map(|&[x, y]| [0.0, 1.0, 2.0].map(|z| [x, y, z]));
+        let pts = xy.iter().flat_map(|&[x, y]| heights.map(|z| [x, y, z]));
         let n = NurbsSurface::new(
             KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
             KnotVector::new(1, vec![0.0, 0.0, h, 1.0, 1.0]).unwrap(),
@@ -2810,11 +2818,76 @@ fn a_sections_length_does_not_read_the_knots_across_it() {
         let from = Vec3::new(0.0, 0.0, 0.5);
         let up = Vec3::new(0.0, 0.0, 1.0);
         let s = Surface::Nurbs(Arc::new(n));
-        let got = super::alone(|work| {
-            super::section_arc(&s, from, up, from, Point2::new(0.5, 0.5 * h), work)
-        });
-        let got = got.unwrap_or_else(|| panic!("h {h:e}: no length"));
+        let got =
+            super::alone(|work| super::section_arc(&s, from, up, from, Point2::new(0.5, v), work));
+        let got = got.unwrap_or_else(|| panic!("h {h:e}, {heights:?}: no length"));
         // the eight nodes' own error on this arc is 1.4e-12
-        assert!((got - want).abs() <= 1e-11, "h {h:e}: {got}, not {want}");
+        assert!(
+            (got - want).abs() <= 1e-11,
+            "h {h:e}, {heights:?}: {got}, not {want}"
+        );
+    }
+}
+
+/// Row PF7444 (t2 1288Z): a cylinder's quarter circle is as long wherever its frame's origin
+/// stands along the axis, across the section.
+#[test]
+fn a_quarter_circle_is_as_long_wherever_its_axis_starts() {
+    use scx_num::frame::Sense;
+
+    let [x, z] = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)];
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let round = |at: Vec3| {
+        let f = Frame::new(Point3::ORIGIN + at, z, x).unwrap();
+        Surface::Cylinder(crate::Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap())
+    };
+    let far = scx_num::fmath::powi(2.0, 47);
+    let long = |along: f64| {
+        let uv = Point2::new(quarter, -along);
+        super::alone(|work| super::section_arc(&round(z * along), x, z, x, uv, work))
+    };
+    // the eight nodes' own error on a whole quarter is 3.2e-7
+    let there = long(0.0).unwrap();
+    assert!((there - quarter).abs() <= 1e-6, "{there}");
+    for along in [far, -far] {
+        let got = long(along).unwrap_or_else(|| panic!("origin at {along:e}: no length"));
+        // a node lands on the section to `cover`'s tolerance
+        assert!((got - there).abs() <= 1e-9, "origin at {along:e}: {got}");
+    }
+}
+
+/// Row PF7444 (t2 1292I): a section has one length from either end, whatever stands in the net with
+/// no weight there. The net's rows are `y = (1 - x)^3` at height 0 and the same `K` further on in `y`
+/// at height 1; the section at height 0 is measured from each of its ends.
+#[test]
+fn a_section_has_one_length_from_either_end_beside_a_far_control() {
+    for k in [0.0, scx_num::fmath::powi(2.0, 47)] {
+        let pts = [0.0_f64, 1.0, 2.0, 3.0].into_iter().flat_map(|i| {
+            [0.0_f64, 1.0, 2.0].map(|j| {
+                let y = if i == 0.0 { 1.0 } else { 0.0 } + if j == 2.0 { k } else { 0.0 };
+                [i / 3.0, y, 0.5 * j]
+            })
+        });
+        let n = NurbsSurface::new(
+            KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap(),
+            KnotVector::new(2, [[0.0; 3], [1.0; 3]].concat()).unwrap(),
+            Net::new(4, 3, pts.collect()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(n));
+        let (a, b) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        for (from, to) in [(a, 1.0), (b, 0.0)] {
+            let up = Vec3::new(0.0, 0.0, 1.0);
+            let got = super::alone(|work| {
+                super::section_arc(&s, from, up, from, Point2::new(to, 0.0), work)
+            });
+            let got = got.unwrap_or_else(|| panic!("K {k:e}, to u {to}: no length"));
+            // the integral of `sqrt(1 + 9 (1 - x)^4)`; the eight nodes are 1.5e-5 off it
+            assert!(
+                (got - 1.547_865_65).abs() <= 2e-5,
+                "K {k:e}, to u {to}: {got}"
+            );
+        }
     }
 }

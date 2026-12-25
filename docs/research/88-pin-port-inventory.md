@@ -163617,20 +163617,28 @@ the first two causes below, cured here; one reading is open ("Not settled").
   different systems is measured at the corner too, found by halving (`Blend::turn_between`).
 - **What a march asks.** A shorter step does not make the rounding less, so a march judges the rest alone
   (`RailSpan::fit`); judged by the whole it halved its steps for nothing and moved a crease.
-- `section_arc`: the threshold under which a leg is its chord is 64 ulps of the largest number its ends are summed from, a
-  quadric's origin and the control points of a net's span among them. It read the ends' own size only, so a foot on the
-  seam of a cylinder whose axis lies far off had no length.
+- `section_arc` takes a leg's chord for its length only where its two ends are one evaluated point (`one_point`): no further
+  apart in the section's plane than twice what the foot's evaluation may be off by there, read from the surface's formula
+  in intervals. A number with no weight there, or lying across the section, adds nothing. Every other leg is measured,
+  however short. It read the ends' own size, so a foot on the seam of a cylinder whose axis lies far off had no length.
+  On a net 6e6 mm from the origin, ends 4 ulps apart along the normal are two points and have no length; no solve is known
+  to leave them so. A large height no longer ends the walk's Newton before its angle has settled (`Graph::settled`).
 - `scx-ssi`: a square whose rim edge may carry a curve was refused (`AlongRim`) though that edge was proved off the other
   face. It is split now, to the floor and on the ordinary budget; an edge not proved off is refused as before.
-- Not settled: on a thin pipe leaning 150 degrees on another, chamfered 0.1 by 0.05, two of the runs traced have 21135 and
-  25110 spans, and the dense read finds 3772 rail pieces of them past their bound, every one by the chamfer's full width
-  (0.1 and 0.05). In the four spans printed whole that is one or two readings of 33: the station there solved to the full
-  width where its neighbours, inside the bound, solved to the narrow one (0.15 against 4e-5). So the reading jumps to
-  another root and the rail does not; no piece is past its bound otherwise. Why the march takes so many spans is not known.
+- Not settled (PF9016): on a thin pipe leaning 150 degrees on another, chamfered 0.1 by 0.05, two of the runs traced have
+  21135 and 25110 spans, and the dense read finds 3772 rail pieces of them past their stated figure, every one by the
+  chamfer's full width (0.1 and 0.05). There a station solved from the rail's own feet lands on the full width (0.15)
+  beside the tangent end, where the rail is 1e-5 to 4e-5 wide. Read again (12-25), at each of the 6485 points where that
+  happens: stations continued from the knot on the left and from the one on the right, each seeded by the last, come back
+  to the rail within its stated bound (at most 6.9e-7 off) and to each other within 7.6e-10, there or within a hundredth of a
+  reading's step of it. The rail's own width, read with no solve, changes by at most 6.6e-4 between two readings and
+  never jumps. So the rail follows one root, the one its knots are on; the solve started on it does not always stay. Why
+  the march takes so many spans, and why Newton leaves the root it starts at, is not known.
 - Not proved: the bound is read at stations. A turn of the feet between two of them that is no change of system is not
   seen. An enclosure of a section's length over a box is PF6740.
 - Tests: `a_chamfers_rails_stand_within_their_bound_up_to_a_tangent_end`,
   `a_held_chamfer_s_switch_to_its_taper_lies_off_its_span_s_middle`, `the_rails_stand_within_the_bound_they_state`,
   `a_section_that_starts_at_its_foot_has_a_length_whichever_way_it_rounds`,
-  `a_sections_length_does_not_read_the_knots_across_it`, `a_rim_off_the_other_face_does_not_refuse_the_pair`.
+  `a_sections_length_does_not_read_the_knots_across_it`, `a_quarter_circle_is_as_long_wherever_its_axis_starts`,
+  `a_section_has_one_length_from_either_end_beside_a_far_control`, `a_rim_off_the_other_face_does_not_refuse_the_pair`.
 - sampled: `ChamferAlong`, pending, as before. retries: none. No pin function was ported (the pin has no such law).
