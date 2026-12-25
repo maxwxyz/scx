@@ -481,11 +481,39 @@ fn each_edge_of_a_chain_states_its_own_distance_from_the_wall_it_is_given() {
                 let stated = r.acc.length().mm();
                 assert!(stated >= far, "{tag}");
                 assert!(stated < far + 0.1 * Z, "another line's height: {tag}");
-                if let Basis::Certified(c) | Basis::Unproven(c) = r.basis {
-                    assert!(c.claim != Claim::CurveToIntersection, "{tag}");
-                    assert!(c.bound.mm() >= far, "{tag}");
-                }
+                let Basis::Certified(c) = r.basis else {
+                    panic!("no certificate: {tag}");
+                };
+                assert_eq!(c.claim, Claim::CurveOnSurfaces, "{tag}");
+                assert!(c.bound.mm() >= far, "{tag}");
             }
         }
+    }
+}
+
+/// The front edge is cut where the ridge has its corners, and the piece at its own start is still that
+/// edge: the ridge's line there absorbs it, and each other line takes in a piece made from it. So with one
+/// corner and with two, and whichever end the front edge starts at.
+#[test]
+fn the_line_at_the_front_edge_s_start_absorbs_it_and_the_others_take_a_piece() {
+    let ridges: [&[[f64; 2]]; 2] = [&[[2.0, 0.5 * Z]], &[[1.0, 0.5 * Z], [5.0, 0.8 * Z]]];
+    for ridge in ridges {
+        let mut ways = [0; 2];
+        for turned in [false, true] {
+            let b = block(ridge, &[None; 4], Some(Owed::PinRetry), turned);
+            ways[usize::from(b.forward)] += 1;
+            let done = run(&b, true);
+            let edges = &done.changes.edges.merged;
+            let at_start = if b.forward { 0 } else { b.chain.len() - 1 };
+            for (k, &e) in b.chain.iter().enumerate() {
+                let tag = format!("{ridge:?}, forward {}, line {k}: {edges:?}", b.forward);
+                let of: Vec<_> = edges.iter().filter(|m| m.survivor == e).collect();
+                assert_eq!(of.len(), 1, "{tag}");
+                let whole = of[0].absorbed.contains(&b.one);
+                let piece = of[0].taken.contains(&Origin::Edge(b.one));
+                assert_eq!((whole, piece), (k == at_start, k != at_start), "{tag}");
+            }
+        }
+        assert_eq!(ways, [1, 1], "the front edge ran both ways");
     }
 }

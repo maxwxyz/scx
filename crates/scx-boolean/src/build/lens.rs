@@ -1033,7 +1033,7 @@ fn collapse(
         let &[gone] = c.gone.as_slice() else {
             return Err(defect());
         };
-        merge_by_piece(m, gone, &c.cuts, &kept)?;
+        merge_by_piece(m, gone, &c.cuts, &kept, k0)?;
     }
     for (&Kept { edge: e, far, .. }, before) in c.kept.iter().zip(&before) {
         let far = fitted
@@ -1100,14 +1100,18 @@ fn collapse(
 /// Makes the edge `gone`, which nothing uses any more, one with the chain `kept` it ran along: cut at
 /// `cuts` ([`Collapse::cuts`]), each piece merged into the chain's edge beside it and each cut into the
 /// chain's vertex there. So every edge and inner vertex of the chain has `gone` in its history, and takes
-/// on a mark `gone` carries ([`scx_brep::Draft::merge_edge`]). One edge kept takes it whole.
+/// on a mark `gone` carries ([`scx_brep::Draft::merge_edge`]). One edge kept takes it whole. `from` is the
+/// vertex the chain starts at. A cut leaves `gone` itself the piece at its own start, so the chain's edge
+/// there is the one that absorbs it, whichever way the chain runs.
 fn merge_by_piece(
     m: &mut Imprint,
     gone: EdgeId,
     cuts: &[f64],
     kept: &[(EdgeId, Sense)],
+    from: VertexId,
 ) -> Result<(), BooleanError> {
     let defect = super::defect;
+    let [start, _] = m.draft.edge(gone).ok_or_else(defect)?.geometry().ends;
     if cuts.len() + 1 != kept.len() {
         return Err(defect());
     }
@@ -1118,10 +1122,8 @@ fn merge_by_piece(
         joints.push((t, if sense == Sense::Forward { b } else { a }));
     }
     let mut chain: Vec<EdgeId> = kept.iter().map(|&(e, _)| e).collect();
-    // along the curve of `gone`, whichever way the chain runs
-    if let (Some(first), Some(last)) = (cuts.first(), cuts.last())
-        && first > last
-    {
+    // along the curve of `gone`: read from its ends, as one cut has no order
+    if from != start {
         joints.reverse();
         chain.reverse();
     }
