@@ -54,23 +54,21 @@ fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
     (knots, mults)
 }
 
-/// Parts of a parameter range at which [`turn`] and [`closed_flags`] look at a spline. No line
-/// wound evenly some few times round is back at its start at all of them.
-const PARTS: [f64; 3] = [0.236, 0.618, 0.854];
-
-/// The parameters of [`PARTS`] in the range from `a` to `b`.
+/// The parameters from `a` to `b` at which [`turn`] looks at a line. No line wound evenly some
+/// few times round is back at its start at all of them.
 fn parts((a, b): (f64, f64)) -> [f64; 3] {
-    PARTS.map(|t| (1.0 - t) * a + t * b)
+    [0.236, 0.618, 0.854].map(|t| (1.0 - t) * a + t * b)
 }
 
-/// How far a line goes from its start `from`, mm, at least: to the farthest of the points `at`,
-/// each a point of the line itself. Its control points say nothing of that, for one of little
+/// How far the line `at`, its parameter in `ends`, goes from its start, mm, at least: to the
+/// farthest of three points of its own. Its control points say nothing of that, for one of little
 /// weight may be any distance off the line.
-fn turn(from: Option<[f64; 3]>, at: [Option<[f64; 3]>; 3]) -> f64 {
-    let far = |a: [f64; 3], b: [f64; 3]| Point3::from(a).distance(Point3::from(b));
-    from.map_or(0.0, |a| {
-        at.into_iter().flatten().fold(0.0, |m, b| far(a, b).max(m))
-    })
+fn turn(ends: (f64, f64), at: impl Fn(f64) -> Option<[f64; 3]>) -> f64 {
+    let Some(start) = at(ends.0).map(Point3::from) else {
+        return 0.0;
+    };
+    let far = parts(ends).map(|t| at(t).map_or(0.0, |p| start.distance(Point3::from(p))));
+    far.into_iter().fold(0.0, f64::max)
 }
 
 /// How far apart two ends of a line that goes `turn` mm out are one point, and how far they are
@@ -96,8 +94,8 @@ fn closed_flag(n: &NurbsCurve<3>) -> Logical {
     if !n.knot_vector().is_clamped() {
         return Logical::Unknown;
     }
-    let at = parts(n.knot_vector().ends()).map(|t| n.point(t, Approach::Above).ok());
-    let [one, two] = one_or_two(turn(Some(first), at), n.points().iter());
+    let turn = turn(n.knot_vector().ends(), |t| n.point(t, Approach::Above).ok());
+    let [one, two] = one_or_two(turn, n.points().iter());
     let gap = Point3::from(first).distance(Point3::from(last));
     if gap <= one {
         Logical::True
@@ -118,12 +116,10 @@ fn closed_flags(n: &NurbsSurface<3>) -> [Logical; 2] {
     let (row, col) = (net.nrows().saturating_sub(1), net.ncols().saturating_sub(1));
     let [u, v] = [ParamAxis::U, ParamAxis::V].map(|axis| n.knot_vector(axis));
     let clamped = u.is_clamped() && v.is_clamped();
-    let (us, vs) = (parts(u.ends()), parts(v.ends()));
-    let ((u0, _), (v0, _)) = (u.ends(), v.ends());
     let at = |s: f64, t: f64| n.point([s, t], [Approach::Above; 2]).ok();
-    let inside = us.map(|s| vs.map(|t| at(s, t)));
-    let along_u = [0, 1, 2].map(|j| turn(at(u0, vs[j]), [0, 1, 2].map(|i| inside[i][j])));
-    let along_v = [0, 1, 2].map(|i| turn(at(us[i], v0), inside[i]));
+    let longest = |turns: [f64; 3]| turns.into_iter().fold(0.0, f64::max);
+    let along_u = longest(parts(v.ends()).map(|t| turn(u.ends(), |s| at(s, t))));
+    let along_v = longest(parts(u.ends()).map(|s| turn(v.ends(), |t| at(s, t))));
     [
         (
             ParamAxis::U,
@@ -136,8 +132,8 @@ fn closed_flags(n: &NurbsSurface<3>) -> [Logical; 2] {
             [[(0, 0), (0, col)], [(row, 0), (row, col)]],
         ),
     ]
-    .map(|(axis, turns, across)| {
-        let [one, two] = one_or_two(turns.into_iter().fold(0.0, f64::max), net.rows().flatten());
+    .map(|(axis, turn, across)| {
+        let [one, two] = one_or_two(turn, net.rows().flatten());
         let apart = |[(i, j), (k, l)]: [(usize, usize); 2]| {
             let corners = net.get(i, j).zip(net.get(k, l));
             corners.is_some_and(|(&a, &b)| Point3::from(a).distance(Point3::from(b)) > two)
@@ -539,7 +535,7 @@ mod tests {
 
     /// Where a spline lies says nothing of its ends: a strip round a square and its rim, the end
     /// `gap` mm short of the start, are open for a gap of 1e-6 mm at the origin and three
-    /// kilometres off, closed for none, and do not say where the gap is a rounding of so large a
+    /// kilometres off, closed for none or a rounding of their own size, and do not say where the gap is a rounding of so large a
     /// coordinate.
     #[test]
     fn a_spline_far_from_the_origin_is_closed_only_where_its_ends_meet() {
@@ -552,6 +548,7 @@ mod tests {
         let rounding = 3e6_f64.next_up() - 3e6;
         for (off, gap, want) in [
             (0.0, 0.0, Closed),
+            (0.0, 1e-15, Closed),
             (0.0, 1e-6, Open),
             (0.0, rounding, Open),
             (3e6, 0.0, Closed),
