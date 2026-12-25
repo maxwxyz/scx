@@ -11,8 +11,9 @@
 //! pin does the same: `extend_trim_edges` takes an edge that follows a line of its surface as that
 //! line of the extended surface.
 //!
-//! Only an identified line is one: each use's pcurve holds one parameter exactly and runs evenly
-//! in the other, so each wall gives its line and the affine map of the edge's parameter onto it. The
+//! Only an identified line is one: each use's pcurve holds one parameter exactly, at a row of
+//! controls the net stores (review 1302J: an inserted row rounds), and runs evenly in the other, so each
+//! wall gives its line and the affine map of the edge's parameter onto it. The
 //! two lines are proved within the tolerance of each other at every parameter both walls reach, the
 //! old edge and the continuations alike. They are compared on the first wall's own knots, and the
 //! second's are moved there only where each lands exactly on a double: moved onto the edge's
@@ -124,7 +125,8 @@ impl Line {
 }
 
 /// The line of net `n` that pcurve `p` is, over all of the net: `p` holds one parameter of the net
-/// exactly and the other runs evenly. `None` for any other pcurve.
+/// exactly and the other runs evenly, and the row it holds is one of the net's own control rows, copied:
+/// at a clamped end or a knot of full multiplicity. `None` for any other pcurve.
 fn line_of(n: &NurbsSurface<3>, p: &Curve2) -> Option<Line> {
     let of = Expansion::of;
     // per coordinate where it is at 0 and its rate, both times `per`
@@ -153,6 +155,13 @@ fn line_of(n: &NurbsSurface<3>, p: &Curve2) -> Option<Line> {
         (1 | -1, 0) => (ParamAxis::V, held_v, u),
         _ => return None,
     };
+    // Between knots the row is inserted, and its rounding may move it, by weights far apart as far as a
+    // wall, before anything is compared. Only a row the net stores is the net's.
+    let across = n.knot_vector(axis);
+    let (first, last) = across.ends();
+    if held != first && held != last && across.multiplicity(held) < across.degree() {
+        return None;
+    }
     let curve = n.iso(axis, held).ok()?;
     // `reversed` runs over the negated domain.
     let (curve, at, rate) = if rate.sign() < 0 {
@@ -378,5 +387,101 @@ mod tests {
             let early = Extent1d::new(h - fmath::powi(2.0, -17), h + 0.25).unwrap();
             assert!(one_line(&a, &of(0.5, UP), early, TOL).is_none(), "{h}");
         }
+    }
+
+    /// A net of degree one both ways over `u` in `[0, 2]`, knots at 0, 1 and 2, and `v` in `[lo, hi]`:
+    /// its controls by `u`, then `v`.
+    fn flat_net([lo, hi]: [f64; 2], points: Vec<[f64; 3]>, w: Option<Vec<f64>>) -> NurbsSurface<3> {
+        NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+            KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap(),
+            Net::new(3, 2, points).unwrap(),
+            w.map(|w| Net::new(3, 2, w).unwrap()),
+        )
+        .unwrap()
+    }
+
+    /// Whether `a` held at `va` and `b` at `vb` are taken as one line over the old edge, `u` in
+    /// `[0, 1]`, whichever comes first.
+    fn taken((a, va): (&NurbsSurface<3>, f64), (b, vb): (&NurbsSurface<3>, f64)) -> [bool; 2] {
+        [(a, va, b, vb), (b, vb, a, va)].map(|(a, va, b, vb)| {
+            let [a, b] = [(a, va), (b, vb)].map(|(n, v)| line_of(n, &line([0.0, v], [1.0, v])));
+            a.zip(b)
+                .is_some_and(|(a, b)| one_line(&a, &b, old(), TOL).is_some())
+        })
+    }
+
+    /// A row held a hair inside the net, its last control's weight so large that the wall there lies
+    /// 6.1e-5 or 0.5 mm off the other, on the continuation alone. Inserted, the row rounds onto the
+    /// net's end, and the two read as one line (review 1302J).
+    #[test]
+    fn a_row_between_a_weighted_nets_knots_is_no_line() {
+        let hair = fmath::powi(2.0, -54);
+        for weight in [fmath::powi(2.0, 40), fmath::powi(2.0, 54)] {
+            let rows = |f: &dyn Fn(f64) -> [[f64; 3]; 2]| {
+                [0.0, 1.0, 2.0].into_iter().flat_map(f).collect()
+            };
+            let a = flat_net(
+                [-1.0, 1.0],
+                rows(&|u| [[u, -1.0, 0.0], [u, 0.0, 0.0]]),
+                Some(vec![1.0, 1.0, 1.0, 1.0, weight, 1.0]),
+            );
+            let b = flat_net(
+                [-1.0, 1.0],
+                rows(&|u| [[u, -hair, 0.0], [u, -hair, 1.0]]),
+                None,
+            );
+            let v = 1.0 - 2.0 * hair;
+            let side = [scx_nurbs::Approach::Below; 2];
+            let off = a.point([2.0, v], side).unwrap()[1];
+            assert!(off < -6.0e-5, "{off}");
+            assert_eq!(taken((&a, v), (&b, -1.0)), [false; 2], "{weight}");
+        }
+    }
+
+    /// The same without weights: controls of 1e12 either side of a row a hair off the middle, the
+    /// other wall where the inserted row is and not where the net is.
+    #[test]
+    fn a_row_between_far_controls_is_no_line() {
+        let far = 1.0e12;
+        let a = flat_net(
+            [0.0, 1.0],
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [2.0, -far, 0.0],
+                [2.0, far, 0.0],
+            ],
+            None,
+        );
+        let v = 0.5 + fmath::powi(2.0, -53);
+        let beside = |y: f64| {
+            let rows = [(0.0, 0.0), (1.0, 0.0), (2.0, y)];
+            let points = rows
+                .into_iter()
+                .flat_map(|(u, y)| [[u, y, 0.0], [u, y, 1.0]])
+                .collect();
+            flat_net([0.0, 1.0], points, None)
+        };
+        let inserted = a.iso(ParamAxis::V, v).unwrap().points()[2][1];
+        assert!((inserted - 2.0 * far * fmath::powi(2.0, -53)).abs() > 2.0e-5);
+        assert_eq!(taken((&a, v), (&beside(inserted), 0.0)), [false; 2]);
+        // a knot between the ends that holds a row of controls is as good as an end
+        let mid = |rule: [f64; 3]| {
+            let points = [0.0, 1.0, 2.0]
+                .into_iter()
+                .flat_map(|u| [-1.0, 0.0, 1.0].map(|k| [u, k * rule[1], k * rule[2]]))
+                .collect();
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+                Net::new(3, 3, points).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        assert_eq!(taken((&mid(FLAT), 1.0), (&mid(UP), 1.0)), [true; 2]);
     }
 }

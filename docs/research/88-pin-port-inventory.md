@@ -166018,7 +166018,9 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   round wire's seam or a corner edge between two walls, is the continued nets' line: its own curve
   stops at the old end, and the section of two continued walls through it ends where they do, which the
   section does not resolve. This is the pin's `extend_trim_edges` (an iso UV trim on the extended surface).
-- **Only an identified line.** Each use's pcurve holds one parameter exactly and runs evenly in the other, so each
+- **Only an identified line.** Each use's pcurve holds one parameter exactly, at a row of controls the net stores
+  (a clamped end, a knot of full multiplicity; a row between knots is inserted, and its rounding moved one 0.5 mm
+  beside a weight of 2^54 before anything was compared, review 1302J), and runs evenly in the other, so each
   wall gives its line and the edge's place on it. The second wall's knots are moved onto the first's parameter only
   where every one lands exactly on a double (`Line::onto`, in expansions), and the old edge has to lie wholly on both,
   exactly: on the edge's own parameter from 2^35 two walls' different knots rounded to one and 7.6e-5 mm went unseen
