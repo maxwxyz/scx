@@ -1042,6 +1042,22 @@ impl Soup {
                 });
             }
         }
+        // Of a polygon more inside out than not, the area says it looks the other way. Where that
+        // names nothing here, what is left the right way round is named by how the outline winds
+        // round it (PF8509). A face with a piece here that looks the other way keeps that one alone.
+        let named: Vec<Src> = faces.iter().flat_map(|f: &Out| f.srcs.clone()).collect();
+        for face in faces.iter_mut().filter(|f| f.srcs.is_empty()) {
+            let up = face.n.dot(g.m) > 0.0;
+            let q = flat(face.inside);
+            let mut round: BTreeMap<Src, i32> = BTreeMap::new();
+            for (pts, _, src) in cop.iter().filter(|p| !named.contains(&p.2)) {
+                *round.entry(*src).or_insert(0) += wind(pts, q);
+            }
+            let here = round
+                .iter()
+                .filter(|r| if up { *r.1 > 0 } else { *r.1 < 0 });
+            face.srcs = here.map(|r| *r.0).collect();
+        }
         Ok((faces, moved))
     }
 }
