@@ -22,15 +22,24 @@ New code is in `src/write/mesh.rs`. No new dependency: `scx-step` does not tesse
 - **The mesh of a surface body is a shell even where it closes**, as the body has no material.
 - **The item has no link where it is not clear which one is meant**: a body of several solids, or an open mesh of a solid body. The faces keep theirs.
 - **A mesh that cannot be written refuses the file** with `WriteError::Mesh`, which has the mesh and the cause: a part, body or face that is not there, no triangles, an index out of range, a coordinate that is not a number or is 1e9 mm or more, or a wrong number of normals.
-- **The limits are those of the reader**: 1,000,000 points and 2,000,000 triangles in a file.
+- **The limits are those of the reader**: 1,000,000 points and 2,000,000 triangles in a file, and 1,000,000 points of a face, where a point counts for each normal the face has there. A face of more, such as one of 333,334 triangles with three normals of their own each, is refused and not split, so that a face of the body stays one face of the mesh.
+- **A mesh has its body's colour written on it where its link does not lead to that**: the mesh of a surface body, which is tied to the shell while the colour is on the surface model, and one with no link. A colour of the mesh's own goes before it.
 - **A normal of no length is written as the first good one of its face.** A face without any good normal has none in the file.
-- **A mesh of a part the root does not reach is left out with the part.**
+- **A mesh of a part the root does not reach is left out with the part**, not checked and not counted. One for a part that is not in the list is refused all the same.
 
 ## Limits
 
 - Polylines, points and sets are not written. `Mesh::of_import` takes the first layer of a mesh that is on several.
 - The representation holds tessellated items only, as edition 1 of AP242 demands (section 4.1 of the practice). Validation properties for tessellated geometry are not written.
 - **`scx-p21` does not read some of these files back.** Its parser refuses a text of fewer than 4 bytes for each parameter, and a mesh of short coordinates is denser. Measured: flat grids of 10 x 10, 30 x 30 and 100 x 100 points with coordinates such as `10.` are refused, one of 300 x 300 points 0.1 mm apart is read. The files are valid; the same limit refuses such files by other programs. A test in `scx-p21` checks the exact number, so this pull request does not change it.
+
+## Review findings
+
+At 267e79bf, all three fixed in 025d9509, each with a test that failed before:
+
+- 5052270574 (a face of many normals is written with more points than the reader takes): refused as `MeshCause::TooMany` now. Test: `a_face_of_more_points_with_a_normal_than_a_file_may_have_refuses_the_file`, at the limit and one triangle past it.
+- 5052270577 (meshes of parts that are not exported are checked and counted): they are passed over now. Test: `a_mesh_of_a_part_the_root_does_not_reach_is_left_out_with_it`, with a mesh of no faces and one of 1,000,000 points.
+- 5052270579 (the colour of a surface body is lost for its mesh): the mesh is written with it now, also where it has no link. Test: `a_colour_of_the_body_that_the_link_does_not_have_is_the_mesh_s`.
 
 ## Checks
 
@@ -40,17 +49,17 @@ Measured once, not kept as a test: a mesh of 1,000,000 points and 1,996,002 tria
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --lib --test tessellated --test products --test write`, with the NIST files | 267e79bf | 161 + 95 + 19 + 88 passed |
+| `cargo test -p scx-step --lib --test tessellated --test products --test write`, with the NIST files | 025d9509 | 161 + 95 + 19 + 90 passed |
+| `cargo xtask lint` (with the format check), `cargo clippy --workspace --all-targets -- -D warnings` | 025d9509 | passed |
 | `cargo test -p scx-step` with the test files `analytic`, `extras`, `sc_b18_step`, `sc_b20_step`, `synthetic`, `tiny_rounds` and `tp_kernel` | 267e79bf | 286 passed, 2 ignored |
-| `cargo xtask lint` (with the format check), `cargo clippy --workspace --all-targets -- -D warnings` | 267e79bf | passed |
 | `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | bc532160 | 962 passed, 7 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_chamfer` | cb1bdb17 | 2 passed, 3 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_feet` | cb1bdb17 | 2 passed, 1 ignored |
 | `cargo test -p scx-p21` | bc532160 | 120 passed |
 | `cargo metadata --locked` (workspace and `crates/scx-lab`) | bc532160 | passed |
 
-The two `coil_groove_tip` tests take over 15 minutes each. After cb1bdb17, and after the last whole run at bc532160, came only merges of the last review fixes of the pull request below. They change the reading of tessellated items and what the report says of assumed units.
+The two `coil_groove_tip` tests take over 15 minutes each. After cb1bdb17, and after the last whole run at bc532160, came merges of the last review fixes of the pull request below. They change the reading of tessellated items and what the report says of assumed units. The last commit, 025d9509, changes the writing of meshes alone.
 
 On `main` at f61b022f the branch has two conflicts. One is that of the two pull requests below, in the imports of `crates/scx-step/src/read.rs`. The other is in `crates/scx-step/tests/data/NOTICE`, where both sides add a paragraph at the same place; both stay.
 
-final: 267e79bf
+final: 025d9509
