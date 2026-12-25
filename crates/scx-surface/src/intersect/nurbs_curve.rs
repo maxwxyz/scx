@@ -59,8 +59,8 @@ use scx_nurbs::{Approach, NurbsCurve};
 
 use super::strays::{Bends, Motion, Strip, part_strays};
 use super::{
-    Contact, CurveSurfaceHit, Event, Kind, Map, OffSide, OnSurface, ROUNDING, Shape, SidePlane,
-    Target, Turned, Unresolved, classify, in_order, pole_first,
+    Beside, Contact, CurveSurfaceHit, Event, Kind, Map, OffSide, OnSurface, ROUNDING, Shape,
+    SidePlane, Target, Turned, Unresolved, classify, in_order, pole_first,
 };
 use crate::certificate::{
     curve_spans, curve_spans_at, curve_spans_sharp, level, max_ratio, ordinary,
@@ -406,8 +406,17 @@ pub(super) fn isolate(
                 c,
                 run,
                 (t, contact),
-                &|t| placed(target, &spans, c.point(t), t),
-                &|t| (ce.min()..=ce.max()).contains(&t).then_some(t),
+                &Beside {
+                    placed: &|t| placed(target, &spans, c.point(t), t),
+                    place: &|t| (ce.min()..=ce.max()).contains(&t).then_some(t),
+                    period: None,
+                    stays: &|a, b| {
+                        let over = (a.min(b), a.max(b));
+                        hull(&spans, over, |_, p| {
+                            p.is_some_and(|p| target.at_pole(p, 0.0, tol))
+                        })
+                    },
+                },
                 tol,
             );
             let read = pole_first(pole, t, |t| uv_near(target, &spans, c.point(t), t, se, tol))?;
@@ -1184,31 +1193,54 @@ fn off_ruling(
     (x, y): (f64, f64),
     side: &OffSide,
 ) -> [f64; 2] {
-    let mut far = side.at;
-    for span in spans.iter().filter(|span| span.hi > x && span.lo < y) {
+    let (mut far, mut past) = (side.at, false);
+    let within = hull(spans.iter().copied(), (x, y), |end, p| {
+        let Some((l, err)) = p else {
+            return false;
+        };
+        let rounding = side.rounding.max(target.place_error(l, err));
+        if end && matches!(target.angle_side(l, se, rounding), Some(Turned::Past)) {
+            past = true;
+            return false;
+        }
+        let (at, error) = target.away((l, err), target.on_side(l, side.to, se));
+        far = far.max(at + error);
+        true
+    });
+    match (within, past) {
+        (true, _) => [0.0, far],
+        (false, true) => [f64::INFINITY, f64::INFINITY],
+        (false, false) => [0.0, f64::INFINITY],
+    }
+}
+
+/// Whether `each` holds for every Bezier point of the curve's piece `[x, y]`, in the order of the
+/// spans: the curve lies in their hull. It is given whether the point is an end of the piece and the
+/// point in the axes with its errors, `None` where its weight may be nothing.
+fn hull<'a>(
+    spans: impl IntoIterator<Item = &'a Span>,
+    (x, y): (f64, f64),
+    mut each: impl FnMut(bool, Option<([f64; 3], [f64; 3])>) -> bool,
+) -> bool {
+    let over = |span: &&Span| span.hi > x && span.lo < y;
+    spans.into_iter().filter(over).all(|span| {
         let u = |t: f64| ((t - span.lo) / (span.hi - span.lo)).clamp(0.0, 1.0);
         let (from, to) = (u(x), u(y));
         let last = span.net.len().saturating_sub(1);
-        for i in 0..=last {
+        (0..=last).all(|i| {
             let (h, e) = blossom(&span.net, |r| if r <= i { to } else { from });
             let [px, py, pz, w] = h;
             let [ex, ey, ez, ew] = e;
+            let end = (i == 0 && span.lo <= x) || (i == last && span.hi >= y);
             if w <= ew {
-                return [0.0, f64::INFINITY];
+                return each(end, None);
             }
             let (l, sure) = ([px / w, py / w, pz / w], w - ew);
             let err = [(px, ex), (py, ey), (pz, ez)]
                 .map(|(p, e)| (e + ew * (p / w).abs()) / sure + EPS * (p / w).abs());
-            let rounding = side.rounding.max(target.place_error(l, err));
-            let end = (i == 0 && span.lo <= x) || (i == last && span.hi >= y);
-            if end && matches!(target.angle_side(l, se, rounding), Some(Turned::Past)) {
-                return [f64::INFINITY, f64::INFINITY];
-            }
-            let (at, error) = target.away((l, err), target.on_side(l, side.to, se));
-            far = far.max(at + error);
-        }
-    }
-    [0.0, far]
+            each(end, Some((l, err)))
+        })
+    })
 }
 
 fn defect<T, E>(r: Result<T, E>) -> Result<T, SurfaceError> {

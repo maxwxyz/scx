@@ -1128,8 +1128,20 @@ fn isolate(
                 c,
                 run,
                 (t, contact),
-                &|t| path.placed(target, t),
-                &|t| path.place(t),
+                &Beside {
+                    placed: &|t| path.placed(target, t),
+                    place: &|t| path.place(t),
+                    period: path.closed.then_some(TAU),
+                    // An arc leaves its chord by no more than this, and the place is convex.
+                    stays: &|a, b| {
+                        let off = crate::nurbs_invert::up(
+                            path.bends(target).turn * (b - a) * (b - a) / 8.0,
+                        );
+                        [a, b]
+                            .iter()
+                            .all(|&t| target.at_pole(path.placed(target, t), off, tol))
+                    },
+                },
                 tol,
             );
             let read = pole_first(pole, t, |t| {
@@ -1212,6 +1224,18 @@ fn classify(run: &[Event], linear: bool) -> Option<(f64, Contact)> {
             .map(|e| (e.t, Contact::Crossing)),
         n => roots.get(n / 2).map(|e| (e.t, Contact::Tangent)),
     }
+}
+
+/// What [`Target::pole_beside`] asks of the curve.
+struct Beside<'a> {
+    /// Its point in the axes with its error.
+    placed: &'a dyn Fn(f64) -> ([f64; 3], [f64; 3]),
+    /// A parameter in its extent.
+    place: &'a dyn Fn(f64) -> Option<f64>,
+    /// A closed curve's.
+    period: Option<f64>,
+    /// Whether all of it between two parameters is proved [`Target::at_pole`].
+    stays: &'a dyn Fn(f64, f64) -> bool,
 }
 
 /// The uv of a touch read at `t`, or at a horn torus's pole the curve goes through beside it
@@ -2942,28 +2966,28 @@ impl Target {
     /// product of the distances of the two sheets that meet there, so a touch at the pole is read
     /// up to a few `1e-5` along the curve from it, and on one half of the tube only, though the pole
     /// is on both (row PF9104). The run is left as it is: the distance has a cusp at the pole, and
-    /// no step on its slope tells one branch from the other. `placed` gives the curve's point in
-    /// the axes with its error, `place` a parameter in the extent.
+    /// no step on its slope tells one branch from the other.
+    ///
+    /// The pole is the touch's only where the curve is within the tolerance all the way to it: it
+    /// lies between two of the run's events, or the stretch to it is proved. Another piece of the
+    /// curve may go through the pole too, and that is a run of its own.
     fn pole_beside(
         &self,
         c: &Curve,
         run: &[Event],
         (t, contact): (f64, Contact),
-        placed: &dyn Fn(f64) -> ([f64; 3], [f64; 3]),
-        place: &dyn Fn(f64) -> Option<f64>,
+        curve: &Beside<'_>,
         tol: f64,
     ) -> Option<f64> {
         let Shape::Torus { big, small } = self.shape else {
             return None;
         };
         let end = || run.iter().any(|e| e.kind == Kind::End && e.t == t);
-        if (big - small).abs() > ROUNDING * (big + small) || contact != Contact::Tangent || end() {
-            return None;
-        }
-        // Both sheets within the tolerance: only beside the pole.
-        let (x, y, z) = self.axes.local(c.point(t));
-        let rho = fmath::hypot(x, y);
-        if [rho - big, rho + big].map(|s| (fmath::hypot(s, z) - small).abs() > tol) != [false; 2] {
+        if (big - small).abs() > ROUNDING * (big + small)
+            || contact != Contact::Tangent
+            || end()
+            || !self.at_pole((curve.placed)(t), 0.0, tol)
+        {
             return None;
         }
         // The curve's nearest point to the pole, the axes' origin: beside it, a line but for the
@@ -2980,11 +3004,38 @@ impl Target {
             }
             at = next;
         }
-        let at = place(at)?;
-        let (l, err) = placed(at);
+        let at = (curve.place)(at)?;
+        let (l, err) = (curve.placed)(at);
         let [x, y, z] = l;
         let off = fmath::hypot(fmath::hypot(x, y), z);
-        (off <= self.place_error(l, err)).then_some(at)
+        if off > self.place_error(l, err) {
+            return None;
+        }
+        // A closed curve's run may go on past the turn's end, and so may the way from `t`.
+        let (first, last) = (run.first()?.t, run.last()?.t);
+        let within = if last < first {
+            at >= first || at <= last
+        } else {
+            (first..=last).contains(&at)
+        };
+        let near = curve
+            .period
+            .map_or(at, |turn| at + turn * ((t - at) / turn).round());
+        (within || (curve.stays)(t, near)).then_some(at)
+    }
+
+    /// Whether a point in the axes, each coordinate within its error, and all within `off` of it
+    /// lie so near a horn torus's pole that both sheets are within `tol`. The farther sheet's
+    /// distance is `|(rho + big, z)| - small`, and no point is farther from the torus than that. It
+    /// is convex, so a stretch of a line is there where its ends are, a spline where its Bezier
+    /// points are.
+    fn at_pole(&self, (l, err): ([f64; 3], [f64; 3]), off: f64, tol: f64) -> bool {
+        let Shape::Torus { big, small } = self.shape else {
+            return false;
+        };
+        let [x, y, z] = l;
+        let far = fmath::hypot(fmath::hypot(x, y) + big, z) - small;
+        far + off + self.place_error(l, err) <= tol
     }
 
     /// Whether `se` ends at an angle side that no plane has one way in from: a torus's tube angle,

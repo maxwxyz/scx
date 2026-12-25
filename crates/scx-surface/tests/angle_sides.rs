@@ -8,11 +8,11 @@
 //! - where the point is not known well enough to tell, the answer is `Undecided`, never "none".
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, TAU};
 use std::sync::Arc;
 
 use scx_curve::arcs::Arcs;
-use scx_curve::{Curve, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -20,6 +20,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{
     Contact, CurveSurfaceHit, Generator, Procedural, Revolution, Surface, SurfaceError, Torus,
     intersect_curve,
@@ -341,6 +342,99 @@ fn a_line_leaning_through_a_horn_toruss_pole_meets_both_halves_there() {
                         assert!(hits.iter().any(near), "{what}: {hits:?}");
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A spline of two pieces: the first goes through a horn torus's pole at 0, the second touches the
+/// inner wall at height `h` a hundredth of a millimetre further on, the curve leaving the wall
+/// between. The two are hits of their own: the pole is not to take the other's place, nor be given
+/// twice (review of row PF9104).
+#[test]
+fn a_touch_beside_a_horn_toruss_pole_keeps_its_own_place() {
+    let s: Surface = Torus::horn(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    for h in [0.001_f64, 0.002, 0.0028] {
+        let (w, r, z0) = (0.0005, 0.01, 0.0002);
+        let (a, b) = (h - w, h + w);
+        let root = (1.0 - h * h).sqrt();
+        let (x, k) = (1.0 - root, h / root);
+        let from = r + x - k * w;
+        let points = [
+            (0.0, -0.01),
+            (0.0, -0.0049),
+            (0.0, z0),
+            (from * 0.5, (z0 + a) * 0.5),
+            (from, a),
+            (x - r, h),
+            (r + x + k * w, b),
+        ]
+        .map(|(x, z)| [x, 0.0, z]);
+        let knots = [-0.01, -0.01, -0.01, z0, z0, a, a, b, b, b];
+        for back in [false, true] {
+            let (mut points, mut knots) = (points.to_vec(), knots.to_vec());
+            if back {
+                points.reverse();
+                knots.reverse();
+                knots = knots.iter().map(|k| -k).collect();
+            }
+            let n = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
+            let ce = n.domain();
+            let c = (Curve::Nurbs(Arc::new(n)), ce);
+            for (lo, hi, met) in [(0.25, 0.5, vec![0.0, h]), (0.5, 0.75, vec![0.0])] {
+                let what = format!("height {h}, back {back}, from {lo}");
+                let mut found: Vec<f64> = ask(&c, &s, [0.0, lo, 1.0, hi])
+                    .unwrap()
+                    .iter()
+                    .map(|h| match h {
+                        CurveSurfaceHit::Point { point, contact, .. } => {
+                            assert_eq!(*contact, Contact::Tangent, "{what}");
+                            point.z
+                        }
+                        CurveSurfaceHit::Overlap { .. } => panic!("{what}: {h:?}"),
+                    })
+                    .collect();
+                found.sort_by(f64::total_cmp);
+                assert_eq!(found.len(), met.len(), "{what}: {found:?}");
+                for (z, at) in found.iter().zip(&met) {
+                    assert!((z - at).abs() < 1e-9, "{what}: {found:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A whole circle through a horn torus's pole meets both halves there once, wherever its turn
+/// starts: at the pole, a hair to either side of it, or far off.
+#[test]
+fn a_circle_through_a_horn_toruss_pole_meets_it_over_its_turns_end() {
+    let s: Surface = Torus::horn(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    for lean in [0.0, 1e-4, 0.01] {
+        // Its tangent at the pole, and the way to its centre.
+        let size = fmath::hypot(lean, 1.0);
+        let along = Vec3::new(lean / size, 0.0, 1.0 / size);
+        let into = Vec3::new(1.0 / size, 0.0, -lean / size);
+        for turn in [0.0, 1e-7, -1e-7, 5e-6, -5e-6, 2.0] {
+            let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
+            let first = into * -cos + along * sin;
+            let normal = into.cross(along);
+            let centre = Point3::ORIGIN + into * 3.0;
+            let f = Frame::new(centre, normal, first).unwrap();
+            let round = Circle::new(f, Length::from_mm(3.0), Sense::Forward).unwrap();
+            let over = Extent1d::new(0.0, TAU).unwrap();
+            let c = (Curve::Circle(round), over);
+            for (lo, hi) in [(0.25, 0.5), (0.5, 0.75)] {
+                let what = format!("lean {lean}, turned {turn}, from {lo}");
+                let hits = ask(&c, &s, [0.0, lo, 1.0, hi]).unwrap();
+                let poles = hits.iter().filter(|h| match h {
+                    CurveSurfaceHit::Point { point, .. } => point.distance(Point3::ORIGIN) < 1e-12,
+                    CurveSurfaceHit::Overlap { .. } => false,
+                });
+                assert_eq!(poles.count(), 1, "{what}: {hits:?}");
             }
         }
     }
