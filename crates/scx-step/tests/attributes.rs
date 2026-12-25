@@ -1627,8 +1627,8 @@ fn a_material_on_a_target_its_reader_does_not_follow_is_an_attribute() {
     assert_eq!((*aspect, &**items), (40, &[Item::Body(20)][..]));
 }
 
-/// Materials that share a long list of values, or aspects that share a long list of solids, are
-/// looked through no more often than the file has entities.
+/// Materials that share a long list of values, or aspects that share a long list of solids, do not
+/// have it looked through for each of them.
 #[test]
 fn materials_that_share_a_long_list_are_looked_through_in_time() {
     let many = |from: u64| (from..).take(SHARING);
@@ -1672,13 +1672,16 @@ fn materials_that_share_a_long_list_are_looked_through_in_time() {
             at + 6
         ) + &property(at, at + 5)
     }));
-    for entities in [values, solids] {
+    for (entities, given) in [(values, true), (solids, false)] {
         let read = in_time(&file(MM, &entities));
         let named: BTreeSet<u64> = (read.attributes.iter().map(|a| a.entity))
             .chain(read.left_out.iter().map(|l| l.entity))
             .collect();
         assert_eq!(named.len(), SHARING);
-        assert!(read.left_out.iter().any(|l| l.reason == Reason::Material));
+        let material = |l: &LeftOut| l.reason == Reason::Material;
+        assert!(read.left_out.iter().any(material));
+        // A list of values is looked through once, so that each of its properties is known.
+        assert!(!given || read.left_out.iter().all(material) && read.attributes.is_empty());
     }
 }
 
@@ -1923,4 +1926,49 @@ fn a_context_gives_the_unit_of_every_quantity() {
         .collect();
     let expected = cases.map(|(_, _, quantity, value, unit)| measure(quantity, value, unit));
     assert_eq!(found, expected);
+}
+
+/// Aspects that share a long list of solids are followed as far as the file is long, by the
+/// material reader and by this one alike: a material is given by one of them, not by both and not
+/// by none.
+#[test]
+fn a_material_is_given_by_one_reader_however_many_share_its_solids() {
+    let solids: Vec<String> = (10_000..12_000).map(|id: u64| format!("#{id}")).collect();
+    let mut entities = format!("#53=SHAPE_REPRESENTATION('',({}),#5);\n", solids.join(","));
+    entities.extend(
+        solids
+            .iter()
+            .map(|id| format!("{id}=MANIFOLD_SOLID_BREP('',#21);\n")),
+    );
+    // Each with a solid of its own as well.
+    entities.extend((20_000..).step_by(20).take(200).map(|at| {
+        format!(
+            "#{}=SHAPE_ASPECT('','',#13,.T.);\n#{}=PROPERTY_DEFINITION('','',#{});\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#53);\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{});\n\
+             #{}=SHAPE_REPRESENTATION('',(#{}),#5);\n#{}=MANIFOLD_SOLID_BREP('',#21);\n{}",
+            at + 6,
+            at + 7,
+            at + 6,
+            at + 8,
+            at + 7,
+            at + 9,
+            at + 7,
+            at + 10,
+            at + 10,
+            at + 11,
+            at + 11,
+            attribute(at, "material property", at + 6, &text("steel"))
+        )
+    }));
+    let ex = file(MM, &entities);
+    let materials = scx_step::material::read(&ex).len();
+    let read = all(&ex);
+    let listed = |reason| read.left_out.iter().filter(|l| l.reason == reason).count();
+    assert!((1..200).contains(&materials), "{materials}");
+    assert_eq!(listed(Reason::Material), materials);
+    assert_eq!(
+        read.attributes.len() + listed(Reason::Shared),
+        200 - materials
+    );
 }
