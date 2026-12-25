@@ -50,6 +50,8 @@ mod everything;
 mod pmi;
 #[path = "x/same_file.rs"]
 mod same_file;
+#[path = "write/weights.rs"]
+mod weights;
 
 type V = [f64; 3];
 

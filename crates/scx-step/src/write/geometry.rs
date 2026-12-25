@@ -7,13 +7,19 @@
 //! is the same set of points with its frame's z turned over (its y term and its height run the
 //! other way): the placement is written with that z, and the face says which way its normal
 //! points ([`surface_normal_agrees`]).
+//!
+//! A rational spline is written with the control points its evaluation reads, which at very
+//! little weight are not the ones it was given ([`evaluated`]), and with weights a reader can
+//! multiply by ([`lifted`]).
+
+use std::borrow::Cow;
 
 use scx_curve::Curve;
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs::{Approach, NurbsCurve, weights_near_one};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_p21::part42::geom::{
     self as g, BSplineCurve, BSplineSurface, CurveForm, KnotSpec, Logical, Placement, SurfaceForm,
     Vector,
@@ -52,6 +58,94 @@ fn distinct(full: &[f64]) -> (Vec<f64>, Vec<usize>) {
         }
     }
     (knots, mults)
+}
+
+/// The control points `P` of a rational spline as its points are evaluated, or `None` where they
+/// are that already: to four roundings of the largest coordinate among them.
+///
+/// The kernel keeps `P` and the rounded products `H = w P`, and evaluates from `H`. With little
+/// weight a product runs out of digits, and `H / w` is any distance from `P`: 2e-5 mm at a
+/// weight of 2^-1060, 0.4 mm at 2^-1074. A file of such a `P` is of another shape than the body,
+/// off its own vertices and with another area than it states, so there `H / w` is written (as
+/// the pin writes every point).
+fn evaluated(points: &[[f64; 3]], weighted: &[[f64; 3]], weights: &[f64]) -> Option<Vec<[f64; 3]>> {
+    let rounding = 4.0 * f64::EPSILON * largest(points.iter());
+    let mut moved = false;
+    let of = points.iter().zip(weighted).zip(weights);
+    let points = of
+        .map(|((p, h), w)| {
+            let mut p = *p;
+            for (p, h) in p.iter_mut().zip(h) {
+                let q = h / w;
+                if (q - *p).abs() > rounding {
+                    *p = q;
+                    moved = true;
+                }
+            }
+            p
+        })
+        .collect();
+    moved.then_some(points)
+}
+
+/// The weights a rational spline is written with where its own are all so small that a product
+/// with a coordinate may lose digits, `None` where they are not: all of them times one power of
+/// two, which is exact and moves no point. A reader's own products then keep theirs. As they
+/// were, scx's IGES reader refuses the curve, and its STEP reader finds no bound for the face.
+fn lifted(weights: &[f64]) -> Option<Vec<f64>> {
+    /// 2^-970. A coordinate of 2^-52 mm times this is the least normal number.
+    const LIGHT: f64 = f64::from_bits((1023 - 970) << 52);
+    /// 2^537, half way up from the least number there is.
+    const UP: f64 = f64::from_bits((1023 + 537) << 52);
+    if weights.iter().any(|&w| w >= LIGHT) {
+        return None;
+    }
+    let up: Vec<f64> = weights.iter().map(|w| w * UP).collect();
+    // `up` itself where the weights are too far apart for one scale near 1.
+    let near = weights_near_one(&up).map(Cow::into_owned);
+    Some(near.unwrap_or(up))
+}
+
+/// The control points and weights a rational spline is written with, where they are not its own
+/// ([`evaluated`], [`lifted`]).
+fn rewritten(
+    points: &[[f64; 3]],
+    weighted: &[[f64; 3]],
+    weights: &[f64],
+) -> Option<(Vec<[f64; 3]>, Vec<f64>)> {
+    match (evaluated(points, weighted, weights), lifted(weights)) {
+        (None, None) => None,
+        (p, w) => Some((
+            p.unwrap_or_else(|| points.to_vec()),
+            w.unwrap_or_else(|| weights.to_vec()),
+        )),
+    }
+}
+
+/// `n` with the control points and weights it is written with ([`rewritten`]).
+fn curve_written(n: &NurbsCurve<3>) -> Result<Cow<'_, NurbsCurve<3>>, Unwritable> {
+    let own = n.weighted_points().zip(n.weights());
+    let Some((points, weights)) = own.and_then(|(h, w)| rewritten(n.points(), h, w)) else {
+        return Ok(Cow::Borrowed(n));
+    };
+    let n = NurbsCurve::new(n.knot_vector().clone(), points, Some(weights));
+    n.map(Cow::Owned).map_err(|_| Unwritable::Curve)
+}
+
+/// As [`curve_written`], of a surface.
+fn surface_written(n: &NurbsSurface<3>) -> Result<Cow<'_, NurbsSurface<3>>, Unwritable> {
+    let net = n.points();
+    let own = n.weighted_points().zip(n.weights());
+    let new = own.and_then(|(h, w)| rewritten(net.points(), h.points(), w.points()));
+    let Some((points, weights)) = new else {
+        return Ok(Cow::Borrowed(n));
+    };
+    let [u, v] = [ParamAxis::U, ParamAxis::V].map(|axis| n.knot_vector(axis).clone());
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let n = Net::new(rows, cols, points)
+        .and_then(|p| Ok((p, Net::new(rows, cols, weights)?)))
+        .and_then(|(p, w)| NurbsSurface::new(u, v, p, Some(w)));
+    n.map(Cow::Owned).map_err(|_| Unwritable::Surface)
 }
 
 /// The parameters from `a` to `b` at which [`least`] looks at a line. No line wound evenly some
@@ -276,6 +370,7 @@ pub fn curve(c: &Curve) -> Result<g::Curve, Unwritable> {
             semi_imag_axis: k.semi_y().mm(),
         },
         Curve::Nurbs(n) => {
+            let n = &*curve_written(n)?;
             let full = n.knots();
             let (knots, multiplicities) = distinct(full);
             let points: Vec<[f64; 3]> = n.points().to_vec();
@@ -340,6 +435,7 @@ pub fn surface(s: &Surface) -> Result<g::Surface, Unwritable> {
             }
         }
         Surface::Nurbs(n) => {
+            let n = &*surface_written(n)?;
             let net = n.points();
             let (ud, vd) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
             let (uk, um) = distinct(n.knots(ParamAxis::U));
@@ -386,7 +482,6 @@ mod tests {
     use std::sync::Arc;
 
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::Net;
     use scx_p21::exchange::Header;
     use scx_p21::part42::read::Reader;
     use scx_p21::units::Units;
@@ -400,6 +495,45 @@ mod tests {
         let mut w = Writer::new();
         let id = write(&mut w);
         (Exchange::new(Header::default(), w.finish(None)), id)
+    }
+
+    /// The control points written are the given ones wherever a product with the weight keeps its
+    /// digits, at any size of either, and the evaluated ones where it lost them.
+    #[test]
+    fn control_points_are_written_as_given_until_the_weight_loses_them() {
+        let of = |points: &[[f64; 3]], w: f64| {
+            let h: Vec<[f64; 3]> = points.iter().map(|p| p.map(|x| x * w)).collect();
+            evaluated(points, &h, &vec![w; points.len()])
+        };
+        for size in [1e-9, 1.0, 1e9, 1e140] {
+            let points = [[0.1, 0.2, 0.3], [-0.7, 1.1, 1e-17]].map(|p| p.map(|x| x * size));
+            for w in [1e-280, 1e-3, 0.7, 1.0 / 3.0, 3.0, 1e150] {
+                assert_eq!(of(&points, w), None, "{size} {w}");
+            }
+        }
+        // 2^-1060 keeps a coordinate to 2^-14 mm, 2^-1074 to 1 mm.
+        let (light, least) = (f64::from_bits(1 << 14), f64::from_bits(1));
+        assert_eq!(of(&[[5.0, 0.0, 0.25]], light), None);
+        let lost = [[5.0, 0.0, 2e-5], [0.0, 1.0, 0.25]];
+        let kept = [[5.0, 0.0, 0.0], [0.0, 1.0, 0.25]];
+        assert_eq!(of(&lost, light), Some(kept.to_vec()));
+        let near = of(&[[5.0, 0.4, 0.6]], least);
+        assert_eq!(near, Some(vec![[5.0, 0.0, 1.0]]));
+    }
+
+    /// Weights a product loses digits with are written times a power of two, each its own part of
+    /// the others still; common ones, and any beside a common one, as they are.
+    #[test]
+    fn weights_are_written_as_given_until_products_with_them_lose_digits() {
+        for w in [&[1.0, 0.7][..], &[1e-290], &[1e300, 1e-300], &[5e-324, 1.0]] {
+            assert_eq!(lifted(w), None, "{w:?}");
+        }
+        let bits = |b: u64| f64::from_bits(b);
+        assert_eq!(lifted(&[bits(1), bits(3)]), Some(vec![0.5, 1.5]));
+        assert_eq!(lifted(&[bits(1 << 14); 2]), Some(vec![1.0; 2]));
+        let near = lifted(&[1e-300, 3e-300]).unwrap();
+        assert!((1.0..2.0).contains(&near[1]), "{near:?}");
+        assert_eq!(near[1] / near[0], 3e-300 / 1e-300);
     }
 
     /// A rational NURBS curve is written as the file's B-spline and read back with its
