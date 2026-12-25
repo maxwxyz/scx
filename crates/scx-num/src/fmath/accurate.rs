@@ -804,6 +804,19 @@ const STIRLING_TERMS: usize = 51;
 /// the integers below -2) next to which its terms cancel. For `|x| < 192` every term is below
 /// `2^11` and the budget below `2^17` units, absolute; from there on the value is above a
 /// quarter of its largest term. Both are far inside [`C`].
+///
+/// No value here is below `2^-54` in size, so that error stays far below the spacing of the
+/// doubles at the result, whether or not a rung decides:
+///
+/// - For `x > 0` the function is convex with its zeros at 1 and 2, so the smallest values are at
+///   the doubles next to these.
+/// - For `x = -a`, `|Gamma(-a)| = pi / (|sin(pi a)| Gamma(1 + a))`. Below `a = 2`,
+///   `Gamma(1 + a) <= 2` makes that at least `pi/2`. From `a = 18`, `a` is `2^-48` or more from
+///   an integer, so it is at most `2^47 pi / 18! < 0.07`. The logarithm is above 0.4 in size in both.
+/// - Between two poles from -2 to -18 it is convex again, rises to infinity at both and is
+///   negative halfway, so it has one zero in each half, and its smallest values are at the
+///   doubles beside those. The test `no_logarithm_of_gamma_is_tiny` finds them all; the least is
+///   `5.6e-17`, at `-0x1.3a7fc9600f86cp+1`.
 #[cold]
 #[inline(never)]
 pub(super) fn ln_gamma(x: f64) -> f64 {

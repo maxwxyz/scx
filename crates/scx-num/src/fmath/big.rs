@@ -437,9 +437,11 @@ fn climb(ladder: &[usize], test: impl Fn(&Big) -> Option<f64>, f: impl Fn(usize)
 }
 
 /// The result where no precision decided: the most precise value, rounded. The true value and
-/// `last` then lie within the last radius (about `2^-440` of the value) of a halfway point, so
-/// this is one of the two doubles next to it, at worst the neighbour of the correct one, and
-/// the same one on every platform.
+/// `last` then lie within the last radius of a halfway point, so this is one of the two doubles
+/// next to it, at worst the neighbour of the correct one, and the same one on every platform.
+/// That needs a radius far below the spacing of the doubles there. It is at most `2^-440` of the
+/// value for [`round_ball`], and `2^-464` of `max(|v|, 1)` for `ln_gamma`, whose results are
+/// zero or above `2^-54` in size (shown at `accurate::ln_gamma`), so spaced by `2^-106` or more.
 ///
 /// For most functions a theorem or an exact check keeps every input from here. For `erfc` and
 /// `ln_gamma` only a search for the nearest cases does (research note 70, section 5).

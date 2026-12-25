@@ -122,14 +122,14 @@ Checked: 0 misrounded on the CORE-MATH subsets, on every 40th line of the full `
 | path | bound | radius |
 |---|---|---|
 | `erfc`, `|x| < 1/2`: `1 - erf x` | `2^-71.9` of `erf`'s series | `2^-70` |
-| `erfc a`, `1/2 <= a <= 27.3`: `e^(-a^2) G(a)` | `2^-68.9` for `G`, `2^-68` for the exponential, `2^-67.3` together | `2^-66` |
+| `erfc a`, `1/2 <= a <= 27.3`: `e^(-a^2) G(a)` | `2^-68.93` for `G` (`2^-69.48` left out, `2^-70.59` from the terms in doubles), `2^-68` for the exponential, `2^-67.39` together | `2^-66` |
 | `erfc(-a)`, `1/2 <= a <= 6`: `2 - erfc a` | the same, of a part below a third of the value | `2^-67` |
 | `ln_gamma` next to 2: `z B(z)`, `x = 2 + z` | `2^-70.5` | `2^-69` |
 | `ln_gamma`, `-1/2 < x < 16` | `2^-70.5` of the series, the logarithms' own (§4.2, §4.2a) and `2^-97` of the parts, absolute | ball, twice each |
 | `ln_gamma` from 16: Stirling | `2^-73.2`: `2^-74.3` from `ln x`, `2^-75.2` left out, `2^-75.1` from the terms in doubles | `2^-72` |
 
 - `G(a) = e^(a^2) erfc a` is a Taylor series at the centre of each of 23 quarters of a binade, and
-  `e^(-a^2)` is taken at the exact `a^2`. Past `x = 26.54` the result is subnormal: `round_scaled_or`
+  `e^(-a^2)` is taken at the exact `a^2`. From about `x = 26.543` the result is subnormal: `round_scaled_or`
   rounds it once.
 - `ln Gamma(x)` has zeros at 1 and 2 and, between the poles, two in each unit interval below -2.
   `z B(z)` and `ln(1 + z)` keep their relative accuracy at the first two. For `x <= -1/2` there is no
@@ -262,7 +262,9 @@ argument that midpoints cannot occur, or an exact decision.
   own rounding test, and that the ladder always ends in one rests on that search. If no rung decided,
   the 512-bit value would be rounded as it is (`big::undecided`): the ladder has two rungs and never
   goes on, and the result is one of the two doubles beside the true value, the same on every
-  platform. No input known does that.
+  platform. For `ln_gamma`, whose last radius is `2^-464` absolute below 1, this holds as no result
+  but the zeros at 1 and 2 is below `2^-54` in size (the argument is at `accurate::ln_gamma`; the
+  least, `5.6e-17`, is found by a test). No input known ends there.
 
 ## 6. Cost
 

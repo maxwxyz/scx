@@ -449,7 +449,7 @@ fn erfc_is_correctly_rounded() {
     let mut rng = Rng::new(Rng::DEFAULT_SEED);
     let mut xs = Vec::new();
     // 2^-55 and its half ulp, the ends of the methods, each binade's quarters, the largest
-    // finite results' edges: subnormal from 26.54, zero from 27.23
+    // finite results' edges: subnormal from 26.543, zero from 27.23
     let mut edges = vec![
         pow2(-55),
         2.0 * pow2(-55),

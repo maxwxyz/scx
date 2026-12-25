@@ -32,9 +32,9 @@ const ZERO: f64 = 27.3;
 /// `erf`'s series is within `2^-71.9` of itself (the first term left out below `2^-75`, the
 /// doubles' part `2^-72.1`), and `1 -+ erf` is not below 0.92 of `erf`.
 const SERIES_ERR: f64 = 8.470329472543003e-22; // 2^-70
-/// `G` is within `2^-68.9` ([`scaled`]) and `e^(-a^2)` within `2^-68`: `2^-67.3` together.
+/// `G` is within `2^-68.93` ([`scaled`]) and `e^(-a^2)` within `2^-68`: `2^-67.39` together.
 const TAIL_ERR: f64 = 1.3552527156068805e-20; // 2^-66
-/// `2 - erfc a` for `a >= 1/2`: `erfc a < 0.48` carries its `2^-67.3` to a value above 1.52.
+/// `2 - erfc a` for `a >= 1/2`: `erfc a < 0.48` carries its `2^-67.39` to a value above 1.52.
 const REFLECTED_ERR: f64 = 6.776263578034403e-21; // 2^-67
 
 /// `erfc x`.
@@ -79,7 +79,7 @@ fn erf_ratio(a: f64) -> (f64, f64) {
         .fold((tail, 0.0), |s, &c| dd::add(c, dd::mul(s, t)))
 }
 
-/// `G(a) = e^(a^2) erfc a` for `1/2 <= a < 28`, within `2^-68.9` of itself.
+/// `G(a) = e^(a^2) erfc a` for `1/2 <= a < 28`, within `2^-68.93` of itself.
 ///
 /// The top bits of `a` pick its quarter of a binade `[2^e (1 + q/4), 2^e (1 + (q + 1)/4))`,
 /// with centre `c`; `h = a - c` is exact and `|h| <= 2^e / 8`. The terms to `h^5` are summed in
@@ -87,9 +87,9 @@ fn erf_ratio(a: f64) -> (f64, f64) {
 ///
 /// - `G(a) = 2/sqrt(pi) int_0^inf e^(-s^2 - 2 a s) ds`, so its derivatives alternate in sign and fall
 ///   in size as `a` grows. The rest of the series is then at most `|G^(23)| |h|^23 / 23!` at the
-///   interval's lower end: below `2^-69.4` of `G` (at 16).
+///   interval's lower end: below `2^-69.48` of `G` (at 16).
 /// - Horner's rule rounds the doubles' term `g_k h^k` by at most `2 (k - 6) + 2` units of
-///   `2^-53`: below `2^-70.5` of `G` in all (at 16; the terms fall by 9 or more).
+///   `2^-53`: below `2^-70.59` of `G` in all (at 16; the terms fall by 9 or more).
 /// - The double-double sums add below `2^-98`.
 fn scaled(a: f64) -> (f64, f64) {
     let quarter = a.to_bits() >> 50;

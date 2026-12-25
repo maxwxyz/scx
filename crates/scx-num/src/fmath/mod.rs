@@ -10,7 +10,8 @@
 //! `-`, `*`, `/`, `sqrt` and the error-free transformations are used, all of them
 //! correctly rounded by IEEE 754, so the bits do not depend on the platform.
 //!
-//! Every function is correctly rounded (round to nearest, ties to even), by Ziv's
+//! Every function is correctly rounded (round to nearest, ties to even; for `erfc` and
+//! `ln_gamma` at every input known, by a search and not by a proof, see Accuracy), by Ziv's
 //! strategy: the double-double result carries a proven error bound, and a rounding test
 //! (`dd::round_or` and its scaled forms) keeps it only when every value within the bound
 //! rounds to the same double. Otherwise a slower path decides: for `sin`, `cos`, `tan`,
@@ -166,7 +167,7 @@ pub fn ln_1p(x: f64) -> f64 {
 /// `erfc(x) = 1 - erf(x)`, the complementary error function: twice the area under
 /// `e^(-t^2) / sqrt(pi)` past `x`. `erfc(z / sqrt(2)) / 2` is the part of a normal
 /// distribution past `z` standard deviations. It keeps its relative accuracy where it is
-/// tiny (`1 - erf(x)` in doubles is 0 from about 5.9 on); it is subnormal from about 26.55
+/// tiny (`1 - erf(x)` in doubles is 0 from about 5.9 on); it is subnormal from about 26.543
 /// and 0 from about 27.23.
 ///
 /// Correctly rounded wherever the rounding test decides, which is every input known; if one

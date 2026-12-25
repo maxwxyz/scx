@@ -220,6 +220,48 @@ mod tests {
         assert!(below <= 0.5 && above <= 0.5, "{below} {above}");
     }
 
+    /// The smallest size `ln |Gamma(x)|` has at a double other than 1 and 2: at the doubles beside
+    /// its zeros, for the reasons given at [`accurate::ln_gamma`].
+    #[test]
+    fn no_logarithm_of_gamma_is_tiny() {
+        let mut least = (f64::INFINITY, 0.0);
+        let mut see = |x: f64| {
+            let v = accurate::ln_gamma_big(x, 8).to_f64();
+            if v.abs() < least.0 {
+                least = (v.abs(), x);
+            }
+            v
+        };
+        for zero in [1.0f64, 2.0] {
+            see(zero.next_down());
+            see(zero.next_up());
+        }
+        for n in 2..18 {
+            let pole = f64::from(n);
+            for (inside, middle) in [
+                (pole.next_up(), pole + 0.5),
+                ((pole + 1.0).next_down(), pole + 0.5),
+            ] {
+                assert!(see(-middle) < 0.0, "{middle}");
+                // From above zero (else the zero lies between the pole and the first double).
+                let (mut above, mut below) = (inside, middle);
+                if see(-above) < 0.0 {
+                    continue;
+                }
+                while above.to_bits().abs_diff(below.to_bits()) > 1 {
+                    let x = f64::from_bits(u64::midpoint(above.to_bits(), below.to_bits()));
+                    if see(-x) > 0.0 {
+                        above = x;
+                    } else {
+                        below = x;
+                    }
+                }
+            }
+        }
+        assert_eq!(least, (5.619_192_358_950_097e-17, -2.457_024_738_220_800_6));
+        assert!(least.0 > dd::pow2(-54));
+    }
+
     /// Where the sums of [`zeta_less_one`] and [`euler`] stop and the Euler-Maclaurin formula
     /// takes over, and the Bernoulli numbers `B_2` to `B_20` it uses: the first term left out
     /// is below `2^-160` of the result.
