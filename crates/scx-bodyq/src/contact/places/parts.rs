@@ -938,8 +938,9 @@ impl<'a> Pair<'_, 'a> {
         }])
     }
 
-    /// The runs along straight lines of a cone: over a plane that leans as the cone does, and beside a cylinder or a
-    /// straight edge that runs along it. `None` for any other two shapes.
+    /// The runs along straight lines of a cone: over a plane that leans as the cone does, beside a cylinder or a
+    /// straight edge that runs along it, and beside a cone of the same angle and a parallel axis. `None` for any
+    /// other two shapes.
     fn rulings(
         &mut self,
         s: Shape,
@@ -954,89 +955,147 @@ impl<'a> Pair<'_, 'a> {
         let Shape::Cone { o, a, r, cos, sin } = cone else {
             return Ok(None);
         };
+        if sin == 0.0 {
+            return Ok(None);
+        }
         let reach = self.reach();
-        // a point of the cone's line, the line's direction, its normal, and the other's point and radius
-        let found = match other {
+        let slack = self.sizes.slack;
+        let touch = self.sizes.touch;
+        // the lines of the cone in the plane of its axis and the other shape: `e` from the axis, each with its normal,
+        // how far the other shape is along that, and where that shape's line ends
+        let line = |e: Vec3| (o + e * r, e * sin + a * cos, e * cos - a * sin);
+        let whole = [f64::NEG_INFINITY, f64::INFINITY];
+        // the stretch of a line where the cone's radius, `r` at 0, is above `w`; it ends at the apex
+        let wider_than = |w: f64| {
+            let end = (w - r) / sin;
+            if sin < 0.0 {
+                [f64::NEG_INFINITY, end]
+            } else {
+                [end, f64::INFINITY]
+            }
+        };
+        let mut found: Vec<(Vec3, f64, [f64; 2])> = Vec::new();
+        match other {
             Shape::Plane { o: p, n } => {
-                let up = n.dot(a);
-                if (up.abs() - sin.abs()).abs() * reach.far > reach.slack || sin == 0.0 {
+                if (n.dot(a).abs() - sin.abs()).abs() * reach.far > slack {
                     return Ok(None);
                 }
-                // the cone's normal `e cos - a sin` is the plane's, one way or the other
-                let m = if up * sin > 0.0 { -n } else { n };
+                // the cone's normal is the plane's, one way or the other
+                let m = if n.dot(a) * sin > 0.0 { -n } else { n };
                 let Some(e) = (m + a * sin).normalized() else {
                     return Ok(None);
                 };
-                let foot = o + e.as_vec() * r;
+                let (foot, _, m) = line(e.as_vec());
                 let d = (p - foot).dot(m);
-                (foot, e.as_vec() * sin + a * cos, m, d, 0.0)
+                if d < -touch {
+                    // the plane cuts the cone, which is nearest to it nowhere along a line
+                    return Ok(None);
+                }
+                found.push((e.as_vec(), d, whole));
             }
             Shape::Rod { o: p, a: b, r: q } => {
-                // the line lies in a plane with the axis
-                let mut out = None;
-                let w = p - o;
-                let h = w.dot(a);
-                let away = w - a * h;
-                let e = match away.normalized() {
-                    Some(e) if away.length() > reach.slack => e.as_vec(),
-                    _ => match (b - a * b.dot(a)).normalized() {
-                        Some(e) => e.as_vec(),
-                        None => return Ok(None),
-                    },
-                };
-                for e in [e, -e] {
-                    let run = e * sin + a * cos;
-                    if run.cross(b).length() * reach.far <= reach.slack {
-                        let m = e * cos - a * sin;
-                        let foot = o + e * r;
-                        let d = (p - foot).dot(m);
-                        let on = foot + run * (p - foot).dot(run) + m * d;
-                        if on.distance(p) <= reach.slack {
-                            out = Some((foot, run, m, d, q));
-                        }
+                for e in self.beside_axis(o, a, p, b) {
+                    let (foot, run, m) = line(e);
+                    let d = (p - foot).dot(m);
+                    let on = foot + run * (p - foot).dot(run) + m * d;
+                    if run.cross(b).length() * reach.far > slack || on.distance(p) > slack {
+                        continue;
                     }
+                    if d.abs() < q - touch {
+                        return Ok(None);
+                    }
+                    // inside the cone the line is the near one while its axis is not passed
+                    let (side, over) = if d < 0.0 {
+                        (-1.0, wider_than(-d * cos))
+                    } else {
+                        (1.0, whole)
+                    };
+                    found.push((e, d - side * q, over));
                 }
-                match out {
-                    Some(o) => o,
-                    None => return Ok(None),
+                if found.is_empty() {
+                    return Ok(None);
+                }
+            }
+            Shape::Cone {
+                o: p,
+                a: b,
+                r: q,
+                sin: other,
+                ..
+            } => {
+                if !reach.parallel(a, b) || (sin.abs() - other.abs()).abs() * reach.far > slack {
+                    return Ok(None);
+                }
+                // the other's parallel line lies on the same side of its own axis, its normal the same, or on the
+                // far one, the two normals opposite; its radius grows by `growth` along the line
+                let growth = a.dot(b).signum() * other;
+                let same = if growth * sin > 0.0 { 1.0 } else { -1.0 };
+                for e in self.beside_axis(o, a, p, b) {
+                    let (foot, run, m) = line(e);
+                    let at = p + e * (same * q);
+                    let (d, start) = ((at - foot).dot(m), (at - foot).dot(run));
+                    // in the plane square to the lines the two are circles, the second's centre `back` before the first's
+                    // along the normal
+                    let back = (q - (r + start * sin)) / cos - d;
+                    let nearest = if same < 0.0 {
+                        d >= -touch
+                    } else {
+                        d.abs() <= touch || back * d > 0.0
+                    };
+                    if nearest {
+                        let end = start - q / growth;
+                        let over = if growth > 0.0 {
+                            [end, f64::INFINITY]
+                        } else {
+                            [f64::NEG_INFINITY, end]
+                        };
+                        found.push((e, d, over));
+                    } else if same < 0.0 && e.dot(p - o) > 0.0 {
+                        // the two cut each other between their axes
+                        return Ok(None);
+                    }
                 }
             }
             _ => return Ok(None),
-        };
-        let (foot, run, m, d, q) = found;
-        // a plane under the cone's own side cuts it there
-        if matches!(other, Shape::Plane { .. }) && d < -self.sizes.touch {
-            return Ok(None);
         }
-        let over = d.abs() - q;
-        let slack = self.sizes.slack;
-        if over < -self.sizes.touch {
-            return Ok(None);
+        let faces = matches!(self.on(), [Entity::Face(_), Entity::Face(_)]);
+        if self.sizes.cross && faces {
+            self.crossing(s, t, work)?;
         }
-        let gap = Ivl::new((over - slack).max(0.0), over.abs() + slack);
-        if gap.lo > self.sizes.most {
-            return Ok(Some(Vec::new()));
+        let mut out = Vec::new();
+        let own = wider_than(0.0);
+        for (e, d, over) in found {
+            let (foot, run, m) = line(e);
+            let gap = Ivl::new((d.abs() - slack).max(0.0), d.abs() + slack);
+            if gap.lo > self.sizes.most {
+                continue;
+            }
+            let to_other = if d >= 0.0 { m } else { -m };
+            let on_other = foot + m * d;
+            let (pair, n) = if flip {
+                ([on_other, foot], -to_other)
+            } else {
+                ([foot, on_other], to_other)
+            };
+            let over = [own[0].max(over[0]), own[1].min(over[1])];
+            out.extend(self.lines(pair, (n, run), over, gap, 0.0, work)?);
         }
-        let to_other = if d >= 0.0 { m } else { -m };
-        let on_other = foot + to_other * over;
-        let (pair, n) = if flip {
-            ([on_other, foot], -to_other)
+        Ok(Some(out))
+    }
+
+    /// The two ways from the axis of a cone in its plane with a line: towards a point of the line, or along the line where
+    /// it crosses the axis.
+    fn beside_axis(&self, o: Point3, a: Vec3, p: Point3, b: Vec3) -> Vec<Vec3> {
+        let w = p - o;
+        let away = w - a * w.dot(a);
+        let along = b - a * b.dot(a);
+        let v = if away.length() > self.sizes.slack {
+            away
         } else {
-            ([foot, on_other], to_other)
+            along
         };
-        // the line ends at the apex, `foot` at the radius `r` and the line's parameter 0
-        let apex = if sin == 0.0 {
-            f64::NEG_INFINITY
-        } else {
-            -r / sin
-        };
-        let over = if sin < 0.0 {
-            [f64::NEG_INFINITY, apex]
-        } else {
-            [apex, f64::INFINITY]
-        };
-        let finds = self.lines(pair, (n, run), over, gap, 0.0, work)?;
-        Ok(Some(finds))
+        let e = v.normalized().map(|e| e.as_vec());
+        e.into_iter().flat_map(|e| [e, -e]).collect()
     }
 
     /// The runs along an edge that keeps one distance from a face, as one of its own faces does: an outline of a flat

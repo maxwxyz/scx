@@ -9,8 +9,11 @@
 //! [`hunt`] halves the box. A piece is dropped where the distance is proved past the most asked for, to
 //! rise or fall along one parameter all over it, or to curve towards 0 along some direction. Where it is proved to
 //! curve away from 0 in every direction, the piece holds one least place at most and Newton's steps find
-//! it. A piece that shrinks to nothing with none of this proved ends the hunt ([`Halt::Fine`]): the
-//! list is complete or there is none.
+//! it.
+//!
+//! What is left are places where the distance has no bend to read, as over a line that touches the circle below it: it
+//! grows with the fourth power there. The pieces left about such a place are one [`Level`], a place known to its
+//! width. One too wide to be a place ends the hunt ([`Halt::Fine`]): the list is complete or there is none.
 
 use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
@@ -27,6 +30,13 @@ use crate::error::BodyqError;
 
 /// The size in millimetres below which a piece that settles nothing is not cut again.
 const SMALL: f64 = 1e-8;
+
+/// The share of a coincidence to which a piece is cut before it counts as level.
+const LEVEL: f64 = 0.125;
+
+/// The coincidences over which the distance may be level to rounding and still be one place. A fourth power stays below the
+/// rounding of its slope for about the cube root of that, 1e-5 of the size.
+const LEVEL_MOST: f64 = 64.0;
 
 /// Newton's most steps to a least place. Each converges quadratically in a piece where the distance curves one way.
 const STEPS: usize = 40;
@@ -232,40 +242,55 @@ impl Field<'_> {
         matches!(self, Self::Off { shape, .. } if shape.is_surface())
     }
 
-    /// Whether the points of `y`, inside a round surface and some of them maybe on its axis or its core, are nowhere
-    /// nearest to the surface. Its distance has a ridge there and no slope.
+    /// Whether the points of `y`, some of them maybe on the axis or the core of a round shape, are nowhere nearest to
+    /// it. Its distance has a ridge there and no slope. `inside` says whether they are inside the surface.
     ///
-    /// About a point, a line or a circle the distance from that core curves up, so what it takes from the surface's radius
-    /// has no least value. In a cone the distance is `h sin + r cos - rho cos`, `h` along the axis and `rho` from
-    /// it. With `W` the vector from the axis, a least value along one parameter needs `rho' = h' tan`, and there
-    /// `rho rho'' = |W'|^2 - rho'^2 + W . W''`: none is where `|W'| < |h' tan|`, as `|rho'| <= |W'|`, and none
-    /// where `|W'|^2 - (h' tan)^2 + W . W'' - rho h'' tan > 0`, as the distance curves down.
-    fn leaves_core<const N: usize>(&self, y: &[Ivl; N]) -> bool {
+    /// Within the tube of a sphere, a cylinder or a torus the distance from the core curves up, so what it takes from the
+    /// surface's radius has no least value. About an axis, with `W` the vector from it and `rho` its length, the
+    /// distance grows as `T - rho` for a smooth `T`: along the axis times the slope in a cone, and half the square of
+    /// the distance from the centre over the radius for a circle or a torus. A least value along one parameter needs `rho' =
+    /// T'`, and there `rho rho'' = |W'|^2 - T'^2 + W . W''`. None is where `|W'| < |T'|`, as `|rho'| <= |W'|`, and
+    /// none where `|W'|^2 - T'^2 + W . W'' - rho T'' > 0`, as the distance curves down.
+    fn is_ridge<const N: usize>(&self, y: &[Ivl; N], inside: bool) -> bool {
         let Self::Off { shape, of } = self else {
             return false;
         };
-        if let Shape::Cone { o, a, cos, sin, .. } = *shape {
+        let round = match *shape {
+            Shape::Cone { o, a, cos, sin, .. } if inside => {
+                Some((o, a, Ivl::from(sin) / Ivl::from(cos)))
+            }
+            Shape::Ring { o, a, big, .. } => Some((o, a, Ivl::from(1.0) / Ivl::from(big))),
+            _ => None,
+        };
+        if let Some((o, a, k)) = round {
             let mut j = Jets::<N>::still();
             if j.add(*of, 1.0, y, 0).is_none() {
                 return false;
             }
-            let (a, tan) = (exact(a), Ivl::from(sin) / Ivl::from(cos));
-            let split = |v: Vec3<Ivl>| {
-                let h = v.dot(a);
-                (v - a * h, h)
-            };
-            let (w, _) = split(j.p - exact(o.to_vec()));
-            return (0..N).any(|i| {
+            let a = exact(a);
+            let q = j.p - exact(o.to_vec());
+            let across = |v: Vec3<Ivl>| v - a * v.dot(a);
+            let w = across(q);
+            let cone = matches!(shape, Shape::Cone { .. });
+            let ridge = (0..N).any(|i| {
                 let (Some(d), Some(row)) = (j.d.get(i), j.dd.get(i)) else {
                     return false;
                 };
                 let Some(dd) = row.get(i) else { return false };
-                let ((w1, h1), (w2, h2)) = (split(*d), split(*dd));
-                let over = w1.norm_squared() - (h1 * tan).square();
-                over.hi < 0.0 || (over + w.dot(w2) - w.norm() * h2 * tan).lo > 0.0
+                let (t1, t2) = if cone {
+                    (d.dot(a) * k, dd.dot(a) * k)
+                } else {
+                    (q.dot(*d) * k, (d.norm_squared() + q.dot(*dd)) * k)
+                };
+                let (w1, w2) = (across(*d), across(*dd));
+                let over = w1.norm_squared() - t1.square();
+                over.hi < 0.0 || (over + w.dot(w2) - w.norm() * t2).lo > 0.0
             });
+            if ridge || cone {
+                return ridge;
+            }
         }
-        let Some(core) = shape.core() else {
+        let Some(core) = shape.core().filter(|_| inside && shape.is_surface()) else {
             return false;
         };
         let from_core = Field::Off {
@@ -309,7 +334,18 @@ impl Field<'_> {
                     };
                     (bend.n, Turn::Signed(near.s, bend))
                 } else {
-                    let q = shape.squared(j.p)?;
+                    let Some(q) = shape.squared(j.p) else {
+                        let half = shape.near(j.p).s.square() * Ivl::from(0.5);
+                        return Some(Values {
+                            value: half,
+                            slope: None,
+                            pace: j.pace(),
+                            points: j.p,
+                            stretch: f64::INFINITY,
+                            past,
+                            rounds: false,
+                        });
+                    };
                     (q.w, Turn::Squared(q))
                 }
             }
@@ -538,8 +574,69 @@ enum Piece {
     Drop,
     /// One least place.
     Low(Low),
-    /// It is to be cut, by the millimetres its parameters move the points at most.
-    Cut,
+    /// It is to be cut; the distance is in the interval all over it.
+    Cut(Ivl),
+}
+
+/// Pieces beside each other in which the distance is level to rounding.
+struct Level<const N: usize> {
+    over: [Ivl; N],
+    value: Ivl,
+    pace: [f64; N],
+}
+
+impl<const N: usize> Level<N> {
+    /// How far apart its points may lie.
+    fn width(&self) -> f64 {
+        let side = |(y, pace): (&Ivl, &f64)| (y.hi - y.lo) * pace;
+        self.over.iter().zip(&self.pace).map(side).sum()
+    }
+
+    /// Whether the two share a side or a corner.
+    fn meets(&self, other: &Self) -> bool {
+        let mut sides = self.over.iter().zip(&other.over);
+        sides.all(|(x, y)| x.lo <= y.hi && y.lo <= x.hi)
+    }
+
+    fn joined(&self, other: &Self) -> Self {
+        let hull = |x: Ivl, y: Ivl| Ivl::new(x.lo.min(y.lo), x.hi.max(y.hi));
+        Self {
+            over: core::array::from_fn(|i| hull(at(&self.over, i), at(&other.over, i))),
+            value: hull(self.value, other.value),
+            pace: core::array::from_fn(|i| at(&self.pace, i).max(at(&other.pace, i))),
+        }
+    }
+
+    /// The one place it is, in the middle; at the end of a parameter it reaches, as that is a vertex's or the next
+    /// face's too.
+    fn low(&self, whole: &[Ivl; N]) -> Low {
+        let place = |(y, w): (&Ivl, &Ivl)| {
+            if y.lo <= w.lo {
+                w.lo
+            } else if y.hi >= w.hi {
+                w.hi
+            } else {
+                y.mid()
+            }
+        };
+        Low {
+            at: self.over.iter().zip(whole).map(place).collect(),
+            value: self.value,
+            loose: self.width(),
+        }
+    }
+}
+
+/// Adds `piece` to the level places, with those it meets as one. `None` where that is too wide for a place.
+fn add_level<const N: usize>(
+    levels: &mut Vec<Level<N>>,
+    mut piece: Level<N>,
+    most: f64,
+) -> Option<()> {
+    while let Some(i) = levels.iter().position(|l| l.meets(&piece)) {
+        piece = levels.swap_remove(i).joined(&piece);
+    }
+    (piece.width() <= most).then(|| levels.push(piece))
 }
 
 fn hunt_in<const N: usize>(
@@ -550,46 +647,59 @@ fn hunt_in<const N: usize>(
     work: &mut Work<'_>,
 ) -> Result<Vec<Low>, Halt> {
     let mut out = Vec::new();
+    let mut levels: Vec<Level<N>> = Vec::new();
+    let widest = LEVEL_MOST * ask.touch;
     let mut todo = vec![over];
     while let Some(y) = todo.pop() {
         work.charge(1)?;
         let values = field.over(&y);
         let step = match &values {
-            None => Piece::Cut,
+            None => Piece::Cut(Ivl::new(f64::NEG_INFINITY, f64::INFINITY)),
             Some(v) => weigh(field, &over, &y, v, ask, room, work)?,
         };
-        match step {
-            Piece::Drop => {}
-            Piece::Low(l) => out.push(l),
-            Piece::Cut => {
-                let pace = values.map_or([1.0; N], |v| v.pace);
-                let size = |i: usize| (at(&y, i).hi - at(&y, i).lo) * at(&pace, i);
-                let Some(mut k) = (0..N).max_by(|&i, &j| size(i).total_cmp(&size(j))) else {
-                    return Err(Halt::Fine);
-                };
-                if size(k) <= SMALL {
-                    // at an apex the points stay and the way round still turns the slopes
-                    let wide = |i: &usize| (at(&y, *i).hi - at(&y, *i).lo) > SMALL;
-                    let Some(round) = (0..N).filter(|&i| field.turns(i)).find(wide) else {
-                        return Err(Halt::Fine);
-                    };
-                    k = round;
-                }
-                let whole = at(&y, k);
-                let mid = whole.mid();
-                if !(whole.lo < mid && mid < whole.hi) {
-                    return Err(Halt::Fine);
-                }
-                for half in [Ivl::new(mid, whole.hi), Ivl::new(whole.lo, mid)] {
-                    let mut part = y;
-                    if let Some(x) = part.get_mut(k) {
-                        *x = half;
-                    }
-                    todo.push(part);
-                }
+        let value = match step {
+            Piece::Drop => continue,
+            Piece::Low(l) => {
+                out.push(l);
+                continue;
             }
+            Piece::Cut(value) => value,
+        };
+        let pace = values.map_or([1.0; N], |v| v.pace);
+        let size = |i: usize| (at(&y, i).hi - at(&y, i).lo) * at(&pace, i);
+        let Some(mut k) = (0..N).max_by(|&i, &j| size(i).total_cmp(&size(j))) else {
+            return Err(Halt::Fine);
+        };
+        // round an apex the points stay and the slopes turn
+        let is_apex = (0..N).any(|i| field.turns(i) && at(&pace, i) < widest);
+        if ask.least && !is_apex && size(k) <= LEVEL * ask.touch && value.is_finite() {
+            let piece = Level {
+                over: y,
+                value,
+                pace,
+            };
+            add_level(&mut levels, piece, widest).ok_or(Halt::Fine)?;
+            continue;
+        }
+        if size(k) <= SMALL {
+            let wide = |i: &usize| (at(&y, *i).hi - at(&y, *i).lo) > SMALL;
+            let round = (0..N).filter(|&i| field.turns(i)).find(wide);
+            k = round.ok_or(Halt::Fine)?;
+        }
+        let whole = at(&y, k);
+        let mid = whole.mid();
+        if !(whole.lo < mid && mid < whole.hi) {
+            return Err(Halt::Fine);
+        }
+        for half in [Ivl::new(mid, whole.hi), Ivl::new(whole.lo, mid)] {
+            let mut part = y;
+            if let Some(x) = part.get_mut(k) {
+                *x = half;
+            }
+            todo.push(part);
         }
     }
+    out.extend(levels.iter().map(|l| l.low(&over)));
     Ok(out)
 }
 
@@ -616,8 +726,12 @@ fn weigh<const N: usize>(
         return Ok(Piece::Drop);
     }
     let Some((slopes, second)) = &v.slope else {
-        let drop = (v.value.hi < 0.0 && field.leaves_core(y)) || room.outside(y, v, work)?;
-        return Ok(if drop { Piece::Drop } else { Piece::Cut });
+        let drop = field.is_ridge(y, signed && v.value.hi < 0.0) || room.outside(y, v, work)?;
+        return Ok(if drop {
+            Piece::Drop
+        } else {
+            Piece::Cut(v.value)
+        });
     };
     // the value and the slopes about the middle, by the mean value theorem and Taylor's
     let mid = y.map(Ivl::mid);
@@ -671,7 +785,11 @@ fn weigh<const N: usize>(
             ask.touch
         };
         let given_up = size <= snug;
-        return Ok(if given_up { Piece::Drop } else { Piece::Cut });
+        return Ok(if given_up {
+            Piece::Drop
+        } else {
+            Piece::Cut(value)
+        });
     }
     // what is asked for may be here: it is least where the size of the distance is
     let signs: &[f64] = if !signed || value.lo > 0.0 {
@@ -689,7 +807,7 @@ fn weigh<const N: usize>(
             continue;
         }
         let Some(low) = newton(field, y, &v.pace, sign, work)? else {
-            return Ok(Piece::Cut);
+            return Ok(Piece::Cut(value));
         };
         // the least of `sign` times the distance over the piece
         let least = if sign > 0.0 { low.value } else { -low.value };
@@ -700,13 +818,13 @@ fn weigh<const N: usize>(
             } else if crosses(field, over, y, ask, room, work)? {
                 Err(Halt::Cross)
             } else {
-                Ok(Piece::Cut)
+                Ok(Piece::Cut(value))
             };
         }
         let kept = ask.least && least.lo <= most && least.hi >= floor;
         return Ok(if kept { Piece::Low(low) } else { Piece::Drop });
     }
-    Ok(Piece::Cut)
+    Ok(Piece::Cut(value))
 }
 
 /// The one place in `y` where the slopes are 0, `sign` times the field proved to curve up all over it. `None` where

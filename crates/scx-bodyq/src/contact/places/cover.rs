@@ -4,9 +4,9 @@
 //! A least place of two surfaces counts where both feet lie in their faces, and a run or an area is cut to
 //! them. The boundary of a face is its edges, less the seams, which have the face on both sides. A piece of a
 //! track no edge can meet lies on one side of the face as a whole, so its middle tells ([`Ground::stretches`]);
-//! any other piece is halved. An edge that runs along the track is found first, by the closed form of the two
-//! (a line on a line, a circle on a circle), as no halving would part them. Such a track is on the face's rim,
-//! which belongs to the face.
+//! any other piece is halved. Where the track and an edge are lines or circles, the points they share have a
+//! closed form and the track is cut there: halving would take very many pieces where the two touch. An edge that runs
+//! along the track is found first. Such a track is on the face's rim, which belongs to the face.
 
 use scx_brep::{CellSides, Edge, EdgeId, EdgeShape, Face, UvSide};
 use scx_curve::Curve;
@@ -277,12 +277,18 @@ impl Ground<'_> {
     ) -> Result<Vec<[f64; 2]>, Halt> {
         let line = Shape::of_curve(track);
         let mut along: Vec<[f64; 2]> = Vec::new();
+        // the edges the track has no closed form with, and where it meets the others
         let mut rims = Vec::new();
+        let mut met: Vec<f64> = Vec::new();
         if let (Self::Face(f), None) = (&*self, on) {
             for (i, r) in f.rims.iter().enumerate() {
-                match line.and_then(|l| beside(track, &l, [from, to], r, slack)) {
-                    Some(over) => along.extend(over),
-                    None => rims.push(i),
+                let over = line.and_then(|l| beside(track, &l, [from, to], r, slack));
+                match (over, line.and_then(|l| meets(track, &l, r))) {
+                    (Some(over), _) => along.extend(over),
+                    (None, Some(at)) => {
+                        met.extend(at.iter().flat_map(|&t| turns(track, t, [from, to])))
+                    }
+                    (None, None) => rims.push(i),
                 }
             }
         }
@@ -290,6 +296,7 @@ impl Ground<'_> {
             .iter()
             .flatten()
             .copied()
+            .chain(met)
             .filter(|t| from < *t && *t < to)
             .chain([from, to])
             .collect();
@@ -315,7 +322,7 @@ impl Ground<'_> {
             let step = if on_rim {
                 Side::In
             } else {
-                self.side_of(track, line.as_ref(), &bit, on, slack, work)?
+                self.side_of(track, &bit, on, slack, work)?
             };
             match step {
                 Side::In => match inside.last_mut() {
@@ -348,7 +355,6 @@ impl Ground<'_> {
     fn side_of(
         &mut self,
         track: &Curve,
-        line: Option<&Shape>,
         bit: &Bit,
         on: Option<&Shape>,
         slack: f64,
@@ -359,7 +365,7 @@ impl Ground<'_> {
         let half = (over - exact(p.to_vec())).norm().hi;
         let small = half <= slack;
         let Some(shape) = on else {
-            return self.side_on(track, line, bit, p, half, slack, work);
+            return self.side_on(bit, p, half, slack, work);
         };
         let near = shape.near(over);
         let reach = near
@@ -374,11 +380,8 @@ impl Ground<'_> {
     }
 
     /// [`Self::side_of`] for a track that is a curve of this face or edge.
-    #[allow(clippy::too_many_arguments)]
     fn side_on(
         &mut self,
-        track: &Curve,
-        line: Option<&Shape>,
         bit: &Bit,
         p: Point3,
         half: f64,
@@ -399,12 +402,7 @@ impl Ground<'_> {
             if r.bx.min_distance_to_point(p) > half {
                 continue;
             }
-            let apart = line.and_then(|l| closed_distance(track, l, [bit.from, bit.to], r));
-            let clear = match apart {
-                Some(d) if d > slack => true,
-                // (a closed form may bound the distance of the whole circles alone)
-                _ => r.distance(p, work)? > half,
-            };
+            let clear = r.distance(p, work)? > half;
             if !clear {
                 meets.push(i);
             }
@@ -432,62 +430,114 @@ enum Side {
     Cut(Vec<usize>),
 }
 
-/// The least distance between two segments.
-fn between_segments([a, b]: [Point3; 2], [c, d]: [Point3; 2]) -> f64 {
-    let point_to = |p: Point3, a: Point3, b: Point3| {
-        let v = b - a;
-        let l = v.length_squared();
-        let t = if l > 0.0 {
-            ((p - a).dot(v) / l).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        p.distance(a + v * t)
-    };
-    let ends = point_to(a, c, d)
-        .min(point_to(b, c, d))
-        .min(point_to(c, a, b))
-        .min(point_to(d, a, b));
-    let (u, v, w) = (b - a, d - c, a - c);
-    let n = u.cross(v);
-    let l = n.length_squared();
-    if l <= 0.0 {
-        return ends;
-    }
-    // the feet of the common perpendicular, where they lie in both
-    let s = v.cross(w).dot(n) / l;
-    let t = u.cross(w).dot(n) / l;
-    if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
-        ends.min((w.dot(n) / l.sqrt()).abs())
-    } else {
-        ends
-    }
-}
-
-/// A lower bound on the distance of a piece of a line or a circle from the edge `r`, where the two are lines,
-/// or circles about one axis.
-fn closed_distance(track: &Curve, line: &Shape, [a, b]: [f64; 2], r: &Rim<'_>) -> Option<f64> {
-    match (line, r.shape?) {
-        (Shape::Rod { .. }, Shape::Rod { .. }) => {
-            Some(between_segments([track.point(a), track.point(b)], r.ends()))
+/// The parameters of `track`, the line or circle `line`, at every point it may share with the edge `r`, a line or a
+/// circle that is not the same one; the nearest where the two just pass or touch. `None` for another edge.
+///
+/// The points of a circle are those of its plane at its radius from its axis. So a line meets it where it has that
+/// distance or passes that plane, and another circle where it passes that plane or, in the same one, where the two centres
+/// and the point make a triangle of known sides. A point too many does no harm: it is one more cut.
+fn meets(track: &Curve, line: &Shape, r: &Rim<'_>) -> Option<Vec<f64>> {
+    let mut at = match (line, r.shape?) {
+        (&Shape::Rod { o, a, .. }, Shape::Rod { o: p, a: b, .. }) => {
+            // the foot of the common perpendicular
+            let n = a.cross(b);
+            vec![track_line(
+                track,
+                o + a * ((p - o).cross(b).dot(n) / n.length_squared()),
+            )?]
         }
         (
-            &Shape::Ring { o, a, big, .. },
+            &Shape::Rod { o, a, .. },
             Shape::Ring {
-                o: p,
-                a: n,
-                big: other,
-                ..
+                o: c, a: n, big, ..
             },
         ) => {
-            let q = p - o;
-            let h = q.dot(a);
-            // circles that lean or lie beside each other are no closer than this only where they do not
-            let off = (q - a * h).length() + a.cross(n).length() * other;
-            Some((h.abs() - off).max((big - other).abs() - off))
+            let points = line_and_circle(o, a, c, n, big);
+            points
+                .into_iter()
+                .map(|p| track_line(track, p))
+                .collect::<Option<_>>()?
         }
-        _ => None,
+        (
+            &Shape::Ring {
+                o: c, a: n, big, ..
+            },
+            Shape::Rod { o, a, .. },
+        ) => {
+            let points = line_and_circle(o, a, c, n, big);
+            points
+                .into_iter()
+                .map(|p| track_angle(track, p))
+                .collect::<Option<_>>()?
+        }
+        (
+            &Shape::Ring { o, big, .. },
+            Shape::Ring {
+                o: c, a: n, big: q, ..
+            },
+        ) => {
+            let Curve::Circle(k) = track else {
+                return None;
+            };
+            let (x, y) = (k.frame().x().as_vec() * big, k.frame().y().as_vec() * big);
+            let sign = k.sense().sign();
+            let about = |vx: f64, vy: f64, cos: f64| {
+                let (mid, half) = (fmath::atan2(vy, vx), fmath::acos(cos.clamp(-1.0, 1.0)));
+                [mid + half, mid - half].map(|t| t * sign)
+            };
+            // through the plane of the edge, and in it
+            let (vx, vy) = (x.dot(n), y.dot(n));
+            let mut out = about(vx, vy, (c - o).dot(n) / fmath::hypot(vx, vy)).to_vec();
+            let w = c - o;
+            let (wx, wy) = (w.dot(x), w.dot(y));
+            let l = fmath::hypot(wx, wy) / big;
+            out.extend(about(wx, wy, (big * big + l * l - q * q) / (2.0 * big * l)));
+            out
+        }
+        _ => return None,
+    };
+    at.retain(|t| t.is_finite());
+    Some(at)
+}
+
+/// The points of the line through `o` along the unit `a` that the circle about `c`, square to `n`, of radius `r`
+/// may hold.
+fn line_and_circle(o: Point3, a: Vec3, c: Point3, n: Vec3, r: f64) -> [Point3; 3] {
+    let w = o - c;
+    let (h, k) = (w.dot(n), a.dot(n));
+    let (w0, w1) = (w - n * h, a - n * k);
+    let l = w1.length_squared();
+    let mid = -w0.dot(w1) / l;
+    let half = ((r * r - (w0 + w1 * mid).length_squared()).max(0.0) / l).sqrt();
+    [mid - half, mid + half, -h / k].map(|t| o + a * t)
+}
+
+fn track_line(track: &Curve, p: Point3) -> Option<f64> {
+    let l = track.as_line()?;
+    let d = l.direction();
+    Some((p - l.origin()).dot(d) / d.length_squared())
+}
+
+fn track_angle(track: &Curve, p: Point3) -> Option<f64> {
+    let Curve::Circle(c) = track else { return None };
+    let q = c.frame().to_local(p);
+    Some(fmath::atan2(q.y, q.x) * c.sense().sign())
+}
+
+/// The parameter `t` of `track`, and on a circle those whole turns from it, inside `from..to`.
+fn turns(track: &Curve, t: f64, [from, to]: [f64; 2]) -> Vec<f64> {
+    if !matches!(track, Curve::Circle(_)) {
+        return vec![t];
     }
+    let turn = core::f64::consts::TAU;
+    let first = t + ((from - t) / turn).ceil() * turn;
+    let mut out = Vec::new();
+    let mut at = first;
+    while at < to {
+        out.push(at);
+        at += turn;
+    }
+    out
 }
 
 /// The stretches of `from..to` of `track`, the line or circle `line`, that run along the edge `r` within `slack`;

@@ -65,7 +65,7 @@ pub(super) struct Reach {
 
 impl Reach {
     /// Whether the unit vectors `a` and `b` are parallel over the length read.
-    fn parallel(self, a: Vec3, b: Vec3) -> bool {
+    pub(super) fn parallel(self, a: Vec3, b: Vec3) -> bool {
         a.cross(b).length() * self.far <= self.slack
     }
 

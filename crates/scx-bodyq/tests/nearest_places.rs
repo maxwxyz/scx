@@ -24,7 +24,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, Surface};
 use scx_testkit::bodies::made::{
-    Region, Segment, Span, block, cone, cylinder, extrude, sphere, torus,
+    Region, Segment, Span, block, bowl, cone, countersink, cylinder, extrude, sphere, torus,
 };
 
 /// The bore's radius, the pin's, and half the plate's thickness.
@@ -155,7 +155,7 @@ fn walls(b: &Brep) -> Vec<FaceId> {
 type Answer = Result<NearestPlaces, ContactError<SomePlaces>>;
 
 fn ask(a: &Brep, b: &Brep, within: f64) -> (Answer, u64) {
-    let mut budget = Budget::new(10_000_000);
+    let mut budget = Budget::new(200_000);
     let got = nearest_places(
         a,
         &faces(a),
@@ -444,16 +444,62 @@ impl Dice {
     }
 }
 
-/// One of the kinds of body the random tests take, `f` its frame.
+/// How many kinds [`some_body`] has.
+const KINDS: usize = 11;
+
+/// One of the kinds of body the random tests take, `f` its frame. All sizes are multiples of a half, so that bodies
+/// on a grid of halves meet in runs and areas.
 fn some_body(kind: usize, f: &Frame) -> Brep {
     let doc = Document::default();
-    match kind % 6 {
+    match kind % KINDS {
         0 => block(f, [mm(3.0), mm(4.0), mm(5.0)], &doc).unwrap().body,
         1 => cylinder(f, mm(1.5), mm(6.0), &doc).unwrap().body,
         2 => sphere(f, mm(2.0), &doc).unwrap().body,
         3 => cone(f, [mm(2.5), mm(1.0)], mm(3.0), &doc).unwrap().body,
         4 => cone(f, [mm(2.0), mm(0.0)], mm(4.0), &doc).unwrap().body,
-        _ => torus(f, mm(3.0), mm(1.0), &doc).unwrap().body,
+        5 => torus(f, mm(3.0), mm(1.0), &doc).unwrap().body,
+        6 => {
+            countersink(f, [mm(1.0), mm(2.5)], mm(3.0), mm(3.5), &doc)
+                .unwrap()
+                .body
+        }
+        7 => bowl(f, mm(3.0), mm(3.5), &doc).unwrap().body,
+        // a plate with a hole
+        8 => drawn(
+            f,
+            &[[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0]],
+            Some(2.0),
+            2.0,
+        ),
+        // an angle, concave along one edge
+        9 => drawn(
+            f,
+            &[
+                [0.0, 0.0],
+                [4.0, 0.0],
+                [4.0, 1.0],
+                [1.0, 1.0],
+                [1.0, 4.0],
+                [0.0, 4.0],
+            ],
+            None,
+            3.0,
+        ),
+        // a block with two edges rounded by 1.5
+        _ => {
+            let p = Point2::new;
+            let outline = vec![
+                Segment::line(p(0.0, 0.0), p(2.5, 0.0)),
+                Segment::arc(p(2.5, 1.5), p(2.5, 0.0), p(4.0, 1.5), Sense::Forward),
+                Segment::line(p(4.0, 1.5), p(4.0, 2.5)),
+                Segment::arc(p(2.5, 2.5), p(4.0, 2.5), p(2.5, 4.0), Sense::Forward),
+                Segment::line(p(2.5, 4.0), p(0.0, 4.0)),
+                Segment::line(p(0.0, 4.0), p(0.0, 0.0)),
+            ];
+            let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+            let span = Span::new(mm(0.0), mm(3.0));
+            extrude(&region, f, span, &doc).unwrap().body
+        }
     }
 }
 
@@ -513,70 +559,157 @@ fn beside(dice: &mut Dice) -> Frame {
     dice.frame(o)
 }
 
-/// Walking from random points of the one body to the nearest point of the other and back ends at a least place. Every
-/// one no farther than the gap and `within` is on the list, and none is nearer than the gap.
-#[test]
-fn no_place_a_walk_finds_is_missing() {
-    let (mut asked, mut crossing, mut found) = (0, 0, 0);
-    let mut wrong: Vec<String> = Vec::new();
-    for case in 0..360 {
-        let mut dice = Dice(523 + case as u64);
-        let (ka, kb) = (case % 6, (case / 6) % 6);
-        let f = beside(&mut dice);
-        let (a, b) = (some_body(ka, &Frame::WORLD), some_body(kb, &f));
-        let within = [0.0, 0.3, 2.0][case / 36 % 3];
-        let (got, units) = ask(&a, &b, within);
+/// What a list of cases came to.
+#[derive(Default)]
+struct Tally {
+    asked: usize,
+    crossing: usize,
+    short: usize,
+    found: usize,
+    wrong: Vec<String>,
+}
+
+impl Tally {
+    /// Walking from random points of the one body to the nearest point of the other and back ends at a least place. Every
+    /// one no farther than the gap and `within` is on the list, and none is nearer than the gap.
+    fn walks(&mut self, case: &str, a: &Brep, b: &Brep, within: f64, dice: &mut Dice) {
+        let (got, units) = ask(a, b, within);
         let got = match got {
             Ok(g) => g,
             Err(ContactError::Query(BodyqError::Refused(BodyqRefusal::Crossing { .. }))) => {
-                crossing += 1;
-                continue;
+                self.crossing += 1;
+                let (_, upper) = proved_gap(a, b);
+                if upper > 1e-5 {
+                    self.wrong
+                        .push(format!("{case}: {upper} apart and said to cross"));
+                }
+                return;
             }
             Err(e) => {
-                wrong.push(format!("case {case} ({ka}, {kb}): {e} after {units}"));
-                continue;
+                self.short += 1;
+                self.wrong.push(format!("{case}: {e} after {units}"));
+                return;
             }
         };
-        asked += 1;
-        let most = got.gap().upper() + within;
+        self.asked += 1;
+        let list = || -> Vec<_> {
+            let of = |p: &Place| (p.gap.upper(), p.spread.clone(), p.on.first().copied());
+            got.places().iter().map(of).collect()
+        };
         for _ in 0..12 {
             let start = Point3::ORIGIN + dice.way() * 4.0;
-            let Some([p, q]) = walk(&a, &b, start) else {
+            let Some([p, q]) = walk(a, b, start) else {
                 continue;
             };
             let d = p.distance(q);
             if d < got.gap().lower() - 1e-9 {
-                wrong.push(format!(
-                    "case {case} ({ka}, {kb}): {d} below {:?}",
-                    got.gap()
+                let gap = got.gap();
+                self.wrong.push(format!(
+                    "{case}: {d} below {gap:?}: {p:?} {q:?} {:?}",
+                    list()
                 ));
+                break;
             }
-            if d <= most - 1e-6 {
-                found += 1;
+            // (at the very end of what is asked for rounding decides)
+            let least = got.gap().upper();
+            if d <= (least + within - 1e-6).max(least + 1e-9) {
+                self.found += 1;
                 if !got.places().iter().any(|s| covers(s, p, q, 1e-2)) {
-                    let list: Vec<_> = got
-                        .places()
-                        .iter()
-                        .map(|p| (p.gap.upper(), &p.on))
-                        .collect();
-                    wrong.push(format!(
-                        "case {case} ({ka}, {kb}) within {within}: {p:?} {q:?} at {d} is not in {list:?}"
-                    ));
+                    self.wrong
+                        .push(format!("{case}: {p:?} {q:?} at {d} is not in {:?}", list()));
                     break;
                 }
             }
         }
     }
-    assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong.join("\n"));
-    assert!(
-        asked > 200 && found > 800,
-        "{asked} asked, {crossing} crossing, {found} found"
-    );
+
+    fn check(&self, asked: usize, found: usize) {
+        let Self { wrong, .. } = self;
+        assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong.join("\n"));
+        assert!(
+            self.asked >= asked && self.found >= found,
+            "{} asked, {} crossing, {} found",
+            self.asked,
+            self.crossing,
+            self.found
+        );
+    }
 }
 
-/// The pair of points a walk from `p` ends at, `None` where it has not settled.
+/// Every pair of kinds `turns` times, the second body in the frame `pose` draws.
+fn random_pairs(seed: u64, turns: usize, within: f64, pose: fn(&mut Dice) -> Frame) -> Tally {
+    let mut tally = Tally::default();
+    for case in 0..turns * KINDS * KINDS {
+        let mut dice = Dice(seed + case as u64);
+        let (ka, kb) = (case % KINDS, case / KINDS % KINDS);
+        let f = pose(&mut dice);
+        let (a, b) = (some_body(ka, &Frame::WORLD), some_body(kb, &f));
+        let name = format!("case {} ({ka}, {kb}) {within}", seed + case as u64);
+        tally.walks(&name, &a, &b, within, &mut dice);
+    }
+    tally
+}
+
+/// A frame at a quarter turn with its origin on a grid of halves, where faces and edges lie along each other.
+fn on_a_grid(dice: &mut Dice) -> Frame {
+    let mut half = |n: f64| (dice.within(-n, n) * 2.0).round() / 2.0;
+    let o = Point3::new(half(6.0), half(6.0), half(6.0));
+    let ways = [Vec3::X, Vec3::Y, Vec3::Z];
+    let z = (dice.unit() * 6.0) as usize;
+    let x = (z / 2 + 1 + (dice.unit() * 2.0) as usize) % 3;
+    let z = if z % 2 == 0 {
+        ways[z / 2]
+    } else {
+        -ways[z / 2]
+    };
+    Frame::new(o, z, ways[x]).unwrap()
+}
+
+#[test]
+fn no_place_a_walk_finds_is_missing() {
+    random_pairs(523, 1, 0.0, beside).check(70, 200);
+    random_pairs(1523, 1, 0.3, beside).check(70, 200);
+}
+
+#[test]
+fn no_place_a_walk_finds_far_out_is_missing() {
+    random_pairs(2523, 2, 2.0, beside).check(140, 800);
+}
+
+#[test]
+fn no_nearest_place_is_missing_on_a_grid() {
+    random_pairs(3523, 2, 0.0, on_a_grid).check(70, 200);
+}
+
+#[test]
+fn no_near_place_is_missing_on_a_grid() {
+    random_pairs(4523, 2, 0.3, on_a_grid).check(70, 200);
+}
+
+#[test]
+fn no_far_place_is_missing_on_a_grid() {
+    random_pairs(5523, 2, 2.0, on_a_grid).check(70, 400);
+}
+
+/// The least place a walk from `start` ends at, `None` where it has not settled, or where it rests on a point that is
+/// none: walks from beside it lead away.
 fn walk(a: &Brep, b: &Brep, start: Point3) -> Option<[Point3; 2]> {
-    let ends = [a, b].map(|x| (faces(x), x.edges().map(|e| e.id()).collect::<Vec<EdgeId>>()));
+    let [p, q] = settle(a, b, start)?;
+    let mut dice = Dice(7);
+    let stays = (0..4).all(|_| {
+        settle(a, b, p + dice.way() * 0.02).is_some_and(|[r, s]| {
+            r.distance(s) > p.distance(q) - 1e-9 && r.distance(p).max(s.distance(q)) < 0.1
+        })
+    });
+    stays.then_some([p, q])
+}
+
+/// The pair of points at which steps to the nearest point of the one body and of the other come to rest.
+fn settle(a: &Brep, b: &Brep, start: Point3) -> Option<[Point3; 2]> {
+    let ends = [a, b].map(|x| {
+        let edges: Vec<EdgeId> = x.edges().map(|e| e.id()).collect();
+        (faces(x), edges)
+    });
     let nearest = |body: &Brep, (f, e): &(Vec<FaceId>, Vec<EdgeId>), p: Point3| {
         let mut own = Budget::unlimited();
         closest_to_point(body, f, e, p, &mut own, &Stop::new())
@@ -593,14 +726,7 @@ fn walk(a: &Brep, b: &Brep, start: Point3) -> Option<[Point3; 2]> {
         p = next;
         let d = p.distance(q);
         if step < 1e-9 && last - d < 1e-13 {
-            // the nearest point of a cone is read by its foot and its rim alone, and may be neither
-            let mut dice = Dice(7);
-            let least = (0..40).all(|_| {
-                let by = dice.way() * 1e-3;
-                nearest(a, &ends[0], p + by).distance(q) > d - 1e-9
-                    && nearest(b, &ends[1], q + by).distance(p) > d - 1e-9
-            });
-            return least.then_some([p, q]);
+            return Some([p, q]);
         }
         last = d;
     }
