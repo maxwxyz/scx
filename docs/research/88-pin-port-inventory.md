@@ -166008,3 +166008,19 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF9182 as built (12-25, PR #530, maxwxyz)
+
+**A pin that leans in its bore is searched by its edges, and one sunk in the bore's wall has a depth.** Beyond the pin.
+
+- `contact/nested.rs`: a cylinder face inside a wider one comes nearer than `R - r - h` only at an edge (`h` the distance between the axes, as lines), and a plane face and a cylinder it cuts across come nearest at an edge. Asked after 384 more
+  pairs than the search starts from; one that ends sooner is as it was. Read from stored cylinders and planes only: a net has no such bound and goes the long way.
+- `interference/bored.rs`: where the first bracket is wider than three coincidences, the pin is pushed across the bore's axis and searched again. A gap proved there bounds the depth above; a point inside both bodies bounds it below.
+- **Ours on top:** the pushes take `2^16` units in all at most (`UNITS`). Without a limit a short pin that leans, or one with a flat, took minutes where main took 2 ms; it now keeps the bracket reached.
+- **Checked** on 747 random positions (round, half and flattened pins, ending inside or running through; plain, keyed and cross-drilled bores; two pins in two bores; net plates and net pins; four frames; either body first). The depths were
+  held against a least push worked out apart from scx, but for the few it did not settle, and every gap against main's search where main's run ended (556 positions). No bracket is wrong, either body first gives the same answer, and no search
+  that ended within 384 units changed. 104 searches that 300,000 units did not end now end.
+- Of 718 overlaps, 658 have a depth within 1 mm of width or less, the median 0.0002 mm. The rest keep a wide true bracket.
+- slow-downs: an overlap no plane parts costs the pushes. Three positions, both orders, whole run: 1.49 G to 5.49 G, 0.22 G to 3.43 G and 2.11 G to 9.89 G instructions.
+- sampled: none. retries: none (each push goes on from what the last one proved).
+- Tests: scx-bodyq `contact_pin`, scx-boolean `interference_pin`, `interference::bored::tests`, `interference::tests::a_clearance_is_from_an_edge_less_what_it_stands_off`.

@@ -221,6 +221,27 @@ fn a_pin_past_its_play_is_as_deep_as_it_is_off_past_it() {
     }
 }
 
+/// A pin 6 long that ends inside the bore at both ends, off by 0.15: as deep as one that runs through, whichever body
+/// is first.
+#[test]
+fn a_pin_that_ends_inside_its_bore_is_as_deep_as_one_through_it() {
+    for at in frames() {
+        let middle = at.origin() + at.x().as_vec() * 0.15 + at.z().as_vec() * 2.0;
+        let base = Frame::new(middle, at.z().as_vec(), at.x().as_vec()).unwrap();
+        let (r, h) = (Length::from_mm(PIN), Length::from_mm(6.0));
+        let short = cylinder(&base, r, h, &Document::default()).unwrap().body;
+        let plate = plate(&at);
+        for got in [
+            run(&plate, &short, 40 * MOST),
+            run(&short, &plate, 40 * MOST),
+        ] {
+            let d = depth(&got);
+            holds(d, 0.05);
+            assert!(d.width() <= 3.0 * COIN, "{d:?}");
+        }
+    }
+}
+
 /// Off along the way it leans, the pin is pushed back square to its own axis until its nearer rim is clear.
 #[test]
 fn a_leaning_pin_past_its_play_is_as_deep_as_its_nearer_rim() {

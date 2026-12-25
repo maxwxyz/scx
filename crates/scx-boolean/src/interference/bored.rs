@@ -47,6 +47,10 @@ const BORES: usize = 4;
 /// that leans across the way it is off comes nearer to it with each.
 const PUSHES: usize = 6;
 
+/// The most units the pushes take in all. A short pin that leans, or one with a flat, keeps nearly one distance to the
+/// bore along a whole rim, and the search for its gap can take millions of units; the depth was bracketed without it.
+const UNITS: u64 = 1 << 16;
+
 /// How far from along each other a pin's axis and a bore's may run: the cosine between them.
 const ALONG: f64 = 0.9;
 
@@ -54,7 +58,7 @@ const ALONG: f64 = 0.9;
 const ROUND: f64 = 16.0 * f64::EPSILON;
 
 /// `depth`'s bracket for operands whose interiors overlap, narrowed where one is a pin in a bore of the other's
-/// (module docs), to about `width` where that is reached. Where the budget's rest does not do, or a query does not take
+/// (module docs), to about `width` where that is reached. Where [`UNITS`] or the budget's rest does not do, or a query does not take
 /// the bodies' geometry, what is proved stands: the depth was bracketed without it.
 pub(super) fn narrowed(
     ops: Operands<'_>,
@@ -66,7 +70,8 @@ pub(super) fn narrowed(
     stop: &Stop,
 ) -> Result<Bracket, BooleanError> {
     let mut depth = depth;
-    let mut rest = Budget::new(budget.remaining());
+    // perf: up to `UNITS` more than the first bracket took, for an overlap no plane parts
+    let mut rest = Budget::new(budget.remaining().min(UNITS));
     let found = (|| {
         for way in ways(ops, ix, depth.upper(), coin, &mut rest, stop)? {
             if depth.width() <= width {
@@ -347,5 +352,50 @@ mod tests {
         let (got, used) = run(&stop);
         assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
         assert_eq!(used, 0);
+    }
+
+    /// A pin of 4.9, 2.4 long, leaning by 0.0796 in a bore of 5 through 4: the search after the first push takes over
+    /// 65,536 units to close on the gap. The pushes end there, and the bracket they were given stands.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_pushes_take_no_more_than_their_units() {
+        use scx_testkit::bodies::made::cylinder;
+        let doc = Document::default();
+        let (p, mm) = (Point2::new, Length::from_mm);
+        let corners = [
+            p(-20.0, -20.0),
+            p(20.0, -20.0),
+            p(20.0, 20.0),
+            p(-20.0, 20.0),
+        ];
+        let rect = corners
+            .into_iter()
+            .zip(corners.into_iter().cycle().skip(1))
+            .map(|(a, b)| Segment::line(a, b))
+            .collect();
+        let hole = vec![Segment::circle(p(0.0, 0.0), 5.0, Sense::Forward)];
+        let region = Region::new(rect, vec![hole], doc.resolution()).unwrap();
+        let span = Span::new(mm(0.0), mm(4.0));
+        let plate = extrude(&region, &Frame::WORLD, span, &doc).unwrap().body;
+        let axis = Vec3::new(-0.0782, 0.0153, 0.9968);
+        let axis = axis.normalized().unwrap().as_vec();
+        let middle = Point3::new(0.1827, 0.0022, 1.339);
+        let at = Frame::new(middle - axis * 1.2, axis, Vec3::Y).unwrap();
+        let pin = cylinder(&at, mm(4.9), mm(2.4), &doc).unwrap().body;
+        let ops = Operands { a: &plate, b: &pin };
+        let ix = plate
+            .bounding_box()
+            .unwrap()
+            .intersect(pin.bounding_box().unwrap())
+            .unwrap();
+        let depth = Bracket::new(0.0, 9.0).unwrap();
+        let mut budget = Budget::unlimited();
+        let got = narrowed(ops, doc, ix, depth, [1e-5, 3e-5], &mut budget, &Stop::new()).unwrap();
+        assert!(
+            budget.used() > 0 && budget.used() <= UNITS,
+            "{}",
+            budget.used()
+        );
+        assert!(got.lower() >= 0.0 && got.upper() <= 9.0, "{got:?}");
     }
 }

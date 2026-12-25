@@ -52,7 +52,7 @@
 //! read); `flush_contact`'s on the touching path; the Boolean's stages where the search
 //! could not decide; on the overlapping path, the point classifications, a projection per
 //! face for each clearance and a range read per face and direction, and the search again for
-//! each push of a pin sunk in the wall of its bore.
+//! each push of a pin sunk in the wall of its bore, `2^16` units for all of them at most.
 
 use std::collections::BTreeMap;
 
