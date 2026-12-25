@@ -493,7 +493,9 @@ fn axial_bounds(body: &Brep, face: FaceId, o: Point3, axis: Vec3) -> Option<(f64
 /// its end, or are wider than a cylinder (all are checked before any is reported);
 /// [`EmbossCause::Unattached`] for a part left by an opening or an end that touches the rest along a
 /// line alone. A profile cut off but attached builds, with a [`WarningKind::ProfileClipped`] each face,
-/// and one whose side just meets an opening's rim with a [`WarningKind::Pinched`] there. [`FeatureError::Contract`] when the result fails the contract.
+/// and one whose side just meets an opening's rim with a [`WarningKind::Pinched`] there, or a
+/// [`WarningKind::FeatureRemoved`] ([`Removal::Opened`]) where it meets the opening's wall along a line.
+/// [`FeatureError::Contract`] when the result fails the contract.
 pub fn emboss(
     body: &Brep,
     e: &Emboss<'_>,

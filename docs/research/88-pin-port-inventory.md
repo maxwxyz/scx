@@ -161296,7 +161296,8 @@ region as different shells. One region alone does not say it: a cradle cut short
 them (`trough_touch`). The point contacts of PF8475 ask the same.
 
 A corner's new edge stands off both its sides by `d`, midway between the least that parts the two edges by two zones and the zone; a bent
-wall comes back to where it has turned from the plane by half the zone. The edge's record is the proved bound of what it stands off either
+wall comes back to where it has turned from the plane by half the zone. An end is never run on past where it was, where a net has no
+surface: short of the tip the new vertex stands off it by what is left, and records it. The edge's record is the proved bound of what it stands off either
 face over its whole length, and it is always written: `scx_mass` closes the strip between the edge and its faces only where there is a
 record. Without it the volume of two posts on a frame was 3.84e-4 short of 938 while the opening stated 5e-9. An upright line does not show it.
 

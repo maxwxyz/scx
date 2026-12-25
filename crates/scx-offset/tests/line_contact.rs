@@ -115,14 +115,15 @@ fn seen(done: &Done<NoItems>, cx: &mut Cx<'_>) -> (usize, usize, bool) {
 
 /// The volume is `truth` but for what the line's own record says was left out, and rounding. It is the
 /// tightest `Opened` one: earlier stages may record whole walls beside it, far more loosely.
-fn holds(done: &Done<NoItems>, truth: f64, case: &str) {
+/// `loosest` is the most it may say.
+fn holds(done: &Done<NoItems>, truth: f64, loosest: f64, case: &str) {
     let v = volume(&done.body);
     let all = done.body.removed();
     let opened = all.iter().filter(|r| r.how == Removal::Opened);
     let out = opened.map(|r| r.bound).fold(f64::INFINITY, f64::min);
     // a line kept as one edge has none, and the exact volume
     let out = if out.is_finite() { out } else { 0. };
-    assert!(out < 1e-7, "{case}: {all:?}");
+    assert!(out < loosest, "{case}: {all:?}");
     assert!(
         (v - truth).abs() < out + 1e-8,
         "{case}: {v} for {truth}, {all:?}"
@@ -155,6 +156,8 @@ fn a_pocket_that_ends_at_a_holes_tip_leaves_two_edges() {
         let hole = prism(oval(2.5, 2.), &at(22.5), 7., cx);
         cases.push((hole, 5. * std::f64::consts::PI, &[0.][..]));
         for (i, (stored, area, offs)) in cases.iter().enumerate() {
+            // an oval's end runs along the pocket's side, so far more of both is in the opening
+            let loosest = if i == 4 { 1e-6 } else { 1e-7 };
             let net = scx_bodyq::nurbs_twin(stored, &[]).unwrap().body;
             for (form, tool) in [("stored", stored), ("net", &net)] {
                 let holed = boolean(&stock, tool, BooleanOp::Subtract, cx).unwrap().body;
@@ -168,7 +171,7 @@ fn a_pocket_that_ends_at_a_holes_tip_leaves_two_edges() {
                         let case = format!("{proofs:?} {form} hole {i} off {off:e} order {order}");
                         let done = boolean(a, b, BooleanOp::Subtract, cx).expect(&case);
                         assert_eq!(seen(&done, cx), (2, 1, true), "{case}");
-                        holds(&done, truth, &case);
+                        holds(&done, truth, loosest, &case);
                     }
                 }
             }
@@ -269,7 +272,7 @@ fn a_frame_far_from_the_line_is_what_joins_the_posts() {
                 let done = boolean(a, b, BooleanOp::Subtract, cx).expect(&case);
                 let got = seen(&done, cx);
                 assert_eq!((got.0, got.2), (fins, opened), "{case}");
-                holds(&done, truth, &case);
+                holds(&done, truth, 1e-7, &case);
             }
         }
     });
