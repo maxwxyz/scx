@@ -2,7 +2,7 @@ scx-step: construction geometry is a list of its own for each part
 
 Part of #427 (step 2) and #436 (decision 5).
 
-**Stacked** on #489 (`claude/step-unused-content-findings`, 8ad43439), which lands first.
+**Stacked** on #489 (`claude/step-unused-content-findings`, 9cc561ca), which lands first.
 
 A surface in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` came in as a body of the part, and everything else in one was only reported as not used. Now all of it is a list of its own for each part, and none of it is a body.
 
@@ -25,10 +25,10 @@ A product body after a construction surface keeps its number; the gap belongs to
 
 ## Decisions
 
-- **What is construction geometry**: a representation of that kind (simple, complex or tessellated), what a relationship of construction geometry names second, and what their mapped items place. A representation that is the part's own shape is never one, whatever its kind.
+- **What is construction geometry**: a representation of that kind (simple, complex or tessellated), what a relationship of construction geometry names second (also along a chain, and of any representation kind), and what their mapped items place. A representation that is the part's own shape is never one, whatever its kind.
 - **An item the part's own representation lists too** stays a body, with its old number, and is now read in the units of the part's own representation. It is in the list as well.
 - **PMI** keeps pointing at entity ids. `FileItem::Geometry` finds the item in the list. For PMI on the face of a construction surface, `on_bodies` takes `Import::all_built()`.
-- **Units** are those of the representation. If a sketch's context names no units, only its surfaces are skipped, with that cause. Before, the whole file was refused.
+- **Units** are those of the representation. An item the part's own representation lists as well is read in that one's units, and the sketch places it by the ratio. If a sketch's context names no units, only its surfaces are skipped, with that cause. Before, the whole file was refused.
 - **Shared lists**: at most 100,000 items for a file and a bounded walk. What is left out is said.
 - **`unused.rs`** no longer reports what is in the list, nor what it is made of. Tessellated items are listed and still reported, as nothing reads their triangles.
 
@@ -46,15 +46,30 @@ All 33 files have the same bodies in the same order as before, counted with the 
 - The writer writes no construction geometry beyond what PMI needs, as before.
 - `docs/api` is not regenerated.
 
+## Review findings at 5056eb3a
+
+All eight apply; they have seven causes. Each has a test in `tests/construction.rs` that fails on 5056eb3a.
+
+- **5051404937, 5051417477** (a chain through a plain representation came in as a body, and its missing units refused the file): fixed. What a relationship of construction geometry names second is construction geometry unless it is a product's own shape. Test `a_chain_of_construction_geometry_goes_through_any_kind`.
+- **5051404946** (a point read in inches and mapped from a millimetre representation was placed without the ratio): fixed. The length units of all representations are known when the file has construction geometry. Test `free_geometry_of_a_part_is_read_in_the_parts_units`, second half.
+- **5051417482** (ways that are too deep did not count against the bound): fixed. Every way counts before its depth is checked, and too deep is said once for each representation. Test `ways_that_are_too_deep_are_bounded`.
+- **5051417485** (free geometry both the part and a sketch list was read in the sketch's units): fixed. The part's own representation comes first, whatever their order, unless its units cannot be read. Same test as 5051404946, first half.
+- **5051417488** (unit warnings in the order of reading): fixed. They stand in the order of the representations. Test `unit_warnings_stand_in_the_order_of_the_representations`.
+- **5051417492** (a context that does not read was read again for each item): fixed. The result is kept for each context, failures too, and skips stand in file order. The test file of 20,000 surfaces and 20,000 uncertainties ran out of an 8 GB limit before and is read in about 2 s now. Test `a_context_that_does_not_read_is_read_once`.
+- **5051417495** (a skipped construction surface hid that the part has no body): fixed. Only a skipped body of a part does that. Test `a_skipped_construction_surface_is_no_body_of_the_part`.
+
 ## Checks
 
-At 5056eb3a, with the NIST files present:
+At ea7c82f5, with the NIST files present:
 
-- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 987 passed, 0 failed, 11 ignored.
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 994 passed, 0 failed, 11 ignored.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
+- Bodies, placements and warnings of the 33 NIST files compared line by line with a9980f3d44: the two construction surfaces of `nist_ctc_04_asme1_rd.stp` are no longer bodies, the "construction geometry" warnings are gone, and four files have the "documents" warning that comes from #489. Nothing else differs.
 
-At 4dede536, before #489's last commit was merged in: the tests of `scx-iges`, which imports through `scx-step`: 41 passed, 0 failed. Bodies, placements and warnings of the 33 NIST files compared line by line with a9980f3d44: the "construction geometry" warnings are gone, nothing else differs.
+The tests of `scx-iges`, which imports through `scx-step`, at the same commit: 41 passed, 0 failed.
 
-New tests are in `crates/scx-step/tests/construction.rs`: product bodies before, between and after a construction surface; an item in both representations, in either order and in two units; a part used twice in an assembly; PMI on a construction plane and on the face of a construction surface; a sketch in inches and one without units; complex instances and other forms of the records; shared lists against the bounds; the NIST files. In `tests/unused.rs` the cases that expected a "construction geometry" warning now expect none.
+## Tests of #489 that changed
 
-final: 5056eb3aee38ebe19cdf9f42b484a43dfd81870b
+`what_a_mapped_item_places_counts_with_it` came from #489 and stays, beside the test this branch adds at the same place. It expected a mapped item in a construction sketch to be reported. This branch reads the sketch and what it places, so nothing is reported there, and the test now says so. To keep testing the rule itself, the other cases hold the mapped item with a drawn callout, which nothing reads. The case the part itself places is unchanged. Other cases in `tests/unused.rs` that expected a "construction geometry" warning now expect none.
+
+final: ea7c82f5db4720346d551bcfd717a62c93d0f55d
