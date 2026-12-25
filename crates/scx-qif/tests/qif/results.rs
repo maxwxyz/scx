@@ -609,9 +609,7 @@ fn a_document_beyond_a_limit_is_refused() {
 #[test]
 fn results_lead_back_to_a_requirement_this_crate_wrote() {
     use scx_qif::{Body, Header, Mark, Part, Requirements, write};
-    use scx_step::pmi::{Dimension, Measured, Size};
-    use scx_step::pmi::{Item, On};
-    use scx_step::pmi::{Pmi, Record};
+    use scx_step::pmi::{Dimension, Item, Measured, On, Pmi, Record, Size};
     use scx_surface::Surface;
 
     use crate::bodies;
