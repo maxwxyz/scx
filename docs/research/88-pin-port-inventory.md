@@ -166022,8 +166022,9 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - **What is a bar.** A wall that goes more than half way round, by its rims. A shorter one is also the bulged end
   of a plate, whose corners stay square wherever they go. A bar cut down to half a turn or less keeps today's reading.
 - **Table**, volumes against an integral over the disk's sections, 2,604 edits in each of Prove and Sample, the
-  same counts in both: of 576 wrong bodies 328 are right and 16 refused; 376 refusals build; none of the 1,038 right
-  bodies is lost. The other 232 are one stock, flats at 8 and 7 square to each other, whose wall goes 176 degrees.
+  same counts in both: of 553 wrong bodies 328 are right and 16 refused; 376 refusals build; none of the 1,061 right
+  bodies is lost. The other 209 are one stock, flats at 8 and 7 square to each other, whose wall goes 176 degrees,
+  read as a bar.
 - **Still refused**: three flats in a row beside a tilted end (`Ambiguous`, from the deletion); flats over a
   chamfered rim.
 - **Cost** (instructions, optimised test build): a plain block's end 0.01%, a bar's flat short of parting 2.2%
