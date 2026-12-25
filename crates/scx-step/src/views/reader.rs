@@ -11,7 +11,7 @@ use super::camera::camera;
 use super::section::{MAX_SECTION_PARTS, section};
 use super::{MAX_ENTRIES, Model, Override, Skip, Skipped, View, Views};
 use crate::ReadOptions;
-use crate::callouts::{self, Readers, association, name_of, refs, word};
+use crate::callouts::{self, Readers, Shapes, association, mapped, name_of, refs, word};
 
 /// The saved views of `ex` with the callouts `drawn` ([`crate::callouts::read`] of the same
 /// file); `opts` gives the units a representation leaves out. What is not read is listed in
@@ -62,9 +62,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
         }
         let shape = representations
             .iter()
-            .find_map(|r| g.shape_of(*r))
+            .find_map(|r| g.shapes.of(*r))
             .or_else(|| shown.iter().find_map(|c| c.shape))
-            .or_else(|| g.only_shape(context?));
+            .or_else(|| g.shapes.only(context?));
         out.models.push(Model {
             entity: model,
             name: p.first().and_then(Param::as_str).unwrap_or("").to_owned(),
@@ -142,21 +142,6 @@ fn view(
         None
     };
     Ok((camera, cut))
-}
-
-/// The representation a `MAPPED_ITEM`, or the styled item of one, shows.
-fn mapped(ex: &Exchange, e: &Instance) -> Option<u64> {
-    let e = match e.name() {
-        "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM" => ex.get(e.params().get(2)?.as_ref_id()?)?,
-        _ => e,
-    };
-    if e.name() != "MAPPED_ITEM" {
-        return None;
-    }
-    let map = ex.get(e.params().get(1)?.as_ref_id()?)?;
-    (map.name() == "REPRESENTATION_MAP")
-        .then(|| map.params().get(1)?.as_ref_id())
-        .flatten()
 }
 
 fn take(left: &mut usize, n: usize) -> Result<(), Skip> {
@@ -240,19 +225,15 @@ struct Graph {
     named: BTreeMap<(u64, u64), Named>,
     /// The models a view's model is related to, or an association names.
     collects: BTreeSet<u64>,
-    /// The part each representation is the shape of.
-    parts: BTreeMap<u64, u64>,
-    /// The parts of each context.
-    contexts: BTreeMap<u64, BTreeSet<u64>>,
-    /// The part each other representation is the shape of through a plain relationship to one of
-    /// those: the first in the file.
-    through: BTreeMap<u64, u64>,
+    shapes: Shapes,
 }
 
 impl Graph {
     fn new(ex: &Exchange) -> Self {
-        let mut g = Self::default();
-        let mut related = Vec::new();
+        let mut g = Self {
+            shapes: Shapes::new(ex),
+            ..Self::default()
+        };
         for (id, e) in ex.instances() {
             let p = e.params();
             let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
@@ -272,49 +253,12 @@ impl Graph {
                 });
                 continue;
             }
-            match e.name() {
-                "MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP" => g.collects.extend(at(3)),
-                "SHAPE_REPRESENTATION_RELATIONSHIP" => {
-                    if let (Some(a), Some(b)) = (at(2), at(3)) {
-                        related.extend([(a, b), (b, a)]);
-                    }
-                }
-                "SHAPE_DEFINITION_REPRESENTATION" => {
-                    let part = at(0).filter(|s| callouts::is_part(ex, *s));
-                    let (Some(part), Some(rep)) = (part, at(1)) else {
-                        continue;
-                    };
-                    g.parts.entry(rep).or_insert(part);
-                    let context = ex
-                        .get(rep)
-                        .and_then(representation_params)
-                        .and_then(|r| r.get(2))
-                        .and_then(Param::as_ref_id);
-                    if let Some(context) = context {
-                        g.contexts.entry(context).or_default().insert(part);
-                    }
-                }
-                _ => {}
+            if e.name() == "MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP" {
+                g.collects.extend(at(3));
             }
         }
         // A file of several data sections has its ids in the order of each.
         g.models.sort_unstable();
-        for (rep, other) in related {
-            if let Some(part) = g.parts.get(&other) {
-                g.through.entry(rep).or_insert(*part);
-            }
-        }
         g
-    }
-
-    /// The part `rep` is the shape of, itself or through a plain relationship.
-    fn shape_of(&self, rep: u64) -> Option<u64> {
-        let part = self.parts.get(&rep).or_else(|| self.through.get(&rep));
-        part.copied()
-    }
-
-    fn only_shape(&self, context: u64) -> Option<u64> {
-        let parts = self.contexts.get(&context)?;
-        parts.first().copied().filter(|_| parts.len() == 1)
     }
 }

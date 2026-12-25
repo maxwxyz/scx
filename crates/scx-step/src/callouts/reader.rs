@@ -10,6 +10,7 @@ use scx_p21::product::representation_params;
 use scx_p21::units::UnitsFault;
 
 use super::placeholder::{boxed, frame, placeholder};
+use super::shapes::{Shapes, mapped, one};
 use super::strokes::{path, take};
 use super::tessellated::{Tessellation, tessellation};
 use super::{
@@ -93,13 +94,16 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
             })
             .or_else(|| holders().find_map(|i| g.coordinates.get(i)).copied())
             .flatten();
+        // Its links say whose it is, else what its models show, else the context.
+        let shape = links
+            .iter()
+            .find_map(|l| shape_of(ex, l.definition))
+            .or_else(|| g.mapped_shape(&models))
+            .or_else(|| context.and_then(|c| g.shapes.only(c)));
         let mut callout = Callout {
             entity: c.entity,
             name: ex.get(c.entity).map_or_else(String::new, name),
-            shape: links
-                .iter()
-                .find_map(|l| shape_of(ex, l.definition))
-                .or_else(|| context.and_then(|c| g.only_shape(c))),
+            shape,
             models: models.into_iter().collect(),
             planes: on.into_iter().collect(),
             drawings: Vec::new(),
@@ -233,23 +237,6 @@ pub(super) fn elements<'a>(set: &'a Instance, record: &str) -> Option<&'a [Param
     .as_list()
 }
 
-/// Whether `id` is the shape of a part, and not of a shape aspect or an occurrence.
-pub(crate) fn is_part(ex: &Exchange, id: u64) -> bool {
-    ex.get(id).is_some_and(|s| {
-        let own = if s.is_complex() {
-            s.record("PROPERTY_DEFINITION").unwrap_or(&[])
-        } else {
-            s.params()
-        };
-        s.has("PRODUCT_DEFINITION_SHAPE")
-            && own
-                .get(2)
-                .and_then(Param::as_ref_id)
-                .and_then(|d| ex.get(d))
-                .is_some_and(|d| d.name().starts_with("PRODUCT_DEFINITION"))
-    })
-}
-
 /// The styles and the item of a styled item: a simple instance's second and third attribute, a
 /// complex one's `STYLED_ITEM`.
 pub(crate) fn styled(e: &Instance) -> (Option<&Param>, Option<u64>) {
@@ -313,8 +300,9 @@ struct Graph<'a> {
     relations: Vec<(u64, u64, u64)>,
     /// The occurrence relationships, likewise.
     occurrence_relations: Vec<(u64, u64)>,
-    /// The parts whose shape is represented in each context.
-    shapes: BTreeMap<u64, BTreeSet<u64>>,
+    shapes: Shapes,
+    /// The part whose shape each `DRAUGHTING_MODEL` maps; two of them where it maps more.
+    maps: BTreeMap<u64, BTreeSet<u64>>,
 }
 
 impl<'a> Graph<'a> {
@@ -333,7 +321,8 @@ impl<'a> Graph<'a> {
             used: BTreeMap::new(),
             relations: Vec::new(),
             occurrence_relations: Vec::new(),
-            shapes: BTreeMap::new(),
+            shapes: Shapes::new(ex),
+            maps: BTreeMap::new(),
         };
         for (id, e) in ex.instances() {
             let p = e.params();
@@ -351,6 +340,13 @@ impl<'a> Graph<'a> {
                 let model = e.has("DRAUGHTING_MODEL");
                 if model {
                     g.contexts.insert(id, context);
+                    let mut parts = BTreeSet::new();
+                    for item in refs(rep.get(1)).filter_map(|i| ex.get(i)) {
+                        if parts.len() < 2 {
+                            parts.extend(mapped(ex, item).and_then(|r| g.shapes.of(r)));
+                        }
+                    }
+                    g.maps.insert(id, parts);
                 }
                 let tessellated = !model
                     && e.records()
@@ -406,17 +402,6 @@ impl<'a> Graph<'a> {
                             g.occurrence_relations.push((a, b));
                         }
                     }
-                    "SHAPE_DEFINITION_REPRESENTATION" => {
-                        let part = at(0).filter(|s| is_part(ex, *s));
-                        let context = at(1)
-                            .and_then(|r| ex.get(r))
-                            .and_then(representation_params)
-                            .and_then(|r| r.get(2))
-                            .and_then(Param::as_ref_id);
-                        if let (Some(part), Some(context)) = (part, context) {
-                            g.shapes.entry(context).or_default().insert(part);
-                        }
-                    }
                     n if n.starts_with("DRAUGHTING_CALLOUT_RELATIONSHIP") => {
                         if let (Some(a), Some(b)) = (at(2), at(3)) {
                             g.relations.push((id, a, b));
@@ -431,9 +416,13 @@ impl<'a> Graph<'a> {
         g
     }
 
-    fn only_shape(&self, context: u64) -> Option<u64> {
-        let shapes = self.shapes.get(&context)?;
-        shapes.first().copied().filter(|_| shapes.len() == 1)
+    /// The one part whose shapes the models `of` map, if it is one.
+    fn mapped_shape(&self, of: &BTreeSet<u64>) -> Option<u64> {
+        one(of
+            .iter()
+            .filter_map(|m| self.maps.get(m))
+            .flatten()
+            .copied())
     }
 
     /// The callouts by id: the file's own, and the occurrences in none that a model or a plane
