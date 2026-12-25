@@ -599,7 +599,8 @@ const SAME_UNIT: f64 = 1.0 + (1e-12 + 4.0 * f64::EPSILON);
 /// placed, for each of their length factors. A face left out for its solid ([`Reach::had_among`])
 /// is within it of a listing of the solid, and as that can be left out for another, within its
 /// square of the one that is placed: none that is placed gives way to another, as those of a sketch
-/// wait for the shape's own ([`Reach::waiting`]). Of the transforms they are mapped by it says nothing.
+/// wait for the shape's own ([`Reach::waiting`]). Of the transforms they are mapped by it says
+/// nothing.
 fn same_unit(a: Unit, b: Unit) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => {
@@ -787,12 +788,30 @@ impl Reach<'_> {
         }
     }
 
-    /// Places those that wait.
+    /// Places those that wait, up to where the walk ends.
     fn place_waiting(&mut self) {
         self.waits.clear();
         for (mesh, key, units) in core::mem::take(&mut self.waiting) {
+            if self.ends(mesh.representation) {
+                return;
+            }
             self.place_mesh(mesh, key, units);
         }
+    }
+
+    /// Whether the walk ends before the next item, one of representation `rep` (entity id): as it
+    /// has ended, or as more than [`MAX_LOOKED_AT`] items are looked at, which is said.
+    fn ends(&mut self, rep: u64) -> bool {
+        if !self.full && self.looked_at > MAX_LOOKED_AT {
+            self.full = true;
+            self.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
+                Limit::TooManyInstances {
+                    id: rep,
+                    limit: MAX_LOOKED_AT,
+                },
+            ))));
+        }
+        self.full
     }
 
     /// Places `mesh`, once in an instance by the same items (`key`) in the same `units`: a shape
@@ -1498,16 +1517,7 @@ impl Walk<'_> {
         let unit = reach.unit(r.entity);
         for item in self.items.get(rep).map_or(&[][..], Vec::as_slice) {
             reach.looked_at += 1;
-            if reach.looked_at > MAX_LOOKED_AT {
-                reach.full = true;
-                reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
-                    Limit::TooManyInstances {
-                        id: r.entity,
-                        limit: MAX_LOOKED_AT,
-                    },
-                ))));
-            }
-            if reach.full {
+            if reach.ends(r.entity) {
                 return;
             }
             match &item.kind {

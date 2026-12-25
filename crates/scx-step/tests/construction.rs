@@ -16,6 +16,7 @@ use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
+use scx_p21::product::MAX_VISITS;
 use scx_p21::units::{MissingUnits, UnitsFault};
 use scx_p21::{Exchange, parse};
 use scx_step::pmi::{FileItem, Item, on_bodies, read as read_pmi};
@@ -793,6 +794,101 @@ REPRESENTATION_CONTEXT('',''));
         assert_eq!(at(near, "#42"), shells);
         // Without the shell at #22's unit the face stands for itself.
         assert_eq!(at(near, ""), [(42, 20, false), (40, 22, true)]);
+    }
+}
+
+/// A mesh that very many sketches list, each in a unit of its own, is compared with each of those
+/// placed: the walk ends at its bound among them too, and says so once. Here the second part comes
+/// near the bound. Its own mesh is placed, and of its sketches' those before the bound.
+#[test]
+fn the_sketches_that_list_one_mesh_are_looked_at_up_to_the_bound() {
+    const MANY: usize = 3_500;
+    let mut text = square(100, 0.0)
+        + &format!(
+            "#20={SHAPE}('',(#100,#40),#14);
+#21={SHAPE}('',(#40),#14);
+#40=TRIANGULATED_FACE('',#41,3,(),$,(),((1,2,3)));
+#41=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));
+#70=PRODUCT('q','q','',(#3));
+#71=PRODUCT_DEFINITION_FORMATION('','',#70);
+#72=PRODUCT_DEFINITION('design','',#71,#4);
+#73=PRODUCT_DEFINITION_SHAPE('','',#72);
+#74=SHAPE_DEFINITION_REPRESENTATION(#73,#21);\n"
+        );
+    for k in 0..MANY {
+        let id = 1_000 + 10 * k;
+        let [measure, unit, context, one, other] = [id, id + 1, id + 2, id + 3, id + 4];
+        text += &format!(
+            "#{measure}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.{:06}),#10);
+#{unit}=(CONVERSION_BASED_UNIT('U',#{measure})LENGTH_UNIT()NAMED_UNIT(#17));
+#{context}=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#{unit},#11))\
+REPRESENTATION_CONTEXT('',''));
+#{one}={SKETCH}('',(#40),#{context});
+#{other}={SKETCH}('',(#40),#{context});\n",
+            k + 1
+        );
+        text += &complex_tie(id + 5, 20, one);
+        text += &complex_tie(id + 6, 21, other);
+    }
+    let got = read_in(&file(&text));
+    // The items listed, and a look at each mesh placed before for each sketch of the first part.
+    let mut looked_at = 2 * MANY + 3 + MANY * (MANY + 1) / 2;
+    let mut placed = 1;
+    while looked_at <= 100 * MAX_VISITS {
+        looked_at += placed;
+        placed += 1;
+    }
+    assert!((2..MANY).contains(&placed));
+    let of = |instance: usize| {
+        let meshes = got.products.meshes.iter();
+        let meshes = meshes.filter(move |m| m.instance == instance);
+        meshes.map(|m| m.construction).collect::<Vec<_>>()
+    };
+    let [first, second] = [of(0), of(1)];
+    assert_eq!([first.len(), second.len()], [MANY + 1, placed]);
+    for part in [first, second] {
+        assert!(!part[0] && part[1..].iter().all(|by_sketch| *by_sketch));
+    }
+    let warnings = got.report.warnings.iter();
+    let left = warnings.filter(|w| matches!(w, ImportWarning::AssemblyLeftOut(_)));
+    assert_eq!(left.count(), 1);
+}
+
+/// A shell that does not read has the file read once more, for the faces it stood for: the bodies
+/// of the part and of its sketch are the same as where it reads, with the same numbers.
+#[test]
+fn a_shell_that_does_not_read_moves_no_body() {
+    let of = |sketch: usize, corner: usize| {
+        let got = imported(&file(&format!(
+            "{}{}{}#20={SHAPE}('',(#100,#42,#40),#14);
+#{sketch}={SKETCH}('',(#200),#14);
+#40=TRIANGULATED_FACE('',#41,3,(),$,(),((1,2,3)));
+#41=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));
+#42=TESSELLATED_SHELL('',(#40,#43),$);
+#43=TRIANGULATED_FACE('',#41,3,(),$,(),((1,2,{corner})));",
+            square(100, 0.0),
+            square(200, 5.0),
+            complex_tie(31, 20, sketch),
+        )));
+        let numbered = |n: usize| got.read.numbered(n).map(|b| b.entity);
+        let built = |of: &[scx_step::Built]| {
+            let each = of.iter().map(|b| (b.entity, b.number));
+            each.collect::<Vec<_>>()
+        };
+        let bodies = (
+            [0, 1, 2].map(numbered),
+            [built(&got.built), built(&got.construction)],
+            [numbers(&got.read.bodies), numbers(&got.read.construction)],
+        );
+        let meshes = got.meshes.iter().map(|m| (m.entity, m.mesh.is_ok()));
+        (bodies, meshes.collect::<Vec<_>>())
+    };
+    for sketch in [15, 21] {
+        let ((bodies, whole), (same, without)) = (of(sketch, 3), of(sketch, 9));
+        assert_eq!(whole, [(42, true)]);
+        assert_eq!(without, [(40, true), (42, false)]);
+        assert_eq!(bodies.1.each_ref().map(Vec::len), [1, 1]);
+        assert_eq!(bodies, same);
     }
 }
 
