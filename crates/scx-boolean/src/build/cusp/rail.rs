@@ -13,6 +13,12 @@
 //! - **a tangent wall** (bent sides): as at a point ([`Corner::extent`]), back to where the wall
 //!   has turned from the plane by half the zone, the edge midway between them.
 //!
+//! What is taken off is enclosed all along, never read at the line alone: each end's stretch by its
+//! first derivative over every span it touches ([`straight`], [`Tangent::taken`]), each face's strip by
+//! its partials over the whole of it ([`strip`]). A side that is straight at the line and bends before
+//! its new end is in neither arm, and the line stays, said
+//! ([`WarningKind::LineContactKept`](scx_brep::op::WarningKind::LineContactKept)).
+//!
 //! The new edges are straight between their two vertices; how far each stands off its two faces
 //! is proved over the whole of it and recorded, within the zone too. Only a line whose
 //! material is joined elsewhere is opened: one that alone holds two parts together stays (ruling B
@@ -22,8 +28,9 @@
 use super::{Corner, Cut, End, Opening, Reach, Tip, apart, around, end, joined, profile, solids};
 use super::{along, middle, offset, stands};
 use crate::build::Kept;
+use crate::error::{BooleanDefect, BooleanError};
 use crate::geom::Side;
-use crate::imprint::EndsRaised;
+use crate::imprint::{EndsRaised, reached_by};
 use scx_brep::{
     Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, Origin, UseGeom, VertexId,
 };
@@ -32,11 +39,13 @@ use scx_num::{
     budget::{Budget, Stop},
     cert::{Basis, Cert, Claim, Method, Reads, Recorded},
     extent1d::Extent1d,
+    extent2d::Extent2d,
     frame::Sense,
     interval::Ivl,
+    vector2d::Point2,
     vector3d::Vec3,
 };
-use scx_surface::{Aim, Surface, pcurve_edge_gap};
+use scx_surface::{Aim, GapError, Surface, pcurve_edge_gap};
 use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
 
 /// The line's fins by side: the cutting plane's piece, then the wall's. By the fin, not its
@@ -58,6 +67,98 @@ pub(super) struct Strip {
     off: [f64; 2],
     uses: Vec<Use>,
     area: f64,
+}
+
+/// What an edge of four fins is.
+pub(super) enum Found {
+    /// No line between two thin ends of material joined elsewhere, or two hollows meeting.
+    None,
+    /// Such a line, left as it is: what opening it would take off is not proved small.
+    Kept,
+    /// Such a line, and its opening.
+    Strip(Box<Strip>),
+}
+
+/// How far the end `tip` of `curve` goes on the way to `t`, a bound on its length over all of it;
+/// `None` where it turns back or leaves the straight line it starts along by more than half the zone.
+/// Read off the first derivative over every span the stretch touches: at the end alone a spline
+/// says nothing of the span after the next knot.
+fn straight(curve: &Curve, tip: &Tip, t: f64, zone: f64) -> Option<f64> {
+    let long = (Ivl::from(t) - Ivl::from(tip.t)).mag();
+    if long == 0.0 {
+        return Some(0.0);
+    }
+    let whole = Ivl::new(t.min(tip.t), t.max(tip.t));
+    let [first] = curve.enclose_derivs_over::<1>(whole).d;
+    let (x, y) = across(tip.direction);
+    let goes = along(first, tip.direction) * Ivl::from(tip.rate.signum());
+    let off = (along(first, x).mag() + along(first, y).mag()) * long;
+    let reach = first.norm().hi * long;
+    (goes.lo > 0.0 && off <= 0.5 * zone && reach.is_finite()).then_some(reach)
+}
+
+/// Two unit vectors square to `u` and each other.
+fn across(u: Vec3) -> (Vec3, Vec3) {
+    let least = if u.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
+    let x = u.cross(least);
+    let x = x * (1.0 / x.length());
+    (x, u.cross(x))
+}
+
+/// How many parts [`strip`] takes a strip in, across: a wall that curves away stands about half as far
+/// off as its slope at the far side says.
+const PARTS: u8 = 8;
+
+/// The strip of `surface` between the pcurve `had`, over its interval, and the straight one between the
+/// two places `to`, each point of the one with the other's at the same share of the way: the
+/// farthest two such stand apart along the surface, and the farthest any of the strip stands from a
+/// plane along `out`, where `had` is `from` off it. Both by the partials over boxes that hold it.
+fn strip(
+    surface: &Surface,
+    (had, over): (&Curve2, Extent1d),
+    to: [Point2; 2],
+    (from, out): (Ivl, Vec3),
+) -> Option<[f64; 2]> {
+    let whole = Ivl::new(over.min(), over.max());
+    let moves = had.enclose_derivs_over::<1>(whole).d[0];
+    let long = Ivl::from(over.max()) - Ivl::from(over.min());
+    let share = Ivl::new(0.0, 1.0);
+    let start = had.point_over(Ivl::from(over.min()));
+    // where it starts from `had`, and how much farther it gets on the way
+    let apart = |a: Ivl, m: Ivl, p: f64, q: f64| {
+        let (p, q) = (Ivl::from(p), Ivl::from(q));
+        (p - a) + share * (q - p - m * long)
+    };
+    let [p, q] = to;
+    let (du, dv) = (
+        apart(start.x, moves.x, p.x, q.x),
+        apart(start.y, moves.y, p.y, q.y),
+    );
+    let on = had.enclose_over(over.min(), over.max());
+    // of the box from the one to the other, the part between two shares of the way across
+    let side = |on: Ivl, p: f64, q: f64, d: Ivl, part: Ivl| {
+        let all = on.hull(Ivl::from(p)).hull(Ivl::from(q));
+        let at = on + part * d;
+        Extent1d::new(all.lo.max(at.lo), all.hi.min(at.hi))
+    };
+    let (mut wide, mut at, mut high) = (Ivl::from(0.0), from, from.mag());
+    let share = |i: u8| f64::from(i) / f64::from(PARTS);
+    for i in 0..PARTS {
+        let part = Ivl::new(share(i), share(i + 1));
+        let uv = Extent2d::from_intervals(
+            side(on.x, p.x, q.x, du, part)?,
+            side(on.y, p.y, q.y, dv, part)?,
+        );
+        let j = surface.swept_jet_over(uv)?;
+        let by = |a: Ivl, b: Ivl| (a * du + b * dv) * Ivl::from(1.0 / f64::from(PARTS));
+        let step = Vec3::new(by(j.su.x, j.sv.x), by(j.su.y, j.sv.y), by(j.su.z, j.sv.z));
+        wide = wide + step.norm();
+        // anywhere within the part, and at its far side
+        let up = along(step, out);
+        high = high.max((at + up * Ivl::new(0.0, 1.0)).mag());
+        at = at + up;
+    }
+    (wide.hi.is_finite() && high.is_finite()).then_some([wide.hi, high])
 }
 
 /// The four other edge ends at one end of the line, two a side in the order of [`Fans`].
@@ -185,7 +286,7 @@ impl Foot {
                 // records it.
                 let run = (l + off * cot).max(0.0);
                 let t = tip.t + tip.rate * run;
-                let EdgeShape::Curve { interval, .. } = d.edge(tip.end.0)?.shape()? else {
+                let EdgeShape::Curve { curve, interval } = d.edge(tip.end.0)?.shape()? else {
                     return None;
                 };
                 // it may not be used up
@@ -197,7 +298,7 @@ impl Foot {
                 if !(kept && t.is_finite()) {
                     return None;
                 }
-                reach = reach.max(run.abs());
+                reach = reach.max(straight(curve, tip, t, zone)?);
                 cuts.push(Cut {
                     end: tip.end,
                     t,
@@ -258,6 +359,11 @@ impl Foot {
 impl Strip {
     /// The strip along the edge `id` of four fins, the other edge ends at a vertex being `at` it;
     /// `None` where it is no such contact, or one to be left (module docs).
+    ///
+    /// # Errors
+    ///
+    /// The search for what a new edge stands off its faces was stopped, ran out of work or failed:
+    /// that says nothing of the contact.
     pub(super) fn read(
         d: &Draft,
         id: EdgeId,
@@ -266,7 +372,33 @@ impl Strip {
         zone: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Option<Self> {
+    ) -> Result<Found, BooleanError> {
+        let Some(fans) = Self::contact(d, id, at, kept) else {
+            return Ok(Found::None);
+        };
+        let (fans, feet) = fans;
+        let Some(at) = Self::openings(d, &feet, zone) else {
+            return Ok(Found::Kept);
+        };
+        for o in &at {
+            match o.connected(d, Some(id)).and_then(|()| material(d, o, fans)) {
+                Some(true) => {}
+                Some(false) => return Ok(Found::None),
+                None => return Ok(Found::Kept),
+            }
+        }
+        let strip = Self::along(d, id, fans, at, zone, budget, stop)?;
+        Ok(strip.map_or(Found::Kept, |s| Found::Strip(Box::new(s))))
+    }
+
+    /// The fans of the edge `id` and its two feet, where it is a line between two thin ends of
+    /// material joined elsewhere.
+    fn contact(
+        d: &Draft,
+        id: EdgeId,
+        at: impl Fn(VertexId) -> Vec<End>,
+        kept: &BTreeMap<FaceId, Kept>,
+    ) -> Option<(Fans, [Foot; 2])> {
         let edge = d.edge(id)?;
         let EdgeShape::Curve {
             curve: Curve::Line(_),
@@ -313,15 +445,17 @@ impl Strip {
         let (fans, feet) = feet(straight)
             .map(|x| (straight, x))
             .or_else(|| feet(turned).map(|x| (turned, x)))?;
-        if joined(d, &fans.map(|x| x.map(|f| f.face).to_vec())) != Some(true) {
-            return None;
-        }
+        (joined(d, &fans.map(|x| x.map(|f| f.face).to_vec())) == Some(true)).then_some((fans, feet))
+    }
+
+    /// Where each foot is taken back to.
+    fn openings(d: &Draft, feet: &[Foot; 2], zone: f64) -> Option<[Opening; 2]> {
         let bends: Vec<bool> = {
             let mut all = feet[0].tips(d)?;
             all.extend(feet[1].tips(d)?);
             all.iter().map(|t| t.bend != 0.0).collect()
         };
-        let at = if bends.iter().all(|b| !b) {
+        Some(if bends.iter().all(|b| !b) {
             [feet[0].corner(d, zone)?, feet[1].corner(d, zone)?]
         } else {
             let read = [feet[0].tangent(d)?, feet[1].tangent(d)?];
@@ -333,16 +467,10 @@ impl Strip {
                 feet[0].bent(d, &read[0], s, zone)?,
                 feet[1].bent(d, &read[1], s, zone)?,
             ]
-        };
-        for o in &at {
-            o.connected(d, Some(id))?;
-            if !material(d, o, fans)? {
-                return None;
-            }
-        }
-        Self::along(d, id, fans, at, zone, budget, stop)
+        })
     }
 
+    /// The new edges on their faces, and what they take off; `None` where that is not proved small.
     fn along(
         d: &Draft,
         id: EdgeId,
@@ -351,16 +479,91 @@ impl Strip {
         zone: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, BooleanError> {
+        let Some((lines, places, size)) = Self::laid(d, id, fans, &at) else {
+            return Ok(None);
+        };
+        let Some(range) = Extent1d::new(0.0, 1.0) else {
+            return Err(BooleanError::Defect(BooleanDefect::Build));
+        };
+        let mut off = [0.0_f64; 2];
+        let mut uses = Vec::with_capacity(4);
+        for Use { fin, side, uv } in places {
+            let (Some(face), Some(curve), Some(most)) =
+                (d.face(fin.face), lines.get(side), off.get_mut(side))
+            else {
+                return Err(BooleanError::Defect(BooleanDefect::Build));
+            };
+            let aim = Aim::near(zone);
+            let gap = pcurve_edge_gap(face.surface(), &uv, curve, &range, aim, budget, stop);
+            let gap = match gap {
+                Ok(b) => b,
+                // stopped, out of work or at fault: passed on; else what it came to
+                Err(GapError::Undecided { reached, why }) => reached_by(id, reached, why)?,
+                Err(GapError::BadAim { .. }) => {
+                    return Err(BooleanError::Defect(BooleanDefect::Build));
+                }
+                Err(_) => return Ok(None),
+            };
+            // as a point's opening: past that it is no contact of this kind
+            if gap.upper().partial_cmp(&(3.0 * zone)) != Some(Ordering::Less) {
+                return Ok(None);
+            }
+            *most = most.max(gap.upper());
+            uses.push(Use { fin, side, uv });
+        }
+        // Each side takes a strip off the plane and one off the wall, each `reach` wide at most, and a
+        // corner off each end. The wall's stands `high` over the plane at most, so a side's volume is
+        // `reach x high` along the line: within the area by the zone, as recorded, for `high` to twice the
+        // zone, and past that the area says more.
+        let long = lines.iter().map(|l| l.point(0.0).distance(l.point(1.0)));
+        let long = long.fold(0.0, f64::max);
+        let [reach, high] = size;
+        let reach = reach.max(at[0].reach).max(at[1].reach);
+        if high.partial_cmp(&(3.0 * zone)) != Some(Ordering::Less) {
+            return Ok(None);
+        }
+        let area = (2.0 * high / zone).max(4.0) * reach * (long + 2.0 * reach);
+        Ok(Some(Self {
+            id,
+            at,
+            lines,
+            off,
+            uses,
+            area,
+        }))
+    }
+
+    /// The new lines, the place of each on its faces, and over all four strips between the line and
+    /// them the widest and the farthest any of it stands off the plane.
+    fn laid(
+        d: &Draft,
+        id: EdgeId,
+        fans: Fans,
+        at: &[Opening; 2],
+    ) -> Option<([Curve; 2], Vec<Use>, [f64; 2])> {
         let line = |side: usize| {
             let [p, q] = [&at[0], &at[1]].map(|o| o.points.get(side).map(|x| x.0));
             Some(Curve::Line(Line::through(p?, q?).ok()?))
         };
         let lines = [line(0)?, line(1)?];
-        let range = Extent1d::new(0.0, 1.0)?;
-        let mut off = [0.0_f64; 2];
+        let edge = d.edge(id)?;
+        let EdgeShape::Curve { curve, interval } = edge.shape()? else {
+            return None;
+        };
+        let Surface::Plane(plane) = d.face(fans[0][0].face)?.surface() else {
+            return None;
+        };
+        let out = plane.frame().z().as_vec();
+        // the line is straight: it stands farthest off the plane at an end
+        let over = |t: f64| {
+            let p = curve.point_over(Ivl::from(t));
+            along(offset(p, plane.frame().origin()), out)
+        };
+        let from = over(interval.min()).hull(over(interval.max()));
+        let (mut wide, mut high) = (0.0_f64, from.mag());
         let mut uses = Vec::with_capacity(4);
-        for fin in d.edge(id)?.fins() {
+        for fin in edge.fins() {
             let side = fans.iter().position(|x| x.contains(&fin))?;
             let [before, after] = around(d, fin.face, id, fin.sense)?;
             let (first, last) = if fin.sense == Sense::Forward {
@@ -369,32 +572,26 @@ impl Strip {
                 ((after, end(after, false)), (before, end(before, true)))
             };
             let place = |o: &Opening, (u, x): (&EdgeUse, End)| profile(u, o.cut(x)?.t);
-            let uv = Line2::through(place(&at[0], first)?, place(&at[1], last)?).ok()?;
-            let uv = Curve2::Line(uv);
-            let (surface, curve) = (d.face(fin.face)?.surface(), lines.get(side)?);
-            let gap = pcurve_edge_gap(surface, &uv, curve, &range, Aim::near(zone), budget, stop);
-            let gap = gap.ok()?.upper();
-            // as a point's opening: past that it is no contact of this kind
-            if gap.partial_cmp(&(3.0 * zone)) != Some(Ordering::Less) {
+            let to = [place(&at[0], first)?, place(&at[1], last)?];
+            let face = d.face(fin.face)?;
+            let own = face.record().loops.iter().flat_map(|l| &l.uses);
+            let own = own
+                .into_iter()
+                .find(|u| u.edge == id && u.sense == fin.sense)?;
+            let UseGeom::Pcurve {
+                curve: had,
+                interval,
+            } = &own.geom
+            else {
                 return None;
-            }
-            let most = off.get_mut(side)?;
-            *most = most.max(gap);
+            };
+            let [w, h] = strip(face.surface(), (had, *interval), to, (from, out))?;
+            wide = wide.max(w);
+            high = high.max(h);
+            let uv = Curve2::Line(Line2::through(to[0], to[1]).ok()?);
             uses.push(Use { fin, side, uv });
         }
-        // Each side takes a strip off the plane and one off the wall, and a corner off each end.
-        let long = lines.iter().map(|l| l.point(0.0).distance(l.point(1.0)));
-        let long = long.fold(0.0, f64::max);
-        let reach = at[0].reach.max(at[1].reach);
-        let area = 4.0 * reach * (long + 2.0 * reach);
-        Some(Self {
-            id,
-            at,
-            lines,
-            off,
-            uses,
-            area,
-        })
+        Some((lines, uses, [wide, high]))
     }
 
     pub(super) fn cuts(&self) -> impl Iterator<Item = &Cut> {
@@ -488,3 +685,6 @@ fn material(d: &Draft, o: &Opening, fans: Fans) -> Option<bool> {
     }
     Some(true)
 }
+
+#[cfg(test)]
+mod tests;

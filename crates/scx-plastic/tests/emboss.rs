@@ -786,8 +786,9 @@ fn a_hole_that_grazes_a_profile_s_side() {
             }
         }
     }
-    let r = rect(5.0, 3.0);
     let how = Removal::Opened;
+    let opened = WarningKind::FeatureRemoved { how };
+    let r = rect(5.0, 3.0);
     for kind in [Round::Rod, Round::Halves] {
         let (stored, _) = drilled(kind, 2.0);
         // the hole's wall as a net; the rod's own as one is refused wherever the hole is (`PatchChoice`)
@@ -850,10 +851,101 @@ fn a_hole_that_grazes_a_profile_s_side() {
                         });
                         assert!(through, "{case}");
                     }
-                    let said = done.report.warnings.iter();
-                    let said = said.filter(|w| w.kind == WarningKind::FeatureRemoved { how });
-                    assert_eq!(said.count(), 1, "{case}");
+                    if form == "net" {
+                        // the last Boolean opens a strip under the resolution there, and names its face
+                        let said = done.report.warnings.iter().filter(|w| w.kind == opened);
+                        let on: Vec<Entity> = said.map(|w| w.entity).collect();
+                        assert!(matches!(on[..], [Entity::Face(_)]), "{case}: {on:?}");
+                        continue;
+                    }
+                    let on = opened_on(out, &done.report.warnings);
+                    assert_eq!(on.len(), 1, "{case}");
+                    beside_the_line(on[0], [2.5, 10.8]);
                 }
+            }
+        }
+    }
+}
+
+/// The middle of each edge of `out` that `warnings` say was opened. Each is one of `out`'s own, between
+/// two faces, along a hole's axis (x) and in the letter's height.
+fn opened_on(out: &Brep, warnings: &[Warning]) -> Vec<Point3> {
+    let how = Removal::Opened;
+    let said = warnings
+        .iter()
+        .filter(|w| w.kind == WarningKind::FeatureRemoved { how });
+    said.map(|w| {
+        let Entity::Edge(e) = w.entity else {
+            panic!("{w:?}");
+        };
+        let e = out.edge(e).unwrap();
+        assert_eq!(e.fins().len(), 2);
+        let [a, b] = e.ends().map(|v| out.vertex(v).unwrap().point());
+        assert!((a.y - b.y).hypot(a.z - b.z) < 1e-4, "{a:?} {b:?}");
+        near((a.x - b.x).abs(), 1.0, 0.1);
+        a + (b - a) * 0.5
+    })
+    .collect()
+}
+
+/// `at` is on one of the two edges that stand where a hole of radius 0.5 meets a side at y and z: within the
+/// zone, 1e-5, of the side, and as far along it as the hole takes to go that deep.
+fn beside_the_line(at: Point3, [y, z]: [f64; 2]) {
+    near(at.y, y, 1e-5);
+    near(at.z, z, (2.0 * 0.5 * 1e-5_f64).sqrt());
+}
+
+/// Two letters alike, one over the other, each with a hole that just meets its side: each step before the
+/// last makes the same edge ids for the two, and each warning still names its own letter's edge of the
+/// result. So it does where one letter has a hole at either side.
+#[test]
+fn each_letter_s_opening_is_named_on_its_own_edge() {
+    let letter = |up: f64| {
+        let c = [
+            [-2.5, up - 1.5],
+            [2.5, up - 1.5],
+            [2.5, up + 1.5],
+            [-2.5, up + 1.5],
+        ];
+        let at = |i: usize| Point2::new(c[i % 4][0], c[i % 4][1]);
+        let sides = (0..4).map(|i| Segment::line(at(i), at(i + 1))).collect();
+        Region::new(sides, Vec::new(), doc().resolution()).unwrap()
+    };
+    let (stored, _) = drilled(Round::Rod, 2.0);
+    let cases: [([[f64; 2]; 2], Vec<Region>); 2] = [
+        ([[2.5, 10.8], [2.5, 14.8]], vec![letter(0.0), letter(4.0)]),
+        ([[-2.5, 10.8], [2.5, 10.8]], vec![letter(0.0)]),
+    ];
+    for (holes, regions) in cases {
+        let [y, z] = holes.into_iter().find(|h| *h != [2.5, 10.8]).unwrap();
+        let across = frame(
+            [20.0, y - 0.5 * y.signum(), z],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        );
+        let [r, long] = [0.5, 20.0].map(Length::from_mm);
+        let drill = cylinder(&across, r, long, &doc()).unwrap().body;
+        let cut = with_cx(|cx| boolean(&stored, &drill, BooleanOp::Subtract, cx));
+        let body = cut.unwrap().body;
+        let wall = body.faces().find(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 30.0).abs() < 1e-9),
+        );
+        for depth in [-1.0, 1.0] {
+            let e = Emboss {
+                regions: &regions,
+                plane: frame([30.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                face: wall.unwrap().id(),
+                at: p(30.0, 0.0, 10.0),
+                depth,
+            };
+            let done = with_cx(|cx| emboss(&body, &e, cx)).unwrap();
+            let out = done.body.body();
+            assert!(out.edges().all(|e| e.fins().len() == 2));
+            let mut on = opened_on(out, &done.report.warnings);
+            on.sort_by(|a, b| (a.y + a.z).total_cmp(&(b.y + b.z)));
+            assert_eq!(on.len(), 2, "{holes:?} {depth}: {on:?}");
+            for (at, [y, z]) in on.iter().zip(holes) {
+                beside_the_line(*at, [y, z]);
             }
         }
     }

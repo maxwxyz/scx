@@ -521,6 +521,14 @@ fn record(d: &mut Draft, w: &mut Vec<Warning>, entity: Entity, area: f64, zone: 
     });
 }
 
+/// The line `e`, left as one edge of four fins.
+const fn left(e: EdgeId) -> Warning {
+    Warning {
+        entity: Entity::Edge(e),
+        kind: WarningKind::LineContactKept,
+    }
+}
+
 fn point(d: &Draft, v: VertexId, ends: &[End], zone: f64) -> Option<(Opening, f64)> {
     if ends.len() != 6 {
         return None;
@@ -727,10 +735,13 @@ pub(super) fn open(
             let here = ends.iter().skip(from).take_while(|x| x.0 == v);
             here.map(|x| x.1).filter(|x| x.0 != e).collect()
         };
-        if let Some(strip) = rail::Strip::read(d, e, at, kept, zone, budget, stop) {
-            strips.push(strip);
+        match rail::Strip::read(d, e, at, kept, zone, budget, stop)? {
+            rail::Found::Strip(strip) => strips.push(*strip),
+            rail::Found::Kept => w.push(left(e)),
+            rail::Found::None => {}
         }
     }
+    let lines: Vec<EdgeId> = strips.iter().map(rail::Strip::edge).collect();
     // Both cuts of an edge between two contacts together: where nothing of it is left, neither
     // contact is opened.
     let mut cuts: BTreeMap<EdgeId, [Option<f64>; 2]> = BTreeMap::new();
@@ -748,6 +759,8 @@ pub(super) fn open(
     );
     found.retain(|(o, _)| o.cuts.iter().all(|c| !cuts.contains_key(&c.end.0)));
     strips.retain(|s| s.cuts().all(|c| !cuts.contains_key(&c.end.0)));
+    let opens = |e: &EdgeId| strips.iter().any(|s| s.edge() == *e);
+    w.extend(lines.into_iter().filter(|e| !opens(e)).map(left));
     for s in strips {
         // named at the edge: [`crate::uncontacted`] reads an opened line by it
         let (at, area) = (Entity::Edge(s.edge()), s.area());

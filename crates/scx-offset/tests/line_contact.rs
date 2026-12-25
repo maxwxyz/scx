@@ -17,6 +17,7 @@ use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -177,6 +178,45 @@ fn a_pocket_that_ends_at_a_holes_tip_leaves_two_edges() {
             }
         }
     });
+}
+
+/// A work limit that ends anywhere on the way, the last line's proof included, is said to have ended
+/// there: no body is given back with a line left at four fins for want of work.
+#[test]
+fn a_limit_that_ends_on_the_way_is_said() {
+    let doc = Document::default();
+    let ask = |limit: Option<u64>| {
+        let settings = limit.map_or_else(Settings::new, |n| Settings::new().with_budget(n));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let own = Settings::new();
+        let (mut other, halt) = (Scratch::new(), Stop::new());
+        let mut free = Cx::new(&doc, &own, &mut other, &halt, &NoTrace);
+        let at = Frame::new(Point3::new(20., 10., -1.), Vec3::Z, Vec3::X).unwrap();
+        let stock = block([0., 0., 0.], [30., 20., 5.], &mut free);
+        let tool = prism(polygon(&TIPS[2]), &at, 7., &mut free);
+        let net = scx_bodyq::nurbs_twin(&tool, &[]).unwrap().body;
+        let pocket = block([14., 7., -1.], [20., 13., 6.], &mut free);
+        let holed = boolean(&stock, &net, BooleanOp::Subtract, &mut free).unwrap();
+        boolean(&holed.body, &pocket, BooleanOp::Subtract, &mut cx)
+    };
+    let work = ask(None).unwrap().report.work;
+    let near = (0..200).map(|d| work.saturating_sub(d));
+    let far = (1..64).map(|k| work * k / 64);
+    let mut ended = 0;
+    for limit in near.chain(far) {
+        match ask(Some(limit)) {
+            Ok(done) => {
+                let most = done.body.edges().map(|e| e.fins().len()).max();
+                assert_eq!(most, Some(2), "{limit} of {work}");
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e:?}");
+                ended += 1;
+            }
+        }
+    }
+    assert!(ended > 60, "{ended} of {work}");
 }
 
 /// Two posts that meet only along the top of the trough cut under them: the line alone holds

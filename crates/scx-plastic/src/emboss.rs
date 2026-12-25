@@ -43,8 +43,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Mm, Removal, Report, Warning, WarningKind};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FinishCause};
+use scx_brep::op::{Cx, Done, Mm, Removal, Report, Warning, WarningKind, carried};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FinishCause, Operand, RegionId};
 use scx_check::Contacts;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
@@ -710,16 +710,17 @@ pub fn emboss(
         // Where a profile's side just meets an opening's along a line, the letter's two thin ends are
         // joined round the opening, and the piece comes with an edge for each (PF8542): said here, as
         // the last Boolean no longer sees it.
-        let mut opened: Vec<Warning> = Vec::new();
+        let mut said: Vec<Warning> = Vec::new();
         let mut cut =
             |slab: &Slab, cx: &mut Cx<'_>| -> Result<Option<(Brep, Labels)>, EmbossError> {
                 let done = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
                     .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
-                let how = Removal::Opened;
-                opened.clone_from(&done.report.warnings);
-                opened.retain(|w| w.kind == WarningKind::FeatureRemoved { how });
+                // the last cut's: on edges of its body, which the part of it kept has under the same ids
+                said = opened(&done.report.warnings);
                 let faces = traced(&done.changes, &sketch, &[&slab.faces]);
-                clip::landed(done.body, faces, cx).map_err(|_| unsettled())
+                let landed = clip::landed(done.body, faces, cx).map_err(|_| unsettled())?;
+                said.retain(|w| landed.as_ref().is_some_and(|(b, _)| holds(b, w.entity)));
+                Ok(landed)
             };
         let Some((mut piece, mut faces)) = cut(&slab, cx)? else {
             missed.push(
@@ -755,7 +756,6 @@ pub fn emboss(
                 more = Some(moved.under(prism, body, &wall, d, cx)?);
             }
         }
-        warnings.append(&mut opened);
         // The slab the piece was cut from, and the body it was made from.
         let of = match (&over, &past) {
             (Some(slab), Some(p)) => (&p.body, &slab.rims),
@@ -782,7 +782,7 @@ pub fn emboss(
             let mut top: BTreeSet<FaceId> = wall.iter().copied().collect();
             top.extend(past.iter().flat_map(|p| &p.faces));
             let body = past.as_ref().map_or(body, |p| &p.body);
-            piece = under::on_top(piece, body, &top, cx)?;
+            (piece, said) = under::on_top(piece, said, body, &top, cx)?;
         }
         if !once && piece.lumps().count() > 1 {
             return Err(fail(
@@ -790,8 +790,9 @@ pub fn emboss(
                 EmbossCause::PatchChoice { profile: i + 1 },
             ));
         }
-        pieces.push((i + 1, piece));
-        pieces.extend(more.filter(|m| m.faces().len() > 0).map(|m| (i + 1, m)));
+        pieces.push((i + 1, piece, said));
+        let more = more.filter(|m| m.faces().len() > 0);
+        pieces.extend(more.map(|m| (i + 1, m, Vec::new())));
     }
     if !missed.is_empty() {
         return Err(fail(
@@ -801,13 +802,21 @@ pub fn emboss(
     }
     // united into one tool, applied in one Boolean
     let mut tool: Option<Brep> = None;
-    for (_, piece) in &pieces {
+    // what the letters' own steps said, on what each entity is in the tool so far
+    let mut said: Vec<Warning> = Vec::new();
+    for (_, piece, own) in &pieces {
         tool = Some(match tool {
-            None => piece.clone(),
+            None => {
+                said.clone_from(own);
+                piece.clone()
+            }
             Some(t) => {
-                boolean(&t, piece, BooleanOp::Union, cx)
-                    .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?
-                    .body
+                let done = boolean(&t, piece, BooleanOp::Union, cx)
+                    .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
+                said = followed(&said, None, &done);
+                said.extend(followed(own, Some(TOOL), &done));
+                said.extend(opened(&done.report.warnings));
+                done.body
             }
         });
     }
@@ -824,7 +833,7 @@ pub fn emboss(
     }
     if let Some(at) = clip::contact(&done) {
         let mut budget = cx.budget();
-        for (profile, piece) in &pieces {
+        for (profile, piece, _) in &pieces {
             if clip::holds(piece, at, &mut budget, cx)
                 .map_err(|e| fail(Stage::Boolean, EmbossCause::Fit(e)))?
             {
@@ -836,6 +845,7 @@ pub fn emboss(
             }
         }
     }
+    warnings.extend(followed(&said, Some(TOOL), &done));
     done.report
         .extend(Report::new(warnings, Vec::new(), Vec::new(), 0));
     // A profile's side that just meets an opening's rim can leave two parts of the solid with that
@@ -843,6 +853,53 @@ pub fn emboss(
     // Boolean passed over what its tool had: the tool is built here, so only `body`'s own is old.
     let done = done.say_pinched(&[body]);
     exit_since(Feature::Emboss, body, done, cx, Contacts::Refused)
+}
+
+/// The tool's place among a Boolean's two operands.
+const TOOL: Operand = Operand::from_raw(1);
+
+/// What a step's `warnings` say was opened, or left where it could not be, for the caller of the whole
+/// operation. One on a face names an operand's, which is a body nobody was given: it is the whole
+/// result's.
+fn opened(warnings: &[Warning]) -> Vec<Warning> {
+    let how = Removal::Opened;
+    let kinds = [
+        WarningKind::FeatureRemoved { how },
+        WarningKind::LineContactKept,
+    ];
+    let told = warnings.iter().filter(|w| kinds.contains(&w.kind));
+    told.map(|w| match w.entity {
+        Entity::Face(_) => whole(w),
+        _ => *w,
+    })
+    .collect()
+}
+
+/// `w`, on the whole body.
+const fn whole(w: &Warning) -> Warning {
+    Warning {
+        entity: Entity::Region(RegionId::OUTSIDE),
+        kind: w.kind,
+    }
+}
+
+/// Whether `body` has the entity.
+fn holds(body: &Brep, entity: Entity) -> bool {
+    match entity {
+        Entity::Edge(e) => body.edge(e).is_some(),
+        Entity::Vertex(v) => body.vertex(v).is_some(),
+        _ => true,
+    }
+}
+
+/// `said` of an operand of `done`, its first or the one given, on what each entity became there; on the
+/// whole body where nothing of it is left, so that what was said is never lost.
+fn followed(said: &[Warning], from: Option<Operand>, done: &Done<NoItems>) -> Vec<Warning> {
+    let on = |w: &Warning| match carried(&[*w], from, &done.changes, &done.body) {
+        on if on.is_empty() => vec![whole(w)],
+        on => on,
+    };
+    said.iter().flat_map(on).collect()
 }
 
 #[cfg(test)]

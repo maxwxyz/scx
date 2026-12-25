@@ -161301,6 +161301,13 @@ surface: short of the tip the new vertex stands off it by what is left, and reco
 face over its whole length, and it is always written: `scx_mass` closes the strip between the edge and its faces only where there is a
 record. Without it the volume of two posts on a frame was 3.84e-4 short of 938 while the opening stated 5e-9. An upright line does not show it.
 
+What is taken off is enclosed over the whole strip, not read at its ends: each side's discarded end by its first derivative over every span it
+touches, each wall by its partials over the strip, in eight parts across. A side that is straight at the line and at the cut and bends between
+them, or a wall that rises between two straight ends, is not opened: the line stays one edge and the warning `LineContactKept` says so. A gap
+search that runs out of work, is stopped or fails is the operation's error, never "no strip" (a limit that ended on the last search gave four
+fins unsaid). An emboss carries what its inner Booleans said to the edges of its result (`op::carried`), so that the warning names the letter's
+own edge.
+
 Tests (`scx-offset` `line_contact`), Prove and Sample, walls stored and as nets: plate 30 x 20 x 5, four triangles and an oval, two orders;
 posts on a frame that joins them far away (two edges) and with the frame cut off (one), laid along y and along (1, 2, 3); troughs of a wedge,
 a cylinder and an oval (one edge). Volumes within the opening's own bound and 1e-8.
