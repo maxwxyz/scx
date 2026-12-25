@@ -635,7 +635,7 @@ impl Offset {
         };
         let (fit, aim) = fit_within(&source, aimed, coarsest, proofs, budget, stop)
             .map_err(ProceduralError::Fit)?;
-        let bound = fit.bound.value();
+        let mut bound = fit.bound.value();
         if !bound.is_finite() {
             // A cell with no finite enclosure is the definition's, not the fit's: named as
             // the cell where the offset is not proved defined (PF2625).
@@ -648,6 +648,18 @@ impl Offset {
             });
         }
         let proof = OffsetProof::of(fit.ended, fold, proofs);
+        // the definition is one point along a pole's side, and so is its net, written as that point: a
+        // fit's own ends there are apart by its roundings (row `PF9135`)
+        let mut net = fit.surface;
+        if let Some((written, moved)) =
+            net.with_sides_written(moved_poles(&poles.factors, d, &net.domain()))
+        {
+            let grown = scx_num::interval::round_up(bound + moved);
+            // a fit within its aim stays so
+            if grown <= aim || bound > aim {
+                (net, bound) = (written, grown);
+            }
+        }
         Ok(Self {
             base,
             distance: d,
@@ -657,7 +669,7 @@ impl Offset {
             regular,
             on_region: !region.is_whole(),
             aim,
-            net: Arc::new(fit.surface),
+            net: Arc::new(net),
             bound,
             proof,
             poles,
@@ -1699,6 +1711,24 @@ fn poles_of(base: &Surface, over: &Extent2d) -> Result<Poles, ProceduralError> {
     Ok(Poles {
         factors: factors.into(),
         estimated,
+    })
+}
+
+/// The point each side of a net over `over` is, by [`Boundary::ALL`]'s order, where the base's side there
+/// is one of `poles`: the pole moved by `d` along its normal.
+fn moved_poles(poles: &[PoleFactor], d: f64, over: &Extent2d) -> [Option<[f64; 3]>; 4] {
+    Boundary::ALL.map(|side| {
+        let (across, at) = match side {
+            Boundary::UMin => (ParamAxis::U, over.x_min()),
+            Boundary::UMax => (ParamAxis::U, over.x_max()),
+            Boundary::VMin => (ParamAxis::V, over.y_min()),
+            Boundary::VMax => (ParamAxis::V, over.y_max()),
+        };
+        let pole = poles
+            .iter()
+            .find(|p| p.across() == across && p.end() == at)?;
+        let ([_, _, n], [x, y, z]) = (pole.frame(), pole.apex());
+        Some([x + d * n[0], y + d * n[1], z + d * n[2]])
     })
 }
 

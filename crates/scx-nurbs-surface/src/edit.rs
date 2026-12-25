@@ -934,6 +934,33 @@ impl<const D: usize> NurbsSurface<D> {
         self.with_side_origins(sides)
     }
 
+    /// This net with each side the point `points` has for it, by [`Boundary::ALL`]'s order, and the most any
+    /// point of the surface moves by it: a fit whose source is a point along a side, its own control points
+    /// there apart by the fit's roundings (row `PF9135`). `None` where no side is written: a side whose
+    /// direction does not end clamped is none, nor is a net whose numbers leave their range.
+    ///
+    /// The surface is the numerators, convex combinations of the homogeneous points, over the weights,
+    /// which stay: three coordinates each moved by at most `m` move a point by at most `sqrt 3 m` over the
+    /// least weight, taken as `2 m`.
+    #[must_use]
+    pub fn with_sides_written(&self, points: [Option<[f64; D]>; 4]) -> Option<(Self, f64)> {
+        let mut points = points;
+        for (to, side) in points.iter_mut().zip(Boundary::ALL) {
+            if !self.ends_clamped(side) {
+                *to = None;
+            }
+        }
+        if points == [None; 4] {
+            return None;
+        }
+        let made = self.written_with(points)?;
+        let least = (self.weights()).map_or(1.0, |w| {
+            w.points().iter().fold(f64::INFINITY, |m, &w| m.min(w))
+        });
+        let moved = round_up(2.0 * made.moved_from(self) / least);
+        (least > 0.0 && moved.is_finite()).then_some((made, moved))
+    }
+
     /// The most any homogeneous coordinate of this net, `other` with sides written as points
     /// ([`Self::with_poles_of`]), differs from `other`'s, rounded up.
     fn moved_from(&self, other: &Self) -> f64 {
