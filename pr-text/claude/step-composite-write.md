@@ -43,7 +43,9 @@ One existing test helper in `src/write/edition/tests.rs` (#439) took the only ki
 
 Run at 4b27c363bcb4419d631ef38e9dac1f151adc1890, which has #457 at 7e5bac51 merged in:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
-- `cargo test -p scx-p21`: STILL RUNNING.
-- `cargo xtask lint`: STILL RUNNING.
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 948 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-p21`: 120 passed, 0 failed.
+- `cargo xtask lint`: passed.
 - By hand, outside the tests, at f1c0f1c3 (since then the writer differs only in how it looks up a supertype's name): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
+
+final: 4b27c363bcb4419d631ef38e9dac1f151adc1890
