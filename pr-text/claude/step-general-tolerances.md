@@ -53,5 +53,7 @@ The test found a fault. `check_unspecified` held a part's general tolerance agai
 - A cell whose range or deviations are the wrong way round is skipped on reading, by the check the writer uses.
 
 **Validation**
-- `--test write` of `scx-step`, with the NIST files in place: 188 passed, 0 failed (1dff6b6f).
+- Whole tests of `scx-step`, `scx-iges`, `scx-cadir` and `scx-rig`, with the NIST files in place: 1425 passed, 0 failed, 9 ignored (1dff6b6f).
 - Clippy for all targets of `scx-step`, warnings as errors: clean (1dff6b6f).
+- `step_replay` of `scx-difftest`: passed (1dff6b6f).
+- Format, `cargo xtask lint` and Clippy over the whole workspace: clean (1dff6b6f).

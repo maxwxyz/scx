@@ -42,5 +42,5 @@ On the third row: section 8.8 of the specification gives `⩗` (U+2A57) as Bevel
 - A weld sign of plain letters counts only where it is all of its line.
 
 **Validation**
-- `--test write` of `scx-step`, with the NIST files in place: 170 passed, 0 failed (c267fc46).
+- Whole tests of `scx-step`, with the NIST files in place: 1216 passed, 0 failed, 9 ignored (c267fc46).
 - Clippy for all targets of `scx-step`, warnings as errors: clean (c267fc46).
