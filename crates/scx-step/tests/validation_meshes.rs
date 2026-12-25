@@ -1117,9 +1117,15 @@ fn to_within(data: &str, item: &str, metres: bool, near: f64) -> Outcome {
     if metres {
         text = text.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT($,.METRE.)");
     }
-    let o = open(&text);
     let mut limits = Limits::PRACTICE;
     limits.mesh_point = Near::new(near, 0.0);
+    only(&text, limits)
+}
+
+/// The only outcome a file has at `limits`.
+#[track_caller]
+fn only(text: &str, limits: Limits) -> Outcome {
+    let o = open(text);
     let report = compare(&o.ex, &found(&o).within(limits));
     let stated = |a: &&Answer| a.outcome != Outcome::NotStated;
     let stated: Vec<_> = report.answers.iter().filter(stated).collect();
@@ -1236,6 +1242,283 @@ fn what_a_placement_takes_of_a_small_mesh_is_not_a_difference() {
     assert!(matches!(length(&back, 1.01 * d), Outcome::Differs { .. }));
     let middle = centre("curve", [1.5 * d, 0.0, 0.0]);
     assert_eq!(to_within(&back, &middle, false, 1e-9), not(Why::Uncertain));
+}
+
+/// A set #`id` of #`item`, put by placement #`by`.
+fn put(id: u64, by: u64, item: u64) -> String {
+    format!(
+        "#{id}=(GEOMETRIC_REPRESENTATION_ITEM()REPOSITIONED_TESSELLATED_ITEM(#{by})\
+         REPRESENTATION_ITEM('')TESSELLATED_GEOMETRIC_SET((#{item}))TESSELLATED_ITEM());\n"
+    )
+}
+
+/// The point #`id` + 1 and the directions #`id` + 2 and on, of those that are given.
+fn directions(id: u64, at: [f64; 3], of: [Option<[f64; 3]>; 3]) -> (String, [String; 3]) {
+    let list = |x: [f64; 3]| x.map(real).join(",");
+    let mut data = format!("#{}=CARTESIAN_POINT('',({}));\n", id + 1, list(at));
+    let mut k = id + 1;
+    let names = of.map(|x| {
+        k += 1;
+        x.map_or_else(
+            || "$".to_owned(),
+            |x| {
+                writeln!(data, "#{k}=DIRECTION('',({}));", list(x)).unwrap();
+                format!("#{k}")
+            },
+        )
+    });
+    (data, names)
+}
+
+/// The placement #`id` at `at` with the axis and the reference direction `of`.
+fn axes(id: u64, at: [f64; 3], of: [Option<[f64; 3]>; 2]) -> String {
+    let [z, x] = of;
+    let (data, [z, x, _]) = directions(id, at, [z, x, None]);
+    format!("{data}#{id}=AXIS2_PLACEMENT_3D('',#{},{z},{x});\n", id + 1)
+}
+
+/// The operator #`id` at the origin with `axis1`, `axis2` and `axis3` `of`.
+fn operator(id: u64, of: [Option<[f64; 3]>; 3]) -> String {
+    let (data, [x, y, z]) = directions(id, [0.0; 3], of);
+    let point = id + 1;
+    format!("{data}#{id}=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',{x},{y},#{point},1.,{z});\n")
+}
+
+/// (1,1,1) and (1,1+d,1+2d): the part of the second square to the first is along (-1,0,1). In
+/// units of rounding they are 1/d times farther from known than two that are square.
+fn nearly_one(d: f64) -> [Option<[f64; 3]>; 2] {
+    [Some([1.0; 3]), Some([1.0, 1.0 + d, 1.0 + 2.0 * d])]
+}
+
+const LENGTH: &str = "tessellated curve length";
+
+/// `right` is not said to differ and neither matches, as nothing nearer than its limit is known;
+/// the count of the segment and its length do, and what is far off differs.
+#[track_caller]
+fn unknown(data: &str, right: [f64; 3], length: f64) {
+    let of = |item: &str| to_within(data, item, false, 1e-9);
+    assert_eq!(of(&centre("curve", right)), not(Why::Uncertain));
+    let far = of(&centre("curve", right.map(|x| x + 100.0)));
+    assert!(matches!(far, Outcome::Differs { .. }), "{far:?}");
+    assert_eq!(of(&number(LENGTH, length)), Outcome::Matches);
+    let count = "INTEGER_REPRESENTATION_ITEM|number of segments|1.";
+    assert_eq!(of(count), Outcome::Matches);
+}
+
+/// At the same limit `right` matches, and 1e-7 mm beside it differs.
+#[track_caller]
+fn known(data: &str, right: [f64; 3]) {
+    let of = |at: [f64; 3]| to_within(data, &centre("curve", at), false, 1e-9);
+    assert_eq!(of(right), Outcome::Matches);
+    let [x, y, z] = right;
+    let beside = of([x, y + 1e-7, z]);
+    assert!(matches!(beside, Outcome::Differs { .. }), "{beside:?}");
+}
+
+/// The segment (0,0,0) to (2,0,0) in an item placed by two directions that are nearly one: with
+/// d = 2^-33 its centre (-1/√2, 0, 1/√2) was found 5e-7 mm away and said to differ, at 2^-25 too.
+/// Its length and count stand; the box from (-√2,0,0) to (0,0,√2) is not known either. With (1,0,0) for the second it is at (2,-1,-1)/√6 and known.
+#[test]
+fn a_placement_by_directions_that_are_nearly_one_says_little_of_the_place() {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let segment = drawn(&[[0.0; 3], [2.0, 0.0, 0.0]]).replace("#50=", "#54=");
+    let data = |of| [put(50, 72, 54), segment.clone(), axes(72, [0.0; 3], of)].concat();
+    for k in [25, 33] {
+        let d = 1.0 / f64::from(1 << 15) / f64::from(1 << (k - 15));
+        unknown(&data(nearly_one(d)), [-half, 0.0, half], 2.0);
+        let corner = |x: f64, z: f64| {
+            let (x, z) = (real(x), real(z));
+            format!("CARTESIAN_POINT|bounding box corner point|({x},0.,{z})")
+        };
+        let corners = [corner(-2.0 * half, 0.0), corner(0.0, 2.0 * half)];
+        let ends = property(100, 13, 5, &[&corners[0], &corners[1]]);
+        let mut limits = Limits::PRACTICE;
+        limits.mesh_point = Near::new(1e-9, 0.0);
+        let text = part("#50", &format!("{}{ends}", data(nearly_one(d))));
+        assert_eq!(only(&text, limits), not(Why::Uncertain));
+    }
+    let sixth = 1.0 / 6.0_f64.sqrt();
+    let square = [Some([1.0; 3]), Some([1.0, 0.0, 0.0])];
+    known(&data(square), [2.0 * sixth, -sixth, -sixth]);
+}
+
+/// The same directions, and in them a second item 2 mm along their x with a segment of 2e-6 mm
+/// about its origin: what the directions are off by moves that origin, however small the segment
+/// is. The centre is at √2 (-1, 0, 1).
+#[test]
+fn directions_that_are_nearly_one_move_the_places_in_them() {
+    let two = std::f64::consts::SQRT_2;
+    let data = |of, at: f64| {
+        [
+            put(50, 72, 53),
+            put(53, 82, 54),
+            drawn(&[[-1e-6, 0.0, 0.0], [1e-6, 0.0, 0.0]]).replace("#50=", "#54="),
+            axes(72, [0.0; 3], of),
+            axes(82, [at, 0.0, 0.0], [None; 2]),
+        ]
+        .concat()
+    };
+    let near = nearly_one(1.0 / 8_589_934_592.0);
+    unknown(&data(near, 2.0), [-two, 0.0, two], 2e-6);
+    // At the origin the segment has nowhere to be moved to.
+    let there = centre("curve", [0.0; 3]);
+    assert_eq!(
+        to_within(&data(near, 0.0), &there, false, 1e-9),
+        Outcome::Matches
+    );
+    let sixth = 2.0 / 6.0_f64.sqrt();
+    let square = [Some([1.0; 3]), Some([1.0, 0.0, 0.0])];
+    known(&data(square, 2.0), [2.0 * sixth, -sixth, -sixth]);
+}
+
+/// An axis of (1,1e-13,0) without a reference direction: the standard takes X, whose part square to
+/// it is along (0,-1,0), and the reader takes the axis for X and then Y, the other way. For X
+/// itself the standard takes Y as well.
+#[test]
+fn an_axis_beside_x_with_no_reference_leaves_the_place_uncertain() {
+    let segment = drawn(&[[0.0; 3], [2.0, 0.0, 0.0]]).replace("#50=", "#54=");
+    let data = |y: f64| {
+        let of = [Some([1.0, y, 0.0]), None];
+        [put(50, 72, 54), segment.clone(), axes(72, [0.0; 3], of)].concat()
+    };
+    unknown(&data(1e-13), [0.0, -1.0, 0.0], 2.0);
+    known(&data(0.0), [0.0, 1.0, 0.0]);
+}
+
+/// The copy #50 of the segment `points` by a mapped item from `origin` to `target`, the text of the
+/// placements #64 and #72.
+fn copy_of(points: [[f64; 3]; 2], origin: &str, target: &str) -> String {
+    let list = "#20=TESSELLATED_SHAPE_REPRESENTATION('',(#54),#5);\n";
+    let segment = drawn(&points).replace("#50=", "#54=");
+    [&mapped(50, 20, 72), list, &segment, origin, target].concat()
+}
+
+/// A mapped item is put by such directions as well: by those of its target, by those of the
+/// map's origin, whose inverse takes the segment along (-1,0,1) onto x, and by those of an operator,
+/// whose axes are not made square again.
+#[test]
+fn a_mapped_mesh_put_by_directions_that_are_nearly_one_is_uncertain() {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let two = std::f64::consts::SQRT_2;
+    let near = nearly_one(1.0 / 8_589_934_592.0);
+    let square = [Some([1.0; 3]), Some([1.0, 0.0, 0.0])];
+    let along = [[0.0; 3], [2.0, 0.0, 0.0]];
+    let at_origin = |id| axes(id, [0.0; 3], [None; 2]);
+    let place = |id, of| axes(id, [0.0; 3], of);
+    let by = |[z, x]: [Option<[f64; 3]>; 2]| operator(72, [x, None, z]);
+
+    let across = [-half, 0.0, half];
+    unknown(
+        &copy_of(along, &at_origin(64), &place(72, near)),
+        across,
+        2.0,
+    );
+    unknown(&copy_of(along, &at_origin(64), &by(near)), across, 2.0);
+    let back = [[0.0; 3], [-two, 0.0, two]];
+    let onto_x = copy_of(back, &place(64, near), &at_origin(72));
+    unknown(&onto_x, [1.0, 0.0, 0.0], 2.0);
+
+    let sixth = 1.0 / 6.0_f64.sqrt();
+    let there = [2.0 * sixth, -sixth, -sixth];
+    known(&copy_of(along, &at_origin(64), &place(72, square)), there);
+    known(&copy_of(along, &at_origin(64), &by(square)), there);
+    let back = [[0.0; 3], there.map(|x| 2.0 * x)];
+    let onto_x = copy_of(back, &place(64, square), &at_origin(72));
+    known(&onto_x, [1.0, 0.0, 0.0]);
+
+    // Nearer still, an operator's axes are so far from square that a length is not known either.
+    let near = nearly_one(1.0 / 68_719_476_736.0);
+    let of = |data: &str| to_within(data, &number(LENGTH, 2.0), false, 1e-9);
+    let copy = copy_of(along, &at_origin(64), &by(near));
+    assert_eq!(of(&copy), not(Why::Uncertain));
+    let copy = copy_of(along, &at_origin(64), &place(72, near));
+    assert_eq!(of(&copy), Outcome::Matches);
+}
+
+/// Three mapped items in each other move a segment of 2^-26 mm by 2^-26 mm, by 2^28 mm and back:
+/// the first is lost in the second, and nothing of the way is left in the place they come to. Its
+/// centre was found at half its length and not at one and a half.
+#[test]
+fn a_mapped_mesh_moved_out_and_back_is_as_uncertain_as_the_way() {
+    let d = 1.0 / 67_108_864.0;
+    let list =
+        |id: u64, item: u64| format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',(#{item}),#5);\n");
+    let data = |far: f64| {
+        let at = |id, x| axes(id, [x, 0.0, 0.0], [None; 2]);
+        [
+            mapped(50, 20, 62),
+            mapped(150, 22, 162),
+            mapped(250, 24, 262),
+            list(20, 150),
+            list(22, 250),
+            list(24, 54),
+            drawn(&[[0.0; 3], [d, 0.0, 0.0]]).replace("#50=", "#54="),
+            at(64, 0.0),
+            at(62, d),
+            at(162, far),
+            at(262, -far),
+        ]
+        .concat()
+    };
+    unknown(&data(268_435_456.0), [1.5 * d, 0.0, 0.0], d);
+    known(&data(1.0), [1.5 * d, 0.0, 0.0]);
+}
+
+/// What the file's own figure is rounded by can turn a verdict alone: the limit is at the
+/// difference, and the mesh is known far better. A limit well beside it decides.
+#[test]
+fn the_rounding_of_the_stated_figure_alone_can_decide() {
+    // The segment is about the origin, and the centre is stated 2^20 mm away.
+    let far = 1_048_576.0;
+    let data = drawn(&[[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+    let stated = centre("curve", [far, 0.0, 0.0]);
+    let of = |near: f64| to_within(&data, &stated, false, near);
+    assert_eq!(of(far), not(Why::Uncertain));
+    assert_eq!(of(far.next_down()), not(Why::Uncertain));
+    assert_eq!(of(far + 1e-6), Outcome::Matches);
+    assert!(matches!(of(far - 1e-6), Outcome::Differs { .. }));
+
+    // Two millimetres against 2^54 and 2^40 with the figure itself for the limit: two within it.
+    let mut limits = Limits::PRACTICE;
+    limits.mesh = 1.0;
+    let of = |stated: f64| {
+        let item = number(LENGTH, stated);
+        let text = part("#50", &format!("{data}{}", property(100, 13, 5, &[&item])));
+        only(&text, limits)
+    };
+    assert_eq!(of(18_014_398_509_481_984.0), not(Why::Uncertain));
+    assert_eq!(of(1_099_511_627_776.0), Outcome::Matches);
+}
+
+/// A limit that is 2^20 times the size of a segment of 2 mm is off by as many times what the size
+/// is: 5e-8 mm within it is more than the rounding of the centre, 2^21 mm away, and is not known.
+#[test]
+fn a_limit_is_as_uncertain_as_the_size_it_goes_by() {
+    let data = drawn(&[[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+    let mut limits = Limits::PRACTICE;
+    limits.mesh_point = Near::new(0.0, 1_048_576.0);
+    let of = |within: f64| {
+        let item = centre("curve", [2_097_152.0 - within, 0.0, 0.0]);
+        let text = part("#50", &format!("{data}{}", property(100, 13, 5, &[&item])));
+        only(&text, limits)
+    };
+    assert_eq!(of(5e-8), not(Why::Uncertain));
+    assert_eq!(of(1e-3), Outcome::Matches);
+    assert!(matches!(of(-1e-3), Outcome::Differs { .. }));
+}
+
+/// A triangle 1 mm long and 1e-13 mm high has an area known to a few parts in a hundred, and as
+/// much of its size is its centre uncertain by: the weight's rounding is in the mean. One 1 mm
+/// high has none to speak of.
+#[test]
+fn a_centre_is_as_uncertain_as_its_weight() {
+    for (high, right) in [(1e-13, not(Why::Uncertain)), (1.0, Outcome::Matches)] {
+        let data = drawn(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, high, 0.0]]);
+        let middle = centre("surface", [1.0 / 3.0, high / 3.0, 0.0]);
+        assert_eq!(to_within(&data, &middle, false, 1e-9), right, "{high}");
+        let far = to_within(&data, &centre("surface", [9.0; 3]), false, 1e-9);
+        assert!(matches!(far, Outcome::Differs { .. }), "{high}: {far:?}");
+    }
 }
 
 /// The triangle (0,0,0), (d,0,0), (0,d,0) with d = 2^-400 mm has an area with all its digits, and

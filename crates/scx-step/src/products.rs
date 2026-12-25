@@ -43,6 +43,7 @@ use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
 use crate::shapes::{self, Alternatives, Given, PartShape, Shapes};
 use crate::tessellated::{self, Holders, PlacedMesh};
+use crate::turned::{Made, Turned};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
@@ -305,6 +306,7 @@ pub(crate) fn tree<'a>(
         lacks: None,
         meshes_cut: None,
         path: Vec::new(),
+        turned: Turned::NONE,
         of: Default::default(),
         shapes: Shapes::default(),
         lengths: &lengths.meshes,
@@ -553,6 +555,8 @@ struct Reach<'a> {
     seen: BTreeMap<Vec<u64>, Vec<Vec<Unit>>>,
     /// The mapped items being walked, with their units.
     path: Vec<(u64, Unit)>,
+    /// How far these may put a mesh from where the file does, in the frame of the instance.
+    turned: Turned,
     /// The part being walked and the representation of its shape.
     of: (usize, Given),
     shapes: Shapes,
@@ -1149,14 +1153,18 @@ impl Walk<'_> {
                         reach.lacks.get_or_insert(item.entity);
                         continue;
                     };
+                    let made = Made::frame(target).zip(Made::frame(&m.origin));
+                    let turned = made
+                        .as_ref()
+                        .and_then(|(target, origin)| reach.turned.then(target, Some(origin)));
                     let placed = match world {
                         World::Placed(w) => {
                             // The pin's `mapped_placement`: a mapping with no frame, or one whose
                             // placement composed with those above it is not finite, places
                             // nothing; the item is left out, the walk goes on.
-                            let local = frame(target)
-                                .zip(frame(&m.origin))
-                                .and_then(|(target, origin)| Some(target * origin.inverse()?))
+                            let local = made
+                                .as_ref()
+                                .and_then(|(to, from)| Some(*to.map() * from.map().inverse()?))
                                 .filter(|local| (*w * *local).is_finite());
                             let Some(local) = local else {
                                 reach.leave_out(rep, item.entity, || MappedFault::NotFinite);
@@ -1171,10 +1179,14 @@ impl Walk<'_> {
                     let shape = self.copied(m.representation);
                     let had = reach.had_among(self.ps, Shape::Mapped(m.representation), &shape);
                     let above = core::mem::replace(&mut reach.had, had);
+                    // Without one nothing below has a place.
+                    let turned = turned.unwrap_or(Turned::NONE);
+                    let outer = core::mem::replace(&mut reach.turned, turned);
                     for next in shape {
                         self.rep(next, &placed, via, depth + 1, instance, out, reach);
                     }
                     reach.had = above;
+                    reach.turned = outer;
                     reach.path.pop();
                     via.pop();
                 }
@@ -1194,6 +1206,7 @@ impl Walk<'_> {
                             instance,
                             shape,
                             mapped_by: via.clone(),
+                            turned: reach.turned,
                             world: sized(
                                 &self.lengths.meshes,
                                 self.meshes.get(&item.entity),

@@ -37,6 +37,7 @@ use crate::products::{LackingShape, ProductTree, World};
 use crate::tessellated::{
     ImportedMesh, MAX_CORNERS, MAX_TRIANGLES, PlacedMesh, TessellatedMesh, read_error,
 };
+use crate::turned::scale;
 
 /// The name every tessellated validation property carries.
 pub(crate) const NAME: &str = "tessellated validation property";
@@ -364,9 +365,11 @@ impl Sizes {
             };
             certain(scalar(stated, found, limits.mesh), error + read + limit)
         };
-        let of_size = |error: f64| {
+        // `error` of what was found, and so of the size the limit goes by; `read` of the stated.
+        let of_size = |error: f64, read: f64| {
             let by = limits.mesh_point.of_size;
             error
+                + read
                 + if by.is_finite() {
                     2.0 * by * error
                 } else {
@@ -381,7 +384,7 @@ impl Sizes {
             let limit = limits.mesh_point.of(size);
             certain(
                 near(Value::Point(stated), Value::Point(found), limit),
-                of_size(error + read_error(norm(stated))),
+                of_size(error, read_error(norm(stated))),
             )
         };
         match (kind, stated) {
@@ -400,8 +403,8 @@ impl Sizes {
                 Some(found) => {
                     let judged = judged_box(stated, found, limits.mesh_point);
                     let [low, high] = stated.map(norm);
-                    let error = self.moved + self.each + read_error(low.max(high));
-                    certain(judged, of_size(error))
+                    let error = self.moved + self.each;
+                    certain(judged, of_size(error, read_error(low.max(high))))
                 }
                 None => Judged::Skipped(Why::NoSize),
             },
@@ -524,18 +527,20 @@ impl<'a> Meshes<'a> {
             let [low, high] = corners(b);
             norm(low).max(norm(high))
         };
-        let scale = |map: &Affine| {
-            norm([map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array())))
-        };
         let as_read = self.own(p.mesh)?;
         // How far out the points are, before the map.
         let read = as_read.hull.finish().map_or(0.0, far);
+        // What the mapped items themselves are off by. They are worked out in the world, and so by
+        // the more of it the less evenly the part is scaled there.
+        let uneven = (scale(parent) * scale(&parent.inverse().ok_or(unread)?) / 3.0).max(1.0);
+        let placed = uneven * p.turned.moved(read);
+        let sheared = uneven * p.turned.sheared();
         // One place for the part and the mesh does not say that the map between them does nothing:
         // far out, a small one is lost in the rounding of the two. It is no more than that.
         if world == parent {
             return Ok(Sizes {
-                moved: origin + axes * read,
-                turn: axes * scale(&Affine::IDENTITY),
+                moved: origin + axes * read + placed,
+                turn: (axes + sheared) * scale(&Affine::IDENTITY),
                 ..as_read
             });
         }
@@ -547,9 +552,9 @@ impl<'a> Meshes<'a> {
         self.left = self.left.checked_sub(size).ok_or(Why::TooMany)?;
         let mut sizes = Sizes::of_mesh(mesh, m.invisible, Some(&local));
         let moved = sizes.hull.finish().map_or(0.0, far);
-        sizes.moved = origin + axes * read;
+        sizes.moved = origin + axes * read + placed;
         let applied = 8.0 * f64::EPSILON * scale(&local);
-        sizes.turn = (axes + applied) * scale(&local.inverse().ok_or(unread)?);
+        sizes.turn = (axes + sheared + applied) * scale(&local.inverse().ok_or(unread)?);
         let [each, ends] = mesh.off.map(|off| scale(&local) * off + LOST);
         sizes.ends = ends;
         sizes.each = applied * read + 8.0 * f64::EPSILON * moved + each;
