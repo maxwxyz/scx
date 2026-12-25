@@ -167186,3 +167186,16 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   round 2, both modes: every volume as without the search, none refused.
 - Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
 - slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+
+## PF9165 as built (2026-12-26): a STEP shell that encloses nothing is no solid
+
+- Two sheets laid on one another, flat or bowed, came in under Sample as a solid of no volume with nothing found. `sampled::faces_out` (scx-step `assemble.rs`, the pin's `solid_faces_out`) kept the file's sides where no
+  sign was found, and took an estimate of 2.7e-14 mm3 for a volume where the flux was rounding too.
+- Now an estimate counts only past `zone` times the faces' box surfaces over six, else the sign is certified as before; and where no sign is found, a shell `scx_mass::solid_sign` proves thinner than the zone for its area is refused,
+  `sign_undecided`, as Prove refuses it. The sign is asked first, so a sound thin body is built however thin its sign can be told: two sheets from 1e-12 mm apart, on 3 x 3 and 5 x 5 nets, facing in or out.
+- Work for a folded pair under Sample: at most what the sign may spend (1.64 million units), as before, and one more enclosure: 1,639,920 units become 1,642,880 on 3 x 3 nets and 1,739,672 become 2,078,140 on 5 x 5. A sound body costs the same, but where its volume is under that limit: a box 1e-6 mm high takes 516 units for 178.
+- Sewing refused such a pair by name in both modes before and does now (`Undecided` under Sample, `NoVolume` under Prove).
+- The full check named such a pair undecided (Prove) or owed (Sample). It is `FacesCross` in both now where the two faces share every edge, lie on the very same surface as numbers or on one plane to the rounding of their size, and a point
+  inside one is proved inside the other. Two faces on the same edges and a hair apart stay undecided: a file's box 1e-6 mm high comes in as its floor and its lid, with its volume. The question is asked only of pairs that were undecided.
+- pin (d917cbe37f): refuses the pairs tried but one (docs/12 `step-sheets-on-each-other-a-solid`).
+- Tests: scx-step `tp_kernel::two_sheets_on_each_other_are_no_solid_under_sample`; scx-check `faces_laid`.
