@@ -8390,8 +8390,8 @@ fn reached(
 ) -> Result<Extent2d, BooleanError> {
     match face.uv_enclosure_within(budget, stop) {
         Ok(reach) => Ok(reach.unwrap_or(uv)),
-        Err(scx_curve::CurveError::Exhausted(x)) => Err(BooleanError::of_budget(x)),
-        Err(scx_curve::CurveError::Stopped) => Err(BooleanError::Cancelled),
+        Err(CurveError::Exhausted(x)) => Err(BooleanError::of_budget(x)),
+        Err(CurveError::Stopped) => Err(BooleanError::Cancelled),
         Err(_) => Ok(uv),
     }
 }
