@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The end face of a coil, or of a ring turned part of the way round, moved by Offset Face
-//! (rows PF8710, PF8816).
+//! (rows PF8710, PF8816) and by a face's move (PF8753).
 //! A coil's long edges come round to the plane of its own end again in every turn, and an arc of
 //! more than half a turn once on its far side. Moved outwards, the end was put on that crossing:
 //! one whole turn went off the coil, the body clean (1 turn: 4.00677 for 255.33418).
@@ -19,16 +19,17 @@ use core::f64::consts::{PI, TAU};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::Scope;
+use scx_local::Motion;
 use scx_make::{LawPoint, Screw, ScrewAxis, Turn, revolve, screw};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath::asin;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::{Join, direct, offset_faces};
 use scx_planar::{Region, Segment};
 
 fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -344,5 +345,42 @@ fn an_augers_end_moves_out_at_its_inner_radius_too() {
             });
         }
         run(Proofs::Prove, |cx| offset(&body, ends[0], 4.0, cx)).unwrap_err();
+    }
+}
+
+/// Row PF8753: a face's move meets a coil's walls as Offset Face does. The end moved by its
+/// distance and along its normal, out and in, by the local move and by the direct one; it was
+/// refused at every size.
+#[test]
+fn a_coils_end_moves_as_offset_face_moves_it() {
+    for s in [round(), square()] {
+        let (body, [start, _]) = coil(&s, 8.0, 0.25);
+        for d in [1.0, -0.5] {
+            // the start looks along -y; in, both cut the coil itself
+            let grown = if s.name == "round" && d > 0.0 {
+                straight(&s, 0.0, 0.0, d)
+            } else {
+                added(&s, d)
+            };
+            let want = s.area_by_radius * TAU * 0.25 + grown;
+            let along = Motion::Translate(Vec3::new(0.0, -d, 0.0));
+            for by in [Motion::Offset(Length::from_mm(d)), along] {
+                let what = format!("{} {by:?}", s.name);
+                holds(&what, want, |cx| {
+                    let made = scx_local::move_faces(&body, &[start], by, cx);
+                    let made = made.map(|x| x.body).map_err(|e| format!("{e:?}"))?;
+                    // the wall left on its fitted net is a debt of the move, as of the offset
+                    let owes = |e: scx_brep::Edge<'_>| {
+                        e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::FitNetRead)
+                    };
+                    assert!(made.edges().any(owes), "{what}: no edge owes FitNetRead");
+                    Ok(made)
+                });
+                holds(&what, want, |cx| {
+                    let made = direct::move_faces(&body, &[start], by, cx);
+                    made.map(|x| x.body).map_err(|e| format!("{e:?}"))
+                });
+            }
+        }
     }
 }

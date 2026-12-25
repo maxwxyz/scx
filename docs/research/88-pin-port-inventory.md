@@ -166031,6 +166031,9 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   Just under half a turn the bound is next to nothing and asked for a continuation without end. Where it asks for more than the
   size of the surface made, each knot span now has its own direction; every other row keeps the pin's bound and size. The pin refuses
   the auger (`LoopGapUncertified`, both ends at one turn, one of the two at 0.6 of a turn).
+- **Nets beside a moved face** (`scx_local::read_nets`, moved there from `scx_offset`). A move now reads the
+  procedural walls beside the faces it moves on their nets and puts the closed forms back after, as Offset
+  Face did. It is one implementation for both; the pin runs `replace_implicit_offsets` first in both. Blends are not read.
 - **Straight, not round.** A wall that is no cylinder runs on along its end tangent, as the pin's: a round wire's end
   out by 1 adds 3.14159 (one turn: 200.53368 in both), where the helix run on would add 3.14689. A cylinder or a
   flat helicoid's radial edge at a cylinder runs on round the axis, so squares and augers add the helix's own.
