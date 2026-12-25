@@ -10,17 +10,13 @@ impl Out<'_, '_, '_> {
     /// record's entity, with one `DESCRIPTIVE_REPRESENTATION_ITEM` for each line.
     pub(super) fn note(&mut self, k: usize, n: &Note<On>) -> R<()> {
         let rec = Record::Note(k);
-        let no = |c: PmiCause| E::Pmi((rec, c));
-        if n.lines.iter().all(|l| l.text.trim_matches('\n').is_empty()) {
-            return Err(no(PmiCause::NoteText));
-        }
         let on = match &n.on {
             NoteOn::Part => self.at.pds,
             NoteOn::Items(items) => self.aspect(rec, items)?,
             NoteOn::Record(of) => *self
                 .entities
                 .get(of)
-                .ok_or_else(|| no(PmiCause::NoteRecord))?,
+                .ok_or(E::Pmi((rec, PmiCause::NoteRecord)))?,
         };
         let property = self.add("PROPERTY_DEFINITION", vec![s(NOTE_PROPERTY), s(""), r(on)])?;
         let mut lines = Vec::with_capacity(n.lines.len());

@@ -25,7 +25,6 @@ scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-p21 = { path = "../scx-p21" }
-scx-pmi-model = { path = "../scx-pmi-model" }
 scx-repair = { path = "../scx-repair" }
 scx-ssi = { path = "../scx-ssi" }
 scx-stitch = { path = "../scx-stitch" }
