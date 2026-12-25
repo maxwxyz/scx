@@ -163596,3 +163596,17 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8955 as built (12-25)
+
+The pin's offset, transform and thicken changes from d917cbe37f to 0b976da3bc, first part. The pin tests' bodies were made in scx from plain values and asked first (`crates/scx-offset/tests/sc_repin_c32_offset.rs`).
+
+Right already: a round beside a moved face stays a cylinder (#37519); an end moved in under a wall that reaches past it, once or more (#38255, #38280); a face moved over, onto or along a separate piece or a hollow (#37791, #38507, but for a ball grown over a loose cube, refused); a round on one stretch of a notched rim (#38836, but for seven rounds in one run, refused); a prism of bluntly meeting arcs (#37631).
+
+Ported:
+- #38370, `scx_local::ring::choose_cut` (the pin's `cut_cylinder_wall`): all the arcs of a cylinder wall that parallel holes cut, moved past one of the holes, are moved by the ring between the two radii, taken away, or added less the holes. The pin asks after its general move refused; here the place of the holes decides, so there is no retry. A wall that touches a hole within the tolerance, or an arc left out, is refused as before.
+- #38892, `scx_local::swept`: the foot of a boss on the wall beside a moved plane is no foot where the plane crosses a rail along which a round is tangent to that wall. The round was left whole, thinning to nothing along the rail; the move is now refused (`PassesEnd`). The pin refuses by its own reason, `RoundPastEdge`. A sharp leg, or a rail the plane does not cross, builds as before.
+
+Refused by scx and built by the pin, held by the tests to be no wrong body: a crease at an inside corner, moved or drafted (#39690); a slanted corner sheet thickened inward (#37601, #39565); a lemon grown with rounded points (#37484); a bent sheet with holes through its bend (#37621); an end beside a law round with a corner (#39879).
+
+Not settled: a round between a block's side and the top of a boss on it, where the block's top moves in past the boss's top. The pull of PF7643 uses the round up with the post; the pin keeps it. No test asserts either.

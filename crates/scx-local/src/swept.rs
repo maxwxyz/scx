@@ -40,7 +40,9 @@
 //! goes on past it, so the space ends there on the boss's own foot, which stays whole over the
 //! moved face. A bevel runs in under a post so (row PF8580). That holds only while the wall is as it
 //! was: where the space of another face moved with it comes to the wall, such a foot is refused too
-//! ([`keeps_clear`]).
+//! ([`keeps_clear`]). So is a foot that is a round's where the moved plane crosses the round's rail:
+//! the round is tangent to the wall, and left whole it would thin to nothing along that rail (the pin's
+//! `RoundPastEdge`, solidcore #38892). The moved plane would have to cut the round, which is not built.
 //! An added space is not asked at the outline: its side stands there by right where it closes the
 //! mouth of a bore in the wall beside it, or rises past the wall as a step the other way about.
 //!
@@ -101,7 +103,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::Convexity;
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
-use scx_brep::{Brep, EdgeId, Entity, EntityChanges, Face, FaceId, Loop, Origin, VertexId};
+use scx_brep::{
+    Brep, EdgeId, EdgeShape, Entity, EntityChanges, Face, FaceId, Loop, Origin, VertexId,
+};
 use scx_make::Span;
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
@@ -382,7 +386,7 @@ fn space(
                 if i > 0 || !add {
                     gaps.insert(side);
                     if i == 0 {
-                        feet.insert(side, inner_edges(part, n));
+                        feet.insert(side, inner_edges(part, n, q));
                     }
                 } else {
                     fills.insert(side);
@@ -474,14 +478,60 @@ fn passes_mouth(
         })
 }
 
-/// The edges of the inner loops of face `f`.
-fn inner_edges(body: &Brep, f: FaceId) -> BTreeSet<EdgeId> {
+/// The edges of the inner loops of face `f`, without a loop where the plane `at` crosses an edge
+/// along which the face beyond is tangent to `f`: the rail of a round.
+fn inner_edges(body: &Brep, f: FaceId, at: &Plane) -> BTreeSet<EdgeId> {
     body.face(f)
         .into_iter()
         .flat_map(Face::loops)
         .filter(|l| l.record().is_outer(l.face().surface()) == Some(false))
-        .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .filter(|l| {
+            !l.iter().any(|&e| {
+                crossed(body, e, at)
+                    && matches!(
+                        scx_bodyq::convex_mid(body, e, SMOOTH),
+                        Ok(Convexity::Tangent)
+                    )
+            })
+        })
+        .flatten()
         .collect()
+}
+
+/// Whether edge `e` of `body` has points past the zone on both sides of the plane `at`. Its highest
+/// and lowest points are sought by samples, each then closed in on between its neighbours.
+fn crossed(body: &Brep, e: EdgeId, at: &Plane) -> bool {
+    let zone = body.resolution().zone().mm();
+    let (o, z) = (at.frame().origin(), at.frame().z().as_vec());
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    if let Some(b) = edge.bounding_box() {
+        let [lo, hi] = b.span_along(o, z);
+        if lo > -zone || hi < zone {
+            return false;
+        }
+    }
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return false;
+    };
+    let height = |s: f64| (curve.point(interval.min() + s * interval.length()) - o).dot(z);
+    let most = |way: f64| {
+        let step = 1.0 / 64.0;
+        let up = |s: f64| way * height(s);
+        let best = (0..=64)
+            .map(|i| f64::from(i) * step)
+            .max_by(|a, b| up(*a).total_cmp(&up(*b)))
+            .unwrap_or(0.0);
+        let (mut lo, mut hi) = ((best - step).max(0.0), (best + step).min(1.0));
+        for _ in 0..40 {
+            let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if up(a) < up(b) { lo = a } else { hi = b }
+        }
+        up(best).max(up(0.5 * (lo + hi)))
+    };
+    most(1.0) > zone && most(-1.0) > zone
 }
 
 /// Whether the face `piece` of a cut's result, a piece of the space's side on a wall, is the foot of a boss
