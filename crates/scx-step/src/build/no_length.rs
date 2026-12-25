@@ -57,13 +57,22 @@ pub(super) fn on_line(ex: &Exchange, edge: u64) -> bool {
     false
 }
 
+/// Adds `face` to the faces that hold an edge, of which two are kept. That says whether there is
+/// one and whether there is one beside any given face, and a file may bound any number of faces
+/// by one loop.
+fn hold(faces: &mut BTreeSet<u64>, face: u64) {
+    if faces.len() < 2 {
+        faces.insert(face);
+    }
+}
+
 impl Reading<'_> {
     /// The edges of no length ([`Joins::no_length`](super::Joins)) that a loop of `body` still
-    /// uses, each with the faces of the loops that do not run on without it: the use before it
-    /// does not end, or the use after it does not start, at the edge's own vertex. A use without
-    /// an orientation is one of these wherever it stands: the build reads no orientation of an
-    /// edge left out, and would not refuse it. The loops are taken as the build reads them,
-    /// without the faces and edges left out so far.
+    /// uses, each with two at most ([`hold`]) of the faces whose loops do not run on without it:
+    /// the use before it does not end, or the use after it does not start, at the edge's own
+    /// vertex. A use without an orientation is one of these wherever it stands: the build reads
+    /// no orientation of an edge left out, and would not refuse it. The loops are taken as the
+    /// build reads them, without the faces and edges left out so far.
     pub(super) fn left_by_loops(&self, body: &ImportedBody) -> BTreeMap<u64, BTreeSet<u64>> {
         let joins = &self.joins;
         let gone = |e: &u64| joins.collapsed.contains(e) || joins.cut.contains(e);
@@ -90,7 +99,7 @@ impl Reading<'_> {
             for (e, way) in lp.iter().filter(|(e, _)| none.contains(e)) {
                 let wrong = held.entry(*e).or_default();
                 if way.is_none() {
-                    wrong.insert(face);
+                    hold(wrong, face);
                 }
             }
             // Each run of such edges, between the uses either side of it, round the loop's end.
@@ -115,7 +124,7 @@ impl Reading<'_> {
                         .is_some_and(|[v, _]| before == Some(v) && start == Some(v))
                 };
                 for x in run.drain(..).filter(|x| !met(x)) {
-                    held.entry(x).or_default().insert(face);
+                    hold(held.entry(x).or_default(), face);
                 }
                 before = end;
             }
