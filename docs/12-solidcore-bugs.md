@@ -8088,9 +8088,10 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a prism of two sides 60 at 28.63 degrees, 12 high, its upright edge rounded 4.3025 or 7.8807 as one radius, as a law of two equal ends, or from one to the other; shelled 2.5591 inward, open at the round. Two more prisms, 37.71 and 41.24 degrees (its own test of #37586).
 - Truth: a side wall keeps its thickness and its inner plane, so it runs on to the round: 6194.2112577 and 5162.6047072 for the two radii, 5823.9856528 for the law between them, either way up.
 - solidcore (c72e97cac7, run): the same two for one radius; square ends where the round begins, at the round's rails, for every law: 6094.4448462 and 5020.9625695 for equal ends, 5650.3340982 between them. The volume jumps by 1.6 and 2.8 % where a radius is written as a law of equal ends. Read from its code, not traced: it runs a wall on only where it certifies the crossing with a plane, a cylinder, a cone, a sphere or the like.
+- solidcore (0b976da3bc, run, #37586 taken out by #39070): the same square ends for the law between the radii, 5650.3340982, either way up. Of the body read back from its record with the larger radius on top it now refuses the shell ("where it is tangent to an open face, an end of its offset edge lies off the edge's curve by more than tolerance"), on all three prisms; as extruded, and with the larger radius below, it builds. Equal ends were not asked again.
 - scx (PF7800): runs the walls on in every case. Where the walls meet each other before the round all the way they end square (PF7356), as in solidcore; over part of the height only, refused.
 - Evidence: crates/scx-offset/tests/shell_opened_at_law_round.rs.
-- Row: PF7800. Seen: pin c72e97cac7.
+- Row: PF7800. Seen: pin c72e97cac7, 0b976da3bc.
 
 
 ### `strip-chamfers-each-stand-alone`
