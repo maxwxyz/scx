@@ -134,15 +134,6 @@ fn a_seam_on_a_rim_leaves_its_chamfer_whole() {
     let size = Size::Chamfer(Chamfer::Equal(Length::from_mm(0.11)));
     let at =
         |turn: f64| blended((15.0, turn), (size.clone(), Section::Chord), Proofs::Sample).unwrap();
-    eprintln!(
-        "DIAG CH {:?} {:?}",
-        blended((15.0, 90.0), (size.clone(), Section::Chord), Proofs::Prove),
-        blended(
-            (15.0, 180.0),
-            (size.clone(), Section::Chord),
-            Proofs::Sample
-        )
-    );
     let (parted, whole) = (at(90.0), at(180.0));
     assert_eq!((parted.0, parted.2), (Class::Solid, whole.2));
     assert!((parted.1 - whole.1).abs() < 1e-6, "{parted:?} {whole:?}");
