@@ -3,7 +3,7 @@
 //! what was read. A part states how many annotations and views it has; the model of a view, how
 //! many annotations it shows and of which kind; a view, its scale and where its camera maps
 //! points to. [`stated`] reads the figures and [`check`] lists each that is not what
-//! [`callouts::read`](crate::callouts::read) and [`views::read`](super::read) found. Nothing
+//! [`crate::callouts::read`] and [`views::read`](super::read) found. Nothing
 //! here fails: a mismatch is a finding for the caller, and may be the file's own.
 
 use std::collections::BTreeMap;
