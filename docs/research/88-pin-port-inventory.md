@@ -166107,3 +166107,20 @@ sampled: none. retries: none. slow-downs: one more reading of a turned net for e
 
 sampled: none new; the finding is the sampled one it was. retries: none. slow-downs: none measured. On the unit
 tests' nets the walk ends after 1 to 96 pairs of boxes, where it took 24 to more than 4096 and was cut short on some.
+
+### PF9136 as built (2026-12-25): a ball piece with its pole is thickened
+
+- Thickening read a face's normal at each vertex from `Surface::normal`. At a pole of a net that is none, or a direction read off the
+  roundings of the pole's points: `Defect(Geometry)`, or an edge that ended 0.5 off its vertex. Every ball piece with a pole was refused.
+- A vertex with a collapsed edge of a face now takes the normal's limit at that pole, `Surface::pole_normal` (`smooth_poles`, an
+  offset's from its base): for the wall and the layers there, and for the ends of the edges read as creases or seams. A side that is a point
+  only to rounding and says nothing of it is refused as the offset refuses it.
+- A moved piece thickened again was refused for two more reasons. The collapsed edge of a moved net's pole was written as a point in uv, so
+  the loop jumped along the side (`LoopOpenInUv`): the pcurve writer now runs it along the side of an offset too, as on a net (`open_pole`).
+  And a layer that comes back onto the net the piece was moved from has that net itself, which was refused `Sheet(Net)`.
+- Truth is the swept volume by integration. Before, all 172 thickenings asked were refused. Now the 147 asked again are solids with nothing found, the
+  largest error 4.6e-6 of the volume (the fit's aim), and so are the 70 asked of pieces already moved. The pin (d917cbe37f) builds
+  the 96 asked of it, to 1e-10 of the volume.
+- Not asked: a shell whose open face ends at a pole.
+
+sampled: none. retries: none. slow-downs: none known; one more reading of a net's sides at a collapsed edge.

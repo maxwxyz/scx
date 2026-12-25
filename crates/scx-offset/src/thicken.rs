@@ -86,7 +86,9 @@ use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Cone, Cylinder, Plane, Surface, UvMap, WholeBox};
+use scx_surface::{
+    Cone, Cylinder, OffsetError as SurfaceOffsetError, Plane, Surface, UvMap, WholeBox,
+};
 
 use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
@@ -818,6 +820,9 @@ struct Read {
     faces: Vec<FaceId>,
     /// The up direction at each vertex on each face round it.
     ups: BTreeMap<VertexId, Vec<(FaceId, Vec3)>>,
+    /// The vertices at a face's smooth pole, whose up there is the normals' limit
+    /// ([`poles_round`]).
+    poles: BTreeSet<(VertexId, FaceId)>,
     kinds: BTreeMap<EdgeId, Kind>,
     /// The edges whose image is on a spline face's net, each with its place (an iso line or
     /// its pcurve) on the face its kind names.
@@ -976,6 +981,10 @@ fn layer_net(
                 Some(LayerFit::Net),
             )
         });
+    }
+    // an offset moved back onto its base is the base, a net already
+    if let Surface::Nurbs(_) = &made.surface {
+        return Some((made.surface.clone(), None));
     }
     spline_rim::net_of(&made.surface, within, budget, stop).map(|n| (n, None))
 }
@@ -1181,6 +1190,36 @@ fn normal_at(
         .ok_or_else(defect)
 }
 
+/// The faces with a smooth pole at `v`, each with its normal's limit there (row `PF9136`): a face on a
+/// net is a point all along a side there, which its collapsed edge runs along, and the net's own
+/// normal at the point is none, or one of roundings.
+fn poles_round(v: scx_brep::Vertex<'_>) -> Result<Vec<(FaceId, Vec3)>, OffsetError> {
+    let mut out: Vec<(FaceId, Vec3)> = Vec::new();
+    for e in v.edges() {
+        if !matches!(e.shape(), EdgeShape::Collapsed) {
+            continue;
+        }
+        for u in e.uses() {
+            let at = match u.geom() {
+                UseGeom::Pcurve { curve, interval } => curve.point(interval.min()),
+                UseGeom::Point(at) => *at,
+            };
+            let face = u.face();
+            if out.iter().any(|(f, _)| *f == face.id()) {
+                continue;
+            }
+            let up = face.surface().pole_normal(at).map_err(|e| {
+                OffsetError::Faces(OffsetFacesError::Face {
+                    face: face.id(),
+                    cause: OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(e)),
+                })
+            })?;
+            out.extend(up.map(|n| (face.id(), n.as_vec())));
+        }
+    }
+    Ok(out)
+}
+
 /// Whether `p` lies on `s` within `zone`.
 fn on(s: &Surface, p: Point3, zone: f64, budget: &mut Budget, stop: &Stop) -> bool {
     s.invert(p, None, None, budget, stop)
@@ -1197,9 +1236,14 @@ fn one_up(round: &[(FaceId, Vec3)]) -> Option<Vec3> {
 }
 
 /// Whether the face is smooth across its seam `e`: its normals at the seam's two uses agree
-/// at three points along it.
-fn smooth_seam(e: scx_brep::Edge<'_>, interval: Extent1d) -> bool {
+/// at three points along it. Its ends on the face's pole (`poles`, by the edge's ends) are one point
+/// of the face, whose normals have one limit there.
+fn smooth_seam(e: scx_brep::Edge<'_>, interval: Extent1d, poles: [bool; 2]) -> bool {
+    let [start, end] = poles;
     (0..3).all(|k| {
+        if (k == 0 && start) || (k == 2 && end) {
+            return true;
+        }
         let t = interval.min() + interval.length() * f64::from(k) / 2.0;
         let mut first: Option<Vec3> = None;
         e.uses().all(|u| {
@@ -1336,8 +1380,10 @@ impl Read {
         let one_surface = matches!(splines.as_slice(), [g] if g.len() == faces.len());
         // The up direction at every vertex, on each face round it.
         let mut ups: BTreeMap<VertexId, Vec<(FaceId, Vec3)>> = BTreeMap::new();
+        let mut poles = BTreeSet::new();
         for v in body.vertices() {
-            let mut round: Vec<(FaceId, Vec3)> = Vec::new();
+            let mut round = poles_round(v)?;
+            poles.extend(round.iter().map(|&(f, _)| (v.id(), f)));
             for e in v.edges() {
                 for fin in e.fins() {
                     if round.iter().any(|(f, _)| *f == fin.face) {
@@ -1358,6 +1404,7 @@ impl Read {
             let bad = || sheet(SheetWhy::Edge { edge: id });
             let fins: Vec<Fin> = e.fins().collect();
             let image = spline_rim::image_of(e, body.resolution().zone()).map_err(|()| bad())?;
+            let on_pole = |f: FaceId| e.ends().map(|v| poles.contains(&(v, f)));
             let kind = match (e.shape(), fins.as_slice()) {
                 (EdgeShape::Collapsed, [_, ..]) => Kind::Collapsed,
                 (EdgeShape::Curve { curve, .. }, [one]) => {
@@ -1375,7 +1422,7 @@ impl Read {
                 }
                 (EdgeShape::Curve { curve, interval }, [a, b]) => {
                     if a.face == b.face {
-                        if image.is_some() && !smooth_seam(e, *interval) {
+                        if image.is_some() && !smooth_seam(e, *interval, on_pole(a.face)) {
                             return Err(sheet(SheetWhy::Crease { edge: id }));
                         }
                         Kind::Smooth(a.face)
@@ -1388,8 +1435,22 @@ impl Read {
                         for (k, at) in agree.iter_mut().enumerate() {
                             let t = interval.min() + interval.length() * k as f64 / 2.0;
                             let p = curve.point(t);
-                            let na = normal_at(fa.surface(), p, budget, stop)?;
-                            let nb = normal_at(fb.surface(), p, budget, stop)?;
+                            // the edge's end here, where it has one
+                            let end = match k {
+                                0 => Some(e.ends()[0]),
+                                2 => Some(e.ends()[1]),
+                                _ => None,
+                            };
+                            let mut at_face = |f: scx_brep::Face<'_>| {
+                                let limit = end
+                                    .filter(|&v| poles.contains(&(v, f.id())))
+                                    .and_then(|v| ups.get(&v)?.iter().find(|u| u.0 == f.id()));
+                                match limit {
+                                    Some(&(_, up)) => Ok(up),
+                                    None => normal_at(f.surface(), p, budget, stop),
+                                }
+                            };
+                            let (na, nb) = (at_face(fa)?, at_face(fb)?);
                             *at = same_dir(na, nb);
                         }
                         match agree {
@@ -1485,6 +1546,7 @@ impl Read {
         let mut read = Self {
             faces,
             ups,
+            poles,
             kinds,
             places,
             chains: Vec::new(),
@@ -1915,12 +1977,25 @@ impl Read {
         let ts: [f64; 4] = core::array::from_fn(|k| {
             interval.min() + interval.length() * f64::from(u8::try_from(k).unwrap_or(0)) / 3.0
         });
+        // at an end on a pole of the face, the normals' limit there
+        let [start, end] = e.ends();
+        let limit = |v| {
+            self.poles
+                .contains(&(v, f))
+                .then(|| self.up(v, f))
+                .transpose()
+        };
+        let limits = [limit(start)?, None, None, limit(end)?];
         let mut ups = [Vec3::new(0.0, 0.0, 0.0); 4];
         let from = body.vertex(rim.from).ok_or_else(defect)?.point();
         if let Some(place) = self.places.get(&rim.edge) {
-            for (u, &t) in ups.iter_mut().zip(&ts) {
-                let n = surface.normal(place.uv(t), [Approach::Above; 2]);
-                *u = n.ok_or_else(fail)?.as_vec();
+            for ((u, &t), limit) in ups.iter_mut().zip(&ts).zip(limits) {
+                *u = if let Some(up) = limit {
+                    up
+                } else {
+                    let n = surface.normal(place.uv(t), [Approach::Above; 2]);
+                    n.ok_or_else(fail)?.as_vec()
+                };
             }
             let at = ts.iter().copied().zip(ups);
             match spline_rim::plane(curve, *interval, from, sign, at, SAME) {

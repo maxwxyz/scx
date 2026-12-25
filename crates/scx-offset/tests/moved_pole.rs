@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A sheet that is a piece of a NURBS ball with its pole, moved along its normals (row `PF9135`):
-//! upright and turned, of three sizes, far from the origin, against
+//! A sheet that is a piece of a NURBS ball with its pole, moved along its normals (row `PF9135`)
+//! and thickened (row `PF9136`): upright and turned, of three sizes, far from the origin, against
 //! the offset's own area and volume.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
@@ -9,14 +9,14 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
-use scx_mass::{RelAccuracy, area};
+use scx_mass::{RelAccuracy, area, volume};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin};
 use scx_num::units::Length;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, SideOrigin};
-use scx_offset::offset_sheets;
+use scx_offset::{Join, Thicken, offset_sheets, thicken};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -195,6 +195,13 @@ fn area_of(b: &Brep) -> f64 {
         .value
 }
 
+fn volume_of(b: &Brep) -> f64 {
+    let (rel, mut scratch, mut budget, stop) = accuracy();
+    volume(b, rel, &mut scratch, &mut budget, &stop)
+        .unwrap()
+        .value
+}
+
 /// The piece's net as it is, of a degree more along its pole, and saved before a net could state its pole:
 /// the last two have the pole's stored points a rounding apart.
 fn forms(n: &NurbsSurface<3>) -> Vec<(&'static str, NurbsSurface<3>)> {
@@ -259,6 +266,47 @@ fn a_moved_ball_piece_with_its_pole_is_clean() {
         assert!((a - to).abs() <= 1e-5 * to, "{id}: area {a}, not {to}");
         assert_eq!(found(&b, cx), [], "{id}");
     });
+}
+
+/// Row `PF9136`: the wall at the pole goes along the ball's normal there.
+#[test]
+fn a_ball_piece_with_its_pole_is_thickened() {
+    each(|id, p, n, h, cx| {
+        let s = sheet(n, cx);
+        let how = if h > 0.0 {
+            Thicken::Out(mm(h))
+        } else {
+            Thicken::In(mm(-h))
+        };
+        let b = thicken(&s, how, Join::Extend, cx)
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"))
+            .body;
+        solid(id, &b, p.moved(h)[1].abs(), cx);
+    });
+}
+
+/// Row `PF9136`: a piece moved, and thickened then, on from where it is or back over where it was.
+#[test]
+fn a_moved_ball_piece_with_its_pole_is_thickened() {
+    each(|id, p, n, h, cx| {
+        let s = moved_sheet(n, h, cx);
+        let b = thicken(&s, Thicken::Out(mm(0.25)), Join::Extend, cx)
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"))
+            .body;
+        solid(id, &b, p.moved(h + 0.25)[1] - p.moved(h)[1], cx);
+    });
+}
+
+/// A sound solid of the volume `to`, with nothing found on it.
+fn solid(id: &str, b: &Brep, to: f64, cx: &mut Cx<'_>) {
+    let v = volume_of(b);
+    assert!((v - to).abs() <= 1e-5 * to, "{id}: volume {v}, not {to}");
+    let k = scx_check::check(b, cx, scx_check::Scope::Full).unwrap();
+    assert_eq!(
+        (k.class, k.list),
+        (scx_check::Class::Solid, Vec::new()),
+        "{id}"
+    );
 }
 
 /// A sheet one turn and a quarter round its pole, five quarter arcs about `(31.7, -84.3, 12.9)`, that

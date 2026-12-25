@@ -107,13 +107,13 @@ use scx_nurbs_surface::{
     SideOrigin, SmoothPole,
 };
 
-use super::ProceduralError;
 use super::base::{
     Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_estimate, mapped_net, negated,
     placed, through_flip,
 };
 use super::dual::D1;
 use super::series::{self, Ser, SeriesPoint};
+use super::{Definition, ProceduralError};
 use crate::Surface;
 use crate::approximate::{
     ApproximateError, Approximation, BoxJet, Ended, KeepCell, NetBound, NetCells, SurfaceAim,
@@ -1730,6 +1730,55 @@ fn moved_poles(poles: &[PoleFactor], d: f64, over: &Extent2d) -> [Option<[f64; 3
         let ([_, _, n], [x, y, z]) = (pole.frame(), pole.apex());
         Some([x + d * n[0], y + d * n[1], z + d * n[2]])
     })
+}
+
+/// [`Surface::pole_normal`].
+pub(crate) fn pole_normal(s: &Surface, uv: Point2) -> Result<Option<UnitVec3>, ProceduralError> {
+    if let Surface::Procedural(p) = s
+        && let Definition::Offset(o) = p.definition()
+    {
+        // the base's, turned where the offset is run the other way along one direction, and placed
+        let [fu, fv] = o.flip;
+        let at = Point2::new(if fu { -uv.x } else { uv.x }, if fv { -uv.y } else { uv.y });
+        let Some(n) = pole_normal(&o.base, at)? else {
+            return Ok(None);
+        };
+        let e = n.as_vec().any_perp().as_vec();
+        let f = n.as_vec().cross(e);
+        let turned = o.place.apply_vec(e).cross(o.place.apply_vec(f));
+        return Ok(if fu == fv { turned } else { -turned }.normalized());
+    }
+    let Some((net, poles)) = smooth_poles_of(s) else {
+        return Ok(None);
+    };
+    let have = net.domain();
+    for pole in poles {
+        match pole {
+            SmoothPole::Known(p) | SmoothPole::Estimated(p) => {
+                let from_side = match p.across() {
+                    ParamAxis::U => p.lambda(uv.x),
+                    ParamAxis::V => p.lambda(uv.y),
+                };
+                // `uv` is on a side: this one, not the far end of its last span
+                if from_side.abs() < 0.5 {
+                    let [_, _, n] = p.frame();
+                    return Ok(Vec3::from_array(n).normalized());
+                }
+            }
+            SmoothPole::Unstated(side) => {
+                let on = match side {
+                    Boundary::UMin => uv.x <= have.x_min(),
+                    Boundary::UMax => uv.x >= have.x_max(),
+                    Boundary::VMin => uv.y <= have.y_min(),
+                    Boundary::VMax => uv.y >= have.y_max(),
+                };
+                if on {
+                    return Err(ProceduralError::PoleUnstated { side });
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The one pole whose band holds the box `uv` of the base's uv, if one does.

@@ -4242,7 +4242,9 @@ const fn off_pole(e: PcurveWriteError, after_point: bool) -> PcurveWriteError {
 /// only; what is left across it the next joint holds, as after a periodic pole's turn.
 /// Decided from the net before it is written: the part of the iso line from `start` to
 /// `target` is proved within `reach` of one point ([`NurbsSurface::collapsed`], certified on
-/// the control points).
+/// the control points). An offset of a net is one point along that line where the net is and its
+/// normal has one limit there ([`Surface::pole_normal`], row `PF9136`: the net of the next offset
+/// takes these uses as they are).
 fn open_pole(
     surface: &Surface,
     start: Point2,
@@ -4251,18 +4253,36 @@ fn open_pole(
     periods: [Option<f64>; 2],
     run: u32,
 ) -> Option<Vec2> {
-    let Surface::Nurbs(n) = surface else {
-        return None;
+    // the net the line is read on, and which of its parameters run the other way there
+    let (n, [fu, fv]) = match surface {
+        Surface::Nurbs(n) => (n, [false; 2]),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Offset(o) => match o.base() {
+                Surface::Nurbs(n) if matches!(surface.pole_normal(start), Ok(Some(_))) => {
+                    (n, o.flip())
+                }
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
     };
+    let of = |x: f64, flip: bool| if flip { -x } else { x };
     [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
         let (d, period, range) = match axis {
-            ParamAxis::U => (target.x - start.x, periods[0], [start.x, target.x]),
-            ParamAxis::V => (target.y - start.y, periods[1], [start.y, target.y]),
+            ParamAxis::U => {
+                let range = [start.x, target.x].map(|x| of(x, fu));
+                (target.x - start.x, periods[0], range)
+            }
+            ParamAxis::V => {
+                let range = [start.y, target.y].map(|x| of(x, fv));
+                (target.y - start.y, periods[1], range)
+            }
         };
         if period.is_some() || d == 0.0 || !d.is_finite() {
             return None;
         }
-        if n.collapsed(axis, [start.x, start.y], reach, Some(range)) != Ok(true) {
+        if n.collapsed(axis, [of(start.x, fu), of(start.y, fv)], reach, Some(range)) != Ok(true) {
             return None;
         }
         let step = d / f64::from(run);
