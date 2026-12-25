@@ -2,7 +2,7 @@ scx-step: STEP export writes descriptions, reference designators and user attrib
 
 Part of https://github.com/tangency-labs/scx/issues/420 (tracker: https://github.com/tangency-labs/scx/issues/436). This is the writing half, points 7 and 8 of the issue.
 
-**Base:** stacked on `claude/step-attributes-read` (the reading half) and on `claude/step-export-omitted` (https://github.com/tangency-labs/scx/issues/422, itself on `claude/step-export-edition`), which is merged in because both change the writer. Only the writer's own commits are new here; the merges bring `claude/step-attributes-read` with its review rounds three to six.
+**Base:** stacked on `claude/step-attributes-read` (the reading half) and on `claude/step-export-omitted` (https://github.com/tangency-labs/scx/issues/422, itself on `claude/step-export-edition`), which is merged in because both change the writer. Only the writer's own commits are new here; the merges bring `claude/step-attributes-read` with its review rounds three to seven.
 
 ## What changes
 
@@ -24,6 +24,7 @@ Each part states how many attributes it has, by what they are on and by type (se
 - **What cannot be written is left out and listed,** as decision 4 of https://github.com/tangency-labs/scx/issues/436 says for PMI. The entry in `Written::omitted` has the part, the place in the input (`AttributePlace`: the list and the index in it), the name and the cause. `plan` gives the same list before anything is written. With `OnUnwritable::Refuse` the first one refuses the file as `WriteError::Attribute`. Nothing else rests on an attribute, and the numbers the file states are of what is in it. The causes: a name that readers take for a PMI note, a validation property or a material; a number that is not finite; a unit that does not measure the quantity; a quantity the schema has no type for; a face the body does not have.
 - **A whole number is written as a real** (`3.`), as section 7.2 asks. Above 9e15 a real does not hold every whole number, so a larger one is written as an integer.
 - **A unit known only by its name** is written with the name and no size, so that the value comes back as it was. A product with a fractional exponent or one past 9 (`metre second^-0.5`) is written that way too. A product of SI units (`kilogram metre^-3`) is written as those units, so that a density has its dimension.
+- **A product of SI units must fit its quantity.** A force in `metre` is left out and listed, or refuses the file. A name that is no product of SI units says nothing about its dimension and is written as before. The schema has no type for a density, and files state one as a ratio, so a ratio may be in a unit of a dimension that no quantity of the schema has; in `metre` it may not. A plain number and a `CONTEXT_DEPENDENT_MEASURE` have no dimension and may be in any unit.
 - **`Part` and `Child` have new public fields.** Struct literals need `..Part::default()` or `Child::new(..)`; the ones in this repository are changed, `scx-bench` among them, which was not built (it needs the pinned checkout).
 
 ## Limits
@@ -35,28 +36,42 @@ Each part states how many attributes it has, by what they are on and by type (se
 
 `crates/scx-step/tests/write/attributes.rs`:
 
-- Round trip: an assembly of two parts and three occurrences with numbers, revisions, descriptions, designators, attributes with units of eight quantities in a group, and materials is written in each of the four editions, read back and compared.
+- Round trip: an assembly of two parts and three occurrences with numbers, revisions, descriptions, designators, attributes with units of eight quantities in a group, and materials is written in each of the four editions, read back and compared, each attribute as often as it was given.
 - Part BR-7 revision C with `coating` = ZnNi and a thickness of 0.02 mm is read back equal, with its description.
-- Every kind of value and unit is read back as given, including the largest and smallest integers and text outside ASCII.
+- Every kind of value and unit is read back as given, including the largest and smallest integers, text outside ASCII and each quantity of the schema in an SI unit of its own.
 - Two occurrences keep R1 and R2 and their own attributes; the part's attributes are written once.
 - Attributes on faces, also on a face between two solids, which the file has twice.
 - Groups, and the numbers of section 8 for an assembly.
 - Each cause: the attribute listed with its place, by `plan` and by `write`, the file equal to the one without it, and the refusal where the caller asks for it.
 - The part attributes of the 17 NIST AP242 files, written on a block, are read back the same (when `SCX_CORPUS_CACHE` is set).
 
+- The writer looks through a body's written faces once, however many of them have attributes (in `write/attributes.rs`).
+
+## Review findings
+
+**5052111684:** Correct, fixed in `836e3f1e`. The dimension of a product of SI units is compared with that of the quantity, see "A product of SI units must fit its quantity" above. One that does not fit is `AttributeCause::Unit`.
+
+**5052119685** and **5052120047** (the latter on https://github.com/tangency-labs/scx/pull/474): Correct, fixed in `836e3f1e`. The written faces of a body are indexed by their `FaceId` in one pass, with every entity of a face that is written more than once.
+
+**5052120052** (on https://github.com/tangency-labs/scx/pull/474, for a test of this branch): Correct, fixed in `836e3f1e`. Each attribute read back takes one of those expected, and none may be left.
+
+**5052111678** and **5052111682** are about the reader: fixed in `6132dd61` of `claude/step-attributes-read`, which is merged here.
+
 ## Checks run
 
-**final: `16562173`**, which contains `claude/step-attributes-read` at `d53a3a71` and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
+**final: `836e3f1e`**, which contains `claude/step-attributes-read` at `6132dd61` and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
 
-On `16562173`:
+On `836e3f1e`:
 
-- `scx-step`: the library's 161 tests, the 51 of `attributes` and the 87 of `write` passed, 0 failed.
+- `scx-step`: the library's 162 tests, the 54 of `attributes` and the 87 of `write` passed, 0 failed.
 - Whole tests of `scx-p21`: 125 passed, 0 failed.
 - `cargo fmt --all --check`: clean.
 - `cargo xtask lint`: passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 
-On `5ead8e82`, before the last merge of `claude/step-attributes-read`, where the larger run was:
+On `23c88e86` of `claude/step-material-products`, which contains this head: `scx-step` without the two long tests, 932 passed in 41 test programs, 7 ignored, 0 failed.
+
+On `5ead8e82`, before the last two merges of `claude/step-attributes-read`, where the larger run of this branch itself was:
 
 - `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 917 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.
 - Whole tests of `scx-p21`: 125 passed, 0 failed.
@@ -67,6 +82,6 @@ On `79d6d7fc`, before the merge ahead of that, where the whole tests ran last:
 - Whole tests of `scx-step`: 919 passed in 43 test programs, the two long ones among them; 11 ignored, all marked so on `main`; 0 failed.
 - Whole tests of `scx-p21`: 124 passed, 0 failed.
 
-The two merges since bring `b6cc3d09`, `fd61b886` and `d53a3a71`, which change how the units of attributes and material densities are read and named; `16562173` adds two cases to a test. The two long tests do not use that.
+The merges since bring `b6cc3d09` and `fd61b886`, which change how the units of attributes and material densities are read, and `d53a3a71` and `6132dd61`, which change the attribute reader alone. `16562173` adds two cases to a test and `836e3f1e` changes how attributes are written. The two long tests use none of that.
 
-`t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed, on `a4534e17` of `claude/step-material-products`, which contains this head. Not run: the other tests of `scx-difftest`, and `scx-bench`.
+`t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed, on `23c88e86` of `claude/step-material-products`, which contains this head. Not run: the other tests of `scx-difftest`, and `scx-bench`.
