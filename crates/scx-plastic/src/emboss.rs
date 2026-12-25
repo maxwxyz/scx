@@ -20,7 +20,8 @@
 //!
 //! An opening, or a post on the wall, whose sides all run straight one way goes on that way through the slab,
 //! whatever its section and whatever holds its sides (private `straight`, PF9031). On a round wall text raised
-//! over any other opening is refused ([`EmbossCause::OpeningNotStraight`]); on a flat wall its cut stands
+//! over any other opening is refused ([`EmbossCause::OpeningNotStraight`]), and so is one cut off where it is not
+//! decided whether there is an opening ([`EmbossCause::OpeningUndecided`]); on a flat wall its cut stands
 //! square to the wall.
 //!
 //! | solidcore at the pin | here |
@@ -74,6 +75,7 @@ pub const MAX_PROFILES: usize = 4096;
 pub const MAX_COORD: f64 = 1e9;
 mod clip;
 mod footprint;
+mod opening;
 mod rims;
 mod slab;
 mod straight;
@@ -81,6 +83,7 @@ mod under;
 pub mod wrap;
 use clip::{From, Labels, traced};
 use footprint::{Placed, Unread};
+use opening::Around;
 use slab::{Lies, Slab};
 pub use wrap::{
     CylinderEmboss, MAX_WRAP_PROFILES, emboss_cylinder, has_cylinder_emboss_wall,
@@ -143,12 +146,24 @@ pub enum EmbossCause {
         at: Point3,
     },
     /// Raised, a profile is cut off by an opening of a round wall whose sides do not all run straight one
-    /// way (a countersink, a flared or freeform hole), so there is no way for it to go on through the
+    /// way (a countersink, a flared or freeform hole), or not all inside the wall's own circle (a hole as wide as
+    /// the rod), so there is no way for it to go on through the
     /// added height: square to the wall its sides would flare off the opening's own.
     OpeningNotStraight {
         /// The profile (from 1).
         profile: usize,
         /// The face of the opening's side.
+        face: FaceId,
+        /// A point of the cut.
+        at: Point3,
+    },
+    /// Raised, a profile is cut off along a run of a round wall's edges of which it is not decided whether it
+    /// goes round an opening: it passes one vertex twice, or it runs over several faces of a wall that is
+    /// neither flat nor a cylinder.
+    OpeningUndecided {
+        /// The profile (from 1).
+        profile: usize,
+        /// The face across the run.
         face: FaceId,
         /// A point of the cut.
         at: Point3,
@@ -267,6 +282,7 @@ impl Caused for EmbossCause {
         match self {
             Self::PatchChoice { .. }
             | Self::OpeningNotStraight { .. }
+            | Self::OpeningUndecided { .. }
             | Self::CrossesEdge { .. }
             | Self::OtherTurn { .. }
             | Self::Unsettled { .. }
@@ -294,6 +310,7 @@ impl Caused for EmbossCause {
             Self::PatchChoice { .. } => "patch_choice",
             Self::Unattached { .. } => "unattached",
             Self::OpeningNotStraight { .. } => "opening_not_straight",
+            Self::OpeningUndecided { .. } => "opening_undecided",
             Self::NoWall => "no_wall",
             Self::AmbiguousWall => "ambiguous_wall",
             Self::WallShape => "wall_shape",
@@ -512,7 +529,8 @@ fn axial_bounds(body: &Brep, face: FaceId, o: Point3, axis: Vec3) -> Option<(f64
 /// its end, or are wider than a cylinder (all are checked before any is reported);
 /// [`EmbossCause::Unattached`] for a part left by an opening or an end that touches the rest along a
 /// line alone; [`EmbossCause::OpeningNotStraight`] for a raised one over an opening of a round wall
-/// whose sides do not run straight one way. A profile cut off but attached builds, with a [`WarningKind::ProfileClipped`] each face,
+/// whose sides are not proved to run straight one way, and [`EmbossCause::OpeningUndecided`] where it is not
+/// decided whether there is an opening. A profile cut off but attached builds, with a [`WarningKind::ProfileClipped`] each face,
 /// and one whose side just meets an opening's rim with a [`WarningKind::Pinched`] there. [`FeatureError::Contract`] when the result fails the contract.
 pub fn emboss(
     body: &Brep,
@@ -779,16 +797,17 @@ pub fn emboss(
             cuts.entry(by).or_insert(at);
         }
         if e.depth > 0.0
-            && let Some((&face, &at)) = cuts.iter().find(|(by, _)| slab.flared.contains(*by))
+            && let Some((&face, &at, around)) = cuts
+                .iter()
+                .find_map(|(by, at)| Some((by, at, slab.flared.get(by)?)))
         {
-            return Err(fail(
-                Stage::Make,
-                EmbossCause::OpeningNotStraight {
-                    profile: i + 1,
-                    face,
-                    at,
-                },
-            ));
+            let profile = i + 1;
+            let cause = if *around == Around::Opening {
+                EmbossCause::OpeningNotStraight { profile, face, at }
+            } else {
+                EmbossCause::OpeningUndecided { profile, face, at }
+            };
+            return Err(fail(Stage::Make, cause));
         }
         for (by, at) in cuts {
             warnings.push(Warning {

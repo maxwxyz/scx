@@ -27,6 +27,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_plastic::FeatureError;
 use scx_plastic::emboss::{DEPTH, Emboss, EmbossCause, Miss, Missed, emboss, emboss_anchor};
@@ -1906,6 +1908,169 @@ fn raised_text_over_a_tapered_hole_of_a_round_wall_is_refused() {
         volume(&beside) - volume(&body),
         4.0 * strip(29.0, 30.0, 3.0),
         1e-6,
+    );
+}
+
+/// `body`, a rod of radius 30 with openings, its wall cut at height `at` into two faces, the upper one held in a
+/// frame of its own that starts 3 higher, or at the top and runs down.
+fn split_at(body: &Brep, at: f64, down: bool) -> Brep {
+    let body = cut_along(body, [-41.0, -41.0, at], [41.0, 41.0, 41.0], Imprint::Edges);
+    let wall = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 29.0);
+    let upper = the_face(&body, |f| {
+        wall(f) && f.bounding_box().unwrap().max().z > 19.0
+    });
+    let on = if down {
+        frame([0.0, 0.0, 20.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0])
+    } else {
+        frame([0.0, 0.0, 3.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+    };
+    let c = scx_surface::Cylinder::new(on, Length::from_mm(30.0), Sense::Forward).unwrap();
+    let mut draft = body.edit();
+    draft.face_mut(upper).unwrap().surface = Surface::Cylinder(c);
+    draft.write_pcurves(upper, &doc()).unwrap();
+    let body = draft.finish(&doc()).unwrap().0;
+    assert_eq!(body.faces().filter(wall).count(), 2);
+    body
+}
+
+/// The rod drilled along x at `y` with a hole of radius 0.5, all through, and the letter 14 x 4 raised 1 over
+/// the middle of the hole's rim: the change of volume.
+fn over_a_hole_at(bare: &Brep, y: f64) -> Result<f64, EmbossCause> {
+    let way = frame([-40.0, y, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let l = Length::from_mm;
+    let drill = cylinder(&way, l(0.5), l(80.0), &doc()).unwrap().body;
+    let body = with_cx(|cx| boolean(bare, &drill, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let up = (y / 30.0).min(1.0);
+    let out = Vec3::new((1.0 - up * up).sqrt(), up, 0.0);
+    let at = Point3::new(0.0, 0.0, 10.0) + out * 30.0;
+    let round = Vec3::Z.cross(out);
+    let r = rect(14.0, 4.0);
+    let e = Emboss {
+        regions: std::slice::from_ref(&r),
+        plane: Frame::new(at, out, round).unwrap(),
+        face: body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 1.0))
+            .unwrap()
+            .id(),
+        at: at + Vec3::Z * 1.9,
+        depth: 1.0,
+    };
+    built(&body, &e).map(|(got, _)| volume(&got) - volume(&body))
+}
+
+/// The wall's two faces may be held in frames of other origins and other ways along the axis: the opening
+/// across their joint is one all the same. Its area added up from each face's own origin came out as none.
+#[test]
+fn an_opening_across_two_frames_of_the_wall_is_one() {
+    let at = p(30.0, 0.0, 10.0);
+    let want = 4.0 * strip(30.0, 31.0, 3.0) - straight_part("square", (30.0, 31.0));
+    for (joint, down) in [(10.0, false), (10.2, false), (10.0, true), (9.8, true)] {
+        let tool = through("square", at, Vec3::X, Vec3::Y);
+        let whole = with_cx(|cx| boolean(&round(Round::Rod, 30.0), &tool, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let body = split_at(&whole, joint, down);
+        let r = rect(6.0, 4.0);
+        for face in body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        {
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: Frame::new(at, Vec3::X, Vec3::Y).unwrap(),
+                face: face.id(),
+                at: p(
+                    30.0,
+                    0.0,
+                    if face.bounding_box().unwrap().max().z > 15.0 {
+                        11.9
+                    } else {
+                        8.1
+                    },
+                ),
+                depth: 1.0,
+            };
+            let (got, _) = built(&body, &e).unwrap_or_else(|e| panic!("{joint} {down}: {e:?}"));
+            near(volume(&got) - volume(&body), want, 1e-6);
+        }
+    }
+}
+
+/// A net that runs along the opening from end to end but bows 2.5e-5 aside at its middle is not straight there,
+/// however long it is.
+#[test]
+fn an_opening_whose_side_bows_is_not_straight() {
+    let on = frame([-470.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let l = Length::from_mm;
+    let tool = with_cx(|cx| extrude(&rect(2.0, 1.0), &on, Span::new(l(0.0), l(1000.0)), cx))
+        .unwrap()
+        .body;
+    let side = the_face(&tool, |f| f.bounding_box().unwrap().min().z > 10.4);
+    let twin = nurbs_twin_of(&tool, &[side]).unwrap().body;
+    let flat = twin.face(side).unwrap().surface().clone();
+    let Surface::Nurbs(net) = &flat else {
+        panic!("a net");
+    };
+    let d = net.domain();
+    let (us, vs) = ([d.x_min(), d.x_max()], [d.y_min(), d.y_max()]);
+    let knots = |[a, b]: [f64; 2]| KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+    let mut points = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            let mid = |[a, b]: [f64; 2], k: i32| a + 0.5 * f64::from(k) * (b - a);
+            let q = flat.point(Point2::new(mid(us, i), mid(vs, j)));
+            let up = if (i, j) == (1, 1) { 1e-4 } else { 0.0 };
+            points.push([q.x, q.y, q.z + up]);
+        }
+    }
+    let net = Net::new(3, 3, points).unwrap();
+    let bowed = NurbsSurface::new(knots(us), knots(vs), net, None).unwrap();
+    let mut draft = twin.edit();
+    draft.face_mut(side).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(bowed));
+    let tool = draft.finish(&doc()).unwrap().0;
+    let body = with_cx(|cx| boolean(&round(Round::Rod, 30.0), &tool, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let r = rect(6.0, 4.0);
+    let e = Emboss {
+        regions: std::slice::from_ref(&r),
+        plane: frame([30.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        face: the_face(&body, |f| matches!(f.surface(), Surface::Cylinder(_))),
+        at: p(30.0, 0.0, 11.9),
+        depth: 1.0,
+    };
+    let Err(EmbossCause::OpeningNotStraight { profile: 1, .. }) = built(&body, &e) else {
+        panic!("not refused by its opening");
+    };
+}
+
+/// A round hole beside the axis of a rod goes straight on through raised text while all of it passes inside the
+/// rod: 0.5 short of the rod's side too, where it is inside the wall's circle but not one 1 smaller.
+#[test]
+fn a_hole_near_the_side_of_a_rod_goes_on_through_raised_text() {
+    let bare = round(Round::Rod, 30.0);
+    let inside = over_a_hole_at(&bare, 29.0).unwrap();
+    // the hole's lines run from the wall's circle to the raised one
+    let run = |y: f64| (961.0 - y * y).sqrt() - (900.0 - y * y).sqrt();
+    let n = 20_000;
+    let part: f64 = (0..n)
+        .map(|k| {
+            let a = PI * (f64::from(k) + 0.5) / f64::from(n);
+            // y = 29 + 0.5 cos a, the hole 2 * 0.5 sin a high there
+            let (s, c) = a.sin_cos();
+            run(29.0 + 0.5 * c) * s * 0.5 * s * PI / f64::from(n)
+        })
+        .sum();
+    near(inside, 4.0 * strip(30.0, 31.0, 7.0) - part, 1e-6);
+    // one that touches the rod's side, and one that breaks through it, are refused
+    assert!(over_a_hole_at(&bare, 29.5).is_err());
+    let through = over_a_hole_at(&bare, 29.7);
+    assert!(
+        matches!(through, Err(EmbossCause::OpeningNotStraight { .. })),
+        "{through:?}"
     );
 }
 

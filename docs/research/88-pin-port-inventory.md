@@ -163439,6 +163439,10 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   interval arithmetic from its stored numbers, against its own surface run on along the way. Within the resolution
   the opening goes on along the way as its own section; a side with no such bound is not straight. No angle
   is compared with a tolerance. A net goes on as its own profile lofted straight, never as the cylinder it may lie on.
+- **A net's bound** holds the net itself against the sweep of the one line taken from it: twice the most by which a
+  control point (its stored numerator over its weight) leaves its row's first seen along the way, and that much again
+  for each row's length the drill is carried past it. One weight along each row is required. A slope alone is no such
+  bound: a net 1000 long that bows 2.5e-5 at its middle slopes by 1e-7 and passed at first (t2, 1293I).
 - **Flat walls** keep their answers: an opening square to the wall is left to the slab. A leaning one goes on at its slant;
   before, only a stored round one did. A volume cannot show that (a sheared prism has the same), so it was
   compared by first moments.
@@ -163447,8 +163451,17 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   would take the pocket of `emboss-wrap-covers-a-window-in-the-wall` from 14.689452 to 14.990872.
 - **Not straight.** Raised text cut off by such an opening of a round wall is `OpeningNotStraight`, with the opening's face.
   On a flat wall a tapered hole is still cut square through the added height, 7.0e-2 more than its cone run on.
-- **Which runs of the wall's edges are openings** is proved from the loop's area where the run is one loop of one face. A run
-  over several faces is read as a polygon of 32 points an edge, which is no proof.
+- **Which runs of the wall's edges are openings** (`emboss/opening.rs`). The wall is connected, so all of it is on one side of
+  a run, and a vertex of another run tells which. On a plane or a cylinder laid out flat, in the frame of the wall's
+  first face for all of them, the run goes round that vertex or it does not: each piece of it is halved until its
+  enclosure is clear of the vertex, then counted as its chord. A run round the cylinder's axis, or the only run,
+  is an end. On other walls one flat face across the whole run makes an end, and else the loop's own area
+  tells, where the run is one loop of one face. What stays undecided is its own answer, and raised text cut
+  off there is `OpeningUndecided`. A run that passes one vertex twice is undecided too. Areas added up from each face's
+  own origin came to nothing where a cylinder's two faces started 3 apart, and the opening was missed (t2, 1293I).
+- **A hole beside the axis** goes on where all of it passes inside the slab's inner circle: the wall's own for a raised rod
+  and a sunk bore, the depth less for the others. Before, always the depth less: on a rod of 30 raised 1, holes of
+  0.5 at 28.6 to 29.4 off the axis came out 0.5 to 1.7 short. One that touches or breaks through the rod's side is refused.
 - **Open: the Full check is undecided** (`SsiRefused`) on some ellipses and freeform sections, where the letter's side
   carries on the hole's own as a second net over another stretch. The Boolean alone gives the same: a drilled rod and a
   pad drilled by the same ellipse over another length, joined. Over the same length the two are one face and it is clean.

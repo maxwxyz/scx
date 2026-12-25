@@ -16,7 +16,7 @@ use std::sync::Arc;
 use core::f64::consts::TAU;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::{Circle, Curve, CurveError, Line, Part as CurvePart};
 use scx_make::loft::loft_capped;
 use scx_make::{MakeError, PatchSide, Span, extrude_arcs_joined};
@@ -33,6 +33,8 @@ use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::{Definition, Surface};
+
+use super::opening::walk;
 
 /// One side of an opening's section, on the plane `z = 0` of its frame.
 #[derive(Debug, Clone)]
@@ -108,7 +110,7 @@ pub(super) fn drift(s: &Surface, way: Vec3, reach: f64) -> Option<f64> {
         Surface::Cylinder(c) => (aside(c.frame().z().into(), way) * far).hi,
         Surface::Nurbs(n) => [ParamAxis::V, ParamAxis::U]
             .into_iter()
-            .filter_map(|axis| Some(spread(n, axis, way)? * reach))
+            .filter_map(|axis| spread(n, axis, way, reach))
             .min_by(f64::total_cmp)?,
         Surface::Procedural(p) => match p.definition() {
             Definition::Extrusion(e) => (aside(e.along(), way) * far).hi,
@@ -128,15 +130,24 @@ fn aside(v: Vec3, way: Vec3) -> Ivl {
     held(v).cross(held(way)).norm() / (held(v).norm() * held(way).norm())
 }
 
-/// `net`'s control point `at` along `axis` and `row` across it, and its weight.
-fn control(net: &NurbsSurface<3>, axis: ParamAxis, at: usize, row: usize) -> Option<(Vec3, f64)> {
+/// `net`'s control point `at` along `axis` and `row` across it, and its weight. The surface is made of the stored
+/// numerators, so the point is enclosed from those.
+fn control(
+    net: &NurbsSurface<3>,
+    axis: ParamAxis,
+    at: usize,
+    row: usize,
+) -> Option<(Vec3<Ivl>, f64)> {
     let (i, j) = match axis {
         ParamAxis::U => (at, row),
         ParamAxis::V => (row, at),
     };
-    let [x, y, z] = *net.points().get(i, j)?;
-    let w = net.weights().map_or(Some(1.0), |w| w.get(i, j).copied())?;
-    Some((Vec3::new(x, y, z), w))
+    let (Some(over), Some(weights)) = (net.weighted_points(), net.weights()) else {
+        let [x, y, z] = *net.points().get(i, j)?;
+        return Some((held(Vec3::new(x, y, z)), 1.0));
+    };
+    let ([x, y, z], w) = (*over.get(i, j)?, *weights.get(i, j)?);
+    Some((held(Vec3::new(x, y, z)).map(|c| c / Ivl::from(w)), w))
 }
 
 /// How many control points `net` has along `axis` and across it.
@@ -151,26 +162,36 @@ fn counts(net: &NurbsSurface<3>, axis: ParamAxis) -> (usize, usize) {
 /// From the first control point of `net`'s first row along `axis` to its last.
 fn ruling(net: &NurbsSurface<3>, axis: ParamAxis) -> Option<Vec3> {
     let (long, _) = counts(net, axis);
-    Some(control(net, axis, long.checked_sub(1)?, 0)?.0 - control(net, axis, 0, 0)?.0)
+    let step = control(net, axis, long.checked_sub(1)?, 0)?.0 - control(net, axis, 0, 0)?.0;
+    Some(step.map(Ivl::mid))
 }
 
-/// A bound, for each mm along `way`, on how far a net swept along `axis` leaves the lines along `way` through
-/// its profile. Seen along `way` each row's control points lie within some distance of its first, at
-/// one weight, so every point of the net lies within the most of these of its profile's line; run on, that
-/// grows no faster than over the shortest row. `None` where a row has two weights or does not run on.
-fn spread(net: &NurbsSurface<3>, axis: ParamAxis, way: Vec3) -> Option<f64> {
+/// The weights a side is read with: past these a numerator can lose its last places.
+const WEIGHTS: core::ops::RangeInclusive<f64> = 1e-30..=1e30;
+
+/// A bound on how far `net`, carried on by `reach` along `way`, leaves the sweep along `way` of any one of its own
+/// lines across `axis`. `None` where a row along `axis` has two weights or does not run on.
+///
+/// With one weight along each row, the net at a point is a mean of its rows' control points in which the
+/// place along `axis` only chooses among a row's own. So seen along `way` two points at one place across lie
+/// within twice the most by which a control point leaves its row's first. Past its end the net has no points:
+/// there the way itself is off by no more than that same distance over the length of the shortest row.
+fn spread(net: &NurbsSurface<3>, axis: ParamAxis, way: Vec3, reach: f64) -> Option<f64> {
     let (long, rows) = counts(net, axis);
     let along = held(way);
     let mut most = 0.0_f64;
     let mut shortest = f64::INFINITY;
     for row in 0..rows {
         let (first, weight) = control(net, axis, 0, row)?;
+        if !WEIGHTS.contains(&weight) {
+            return None;
+        }
         for at in 1..long {
             let (p, w) = control(net, axis, at, row)?;
             if w != weight {
                 return None;
             }
-            let step = held(p) - held(first);
+            let step = p - first;
             most = most.max((step.cross(along).norm() / along.norm()).hi);
             if at + 1 == long {
                 let run = step.dot(along) / along.norm();
@@ -178,8 +199,9 @@ fn spread(net: &NurbsSurface<3>, axis: ParamAxis, way: Vec3) -> Option<f64> {
             }
         }
     }
-    let each = (Ivl::from(most) / Ivl::from(shortest)).hi;
-    (shortest > 0.0 && each.is_finite()).then_some(each)
+    let most = Ivl::from(most);
+    let bound = (most * Ivl::from(2.0) + most * Ivl::from(reach) / Ivl::from(shortest)).hi;
+    (shortest > 0.0 && bound.is_finite()).then_some(bound)
 }
 
 impl Section {
@@ -193,18 +215,8 @@ impl Section {
     ) -> Option<Self> {
         let first = body.edge(rim.first()?.0)?;
         let frame = Frame::new(first.start().point(), way, x)?;
-        let mut left: Vec<(EdgeId, FaceId)> = rim.to_vec();
-        let mut at: VertexId = first.start().id();
         let mut parts = Vec::new();
-        while !left.is_empty() {
-            let next = left.iter().position(|(e, _)| {
-                body.edge(*e)
-                    .is_some_and(|e| e.start().id() == at || e.end().id() == at)
-            })?;
-            let (e, by) = left.remove(next);
-            let e = body.edge(e)?;
-            let ahead = e.start().id() == at;
-            at = if ahead { e.end().id() } else { e.start().id() };
+        for (e, by, ahead) in walk(body, rim)? {
             parts.extend(images(body, e, by, ahead, &frame, zone)?);
         }
         Some(Self { frame, parts })
@@ -376,7 +388,9 @@ fn images(
     match surface {
         Surface::Plane(_) => return Some(vec![Part::Line(ends)]),
         Surface::Cylinder(c) => {
-            let centre = flat(c.frame().origin());
+            // the point of its axis beside the edge: over a long way back to its origin a lean would tell
+            let (o, a) = (c.frame().origin(), Vec3::from(c.frame().z()));
+            let centre = flat(o + a * (e.start().point() - o).dot(a));
             let through = flat(curve.point(0.5 * (interval.min() + interval.max())));
             // counter-clockwise from the first end, whichever of the middle and the other end comes first
             let to = |p: Point2| turned(centre, [ends[0], p], Sense::Forward).1;
@@ -408,7 +422,7 @@ fn images(
         Surface::Nurbs(n) => {
             [ParamAxis::V, ParamAxis::U]
                 .into_iter()
-                .filter_map(|axis| Some((spread(n, axis, way)?, axis)))
+                .filter_map(|axis| Some((spread(n, axis, way, 1.0)?, axis)))
                 .min_by(|a, b| a.0.total_cmp(&b.0))?
                 .1
         }
@@ -427,14 +441,37 @@ fn images(
         _ => Extent1d::new(along(uv[0]), along(uv[0]) + 1.0)?,
     };
     let (from, to) = (across(uv[0]), across(uv[1]));
-    // An end a rounding off a knot of the net is that knot: the piece between would be a side of no length.
+    // The side's profile over `over`, on the frame's plane.
+    let profile = |over: Extent1d| -> Option<NurbsCurve<3>> {
+        let box_ = match axis {
+            ParamAxis::V => Extent2d::from_intervals(over, long),
+            ParamAxis::U => Extent2d::from_intervals(long, over),
+        };
+        let net = surface.to_nurbs(&box_).ok()?;
+        let end = match axis {
+            ParamAxis::V => net.domain().y_min(),
+            ParamAxis::U => net.domain().x_min(),
+        };
+        let line = net.iso(axis, end).ok()?;
+        let laid = line.points().iter().map(|p| {
+            let q = flat(Point3::new(p[0], p[1], p[2]));
+            [q.x, q.y, 0.0]
+        });
+        let weights = line.weights().map(<[f64]>::to_vec);
+        NurbsCurve::new(line.knot_vector().clone(), laid.collect(), weights).ok()
+    };
+    // Whether a piece of it is all within the resolution of its first point: the curve lies in the hull of
+    // its control points.
+    let scrap = |c: &NurbsCurve<3>| {
+        let mut at = c.points().iter().map(|p| Point2::new(p[0], p[1]));
+        at.next()
+            .is_none_or(|first| at.all(|p| p.distance(first) <= zone))
+    };
+    // An end just off a knot of the net is that knot, where all of the piece between is a scrap: it would be
+    // a side of no length.
     let at_knot = |t: f64| {
         let Surface::Nurbs(n) = surface else {
             return t;
-        };
-        let point = |t: f64| match axis {
-            ParamAxis::V => surface.point(Point2::new(t, long.min())),
-            ParamAxis::U => surface.point(Point2::new(long.min(), t)),
         };
         let knots = n.knots(match axis {
             ParamAxis::V => ParamAxis::U,
@@ -445,10 +482,10 @@ fn images(
             .copied()
             .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()));
         near.filter(|&k| {
-            let here = point(t);
-            [k, 0.5 * (k + t)]
-                .iter()
-                .all(|&q| point(q).distance(here) <= zone)
+            k != t
+                && Extent1d::new(k.min(t), k.max(t))
+                    .and_then(profile)
+                    .is_some_and(|c| scrap(&c))
         })
         .unwrap_or(t)
     };
@@ -459,33 +496,9 @@ fn images(
         else {
             continue;
         };
-        let box_ = match axis {
-            ParamAxis::V => Extent2d::from_intervals(over, long),
-            ParamAxis::U => Extent2d::from_intervals(long, over),
-        };
-        let net = surface.to_nurbs(&box_).ok()?;
-        let end = match axis {
-            ParamAxis::V => net.domain().y_min(),
-            ParamAxis::U => net.domain().x_min(),
-        };
-        let profile = net.iso(axis, end).ok()?;
-        let points: Vec<[f64; 3]> = profile
-            .points()
-            .iter()
-            .map(|p| {
-                let q = flat(Point3::new(p[0], p[1], p[2]));
-                [q.x, q.y, 0.0]
-            })
-            .collect();
-        // a parameter's rounding past the surface's own end leaves a scrap
-        let [x0, y0, _] = *points.first()?;
-        let whole = points
-            .iter()
-            .any(|p| Point2::new(p[0], p[1]).distance(Point2::new(x0, y0)) > zone);
-        if whole {
-            let knots = profile.knot_vector().clone();
-            let weights = profile.weights().map(<[f64]>::to_vec);
-            out.push(NurbsCurve::new(knots, points, weights).ok()?);
+        let c = profile(over)?;
+        if !scrap(&c) {
+            out.push(c);
         }
     }
     // each piece runs up its parameter; the walk may run down it
