@@ -132,4 +132,12 @@ Tried in a local merge of `41c4ec70` with https://github.com/tangency-labs/scx/p
 
 ## Checks run
 
-The whole tests are running on the head, `41c4ec70`. Results follow here.
+**final: `41c4ec70`**, based on `main` at `3e3dc89396`. All of this ran on that commit, with `SCX_CORPUS_CACHE` set:
+
+- Whole tests of `scx-step`: 883 passed in 43 test programs (the library and all 42 of `tests/`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them); 11 ignored, all marked so on `main`; 0 failed.
+- Whole tests of `scx-p21`: 123 passed, 0 failed.
+- `cargo fmt --all --check`: clean.
+- `cargo xtask lint` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- `material::read` before and after: the same result on 40,000 small files made at random (8,190 materials), run once and not part of the branch. The NIST files state no material.
+- The check of complex instances described under "Tests", run once: no difference.
