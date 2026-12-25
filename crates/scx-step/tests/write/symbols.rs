@@ -545,3 +545,92 @@ fn a_drawn_symbol_that_refers_to_what_the_file_lacks_is_named() {
     let on = NoteOn::Items(vec![FileItem::Face(face)]);
     assert_eq!(drawn(&ex).symbols[0].note.on, on);
 }
+
+/// What a drawn symbol refers to and is not whole is told: a drawing that is not there, also
+/// where a link names it; a text beside one that says it is a symbol; an aspect of no shape, and
+/// an occurrence.
+#[test]
+fn a_drawn_symbol_that_is_not_whole_is_named() {
+    let property = "#90021=PROPERTY_DEFINITION('pmi validation property','',#90020);\n\
+                    #90022=PROPERTY_DEFINITION_REPRESENTATION(#90021,#90012);\n\
+                    #90012=REPRESENTATION('',(#90011),$);\n";
+    let callout = "#90020=DRAUGHTING_CALLOUT('',());\n";
+    let link = |id: u64, to: u64| {
+        format!("#{id}=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#{to},#90000,#90020);\n")
+    };
+    let read = |more: String| drawn(&file_with(&(SIMPLE.to_owned() + &more)).0);
+    let why = |got: &Drawings| {
+        let one = |s: &scx_step::pmi::Skipped| (s.entity, s.why.clone());
+        got.skipped.iter().map(one).collect::<Vec<_>>()
+    };
+    let broken = [(90_021, Skip::Broken)];
+    // The drawing is not there, though a link names it.
+    let got = read(property.to_owned() + &link(90_030, 90_001));
+    assert_eq!((&got.symbols[..], &why(&got)[..]), (&[][..], &broken[..]));
+    // A text after the one that says what it is.
+    let lost = property.replace("(#90011)", "(#90011,#99999)");
+    let got = read(lost + callout + &link(90_030, 90_001));
+    assert_eq!((got.symbols.len(), &why(&got)[..]), (1, &broken[..]));
+    // One of a text that is no symbol's says nothing.
+    let other = property.replace("(#90011)", "(#90013,#99999)")
+        + "#90013=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','FCF');\n";
+    assert_eq!(read(other + callout), Drawings::default());
+    // An aspect of no shape, or of an occurrence's, and that shape; by itself and beside another.
+    let places = "#90040=SHAPE_ASPECT('',$,$,.T.);\n\
+         #90041=SHAPE_ASPECT('',$,#90042,.T.);\n\
+         #90042=PRODUCT_DEFINITION_SHAPE('','',#90043);\n\
+         #90043=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',$,$,$);\n";
+    for entity in [90_040, 90_041, 90_042] {
+        for beside in [String::new(), link(90_031, 90_001)] {
+            let got = read(format!(
+                "{property}{callout}{places}{}{beside}",
+                link(90_030, entity)
+            ));
+            assert_eq!(got.symbols, vec![], "{entity}");
+            assert_eq!(why(&got), [(90_021, Skip::NotePlace { entity })]);
+        }
+    }
+}
+
+/// A long text that many properties share and that is no symbol's costs none of them what may be
+/// read of the symbols beside it. No verdict here is on time: read again for each property, it
+/// takes most of a minute, and read once none of it.
+#[test]
+fn a_long_text_that_is_no_symbol_is_read_once() {
+    let long = "x".repeat(2_000_000);
+    let mut more = format!(
+        "#90011=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','{long}');\n\
+         #90013=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','SRF');\n\
+         #90014=REPRESENTATION('',(#90011,#90013),$);\n\
+         #90020=DRAUGHTING_CALLOUT('',());\n"
+    );
+    for id in (0..10_000).map(|k| 200_000 + 2 * k) {
+        more += &format!(
+            "#{id}=PROPERTY_DEFINITION('pmi validation property','',#90020);\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#90014);\n",
+            id + 1
+        );
+    }
+    let got = drawn(&file_with(&more).0);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(got.symbols.len(), 10_000);
+    assert!(got.symbols.iter().all(|d| d.note.text() == "SRF"));
+}
+
+/// A weld sign of plain letters is one only as all of its line: beside a group it is text.
+#[test]
+fn a_letter_beside_a_group_is_no_weld_sign() {
+    let welds = |text: &str| -> Vec<&'static str> {
+        let Symbol::Weld(weld) = Symbol::parse(text).unwrap() else {
+            panic!("{text}")
+        };
+        let zones = weld.zones.iter().flat_map(Zone::welds);
+        zones.map(|s| s.name).collect()
+    };
+    assert_eq!(welds(r"WLD\w\w\wY"), ["V-Butt with Broad Root Face"]);
+    assert_eq!(welds(r"WLD\w\w\wa\nY"), ["V-Butt with Broad Root Face"]);
+    assert_eq!(welds(r"WLD\w\w\w\uY\u5"), ["V-Butt with Broad Root Face"]);
+    assert_eq!(welds(r"WLD\w\w\wY\uidentifier\u"), Vec::<&str>::new());
+    // Its own signs are found anywhere.
+    assert_eq!(welds("WLD\\w\\w\\w\u{25fa}\\uidentifier\\u"), ["Fillet"]);
+}

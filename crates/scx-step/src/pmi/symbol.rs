@@ -512,12 +512,14 @@ impl Zone {
     #[must_use]
     pub fn welds(&self) -> Vec<WeldSign> {
         let mut out = Vec::new();
-        for piece in self.0.iter().flatten() {
-            match piece {
-                Piece::Text(text) => signs(text, &mut out),
-                Piece::Group(lines) | Piece::Fraction(lines) => {
-                    for line in lines {
-                        signs(line, &mut out);
+        for line in &self.0 {
+            for piece in line {
+                match piece {
+                    Piece::Text(text) => signs(text, line.len() == 1, &mut out),
+                    Piece::Group(lines) | Piece::Fraction(lines) => {
+                        for line in lines {
+                            signs(line, true, &mut out);
+                        }
                     }
                 }
             }
@@ -602,9 +604,10 @@ impl Zone {
     }
 }
 
-/// The weld signs in `text`, added to `out`.
-fn signs(text: &str, out: &mut Vec<WeldSign>) {
-    if let Some(all) = WELD_SIGNS.iter().find(|s| s.text == text.trim()) {
+/// The weld signs in `text`, which may be the `whole` of its line, added to `out`.
+fn signs(text: &str, whole: bool, out: &mut Vec<WeldSign>) {
+    let is_all = |s: &&WeldSign| whole && s.text == text.trim();
+    if let Some(all) = WELD_SIGNS.iter().find(is_all) {
         out.push(*all);
         return;
     }

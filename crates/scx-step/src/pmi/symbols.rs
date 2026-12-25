@@ -16,7 +16,7 @@ use scx_p21::product::representation_params;
 
 use super::counts::PROPERTY;
 use super::losses::{attributes, is_callout, members};
-use super::notes::{Notes, described};
+use super::notes::{Notes, described, is_aspect};
 use super::{
     FileItem, Line, NOWHERE, Note, NoteOn, Reader, Skip, Skipped, Symbol, Why, is_note, refers,
 };
@@ -129,6 +129,7 @@ pub fn drawn(ex: &Exchange) -> Drawings {
     let mut notes = reader.gather_notes(BTreeMap::new());
     let mut out = Drawings::default();
     let mut texts_of: BTreeMap<u64, Texts<'_>> = BTreeMap::new();
+    let mut items = Items::new();
     for (id, e) in all.iter() {
         // Another property may state its text by the same name: a note does, as `read` has it.
         let Some(on) = e
@@ -147,26 +148,31 @@ pub fn drawn(ex: &Exchange) -> Drawings {
         let reps = notes.representations.get(&id).cloned().unwrap_or_default();
         // Each representation is gone through once, however many properties share it.
         for rep in &reps {
-            texts_of.entry(*rep).or_insert_with(|| texts(ex, *rep));
+            texts_of
+                .entry(*rep)
+                .or_insert_with(|| texts(ex, *rep, &mut items));
         }
         let has = || reps.iter().filter_map(|rep| texts_of.get(rep));
         let drawn_as = drawn_kind(ex, element);
         let mut texts = has().flat_map(|t| &t.known);
-        let read = texts.try_for_each(|text| {
+        // Whether it draws a symbol that is no note of the file.
+        let mut symbol = drawn_as.is_some();
+        let read = texts.try_for_each(|&(text, says)| {
             notes.budget.take(1, 0)?;
-            let Some(kind) = drawn_as.or_else(|| Kind::of_text(text)) else {
+            let Some(kind) = drawn_as.or(says) else {
                 return Ok(());
             };
             notes.budget.take(0, text.len())?;
-            // Without the drawing, nothing says what it is on.
-            if !linked && drawing.is_none() {
+            // A link to a drawing that is not there says nothing of what was drawn.
+            if drawing.is_none() {
                 return Err(Skip::Broken);
             }
             if let Some((shape, on)) = reader.features(element, &links, &mut notes)? {
                 let line = Line {
                     name: String::new(),
-                    text: (*text).to_owned(),
+                    text: text.to_owned(),
                 };
+                symbol = true;
                 out.symbols.push(Drawn {
                     entity: id,
                     kind,
@@ -179,8 +185,8 @@ pub fn drawn(ex: &Exchange) -> Drawings {
             }
             Ok(())
         });
-        // A symbol whose text is not there: what it is, only its geometry's name says.
-        let lost = drawn_as.is_some() && has().any(|t| t.missing);
+        // A symbol of which a text is not there.
+        let lost = symbol && has().any(|t| t.missing);
         let read = read.and(if lost { Err(Skip::Broken) } else { Ok(()) });
         // What stops one text stops those after it, so a property is named once.
         if let Err(why) = read {
@@ -215,15 +221,19 @@ fn elements(p: Option<&Param>) -> impl Iterator<Item = u64> {
     members(p).iter().filter_map(Param::as_ref_id)
 }
 
+/// The text each item gone through states, with the kind of symbol it says: a text is read for
+/// that once, however many representations have the item and however often.
+type Items<'e> = BTreeMap<u64, Option<(&'e str, Option<Kind>)>>;
+
 /// What a representation states.
 struct Texts<'e> {
-    known: Vec<&'e str>,
+    known: Vec<(&'e str, Option<Kind>)>,
     /// It, or an item of it, is not in the file.
     missing: bool,
 }
 
 /// The texts that representation `rep` states.
-fn texts(ex: &Exchange, rep: u64) -> Texts<'_> {
+fn texts<'e>(ex: &'e Exchange, rep: u64, known: &mut Items<'e>) -> Texts<'e> {
     let items = ex
         .get(rep)
         .and_then(representation_params)
@@ -233,8 +243,11 @@ fn texts(ex: &Exchange, rep: u64) -> Texts<'_> {
         missing: items.is_none(),
     };
     for item in items.unwrap_or(&[]) {
-        match item.as_ref_id().and_then(|id| ex.get(id)) {
-            Some(e) => out.known.extend(stated(e)),
+        match item.as_ref_id().and_then(|id| Some((id, ex.get(id)?))) {
+            Some((id, e)) => {
+                let text = || stated(e).map(|text| (text, Kind::of_text(text)));
+                out.known.extend(*known.entry(id).or_insert_with(text));
+            }
             None => out.missing = true,
         }
     }
@@ -324,8 +337,9 @@ impl Reader<'_> {
                     }
                 }
                 // A link to a dimension beside it, or to nothing, says nothing of the symbol's.
-                // One to a feature does, also where the file does not give what the feature is.
-                Err(Skip::NotePlace { .. } | Skip::Broken) if !self.is_feature(to) => {}
+                // One to a feature or a shape does, also where the file does not give what of
+                // the part that is.
+                Err(Skip::NotePlace { .. } | Skip::Broken) if !self.is_place(to) => {}
                 Err(why) => return Err(why),
             }
         }
@@ -337,11 +351,9 @@ impl Reader<'_> {
         Ok(Some((shape, on)))
     }
 
-    /// Whether the entity `id` is a shape aspect: one of a part's shape, or of none the file has.
-    fn is_feature(&self, id: u64) -> bool {
-        self.shape(id).is_some_and(|s| {
-            self.find(s)
-                .is_none_or(|s| s.has("PRODUCT_DEFINITION_SHAPE"))
-        })
+    /// Whether the entity `id` is a shape or a shape aspect, whatever it is of.
+    fn is_place(&self, id: u64) -> bool {
+        self.find(id)
+            .is_some_and(|e| is_aspect(e) || e.has("PRODUCT_DEFINITION_SHAPE"))
     }
 }
