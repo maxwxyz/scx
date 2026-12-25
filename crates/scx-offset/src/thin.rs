@@ -90,7 +90,7 @@ use scx_surface::{Surface, SurfaceError};
 
 use crate::error::OffsetError;
 use crate::join::{Join, offset_body_by};
-use crate::shell::{Shelled, by_boolean, operands_as, solid_boolean};
+use crate::shell::{Outer, Shelled, by_boolean, operands_as, solid_boolean};
 
 /// How close two directions are to parallel (the sine of their angle).
 const PARALLEL: f64 = 1.0e-9;
@@ -629,6 +629,7 @@ pub(crate) fn net_hull(
 pub(crate) fn shell_without_pins(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
@@ -657,23 +658,34 @@ pub(crate) fn shell_without_pins(
         Err(LocalError::Stopped) => return Err(OffsetError::Stopped),
         Err(_) => return Ok(None),
     };
-    let asks: Vec<(FaceId, Length)> = base
-        .body
-        .faces()
-        .map(Face::id)
-        .filter(|f| !opened.contains(f))
-        .map(|f| (f, thickness))
-        .collect();
-    let other = match offset_body_by(&base.body, &asks, Join::Extend, cx) {
-        Ok(o) => o,
-        Err(e) => return kept(e),
+    // What is left is hollowed as a body of its own: bores whose grown interiors are proved to
+    // overlap take the feature split, chosen from the body (row `PF7690`, `crate::features`).
+    let other = if crate::features::bores_meet(&base.body, opened, thickness.mm(), cx)? {
+        match crate::features::cavity(&base.body, opened, thickness, Join::Extend, cx) {
+            Ok(Some(o)) => o,
+            Ok(None) => return Ok(None),
+            Err(e) => return kept(e),
+        }
+    } else {
+        let asks: Vec<(FaceId, Length)> = base
+            .body
+            .faces()
+            .map(Face::id)
+            .filter(|f| !opened.contains(f))
+            .map(|f| (f, thickness))
+            .collect();
+        let other = match offset_body_by(&base.body, &asks, Join::Extend, cx) {
+            Ok(o) => o,
+            Err(e) => return kept(e),
+        };
+        // The kept source's cone apexes take the ball about them, as on the shell's direct
+        // route (the pin's extended offset caps every apex: `crate::apex`). The route is the
+        // shell's once its offset is made, so a cap refused is the shell's refusal, not a route
+        // missed.
+        crate::apex::capped(&base.body, &asks, Join::Extend, other, cx)
+            .map_err(|e| crate::shell::wall(e, thickness, body))?
     };
-    // The kept source's cone apexes take the ball about them, as on the shell's direct route
-    // (the pin's extended offset caps every apex: `crate::apex`). The route is the shell's
-    // once its offset is made, so a cap refused is the shell's refusal, not a route missed.
-    let other = crate::apex::capped(&base.body, &asks, Join::Extend, other, cx)
-        .map_err(|e| crate::shell::wall(e, thickness, body))?;
-    let mut done = match by_boolean(body, &other, opened, thickness.mm(), base.report.kind(), cx) {
+    let mut done = match by_boolean(outer, &other, thickness.mm(), base.report.kind(), cx) {
         Ok(done) => done,
         Err(e) => return kept(e),
     };

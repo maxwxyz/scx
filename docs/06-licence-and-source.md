@@ -41,9 +41,12 @@ Rules that follow, until Brett says otherwise:
 - Every crate's manifest states its licence, and a check fails the build if a file with a derivation
   header sits in a crate offering MIT.
 - Test data: permissive sources only, each with a recorded origin (standing rule).
-- Dependencies: MIT, Apache-2.0 or compatible; nothing copyleft.
+- Dependencies: MIT, Apache-2.0 or compatible; nothing copyleft. Each is reviewed first (01 §1.6).
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
+- `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101
+  crates in a lock file of its own, all permissive by their manifests (listed in its README, read
+  2026-12-25). No SCX crate depends on it, it is not published, and CI does not build it.
 
 ### Other kernels read for technique (research 60, 66)
 

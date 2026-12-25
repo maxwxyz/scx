@@ -6,11 +6,13 @@
 
 use scx_num::frame::Frame;
 use scx_p21::exchange::{Param, Record as P21Record};
+use scx_p21::protocol::Ap242Edition;
 
 use super::super::{axis_item, geometry, p42, r, refs, s};
 use super::{E, Out, PmiCause, R, centre, logical, real};
 use crate::pmi::{
-    AffectedPlane, DatumModifier, DatumRef, On, Record, Tolerance, ToleranceModifier,
+    AffectedPlane, DatumModifier, DatumRef, DatumValue, On, Record, Tolerance, ToleranceModifier,
+    Zone,
 };
 
 /// A datum reference in a datum system's name: its letters and each modifier in parentheses,
@@ -29,6 +31,63 @@ pub(super) fn reference_name(d: &DatumRef) -> String {
         name.push(')');
     }
     name
+}
+
+/// The first edition of AP242 whose long form has every word the frame `t` is written with, the
+/// frames below it aside (their long forms: docs/research/100-step-pmi.md, "The editions of
+/// AP242").
+///
+/// - A modifier: edition 1's enumeration has 15 of the 34, edition 2's all; a word of neither came
+///   with edition 4 at the earliest. Every edition has the 22 of a datum reference and the four
+///   kinds of value.
+/// - Ⓐ on a centre: edition 4's rule has it on a `CENTRE_OF_SYMMETRY`, those of editions 2 and 3
+///   on the feature itself (`geometric_tolerance_with_modifiers` WR1).
+/// - A zone form: the rule `tolerance_zone_form_name_constraint` lists ten names in edition 1 and
+///   nine more from edition 2 on. One of no table is in no edition's list, so none is asked for.
+pub(super) fn first(t: &Tolerance<On>) -> Ap242Edition {
+    use Ap242Edition::{First, Fourth, Second};
+    let modifiers = t.modifiers.iter().map(|m| match m {
+        ToleranceModifier::Other(_) => Fourth,
+        ToleranceModifier::CircleA if centre::only(&t.items) => Fourth,
+        ToleranceModifier::MaximumMaterial
+        | ToleranceModifier::LeastMaterial
+        | ToleranceModifier::Reciprocity
+        | ToleranceModifier::AnyCrossSection
+        | ToleranceModifier::FreeState
+        | ToleranceModifier::CommonZone
+        | ToleranceModifier::MinorDiameter
+        | ToleranceModifier::MajorDiameter
+        | ToleranceModifier::PitchDiameter
+        | ToleranceModifier::LineElement
+        | ToleranceModifier::NotConvex
+        | ToleranceModifier::Statistical
+        | ToleranceModifier::TangentPlane
+        | ToleranceModifier::EachRadialElement
+        | ToleranceModifier::SeparateRequirement => First,
+        _ => Second,
+    });
+    let references = t.datums.iter().flat_map(|c| &c.0);
+    let datums = references.flat_map(|d| &d.modifiers).map(|m| match m {
+        DatumModifier::Other(_)
+        | DatumModifier::Valued {
+            kind: DatumValue::Other(_),
+            ..
+        } => Fourth,
+        _ => First,
+    });
+    let zone = match t.zone {
+        Zone::WithinSphere
+        | Zone::WithinCone
+        | Zone::WithinComplexSurface
+        | Zone::BetweenCirclesOnACone
+        | Zone::BetweenEqualCircles
+        | Zone::BetweenEquidistantLines
+        | Zone::BetweenNonEquidistantLines
+        | Zone::BetweenEquidistantPlanes
+        | Zone::BetweenNonEquidistantPlanes => Second,
+        _ => First,
+    };
+    modifiers.chain(datums).fold(zone, Ord::max)
 }
 
 fn word(word: &str) -> Param {
@@ -64,23 +123,6 @@ impl Out<'_, '_, '_> {
             });
         }
         Ok(Param::List(list))
-    }
-
-    /// What the tolerance `t` is on: the shape aspect of its items, or the part's shape for one
-    /// that is all over (§6.3).
-    pub(super) fn toleranced(&mut self, rec: Record, t: &Tolerance<On>) -> R<u64> {
-        if t.all_over {
-            return Ok(self.at.pds);
-        }
-        if t.modifiers.contains(&ToleranceModifier::CircleA) && !centre::only(&t.items) {
-            // Ⓐ is of the feature's derived element, which is not product definitional
-            // (`geometric_tolerance_with_modifiers` WR1).
-            let p = self.four("", false);
-            let aspect = self.add("SHAPE_ASPECT", p)?;
-            self.usages(rec, aspect, &t.items)?;
-            return Ok(aspect);
-        }
-        self.aspect(rec, &t.items)
     }
 
     /// The records of `t` that make it more than its kind: none for a plain tolerance.

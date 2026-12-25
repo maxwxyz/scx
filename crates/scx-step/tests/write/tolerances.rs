@@ -7,8 +7,10 @@ use std::collections::BTreeSet;
 
 use super::losses::changed;
 use super::*;
+use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 use scx_step::pmi::{
-    AffectedPlane, Contradiction, DatumModifier, DatumValue, PerUnit, Projection, ToleranceModifier,
+    AffectedPlane, Contradiction, DatumModifier, DatumValue, Loss, PerUnit, Projection,
+    ToleranceModifier,
 };
 
 /// The block of these tests with its top face.
@@ -33,7 +35,6 @@ fn back(tolerances: Vec<Tolerance<On>>) -> Exchange {
     let pmi = Pmi {
         datums: vec![Datum {
             letters: "A".into(),
-            entity: None,
             items: vec![on(0, Item::Face(plane(&b, 2, 0.0)))],
         }],
         tolerances,
@@ -66,8 +67,36 @@ fn refused(t: Tolerance<On>) -> PmiCause {
     }
 }
 
+/// The `geometric_tolerance_modifier`s of edition 1's long form; those of editions 2 and 3 are the
+/// 34 of the table.
+const IN_EDITION_1: [&str; 15] = [
+    "ANY_CROSS_SECTION",
+    "COMMON_ZONE",
+    "EACH_RADIAL_ELEMENT",
+    "FREE_STATE",
+    "LEAST_MATERIAL_REQUIREMENT",
+    "LINE_ELEMENT",
+    "MAJOR_DIAMETER",
+    "MAXIMUM_MATERIAL_REQUIREMENT",
+    "MINOR_DIAMETER",
+    "NOT_CONVEX",
+    "PITCH_DIAMETER",
+    "RECIPROCITY_REQUIREMENT",
+    "SEPARATE_REQUIREMENT",
+    "STATISTICAL_TOLERANCE",
+    "TANGENT_PLANE",
+];
+
+/// The edition of AP242 the file `ex` says it is in.
+fn edition(ex: &Exchange) -> Ap242Edition {
+    match of_exchange(ex).protocol {
+        Protocol::Ap242(edition) => edition.unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Each of RP 4.1 Table 14's 34 modifiers, and one that is in no table, is written as its word
-/// and reads back; Ⓐ is on an aspect that is not product definitional (AP242's rule of it).
+/// and reads back, in the first edition of AP242 whose enumeration has it.
 #[test]
 fn every_tolerance_modifier_writes_and_reads_back() {
     let mut all = ToleranceModifier::table().to_vec();
@@ -84,9 +113,12 @@ fn every_tolerance_modifier_writes_and_reads_back() {
         let e = named(&ex, "POSITION_TOLERANCE")[0].1;
         let written = &e.record("GEOMETRIC_TOLERANCE_WITH_MODIFIERS").unwrap()[0];
         assert_eq!(written.as_list().unwrap(), [Param::Enum(m.word().into())]);
-        let aspect = rid(&e.record("GEOMETRIC_TOLERANCE").unwrap()[3]);
-        let own = get(&ex, aspect).params()[3].as_enum().unwrap();
-        assert_eq!(own == "F", m == ToleranceModifier::CircleA, "{m:?}");
+        let first = match m.word() {
+            "SOME_NEW_ONE" => Ap242Edition::Fourth,
+            w if IN_EDITION_1.contains(&w) => Ap242Edition::First,
+            _ => Ap242Edition::Second,
+        };
+        assert_eq!(edition(&ex), first, "{m:?}");
     }
     // The practice's own spelling of two of them.
     for (spelt, m) in [
@@ -144,6 +176,39 @@ fn every_datum_modifier_writes_and_reads_back() {
                 assert_eq!(v[0].as_enum(), Some(m.word()));
             }
         }
+    }
+}
+
+/// Ⓐ on a face is of edition 2, on an aspect that is product definitional, as the rules of
+/// editions 2 and 3 have it; on a centre it is of edition 4, whose rule asks for that.
+#[test]
+fn the_derived_feature_modifier_takes_the_edition_its_target_is_right_in() {
+    let hole = pin(0.0);
+    let wall = cylinders(&hole)[0].1;
+    for (item, first, target, definitional) in [
+        (Item::Face(wall), Ap242Edition::Second, "SHAPE_ASPECT", "T"),
+        (
+            Item::Centre(wall),
+            Ap242Edition::Fourth,
+            "CENTRE_OF_SYMMETRY",
+            "F",
+        ),
+    ] {
+        let pmi = Pmi {
+            tolerances: vec![Tolerance {
+                modifiers: vec![ToleranceModifier::CircleA],
+                items: vec![on(0, item)],
+                ..position()
+            }],
+            ..Pmi::default()
+        };
+        let ex = returned(&hole, &pmi);
+        assert_eq!(edition(&ex), first);
+        let e = named(&ex, "POSITION_TOLERANCE")[0].1;
+        let aspect = rid(&e.record("GEOMETRIC_TOLERANCE").unwrap()[3]);
+        assert_eq!(kind(&ex, aspect), target);
+        let own = get(&ex, aspect).params()[3].as_enum();
+        assert_eq!(own, Some(definitional));
     }
 }
 
@@ -217,7 +282,6 @@ fn parts_with_the_same_datum_letters_keep_their_own_datum_systems() {
             pmi: Pmi {
                 datums: vec![Datum {
                     letters: "A".into(),
-                    entity: None,
                     items: vec![on(0, Item::Face(*datum))],
                 }],
                 tolerances: vec![Tolerance {
@@ -245,6 +309,7 @@ fn parts_with_the_same_datum_letters_keep_their_own_datum_systems() {
     for (k, (name, face, modifiers)) in cases.iter().enumerate() {
         let part = got.parts.iter().find(|p| p.pmi.tolerances[0].name == *name);
         let part = part.unwrap();
+        let (own, named_by) = (part.ids.datums[0], &part.ids.tolerances[0].datums);
         let ([datum], [t]) = (part.pmi.datums.as_slice(), part.pmi.tolerances.as_slice()) else {
             panic!("{name}: {:?}", part.pmi)
         };
@@ -254,7 +319,7 @@ fn parts_with_the_same_datum_letters_keep_their_own_datum_systems() {
             panic!("{name}: {:?}", t.datums)
         };
         assert_eq!(&reference.modifiers, modifiers, "{name}");
-        assert_eq!(reference.entity, datum.entity, "{name}");
+        assert_eq!(named_by, &[own], "{name}");
         // From the tolerance to its datum, every shape aspect is of this part's shape.
         let tolerance = named(&ex, "PERPENDICULARITY_TOLERANCE")
             .into_iter()
@@ -265,12 +330,26 @@ fn parts_with_the_same_datum_letters_keep_their_own_datum_systems() {
         assert!(systems.insert(system), "{name} shares a datum system");
         let compartment = rid(&get(&ex, system).params()[4].as_list().unwrap()[0]);
         let of = rid(&get(&ex, compartment).params()[4]);
-        assert_eq!(Some(of), datum.entity, "{name}");
+        assert_eq!(of, own, "{name}");
         for aspect in [rid(&tolerance.params()[3]), system, compartment, of] {
             assert_eq!(rid(&get(&ex, aspect).params()[2]), part.shape, "{name}");
         }
     }
 }
+
+/// The names edition 1's `tolerance_zone_form_name_constraint` lists.
+const TEN: [&str; 10] = [
+    "within a circle",
+    "between two concentric circles",
+    "between two equidistant curves",
+    "within a cylinder",
+    "between two coaxial cylinders",
+    "between two equidistant surfaces",
+    "non uniform",
+    "cylindrical or circular",
+    "spherical",
+    "unknown",
+];
 
 /// Each zone form of RP 4.1 Table 13, and one of another name.
 #[test]
@@ -286,6 +365,13 @@ fn every_zone_form_writes_and_reads_back() {
         let ex = back(vec![Tolerance { zone, ..position() }]);
         let form = named(&ex, "TOLERANCE_ZONE_FORM")[0].1;
         assert_eq!(form.params()[0].as_str(), Some(name.as_str()));
+        // Edition 1's rule of the names has ten of the table; no edition's has another name.
+        let first = if TEN.contains(&name.as_str()) || name == "some other" {
+            Ap242Edition::First
+        } else {
+            Ap242Edition::Second
+        };
+        assert_eq!(edition(&ex), first, "{name}");
     }
 }
 
@@ -309,6 +395,7 @@ fn a_zones_projections_and_planes_write_and_read_back() {
         },
         Tolerance {
             non_uniform: true,
+            zone: Zone::NonUniform,
             ..position()
         },
         Tolerance {
@@ -383,6 +470,7 @@ fn units_shifts_and_limits_write_and_read_back() {
         per_unit: Some(PerUnit::Rectangle(5.0, 6.0)),
         unequal_mm: Some(0.05),
         non_uniform: true,
+        zone: Zone::NonUniform,
         projected: vec![Projection {
             length_mm: 3.0,
             from: vec![plain().1],
@@ -512,6 +600,13 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
                 ..position()
             },
             C::AffectedLine,
+        ),
+        (
+            Tolerance {
+                non_uniform: true,
+                ..position()
+            },
+            C::NonUniformForm,
         ),
         (
             Tolerance {
@@ -647,9 +742,12 @@ fn what_a_file_says_of_a_tolerance_is_in_its_record() {
         (
             "",
             "",
-            "#60=NON_UNIFORM_ZONE_DEFINITION(#45,());",
+            "#60=NON_UNIFORM_ZONE_DEFINITION(#61,());
+#61=TOLERANCE_ZONE('',$,#1,.F.,(#43),#62);
+#62=TOLERANCE_ZONE_FORM('non uniform');",
             Tolerance {
                 non_uniform: true,
+                zone: Zone::NonUniform,
                 ..base()
             },
         ),
@@ -686,42 +784,45 @@ fn what_a_file_says_of_a_tolerance_is_in_its_record() {
     }
 }
 
-/// A file's tolerance that contradicts itself is skipped with that cause, the rest read.
+/// Of what contradicts itself in a file the record holds the part that does not, and the rest is
+/// said: the first of Ⓜ and Ⓛ, no upper limit without either or below the value.
 #[test]
-fn a_files_tolerance_that_contradicts_itself_is_skipped_with_its_cause() {
-    let both = "(.LEAST_MATERIAL_REQUIREMENT.,.MAXIMUM_MATERIAL_REQUIREMENT.)";
+fn what_contradicts_itself_in_a_file_is_said_and_not_held() {
+    let (most, least) = ("MAXIMUM_MATERIAL_REQUIREMENT", "LEAST_MATERIAL_REQUIREMENT");
     let modifiers = "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS";
     let datum = "(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))";
-    let limit = |m: &str| format!("((.{m}.))GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE(#40)POS");
+    let limit =
+        |m: &str, id: u64| format!("((.{m}.))GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE(#{id})POS");
+    let on_datum = Loss::DatumModifier {
+        letters: "A".into(),
+        word: least.into(),
+        value_mm: None,
+    };
+    let of = |value| Loss::MaximumTolerance {
+        value_mm: Some(value),
+    };
     let cases = [
         (
             modifiers,
-            format!("({both})POS"),
-            Contradiction::MaximumAndLeast,
+            format!("((.{most}.,.{least}.))POS"),
+            Loss::Modifier(least.into()),
         ),
         (
             datum,
-            "(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.),\
-             SIMPLE_DATUM_REFERENCE_MODIFIER(.LEAST_MATERIAL_REQUIREMENT.))"
-                .to_owned(),
-            Contradiction::MaximumAndLeast,
+            format!(
+                "(SIMPLE_DATUM_REFERENCE_MODIFIER(.{most}.),SIMPLE_DATUM_REFERENCE_MODIFIER(.{least}.))"
+            ),
+            on_datum,
         ),
-        (
-            modifiers,
-            limit("FREE_STATE"),
-            Contradiction::LimitWithoutMaterial,
-        ),
-        (
-            modifiers,
-            limit("MAXIMUM_MATERIAL_REQUIREMENT"),
-            Contradiction::LimitNotAboveValue,
-        ),
+        (modifiers, limit("FREE_STATE", 6), of(25.0)),
+        (modifiers, limit(most, 40), of(0.1)),
     ];
     for (old, new, want) in cases {
         let got = changed(old, &new, "");
-        let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
-        assert_eq!(skipped, [(43, &Skip::Contradiction(want))], "{new}");
-        assert_eq!(got.parts[0].pmi.tolerances.len(), 1);
+        assert_eq!(got.skipped, vec![], "{new}");
+        let said: Vec<_> = got.partial.iter().map(|p| (p.entity, &p.lost)).collect();
+        assert_eq!(said, [(43, &want)], "{new}");
+        assert_eq!(got.parts[0].pmi.tolerances[0].contradiction(), None);
     }
 }
 
@@ -838,7 +939,6 @@ fn a_centre_of_several_faces_is_written_with_its_plane_or_axis() {
 
     // A feature of two centres is a group of them; one of a centre and a face is none.
     let mut two = of(walls.clone());
-    two.tolerances[0].modifiers = vec![ToleranceModifier::CircleA];
     let first = on(0, Item::Centre(walls[0]));
     two.tolerances[0].items.push(first);
     let ex = returned(&b, &two);
@@ -912,9 +1012,6 @@ fn bare(mut t: Tolerance<On>) -> Tolerance<On> {
     for items in projected.chain([&mut t.items]) {
         items.truncate(1);
     }
-    for d in t.datums.iter_mut().flat_map(|c| &mut c.0) {
-        d.entity = None;
-    }
     t.lower = t.lower.into_iter().map(bare).collect();
     t
 }
@@ -973,7 +1070,6 @@ fn the_nist_files_tolerances_hold_what_they_say_and_write_again() {
                     .into_iter()
                     .map(|letters| Datum {
                         letters,
-                        entity: None,
                         items: vec![top.clone()],
                     })
                     .collect(),

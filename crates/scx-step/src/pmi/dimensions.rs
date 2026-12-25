@@ -4,14 +4,12 @@
 //! `PLUS_MINUS_TOLERANCE` say of its value (RP 4.1 §5.1 to §5.4). What the record has no field
 //! for is a [`Loss`](super::Loss).
 
-use scx_p21::exchange::{Instance, Param};
-use scx_pmi_model::{
-    AngleSide, Bound, Dimension, DimensionModifier, Format, Formats, Limit, Limits, Location,
-    Measured, Principle, Qualifier, Range, Size, Unit,
+use super::losses::{attributes, clip, members, representation};
+use super::{
+    AngleSide, Bound, Dimension, DimensionModifier, FileItem, FileLimits, Format, Formats, Limit,
+    Limits, Location, Measured, Principle, Qualifier, Range, Reader, Size, Skip, Unit, Why,
 };
-
-use super::losses::{clip, members};
-use super::{FileItem, Reader, Skip, Why, unit_scale};
+use scx_p21::exchange::{Instance, Param};
 
 /// The entities that are dimensions, simple or as a record of a complex instance.
 pub(super) const ENTITIES: [&str; 8] = [
@@ -26,21 +24,15 @@ pub(super) const ENTITIES: [&str; 8] = [
 ];
 
 /// The most notes of one dimension, and qualifiers of one value, that are looked at for its
-/// record: more than
-/// Tables 6 to 8 have. Dimensions share both, so without a bound a file could ask for the product
+/// record: more than Tables 6 to 8 have. Dimensions share both, so without a bound a file could ask for the product
 /// of two of its counts.
 pub(super) const MAX_NOTES: usize = 64;
 
-/// The attribute `name` adds to what it inherits: the first of its own record, or of a simple
-/// instance the one after its `inherited` ones.
-fn own<'e>(e: &'e Instance, name: &str, inherited: usize) -> Option<&'e Param> {
-    let k = if e.is_complex() { 0 } else { inherited };
-    e.record(name)?.get(k)
-}
-
-/// The text of a `DESCRIPTIVE_REPRESENTATION_ITEM`.
-pub(super) fn note(item: &Instance) -> &str {
-    item.params().get(1).and_then(Param::as_str).unwrap_or("")
+/// The text of a `DESCRIPTIVE_REPRESENTATION_ITEM`; none for any other item.
+pub(super) fn note(item: &Instance) -> Option<&str> {
+    let kind = "DESCRIPTIVE_REPRESENTATION_ITEM";
+    let text = || attributes(item, kind, 1).first()?.as_str();
+    item.has(kind).then(|| text().unwrap_or(""))
 }
 
 /// The name of a representation item.
@@ -52,8 +44,13 @@ pub(super) fn label(item: &Instance) -> &str {
         .unwrap_or("")
 }
 
-impl Reader<'_> {
-    pub(super) fn dimension(&self, id: u64, e: &Instance) -> Why<(u64, Dimension<FileItem>)> {
+impl<'a> Reader<'a> {
+    /// The dimension `id`, with the part's shape before it and the `DATUM` of its letters after.
+    pub(super) fn dimension(
+        &self,
+        id: u64,
+        e: &Instance,
+    ) -> Why<(u64, Dimension<FileItem>, Option<u64>)> {
         let (shape, measured) = if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             // Simple: the shape aspect's four, then `applies_to` and the size's name.
             let (name, shape) = if e.is_complex() {
@@ -94,18 +91,24 @@ impl Reader<'_> {
             ("DIMENSIONAL_LOCATION_WITH_PATH", 4),
         ] {
             if e.has(name) {
-                let aspect = own(e, name, inherited).and_then(Param::as_ref_id);
+                let aspect = attributes(e, name, inherited)
+                    .first()
+                    .and_then(Param::as_ref_id);
                 path = self.items(aspect.ok_or(Skip::Broken)?)?;
             }
         }
-        let rep = match self.values.get(&id) {
-            Some(rep) => self.get(*rep)?.params(),
-            None => &[],
+        let (principle, rep) = match self.values.get(&id) {
+            Some(rep) => (
+                self.names.get(rep).and_then(|name| Principle::of(name)),
+                representation(self.get(*rep)?),
+            ),
+            None => (None, &[][..]),
         };
         let items = members(rep.get(1));
         let angle = measured.is_angle();
         let nominal = self.nominal(items, angle)?;
-        let (limits, [lower, upper]) = self.deviations(id)?;
+        let limits = self.limits(id)?.map(Limits::from);
+        let [lower, upper] = self.deviation_measures(id);
         Ok((
             shape,
             Dimension {
@@ -114,25 +117,27 @@ impl Reader<'_> {
                 value: nominal.map(|n| n.1),
                 bound: nominal.and_then(|n| self.bound(n.0)),
                 limits,
-                range: self.range(items, angle).0,
+                range: self.range(items, angle),
                 formats: Formats {
                     value: nominal.and_then(|n| self.format(n.0)),
                     upper: upper.and_then(|m| self.format(m)),
                     lower: lower.and_then(|m| self.format(m)),
                 },
-                principle: rep.first().and_then(Param::as_str).and_then(Principle::of),
+                principle,
                 qualifier: self.qualifier(items),
                 modifiers: self.modifiers(items),
                 datum,
-                datum_entity,
             },
+            datum_entity,
         ))
     }
 
     /// The size of a dimension: the angle of an `ANGULAR_SIZE`, else the one of its name.
     fn size_of(e: &Instance, name: Option<&Param>) -> Why<Size> {
         if e.has("ANGULAR_SIZE") {
-            let side = own(e, "ANGULAR_SIZE", 2).and_then(Param::as_enum);
+            let side = attributes(e, "ANGULAR_SIZE", 2)
+                .first()
+                .and_then(Param::as_enum);
             return side
                 .and_then(AngleSide::of)
                 .map(Size::Angle)
@@ -171,9 +176,7 @@ impl Reader<'_> {
 
     /// A distance or an angle between two features, with the part's shape.
     fn located(&self, e: &Instance) -> Why<(u64, Measured<FileItem>)> {
-        let p = e
-            .record("SHAPE_ASPECT_RELATIONSHIP")
-            .unwrap_or_else(|| e.params());
+        let p = attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
         let end = |k: usize| p.get(k).and_then(Param::as_ref_id).ok_or(Skip::Broken);
         let (from, to) = (end(2)?, end(3)?);
         let shape = self.shape(from).ok_or(Skip::Broken)?;
@@ -205,73 +208,71 @@ impl Reader<'_> {
         (v.is_finite() && is_angle == angle).then_some(v)
     }
 
-    /// The limits written as values among a dimension's value items (RP 4.1 §5.2.4), and whether
-    /// one of them is no number of the dimension's kind and so not in the range.
-    pub(super) fn range(&self, items: &[Param], angle: bool) -> (Option<Range>, bool) {
-        let (mut range, mut unread) = (Range::default(), false);
+    /// The limits written as values among a dimension's value items (RP 4.1 §5.2.4): the last of
+    /// each end that is a number of the dimension's kind.
+    pub(super) fn range(&self, items: &[Param], angle: bool) -> Option<Range> {
+        let mut range = Range::default();
         for item in items.iter().filter_map(Param::as_ref_id) {
-            let end = match self.ex.get(item).map(label) {
+            let end = match self.find(item).map(label) {
                 Some("lower limit") => &mut range.lower,
                 Some("upper limit") => &mut range.upper,
                 _ => continue,
             };
-            match self.number(item, angle) {
-                Some(value) => {
-                    let format = self.format(item);
-                    *end = Some(Limit { value, format });
-                }
-                None => unread = true,
+            if let Some(value) = self.number(item, angle) {
+                let format = self.format(item);
+                *end = Some(Limit { value, format });
             }
         }
-        let some = range.lower.is_some() || range.upper.is_some();
-        (some.then_some(range), unread)
+        (range.lower.is_some() || range.upper.is_some()).then_some(range)
     }
 
-    /// The tolerance of the dimension `id`, and the measures of its lower and upper deviation.
-    fn deviations(&self, id: u64) -> Why<(Option<Limits>, [Option<u64>; 2])> {
-        let (mut limits, mut ends) = (None, [None; 2]);
+    /// How the dimension `id` is toleranced: a `TOLERANCE_VALUE` holds deviations from the
+    /// nominal value, not limits (RP 4.1 §5.2.3).
+    pub(super) fn limits(&self, id: u64) -> Why<Option<FileLimits<'a>>> {
+        let mut limits = None;
         for range in self.ranges.get(&id).map_or(&[][..], Vec::as_slice) {
             let x = self.get(*range)?;
             let p = x.params();
             limits = Some(match x.name() {
                 "TOLERANCE_VALUE" => {
-                    let end = |k: usize| {
-                        let m = p.get(k).and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
-                        Ok((m, self.measure(m)?.0))
+                    let limit = |k: usize| {
+                        p.get(k)
+                            .and_then(Param::as_ref_id)
+                            .ok_or(Skip::Broken)
+                            .and_then(|l| self.measure(l))
+                            .map(|(v, _, angle)| (v, angle))
                     };
-                    let (lower, upper) = (end(0)?, end(1)?);
-                    ends = [Some(lower.0), Some(upper.0)];
-                    Limits::Deviations {
-                        lower: lower.1,
-                        upper: upper.1,
+                    FileLimits::Deviations {
+                        lower: limit(0)?,
+                        upper: limit(1)?,
                     }
                 }
                 "LIMITS_AND_FITS" => {
-                    ends = [None; 2];
                     let word = |k: usize| p.get(k).and_then(Param::as_str).unwrap_or("");
                     let (deviation, grade) = fit(word(0), word(2));
-                    Limits::Fit {
-                        deviation: deviation.to_owned(),
-                        grade: grade.to_owned(),
-                    }
+                    FileLimits::Fit { deviation, grade }
                 }
                 _ => return Err(Skip::RangeKind),
             });
         }
-        Ok((limits, ends))
+        Ok(limits)
     }
 
-    /// The measures of the deviations of the dimension `id`, for what else they say.
+    /// The measures of the lower and the upper deviation [`Reader::limits`] reads, for what else
+    /// they say.
     pub(super) fn deviation_measures(&self, id: u64) -> [Option<u64>; 2] {
-        self.deviations(id).map_or([None; 2], |d| d.1)
+        let last = self.ranges.get(&id).and_then(|r| self.find(*r.last()?));
+        let p = last
+            .filter(|x| x.name() == "TOLERANCE_VALUE")
+            .map_or(&[][..], Instance::params);
+        [0, 1].map(|k| p.get(k).and_then(Param::as_ref_id))
     }
 
     /// What qualifies the measure `id` (RP 4.1 §5.2.2, §5.4): the qualifiers of its own record,
     /// or those a `MEASURE_QUALIFICATION` gives a measure that is no representation item.
     pub(super) fn qualifiers(&self, id: u64) -> impl Iterator<Item = &Instance> {
         let own = self
-            .ex
-            .get(id)
+            .find(id)
             .and_then(|e| e.record("QUALIFIED_REPRESENTATION_ITEM"))
             .and_then(|p| p.first());
         let given = self.qualifications.get(&id).into_iter().flatten();
@@ -279,7 +280,7 @@ impl Reader<'_> {
             .iter()
             .filter_map(Param::as_ref_id)
             .chain(given.copied())
-            .filter_map(|q| self.ex.get(q))
+            .filter_map(|q| self.find(q))
     }
 
     /// The first bound among the qualifiers of the nominal value `id`.
@@ -300,7 +301,7 @@ impl Reader<'_> {
             .filter(|q| q.name() == "VALUE_FORMAT_TYPE_QUALIFIER")
             .find_map(|q| Format::of(q.params().first()?.as_str()?))?;
         let (value, unit) = self.measured(id)?;
-        let scale = unit_scale(self.ex, unit, 0)?;
+        let scale = self.unit_scale(unit, 0)?;
         let angle = matches!(value, Param::Typed { name, .. } if name == "PLANE_ANGLE_MEASURE");
         // A file rounds what a degree is; no two units are this near one another.
         let near = |s: f64| (scale - s).abs() <= 1e-6 * s;
@@ -316,20 +317,12 @@ impl Reader<'_> {
     /// The notes among a dimension's value items, those a `COMPOUND_REPRESENTATION_ITEM` groups
     /// in its place (RP 4.1 §5.3).
     pub(super) fn notes<'s>(&'s self, items: &'s [Param]) -> impl Iterator<Item = &'s str> {
-        let entity = |i: &Param| self.ex.get(i.as_ref_id()?);
+        let entity = |i: &Param| self.find(i.as_ref_id()?);
         items
             .iter()
             .filter_map(entity)
-            .flat_map(move |x| {
-                let grouped = if x.name() == "COMPOUND_REPRESENTATION_ITEM" {
-                    grouped(x)
-                } else {
-                    &[]
-                };
-                core::iter::once(x).chain(grouped.iter().filter_map(entity))
-            })
-            .filter(|x| x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM")
-            .map(note)
+            .flat_map(move |x| core::iter::once(x).chain(grouped(x).iter().filter_map(entity)))
+            .filter_map(note)
     }
 
     /// The qualifier the record holds of a dimension's value items: the last of Table 7 among
@@ -358,9 +351,13 @@ impl Reader<'_> {
     }
 }
 
-/// The items a `COMPOUND_REPRESENTATION_ITEM` groups.
-pub(super) fn grouped(compound: &Instance) -> &[Param] {
-    match compound.params().get(1) {
+/// The items `item` groups, where it is a `COMPOUND_REPRESENTATION_ITEM`.
+pub(super) fn grouped(item: &Instance) -> &[Param] {
+    let kind = "COMPOUND_REPRESENTATION_ITEM";
+    if !item.has(kind) {
+        return &[];
+    }
+    match attributes(item, kind, 1).first() {
         Some(Param::Typed { value, .. }) => members(Some(&**value)),
         p => members(p),
     }

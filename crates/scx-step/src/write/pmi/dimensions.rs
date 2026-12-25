@@ -5,13 +5,14 @@
 
 use scx_p21::exchange::{Instance, Param, Record as P21Record};
 
-use super::{E, Out, PmiCause, R, WriteError, logical, r, real, refs, s};
+use super::check::fit_class;
+use super::{E, Out, PmiCause, R, WriteError, affected, logical, r, real, refs, s};
 use crate::pmi::{
     AngleSide, Bound, Dimension, DimensionModifier, Format, Limits, Measured, On, Qualifier, Range,
     Record, Size, Unit,
 };
 
-/// Whether the values of `d` can be written, before any entity of it is.
+/// Whether the values of `d` can be written.
 pub(super) fn check(d: &Dimension<On>) -> Result<(), PmiCause> {
     let angle = d.is_angle();
     let value = d.value.ok_or(PmiCause::NoValue)?;
@@ -34,7 +35,7 @@ pub(super) fn check(d: &Dimension<On>) -> Result<(), PmiCause> {
             });
         }
         Some(Limits::Fit { .. }) if angle => return Err(PmiCause::FitOnAngle),
-        Some(Limits::Fit { deviation, grade }) if !super::fit_class(deviation, grade) => {
+        Some(Limits::Fit { deviation, grade }) if !fit_class(deviation, grade) => {
             return Err(PmiCause::NotAFit {
                 class: format!("{deviation}{grade}"),
             });
@@ -106,25 +107,22 @@ impl Out<'_, '_, '_> {
     pub(super) fn dimension(&mut self, k: usize, d: &Dimension<On>) -> R<()> {
         let rec = Record::Dimension(k);
         let no = |c: PmiCause| E::Pmi((rec, c));
-        check(d).map_err(no)?;
         let value = d.value.ok_or_else(|| no(PmiCause::NoValue))?;
         let dimension = self.measured(rec, d, value)?;
-        let mut affected: Vec<On> = match &d.measured {
-            Measured::Size { items, .. } => items.clone(),
-            Measured::Pattern { features, .. } => features.concat(),
-            Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
-                from.iter().chain(to).cloned().collect()
+        match self.checks.and_then(|c| c.sizes.get(&k)) {
+            // With no figure there is no property for the edition to take, only one to list.
+            Some(found) if self.on_records || (found.area, found.length) == (None, None) => {
+                self.figures(rec, dimension, found, None)?;
             }
-        };
-        affected.extend(d.path.iter().cloned());
-        self.element(rec, dimension, &affected, None)?;
+            Some(_) => {}
+            None => self.element(rec, dimension, &affected(d), None)?,
+        }
         self.value(d, dimension, value)?;
         self.limits(d, dimension)
     }
 
     /// The dimension's own entity on the shape aspects of what it measures.
     fn measured(&mut self, rec: Record, d: &Dimension<On>, value: f64) -> R<u64> {
-        let no = |c: PmiCause| E::Pmi((rec, c));
         match &d.measured {
             Measured::Size { size, items } => match &d.datum {
                 None => {
@@ -134,9 +132,6 @@ impl Out<'_, '_, '_> {
                 Some(letters) => self.datum_size(rec, d, *size, items, letters),
             },
             Measured::Pattern { size, features } => {
-                if features.len() < 2 {
-                    return Err(no(PmiCause::PatternTooSmall));
-                }
                 let p = vec![
                     s(""),
                     s("pattern of features"),
@@ -240,7 +235,7 @@ impl Out<'_, '_, '_> {
         };
         debug_assert_eq!(feature, me);
         self.usages(rec, feature, items)?;
-        let datum = self.datum_of(rec, letters, feature)?;
+        let datum = self.datum_of(letters, feature)?;
         self.element(rec, datum, items, None)?;
         Ok(feature)
     }
