@@ -504,7 +504,7 @@ fn complex_products_usages_and_shapes_read_as_the_simple_ones() {
     for ex in [part(&entities), part(&(entities.clone() + category))] {
         assert_eq!(read(&ex), vec![known(84), known(12)]);
         assert_eq!(products(&ex), [84]);
-        assert_eq!(occurrences(&ex), [brass.clone()]);
+        assert_eq!(occurrences(&ex), std::slice::from_ref(&brass));
     }
     // The category alone, and the name of the product.
     let by_category = entities.replace(&of_product, "") + category;
