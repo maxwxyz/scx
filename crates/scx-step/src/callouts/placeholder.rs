@@ -7,8 +7,9 @@ use scx_num::vector3d::Point3;
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, Param};
 
+use super::reader::{elements, name_of, styled, text};
 use super::strokes::take;
-use super::{Skip, Skipped, point};
+use super::{Budget, Skip, Skipped, point, word};
 
 /// A place for an annotation that the file does not draw, or draws beside it.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,20 +136,31 @@ pub(super) fn placeholder(
     ex: &Exchange,
     p42: &Reader<'_>,
     id: u64,
-    left: &mut usize,
+    left: &mut Budget,
     skipped: &mut Vec<Skipped>,
 ) -> Result<Placeholder, Skip> {
-    // Name, styles, item, role, line spacing, and the leader lines of the subtype.
-    let p = ex.get(id).ok_or(Skip::Broken)?.params();
-    let set = p
-        .get(2)
-        .and_then(Param::as_ref_id)
+    // Styles and item, then role, line spacing, and the leader lines of the subtype.
+    let e = ex.get(id).ok_or(Skip::Broken)?;
+    let (own, of) = if e.is_complex() {
+        let with = "ANNOTATION_PLACEHOLDER_OCCURRENCE_WITH_LEADER_LINE";
+        (
+            e.record("ANNOTATION_PLACEHOLDER_OCCURRENCE").unwrap_or(&[]),
+            e.record(with).and_then(|p| p.first()),
+        )
+    } else {
+        (e.params().get(3..).unwrap_or(&[]), e.params().get(5))
+    };
+    let set = styled(e)
+        .1
         .and_then(|s| ex.get(s))
         .filter(|s| s.has("GEOMETRIC_SET"))
         .ok_or(Skip::Broken)?;
+    let elements = elements(set, "GEOMETRIC_SET").unwrap_or(&[]);
+    take(&mut left.entries, elements.len())?;
+    let presents = text(name_of(set), left)?;
     let len = p42.units().len;
     let (mut at, mut extent, mut points) = (None, None, Vec::new());
-    for item in set.params().get(1).and_then(Param::as_list).unwrap_or(&[]) {
+    for item in elements {
         let Some((item, e)) = item.as_ref_id().and_then(|i| Some((i, ex.get(i)?))) else {
             skipped.push(broken(id));
             continue;
@@ -156,41 +168,43 @@ pub(super) fn placeholder(
         let read = match e.name() {
             "AXIS2_PLACEMENT_3D" => frame(p42, item).map(|f| at = at.or(Some(f))),
             "PLANAR_BOX" => boxed(ex, p42, item).map(|b| extent = extent.or(Some(b))),
-            "CARTESIAN_POINT" => take(left, 1).and_then(|()| {
+            "CARTESIAN_POINT" => take(&mut left.points, 1).and_then(|()| {
                 let p = p42.point(item).map_err(|_| Skip::Broken)?;
                 points.push(point(p));
                 Ok(())
             }),
-            other => Err(Skip::Point(other.to_owned())),
+            other => Err(Skip::Point(word(other))),
         };
         if let Err(why) = read {
             skipped.push(Skipped { entity: item, why });
         }
     }
-    let role = match p.get(3).and_then(Param::as_enum) {
+    let role = match own.first().and_then(Param::as_enum) {
         Some("GPS_DATA") => Role::Gps,
         Some("ANNOTATION_TEXT") => Role::Text,
         _ => return Err(Skip::Broken),
     };
-    let line_spacing = p
-        .get(4)
+    let line_spacing = own
+        .get(1)
         .and_then(measure)
         .map(|v| v * len)
         .filter(|v| v.is_finite() && *v > 0.0);
     let mut leaders = Vec::new();
-    for l in p.get(5).and_then(Param::as_list).unwrap_or(&[]) {
+    let lines = of.and_then(Param::as_list).unwrap_or(&[]);
+    take(&mut left.entries, lines.len())?;
+    for l in lines {
         let Some(l) = l.as_ref_id() else {
             skipped.push(broken(id));
             continue;
         };
-        match leader(ex, len, l, left) {
+        match leader(ex, len, l, &mut left.points) {
             Ok(l) => leaders.push(l),
             Err(why) => skipped.push(Skipped { entity: l, why }),
         }
     }
     Ok(Placeholder {
         entity: id,
-        presents: super::reader::name(set),
+        presents,
         role,
         at: at.ok_or(Skip::Placement)?,
         extent,
@@ -247,7 +261,7 @@ fn leader(ex: &Exchange, len: f64, id: u64, left: &mut usize) -> Result<Leader, 
         "AUXILIARY_LEADER_LINE" => {
             LeaderEnd::Auxiliary(p.get(2).and_then(Param::as_ref_id).ok_or(Skip::Broken)?)
         }
-        other => return Err(Skip::Point(other.to_owned())),
+        other => return Err(Skip::Point(word(other))),
     };
     let list = p.get(1).and_then(Param::as_list).ok_or(Skip::Broken)?;
     if list.is_empty() {

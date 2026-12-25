@@ -31,8 +31,9 @@
 //!
 //! A file's lists are untrusted: what one curve set or aspect names can be named again by any
 //! number of others, so all the callouts of a read share one budget of points
-//! ([`MAX_POINTS`]), one of triangles ([`MAX_TRIANGLES`]) and one of linked items
-//! ([`MAX_ITEMS`]), asked before memory is taken.
+//! ([`MAX_POINTS`]), one of triangles ([`MAX_TRIANGLES`]), one of linked items ([`MAX_ITEMS`]) and
+//! one of the entries of every list walked on the way ([`MAX_ENTRIES`]), asked before a list is
+//! walked or memory is taken.
 
 use std::collections::BTreeMap;
 
@@ -65,6 +66,10 @@ pub const MAX_DEPTH: usize = 32;
 /// Most faces, edges and vertices the shape aspects of one file's callouts name together, each
 /// aspect followed on the way to them counted as one.
 pub const MAX_ITEMS: usize = 1_000_000;
+/// Most entries of the lists the callouts of one file are read from, a list shared by several
+/// counted once for each: curves and points of sets, strips, leader lines, and the planes and
+/// models that show each. A name counts as one for every 16 bytes.
+pub const MAX_ENTRIES: usize = 4_000_000;
 
 /// The drawn PMI of a file.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -328,7 +333,7 @@ pub enum Skip {
     /// The aspect names something that is not a face, an edge, a vertex or supplemental
     /// geometry, such as a tessellated face: its entity.
     NotAnItem(u64),
-    /// It has more points or items than the budget of the read has left.
+    /// It has more points, triangles, items or entries than the budget of the read has left.
     TooMuch,
     /// An entity is missing, or is not what its place needs.
     Broken,
@@ -338,6 +343,12 @@ pub enum Skip {
 struct Budget {
     points: usize,
     triangles: usize,
+    entries: usize,
+}
+
+/// An entity type to name in a [`Skip`]; none of a schema's is as long as what is cut off.
+fn word(name: &str) -> String {
+    name.chars().take(128).collect()
 }
 
 /// The points of a leader line or a placeholder, as points of the kernel.

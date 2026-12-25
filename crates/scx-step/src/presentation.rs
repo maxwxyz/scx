@@ -24,6 +24,8 @@ use scx_p21::{Exchange, Param};
 
 /// Most entities one style search visits.
 const MAX_STYLE_ENTITIES: usize = 64;
+/// Most parameters one search looks at in them.
+const MAX_STYLE_PARAMS: usize = 4096;
 /// Deepest list nesting a style search follows.
 const MAX_STYLE_DEPTH: usize = 4;
 
@@ -183,15 +185,25 @@ fn not_surface(name: &str) -> bool {
 }
 
 /// Pushes every reference in `p` (lists and typed values to [`MAX_STYLE_DEPTH`]).
-fn refs(p: &Param, out: &mut VecDeque<u64>, depth: usize) {
+/// Puts the references in `p` on `out`, each parameter looked at taken from `left`.
+fn refs(p: &Param, out: &mut VecDeque<u64>, depth: usize, left: &mut usize) {
+    let Some(less) = left.checked_sub(1) else {
+        return;
+    };
+    *left = less;
     match p {
         Param::Ref(r) => out.push_back(*r),
         Param::List(v) if depth < MAX_STYLE_DEPTH => {
             for x in v {
-                refs(x, out, depth + 1);
+                if *left == 0 {
+                    break;
+                }
+                refs(x, out, depth + 1, left);
             }
         }
-        Param::Typed { value, .. } if depth < MAX_STYLE_DEPTH => refs(value, out, depth + 1),
+        Param::Typed { value, .. } if depth < MAX_STYLE_DEPTH => {
+            refs(value, out, depth + 1, left);
+        }
         _ => {}
     }
 }
@@ -206,7 +218,9 @@ fn search<T>(
     hit: impl Fn(&scx_p21::Instance) -> Option<T>,
 ) -> Option<T> {
     let mut queue: VecDeque<u64> = VecDeque::new();
-    refs(styles?, &mut queue, 0);
+    // A style is shared: a long one is not walked to its end for each item it is on.
+    let mut left = MAX_STYLE_PARAMS;
+    refs(styles?, &mut queue, 0, &mut left);
     let mut seen = BTreeSet::new();
     while let Some(id) = queue.pop_front() {
         if seen.len() > MAX_STYLE_ENTITIES || !seen.insert(id) {
@@ -221,7 +235,10 @@ fn search<T>(
         }
         for r in e.records() {
             for p in &r.params {
-                refs(p, &mut queue, 0);
+                if left == 0 {
+                    break;
+                }
+                refs(p, &mut queue, 0, &mut left);
             }
         }
     }
