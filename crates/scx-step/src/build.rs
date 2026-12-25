@@ -28,9 +28,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_p21::error::{Counted, Limit};
+use scx_p21::Exchange;
 use scx_p21::part42::read::Reader;
-use scx_p21::{Exchange, P21Error};
 use scx_stitch::open_edges;
 use scx_surface::{Crossing, Surface};
 
@@ -51,6 +50,7 @@ use crate::{
 mod curveless;
 mod ellipsoid;
 mod slivers;
+mod uses;
 mod voids;
 
 use ellipsoid::{Ellipsoid, Ruled};
@@ -104,6 +104,7 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
 
 /// [`build`] on `work`.
 fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
+    uses::bounded(ex, body.entity, faces_of(body))?;
     if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
         return exterior(ex, body, keep, cx, work);
     }
@@ -312,6 +313,11 @@ fn exploded(body: &ImportedBody, mut keep: impl FnMut(&FacePlan) -> bool) -> Imp
     )
 }
 
+/// The faces of `body` as its shells list them.
+fn faces_of(body: &ImportedBody) -> impl Iterator<Item = &FacePlan> {
+    body.shells.iter().flat_map(|s| &s.faces)
+}
+
 /// `body` as a sheet of `shells`.
 fn sheet_of(body: &ImportedBody, shells: Vec<ShellPlan>) -> ImportedBody {
     ImportedBody {
@@ -419,6 +425,15 @@ fn as_surfaces(
     };
     let listed = first_listed(&body.shells);
     let seen: BTreeSet<u64> = listed.iter().map(|(_, f)| f.entity).collect();
+    if !faces_made {
+        // Where the faces that may be built have too many uses together, no sheet of them is
+        // made, and none is built alone to find that out.
+        let alone = |f: &&FacePlan| uses::bounded(ex, body.entity, [*f]).is_ok();
+        let kept = listed.iter().map(|&(_, f)| f).filter(alone);
+        if uses::bounded(ex, body.entity, kept).is_err() {
+            return Err(refused);
+        }
+    }
     for (shell, plan) in listed.into_iter().filter(|_| !faces_made) {
         let alone = sheet_of(body, vec![alone_in(shell, plan)]);
         if let Err(why) = run(ex, &alone, cx, Some(join), outer, work) {
@@ -824,6 +839,7 @@ fn run(
     outer: Option<Extent3d>,
     work: &mut Budget,
 ) -> Result<(Brep, Assembled)> {
+    uses::bounded(ex, body.entity, faces_of(body))?;
     run_under(ex, body, cx, (join, outer), Proofs::Prove, work).0
 }
 
@@ -1587,13 +1603,7 @@ impl Reading<'_> {
         // `MAX_BOUNDS` in `solidcore_step::topology`, row PF5012). In a solid read as surfaces
         // the face is left out.
         if bounds.len() > MAX_BOUNDS {
-            return Err(P21Error::Exhausted(Limit::TooManyItems {
-                id,
-                what: Counted::Bounds,
-                count: bounds.len(),
-                limit: MAX_BOUNDS,
-            })
-            .into());
+            return Err(uses::too_many_bounds(id, bounds.len()));
         }
         let trimmed = self.reader.surface(surface).map_err(|x| x.within(id))?;
         // A face on a trimmed surface is on its basis, its normal turned by the senses.
