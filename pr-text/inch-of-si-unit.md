@@ -74,7 +74,8 @@ All on 9ad8f7573b, on Linux x86-64.
 - The 33 NIST files (17 AP242, 16 AP203) and the 128 STEP files in the repository, read with `main` and with this: the size of every unit, every context, the PMI, the validation properties, the PMI validation properties, the materials, the import report and the volume of every body are the same to the bit.
 - The same 33 NIST files with each of their 668 named SI and conversion based units rewritten as a simple instance, by a script that is not part of this: all of the above is the same to the bit as for the original. On `main` 32 of the 33 are refused. The other one has no solids.
 - All tests of `scx-p21`, `scx-step`, `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, with the NIST files in `SCX_CORPUS_CACHE`: 1,543 passed, none failed, 10 are marked as ignored.
-- `scx-difftest`: the 10 tests of `t_p21` pass, on the recorded answers of the pin. `t_p21` has a new test, `p21_units_in_forms_the_pin_does_not_know`. The pin reads the simple centimetre as 1, so its inch is 2.54 mm. The comparison gives such a unit what the pin reads and counts it as the pin's defect.
+- `scx-difftest`, on the recorded answers of the pin: 863 passed, none failed, which is what the `difftest` job runs. The rig corpus (`rig_corpus_progress`) passes too. `t_p21` has a new test, `p21_units_in_forms_the_pin_does_not_know`. Where a unit is in one of these forms, the comparison takes what the pin's reader makes of it (a simple centimetre is 1, so its inch is 2.54 mm) and counts it as the pin's defect. The recorded files have no such unit, so the pin's values in the new test are written by hand from its code as ported here.
 - `cargo xtask lint`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo metadata --locked` pass.
+- `scx-lab`: `step_round_trip`, its one test file that reads STEP, passes (2 tests).
 
-Not run here: the rest of `scx-difftest`, the tests of `scx-lab`, and `scx-bench` and `scx-pin-record`, which need the pin's sources.
+Not run here: the form twins of `scx-difftest`, the other tests of `scx-lab`, and `scx-bench` and `scx-pin-record`, which need the pin's sources.
