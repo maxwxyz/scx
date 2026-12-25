@@ -296,9 +296,28 @@ pub fn unit_factor(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
     factor(ex, id, 0, false)
 }
 
+/// The attributes that type `record` of named unit `e` (ISO 10303-41 `named_unit`) declares
+/// itself: an `SI_UNIT`'s prefix and name, a `CONVERSION_BASED_UNIT`'s name and factor, a
+/// `CONTEXT_DEPENDENT_UNIT`'s name. A simple instance has the dimensions of every named unit before
+/// them, a complex one in its `NAMED_UNIT`.
+#[must_use]
+pub fn declared<'a>(e: &'a Instance, record: &str) -> Option<&'a [Param]> {
+    let p = e.record(record)?;
+    if e.is_complex() { Some(p) } else { p.get(1..) }
+}
+
+/// Whether named unit `e` has no type that says what it measures, as any simple instance of one
+/// that states a size: its SI name or its conversion factor says it.
+fn is_bare(e: &Instance) -> bool {
+    e.records().iter().all(|r| {
+        let name = r.name.as_str();
+        matches!(name, "NAMED_UNIT" | "SI_UNIT" | "CONVERSION_BASED_UNIT")
+    })
+}
+
 /// The millimetres in length unit `#id`, when its size is stated: an `SI_UNIT` of the metre with
-/// a prefix STEP defines or none, or a `CONVERSION_BASED_UNIT` of such a length (the pin's
-/// `units::length_mm`, #25702; it takes an unknown prefix as none).
+/// its prefix, or a `CONVERSION_BASED_UNIT` of such a length (the pin's `units::length_mm`, #25702),
+/// also without a `LENGTH_UNIT` beside it, which geometry asks for.
 /// `None` for a unit that is not a length, or one whose size is not stated (a
 /// `CONTEXT_DEPENDENT_UNIT`, a `LENGTH_UNIT` whose `SI_UNIT` names another base or a prefix STEP
 /// does not define, a conversion to any of these), which [`unit_factor`] may still take as 1, or as
@@ -344,12 +363,12 @@ pub fn seconds(ex: &Exchange, id: u64) -> Option<f64> {
 fn in_si(ex: &Exchange, id: u64, kind: (&str, &str), depth: usize) -> Option<f64> {
     let e = ex
         .get(id)
-        .filter(|e| e.has(kind.0) && depth <= MAX_CONVERSION_DEPTH)?;
-    if let Some(si) = e.record("SI_UNIT") {
+        .filter(|e| (e.has(kind.0) || is_bare(e)) && depth <= MAX_CONVERSION_DEPTH)?;
+    if let Some(si) = declared(e, "SI_UNIT") {
         return stated_prefix(si.first())
             .filter(|_| si.get(1).and_then(Param::as_enum) == Some(kind.1));
     }
-    let cb = e.record("CONVERSION_BASED_UNIT")?;
+    let cb = declared(e, "CONVERSION_BASED_UNIT")?;
     let mp = measure_record(ex.get(cb.get(1)?.as_ref_id()?)?)?;
     let x = mp.first()?.as_f64()? * in_si(ex, mp.get(1)?.as_ref_id()?, kind, depth + 1)?;
     size(x).then_some(x)
@@ -368,8 +387,10 @@ fn measure_record(m: &Instance) -> Option<&[Param]> {
 /// stated, for an `SI_UNIT` whose base is not its kind's (the metre for a length, the radian for
 /// an angle) or whose prefix STEP does not define, and for a conversion to a unit of another kind;
 /// and a conversion factor read from its measure record wherever a complex factor lists it (the
-/// pin's `factor(.., strict)`). Not strict, a complex factor is read from its first record, as
-/// geometry always has: reading it otherwise would change the size of existing imports.
+/// pin's `factor(.., strict)`), and a unit without a type of its kind taken for what its size is of.
+/// Not strict, a complex factor is read from its first record, and a unit without such a type is
+/// [`UnitKind::Other`], as geometry always has: reading it otherwise would change the size of
+/// existing imports.
 fn factor(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<(UnitKind, f64)> {
     if depth > MAX_CONVERSION_DEPTH {
         return None;
@@ -382,7 +403,15 @@ fn factor(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<(UnitKin
     } else {
         UnitKind::Other
     };
-    if let Some(si) = e.record("SI_UNIT") {
+    let bare = strict && is_bare(e);
+    let own = |record| {
+        if strict {
+            declared(e, record)
+        } else {
+            e.record(record)
+        }
+    };
+    if let Some(si) = own("SI_UNIT") {
         let (of, base) = match si.get(1).and_then(Param::as_enum) {
             Some("METRE") => (UnitKind::Length, 1000.0),
             Some("RADIAN") => (UnitKind::Angle, 1.0),
@@ -393,7 +422,8 @@ fn factor(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<(UnitKin
         };
         // A length unit naming the radian (or an angle unit naming the metre) has no size a
         // quantity can trust; geometry reads the base's size.
-        if strict && (of != kind || unknown_prefix(ex, id)) {
+        let kind = if bare { of } else { kind };
+        if strict && of != kind {
             return None;
         }
         let prefix = if strict {
@@ -403,7 +433,7 @@ fn factor(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<(UnitKin
         };
         return Some((kind, prefix * base));
     }
-    if let Some(cb) = e.record("CONVERSION_BASED_UNIT") {
+    if let Some(cb) = own("CONVERSION_BASED_UNIT") {
         let m = ex.get(cb.get(1)?.as_ref_id()?)?;
         let mp = if strict {
             measure_record(m).unwrap_or_else(|| m.params())
@@ -412,6 +442,7 @@ fn factor(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<(UnitKin
         };
         let v = mp.first()?.as_f64()?;
         let (of, f) = factor(ex, mp.get(1)?.as_ref_id()?, depth + 1, strict)?;
+        let kind = if bare { of } else { kind };
         if strict && of != kind {
             return None;
         }
@@ -881,6 +912,55 @@ mod tests {
             "#20,#21,#99",
         );
         assert_eq!(c.uncertainty(1.0).largest, Some(1e-4 * (1e-3 * 1000.0)));
+    }
+
+    /// A unit that is a simple instance has the dimensions first and no type of its kind. Its size
+    /// is that of the complex one, with that type or without it. Geometry reads a length only where
+    /// the type says it, as before.
+    #[test]
+    fn a_simple_unit_has_the_size_of_the_complex_one() {
+        let ex = parse(
+            "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\
+             #2=(NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\
+             #3=SI_UNIT(*,.CENTI.,.METRE.);\
+             #4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.54),#3);\
+             #5=(CONVERSION_BASED_UNIT('INCH',#4)LENGTH_UNIT()NAMED_UNIT(#99));\
+             #6=CONVERSION_BASED_UNIT(#99,'INCH',#4);\
+             #7=SI_UNIT(*,$,.RADIAN.);\
+             #8=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.5),#7);\
+             #9=CONVERSION_BASED_UNIT(#99,'half',#8);\
+             #10=SI_UNIT(*,.KILO.,.GRAM.);\
+             #11=MASS_MEASURE_WITH_UNIT(MASS_MEASURE(0.5),#10);\
+             #12=CONVERSION_BASED_UNIT(#99,'half',#11);\
+             #13=SI_UNIT(*,.MILLI.,.SECOND.);\
+             #14=SI_UNIT(*,.KILOO.,.METRE.);\
+             #15=(MASS_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\
+             #16=SI_UNIT(.CENTI.,.METRE.);\
+             #99=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);",
+        );
+        let centimetre = 1e-2 * 1000.0;
+        for id in [1, 2, 3] {
+            assert_eq!(length_mm(&ex, id), Some(centimetre), "#{id}");
+        }
+        for id in [5, 6] {
+            assert_eq!(length_mm(&ex, id), Some(2.54 * centimetre), "#{id}");
+        }
+        assert_eq!(
+            (angle_rad(&ex, 7), angle_rad(&ex, 9)),
+            (Some(1.0), Some(0.5))
+        );
+        assert_eq!((grams(&ex, 10), grams(&ex, 12)), (Some(1e3), Some(500.0)));
+        assert_eq!(seconds(&ex, 13), Some(1e-3));
+        // Of another kind, with a prefix STEP does not define, or without the dimensions.
+        for id in [7, 9, 10, 12, 13, 14, 15, 16] {
+            assert_eq!(length_mm(&ex, id), None, "#{id}");
+        }
+        for id in [3, 6, 7, 13] {
+            assert_eq!(grams(&ex, id), None, "#{id}");
+        }
+        assert_eq!(unit_factor(&ex, 1), Some((UnitKind::Length, centimetre)));
+        assert_eq!(unit_factor(&ex, 3), Some((UnitKind::Other, 1.0)));
+        assert_eq!(unit_factor(&ex, 6), None);
     }
 
     /// A length unit whose `SI_UNIT` names the radian (or an angle unit naming the metre) has no
