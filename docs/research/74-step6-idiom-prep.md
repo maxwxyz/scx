@@ -16440,9 +16440,10 @@ an import.
   casting or a blank. So a product counts as a material only where a category says it (`raw material`
   and the seven stock materials of the composite practice), or where a part is made from it, a property
   states its material and it has no shape.
-- **It is still one of the import's parts,** an empty one, since the product structure does not tell
-  it from a part without geometry. `material::products` lists these, so that a caller can leave them
-  out of its tree.
+- **It is still one of the import's parts,** since the product structure does not tell it from any
+  other. `material::products` lists these, so that a caller can leave them out of its tree. One that
+  only its property makes a material has no shape. One in a material's category may have a shape, and
+  its bodies are in the import then, so a caller that keeps all geometry looks for bodies first.
 
 No file at hand has either form: none of the 17 NIST AP242 files names a `MAKE_FROM_USAGE_OPTION`. The
 tests are of small files written after the two documents.

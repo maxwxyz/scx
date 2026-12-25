@@ -411,9 +411,15 @@ fn a_product_with_a_material_property_and_no_shape_is_a_material() {
         let ex = part(&(entities.clone() + &shape));
         assert_eq!(read(&ex), vec![known(84)], "{property}");
         assert_eq!(products(&ex), [], "{property}");
-        let structure = scx_p21::product::read(&ex).unwrap();
-        let part = structure.definitions.iter().find(|d| d.entity == 84);
-        assert_eq!(part.unwrap().shapes.len(), 1, "{property}");
+        let shapes = |ex: &Exchange| {
+            let structure = scx_p21::product::read(ex).unwrap();
+            let part = structure.definitions.iter().find(|d| d.entity == 84);
+            part.unwrap().shapes.len()
+        };
+        assert_eq!(shapes(&ex), 1, "{property}");
+        // In a material's category it is one with its shape too.
+        let ex = part(&(stock("Aluminium", "raw material") + &shape));
+        assert_eq!((products(&ex), shapes(&ex)), (vec![84], 1), "{property}");
     }
     // Nor is a product in no such category that says nothing of a material.
     let ex = part(&(stock("Blank", "detail") + &made_from(90, 84, 1)));
@@ -547,6 +553,43 @@ fn a_shared_name_of_a_material_product_is_looked_through_once() {
     assert!(took < std::time::Duration::from_secs(10), "{took:?}");
     let made = ids.map(|id| stated(Target::Definition(id), Some("Steel"), None));
     assert_eq!(read, made.collect::<Vec<_>>());
+}
+
+/// So is the name that one representation gives of many occurrences or parts.
+#[test]
+#[allow(clippy::disallowed_types)] // the bound reads the wall clock; no result depends on it
+fn a_shared_name_of_a_material_is_looked_through_once() {
+    let ids = || (1000..).step_by(3).take(20_000);
+    let of = |entity: &str| {
+        let mut entities = format!(
+            "#90=DESCRIPTIVE_REPRESENTATION_ITEM('','{}Steel');\n#91=REPRESENTATION('',(#90),#5);\n",
+            " ".repeat(1 << 20)
+        );
+        entities.extend(ids().map(|id: u64| {
+            format!(
+                "#{id}={entity};\n#{}=PROPERTY_DEFINITION('material property','',#{id});\n\
+                 #{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#91);\n",
+                id + 1,
+                id + 2,
+                id + 1
+            )
+        }));
+        part(&entities)
+    };
+    let used = of("NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#12,#12,$)");
+    let made = of("PRODUCT_DEFINITION('design','',#11,$)");
+    let start = std::time::Instant::now();
+    let (on_occurrences, on_parts) = (occurrences(&used), read(&made));
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    let steel = |occurrence| OnOccurrence {
+        occurrence,
+        name: Some("Steel".into()),
+        density: None,
+    };
+    assert_eq!(on_occurrences, ids().map(steel).collect::<Vec<_>>());
+    let steel = |id| stated(Target::Definition(id), Some("Steel"), None);
+    assert_eq!(on_parts, ids().map(steel).collect::<Vec<_>>());
 }
 
 /// A name past the limit is none, of a property as of a product: each part that shares it would

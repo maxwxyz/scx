@@ -154,11 +154,13 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
 }
 
 /// The products of the file that are materials and no parts, each its `PRODUCT_DEFINITION`, in id
-/// order. An import has each among its parts all the same, without a body.
+/// order. An import has each among its parts all the same.
 ///
 /// A material is in a category that says so (`raw material`, or one of the composite materials
 /// practice such as `isotropic_material`), or a part is made from it, it states a material
-/// property and it has no shape. A casting that a part is made from is none of these.
+/// property and it has no shape. A casting that a part is made from is none of these. One in such a
+/// category may have a shape, and its bodies are in the import then: being listed here does not say
+/// that a product is empty.
 #[must_use]
 pub fn products(ex: &Exchange) -> Vec<u64> {
     let all = ex.in_id_order();
@@ -392,13 +394,16 @@ impl<'a, T: Ord> Gather<'a, T> {
     /// Each target of which something is stated, with its name and its density, in the order of
     /// the first statement of each.
     fn stated(self) -> Vec<(T, Option<String>, Option<f64>)> {
+        // The name each kept item gives, not looked through again for each target that has it.
+        let names: BTreeMap<u64, &str> = self.names.into_iter().map(|(n, id)| (id, n)).collect();
         let mut stated: Vec<(usize, _)> = self
             .targets
             .into_iter()
             .filter_map(|(target, place)| {
                 let kept = self.kept.get(place)?;
-                let name = kept.name.and_then(|item| material_name(self.ex, item));
-                Some((kept.first?, (target, name.map(str::to_owned), kept.density)))
+                let name = kept.name.and_then(|item| names.get(&item));
+                let name = name.map(|name| (*name).to_owned());
+                Some((kept.first?, (target, name, kept.density)))
             })
             .collect();
         stated.sort_unstable_by_key(|(first, _)| *first);
