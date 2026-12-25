@@ -244,12 +244,11 @@ impl FileFaces {
         (loops.next().is_none() && two.into_iter().all(once)).then_some(two)
     }
 
-    /// The face, by its place, that `edge` of loop `l` bounds beside the loop's own, where it is
-    /// used [`Self::twice`]; the inner `None` where the loop itself uses it again.
-    fn across(&self, edge: u64, l: usize) -> Option<Option<usize>> {
-        let two = self.twice(edge)?;
-        let other = two.into_iter().find(|&m| m != l);
-        Some(other.and_then(|m| self.loops.get(m)).map(|m| m.face))
+    /// The face, by its place, on the other side of `edge` of loop `l`, where it is used
+    /// [`Self::twice`]: the loop's own face where the loop itself uses it again.
+    fn across(&self, edge: u64, l: usize) -> Option<usize> {
+        let other = self.twice(edge)?.into_iter().find(|&m| m != l);
+        Some(self.loops.get(other.unwrap_or(l))?.face)
     }
 }
 
@@ -827,8 +826,9 @@ impl Reading<'_> {
             return None;
         }
         // Each bounds one other face, not the same one.
-        let (ga, gb) = (body.across(a, own)??, body.across(b, own)??);
-        if ga == gb {
+        let (ga, gb) = (body.across(a, own)?, body.across(b, own)?);
+        let itself = body.loops.get(own)?.face;
+        if ga == gb || ga == itself || gb == itself {
             return None;
         }
         let against = a0 != b0;

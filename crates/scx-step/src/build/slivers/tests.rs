@@ -228,9 +228,9 @@ fn the_faces_answer_as_the_walk_over_their_copies() {
                 let Some(other) = faces.across(e, l) else {
                     continue;
                 };
-                across += usize::from(other.is_some());
-                let entity = other.map(|g| faces.faces[g].entity);
-                assert_eq!(entity, bounding(e).map(|g| plain[g].0));
+                across += usize::from(other != at);
+                // The face itself where no other one uses the edge.
+                assert_eq!(faces.faces[other].entity, plain[bounding(e).unwrap_or(k)].0);
             }
         }
     }
@@ -277,9 +277,10 @@ fn what_is_left_answers_as_the_walk_over_the_body() {
             for &e in &short {
                 let [p, q] = ends(&joins, e).map(|v| root(&parent, v));
                 if p != q {
-                    parent.insert(p.max(q), p.min(q));
-                    parent.entry(p.min(q)).or_insert(p.min(q));
-                    joined.push([p.min(q), p.max(q)]);
+                    let (low, high) = (p.min(q), p.max(q));
+                    parent.insert(high, low);
+                    parent.entry(low).or_insert(low);
+                    joined.push([low, high]);
                 }
             }
             let gone = |e: &u64| short.contains(e) || joins.collapsed.contains(e);
