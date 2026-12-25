@@ -492,6 +492,79 @@ fn a_trimmed_curve_on_a_replica_of_a_turned_one_is_the_trimmed_arc() {
     }
 }
 
+/// A parameter on a trimmed curve counts from its first trim on, the way it runs, and on a
+/// replica as on its parent (ISO 10303-42): in degrees here, and along a line in lengths of its
+/// vector, which is 2 long.
+#[test]
+fn a_trim_by_parameters_counts_as_the_curve_it_is_on() {
+    let arc = |degrees: [f64; 3]| {
+        degrees.map(|d| {
+            let a = d.to_radians();
+            [a.cos(), a.sin(), 0.0]
+        })
+    };
+    let up = |[x, y, z]: [f64; 3]| [2.0 * x, 2.0 * y + 1.0, z];
+    let on = |x: [f64; 3]| x.map(|x| [x, 0.0, 0.0]);
+    let bent = [[1.5, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.5, 0.0]];
+    for (of, from, to, sense, want) in [
+        // On an arc of the circle's own sense, by parameters and by points.
+        (41, 0., 45., "T", arc([90., 112.5, 135.])),
+        (42, 0., 45., "T", arc([90., 112.5, 135.])),
+        (41, 45., 0., "F", arc([135., 112.5, 90.])),
+        // On one against it.
+        (43, 0., 90., "T", arc([0., -45., -90.])),
+        (44, 0., 90., "T", arc([0., -45., -90.])),
+        (43, 90., 0., "F", arc([-90., -45., 0.])),
+        // On one of these, and through a surface curve.
+        (45, 10., 20., "T", arc([-20., -25., -30.])),
+        (46, 10., 20., "T", arc([-10., -15., -20.])),
+        // On replicas of the circle and of the turned arc: twice as large, 1 up.
+        (47, 0., 90., "T", arc([0., 45., 90.]).map(up)),
+        (48, 0., 90., "T", arc([0., -45., -90.]).map(up)),
+        (47, 0., 360., "T", arc([0., 180., 360.]).map(up)),
+        // On a line's piece, and a polyline's.
+        (51, 0.5, 1.0, "T", on([3., 3.5, 4.])),
+        (52, 0.5, 1.0, "T", on([5., 4.5, 4.])),
+        (54, 0.5, 1.5, "T", bent),
+    ] {
+        let set = set_in(
+            14,
+            "#39",
+            &format!(
+                "#39=TRIMMED_CURVE('',#{of},(PARAMETER_VALUE({from:?})),(PARAMETER_VALUE({to:?})),.{sense}.,.PARAMETER.);
+#40=CIRCLE('',#101,1.);
+#41=TRIMMED_CURVE('',#40,(PARAMETER_VALUE(90.)),(PARAMETER_VALUE(180.)),.T.,.PARAMETER.);
+#42=TRIMMED_CURVE('',#40,(#61),(#62),.T.,.CARTESIAN.);
+#43=TRIMMED_CURVE('',#40,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(-90.)),.F.,.PARAMETER.);
+#44=TRIMMED_CURVE('',#40,(#60),(#63),.F.,.CARTESIAN.);
+#45=TRIMMED_CURVE('',#43,(PARAMETER_VALUE(10.)),(PARAMETER_VALUE(80.)),.T.,.PARAMETER.);
+#46=SURFACE_CURVE('',#43,(#64),.CURVE_3D.);
+#47=CURVE_REPLICA('',#40,#49);
+#48=CURVE_REPLICA('',#43,#49);
+#49=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#61,2.,$);
+#50=LINE('',#100,#65);
+#51=TRIMMED_CURVE('',#50,(PARAMETER_VALUE(1.)),(PARAMETER_VALUE(3.)),.T.,.PARAMETER.);
+#52=TRIMMED_CURVE('',#50,(#67),(#60),.F.,.CARTESIAN.);
+#53=POLYLINE('',(#100,#60,#68,#69));
+#54=TRIMMED_CURVE('',#53,(PARAMETER_VALUE(1.)),(PARAMETER_VALUE(3.)),.T.,.PARAMETER.);
+#60=CARTESIAN_POINT('',(1.,0.,0.));
+#61=CARTESIAN_POINT('',(0.,1.,0.));
+#62=CARTESIAN_POINT('',(-1.,0.,0.));
+#63=CARTESIAN_POINT('',(0.,-1.,0.));
+#64=PLANE('',#101);
+#65=VECTOR('',#66,2.);
+#66=DIRECTION('',(1.,0.,0.));
+#67=CARTESIAN_POINT('',(6.,0.,0.));
+#68=CARTESIAN_POINT('',(2.,0.,0.));
+#69=CARTESIAN_POINT('',(2.,1.,0.));"
+            ),
+        );
+        let what = format!("#{of} {from} {to} {sense}");
+        assert_eq!(set.left_out, [], "{what}");
+        assert_way(&set.curves[0].pieces, &want, &what);
+    }
+}
+
 /// A composite curve too deep in one curve of a set is made where the set lists it too. Curves
 /// that are too deep count each time they are tried, so many of them end at the bound.
 #[test]

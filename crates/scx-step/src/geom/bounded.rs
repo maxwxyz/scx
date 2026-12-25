@@ -100,7 +100,15 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
                     Trim::Point(p) => Some(point(*p)),
                     Trim::Parameter(_) => None,
                 });
-                match (named.filter(|_| same), at) {
+                // On a trimmed curve or a replica a point says it as well, and more simply.
+                let own =
+                    core::ptr::eq(under, basis) && !matches!(**under, geom::Curve::Replica { .. });
+                match (named, at) {
+                    (Some(t), None) if !own => {
+                        let p = at_parameter(basis, t, feet)?;
+                        feet.at(&g, p)
+                    }
+                    (_, Some(p)) if !own => feet.at(&g, p),
                     (Some(t), at) if at.is_none() || *preference == TrimPreference::Parameter => {
                         parameter(under, &g, t, feet)
                     }
@@ -143,6 +151,62 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
                 _ => return Err(NotMade::Bad(GeomCause::Unbounded)),
             };
             Ok(vec![piece(g, lo, hi)?])
+        }
+    }
+}
+
+/// The point of `c` at its own parameter `t` (ISO 10303-42): a trimmed curve counts from its
+/// first trim on, the way it runs, and a replica as its parent.
+fn at_parameter(c: &geom::Curve, t: f64, feet: &mut Feet<'_>) -> Result<Point3, NotMade> {
+    match c {
+        geom::Curve::SurfaceCurve { curve_3d, .. } => at_parameter(curve_3d, t, feet),
+        geom::Curve::Replica {
+            parent,
+            transformation,
+        } => {
+            let map = crate::products::operator(transformation);
+            let map = map.ok_or(NotMade::Bad(GeomCause::Placement))?;
+            Ok(map.apply(at_parameter(parent, t, feet)?))
+        }
+        geom::Curve::Trimmed {
+            basis,
+            trim_1,
+            sense,
+            ..
+        } => {
+            let named = trim_1.iter().find_map(|t| match t {
+                Trim::Parameter(t) => Some(*t),
+                Trim::Point(_) => None,
+            });
+            let start = match (named, trim_1.first()) {
+                (Some(t), _) => t,
+                (None, Some(Trim::Point(p))) => own_parameter(basis, point(*p), feet)?,
+                _ => return Err(NotMade::Bad(GeomCause::OffCurve)),
+            };
+            at_parameter(basis, if *sense { start + t } else { start - t }, feet)
+        }
+        _ => {
+            let g = curve(c)?;
+            Ok(g.point(parameter(c, &g, t, feet)?))
+        }
+    }
+}
+
+/// The parameter the file counts `c` by at `p`, a point of it. Not of a trimmed curve or a
+/// replica, on which a point alone starts another trim: that is refused.
+fn own_parameter(c: &geom::Curve, p: Point3, feet: &mut Feet<'_>) -> Result<f64, NotMade> {
+    match c {
+        geom::Curve::SurfaceCurve { curve_3d, .. } => own_parameter(curve_3d, p, feet),
+        geom::Curve::Trimmed { .. } | geom::Curve::Replica { .. } => {
+            Err(NotMade::Bad(GeomCause::OffCurve))
+        }
+        _ => {
+            let t = feet.at(&curve(c)?, p)?;
+            let geom::Curve::Line { origin, vector } = c else {
+                return Ok(t);
+            };
+            let along = vector_mm(vector).ok_or(NotMade::Bad(GeomCause::Placement))?;
+            Ok((p - point(*origin)).dot(along) / along.dot(along))
         }
     }
 }
