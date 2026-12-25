@@ -13113,10 +13113,11 @@ fn stopped_past(
             // End is judged as one that failed (row PF1990): where a ball whose rail still
             // ends on the face is below the blend's, it passes over the face and is refused
             // so, a chamfer as a round; otherwise the stop is read as before. Asked of a blend
-            // that adds material only: its fill would hang past the end face. One that takes
-            // material away passes over a narrow end face and is cut by the faces beyond it
-            // (row PF9007: a chamfer wider than the small round it ends at), and is judged only
-            // if it fails to build ([`passes_over`], as the pin asks it)
+            // that adds material only: its fill would hang past the end face. One whose edge is
+            // convex at all 17 readings is taken to cut material away: it passes over a narrow
+            // end face and is cut by the faces beyond it (row PF9007: a chamfer wider than the
+            // small round it ends at), and is judged only if it fails to build
+            // ([`passes_over`], as the pin asks it)
             Err(crate::runout::Missed::NoCrossing) => {
                 if crate::runout::takes_away(body, run, t_v, budget, stop).map_err(|m| {
                     let edge = run.lead();

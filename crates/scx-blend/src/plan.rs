@@ -6058,8 +6058,8 @@ fn character_by(
     bend_of_sides(body, e, side).map(Character::Sharp)
 }
 
-/// Whether `e` is convex from end to end ([`crate::chain::sides_along`]): `false` for a concave
-/// edge, one that changes from one to the other, and one whose faces are tangent somewhere on it.
+/// Whether `e` is convex at all 17 readings along it ([`crate::chain::sides_along`], which proves
+/// nothing between them): `false` for an edge read concave, or tangent, at one of them.
 ///
 /// # Errors
 ///

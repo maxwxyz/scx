@@ -31,8 +31,14 @@
 //! misses it runs on to the face beyond and ends there: nothing is judged. Before, the walk went
 //! round it again and again, and whether a step happened to land on `G` decided. A crossing with
 //! no closed form (a net) is walked as before.
+//!
+//! A step that comes onto `G` short of the period has come round only where the rest of the conic,
+//! from there on to the vertex, stays on `G` ([`Walk::comes_back`]): `C` touches a `G` its round
+//! rolls onto, so it lies on `G` within tolerance for a while before the vertex. `G` is read
+//! untrimmed, and a circle that crosses it meets it again at another vertex, the rest of the circle
+//! off it between the two: `C` ends there as at any other point of `G`.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::TAU;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, CurveError, Inversion};
@@ -87,6 +93,20 @@ enum OnF {
     /// On its rim where its region cannot tell, no edge within the zone.
     Near,
 }
+
+/// A `C` that closes on itself, and the walk's place on it.
+struct Lap {
+    curve: Curve,
+    /// The parameter the walk stands at.
+    at: f64,
+    /// How far round the walk has come, its sign the way it goes.
+    round: f64,
+}
+
+/// The points between a hit on `G` and the vertex at which [`Walk::comes_back`] reads the conic: an
+/// odd number, so that the middle is one, where a conic that meets a plane at both ends is
+/// farthest from it.
+const REST_READINGS: u32 = 7;
 
 /// The walk's surfaces, faces and tolerances.
 struct Walk<'a> {
@@ -331,6 +351,162 @@ impl Walk<'_> {
             None => AtC::Unknown,
         })
     }
+
+    /// Moves `lap` on to `q`, the walk's next point: `false` where `q` is off the conic.
+    fn go_on(
+        &self,
+        lap: &mut Lap,
+        q: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Missed> {
+        let Some(to) = self.along(&lap.curve, q, budget, stop)? else {
+            return Ok(false);
+        };
+        let turn = to - lap.at;
+        lap.round += turn - TAU * (turn / TAU).round();
+        lap.at = to;
+        Ok(true)
+    }
+
+    /// Whether the walk, on `G` where `lap` stands, is back at the vertex it left: the rest of the
+    /// conic, on to the vertex, lies on `G` too, at [`REST_READINGS`] points of it. How near the
+    /// vertex that is hangs on how `C` meets `G`, so no distance is asked for: a circle that touches
+    /// `G` is within a tolerance `tol` of it for `sqrt(2 r tol)` before the vertex. Another vertex
+    /// on `G` has the rest of the conic off `G` between.
+    fn comes_back(&self, lap: &Lap, budget: &mut Budget, stop: &Stop) -> Result<bool, Missed> {
+        let rest = (TAU - lap.round.abs()).max(0.0).copysign(lap.round);
+        for i in 1..=REST_READINGS {
+            let t = lap.at + rest * f64::from(i) / f64::from(REST_READINGS + 1);
+            if !matches!(
+                self.ball(lap.curve.point(t), budget, stop)?,
+                AtC::OnOtherFace
+            ) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The points of `C` from `start`, the vertex, to its end on `F`, each with its ball's radius,
+    /// `inward` the blended edge's way there: `None` where nothing is judged (module docs).
+    fn to_end(
+        &self,
+        start: Point3,
+        inward: Vec3,
+        step: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<(Point3, f64)>>, Missed> {
+        let Some((mut p, along)) = self.on_both(start, budget, stop)? else {
+            return Ok(None);
+        };
+        let Some(mut d) = along.normalized().map(|u| *u) else {
+            return Ok(None);
+        };
+        if d.dot(inward) < 0.0 {
+            d = -d;
+        }
+        let mut walked = vec![(p, 0.0_f64)];
+        let mut ended = false;
+        let mut lap = self.closed(start, budget, stop)?.map(|(curve, at)| Lap {
+            curve,
+            at,
+            round: 0.0,
+        });
+        // the step that left F, or that no point of C was solved at
+        let mut left: Option<Point3> = None;
+        for _ in 0..WALK_STEPS {
+            let ahead = p + d * step;
+            let Some((q, along)) = self.on_both(ahead, budget, stop)? else {
+                left = Some(ahead);
+                break;
+            };
+            if self.on_face(q, budget, stop)?.is_none() {
+                left = Some(q);
+                break;
+            }
+            if let Some(lap) = lap.as_mut()
+                && (!self.go_on(lap, q, budget, stop)? || lap.round.abs() >= TAU)
+            {
+                return Ok(None);
+            }
+            match self.ball(q, budget, stop)? {
+                AtC::Reaches | AtC::Unknown => return Ok(None),
+                AtC::OnOtherFace => {
+                    if let Some(lap) = &lap
+                        && self.comes_back(lap, budget, stop)?
+                    {
+                        return Ok(None);
+                    }
+                    ended = true;
+                    break;
+                }
+                AtC::Radius(rho) => walked.push((q, rho)),
+            }
+            let Some(mut u) = along.normalized().map(|u| *u) else {
+                return Ok(None);
+            };
+            if u.dot(d) < 0.0 {
+                u = -u;
+            }
+            p = q;
+            d = u;
+        }
+        // the last point of C on F before the step past it: C ends there only on F's rim
+        if let Some(off) = left {
+            let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+            let mut last = None;
+            for _ in 0..SOLVE_STEPS {
+                let mid = 0.5 * (lo + hi);
+                let on = match self.on_both(p + (off - p) * mid, budget, stop)? {
+                    Some((q, _)) => self.on_face(q, budget, stop)?.map(|on| (q, on)),
+                    None => None,
+                };
+                if on.is_some() {
+                    lo = mid;
+                    last = on;
+                } else {
+                    hi = mid;
+                }
+            }
+            // C's end within the zone of a rim edge: the edge's exact crossing with E (PF1210)
+            let last = match last {
+                Some((q, OnF::NearEdge)) => Some((
+                    self.on_rim(q, (off - p).length(), budget, stop)?,
+                    OnF::NearEdge,
+                )),
+                other => other,
+            };
+            match last {
+                Some((q, on)) => match self.ball(q, budget, stop)? {
+                    AtC::Reaches => return Ok(None),
+                    AtC::Radius(rho) => {
+                        walked.push((q, rho));
+                        ended = !matches!(on, OnF::Inside);
+                    }
+                    AtC::OnOtherFace => {
+                        if let Some(lap) = lap.as_mut()
+                            && (!self.go_on(lap, q, budget, stop)?
+                                || self.comes_back(lap, budget, stop)?)
+                        {
+                            return Ok(None);
+                        }
+                        ended = true;
+                    }
+                    AtC::Unknown => {}
+                },
+                None => {
+                    ended = matches!(
+                        self.on_face(p, budget, stop)?,
+                        Some(OnF::NearEdge | OnF::Near)
+                    );
+                }
+            }
+        }
+        // a walk that ran out of steps, or stopped inside F, has not seen all of C
+        Ok((ended && walked.len() >= 2).then_some(walked))
+    }
 }
 
 /// Whether rail `k` of `run` leaves its support's face on the end face's surface `e` at the
@@ -363,9 +539,10 @@ fn ends_on(
     Ok((p - q).length() <= body.resolution().approx().mm())
 }
 
-/// Whether the blend of `run` takes material away: its edge is convex from end to
-/// end ([`crate::plan::convex_along`]), read at the size of the section at spine parameter `t`. An
-/// edge that is not read, or changes, or is tangent somewhere, is not said to.
+/// Whether the blend of `run` is read to take material away: its edge is convex at all 17 readings
+/// along it ([`crate::plan::convex_along`]), at the size of the section at spine parameter `t`. An
+/// edge that is not read, or changes, or is tangent at one of them, is not said to. Between the
+/// readings nothing is shown; it only leaves a blend to be built and judged after.
 ///
 /// # Errors
 ///
@@ -504,115 +681,9 @@ pub(crate) fn fit(
         tol: 1e-3 * zone,
         zone,
     };
-    let Some((mut p, along)) = walk.on_both(start, budget, stop)? else {
+    let Some(walked) = walk.to_end(start, inward, step, budget, stop)? else {
         return Ok(None);
     };
-    let Some(mut d) = along.normalized().map(|u| *u) else {
-        return Ok(None);
-    };
-    if d.dot(inward) < 0.0 {
-        d = -d;
-    }
-    let mut walked = vec![(p, 0.0_f64)];
-    let (mut reached, mut ended) = (false, false);
-    // `C` where it closes on itself, how far round it the walk has come, and where it stands
-    let whole = walk.closed(start, budget, stop)?;
-    let (mut round, mut at_c) = (0.0_f64, whole.as_ref().map(|(_, at)| *at));
-    // the step that left F, or that no point of C was solved at
-    let mut left: Option<Point3> = None;
-    for _ in 0..WALK_STEPS {
-        let ahead = p + d * step;
-        let Some((q, along)) = walk.on_both(ahead, budget, stop)? else {
-            left = Some(ahead);
-            break;
-        };
-        if walk.on_face(q, budget, stop)?.is_none() {
-            left = Some(q);
-            break;
-        }
-        if let (Some((c, _)), Some(at)) = (&whole, at_c.as_mut()) {
-            let Some(to) = walk.along(c, q, budget, stop)? else {
-                break;
-            };
-            let turn = to - *at;
-            round += turn - TAU * (turn / TAU).round();
-            *at = to;
-            if round.abs() >= TAU {
-                return Ok(None);
-            }
-        }
-        match walk.ball(q, budget, stop)? {
-            AtC::Reaches => {
-                reached = true;
-                break;
-            }
-            AtC::OnOtherFace => {
-                ended = true;
-                break;
-            }
-            AtC::Unknown => break,
-            AtC::Radius(rho) => walked.push((q, rho)),
-        }
-        let Some(mut u) = along.normalized().map(|u| *u) else {
-            break;
-        };
-        if u.dot(d) < 0.0 {
-            u = -u;
-        }
-        p = q;
-        d = u;
-    }
-    // a step that lands on `G` at the vertex as `C` comes round to it is its whole period too
-    if reached || (ended && round.abs() > PI) {
-        return Ok(None);
-    }
-    // the last point of C on F before the step past it: C ends there only on F's rim
-    if let Some(off) = left {
-        let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-        let mut last = None;
-        for _ in 0..SOLVE_STEPS {
-            let mid = 0.5 * (lo + hi);
-            let on = match walk.on_both(p + (off - p) * mid, budget, stop)? {
-                Some((q, _)) => walk.on_face(q, budget, stop)?.map(|on| (q, on)),
-                None => None,
-            };
-            if on.is_some() {
-                lo = mid;
-                last = on;
-            } else {
-                hi = mid;
-            }
-        }
-        // C's end within the zone of a rim edge: the edge's exact crossing with E (PF1210)
-        let last = match last {
-            Some((q, OnF::NearEdge)) => Some((
-                walk.on_rim(q, (off - p).length(), budget, stop)?,
-                OnF::NearEdge,
-            )),
-            other => other,
-        };
-        match last {
-            Some((q, on)) => match walk.ball(q, budget, stop)? {
-                AtC::Reaches => return Ok(None),
-                AtC::Radius(rho) => {
-                    walked.push((q, rho));
-                    ended = !matches!(on, OnF::Inside);
-                }
-                AtC::OnOtherFace => ended = true,
-                AtC::Unknown => {}
-            },
-            None => {
-                ended = matches!(
-                    walk.on_face(p, budget, stop)?,
-                    Some(OnF::NearEdge | OnF::Near)
-                );
-            }
-        }
-    }
-    // a walk that ran out of steps, or stopped inside F, has not seen all of C
-    if !ended || walked.len() < 2 {
-        return Ok(None);
-    }
     let (mut at_i, mut most) = (0, 0.0_f64);
     for (i, &(_, rho)) in walked.iter().enumerate() {
         if rho > most {
@@ -676,4 +747,131 @@ pub(crate) fn fit(
     }
     let fit = most - margin;
     Ok((fit > 0.0).then(|| held.map_or(fit, |h| h.named(fit))))
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::UnitVec3;
+    use scx_surface::Cylinder;
+    use scx_surface::blend::Side;
+
+    use super::*;
+
+    fn block(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+        let [x, y, z] = at;
+        let frame = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        scx_make::block(&frame, size.map(Length::from_mm), cx)
+            .unwrap()
+            .body
+    }
+
+    fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+
+    /// The plane face square to `n` through `p`.
+    fn flat(b: &Brep, n: UnitVec3, p: Point3) -> FaceId {
+        let on = |s: &Surface| {
+            matches!(s, Surface::Plane(q) if q.frame().z().as_vec().dot(n.into()).abs() > 0.999_999
+                && (q.frame().origin() - p).dot(n.into()).abs() < 1e-9)
+        };
+        b.faces().find(|f| on(f.surface())).unwrap().id()
+    }
+
+    /// The walk from `start` on the crossing of the top face at `z = 0` with the cylinder `e`,
+    /// beside the wall square to x through `start`.
+    fn walked(
+        body: &Brep,
+        e: &Surface,
+        start: Point3,
+        step: f64,
+        on_g_tol: f64,
+    ) -> Option<Vec<(Point3, f64)>> {
+        let face = flat(body, UnitVec3::Z, Point3::ORIGIN);
+        let g = flat(body, UnitVec3::X, start);
+        let zone = body.resolution().zone().mm();
+        let f = body.face(face).unwrap().surface();
+        let walk = Walk {
+            body,
+            f,
+            e,
+            face,
+            end: g,
+            pair: Pair {
+                f,
+                side: Side::Front,
+                g: body.face(g).unwrap().surface(),
+                held: None,
+                radius: 2.0,
+                on_g_tol,
+            },
+            tol: 1e-3 * zone,
+            zone,
+        };
+        walk.to_end(start, Vec3::Y, step, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+    }
+
+    /// Row `PF9007`: the unit cylinder and a block with its wall at `x = 0.5`, on a plate. The
+    /// circle leaves the wall's plane at `y = sqrt(3) / 2` and comes onto it again at
+    /// `-sqrt(3) / 2`, two thirds round, another vertex: `C` ends there. The step is 15 degrees,
+    /// so that the sixteenth lands on it, or a hair more or less, when the walk leaves the face
+    /// beside it. The largest ball, half way, has radius 1.5.
+    #[test]
+    fn a_circle_that_meets_the_wall_at_another_vertex_ends_there() {
+        let y = 0.75_f64.sqrt();
+        let length = 48.0 * (2.0 - 3.0_f64.sqrt());
+        for length in [length, length + 1e-3, length - 1e-3] {
+            let body = with_cx(|cx| {
+                let plate = block([-10.0, -10.0, -2.0], [40.0, 40.0, 2.0], cx);
+                let post = scx_make::cylinder(
+                    &Frame::WORLD,
+                    Length::from_mm(1.0),
+                    Length::from_mm(6.0),
+                    cx,
+                )
+                .unwrap()
+                .body;
+                let wall = block([0.5, -5.0, 0.0], [8.0, y + length + 5.0, 6.0], cx);
+                let boss = boolean(&post, &wall, BooleanOp::Union, cx).unwrap().body;
+                boolean(&plate, &boss, BooleanOp::Union, cx).unwrap().body
+            });
+            let e = Surface::Cylinder(
+                Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap(),
+            );
+            let start = Point3::new(0.5, y, 0.0);
+            let zone = body.resolution().zone().mm();
+            let points = walked(&body, &e, start, length / WALK_PARTS, zone).unwrap();
+            assert!((15..=17).contains(&points.len()), "{}", points.len());
+            let most = points.iter().fold(0.0_f64, |m, p| m.max(p.1));
+            assert!((most - 1.5).abs() < 1e-6, "{length}: {most}");
+            let last = points.last().unwrap().0;
+            assert!((last - start).length() > 1.0, "{last:?}");
+        }
+    }
+
+    /// Row `PF9007`: a circle that touches the wall's plane at the vertex and lies on the face
+    /// whole comes round to where it left, and nothing is judged, wherever the steps land: on the
+    /// vertex, past it, short of it but on the wall within its tolerance (3e-4 from the vertex,
+    /// far more than the tolerance), or short of that.
+    #[test]
+    fn a_circle_that_comes_round_to_its_vertex_is_not_judged() {
+        let r = 0.3;
+        let body = with_cx(|cx| block([0.0, -2.0, -2.0], [4.0, 4.0, 2.0], cx));
+        let at = Frame::new(Point3::new(r, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let e = Surface::Cylinder(Cylinder::new(at, Length::from_mm(r), Sense::Forward).unwrap());
+        for short in [0.0, -1e-3, 1e-3, 1e-2] {
+            let turn = (TAU - short) / 40.0;
+            let step = r * scx_num::fmath::tan(turn);
+            let points = walked(&body, &e, Point3::ORIGIN, step, 1e-6);
+            assert!(points.is_none(), "{short}: {points:?}");
+        }
+    }
 }

@@ -1283,13 +1283,14 @@ pub(crate) fn sides_across(
     sides(body, edge, size, budget, stop)
 }
 
-/// The most stations [`sides_along`] reads an edge at.
+/// The parts [`sides_along`] reads an edge in: 17 readings, both ends and 15 between.
 const ALONG: u32 = 16;
 
-/// [`sides`] where they are the same all along `edge`: read at both ends and at stations between,
+/// [`sides`] where they are the same at all 17 readings along `edge`, both ends and 15 between;
 /// `None` where they differ, or the faces continue each other or fold onto each other at one of
-/// them. Between the stations nothing is read: asked of an edge whose round is traced, whose
-/// certified spans hold no point where the faces are tangent, as the sides change only there.
+/// them. **This proves nothing between the readings**, and must not be used to choose the side
+/// the material is on: it serves only to put off a judgement that is made again after the build
+/// ([`crate::runout::takes_away`]).
 ///
 /// # Errors
 ///
