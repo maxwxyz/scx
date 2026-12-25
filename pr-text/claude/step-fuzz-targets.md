@@ -13,7 +13,7 @@ Part of https://github.com/tangency-labs/scx/issues/436 (decision 7: fuzz target
 | `pmi` | `scx_step::pmi::read` and the counts beside it | |
 | `rewrite` | `import`, `write_bodies`, and the read of what that wrote | the text is read as the exchange written, with a body in it and none skipped |
 
-**Limits for each input:** 64 KiB, 512 MiB of memory for the process, 2 MiB of stack. `parse` and `pmi` have 5 s. `import` and `rewrite` get their stop flag set after 10 s and must come back within 10 s more.
+**Limits for each input:** 64 KiB, 512 MiB of memory for the process, 2 MiB of stack. `parse` and `pmi` have 5 s. `import` and `rewrite` get their stop flag set after 10 s and must come back within 10 s more. When the time of a run is over, no new input starts, and the one still running keeps its own time.
 
 **No fuzzing tool from outside.** The harness is our own code (Apache-2.0) on the standard library, with no `unsafe` and on the pinned toolchain, so there is no outside licence to review. The price: it does not measure which code an input reaches. It keeps an input to change further when the reader's answer (errors, warnings, skips, notes) holds something new. A tool that measures coverage would find more for the same time. It would be an outside crate and go through the review of `docs/01-architecture.md` §1.6.
 
@@ -23,7 +23,7 @@ Part of https://github.com/tangency-labs/scx/issues/436 (decision 7: fuzz target
 
 **`layers.txt` and `cargo xtask layers`:** a `[fuzz]` class. A fuzz crate may use the libraries, and a test kit for its tests. Nothing may depend on it, and it is never published. `external::approves` already refuses it every outside crate, so it needs no rule of its own there.
 
-**Schedule:** `.github/workflows/fuzz.yml` runs at 03:23 UTC every night and when started by hand, never for a push or a pull request. It has `contents: read` and no secrets. It runs Clippy and the harness's tests, then the four targets side by side for 15 minutes each. A run with findings fails and keeps them for 30 days as the artifact `fuzz-findings`.
+**Schedule:** `.github/workflows/fuzz.yml` runs at 03:23 UTC every night and when started by hand, never for a push or a pull request. It has `contents: read` and no secrets. It runs Clippy and the harness's tests, then the four targets side by side for 15 minutes each. A run with findings fails and keeps them for 30 days as the artifact `fuzz-findings`. A cancelled run keeps what it has found so far.
 
 ## Run a finding again
 
@@ -32,13 +32,13 @@ cargo run --release --manifest-path crates/scx-fuzz/Cargo.toml -- replay parse F
 cargo run --release --manifest-path crates/scx-fuzz/Cargo.toml -- reduce parse FILE small.step
 ```
 
-`replay` names the finding. `reduce` leaves out records, then tokens, while the finding stays the same. `crates/scx-fuzz/README.md` says how to start a run and how to turn a finding into a test of the reader's crate.
+A run counts only what it found itself; findings of earlier runs stay in the directory. `replay` names the finding. `reduce` leaves out records, then tokens, while the finding stays the same. `crates/scx-fuzz/README.md` says how to start a run and how to turn a finding into a test of the reader's crate.
 
 ## Found while fuzzing
 
 Nothing here is changed by this pull request.
 
-**1. `scx_p21::parse` refuses a valid file with many short parameters.** This file of 126 bytes is refused with `Exhausted(TooMany { what: Params, limit: 31 })`. With 30 ones in the list it is read.
+**1. `scx_p21::parse` refuses a valid file with many short parameters.** Fixed in https://github.com/tangency-labs/scx/pull/501. This file of 126 bytes is refused with `Exhausted(TooMany { what: Params, limit: 31 })`. With 30 ones in the list it is read.
 
 ```
 ISO-10303-21;HEADER;ENDSEC;DATA;#1=A((1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1));ENDSEC;END-ISO-10303-21;
@@ -56,7 +56,7 @@ Cause: `Limits::for_text` (`crates/scx-p21/src/parse.rs:146`) allows one paramet
 
 ## Limits
 
-- The first finding makes every nightly run fail until it is fixed.
+- The first finding makes every nightly run fail until https://github.com/tangency-labs/scx/pull/501 has landed.
 - The workflow has not run on GitHub yet: a schedule and a start by hand both need the file on the default branch. Its Clippy, test and run commands ran locally.
 - Anyone who can read the repository can download the artifact. For a public repository, a finding that matters for security would be public too.
 - CI for pull requests does not build this crate. A change of the readers' interface that breaks it shows in the next nightly run.
@@ -65,7 +65,14 @@ Cause: `Limits::for_text` (`crates/scx-p21/src/parse.rs:146`) allows one paramet
 
 ## Checks
 
-All at `73bfbdc0df938adee670a959988c572c5a98c339`:
+At `5673306121e8acb9b807a681bcf70877b17ac9f2`:
+
+- `scx-fuzz run --seconds 120 --seed 5`, the four targets side by side on 4 cores: `parse` 297,592 inputs, `import` 3,904, `pmi` 241,176, `rewrite` 2,462. One finding, the first above.
+- `cargo test --release --manifest-path crates/scx-fuzz/Cargo.toml`: 10 passed. They cover that a panic, a stack overflow, an endless loop, too much memory and a broken rule are each noticed, that every seed is read, that the last input of a run is watched to its end, and that a run counts only its own findings.
+- `cargo clippy --manifest-path crates/scx-fuzz/Cargo.toml --all-targets -- -D warnings`: clean.
+- `cargo xtask lint`: passed. There was no pin checkout, so the derivation records were not compared.
+
+At `73bfbdc0df938adee670a959988c572c5a98c339`, before the review:
 
 - `scx-fuzz run --seconds 900 --seed 4`, the four targets side by side on 4 cores:
 
@@ -76,10 +83,7 @@ All at `73bfbdc0df938adee670a959988c572c5a98c339`:
   | `pmi` | 805,583 | 0 | has none |
   | `rewrite` | 19,508 | 0 | 8 |
 
-- `cargo test --release --manifest-path crates/scx-fuzz/Cargo.toml`: 7 passed. They cover that a panic, a stack overflow, an endless loop, too much memory and a broken rule are each noticed.
-- `cargo clippy --manifest-path crates/scx-fuzz/Cargo.toml --all-targets -- -D warnings`: clean.
-- `cargo xtask lint`: passed. There was no pin checkout, so the derivation records were not compared.
-- `cargo test -p xtask -p scx-epoch`: 82 and 8 passed.
+- `cargo test -p xtask -p scx-epoch`: 82 and 8 passed. Neither crate has changed since.
 - `python3 -m unittest discover -s .github/scripts -p 'test_*.py'`: passed.
 
-final: `73bfbdc0df938adee670a959988c572c5a98c339`
+final: `5673306121e8acb9b807a681bcf70877b17ac9f2`
