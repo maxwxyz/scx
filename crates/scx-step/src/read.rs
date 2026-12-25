@@ -359,20 +359,22 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         let mesh = |i: &product::Item| read_in.contains_key(&i.entity);
         let mapped = |i: &product::Item| matches!(i.kind, ItemKind::Mapped { .. });
         let (body, mesh) = (r.items.iter().any(body), r.items.iter().any(mesh));
+        let mapped = r.items.iter().any(mapped);
         if body {
             let units = units::resolve(ex, r.context, opts.assume_units);
             lengths.bodies.insert(r.entity, units.map(|c| c.units.len));
         }
-        if mesh || r.items.iter().any(mapped) {
+        if mesh || mapped {
             let length = contexts.length(r.context);
             lengths.meshes.insert(r.entity, length);
         }
-        if body || mesh {
+        if body || mesh || mapped {
             placing.push((r.entity, r.context));
         }
     }
     // A body or mesh is read in the first representation that lists it and placed by each, scaled
-    // by the length of both: so what the length rests on is said of each.
+    // by the length of both, and a mapped item is placed by the length of the one that lists it:
+    // so what the length rests on is said of each.
     for (representation, context) in placing {
         if !said.insert(representation) {
             continue;
