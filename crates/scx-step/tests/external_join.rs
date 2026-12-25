@@ -1265,3 +1265,73 @@ fn a_structure_name_that_is_no_file_is_refused_when_written() {
         );
     }
 }
+
+/// Names that are one file where upper and lower case are alike are never two files' names, also
+/// where a letter has two lower cases or an upper case of two letters.
+#[test]
+fn letters_with_several_lower_cases_are_one_name() {
+    let brick = block(BRICK);
+    for (a, b) in [
+        ("\u{3a3}", "\u{3c2}"),
+        ("\u{3c3}", "\u{3c2}"),
+        ("OD\u{39f}\u{3a3}", "od\u{3bf}\u{3c3}"),
+        ("\u{17f}", "S"),
+        ("\u{b5}", "\u{3bc}"),
+        ("stra\u{df}e", "STRASSE"),
+        ("\u{c4}", "\u{e4}"),
+    ] {
+        let parts = brick_named(a, b, &brick);
+        let names = FileNames::of_parts("structure.stp", &parts);
+        // The root of `brick_named` is the second name, and comes first.
+        assert_eq!(names.parts, [format!("{b}.stp"), format!("{a}-2.stp")]);
+        split(&parts, &names);
+        let names = FileNames {
+            structure: format!("{a}.stp"),
+            parts: vec![String::new(), format!("{b}.stp")],
+        };
+        let got = run(|cx| write_files(&parts, 0, &names, &WriteOptions::default(), cx));
+        assert_eq!(
+            got.map(|_| ()),
+            Err(WriteError::FileName { part: Some(1) }),
+            "{a} {b}"
+        );
+    }
+}
+
+/// A location from a drive or a root is found as it is, from whatever folder it is named; one
+/// from the folder of a file that lies at a root stays at that root.
+#[test]
+fn a_location_from_a_drive_or_a_root_is_found_as_it_is() {
+    for (main, names, read, found) in [
+        ("a.stp", "C:\\parts\\bolt.stp", "C:\\parts\\bolt.stp", true),
+        (
+            "sub/a.stp",
+            "C:\\parts\\bolt.stp",
+            "C:\\parts\\bolt.stp",
+            true,
+        ),
+        (
+            "sub/a.stp",
+            "c:/parts/./bolt.stp",
+            "C:\\parts\\bolt.stp",
+            true,
+        ),
+        ("D:\\x\\a.stp", "C:\\bolt.stp", "C:/bolt.stp", true),
+        ("sub/a.stp", "/parts/bolt.stp", "/parts/bolt.stp", true),
+        ("C:\\x\\a.stp", "bolt.stp", "C:\\x\\bolt.stp", true),
+        ("C:\\x\\a.stp", "..\\bolt.stp", "C:\\bolt.stp", true),
+        ("C:\\a.stp", "bolt.stp", "C:\\bolt.stp", true),
+        ("/a.stp", "bolt.stp", "/bolt.stp", true),
+        // A root has nothing above it, and a drive is no folder that a step up leaves.
+        ("a.stp", "C:\\..\\bolt.stp", "C:\\bolt.stp", true),
+        ("a.stp", "C:\\..\\bolt.stp", "bolt.stp", false),
+        ("a.stp", "C:\\bolt.stp", "D:\\bolt.stp", false),
+        ("a.stp", "C:\\bolt.stp", "bolt.stp", false),
+        // Without a separator it is no path from the drive's root, and stays a name.
+        ("sub/a.stp", "C:bolt.stp", "sub/C:bolt.stp", true),
+        ("sub/a.stp", "C:bolt.stp", "C:\\bolt.stp", false),
+    ] {
+        let j = join_trees(&[(main, uses(names, 1)), (read, leaf("leaf"))]);
+        assert_eq!(j.bodies.len(), usize::from(found), "{main} {names} {read}");
+    }
+}

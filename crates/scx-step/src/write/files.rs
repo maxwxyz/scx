@@ -54,7 +54,7 @@ impl FileNames {
             .iter()
             .map(|p| {
                 let stem = stem(&product_name(p));
-                let n = next.entry(stem.to_lowercase()).or_insert(1);
+                let n = next.entry(folded(&stem)).or_insert(1);
                 let mut named = |n: usize| {
                     let name = if n == 1 {
                         format!("{stem}.stp")
@@ -84,6 +84,17 @@ impl FileNames {
     }
 }
 
+/// `name` as every name that is the same but for upper and lower case gives it: each letter in
+/// its upper case, then that in its lower case, since a letter may have several of these (the two
+/// small sigmas). It may take two names for one that a system keeps apart (`ß` and `ss`): a
+/// number too many, where a file too few would be a part lost.
+fn folded(name: &str) -> String {
+    name.chars()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// The files named so far, each from one folder, so that two names of one file are found.
 #[derive(Default)]
 struct Taken {
@@ -95,12 +106,13 @@ impl Taken {
     /// Takes the name `name`, from the folder `folder`; `false` where it is a file already
     /// named, the folder of one, or in a folder that is one.
     fn insert(&mut self, folder: &str, name: &str) -> bool {
-        let whole = walked(folder, name)
-            .split('/')
-            .map(|step| step.trim_end_matches(['.', ' ']))
-            .collect::<Vec<_>>()
-            .join("/")
-            .to_lowercase();
+        let whole = folded(
+            &walked(folder, name)
+                .split('/')
+                .map(|step| step.trim_end_matches(['.', ' ']))
+                .collect::<Vec<_>>()
+                .join("/"),
+        );
         let folders = || {
             whole
                 .match_indices('/')

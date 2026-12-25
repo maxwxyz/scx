@@ -230,7 +230,8 @@ pub fn join_with(
 
 /// The rule of [`join`]: the file whose [`ReadFile::name`] is the location the external file
 /// states ([`ExternalFile::location`]), taken from the folder of the file that names it. Both
-/// are compared as text, `/` and `\` alike, with `.` and `..` steps taken; case counts. A name
+/// are compared as text, `/` and `\` alike, with `.` and `..` steps taken; case counts, but for
+/// a drive's letter. A location from a root or a drive's root stands by itself. A name
 /// two files have is neither's. A marked location is matched as any other, since only names the
 /// caller gave are found.
 pub fn by_name<'a>(
@@ -245,16 +246,21 @@ pub fn by_name<'a>(
     }
     move |from, file| {
         let from = names.get(from)?;
-        let folder = from.rfind(['/', '\\']).and_then(|end| from.get(..end));
+        // With its separator, so that a root stays one.
+        let folder = from.rfind(['/', '\\']).and_then(|end| from.get(..=end));
         *at.get(&walked(folder.unwrap_or_default(), file.location().text()))?
     }
 }
 
 /// `path` from `folder`, its steps taken: `a/b` and `../c.stp` are `a/c.stp`. A path from a root
-/// stays one, and a step up past the start is kept.
+/// or from the root of a drive stands by itself, and a step up at the root stays there; a step
+/// up past the start of any other path is kept.
 pub(crate) fn walked(folder: &str, path: &str) -> String {
-    let rooted = path.starts_with(['/', '\\']);
-    let folder = if rooted { "" } else { folder };
+    let (mut root, path) = rooted(path);
+    let mut folder = if root.is_empty() { folder } else { "" };
+    if root.is_empty() {
+        (root, folder) = rooted(folder);
+    }
     let mut steps: Vec<&str> = Vec::new();
     for step in folder.split(['/', '\\']).chain(path.split(['/', '\\'])) {
         match step {
@@ -262,15 +268,27 @@ pub(crate) fn walked(folder: &str, path: &str) -> String {
             ".." if steps.last().is_some_and(|s| *s != "..") => {
                 steps.pop();
             }
+            ".." if !root.is_empty() => {}
             s => steps.push(s),
         }
     }
-    let root = if rooted || folder.starts_with(['/', '\\']) {
-        "/"
-    } else {
-        ""
-    };
     format!("{root}{}", steps.join("/"))
+}
+
+/// The root `path` starts from, `/` or a drive's (`C:/`, always in upper case), and the rest.
+/// Without a separator after it, a drive's letter is no root (`C:x` is a place in whatever folder
+/// is the drive's current one) and stays part of the name.
+fn rooted(path: &str) -> (String, &str) {
+    if let Some(rest) = path.strip_prefix(['/', '\\']) {
+        return ("/".to_owned(), rest);
+    }
+    let mut chars = path.chars();
+    match (chars.next(), chars.next(), chars.next()) {
+        (Some(drive), Some(':'), Some('/' | '\\')) if drive.is_ascii_alphabetic() => {
+            (format!("{}:/", drive.to_ascii_uppercase()), chars.as_str())
+        }
+        _ => (String::new(), path),
+    }
 }
 
 impl Place {
