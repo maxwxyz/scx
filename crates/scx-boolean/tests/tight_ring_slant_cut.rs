@@ -46,13 +46,13 @@ fn cut_ring(offset: f64, hole: f64) -> Brep {
         .body
 }
 
-/// The proved mesh, or the display's.
-fn mesh_of(body: &Brep, spec: &TessSpec, display: bool) -> Result<Mesh, String> {
+/// The proved mesh, or the display's in the mode given.
+fn mesh_of(body: &Brep, spec: &TessSpec, display: Option<Proofs>) -> Result<Mesh, String> {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    if !display {
+    let Some(mode) = display else {
         return tessellate(body, spec, &mut budget, &stop).map_err(|e| format!("{e:?}"));
-    }
-    match display_plan(body, spec, Proofs::Defer, &mut budget, &stop) {
+    };
+    match display_plan(body, spec, mode, &mut budget, &stop) {
         Ok((plan, _)) if plan.is_whole() => Ok(plan.mesh().clone()),
         Ok((plan, _)) => Err(format!("{:?}", plan.unmeshed)),
         Err(e) => Err(format!("{e:?}")),
@@ -60,7 +60,7 @@ fn mesh_of(body: &Brep, spec: &TessSpec, display: bool) -> Result<Mesh, String> 
 }
 
 /// What is wrong with the mesh of the cut ring, `None` for nothing.
-fn wrong(offset: f64, hole: f64, angle: Option<f64>, display: bool) -> Option<String> {
+fn wrong(offset: f64, hole: f64, angle: Option<f64>, display: Option<Proofs>) -> Option<String> {
     let body = cut_ring(offset, hole);
     let spec = TessSpec::new(Length::from_mm(CHORD), body.resolution()).unwrap();
     let spec = match angle {
@@ -113,7 +113,7 @@ fn wrong(offset: f64, hole: f64, angle: Option<f64>, display: bool) -> Option<St
 
 /// Every cut, with and without a turning bound, from a hole as wide as the tube to one far under
 /// the chord.
-fn all_wrong(display: bool) -> Vec<String> {
+fn all_wrong(display: Option<Proofs>) -> Vec<String> {
     let mut bad = Vec::new();
     for offset in [0.0, 0.3, 1.0, 2.0] {
         for angle in [None, Some(0.35)] {
@@ -129,14 +129,17 @@ fn all_wrong(display: bool) -> Vec<String> {
 
 #[test]
 fn a_ring_cut_on_a_slant_has_a_sound_proved_mesh() {
-    let bad = all_wrong(false);
+    let bad = all_wrong(None);
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// Laid out at one scale, taken at the narrow hole, the display's first triangulation joined
-/// points far apart round the outside: folds, or no mesh.
+/// points far apart round the outside: folds, or no mesh. Its triangles read by their sag at a
+/// few points alone, some faced away from the ring at a corner (PF8585).
 #[test]
 fn a_ring_cut_on_a_slant_has_a_sound_display_mesh() {
-    let bad = all_wrong(true);
-    assert!(bad.is_empty(), "{bad:#?}");
+    for mode in [Proofs::Sample, Proofs::Defer] {
+        let bad = all_wrong(Some(mode));
+        assert!(bad.is_empty(), "{mode:?}: {bad:#?}");
+    }
 }

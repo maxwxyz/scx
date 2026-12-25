@@ -155,7 +155,8 @@ pub(crate) struct Rules {
     cap_basis: Option<Box<Basis>>,
     /// Whether the display fold's decision site took its Sample arm (PF4501,
     /// [`crate::grid::Grids::folds`], which keeps the mark): a sampled triangle facing away
-    /// from the surface is then held by its sag alone ([`sampled_bound`]). `false`: it fails,
+    /// from the surface is then held by its sag alone ([`sampled_bound`]). `false` (always so on
+    /// a torus bounded apart, [`Rules::reads_sag`]): it fails,
     /// as every proved one.
     pub(crate) folds: bool,
 }
@@ -238,9 +239,9 @@ impl Rules {
     }
 
     /// These rules with the display fold's decision site's mark `folds`
-    /// ([`crate::grid::Grids::folds`]).
+    /// ([`crate::grid::Grids::folds`]); no mark on a torus bounded apart ([`Rules::reads_sag`]).
     pub(crate) const fn with_folds(mut self, folds: bool) -> Self {
-        self.folds = folds;
+        self.folds = folds && !self.is_apart();
         self
     }
 
@@ -251,11 +252,30 @@ impl Rules {
         self
     }
 
-    /// These rules with the refinement cap `cap` ([`crate::grid::refine_cap`]).
+    /// These rules with the refinement cap `cap` ([`crate::grid::refine_cap`]); none on a torus
+    /// bounded apart ([`Rules::reads_sag`]).
     pub(crate) fn with_cap(mut self, (cap, basis): (Option<usize>, Option<Basis>)) -> Self {
-        self.cap = cap;
-        self.cap_basis = basis.map(Box::new);
+        if !self.is_apart() {
+            self.cap = cap;
+            self.cap_basis = basis.map(Box::new);
+        }
         self
+    }
+
+    /// Whether these are a torus's whose hole is narrower than its tube, its two bends bounded
+    /// apart ([`apart_sag`]).
+    const fn is_apart(&self) -> bool {
+        matches!(self.kind, Kind::Round { apart: true, .. })
+    }
+
+    /// Whether the mesh holds the face's triangles by their sag read at sample points
+    /// ([`sampled_bound`]): a display's does, on every face but a torus bounded apart, which
+    /// takes the proved bound there too (PF8585). A few points of a triangle that reaches round
+    /// a narrow hole do not show that it faces away at a corner, nor its sag between them, and
+    /// its side on an edge must be cut where it crosses the hole ([`side_faces_away`]). On the
+    /// display's own lattice the proved bound asks few more triangles.
+    const fn reads_sag(&self) -> bool {
+        self.most.is_finite() && !self.is_apart()
     }
 
     /// The longest side of the lattice of a face over `v` in `ys`: the edge length, and for a
@@ -321,8 +341,7 @@ impl Rules {
     /// apart: what a triangle of side [`SIDE`] of the chord's leaves of it (its enclosing circle
     /// takes `SIDE^2`, [`Rules::round_spatial`]). `None` elsewhere.
     fn axis_sag(&self) -> Option<f64> {
-        matches!(self.kind, Kind::Round { apart: true, .. })
-            .then(|| (1.0 - SIDE * SIDE) * self.chord)
+        self.is_apart().then(|| (1.0 - SIDE * SIDE) * self.chord)
     }
 
     /// The rows a sphere's or torus's lattice is laid in; `None` on a ruled face.
@@ -2747,9 +2766,10 @@ pub(crate) fn curved_face(
     };
     // A display mesh under Sample or Defer (the body's longest lattice side set: the sampled
     // grids' quality) reads each triangle's sag at sample points, the pin's `mesher::sag`, and
-    // never cuts a boundary side from the face (PF4407, [`sampled_bound`]); the proved mesh
+    // never cuts a boundary side from the face (PF4407, [`sampled_bound`]); the proved mesh,
+    // and a display of a torus bounded apart ([`Rules::reads_sag`]),
     // holds every triangle to its closed-form bound and cuts a side that fails alone.
-    let sampled = rules.most.is_finite();
+    let sampled = rules.reads_sag();
     let sides = crate::sampled::Sides::default();
     // perf: under Sample a triangle the closed-form bound holds is held by it, read no further
     // (the bound is over the true sag, so the reading could only pass it too, but for the
@@ -2876,7 +2896,8 @@ pub(crate) fn curved_face(
 /// segment, held by the edge's own sampling and shared with the face beside (the pin splits
 /// only sides inside the face). A triangle longer than the spec's edge length fails, as a
 /// sampled grid's; one folded over the surface is held by its sag (PF4501, below).
-/// The proved arm is [`Rules::bound`]: on a torus it reads the tube's radius every way, so a
+/// The proved arm is [`Rules::bound`], a display's too on a torus bounded apart
+/// ([`Rules::reads_sag`]): on another torus it reads the tube's radius every way, so a
 /// rim's chord on a wide parallel failed alone and was halved twice over the pin's
 /// (`hole_round_revolved`'s round, 2048 triangles against the pin's 512).
 fn sampled_bound(
