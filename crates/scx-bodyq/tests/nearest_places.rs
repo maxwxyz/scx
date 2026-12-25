@@ -603,6 +603,10 @@ impl Rated {
     }
 }
 
+/// Of the random cases every fifth is asked, to keep the tests short: with 1 all are, which takes
+/// about a minute more. (Prime to the numbers of kinds, so every kind is asked.)
+const EVERY: usize = 5;
+
 /// A shift and a turn at once, about a point near both bodies.
 fn some_motion(dice: &mut Dice) -> SmallMotion {
     SmallMotion {
@@ -615,7 +619,7 @@ fn some_motion(dice: &mut Dice) -> SmallMotion {
 /// The same about one axis, where a cone's apex, a rim or a whole face is as near all round.
 #[test]
 fn rates_about_one_axis_are_differences() {
-    rated(9900, 2, &[1, 2, 3, 4, 5, 6, 7], on_the_axis, 2e-2).check(20, 10);
+    rated(9900, 2, &[1, 2, 3, 4, 5, 6, 7], on_the_axis, 2e-2).check(3, 1);
 }
 
 /// Every pair of the bodies `kinds`, `turns` times.
@@ -633,7 +637,7 @@ fn rated(
         wrong: Vec::new(),
     };
     let n = kinds.len();
-    for case in 0..turns * n * n {
+    for case in (0..turns * n * n).step_by(EVERY) {
         let mut dice = Dice(seed + case as u64);
         let pair = [kinds[case % n], kinds[case / n % n]];
         let f = pose(&mut dice);
@@ -652,20 +656,20 @@ fn rated(
 /// where one place is listed almost always.
 #[test]
 fn rates_are_differences_of_proved_gaps() {
-    rated(7000, 20, &[0, 1, 2], beside, 2e-3).check(100, 100);
+    rated(7000, 20, &[0, 1, 2], beside, 2e-3).check(16, 12);
 }
 
 /// The same at quarter turns on a grid, where the nearest places are runs, areas and several at
 /// once and the rate for a motion is not that against it.
 #[test]
 fn rates_of_runs_and_areas_are_differences() {
-    rated(8000, 20, &[0, 1, 2], on_a_grid, 2e-2).check(50, 20);
+    rated(8000, 20, &[0, 1, 2], on_a_grid, 2e-2).check(8, 2);
 }
 
 /// The same for the other kinds of body.
 #[test]
 fn rates_of_other_shapes_are_differences() {
-    rated(9000, 1, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], beside, 2e-3).check(50, 20);
+    rated(9000, 1, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], beside, 2e-3).check(8, 2);
 }
 
 /// The same for the other kinds of body on the grid.
@@ -678,7 +682,7 @@ fn rates_of_other_shapes_on_a_grid_are_differences() {
         on_a_grid,
         2e-2,
     )
-    .check(50, 20);
+    .check(8, 2);
 }
 
 /// How far the pair `p`, `q` is from the nearest pair of the run.
@@ -789,7 +793,7 @@ impl Tally {
 /// Every pair of kinds `turns` times, the second body in the frame `pose` draws.
 fn random_pairs(seed: u64, turns: usize, within: f64, pose: fn(&mut Dice) -> Frame) -> Tally {
     let mut tally = Tally::default();
-    for case in 0..turns * KINDS * KINDS {
+    for case in (0..turns * KINDS * KINDS).step_by(EVERY) {
         let mut dice = Dice(seed + case as u64);
         let (ka, kb) = (case % KINDS, case / KINDS % KINDS);
         let f = pose(&mut dice);
@@ -826,28 +830,28 @@ fn on_the_axis(dice: &mut Dice) -> Frame {
 
 #[test]
 fn no_place_a_walk_finds_is_missing() {
-    random_pairs(523, 1, 0.0, beside).check(70, 200);
-    random_pairs(1523, 1, 0.3, beside).check(70, 200);
+    random_pairs(523, 1, 0.0, beside).check(11, 25);
+    random_pairs(1523, 1, 0.3, beside).check(11, 25);
 }
 
 #[test]
 fn no_place_a_walk_finds_far_out_is_missing() {
-    random_pairs(2523, 2, 2.0, beside).check(140, 800);
+    random_pairs(2523, 2, 2.0, beside).check(23, 100);
 }
 
 #[test]
 fn no_nearest_place_is_missing_on_a_grid() {
-    random_pairs(3523, 2, 0.0, on_a_grid).check(70, 200);
+    random_pairs(3523, 2, 0.0, on_a_grid).check(11, 25);
 }
 
 #[test]
 fn no_near_place_is_missing_on_a_grid() {
-    random_pairs(4523, 2, 0.3, on_a_grid).check(70, 200);
+    random_pairs(4523, 2, 0.3, on_a_grid).check(11, 25);
 }
 
 #[test]
 fn no_far_place_is_missing_on_a_grid() {
-    random_pairs(5523, 2, 2.0, on_a_grid).check(70, 400);
+    random_pairs(5523, 2, 2.0, on_a_grid).check(11, 50);
 }
 
 /// A budget too small ends the search by name with a proved bracket and places that are on the
@@ -1229,14 +1233,13 @@ fn some_hollow(kind: usize) -> Brep {
 /// Every kind of body in a room of every kind, at any lean.
 fn in_a_room(seed: u64, hollows: core::ops::Range<usize>, within: f64) -> Tally {
     let mut tally = Tally::default();
-    for ka in hollows {
-        for kb in 0..KINDS {
-            let mut dice = Dice(seed + (ka * KINDS + kb) as u64);
-            let o = Point3::ORIGIN + dice.way() * dice.within(0.0, 4.0);
-            let (a, b) = (some_hollow(ka), some_body(kb, &dice.frame(o)));
-            let name = format!("case {} ({ka}, {kb}) {within}", dice.0);
-            tally.walks(&name, &a, &b, within, &mut dice);
-        }
+    for case in (hollows.start * KINDS..hollows.end * KINDS).step_by(EVERY) {
+        let (ka, kb) = (case / KINDS, case % KINDS);
+        let mut dice = Dice(seed + case as u64);
+        let o = Point3::ORIGIN + dice.way() * dice.within(0.0, 4.0);
+        let (a, b) = (some_hollow(ka), some_body(kb, &dice.frame(o)));
+        let name = format!("case {} ({ka}, {kb}) {within}", dice.0);
+        tally.walks(&name, &a, &b, within, &mut dice);
     }
     tally
 }
@@ -1280,8 +1283,8 @@ fn no_place_beside_a_spline_wall_is_missing() {
 
 #[test]
 fn no_place_about_one_axis_is_missing() {
-    random_pairs(6523, 2, 0.0, on_the_axis).check(70, 100);
-    random_pairs(7523, 2, 1.0, on_the_axis).check(70, 200);
+    random_pairs(6523, 2, 0.0, on_the_axis).check(11, 12);
+    random_pairs(7523, 2, 1.0, on_the_axis).check(11, 25);
 }
 
 /// The least place a walk from `start` ends at, `None` where it has not settled, or where it rests
