@@ -22,6 +22,7 @@ pub mod parse;
 pub mod part42;
 pub mod product;
 pub mod protocol;
+pub mod sections;
 mod text;
 pub mod units;
 pub mod write;
@@ -31,4 +32,5 @@ pub use exchange::{
     DataSection, Exchange, FileDescription, FileName, Header, InIdOrder, Instance, Param, Record,
 };
 pub use parse::{Limits, Parsed, Progress, Unwatched, check_memory, parse, parse_with};
+pub use sections::Sections;
 pub use write::{Writer, write, write_into};

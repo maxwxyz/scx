@@ -47,10 +47,6 @@
 //! real may omit the digits after its point or before it (`1.`, `.5`) or write its exponent
 //! as `e` (§6.4.2), and an integer token beyond `i64` is refused rather than read as a real.
 
-use std::collections::HashSet;
-
-use scx_num::hash::FixedState;
-
 use crate::error::{Counted, Limit, P21Error, Refusal, Syntax, Warning};
 use crate::exchange::{DataSection, Exchange, Header, Instance, Param, Record};
 use crate::text;
@@ -875,14 +871,12 @@ impl Lexer<'_> {
         }
         // Instance names are unique across the exchange (§11.1): a name defined again in a later
         // section is kept, as read, and reported.
-        if ex.sections.len() > 1 {
-            let mut seen = HashSet::with_hasher(FixedState);
-            for (id, _) in ex.instances() {
-                if !seen.insert(id) {
-                    self.warnings.push(Warning::DuplicateId { id });
-                }
-            }
-        }
+        self.warnings.extend(
+            ex.sections
+                .fill()
+                .into_iter()
+                .map(|id| Warning::DuplicateId { id }),
+        );
         // Signature sections follow the end keyword (§14).
         loop {
             self.ws()?;

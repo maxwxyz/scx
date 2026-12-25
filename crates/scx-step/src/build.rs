@@ -1043,11 +1043,7 @@ pub fn import(
 /// The first id past every entity of `ex` (one past the largest; `u64::MAX` where the largest
 /// is that).
 fn past_last_entity(ex: &Exchange) -> u64 {
-    ex.sections
-        .iter()
-        .filter_map(|s| s.instances().last().map(|(id, _)| *id))
-        .max()
-        .map_or(1, |id| id.saturating_add(1))
+    ex.last_id().map_or(1, |id| id.saturating_add(1))
 }
 
 /// The `EDGE_CURVE`s of `body`, each once, in the order its faces list them, with their two
