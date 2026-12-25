@@ -122,6 +122,8 @@ pub struct ImportedCurves {
     pub representation: u64,
     /// The units and uncertainty of that representation's context.
     pub context: Resolved,
+    /// Whether that context is of two dimensions: a drawing in the plane, which lies at z = 0.
+    pub plane: bool,
 }
 
 /// The curves and points of a set, in millimetres in the set's own frame.
@@ -241,16 +243,41 @@ pub(crate) fn make(
     (out, None)
 }
 
-/// What is read of the curves in one context's units: the units' and the uncertainty's bits.
-type Key = [u64; 3];
+/// What the curves of a context are read by: the bits of its units and of its uncertainty, and
+/// whether it is of the plane.
+type Key = ([u64; 3], bool);
 
 /// The pieces of each curve and edge made in one context's units.
 type Pieces = BTreeMap<u64, Result<Arc<[CurvePiece]>, BuildError>>;
 
+/// The reader of one context.
+struct Source<'a> {
+    reader: Reader<'a>,
+    plane: bool,
+}
+
+impl Source<'_> {
+    fn point(&self, id: u64) -> Result<[f64; 3], P21Error> {
+        if self.plane {
+            self.reader.plane_point(id)
+        } else {
+            self.reader.point(id)
+        }
+    }
+
+    fn curve(&mut self, id: u64) -> Result<Arc<FileCurve>, P21Error> {
+        if self.plane {
+            self.reader.plane_curve(id)
+        } else {
+            self.reader.curve(id)
+        }
+    }
+}
+
 struct Work<'a> {
     ex: &'a Exchange,
     styles: BTreeMap<u64, Style>,
-    readers: BTreeMap<Key, (Reader<'a>, Pieces)>,
+    readers: BTreeMap<Key, (Source<'a>, Pieces)>,
     followed: usize,
 }
 
@@ -307,11 +334,14 @@ impl<'a> Work<'a> {
             Uncertainty::Stated(u) => u.max(NEAR),
             Uncertainty::Absent => NEAR,
         };
-        let key = [units.len, units.ang, near].map(f64::to_bits);
-        let (mut reader, mut pieces) = self
-            .readers
-            .remove(&key)
-            .unwrap_or_else(|| (Reader::new(self.ex, units), Pieces::new()));
+        let key = ([units.len, units.ang, near].map(f64::to_bits), set.plane);
+        let (mut reader, mut pieces) = self.readers.remove(&key).unwrap_or_else(|| {
+            let source = Source {
+                reader: Reader::new(self.ex, units),
+                plane: set.plane,
+            };
+            (source, Pieces::new())
+        });
         let mut full = false;
         let mut held = Vec::new();
         match self.held(set, &mut held) {
@@ -441,7 +471,7 @@ impl<'a> Work<'a> {
     fn pieces(
         &mut self,
         id: u64,
-        reader: &mut Reader<'a>,
+        reader: &mut Source<'a>,
         made: &mut Pieces,
         near: f64,
         depth: usize,
@@ -468,7 +498,7 @@ impl<'a> Work<'a> {
     fn new_pieces(
         &mut self,
         id: u64,
-        reader: &mut Reader<'a>,
+        reader: &mut Source<'a>,
         made: &mut Pieces,
         near: f64,
         depth: usize,
@@ -549,7 +579,7 @@ impl<'a> Work<'a> {
     }
 
     /// The point of the vertex at `index` of the edge `id`.
-    fn vertex(&self, reader: &Reader<'a>, id: u64, p: &[Param], index: usize) -> Made<Point3> {
+    fn vertex(&self, reader: &Source<'a>, id: u64, p: &[Param], index: usize) -> Made<Point3> {
         let at = vertex_point(self.ex, reference(id, p, index)?)?;
         let [x, y, z] = reader.point(at)?;
         Ok(Point3::new(x, y, z))

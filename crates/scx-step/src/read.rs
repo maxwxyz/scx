@@ -469,6 +469,10 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                 kind,
                 representation: rep.entity,
                 context,
+                plane: rep
+                    .context
+                    .and_then(|c| ex.get(c))
+                    .is_some_and(is_2d_context),
             }),
             // It refuses no file: the bodies are read without it.
             Err(fault) => {
@@ -613,6 +617,14 @@ fn any_representation_lists_a_body(ex: &Exchange) -> bool {
                 })
             })
     })
+}
+
+/// Whether an instance is a geometric representation context of two dimensions.
+fn is_2d_context(e: &Instance) -> bool {
+    let count = e
+        .record("GEOMETRIC_REPRESENTATION_CONTEXT")
+        .and_then(<[Param]>::first);
+    count.and_then(Param::as_f64) == Some(2.0)
 }
 
 /// Whether an instance is a geometric representation context of three dimensions, or one

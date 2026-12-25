@@ -19,6 +19,7 @@ use scx_brep::{Brep, Document};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -372,7 +373,7 @@ fn wireframe_models_come_back_as_edges_and_vertices() {
     assert_way(&set.curves[0].pieces, &arc, "arc");
     let back = [[0.0, 2.0, 0.0], [-r, -r, 0.0], [2.0, 0.0, 0.0]];
     assert_way(&set.curves[1].pieces, &back, "back");
-    let [x, y] = [2.0 * (PI / 8.0).cos(), 2.0 * (PI / 8.0).sin()];
+    let [x, y] = [2.0 * fmath::cos(PI / 8.0), 2.0 * fmath::sin(PI / 8.0)];
     let half = [[2.0, 0.0, 0.0], [x, y, 0.0], [r, r, 0.0]];
     assert_way(&set.curves[2].pieces, &half, "half");
     assert_eq!(set.left_out.len(), 1);
