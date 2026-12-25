@@ -2,7 +2,7 @@ scx-qif: write a part's model as QIF 3.0 with persistent identifiers
 
 Part of #434 (tracker #436). First of a stack: qif-model, qif-requirements, qif-results, qif-read.
 
-**final: `a5339eee`**, which contains `main` at f61b022f.
+**final: `c3b25035`**, which contains `main` at f61b022f.
 
 **Base:** `main`. Nothing else has to land first. The own XML crate (#449) this branch used before is gone from it.
 
@@ -17,9 +17,9 @@ QIF 3.0 (ISO 23952) is the XML format that joins a part's model, its requirement
 
 ## Decisions to review
 
-- **Identifiers on topology** are an `AttributeQPId` named `PersistentId`: the schema's topology types have no element for one. An identifier whose entity QIF has no element for (a collapsed pole edge) is listed in `Written::unwritten`.
+- **Identifiers on topology** are an `AttributeQPId` named `PersistentId`: the schema's topology types have no element for one. An identifier whose entity QIF has no element for (a collapsed pole edge) is listed in `Written::unwritten`. A closed surface without material is one shell in QIF and two in the kernel: the one lining the space it encloses is written, the other listed.
 - **Conventions the schema text leaves open** were read off the DMSC's published NIST sample models: `AxisPoint` is where a cylinder's or cone's height is 0, arc domains are radians from `DirBeg`, nets run along u fastest, and loops run counter-clockwise about the surface's own normal even on `turned` faces.
-- **`hasOuter="false"`** is written where no loop bounds a face from outside.
+- **`hasOuter="false"`** is written where no loop bounds a face from outside, as on a torus with a hole in it.
 - **Planes, cylinders and cones** are bounded in QIF, so each is written as far as its face's boundary reaches.
 - **Lines** run from vertex to vertex, as in the IGES writer.
 - **Not certified** bodies are written, and the header's `Description` says so in the lines `Provenance::read` reads.
@@ -47,19 +47,19 @@ No schema or sample file is in this PR, and no text of one is copied. The tests 
 
 ## Limitations
 
-- Refused by name: parabolas and hyperbolas (the schema does not define their `A` and `B`), procedural surfaces, and tori that meet themselves.
+- Refused by name: parabolas and hyperbolas (the schema does not define their `A` and `B`), procedural surfaces, tori that meet themselves, and faces of a plane, cylinder or cone that no loop bounds from outside: QIF has only bounded ones.
 - Not written: curves in surface parameters (`Curve12`, optional), colours, assemblies.
 - The document is built in memory.
 
 ## Checks
 
-Run on a5339eee:
+Run on c3b25035:
 
-- `cargo test -p scx-qif`: 22 tests passed (6 unit, 16 integration)
+- `cargo test -p scx-qif`: 24 tests passed (6 unit, 18 integration)
 - `cargo test -p scx-epoch`: 8 tests passed
 - `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, layers with the list of outside crates, and the other static checks): passed. There is no pin checkout here, so derivation records were not compared.
 - `cargo check -p scx-qif --target wasm32-unknown-unknown` and `cargo metadata --locked`: passed
-- By hand: the 15 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. They are the same bytes the earlier version with our own XML crate wrote. The DMSC's XSLT checks reported nothing on format or semantics for those bytes.
+- By hand: the 19 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. 15 of them are the same bytes the earlier version with our own XML crate wrote, the other four are new. The DMSC's XSLT checks report nothing on format or semantics for all 19.
 
 The tests evaluate the written curves and surfaces themselves: edges end at their vertices, loops close and lie on their surfaces, normals point out of the material.
 

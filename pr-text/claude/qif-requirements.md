@@ -2,7 +2,7 @@ scx-qif: write a part's PMI as QIF features, datums and characteristics
 
 Part of #434 (tracker #436). Second of a stack: qif-model, qif-requirements, qif-results, qif-read.
 
-**final: `20fce805`**, which contains `claude/qif-model` (#462) at a5339eee and `main` at f61b022f.
+**final: `95d5592e`**, which contains `claude/qif-model` (#462) at c3b25035 and `main` at f61b022f.
 
 **Base:** `claude/qif-model` (#462). The branch also contains `claude/pmi-model-crate` (#445) at bcd7d80f. This PR stays a draft until those records are in `main`; its paths to them change then.
 
@@ -38,12 +38,12 @@ As in the first PR: no schema or sample file is included. The schemas used for c
 
 ## Checks
 
-Run on 20fce805:
+Run on 95d5592e:
 
-- `cargo test -p scx-qif`: 36 tests passed (8 unit, 28 integration)
+- `cargo test -p scx-qif`: 38 tests passed (8 unit, 30 integration)
 - `cargo test -p scx-epoch`: 8 tests passed
 - `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, layers with the list of outside crates, and the other static checks): passed. There is no pin checkout here, so derivation records were not compared.
 - `cargo check -p scx-qif --target wasm32-unknown-unknown` and `cargo metadata --locked`: passed
-- By hand: the 28 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. They are the same bytes the earlier version with our own XML crate wrote. The DMSC's XSLT checks reported nothing on format or semantics for those bytes.
+- By hand: the 32 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. 28 of them are the same bytes the earlier version with our own XML crate wrote, the other four are new. The DMSC's XSLT checks reported nothing on format or semantics for those 28, and report nothing for the new four.
 
 Not run: `cargo test -p scx-step` (this PR does not change it; #445 does), the workspace's full test suite and `scx-difftest`.
