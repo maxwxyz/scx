@@ -385,7 +385,7 @@ const IN_EVERY_EDITION: &str = "
     CONSTRUCTIVE_GEOMETRY_REPRESENTATION CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP
     CONTEXT_DEPENDENT_SHAPE_REPRESENTATION CURVE CURVE_REPLICA CYLINDRICAL_SURFACE
     CYLINDRICITY_TOLERANCE DATUM DATUM_FEATURE DATUM_REFERENCE_COMPARTMENT DATUM_REFERENCE_ELEMENT
-    DATUM_SYSTEM DEFINITIONAL_REPRESENTATION DEGENERATE_TOROIDAL_SURFACE DERIVED_UNIT
+    DATUM_SYSTEM DEFAULT_TOLERANCE_TABLE DEFAULT_TOLERANCE_TABLE_CELL DEFINITIONAL_REPRESENTATION DEGENERATE_TOROIDAL_SURFACE DERIVED_UNIT
     DERIVED_UNIT_ELEMENT DESCRIPTIVE_REPRESENTATION_ITEM DIMENSIONAL_CHARACTERISTIC_REPRESENTATION
     DIMENSIONAL_LOCATION DIMENSIONAL_SIZE DIMENSIONAL_SIZE_WITH_DATUM_FEATURE DIRECTION DOCUMENT
     DOCUMENT_PRODUCT_EQUIVALENCE DOCUMENT_TYPE EDGE_CURVE EDGE_LOOP ELLIPSE FACE_BOUND
@@ -422,16 +422,22 @@ const IN_EVERY_EDITION: &str = "
     VERTEX_POINT VOLUME_UNIT
 ";
 
-/// Nothing the writer writes for the assembly is an entity edition 1 lacks, whatever edition the
+/// Nothing the writer writes for the assembly, or for general tolerances, is an entity edition 1 lacks, whatever edition the
 /// file states. A name missing here is to be looked up in the four schemas: one only a later
 /// edition has must not be written into an earlier one.
 #[test]
 fn every_entity_written_is_one_of_the_first_edition() {
     let known: Vec<&str> = IN_EVERY_EDITION.split_ascii_whitespace().collect();
     let file = assembly(&WriteOptions::default()).into_parts().0;
-    let mut unknown: Vec<&str> = file
-        .exchange
-        .instances()
+    let general = Pmi {
+        general: general::every_general(),
+        ..Pmi::default()
+    };
+    let general = export(&[plate().0], general).unwrap().into_parts().0;
+    let files = [&file, &general];
+    let mut unknown: Vec<&str> = files
+        .iter()
+        .flat_map(|f| f.exchange.instances())
         .flat_map(|(_, e)| e.records())
         .map(|r| r.name.as_str())
         .filter(|n| !known.contains(n))

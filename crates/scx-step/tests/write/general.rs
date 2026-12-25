@@ -36,7 +36,7 @@ fn decimals(n: u8, by: Option<f64>) -> Cell {
 
 /// ISO 2768-m with rows of its table, a title block's ± by decimal places, the practice's own
 /// decimal places, one by significant digits with an angle, and a class alone.
-fn every_general() -> Vec<General> {
+pub(crate) fn every_general() -> Vec<General> {
     let angle = 1.0_f64.to_radians();
     vec![
         General {
@@ -188,57 +188,90 @@ fn a_tolerance_of_the_whole_part_is_on_its_shape() {
     }
 }
 
-/// A box with a flatness on one face and a profile for the rest: the writer's group holds the
-/// other 5 faces, they read back, and the check finds none missing or named twice; with one
-/// taken out of the file's group and the toleranced one put in, it reports both.
+/// A box with a tolerance on one face and a surface profile unless otherwise specified: the
+/// writer's group holds the faces without a surface profile (RP 4.1 §6.3), so all 6 where the one
+/// is a flatness or a line profile and the other 5 where it is a surface profile. They read back,
+/// and the check finds none missing or named twice.
 #[test]
-fn the_faces_without_a_tolerance_are_the_groups() {
+fn the_group_is_the_faces_without_a_tolerance_of_its_type() {
     let bodies = [block([0.0; 3], [40.0, 30.0, 10.0])];
     let faces: Vec<On> = bodies[0]
         .faces()
         .map(|f| on(0, Item::Face(f.id())))
         .collect();
     let frame = |kind, items: Vec<On>| tol(kind, "", 0.2, Zone::Width, None, vec![], items);
-    let pmi = Pmi {
-        tolerances: vec![frame(ToleranceKind::Flatness, vec![faces[0]])],
+    let given = |kind| Pmi {
+        tolerances: vec![frame(kind, vec![faces[0]])],
         unspecified: vec![frame(ToleranceKind::SurfaceProfile, vec![])],
         notes: vec![Note::new("U.O.S.", NoteOn::Record(Record::Unspecified(0)))],
         ..Pmi::default()
     };
-    let w = export(&bodies, pmi.clone()).unwrap();
-    let text = w.clone().into_parts().0.text;
-    let (ex, imp) = read_back(&text);
-    let got = read_pmi(&ex);
-    assert_eq!(got.skipped, vec![]);
-    let mut want = pmi.clone();
-    want.unspecified[0].items = faces[1..].to_vec();
-    want.unspecified[0].items.sort();
-    assert_eq!(got.parts[0].pmi, on_file(&w, &want));
-    let [(group, _)] = named(&ex, "COMPOSITE_GROUP_SHAPE_ASPECT")[..] else {
-        panic!()
-    };
-    let members = named(&ex, "SHAPE_ASPECT_RELATIONSHIP")
-        .into_iter()
-        .filter(|(_, e)| rid(&e.params()[2]) == group);
-    assert_eq!(members.count(), 5);
-    let back = on_bodies(&got, &imp.built).parts.remove(0);
-    let (left, back) = (back.left, back.pmi);
-    assert_eq!((left, back.unspecified[0].items.len()), (vec![], 5));
-    assert!(check_unspecified(&back, &imp.built, &[0])[0].is_right());
-    // What came in writes again as it is.
-    let built: Vec<Brep> = imp.built.iter().map(|b| b.body.clone()).collect();
-    assert!(export(&built, back.clone()).is_ok());
+    for (kind, group_of) in [
+        (ToleranceKind::Flatness, &faces[..]),
+        (ToleranceKind::LineProfile, &faces[..]),
+        (ToleranceKind::SurfaceProfile, &faces[1..]),
+    ] {
+        let pmi = given(kind);
+        let w = export(&bodies, pmi.clone()).unwrap();
+        let text = w.clone().into_parts().0.text;
+        let (ex, imp) = read_back(&text);
+        let got = read_pmi(&ex);
+        assert_eq!(got.skipped, vec![]);
+        let mut want = pmi;
+        want.unspecified[0].items = group_of.to_vec();
+        want.unspecified[0].items.sort();
+        assert_eq!(got.parts[0].pmi, on_file(&w, &want));
+        let [(group, _)] = named(&ex, "COMPOSITE_GROUP_SHAPE_ASPECT")[..] else {
+            panic!()
+        };
+        let members = named(&ex, "SHAPE_ASPECT_RELATIONSHIP")
+            .into_iter()
+            .filter(|(_, e)| rid(&e.params()[2]) == group);
+        assert_eq!(members.count(), group_of.len());
+        let back = on_bodies(&got, &imp.built).parts.remove(0);
+        assert_eq!(back.left, vec![]);
+        let back = back.pmi;
+        assert_eq!(back.unspecified[0].items.len(), group_of.len());
+        assert!(check_unspecified(&back, &imp.built, &[0])[0].is_right());
+        // What came in writes again as it is.
+        let built: Vec<Brep> = imp.built.iter().map(|b| b.body.clone()).collect();
+        assert!(export(&built, back).is_ok());
+    }
+}
 
-    let mut wrong = back.clone();
-    let lost = wrong.unspecified[0].items[0];
-    wrong.unspecified[0].items[0] = back.tolerances[0].items[0];
-    let found = &check_unspecified(&wrong, &imp.built, &[0])[0];
-    assert_eq!(found.missing, [lost]);
+/// With one face taken out of the file's group and one with a tolerance of its type put in, the
+/// check reports both. Faces a caller lists are written as they are; with none left for the
+/// record it is refused.
+#[test]
+fn a_group_with_a_wrong_face_is_reported() {
+    let bodies = [block([0.0; 3], [40.0, 30.0, 10.0])];
+    let faces: Vec<On> = bodies[0]
+        .faces()
+        .map(|f| on(0, Item::Face(f.id())))
+        .collect();
+    let profile = |items: Vec<On>| {
+        let kind = ToleranceKind::SurfaceProfile;
+        tol(kind, "", 0.2, Zone::Width, None, vec![], items)
+    };
+    let pmi = Pmi {
+        tolerances: vec![profile(vec![faces[0]])],
+        unspecified: vec![profile(vec![
+            faces[0], faces[2], faces[3], faces[4], faces[5],
+        ])],
+        ..Pmi::default()
+    };
+    let text = export(&bodies, pmi.clone()).unwrap().into_parts().0.text;
+    let (ex, imp) = read_back(&text);
+    let back = on_bodies(&read_pmi(&ex), &imp.built).parts.remove(0).pmi;
+    assert_eq!(back.unspecified[0].items.len(), 5);
+    let found = &check_unspecified(&back, &imp.built, &[0])[0];
+    assert_eq!(found.missing.len(), 1);
+    assert!(!back.unspecified[0].items.contains(&found.missing[0]));
     assert_eq!(found.twice, back.tolerances[0].items);
 
-    // No face left for it: refused.
     let mut none = pmi;
     none.tolerances[0].items = faces;
+    none.unspecified[0].items.clear();
     match export(&bodies, none) {
         Err(WriteError::Pmi { record, cause, .. }) => assert_eq!(
             (record, cause.name()),
@@ -473,7 +506,7 @@ fn a_face_whose_tolerance_was_left_out_is_not_in_the_group() {
         .map(|f| on(0, Item::Face(f.id())))
         .collect();
     let bad = tol(
-        ToleranceKind::Flatness,
+        ToleranceKind::SurfaceProfile,
         "",
         -1.0,
         Zone::Width,

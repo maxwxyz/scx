@@ -22,7 +22,6 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
     let (bottom, top, side) = (face(2, 0.0), face(2, 10.0), face(0, 40.0));
     let mut all: Vec<On> = b.faces().map(|f| on(0, Item::Face(f.id()))).collect();
     all.sort();
-    let but = |without: On| all.iter().copied().filter(|f| *f != without).collect();
     let frame = |kind, name: &str, by: f64, datum: bool, items: Vec<On>| {
         let datums = if datum {
             vec![one("A", None).into()]
@@ -78,7 +77,7 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
             "U1",
             0.8,
             true,
-            but(bottom),
+            all.clone(),
         )],
         ..Pmi::default()
     };
@@ -121,7 +120,7 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
             "U2",
             0.4,
             true,
-            but(top),
+            all.clone(),
         )],
         ..Pmi::default()
     };
@@ -217,8 +216,8 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
             let of = imp.built[own].faces.iter().filter(|x| x.1 == f);
             Ok(of.map(|x| FileItem::Face(x.0)).collect())
         });
-        // The datum, the flatness, the notes' and the 5 without a tolerance.
-        assert_eq!(seen, [1 + 1 + 2 + 5, 1 + 1 + 3 + 5][k]);
+        // The datum, the flatness, the notes' and the 6 without a profile.
+        assert_eq!(seen, [1 + 1 + 2 + 6, 1 + 1 + 3 + 6][k]);
         assert_eq!(to_file, want);
         let checked = check_unspecified(&back, &imp.built, &[own]);
         assert!(checked[0].is_right(), "{checked:?}");
@@ -245,7 +244,7 @@ fn each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_ba
         assert_eq!(texts(&a.pmi), texts(&b.pmi));
         assert_eq!(a.pmi.general, b.pmi.general);
         assert_eq!(a.pmi.counts(), b.pmi.counts());
-        assert_eq!(a.pmi.unspecified[0].items.len(), 5);
+        assert_eq!(a.pmi.unspecified[0].items.len(), 6);
     }
     assert_eq!(named(&ex2, "DEFAULT_TOLERANCE_TABLE").len(), 1);
 }

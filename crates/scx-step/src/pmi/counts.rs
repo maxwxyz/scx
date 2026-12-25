@@ -12,7 +12,7 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
-use super::{Dimension, Note, NoteOn, Pmi, Read, Reader, Tolerance};
+use super::{Dimension, Note, NoteOn, Pmi, Read, Reader, Record, Tolerance};
 
 /// The name every PMI validation property carries.
 pub(super) const PROPERTY: &str = "pmi validation property";
@@ -284,8 +284,10 @@ impl Mismatch {
 pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
     let reader = Reader::new(ex);
     let records = read.parts.iter().flat_map(|p| {
-        let ids = p.ids.records().into_keys();
-        ids.map(|id| (id, p.shape))
+        // No note is on a general tolerance, as the reader has it.
+        let ids = p.ids.records().into_iter();
+        let ids = ids.filter(|(_, r)| !matches!(r, Record::General(_)));
+        ids.map(|(id, _)| (id, p.shape))
     });
     let places = reader.note_places(&records.collect());
     let mut skipped: BTreeMap<(u64, Count), u64> = BTreeMap::new();

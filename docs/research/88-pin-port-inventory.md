@@ -166011,12 +166011,24 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 
 ### PF9208 as built (12-25)
 
-**The text notes of a STEP part's PMI are read and written** (#454 by maxwxyz, first part of #425). What the records are and how the file has them is in 100, slice 13.
+**Text notes, symbols as text and general tolerances of a STEP part's PMI are read and written** (#454, #455 and #456 by maxwxyz, issue #425). What the records are and how the file has them is in 100, slices 13 to 15.
 
-- On top of the author's change: a feature's aspects are gone through in one loop with a bound (`Reader::walk`, as #468 has it), for every record and for the notes; a note on a tolerance zone or a
-  datum system is skipped and not taken for one of the whole part; `RecordIds::notes`, so an identifier can stand on a note; the writer keeps each record's entity once.
-- A record on a feature of several aspects is skipped where one of them is not in the file or names nothing. It was read on the others alone.
-- 430 STEP files read before and after, the NIST files among them: the datums, dimensions, tolerances, targets, losses and skips are the same, and all 96 notes are read, none skipped.
-- pin: reads and writes no such notes. sampled: none. retries: none. slow-downs: none found (the 17 NIST files read in the same few milliseconds).
-- Left: `pmi::read` takes no stop, as before. The notes read are at most four times what the file holds.
-- Tests: scx-step `write/notes.rs`, `write/ids.rs` `the_identifier_of_a_datum_stands_on_its_feature`.
+On top of the author's changes:
+
+- A feature's aspects are gone through in one loop with a bound (`Reader::walk`, as #468 has it), for every record and for the notes. A record on a feature of several aspects is skipped where one of them
+  is not in the file or names nothing; it was read on the others alone.
+- A note on a tolerance zone or a datum system is skipped, not taken for one of the whole part. A drawn symbol linked to features of two parts is skipped, not given to the first with the items of both.
+- **The group of a tolerance "unless otherwise specified" is the faces without one of the same type** (RP 4.1 §6.3), not those without any, as the issue has it. The type is the `ToleranceKind`; a line profile
+  is not a surface profile. A caller who lists the faces has those. `check_unspecified` goes by the same rule.
+- `RecordIds` has the entities of notes and general tolerances, so an identifier can stand on every record. The writer keeps each record's entity once.
+- The fuzz seed and target have the new records.
+
+Checked:
+
+- 430 STEP files read before and after #454, the NIST files among them: the datums, dimensions, tolerances, targets, losses and other skips are the same, and all 96 notes are read, none skipped.
+- U+2A57 is a bevel butt and U+2304 a V-butt in the Unicode String Specification 1.0, section 8.8, against the issue's wording.
+- `DEFAULT_TOLERANCE_TABLE` and its cell are in the schemas of editions 1 to 4, and so is a geometric tolerance on a `PRODUCT_DEFINITION_SHAPE`.
+
+pin: reads and writes none of these. sampled: none. retries: none. slow-downs: none found (the NIST files read in the same few milliseconds).
+Left: `pmi::read` and `symbols::drawn` take no stop, as `read` did before; what they read of shared texts and lists is at most four times what the file holds.
+Tests: scx-step `write/notes.rs`, `write/symbols.rs`, `write/general.rs`, `write/assembly.rs`, and `write/ids.rs` `the_identifier_of_a_datum_stands_on_its_feature`.

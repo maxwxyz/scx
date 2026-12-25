@@ -31,9 +31,11 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
                 item: Item::Face(f.id()),
             })
         });
-        out.records.rest = pmi.untoleranced(&faces.collect::<Vec<_>>());
+        let faces: Vec<On> = faces.collect();
+        let rest = |t: &Tolerance<On>| pmi.untoleranced(&faces, t.kind);
+        out.records.rest = pmi.unspecified.iter().map(rest).collect();
     }
-    let rest = !out.records.rest.is_empty();
+    let rest: Vec<bool> = out.records.rest.iter().map(|r| !r.is_empty()).collect();
     let of_sizes = pmi.dimensions.iter().filter_map(|d| d.datum.as_deref());
     let mut seen = Seen {
         bodies: bodies.iter().map(|b| (b.body, writable(b.body))).collect(),
@@ -46,7 +48,6 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
             pmi.overall.len(),
             pmi.unspecified.len(),
         ],
-        rest,
         given: pmi
             .datums
             .iter()
@@ -63,7 +64,7 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
         One::Tolerance(t) => seen.tolerance(t, Bare::Nothing),
         One::Overall(t) if !t.items.is_empty() => Err(PmiCause::OverallItems),
         One::Overall(t) => seen.tolerance(t, Bare::Part),
-        One::Unspecified(t) => seen.tolerance(t, Bare::Rest),
+        One::Unspecified(k, t) => seen.tolerance(t, Bare::Rest(rest.get(k) == Some(&true))),
         One::General(g) => general(g),
         One::Note(n) => seen.note(n),
     });
@@ -77,8 +78,8 @@ enum Bare {
     Nothing,
     /// The whole part.
     Part,
-    /// The faces without a tolerance of their own.
-    Rest,
+    /// The faces without a tolerance of its type, if there are any.
+    Rest(bool),
 }
 
 /// What the records are checked against, and what those checked so far establish.
@@ -90,8 +91,6 @@ struct Seen<'a, 'p> {
     /// How many datums, dimensions, tolerances, datum targets, tolerances of the whole part and
     /// of the faces without one are given.
     records: [usize; 6],
-    /// Whether a face has no tolerance of its own.
-    rest: bool,
     /// The letters of every datum given, one that does not write too.
     given: BTreeSet<&'p str>,
     /// The letters of the datums that write.
@@ -334,10 +333,9 @@ impl<'p> Seen<'_, 'p> {
             return Err(PmiCause::NotALength { value: t.value_mm });
         }
         match bare {
-            Bare::Part if t.items.is_empty() => {}
-            Bare::Rest if t.items.is_empty() && self.rest => {}
+            Bare::Part | Bare::Rest(true) if t.items.is_empty() => {}
             // Each is an aspect of its own in the group.
-            Bare::Rest if !t.items.is_empty() => {
+            Bare::Rest(_) if !t.items.is_empty() => {
                 t.items.iter().try_for_each(|on| self.feature(&[*on]))?;
             }
             _ => self.feature(&t.items)?,

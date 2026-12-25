@@ -208,7 +208,8 @@ pub(crate) fn write(
             .map_err(|e| e.into_write(fail))?;
     }
     for &(k, t) in &records.unspecified {
-        out.tolerance(Record::Unspecified(k), &filled(t, &records.rest))
+        let rest = records.rest.get(k).map_or(&[][..], Vec::as_slice);
+        out.tolerance(Record::Unspecified(k), &filled(t, rest))
             .map_err(|e| e.into_write(fail))?;
     }
     for &(k, g) in &records.general {

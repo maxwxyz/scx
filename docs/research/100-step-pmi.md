@@ -792,13 +792,16 @@ and weld sign, 50,000 random texts) and `crates/scx-step/tests/write/symbols.rs`
   `Pmi::tolerances` has an item. Counted with the geometric tolerances; no affected area is
   stated.
 - **"Unless otherwise specified"** (RP 4.1 §6.3). `Pmi::unspecified: Vec<Tolerance<I>>`: the
-  writer collects the faces that no tolerance of `Pmi::tolerances` names into a
-  `COMPOSITE_GROUP_SHAPE_ASPECT`, an aspect for each; items given are written as they are.
-  `check_unspecified` holds them against the part's imported bodies and reports a face that is missing
-  or named twice. The practice leaves out a face with a tolerance *of the same type*; the issue,
-  one with any, which is what is built: a box with a flatness on one face has a profile for the
-  other 5. The practice gives the group no mark, so the writer names it `unless otherwise
-  specified`; another system's group reads as a tolerance of its faces.
+  writer collects the faces that have no tolerance of the same type into a
+  `COMPOSITE_GROUP_SHAPE_ASPECT`, an aspect for each; items given are written as they are, so a
+  caller who means another set lists it. The type is the `ToleranceKind`: a box with a flatness on
+  one face has a general profile for all 6, one with a surface profile there for the other 5, and
+  a line profile is not a surface profile. The issue asks for the faces without any tolerance; the
+  practice's rule is built, as others read the file by it, and by the narrower one a face loses
+  the general tolerance without a word. `check_unspecified` holds the group against the part's
+  imported bodies by the same rule and reports a face that is missing or named twice. The practice
+  gives the group no mark, so the writer names it `unless otherwise specified`; another system's
+  group reads as a tolerance of its faces.
 - **Left out of a file** with their datum, as other tolerances (`Pmi::unspecified` and `overall`
   rest on one too). A face whose own tolerance was left out stays out of the group: a general
   tolerance would replace what was asked of it. Their validation properties need edition 2 of

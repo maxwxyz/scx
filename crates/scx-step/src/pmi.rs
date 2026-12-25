@@ -606,7 +606,7 @@ pub fn on_bodies(read: &Read, built: &[Built]) -> OnBodies {
 
 /// Each general tolerance of `pmi` for the faces without one of their own
 /// ([`Pmi::unspecified`]) held against every face of the part: the faces it misses, and those it
-/// names that have a tolerance already. `pmi` is as [`on_bodies`] gives it for the imported
+/// names that have a tolerance of its type already ([`Pmi::untoleranced`]). `pmi` is as [`on_bodies`] gives it for the imported
 /// bodies `built`, of which the part's are those at `bodies`; the others are another part's.
 #[must_use]
 pub fn check_unspecified(pmi: &Pmi<On>, built: &[Built], bodies: &[usize]) -> Vec<Unspecified<On>> {

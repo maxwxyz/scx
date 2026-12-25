@@ -77,9 +77,10 @@ pub(crate) struct Records<'p> {
     pub tolerances: Vec<(usize, &'p Tolerance<On>)>,
     pub overall: Vec<(usize, &'p Tolerance<On>)>,
     pub unspecified: Vec<(usize, &'p Tolerance<On>)>,
-    /// The faces of the part's bodies that no tolerance given names, also one left out: that
-    /// one asks something of its face that a general one would replace.
-    pub rest: Vec<On>,
+    /// For each of the PMI's tolerances of the faces without one, by its index: the faces of the
+    /// part's bodies that no tolerance of its type given names, also one left out: that one asks
+    /// something of its face that a general one would replace.
+    pub rest: Vec<Vec<On>>,
     pub general: Vec<(usize, &'p General)>,
     pub notes: Vec<(usize, &'p Note<On>)>,
 }
@@ -147,8 +148,8 @@ pub(super) enum One<'p> {
     Tolerance(&'p Tolerance<On>),
     /// One of the whole part.
     Overall(&'p Tolerance<On>),
-    /// One of the faces without a tolerance of their own.
-    Unspecified(&'p Tolerance<On>),
+    /// One of the faces without a tolerance of their own, with its index.
+    Unspecified(usize, &'p Tolerance<On>),
     General(&'p General),
     Note(&'p Note<On>),
 }
@@ -306,7 +307,12 @@ impl<'p> Held<'p> {
             &mut records.unspecified,
             left,
             Record::Unspecified,
-            |record, t| own(record, One::Unspecified(t)).and_then(|()| datums(t)),
+            |record, t| {
+                let Record::Unspecified(k) = record else {
+                    return Ok(());
+                };
+                own(record, One::Unspecified(k, t)).and_then(|()| datums(t))
+            },
         );
         pass(&mut records.general, left, Record::General, |record, g| {
             own(record, One::General(g))

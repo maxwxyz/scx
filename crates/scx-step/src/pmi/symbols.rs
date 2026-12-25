@@ -331,7 +331,11 @@ impl Reader<'_> {
             }
             match self.note_on(to, notes) {
                 Ok((of, on)) => {
-                    shape = shape.or(Some(of));
+                    // The items of two parts are no feature of either.
+                    if shape.is_some_and(|shape| shape != of) {
+                        return Err(Skip::NotePlace { entity: to });
+                    }
+                    shape = Some(of);
                     if let NoteOn::Items(more) = on {
                         items.extend(more.into_iter().filter(|i| has.insert(*i)));
                     }

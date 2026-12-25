@@ -10,8 +10,9 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_step::pmi::{
-    Compartment, Datum, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On, Pmi,
-    Qualifier, Size, Standard, Tolerance, ToleranceKind, Zone,
+    Allowed, Applies, Cell, Compartment, Datum, DatumRef, Dimension, General, Item, Limits,
+    Location, Material, Measured, Note, NoteOn, On, Pmi, Qualifier, Record, Size, Standard,
+    Tolerance, ToleranceKind, Zone,
 };
 use scx_step::write::{Body, Part, WriteOptions, write};
 
@@ -133,6 +134,10 @@ pub fn product_data() -> Result<String, String> {
         items,
         lower: Vec::new(),
     };
+    let all_over = || {
+        let kind = ToleranceKind::SurfaceProfile;
+        tolerance(kind, Zone::Width, None, vec![to("A", None)], Vec::new())
+    };
     let pmi = Pmi {
         standard: Some(Standard::Asme2009),
         targets: Vec::new(),
@@ -195,6 +200,25 @@ pub fn product_data() -> Result<String, String> {
                 of(&faces, 1),
             ),
         ],
+        notes: vec![
+            Note::new("SRFMRR\\w\\w\\w0.8 / Ra 1.6", NoteOn::Part),
+            Note::new("WLDFNN\\w\\w\\w\u{25fa}", NoteOn::Items(of(&faces, 1))),
+            Note::new("2X\nDEBURR", NoteOn::Record(Record::Tolerance(0))),
+        ],
+        general: vec![General {
+            cells: vec![Cell {
+                class: "m".to_owned(),
+                of: Applies::Decimals(2),
+                limits: Some(Allowed::Length {
+                    lower: -0.1,
+                    upper: 0.1,
+                }),
+                text: "of a cell".to_owned(),
+            }],
+            ..General::new("ISO 2768-1", "m")
+        }],
+        overall: vec![all_over()],
+        unspecified: vec![all_over()],
     };
     let part = Part {
         name: "Part",

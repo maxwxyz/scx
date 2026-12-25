@@ -5,7 +5,7 @@
 use super::*;
 use scx_p21::protocol::Ap242Edition;
 use scx_step::ids::{self, FileTarget, Relationship, Role, Version};
-use scx_step::pmi::{Note, NoteOn};
+use scx_step::pmi::{General, Note, NoteOn};
 use scx_step::write::{
     EditionChoice, Element, IdCause, IdPlace, Identifier, Ids, Omitted, OnUnwritable, PRACTICE,
     Target, plan,
@@ -534,11 +534,21 @@ fn the_identifier_of_a_datum_stands_on_its_feature() {
     pmi.notes = [NoteOn::Part, NoteOn::Record(Record::Datum(1))]
         .map(|on| Note::new("DEBURR", on))
         .into();
+    pmi.unspecified = vec![pmi.tolerances[0].clone()];
+    pmi.unspecified[0].items.clear();
+    pmi.unspecified[0].lower.clear();
+    pmi.overall = pmi.unspecified.clone();
+    pmi.general = vec![General::new("ISO 2768-1", "m")];
     let mut records: Vec<Record> = (0..pmi.datums.len()).map(Record::Datum).collect();
     records.extend((0..pmi.dimensions.len()).map(Record::Dimension));
     records.extend((0..pmi.tolerances.len()).map(Record::Tolerance));
     records.extend((0..pmi.targets.len()).map(Record::Target));
     records.extend((0..pmi.notes.len()).map(Record::Note));
+    records.extend([
+        Record::Overall(0),
+        Record::Unspecified(0),
+        Record::General(0),
+    ]);
     let identifiers = records
         .iter()
         .enumerate()
@@ -559,8 +569,11 @@ fn the_identifier_of_a_datum_stands_on_its_feature() {
     assert_eq!(standing.len(), records.len());
     let found = read_pmi(&ex).parts[0].ids.records();
     for ((_, on), record) in standing.iter().zip(&records) {
-        let FileTarget::Pmi(entity) = *on else {
-            panic!("{on:?}")
+        let entity = match (*on, record) {
+            // Its property has no name that says what it is.
+            (FileTarget::Attribute(entity), Record::General(_)) => entity,
+            (FileTarget::Pmi(entity), _) => entity,
+            _ => panic!("{on:?}"),
         };
         assert_eq!(found.get(&entity), Some(record));
         let e = get(&ex, entity);

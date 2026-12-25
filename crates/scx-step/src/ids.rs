@@ -167,7 +167,9 @@ pub enum FileTarget {
     /// [`RecordIds::records`]: crate::pmi::RecordIds::records
     /// [`Read::skipped`]: crate::pmi::Read::skipped
     Pmi(u64),
-    /// A user-defined attribute: a `PROPERTY_DEFINITION` (Figure 11) or `GENERAL_PROPERTY`.
+    /// A user-defined attribute: a `PROPERTY_DEFINITION` (Figure 11) or `GENERAL_PROPERTY`. A
+    /// general tolerance's property has no name that tells it from one:
+    /// [`RecordIds::records`](crate::pmi::RecordIds::records) has it.
     Attribute(u64),
     /// Any other `SHAPE_ASPECT`: a feature of the part.
     Aspect(u64),
