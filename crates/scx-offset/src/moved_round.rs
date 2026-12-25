@@ -436,30 +436,42 @@ struct RunOn {
 /// The part of `over` inside the open ends of `net`, and how far the net runs on past them over
 /// the rest, by its end pieces continued, `along` the direction `dir`. Each piece of the rest, a
 /// span long, is enclosed: a point of it is the point across the end moved by the net's partials
-/// over the piece ([`NurbsSurface::partials_over_continued`]) times its way past. `None` where
-/// nothing of `over` is inside, or a piece is not enclosed.
+/// over the piece ([`NurbsSurface::partials_over_continued`]) times its way past. Along a
+/// direction with a period the pieces are the net's own, whichever copy `over` is on. `None`
+/// where nothing of `over` is inside, or a piece is not enclosed.
 fn run_on(net: &NurbsSurface<3>, over: &Extent2d, dir: Vec3) -> Option<(Extent2d, RunOn)> {
     // the pieces of one axis, each with its way past an end, and the range inside the ends
     type Pieces = (Vec<(Ivl, Ivl)>, [f64; 2]);
     let pieces = |axis: ParamAxis, x: Extent1d| -> Option<Pieces> {
         let (lo, hi) = (x.min(), x.max());
-        let (a, b) = if net.period(axis).is_some() {
+        let d = net.knot_vector(axis).domain();
+        let repeats = net.period(axis).is_some();
+        let (a, b) = if repeats {
             (lo, hi)
         } else {
-            let d = net.knot_vector(axis).domain();
             (lo.max(d.min()), hi.min(d.max()))
         };
         if a.is_nan() || b.is_nan() || a > b {
             return None;
         }
-        let mut lines = vec![a];
-        lines.extend(net.knot_lines(axis, a, b)?.map(|l| l.at));
-        lines.push(b);
-        let mut out: Vec<_> = lines
-            .iter()
-            .zip(lines.iter().skip(1))
-            .map(|(&s, &t)| (Ivl::new(s, t), Ivl::from(0.0)))
-            .collect();
+        // a range on another copy is read where the net's own knots are, on both sides of the
+        // cut where it passes one: the end pieces are continued past those knots alone
+        let home = net.param_domain(axis).wrapped(a, b);
+        let mut out = Vec::new();
+        for (a, b) in home.unwrap_or_else(|| vec![(a, b)]) {
+            if repeats && !(d.min() <= a && b <= d.max()) {
+                return None;
+            }
+            let mut lines = vec![a];
+            lines.extend(net.knot_lines(axis, a, b)?.map(|l| l.at));
+            lines.push(b);
+            out.extend(
+                lines
+                    .iter()
+                    .zip(lines.iter().skip(1))
+                    .map(|(&s, &t)| (Ivl::new(s, t), Ivl::from(0.0))),
+            );
+        }
         if lo < a {
             out.push((Ivl::new(lo, a), Ivl::new(lo, a) - Ivl::from(a)));
         }
@@ -1027,6 +1039,79 @@ mod tests {
         let few = net(Some(f64::from_bits(52_000)));
         assert!(few.points().points().iter().all(|p| p[1] <= B));
         assert!(!past(&few));
+    }
+
+    /// Row `PF8713`, review 1294W: a net closed along one axis, its height over `z = 0` growing
+    /// along the other at 100 a unit on the line 1 of the first and at 1 on the lines 0, 2 and 3.
+    /// Run on to 1.01 past its open end at 1 it stands 101 high, over the end at 100.5. A box a
+    /// period away, or over the cut, reads the same pieces as the box at home, whichever way the
+    /// net's axes lie.
+    #[test]
+    fn a_net_is_run_on_past_its_open_end_on_the_pieces_across_its_cut_too() {
+        let ring = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let rows = [
+            (0.0, 0.0, 1.0),
+            (1.0, 0.0, 100.0),
+            (1.0, 1.0, 1.0),
+            (0.0, 1.0, 1.0),
+            (0.0, 0.0, 1.0),
+        ];
+        let end = End {
+            o: Point3::new(0.0, 0.0, 100.5),
+            into: Vec3::Z,
+            reach: 0.0,
+            by: B,
+        };
+        for swapped in [false, true] {
+            let net = if swapped {
+                let points = [false, true]
+                    .into_iter()
+                    .flat_map(|up| rows.map(|(x, y, k)| [x, y, if up { k } else { 0.0 }]));
+                let points = Net::new(2, 5, points.collect()).unwrap();
+                NurbsSurface::new(line.clone(), ring.clone(), points, None)
+            } else {
+                let points = rows
+                    .iter()
+                    .flat_map(|&(x, y, k)| [[x, y, 0.0], [x, y, k]])
+                    .collect();
+                let points = Net::new(5, 2, points).unwrap();
+                NurbsSurface::new(ring.clone(), line.clone(), points, None)
+            };
+            let net = net.unwrap().with_periods();
+            let axis = if swapped { ParamAxis::V } else { ParamAxis::U };
+            assert_eq!(net.period(axis), Some(4.0));
+            let read = |lo: f64, hi: f64| {
+                let over = if swapped {
+                    Extent2d::from_bounds(0.0, lo, 1.01, hi)
+                } else {
+                    Extent2d::from_bounds(lo, 0.0, hi, 1.01)
+                };
+                let (inner, on) = run_on(&net, &over.unwrap(), end.into).unwrap();
+                (on.along, all_past(&net, &inner, on, &end))
+            };
+            // each box, and the net's steepest over it times the 0.01 it runs on
+            for (lo, hi, along) in [
+                (0.0, 1.0, 1.0),
+                (4.0, 5.0, 1.0),
+                (-4.0, -3.0, 1.0),
+                (3.5, 5.0, 1.0),
+                (-0.5, 1.0, 1.0),
+                (3.5, 4.5, 0.505),
+                (0.5, 5.5, 1.0),
+            ] {
+                let (got, past) = read(lo, hi);
+                assert!(
+                    along <= got && got < along + 1.0e-9,
+                    "{swapped} [{lo}, {hi}]: {got}"
+                );
+                assert!(!past || along < 0.51, "{swapped} [{lo}, {hi}]");
+            }
+            // clear of the steep line on every copy, the net does stay past the end
+            for (lo, hi) in [(2.0, 3.0), (6.0, 7.0), (3.0, 4.0)] {
+                assert!(read(lo, hi).1, "{swapped} [{lo}, {hi}]");
+            }
+        }
     }
 
     /// Row `PF8713`: every point looked at of this net stands past the top's end, or over the
