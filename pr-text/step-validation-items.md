@@ -4,7 +4,7 @@ Part of #428 (points 4, 7 and 8).
 
 Base: `claude/step-validation-assembly` (`cbf086bc`, merged in). Head: `claude/step-validation-items`. Third of the stack.
 
-not final: one more commit, `7e16c175`, found while reading the merged stack; its whole tests are running
+final: `7e16c17545e7db5c96e89ea44ce1c2c750349f10`
 
 ## What changes and why
 
@@ -48,13 +48,13 @@ All seven were right on `11314ada` and are fixed by further commits. The tests a
 - **5051148123, a face in two shells.** Fixed for the part there and for the single body here. Test: `a_bodys_own_values_have_a_face_written_twice_twice`, for closed surfaces and for solids.
 - **5051148125, the test helper.** Fixed: it takes every body an entity became. `totals`, `boxed` and `covered` take an item that is there several times. Test: `a_surface_model_of_several_shells_is_all_of_them`.
 
-Reading the change again for complex instances: a complex `OPEN_SHELL` or `CLOSED_SHELL` has its faces in the `CONNECTED_FACE_SET`, a complex `ORIENTED_FACE` has its face first, and a complex usage or `SHAPE_DEFINITION_REPRESENTATION` has its attributes in the record of its supertype. All of them are read now, tested in `a_list_that_does_not_read_gives_no_total_of_the_rest`.
+Reading the change again for complex instances: a complex `OPEN_SHELL` or `CLOSED_SHELL` has its faces in the `CONNECTED_FACE_SET`, a complex `ORIENTED_FACE` has its face first, and a complex usage or `SHAPE_DEFINITION_REPRESENTATION` has its attributes in the record of its supertype. All of them are read now. A complex `DRAUGHTING_MODEL_ITEM_ASSOCIATION` has the record of a usage too, but links a drawing and no geometry, so it is passed over like the simple one. All this is tested in `a_list_that_does_not_read_gives_no_total_of_the_rest`.
 
 One expected value in a test of this pull request changed: `a_body_of_several_solids_and_a_sheet_has_an_aspect_for_each_kind` has the sheet's centre as a further value, which the writer now states.
 
 ## Checks
 
-On `800f7fc1`:
+On `7e16c175`:
 
 - `cargo xtask lint` and `cargo metadata --locked`: passed.
 - Whole tests of `scx-step` with the 33 NIST PMI files: 899 passed, 0 failed, 11 ignored (those the crate marks so), in 45 test programs. The crate has no doc tests.
