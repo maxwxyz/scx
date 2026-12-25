@@ -16,7 +16,7 @@ Base: `claude/step-saved-views` (stacked on it). The branch also contains `claud
 
 It is an option, as the face names are, so `Part` does not change. With none given the file is the same to the byte.
 
-Outside the writer: `Element` has a variant for drawn PMI, and `Pmi::counts` in `scx-pmi-model` shares its sum with the count of the records that are held. What a callout is drawn with is no longer listed among the part's meshes on import.
+Outside the writer: `Element` has a variant for drawn PMI, and `Pmi::counts` in `scx-pmi-model` shares its sum with the count of the records that are held.
 
 ## Decisions
 
@@ -55,9 +55,11 @@ The other rows of the issue's table are in the two PRs below this one. All of th
 
 ## Checks
 
-final: `35a2b16285538b2ab5098c19d7138029ce0dd489`
+head: `ffa7455d84dc7dd267085e6eaa5f8dedf749c707` (not final: the final heads of #466 and #487 are still to be merged, and the whole tests follow then)
 
-At that commit:
+At that commit: `cargo test -p scx-step --lib --test callouts --test views --test write --test tessellated --test extras` with the NIST PMI corpus, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo xtask lint`: pass, clean.
+
+At `35a2b16285538b2ab5098c19d7138029ce0dd489`, before the review fixes:
 
 - `cargo test -p scx-step --test write` with the NIST PMI corpus: pass.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo xtask lint`: clean.

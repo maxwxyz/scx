@@ -41,9 +41,11 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 
 ## Checks
 
-final: `c18474302d2f6428cb5486851249ea05ded0405d`
+head: `3c5d08a852da61f7211637f029ade1f87a17d1e3` (not final: the final heads of #466 and #487 are still to be merged, and the whole tests follow then)
 
-At that commit:
+At that commit: `cargo test -p scx-step --test callouts --test views --test tessellated` with the NIST PMI corpus and `cargo clippy -p scx-step --all-targets -- -D warnings`: pass, clean.
+
+At `c18474302d2f6428cb5486851249ea05ded0405d`, before the review fixes:
 
 - `cargo test -p scx-step --test callouts --test views` with the NIST PMI corpus: pass.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
@@ -52,3 +54,12 @@ At that commit:
 The half box: a 10 x 20 x 30 box written by scx, with a section at x = 4, is cut in two; the half the view keeps has volume 3600 with the normal along x, and 2400 with it turned round.
 
 The corpus test reads the views of all 22 NIST files with PMI and the callouts of each. 141 stated counts, 39 scales and 33 camera mappings are what is read, except where the file is off: `ctc_05` states 10 views and has 2, `stc_09` 13 and has 5; `ftc_07` and `stc_06` state twice the scale the practice defines. Without `SCX_CORPUS_CACHE` these tests say so and pass.
+
+## Review
+
+- 5051727905: fixed. Callouts without a name count each. Test `callouts_without_a_name_are_counted_each`.
+- 5051727908: fixed. The camera's name is borrowed until it is paid for. `what_many_models_share_stops_at_the_budget` counts the names given; that nothing is copied before is in the types, not tested.
+- 5051727910: fixed. Test `models_of_several_data_sections_are_found`.
+- 5051727915: fixed. The test passes over a missing corpus only; #468's file list fails on part of one.
+- 5051727860, 5051727864, 5051727868, 5051727875, 5051727880, 5051727887, 5051727899: fixed in #468 and merged here; see its text.
+- 5051727891, 5051727894: in #466 and #487; they come with their final heads.

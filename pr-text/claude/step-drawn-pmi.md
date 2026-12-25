@@ -15,10 +15,12 @@ Base: `main`. The branch contains `claude/pmi-model-crate` (#445) and `claude/st
 
 It is not on the import's path; a caller asks for it. What is not read is listed with a typed cause.
 
-Three changes outside the new module:
+Changes outside the new module:
 
 - The walk from a shape aspect to its items is a loop. It was recursive, so a file with a chain of 200,000 composite aspects overflowed the stack of `pmi::read` on `main`.
 - `COMPLEX_TRIANGULATED_SURFACE_SET` is read as triangles.
+- The set a callout is drawn with is not listed as a mesh of the part.
+- An `INVISIBILITY` of a representation hides its items also where the representation is a complex instance or one with accuracy parameters. That of a draughting model does not: it is a view, and what it shows may be shown elsewhere.
 - The search of a style list for a colour looks at 4,096 parameters at most, so a long shared style is not walked to its end for each item.
 
 ## Decisions
@@ -55,12 +57,30 @@ The limits are the issue's: 1,000,000 points, 2,000,000 triangles, 10,000 callou
 
 ## Checks
 
-final: `3797f31b54371e11ce536686f5a3d0946a6cbd59`
+head: `a6904df17e0a247307976ed4ccac63da5aa7a40a` (not final: the final heads of #466 and #487 are still to be merged, and the whole tests follow then)
 
-At that commit:
+At that commit: `cargo test -p scx-step --test callouts` with the NIST PMI corpus (28) and `cargo clippy -p scx-step --all-targets -- -D warnings`: pass, clean. The unit tests and `--test tessellated --test extras --test write` passed one commit earlier, before the planes were sorted.
+
+At `3797f31b54371e11ce536686f5a3d0946a6cbd59`, before the review fixes:
 
 - `cargo test -p scx-step --test callouts` with the NIST PMI corpus: pass.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
 - `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 884 passed, 0 failed, 11 ignored.
 
 The corpus test reads all 22 NIST files with PMI: every callout, plane, placeholder, leader line and link, against the files' entity counts. The drawings match 223 stated segment counts, 290 stated lengths and 41 stated areas (within 2e-5), and 20 stated polyline lengths of `ctc_05`, ten of them less the filling of leader ends that its writer leaves out. Without `SCX_CORPUS_CACHE` these tests say so and pass.
+
+## Review
+
+Numbers of the findings on #468, with those on #477 for the same point. Work is counted by what is taken from the budgets, not timed.
+
+- 5051729717, 5051727860: fixed. Each occurrence's name is numbered once; relationships compare the numbers. Test `shared_text_is_not_copied_before_it_is_paid_for`.
+- 5051727864: fixed. A part of a line takes two points. Test `a_part_of_a_line_takes_two_points`.
+- 5051729724, 5051727868: fixed. `Written::of_set` reads complex surface sets for drawings; `Written::of` still refuses them, because a part's mesh has nobody to apply the placement. Test `a_repositioned_surface_set_is_read_where_it_is_put`.
+- 5051729729, 5051727875 and 5051729736, 5051727880: fixed. Usages and relationships, those of the datum too, are taken from the budget before they are walked. Test `an_aspect_pays_for_its_lists_before_they_are_walked`.
+- 5051729739, 5051727887: fixed. The font is borrowed until it is paid for, and the colour's name is not looked at. Same test as the first.
+- 5051729709, 5051727899: fixed. Test `an_invisible_representation_of_any_kind_hides_its_items`.
+- 5051729713: fixed. Test `a_group_is_hidden_when_all_of_it_is`, with each of the two occurrences hidden alone.
+- 5051729763: fixed. Test `what_a_callout_is_drawn_with_is_no_mesh`.
+- 5051729767, 5051729771: fixed. Only a missing directory is no corpus, and the files are all 22 by name or none. Test `a_corpus_is_there_whole_or_not_at_all`.
+- 5051729744, 5051729747, 5051729751, 5051729757, 5051729775: in #466; they come with its final head.
+- Found beside them: annotation planes of a file with several data sections were not in id order. Test `planes_of_several_data_sections_are_in_id_order`.
