@@ -726,7 +726,7 @@ impl Surfaces<'_> {
             self.s[0].point(a).distance(self.s[1].point(b))
         };
         let miss = apart(x) + apart(prev.x);
-        let told = branch_of(self.s, self.d, Self::uv(x), p, dirs, prev.p, miss);
+        let told = branch_of(self.s, self.d, Self::uv(x), p, dirs, prev.p, miss, self.tol);
         let least = prev.t.length() * fmath::cos(PIN_SPAN_TURN);
         match told {
             Told::In(t) if t.dot(prev.t) < least => Told::Not,
@@ -2241,6 +2241,131 @@ mod tests {
                     assert!(on.t.x * way > 0.0 && off.abs() < 1e-6 * K, "{what}: {on:?}");
                 }
             }
+        }
+    }
+
+    /// The floor `z = 0` and the sheet `z = (y^2 - k^2 f(x)) / 8` over `[-1, 1]^2`, `k = 1 / 64`: `f`
+    /// is `x^2` but between `x = -39/64` and `-33/64`, where it dips to 0 at `-36/64` over creases, lines
+    /// a net's first partial jumps across. Turned about the `y` axis with `turned`; the creases across
+    /// the net's `v` with `swapped`.
+    fn dipped(turned: bool, swapped: bool) -> [(Surface, Extent2d); 2] {
+        const K2: f64 = 1.0 / 4096.0;
+        let at = [-64.0, -39.0, -38.0, -34.0, -33.0, 64.0].map(|n| n / 64.0);
+        let f = |i: usize| match i {
+            2 | 3 => (at[i] + 36.0 / 64.0) * (at[i] + 36.0 / 64.0),
+            _ => at[i] * at[i],
+        };
+        // each piece's second derivative is 2: its middle ordinate by that and its ends'
+        let mut along = vec![(at[0], f(0))];
+        for i in 0..5 {
+            let (a, b) = (at[i], at[i + 1]);
+            along.push((0.5 * (a + b), 0.5 * (f(i) + f(i + 1) - (b - a) * (b - a))));
+            along.push((b, f(i + 1)));
+        }
+        let way = if turned { -1.0 } else { 1.0 };
+        let mut knots = vec![at[0]];
+        knots.extend(at.iter().flat_map(|&x| [x; 2]));
+        knots.push(at[5]);
+        if turned {
+            along.reverse();
+            knots.reverse();
+            for x in &mut knots {
+                *x = -*x;
+            }
+        }
+        let long = KnotVector::new(2, knots).unwrap();
+        let across = KnotVector::new(2, [[-1.0; 3], [1.0; 3]].concat()).unwrap();
+        let rows = [(-1.0, 1.0), (0.0, -1.0), (1.0, 1.0)];
+        [0.0, 1.0].map(|on| {
+            let to =
+                |(x, f): (f64, f64), (y, yy): (f64, f64)| [way * x, y, on * (yy - K2 * f) / 8.0];
+            let (ku, kv, net) = if swapped {
+                let points = rows
+                    .iter()
+                    .flat_map(|&r| along.iter().map(move |&a| to(a, r)));
+                let net = Net::new(3, 11, points.collect());
+                (across.clone(), long.clone(), net)
+            } else {
+                let points = along
+                    .iter()
+                    .flat_map(|&a| rows.iter().map(move |&r| to(a, r)));
+                let net = Net::new(11, 3, points.collect());
+                (long.clone(), across.clone(), net)
+            };
+            let whole = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+            let net = NurbsSurface::new(ku, kv, net.unwrap(), None).unwrap();
+            (Surface::Nurbs(Arc::new(net)), whole)
+        })
+    }
+
+    /// Between a node and a station past creases there may be another node, which no second partial
+    /// shows: on [`dipped`]'s sheets the branch from `(-1, k)` runs through one and arrives at the origin
+    /// along `y = k x`, not straight on along `y = -k x`. None is told from past the creases, and each
+    /// branch is from nearer than they are; so on either side of the origin, both ways round, and
+    /// with the creases in the other parameter.
+    #[test]
+    fn a_node_past_a_crease_is_asked_for_from_nearer() {
+        const TOL: f64 = 1e-6;
+        const K: f64 = 1.0 / 64.0;
+        for (turned, swapped) in [(false, false), (true, false), (false, true), (true, true)] {
+            let [(floor, fe), (sheet, se)] = dipped(turned, swapped);
+            let way = if turned { -1.0 } else { 1.0 };
+            let on = |x: f64, y: f64| {
+                let [u, v] = if swapped { [y, x] } else { [x, y] };
+                [u, v, u, v]
+            };
+            let end = End::Point {
+                x: [0.0; 4],
+                p: Point3::new(0.0, 0.0, 0.0),
+                tangent: true,
+            };
+            let pair = Surfaces::ending([&floor, &sheet], [&fe, &se], end, TOL);
+            // the sheet does dip to the floor there
+            let dip = pair.point(on(-0.5625 * way, 0.0)).unwrap();
+            assert!(dip.z.abs() < 1e-15, "{dip:?}");
+            for (from, slope, told) in [
+                (-1.0, -K, false),
+                (-1.0, K, false),
+                (-0.125, -K, true),
+                (-0.125, K, true),
+                (0.125, -K, true),
+                (0.125, K, true),
+            ] {
+                let what = format!("turned {turned} swapped {swapped} {from} {slope}");
+                let into = Vec3::new(-from * way, 0.0, 0.0);
+                let x = on(from * way, slope * from * way);
+                let prev = pair.station(x, into).unwrap().unwrap();
+                assert!((prev.t.y / prev.t.x - slope).abs() < 1e-9, "{what}");
+                let ahead = pair.node_ahead(&prev, 1.1).unwrap();
+                let over = pair.onward(&prev, [0.0; 4]).unwrap();
+                if told {
+                    let Ahead::At(at) = ahead else {
+                        panic!("{what}: {ahead:?}");
+                    };
+                    for s in [at, over.unwrap()] {
+                        assert!((s.t.y / s.t.x - slope).abs() < 1e-9, "{what}: {s:?}");
+                        assert!(s.t.dot(into) > 0.0, "{what}: {s:?}");
+                    }
+                } else {
+                    assert!(matches!(ahead, Ahead::Nearer(_)), "{what}: {ahead:?}");
+                    assert!(over.is_none(), "{what}: {over:?}");
+                }
+            }
+            // a crease through the node is there from however near
+            let dip = on(-0.609_375 * way, 0.0);
+            let node = pair.point(dip).unwrap();
+            let near = on((-0.609_375 - 0.01) * way, 0.0);
+            let none = branch_of(
+                [&floor, &sheet],
+                [&fe, &se],
+                Surfaces::uv(dip),
+                node,
+                [Vec3::new(1.0, K, 0.0), Vec3::new(1.0, -K, 0.0)],
+                pair.point(near).unwrap() + Vec3::new(0.0, 0.5 * K * 0.01, 0.0),
+                0.0,
+                TOL,
+            );
+            assert_eq!(none, Told::Not, "turned {turned} swapped {swapped}");
         }
     }
 

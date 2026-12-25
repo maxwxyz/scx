@@ -163618,6 +163618,13 @@ along one branch and turns off along the other just short of the node. The trace
   between the station and the node keep that form's signs, and outweigh the sides' miss at the node,
   the crossing in the station's quadrant is one arc: that half branch. Where they do not, an end is
   asked again from half as far, and a node inside the trace is not moved onto.
+- **Creases.** The second partials say how the first go on only where those are continuous. A net's
+  inner knot as many times over as its degree, and a closed net's cut, may hide a jump, and the
+  crossing may pass through another node there. So no such line may cross the piece, read by the
+  knots' multiplicities before the piece is cut at the extents: the question is asked from nearer,
+  and where the node is itself on one it is not answered. An open net's own end is none, its last
+  span going on past it. Rounds' nets do have nodes on inner knots of that kind whose partials agree
+  to rounding; those nodes are declined too, and the trace ends there on its last tangent, as before.
 - **The line the sides cross in.** PF8590 holds a span to that line, but not beside a touch the trace
   ends on. At a node the trace runs over every span is held to it too, let off at each station only by
   what the sides' recorded miss at the node moves it, the miss over the sine of their angle
@@ -163630,13 +163637,3 @@ corner, and the point held before this change too. The fault stood on the flat n
 (`flat_nut_groove_rounds`), Sample: the mitres bent 7.58 degrees at r 3.5 and 24.96 at r 4 in their
 last 0.02 mm, now 2.74 and 2.39, the turn of the rib itself. Both bodies were clean before and after,
 at the pin's volume.
-
-One refusal changes its name: `angled_corner_block/top_round_with_cut_nurbs`, which PF8757 keeps open,
-stops as `blend_loop` where it stopped as `trace_roll_on`. The mitre there runs on the same line as
-before, reached in fewer steps; the smaller round rolled along it fails either way, now later.
-
-**Two Sample lines.** `pt-3b55f1bc13b899e2#0` and `pt-9c4050fffb0588f5#0` (the loft rim's four
-chamfers, PF8891) are recorded with `BandCutSections` in place of `RailMeetings`, as they were
-before PF8817. Three of the four corners' vertices on the rim owed `RailMeetings` beside it; none
-does now, the other debts are the same ones, and the Sample volume is Prove's to the last digit
-printed (17402.433826849854). Shape and Full check are as before, and Prove's bodies are unchanged.

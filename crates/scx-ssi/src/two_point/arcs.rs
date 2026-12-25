@@ -16,11 +16,17 @@
 //! what the slope of `w` there adds: they cross on it once. So they do on each line nearer, down to
 //! where that miss hides them: the crossing in the quadrant is one arc, and it is the half branch
 //! of that quadrant.
+//!
+//! The second partials say how the first go on only where those are continuous: across a knot line of
+//! a net as many times over as its degree, or where a closed net's end meets its start, they may
+//! jump, and the crossing may pass through another node there. So no such line may cross the piece
+//! ([`clear_of_creases`]).
 
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::partials;
@@ -56,7 +62,8 @@ fn inverse([[a, b], [c, d]]: [[Ivl; 2]; 2]) -> Option<[[Ivl; 2]; 2]> {
 /// Which half branch into the node the point `at` of the sides' crossing is on. At the node, at the
 /// sides' parameters `uv` and midway at `p`, their branches are `dirs`; `miss` is how far they are
 /// apart there and at `at` together. The sides are read over their extents `e`: past an extent's
-/// edge there is no crossing to be on.
+/// edge there is no crossing to be on. Nearer than `least` the question is not asked again.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn branch_of(
     s: [&Surface; 2],
     e: [&Extent2d; 2],
@@ -65,6 +72,7 @@ pub(super) fn branch_of(
     dirs: [Vec3; 2],
     at: Point3,
     miss: f64,
+    least: f64,
 ) -> Told {
     let [d1, d2] = dirs;
     let (c1, c2) = ((d1 + d2) * 0.5, (d1 - d2) * 0.5);
@@ -79,9 +87,10 @@ pub(super) fn branch_of(
         return Told::Nearer;
     }
     let corner = [r.copysign(x), r.copysign(y)];
+    let share = least / at.distance(p);
     let mut heights = [const { None }; 2];
     for (slot, ((s, e), uv)) in heights.iter_mut().zip(s.into_iter().zip(e).zip(uv)) {
-        match height(s, e, uv, [n, g1, g2], corner) {
+        match height(s, e, uv, [n, g1, g2], corner, share) {
             Ok(h) => *slot = Some(h),
             Err(told) => return told,
         }
@@ -122,15 +131,71 @@ pub(super) fn branch_of(
     }
 }
 
+/// Whether no line of `s` across which its first partials may jump, by the knots' multiplicities,
+/// lies within `d` of the parameters `uv`, whatever extent the surface is read over: the node may
+/// itself be on one at the extent's edge. Else [`Told::Nearer`], and [`Told::Not`] where one is still
+/// within `share` of `d`, as one through `uv` is, or the lines cannot be told.
+fn clear_of_creases(s: &Surface, uv: Point2, d: [Ivl; 2], share: f64) -> Result<(), Told> {
+    let over = |at: f64, d: Ivl| (at + d.lo, at + d.hi);
+    let mut told = Ok(());
+    let mut meet = |line: f64, at: f64, d: Ivl| {
+        let off = line - at;
+        let reach = if off < 0.0 { d.lo } else { d.hi };
+        if off / reach < share {
+            told = Err(Told::Not);
+        } else if told.is_ok() {
+            told = Err(Told::Nearer);
+        }
+    };
+    let axes = [(ParamAxis::U, uv.x), (ParamAxis::V, uv.y)];
+    match s {
+        Surface::Nurbs(n) => {
+            for ((axis, at), d) in axes.into_iter().zip(d) {
+                let (lo, hi) = over(at, d);
+                let kv = n.knot_vector(axis);
+                // past an open net's own end its last span goes on, as smooth as within; a closed
+                // one's end is where another copy starts
+                let (a, b) = if n.period(axis).is_some() {
+                    (f64::NEG_INFINITY, f64::INFINITY)
+                } else {
+                    kv.ends()
+                };
+                for k in n.knot_lines(axis, lo, hi).ok_or(Told::Not)? {
+                    if a < k.own && k.own < b && k.times >= kv.degree() {
+                        meet(k.at, at, d);
+                    }
+                }
+            }
+        }
+        Surface::Procedural(p) => {
+            let [(u0, u1), (v0, v1)] = [over(uv.x, d[0]), over(uv.y, d[1])];
+            let piece = Extent2d::from_bounds(u0, v0, u1, v1).ok_or(Told::Not)?;
+            let lines = p.smoothness(piece).below(1);
+            for ((axis, at), d) in axes.into_iter().zip(d) {
+                for &(line, _) in lines.lines(axis) {
+                    meet(line, at, d);
+                }
+            }
+            if told.is_ok() && !lines.is_empty() {
+                return Err(Told::Not);
+            }
+        }
+        // an analytic side is one smooth surface, however its arcs are written
+        _ => {}
+    }
+    told
+}
+
 /// The height of `s` over the plane through its point at `uv` across `n`, over the triangle from
 /// there to `corner[0]` along the first coordinate and `corner[1]` along the second, whose dual
-/// vectors are `g1` and `g2` ([`branch_of`]).
+/// vectors are `g1` and `g2` ([`branch_of`]; `share` is [`clear_of_creases`]'s).
 fn height(
     s: &Surface,
     e: &Extent2d,
     uv: Point2,
     [n, g1, g2]: [Vec3; 3],
     corner: [f64; 2],
+    share: f64,
 ) -> Result<Height, Told> {
     let at = |v: f64| Ivl::from(v);
     let (_, su, sv) = partials(s, uv).ok_or(Told::Not)?;
@@ -150,6 +215,7 @@ fn height(
         let more = 0.25 * (to.hi - to.lo);
         Ivl::new(to.lo - more, to.hi + more)
     });
+    clear_of_creases(s, uv, [du, dv], share)?;
     let piece = Extent2d::from_bounds(
         (uv.x + du.lo).max(e.x_min()),
         (uv.y + dv.lo).max(e.y_min()),
@@ -192,4 +258,63 @@ fn height(
             form(along_q, along_q),
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::*;
+
+    /// The first partials may jump across a knot as many times over as the degree and across a closed
+    /// net's cut, not across a single knot, nor past an open net's end: a square ring of degree 2,
+    /// its corner at `u = 2` a double knot, open and closed.
+    #[test]
+    fn creases_are_repeated_knots_and_a_closed_nets_cut() {
+        let ku = vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+        let ring = [
+            [2.0, 0.0],
+            [2.0, 3.0],
+            [0.0, 3.0],
+            [-2.0, 3.0],
+            [-2.0, 0.0],
+            [2.0, 0.0],
+        ];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+            .collect();
+        let open = NurbsSurface::new(
+            KnotVector::new(2, ku).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(6, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let closed = open.clone().with_period(ParamAxis::U).unwrap();
+        let [open, closed] = [open, closed].map(|n| Surface::Nurbs(Arc::new(n)));
+        let (not, nearer) = (Err(Told::Not), Err(Told::Nearer));
+        for (at, on_open, on_closed) in [
+            (1.0, Ok(()), Ok(())),
+            (2.0, not, not),
+            (1.75, nearer, nearer),
+            (2.25, nearer, nearer),
+            (0.0, Ok(()), not),
+            (3.0, Ok(()), not),
+            (2.75, Ok(()), nearer),
+            (0.25, Ok(()), nearer),
+            (3.25, Ok(()), nearer),
+        ] {
+            let d = [Ivl::new(-0.5, 0.5); 2];
+            for (s, want) in [(&open, on_open), (&closed, on_closed)] {
+                let got = clear_of_creases(s, Point2::new(at, 0.0), d, 1e-6);
+                assert_eq!(got, want, "u {at}");
+            }
+        }
+    }
 }
