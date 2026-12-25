@@ -24,6 +24,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -368,6 +369,123 @@ fn an_angle_beside_a_net_a_little_off_its_cylinder_is_refused() {
                     ..
                 })) if by > 0.0 => {}
                 other => panic!("{by} {promotes}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// `body` moved along its upright edge by `up`.
+fn lifted(body: &Brep, up: f64) -> Brep {
+    let doc = Document::default();
+    let mut draft = body.edit();
+    let by = Affine::translation(Vec3::new(0.0, 0.0, up));
+    draft.transform(&by, &doc).unwrap();
+    draft.finish(&doc).unwrap().0
+}
+
+/// `body` with its hollow wall's net rippled beside the edge: a knot every 0.05 over the last 1.6
+/// of it and the points they leave moved `by` along y, to either side in turn. The last three rows
+/// stay, and with them the edge and the wall's tangent and bend there.
+fn rippled(body: &Brep, hollow: f64, by: f64) -> Brep {
+    let [_, wall] = walls(body, hollow);
+    let Surface::Nurbs(n) = body.face(wall).unwrap().surface() else {
+        panic!("no net");
+    };
+    let end = n.domain().x_max();
+    let n = (1..=32).fold(n.as_ref().clone(), |n, k| {
+        n.insert_knot(ParamAxis::U, end - 0.05 * f64::from(k), 1)
+            .unwrap()
+    });
+    let mut points = n.points().clone();
+    let rows = points.rows().count();
+    for i in rows - 30..rows - 3 {
+        let by = if i % 2 == 0 { by } else { -by };
+        for p in points.row_mut(i).unwrap() {
+            p[1] += by;
+        }
+    }
+    let knots = |a| n.knot_vector(a).clone();
+    let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
+    let moved = NurbsSurface::new(u, v, points, n.weights().cloned()).unwrap();
+    let mut draft = body.edit();
+    draft.face_mut(wall).unwrap().surface = Surface::Nurbs(Arc::new(moved));
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// How far along the hollow wall of `body`, the net itself, the chamfer's vertices on it stand
+/// from the edge: the length of the net's own line at their height.
+fn hollow_feet(body: &Brep, done: &Brep, hollow: f64) -> Vec<f64> {
+    let [_, wall] = walls(body, hollow);
+    let net = body.face(wall).unwrap().surface().clone();
+    let Surface::Nurbs(n) = &net else {
+        panic!("no net");
+    };
+    let end = n.domain().x_max();
+    done.vertices()
+        .map(|v| v.record().point)
+        .filter(|p| (0.5..1.5).contains(&p.x) && p.y < 0.0)
+        .filter_map(|p| {
+            let read = net
+                .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+            let foot = read.foot();
+            // at 1e6 up the edge a vertex stands some 1e-6 past the net's end, along the edge
+            let on = (foot.point - p).length() < 1e-5;
+            let at = |k: u32| {
+                let t = f64::from(k) / 40_000.0;
+                net.point(Point2::new(foot.at.x + t * (end - foot.at.x), foot.at.y))
+            };
+            on.then(|| (0..40_000).map(|k| (at(k + 1) - at(k)).length()).sum())
+        })
+        .collect()
+}
+
+/// Neither where the body stands nor how often its wall rises and falls lets a wrong foot by. A
+/// net 1e-7 off its cylinder, or one with 27 ripples of 1e-7 that leave its bend at the edge alone,
+/// is solved on the net, at the origin and up its edge, where the coordinates are 1e3 and 1e6.
+#[test]
+fn a_net_wall_off_its_cylinder_is_held_wherever_it_stands_and_however_it_runs() {
+    let round = between_walls(10.0, 10.0, false);
+    let bodies = [
+        ("round", round.clone()),
+        ("moved row", with_row_moved(&round, 10.0, 1e-7)),
+        ("rippled", rippled(&round, 10.0, 1e-7)),
+    ];
+    let runs = [
+        (0.0, Proofs::Sample),
+        (0.0, Proofs::Prove),
+        (1024.0, Proofs::Sample),
+        (1_048_576.0, Proofs::Sample),
+    ];
+    for (what, body) in bodies {
+        for (up, proofs) in runs {
+            let name = format!("{what} {up} {proofs:?}");
+            let body = lifted(&body, up);
+            let ask = BlendAsk {
+                edges: vec![upright(&body)],
+                size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+                section: Section::Chord,
+            };
+            let done = within(proofs, true, |cx| blend(&body, &[ask], cx))
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                .done
+                .body;
+            let report =
+                within(proofs, true, |cx| scx_check::check(&done, cx, Scope::Full)).unwrap();
+            assert!(report.is_clean(), "{name}: {report:?}");
+            for feet in [bulging_feet(&done, 10.0), hollow_feet(&body, &done, 10.0)] {
+                assert_eq!(feet.len(), 2, "{name}: {feet:?}");
+                assert!(
+                    feet.iter().all(|s| (s - 1.0).abs() < 1e-9),
+                    "{name}: {feet:?}"
+                );
+            }
+            let along = WarningKind::Sampled {
+                owed: Owed::ChamferAlong,
+            };
+            let held = sampled_warnings(&done).iter().any(|w| w.kind == along);
+            if what != "round" || up == 0.0 {
+                assert_eq!(held, what != "round", "{name}");
             }
         }
     }

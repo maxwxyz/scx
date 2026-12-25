@@ -65,8 +65,8 @@ use scx_nurbs_surface::ParamAxis;
 use crate::error::SurfaceError;
 use crate::procedural::{Definition, Offset};
 use crate::recognize::{
-    clear_of_poles, left_over, offset_on_quadric, on_quadric, on_side, recognize,
-    recognize_revolution,
+    clear_of_poles, leans_from_quadric, left_over, offset_on_quadric, on_quadric, on_side,
+    recognize, recognize_revolution,
 };
 use crate::surface::Surface;
 
@@ -324,6 +324,51 @@ impl StandIn {
             over,
             within,
         })
+    }
+
+    /// Whether `support` over the uv box `over` is proved to follow this claim's surface within
+    /// `within` everywhere, on its side, its normals nowhere more than `lean` radians from the
+    /// surface's: a claim of place alone ([`StandIn::proved`]) bounds no direction, and so no
+    /// distance along the support. `false` where that is not proved.
+    ///
+    /// # Errors
+    ///
+    /// [`recognize`]'s.
+    pub fn follows(
+        &self,
+        support: &Surface,
+        over: Extent2d,
+        within: Accuracy,
+        lean: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError> {
+        let claimed = self.surface();
+        match Self::proved(support, claimed.clone(), over, within, within, budget, stop) {
+            Ok(_) => {}
+            Err(StandInError::Surface(e)) => return Err(*e),
+            Err(_) => return Ok(false),
+        }
+        let off = within.length();
+        match support {
+            Surface::Nurbs(_) => {
+                leans_from_quadric(support, claimed, &over, off, lean, budget, stop)
+            }
+            Surface::Procedural(p) => match p.definition() {
+                // an offset has its base's normals, and its quadric those of the base's
+                Definition::Offset(o) => match (
+                    o.base(),
+                    offset(claimed, Length::from_mm(-o.distance().mm())),
+                ) {
+                    (b @ Surface::Nurbs(_), Some(under)) => {
+                        leans_from_quadric(b, &under, &over, off, lean, budget, stop)
+                    }
+                    (b, _) => Ok(is_analytic(b)),
+                },
+                _ => Ok(false),
+            },
+            _ => Ok(false),
+        }
     }
 
     /// The same claim of `support` over its scope joined with the boxes `more`, proved
@@ -647,6 +692,41 @@ mod tests {
             "{again:?}"
         );
         assert!(of(&moved(base, 0.1 * sign, over), &over).is_some());
+    }
+
+    /// Row `PF9050`: a cylinder written as a net follows it to roundings in place and direction.
+    /// One with a point moved by 1e-9 over a span of 0.05 stays that close to it and leans by 4e-8.
+    #[test]
+    fn a_net_that_leans_from_its_quadric_does_not_follow_it() {
+        let k = Cylinder::new(Frame::WORLD, Length::from_mm(4.0), Sense::Forward).unwrap();
+        let whole = Extent2d::from_bounds(0.0, 0.0, 6.0, 3.0).unwrap();
+        let n = Surface::Cylinder(k).to_nurbs(&whole).unwrap();
+        let over = n.domain();
+        let axis = ParamAxis::U;
+        let mid = 0.3 * over.x_max();
+        let n = (0..4).fold(n, |n, i| {
+            n.insert_knot(axis, mid + 0.05 * f64::from(i), 1).unwrap()
+        });
+        let follows = |n: NurbsSurface<3>, within: f64, lean: f64| {
+            let s = Surface::Nurbs(Arc::new(n));
+            let claim = of(&s, &over).unwrap();
+            let within = Accuracy::new(Length::from_mm(within)).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            claim
+                .follows(&s, over, within, lean, &mut budget, &stop)
+                .unwrap()
+        };
+        assert!(follows(n.clone(), 1e-11, 1e-9));
+        let mut points = n.points().clone();
+        let i = points.rows().count() / 2;
+        for p in points.row_mut(i).unwrap() {
+            *p = p.map(|x| x * (1.0 + 2.5e-10));
+        }
+        let knots = |a| n.knot_vector(a).clone();
+        let (u, v) = (knots(axis), knots(ParamAxis::V));
+        let off = NurbsSurface::new(u, v, points, n.weights().cloned()).unwrap();
+        assert!(follows(off.clone(), 5e-9, 1e-6));
+        assert!(!follows(off, 5e-9, 1e-9));
     }
 
     /// Row `PF6442`: the offsets, either way, of a cylinder, a cone, a sphere (a band of
