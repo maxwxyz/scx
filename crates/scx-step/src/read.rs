@@ -6,17 +6,18 @@ use std::sync::Arc;
 
 use scx_p21::error::EntityCause;
 use scx_p21::product::{self, BodyKind, ItemKind};
-use scx_p21::units::Units;
+use scx_p21::units::{UnitKind, Units};
 use scx_p21::{Exchange, Instance, P21Error, Param, protocol};
 
 use crate::construction::ConstructionKind;
 use crate::curves::{self, CurveSetKind, ImportedCurves};
 use crate::error::StepError;
+use crate::external;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::skeleton::{self, ShellPlan};
 use crate::tessellated;
-use crate::units::{self, Resolved, UnitsFault};
+use crate::units::{self, Resolved, UnitsFault, Unreadable};
 use crate::unused;
 
 /// What the caller decides about a read.
@@ -239,18 +240,18 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     let mut construction = Vec::new();
     let mut number = 0;
     let mut skipped = Vec::new();
-    let mut warnings: Vec<ImportWarning> = declared
-        .doubt
-        .iter()
-        .cloned()
-        .map(ImportWarning::Protocol)
-        .collect();
+    let early = ex.ends_early.map(ImportWarning::EndsEarly);
+    let doubts = declared.doubt.iter().cloned().map(ImportWarning::Protocol);
+    let mut warnings: Vec<ImportWarning> = early.into_iter().chain(doubts).collect();
     // What a context says is read once, whether it reads or not: many representations share it.
-    let mut contexts: BTreeMap<Option<u64>, Result<Resolved, UnitsFault>> = BTreeMap::new();
+    let mut contexts: BTreeMap<Option<u64>, Result<(Resolved, Arc<Unreadable>), UnitsFault>> =
+        BTreeMap::new();
     let mut units_of = |ctx: Option<u64>| {
-        *contexts
+        let read = || units::resolve_noting(ex, ctx, opts.assume_units);
+        contexts
             .entry(ctx)
-            .or_insert_with(|| units::resolve(ex, ctx, opts.assume_units))
+            .or_insert_with(|| read().map(|(context, unreadable)| (context, Arc::new(unreadable))))
+            .clone()
     };
     let constructs = |rep: usize| products.construction.binary_search(&rep).is_ok();
     // The representation each body is read by: the first of the products' own shapes that lists
@@ -294,7 +295,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     let mut of_units: Vec<(Option<u64>, ImportWarning)> = Vec::new();
     // The units and uncertainty of a representation that bodies are read in, once for each.
     let mut resolve = |representation: Option<u64>, ctx: Option<u64>| {
-        let context = units_of(ctx)?;
+        let (context, unreadable) = units_of(ctx)?;
         if context.assumed.any() {
             assumed.push(AssumedUnits {
                 representation,
@@ -305,6 +306,35 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         if context.several_uncertainties {
             let several = ImportWarning::SeveralUncertainties { representation };
             of_units.push((representation, several));
+        }
+        for (kind, unit) in unreadable.units.iter().copied() {
+            let (size, assumed) = match kind {
+                UnitKind::Angle => (context.units.ang, context.assumed.angle),
+                _ => (context.units.len, context.assumed.length),
+            };
+            let said = if assumed {
+                ImportWarning::UnreadableUnit {
+                    representation,
+                    unit,
+                    kind,
+                    size,
+                }
+            } else {
+                ImportWarning::IgnoredUnit {
+                    representation,
+                    unit,
+                    kind,
+                    size,
+                }
+            };
+            of_units.push((representation, said));
+        }
+        for measure in unreadable.uncertainties.iter().copied() {
+            let ignored = ImportWarning::IgnoredUncertainty {
+                representation,
+                measure,
+            };
+            of_units.push((representation, ignored));
         }
         if let Some(unit) = context.unknown_prefix {
             let prefix = ex
@@ -515,7 +545,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             };
         }
     }
-    let (mut products, left_out) = products::tree(ex, &products, &lengths, read_by)?;
+    let (mut tree, left_out) = products::tree(ex, &products, &lengths, read_by)?;
+    warnings.extend(left_out);
+    let (left_out, managed) = external::fill(ex, &products, &mut tree.parts);
     warnings.extend(left_out);
     assumed.sort_by_key(|a: &AssumedUnits| a.representation);
     let mut numbers: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
@@ -527,7 +559,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         .into_iter()
         .map(|(entity, numbers)| (entity, numbers.into()))
         .collect();
-    for item in &mut products.construction {
+    for item in &mut tree.construction {
         if let Some(numbers) = numbers.get(&item.entity) {
             item.numbers = Arc::clone(numbers);
         }
@@ -539,7 +571,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
     // A set of curves that is placed nowhere, or holds what is not read, is reported, though its
     // curves are made.
-    let placed = products.curves.iter().map(|c| c.entity);
+    let placed = tree.curves.iter().map(|c| c.entity);
     let not_read = skipped.iter().map(|s| s.entity);
     let not_read = not_read.filter(|set| set_by.contains_key(set));
     let sets_used: BTreeSet<u64> = placed.chain(not_read).collect();
@@ -547,17 +579,19 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     listed.extend(sets_used.into_iter().filter(all_read));
     // A tessellated item is listed, but its triangles are not read here. The mapped items that
     // lead to one of the others are used, but not all they lead to.
-    let read = products.construction.iter();
+    let read = tree.construction.iter();
     for i in read.filter(|i| i.kind != ConstructionKind::Tessellated) {
         listed.insert(i.entity);
         mapped.extend(i.mapped_by.iter().copied());
     }
-    warnings.extend(unused::warnings(ex, &taken, &listed, &mapped));
+    let files = tree.parts.iter().flat_map(|p| &p.external_files);
+    let files = files.map(|f| f.document).chain(managed);
+    warnings.extend(unused::warnings(ex, &taken, files, &listed, &mapped));
     Ok(Imported {
         bodies,
         construction,
         curves,
-        products,
+        products: tree,
         skipped,
         report: ImportReport {
             declared,

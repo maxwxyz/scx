@@ -31,8 +31,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{EntityCause, Limit};
 use scx_p21::part42::geom::Placement;
 use scx_p21::product::{
-    BodyKind, Definition, Frame, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence, Operator,
-    ProductStructure, Transformation,
+    BodyKind, Definition, Frame, ItemKind, Link, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence,
+    Operator, ProductStructure, Transformation,
 };
 use scx_p21::units::UnitsFault;
 use scx_p21::{Exchange, P21Error};
@@ -40,6 +40,7 @@ use scx_p21::{Exchange, P21Error};
 use crate::construction::{self, ConstructionItem};
 use crate::curves::PlacedCurves;
 use crate::error::StepError;
+use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
@@ -62,6 +63,10 @@ pub struct Part {
     pub part_number: String,
     /// The `PRODUCT_DEFINITION_FORMATION`'s id, its revision as the file gives it (empty: none).
     pub revision: String,
+    /// The files outside this one the file names for it, in entity order of the records that
+    /// give them to it; those of a managed document stand where the document is given to the
+    /// part, in the order in which it is given them ([`crate::external`]).
+    pub external_files: Vec<ExternalFile>,
 }
 
 /// The assembly occurrence that places an [`Instance`] in its parent.
@@ -292,33 +297,12 @@ pub(crate) fn tree(
             .collect(),
         ..Reach::default()
     };
-    let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
-    // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
-    // component; it does not say two representations are one shape, even without a
-    // transformation, or where the occurrence itself was left out.
-    for (i, link) in ps.links.iter().enumerate() {
-        if link.transformation.is_some() || ps.placing.binary_search(&i).is_ok() {
-            continue;
-        }
-        // Nor does one that ties construction geometry to a shape. A complex instance of it was
-        // read as a plain relationship before it was told apart: it is walked still, for the
-        // numbers of the bodies placed then, and what it leads to is taken out below.
-        if link.construction
-            && !ex
-                .get(link.entity)
-                .is_some_and(scx_p21::Instance::is_complex)
-        {
-            continue;
-        }
-        if link.rep_1 < plain.len() && link.rep_2 < plain.len() {
-            if let Some(l) = plain.get_mut(link.rep_1) {
-                l.push(link.rep_2);
-            }
-            if let Some(l) = plain.get_mut(link.rep_2) {
-                l.push(link.rep_1);
-            }
-        }
-    }
+    // A relationship that ties construction geometry to a shape does not say they are one. A
+    // complex instance of it was read as a plain relationship before it was told apart: it is
+    // walked still, for the numbers of the bodies placed then, and what it leads to is taken out
+    // below.
+    let complex = |l: &Link| ex.get(l.entity).is_some_and(scx_p21::Instance::is_complex);
+    let plain = plain_links(ps, |l| !l.construction || complex(l));
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
     // Any other item is read in the first representation that lists it, the products' own before
     // the others; one whose length unit does not read after all that do. Without construction
@@ -503,6 +487,30 @@ pub(crate) fn tree(
     ))
 }
 
+/// Representations related to each by a relationship without a transformation: the same shape
+/// written in another representation; `joins` says of each whether it counts.
+pub(crate) fn plain_links(ps: &ProductStructure, joins: impl Fn(&Link) -> bool) -> Vec<Vec<usize>> {
+    let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
+    // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
+    // component; it does not say two representations are one shape, even without a
+    // transformation, or where the occurrence itself was left out.
+    for (i, link) in ps.links.iter().enumerate() {
+        let apart = link.transformation.is_some() || ps.placing.binary_search(&i).is_ok();
+        if apart || !joins(link) {
+            continue;
+        }
+        if link.rep_1 < plain.len() && link.rep_2 < plain.len() {
+            if let Some(l) = plain.get_mut(link.rep_1) {
+                l.push(link.rep_2);
+            }
+            if let Some(l) = plain.get_mut(link.rep_2) {
+                l.push(link.rep_1);
+            }
+        }
+    }
+    plain
+}
+
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
 #[derive(Default)]
 pub(crate) struct Reach {
@@ -621,6 +629,7 @@ fn part(ps: &ProductStructure, d: &Definition) -> Part {
         description: d.description.clone(),
         part_number: product.map_or_else(String::new, |p| p.id.clone()),
         revision: d.revision.clone(),
+        external_files: Vec::new(),
     }
 }
 

@@ -15,11 +15,13 @@
 //! took nor skipped it (its representation belongs to no product). A curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
 //! its entity id. Such a curve or a set of curves is read where it is of a part's shape
-//! ([`crate::curves`]) and unused elsewhere; such a surface is not read. One that a body of the read is made of is used. What
-//! a constructive geometry representation lists is read as construction geometry
-//! ([`ProductTree::construction`](crate::ProductTree::construction)), and what it is made of
-//! with it, also where a bound of that list left it out, which is said there. A document is
-//! used where the PMI read takes a part's dimensioning standard from it.
+//! ([`crate::curves`]) and unused elsewhere; such a surface is not read. One that a body of the
+//! read is made of is used. What a constructive geometry representation lists is read as
+//! construction geometry ([`ProductTree::construction`](crate::ProductTree::construction)), and
+//! what it is made of with it, also where a bound of that list left it out, which is said there.
+//! A document is used where the PMI read takes a part's dimensioning standard from it, or where
+//! it is a part's file, or the managed document that gave it, in
+//! [`Part::external_files`](crate::Part).
 //!
 //! **A record is counted once, as the outermost thing it belongs to**, of whatever group. A
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
@@ -196,22 +198,27 @@ impl<'a> Group<'a> {
     }
 }
 
-/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped
-/// `listed` the construction geometry it gives and `mapped` the mapped items it comes by, of
-/// which what else they place is not used by that: the named groups in the tables' order,
-/// then the other kinds by their first record; at most
+/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped,
+/// `files` the documents it gave as a part's external files, or found those by, `listed` the
+/// construction geometry and the curves it gives and `mapped` the mapped items these come by, of
+/// which what else they place is not used by that: the named groups in the tables' order, then
+/// the other kinds by their first record; at most
 /// [`MAX_UNUSED`], and the totals where there are more.
 pub(crate) fn warnings(
     ex: &Exchange,
     taken: &BTreeSet<u64>,
+    files: impl Iterator<Item = u64>,
     listed: &BTreeSet<u64>,
     mapped: &BTreeSet<u64>,
 ) -> Vec<ImportWarning> {
-    let kinds = Kinds::new(ex);
+    let mut kinds = Kinds::new(ex);
+    kinds.documents.extend(files);
     let used = kinds.used(taken, listed);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
     for (id, e) in ex.in_id_order().iter() {
-        // Construction geometry a body is made of too is not read as construction geometry.
+        // Left out before the outermost are looked for: a record that is not reported must not
+        // hide one that is. Construction geometry a body is made of too is not read as
+        // construction geometry.
         if !listed.contains(&id)
             && !mapped.contains(&id)
             && let Some(group) = kinds.group(id, e, taken)
@@ -220,11 +227,11 @@ pub(crate) fn warnings(
             unused.push((id, group));
         }
     }
-    let held = kinds.held(&unused);
+    let held = kinds.held(&unused, &used);
     // Each group's number of records and the first of them.
     let mut groups: BTreeMap<Group<'_>, (usize, u64)> = BTreeMap::new();
     for (id, group) in unused {
-        if !held.contains(&id) {
+        if !held.contains_key(&id) {
             groups.entry(group).or_insert((0, id)).0 += 1;
         }
     }
@@ -259,13 +266,15 @@ struct Kinds<'a> {
     ex: &'a Exchange,
     /// Every kind the tables name: `None` a known one.
     table: HashMap<&'static str, Option<usize>, FixedState>,
+    /// [`CURVES`], [`SURFACES`] and [`THROUGH`]: asked of every reference a walk meets.
+    geometry: HashSet<&'static str, FixedState>,
     /// The records whose place says what they are.
     placed: BTreeMap<u64, Group<'a>>,
     /// The shape and construction representations that are only there for a `REPRESENTATION_MAP`
     /// to place: what holds the mapped item holds what they list.
     mapped: BTreeSet<u64>,
-    /// The documents the PMI read takes a standard from.
-    standards: BTreeSet<u64>,
+    /// The documents that are read: for a standard by the PMI read, or as a part's external file.
+    documents: BTreeSet<u64>,
 }
 
 impl<'a> Kinds<'a> {
@@ -275,12 +284,15 @@ impl<'a> Kinds<'a> {
         for (i, (_, kinds)) in GROUPS.iter().enumerate() {
             table.extend(kinds.iter().map(|k| (*k, Some(i))));
         }
+        let mut geometry = HashSet::with_hasher(FixedState);
+        geometry.extend(CURVES.iter().chain(&SURFACES).chain(&THROUGH).copied());
         let mut kinds = Self {
             ex,
             table,
+            geometry,
             placed: BTreeMap::new(),
             mapped: BTreeSet::new(),
-            standards: standard_documents(ex),
+            documents: standard_documents(ex),
         };
         kinds.place();
         kinds
@@ -343,7 +355,7 @@ impl<'a> Kinds<'a> {
         let mut other = None;
         for r in e.records() {
             match self.table.get(r.name.as_str()) {
-                Some(Some(_)) if self.standards.contains(&id) => return None,
+                Some(Some(_)) if self.documents.contains(&id) => return None,
                 Some(Some(i)) => return Some(Group::Table(*i)),
                 Some(None) => {}
                 None if LINKS.iter().any(|l| r.name.ends_with(l)) => {}
@@ -359,9 +371,7 @@ impl<'a> Kinds<'a> {
     fn holds(&self, e: &Instance) -> bool {
         e.records().iter().any(|r| {
             let name = r.name.as_str();
-            THROUGH.contains(&name)
-                || CURVES.contains(&name)
-                || SURFACES.contains(&name)
+            self.geometry.contains(name)
                 || match self.table.get(name) {
                     Some(group) => group.is_some(),
                     None => !LINKS.iter().any(|l| name.ends_with(l)),
@@ -375,7 +385,15 @@ impl<'a> Kinds<'a> {
     /// at. Nor does an attribute (`ID_ATTRIBUTE`), which names the record it refers to. Of
     /// records that refer to one another in a ring, the first stays outside, unless something
     /// outside the ring holds it. A body belongs to nothing: it is reported wherever it stands.
-    fn held(&self, unused: &[(u64, Group<'a>)]) -> HashSet<u64, FixedState> {
+    ///
+    /// What a body is made of (`used`) belongs to the body. Only construction geometry holds
+    /// through it, as a face listed so holds its plane; a set that names a body's face does not
+    /// hold the plane of it that is listed as construction geometry.
+    fn held(
+        &self,
+        unused: &[(u64, Group<'a>)],
+        used: &HashSet<u64, FixedState>,
+    ) -> HashMap<u64, bool, FixedState> {
         let names = |e: &Instance| e.name().ends_with("_ATTRIBUTE");
         let holders = unused.iter().filter(|(id, group)| {
             !matches!(group, Group::Kind(_)) && !self.ex.get(*id).is_none_or(names)
@@ -383,30 +401,40 @@ impl<'a> Kinds<'a> {
         // In file order, the holders no earlier one reaches: the first of a ring, and any that
         // only a later one holds. Then those from the last to the first: no earlier one reaches
         // a later, so what is still outside is what no other holds.
-        let (_, outside) = self.walk(holders.map(|(id, _)| *id));
-        self.walk(outside.into_iter().rev()).0
+        let starts = holders.map(|(id, group)| (*id, *group == Group::Construction));
+        let (_, outside) = self.walk(starts, used);
+        self.walk(outside.into_iter().rev(), used).0
     }
 
-    /// What the construction geometry `listed` is made of and, where the file lists curves or
-    /// surfaces by themselves that may be among it, the bodies `taken`.
+    /// What the construction geometry and the curves `listed` are made of and, where the file
+    /// lists geometry by itself that may be among it, the bodies `taken`.
     fn used(&self, taken: &BTreeSet<u64>, listed: &BTreeSet<u64>) -> HashSet<u64, FixedState> {
-        let free = self.placed.values().any(|g| *g != Group::Construction);
-        let taken = taken.iter().filter(|_| free);
-        self.walk(taken.chain(listed).copied()).0
+        let mut used = HashSet::with_hasher(FixedState);
+        let taken = taken.iter().filter(|_| !self.placed.is_empty());
+        let (held, _) = self.walk(taken.chain(listed).map(|id| (*id, true)), &used);
+        used.extend(held.into_keys());
+        used
     }
 
     /// From each of `starts` in turn, down what it holds: the records held, and the starts that
-    /// no earlier one holds.
-    fn walk(&self, starts: impl Iterator<Item = u64>) -> (HashSet<u64, FixedState>, Vec<u64>) {
-        let mut held = HashSet::with_hasher(FixedState);
+    /// no earlier one holds. A start goes through the records of `used` where its flag says so,
+    /// and else stops at them, but for those listed as construction geometry. The flag of a
+    /// record held is that of the starts that hold it, `true` where they differ: a record is
+    /// gone down from twice at most.
+    fn walk(
+        &self,
+        starts: impl Iterator<Item = (u64, bool)>,
+        used: &HashSet<u64, FixedState>,
+    ) -> (HashMap<u64, bool, FixedState>, Vec<(u64, bool)>) {
+        let mut held: HashMap<u64, bool, FixedState> = HashMap::with_hasher(FixedState);
         let mut outside = HashSet::with_hasher(FixedState);
         let mut order = Vec::new();
         let mut open = Vec::new();
-        for start in starts {
-            if held.contains(&start) || !outside.insert(start) {
+        for (start, through) in starts {
+            if held.contains_key(&start) || !outside.insert(start) {
                 continue;
             }
-            order.push(start);
+            order.push((start, through));
             open.push(start);
             while let Some(id) = open.pop() {
                 let records = self.ex.get(id).map_or(&[][..], Instance::records);
@@ -426,11 +454,13 @@ impl<'a> Kinds<'a> {
                                 || self.mapped.contains(&r)
                                 || self.holds(e))
                     };
-                    if !outside.contains(&r)
-                        && !held.contains(&r)
-                        && self.ex.get(r).is_some_and(holds)
+                    let stops = !through
+                        && used.contains(&r)
+                        && self.placed.get(&r) != Some(&Group::Construction);
+                    let done = held.get(&r).is_some_and(|before| *before || !through);
+                    if !stops && !done && !outside.contains(&r) && self.ex.get(r).is_some_and(holds)
                     {
-                        held.insert(r);
+                        held.insert(r, through);
                         open.push(r);
                     }
                 }

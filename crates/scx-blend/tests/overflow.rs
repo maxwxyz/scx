@@ -32,7 +32,6 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -415,7 +414,9 @@ fn written_as_nurbs(body: &Brep, q: Point3) -> Brep {
 fn a_round_wider_than_a_wall_written_as_nurbs_is_trimmed_at_the_crease() {
     // the L wall above with the edge's two faces NURBS surfaces that are planes (row BL16n,
     // the corpus's 1080 lofted basins): each is proved its plane and put on it, and the
-    // round takes the same `2 - 2 pi/3 + sqrt(3)/2` per length
+    // round rolled past takes the same `2 - 2 pi/3 + sqrt(3)/2` per length; kept, the default,
+    // it takes what `a_round_wider_than_its_wall_keeps_the_wall_top_s_inner_edge` takes on
+    // stored planes (row PF7782)
     let body = written_as_nurbs(
         &prism(
             &[
@@ -436,7 +437,13 @@ fn a_round_wider_than_a_wall_written_as_nurbs_is_trimmed_at_the_crease() {
         .count();
     assert_eq!(nurbs, 2);
     let e = edge_at(&body, p(0.0, 5.0, 5.0));
-    let got = run(&body, e, 2.0).unwrap();
+    let kept = run(&body, e, 2.0).unwrap().done.body;
+    sound(&kept);
+    close(
+        vol(&kept),
+        110.0 - 10.0 * (1.5 * 3.0_f64.sqrt() - 2.0 * PI / 3.0),
+    );
+    let got = run_rolling_past(&body, e, 2.0).unwrap();
     let out = &got.done.body;
     sound(out);
     let lost = 10.0 * (2.0 - 2.0 * PI / 3.0 + 3.0_f64.sqrt() / 2.0);
@@ -757,10 +764,11 @@ fn rolling_past_a_hole_rim_round_past_the_plate_trims_the_bottom() {
     assert!(out.edge(bottom).is_some());
 }
 
-/// Row `BL36`: a disc whose bottom carries a second rim close inside the crossing (a boss
-/// under it) is refused by name: the crossing would cut the boss's rim.
+/// Row `BL36`: a second hole through the plate stands inside the region the r12 roll takes. It was
+/// refused by name; row `PF8643` rolls the plate without it and takes it from the result: the
+/// round's height `sqrt(144 - (17 - rho)^2) - 2` over the hole's disc comes off, by midpoint sums.
 #[test]
-fn rolling_past_a_rim_roll_blocked_by_another_edge_is_refused_by_name() {
+fn rolling_past_a_rim_roll_opens_another_hole_in_its_band() {
     let doc = Document::default();
     let hole = made::Hole {
         centre: [20.0, 20.0],
@@ -775,9 +783,25 @@ fn rolling_past_a_rim_roll_blocked_by_another_edge_is_refused_by_name() {
         .unwrap()
         .body;
     let e = rim_at(&body, 20.0, 20.0, 10.0, 5.0);
-    let err = run_rolling_past(&body, e, 12.0).unwrap_err();
-    assert_eq!(err.name(), "blend_unrolled", "{err:?}");
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    let got = run_rolling_past(&body, e, 12.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let s140 = 140.0_f64.sqrt();
+    let big_s = 36.0 * PI - s140 - 72.0 * fmath::asin(1.0 / 6.0);
+    let taken = PI * (4080.0 - 1720.0 / 3.0 - 34.0 * big_s);
+    let (n, m) = (2000_u32, 720_u32);
+    let mut column = 0.0;
+    for i in 0..n {
+        let s = 2.0 * (f64::from(i) + 0.5) / f64::from(n);
+        for j in 0..m {
+            let a = 2.0 * PI * (f64::from(j) + 0.5) / f64::from(m);
+            let rho = fmath::hypot(11.0 + s * fmath::cos(a), s * fmath::sin(a));
+            let h = (144.0 - (17.0 - rho) * (17.0 - rho)).sqrt() - 2.0;
+            column += h * s * (2.0 / f64::from(n)) * (2.0 * PI / f64::from(m));
+        }
+    }
+    let want = 16000.0 - 250.0 * PI - taken - column;
+    assert!((vol(out) - want).abs() < 1e-4, "{} for {want}", vol(out));
 }
 
 /// `∫ sqrt(r² - u²) du` from 0 to `u`.

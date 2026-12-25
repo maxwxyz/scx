@@ -432,18 +432,18 @@ fn pmi_finds_the_construction_geometry_it_points_at() {
     assert_eq!(plane.name, "middle");
     assert_eq!(plane.kind, ConstructionKind::Surface);
 
-    let (on, left) = on_bodies(&pmi.parts[0].pmi, got.all_built());
-    let named: Vec<FileItem> = left.iter().map(|l| l.1).collect();
+    let on = on_bodies(&pmi, got.all_built()).parts.remove(0);
+    let named: Vec<FileItem> = on.left.iter().map(|l| l.1).collect();
     assert_eq!(named, [FileItem::Geometry(30)]);
-    let [b] = &on.datums[..] else {
+    let [b] = &on.pmi.datums[..] else {
         panic!("{on:?}")
     };
     // The construction surface has its old place among all that were built.
     assert_eq!((b.letters.as_str(), b.items[0].body), ("B", 1));
     let face = got.construction[0].body.faces().next().unwrap().id();
     assert_eq!(b.items[0].item, Item::Face(face));
-    let (_, left) = on_bodies(&pmi.parts[0].pmi, &got.built);
-    let named: Vec<FileItem> = left.iter().map(|l| l.1).collect();
+    let on = on_bodies(&pmi, &got.built).parts.remove(0);
+    let named: Vec<FileItem> = on.left.iter().map(|l| l.1).collect();
     assert_eq!(named, [FileItem::Geometry(30), FileItem::Face(101)]);
 }
 

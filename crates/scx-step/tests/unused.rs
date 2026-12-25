@@ -124,6 +124,26 @@ fn report(text: &str) -> ImportReport {
         .report
 }
 
+/// The UUIDs `scx_step::ids` reads are not unused, written simple or complex; an `ID_ATTRIBUTE`,
+/// which no reader takes, is.
+#[test]
+fn persistent_identifiers_are_no_unused_records() {
+    let uuid = "8cab1aa3-0080-55a7-8181-6fbf4d831ca7";
+    let text = with(
+        &block(),
+        &format!(
+            "#900001=V5_UUID_ATTRIBUTE('{uuid}',UUID_SET_ITEM((#1)));
+#900002=(UUID_ATTRIBUTE('{uuid}',UUID_SET_ITEM((#1)))V4_UUID_ATTRIBUTE());
+#900003=UUID_RELATIONSHIP('{uuid}','{uuid}','{uuid}',.SAME_AS.);
+#900004=ID_ATTRIBUTE('x',#1);"
+        ),
+    );
+    assert_eq!(
+        groups(&report(&text)),
+        [("names and identifiers", 1, 900_004)]
+    );
+}
+
 /// The one record of a simple kind.
 fn the(ex: &Exchange, name: &str) -> u64 {
     let mut of = ex.instances().filter(|(_, e)| e.name() == name);
@@ -336,6 +356,54 @@ fn what_a_read_body_carries_is_used() {
         groups(&report(&with(&plain, &loose))),
         [("bodies", 1, 9006)]
     );
+}
+
+/// `text` with its records numbered from the last to the first.
+fn renumbered(text: &str) -> String {
+    let mut parts = text.split('#');
+    let mut out = parts.next().unwrap().to_owned();
+    for part in parts {
+        let digits = part.find(|c: char| !c.is_ascii_digit()).unwrap();
+        let id: u64 = part[..digits].parse().unwrap();
+        out.push_str(&format!("#{}{}", 10_000 - id, &part[digits..]));
+    }
+    out
+}
+
+/// The plane of a body's face, listed as construction geometry, is reported also where the face
+/// is listed by itself or stands in a set: the face is used and hides nothing. Whichever record
+/// has the lower id, of the two lists and of the plane and its face.
+#[test]
+fn a_used_face_does_not_hide_its_plane_among_construction_geometry() {
+    let plain = block();
+    for text in [renumbered(&plain), plain] {
+        let ex = exchange(&text);
+        let mut faces = ex.instances().filter(|(_, e)| e.name() == "ADVANCED_FACE");
+        let (face, e) = faces.next().unwrap();
+        let plane = e.params()[2].as_ref_id().unwrap();
+        let shape = the(&ex, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+        let context = ex.get(shape).unwrap().params()[2].as_ref_id().unwrap();
+        for (sketch, other) in [(10_001, 10_002), (10_002, 10_001)] {
+            let sketch = format!(
+                "#{sketch}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#{plane}),#{context});"
+            );
+            let alone = ("construction geometry", 1, plane);
+            for (record, expected) in [
+                (String::new(), vec![alone]),
+                (
+                    format!("#{other}=SHAPE_REPRESENTATION('',(#{face}),#{context});"),
+                    vec![alone],
+                ),
+                (
+                    format!("#{other}=GEOMETRIC_SET('',(#{face}));"),
+                    vec![alone, ("geometric sets", 1, other)],
+                ),
+            ] {
+                let got = report(&with(&text, &format!("{sketch}\n{record}")));
+                assert_eq!(groups(&got), expected, "{sketch} {record}");
+            }
+        }
+    }
 }
 
 /// The two-dimensional wireframe representation is a shape representation, though its name
@@ -999,6 +1067,32 @@ fn construction_geometry_is_read() {
     assert_eq!(groups(&got.report), []);
     let listed = got.products.construction.iter().map(|i| i.entity);
     assert_eq!(listed.collect::<Vec<_>>(), [18, 30, 31, 32, 35]);
+}
+
+/// A part's file (#35), with all that is said of it, is one of its external files. Not used are a
+/// file given to nothing (#37) and a printout (#38), which is no file.
+#[test]
+fn a_document_that_is_a_parts_file_is_used() {
+    let records = "#34=DOCUMENT_TYPE('');
+#35=DOCUMENT_FILE('drawing.pdf','','',#34,'',$);
+#36=APPLIED_DOCUMENT_REFERENCE(#35,'',(#7));
+#37=DOCUMENT_FILE('loose.pdf','','',#34,'',$);
+#38=DOCUMENT_FILE('print','','',#34,'',$);
+#39=DOCUMENT_REPRESENTATION_TYPE('physical',#38);
+#40=APPLIED_DOCUMENT_REFERENCE(#38,'',(#7));
+#41=EXTERNAL_SOURCE(IDENTIFIER('drawings/'));
+#42=IDENTIFICATION_ROLE('external document id and location',$);
+#43=APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT('drawing.pdf',#42,#41,(#35));
+#44=IDENTIFICATION_ROLE('version',$);
+#45=APPLIED_IDENTIFICATION_ASSIGNMENT('B',#44,(#35));
+#46=PROPERTY_DEFINITION('document property','',#35);
+#47=PROPERTY_DEFINITION_REPRESENTATION(#46,#48);
+#48=REPRESENTATION('document format',(#49),#3);
+#49=DESCRIPTIVE_REPRESENTATION_ITEM('data format','PDF');";
+    assert_eq!(
+        groups(&report(&part("#18", records))),
+        [("documents", 2, 37)]
+    );
 }
 
 /// The document of the dimensioning standard a part follows is read (`Pmi::standard`), of
