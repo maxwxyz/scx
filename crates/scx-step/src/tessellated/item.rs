@@ -225,11 +225,19 @@ pub(crate) fn listed(
     mut reads: Option<&mut Reads<'_>>,
 ) -> (Vec<ListedMesh>, Holders, BTreeSet<u64>) {
     let representations = representations(ex);
+    // What a callout is drawn with is no mesh of the part, where a representation lists it for
+    // its unit (RP 4.1 §8.2).
+    let annotates = |e: &&Instance| e.has("TESSELLATED_ANNOTATION_OCCURRENCE");
+    let annotations = ex.instances().map(|(_, e)| e).filter(annotates);
+    let of_callouts: BTreeSet<u64> = annotations
+        .filter_map(|e| crate::callouts::styled(e).1)
+        .collect();
+    let drawn = |id: u64, e: &Instance| is_drawn(e) || of_callouts.contains(&id);
     let items: BTreeMap<u64, &Instance> = representations
         .iter()
         .flat_map(|r| r.items.iter().copied())
         // One that is no mesh takes the place of none.
-        .filter(|(_, e)| !is_drawn(e))
+        .filter(|(id, e)| !drawn(*id, e))
         .collect();
     let mut holders = Holders::new(ex, &items);
     let mut all = BTreeMap::new();
@@ -274,7 +282,7 @@ pub(crate) fn listed(
     let meshes = all
         .into_iter()
         .filter_map(|(entity, from)| {
-            let e = ex.get(entity).filter(|e| !is_drawn(e))?;
+            let e = ex.get(entity).filter(|e| !drawn(entity, e))?;
             Some(ListedMesh::new((entity, e), from, contexts.length(from.1)))
         })
         .collect();

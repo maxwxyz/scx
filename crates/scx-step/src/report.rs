@@ -210,9 +210,11 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
-    /// The file holds content no reader of this crate takes, given once for every kind of
-    /// content ([`MAX_UNUSED`](crate::MAX_UNUSED) at most). Records that belong to another one
-    /// given, or only serve what was read (points, units, links), are not counted.
+    /// The file holds content the import does not take, given once for every kind of content
+    /// ([`MAX_UNUSED`](crate::MAX_UNUSED) at most). Records that belong to another one
+    /// given, or only serve what was read (points, units, links), are not counted. Drawn
+    /// annotations are given too: [`callouts::read`](crate::callouts::read) reads them for a
+    /// caller who asks.
     Unused {
         /// What it is, in words (`drawn annotations`, `curves`), or the entity name of a kind
         /// this crate has no word for.

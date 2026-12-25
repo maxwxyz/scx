@@ -25,6 +25,8 @@ use scx_p21::{Exchange, Param};
 
 /// Most entities one style search visits.
 const MAX_STYLE_ENTITIES: usize = 64;
+/// Most parameters one search looks at in them.
+const MAX_STYLE_PARAMS: usize = 4096;
 /// Deepest list nesting a style search follows.
 const MAX_STYLE_DEPTH: usize = 4;
 
@@ -186,16 +188,26 @@ fn not_surface(name: &str) -> bool {
     )
 }
 
-/// Pushes every reference in `p` (lists and typed values to [`MAX_STYLE_DEPTH`]).
-fn refs(p: &Param, out: &mut VecDeque<u64>, depth: usize) {
+/// Puts the references in `p` (lists and typed values to [`MAX_STYLE_DEPTH`]) on `out`, each
+/// parameter looked at taken from `left`.
+fn refs(p: &Param, out: &mut VecDeque<u64>, depth: usize, left: &mut usize) {
+    let Some(less) = left.checked_sub(1) else {
+        return;
+    };
+    *left = less;
     match p {
         Param::Ref(r) => out.push_back(*r),
         Param::List(v) if depth < MAX_STYLE_DEPTH => {
             for x in v {
-                refs(x, out, depth + 1);
+                if *left == 0 {
+                    break;
+                }
+                refs(x, out, depth + 1, left);
             }
         }
-        Param::Typed { value, .. } if depth < MAX_STYLE_DEPTH => refs(value, out, depth + 1),
+        Param::Typed { value, .. } if depth < MAX_STYLE_DEPTH => {
+            refs(value, out, depth + 1, left);
+        }
         _ => {}
     }
 }
@@ -203,14 +215,16 @@ fn refs(p: &Param, out: &mut VecDeque<u64>, depth: usize) {
 /// The bounded breadth-first search from a style list, in the file's order: the first
 /// entity `hit` takes, skipping what `skip`
 /// names (and not descending into it).
-fn search<T>(
-    ex: &Exchange,
+fn search<'a, T>(
+    ex: &'a Exchange,
     styles: Option<&Param>,
     skip: impl Fn(&str) -> bool,
-    hit: impl Fn(&scx_p21::Instance) -> Option<T>,
+    hit: impl Fn(&'a scx_p21::Instance) -> Option<T>,
 ) -> Option<T> {
     let mut queue: VecDeque<u64> = VecDeque::new();
-    refs(styles?, &mut queue, 0);
+    // A style is shared: a long one is not walked to its end for each item it is on.
+    let mut left = MAX_STYLE_PARAMS;
+    refs(styles?, &mut queue, 0, &mut left);
     let mut seen = BTreeSet::new();
     while let Some(id) = queue.pop_front() {
         if seen.len() > MAX_STYLE_ENTITIES || !seen.insert(id) {
@@ -225,7 +239,10 @@ fn search<T>(
         }
         for r in e.records() {
             for p in &r.params {
-                refs(p, &mut queue, 0);
+                if left == 0 {
+                    break;
+                }
+                refs(p, &mut queue, 0, &mut left);
             }
         }
     }
@@ -234,20 +251,27 @@ fn search<T>(
 
 /// The surface colour a style list reaches first, with its name in the file.
 fn colour(ex: &Exchange, styles: Option<&Param>) -> Option<([f64; 3], Option<String>)> {
-    search(ex, styles, not_surface, |e| match e.name() {
+    search(ex, styles, not_surface, colour_of)
+}
+
+/// The colour a colour entity gives, with its name in the file.
+fn colour_of(e: &scx_p21::Instance) -> Option<([f64; 3], Option<String>)> {
+    let name = e.params().first().and_then(Param::as_str);
+    let rgb = rgb_of(e)?;
+    Some((rgb, name.filter(|s| !s.is_empty()).map(str::to_owned)))
+}
+
+/// The colour alone.
+fn rgb_of(e: &scx_p21::Instance) -> Option<[f64; 3]> {
+    match e.name() {
         "COLOUR_RGB" => {
             let p = e.params();
             let c = |i: usize| p.get(i).and_then(Param::as_f64).map(|x| x.clamp(0.0, 1.0));
-            let name = p
-                .first()
-                .and_then(Param::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            Some(([c(1)?, c(2)?, c(3)?], name))
+            Some([c(1)?, c(2)?, c(3)?])
         }
         "DRAUGHTING_PRE_DEFINED_COLOUR" => {
             let named = e.params().first().and_then(Param::as_str).unwrap_or("");
-            let rgb = match named {
+            Some(match named {
                 "red" => [1.0, 0.0, 0.0],
                 "green" => [0.0, 1.0, 0.0],
                 "blue" => [0.0, 0.0, 1.0],
@@ -256,11 +280,49 @@ fn colour(ex: &Exchange, styles: Option<&Param>) -> Option<([f64; 3], Option<Str
                 "cyan" => [0.0, 1.0, 1.0],
                 "black" => [0.0, 0.0, 0.0],
                 _ => [1.0, 1.0, 1.0],
-            };
-            Some((rgb, (!named.is_empty()).then(|| named.to_owned())))
+            })
         }
         _ => None,
-    })
+    }
+}
+
+/// How a style list draws lines: the first colour it reaches, and the first `CURVE_STYLE`'s
+/// width, in the file's unit, and font, which is the file's own text: many lines may share it.
+#[derive(Default)]
+pub(crate) struct Line<'a> {
+    pub(crate) colour: Option<[f64; 3]>,
+    pub(crate) width: Option<f64>,
+    pub(crate) font: Option<&'a str>,
+}
+
+pub(crate) fn line<'a>(ex: &'a Exchange, styles: Option<&Param>) -> Line<'a> {
+    let curve = search(
+        ex,
+        styles,
+        |_| false,
+        |e| {
+            (e.name() == "CURVE_STYLE").then(|| {
+                let p = e.params();
+                let font = p
+                    .get(1)
+                    .and_then(Param::as_ref_id)
+                    .and_then(|f| ex.get(f))
+                    .and_then(|f| f.params().first())
+                    .and_then(Param::as_str);
+                let width = match p.get(2) {
+                    Some(Param::Typed { value, .. }) => value.as_f64(),
+                    p => p.and_then(Param::as_f64),
+                };
+                (width, font)
+            })
+        },
+    );
+    let (width, font) = curve.unwrap_or_default();
+    Line {
+        colour: search(ex, styles, |_| false, rgb_of),
+        width,
+        font,
+    }
 }
 
 /// The transparency in `[0, 1]` a style list reaches first (0 opaque).

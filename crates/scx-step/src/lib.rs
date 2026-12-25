@@ -69,6 +69,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 pub mod assemble;
 mod build;
+pub mod callouts;
 pub mod carriers;
 mod error;
 pub mod external;
