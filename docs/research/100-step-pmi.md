@@ -477,6 +477,9 @@ marked.
   nests of them are kept as they are. `View::keeps` answers for a point.
 - **`views::counts`** compares what a file states (§10.2.1-2) with what was read: numbers of
   views and annotations, the scale, and the camera's mapping.
+- **Bounds.** Sections have 100 000 parts together and are 32 deep; the paths and styles of the
+  overrides, the camera names and the stated figures have a budget too, as many models or
+  properties may name one.
 
 What the NIST files state, 141 counts, 39 scales and 33 mappings, is what is read, except:
 ctc_05 states 10 views and has 2, stc_09 13 and has 5; ftc_07 and stc_06 state the scale with the

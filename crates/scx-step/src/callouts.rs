@@ -51,7 +51,7 @@ mod tessellated;
 pub use placeholder::{Extent, Leader, LeaderEnd, LeaderPoint, Placeholder, Role, Symbol};
 pub(crate) use placeholder::{boxed, frame, measure};
 pub use reader::read;
-pub(crate) use reader::{Readers, is_part, name, refs};
+pub(crate) use reader::{Readers, association, is_part, name, refs};
 pub use strokes::{Arc, Stroke, length};
 
 /// Most points the drawings, placeholders and leader lines of one file have together, a point
@@ -347,7 +347,7 @@ struct Budget {
 }
 
 /// An entity type to name in a [`Skip`]; none of a schema's is as long as what is cut off.
-fn word(name: &str) -> String {
+pub(crate) fn word(name: &str) -> String {
     name.chars().take(128).collect()
 }
 

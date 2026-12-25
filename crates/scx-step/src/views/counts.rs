@@ -18,7 +18,7 @@ use crate::callouts::{self, Callout, Readers, Shows, refs};
 
 /// The name every PMI validation property carries.
 const PROPERTY: &str = "pmi validation property";
-/// Most points the camera checks of one file have together.
+/// Most items the properties of one file have together, and most points its camera checks have.
 const MAX_POINTS: usize = 1_000_000;
 
 /// A count of annotations or views.
@@ -101,7 +101,7 @@ pub struct Stated {
 pub fn stated(ex: &Exchange, opts: &ReadOptions) -> Vec<Stated> {
     let mut out = Vec::new();
     let mut readers = Readers::new(ex, opts);
-    let mut left = MAX_POINTS;
+    let (mut left, mut items) = (MAX_POINTS, MAX_POINTS);
     for (_, link) in ex.instances() {
         if link.name() != "PROPERTY_DEFINITION_REPRESENTATION" {
             continue;
@@ -117,6 +117,12 @@ pub fn stated(ex: &Exchange, opts: &ReadOptions) -> Vec<Stated> {
             .get(rep)
             .and_then(representation_params)
             .unwrap_or_default();
+        // Many properties may name one representation.
+        let listed = p.get(1).and_then(Param::as_list).map_or(0, <[_]>::len);
+        let Some(less) = items.checked_sub(listed) else {
+            continue;
+        };
+        items = less;
         let context = p.get(2).and_then(Param::as_ref_id);
         let (mut world, mut camera) = (None, None);
         for e in refs(p.get(1)).filter_map(|i| ex.get(i)) {
