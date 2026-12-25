@@ -166084,6 +166084,12 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   PF7483's rule (`flat_corner::nets`, `as_wide_as_its_face`), and the planes' closed form decides (`trace::rest`, with PF8876): 128 of 128 right.
   This needs PF8876; without it the planes put such a blend on the slope's plane carried on. Chosen from the faces and the size, not after a
   refusal. With geometry promotion disabled nothing is put on planes, and the refusal stays.
+- Those planes are set on the faces' own vertices (`flat_corner::through_its_vertices`), where the vertices lie on one plane to the
+  coordinates' rounding. A plane read from a net is good to the approximation tolerance only: with the column moved 0.1 it stood 1.8e-15 off its
+  vertices, turned it leaned by up to 6e-12, and a blend of exactly 10 was then on a shelf with nothing said (round, slope 6: 73.9 or 161.8 mm³ off).
+- A normal refused while `far_ends` reads whether the end face runs on is recorded, with no end found too (`FarEnds`), on the
+  operation, on the run and on the ends. The crossing that shows a rail short of its face's far end must be at that face's own corner
+  (`far_corner`), not at any vertex the boundary is split at.
 - A face past the edge that is still a net (the round below) keeps the check on the crossing for a rail just short of the end, on planes too.
   So beside a round tangent to the rail, as here, 10 and a hair under it are refused by name wherever the part stands.
 - Only where the end face runs on and the side edge is not proved convex (`scx_bodyq::convex_at`): at a convex one the end face bounds the

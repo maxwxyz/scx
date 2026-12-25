@@ -570,7 +570,7 @@ pub(crate) fn nets(
     body: &Brep,
     asks: &[BlendAsk],
     budget: &mut Budget,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<crate::flat::OnPlanes, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let net = |f: FaceId| {
@@ -624,7 +624,13 @@ pub(crate) fn nets(
         if on_e.into_iter().any(net)
             && as_wide_as_its_face(body, asks, (e, on_e, t), &mut flats, budget, cx)?
         {
-            return flats.round_edges(body, &all(), budget, cx);
+            let mut on = flats.round_edges(body, &all(), budget, cx)?;
+            for (f, s) in &mut on {
+                if let Some(n) = flats.outward(body, *f, budget, cx)? {
+                    through_its_vertices(body, *f, n, tol, s);
+                }
+            }
+            return Ok(on);
         }
     }
     // after the width: a blend as wide as its face with a feature in its band is held to both rules
@@ -800,6 +806,65 @@ fn curve_over(
     Ok(found.is_some())
 }
 
+/// Row `PF8754`: the plane `s` proved for the net of face `f`, of outward normal `n`, set on the face's own
+/// vertices where they all lie on one plane to the rounding of the coordinates, through the outermost of
+/// them. A plane read from a net is good to the approximation tolerance, not to the last place: it stands a
+/// place or two off the vertices, or leans by some 1e-12. The face beside it, still as deep, is then
+/// narrower than the band by that much, and the closed form on planes, strict to the last place, left a
+/// shelf. A plane that would leave `s` by more than `tol` across the face (a sliver's vertices do not say
+/// how it leans) is not taken.
+fn through_its_vertices(body: &Brep, f: FaceId, n: Vec3, tol: f64, s: &mut Surface) {
+    let Surface::Plane(p) = s else { return };
+    let points: Vec<Point3> = body
+        .face(f)
+        .into_iter()
+        .flat_map(|f| f.uses().map(|u| u.start().point()).collect::<Vec<_>>())
+        .collect();
+    let farthest = |from: &dyn Fn(Point3) -> f64| {
+        points
+            .iter()
+            .copied()
+            .max_by(|a, b| from(*a).total_cmp(&from(*b)))
+    };
+    // three vertices far apart
+    let Some(a) = points
+        .first()
+        .and_then(|&o| farthest(&|q| (q - o).length()))
+    else {
+        return;
+    };
+    let Some(b) = farthest(&|q| (q - a).length()) else {
+        return;
+    };
+    let Some(c) = farthest(&|q| (b - a).cross(q - a).length()) else {
+        return;
+    };
+    let old = p.frame().z().as_vec();
+    let z = (b - a).cross(c - a);
+    let z = if z.dot(old) < 0.0 { -z } else { z };
+    let Some(z) = z.normalized() else {
+        return;
+    };
+    let z = z.as_vec();
+    let size = points
+        .iter()
+        .fold(0.0_f64, |m, q| m.max(q.to_vec().length()));
+    let rounding = crate::runout::depth_rounding(size);
+    let out = if z.dot(n) < 0.0 { -z } else { z };
+    let off = |q: &Point3| (*q - a).dot(out);
+    let leaves = (z - old).length() * (b - a).length();
+    let set = leaves <= tol && points.iter().all(|q| off(q).abs() <= rounding);
+    if !set {
+        return;
+    }
+    let Some(&at) = points.iter().max_by(|a, b| off(a).total_cmp(&off(b))) else {
+        return;
+    };
+    if let Some(on) = Frame::new(at, z, p.frame().x().as_vec()) {
+        *p = scx_surface::Plane::new(on);
+    }
+}
+
 /// Row `PF8754`: whether the band of the asked edge `e`, along `t` between its faces `on`, is as wide
 /// as one of them, near enough, where its end face runs on ([`crate::runout::far_ends`]). Whether such a
 /// blend takes the face whole and goes on down past it, or stops, is told in closed form on planes.
@@ -810,7 +875,7 @@ fn as_wide_as_its_face(
     (e, on, t): (EdgeId, [FaceId; 2], Vec3),
     flats: &mut crate::flat::Flats,
     budget: &mut Budget,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let (Some(pick), Some(edge)) = (pick_of(asks, e), body.edge(e)) else {
@@ -849,6 +914,13 @@ fn as_wide_as_its_face(
             crate::TraceError::Exhausted(x) => InsertError::Exhausted(x),
             _ => InsertError::Stopped,
         })?;
+    // Retry, declared (RD18): a normal refused on the way, read as the pin reads it, decides here whether
+    // the nets are put on planes
+    let mut owed = None;
+    let ends = ends.owing(&mut owed);
+    if let Some(owed) = owed {
+        cx.scratch.owe(owed, None);
+    }
     if ends.is_empty() {
         return Ok(false);
     }
@@ -1700,7 +1772,7 @@ mod tests {
             size: Size::Radius(Length::from_mm(1.0)),
             section: Section::Circle,
         }];
-        nets(&body, &asks, &mut Budget::unlimited(), &cx)
+        nets(&body, &asks, &mut Budget::unlimited(), &mut cx)
             .unwrap()
             .len()
     }

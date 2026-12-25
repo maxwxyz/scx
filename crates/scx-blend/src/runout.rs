@@ -3099,12 +3099,31 @@ pub(crate) struct FarEnd {
     pub(crate) end: usize,
     /// The side edge the rail passes.
     pub(crate) side: EdgeId,
+    /// The corner at the face's far end the rail comes by ([`far_corner`]).
+    corner: Option<VertexId>,
     /// A point the face's depth is measured from, the unit direction across the face, and that depth.
     from: Point3,
     across: Vec3,
     depth: f64,
     /// The rounding of a depth read from the stored coordinates.
     rounding: f64,
+}
+
+/// The rounding of a depth across a face read from stored coordinates no larger than `size`.
+pub(crate) fn depth_rounding(size: f64) -> f64 {
+    scx_num::certified::gamma(16) * 4.0 * size
+}
+
+/// The far ends of a blend's rails, and per rail and end the proof owed where a normal refused on the way
+/// was read as the pin reads it.
+pub(crate) type FarEnds = Retried<Vec<FarEnd>, [[Option<scx_num::cert::Owed>; 2]; 2]>;
+
+impl FarEnds {
+    /// The ends, what their reads owe added to `owed` (the first one stands).
+    pub(crate) fn owing(self, owed: &mut Option<scx_num::cert::Owed>) -> Vec<FarEnd> {
+        *owed = self.retried.into_iter().flatten().fold(*owed, Option::or);
+        self.value
+    }
 }
 
 impl FarEnd {
@@ -3119,13 +3138,37 @@ impl FarEnd {
     }
 
     /// Whether `leave` shows the rail short of the far end: it crosses off its face there by more than the
-    /// crossing's own bound, and at the face's corner. One that crosses farther along (the round below
+    /// crossing's own bound, and at the face's corner ([`far_corner`]; a crossing at another vertex the
+    /// boundary is split at says nothing of that corner). One that crosses farther along (the round below
     /// tangent to the rail at the corner) leaves a sliver of the face the check does not settle.
     pub(crate) fn shown_short(&self, leave: &Leave) -> bool {
         leave.contact().is_none()
-            && leave.vertex().is_some()
+            && self.corner.is_some()
+            && leave.vertex() == self.corner
             && self.short(leave.point()) > leave.bound() + self.rounding
     }
+}
+
+/// The corner of `face` a rail passing its side edge `side` past the vertex `w` comes by at the face's far
+/// end: the first vertex `at_end` holds for, along the face's boundary from `w` away from `side`. Not `w`
+/// itself, where the end face runs on into the next, nor a vertex the boundary is split at on the way.
+fn far_corner(
+    body: &Brep,
+    face: FaceId,
+    (side, w): (EdgeId, VertexId),
+    at_end: impl Fn(Point3) -> bool,
+) -> Option<VertexId> {
+    body.face(face)?.loops().find_map(|l| {
+        let uses: Vec<_> = l.uses().collect();
+        let i = uses.iter().position(|u| u.edge().id() == side)?;
+        let n = uses.len();
+        let ahead = uses.get(i)?.end().id() == w;
+        (1..n).find_map(|k| {
+            let u = uses.get(if ahead { i + k } else { i + n - k } % n)?;
+            let to = if ahead { u.end() } else { u.start() };
+            at_end(to.point()).then(|| to.id())
+        })
+    })
 }
 
 /// Row `PF8754`: where a rail of `e`'s convex blend comes within `tol` of its face's far end, where a
@@ -3142,6 +3185,9 @@ impl FarEnd {
 ///
 /// `feet` and `at` as in [`passes_side_edges`].
 ///
+/// A normal refused on the way is read as the pin reads it, and may leave an end out or put one in: the
+/// proof owed is handed up per rail and end, with no end found too ([`crate::retried`]).
+///
 /// # Errors
 ///
 /// As [`crate::turned_back::end_face_runs_on`].
@@ -3154,8 +3200,11 @@ pub(crate) fn far_ends(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<FarEnd>, TraceError> {
-    let mut out = Vec::new();
+) -> Result<FarEnds, TraceError> {
+    let mut out = FarEnds {
+        value: Vec::new(),
+        retried: [[None; 2]; 2],
+    };
     let net = |f: FaceId| {
         body.face(f)
             .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
@@ -3183,7 +3232,7 @@ pub(crate) fn far_ends(
             }
         }
         // short of the end the rail is known to `tol`; past it, the stored numbers tell
-        let rounding = scx_num::certified::gamma(16) * 4.0 * size;
+        let rounding = depth_rounding(size);
         if !(-rounding..=tol.max(rounding)).contains(&(depth - width)) {
             continue;
         }
@@ -3219,11 +3268,18 @@ pub(crate) fn far_ends(
                 point: foot,
                 along: None,
             };
-            if crate::turned_back::end_face_runs_on(body, &end, convex, budget, stop)?.value {
-                out.push(FarEnd {
+            let runs_on = crate::turned_back::end_face_runs_on(body, &end, convex, budget, stop)?;
+            if let Some(slot) = out.retried.get_mut(rail).and_then(|r| r.get_mut(at_end)) {
+                *slot = runs_on.retried;
+            }
+            if runs_on.value {
+                out.value.push(FarEnd {
                     rail,
                     end: at_end,
                     side,
+                    corner: far_corner(body, support, (side, far.id()), |p| {
+                        depth - (p - at).dot(over) / width <= rounding
+                    }),
                     from: at,
                     across: over / width,
                     depth,
@@ -3733,6 +3789,99 @@ mod tests {
                 assert_eq!(from(4e-4), None);
             }
         }
+    }
+
+    /// Row `PF8754`: a crossing shows the rail short of its face's far end only at that face's corner. At
+    /// another vertex, or at none, the same crossing shows nothing, nor does a contact there.
+    #[test]
+    fn a_rail_is_shown_short_only_at_its_own_corner() {
+        let body = scx_testkit::bodies::made::block(
+            &Frame::WORLD,
+            [Length::from_mm(1.0); 3],
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let v: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).collect();
+        let edge = body.edges().next().unwrap().id();
+        let far = FarEnd {
+            rail: 0,
+            end: 0,
+            side: edge,
+            corner: Some(v[0]),
+            from: Point3::ORIGIN,
+            across: Vec3::new(1.0, 0.0, 0.0),
+            depth: 10.0,
+            rounding: 1e-12,
+        };
+        let point = Point3::new(10.0 - 1e-6, 0.0, 0.0);
+        let leave = |vertex, contact| Leave {
+            rail: 0,
+            end: 0,
+            t: [0.0; 2],
+            point,
+            bound: 1e-9,
+            edge,
+            at: 0.0,
+            on_edge: point,
+            gap: 0.0,
+            onto: body.faces().next().unwrap().id(),
+            vertex,
+            smooth: false,
+            slight: false,
+            owed: None,
+            contact,
+        };
+        assert!(far.shown_short(&leave(Some(v[0]), None)));
+        assert!(!far.shown_short(&leave(Some(v[1]), None)));
+        assert!(!far.shown_short(&leave(None, None)));
+        assert!(!far.shown_short(&leave(Some(v[0]), Some([0.0; 2]))));
+        // with no corner found no crossing shows it, one at no vertex least of all
+        let far = FarEnd {
+            corner: None,
+            ..far
+        };
+        assert!(!far.shown_short(&leave(None, None)));
+    }
+
+    /// Row `PF8754`: going round the face from the side edge's far vertex, a vertex the boundary is split at
+    /// short of the far end is passed, either way round and wherever the loop starts.
+    #[test]
+    fn a_split_short_of_the_far_end_is_not_its_corner() {
+        let block = scx_testkit::bodies::made::block(
+            &Frame::WORLD,
+            [Length::from_mm(10.0); 3],
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let mut seen = 0;
+        for f in block.faces() {
+            for l in f.loops() {
+                let uses: Vec<_> = l.uses().collect();
+                for (i, u) in uses.iter().enumerate() {
+                    let next = &uses[(i + 1) % 4];
+                    let last = &uses[(i + 3) % 4];
+                    for (w, first, second) in [
+                        (u.end(), next.end(), uses[(i + 2) % 4].end()),
+                        (u.start(), last.start(), uses[(i + 2) % 4].start()),
+                    ] {
+                        let side = (u.edge().id(), w.id());
+                        let find = |at: Point3| {
+                            far_corner(&block, f.id(), side, |p| (p - at).length() < 1e-9)
+                        };
+                        assert_eq!(find(first.point()), Some(first.id()));
+                        assert_eq!(find(second.point()), Some(second.id()));
+                        assert_eq!(find(Point3::new(99.0, 0.0, 0.0)), None);
+                        // the nearer one is at the end too: it is the corner
+                        let either = far_corner(&block, f.id(), side, |p| p != w.point());
+                        assert_eq!(either, Some(first.id()));
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, 48);
     }
 
     /// The side by a line of the parameters is read where the rail stands: a contact 1e-6 off the

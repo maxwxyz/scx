@@ -3565,6 +3565,7 @@ fn ready(
     let edge = body.edge(e).ok_or(GeomError::Empty { edge: e })?;
     let verts = (edge.start().id(), edge.end().id());
     let leave = |j: usize, end: usize| leaves.iter().find(|l| l.rail() == j && l.end() == end);
+    let mut owed: [[Option<Owed>; 2]; 2] = [[None; 2]; 2];
     // as wide as its face, near enough, on a net: the rail is shown short of the far end by its crossing,
     // or the blend is refused as undecided, as the trace refuses it on the end (row PF8754). No
     // `RunOut`: that is tried again on planes (row PF835), which leaves the same pair of faces undecided
@@ -3575,10 +3576,11 @@ fn ready(
         let [a, b] = blend.supports();
         let feet = [a, b].map(|s| s.surface().point(s.rail().point(mid)));
         let at = (curve.point(mid), feet);
-        for far in
+        let ends =
             crate::runout::far_ends(body, &e.into(), run.faces(), at, true, tol, budget, stop)
-                .map_err(tangency_halt)?
-        {
+                .map_err(tangency_halt)?;
+        owed = ends.retried;
+        for far in ends.value {
             // planes tell a rail on the end; a net's was refused before the trace
             if !feet.get(far.rail).is_some_and(|&p| far.untold(p))
                 && !leave(far.rail, far.end).is_some_and(|l| far.shown_short(l))
@@ -3855,7 +3857,6 @@ fn ready(
     let mut mixed = [false; 2];
     // the ends whose rail ends past its side edge's far end ([`crate::turned_back`])
     let mut turned = [None, None];
-    let mut owed: [[Option<Owed>; 2]; 2] = [[None; 2]; 2];
     for (end, (v, kind)) in [verts.0, verts.1].into_iter().zip(kinds).enumerate() {
         // (an end capped at the vertex is cut by its cap, not by an end face: row PT6's has
         // none, row PF4311's rail misses its side edge on one)
@@ -15104,6 +15105,124 @@ mod tests {
                 let told = super::passes_over(b, &plan, 0, failed, budget, &stop);
                 assert_eq!(told, failed, "round {r}");
             }
+        }
+    }
+
+    /// Row `PF8754` (RD18): whether the end face runs on past a blend as wide as its face is read by the
+    /// faces' normals at the side edge's far vertex. A column on a square step whose wall has none at its top
+    /// edge (a net with one more span past it, of no extent, where the normal is read): no far end is found,
+    /// and each of the three readers records the refused read. On the step as it is none owes anything.
+    #[test]
+    fn a_refused_normal_past_a_blend_as_wide_as_its_face_is_recorded() {
+        use crate::{BlendAsk, Size};
+        use scx_brep::op::{PlainCx, record_owed};
+        use scx_brep::{Brep, Document};
+        use scx_num::cert::Owed;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let block = |x: [f64; 3], size: [f64; 3]| {
+            let at = Frame::new(Point3::new(x[0], x[1], x[2]), Vec3::Z, Vec3::X).unwrap();
+            let made = scx_make::block(&at, size.map(mm), &mut PlainCx::new().cx(&doc));
+            made.unwrap().body
+        };
+        let join = |a: &Brep, b: &Brep| {
+            let union = scx_boolean::BooleanOp::Union;
+            let made = scx_boolean::boolean(a, b, union, &mut PlainCx::new().cx(&doc));
+            made.unwrap().body
+        };
+        let low = block([0.0; 3], [20.0, 20.0, 11.0]);
+        let step = join(&low, &block([0.0, 9.0, 10.0], [20.0, 11.0, 10.0]));
+        let step = join(&step, &block([0.0, 0.0, 10.0], [10.0, 10.0, 20.0]));
+        // the wall below the top's front edge, beside the column
+        let dead = |b: &Brep| -> Brep {
+            let at = |p: Point3| (p.y - 9.0).abs() < 1e-9 && p.x > 9.0 && p.z > 10.0 && p.z < 21.0;
+            let wall = b.faces().find(|f| f.uses().all(|u| at(u.start().point())));
+            let wall = wall.unwrap();
+            let p = Point3::new(15.0, 9.0, 15.0);
+            let side = |s: &Surface| {
+                let foot = s.invert(p, None, None, &mut Budget::unlimited(), &Stop::new());
+                let n = s.normal(foot.unwrap().foot().at, [Approach::Above; 2]);
+                n.unwrap().as_vec().y
+            };
+            let net = |from: f64, to: f64| {
+                let points = [from, to]
+                    .into_iter()
+                    .flat_map(|x| [11.0, 20.0, 20.0].map(|z| [x, 9.0, z]));
+                let net = Net::new(2, 3, points.collect()).unwrap();
+                let knots = |k: &[f64]| KnotVector::new(1, k.to_vec()).unwrap();
+                let u = knots(&[0.0, 0.0, 1.0, 1.0]);
+                let v = knots(&[0.0, 0.0, 1.0, 2.0, 2.0]);
+                let s = NurbsSurface::new(u, v, net, None).unwrap();
+                Surface::Nurbs(std::sync::Arc::new(s))
+            };
+            let (one, other) = (net(10.0, 20.0), net(20.0, 10.0));
+            let same = side(&one) * side(wall.surface()) > 0.0;
+            let mut d = b.edit();
+            d.face_mut(wall.id()).unwrap().surface = if same { one } else { other };
+            let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+            d.write_pcurves_fitting(wall.id(), &doc, scx_num::cert::Proofs::Prove, budget, &stop)
+                .unwrap();
+            d.finish(&doc).unwrap().0
+        };
+        let nets = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+        let retry = Some(Owed::PinRetry);
+        for (case, b, want) in [
+            ("a normal", nets(&step), None),
+            ("none", dead(&nets(&step)), retry),
+        ] {
+            let edge = |b: &Brep| {
+                let at = |p: Point3| (p.x - 10.0).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9;
+                let e = b.edges().find(|e| {
+                    let [p, q] = [e.start().point(), e.end().point()];
+                    at(p) && at(q) && p.z.min(q.z) > 19.0
+                });
+                e.unwrap().id()
+            };
+            let ask = |b: &Brep| BlendAsk {
+                edges: vec![edge(b)],
+                size: Size::Radius(mm(10.0 - 4e-6)),
+                section: scx_surface::blend::Section::Circle,
+            };
+            // the nets the asks are read on, on the operation
+            let mut plain = PlainCx::new();
+            let mut cx = plain.cx(&doc);
+            let mark = cx.scratch.owed_mark();
+            let budget = &mut Budget::unlimited();
+            let put = crate::flat_corner::nets(&b, &[ask(&b)], budget, &mut cx);
+            assert!(put.unwrap().is_empty(), "{case}: no far end");
+            let mut noted = b.clone();
+            let _ = record_owed(&mut noted, cx.scratch, mark);
+            let owes = (noted.noted().iter().copied())
+                .chain(noted.edges().filter_map(|e| Some(e.accuracy()?.basis)))
+                .find_map(|b| b.owed());
+            assert_eq!(owes, want, "{case}: on the operation");
+            // the trace, on its run
+            let tol = b.resolution().approx();
+            let stop = Stop::new();
+            let asks = [ask(&b)];
+            let plan = crate::plan::plan(&b, &asks, tol, budget, &stop).unwrap();
+            let chain = &plan.chains()[0];
+            let run = &chain.trace().unwrap().runs()[0];
+            assert_eq!(run.retried(), want, "{case}: on the run");
+            // the run's face, on its ends
+            let leaves = chain.leaves().first().map_or(&[][..], Vec::as_slice);
+            let res = b.resolution();
+            let seams = chain.seam_ends(0);
+            let made = super::ready(
+                &b,
+                &plan,
+                run,
+                leaves,
+                seams,
+                &[],
+                tol.mm(),
+                res,
+                budget,
+                &stop,
+            );
+            let owed = made.unwrap().owed.into_iter().flatten().flatten().next();
+            assert_eq!(owed, want, "{case}: on the ends");
         }
     }
 

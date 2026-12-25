@@ -1345,6 +1345,29 @@ fn a_blend_on_nets_is_built_where_its_rail_is_shown_short_of_the_faces_far_end()
         let refused = blend_with(&nets, &[ask], &BlendOptions::default(), &mut cx).unwrap_err();
         assert!(format!("{refused:?}").contains("Undecided"), "{refused:?}");
     }
+    // moved so that a plane read from a net stands two last places off the face's own vertices, and
+    // turned so that it leans off them by 3e-12
+    let b = column_on_slope(6.0);
+    let e = edges_at(&b, &[[10.0, 10.0, 35.0]]);
+    let axis = Vec3::new(0.9756007035696881, -0.8442334813963372, -0.4852572062675935);
+    let turn = Affine::rotation(Point3::ORIGIN, axis, -0.751733847694974).unwrap();
+    for affine in [
+        Affine::translation(Vec3::new(0.1, 0.0, 0.0)),
+        Affine::translation(Vec3::new(-0.1, 0.0, 0.0)),
+        Affine::translation(Vec3::new(40.3, -16.7, -5.4)) * turn,
+    ] {
+        let m = Map {
+            name: "off its planes",
+            affine,
+            scale: 1.0,
+        };
+        let planes = moved(&b, &m).unwrap();
+        let (wrong, refused) = against_planes(&planes, &on_nets(&planes), &e, &[10.0]);
+        assert!(
+            wrong.is_empty() && refused.is_empty(),
+            "{affine:?}: {wrong:?} {refused:?}"
+        );
+    }
     // on this slope against the integral of the wedge between the bevel and the top below it
     let nets = on_nets(&column_on_slope(0.5));
     let e = edges_at(&nets, &[[10.0, 10.0, 35.0]]);

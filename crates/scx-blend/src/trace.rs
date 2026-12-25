@@ -3095,7 +3095,7 @@ impl Reach for Whole {
         None
     }
     fn owing(mut out: Run, owed: Owed) -> Run {
-        out.retried = Some(owed);
+        out.retried = out.retried.or(Some(owed));
         out
     }
     fn seamed(mut out: Run, crosses: [Option<SeamCross>; 2]) -> Run {
@@ -3449,7 +3449,9 @@ impl LinkAsk<'_, '_> {
                 distances: d.map(Length::mm),
                 scale: self.size.scale().mm(),
             });
-        run::<R>(
+        // what a normal refused on the way owes ([`crate::runout::far_ends`])
+        let mut owed = None;
+        let out = run::<R>(
             self.body,
             self.rims,
             &self.e,
@@ -3478,10 +3480,15 @@ impl LinkAsk<'_, '_> {
             self.crossed,
             self.whole,
             self.crossings,
+            &mut owed,
             budget,
             self.stop,
-        )
-        .map(|out| R::held(out, held))
+        )?;
+        let out = match owed {
+            Some(owed) => R::owing(out, owed),
+            None => out,
+        };
+        Ok(R::held(out, held))
     }
 }
 
@@ -6144,6 +6151,7 @@ fn run<R: Reach>(
     crossed: [bool; 2],
     whole: Option<&ChainSamples<'_>>,
     crossings: Option<&Crossings>,
+    owed: &mut Option<Owed>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
@@ -7420,7 +7428,9 @@ fn run<R: Reach>(
             tol,
             budget,
             stop,
-        )? {
+        )?
+        .owing(owed)
+        {
             if on_net && nears.get(far.rail).is_none_or(|&p| far.untold(p)) {
                 return Err(TraceError::Undecided {
                     edge: e.named(),
@@ -18664,6 +18674,7 @@ mod tests {
                 [false; 2],
                 None,
                 None,
+                &mut None,
                 &mut Budget::unlimited(),
                 &stop,
             )
