@@ -200,10 +200,9 @@ mod tests {
         Surface::Nurbs(Arc::new(n.with_period(ParamAxis::U).unwrap()))
     }
 
-    /// An arc of radius 5 about a point of the z axis `h` up, turned round that axis. It stops `short` of
-    /// the axis at both ends: two openings `10 sin(short)` wide.
-    fn open_ball(h: f64, short: f64) -> Surface {
-        let at = Point3::new(0.0, 0.0, h);
+    /// An arc of radius 5 about `at`, turned round the line through it along z. It stops `short` of
+    /// that line at both ends: two openings `10 sin(short)` wide.
+    fn open_ball(at: Point3, short: f64) -> Surface {
         let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
         let frame = Frame::new(at, Vec3::new(0.0, 1.0, 0.0), x).unwrap();
         let arc = Circle::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
@@ -214,7 +213,8 @@ mod tests {
     }
 
     /// Rims are no poles, however far from the origin the surface stands: an open wall's, and those of a
-    /// ball with an opening of 4e-5 or 6e-8 mm at either end, which far out measure as nothing.
+    /// ball with an opening of 4e-5 or 6e-8 mm at either end. Moved along its axis those keep their width;
+    /// moved across it their points round onto the axis, and they measure as nothing.
     #[test]
     fn an_open_surface_is_not_closed_wherever_it_stands() {
         for z in [0.0, FAR] {
@@ -222,7 +222,9 @@ mod tests {
         }
         let high = 549_755_813_888.0;
         for (h, short) in [(0.0, 4e-6), (high, 4e-6), (FAR, 6e-9)] {
-            assert!(!closed(&open_ball(h, short)), "{h}");
+            for at in [Point3::new(0.0, 0.0, h), Point3::new(h, 0.0, 0.0)] {
+                assert!(!closed(&open_ball(at, short)), "{at:?}");
+            }
         }
     }
 
