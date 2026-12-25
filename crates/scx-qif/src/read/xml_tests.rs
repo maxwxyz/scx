@@ -212,6 +212,22 @@ fn a_document_type_and_its_entities_are_refused() {
     assert_eq!(refused(&format!("<a>&{long};</a>")).2, entity(&long[..64]));
 }
 
+/// A document's own text in an error does not break its line.
+#[test]
+fn an_error_prints_a_documents_text_on_one_line() {
+    let version = format!("<QIFDocument xmlns='{NAMESPACE}' versionQIF='4&#13;&#10;0'/>");
+    for text in [
+        version.as_str(),
+        "<?xml version='1.0' encoding='a\r\nb'?><a/>",
+        "<a b='&x\r\ny;'/>",
+    ] {
+        let e = crate::read::results(text.as_bytes(), None).unwrap_err();
+        let line = e.one_line().to_string();
+        assert!(line.contains(r"\r\n"), "{line}");
+        assert!(!line.contains(char::is_control), "{line}");
+    }
+}
+
 fn nested(depth: usize) -> String {
     "<a>\n".repeat(depth) + &"</a>".repeat(depth)
 }
