@@ -75,6 +75,7 @@ mod imprint;
 mod imprint_curves;
 mod inherited_owed;
 mod interference;
+mod interference_pin;
 mod intersect;
 mod join;
 mod join_slit;
