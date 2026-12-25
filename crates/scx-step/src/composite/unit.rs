@@ -168,7 +168,9 @@ pub(super) fn area(ex: &Exchange, e: &Instance) -> Stated<f64> {
             .find_map(|n| unit.record(n)?.first()?.as_list())?;
         let (mut sum, mut scale) = (0, 1.0);
         for element in elements.get(..MAX_ELEMENTS.min(elements.len()))? {
-            let p = ex.get(element.as_ref_id()?)?.record("DERIVED_UNIT_ELEMENT")?;
+            let p = ex
+                .get(element.as_ref_id()?)?
+                .record("DERIVED_UNIT_ELEMENT")?;
             let (UnitKind::Length, mm) = size(ex, p.first()?.as_ref_id()?)? else {
                 return None;
             };

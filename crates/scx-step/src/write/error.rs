@@ -144,6 +144,33 @@ pub enum PmiCause {
     /// An `area` or `curve` datum target: its geometry is supplemental, which is not written
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
+    /// A datum target whose area or length is past the largest number, so that its validation
+    /// property (RP 4.1 §10.1.2) has no form. Not where no such properties are written.
+    TargetExtent,
+    /// The edition of AP242 asked for does not hold the record
+    /// ([`EditionChoice::Named`](crate::write::EditionChoice::Named)).
+    Edition {
+        /// The first edition that does.
+        first: Ap242Edition,
+    },
+    /// A reference to a datum whose own record was left out: to no datum, or to another, it
+    /// would be a different requirement.
+    DatumLeftOut {
+        /// The letters.
+        letters: String,
+    },
+    /// A frame's reference to a datum one of whose datum targets was left out: the targets
+    /// left establish another datum.
+    DatumTargetLeftOut {
+        /// The datum's letters.
+        letters: String,
+    },
+    /// A datum, or a size that establishes one, all of whose datum targets were left out:
+    /// without them the file would say that the whole feature is the datum.
+    NoTargetLeft {
+        /// The datum's letters.
+        letters: String,
+    },
 }
 
 impl PmiCause {
@@ -172,6 +199,11 @@ impl PmiCause {
             Self::TargetId { .. } => "step_pmi_target_id",
             Self::TargetMovable => "step_pmi_target_movable",
             Self::TargetGeometry => "step_pmi_target_geometry",
+            Self::TargetExtent => "step_pmi_target_extent",
+            Self::Edition { .. } => "step_pmi_edition",
+            Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
+            Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
+            Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
         }
     }
 }
@@ -236,6 +268,22 @@ impl fmt::Display for PmiCause {
             Self::TargetGeometry => {
                 f.write_str("an area or curve datum target names geometry that is not written")
             }
+            Self::TargetExtent => {
+                f.write_str("the area or length of a datum target is not a finite number")
+            }
+            Self::Edition { first } => {
+                write!(f, "it needs edition {} of AP242", first.number())
+            }
+            Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
+            Self::DatumTargetLeftOut { letters } => {
+                write!(f, "a datum target of its datum `{letters}` was left out")
+            }
+            Self::NoTargetLeft { letters } => {
+                write!(
+                    f,
+                    "every datum target of the datum `{letters}` was left out"
+                )
+            }
         }
     }
 }
@@ -248,19 +296,20 @@ impl std::error::Error for PmiCause {}
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum CompositeCause {
-    /// The file is asked for in another edition of AP242 than the fourth, the one the practice
-    /// is for ([`WriteOptions::edition`](super::WriteOptions::edition)).
+    /// The edition of AP242 asked for does not hold layers as the practice has them
+    /// ([`EditionChoice::Named`](super::EditionChoice::Named)).
     Edition {
-        /// The edition asked for.
-        asked: Ap242Edition,
+        /// The first edition that does.
+        first: Ap242Edition,
     },
     /// A ply names a material, rosette, piece or part that is none, or is a laminate of no
-    /// part, or a part and no laminate.
+    /// part or of one with no table, or a part and no laminate.
     BadReference {
         /// The ply.
         ply: usize,
     },
-    /// A table names a ply or rosette that is none, or a part that is not written.
+    /// A table names a ply or rosette that is none, or a part that is none or is in no place in
+    /// what is written.
     BadTable {
         /// The table.
         table: usize,
@@ -271,9 +320,16 @@ pub enum CompositeCause {
         /// The table.
         table: usize,
     },
-    /// Two thickness tables have one description, so which chain is whose is not said.
+    /// A thickness table's description does not tell its chain from another's: a second one has
+    /// it, or it is blank beside another zone or a ply's pieces.
     Zone {
-        /// The second.
+        /// The table; of two with one description the second.
+        table: usize,
+    },
+    /// A laminate that is a layer of the table was left out: with less than it the table would
+    /// be of another part.
+    LaminateLeftOut {
+        /// The laminate's table left out.
         table: usize,
     },
     /// A ply comes twice where its records would lead back to it: in one sequence or zone, as a
@@ -282,11 +338,9 @@ pub enum CompositeCause {
         /// The ply.
         ply: usize,
     },
-    /// A ply that no table has: a reader would take it for a part.
-    Unused {
-        /// The ply.
-        ply: usize,
-    },
+    /// A ply, material or rosette that no table has: in the file a ply would be taken for a
+    /// part.
+    Unused,
     /// A thickness, share, density or angle that is not finite or below 0 (an angle may be).
     NotANumber {
         /// The value.
@@ -333,7 +387,8 @@ impl CompositeCause {
             Self::Mismatch { .. } => "step_composite_mismatch",
             Self::Zone { .. } => "step_composite_zone",
             Self::Repeated { .. } => "step_composite_repeated",
-            Self::Unused { .. } => "step_composite_unused",
+            Self::LaminateLeftOut { .. } => "step_composite_laminate_left_out",
+            Self::Unused => "step_composite_unused",
             Self::NotANumber { .. } => "step_composite_not_a_number",
             Self::Basis { .. } => "step_composite_basis",
             Self::Shape { .. } => "step_composite_shape",
@@ -345,23 +400,21 @@ impl CompositeCause {
 impl fmt::Display for CompositeCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Edition { asked } => {
-                let asked = match asked {
-                    Ap242Edition::First => 1,
-                    Ap242Edition::Second => 2,
-                    Ap242Edition::Third => 3,
-                    Ap242Edition::Fourth => 4,
-                };
-                write!(f, "plies are written in edition 4 of AP242, not in {asked}")
+            Self::Edition { first } => write!(f, "it needs edition {} of AP242", first.number()),
+            Self::LaminateLeftOut { table } => {
+                write!(f, "table {table}, of a laminate in it, was left out")
             }
             Self::BadReference { ply } => write!(f, "ply {ply} names something that is not there"),
             Self::BadTable { table } => {
                 write!(f, "table {table} names something that is not written")
             }
             Self::Mismatch { table } => write!(f, "table {table} does not take one of its layers"),
-            Self::Zone { table } => write!(f, "table {table} has another zone's description"),
+            Self::Zone { table } => write!(
+                f,
+                "table {table} has a description that does not tell its zone"
+            ),
             Self::Repeated { ply } => write!(f, "ply {ply} comes twice in one chain"),
-            Self::Unused { ply } => write!(f, "ply {ply} is in no table"),
+            Self::Unused => f.write_str("no table has it"),
             Self::NotANumber { value } => write!(f, "{value} is not a number it can have"),
             Self::Basis { rosette } => write!(f, "rosette {rosette} has no direction to write"),
             Self::Shape { ply } => write!(f, "a shape of ply {ply} has no form in the file"),
@@ -409,7 +462,8 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
-    /// A part's semantic PMI does not write; nothing of the file is written.
+    /// A part's semantic PMI does not write, and the options leave nothing out
+    /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Pmi {
         /// The part.
         part: usize,
@@ -418,7 +472,9 @@ pub enum WriteError {
         /// Why.
         cause: PmiCause,
     },
-    /// The layers of the composite parts do not write; nothing of the file is written.
+    /// The layers of the composite parts do not write, and the options leave nothing out
+    /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)), or a body of a ply does not:
+    /// there is no file.
     Composite {
         /// Why.
         cause: CompositeCause,
@@ -625,7 +681,12 @@ impl scx_brep::Located for PmiCause {
             | Self::Compartment
             | Self::TargetId { .. }
             | Self::TargetMovable
-            | Self::TargetGeometry => Vec::new(),
+            | Self::TargetGeometry
+            | Self::TargetExtent
+            | Self::Edition { .. }
+            | Self::DatumLeftOut { .. }
+            | Self::DatumTargetLeftOut { .. }
+            | Self::NoTargetLeft { .. } => Vec::new(),
         }
     }
 }
@@ -640,7 +701,8 @@ impl scx_brep::Located for CompositeCause {
             | Self::Mismatch { .. }
             | Self::Zone { .. }
             | Self::Repeated { .. }
-            | Self::Unused { .. }
+            | Self::LaminateLeftOut { .. }
+            | Self::Unused
             | Self::NotANumber { .. }
             | Self::Basis { .. }
             | Self::Shape { .. } => Vec::new(),

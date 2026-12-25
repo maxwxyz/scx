@@ -4,11 +4,13 @@
 //! [`write_composite`](super::write_composite) takes a [`Composite`] beside the parts, and
 //! [`crate::composite::read`] reads it back.
 //!
-//! The practice is for edition 4 of ISO 10303-242, so a [`Composite`] is refused in any other
-//! ([`CompositeCause::Edition`]). Everything is checked before the first record: a composite
+//! The practice is for edition 4 of ISO 10303-242, so a file with layers is in that one, and one
+//! named for an earlier edition has none. Everything is checked before the first record: a table
 //! that would not read back as it was given (a zone that leads back to its own ply, a piece in
-//! two plies, a ply in no table) is refused with a typed cause, and nothing of the file is
-//! written.
+//! two plies, a thickness that is no number) is left out whole, with the tables its part is a
+//! layer of, and listed in [`Written::omitted`](super::Written::omitted) with a typed cause, or
+//! refuses the file with [`OnUnwritable::Refuse`](super::OnUnwritable::Refuse). A ply's body that
+//! does not write refuses it in either case, as a part's does.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,12 +18,13 @@ use scx_brep::Brep;
 use scx_brep::op::Cx;
 use scx_mass::RelAccuracy;
 use scx_num::cert::Owed;
-use scx_p21::exchange::{Instance, Param, Record};
+use scx_p21::exchange::{self, Instance, Param};
 use scx_p21::part42::geom::{Curve, P3, Placement, Surface};
 use scx_p21::part42::write as p42;
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{P21Error, Writer};
 
+use super::edition::{Element, Needs, Taken};
 use super::error::CompositeCause;
 use super::topology::{self, Fault, Named};
 use super::{EntityAccuracy, Omitted, Part, WriteError, Written, validation};
@@ -33,6 +36,10 @@ use crate::composite::{Basis, Outline, PlyKind, ShapeKind, TableKind};
 
 /// The practice's identification, for `FILE_DESCRIPTION` (its section 2).
 pub(super) const PRACTICE: &str = "CAx-IF Rec.Pracs.---Composite Materials---4.4---2025-12-03";
+
+/// The first edition of AP242 that holds layers as the practice has them. Most of the entities are
+/// in the third too; the practice is written for the fourth.
+const FIRST: Ap242Edition = Ap242Edition::Fourth;
 
 /// The layers of the parts of one file. Its lists name one another by index, so that tables can
 /// share plies, and plies a material or a basis.
@@ -200,184 +207,256 @@ impl Composite<'_> {
     }
 }
 
-/// Checks `c` against the `parts` parts of the write.
-pub(super) fn check(
-    c: &Composite<'_>,
-    parts: usize,
-    edition: Ap242Edition,
-) -> Result<(), CompositeCause> {
-    if c.is_empty() {
-        return Ok(());
-    }
-    if edition != Ap242Edition::Fourth {
-        return Err(CompositeCause::Edition { asked: edition });
-    }
-    let length = |v: Option<f64>| match v {
-        Some(value) if !(value.is_finite() && value >= 0.0) => {
-            Err(CompositeCause::NotANumber { value })
-        }
-        _ => Ok(()),
-    };
-    for m in &c.materials {
-        if let Some(value) = m.density
-            && !(value.is_finite() && value > 0.0)
-        {
-            return Err(CompositeCause::NotANumber { value });
-        }
-    }
-    for (rosette, r) in c.rosettes.iter().enumerate() {
-        if !writable(&r.basis) {
-            return Err(CompositeCause::Basis { rosette });
-        }
-    }
-    // How often each ply is an entry or a piece: 0 is one that no table has.
-    let mut entry = vec![false; c.plies.len()];
-    let mut piece = vec![false; c.plies.len()];
-    for (ply, p) in c.plies.iter().enumerate() {
-        length(p.thickness)?;
-        length(p.percentage)?;
-        let index = |list: usize, i: Option<usize>| i.is_none_or(|i| i < list);
-        if !index(c.materials.len(), p.material)
-            || !index(c.rosettes.len(), p.angle.map(|a| a.rosette))
-            || !index(parts, p.part)
-            || (p.kind == PlyKind::Laminate) != p.part.is_some()
-        {
-            return Err(CompositeCause::BadReference { ply });
-        }
-        if let Some(a) = p.angle
-            && !a.radians.is_finite()
-        {
-            return Err(CompositeCause::NotANumber { value: a.radians });
-        }
-        for shape in &p.shapes {
-            let empty = shape.bodies.is_empty() && shape.curves.is_empty();
-            if empty || aspect(shape).is_none() || shape.curves.iter().any(|o| !joinable(o)) {
-                return Err(CompositeCause::Shape { ply });
-            }
-        }
-        for &q in &p.pieces {
-            let ok = c
-                .plies
-                .get(q)
-                .is_some_and(|q| q.pieces.is_empty() && q.kind != PlyKind::Laminate);
-            match piece.get_mut(q) {
-                Some(seen) if ok && !*seen && q != ply => *seen = true,
-                Some(_) if ok => return Err(CompositeCause::Repeated { ply: q }),
-                _ => return Err(CompositeCause::BadReference { ply }),
-            }
-        }
-    }
-    let mut zones = BTreeSet::new();
-    // The part a percentage ply is a definition of.
-    let mut owner: BTreeMap<usize, usize> = BTreeMap::new();
-    for (table, t) in c.tables.iter().enumerate() {
-        let mismatch = CompositeCause::Mismatch { table };
-        if t.part >= parts || t.rosettes.iter().any(|&r| r >= c.rosettes.len()) {
-            return Err(CompositeCause::BadTable { table });
-        }
-        length(t.thickness)?;
-        let one = t.sequences.iter().all(|q| q.entries.len() == 1);
-        match t.kind {
-            TableKind::Thickness if !one => return Err(mismatch),
-            TableKind::Percentage if t.sequences.len() > 1 => return Err(mismatch),
-            TableKind::Thickness if !zones.insert(t.description.trim()) => {
-                return Err(CompositeCause::Zone { table });
-            }
-            _ => {}
-        }
-        if t.thickness.is_some() && t.kind != TableKind::Percentage {
-            return Err(mismatch);
-        }
-        // In a chain of plies none can come twice; in a sequence none lies beside itself.
-        let mut seen = BTreeSet::new();
-        for q in &t.sequences {
-            if t.kind != TableKind::Thickness {
-                seen.clear();
-            }
-            for &ply in &q.entries {
-                let Some(p) = c.plies.get(ply) else {
-                    return Err(CompositeCause::BadTable { table });
-                };
-                let takes = match t.kind {
-                    TableKind::Ply => p.kind == PlyKind::Ply,
-                    TableKind::CompositeAssembly => p.kind != PlyKind::Percentage,
-                    TableKind::Thickness => {
-                        !matches!(p.kind, PlyKind::Percentage | PlyKind::Laminate)
-                    }
-                    TableKind::Percentage => p.kind == PlyKind::Percentage,
-                };
-                if !takes || *owner.entry(ply).or_insert(t.part) != t.part {
-                    return Err(mismatch);
-                }
-                if !seen.insert(ply) || piece.get(ply) == Some(&true) {
-                    return Err(CompositeCause::Repeated { ply });
-                }
-                if let Some(e) = entry.get_mut(ply) {
-                    *e = true;
-                }
-            }
-        }
-    }
-    // A piece of a ply that no table has is not used either.
-    let used = |ply: usize| entry.get(ply) == Some(&true);
-    for (ply, p) in c.plies.iter().enumerate() {
-        if !used(ply) && piece.get(ply) != Some(&true) || !used(ply) && !p.pieces.is_empty() {
-            return Err(CompositeCause::Unused { ply });
-        }
-    }
-    Ok(())
+/// One record of a [`Composite`], by its index in the list of its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Record {
+    /// A table.
+    Table(usize),
+    /// A ply.
+    Ply(usize),
+    /// A material.
+    Material(usize),
+    /// A rosette.
+    Rosette(usize),
 }
 
-/// The parts written: those `reach` has, and the laminates used as layers in them. A table of
-/// any other part is refused, and a part that is a layer or component of itself.
-pub(super) fn reached(
-    c: &Composite<'_>,
-    parts: &[Part<'_>],
-    mut reach: Vec<bool>,
-) -> Result<Vec<bool>, WriteError> {
-    if c.is_empty() {
-        return Ok(reach);
-    }
-    let mut below: Vec<Vec<usize>> = parts
-        .iter()
-        .map(|p| p.children.iter().map(|c| c.part).collect())
-        .collect();
-    for t in &c.tables {
-        if let Some(b) = below.get_mut(t.part) {
-            let entries = Composite::entries(t).filter_map(|p| c.plies.get(p)?.part);
-            b.extend(entries);
-        }
-    }
-    let mut next: Vec<usize> = (0..parts.len())
-        .filter(|&p| reach.get(p) == Some(&true))
-        .collect();
-    while let Some(at) = next.pop() {
-        for &p in below.get(at).into_iter().flatten() {
-            match reach.get_mut(p) {
-                Some(r) if !*r => {
-                    *r = true;
-                    next.push(p);
+/// Which records of a [`Composite`] are written, decided for every one before the first is. A
+/// table is written whole or not at all: with a layer less it would be another laminate.
+pub(super) struct Held {
+    /// Which tables are written.
+    tables: Vec<bool>,
+    /// What is not, and why, in the order found, each with the part it is of.
+    left: Vec<(Option<usize>, Record, CompositeCause)>,
+}
+
+type Checked = Result<(), CompositeCause>;
+
+impl Held {
+    /// The tables of `c` that would read back as they are given, for `parts` parts.
+    pub fn check(c: &Composite<'_>, parts: usize) -> Self {
+        let mut held = Self {
+            tables: vec![false; c.tables.len()],
+            left: Vec::new(),
+        };
+        let mut sift = Sift::new(c, parts);
+        for (table, t) in c.tables.iter().enumerate() {
+            match sift.table(table, t) {
+                Ok(()) => {
+                    if let Some(k) = held.tables.get_mut(table) {
+                        *k = true;
+                    }
                 }
-                Some(_) => {}
-                None => return Err(WriteError::BadReference { part: at }),
+                Err(cause) => held.leave(c, table, cause),
             }
         }
+        // A laminate that lost a table takes the tables it is a layer of along.
+        let mut above: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (table, t) in c.tables.iter().enumerate() {
+            for part in Composite::entries(t).filter_map(|p| c.plies.get(p)?.part) {
+                above.entry(part).or_default().push(table);
+            }
+        }
+        let mut next: Vec<usize> = held.left_tables().collect();
+        while let Some(lost) = next.pop() {
+            let part = c.tables.get(lost).map(|t| t.part);
+            // Once is enough: every table above it goes with the first.
+            for table in part.and_then(|p| above.remove(&p)).into_iter().flatten() {
+                if held.holds(table) {
+                    held.leave(c, table, CompositeCause::LaminateLeftOut { table: lost });
+                    next.push(table);
+                }
+            }
+        }
+        for record in sift.unused() {
+            held.left.push((None, record, CompositeCause::Unused));
+        }
+        held
     }
-    if let Some(table) = c
-        .tables
-        .iter()
-        .position(|t| reach.get(t.part) != Some(&true))
-    {
-        return Err(CompositeCause::BadTable { table }.into());
+
+    fn left_tables(&self) -> impl Iterator<Item = usize> + '_ {
+        let tables = self.tables.iter().enumerate();
+        tables.filter(|(_, k)| !**k).map(|(t, _)| t)
     }
-    for (p, b) in below.iter_mut().enumerate() {
-        if reach.get(p) != Some(&true) {
-            b.clear();
+
+    fn leave(&mut self, c: &Composite<'_>, table: usize, cause: CompositeCause) {
+        if let Some(k) = self.tables.get_mut(table) {
+            *k = false;
+        }
+        let part = c.tables.get(table).map(|t| t.part);
+        self.left.push((part, Record::Table(table), cause));
+    }
+
+    pub fn holds(&self, table: usize) -> bool {
+        self.tables.get(table) == Some(&true)
+    }
+
+    /// The first record left out, as the refusal of the file where `refuse` asks for one.
+    pub fn refused(&self, refuse: bool) -> Result<(), WriteError> {
+        match self.left.first() {
+            Some((_, _, cause)) if refuse => Err(cause.clone().into()),
+            _ => Ok(()),
         }
     }
+
+    /// Reports the tables as needing edition 4, the one the practice is for.
+    pub fn needs(&self, needs: &mut Needs) {
+        for (table, _) in self.tables.iter().enumerate().filter(|(_, k)| **k) {
+            needs.add(Element::Table { table }, FIRST);
+        }
+    }
+
+    /// Leaves out every table where the file's edition does not hold them; whether it did.
+    pub fn within(&mut self, taken: &Taken) -> bool {
+        if taken.holds(FIRST) || !self.tables.contains(&true) {
+            return false;
+        }
+        for (table, k) in self.tables.iter_mut().enumerate() {
+            if core::mem::replace(k, false) {
+                // The part is filled in by `omitted`, which has the tables.
+                let cause = CompositeCause::Edition { first: FIRST };
+                self.left.push((None, Record::Table(table), cause));
+            }
+        }
+        true
+    }
+
+    /// The parts written: those `placed` has, and the laminates used as layers in them. A table
+    /// of any other part is left out.
+    ///
+    /// # Errors
+    ///
+    /// [`WriteError::Recursive`]: a part that is a layer or component of itself.
+    pub fn reached(
+        &mut self,
+        c: &Composite<'_>,
+        parts: &[Part<'_>],
+        placed: &[bool],
+    ) -> Result<Vec<bool>, WriteError> {
+        let mut reach = placed.to_vec();
+        if !self.tables.contains(&true) {
+            return Ok(reach);
+        }
+        let mut below: Vec<Vec<usize>> = parts
+            .iter()
+            .map(|p| p.children.iter().map(|c| c.part).collect())
+            .collect();
+        for (table, t) in c.tables.iter().enumerate() {
+            if let Some(b) = below.get_mut(t.part).filter(|_| self.holds(table)) {
+                b.extend(Composite::entries(t).filter_map(|p| c.plies.get(p)?.part));
+            }
+        }
+        let mut next: Vec<usize> = (0..parts.len())
+            .filter(|&p| reach.get(p) == Some(&true))
+            .collect();
+        while let Some(at) = next.pop() {
+            for &p in below.get(at).into_iter().flatten() {
+                match reach.get_mut(p) {
+                    Some(r) if !*r => {
+                        *r = true;
+                        next.push(p);
+                    }
+                    Some(_) => {}
+                    None => return Err(WriteError::BadReference { part: at }),
+                }
+            }
+        }
+        for (table, t) in c.tables.iter().enumerate() {
+            if self.holds(table) && reach.get(t.part) != Some(&true) {
+                self.leave(c, table, CompositeCause::BadTable { table });
+            }
+        }
+        for (p, b) in below.iter_mut().enumerate() {
+            if reach.get(p) != Some(&true) {
+                b.clear();
+            }
+        }
+        if loops(&below) {
+            return Err(WriteError::Recursive);
+        }
+        Ok(reach)
+    }
+
+    /// The tables written with what they use, and which ply of `c` each ply of that is.
+    pub fn kept<'a>(&self, c: &Composite<'a>) -> (Composite<'a>, Vec<usize>) {
+        let mut plies = BTreeSet::new();
+        let mut rosettes = BTreeSet::new();
+        let tables = || c.tables.iter().enumerate().filter(|t| self.holds(t.0));
+        for (_, t) in tables() {
+            rosettes.extend(t.rosettes.iter().copied());
+            for p in Composite::entries(t) {
+                plies.insert(p);
+                plies.extend(c.plies.get(p).into_iter().flat_map(|p| &p.pieces));
+            }
+        }
+        let used = |f: fn(&Ply<'_>) -> Option<usize>| {
+            let plies = plies.iter().filter_map(|&p| c.plies.get(p));
+            plies.filter_map(f).collect::<BTreeSet<usize>>()
+        };
+        let materials = used(|p| p.material);
+        rosettes.extend(used(|p| p.angle.map(|a| a.rosette)));
+        // The new index of each kept, in order.
+        let index = |of: &BTreeSet<usize>| -> BTreeMap<usize, usize> {
+            of.iter()
+                .enumerate()
+                .map(|(new, &old)| (old, new))
+                .collect()
+        };
+        let (new_ply, new_rosette) = (index(&plies), index(&rosettes));
+        let new_material = index(&materials);
+        let renumber = |l: &mut Vec<usize>, to: &BTreeMap<usize, usize>| {
+            *l = l.iter().filter_map(|i| to.get(i).copied()).collect();
+        };
+        let mut out = Composite {
+            materials: pick(&c.materials, &materials),
+            rosettes: pick(&c.rosettes, &rosettes),
+            plies: pick(&c.plies, &plies),
+            tables: tables().map(|(_, t)| t.clone()).collect(),
+        };
+        for p in &mut out.plies {
+            p.material = p.material.and_then(|m| new_material.get(&m).copied());
+            if let Some(a) = &mut p.angle
+                && let Some(&r) = new_rosette.get(&a.rosette)
+            {
+                a.rosette = r;
+            }
+            renumber(&mut p.pieces, &new_ply);
+        }
+        for t in &mut out.tables {
+            renumber(&mut t.rosettes, &new_rosette);
+            for q in &mut t.sequences {
+                renumber(&mut q.entries, &new_ply);
+            }
+        }
+        (out, plies.into_iter().collect())
+    }
+
+    /// What is left out, each with its part, `root` for a record of no one part.
+    pub fn omitted(&self, c: &Composite<'_>, root: usize) -> Vec<(usize, Omitted)> {
+        let of = |record: Record| match record {
+            Record::Table(t) => c.tables.get(t).map(|t| t.part),
+            _ => None,
+        };
+        self.left
+            .iter()
+            .map(|(part, record, cause)| {
+                let (record, cause) = (*record, cause.clone());
+                let part = part.or_else(|| of(record)).unwrap_or(root);
+                (part, Omitted::Composite { record, cause })
+            })
+            .collect()
+    }
+}
+
+fn pick<T: Clone>(all: &[T], which: &BTreeSet<usize>) -> Vec<T> {
+    which.iter().filter_map(|&i| all.get(i).cloned()).collect()
+}
+
+/// Whether a part of `below` is below itself.
+fn loops(below: &[Vec<usize>]) -> bool {
     // Take away the parts with none below left: what stays is in a loop, or above one.
     let mut open: Vec<usize> = below.iter().map(Vec::len).collect();
-    let mut above: Vec<Vec<usize>> = vec![Vec::new(); parts.len()];
+    let mut above: Vec<Vec<usize>> = vec![Vec::new(); below.len()];
     for (p, b) in below.iter().enumerate() {
         for &q in b {
             if let Some(a) = above.get_mut(q) {
@@ -385,7 +464,7 @@ pub(super) fn reached(
             }
         }
     }
-    let mut ready: Vec<usize> = (0..parts.len())
+    let mut ready: Vec<usize> = (0..below.len())
         .filter(|&p| open.get(p) == Some(&0))
         .collect();
     let mut taken = 0;
@@ -400,10 +479,212 @@ pub(super) fn reached(
             }
         }
     }
-    if taken < parts.len() {
-        return Err(WriteError::Recursive);
+    taken < below.len()
+}
+
+/// What the tables are checked against, and what those that write claim.
+struct Sift<'a, 'c> {
+    c: &'a Composite<'c>,
+    parts: usize,
+    /// Why each ply does not write, by itself or by what it names.
+    faults: Vec<Option<CompositeCause>>,
+    /// The plies that are pieces.
+    pieces: BTreeSet<usize>,
+    /// The parts that have a table.
+    laminates: BTreeSet<usize>,
+    /// The descriptions of the zones that write.
+    zones: BTreeSet<&'a str>,
+    /// The part each percentage ply is a definition of.
+    owner: BTreeMap<usize, usize>,
+}
+
+impl<'a, 'c> Sift<'a, 'c> {
+    fn new(c: &'a Composite<'c>, parts: usize) -> Self {
+        let mut s = Self {
+            c,
+            parts,
+            faults: Vec::new(),
+            pieces: BTreeSet::new(),
+            laminates: c.tables.iter().map(|t| t.part).collect(),
+            zones: BTreeSet::new(),
+            owner: BTreeMap::new(),
+        };
+        s.faults = (0..c.plies.len()).map(|p| s.ply(p).err()).collect();
+        for ply in 0..c.plies.len() {
+            if let (Err(cause), Some(f @ None)) = (s.pieces(ply), s.faults.get_mut(ply)) {
+                *f = Some(cause);
+            }
+        }
+        s
     }
-    Ok(reach)
+
+    /// Whether ply `ply`, its pieces apart, has a form.
+    fn ply(&self, ply: usize) -> Checked {
+        let c = self.c;
+        let Some(p) = c.plies.get(ply) else {
+            return Err(CompositeCause::BadReference { ply });
+        };
+        let missing = CompositeCause::BadReference { ply };
+        let laminate = p
+            .part
+            .is_some_and(|q| q < self.parts && self.laminates.contains(&q));
+        if (p.kind == PlyKind::Laminate) != p.part.is_some() || p.part.is_some() && !laminate {
+            return Err(missing);
+        }
+        size(p.thickness, 0.0)?;
+        size(p.percentage, 0.0)?;
+        if let Some(m) = p.material {
+            let m = c.materials.get(m).ok_or_else(|| missing.clone())?;
+            size(m.density, f64::MIN_POSITIVE)?;
+        }
+        if let Some(a) = p.angle {
+            size(Some(a.radians), f64::MIN)?;
+            let r = c.rosettes.get(a.rosette).ok_or(missing)?;
+            if !writable(&r.basis) {
+                return Err(CompositeCause::Basis { rosette: a.rosette });
+            }
+        }
+        for shape in &p.shapes {
+            let empty = shape.bodies.is_empty() && shape.curves.is_empty();
+            let both = !shape.bodies.is_empty() && !shape.curves.is_empty();
+            if empty || both || aspect(shape).is_none() || !shape.curves.iter().all(joinable) {
+                return Err(CompositeCause::Shape { ply });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the pieces of ply `ply` write, each a piece of this ply alone.
+    fn pieces(&mut self, ply: usize) -> Checked {
+        let c = self.c;
+        for &q in c.plies.get(ply).map_or(&[][..], |p| p.pieces.as_slice()) {
+            let whole = c.plies.get(q).filter(|p| p.pieces.is_empty() && q != ply);
+            if whole.is_none_or(|p| p.kind == PlyKind::Laminate) {
+                return Err(CompositeCause::BadReference { ply });
+            }
+            if let Some(Some(cause)) = self.faults.get(q) {
+                return Err(cause.clone());
+            }
+            if !self.pieces.insert(q) {
+                return Err(CompositeCause::Repeated { ply: q });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether table `table` writes; one that does claims its zone and its percentage plies.
+    fn table(&mut self, table: usize, t: &'a Table<'c>) -> Checked {
+        let c = self.c;
+        let mismatch = CompositeCause::Mismatch { table };
+        if t.part >= self.parts {
+            return Err(CompositeCause::BadTable { table });
+        }
+        for &rosette in &t.rosettes {
+            let r = c.rosettes.get(rosette);
+            let r = r.ok_or(CompositeCause::BadTable { table })?;
+            if !writable(&r.basis) {
+                return Err(CompositeCause::Basis { rosette });
+            }
+        }
+        size(t.thickness, 0.0)?;
+        if let Some((_, side)) = &t.base {
+            for x in side {
+                size(Some(*x), f64::MIN)?;
+            }
+            if *side == [0.0; 3] {
+                return Err(CompositeCause::NotANumber { value: 0.0 });
+            }
+        }
+        if t.thickness.is_some() && t.kind != TableKind::Percentage
+            || t.kind == TableKind::Percentage && t.sequences.len() > 1
+            || t.kind == TableKind::Thickness && t.sequences.iter().any(|q| q.entries.len() != 1)
+        {
+            return Err(mismatch);
+        }
+        // In a chain of plies none can come twice; in a sequence none lies beside itself.
+        let mut seen = BTreeSet::new();
+        for q in &t.sequences {
+            if t.kind != TableKind::Thickness {
+                seen.clear();
+            }
+            for &ply in &q.entries {
+                let p = c.plies.get(ply).ok_or(CompositeCause::BadTable { table })?;
+                if let Some(Some(cause)) = self.faults.get(ply) {
+                    return Err(cause.clone());
+                }
+                let takes = match t.kind {
+                    TableKind::Ply => p.kind == PlyKind::Ply,
+                    TableKind::CompositeAssembly => p.kind != PlyKind::Percentage,
+                    TableKind::Thickness => {
+                        !matches!(p.kind, PlyKind::Percentage | PlyKind::Laminate)
+                    }
+                    TableKind::Percentage => p.kind == PlyKind::Percentage,
+                };
+                if !takes || self.owner.get(&ply).is_some_and(|o| *o != t.part) {
+                    return Err(mismatch);
+                }
+                if !seen.insert(ply) || self.pieces.contains(&ply) {
+                    return Err(CompositeCause::Repeated { ply });
+                }
+            }
+        }
+        if t.kind == TableKind::Thickness {
+            self.zone(table, t)?;
+        }
+        if t.kind == TableKind::Percentage {
+            for ply in Composite::entries(t) {
+                self.owner.insert(ply, t.part);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the description of zone `t` tells its chain from the others'.
+    fn zone(&mut self, table: usize, t: &'a Table<'c>) -> Checked {
+        let zone = t.description.trim();
+        // The occurrences of a blank one are told from no others.
+        let others = Composite::entries(t)
+            .any(|p| self.c.plies.get(p).is_some_and(|p| !p.pieces.is_empty()));
+        let alone = zone.is_empty() && (others || !self.zones.is_empty());
+        if alone || self.zones.contains("") || !self.zones.insert(zone) {
+            return Err(CompositeCause::Zone { table });
+        }
+        Ok(())
+    }
+
+    /// The plies, materials and rosettes no table names, one left out among them.
+    fn unused(&self) -> Vec<Record> {
+        let c = self.c;
+        let mut plies: BTreeSet<usize> = c.tables.iter().flat_map(Composite::entries).collect();
+        let pieces: Vec<usize> = plies
+            .iter()
+            .filter_map(|&p| c.plies.get(p))
+            .flat_map(|p| p.pieces.iter().copied())
+            .collect();
+        plies.extend(pieces);
+        let materials: BTreeSet<usize> = c.plies.iter().filter_map(|p| p.material).collect();
+        let angles = c.plies.iter().filter_map(|p| Some(p.angle?.rosette));
+        let listed = c.tables.iter().flat_map(|t| t.rosettes.iter().copied());
+        let rosettes: BTreeSet<usize> = angles.chain(listed).collect();
+        let not = |n: usize, used: &BTreeSet<usize>, record: fn(usize) -> Record| {
+            let not = (0..n).filter(|i| !used.contains(i));
+            not.map(record).collect::<Vec<_>>()
+        };
+        let mut out = not(c.plies.len(), &plies, Record::Ply);
+        out.extend(not(c.materials.len(), &materials, Record::Material));
+        out.extend(not(c.rosettes.len(), &rosettes, Record::Rosette));
+        out
+    }
+}
+
+/// Refuses a number that is not finite or below `least`.
+fn size(value: Option<f64>, least: f64) -> Checked {
+    match value {
+        Some(value) if !(value.is_finite() && value >= least) => {
+            Err(CompositeCause::NotANumber { value })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The name of a ply shape's aspect; `None` for a kind that is no ply's.
@@ -482,6 +763,8 @@ pub(super) struct Anchors<'a> {
     pub validation: Option<RelAccuracy>,
     /// The document's resolution (mm).
     pub zone: f64,
+    /// The index each ply was given with.
+    pub ply_of: &'a [usize],
 }
 
 /// The state of one write.
@@ -500,7 +783,7 @@ struct Writing<'a, 'w> {
 
 type Exchanged<T> = Result<T, P21Error>;
 
-/// Writes `c`, which [`check`] passed. What the bodies of its plies owe goes to `out`.
+/// Writes `c`, of which [`Held`] kept what writes. What the bodies of its plies owe goes to `out`.
 pub(super) fn write(
     w: &mut Writer,
     c: &Composite<'_>,
@@ -617,8 +900,8 @@ impl Writing<'_, '_> {
             vec![Param::Real(0.0); 7],
         ))?;
         let u = self.w.add(Instance::complex(vec![
-            Record::new("NAMED_UNIT", vec![r(none)]),
-            Record::new("RATIO_UNIT", vec![]),
+            exchange::Record::new("NAMED_UNIT", vec![r(none)]),
+            exchange::Record::new("RATIO_UNIT", vec![]),
         ]))?;
         self.ratio = Some(u);
         Ok(u)
@@ -708,7 +991,7 @@ impl Writing<'_, '_> {
                 }
                 item
             }
-            // `check` refused it.
+            // `Held` left it out.
             Basis::Unread => return self.simple("USER_DEFINED_11", vec![s(x.name)]),
         };
         self.simple(
@@ -730,8 +1013,8 @@ impl Writing<'_, '_> {
         let mut more = Vec::new();
         if offset != 0.0 {
             let angle = Param::typed("PLANE_ANGLE_MEASURE", Param::Real(offset));
-            more.push(Record::new("MEASURE_REPRESENTATION_ITEM", vec![]));
-            more.push(Record::new(
+            more.push(exchange::Record::new("MEASURE_REPRESENTATION_ITEM", vec![]));
+            more.push(exchange::Record::new(
                 "MEASURE_WITH_UNIT",
                 vec![angle, r(self.at.rad)],
             ));
@@ -746,12 +1029,12 @@ impl Writing<'_, '_> {
         }
         let segments = self.segments(o)?;
         more.extend([
-            Record::new("BOUNDED_CURVE", vec![]),
-            Record::new("COMPOSITE_CURVE", segments),
-            Record::new("CURVE", vec![]),
-            Record::new(basis, vec![]),
-            Record::new("GEOMETRIC_REPRESENTATION_ITEM", vec![]),
-            Record::new("REPRESENTATION_ITEM", vec![s(name)]),
+            exchange::Record::new("BOUNDED_CURVE", vec![]),
+            exchange::Record::new("COMPOSITE_CURVE", segments),
+            exchange::Record::new("CURVE", vec![]),
+            exchange::Record::new(basis, vec![]),
+            exchange::Record::new("GEOMETRIC_REPRESENTATION_ITEM", vec![]),
+            exchange::Record::new("REPRESENTATION_ITEM", vec![s(name)]),
         ]);
         self.w.add_distinct(Instance::complex(more))
     }
@@ -803,7 +1086,7 @@ impl Writing<'_, '_> {
         let mut edit = Some(edit);
         for (id, e) in own.finish(None).instances() {
             let mut e = e.clone();
-            let records: &mut [Record] = match &mut e {
+            let records: &mut [exchange::Record] = match &mut e {
                 Instance::Simple(one) => core::slice::from_mut(one),
                 Instance::Complex(all) => all,
             };
@@ -879,9 +1162,9 @@ impl Writing<'_, '_> {
                 vec![Param::Real(0.0); 7],
             ))?;
             let unit = self.w.add(Instance::complex(vec![
-                Record::new("CONVERSION_BASED_UNIT", vec![s("PERCENT"), r(hundredth)]),
-                Record::new("NAMED_UNIT", vec![r(none)]),
-                Record::new("RATIO_UNIT", vec![]),
+                exchange::Record::new("CONVERSION_BASED_UNIT", vec![s("PERCENT"), r(hundredth)]),
+                exchange::Record::new("NAMED_UNIT", vec![r(none)]),
+                exchange::Record::new("RATIO_UNIT", vec![]),
             ]))?;
             let item = self.measure("percentage", "RATIO_MEASURE", share, unit)?;
             self.property("percentage", d, "percentage", &[item])?;
@@ -926,10 +1209,13 @@ impl Writing<'_, '_> {
             let rep = match (solids.is_empty(), items.is_empty()) {
                 (true, false) if !shape.bodies.is_empty() && shape.curves.is_empty() => {
                     self.w.add_distinct(Instance::complex(vec![
-                        Record::new("COMPOSITE_SHEET_REPRESENTATION", vec![]),
-                        Record::new("MANIFOLD_SURFACE_SHAPE_REPRESENTATION", vec![]),
-                        Record::new("REPRESENTATION", vec![s(p.name), refs(&items), r(ctx)]),
-                        Record::new("SHAPE_REPRESENTATION", vec![]),
+                        exchange::Record::new("COMPOSITE_SHEET_REPRESENTATION", vec![]),
+                        exchange::Record::new("MANIFOLD_SURFACE_SHAPE_REPRESENTATION", vec![]),
+                        exchange::Record::new(
+                            "REPRESENTATION",
+                            vec![s(p.name), refs(&items), r(ctx)],
+                        ),
+                        exchange::Record::new("SHAPE_REPRESENTATION", vec![]),
                     ]))?
                 }
                 (true, false) if shape.bodies.is_empty() => self.simple(
@@ -987,7 +1273,11 @@ impl Writing<'_, '_> {
         let named = Named::default();
         let written = topology::body(self.w, b, name, &unnamed, &named, &mut budget, cx.stop)
             .map_err(|f| match f {
-                Fault::Body(cause) => CompositeCause::Body { ply, cause }.into(),
+                Fault::Body(cause) => CompositeCause::Body {
+                    ply: self.at.ply_of.get(ply).copied().unwrap_or(ply),
+                    cause,
+                }
+                .into(),
                 Fault::Exchange(e) => WriteError::from(e),
             })?;
         let edges = written.edges.iter().map(|e| (e.1, e.2));
@@ -1255,7 +1545,7 @@ fn renamed(mut e: Instance, name: &str) -> Instance {
 
 /// The simple placement or unbounded curve `e` as the complex instance that is the basis `basis`
 /// too, with the records `more`.
-fn as_complex(e: &Instance, basis: &str, name: &str, more: Vec<Record>) -> Instance {
+fn as_complex(e: &Instance, basis: &str, name: &str, more: Vec<exchange::Record>) -> Instance {
     let mut records = more;
     let own = e.params().get(1..).unwrap_or_default();
     let carrier = CARRIERS.iter().find(|c| c.0 == e.name());
@@ -1263,18 +1553,21 @@ fn as_complex(e: &Instance, basis: &str, name: &str, more: Vec<Record>) -> Insta
         // The first attribute after the name is the supertype's.
         Some(from) if !own.is_empty() => {
             let (first, rest) = own.split_at(1);
-            records.push(Record::new(from, first.to_vec()));
+            records.push(exchange::Record::new(from, first.to_vec()));
             rest
         }
         _ => own,
     };
-    records.push(Record::new(e.name(), own.to_vec()));
+    records.push(exchange::Record::new(e.name(), own.to_vec()));
     if e.name() != "AXIS2_PLACEMENT_3D" {
-        records.push(Record::new("CURVE", vec![]));
+        records.push(exchange::Record::new("CURVE", vec![]));
     }
-    records.push(Record::new(basis, vec![]));
-    records.push(Record::new("GEOMETRIC_REPRESENTATION_ITEM", vec![]));
-    records.push(Record::new("REPRESENTATION_ITEM", vec![s(name)]));
+    records.push(exchange::Record::new(basis, vec![]));
+    records.push(exchange::Record::new(
+        "GEOMETRIC_REPRESENTATION_ITEM",
+        vec![],
+    ));
+    records.push(exchange::Record::new("REPRESENTATION_ITEM", vec![s(name)]));
     Instance::complex(records)
 }
 
