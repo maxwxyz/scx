@@ -673,9 +673,9 @@ fn thickened(
         let before = budget.used();
         let gated = cx.metered(budget, |inner| {
             if decided.is_empty() {
-                gate(&made, inner)
+                gate(&mut made, inner)
             } else {
-                gate_except(&made, &decided, inner)
+                gate_except(&mut made, &decided, inner)
             }
         });
         *nested += budget.used().saturating_sub(before);

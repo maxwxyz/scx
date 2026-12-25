@@ -2303,7 +2303,7 @@ fn rebuild<K>(
         });
     }
     let mut out = if blend_asks.is_empty() {
-        cx.metered(&mut budget, |cx| gate_as(&moved, offsetting, cx))?;
+        cx.metered(&mut budget, |cx| gate_as(&mut moved, offsetting, cx))?;
         Done::new(moved, changes, report)
     } else {
         // the reblend rolls past a face's far edge, as the pin's session nobody asks to keep
@@ -2332,8 +2332,8 @@ fn rebuild<K>(
                     .owe(Owed::FilletRibs, Some(Entity::Face(m.face())));
             }
         }
-        let done = made.done;
-        cx.metered(&mut budget, |cx| gate_as(&done.body, offsetting, cx))?;
+        let mut done = made.done;
+        cx.metered(&mut budget, |cx| gate_as(&mut done.body, offsetting, cx))?;
         // Trimming a round at an oblique stop can replace a support
         // as well. Its new face still carries the old support, so only
         // exclude the blend patches themselves when restoring rails.

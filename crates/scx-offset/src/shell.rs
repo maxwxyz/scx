@@ -1780,7 +1780,7 @@ pub(crate) fn hollow_choosing(
     } else {
         outward(&mut draft, body, &other.body, &rims, pair)?
     };
-    let (made, changes) = draft
+    let (mut made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
     // The body's faces other than the open ones are the wall's outer faces as they were
@@ -1794,12 +1794,10 @@ pub(crate) fn hollow_choosing(
             Some(rim) => t < 0.0 && part_of_its_face(body, &made, f, rim),
         })
         .collect();
-    let gated = || {
-        passed.map_or_else(BTreeSet::new, |p| {
-            unchanged(&made, &other.body, &p, &copies)
-        })
+    let gated = |made: &Brep| {
+        passed.map_or_else(BTreeSet::new, |p| unchanged(made, &other.body, &p, &copies))
     };
-    match gate_new(&made, &kept, gated, cx) {
+    match gate_new(&mut made, &kept, gated, cx) {
         // The offset's report stands in the shell's (row `PF3482`).
         Ok(()) => Ok(Done::new(made, changes, other.report.kind())),
         // The cavity's wall reaches past an open face (an L-block open at its step): the
