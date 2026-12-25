@@ -1,12 +1,25 @@
 // Written for solidcorex. Apache-2.0.
 //! An element as data: what the requirements are made of before they are written.
 
+use super::geometry::V3;
+
+/// What an element holds beside its children.
+#[derive(Clone, Debug)]
+pub(super) enum Text {
+    /// The text itself.
+    Plain(String),
+    /// A length in mm, written in the document's unit.
+    Length(f64),
+    /// A place in mm, written in the document's unit.
+    Point(V3),
+}
+
 /// An element with its attributes and its text or its children.
 #[derive(Clone, Debug)]
 pub(super) struct El {
     pub name: String,
     pub given: Vec<(&'static str, String)>,
-    pub text: String,
+    pub text: Text,
     pub children: Vec<El>,
 }
 
@@ -15,7 +28,7 @@ impl El {
         Self {
             name: name.into(),
             given: Vec::new(),
-            text: String::new(),
+            text: Text::Plain(String::new()),
             children: Vec::new(),
         }
     }
@@ -23,7 +36,23 @@ impl El {
     /// An element that holds only `text`.
     pub fn leaf(name: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
-            text: text.into(),
+            text: Text::Plain(text.into()),
+            ..Self::new(name)
+        }
+    }
+
+    /// An element that holds a length.
+    pub fn length(name: impl Into<String>, mm: f64) -> Self {
+        Self {
+            text: Text::Length(mm),
+            ..Self::new(name)
+        }
+    }
+
+    /// An element that holds a place.
+    pub fn point(name: impl Into<String>, mm: V3) -> Self {
+        Self {
+            text: Text::Point(mm),
             ..Self::new(name)
         }
     }

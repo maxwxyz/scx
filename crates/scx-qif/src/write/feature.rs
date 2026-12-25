@@ -485,24 +485,23 @@ fn face_form(s: &Shape, turned: bool, solid: bool, sweep: &Sweep) -> Form {
 /// The schema's name of a form (before `FeatureDefinition` and `FeatureNominal`), what its
 /// definition says and what its nominal says after the entities.
 fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
-    let point = |name: &str, p: V3| El::leaf(name, vector(p));
-    let length = |name: &str, x: f64| El::leaf(name, decimal(x));
+    let way = |name: &str, v: V3| El::leaf(name, vector(v));
     let axis = |r: &Round| {
         El::new("Axis")
-            .child(point("AxisPoint", r.at))
-            .child(point("Direction", r.axis))
+            .child(El::point("AxisPoint", r.at))
+            .child(way("Direction", r.axis))
     };
     let sweep = |r: &Round| {
         r.turn.map(|t| {
             El::new("Sweep")
-                .child(point("DirBeg", r.from))
+                .child(way("DirBeg", r.from))
                 .child(El::leaf("DomainAngle", list(&t)))
         })
     };
     let globe = |r: &Round, latitude: Option<[f64; 2]>, all: [f64; 2]| {
         (r.turn.is_some() || latitude.is_some()).then(|| {
             El::new("LatitudeLongitudeSweep")
-                .child(point("DirMeridianPrime", r.from))
+                .child(way("DirMeridianPrime", r.from))
                 .child(El::leaf("DomainLatitude", list(&latitude.unwrap_or(all))))
                 .child(El::leaf(
                     "DomainLongitude",
@@ -516,7 +515,7 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
         Form::Plane { at, normal } => (
             "Plane",
             Vec::new(),
-            vec![point("Location", *at), point("Normal", *normal)],
+            vec![El::point("Location", *at), way("Normal", *normal)],
         ),
         Form::Cylinder { round, length: l } => (
             if part(round) {
@@ -526,8 +525,8 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
             },
             vec![
                 side(round),
-                length("Diameter", round.diameter),
-                length("Length", *l),
+                El::length("Diameter", round.diameter),
+                El::length("Length", *l),
             ],
             [Some(axis(round)), sweep(round)]
                 .into_iter()
@@ -546,10 +545,10 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
             },
             vec![
                 side(round),
-                length("Diameter", round.diameter),
+                El::length("Diameter", round.diameter),
                 El::leaf("HalfAngle", decimal(*half_angle)),
-                length("LargeEndDistance", *l),
-                length("SmallEndDistance", 0.0),
+                El::length("LargeEndDistance", *l),
+                El::length("SmallEndDistance", 0.0),
             ],
             [Some(axis(round)), sweep(round)]
                 .into_iter()
@@ -559,15 +558,15 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
         Form::Sphere { round, latitude } => {
             let whole = [-PI / 2.0, PI / 2.0];
             let globe =
-                globe(round, *latitude, whole).map(|g| g.child(point("DirNorthPole", round.axis)));
+                globe(round, *latitude, whole).map(|g| g.child(way("DirNorthPole", round.axis)));
             (
                 if part(round) || globe.is_some() && latitude.is_some() {
                     "SphericalSegment"
                 } else {
                     "Sphere"
                 },
-                vec![side(round), length("Diameter", round.diameter)],
-                [Some(point("Location", round.at)), globe]
+                vec![side(round), El::length("Diameter", round.diameter)],
+                [Some(El::point("Location", round.at)), globe]
                     .into_iter()
                     .flatten()
                     .collect(),
@@ -587,12 +586,12 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
                 },
                 vec![
                     side(round),
-                    length("MinorDiameter", *minor),
-                    length("MajorDiameter", round.diameter),
+                    El::length("MinorDiameter", *minor),
+                    El::length("MajorDiameter", round.diameter),
                 ],
                 [
-                    Some(point("Location", round.at)),
-                    Some(point("AxisVector", round.axis)),
+                    Some(El::point("Location", round.at)),
+                    Some(way("AxisVector", round.axis)),
                     globe,
                 ]
                 .into_iter()
@@ -607,9 +606,9 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
                 "Line",
                 Vec::new(),
                 vec![
-                    point("Location", *a),
-                    point("Direction", d.map(|x| x / l)),
-                    length("Length", l),
+                    El::point("Location", *a),
+                    way("Direction", d.map(|x| x / l)),
+                    El::length("Length", l),
                 ],
             )
         }
@@ -621,11 +620,11 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
             "Circle",
             vec![
                 El::leaf("InternalExternal", "NOT_APPLICABLE"),
-                length("Diameter", *diameter),
+                El::length("Diameter", *diameter),
             ],
-            vec![point("Location", *centre), point("Normal", *normal)],
+            vec![El::point("Location", *centre), way("Normal", *normal)],
         ),
-        Form::Point(p) => ("Point", Vec::new(), vec![point("Location", *p)]),
+        Form::Point(p) => ("Point", Vec::new(), vec![El::point("Location", *p)]),
         Form::OtherSurface => ("OtherSurface", Vec::new(), Vec::new()),
         Form::OtherCurve { .. } => ("OtherCurve", Vec::new(), Vec::new()),
     }

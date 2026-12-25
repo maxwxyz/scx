@@ -11,7 +11,7 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_qif::write` | `fn write(document: &Uuid, header: &Header, part: &Part<'_>, cx: &mut Cx<'_>) -> Result<Written, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in mm and radians. |
+| `scx_qif::write` | `fn write(document: &Uuid, header: &Header, part: &Part<'_>, cx: &mut Cx<'_>) -> Result<Written, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in the header's unit of length and radians. |
 
 ### Types
 
@@ -21,11 +21,12 @@
 | `Body::new` | `const fn new(name: &'a str, body: &'a Brep) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | `body` named `name`, without identifiers. |
 | `Body::identified` | `const fn identified(mut self, identifiers: &'a [Identified]) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This body with the identifiers of its entities. |
 | `scx_qif::EntityId` | `struct EntityId` | [write.rs](../../crates/scx-qif/src/write.rs) | The number (`id`) an entity has in the document, which other documents refer to it by together with the document's `Uuid`. |
-| `scx_qif::Header` | `struct Header` | [write.rs](../../crates/scx-qif/src/write.rs) | Who and what made the document, and when (`Header` and `Version`). An empty text is left out, except the application's name, which is then `solidcorex`. |
+| `scx_qif::Header` | `struct Header` | [write.rs](../../crates/scx-qif/src/write.rs) | Who and what made the document, and when (`Header` and `Version`), and the unit of its lengths. An empty text is left out, except the application's name, which is then `solidcorex`. |
 | `Header::new` | `fn new(name: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | A header that names the application `name`. |
 | `Header::by` | `fn by(mut self, author: impl Into<String>, organization: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with its author and their organization. |
 | `Header::describing` | `fn describing(mut self, description: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with what the document is. |
 | `Header::at` | `fn at(mut self, created: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with when the document was made (`Header::created`). |
+| `Header::in_unit` | `const fn in_unit(mut self, unit: LengthUnit) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with the unit of the document's lengths. |
 | `scx_qif::Identified` | `struct Identified` | [write.rs](../../crates/scx-qif/src/write.rs) | An entity's persistent identifier. One identifier may stand on several entities, such as the halves of a hole's cylinder. |
 | `scx_qif::Mark` | `struct Mark` | [write.rs](../../crates/scx-qif/src/write.rs) | How others name a requirement: the number in its balloon and its persistent identifier, which measured results refer to it by. |
 | `scx_qif::Omission` | `enum Omission` | [write.rs](../../crates/scx-qif/src/write.rs) | Why a requirement is not in the document: QIF has no element for it, or for a part of it without which it would say something else. |
