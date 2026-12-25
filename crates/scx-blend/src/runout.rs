@@ -3005,6 +3005,236 @@ pub(crate) fn support_edge(
     }
 }
 
+/// Whether edge `x` is proved convex at its end `v`, its faces apart by more than the angle within which
+/// an end face runs on ([`crate::turned_back::end_face_runs_on`]).
+pub(crate) fn proved_convex(body: &Brep, x: EdgeId, v: VertexId) -> bool {
+    matches!(
+        scx_bodyq::convex_at(body, x, v, crate::turned_back::RUN_ON_SIN),
+        Ok(scx_bodyq::Convexity::Convex)
+    )
+}
+
+/// Row `PF7341`: per end of edge `e` (`joins` none there), whether one of its blend's rails passes
+/// the far end `w` of its side edge at the vertex `v`: `w` lies between the edge and the rail, so the
+/// rail does not end on that side edge, and where its face runs on past it (a column's side that
+/// goes on down to the round beside its foot) the rail runs on down the face, to be traced as far as it
+/// is on it. A side edge that leads away from the rail, or reaches it, is none: there the rail ends
+/// at `v`'s own end face, or on the edge. Only at a vertex whose two other edges each run between
+/// a support and one end face, neither of them asked ([`runs_out_onto`]). Nor at a convex side edge of a
+/// convex blend: no face of the solid lies past it for the rail to run down to, the end face bounds the
+/// material, and the grown domain does. Nor where the side edge carried on straight meets the rail off
+/// the support's face: there no end turns back onto a shelf ([`crate::turned_back::turned_back`] asks the
+/// same), and the end is cut where the blend comes to it.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] or [`TraceError::Stopped`] from reading that point on the face.
+///
+/// `feet`: the points the rails start from beside the edge's middle `at`, on `faces`. Read before the
+/// trace and first order (a rail is taken to keep its distance): it says only that the trace may
+/// go on past a support's grown domain, and decides no end.
+pub(crate) fn passes_side_edges(
+    body: &Brep,
+    e: &crate::link_edge::LinkEdge<'_>,
+    faces: [FaceId; 2],
+    (at, feet): (Point3, [Point3; 2]),
+    joins: [Option<VertexId>; 2],
+    asked: impl Fn(EdgeId) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[bool; 2], TraceError> {
+    let Ok(ends) = e.ends(body) else {
+        return Ok([false; 2]);
+    };
+    let zone = body.resolution().zone().mm();
+    let sides = |e: EdgeId, v: VertexId| faces.map(|f| support_edge(body, v, e, f).map(|(x, _)| x));
+    let mut passes = |e: EdgeId, v: VertexId, x: EdgeId, support: FaceId, foot: Point3| {
+        if proved_convex(body, e, v) && proved_convex(body, x, v) {
+            return Ok(false);
+        }
+        let (Some(from), Some(x)) = (body.vertex(v), body.edge(x)) else {
+            return Ok(false);
+        };
+        let w = if x.start().id() == v {
+            x.end()
+        } else {
+            x.start()
+        };
+        let over = foot - at;
+        let along = (w.point() - from.point()).dot(over) / over.length();
+        if !(along > zone && along < over.length() - zone) {
+            return Ok(false);
+        }
+        let meets = from.point() + (w.point() - from.point()) * (over.length() / along);
+        match scx_bodyq::face_contains(body, support, meets, budget, stop) {
+            Ok(on) => Ok(on),
+            Err(scx_bodyq::BodyqError::Cancelled) => Err(TraceError::Stopped),
+            Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+                Err(TraceError::Exhausted(Exhausted { limit }))
+            }
+            Err(_) => Ok(false),
+        }
+    };
+    let mut out = [false; 2];
+    for (((end, slot), v), join) in out.iter_mut().enumerate().zip(ends).zip(joins) {
+        let e = e.at_end(end);
+        let [Some(a), Some(b)] = sides(e, v) else {
+            continue;
+        };
+        *slot = join.is_none()
+            && ends[0] != ends[1]
+            && !asked(a)
+            && !asked(b)
+            && runs_out_onto(body, v, e, &faces).is_some()
+            && (passes(e, v, a, faces[0], feet[0])? || passes(e, v, b, faces[1], feet[1])?);
+    }
+    Ok(out)
+}
+
+/// Where a blend as wide as its face, near enough, may fall ([`far_ends`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FarEnd {
+    /// The rail (0 or 1) on that face, and its end (0 or 1).
+    pub(crate) rail: usize,
+    pub(crate) end: usize,
+    /// The side edge the rail passes.
+    pub(crate) side: EdgeId,
+    /// A point the face's depth is measured from, the unit direction across the face, and that depth.
+    from: Point3,
+    across: Vec3,
+    depth: f64,
+    /// The rounding of a depth read from the stored coordinates.
+    rounding: f64,
+}
+
+impl FarEnd {
+    /// How far `p`, a point on the rail, stands short of the face's far end.
+    pub(crate) fn short(&self, p: Point3) -> f64 {
+        self.depth - (p - self.from).dot(self.across)
+    }
+
+    /// Whether the stored numbers do not tell the rail through `p` from one on the far end.
+    pub(crate) fn untold(&self, p: Point3) -> bool {
+        self.short(p) <= self.rounding
+    }
+
+    /// Whether `leave` shows the rail short of the far end: it crosses off its face there by more than the
+    /// crossing's own bound, and at the face's corner. One that crosses farther along (the round below
+    /// tangent to the rail at the corner) leaves a sliver of the face the check does not settle.
+    pub(crate) fn shown_short(&self, leave: &Leave) -> bool {
+        leave.contact().is_none()
+            && leave.vertex().is_some()
+            && self.short(leave.point()) > leave.bound() + self.rounding
+    }
+}
+
+/// Row `PF8754`: where a rail of `e`'s convex blend comes within `tol` of its face's far end, where a
+/// support is a net, the end face runs on smoothly past the side edge into the face beyond
+/// ([`crate::turned_back::end_face_runs_on`]) and the side edge is not proved convex. The blend is as
+/// wide as its face: it runs on down that face, or a last place wider it stands off it and ends on the
+/// end face, and rounding says which. So the blend is refused unless its rail is shown short of the end:
+/// one the stored numbers do not tell from it before the trace ([`FarEnd::untold`]), any other by its
+/// crossing ([`FarEnd::shown_short`]). Between planes [`crate::trace`]'s `rests` reads a rail on the end in
+/// closed form, and only one just short of it, past which a face is still a net, is held to its crossing:
+/// a body on nets that are planes is read so ([`crate::flat_corner::nets`]). A blend as wide as a face whose end face stops at the side edge is the same body either
+/// way. So is one at a convex side edge: there the end face bounds the material the blend cuts, and
+/// nothing is left standing on it.
+///
+/// `feet` and `at` as in [`passes_side_edges`].
+///
+/// # Errors
+///
+/// As [`crate::turned_back::end_face_runs_on`].
+pub(crate) fn far_ends(
+    body: &Brep,
+    e: &crate::link_edge::LinkEdge<'_>,
+    faces: [FaceId; 2],
+    (at, feet): (Point3, [Point3; 2]),
+    convex: bool,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<FarEnd>, TraceError> {
+    let mut out = Vec::new();
+    let net = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    };
+    let Ok(ends) = e.ends(body) else {
+        return Ok(out);
+    };
+    if !convex {
+        return Ok(out);
+    }
+    let on_nets = faces.into_iter().any(net);
+    for (rail, (&support, foot)) in faces.iter().zip(feet).enumerate() {
+        let over = foot - at;
+        let width = over.length();
+        // how far across the face reaches, and the largest coordinate that is read from
+        let (mut depth, mut size) = (0.0_f64, at.to_vec().length() + foot.to_vec().length());
+        for u in body
+            .face(support)
+            .into_iter()
+            .flat_map(|f| f.uses().collect::<Vec<_>>())
+        {
+            for w in [u.start(), u.end()] {
+                depth = depth.max((w.point() - at).dot(over) / width);
+                size = size.max(w.point().to_vec().length());
+            }
+        }
+        // short of the end the rail is known to `tol`; past it, the stored numbers tell
+        let rounding = scx_num::certified::gamma(16) * 4.0 * size;
+        if !(-rounding..=tol.max(rounding)).contains(&(depth - width)) {
+            continue;
+        }
+        for (at_end, v) in ends.into_iter().enumerate() {
+            let e = e.at_end(at_end);
+            let (Some(end_face), Some((side, _))) = (
+                runs_out_onto(body, v, e, &faces),
+                support_edge(body, v, e, support),
+            ) else {
+                continue;
+            };
+            if proved_convex(body, side, v) {
+                continue;
+            }
+            let Some(far) = body
+                .edge(side)
+                .and_then(|x| [x.start(), x.end()].into_iter().find(|w| w.id() != v))
+            else {
+                continue;
+            };
+            // between planes, only where the rail may run on beside a face that is a net
+            let beyond = far.edges().any(|x| x.fins().any(|f| net(f.face)));
+            if !on_nets && !beyond {
+                continue;
+            }
+            let end = crate::turned_back::TurnedBack {
+                rail,
+                side,
+                far: far.id(),
+                support,
+                end_face,
+                t: 0.0,
+                point: foot,
+                along: None,
+            };
+            if crate::turned_back::end_face_runs_on(body, &end, convex, budget, stop)?.value {
+                out.push(FarEnd {
+                    rail,
+                    end: at_end,
+                    side,
+                    from: at,
+                    across: over / width,
+                    depth,
+                    rounding,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Which end of `e` is `v` (`0` its start); `None` for a closed edge.
 pub(crate) fn end_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<usize> {
     let edge = body.edge(e)?;

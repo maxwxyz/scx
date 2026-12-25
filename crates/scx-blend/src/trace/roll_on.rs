@@ -1091,6 +1091,7 @@ fn march_piece(
         extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
         proved: [None, None],
         settles: false,
+        passes_side: [false; 2],
         unrolled: [None, None],
         swapped: [None, None],
         // the kept support is the run's; the round's is not a face's own surface ruled past it

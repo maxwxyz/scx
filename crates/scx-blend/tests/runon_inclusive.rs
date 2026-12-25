@@ -46,7 +46,10 @@ use scx_surface::blend::Section;
 use scx_surface::{Aim, Surface, curve_surface_gap};
 use scx_testkit::relations::{Map, moved};
 
-use crate::sc::{block, cut, edges_at, extrude_xy, mm, polygon, round, sound, union, vol, with_cx};
+use crate::sc::{
+    arc, block, cut, edges_at, extrude_in, extrude_xy, frame, line, mm, polygon, round, sound,
+    union, vol, with_cx,
+};
 
 /// The removal of a convex round of a right-angled edge, per mm and radius squared.
 const K: f64 = 1.0 - PI / 4.0;
@@ -1038,6 +1041,414 @@ fn a_chamfer_of_two_distances_runs_down_too() {
             );
         }
     }
+}
+
+/// Row `PF7341`: the same part on exact NURBS faces is the same solid, and its column's edge
+/// rounds and bevels to the same body from 2 to 9.99. From about 9.06 both were refused, and later
+/// ended on a shelf at the cube's top with nothing said (row `PF8754`): the trace was cut
+/// half a face's length past the end of the column's back, 10 long, where the other rail had 5.015
+/// and more to run down to the cube's round.
+///
+/// Not here, and still open: from 9.9999 to 10, where the rail runs beside the side's far edge.
+/// Planes read that end in closed form; on NURBS faces most of those sizes are refused.
+#[test]
+fn the_column_on_nurbs_faces_rolls_down_as_on_planes_short_of_its_far_edge() {
+    let b = scx_bodyq::nurbs_twin(&column_on_round(), &[]).unwrap().body;
+    assert!(b.faces().all(|f| matches!(f.surface(), Surface::Nurbs(_))));
+    sound("the NURBS part", &b);
+    let sizes = [2.0, 9.0, 9.05, 9.07, 9.1, 9.5, 9.99];
+    let wrong = rolls_down(&b, &upright(&b), &sizes);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF7341`: so it does where the part is turned, its walls' rulings apart by the rounding of
+/// their corners. Every body is a clean solid of the right volume.
+#[test]
+fn the_column_on_turned_nurbs_faces_rolls_down_as_where_it_was_drawn() {
+    let b = scx_bodyq::nurbs_twin(&column_on_round(), &[]).unwrap().body;
+    let (e, v0, d) = (upright(&b), vol(&b), 9.1);
+    for m in placements() {
+        if !["turned 30 degrees", "turned about (1, 2, 3)"].contains(&m.name) {
+            continue;
+        }
+        let at = moved(&b, &m).unwrap();
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let round = round_in(&at, &e, d, proofs).unwrap();
+            let bevel = chamfer_in(&at, &e, d, proofs).unwrap().done.body;
+            for (kind, out, off) in [
+                ("round", round, above(d) + below(d)),
+                ("chamfer", bevel, chamfer_removes(d)),
+            ] {
+                let case = format!("{} {kind} {proofs:?}", m.name);
+                let got = v0 - vol(&out);
+                assert!((got - off).abs() <= 1e-6, "{case}: {got} against {off}");
+                let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+                assert_eq!(report.class, Class::Solid, "{case}");
+                assert!(report.is_clean(), "{case}: {report:?}");
+            }
+        }
+    }
+}
+
+/// The part on exact NURBS faces.
+fn on_nets(b: &Brep) -> Brep {
+    scx_bodyq::nurbs_twin(b, &[]).unwrap().body
+}
+
+/// Row `PF8754`: columns standing `h` above the top, the front rounded `front`. The lower the column,
+/// the shorter the net of its back and the smaller the size from which a trace cut half its length
+/// past its end stops short of the round below.
+fn low_column(front: f64, h: f64) -> Brep {
+    let b = block([0.0; 3], [20.0; 3]);
+    let e = edges_at(&b, &[[10.0, 0.0, 20.0]]);
+    union(
+        &round(&b, &e, front).unwrap(),
+        &block([0.0, 0.0, 10.0], [10.0, 10.0, 10.0 + h]),
+    )
+}
+
+/// `b` with the net of the column's back (y 10, above the top) written wider downwards by `flare` a
+/// side: the same plane and the same face, its rulings leaning apart, so it is an extrusion along
+/// none of its parameters.
+fn flared_back(b: &Brep, h: f64, flare: f64) -> Brep {
+    use scx_nurbs_surface::ParamAxis::{U, V};
+    let doc = Document::default();
+    let mut d = b.edit();
+    let back = b
+        .faces()
+        .find(|f| {
+            let p = Point3::new(5.0, 10.0, 20.0 + 0.5 * h);
+            scx_bodyq::face_contains(b, f.id(), p, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        })
+        .unwrap();
+    let Surface::Nurbs(n) = back.surface() else {
+        panic!("a net")
+    };
+    assert_eq!((n.points().nrows(), n.points().ncols()), (2, 2));
+    let points = [0, 1]
+        .into_iter()
+        .flat_map(|i| [0, 1].map(|j| *n.points().get(i, j).unwrap()))
+        .map(|[x, y, z]| {
+            let by = if z < 20.0 + 0.5 * h { flare } else { 0.0 };
+            [if x < 5.0 { x - by } else { x + by }, y, z]
+        })
+        .collect();
+    let net = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
+    let (u, v) = (n.knot_vector(U).clone(), n.knot_vector(V).clone());
+    let s = scx_nurbs_surface::NurbsSurface::new(u, v, net, None).unwrap();
+    d.face_mut(back.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(s));
+    d.write_pcurves_fitting(
+        back.id(),
+        &doc,
+        Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    d.finish(&doc).unwrap().0
+}
+
+/// What edge `e` rounded and chamfered at each of `sizes` on `nets` comes out as, against the same on
+/// `planes`: a line for each that is a body of another volume or not clean, and one for each refused.
+fn against_planes(
+    planes: &Brep,
+    nets: &Brep,
+    e: &[EdgeId],
+    sizes: &[f64],
+) -> (Vec<String>, Vec<String>) {
+    let (mut wrong, mut refused) = (Vec::new(), Vec::new());
+    for &d in sizes {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let bevel = |b: &Brep| chamfer_in(b, e, d, proofs).map(|m| m.done.body);
+            for (kind, want, got) in [
+                (
+                    "round",
+                    round_in(planes, e, d, proofs),
+                    round_in(nets, e, d, proofs),
+                ),
+                ("chamfer", bevel(planes), bevel(nets)),
+            ] {
+                let want = vol(&want.unwrap());
+                let got = match got {
+                    Ok(got) => got,
+                    Err(x) => {
+                        let why = format!("{x:?}").chars().take(300).collect::<String>();
+                        refused.push(format!("{kind} {d} {proofs:?}: {why}"));
+                        continue;
+                    }
+                };
+                let clean = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+                let got = vol(&got);
+                if (got - want).abs() > 1e-6 || !clean.is_clean() {
+                    wrong.push(format!(
+                        "{kind} {d} {proofs:?}: {got} against {want}, clean {}",
+                        clean.is_clean()
+                    ));
+                }
+            }
+        }
+    }
+    (wrong, refused)
+}
+
+/// Row `PF8754`: beside a low column, and on a smaller round, a blend on NURBS faces runs on down as
+/// on planes, or it is refused; it never ends on a shelf at the cube's top with nothing said. There the
+/// trace was cut short of the round below, and the end was then read as turning back.
+#[test]
+fn a_blend_on_nurbs_faces_beside_a_low_column_runs_down_too() {
+    // on planes, the closed form
+    let low = low_column(9.0, 5.0);
+    let edge = |b: &Brep, h: f64| edges_at(b, &[[10.0, 10.0, 20.0 + 0.5 * h]]);
+    for r in [8.0, 9.0, 9.5] {
+        let got = vol(&low) - vol(&round(&low, &edge(&low, 5.0), r).unwrap());
+        assert!((got - 0.5 * above(r) - below(r)).abs() < 1e-5, "{r}: {got}");
+    }
+    let sizes = [6.0, 8.0, 9.0, 9.5];
+    for (front, h) in [(9.0, 5.0), (9.0, 3.0), (5.0, 1.5), (9.5, 10.0)] {
+        let b = low_column(front, h);
+        let (wrong, refused) = against_planes(&b, &on_nets(&b), &edge(&b, h), &sizes);
+        assert!(wrong.is_empty(), "{front} {h}: {}", wrong.join("\n"));
+        // under Prove one round's rail on the cube's top is not certified (row `PF7341`)
+        let open = usize::from(front == 5.0);
+        let known = refused.iter().all(|r| r.starts_with("round 9.5 Prove"));
+        assert!(known && refused.len() == open, "{front} {h}: {refused:?}");
+    }
+}
+
+/// Row `PF8754`: a back whose net is no extrusion gives the trace no more room than half its length, so
+/// from 9.07 the blend is refused; short of that it is built. No size ends on the shelf.
+#[test]
+fn a_blend_whose_trace_stops_short_of_the_round_below_is_no_shelf() {
+    let b = column_on_round();
+    let nets = flared_back(&on_nets(&b), 10.0, 1.0);
+    sound("the flared net", &nets);
+    let (wrong, refused) = against_planes(&b, &nets, &upright(&b), &[5.0, 9.0]);
+    assert!(
+        wrong.is_empty() && refused.is_empty(),
+        "{refused:?} {}",
+        wrong.join("\n")
+    );
+    let (wrong, refused) = against_planes(&b, &nets, &upright(&b), &[9.1, 9.5, 9.99]);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(refused.len(), 12, "{refused:?}");
+}
+
+/// Row `PF8754`: the round below is tangent to the rail at the column's foot. Exactly as wide as the side, the rail falls on the side's far end, and on nets the
+/// rounding of a moved or turned part put it past the side or on it: past it the blend ended on the
+/// shelf, 6.4 or 35 mm³ off. Short of it by less than the trace's tolerance the round was built with a pair
+/// of faces its check left undecided. On nets both are refused, wherever the part stands. A chamfer beside a square
+/// step, whose end face does not run on, is the same body either way and is built.
+#[test]
+fn a_blend_as_wide_as_a_nurbs_side_is_no_shelf_wherever_the_part_stands() {
+    let part = column_on_round();
+    let (nets, e) = (on_nets(&part), upright(&part));
+    let mut all = vec![("drawn", part.clone(), nets.clone())];
+    for m in placements() {
+        let planes = moved(&part, &m).unwrap();
+        all.push((m.name, planes.clone(), on_nets(&planes)));
+        all.push((m.name, planes, moved(&nets, &m).unwrap()));
+    }
+    let sizes = [10.0 - 1e-6, 10.0 - 1e-9, 10.0];
+    let mut missed = Vec::new();
+    for (name, planes, nets) in &all {
+        let (wrong, refused) = against_planes(planes, nets, &e, &sizes);
+        if !wrong.is_empty() || refused.len() != 4 * sizes.len() {
+            missed.push(format!(
+                "{name}: {} | {}",
+                wrong.join("; "),
+                refused.join("; ")
+            ));
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+    let step = column_on_step();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let bevel = |b: &Brep| vol(&chamfer_in(b, &upright(b), 10.0, proofs).unwrap().done.body);
+        assert!((bevel(&on_nets(&step)) - bevel(&step)).abs() < 1e-6);
+    }
+}
+
+/// A column on a base whose top falls by `s` a length towards the front (rises where `s` is below 0) and
+/// runs on into an arc 1 before the column's back, down to the front. The column's side edge is concave.
+fn column_on_slope(s: f64) -> Brep {
+    let l = fmath::hypot(s, 1.0);
+    let w = [9.0, 20.0 - s];
+    let (c, r, end) = if s > 1.0 {
+        // steep: a hollow, level at the front
+        let r = 9.0 * l / s;
+        ([0.0, w[1] + r / l], r, -0.5 * PI)
+    } else {
+        let r = if s < 0.0 { 8.0 } else { 18.0 };
+        let c = [w[0] + r * s / l, w[1] - r / l];
+        (c, r, PI - fmath::acos(c[0] / r))
+    };
+    let start = fmath::atan2(w[1] - c[1], w[0] - c[0]);
+    let foot = [0.0, c[1] + r * fmath::sin(end)];
+    let outline = vec![
+        line([0.0, 0.0], [20.0, 0.0]),
+        line([20.0, 0.0], [20.0, 20.0 + 10.0 * s]),
+        line([20.0, 20.0 + 10.0 * s], w),
+        arc(c, r, start, end - start),
+        line(foot, [0.0, 0.0]),
+    ];
+    let side = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    union(
+        &extrude_in(&side, outline, Vec::new(), 0.0, 20.0),
+        &block([0.0, 0.0, 5.0], [10.0, 10.0, 40.0]),
+    )
+}
+
+/// A prism whose edge at x 0, 10 long, ends on a wall that leans in by `lean` over 5 and runs on into an
+/// arc. That wall's edge on the top, the blend's side edge, is convex: it leads towards the rail where
+/// `lean` is above 0, and away from it below 0.
+fn leaning_prism(lean: f64) -> Brep {
+    let l = fmath::hypot(lean, 5.0);
+    let w = [lean, 15.0];
+    let c = [w[0] + 60.0 / l, w[1] - 12.0 * lean / l];
+    let from = fmath::acos((10.0 - c[0]) / 12.0);
+    let to = fmath::atan2(w[1] - c[1], w[0] - c[0]);
+    let to = if to < from { to + 2.0 * PI } else { to };
+    let outline = vec![
+        line([0.0, 0.0], [10.0, 0.0]),
+        line([10.0, 0.0], [10.0, c[1] + 12.0 * fmath::sin(from)]),
+        arc(c, 12.0, from, to - from),
+        line(w, [0.0, 10.0]),
+        line([0.0, 10.0], [0.0, 0.0]),
+    ];
+    extrude_xy(outline, Vec::new(), 0.0, 20.0)
+}
+
+/// Row `PF8754`: beside a concave side edge, a column standing on the end face, a blend on nets a hair
+/// short of its face's width is built where its crossing shows it: as on planes on a top that falls
+/// or rises, down to 1e-9 short. At the whole width the nets, proved planes, are put on their planes, which
+/// tell it in closed form: built too. With promotion disabled no net is read as a plane: refused by name.
+#[test]
+fn a_blend_on_nets_is_built_where_its_rail_is_shown_short_of_the_faces_far_end() {
+    for s in [3.0, 6.0, -0.5, -1.0] {
+        let b = column_on_slope(s);
+        let (nets, e) = (on_nets(&b), edges_at(&b, &[[10.0, 10.0, 35.0]]));
+        let sizes = [8.0, 10.0 - 1e-6, 10.0 - 1e-9, 10.0];
+        let (wrong, refused) = against_planes(&b, &nets, &e, &sizes);
+        assert!(
+            wrong.is_empty() && refused.is_empty(),
+            "{s}: {wrong:?} {refused:?}"
+        );
+        let ask = BlendAsk {
+            edges: e,
+            size: Size::Radius(mm(10.0)),
+            section: Section::Circle,
+        };
+        let doc = Document::default();
+        let settings = Settings::new().with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let refused = blend_with(&nets, &[ask], &BlendOptions::default(), &mut cx).unwrap_err();
+        assert!(format!("{refused:?}").contains("Undecided"), "{refused:?}");
+    }
+    // on this slope against the integral of the wedge between the bevel and the top below it
+    let nets = on_nets(&column_on_slope(0.5));
+    let e = edges_at(&nets, &[[10.0, 10.0, 35.0]]);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let out = chamfer_in(&nets, &e, 10.0 - 1e-6, proofs)
+            .unwrap()
+            .done
+            .body;
+        let got = vol(&nets) - vol(&out);
+        assert!((got - 1_361.035_930).abs() < 2e-6, "{proofs:?}: {got}");
+    }
+}
+
+/// Row `PF8754`: on a steep top the end face carried on straight meets the rail below the side face, no
+/// shelf can stand there, and the trace stops where it always did: the check settles every body.
+#[test]
+fn a_blend_on_nets_beside_a_steep_top_stays_clean() {
+    let b = column_on_slope(6.0);
+    let e = edges_at(&b, &[[10.0, 10.0, 35.0]]);
+    let (wrong, refused) = against_planes(&b, &on_nets(&b), &e, &[7.0, 7.9, 8.0, 8.1, 9.0]);
+    assert!(
+        wrong.is_empty() && refused.is_empty(),
+        "{wrong:?} {refused:?}"
+    );
+}
+
+/// Row `PF8754`: where the side edge is convex the end face bounds the material, no shelf can be left on
+/// it, and the same blend is built, whichever way that edge leads.
+#[test]
+fn a_blend_as_wide_as_a_nurbs_side_beside_a_convex_side_edge_is_built() {
+    for lean in [2.0, 0.5, 0.1, -0.1, -0.5] {
+        let b = leaning_prism(lean);
+        let (nets, e) = (on_nets(&b), edges_at(&b, &[[0.0, 5.0, 20.0]]));
+        for d in [8.0, 10.0 - 1e-6, 10.0] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                for (kind, share, out) in [
+                    ("round", K, round_in(&nets, &e, d, proofs)),
+                    (
+                        "chamfer",
+                        0.5,
+                        chamfer_in(&nets, &e, d, proofs).map(|m| m.done.body),
+                    ),
+                ] {
+                    let name = format!("{lean} {kind} {d} {proofs:?}");
+                    let out = out.unwrap_or_else(|x| panic!("{name}: {x:?}"));
+                    // up to a lean the blend ends square; past it, it runs on over the wall, as on planes
+                    let want = if lean < 1.0 {
+                        10.0 * share * d * d
+                    } else if kind == "round" {
+                        vol(&b) - vol(&round_in(&b, &e, d, proofs).unwrap())
+                    } else {
+                        vol(&b) - vol(&chamfer_in(&b, &e, d, proofs).unwrap().done.body)
+                    };
+                    let got = vol(&nets) - vol(&out);
+                    // the strip left of the 10 by 10 wall, 1e-6 wide, is taken with it or not
+                    let strip = if d > 9.0 { 110.0 * (10.0 - d) } else { 0.0 };
+                    assert!(
+                        (got - want).abs() < 1e-6 + strip,
+                        "{name}: {got} for {want}"
+                    );
+                    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+                    assert!(report.is_clean(), "{name}");
+                }
+            }
+        }
+    }
+    // and wherever the part stands: its trace ends at the net's grown domain, as it did
+    let b = leaning_prism(2.0);
+    let e = edges_at(&b, &[[0.0, 5.0, 20.0]]);
+    for m in placements() {
+        let b = moved(&b, &m).unwrap();
+        let (wrong, refused) = against_planes(&b, &on_nets(&b), &e, &[8.0]);
+        assert!(
+            wrong.is_empty() && refused.is_empty(),
+            "{}: {wrong:?} {refused:?}",
+            m.name
+        );
+    }
+}
+
+/// Where the column's edge `e` of `b`, rounded and chamfered at `sizes`, does not come out clean at
+/// the volume that rolls down past its foot.
+fn rolls_down(b: &Brep, e: &[EdgeId], sizes: &[f64]) -> Vec<String> {
+    let v0 = vol(b);
+    let mut wrong = misses(b, e, sizes, |r| v0 - above(r) - below(r), 1e-5);
+    for &d in sizes {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            match chamfer_in(b, e, d, proofs) {
+                Ok(m) => {
+                    let out = m.done.body;
+                    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+                    let clean = report.is_clean() && report.class == Class::Solid;
+                    let (got, want) = (v0 - vol(&out), chamfer_removes(d));
+                    if !clean || (got - want).abs() > 1e-6 {
+                        wrong.push(format!(
+                            "chamfer {d} {proofs:?}: clean {clean}, removed {got} against {want}"
+                        ));
+                    }
+                }
+                Err(x) => wrong.push(format!("chamfer {d} {proofs:?}: {x:?}")),
+            }
+        }
+    }
+    wrong
 }
 
 /// The uses of `b` whose pcurve lifts farther from its edge, at 65 places along it, than the use's

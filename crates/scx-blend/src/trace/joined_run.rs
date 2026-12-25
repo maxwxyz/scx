@@ -326,6 +326,7 @@ fn march_joined(
         extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
         proved: [None, None],
         settles: false,
+        passes_side: [false; 2],
         past: [true, true],
         unrolled,
         swapped: [None, None],

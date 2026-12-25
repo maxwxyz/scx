@@ -102,7 +102,7 @@
 use scx_brep::op::{Cx, Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide};
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -554,9 +554,11 @@ fn overlap_on(
 /// bands of two asked edges overlap, or meet within the edges' accuracy, on a face they share and one of the faces read there is a
 /// NURBS face proved a plane, every such face round the asked edges. Everything that reads
 /// overlapping bands ([`find`], [`each_alone`], the insert's tie of crossing bands) reads
-/// planes, so a body on nets answers as the body does. So too where a boss, a hole or a pocket on
-/// one of an asked edge's two faces comes into its band ([`feature_in_band`], row `PF8697`): what
-/// keeps it ([`crate::keep_features`]) reads planes. Empty where neither holds: the nets then stay.
+/// planes, so a body on nets answers as the body does. So too where one band is as wide as its face
+/// beside an end face that runs on ([`as_wide_as_its_face`], row `PF8754`), and where a boss, a hole or a
+/// pocket on one of an asked edge's two faces comes into its band ([`feature_in_band`], row `PF8697`): what
+/// keeps it ([`crate::keep_features`]) reads planes. Empty elsewhere, and with promotion disabled
+/// ([`crate::flat::Flats::plane`] reads no net then): the nets then stay.
 ///
 /// # Errors
 ///
@@ -587,24 +589,6 @@ pub(crate) fn nets(
         .collect();
     let mut flats = crate::flat::Flats::default();
     let all = || asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-    for &(e, on, ..) in &picks {
-        if !on.iter().any(|&f| net(f))
-            || !on
-                .iter()
-                .any(|&f| inner_loops(body, asks, f).next().is_some())
-        {
-            continue;
-        }
-        let [Some(a), Some(b)] = [
-            flats.outward(body, on[0], budget, cx)?,
-            flats.outward(body, on[1], budget, cx)?,
-        ] else {
-            continue;
-        };
-        if feature_in_band(body, asks, e, (on, [a, b]), tol, budget, cx.stop)? {
-            return flats.round_edges(body, &all(), budget, cx);
-        }
-    }
     for (k, &(e, on_e, t, long)) in picks.iter().enumerate() {
         for &(g, on_g, u, other) in picks.iter().skip(k + 1) {
             if !on_e.iter().chain(&on_g).any(|&f| net(f))
@@ -634,6 +618,32 @@ pub(crate) fn nets(
             if overlap_on(body, asks, [e, g], [n, n_e, n_g], tol, more) == Some(true) {
                 return flats.round_edges(body, &all(), budget, cx);
             }
+        }
+    }
+    for &(e, on_e, t, _) in &picks {
+        if on_e.into_iter().any(net)
+            && as_wide_as_its_face(body, asks, (e, on_e, t), &mut flats, budget, cx)?
+        {
+            return flats.round_edges(body, &all(), budget, cx);
+        }
+    }
+    // after the width: a blend as wide as its face with a feature in its band is held to both rules
+    for &(e, on, ..) in &picks {
+        if !on.iter().any(|&f| net(f))
+            || !on
+                .iter()
+                .any(|&f| inner_loops(body, asks, f).next().is_some())
+        {
+            continue;
+        }
+        let [Some(a), Some(b)] = [
+            flats.outward(body, on[0], budget, cx)?,
+            flats.outward(body, on[1], budget, cx)?,
+        ] else {
+            continue;
+        };
+        if feature_in_band(body, asks, e, (on, [a, b]), tol, budget, cx.stop)? {
+            return flats.round_edges(body, &all(), budget, cx);
         }
     }
     Ok(Vec::new())
@@ -788,6 +798,63 @@ fn curve_over(
         }
     })?;
     Ok(found.is_some())
+}
+
+/// Row `PF8754`: whether the band of the asked edge `e`, along `t` between its faces `on`, is as wide
+/// as one of them, near enough, where its end face runs on ([`crate::runout::far_ends`]). Whether such a
+/// blend takes the face whole and goes on down past it, or stops, is told in closed form on planes.
+// perf: the faces' normals at the edge's middle; they are proved flat only where the band is that wide
+fn as_wide_as_its_face(
+    body: &Brep,
+    asks: &[BlendAsk],
+    (e, on, t): (EdgeId, [FaceId; 2], Vec3),
+    flats: &mut crate::flat::Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let (Some(pick), Some(edge)) = (pick_of(asks, e), body.edge(e)) else {
+        return Ok(false);
+    };
+    if !crate::runout::proved_convex(body, e, edge.start().id()) {
+        return Ok(false);
+    }
+    let at = edge.start().point().midpoint(edge.end().point());
+    let normal = |f: FaceId, budget: &mut Budget| match scx_bodyq::outward_normal_near(
+        body, f, at, budget, cx.stop,
+    ) {
+        Ok(n) => Ok(n),
+        Err(scx_bodyq::BodyqError::Cancelled) => Err(InsertError::Stopped),
+        Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+            Err(InsertError::Exhausted(Exhausted { limit }))
+        }
+        Err(_) => Ok(None),
+    };
+    let (Some(n), Some(m)) = (normal(on[0], budget)?, normal(on[1], budget)?) else {
+        return Ok(false);
+    };
+    let width = match pick {
+        Pick::Round(r) => r * half_turn_tan(n, m),
+        Pick::Chamfer(d) => d,
+    };
+    // into each face from the edge, away from the other's outside
+    let foot = |own: Vec3, other: Vec3| {
+        let x = own.cross(t);
+        let into = if x.dot(other) > 0.0 { -x } else { x };
+        at + into * (width / into.length())
+    };
+    let feet = [foot(n, m), foot(m, n)];
+    let ends = crate::runout::far_ends(body, &e.into(), on, (at, feet), true, tol, budget, cx.stop)
+        .map_err(|x| match x {
+            crate::TraceError::Exhausted(x) => InsertError::Exhausted(x),
+            _ => InsertError::Stopped,
+        })?;
+    if ends.is_empty() {
+        return Ok(false);
+    }
+    let [a, b] = on;
+    Ok(flats.outward(body, a, budget, cx)?.is_some()
+        && flats.outward(body, b, budget, cx)?.is_some())
 }
 
 /// The flats in a row on each of which the bands of two asked edges overlap, each flat beside

@@ -47,6 +47,7 @@ use scx_algo::krawczyk::Invert;
 use scx_curve::arcs::HomeArc;
 use scx_curve::{Curve2, INNER_POLE_ZONE};
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
@@ -3104,6 +3105,12 @@ impl Blend {
     /// The domains `wider` stand in place of the extended ones where given (row PF1992: a flat
     /// patch carried on to where the trace expects its rail to cross another blend's,
     /// `scx_blend`'s `trace::room`).
+    /// With `past.runs_on` (row PF7341: the trace is asked past the end of a support, down the other
+    /// rail's face), the trace's tolerance, a direction a NURBS support is extruded along is bounded
+    /// where the net carried on would no longer be that extrusion within it
+    /// ([`NurbsSurface::extruded_past`]): nowhere for an exact one, as for a
+    /// plane; for any other, as far as that length beside the support's own domain and no
+    /// farther than the grown domain elsewhere ([`run_on_strip`]).
     #[must_use]
     pub fn clip_to_extension(
         &self,
@@ -3112,11 +3119,11 @@ impl Blend {
         which: [bool; 2],
         wider: [Option<[[f64; 2]; 2]>; 2],
         left_out: impl Fn(f64) -> bool,
-        share: f64,
+        past: Past,
     ) -> ExtensionClip {
         let at = k.near().uv.map(|p| [p.x, p.y]);
         let ahead = k.ahead(h).map(|q| [q.x, q.y]);
-        let [d0, d1] = self.trace_domains(share);
+        let [d0, d1] = self.step_domains(at, ahead, past);
         let [w0, w1] = wider;
         clip_to_domains(
             [w0.unwrap_or(d0), w1.unwrap_or(d1)],
@@ -3146,6 +3153,23 @@ impl Blend {
         self.whole_supports()
             .each_ref()
             .map(|s| extended(s.surface(), share))
+    }
+
+    /// [`Blend::trace_domains`] grown by `past.share`; with `past.runs_on`, the one that holds for
+    /// the step from the feet `at` toward `ahead` ([`carried_on`]).
+    fn step_domains(
+        &self,
+        at: [[f64; 2]; 2],
+        ahead: [[f64; 2]; 2],
+        past: Past,
+    ) -> [[[f64; 2]; 2]; 2] {
+        let [s0, s1] = self.whole_supports().each_ref().map(Support::surface);
+        let ([p0, p1], [q0, q1]) = (at, ahead);
+        let Past { share, runs_on } = past;
+        [(s0, p0, q0), (s1, p1, q1)].map(|(s, p, q)| match (s, runs_on) {
+            (Surface::Nurbs(n), Some(tol)) => carried_on(n, extended(s, share), tol, p, q),
+            _ => extended(s, share),
+        })
     }
 
     /// The proved station of the knot `k`: its own, or for a knot solved by Newton alone
@@ -3987,6 +4011,107 @@ fn extended(s: &Surface, share: f64) -> [[f64; 2]; 2] {
         ParamDomain::Periodic { .. } | ParamDomain::Unbounded => [f64::NEG_INFINITY, f64::INFINITY],
     };
     [axis(d.u, lo.0, hi.0), axis(d.v, lo.1, hi.1)]
+}
+
+/// Row PF7341: the domain that holds for a step from `at` toward `ahead` on the net `n`, traced on
+/// past its ends to the tolerance `tol`: `grown` ([`extended`]), endless in a direction `n` is
+/// exactly extruded along, or the strip beside its own domain that the step runs on in
+/// ([`run_on_strip`]).
+fn carried_on(
+    n: &NurbsSurface<3>,
+    grown: [[f64; 2]; 2],
+    tol: f64,
+    at: [f64; 2],
+    ahead: [f64; 2],
+) -> [[f64; 2]; 2] {
+    let past = |along| n.extruded_past(along, tol);
+    let (pu, pv) = (past(ParamAxis::U), past(ParamAxis::V));
+    let [gu, gv] = grown;
+    let endless = |past: Option<f64>, g| match past {
+        Some(f64::INFINITY) => [f64::NEG_INFINITY, f64::INFINITY],
+        _ => g,
+    };
+    let (gu, gv) = (endless(pu, gu), endless(pv, gv));
+    let d = n.domain();
+    let (du, dv) = ([d.min().x, d.max().x], [d.min().y, d.max().y]);
+    let ([u, v], [u1, v1]) = (at, ahead);
+    if let Some(ru) = pu.and_then(|r| run_on_strip(r, (du, gu, u), (dv, v, v1))) {
+        [ru, dv]
+    } else if let Some(rv) = pv.and_then(|r| run_on_strip(r, (dv, gv, v), (du, u, u1))) {
+        [du, rv]
+    } else {
+        [gu, gv]
+    }
+}
+
+/// How far a step may run in the direction a net is extruded along for `past` lengths of its domain
+/// (finite), where it keeps to the net's own domain across; `None` where the grown domain holds
+/// instead.
+///
+/// [`NurbsSurface::extruded_past`] vouches for the net only beside its own domain: past it across
+/// as well, what the rulings differ by grows with both. So the travel that may be had is the
+/// grown domain and a strip along each such direction, not a rectangle grown both ways. A step from
+/// inside the grown domain takes the strip if it keeps to the own domain across all the way
+/// (its ends do). One from past the grown domain that stands in the strip leaves it by no other
+/// side. A foot may also be corrected to just off the strip's side, where the reading vouches for
+/// nothing: from there it has no travel past the grown domain, and none farther across, until it is
+/// back inside. Past both domains it is told by which of the two it stands nearer, in lengths of
+/// its own.
+///
+/// `(own, grown, at)` along, `(own, at, ahead)` across.
+fn run_on_strip(
+    past: f64,
+    (own, grown, at): ([f64; 2], [f64; 2], f64),
+    (across, from, to): ([f64; 2], f64, f64),
+) -> Option<[f64; 2]> {
+    if !past.is_finite() {
+        return None;
+    }
+    let off = |[lo, hi]: [f64; 2], x: f64| (lo - x).max(x - hi).max(0.0);
+    let ([lo, hi], [a, b]) = (own, across);
+    let (beyond, aside) = (off(grown, at) / (hi - lo), off(across, from) / (b - a));
+    if beyond > 0.0 {
+        if aside > 0.0 {
+            return (aside < beyond).then_some(grown);
+        }
+    } else if aside > 0.0 || off(across, to) > 0.0 {
+        return None;
+    }
+    let [g0, g1] = grown;
+    Some([
+        g0.min(-past_end(-lo, -hi, past)),
+        g1.max(past_end(hi, lo, past)),
+    ])
+}
+
+/// A place at most `past` lengths beyond `end` of a domain whose other end is `other`, below it,
+/// exactly, so a domain far from 0 is not run past what is proved. Not always the last such double:
+/// where `end` and the travel nearly cancel, the rounded sum is more doubles too far than are tried,
+/// and the answer is `end` itself, which only forgoes travel.
+fn past_end(end: f64, other: f64, past: f64) -> f64 {
+    let by = Expansion::of(past).mul(&Expansion::difference(end, other));
+    let mut at = end + past * (end - other);
+    // the sum above rounds three times; mostly a double or two down is enough
+    for _ in 0..4 {
+        if !(at.is_finite() && at > end) {
+            break;
+        }
+        if by.sub(&Expansion::difference(at, end)).sign() >= 0 {
+            return at;
+        }
+        at = at.next_down();
+    }
+    end
+}
+
+/// How far a trace goes on past its supports ([`Blend::clip_to_extension`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Past {
+    /// The part of each support's domain it is grown by.
+    pub share: f64,
+    /// The trace's tolerance where it is asked past the end of a support extruded along the way
+    /// (row PF7341).
+    pub runs_on: Option<f64>,
 }
 
 /// A step cut at a support's extended domain ([`Blend::clip_to_extension`]): the step left,

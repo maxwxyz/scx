@@ -115,9 +115,13 @@ scx column_on_round chamfer_2_nurbs
 scx column_on_round chamfer_5
 scx column_on_round chamfer_5_nurbs
 scx column_on_round chamfer_9
+scx column_on_round chamfer_9_5
+scx column_on_round chamfer_9_5_nurbs
 scx column_on_round chamfer_9_nurbs
 scx column_on_round round_10
 scx column_on_round round_9
+scx column_on_round round_9_9999
+scx column_on_round round_9_9999_nurbs
 scx column_on_round round_9_nurbs
 scx concave_square_loft design_base
 scx concave_square_loft limited_sag2

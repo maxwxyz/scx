@@ -1630,7 +1630,8 @@ pub enum GeomError {
     },
     /// The roll-on piece past a smooth seam (row `BL47b`) is not traced: its typed cause,
     /// [`crate::TraceError::RollOn`] where the march does not reach the join on the next
-    /// link's supports.
+    /// link's supports. Also [`crate::TraceError::Undecided`] where a blend as wide as its face
+    /// is not shown to stop short of the face's far end (row `PF8754`).
     RollOn {
         /// Why the piece is not traced.
         cause: crate::TraceError,
@@ -3564,6 +3565,31 @@ fn ready(
     let edge = body.edge(e).ok_or(GeomError::Empty { edge: e })?;
     let verts = (edge.start().id(), edge.end().id());
     let leave = |j: usize, end: usize| leaves.iter().find(|l| l.rail() == j && l.end() == end);
+    // as wide as its face, near enough, on a net: the rail is shown short of the far end by its crossing,
+    // or the blend is refused as undecided, as the trace refuses it on the end (row PF8754). No
+    // `RunOut`: that is tried again on planes (row PF835), which leaves the same pair of faces undecided
+    if crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex)
+        && let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape()
+    {
+        let mid = 0.5 * (interval.min() + interval.max());
+        let [a, b] = blend.supports();
+        let feet = [a, b].map(|s| s.surface().point(s.rail().point(mid)));
+        let at = (curve.point(mid), feet);
+        for far in
+            crate::runout::far_ends(body, &e.into(), run.faces(), at, true, tol, budget, stop)
+                .map_err(tangency_halt)?
+        {
+            // planes tell a rail on the end; a net's was refused before the trace
+            if !feet.get(far.rail).is_some_and(|&p| far.untold(p))
+                && !leave(far.rail, far.end).is_some_and(|l| far.shown_short(l))
+            {
+                let (edge, boundary) = (e, far.side);
+                return Err(GeomError::RollOn {
+                    cause: crate::TraceError::Undecided { edge, boundary },
+                });
+            }
+        }
+    }
     let split_faces = |end: usize| crate::corner::split_faces(plan, run, end);
     // each rail's run: from where it leaves (the certified window's middle), else the middle
     // of the trace's bracket where it met its face's boundary, else the traced end
@@ -3976,6 +4002,26 @@ fn ready(
                             turned_end(body, plan, run, (v, f), tol, budget, stop)?
                         && tb.rail == k =>
                 {
+                    let runs_on = end_runs_on(body, plan, e, &tb, budget, stop)?;
+                    // the trace stopped short of where the blend runs on to (row PF8754)
+                    if runs_on.value {
+                        return Err(missed_end(
+                            body,
+                            run,
+                            (e, k, f, v),
+                            end,
+                            [t_v, *reached, inner],
+                            m,
+                            budget,
+                            stop,
+                        ));
+                    }
+                    if let (Some(o), Some(slot)) = (
+                        runs_on.retried,
+                        owed.get_mut(k).and_then(|r| r.get_mut(end)),
+                    ) {
+                        *slot = Some(o);
+                    }
                     if let Some(slot) = turned.get_mut(end) {
                         *slot = Some(tb);
                     }
@@ -4132,20 +4178,24 @@ fn ready(
         // perf: a chamfer as wide as the side running down costs 37.1M against 30.6M for the plane
         // end's wrong body (1.2x), under Prove 56.5M against 27.4M (2.1x) (PF7133)
         if let Some(t) = &tb {
-            let convex = crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex);
-            let runs_on = crate::turned_back::end_face_runs_on(body, t, convex, budget, stop)
-                .map_err(|x| match x {
-                    crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-                    _ => GeomError::Stopped,
-                })?;
+            let runs_on = end_runs_on(body, plan, e, t, budget, stop)?;
             if let (Some(o), Some(slot)) = (
                 runs_on.retried,
                 owed.get_mut(t.rail).and_then(|r| r.get_mut(end)),
             ) {
                 *slot = Some(o);
             }
-            if runs_on.value && leave(t.rail, end).is_some() {
-                continue;
+            if runs_on.value {
+                if leave(t.rail, end).is_some() {
+                    continue;
+                }
+                // the trace stopped before the rail left its face, so where the blend that
+                // runs on ends is not read: the plane end would be a shelf the part does not
+                // have (row PF8754)
+                return Err(GeomError::RunOut {
+                    edge: e,
+                    face: t.end_face,
+                });
             }
         }
         *slot = tb;
@@ -13808,6 +13858,28 @@ fn turned_end(
     let planes = crate::turned_back::planes_at(body, run, f, tol, budget, stop).map_err(halted)?;
     crate::turned_back::turned_back(body, run, v, f, c.others(), &planes, tol, budget, stop)
         .map_err(halted)
+}
+
+/// Whether the blend of `e` runs on past the turned-back end `tb` onto the face its end face runs
+/// on into ([`crate::turned_back::end_face_runs_on`]).
+fn end_runs_on(
+    body: &Brep,
+    plan: &Plan,
+    e: EdgeId,
+    tb: &crate::turned_back::TurnedBack,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<crate::retried::Retried<bool>, GeomError> {
+    let convex = crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex);
+    crate::turned_back::end_face_runs_on(body, tb, convex, budget, stop).map_err(tangency_halt)
+}
+
+/// What a tangency read halts with ([`crate::turned_back::end_face_runs_on`]'s two errors).
+fn tangency_halt(x: crate::TraceError) -> GeomError {
+    match x {
+        crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+        _ => GeomError::Stopped,
+    }
 }
 
 /// The end face at an [`EndKind::OnEndFace`] vertex `v`: the one face every edge of the
