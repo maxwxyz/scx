@@ -12,6 +12,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
 use scx_p21::part42::geom::{self, Trim, TrimPreference};
+use scx_p21::product::Operator;
 
 use super::swept::{vector_mm, wound};
 use super::{NotMade, curve, curve_err, edge_curve, point};
@@ -78,6 +79,13 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
             sense,
             preference,
         } => {
+            // Bounds that are both numbers keep how far they are apart, more than a turn too.
+            let points = [trim_1, trim_2].map(|t| point_of(t).is_some());
+            if let [Some(t1), Some(t2)] = [number_of(trim_1), number_of(trim_2)]
+                && (points != [true; 2] || *preference == TrimPreference::Parameter)
+            {
+                return Base::of(basis, feet)?.pieces([t1, t2], *sense, feet);
+            }
             // The curve under every trim: an outer trim says the ends alone, the inner ones
             // which way it runs, those of a replica's parent too.
             let (mut under, same) = (basis, runs_as_made(basis));
@@ -86,35 +94,14 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
             {
                 under = next;
             }
-            let g = match edge_curve(under)? {
-                (g, true) => g,
-                // Not at the written curve's parameter, which a trim may give.
-                (_, false) => curve(under)?,
-            };
-            let mut end = |trims: &[Trim]| {
-                let named = trims.iter().find_map(|t| match t {
-                    Trim::Parameter(t) => Some(*t),
-                    Trim::Point(_) => None,
-                });
-                let at = trims.iter().find_map(|t| match t {
-                    Trim::Point(p) => Some(point(*p)),
-                    Trim::Parameter(_) => None,
-                });
-                // On a trimmed curve or a replica a point says it as well, and more simply.
-                let own =
-                    core::ptr::eq(under, basis) && !matches!(**under, geom::Curve::Replica { .. });
-                match (named, at) {
-                    (Some(t), None) if !own => {
-                        let p = at_parameter(basis, t, feet)?;
-                        feet.at(&g, p)
-                    }
-                    (_, Some(p)) if !own => feet.at(&g, p),
-                    (Some(t), at) if at.is_none() || *preference == TrimPreference::Parameter => {
-                        parameter(under, &g, t, feet)
-                    }
-                    (_, Some(p)) => feet.at(&g, p),
-                    _ => Err(NotMade::Bad(GeomCause::OffCurve)),
+            let g = at_own_parameter(under)?;
+            let mut end = |trims: &[Trim]| match (point_of(trims), number_of(trims)) {
+                (Some(p), _) => feet.at(&g, p),
+                (None, Some(t)) => {
+                    let p = Base::of(basis, feet)?.point(t, feet)?;
+                    feet.at(&g, p)
                 }
+                (None, None) => Err(NotMade::Bad(GeomCause::OffCurve)),
             };
             let ends = [end(trim_1)?, end(trim_2)?];
             between(g, ends, *sense == same, feet.near)
@@ -123,19 +110,8 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
             parent,
             transformation,
         } => {
-            let map = crate::products::operator(transformation);
-            let map = map.ok_or(NotMade::Bad(GeomCause::Placement))?;
-            let image = |p: CurvePiece| {
-                let (curve, shift) = p.curve.transformed(&map).map_err(curve_err)?;
-                let ends = [p.range.min(), p.range.max()].map(|t| shift.apply(t));
-                let moved = piece(curve, ends[0].min(ends[1]), ends[0].max(ends[1]))?;
-                Ok(if shift.stretch() < 0.0 {
-                    moved.turned()
-                } else {
-                    moved
-                })
-            };
-            pieces(parent, feet)?.into_iter().map(image).collect()
+            let made = pieces(parent, feet)?;
+            moved(made, transformation)
         }
         _ => {
             let (g, _) = edge_curve(c)?;
@@ -155,40 +131,148 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
     }
 }
 
-/// The point of `c` at its own parameter `t` (ISO 10303-42): a trimmed curve counts from its
-/// first trim on, the way it runs, and a replica as its parent.
-fn at_parameter(c: &geom::Curve, t: f64, feet: &mut Feet<'_>) -> Result<Point3, NotMade> {
-    match c {
-        geom::Curve::SurfaceCurve { curve_3d, .. } => at_parameter(curve_3d, t, feet),
-        geom::Curve::Replica {
-            parent,
-            transformation,
-        } => {
-            let map = crate::products::operator(transformation);
-            let map = map.ok_or(NotMade::Bad(GeomCause::Placement))?;
-            Ok(map.apply(at_parameter(parent, t, feet)?))
-        }
-        geom::Curve::Trimmed {
-            basis,
-            trim_1,
-            sense,
-            ..
-        } => {
-            let named = trim_1.iter().find_map(|t| match t {
-                Trim::Parameter(t) => Some(*t),
-                Trim::Point(_) => None,
-            });
-            let start = match (named, trim_1.first()) {
-                (Some(t), _) => t,
-                (None, Some(Trim::Point(p))) => own_parameter(basis, point(*p), feet)?,
-                _ => return Err(NotMade::Bad(GeomCause::OffCurve)),
+fn number_of(trims: &[Trim]) -> Option<f64> {
+    trims.iter().find_map(|t| match t {
+        Trim::Parameter(t) => Some(*t),
+        Trim::Point(_) => None,
+    })
+}
+
+fn point_of(trims: &[Trim]) -> Option<Point3> {
+    trims.iter().find_map(|t| match t {
+        Trim::Point(p) => Some(point(*p)),
+        Trim::Parameter(_) => None,
+    })
+}
+
+/// The curve of `c` at the parameter the file counts it by.
+fn at_own_parameter(c: &geom::Curve) -> Result<Curve, NotMade> {
+    match edge_curve(c)? {
+        (g, true) => Ok(g),
+        (_, false) => curve(c),
+    }
+}
+
+/// `pieces` moved by the operator of a replica, each run as it was.
+fn moved(pieces: Vec<CurvePiece>, o: &Operator) -> Made {
+    let map = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
+    let image = |p: CurvePiece| {
+        let (curve, shift) = p.curve.transformed(&map).map_err(curve_err)?;
+        let ends = [p.range.min(), p.range.max()].map(|t| shift.apply(t));
+        let moved = piece(curve, ends[0].min(ends[1]), ends[0].max(ends[1]))?;
+        Ok(if shift.stretch() < 0.0 {
+            moved.turned()
+        } else {
+            moved
+        })
+    };
+    pieces.into_iter().map(image).collect()
+}
+
+/// The curve under every trim and replica of another, and how the other's parameter counts on it
+/// (ISO 10303-42): a trimmed curve counts from its first trim on, the way it runs, and a replica
+/// as its parent.
+struct Base<'c> {
+    curve: &'c geom::Curve,
+    /// The operators of the replicas, the outermost first.
+    replicas: Vec<&'c Operator>,
+    /// The base's parameter where the other's is zero.
+    start: f64,
+    /// Whether the two run the same way.
+    same: bool,
+    /// Whether there is a trimmed curve between them, so that the count may pass the end of a
+    /// closed base.
+    trimmed: bool,
+}
+
+impl<'c> Base<'c> {
+    fn of(c: &'c geom::Curve, feet: &mut Feet<'_>) -> Result<Self, NotMade> {
+        let mut out = Self {
+            curve: c,
+            replicas: Vec::new(),
+            start: 0.0,
+            same: true,
+            trimmed: false,
+        };
+        loop {
+            out.curve = match out.curve {
+                geom::Curve::SurfaceCurve { curve_3d, .. } => curve_3d,
+                geom::Curve::Replica {
+                    parent,
+                    transformation,
+                } => {
+                    out.replicas.push(transformation);
+                    parent
+                }
+                geom::Curve::Trimmed {
+                    basis,
+                    trim_1,
+                    sense,
+                    ..
+                } => {
+                    let first = match (number_of(trim_1), point_of(trim_1)) {
+                        (Some(t), _) => t,
+                        (None, Some(p)) => own_parameter(basis, p, feet)?,
+                        (None, None) => return Err(NotMade::Bad(GeomCause::OffCurve)),
+                    };
+                    out.start = if *sense {
+                        first + out.start
+                    } else {
+                        first - out.start
+                    };
+                    out.same ^= !sense;
+                    out.trimmed = true;
+                    basis
+                }
+                _ => return Ok(out),
             };
-            at_parameter(basis, if *sense { start + t } else { start - t }, feet)
         }
-        _ => {
-            let g = curve(c)?;
-            Ok(g.point(parameter(c, &g, t, feet)?))
+    }
+
+    /// The parameter of `g`, the base's curve, where the other's is `t`.
+    fn at(&self, g: &Curve, t: f64, feet: &mut Feet<'_>) -> Result<f64, NotMade> {
+        let mut at = if self.same {
+            self.start + t
+        } else {
+            self.start - t
+        };
+        if self.trimmed
+            && matches!(
+                self.curve,
+                geom::Curve::BSpline(_) | geom::Curve::Polyline(_)
+            )
+            && let Curve::Nurbs(n) = curve(self.curve)?
+        {
+            let (lo, hi) = (n.domain().min(), n.domain().max());
+            let inside = at >= lo && at <= hi;
+            if !inside && (g.point(lo) - g.point(hi)).length() <= feet.near {
+                at = lo + (at - lo).rem_euclid(hi - lo);
+            }
         }
+        parameter(self.curve, g, at, feet)
+    }
+
+    /// The point of the other curve at its parameter `t`.
+    fn point(&self, t: f64, feet: &mut Feet<'_>) -> Result<Point3, NotMade> {
+        let g = at_own_parameter(self.curve)?;
+        let mut p = g.point(self.at(&g, t, feet)?);
+        for o in self.replicas.iter().rev() {
+            let map = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
+            p = map.apply(p);
+        }
+        Ok(p)
+    }
+
+    /// The pieces of the other curve from its parameter `ts[0]` to `ts[1]`, run its way with
+    /// `sense`, else against it.
+    fn pieces(&self, ts: [f64; 2], sense: bool, feet: &mut Feet<'_>) -> Made {
+        let g = at_own_parameter(self.curve)?;
+        let ends = [self.at(&g, ts[0], feet)?, self.at(&g, ts[1], feet)?];
+        let mut made = between(g, ends, sense == self.same, feet.near)?;
+        for o in self.replicas.iter().rev() {
+            made = moved(made, o)?;
+        }
+        Ok(made)
     }
 }
 

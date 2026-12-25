@@ -673,11 +673,12 @@ fn any_representation_lists_a_body(ex: &Exchange) -> bool {
     })
 }
 
-/// Whether an instance is a geometric representation context of two dimensions.
+/// Whether an instance is a geometric representation context of two dimensions: its last
+/// attribute, after the two a simple instance inherits.
 fn is_2d_context(e: &Instance) -> bool {
     let count = e
         .record("GEOMETRIC_REPRESENTATION_CONTEXT")
-        .and_then(<[Param]>::first);
+        .and_then(<[Param]>::last);
     count.and_then(Param::as_f64) == Some(2.0)
 }
 

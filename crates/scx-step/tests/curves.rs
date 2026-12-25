@@ -23,6 +23,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::units::Units;
 use scx_p21::{Exchange, parse};
 use scx_step::curves::{MAX_CURVE_SETS, MAX_CURVES};
 use scx_step::write::{Body, WriteOptions, write_bodies};
@@ -332,6 +333,29 @@ REPRESENTATION_CONTEXT('',''));
     assert!(near(set.points[0].point, [1.0, 1.0, 0.0]));
 }
 
+/// The same from a context written as a simple instance, whose dimension comes after the two texts
+/// it inherits; such a one names no units, so the caller gives them.
+#[test]
+fn a_wireframe_of_the_plane_is_read_from_a_simple_context() {
+    let ex = file(
+        "#20=GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION('',(#30),#22);
+#22=GEOMETRIC_REPRESENTATION_CONTEXT('','',2);
+#30=GEOMETRIC_CURVE_SET('',(#31));
+#31=CIRCLE('',#34,2.);
+#33=CARTESIAN_POINT('',(1.,1.));
+#34=AXIS2_PLACEMENT_2D('',#33,#36);
+#36=DIRECTION('',(0.,1.));",
+    );
+    let opts = ReadOptions::default().assuming_units(Units { len: 1.0, ang: 1.0 });
+    let got = run(|cx| import(&ex, &opts, cx)).unwrap();
+    let [set] = &got.curves[..] else {
+        panic!("{got:?}")
+    };
+    assert_eq!(set.left_out, []);
+    let turn = [[1.0, 3.0, 0.0], [1.0, -1.0, 0.0], [1.0, 3.0, 0.0]];
+    assert_way(&set.curves[0].pieces, &turn, "circle");
+}
+
 /// The wireframe models: edges between their vertices, each once however many loops use it, a
 /// part of an edge, a loop of points, and lone vertices.
 #[test]
@@ -562,6 +586,108 @@ fn a_trim_by_parameters_counts_as_the_curve_it_is_on() {
         let what = format!("#{of} {from} {to} {sense}");
         assert_eq!(set.left_out, [], "{what}");
         assert_way(&set.curves[0].pieces, &want, &what);
+    }
+}
+
+/// Two parameters that are a whole turn apart are a whole turn, on a replica and on a trimmed
+/// curve as on the circle itself, and on more than one of them; so is a turn the other way.
+#[test]
+fn a_trim_by_parameters_keeps_its_turns() {
+    use core::f64::consts::TAU;
+    for of in 40..=46 {
+        for (from, to, sense) in [(30., 390., "T"), (390., 30., "F"), (0., 360., "T")] {
+            let set = set_in(
+                14,
+                "#39",
+                &format!(
+                    "#39=TRIMMED_CURVE('',#{of},(PARAMETER_VALUE({from:?})),(PARAMETER_VALUE({to:?})),.{sense}.,.PARAMETER.);
+#40=CIRCLE('',#101,1.);
+#41=CURVE_REPLICA('',#40,#49);
+#42=CURVE_REPLICA('',#41,#48);
+#43=TRIMMED_CURVE('',#40,(PARAMETER_VALUE(20.)),(PARAMETER_VALUE(500.)),.T.,.PARAMETER.);
+#44=TRIMMED_CURVE('',#41,(PARAMETER_VALUE(500.)),(PARAMETER_VALUE(20.)),.F.,.PARAMETER.);
+#45=CURVE_REPLICA('',#44,#48);
+#46=SURFACE_CURVE('',#41,(#50),.CURVE_3D.);
+#48=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#51,#52,#100,1.,#53);
+#49=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#100,1.,$);
+#50=PLANE('',#101);
+#51=DIRECTION('',(1.,0.,0.));
+#52=DIRECTION('',(0.,-1.,0.));
+#53=DIRECTION('',(0.,0.,1.));"
+                ),
+            );
+            let what = format!("#{of} {from} {to} {sense}");
+            assert_eq!(set.left_out, [], "{what}");
+            let [piece] = &*set.curves[0].pieces else {
+                panic!("{what}: {set:?}")
+            };
+            assert!(
+                (piece.range.length() - TAU).abs() < 1e-12,
+                "{what}: {piece:?}"
+            );
+        }
+    }
+}
+
+/// A parameter on a trimmed curve that passes the start of a closed polyline is taken round it,
+/// either way, as the points there are. Outside the domain of the polyline itself, or of one that
+/// is open, it is no place on it.
+#[test]
+fn a_trim_by_parameters_passes_the_seam_of_a_closed_curve() {
+    let records = |curve: &str| {
+        format!(
+            "#39={curve};
+#40=POLYLINE('',(#100,#60,#61,#62,#100));
+#41=TRIMMED_CURVE('',#40,(PARAMETER_VALUE(3.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);
+#42=TRIMMED_CURVE('',#40,(PARAMETER_VALUE(1.)),(PARAMETER_VALUE(3.)),.F.,.PARAMETER.);
+#43=POLYLINE('',(#100,#60,#61,#62));
+#44=TRIMMED_CURVE('',#43,(PARAMETER_VALUE(2.)),(PARAMETER_VALUE(3.)),.T.,.PARAMETER.);
+#45=CURVE_REPLICA('',#41,#49);
+#49=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#100,1.,$);
+#60=CARTESIAN_POINT('',(1.,0.,0.));
+#61=CARTESIAN_POINT('',(1.,1.,0.));
+#62=CARTESIAN_POINT('',(0.,1.,0.));
+#63=CARTESIAN_POINT('',(0.,0.5,0.));
+#64=CARTESIAN_POINT('',(0.5,0.,0.));"
+        )
+    };
+    let by = |of: usize, a: f64, b: f64, sense: &str| {
+        format!(
+            "TRIMMED_CURVE('',#{of},(PARAMETER_VALUE({a:?})),(PARAMETER_VALUE({b:?})),.{sense}.,.PARAMETER.)"
+        )
+    };
+    let x = |x: f64| [x, 0.0, 0.0];
+    let y = |y: f64| [0.0, y, 0.0];
+    let round = vec![y(0.5), y(0.25), y(0.0), x(0.25), x(0.5)];
+    let back: Vec<_> = round.iter().rev().copied().collect();
+    let past = vec![x(0.25), x(0.5), x(0.75)];
+    for (curve, want) in [
+        (by(41, 0.5, 1.5, "T"), &round),
+        (by(45, 0.5, 1.5, "T"), &round),
+        (
+            "TRIMMED_CURVE('',#41,(#63),(#64),.T.,.CARTESIAN.)".into(),
+            &round,
+        ),
+        (
+            "TRIMMED_CURVE('',#41,(PARAMETER_VALUE(0.5)),(#64),.T.,.CARTESIAN.)".into(),
+            &round,
+        ),
+        (by(41, 1.5, 0.5, "F"), &back),
+        (by(42, 0.5, 1.5, "T"), &back),
+        (by(41, 1.25, 1.75, "T"), &past),
+    ] {
+        let set = set_in(14, "#39", &records(&curve));
+        assert_eq!(set.left_out, [], "{curve}");
+        assert_way(&set.curves[0].pieces, want, &curve);
+    }
+    for curve in [by(40, 3.0, 4.5, "T"), by(44, 0.5, 1.5, "T")] {
+        let set = set_in(14, "#39", &records(&curve));
+        let cause = GeomCause::OffCurve;
+        assert_eq!(
+            set.left_out,
+            [(39, BuildError::Geometry { entity: 39, cause })],
+            "{curve}"
+        );
     }
 }
 
