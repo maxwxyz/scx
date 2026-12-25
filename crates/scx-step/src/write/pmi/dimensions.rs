@@ -7,6 +7,7 @@ use scx_p21::exchange::{Instance, Param, Record as P21Record};
 
 use super::check::fit_class;
 use super::{E, Out, PmiCause, R, WriteError, affected, logical, r, real, refs, s};
+use crate::pmi::MAX_TEXT;
 use crate::pmi::{
     AngleSide, Bound, Dimension, DimensionModifier, Format, Limits, Measured, On, Qualifier, Range,
     Record, Size, Unit,
@@ -57,9 +58,14 @@ pub(super) fn check(d: &Dimension<On>) -> Result<(), PmiCause> {
     check_formats(d, angle)?;
     for (k, m) in d.modifiers.iter().enumerate() {
         // Words that would read back as another modifier or as a qualifier say another thing.
+        // The reader does not keep a text that long, as of a zone's name.
         let words = m.words();
         let same = DimensionModifier::of(words) == *m && Qualifier::of(words).is_none();
-        if words.is_empty() || !same || d.modifiers.iter().take(k).any(|n| n == m) {
+        if words.is_empty()
+            || words.len() > MAX_TEXT
+            || !same
+            || d.modifiers.iter().take(k).any(|n| n == m)
+        {
             return Err(PmiCause::DimensionModifier {
                 words: words.to_owned(),
             });

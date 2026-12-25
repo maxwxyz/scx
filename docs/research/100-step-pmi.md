@@ -822,6 +822,11 @@ Decisions:
   dimension asks for edition 1 alone. Its validation property asks for edition 2, as before.
 - **What a dimension that is skipped says** is all in `Skipped::lost`, but its qualifier: its
   modifiers, limits, principle and path too, which the record of one that is read holds.
+- **Bounds.** A record holds 64 notes, of each compound those among its first 64 items, and texts of
+  200 bytes. A longer note or standard is not cut short: the note is a `Loss::DimensionNote`, the
+  standard's document is named as not used, and the writer refuses such a modifier
+  (`step_pmi_dimension_modifier`). A value representation is read once, however many dimensions
+  share it.
 - `unused.rs` takes a number format and a type qualifier for used where a dimension's value, limit
   or deviation has it. One of a tolerance's value is still named, as no record holds it.
 

@@ -4,11 +4,13 @@
 //! `PLUS_MINUS_TOLERANCE` say of its value (RP 4.1 §5.1 to §5.4). What the record has no field
 //! for is a [`Loss`](super::Loss).
 
-use super::losses::{attributes, clip, members, representation};
+use super::losses::{MAX_TEXT, attributes, members, representation};
 use super::{
     AngleSide, Bound, Dimension, DimensionModifier, FileItem, FileLimits, Format, Formats, Limit,
     Limits, Location, Measured, Principle, Qualifier, Range, Reader, Size, Skip, Unit, Why,
 };
+use std::collections::BTreeMap;
+
 use scx_p21::exchange::{Instance, Param};
 
 /// The entities that are dimensions, simple or as a record of a complex instance.
@@ -44,12 +46,30 @@ pub(super) fn label(item: &Instance) -> &str {
         .unwrap_or("")
 }
 
+/// What a value representation says of the dimension it is of.
+#[derive(Clone, Default)]
+struct HeldValue {
+    nominal: Option<f64>,
+    bound: Option<Bound>,
+    format: Option<Format>,
+    range: Option<Range>,
+    principle: Option<Principle>,
+    qualifier: Option<Qualifier>,
+    modifiers: Vec<DimensionModifier>,
+}
+
+/// The value representations read so far, each once as an angle or a length: any number of
+/// dimensions may be of one.
+#[derive(Default)]
+pub(super) struct HeldValues(BTreeMap<(u64, bool), Why<HeldValue>>);
+
 impl<'a> Reader<'a> {
     /// The dimension `id`, with the part's shape before it and the `DATUM` of its letters after.
     pub(super) fn dimension(
         &self,
         id: u64,
         e: &Instance,
+        values: &mut HeldValues,
     ) -> Why<(u64, Dimension<FileItem>, Option<u64>)> {
         let (shape, measured) = if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             // Simple: the shape aspect's four, then `applies_to` and the size's name.
@@ -97,16 +117,15 @@ impl<'a> Reader<'a> {
                 path = self.items(aspect.ok_or(Skip::Broken)?)?;
             }
         }
-        let (principle, rep) = match self.values.get(&id) {
-            Some(rep) => (
-                self.names.get(rep).and_then(|name| Principle::of(name)),
-                representation(self.get(*rep)?),
-            ),
-            None => (None, &[][..]),
-        };
-        let items = members(rep.get(1));
         let angle = measured.is_angle();
-        let nominal = self.nominal(items, angle)?;
+        let value = match self.values.get(&id) {
+            Some(&rep) => {
+                let held = values.0.entry((rep, angle));
+                held.or_insert_with(|| self.held_value(rep, angle))
+                    .clone()?
+            }
+            None => HeldValue::default(),
+        };
         let limits = self.limits(id)?.map(Limits::from);
         let [lower, upper] = self.deviation_measures(id);
         Ok((
@@ -114,22 +133,37 @@ impl<'a> Reader<'a> {
             Dimension {
                 measured,
                 path,
-                value: nominal.map(|n| n.1),
-                bound: nominal.and_then(|n| self.bound(n.0)),
+                value: value.nominal,
+                bound: value.bound,
                 limits,
-                range: self.range(items, angle),
+                range: value.range,
                 formats: Formats {
-                    value: nominal.and_then(|n| self.format(n.0)),
+                    value: value.format,
                     upper: upper.and_then(|m| self.format(m)),
                     lower: lower.and_then(|m| self.format(m)),
                 },
-                principle,
-                qualifier: self.qualifier(items),
-                modifiers: self.modifiers(items),
+                principle: value.principle,
+                qualifier: value.qualifier,
+                modifiers: value.modifiers,
                 datum,
             },
             datum_entity,
         ))
+    }
+
+    /// What the `SHAPE_DIMENSION_REPRESENTATION` `rep` says, of an angle or a length as asked.
+    fn held_value(&self, rep: u64, angle: bool) -> Why<HeldValue> {
+        let items = members(representation(self.get(rep)?).get(1));
+        let nominal = self.nominal(items, angle)?;
+        Ok(HeldValue {
+            nominal: nominal.map(|n| n.1),
+            bound: nominal.and_then(|n| self.bound(n.0)),
+            format: nominal.and_then(|n| self.format(n.0)),
+            range: self.range(items, angle),
+            principle: self.names.get(&rep).and_then(|name| Principle::of(name)),
+            qualifier: self.qualifier(items),
+            modifiers: self.modifiers(items),
+        })
     }
 
     /// The size of a dimension: the angle of an `ANGULAR_SIZE`, else the one of its name.
@@ -298,10 +332,20 @@ impl<'a> Reader<'a> {
         (members(own), given)
     }
 
+    /// The first [`MAX_NOTES`] qualifiers of the measure `id`, one that the file does not have
+    /// counted too.
+    fn first_qualifiers(&self, id: u64) -> impl Iterator<Item = &Instance> {
+        let (own, given) = self.qualifier_lists(id);
+        own.iter()
+            .map(Param::as_ref_id)
+            .chain(given.iter().copied().map(Some))
+            .take(MAX_NOTES)
+            .filter_map(|q| self.find(q?))
+    }
+
     /// The first bound among the qualifiers of the nominal value `id`.
     pub(super) fn bound(&self, id: u64) -> Option<Bound> {
-        self.qualifiers(id)
-            .take(MAX_NOTES)
+        self.first_qualifiers(id)
             .filter(|q| q.name() == "TYPE_QUALIFIER")
             .find_map(|q| Bound::of(q.params().first()?.as_str()?))
     }
@@ -311,8 +355,7 @@ impl<'a> Reader<'a> {
     /// record's number, so there is none.
     pub(super) fn format(&self, id: u64) -> Option<Format> {
         let mut format = self
-            .qualifiers(id)
-            .take(MAX_NOTES)
+            .first_qualifiers(id)
             .filter(|q| q.name() == "VALUE_FORMAT_TYPE_QUALIFIER")
             .find_map(|q| Format::of(q.params().first()?.as_str()?))?;
         let (value, unit) = self.measured(id)?;
@@ -332,31 +375,45 @@ impl<'a> Reader<'a> {
     /// The notes among a dimension's value items, those a `COMPOUND_REPRESENTATION_ITEM` groups
     /// in its place (RP 4.1 §5.3).
     pub(super) fn notes<'s>(&'s self, items: &'s [Param]) -> impl Iterator<Item = &'s str> {
+        self.notes_within(items, usize::MAX)
+    }
+
+    /// [`Reader::notes`], of each compound those among its first `most` items.
+    fn notes_within<'s>(
+        &'s self,
+        items: &'s [Param],
+        most: usize,
+    ) -> impl Iterator<Item = &'s str> {
         let entity = |i: &Param| self.find(i.as_ref_id()?);
         items
             .iter()
             .filter_map(entity)
-            .flat_map(move |x| core::iter::once(x).chain(grouped(x).iter().filter_map(entity)))
+            .flat_map(move |x| {
+                let within = grouped(x).iter().take(most);
+                core::iter::once(x).chain(within.filter_map(entity))
+            })
             .filter_map(note)
     }
 
-    /// The qualifier the record holds of a dimension's value items: the last of Table 7 among
-    /// the first [`MAX_NOTES`] notes.
-    pub(super) fn qualifier(&self, items: &[Param]) -> Option<Qualifier> {
-        self.notes(items)
-            .take(MAX_NOTES)
-            .filter_map(Qualifier::of)
-            .last()
+    /// The notes a record holds: the first [`MAX_NOTES`]. Many values may share a compound, so
+    /// of each no more items than that are looked at, notes or not.
+    fn held_notes<'s>(&'s self, items: &'s [Param]) -> impl Iterator<Item = &'s str> {
+        self.notes_within(items, MAX_NOTES).take(MAX_NOTES)
     }
 
-    /// The modifiers of a dimension's value items: those of the first [`MAX_NOTES`]
-    /// notes that are not of Table 7, each once.
+    /// The qualifier the record holds of a dimension's value items: the last of Table 7 among
+    /// the notes it holds.
+    pub(super) fn qualifier(&self, items: &[Param]) -> Option<Qualifier> {
+        self.held_notes(items).filter_map(Qualifier::of).last()
+    }
+
+    /// The modifiers of a dimension's value items: those of the notes a record holds that are not
+    /// of Table 7 and no longer than is kept, each once.
     pub(super) fn modifiers(&self, items: &[Param]) -> Vec<DimensionModifier> {
         let mut modifiers = Vec::new();
-        for words in self.notes(items).take(MAX_NOTES) {
-            let modifier = DimensionModifier::of(&clip(words));
-            if !words.trim().is_empty()
-                && Qualifier::of(words).is_none()
+        for words in self.held_notes(items) {
+            if Qualifier::of(words).is_none()
+                && let Some(modifier) = kept_text(words)
                 && !modifiers.contains(&modifier)
             {
                 modifiers.push(modifier);
@@ -364,6 +421,12 @@ impl<'a> Reader<'a> {
         }
         modifiers
     }
+}
+
+/// The modifier the text of a note is; none for one without words or longer than is kept.
+pub(super) fn kept_text(words: &str) -> Option<DimensionModifier> {
+    let kept = words.len() <= MAX_TEXT && !words.trim().is_empty();
+    kept.then(|| DimensionModifier::of(words))
 }
 
 /// The items `item` groups, where it is a `COMPOUND_REPRESENTATION_ITEM`.

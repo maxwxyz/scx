@@ -96,6 +96,7 @@ pub use dimension::{
 };
 pub use dimension_modifier::{DimensionModifier, Principle};
 pub use format::{Format, Unit};
+pub(crate) use losses::MAX_TEXT;
 pub use losses::{Loss, Partial};
 pub use modifier::ToleranceModifier;
 pub use part::{Pmi, Record};
@@ -367,7 +368,7 @@ pub fn read(ex: &Exchange) -> Read {
                 Err(why) => r.skip(id, why, &mut done, &mut skipped),
             }
         } else if dimensions::ENTITIES.iter().any(|n| is(n)) {
-            match r.dimension(id, e) {
+            match r.dimension(id, e, &mut done.room.values) {
                 Ok((shape, d, datum)) => {
                     r.keep(id, &mut done);
                     let (pmi, ids) = parts.entry(shape).or_default();
@@ -724,7 +725,11 @@ impl<'a> FileStandard<'a> {
     /// The standard of a document; none for one without a product id, or of the two that Figure 2
     /// names for the presentation, whatever its context.
     fn of(product: &'a str, edition: Option<&'a str>) -> Option<Self> {
-        let (product, edition) = (losses::head(product), edition.map(losses::head));
+        // Not cut short: a document whose text is longer than is kept is named as not used.
+        let kept = |text: &str| text.len() <= MAX_TEXT;
+        if !kept(product) || !edition.is_none_or(kept) {
+            return None;
+        }
         let named = Standard::of(product, edition).is_some();
         let edition = edition.map(str::trim).filter(|e| !e.is_empty());
         let presentation = |s: &str| s.contains("Y14.41") || s.contains("ISO 16792");
@@ -738,8 +743,7 @@ impl<'a> FileStandard<'a> {
         })
     }
 
-    /// The record's standard: one RP 4.1 does not name by its own words, no more of them than any
-    /// name has.
+    /// The record's standard: one RP 4.1 does not name by its own words.
     fn owned(self) -> Standard {
         Standard::of(self.product, self.edition).unwrap_or_else(|| Standard::Other {
             product: self.product.trim().to_owned(),

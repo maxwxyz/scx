@@ -31,7 +31,9 @@ pub enum DimensionModifier {
     CommonTolerance,
     FreeState,
     UnitedFeature,
-    /// Words that are not in the table, as the file has them.
+    /// Words that are not in the table, as the file has them: 200 bytes at most, as the reader
+    /// does not keep longer ones and names them as [`Loss::DimensionNote`](super::Loss), and the
+    /// writer does not write them.
     Other(String),
 }
 

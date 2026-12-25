@@ -1112,6 +1112,11 @@ fn a_document_no_standard_is_read_from_is_reported() {
             "",
         ),
         ("PRODUCT('ISO 1101'", "PRODUCT('ISO 16792'"),
+        // A longer text than a record keeps.
+        (
+            "PRODUCT('ISO 1101'",
+            &format!("PRODUCT('{}'", "N".repeat(201)),
+        ),
         ("(#31,'',(#35))", "(#31,'',(#7))"),
         ("#34=APPLIED_DOCUMENT_REFERENCE(#31,'',(#35));", ""),
         (

@@ -12,12 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::{InIdOrder, Instance, Param};
 
-use super::dimensions::{ENTITIES, grouped, note};
+use super::dimensions::{ENTITIES, HeldValues, grouped, kept_text, note};
 use super::held::{held_modifiers, projection_params, toleranced};
 use super::held_zone::HeldZones;
 use super::{
-    Bound, COMPOSITES, DimensionModifier, FileLimits, Format, Principle, Qualifier, Read, Reader,
-    Skip, Skipped, ToleranceKind, ToleranceModifier, Zone,
+    Bound, COMPOSITES, FileLimits, Format, Principle, Qualifier, Read, Reader, Skip, Skipped,
+    ToleranceKind, ToleranceModifier, Zone,
 };
 
 /// Something the file says of a record that the record does not hold. Lengths are millimetres,
@@ -94,7 +94,8 @@ pub enum Loss {
         /// That value.
         value_mm: Option<f64>,
     },
-    /// A note of a dimension without words, or a second one of RP 4.1 Table 7. Any other note is
+    /// A note of a dimension without words, a second one of RP 4.1 Table 7, one past the 64 its
+    /// record holds, or one of more than 200 bytes, by its first 200 characters. Any other note is
     /// one of the record's [`DimensionModifier`](super::DimensionModifier)s.
     DimensionNote(String),
     /// A qualifier of a dimension's nominal value beside the [`Bound`](super::Bound) the record
@@ -175,7 +176,7 @@ const VISITS: usize = 16;
 
 /// The most characters kept of a word or a text of the file: more than any name of RP 4.1 has.
 /// Records share those too.
-pub(super) const MAX_TEXT: usize = 200;
+pub(crate) const MAX_TEXT: usize = 200;
 
 /// How far a limit may be from the nominal value and its deviation, in mm or radians, to be the
 /// same one written with other digits.
@@ -188,6 +189,8 @@ pub(super) struct Room {
     pub(super) visits: usize,
     /// What the zones hold, and which tolerances there was no room for it.
     pub(super) zones: HeldZones,
+    /// What the dimensions' values hold.
+    pub(super) values: HeldValues,
 }
 
 impl Room {
@@ -198,6 +201,7 @@ impl Room {
             losses,
             visits: losses.saturating_mul(VISITS),
             zones: HeldZones::default(),
+            values: HeldValues::default(),
         }
     }
 
@@ -822,7 +826,7 @@ impl Reader<'_> {
         for note in self.notes(items) {
             let kept = match Qualifier::of(note) {
                 Some(q) => held == Some(q),
-                None => modifiers.contains(&DimensionModifier::of(&clip(note))),
+                None => kept_text(note).is_some_and(|m| modifiers.contains(&m)),
             };
             if !kept {
                 lost.push(Loss::DimensionNote(clip(note)));

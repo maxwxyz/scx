@@ -857,6 +857,100 @@ fn what_a_dimension_says_past_its_fields_is_an_entry() {
     assert_eq!(lost, []);
 }
 
+/// A note longer than a record keeps is not cut short in it: it is said, alone and in a compound,
+/// and the notes beside it are held. The writer names one too. 200 bytes are kept, and in a
+/// standard's text as well.
+#[test]
+fn a_note_too_long_to_keep_is_said_and_not_cut_short() {
+    let (kept, long) = ("n".repeat(200), "n".repeat(201));
+    for compound in ["#61,#62,#63", "#64"] {
+        let more = format!(
+            "#61=DESCRIPTIVE_REPRESENTATION_ITEM('dimensional note','{long}');
+#62=DESCRIPTIVE_REPRESENTATION_ITEM('dimensional note','statistical');
+#63=DESCRIPTIVE_REPRESENTATION_ITEM('dimensional note','{kept}');
+#64=COMPOUND_REPRESENTATION_ITEM('',LIST_REPRESENTATION_ITEM((#61,#62,#63)));"
+        );
+        let got = inch_file("('',(#51),$)", &format!("('',(#51,{compound}),$)"), &more);
+        assert_eq!(got.skipped, vec![]);
+        let held = [
+            DimensionModifier::Statistical,
+            DimensionModifier::Other(kept.clone()),
+        ];
+        assert_eq!(got.parts[0].pmi.dimensions[0].modifiers, held);
+        let said: Vec<_> = got.partial.iter().map(|p| p.lost.clone()).collect();
+        assert_eq!(said, [Loss::DimensionNote(kept.clone())], "{compound}");
+    }
+
+    let (bodies, side) = block_and_pin();
+    let with = |words: &str| {
+        of(vec![Dimension {
+            modifiers: vec![DimensionModifier::Other(words.into())],
+            ..size(Size::Diameter, vec![side.clone()], 10.0)
+        }])
+    };
+    let (_, back) = there_and_back(&bodies, &with(&kept));
+    assert_eq!(back[0].modifiers, [DimensionModifier::Other(kept)]);
+    let part = Part {
+        name: "Part",
+        bodies: vec![Body::new("Block", &bodies[0]), Body::new("Pin", &bodies[1])],
+        pmi: with(&long),
+        ..Part::default()
+    };
+    let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+    let cause = PmiCause::DimensionModifier { words: long };
+    let record = Record::Dimension(0);
+    assert!(w.omitted.contains(&(0, Omitted::Pmi { record, cause })));
+}
+
+/// Dimensions that share a compound of many items, each through a value of its own or all through
+/// one, look at a few of them each: the record holds the notes among its first 64 items, and all
+/// the items are gone through only as long as the work stays within the bound of the read. Items
+/// that are no notes count as well.
+#[test]
+fn a_shared_compound_is_not_gone_through_for_each_dimension() {
+    const DIMENSIONS: usize = 400;
+    const ITEMS: usize = 20_000;
+    let measure = "(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()\
+MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#7)REPRESENTATION_ITEM('nominal value'))";
+    let mut items = vec!["#101"; ITEMS];
+    items[63] = "#102";
+    items[64] = "#103";
+    let base = format!(
+        "#101={measure};
+#102=DESCRIPTIVE_REPRESENTATION_ITEM('','statistical');
+#103=DESCRIPTIVE_REPRESENTATION_ITEM('','square');
+#104=COMPOUND_REPRESENTATION_ITEM('',LIST_REPRESENTATION_ITEM(({})));\n",
+        items.join(",")
+    );
+    let read = |own: bool| {
+        let sizes: String = (0..DIMENSIONS)
+            .map(|k| {
+                let (id, link, rep) = (1000 + k, 3000 + k, if own { 5000 + k } else { 5000 });
+                let value = if own || k == 0 {
+                    format!("#{rep}=SHAPE_DIMENSION_REPRESENTATION('',(#101,#104),$);\n")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "#{id}=DIMENSIONAL_SIZE(#20,'diameter');
+#{link}=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#{id},#{rep});\n{value}"
+                )
+            })
+            .collect();
+        inch_file("", "", &(base.clone() + &sizes))
+    };
+    for own in [true, false] {
+        let got = read(own);
+        assert_eq!(got.skipped, vec![]);
+        let dimensions = &got.parts[0].pmi.dimensions;
+        assert_eq!(dimensions.len(), DIMENSIONS + 1);
+        for d in &dimensions[1..] {
+            assert_eq!(d.modifiers, [DimensionModifier::Statistical]);
+        }
+        assert!(got.partial.iter().any(|p| p.lost == Loss::More));
+    }
+}
+
 /// A standard RP 4.1 §4 does not name reads as its text; the writer has no agreed text for it, so
 /// the part is written without one and the write says so. One the practice names comes first,
 /// and a standard of presentation is none.
@@ -904,6 +998,8 @@ fn another_standard_is_text_and_is_not_written() {
     };
     assert_eq!(read(&[new]), Some(other.clone()));
     assert_eq!(read(&[("ASME Y14.41", "ASME Y14.41-2003")]), None);
+    // A text longer than is kept is no standard's cut short.
+    assert_eq!(read(&[("ASME Y14.5", &"n".repeat(201))]), None);
     let old = ("ASME Y14.5", "ASME Y14.5-2009");
     assert_eq!(read(&[new, old]), Some(Standard::Asme2009));
 

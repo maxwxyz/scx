@@ -209,7 +209,8 @@ pub enum PmiCause {
     /// A number format of a deviation the dimension does not have, one in a unit of another
     /// kind, or the two deviations' in two units.
     Format,
-    /// A dimension modifier without words, given twice, or with words that name something else.
+    /// A dimension modifier without words, given twice, with words that name something else, or
+    /// with more than 200 bytes of them, which the reader does not keep.
     DimensionModifier {
         /// Its words.
         words: String,
@@ -366,7 +367,10 @@ impl fmt::Display for PmiCause {
             Self::PathOfAnAngle => f.write_str("an angle is not measured along a path"),
             Self::Format => f.write_str("a number format does not fit the number it is of"),
             Self::DimensionModifier { words } => {
-                write!(f, "`{words}` is no dimension modifier, or is there twice")
+                write!(
+                    f,
+                    "`{words}` is no dimension modifier, is too long, or is there twice"
+                )
             }
         }
     }
