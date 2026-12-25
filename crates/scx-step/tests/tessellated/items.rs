@@ -73,7 +73,8 @@ fn triangles_back_to_back_alone_are_no_mesh() {
     assert_eq!(m.closed, Err(empty.clone()));
     assert_eq!(m.weld(&Document::default()).unwrap_err(), empty);
     let m = set("(1,2,3),(1,3,2),(1,3,4)");
-    assert!(m.closed.is_err_and(|e| e != empty), "one triangle is open");
+    assert!(m.closed.is_err());
+    assert_ne!(m.closed, Err(empty), "one triangle is open");
     assert_eq!(m.weld(&Document::default()).unwrap().triangles().len(), 1);
 }
 

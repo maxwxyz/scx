@@ -559,7 +559,7 @@ fn what_keeps_a_value_of_an_assembly_from_being_checked_is_said() {
     for (family, target) in [(ASSEMBLY, 13), (GEOMETRIC, 51)] {
         let opened = open(&pair(MM, "40.", &stating(family, target, point)));
         let found = Found::new(&opened.parts, &opened.measured);
-        let report = scx_step::validation::compare(&opened.ex, &found);
+        let report = compare(&opened.ex, &found);
         let why = Why::NotRead;
         assert_eq!(report.outcome(), Outcome::NotChecked { why });
     }
