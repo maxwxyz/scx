@@ -98,6 +98,7 @@ use crate::reads::{class_material, outward_normal};
 use trim::{Rim, Trim};
 
 mod cylinder;
+mod places;
 mod planar;
 mod probe;
 mod profile;
@@ -105,6 +106,10 @@ mod ruled;
 mod sampled;
 mod trim;
 
+pub use places::{
+    GapRate, NearestPlaces, Place, RateBracket, Run, SmallMotion, SomePlaces, Spread,
+    nearest_places,
+};
 pub use probe::{CurveGap, CurveWitness, curve_contact};
 
 /// The points spread over a NURBS edge's interval whose nearest starts the witness's Newton
