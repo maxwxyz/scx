@@ -166087,6 +166087,12 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - Those planes are set on the faces' own vertices (`flat_corner::through_its_vertices`), where the vertices lie on one plane to the
   coordinates' rounding. A plane read from a net is good to the approximation tolerance only: with the column moved 0.1 it stood 1.8e-15 off its
   vertices, turned it leaned by up to 6e-12, and a blend of exactly 10 was then on a shelf with nothing said (round, slope 6: 73.9 or 161.8 mm³ off).
+  The vertices say nothing of the net between them, so the net is proved within the tolerance of the plane set there, and on its side, over the
+  whole face (`flat::holds_net`, recognition's own certificates against the final plane): a top 10 x 10 raised 7e-6 at its middle is 3.8e-6 off
+  the plane read and 7e-6 off its vertices'. Where one face of the blend's ends fails it, none is put on a plane and the blend of the full width is
+  refused by name (`TraceError::Undecided`, `OnNets::else_refused`).
+  The width is read by the planes of the faces' vertices too, not only by the nets' normals at the edge: a back written of degree 2 and raised 1e-9
+  at its middle leans there, so a round of 10 read 2e-9 wider than its face was taken for one past it, and stood on a shelf 7.7 to 73.9 mm³ off.
 - A normal refused while `far_ends` reads whether the end face runs on is recorded, with no end found too (`FarEnds`), on the
   operation, on the run and on the ends. The crossing that shows a rail short of its face's far end must be at that face's own corner
   (`far_corner`), not at any vertex the boundary is split at.

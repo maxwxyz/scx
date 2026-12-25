@@ -57,9 +57,10 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{
     Aim, Definition, GapError, Plane, RecognizeKinds, Recognized, Surface, SurfaceError,
-    curve_surface_gap, recognize, recognize_kinds,
+    curve_surface_gap, normals_oppose, recognize, recognize_kinds,
 };
 
 use crate::{Corner, CornerRoute, InsertError, Plan, SetbackWhy};
@@ -158,6 +159,50 @@ pub(crate) fn plane_bound(
         (Surface::Plane(p), _) => Ok(Some((*p, Length::ZERO))),
         (Surface::Nurbs(_), Some(over)) => plane_bound_over(s, &over, acc, budget, stop),
         _ => Ok(None),
+    }
+}
+
+/// Whether the net of `face` is proved within `acc` of `plane` and on its side over the whole face
+/// ([`cover`]): the bounds of [`recognize_kinds`], read against this plane as stored, for one that is not
+/// the plane they gave. `false` where either is not proved, and for a face on no net.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn holds_net(
+    body: &Brep,
+    face: FaceId,
+    plane: &Plane,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(false);
+    };
+    let s = f.surface();
+    let (Some(over), Surface::Nurbs(_)) = (cover(f), s) else {
+        return Ok(false);
+    };
+    let plane = Surface::Plane(*plane);
+    let (Ok(Surface::Nurbs(net)), Some(kind)) = (s.restrict(over), Analytic::of(&plane)) else {
+        return Ok(false);
+    };
+    let near = match on_analytic(&net, &kind, acc, budget, stop) {
+        Ok(proof) => matches!(proof, Proof::Proved { .. }),
+        Err(SurfaceError::Exhausted(e)) => return Err(Halt::Exhausted(e)),
+        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => false,
+    };
+    if !near {
+        return Ok(false);
+    }
+    // no strip beside an end is left out (a `within` of zero), nor anything owed
+    match normals_oppose(&plane, s, &over, Length::ZERO, budget, stop) {
+        Ok(side) => Ok(side.is_some_and(|x| !x.opposed && x.owed.is_empty() && x.short.is_none())),
+        Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
+        Err(SurfaceError::Stopped) => Err(Halt::Stopped),
+        Err(_) => Ok(false),
     }
 }
 

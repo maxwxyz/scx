@@ -15190,7 +15190,7 @@ mod tests {
             let mark = cx.scratch.owed_mark();
             let budget = &mut Budget::unlimited();
             let put = crate::flat_corner::nets(&b, &[ask(&b)], budget, &mut cx);
-            assert!(put.unwrap().is_empty(), "{case}: no far end");
+            assert!(put.unwrap().planes.is_empty(), "{case}: no far end");
             let mut noted = b.clone();
             let _ = record_owed(&mut noted, cx.scratch, mark);
             let owes = (noted.noted().iter().copied())

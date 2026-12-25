@@ -1148,6 +1148,89 @@ fn flared_back(b: &Brep, h: f64, flare: f64) -> Brep {
     d.finish(&doc).unwrap().0
 }
 
+/// `b` with the net of its face at `at`, a rectangle, raised `height` at its middle: written of `degree`
+/// (even) both ways, its middle control moved along its normal, so its sides stay as they are. Of degree
+/// 4 the net is level with its plane along its sides too, of degree 2 it leans there.
+fn bulged(b: &Brep, at: Point3, degree: u32, height: f64) -> Brep {
+    let face = b
+        .faces()
+        .find(|f| {
+            scx_bodyq::face_contains(b, f.id(), at, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        })
+        .unwrap();
+    let Surface::Nurbs(n) = face.surface() else {
+        panic!("a net")
+    };
+    let p = |i, j| {
+        let [x, y, z] = *n.points().get(i, j).unwrap();
+        Vec3::new(x, y, z)
+    };
+    assert_eq!((n.points().nrows(), n.points().ncols()), (2, 2));
+    let up = (p(1, 0) - p(0, 0)).cross(p(0, 1) - p(0, 0));
+    let up = up * (1.0 / up.length());
+    // the middle Bernstein polynomial at its middle, 1/2 of degree 2 and 3/8 of degree 4
+    let most = if degree == 2 { 0.5 } else { 0.375 };
+    let k = f64::from(degree);
+    let points = (0..=degree)
+        .flat_map(|i| (0..=degree).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            let (s, t) = (f64::from(i) / k, f64::from(j) / k);
+            let q = (p(0, 0) * (1.0 - s) + p(1, 0) * s) * (1.0 - t)
+                + (p(0, 1) * (1.0 - s) + p(1, 1) * s) * t;
+            let middle = 2 * i == degree && 2 * j == degree;
+            let q = if middle {
+                q + up * (height / (most * most))
+            } else {
+                q
+            };
+            [q.x, q.y, q.z]
+        })
+        .collect();
+    let side = degree as usize + 1;
+    let d = n.domain();
+    let knots = |a: f64, b: f64| {
+        let k = [vec![a; side], vec![b; side]].concat();
+        scx_nurbs::KnotVector::new(side - 1, k).unwrap()
+    };
+    let (u, v) = (knots(d.min().x, d.max().x), knots(d.min().y, d.max().y));
+    let net = scx_nurbs_surface::Net::new(side, side, points).unwrap();
+    let s = scx_nurbs_surface::NurbsSurface::new(u, v, net, None).unwrap();
+    let mut d = b.edit();
+    d.face_mut(face.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(s));
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// Row `PF8754` (t2's 1295Y): a net's vertices do not say how far it stands off their plane between them. The
+/// column's top, 10 x 10, raised 7e-6 at its middle (its control 28e-6) is within the tolerance of 5e-6 of
+/// the plane read from it and not of its vertices' plane: a blend of exactly the column's width is refused
+/// by name, never put there, nor on a shelf. Raised 2.5e-6, half the tolerance, it is built. So for the
+/// column's back, a face the blend is on: of degree 2 the net leans along the edge, and a round's width read
+/// there is some 1e-5 off.
+#[test]
+fn a_blend_as_wide_as_its_face_is_refused_where_a_net_bulges_off_its_vertices() {
+    let b = column_on_slope(3.0);
+    let (nets, e) = (on_nets(&b), edges_at(&b, &[[10.0, 10.0, 35.0]]));
+    let (top, back) = (Point3::new(5.0, 5.0, 45.0), Point3::new(5.0, 10.0, 35.0));
+    for (at, degree) in [(top, 2), (back, 2), (back, 4)] {
+        for up in [1.0, -1.0] {
+            let over = bulged(&nets, at, degree, up * 7e-6);
+            let (wrong, refused) = against_planes(&b, &over, &e, &[10.0]);
+            assert!(wrong.is_empty(), "{at:?} {up}: {wrong:?}");
+            assert_eq!(refused.len(), 4, "{at:?} {up}: {refused:?}");
+            assert!(
+                refused.iter().all(|x| x.contains("Undecided")),
+                "{at:?} {up}: {refused:?}"
+            );
+            let within = bulged(&nets, at, degree, up * 2.5e-6);
+            let (wrong, refused) = against_planes(&b, &within, &e, &[10.0]);
+            assert!(
+                wrong.is_empty() && refused.is_empty(),
+                "{at:?} {up}: {wrong:?} {refused:?}"
+            );
+        }
+    }
+}
+
 /// What edge `e` rounded and chamfered at each of `sizes` on `nets` comes out as, against the same on
 /// `planes`: a line for each that is a body of another volume or not clean, and one for each refused.
 fn against_planes(

@@ -108,12 +108,12 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
-use scx_num::units::{Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Plane, Surface};
 
 use crate::corner::BlendOptions;
 use crate::edge_reach::{Found, Framed};
@@ -571,7 +571,7 @@ pub(crate) fn nets(
     asks: &[BlendAsk],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<crate::flat::OnPlanes, InsertError> {
+) -> Result<OnNets, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let net = |f: FaceId| {
         body.face(f)
@@ -616,22 +616,38 @@ pub(crate) fn nets(
                 .map(|x| 2.0 * crate::chain::accuracy(body, x))
                 .fold(0.0, f64::max);
             if overlap_on(body, asks, [e, g], [n, n_e, n_g], tol, more) == Some(true) {
-                return flats.round_edges(body, &all(), budget, cx);
+                return Ok(OnNets {
+                    planes: flats.round_edges(body, &all(), budget, cx)?,
+                    else_refused: None,
+                });
             }
         }
     }
     for &(e, on_e, t, _) in &picks {
-        if on_e.into_iter().any(net)
-            && as_wide_as_its_face(body, asks, (e, on_e, t), &mut flats, budget, cx)?
-        {
-            let mut on = flats.round_edges(body, &all(), budget, cx)?;
-            for (f, s) in &mut on {
-                if let Some(n) = flats.outward(body, *f, budget, cx)? {
-                    through_its_vertices(body, *f, n, tol, s);
-                }
-            }
-            return Ok(on);
+        if !on_e.into_iter().any(net) {
+            continue;
         }
+        let wide = as_wide_as_its_face(body, asks, (e, on_e, t), &mut flats, budget, cx)?;
+        let Some(mut found) = wide else { continue };
+        let mut planes = flats.round_edges(body, &all(), budget, cx)?;
+        for (f, s) in &mut planes {
+            let (Surface::Plane(p), Some(n)) = (&*s, flats.outward(body, *f, budget, cx)?) else {
+                continue;
+            };
+            // one that cannot be set there leaves the closed form nothing to read the width by to
+            // the last place
+            let Some(set) = through_its_vertices(body, *f, n, p, budget, cx)? else {
+                planes = Vec::new();
+                break;
+            };
+            *s = Surface::Plane(set);
+        }
+        if planes.is_empty() && found.else_refused.is_none() {
+            // a width that is told, and no planes to read it by: a feature in the band asks for them
+            break;
+        }
+        found.planes = planes;
+        return Ok(found);
     }
     // after the width: a blend as wide as its face with a feature in its band is held to both rules
     for &(e, on, ..) in &picks {
@@ -649,10 +665,13 @@ pub(crate) fn nets(
             continue;
         };
         if feature_in_band(body, asks, e, (on, [a, b]), tol, budget, cx.stop)? {
-            return flats.round_edges(body, &all(), budget, cx);
+            return Ok(OnNets {
+                planes: flats.round_edges(body, &all(), budget, cx)?,
+                else_refused: None,
+            });
         }
     }
-    Ok(Vec::new())
+    Ok(OnNets::default())
 }
 
 /// The inner loops of `f` with no asked edge: a boss's foot or the mouth of a hole or pocket. The
@@ -806,20 +825,58 @@ fn curve_over(
     Ok(found.is_some())
 }
 
-/// Row `PF8754`: the plane `s` proved for the net of face `f`, of outward normal `n`, set on the face's own
+/// What [`nets`] reads of the asked edges beside nets.
+#[derive(Default)]
+pub(crate) struct OnNets {
+    /// The faces to put on planes first, each with its plane.
+    pub(crate) planes: crate::flat::OnPlanes,
+    /// The refusal where they are not put there: a blend the stored numbers do not tell from one as
+    /// wide as its face. The trace reads that width off the net along the edge, and one that leans
+    /// there within the tolerance reads it some 1e-5 off, on neither side by name.
+    pub(crate) else_refused: Option<InsertError>,
+}
+
+/// Row `PF8754`: the plane `p` proved for the net of face `f`, of outward normal `n`, set on the face's own
 /// vertices where they all lie on one plane to the rounding of the coordinates, through the outermost of
 /// them. A plane read from a net is good to the approximation tolerance, not to the last place: it stands a
 /// place or two off the vertices, or leans by some 1e-12. The face beside it, still as deep, is then
 /// narrower than the band by that much, and the closed form on planes, strict to the last place, left a
-/// shelf. A plane that would leave `s` by more than `tol` across the face (a sliver's vertices do not say
-/// how it leans) is not taken.
-fn through_its_vertices(body: &Brep, f: FaceId, n: Vec3, tol: f64, s: &mut Surface) {
-    let Surface::Plane(p) = s else { return };
-    let points: Vec<Point3> = body
-        .face(f)
-        .into_iter()
-        .flat_map(|f| f.uses().map(|u| u.start().point()).collect::<Vec<_>>())
-        .collect();
+/// shelf.
+///
+/// The vertices say nothing of the net between them: the plane is taken only where the whole face's net
+/// is proved within the tolerance of it, and on its side ([`crate::flat::holds_net`]). `None` where it is
+/// not, and where the vertices give no plane.
+fn through_its_vertices(
+    body: &Brep,
+    f: FaceId,
+    n: Vec3,
+    p: &Plane,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Plane>, InsertError> {
+    let Some((at, out)) = plane_of_vertices(body, f, n) else {
+        return Ok(None);
+    };
+    let z = if p.frame().z().as_vec().dot(out) < 0.0 {
+        -out
+    } else {
+        out
+    };
+    let Some(on) = Frame::new(at, z, p.frame().x().as_vec()).map(Plane::new) else {
+        return Ok(None);
+    };
+    let Some(acc) = Accuracy::new(cx.doc.resolution().approx()) else {
+        return Ok(None);
+    };
+    let holds = crate::flat::holds_net(body, f, &on, acc, budget, cx.stop)?;
+    Ok(holds.then_some(on))
+}
+
+/// The plane of face `f`'s vertices where they all lie on one to the rounding of the coordinates: the
+/// outermost of them, and its unit normal out of the solid, on the side of `n`, one of the face's own.
+/// It says nothing of the surface between them.
+fn plane_of_vertices(body: &Brep, f: FaceId, n: Vec3) -> Option<(Point3, Vec3)> {
+    let points: Vec<Point3> = body.face(f)?.uses().map(|u| u.start().point()).collect();
     let farthest = |from: &dyn Fn(Point3) -> f64| {
         points
             .iter()
@@ -827,47 +884,33 @@ fn through_its_vertices(body: &Brep, f: FaceId, n: Vec3, tol: f64, s: &mut Surfa
             .max_by(|a, b| from(*a).total_cmp(&from(*b)))
     };
     // three vertices far apart
-    let Some(a) = points
-        .first()
-        .and_then(|&o| farthest(&|q| (q - o).length()))
-    else {
-        return;
-    };
-    let Some(b) = farthest(&|q| (q - a).length()) else {
-        return;
-    };
-    let Some(c) = farthest(&|q| (b - a).cross(q - a).length()) else {
-        return;
-    };
-    let old = p.frame().z().as_vec();
-    let z = (b - a).cross(c - a);
-    let z = if z.dot(old) < 0.0 { -z } else { z };
-    let Some(z) = z.normalized() else {
-        return;
-    };
-    let z = z.as_vec();
+    let &o = points.first()?;
+    let a = farthest(&|q| (q - o).length())?;
+    let b = farthest(&|q| (q - a).length())?;
+    let c = farthest(&|q| (b - a).cross(q - a).length())?;
+    let z = (b - a).cross(c - a).normalized()?.as_vec();
+    let out = if z.dot(n) < 0.0 { -z } else { z };
     let size = points
         .iter()
         .fold(0.0_f64, |m, q| m.max(q.to_vec().length()));
     let rounding = crate::runout::depth_rounding(size);
-    let out = if z.dot(n) < 0.0 { -z } else { z };
     let off = |q: &Point3| (*q - a).dot(out);
-    let leaves = (z - old).length() * (b - a).length();
-    let set = leaves <= tol && points.iter().all(|q| off(q).abs() <= rounding);
-    if !set {
-        return;
+    if !points.iter().all(|q| off(q).abs() <= rounding) {
+        return None;
     }
-    let Some(&at) = points.iter().max_by(|a, b| off(a).total_cmp(&off(b))) else {
-        return;
-    };
-    if let Some(on) = Frame::new(at, z, p.frame().x().as_vec()) {
-        *p = scx_surface::Plane::new(on);
-    }
+    let &at = points.iter().max_by(|a, b| off(a).total_cmp(&off(b)))?;
+    Some((at, out))
 }
 
 /// Row `PF8754`: whether the band of the asked edge `e`, along `t` between its faces `on`, is as wide
 /// as one of them, near enough, where its end face runs on ([`crate::runout::far_ends`]). Whether such a
 /// blend takes the face whole and goes on down past it, or stops, is told in closed form on planes.
+/// `None` where it is not; else no plane yet, and the refusal for a blend not put on them, where the stored
+/// numbers do not tell its width from the face's ([`OnNets::else_refused`]).
+///
+/// The width is read twice, by the faces' normals at the edge and by the planes of their vertices: a net
+/// within the tolerance of its plane may lean along the edge by some 1e-6, and a round reads its width by
+/// that angle, though both faces are proved planes and the round is exactly as wide as one.
 // perf: the faces' normals at the edge's middle; they are proved flat only where the band is that wide
 fn as_wide_as_its_face(
     body: &Brep,
@@ -876,13 +919,13 @@ fn as_wide_as_its_face(
     flats: &mut crate::flat::Flats,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<Option<OnNets>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let (Some(pick), Some(edge)) = (pick_of(asks, e), body.edge(e)) else {
-        return Ok(false);
+        return Ok(None);
     };
     if !crate::runout::proved_convex(body, e, edge.start().id()) {
-        return Ok(false);
+        return Ok(None);
     }
     let at = edge.start().point().midpoint(edge.end().point());
     let normal = |f: FaceId, budget: &mut Budget| match scx_bodyq::outward_normal_near(
@@ -895,38 +938,57 @@ fn as_wide_as_its_face(
         }
         Err(_) => Ok(None),
     };
-    let (Some(n), Some(m)) = (normal(on[0], budget)?, normal(on[1], budget)?) else {
-        return Ok(false);
+    let [a, b] = on;
+    let (Some(n), Some(m)) = (normal(a, budget)?, normal(b, budget)?) else {
+        return Ok(None);
     };
-    let width = match pick {
-        Pick::Round(r) => r * half_turn_tan(n, m),
-        Pick::Chamfer(d) => d,
+    let by_vertices = |f, n| plane_of_vertices(body, f, n).map_or(n, |(_, z)| z);
+    let feet = |n: Vec3, m: Vec3| {
+        let width = match pick {
+            Pick::Round(r) => r * half_turn_tan(n, m),
+            Pick::Chamfer(d) => d,
+        };
+        // into each face from the edge, away from the other's outside
+        let foot = |own: Vec3, other: Vec3| {
+            let x = own.cross(t);
+            let into = if x.dot(other) > 0.0 { -x } else { x };
+            at + into * (width / into.length())
+        };
+        [foot(n, m), foot(m, n)]
     };
-    // into each face from the edge, away from the other's outside
-    let foot = |own: Vec3, other: Vec3| {
-        let x = own.cross(t);
-        let into = if x.dot(other) > 0.0 { -x } else { x };
-        at + into * (width / into.length())
-    };
-    let feet = [foot(n, m), foot(m, n)];
-    let ends = crate::runout::far_ends(body, &e.into(), on, (at, feet), true, tol, budget, cx.stop)
-        .map_err(|x| match x {
-            crate::TraceError::Exhausted(x) => InsertError::Exhausted(x),
-            _ => InsertError::Stopped,
-        })?;
+    let (mut near, mut untold, mut owed) = (false, None, None);
+    for feet in [feet(n, m), feet(by_vertices(a, n), by_vertices(b, m))] {
+        let ends =
+            crate::runout::far_ends(body, &e.into(), on, (at, feet), true, tol, budget, cx.stop)
+                .map_err(|x| match x {
+                    crate::TraceError::Exhausted(x) => InsertError::Exhausted(x),
+                    _ => InsertError::Stopped,
+                })?;
+        for far in ends.owing(&mut owed) {
+            near = true;
+            if feet.get(far.rail).is_none_or(|&p| far.untold(p)) {
+                untold = untold.or(Some(far.side));
+            }
+        }
+    }
     // Retry, declared (RD18): a normal refused on the way, read as the pin reads it, decides here whether
     // the nets are put on planes
-    let mut owed = None;
-    let ends = ends.owing(&mut owed);
     if let Some(owed) = owed {
         cx.scratch.owe(owed, None);
     }
-    if ends.is_empty() {
-        return Ok(false);
-    }
-    let [a, b] = on;
-    Ok(flats.outward(body, a, budget, cx)?.is_some()
-        && flats.outward(body, b, budget, cx)?.is_some())
+    let flat = near
+        && flats.outward(body, a, budget, cx)?.is_some()
+        && flats.outward(body, b, budget, cx)?.is_some();
+    let ask = asks.iter().position(|a| a.edges.contains(&e));
+    Ok(flat.then(|| OnNets {
+        planes: Vec::new(),
+        else_refused: untold.zip(ask).map(|(boundary, ask)| {
+            InsertError::Plan(crate::PlanError::Trace {
+                ask,
+                cause: crate::TraceError::Undecided { edge: e, boundary },
+            })
+        }),
+    }))
 }
 
 /// The flats in a row on each of which the bands of two asked edges overlap, each flat beside
@@ -1703,6 +1765,7 @@ mod tests {
     use scx_brep::op::PlainCx;
     use scx_make::Span;
     use scx_num::frame::Sense;
+    use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_planar::{Region, Segment};
 
     /// A 30 x 12 x 5 plate on nets with `hole` right through it, turned by `turn` about z, the
@@ -1774,6 +1837,7 @@ mod tests {
         }];
         nets(&body, &asks, &mut Budget::unlimited(), &mut cx)
             .unwrap()
+            .planes
             .len()
     }
 
@@ -1850,6 +1914,54 @@ mod tests {
                 let got = curve_over(&curve, interval, &Frame::WORLD, size, t, &mut budget, &stop);
                 assert_eq!(got.unwrap(), hit, "{off}, flipped {flip}");
             }
+        }
+    }
+
+    /// Row `PF8754`, t2's 1295Y: a 10 x 10 face on a biquadratic net flat but for its middle control, 4
+    /// times as high as the net gets. Its vertices lie on one plane exactly; the plane is taken where the
+    /// net is within the tolerance of 5e-6 of it, not where it is only within that of the plane read.
+    #[test]
+    fn a_plane_through_the_vertices_is_taken_only_where_the_net_keeps_to_it() {
+        let doc = Document::default();
+        let at = Frame::new(Point3::new(0.0, 0.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+        let made = scx_make::block(
+            &at,
+            [10.0; 3].map(Length::from_mm),
+            &mut PlainCx::new().cx(&doc),
+        );
+        let b = made.unwrap().body;
+        let top = |b: &Brep| {
+            let on = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z.abs() < 1e-9);
+            b.faces().find(on).unwrap().id()
+        };
+        for (control, taken) in [(0.0, true), (1e-5, true), (2.8e-5, false), (-2.8e-5, false)] {
+            let points = (0..9)
+                .map(|k| {
+                    let (i, j) = (f64::from(k / 3), f64::from(k % 3));
+                    [5.0 * i, 5.0 * j, if k == 4 { control } else { 0.0 }]
+                })
+                .collect();
+            let knots =
+                || scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(3, 3, points).unwrap();
+            let s = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+            let f = top(&b);
+            let mut d = b.edit();
+            d.face_mut(f).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(s));
+            let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+            d.write_pcurves_fitting(f, &doc, scx_num::cert::Proofs::Prove, budget, &stop)
+                .unwrap();
+            let net = d.finish(&doc).unwrap().0;
+            let mut plain = PlainCx::new();
+            let cx = plain.cx(&doc);
+            let mut flats = crate::flat::Flats::default();
+            let read = flats.plane(&net, f, 0, budget, &cx).unwrap();
+            let read = read.expect("the net is within the tolerance of the plane read");
+            let n = flats.outward(&net, f, budget, &cx).unwrap().unwrap();
+            let (by_vertices, _) = plane_of_vertices(&net, f, n).unwrap();
+            assert_eq!(by_vertices.z, 0.0, "{control}");
+            let set = through_its_vertices(&net, f, n, &read, budget, &cx).unwrap();
+            assert_eq!(set.is_some(), taken, "{control}");
         }
     }
 }
