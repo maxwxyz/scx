@@ -131,3 +131,31 @@ fn faces_not_put_on_their_offsets_say_why_and_where() {
     let e = OffsetError::Local(LocalError::Refused(LocalRefusal::EveryFace));
     assert!(e.to_string().ends_with("nothing would be left"), "{e}");
 }
+
+/// A refusal that names hundreds of faces says the first eight and how many more there are, each
+/// face once; its places hold them all.
+#[test]
+fn a_refusal_of_many_faces_says_the_first_and_a_count() {
+    let said = |n: u32| {
+        let faces: Vec<FaceId> = (1..=n).map(FaceId::from_raw).collect();
+        // the cause's face is one of the faces, so it is a place twice
+        let cause = GapCause::FaceCloses { face: faces[0] };
+        let e = OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+            ReplaceRefusal::GapDoesNotClose { faces, cause },
+        )));
+        (e.loci().len(), e.to_string())
+    };
+    let (places, eight) = said(8);
+    assert_eq!(places, 9);
+    assert!(
+        eight.ends_with("(at f1, f2, f3, f4, f5, f6, f7, f8)"),
+        "{eight}"
+    );
+    let (places, many) = said(300);
+    assert_eq!(places, 301);
+    assert!(
+        many.ends_with("(at f1, f2, f3, f4, f5, f6, f7, f8 and 292 more)"),
+        "{many}"
+    );
+    assert!(many.len() < 300, "{many}");
+}

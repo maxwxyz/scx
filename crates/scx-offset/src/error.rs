@@ -1035,18 +1035,40 @@ pub(crate) fn something_left<K>(made: Done<K>) -> Result<Done<K>, OffsetError> {
     Ok(made)
 }
 
-/// Writes the entities and points of `loci` after a sentence, in their order; nothing for none.
+/// The most places a sentence names; [`Located::loci`](scx_brep::Located::loci) holds them all.
+const PLACES_SAID: usize = 8;
+
+/// Writes the entities and points of `loci` after a sentence, in their order and each once: the
+/// first [`PLACES_SAID`] and how many more there are; nothing for none.
 fn places(f: &mut fmt::Formatter<'_>, loci: &[scx_brep::Locus]) -> fmt::Result {
-    for (i, at) in loci.iter().enumerate() {
-        f.write_str(if i == 0 { " (at " } else { ", " })?;
+    let mut said: Vec<scx_brep::Locus> = Vec::new();
+    // the entities past the places said, each once (points past them are few and all counted)
+    let (mut more, mut seen) = (0_usize, std::collections::BTreeSet::new());
+    for &at in loci {
+        if said.contains(&at) {
+            continue;
+        }
+        if said.len() == PLACES_SAID {
+            let new = match at {
+                scx_brep::Locus::Entity(e) => seen.insert(e),
+                _ => true,
+            };
+            more += usize::from(new);
+            continue;
+        }
+        f.write_str(if said.is_empty() { " (at " } else { ", " })?;
         match at {
             scx_brep::Locus::Entity(e) => write!(f, "{e}")?,
             scx_brep::Locus::Point(p) => write!(f, "[{}, {}, {}]", p.x, p.y, p.z)?,
             // a kind of place with no words here yet
             _ => f.write_str("a place")?,
         }
+        said.push(at);
     }
-    if loci.is_empty() {
+    if more > 0 {
+        write!(f, " and {more} more")?;
+    }
+    if said.is_empty() {
         Ok(())
     } else {
         f.write_str(")")

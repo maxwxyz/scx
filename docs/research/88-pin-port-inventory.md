@@ -166015,3 +166015,8 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - Checked against a double-double measure (about 104 bits): 60,000 random spans, 203,031 bounds, none under the gap; 8,086 spans across a break. Radii 1e-3 to 1e6, frames to 1e9 from the origin, 500 turns out, knots of one to three copies.
 - Tests: `gap::cubic::tests` (1,500 of those spans, sizes from 1e-320 to 1e308) and the author's two in `gap/tests.rs`, one of them now with a set stop.
 - slow-downs: a pass that gives no answer is not charged (`// perf:` at the site). Refused at its first piece it took 19 microseconds on average, 34 at most, on 2,000 cubics of four spans or fewer; it can read 63 pieces of a span before it gives up, about 5 microseconds each. sampled: none. retries: none. splits: none.
+## PF9290 as built (12-25): faces that could not be put on their offsets say why and where
+
+- Outside PR #554 (jyviko). `OffsetError::Local` says its inner error and the places it names; `ReplaceRefusal::GapDoesNotClose` says its `GapCause` and gives its places in `loci()`; a delete whose surface cannot be continued is `LocalDefect::Extension`, with the face. Kinds and names are as before; a spent budget and a stop stay themselves.
+- The sentence names eight places at most, each once, and how many more there are; `loci()` holds them all.
+- Tests: scx-offset `error_kinds`, scx-local `error::tests`.
