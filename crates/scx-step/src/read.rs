@@ -284,6 +284,15 @@ pub(crate) fn read_with(
             }
         }
     }
+    // Where the part's own units do not read, a sketch that lists the body too may say them.
+    for (body, r) in &mut own {
+        let context = products.representations.get(*r).and_then(|rep| rep.context);
+        if let Some(&(by, true)) = sketched.get(body)
+            && units_of(context).is_err()
+        {
+            *r = by;
+        }
+    }
     let mut assumed = Vec::new();
     // What the contexts give cause to say, by representation.
     let mut of_units: Vec<(Option<u64>, ImportWarning)> = Vec::new();
@@ -588,6 +597,16 @@ pub(crate) fn read_with(
                 meshes: meshes.len(),
             }
         });
+    }
+    let placed = tree.placed_construction.iter().map(|p| p.body);
+    let sketched: BTreeSet<u64> = construction
+        .iter()
+        .map(|b| b.entity)
+        .chain(placed)
+        .collect();
+    if !sketched.is_empty() {
+        let bodies = sketched.len();
+        warnings.push(ImportWarning::ConstructionBodies { bodies });
     }
     let taken = bodies.iter().chain(&construction).map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();

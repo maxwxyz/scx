@@ -17,6 +17,7 @@ use scx_num::budget::Stop;
 use scx_num::vector3d::Point3;
 use scx_p21::{Exchange, parse};
 use scx_step::pmi::{FileItem, Item, on_bodies, read as read_pmi};
+use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{
     ConstructionItem, ConstructionKind, Import, ImportWarning, Imported, MAX_CONSTRUCTION,
     MAX_PLACED, ReadOptions, Unplaced, World, import, read,
@@ -516,6 +517,172 @@ fn a_sketch_without_units_does_not_refuse_the_part() {
     assert!(read(&file(&text(13, 14)), &ReadOptions::default()).is_err());
 }
 
+/// A surface the part's own representation and a sketch both list is read in the sketch's units
+/// where the part's own do not read, whichever stands first; without the sketch the part's own
+/// are needed.
+#[test]
+fn a_part_without_units_is_read_in_a_sketch_that_lists_its_body() {
+    for (own, sketch) in [(20, 21), (21, 20)] {
+        let ex = file(&format!(
+            "{}#30=SHAPE_DEFINITION_REPRESENTATION(#8,#{own});
+#{own}={SHAPE}('',(#100),#13);
+#{sketch}={SKETCH}('',(#100),#19);
+#33={TIE}('','',#{own},#{sketch});",
+            square(100, 0.0)
+        ));
+        let ex = if own == 21 { without(&ex, 9) } else { ex };
+        let got = imported(&ex);
+        assert_eq!(numbers(&got.read.bodies), [(100, 0)]);
+        assert_eq!(got.read.bodies[0].representation, Some(sketch));
+        assert_eq!(extent(&got.built[0].body)[1][0], 254.0);
+        assert_eq!(got.read.construction, []);
+    }
+}
+
+/// `#a` and the sketch `#b` tied by a complex instance, which was read as a plain relationship.
+fn complex_tie(id: usize, a: usize, b: usize) -> String {
+    format!(
+        "#{id}=(CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP()\
+REPRESENTATION_RELATIONSHIP('','',#{a},#{b})SHAPE_REPRESENTATION_RELATIONSHIP());\n"
+    )
+}
+
+/// A mesh of a sketch keeps its place among the meshes and says what places it; one the part's
+/// own shape lists too is the part's, whichever of the two is met first.
+#[test]
+fn a_mesh_only_a_sketch_places_says_so() {
+    let at = |own: &str, sketch: usize| {
+        let got = imported(&file(&format!(
+            "{}{}#20={SHAPE}('',({own}),#14);
+#{sketch}={SKETCH}('',(#40),#14);
+#40=COMPLEX_TRIANGULATED_SURFACE_SET('',#41,3,(),(),((1,2,3)),());
+#41=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));",
+            square(100, 0.0),
+            complex_tie(31, 20, sketch),
+        )));
+        assert_eq!(got.meshes.len(), 1);
+        let tree = &got.read.products;
+        let kinds = tree.construction.iter().map(|i| (i.entity, i.kind));
+        let kinds: Vec<_> = kinds.collect();
+        assert_eq!(kinds, [(40, ConstructionKind::Tessellated)]);
+        let placed = tree.meshes.iter().map(|m| (m.mesh, m.construction));
+        placed.collect::<Vec<_>>()
+    };
+    for sketch in [15, 21] {
+        assert_eq!(at("#100", sketch), [(40, true)]);
+        assert_eq!(at("#100,#40", sketch), [(40, false)]);
+    }
+}
+
+/// The bodies of a sketch are no bodies of an alternative shape either. Their numbers, and those
+/// of the alternatives, come after the others, and no two are one. A main shape that has a
+/// sketch's surface alone has no body: the first alternative that has one is the main shape.
+#[test]
+fn a_sketch_beside_an_alternative_shape_is_no_body_of_it() {
+    let at = |main: &str| {
+        let got = imported(&file(&format!(
+            "{}{}{}{}#20={SHAPE}('',({main}),#14);
+#22={SHAPE}('coarse',(#200),#14);
+#23={SKETCH}('',(#400),#14);
+#24={SKETCH}('',(#300),#14);
+#81=SHAPE_DEFINITION_REPRESENTATION(#8,#22);
+#82=NAME_ATTRIBUTE('alternative shape representation',#81);
+{}{}",
+            square(100, 0.0),
+            square(200, 1.0),
+            square(300, 2.0),
+            square(400, 3.0),
+            complex_tie(31, 20, 23),
+            complex_tie(32, 22, 24),
+        )));
+        let tree = got.read.products;
+        [tree.placed, tree.alternatives, tree.placed_construction]
+            .map(|list| list.iter().map(|p| (p.body, p.number)).collect::<Vec<_>>())
+    };
+    let all = [vec![(100, 0)], vec![(200, 2)], vec![(400, 1), (300, 3)]];
+    assert_eq!(at("#100"), all);
+    let promoted = [vec![(200, 0)], vec![], vec![(400, 1), (300, 2)]];
+    assert_eq!(at(""), promoted);
+}
+
+/// Two parts tied to one sketch are not one shape by it: the placement of one in the other is
+/// read as without the sketch, though its two items stand in representations of their own.
+#[test]
+fn a_sketch_two_parts_share_does_not_join_them() {
+    let text = |ties: &str| {
+        format!(
+            "{}#20={SHAPE}('',(),#14);
+#21={SHAPE}('',(#50),#14);
+#31={PLAIN}('','',#20,#21);
+#40={SHAPE}('',(),#14);
+#41={SHAPE}('',(#100,#60),#14);
+#42={PLAIN}('','',#40,#41);
+#22={SKETCH}('',(#103),#14);
+{ties}
+#50=AXIS2_PLACEMENT_3D('',#51,$,$);
+#51=CARTESIAN_POINT('',(100.,0.,0.));
+#60=AXIS2_PLACEMENT_3D('',#61,$,$);
+#61=CARTESIAN_POINT('',(1.,0.,0.));
+#70=PRODUCT('q','q','',(#3));
+#71=PRODUCT_DEFINITION_FORMATION('','',#70);
+#72=PRODUCT_DEFINITION('design','',#71,#4);
+#73=PRODUCT_DEFINITION_SHAPE('','',#72);
+#74=SHAPE_DEFINITION_REPRESENTATION(#73,#40);
+#80=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u','','',#7,#72,$);
+#81=PRODUCT_DEFINITION_SHAPE('','',#80);
+#82=ITEM_DEFINED_TRANSFORMATION('','',#60,#50);
+#83=(REPRESENTATION_RELATIONSHIP('','',#40,#20)\
+REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#82)SHAPE_REPRESENTATION_RELATIONSHIP());
+#84=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#83,#81);",
+            square(100, 0.0)
+        )
+    };
+    let tied = format!("#90={TIE}('','',#20,#22);\n#91={TIE}('','',#40,#22);");
+    for ties in ["", &tied] {
+        let got = read_in(&file(&text(ties)));
+        let placed = &got.products.placed;
+        assert_eq!(placed.len(), 1, "{:?}", got.report.warnings);
+        assert_eq!(taken(&placed[0].world, [1.0, 0.0, 0.0]), [100.0, 0.0, 0.0]);
+    }
+}
+
+/// The surfaces of construction geometry are said, as they are bodies of no part, whether or not
+/// the part has others. What is written of the import is the part's bodies: they are read again
+/// as they were, and nothing is said.
+#[test]
+fn construction_surfaces_are_said_and_the_parts_bodies_come_back() {
+    for (own, bodies) in [("", 0), ("#100", 1), ("#100,#200", 2)] {
+        let got = imported(&file(&format!(
+            "{}{}{}#20={SHAPE}('',({own}),#14);
+#21={SKETCH}('',(#300,#103),#14);
+#22={TIE}('','',#20,#21);",
+            square(100, 0.0),
+            square(200, 1.0),
+            square(300, 2.0)
+        )));
+        let warnings = &got.read.report.warnings;
+        assert!(warnings.contains(&ImportWarning::ConstructionBodies { bodies: 1 }));
+        let none = warnings.contains(&ImportWarning::NoBodies);
+        assert_eq!((got.built.len(), none), (bodies, bodies == 0));
+        if bodies == 0 {
+            continue;
+        }
+        let write = |cx: &mut Cx<'_>| {
+            let of: Vec<_> = got.built.iter().map(|b| Body::new("", &b.body)).collect();
+            write_bodies("p", &of, &WriteOptions::default(), cx)
+        };
+        let again = imported(
+            &parse(&run(write).unwrap().into_parts().0.text)
+                .unwrap()
+                .exchange,
+        );
+        assert_eq!(again.read.report.warnings, []);
+        assert_eq!(again.read.products.construction, []);
+        let extents = |i: &Import| -> Vec<_> { i.built.iter().map(|b| extent(&b.body)).collect() };
+        assert_eq!(extents(&again), extents(&got));
+    }
+}
+
 /// The records as complex instances, the relationship the other way round, one representation
 /// tied to another in turn, and one tied to nothing: all are construction geometry, in the order
 /// they are tied. A sketch a file gives as the part's own shape is the part's shape.
@@ -785,7 +952,11 @@ fn a_part_that_a_sketch_maps_is_no_body_of_the_sketchs_part() {
 #44=SHAPE_DEFINITION_REPRESENTATION(#43,#22);\n"
             )),
     );
-    let products = read_in(&ex).products;
+    let got = read_in(&ex);
+    // The copy was a body of the part once: that it is none now is said.
+    let said = ImportWarning::ConstructionBodies { bodies: 1 };
+    assert!(got.report.warnings.contains(&said));
+    let products = got.products;
     let placed = |list: &[scx_step::PlacedBody]| -> Vec<(u64, usize, Vec<u64>)> {
         let of = |p: &scx_step::PlacedBody| {
             (

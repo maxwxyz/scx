@@ -211,6 +211,13 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
+    /// Construction geometry has solids or surface models, or copies of a part's: they were bodies
+    /// of the file once, and are none now ([`Imported::construction`](crate::Imported::construction),
+    /// [`ProductTree::placed_construction`](crate::ProductTree::placed_construction)).
+    ConstructionBodies {
+        /// How many; at least one.
+        bodies: usize,
+    },
     /// The parts have more construction geometry than
     /// [`MAX_CONSTRUCTION`](crate::MAX_CONSTRUCTION) items; the rest are left out.
     ConstructionLeftOut {
@@ -399,6 +406,10 @@ impl core::fmt::Display for ImportWarning {
             Self::BodiesLeftOut { limit } => {
                 write!(f, "more than {limit} bodies: the rest are left out")
             }
+            Self::ConstructionBodies { bodies } => write!(
+                f,
+                "{bodies} solid(s) or surface model(s) are in construction geometry, and not among the parts' bodies there"
+            ),
             Self::ConstructionLeftOut { limit } => write!(
                 f,
                 "more than {limit} items of construction geometry: the rest are left out"

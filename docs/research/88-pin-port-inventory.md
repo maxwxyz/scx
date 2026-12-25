@@ -162236,6 +162236,24 @@ Not a port: scx's own, by maxwxyz.
   dimensioning standard from it (also where the part has no other PMI); a document of any other product, silent until now, is reported. Our rule on used bodies stays.
 - Tests: `scx-step` `unused`; `write` reads back what scx writes and finds nothing unused.
 
+## PF8881 as built (2026-12-25): construction geometry is a list of its own for each part (PR #494, #427, #436)
+
+Not a port: scx's own, by maxwxyz. The pin takes its surfaces for bodies (docs/12 `step-construction-surface-comes-in-as-a-body`).
+- `ProductTree::construction` has an entry for each item and part: entity id, name, kind, representation, placement in the part, and the numbers it has among the file's bodies.
+  Its solids and surface models are read and built into `Imported::construction` and `Import::construction`. At most `MAX_CONSTRUCTION` entries, then `ConstructionLeftOut`.
+- **Old numbers hold**: every body keeps the number it had when these were bodies too (`ImportedBody::number`, `Imported::numbered`, `Import::all_built`, `PlacedBody::number`).
+- What a product's own shape lists too, or a file gives as the product's shape, stays a body, whatever the kind of its representation.
+- Ours: `ImportWarning::ConstructionBodies` says how many solids and surface models are there, copies a sketch maps of a part's body included, so none goes without a word; a body that a part without readable units and a sketch both list is
+  read in the sketch's units, as before, and not refused, and is placed in them where the part's other representations name one length unit only (where they name two, it is not placed, and `ImportWarning::LengthUnitsDiffer` gives both); two parts tied to one sketch are not one shape for finding the items of a placement (`product::sides`).
+- Ours too: a part only a sketch copies is walked after the others, so it takes no body's number at `MAX_PLACED`.
+- With #466 and #487: a mesh stays in `Import::meshes` and `ProductTree::meshes`, and `PlacedMesh::construction` says that only a sketch places it. A sketch is no body of an alternative shape, and does not decide which
+  shape of a part is the main one. The numbers of `ProductTree::alternatives` come after all others. A placement that is met again otherwise than by a sketch takes the place of the sketch's, during the walk, and counts once towards the limit.
+- `external::join` joins the bodies in `ProductTree::placed` alone: neither construction geometry nor meshes.
+- Two parts that share a sketch keep their own shapes; what stands past a bound of the walk is said to be left out once, and not called unused too.
+- Limits: an item other than a body gives its id, kind and placement, not its shape. The writer writes no construction geometry but the axis of a centre in PMI, so what
+  came in as such is not in a file written of the import.
+- Tests: `scx-step` `construction`, `unused`. sampled: none. retries: none.
+
 ## PF8560 as built (2026-12-25): a STEP file without its end, on request (PR #458, #427)
 
 Not a port: scx's own, by maxwxyz. The pin refuses such a file, and so does scx by default.

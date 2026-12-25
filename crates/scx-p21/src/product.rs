@@ -1350,8 +1350,11 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         .filter_map(|(_, of)| ends(of))
         .flat_map(|(a, b)| [(a, b), (b, a)])
         .collect();
+    // Nor is construction geometry one shape with what it is tied to: two parts may share it.
     let plain = link_ids.iter().filter_map(|(id, of)| {
-        let joins = link_params(ex.get(*id)?)?.operator.is_none() && !placing.contains(id);
+        let e = ex.get(*id)?;
+        let joins = link_params(e)?.operator.is_none() && !placing.contains(id);
+        let joins = joins && (e.is_complex() || !construction::ties(e));
         ends(of).filter(|of| joins && !placed.contains(of))
     });
     let sides = Sides::new(&out.representations, plain);
