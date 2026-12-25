@@ -22,7 +22,7 @@ use scx_brep::{
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 
-use crate::insert::InsertError;
+use crate::insert::{Blended, InsertError};
 
 /// What [`apart`] answers.
 pub(crate) enum Apart {
@@ -127,7 +127,52 @@ pub(crate) fn cut(
     })
 }
 
-/// Whether all that no `picked` edge is on is in `out`, made of `body` by `changes`, as it was: the
+/// What a route builds (`again`) of `body` without the solids no `picked` edge is on that its tools'
+/// `boxes` reach, those put back as they were; `None` where there is none to set aside, and the
+/// route goes on as it is. Its tools take what stands in them out and join it back, made anew: here
+/// it stays itself.
+///
+/// What cannot be set aside ([`Apart::Joined`], [`Apart::Loose`]) goes the route's own way, and is
+/// read once the blend is made ([`others_stay`]).
+///
+/// perf: PF9243: a body of several solids only: the tools' boxes against theirs, and where one is
+/// met, the route planned again on the rest; one Boolean more where the blend `adds` material.
+///
+/// # Errors
+///
+/// `again`'s; [`InsertError::InTheWay`] where what the blend adds runs into one set aside.
+pub(crate) fn around(
+    body: &Brep,
+    picked: &[EdgeId],
+    boxes: &[Option<Extent3d>],
+    adds: bool,
+    cx: &mut Cx<'_>,
+    again: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Blended>, InsertError>,
+) -> Result<Option<Option<Blended>>, InsertError> {
+    if body.lumps().nth(1).is_none() {
+        return Ok(None);
+    }
+    let Apart::Aside(parts) = apart(body, &|e| picked.contains(&e), boxes, cx) else {
+        return Ok(None);
+    };
+    let Some(mut made) = again(&parts.part, cx)? else {
+        return Ok(Some(None));
+    };
+    if adds && let Some(&edge) = picked.first() {
+        let blocked = Err(InsertError::InTheWay { edge });
+        match boolean(&made.done.body, &parts.rest, BooleanOp::Intersect, cx) {
+            Ok(met) if met.body.faces().next().is_none() => {}
+            Err(e) if crate::carry_on::stops(e.kind()) => {
+                return Err(crate::carry_on::stopped(e.kind(), cx));
+            }
+            Ok(_) | Err(_) => return blocked,
+        }
+    }
+    made.done.body = parts.put_back(&made.done.body, &mut made.done.changes, cx)?;
+    Ok(Some(Some(made)))
+}
+
+/// Whether all that no `picked` edge is on is in `out`, a blend of `body`, as it was: the
 /// sheets, wires and lone vertices in space ([`keeps_loose`]), and each solid that touches no other,
 /// as a solid with the corners and as many faces it had.
 ///
@@ -135,13 +180,8 @@ pub(crate) fn cut(
 ///
 /// perf: PF9243: every finished blend: its solids counted; of several, the faces and corners of
 /// those with no pick read before, and of all after.
-pub(crate) fn others_stay(
-    body: &Brep,
-    picked: &impl Fn(EdgeId) -> bool,
-    out: &Brep,
-    changes: &Changes,
-) -> bool {
-    if !keeps_loose(body, out, changes) {
+pub(crate) fn others_stay(body: &Brep, picked: &impl Fn(EdgeId) -> bool, out: &Brep) -> bool {
+    if !keeps_loose(body, out) {
         return false;
     }
     if body.lumps().nth(1).is_none() {
@@ -217,25 +257,20 @@ impl Shape {
     }
 }
 
-/// Whether `out`, made of `body` by `changes`, still has every sheet, wire and lone vertex `body`
-/// has in space: each one as one, in the box it had.
-fn keeps_loose(body: &Brep, out: &Brep, changes: &Changes) -> bool {
+/// Whether `out` still has every sheet, wire and lone vertex `body` has in space, each in the box it
+/// had: a Boolean writes them anew, under new ids.
+fn keeps_loose(body: &Brep, out: &Brep) -> bool {
+    let mut had = in_space(body).peekable();
+    if had.peek().is_none() {
+        return true;
+    }
     let tol = body.resolution().approx().mm();
-    let held = |was: Option<Extent3d>, now: Option<Extent3d>| match (was, now) {
+    let now: Vec<Option<Extent3d>> = in_space(out).collect();
+    let is = |was: Option<Extent3d>, now: &Option<Extent3d>| match (was, now) {
         (Some(a), Some(b)) => a.min().distance(b.min()) <= tol && a.max().distance(b.max()) <= tol,
-        (was, now) => was.is_none() && now.is_none(),
+        (a, b) => a.is_none() && b.is_none(),
     };
-    let space = || body.shells().filter(|s| !s.region().is_solid());
-    body.faces().filter(in_no_solid).all(|f| {
-        let now = changes.faces.kept(f.id());
-        matches!(*now.as_slice(), [g] if out.face(g).is_some_and(|g| held(f.bounding_box(), g.bounding_box())))
-    }) && space().flat_map(scx_brep::Shell::wires).all(|e| {
-        let now = changes.edges.kept(e.id());
-        matches!(*now.as_slice(), [g] if out.edge(g).is_some_and(|g| held(e.bounding_box(), g.bounding_box())))
-    }) && space().flat_map(scx_brep::Shell::lone_vertices).all(|v| {
-        let now = changes.vertices.kept(v.id());
-        matches!(*now.as_slice(), [g] if out.vertex(g).is_some_and(|g| held(v.bounding_box(), g.bounding_box())))
-    })
+    had.all(|was| now.iter().any(|now| is(was, now)))
 }
 
 /// Whether `f` is a sheet's: no solid on either side.

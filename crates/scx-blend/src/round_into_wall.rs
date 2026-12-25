@@ -3977,36 +3977,25 @@ fn all_into_walls(
         return Ok(None);
     }
     // another solid in a column is cut out with the wall and joined back with it, made anew: set
-    // aside, and put back as it was, told as itself (row PF9243). One that touches the part, or
-    // with a sheet or a wire about, goes the way it went, and is read once the blend is made
-    // ([`crate::set_aside::others_stay`])
-    // perf: PF9243: a body of several solids only: the columns' boxes against theirs, and where
-    // one is met, the columns planned again on the part alone
-    if body.lumps().nth(1).is_some() {
-        let boxes: Vec<Option<Extent3d>> = columns
-            .iter()
-            .flat_map(|c| {
-                [
-                    (&c.outer, [-c.above, c.below]),
-                    (&c.below_outline, [0.0, c.below]),
-                ]
-                .map(|(outline, span)| {
-                    let at = Boxed::of_outline(&c.frame, outline, span)?;
-                    Extent3d::hull(at.corners())
-                })
+    // aside instead (row PF9243)
+    let boxes: Vec<Option<Extent3d>> = columns
+        .iter()
+        .flat_map(|c| {
+            [
+                (&c.outer, [-c.above, c.below]),
+                (&c.below_outline, [0.0, c.below]),
+            ]
+            .map(|(outline, span)| {
+                let at = Boxed::of_outline(&c.frame, outline, span)?;
+                Extent3d::hull(at.corners())
             })
-            .collect();
-        let on = |e: EdgeId| picked.contains(&e);
-        if let crate::set_aside::Apart::Aside(parts) =
-            crate::set_aside::apart(body, &on, &boxes, cx)
-        {
-            let made = all_into_walls(&parts.part, asks, opts, (route, at_end), stand, cx)?;
-            let Some(mut made) = made else {
-                return Ok(None);
-            };
-            made.done.body = parts.put_back(&made.done.body, &mut made.done.changes, cx)?;
-            return Ok(Some(made));
-        }
+        })
+        .collect();
+    let set_aside = crate::set_aside::around(body, &picked, &boxes, false, cx, |part, cx| {
+        all_into_walls(part, asks, opts, (route, at_end), stand, cx)
+    })?;
+    if let Some(made) = set_aside {
+        return Ok(made);
     }
     // the standing picks' blend, by every route a blend of its own takes (a low step's top
     // chamfer reaches the slab before it and stops on that), and what is left to blend into the

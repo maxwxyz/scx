@@ -2668,7 +2668,7 @@ pub fn blend_step(
     // what no pick is on is as it was, whatever route built the blend (row `PF9243`)
     let picked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
     if let Some(edge) = asks.iter().flat_map(|a| &a.edges).copied().next()
-        && !crate::set_aside::others_stay(body, &picked, &done.done.body, &done.done.changes)
+        && !crate::set_aside::others_stay(body, &picked, &done.done.body)
     {
         return Err(InsertError::InTheWay { edge });
     }

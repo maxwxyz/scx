@@ -1388,7 +1388,19 @@ fn the_long_edges_blend_alone_leaves_a_loose_solid_beside_the_bevel() {
                             a.min().distance(b.min()) < 1e-9 && a.max().distance(b.max()) < 1e-9
                         };
                         if !loose.iter().all(stays) {
-                            wrong.push(format!("{what}: a cube's face is not told as itself"));
+                            let went: Vec<_> = loose
+                                .iter()
+                                .filter(|f| !stays(f))
+                                .map(|f| {
+                                    let now = made.done.changes.faces.kept(*f);
+                                    let at = |b: &Brep, f| b.face(f).map(|f| f.bounding_box());
+                                    (
+                                        at(&body, *f),
+                                        now.iter().map(|g| at(out, *g)).collect::<Vec<_>>(),
+                                    )
+                                })
+                                .collect();
+                            wrong.push(format!("{what}: a cube's faces went {went:?}"));
                         }
                         let full =
                             within(proofs, true, |cx| scx_check::check(out, cx, Scope::Full));
