@@ -166119,3 +166119,16 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   is refused (`SsiPair`).
 - **Tests**, `scx-make/tests/bend_drill.rs`: `a_drill_along_a_flange_to_its_bend_leaves_each_end_its_own_vertex` (three radii, four sheets, 0 to 1e-4
   through the plane, radius 3 also short of it and under Sample; the volume against quadrature to 4e-6), `a_line_that_alone_holds_the_two_halves_stays`.
+
+## PF9203 as built (2026-12-25): a letter off the middle beside a hole was right; the figure it was held to was not
+
+- **The report.** On a rod of 30 with a hole of radius 0.5 along x at y 2, letters 3 high from y -1.5, -0.5, 0, 0.5 or 1 to 2.5 came out
+  1.6e-3 to 7.4e-3 short raised by 1, and up to 1.5e-3 off sunk by 1, with a vertex at (29.944 to 29.981, 2.5, 10.8), off the wall.
+- **What was wrong is the expected volume.** It took the letter's sides to run along x. A letter is laid on a round wall at its middle's arc
+  length from the sketch, square to the wall there (the module's text; the pin does the same), so one off the middle leans to the hole's
+  axis by `(y0 + y1) / 2 / 30`. Its side then crosses the hole's outermost line at one point, which is the vertex reported, and the
+  hole comes a little out through the side above it. Only the centred letter has its side along the hole.
+- **Shown** by an integral of the laid prism less the hole, made without a kernel. The two expected volumes differ by just the reported errors
+  (1.621e-3, 4.856e-3, 6.320e-3, 7.279e-3 and 7.431e-3 raised). The pin, d917cbe37f, gives the laid volume sunk to 3e-8.
+- **No kernel code changed.** Test: scx-plastic `emboss.rs` `a_letter_off_the_middle_beside_a_hole_is_the_one_laid_round_the_wall`, the five letters
+  raised and sunk, beside a hole along x and beside one along the letter's own radius, which does meet the side along a line.

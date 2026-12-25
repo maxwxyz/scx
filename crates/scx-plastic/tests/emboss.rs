@@ -798,7 +798,7 @@ fn a_hole_that_grazes_a_profile_s_side() {
             .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() < 1.0))
             .map(scx_brep::Face::id)
             .collect();
-        let net = scx_bodyq::nurbs_twin_of(&stored, &hole).unwrap().body;
+        let net = nurbs_twin_of(&stored, &hole).unwrap().body;
         for (form, body) in [("stored", &stored), ("net", &net)] {
             // the faces of the rod's wall: they reach its side at x 30, and stand up along it
             let walls = body.faces().filter(|f| {
@@ -809,9 +809,6 @@ fn a_hole_that_grazes_a_profile_s_side() {
                 walls.flat_map(|f| [Proofs::Prove, Proofs::Sample].map(|x| (f.id(), x)))
             {
                 for depth in [-1.0, 1.0] {
-                    if form == "net" && depth > 0.0 {
-                        continue; // built short, as before this row: PF9031
-                    }
                     let case = format!("{kind:?} {form} {proofs:?} {depth}");
                     let ring = ring30(depth);
                     let gone = disc_part(ring, 2.0, 0.5, (-FRAC_PI_2, FRAC_PI_2));
