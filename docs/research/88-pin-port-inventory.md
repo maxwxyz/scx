@@ -160136,6 +160136,10 @@ united into a body whose walls cross (two findings), or did not finish. As cylin
   crossing. A corner or a wall's own end is still read.
 - **Left to the general method:** a parabola with a span 2e-9 long at its lowest point spends the halvings; and a span near the other wall where four steps
   of its parameter move a point further than the pair's slack, asked of each before anything is read (a step to a point beside a cut rounds back to it).
+- **What "proved under the zone" means** (PF6232's rule, for cylinders and nets alike; ruled 12-25, coordinator, for review): the depth and the rule's own rounding
+  allowance together are under the zone (`Depth::under`: `depth + gamma(8) scale + moved < zone`). Not that the stored numbers, taken as exact, give a depth under it: a depth under the
+  zone by less than the allowance counts as at the zone, a crossing (PF9175: 3.8e-16 under it, the allowance 1.6e-14). Without a tolerance the union is one solid at
+  any depth above zero, so a touch is the exception, allowed only where the depth is clearly under.
 - **The pin** reads an overlap up to its contact tolerance as a touch and gives two solids there; scx follows its own ruling for a lens at the zone, on nets
   as on cylinders.
 - Tests: `swept::pair::tests::two_rods_that_overlap_by_the_zone_cross_twice`, `a_cut_beside_the_deepest_point_hides_no_crossing`, `a_flat_touch_is_at_the_extremum_or_not_answered`,
@@ -166030,6 +166034,8 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 
 - `pt-3b8bf0258c7598a8`, a rod sunk 9.99999999962e-6 into a box's top, united: 7005.398 of area on the analytic bodies and 7003.788 on their nets.
   **The net form is right** (docs/12 `rod-sunk-just-under-the-zone-two-lumps` has the figures). Nothing in the kernel changed here.
+- The stored depth is under the zone by 3.786e-16, which exact arithmetic tells and the depth rule does not: its rounding allowance is 1.6e-14. Ruled 12-25 (coordinator, for review):
+  "proved under" is past that allowance, so this is a crossing. Else the answer would hang on the last bit of a coordinate. At 5e-6 two solids are right.
 - The net form has given one solid since PF8248 (c2c1c44336; its first parent gave two), which holds a lens of two nets to the zone. The form-twin pass read it as
   held while four edges were undecided and its size could not be measured.
 - The analytic form is read by the plane-and-cylinder rule of `section.rs`, which holds the depth to the search reach: open row PF6252, with the mouth, `leaning_touch` and `line_circle`.

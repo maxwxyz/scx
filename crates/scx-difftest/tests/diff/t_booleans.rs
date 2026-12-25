@@ -1405,8 +1405,9 @@ fn a_flange_flush_on_a_loft_end_is_one_face_with_its_walls() {
 
 /// A pin record whose body is wrong (docs/12 `rod-sunk-just-under-the-zone-two-lumps`), held so that
 /// nobody cures the net form towards it (row PF9175): a rod of radius 9, 30 long, lying on a box
-/// 40 x 40 x 10, sunk `d = 9.99999999962e-6` into its top, united. The two are one solid, less the lens
-/// they share. With `h = sqrt(d (2 r - d))` and `phi = 2 asin(h / r)` (50 digits), the segment is
+/// 40 x 40 x 10, sunk `d = 9.999999999621423e-6` into its top, united. That is under the resolution by
+/// 3.786e-16, less than the depth rule allows for rounding, so it is a crossing (PF6232), not a touch, as
+/// 5e-6 would be: one solid, less the lens the two share. With `h = sqrt(d (2 r - d))` and `phi = 2 asin(h / r)` (50 digits), the segment is
 /// `r^2 phi / 2 - (r - d) h = 1.788854e-7`, the volume `16000 + pi r^2 30` less 30 of them, and the
 /// area both solids' less the top's strip `2 h 30`, the rod's `r phi 30` and a segment at each end.
 /// The pin's body is two solids that cross, the lens counted twice: 1.61 too much area. scx's analytic form
