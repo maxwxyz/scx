@@ -31,6 +31,9 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 ## Review findings
 
+- **5051486807**: Correct, fixed in `5184c935`. Names are compared with each letter in its upper case and that in its lower case, so `Σ`, `σ` and `ς` are one. This also takes `ß` and `ss` for one: a number too many rather than a file overwritten. Test: `letters_with_several_lower_cases_are_one_name`, which failed before.
+- **5051486810**: Correct, fixed in `5184c935`. A drive's letter with a colon and a separator is a root like a leading separator, so the folder of the file that names it is not put before it. `C:bolt.stp`, without a separator, stays a name. A file that itself lies at a root (`/a.stp`, `C:\a.stp`) keeps that root for what it names, which was lost before. Test: `a_location_from_a_drive_or_a_root_is_found_as_it_is`, which failed before.
+- **5051486812** (the same as 5051434156): Already fixed in `552616fb`. Test: `a_structure_name_that_is_no_file_is_refused_when_written`.
 - **5051434156**: Correct, fixed in `552616fb`. A structure name that names no file is not reserved, so the parts still get their names and `write_files` refuses the structure name with `WriteError::FileName { part: None }`. The search for a free name is also bounded by the number of parts. Test: `a_structure_name_that_is_no_file_is_refused_when_written`, which did not end before.
 - **5051111509** (the same as 5051087377): Already fixed in `8832c366`. A part with components of its own takes none through any further file. Test: `components_do_not_come_back_through_a_second_file`.
 - **5051111513** (the same as 5051087385): Already fixed in `3c9dcade`. Test: `generated_names_are_apart_from_the_structure_files`.
@@ -47,12 +50,12 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 Each case of the issue's table is a test: 6200 mm³ from two bolts and a plate, 200 mm³ with the plate's file missing, three levels in one file each, a loop, a structure in inches with a part in millimetres, and the round trip. The marked names are tested in the first PR.
 
-At `eb4c9852`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
+At `5184c935`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
-- `external_join` (new): 26 passed. `external_files`: 27 passed. `write`: 61 passed.
+- `external_join` (new): 28 passed. `external_files`: 27 passed. `write`: 61 passed.
 - The whole `scx-step` tests: **still running at this commit.**
 
 Not run: `scx-difftest` tests, and the other crates' tests.
 
-final: eb4c9852
+final: 5184c935
