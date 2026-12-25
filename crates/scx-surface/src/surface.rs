@@ -849,6 +849,16 @@ impl Surface {
         crate::procedural::offset::pole_normal(self, uv)
     }
 
+    /// Whether a whole side of the domain is a smooth pole: one where [`Self::pole_normal`] has a limit.
+    /// Asked of the side itself, so no parameter on it has to be told from its corners.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::pole_normal`].
+    pub fn is_smooth_pole(&self, side: Boundary) -> Result<bool, crate::ProceduralError> {
+        crate::procedural::offset::is_smooth_pole(self, side)
+    }
+
     /// What an offset of the surface may rest on without proof: what it rests on itself, or
     /// `Owed::LegacyPole` where the net an offset reads the surface's poles on, its own or a blend's
     /// placed one, has a smooth pole by estimate alone ([`scx_nurbs_surface::SmoothPole::Estimated`],

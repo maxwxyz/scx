@@ -166120,6 +166120,8 @@ tests' nets the walk ends after 1 to 96 pairs of boxes, where it took 24 to more
   only to rounding and says nothing of it is refused as the offset refuses it.
 - A moved piece thickened again was refused for two more reasons. The collapsed edge of a moved net's pole was written as a point in uv, so
   the loop jumped along the side (`LoopOpenInUv`): the pcurve writer now runs it along the side of an offset too, as on a net (`open_pole`).
+  Only where that side is the pole (`Surface::is_smooth_pole`), asked of the side and not of a point on it: a side that ends at the pole can be
+  short on the base and not on the offset, and far out on the parameter line a point off the corner rounds to it.
   And a layer that comes back onto the net the piece was moved from has that net itself, which was refused `Sheet(Net)`.
 - Truth is the swept volume by integration. Before, all 172 thickenings asked were refused. Now the 147 asked again are solids with nothing found, the
   largest error 4.6e-6 of the volume (the fit's aim), and so are the 70 asked of pieces already moved. The pin (d917cbe37f) builds

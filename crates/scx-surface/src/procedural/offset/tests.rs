@@ -1683,6 +1683,10 @@ fn a_poles_normal_is_read_on_its_own_side() {
             assert!(at(u, 0.75).is_none(), "{what} {u}");
             assert!(at(u, 0.999).is_none(), "{what} {u}");
         }
+        for side in Boundary::ALL {
+            let pole = s.is_smooth_pole(side).unwrap();
+            assert_eq!(pole, side == Boundary::VMax, "{what} {side:?}");
+        }
     }
 }
 

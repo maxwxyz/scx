@@ -1761,14 +1761,7 @@ pub(crate) fn pole_normal(s: &Surface, uv: Point2) -> Result<Option<UnitVec3>, P
     for pole in poles {
         match pole {
             SmoothPole::Known(p) | SmoothPole::Estimated(p) => {
-                let (lo, _) = p.band();
-                let side = match (p.across(), p.end() <= lo) {
-                    (ParamAxis::U, true) => Boundary::UMin,
-                    (ParamAxis::U, false) => Boundary::UMax,
-                    (ParamAxis::V, true) => Boundary::VMin,
-                    (ParamAxis::V, false) => Boundary::VMax,
-                };
-                if on(side) {
+                if on(side_of(&p)) {
                     let [_, _, n] = p.frame();
                     return Ok(Vec3::from_array(n).normalized());
                 }
@@ -1781,6 +1774,52 @@ pub(crate) fn pole_normal(s: &Surface, uv: Point2) -> Result<Option<UnitVec3>, P
         }
     }
     Ok(None)
+}
+
+/// The side of its net a pole is.
+fn side_of(pole: &PoleFactor) -> Boundary {
+    let (lo, _) = pole.band();
+    match (pole.across(), pole.end() <= lo) {
+        (ParamAxis::U, true) => Boundary::UMin,
+        (ParamAxis::U, false) => Boundary::UMax,
+        (ParamAxis::V, true) => Boundary::VMin,
+        (ParamAxis::V, false) => Boundary::VMax,
+    }
+}
+
+/// [`Surface::is_smooth_pole`].
+pub(crate) fn is_smooth_pole(s: &Surface, side: Boundary) -> Result<bool, ProceduralError> {
+    if let Surface::Procedural(p) = s
+        && let Definition::Offset(o) = p.definition()
+    {
+        // the base's side, the other one where the offset is run the other way across it
+        let [fu, fv] = o.flip;
+        return is_smooth_pole(
+            &o.base,
+            match side {
+                Boundary::UMin if fu => Boundary::UMax,
+                Boundary::UMax if fu => Boundary::UMin,
+                Boundary::VMin if fv => Boundary::VMax,
+                Boundary::VMax if fv => Boundary::VMin,
+                side => side,
+            },
+        );
+    }
+    let Some((_, poles)) = smooth_poles_of(s) else {
+        return Ok(false);
+    };
+    for pole in poles {
+        match pole {
+            SmoothPole::Known(p) | SmoothPole::Estimated(p) if side_of(&p) == side => {
+                return Ok(true);
+            }
+            SmoothPole::Unstated(at) if at == side => {
+                return Err(ProceduralError::PoleUnstated { side });
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 /// The one pole whose band holds the box `uv` of the base's uv, if one does.
