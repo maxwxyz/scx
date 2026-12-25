@@ -1439,6 +1439,11 @@ pub(crate) fn hollow_choosing(
         // A plane strip whose inset closes between its rails goes too (the pin's
         // `eliminated_strip`, PF1869: the `strip` module).
         let mut dropped = dropped(body, &asks, cx)?;
+        // A flat beside an opening that the wall runs backwards goes too, or the shell is refused
+        // (the pin's `beside_opening`, solidcraft#37821, row `PF8954`, `crate::strip::opening`).
+        dropped
+            .faces
+            .extend(crate::strip::opening::eliminated(body, &opened, -t)?);
         // A convex round a hair over the wall, its inside round below the smallest round,
         // goes from the cavity's source too: its walls meet sharp there (the pin's
         // `sharpen_inside_rounds`, #33441, `crate::sharpen`).
