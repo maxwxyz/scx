@@ -1,6 +1,6 @@
 scx-step: write composite parts in AP242 edition 4 and check their stated counts
 
-Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, e429122a), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
+Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 6a08f8b6), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
 
 ## What changes
 
@@ -78,8 +78,8 @@ On 9dfe45b7: **5052974972** and **5052974978** are in the reader and its tests, 
 
 ## Checks
 
-Run at 151aa7d55cb2b40a641626245553bcd5a11fc1a6, which has #457 at e429122a and with it `main` at f61b022f merged in: all 48 test programs of `scx-step`, the two `coil_groove` ones included: 1060 passed, 0 failed, 9 ignored; `cargo test -p scx-p21`: 133 passed, 0 failed; `cargo xtask lint`: passed.
+Run at cfa35590f044a945ff1dce9cce4a3e086a7c0231, which has #457 at 6a08f8b6 and with it `main` at f61b022f merged in: all 48 test programs of `scx-step`, the two `coil_groove` ones included: 1062 passed, 0 failed, 9 ignored; `cargo test -p scx-p21`: 133 passed, 0 failed; `cargo xtask lint`: passed.
 
 - By hand, outside the tests, at f1c0f1c3 (since then the writer leaves more out and writes an angle two layers share once; it has no new kind of record): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
 
-final: 151aa7d55cb2b40a641626245553bcd5a11fc1a6
+final: cfa35590f044a945ff1dce9cce4a3e086a7c0231
