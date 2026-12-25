@@ -231,10 +231,10 @@ pub(crate) struct Lengths {
 }
 
 /// Expand `ps`. `lengths` has the length factor of each representation that lists a body, and
-/// of each that lists one of `meshes`: a body is read in the units of the first representation (in id order)
-/// that lists it, a mesh in those of the representation `meshes` gives it, so an instance
-/// placed through another representation with a different length unit is scaled by the ratio.
-/// `holders` tells which of the meshes are faces that a solid placed with them has.
+/// of each that lists one of `meshes`: a body is read in the units of the first representation
+/// (in id order) that lists it, a mesh in those of the representation `meshes` gives it, so an
+/// instance placed through another representation with a different length unit is scaled by the
+/// ratio. `holders` tells which of the meshes are faces that a solid placed with them has.
 pub(crate) fn tree<'a>(
     ps: &'a ProductStructure,
     lengths: &Lengths,
