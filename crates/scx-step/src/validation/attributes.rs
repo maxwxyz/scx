@@ -248,8 +248,6 @@ struct Groups {
     on_element: BTreeMap<(u64, u64), u64>,
     /// And on each part, by its definition or its shape.
     on_part: BTreeMap<(u64, u64), u64>,
-    /// The one `PROPERTY_DEFINITION` of a group's general property; `None` where it has several.
-    only: BTreeMap<u64, Option<u64>>,
     /// The definitions of the groups.
     heads: BTreeSet<u64>,
 }
@@ -280,10 +278,6 @@ impl Groups {
                 continue;
             }
             out.heads.insert(own);
-            out.only
-                .entry(general)
-                .and_modify(|only| *only = None)
-                .or_insert(Some(own));
             if let Some(element) = element_of(ex, own) {
                 out.on_element.entry((general, element)).or_insert(own);
                 if let Some(On::Part(part)) = on(ex, element) {
@@ -304,7 +298,6 @@ impl Groups {
             there()
                 .or_else(|| self.on_part.get(&(group, part)))
                 .copied()
-                .or_else(|| *self.only.get(&group)?)
                 .unwrap_or(group),
         )
     }

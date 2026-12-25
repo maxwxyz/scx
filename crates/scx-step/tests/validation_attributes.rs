@@ -504,6 +504,12 @@ fn a_group_of_general_properties_is_counted_too() {
         of_groups(&(shared.clone() + &both)),
         [groups(PART), groups(PAIR)]
     );
+    // Defined at the first part alone, it has that part's attribute there and not the other's.
+    let first = defined(200, PART, "1.");
+    assert_eq!(
+        of_groups(&(shared.clone() + &first + &both)),
+        [groups(PART), groups(PAIR), members(200)]
+    );
     let each = defined(200, PART, "1.") + &defined(220, PAIR, "1.");
     assert_eq!(
         of_groups(&(shared + &each + &both)),
