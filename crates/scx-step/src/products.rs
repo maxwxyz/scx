@@ -340,7 +340,7 @@ pub(crate) fn tree<'a>(
         shapes: Shapes::default(),
         lengths: &lengths.meshes,
         holders,
-        had: None,
+        had: Had::default(),
         known: BTreeMap::new(),
     };
     let plain = plain_links(|e| ex.get(e), ps);
@@ -551,7 +551,18 @@ fn several_units<'a>(
 type Unit = Option<u64>;
 /// Meshes of a shape that others of it have, each with the unit it is listed in: beside one of
 /// another unit it is a mesh of another size.
-type Had = Option<Rc<BTreeSet<(Unit, u64)>>>;
+type HeldIn = Option<Rc<BTreeSet<(Unit, u64)>>>;
+
+/// The meshes of a shape that others of it have.
+#[derive(Clone, Default)]
+struct Had {
+    /// Those that one listed by the shape's own representations has: only these are left out of
+    /// what the part lists. A solid of a sketch is no part of the shape, so it does not stand for
+    /// a face that is.
+    own: HeldIn,
+    /// Those that any has, a sketch's too: these are left out of what a sketch lists.
+    any: HeldIn,
+}
 
 /// The bodies placed, of the main shapes and of the alternatives, each with whether only
 /// construction geometry places it.
@@ -584,7 +595,8 @@ const SAME_UNIT: f64 = 1.0 + (1e-12 + 4.0 * f64::EPSILON);
 /// A mesh left out for another ([`Reach::place_mesh`]) is so within this ratio of the one that is
 /// placed, for each of their length factors. A face left out for its solid ([`Reach::had_among`])
 /// is within it of a listing of the solid, and as that can be left out for another, within its
-/// square of the one that is placed. Of the transforms they are mapped by it says nothing.
+/// square of the one that is placed. So is a mesh of a sketch, where the part's own listing took the
+/// place of the one it was left out for. Of the transforms they are mapped by it says nothing.
 fn same_unit(a: Unit, b: Unit) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => {
@@ -678,14 +690,32 @@ impl Reach<'_> {
     }
 
     /// The items that a solid or set listed with them has in `reps`, the representations of
-    /// `shape`: one listed in the same unit as the item, by the units of the two alone.
-    fn had_among(&mut self, ps: &ProductStructure, shape: Shape, reps: &[usize]) -> Had {
+    /// `shape`, each with whether construction geometry leads to it ([`Had`]).
+    fn had_among(&mut self, ps: &ProductStructure, shape: Shape, reps: &[(usize, bool)]) -> Had {
         if self.holders.is_empty() {
-            return None;
+            return Had::default();
         }
         if let Some(known) = self.known.get(&shape) {
             return known.clone();
         }
+        let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
+        let own = reps.iter().filter(|(r, by)| !by && !constructs(*r));
+        let own: Vec<usize> = own.map(|(r, _)| *r).collect();
+        let all: Vec<usize> = reps.iter().map(|(r, _)| *r).collect();
+        let any = self.held_in(ps, &all);
+        let own = if own.len() == all.len() || any.is_none() {
+            any.clone()
+        } else {
+            self.held_in(ps, &own)
+        };
+        let had = Had { own, any };
+        self.known.insert(shape, had.clone());
+        had
+    }
+
+    /// The items of `reps` that a solid or set listed in one of them has: one listed in the same
+    /// unit as the item, by the units of the two alone.
+    fn held_in(&mut self, ps: &ProductStructure, reps: &[usize]) -> HeldIn {
         let reps = || reps.iter().filter_map(|&r| ps.representations.get(r));
         if !self.holders.take(reps().map(|r| r.items.len()).sum()) {
             return None;
@@ -719,9 +749,7 @@ impl Reach<'_> {
             let own = found.into_iter().filter(|i| items.contains(i));
             had.extend(own.map(|i| (*unit, i)));
         }
-        let had = (!had.is_empty()).then(|| Rc::new(had));
-        self.known.insert(shape, had.clone());
-        had
+        (!had.is_empty()).then(|| Rc::new(had))
     }
 
     /// The length factor of representation `rep` (entity id).
@@ -737,16 +765,24 @@ impl Reach<'_> {
         let limit = tessellated::MAX_PLACED_MESHES;
         let last = (mesh.mesh, self.unit(mesh.representation));
         let (key, units): (Vec<u64>, Vec<Unit>) = self.path.iter().copied().chain([last]).unzip();
-        let placed = self.seen.get(&key).map_or(&[][..], Vec::as_slice);
+        let placed = self
+            .seen
+            .get_mut(&key)
+            .map_or(&mut [][..], Vec::as_mut_slice);
         let is =
             |(of, _): &(Vec<Unit>, usize)| of.iter().zip(&units).all(|(a, b)| same_unit(*a, *b));
         let found = placed.iter().position(is);
         // A mesh placed in many units is looked at once for each, so the walk stays bounded.
         self.looked_at += found.unwrap_or(placed.len());
-        if let Some(&(_, at)) = found.and_then(|found| placed.get(found)) {
-            // One that the part's own shape lists too is no construction geometry.
-            if let Some(first) = self.meshes.get_mut(at) {
-                first.construction &= mesh.construction;
+        if let Some((of, at)) = found.and_then(|found| placed.get_mut(found)) {
+            // One that the part's own shape lists too is the part's, and is placed by that, in the
+            // place of the first. What it is compared with goes with it.
+            if !mesh.construction
+                && let Some(first) = self.meshes.get_mut(*at)
+                && first.construction
+            {
+                *first = mesh;
+                *of = units;
             }
             return;
         }
@@ -939,10 +975,32 @@ struct Borrowed {
     several: BTreeMap<u64, [(u64, f64); 2]>,
 }
 
+/// The first representation (entity id) of some that names a length unit, with its factor, and the
+/// first that names another one.
+#[derive(Default)]
+struct Named {
+    first: Option<(u64, f64)>,
+    other: Option<(u64, f64)>,
+}
+
+impl Named {
+    fn add(&mut self, rep: u64, length: Option<&core::result::Result<f64, UnitsFault>>) {
+        let Some(&Ok(length)) = length else {
+            return;
+        };
+        let first = *self.first.get_or_insert((rep, length));
+        if self.other.is_none() && first.1 != length {
+            self.other = Some((rep, length));
+        }
+    }
+}
+
 /// The length factor of each shape whose context names no length unit, where the other
 /// representations of the same part, its construction geometry with them, name exactly one: a
-/// body it lists is read in that one. Two different ones say nothing about it. `plain` is
-/// [`Walk::plain`]. Every representation and relationship is looked at once for its part.
+/// body it lists is read in that one. Two different ones say nothing about it. Its construction
+/// geometry is what is tied to it without a transformation, and what is so tied to that in turn,
+/// as [`construction::items`] lists it, but no shape of another part beyond. `plain` is
+/// [`Walk::plain`]. Every relationship is looked at a few times in all.
 fn borrowed(ps: &ProductStructure, plain: &[Vec<usize>], lengths: &Lengths) -> Borrowed {
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
     let entity = |rep: usize| ps.representations.get(rep).map_or(0, |r| r.entity);
@@ -953,16 +1011,41 @@ fn borrowed(ps: &ProductStructure, plain: &[Vec<usize>], lengths: &Lengths) -> B
     if !(0..plain.len()).any(bare) {
         return out;
     }
-    // The sketches `plain` leaves out.
+    // The sketches `plain` leaves out, and those that each sketch is tied to.
     let mut sketches: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut chained: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (i, l) in ps.links.iter().enumerate() {
-        if l.construction && l.transformation.is_none() && ps.placing.binary_search(&i).is_err() {
-            for (shape, sketch) in [(l.rep_1, l.rep_2), (l.rep_2, l.rep_1)] {
-                if !constructs(shape) && constructs(sketch) {
-                    sketches.entry(shape).or_default().push(sketch);
-                }
+        if l.transformation.is_some() || ps.placing.binary_search(&i).is_ok() {
+            continue;
+        }
+        for (from, sketch) in [(l.rep_1, l.rep_2), (l.rep_2, l.rep_1)] {
+            if constructs(from) && constructs(sketch) {
+                chained.entry(from).or_default().push(sketch);
+            } else if l.construction && constructs(sketch) {
+                sketches.entry(from).or_default().push(sketch);
             }
         }
+    }
+    // The units that the sketches of each chain name, once for all of its sketches: many parts
+    // can share a chain.
+    let mut chains: Vec<Named> = Vec::new();
+    let mut chain_of: BTreeMap<usize, usize> = BTreeMap::new();
+    for &start in chained.keys() {
+        if chain_of.contains_key(&start) {
+            continue;
+        }
+        let chain = chains.len();
+        let mut named = Named::default();
+        let mut todo = vec![start];
+        while let Some(rep) = todo.pop() {
+            if chain_of.contains_key(&rep) {
+                continue;
+            }
+            chain_of.insert(rep, chain);
+            named.add(entity(rep), length(rep));
+            todo.extend(chained.get(&rep).into_iter().flatten());
+        }
+        chains.push(named);
     }
     let mut done = vec![false; plain.len()];
     for start in (0..plain.len()).filter(|&r| bare(r)) {
@@ -971,7 +1054,7 @@ fn borrowed(ps: &ProductStructure, plain: &[Vec<usize>], lengths: &Lengths) -> B
         }
         // The shapes that are one with `start`, not through a sketch: parts can share one.
         let mut shapes = vec![start];
-        let (mut unit, mut other): (Option<(u64, f64)>, _) = (None, None);
+        let mut named = Named::default();
         let mut at = 0;
         while let Some(&rep) = shapes.get(at) {
             at += 1;
@@ -983,12 +1066,10 @@ fn borrowed(ps: &ProductStructure, plain: &[Vec<usize>], lengths: &Lengths) -> B
             }
             let next = plain.get(rep).into_iter().chain(sketches.get(&rep));
             for &near in next.flatten().chain([&rep]) {
-                if let Some(Ok(l)) = length(near) {
-                    let named = (entity(near), *l);
-                    let first = *unit.get_or_insert(named);
-                    if other.is_none() && first.1 != named.1 {
-                        other = Some(named);
-                    }
+                named.add(entity(near), length(near));
+                let chain = chain_of.get(&near).and_then(|&chain| chains.get(chain));
+                for (rep, l) in chain.into_iter().flat_map(|c| [c.first, c.other]).flatten() {
+                    named.add(rep, Some(&Ok(l)));
                 }
                 if !constructs(near) && done.get(near) == Some(&false) {
                     shapes.push(near);
@@ -996,7 +1077,7 @@ fn borrowed(ps: &ProductStructure, plain: &[Vec<usize>], lengths: &Lengths) -> B
             }
         }
         let bare = shapes.iter().filter(|&&r| bare(r)).map(|&r| entity(r));
-        match (unit, other) {
+        match (named.first, named.other) {
             (Some(first), Some(other)) => out.several.extend(bare.map(|r| (r, [first, other]))),
             (Some((_, unit)), None) => out.units.extend(bare.map(|r| (r, unit))),
             _ => {}
@@ -1331,7 +1412,7 @@ impl Walk<'_> {
             // placement. An alternative has its own, whatever the main shape has.
             reach.seen.clear();
             reach.bodies.clear();
-            let reps: Vec<usize> = same.iter().map(|g| g.rep).collect();
+            let reps: Vec<(usize, bool)> = same.iter().map(|g| (g.rep, g.sketched)).collect();
             let shape = same.first().and_then(|g| g.shape());
             reach.had = reach.had_among(self.ps, Shape::Part(part, shape), &reps);
             for &given in same {
@@ -1458,8 +1539,7 @@ impl Walk<'_> {
                     via.push(item.entity);
                     reach.path.push((item.entity, unit));
                     let shape = self.copied(m.representation);
-                    let reps: Vec<usize> = shape.iter().map(|s| s.0).collect();
-                    let had = reach.had_among(self.ps, Shape::Mapped(m.representation), &reps);
+                    let had = reach.had_among(self.ps, Shape::Mapped(m.representation), &shape);
                     let above = core::mem::replace(&mut reach.had, had);
                     for (next, by_sketch) in shape {
                         let sketched = sketched || by_sketch;
@@ -1474,9 +1554,12 @@ impl Walk<'_> {
                 }
                 // A mesh: `items` has no other item that holds no body.
                 _ => {
-                    let had = reach.had.as_ref();
+                    let had = &reach.had;
+                    let had = if sketched { &had.any } else { &had.own };
                     if !reach.no_meshes
-                        && !had.is_some_and(|had| had.contains(&(unit, item.entity)))
+                        && !had
+                            .as_ref()
+                            .is_some_and(|had| had.contains(&(unit, item.entity)))
                     {
                         let shape = reach.shape(self.ps);
                         reach.place_mesh(PlacedMesh {

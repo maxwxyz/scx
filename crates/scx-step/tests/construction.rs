@@ -600,6 +600,72 @@ REPRESENTATION_RELATIONSHIP('','',#{a},#{b})SHAPE_REPRESENTATION_RELATIONSHIP())
     says(at(simple(20, 21), simple(20, 22), "#103", 14));
 }
 
+/// The units of a part are looked for along the whole chain of its sketches, as these are listed:
+/// one that names another unit is found behind the first, whichever way the relationships are
+/// written and also where they come round again. A shape of another part behind a sketch says
+/// nothing of this one.
+#[test]
+fn the_units_of_a_sketch_behind_a_sketch_count() {
+    let at = |ties: &[(usize, usize)], last: usize| {
+        let ties = ties.iter().enumerate();
+        let ties: String = ties
+            .map(|(k, (a, b))| format!("#{}={TIE}('','',#{a},#{b});\n", 31 + k))
+            .collect();
+        let got = imported(&file(&format!(
+            "{}#20={SHAPE}('',(#100),#13);
+#21={SKETCH}('',(#100),#19);
+#22={SKETCH}('',(#100),#{last});
+#23={SKETCH}('',(),#13);
+#24={SHAPE}('',(#200),#14);
+#90=PRODUCT_DEFINITION('other','',#6,#4);
+#91=PRODUCT_DEFINITION_SHAPE('','',#90);
+#92=SHAPE_DEFINITION_REPRESENTATION(#91,#24);
+{ties}",
+            square(100, 0.0) + &square(200, 1.0)
+        )));
+        let placed = got.read.products.placed.iter().find(|p| p.body == 100);
+        let warnings = got.read.report.warnings.iter();
+        let differ = warnings.filter_map(|w| match w {
+            ImportWarning::LengthUnitsDiffer {
+                representation,
+                bodies,
+                named,
+            } => Some((*representation, bodies.clone(), named.map(|n| n.1))),
+            _ => None,
+        });
+        (placed.unwrap().world, differ.collect::<Vec<_>>())
+    };
+    let unknown = World::Unplaced(Unplaced::Units {
+        representation: 20,
+        fault: UnitsFault::Missing(MissingUnits {
+            length: true,
+            angle: true,
+        }),
+    });
+    let two: [&[(usize, usize)]; 6] = [
+        &[(20, 21), (20, 22)],
+        &[(20, 21), (21, 22)],
+        &[(20, 21), (22, 21)],
+        &[(20, 21), (21, 23), (23, 22)],
+        &[(20, 21), (21, 22), (22, 23), (23, 21)],
+        &[(20, 23), (23, 21), (21, 22), (22, 23)],
+    ];
+    for ties in two {
+        let (world, differ) = at(ties, 14);
+        assert_eq!(world, unknown, "{ties:?}");
+        let [(20, bodies, mut named)] = <[_; 1]>::try_from(differ).unwrap() else {
+            panic!("{ties:?}")
+        };
+        named.sort_by(f64::total_cmp);
+        assert_eq!((&bodies[..], named), (&[100][..], [1.0, 25.4]), "{ties:?}");
+    }
+    let here = (World::Placed(Affine::IDENTITY), vec![]);
+    // One unit all along, in a loop too; and the millimetres of the other part's shape #24.
+    assert_eq!(at(two[1], 19), here);
+    assert_eq!(at(two[4], 19), here);
+    assert_eq!(at(&[(20, 21), (24, 21)], 14), here);
+}
+
 /// `#a` and the sketch `#b` tied by a complex instance, which was read as a plain relationship.
 fn complex_tie(id: usize, a: usize, b: usize) -> String {
     format!(
@@ -626,12 +692,64 @@ fn a_mesh_only_a_sketch_places_says_so() {
         let kinds = tree.construction.iter().map(|i| (i.entity, i.kind));
         let kinds: Vec<_> = kinds.collect();
         assert_eq!(kinds, [(40, ConstructionKind::Tessellated)]);
-        let placed = tree.meshes.iter().map(|m| (m.mesh, m.construction));
+        let meshes = tree.meshes.iter();
+        let placed = meshes.map(|m| (m.mesh, m.representation, m.construction));
         placed.collect::<Vec<_>>()
     };
     for sketch in [15, 21] {
-        assert_eq!(at("#100", sketch), [(40, true)]);
-        assert_eq!(at("#100,#40", sketch), [(40, false)]);
+        assert_eq!(at("#100", sketch), [(40, sketch as u64, true)]);
+        assert_eq!(at("#100,#40", sketch), [(40, 20, false)]);
+    }
+}
+
+/// A face the part lists is the part's, also where a shell of a sketch has it: the shell stands
+/// beside it as construction geometry. The other way round the part's shell stands for the face.
+/// The same of a shape that a mapped item places, whichever is met first.
+#[test]
+fn a_shell_of_a_sketch_does_not_stand_for_a_face_of_the_part() {
+    let shapes = |own: &str, listed: &str, shape: usize, sketch: usize| {
+        format!(
+            "{}{}#{shape}={SHAPE}('',(#100,{own}),#14);
+#{sketch}={SKETCH}('',({listed}),#14);
+#40=TRIANGULATED_FACE('',#41,3,(),$,(),((1,2,3)));
+#41=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));
+#42=TESSELLATED_SHELL('',(#40),$);",
+            square(100, 0.0),
+            complex_tie(31, shape, sketch),
+        )
+    };
+    let placed = |records: &str| {
+        let got = imported(&file(records));
+        let meshes = got.read.products.meshes.iter();
+        let mut placed: Vec<_> = meshes
+            .map(|m| (m.mesh, m.representation, m.construction))
+            .collect();
+        placed.sort_unstable();
+        placed
+    };
+    for sketch in [15, 21] {
+        let by = sketch as u64;
+        let face = placed(&shapes("#40", "#42", 20, sketch));
+        assert_eq!(face, [(40, 20, false), (42, by, true)]);
+        let shell = placed(&shapes("#42", "#40", 20, sketch));
+        assert_eq!(shell, [(42, 20, false)]);
+        let both = placed(&shapes("#40", "#40,#42", 20, sketch));
+        assert_eq!(both, [(40, 20, false), (42, by, true)]);
+    }
+    // The part maps the shape #25 twice.
+    let maps = "#20=SHAPE_REPRESENTATION('',(#51,#52),#14);
+#51=MAPPED_ITEM('',#53,#54);
+#52=MAPPED_ITEM('',#53,#104);
+#53=REPRESENTATION_MAP(#104,#25);
+#54=AXIS2_PLACEMENT_3D('',#55,$,$);
+#55=CARTESIAN_POINT('',(0.,0.,7.));\n";
+    for sketch in [15, 26] {
+        let by = sketch as u64;
+        let face = placed(&(maps.to_owned() + &shapes("#40", "#42", 25, sketch)));
+        let [one, other] = [(40, 25, false), (42, by, true)];
+        assert_eq!(face, [one, one, other, other]);
+        let shell = placed(&(maps.to_owned() + &shapes("#42", "#40", 25, sketch)));
+        assert_eq!(shell, [(42, 25, false); 2]);
     }
 }
 
