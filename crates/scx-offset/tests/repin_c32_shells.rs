@@ -19,8 +19,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{OffsetError, OffsetUnsupported};
 
 use crate::sc_b11::{
-    at, block, chamfer, cut, cylinder, extrude_xy, face_at, fillet, frame, mm, polygon, shelled,
-    sound, sphere, union, vol, with_cx,
+    at, block, chamfer, cut, cylinder, extrude_xy, face_at, fillet, frame, inside, mm, polygon,
+    shelled, sound, sphere, union, vol, with_cx,
 };
 
 /// The outline of a cut across z.
@@ -391,6 +391,28 @@ fn holed() -> Vec<(&'static str, Part, f64)> {
     all
 }
 
+/// `made`, the shell of `b` by `t`, has material wherever `b` has it, all round each round hole of
+/// `p` at 0.96 of the wall from it, near its top and at its middle.
+#[track_caller]
+fn walled(name: &str, p: &Part, b: &Brep, made: &Brep, t: f64) {
+    for Cut(shape, low, _) in &p.cuts {
+        let Disc(c, r) = *shape else { continue };
+        let (top, low) = (p.hi[2], low.max(p.lo[2]));
+        for z in [0.5 * (low + top), top - 0.01] {
+            for i in 0..90 {
+                let q = 2.0 * PI * (f64::from(i) + 0.37) / 90.0;
+                let far = r + 0.96 * t;
+                let w = [c[0] + far * fmath::cos(q), c[1] + far * fmath::sin(q), z];
+                let in_block = (0..2).all(|k| p.lo[k] < w[k] && w[k] < p.hi[k]);
+                assert!(
+                    !in_block || !inside(b, w) || inside(made, w),
+                    "{name}, wall {t}: no wall at {w:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A round hole runs into a side of a rectangular one, and its circle, grown by the wall, crosses
 /// the next side's moved line past the corner (the pin's #37947): the second piece of its wall is
 /// there. no edge leads to
@@ -405,27 +427,107 @@ fn a_hole_that_comes_back_out_keeps_the_whole_wall() {
         for t in [0.35 * own, own, 1.25 * own] {
             if t < 0.95 * p.hi[2] {
                 builds(name, &b, &[open], t, p.shell(t, true));
+                walled(name, &p, &b, &shelled(&b, &[open], t).unwrap(), t);
             }
         }
     }
 }
 
-/// The first plate with half of its round hole filled up to 2.7: above that the hole is empty, and
-/// the piece of its wall past the pocket's next side is missing there, so the shell is refused by the
-/// hole's name.
+/// The images of the axes under no turn, and under a turn about x by the angle of 3-4-5.
+const TURNS: [[[f64; 3]; 3]; 2] = [
+    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    [[1.0, 0.0, 0.0], [0.0, 0.8, -0.6], [0.0, 0.6, 0.8]],
+];
+
+/// `b` with its axes turned to `to`, and where a point goes.
+fn turned(b: &Brep, to: [[f64; 3]; 3]) -> (Brep, impl Fn([f64; 3]) -> [f64; 3] + use<>) {
+    let [x, y, z] = to.map(|a| Vec3::new(a[0], a[1], a[2]));
+    let doc = Document::with_resolution(b.resolution());
+    let mut d = b.edit();
+    d.transform(&Affine::from_axes(x, y, z, Point3::ORIGIN), &doc)
+        .unwrap();
+    let moved = d.finish(&doc).map(|(b, _)| b).unwrap();
+    let place = move |q: [f64; 3]| {
+        let p = Point3::ORIGIN + x * q[0] + y * q[1] + z * q[2];
+        [p.x, p.y, p.z]
+    };
+    (moved, place)
+}
+
+/// The first plate with some of its round hole filled: from below, up to four heights, and by a block
+/// beside the empty rest of it over all the plate's height, of five widths. The piece of the hole's wall past the
+/// pocket's next side is missing where the hole stays empty (a point of it 3.96 from the
+/// hole's face, the wall 4.1), so the shell is refused by the hole's name, however the body lies.
+/// The wall came out thin there with no word.
 #[test]
-fn a_hole_half_filled_below_is_refused_where_its_wall_comes_back_out() {
+fn a_partly_filled_hole_is_refused_where_its_wall_comes_back_out() {
     let (_, p, t) = holed().remove(0);
-    let b = union(&p.body(), &block([-5.8, -0.7, 0.0], [4.0, 8.0, 2.7]));
-    let hole = face_at(&b, [-1.8, 0.3, 6.0]);
-    match shelled(&b, &[[-34.7, -34.7, 9.0]], t) {
-        Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-            faces,
-            cause: None,
-        })) => {
-            assert_eq!(faces, [hole]);
+    let below = [2.7, 6.99, 7.5, 8.0].map(|h| ([-5.8, -0.7, 0.0], [4.0, 8.0, h], 8.75));
+    let beside = [0.75, 1.0, 2.0, 3.0, 4.0].map(|y| ([-6.0, -1.0, 0.0], [5.9, 1.0 + y, 9.0], 7.0));
+    let mut others = Vec::new();
+    for (at, size, h) in below.into_iter().chain(beside) {
+        for to in TURNS {
+            let (b, place) = turned(&union(&p.body(), &block(at, size)), to);
+            let name = format!("{size:?} turned {to:?}");
+            // stock, and empty 3.96 from it
+            assert!(inside(&b, place([-1.7, 10.25, h])), "{name}");
+            assert!(!inside(&b, place([-1.7, 6.29, h])), "{name}");
+            let hole = face_at(&b, place([-1.8, 6.3, h]));
+            match shelled(&b, &[place([-34.7, -34.7, 9.0])], t) {
+                Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                    faces,
+                    cause: None,
+                })) if faces.contains(&hole) => {}
+                other => others.push(format!("{name}: {other:?}")),
+            }
         }
-        other => panic!("{other:?}"),
+    }
+    assert!(others.is_empty(), "{others:#?}");
+}
+
+/// A lip under an open side that leans by the slope `s`, either way: the wall 0.4 is thicker than
+/// the lip, 0.25, and its line crosses the opening's far past the body, so the lip's top turns
+/// over and the shell is whole at every slope, as at none. The stock less the cavity between the
+/// opening's line and the inset sides, by hand.
+#[test]
+fn a_lip_beside_a_leaning_opening_shells_at_any_small_slope() {
+    let t = 0.4;
+    for s in [
+        0.0, 9e-9, 1.1e-8, -1.1e-8, 1e-5, -1e-5, 1e-3, -1e-3, 0.02, -0.02,
+    ] {
+        let side = polygon(&[
+            [0.0, 0.0],
+            [3.0, 0.0],
+            [3.0, 5.0],
+            [0.25 + 2.6 * s, 5.0],
+            [0.25, 2.4],
+            [0.0, 2.4],
+        ]);
+        let b = [-4.0, 20.0]
+            .iter()
+            .fold(extrude_xy(side, 0.0, 20.0), |b, &z| {
+                union(&b, &block([0.0, 0.0, z], [3.0, 8.0, 4.0]))
+            });
+        let stock = 479.0 - 20.0 * s * 2.6 * 2.6 / 2.0;
+        let cavity = (3.0 - 2.0 * t) * (28.0 - 2.0 * t) * (5.0 - 2.0 * t)
+            + 2.0 * (3.0 - 2.0 * t) * (4.0 - 2.0 * t) * 3.0
+            + (20.0 + 2.0 * t) * 2.6 * (t - 0.25 - 0.9 * s);
+        for to in TURNS {
+            let (b, place) = turned(&b, to);
+            let open = [place([0.25 + 1.6 * s, 4.0, 10.0])];
+            builds(
+                &format!("lip {s} turned {to:?}"),
+                &b,
+                &open,
+                t,
+                stock - cavity,
+            );
+            let made = shelled(&b, &open, t).unwrap();
+            // the wall under the opening keeps the lip's whole width above its turned top, and the wall's below
+            assert!(inside(&made, place([0.24, 2.2, 10.0])), "lip {s}");
+            assert!(inside(&made, place([0.39, 1.9, 10.0])), "lip {s}");
+            assert!(!inside(&made, place([0.41, 1.9, 10.0])), "lip {s}");
+        }
     }
 }
 

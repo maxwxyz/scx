@@ -13,10 +13,18 @@
 //! shell is refused, naming the strip and the largest wall
 //! ([`OffsetError::FaceCloses`]). Where the cavity stops before N1' anyway
 //! ([`Read::stops_before`]) P' is no part of it and nothing is said.
+//!
+//! **A lip.** The width says where P' first closes, not that nothing else can stand there. Where N1'
+//! does not cross N2 anywhere between P' and the far end of the cavity along N2, the two keep one
+//! order over all of the section: N2 bounds the cavity there, and P' runs from it back to N1' as
+//! the lip's top, turned over. That shell is whole and is left alone ([`Read::stays_beside`]). It is
+//! read from the finite section, not from the angle between N1 and N2: the two may be parallel, or
+//! cross far past the body on either side.
 
 use std::collections::BTreeSet;
 
 use scx_brep::{Brep, EdgeId, FaceId};
+use scx_num::budget::Stop;
 use scx_num::fmath::sin;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -30,11 +38,12 @@ use crate::extinct::{Halfspace, plane_of};
 ///
 /// # Errors
 ///
-/// [`OffsetError::FaceCloses`].
+/// [`OffsetError::FaceCloses`]; [`OffsetError::Stopped`], asked at every face.
 pub(crate) fn eliminated(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     d: f64,
+    stop: &Stop,
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
     let mut out = BTreeSet::new();
     if opened.is_empty() {
@@ -52,6 +61,7 @@ pub(crate) fn eliminated(
             .collect(),
     };
     for &p in &read.moved {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
         match read.strip(p) {
             Some(Beside::Mated) => {
                 out.insert(p);
@@ -130,11 +140,6 @@ impl Read<'_> {
             if !(r1 > self.tol && r2 < -self.tol) {
                 continue;
             }
-            // a wall along the open face never meets it: the strip's inset runs from the open plane to
-            // the wall's, a lip's top turned over, and the shell made with it is whole
-            if n1.outward.cross(n2.outward).length() <= parallel {
-                continue;
-            }
             let s1 = strip.outward.cross(n1.outward).length();
             let s2 = strip.outward.cross(n2.outward).length();
             let c1 = strip.outward.dot(n1.outward);
@@ -150,6 +155,9 @@ impl Read<'_> {
                 continue;
             }
             let Some(rail) = self.end(eb) else { continue };
+            if self.stays_beside(p, f2, [strip, n1, n2], rail) {
+                continue;
+            }
             if self.stops_before(p, [f1, f2], [n1, n2], rail) == Some(true) {
                 return None;
             }
@@ -163,6 +171,69 @@ impl Read<'_> {
             });
         }
         None
+    }
+
+    /// Whether the inset of `n1` stays on the wall's side of the open plane `n2` over all of the
+    /// cavity's section along it, from the inset of `strip` to the far end, so that the strip's inset
+    /// is a lip's top turned over (module docs). False where that is not shown, and where the
+    /// strip's inset meets the open plane past the wall `n1` itself: the opening would run through
+    /// that wall.
+    fn stays_beside(
+        &self,
+        p: FaceId,
+        open: FaceId,
+        [strip, n1, n2]: [Halfspace; 3],
+        rail: Point3,
+    ) -> bool {
+        let Some(low) = meet_on_open(rail, strip, n2, self.d) else {
+            return false;
+        };
+        if n1.outward.dot(low - n1.origin) >= -self.tol {
+            return false;
+        }
+        // parallel planes do not cross at all
+        let Some(x) = meet_on_open(rail, n1, n2, self.d) else {
+            return true;
+        };
+        // deeper than the strip's inset: before the section starts
+        if strip.outward.dot(x - low) < 0.0 {
+            return true;
+        }
+        // along the open face, away from the strip
+        let up = strip.outward - n2.outward * strip.outward.dot(n2.outward);
+        let Some(face) = self.body.face(open) else {
+            return false;
+        };
+        // past every point of the open face
+        if scx_bodyq::face_range_along(face, up)
+            .is_ok_and(|on| x.x * up.x + x.y * up.y + x.z * up.z > on.hi)
+        {
+            return true;
+        }
+        // or in the wall of every side that ends the cavity there
+        let along = n1.outward.cross(n2.outward);
+        let mut ended = false;
+        for u in face.loops().flat_map(|l| l.uses().collect::<Vec<_>>()) {
+            let Some(g) = neighbour(self.body, open, u.edge().id()) else {
+                return false;
+            };
+            if g == p {
+                continue;
+            }
+            let Some(side) = plane_of(self.body, g) else {
+                return false;
+            };
+            if side.outward.dot(along).abs() > gamma_64() * along.length()
+                || side.outward.dot(up) <= 0.0
+            {
+                continue;
+            }
+            if !self.within(side, g, x) {
+                return false;
+            }
+            ended = true;
+        }
+        ended
     }
 
     fn inset(&self, f: FaceId) -> f64 {
@@ -288,4 +359,39 @@ fn meet_on_open(rail: Point3, n: Halfspace, n2: Halfspace, inset: f64) -> Option
     let square = along.dot(along);
     let across = n.outward - n2.outward * n.outward.dot(n2.outward);
     (square > 0.0).then(|| rail + across * (-(inset + n.outward.dot(rail - n.origin)) / square))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// A stop set before the scans of the body's faces ends each of them.
+    #[test]
+    fn a_stop_ends_the_scans_of_the_faces() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let size = [30.0, 20.0, 10.0].map(Length::from_mm);
+        let body = scx_make::block(&at, size, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let opened = body.faces().take(1).map(scx_brep::Face::id).collect();
+        let stop = Stop::new();
+        let holes =
+            |stop: &Stop| super::super::short::holes_that_come_back_out(&body, 1.0, 1e-5, stop);
+        assert!(eliminated(&body, &opened, 1.0, &stop).unwrap().is_empty());
+        assert!(holes(&stop).unwrap().is_empty());
+        stop.set();
+        assert!(matches!(
+            eliminated(&body, &opened, 1.0, &stop),
+            Err(OffsetError::Stopped)
+        ));
+        assert!(holes(&stop).is_err());
+    }
 }

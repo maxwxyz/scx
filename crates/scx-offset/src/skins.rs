@@ -16,26 +16,29 @@
 //! returned as it was. Below a blind hole's floor the cylinder goes on by `d`, as the floor's
 //! wall and the hole's meet sharp.
 //!
-//! Where the body fills some of the disc, that is known only at the heights where it is empty. The
-//! shell is refused where some is missing there. What is missing only at the heights of the filling
-//! may stand round that, not round the hole (a boss across the hole's mouth), and says nothing: the
-//! shell is returned as it was, and a piece lost at such a height is not found.
+//! Where the body fills some of the disc, at any height, the cylinder is not all wall and is never
+//! joined on. What is missing of it is thin exactly where it comes nearer than `d` to the hole's own
+//! trimmed faces: that distance is searched with certified bounds, on the faces themselves, so the answer is the
+//! same however the body lies. The shell is refused by the hole's name unless every missing
+//! piece is shown to keep `d` from them (it is then beside something else that crosses the hole, such as a boss
+//! across its mouth).
 //!
 //! Which holes are asked is decided up front from the section
 //! ([`crate::strip::short::holes_that_come_back_out`]), with the same bounds that keep a short wall in.
 //!
-//! perf: for a body with such a hole, at most five Booleans for each. Any other body pays the reading of its
+//! perf: for a body with such a hole, at most four Booleans for each, and
+//! where the disc is partly filled one distance search in place of the last. Any other body pays the reading of its
 //! round holes' ends.
 
 use std::collections::BTreeSet;
 
+use scx_bodyq::{BodyqError, ContactError, faces_contact};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId, Origin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
-use scx_surface::Surface;
+use scx_surface::{Aim, Short, Surface};
 
 use crate::error::{OffsetError, OffsetUnsupported};
 use crate::join::Join;
@@ -46,8 +49,8 @@ use crate::shell::{Shelled, operands_as, solid_boolean};
 ///
 /// # Errors
 ///
-/// [`OffsetError::Unsupported`] for a piece missing beside an empty height of a hole whose disc is
-/// not all empty;
+/// [`OffsetError::Unsupported`] for a piece missing of a hole whose disc is not all empty, not shown
+/// to keep the wall from the hole's faces; [`OffsetError::Stopped`];
 /// [`OffsetError::Boolean`] and [`OffsetError::Make`].
 pub(crate) fn with_lost_pieces(
     body: &Brep,
@@ -63,7 +66,9 @@ pub(crate) fn with_lost_pieces(
     }
     let tol = body.resolution().zone().mm();
     let mut seen: BTreeSet<[u64; 4]> = BTreeSet::new();
-    for f in crate::strip::short::holes_that_come_back_out(body, wall, tol) {
+    for f in crate::strip::short::holes_that_come_back_out(body, wall, tol, cx.stop)
+        .map_err(|_| OffsetError::Stopped)?
+    {
         if open.contains(&f) {
             continue;
         }
@@ -84,17 +89,13 @@ pub(crate) fn with_lost_pieces(
             continue;
         }
         let inside = boolean(&hole.cylinder(0.0, cx)?, body, BooleanOp::Intersect, cx)?;
-        if let Some(filled) = hole.filled(&inside.body) {
-            let lost = match hole.between(filled, wall, cx)? {
-                Some(there) => boolean(&missing.body, &there, BooleanOp::Subtract, cx)?,
-                None => continue,
-            };
-            if lost.body.faces().len() == 0 {
+        if inside.body.faces().len() != 0 {
+            if hole.is_clear_of(body, &missing.body, (wall, tol), cx)? {
                 continue;
             }
             return Err(OffsetError::Unsupported(
                 OffsetUnsupported::TopologyChanges {
-                    faces: vec![f],
+                    faces: hole.faces,
                     cause: None,
                 },
             ));
@@ -118,6 +119,8 @@ pub(crate) fn with_lost_pieces(
 /// A round hole: its axis' frame, its radius, and the heights its wall stands between, with how
 /// far the wall round it goes on past each.
 struct Hole {
+    /// Its faces that are not open.
+    faces: Vec<FaceId>,
     frame: Frame,
     radius: f64,
     span: [f64; 2],
@@ -165,7 +168,14 @@ impl Hole {
                 }
             }
         }
+        let faces = body
+            .faces()
+            .filter(same)
+            .map(scx_brep::Face::id)
+            .filter(|g| !open.contains(g))
+            .collect();
         (span[1] > span[0]).then_some(Self {
+            faces,
             frame,
             radius,
             span,
@@ -178,54 +188,47 @@ impl Hole {
         [o.x, o.y, o.z, self.radius].map(f64::to_bits)
     }
 
-    /// The heights between which `inside`, the body's part of the hole's disc, lies, by the boxes
-    /// of its faces: at any other the disc is empty. `None` where there is none of it.
-    fn filled(&self, inside: &Brep) -> Option<[f64; 2]> {
-        let axis = self.frame.z().as_vec();
-        let mut at: Option<[f64; 2]> = None;
-        for f in inside.faces() {
-            // a face without a box may lie at any height
-            let Some(b) = f.bounding_box() else {
-                return Some([f64::NEG_INFINITY, f64::INFINITY]);
-            };
-            let (lo, hi) = (b.min(), b.max());
-            let mid = Point3::new(
-                0.5 * (lo.x + hi.x),
-                0.5 * (lo.y + hi.y),
-                0.5 * (lo.z + hi.z),
-            );
-            let half = 0.5
-                * ((hi.x - lo.x) * axis.x.abs()
-                    + (hi.y - lo.y) * axis.y.abs()
-                    + (hi.z - lo.z) * axis.z.abs());
-            let h = (mid - self.frame.origin()).dot(axis);
-            let [a, b] = at.unwrap_or([f64::INFINITY, f64::NEG_INFINITY]);
-            at = Some([a.min(h - half), b.max(h + half)]);
-        }
-        at
-    }
-
-    /// The hole's cylinder grown by `wall` at the heights `filled`, with the wall's reach past an
-    /// end of the hole that they come to. `None` where they take in the whole hole.
-    fn between(
+    /// Whether every point of `missing` is shown to be the wall `d` or more from the hole's faces,
+    /// to within twice the resolution `tol`. A search that ends undecided shows nothing.
+    fn is_clear_of(
         &self,
-        filled: [f64; 2],
-        wall: f64,
+        body: &Brep,
+        missing: &Brep,
+        (d, tol): (f64, f64),
         cx: &mut Cx<'_>,
-    ) -> Result<Option<Brep>, OffsetError> {
-        let ends = [filled[0] <= self.span[0], filled[1] >= self.span[1]];
-        if ends == [true; 2] {
-            return Ok(None);
-        }
-        let part = Self {
-            span: [filled[0].max(self.span[0]), filled[1].min(self.span[1])],
-            past: [
-                if ends[0] { self.past[0] } else { 0.0 },
-                if ends[1] { self.past[1] } else { 0.0 },
-            ],
-            ..*self
+    ) -> Result<bool, OffsetError> {
+        let theirs: Vec<FaceId> = missing.faces().map(scx_brep::Face::id).collect();
+        // a right cavity stands at `d` itself, which no search tells from less: ask `tol` under it
+        let aim = Aim::Decide {
+            allowance: d - tol,
+            width: tol,
         };
-        part.cylinder(wall, cx).map(Some)
+        if d <= 2.0 * tol {
+            return Ok(false);
+        }
+        let mut budget = cx.budget();
+        let found = faces_contact(
+            body,
+            &self.faces,
+            missing,
+            &theirs,
+            aim,
+            &mut budget,
+            cx.stop,
+        );
+        let gap = match found {
+            Ok(found) => found.gap,
+            Err(
+                ContactError::Short {
+                    why: Short::Stopped,
+                    ..
+                }
+                | ContactError::Query(BodyqError::Cancelled),
+            ) => return Err(OffsetError::Stopped),
+            Err(ContactError::Short { reached, .. }) => reached.gap,
+            Err(ContactError::Query(_)) => return Ok(false),
+        };
+        Ok(gap.lower() >= d - 2.0 * tol)
     }
 
     /// The hole's cylinder grown by `by`: with the wall's own reach past its ends where `by` is
