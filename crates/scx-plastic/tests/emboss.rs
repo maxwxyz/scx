@@ -793,7 +793,7 @@ fn a_hole_that_grazes_a_profile_s_side() {
         // the hole's wall as a net; the rod's own as one is refused wherever the hole is (`PatchChoice`)
         let hole: Vec<FaceId> = (stored.faces())
             .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() < 1.0))
-            .map(|f| f.id())
+            .map(scx_brep::Face::id)
             .collect();
         let net = scx_bodyq::nurbs_twin_of(&stored, &hole).unwrap().body;
         for (form, body) in [("stored", &stored), ("net", &net)] {
