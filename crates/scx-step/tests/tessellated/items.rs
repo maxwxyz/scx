@@ -327,6 +327,29 @@ fn an_item_beside_a_set_in_units_that_do_not_read_is_a_mesh_where_they_do() {
 }
 
 #[test]
+fn a_set_that_reads_only_where_it_is_a_mesh_has_the_items_beside_it() {
+    // The set #10 has #12, and that #50. Beside #10 the set #12 is no mesh, so it is read in #95,
+    // whose units are millimetres, and not in those of #90, in which it does not read.
+    let data = format!(
+        "#90=TESSELLATED_SHAPE_REPRESENTATION('',(#10,#12),#4);\
+         #95=TESSELLATED_SHAPE_REPRESENTATION('',(#12,#50),#2);\
+         #10=TESSELLATED_GEOMETRIC_SET('',(#12));#12=TESSELLATED_GEOMETRIC_SET('',(#50));\
+         #50=TRIANGULATED_SURFACE_SET('',#30,4,(),(),((1,2,3)));{SQUARE}"
+    ) + &context(MM);
+    let unitless = "#4=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));";
+    assert_eq!(
+        which_read(&(data.clone() + unitless)),
+        [(10, false), (12, true)]
+    );
+    // Units in which every coordinate is past the range; #10 is read before, in millimetres.
+    let vast = "#4=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#5))\
+                REPRESENTATION_CONTEXT('',''));\
+                #5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.EXA.,.METRE.));\
+                #80=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#2);";
+    assert_eq!(which_read(&(data + vast)), [(10, true), (12, true)]);
+}
+
+#[test]
 fn an_item_reads_by_its_entity_id() {
     // As a drawn annotation is read, whose items no shape's representation lists.
     let ex = exchange(&format!(
