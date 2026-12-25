@@ -366,11 +366,10 @@ fn kinds(ex: &Exchange, id: u64) -> Vec<(&str, Option<f64>)> {
 /// What the factor of conversion based unit `e` measures, as the type of its value says.
 fn factor_kind<'a>(ex: &'a Exchange, e: &Instance) -> Option<&'a str> {
     let factor = units::declared(e, "CONVERSION_BASED_UNIT")?.get(1)?;
-    let mut records = ex.get(factor.as_ref_id()?)?.records().iter();
-    records.find_map(|r| match r.params.first()? {
+    match units::measure_record(ex.get(factor.as_ref_id()?)?)?.first()? {
         Param::Typed { name, .. } if name.len() <= MAX_KNOWN_NAME => Some(measured(name)),
         _ => None,
-    })
+    }
 }
 
 /// What the SI unit `name` measures ([`measured`]; ISO 10303-41 `si_unit_name`).
