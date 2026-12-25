@@ -69,6 +69,7 @@ mod seams;
 mod sharpen;
 mod sheets;
 mod shell;
+mod skins;
 mod smooth;
 mod spline_rim;
 mod spline_seams;

@@ -327,6 +327,7 @@ pub fn shell(
             hollowed_once_or_twice(body, open, nets, (thickness, join), cx)
         }
     }
+    .and_then(|done| crate::skins::with_lost_pieces(body, open, thickness, join, done, cx))
     .and_then(|done| declared_openings(body, open, t, done, cx));
     // An inward shell refused otherwise is named by its cause where the pin finds one, in the
     // pin's order: no room shown for the wall (the pin's `shell_with`, its room test before
