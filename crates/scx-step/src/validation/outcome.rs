@@ -7,6 +7,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::{Unchecked, apart};
+use crate::products::UseFault;
 
 /// What a value is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -307,6 +308,21 @@ pub enum Why {
     /// The part has several alternative shapes with something the value could be of, and none in
     /// its main shape: which the file means is not said.
     Alternatives,
+    /// Something of the part's shape was left out that may be a body or have one, so those read
+    /// may not be all: a mapped item that did not read, has no finite place or is too deep, or an
+    /// item that is not in the file.
+    LeftOut {
+        /// The first such item (entity id).
+        item: u64,
+    },
+    /// The assembly places something that is not in the product tree, so what is there is not all
+    /// it places.
+    UseLeftOut {
+        /// The first such occurrence (entity id).
+        occurrence: u64,
+        /// Why it is not there.
+        why: UseFault,
+    },
     /// The part's bodies of the kind the value is of (solids, or surface models) do not allow it.
     Bodies {
         /// What is wrong with them.
@@ -325,8 +341,8 @@ pub enum Why {
     /// solid, of which the centre of the volume is measured.
     CentreOfVolume,
     /// The file's validation properties list more items than it has entities, several times over,
-    /// or its parts have more representations, items or meshes than are placed or measured: the
-    /// rest is not read.
+    /// or its parts have more representations, items, bodies or meshes than are placed or measured:
+    /// the rest is not read.
     TooMany,
 }
 
@@ -352,6 +368,15 @@ impl fmt::Display for Why {
             Self::Alternatives => f.write_str("the part has several alternative shapes"),
             Self::NoItem => f.write_str("the file does not say which items it is of"),
             Self::ItemUnmeasured { item } => write!(f, "#{item} was not measured"),
+            Self::LeftOut { item } => write!(f, "#{item} of its shape was left out"),
+            Self::UseLeftOut { occurrence, why } => {
+                let why = match why {
+                    UseFault::Cyclic => "it uses a part in itself",
+                    UseFault::TooDeep => "it is too deep",
+                    UseFault::TooMany => "the file places too many",
+                };
+                write!(f, "#{occurrence} below it was left out: {why}")
+            }
             Self::Bodies { why, item } => {
                 let why = match why {
                     Unchecked::NotImported => "was not imported",

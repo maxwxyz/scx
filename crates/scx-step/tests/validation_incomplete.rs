@@ -8,12 +8,13 @@
 
 use std::fmt::Write as _;
 
-use scx_step::validation::{Kind, On, Outcome, Report, Value};
+use scx_step::UseFault;
+use scx_step::validation::{Answer, Kind, On, Outcome, Report, Value, Why};
 use scx_step::write::{Body, Child, Part, WriteOptions};
 
 mod validation_files;
 
-use validation_files::{at, block, file, open};
+use validation_files::{at, block, file, open, sheet};
 
 /// The outcome for the value of `kind` of `on` that the file states.
 #[track_caller]
@@ -58,48 +59,193 @@ fn listing(text: &str, item: u64) -> String {
     text.replace(line, &more)
 }
 
-/// A file of the part 'block', 10 x 20 x 30 mm, with the values the writer states of it.
-fn one() -> String {
-    let body = block([10.0, 20.0, 30.0]);
+const fn not(why: Why) -> Outcome {
+    Outcome::NotChecked { why }
+}
+
+/// A file of the part 'block', 10 x 20 x 30 mm, with a sheet of 4 x 5 mm where `open`, and the
+/// values the writer states of it.
+fn one(open: bool) -> String {
+    let (body, open_body) = (
+        block([10.0, 20.0, 30.0]),
+        sheet(&at([0.0, 0.0, 50.0]), [4.0, 5.0]),
+    );
+    let mut bodies = vec![Body::new("block", &body)];
+    if open {
+        bodies.push(Body::new("sheet", &open_body));
+    }
     let part = Part {
         name: "block",
-        bodies: vec![Body::new("block", &body)],
+        bodies,
         ..Part::default()
     };
     file(&[part], &WriteOptions::default())
 }
 
-/// The values the writer states of a part with a solid.
-const OF_A_SOLID: [Kind; 4] = [Kind::Volume, Kind::Area, Kind::Centre, Kind::BoundingBox];
+/// The values the writer states of a part's solids.
+const OF_SOLIDS: [Kind; 3] = [Kind::Volume, Kind::Area, Kind::Centre];
+/// Those of its surface models.
+const OF_SHEETS: [Kind; 2] = [Kind::SheetArea, Kind::SheetCentre];
+
+/// `text` with item #9000 in the shape of its solid, and `entities`. Among these can be used: the
+/// placement #9010, the point #9011, #9012 whose axis has no length, so that nothing is placed by
+/// it, and the representations of a solid (#9020), of a surface model (#9021), of a placement
+/// (#9022) and of a mesh (#9023).
+fn lacking(text: &str, entities: &str) -> String {
+    let solid = id(text, "=MANIFOLD_SOLID_BREP(");
+    let context = id(text, "GEOMETRIC_REPRESENTATION_CONTEXT");
+    let face = id(text, "=CLOSED_SHELL(");
+    and(
+        &listing(text, 9000),
+        &format!(
+            "{entities}#9010=AXIS2_PLACEMENT_3D('',#9011,$,$);\n#9011=CARTESIAN_POINT('',(0.,0.,0.));\n\
+             #9012=AXIS2_PLACEMENT_3D('',#9011,#9013,#9013);\n#9013=DIRECTION('',(0.,0.,1.));\n\
+             #9020=SHAPE_REPRESENTATION('',(#{solid}),#{context});\n\
+             #9021=SHAPE_REPRESENTATION('',(#9024),#{context});\n\
+             #9022=SHAPE_REPRESENTATION('',(#9010),#{context});\n\
+             #9023=TESSELLATED_SHAPE_REPRESENTATION('',(#9025),#{context});\n\
+             #9024=SHELL_BASED_SURFACE_MODEL('',(#{face}));\n\
+             #9025=TESSELLATED_CURVE_SET('',#9026,((1,2)));\n\
+             #9026=COORDINATES_LIST('',2,((0.,0.,0.),(1.,0.,0.)));\n"
+        ),
+    )
+}
+
+/// The outcomes of the values `kinds` of the one part of `text`.
+#[track_caller]
+fn of_part<const N: usize>(text: &str, kinds: [Kind; N]) -> [Outcome; N] {
+    let part = On::Part(id(text, "=PRODUCT_DEFINITION("));
+    let report = open(text).compare();
+    kinds.map(|kind| outcome(&report, part, kind))
+}
+
+/// The mapped item #9000 of representation #`of`, at `target`.
+fn mapped(of: u64, target: u64) -> String {
+    format!("#9000=MAPPED_ITEM('',#9001,#{target});\n#9001=REPRESENTATION_MAP(#9010,#{of});\n")
+}
 
 /// A mapped item whose target is a point does not read, so its copy of the block is missing:
 /// whether the file states the volume of one block or of two, the one that is there is not all.
+/// The same where the copy has no finite place, and where the shape lists an item the file does
+/// not have, which may be anything.
 #[test]
-fn a_part_that_lacks_a_copy_has_its_values_unchecked() {
-    let text = one();
+fn a_part_that_lacks_an_item_has_its_values_unchecked() {
+    let text = one(false);
     let report = open(&text).compare();
     assert_eq!(report.outcome(), Outcome::Matches, "{report:#?}");
-    let part = On::Part(id(&text, "=PRODUCT_DEFINITION("));
-    let solid = id(&text, "=MANIFOLD_SOLID_BREP(");
+    let twice = text.replacen("VOLUME_MEASURE(6000.", "VOLUME_MEASURE(12000.", 1);
+    assert_ne!(text, twice);
+    let left_out = not(Why::LeftOut { item: 9000 });
+    let nothing = "#9000=MAPPED_ITEM('',#9999,#9010);\n";
+    for lacks in [&mapped(9020, 9011), &mapped(9020, 9012), nothing, ""] {
+        for text in [&text, &twice] {
+            let text = lacking(text, lacks);
+            assert_eq!(of_part(&text, OF_SOLIDS), [left_out; 3], "{lacks}");
+            assert_eq!(of_part(&text, [Kind::BoundingBox]), [left_out], "{lacks}");
+        }
+    }
+}
+
+/// What is left out has no body, as far as the file says, or none of the kind the value is of: the
+/// value is compared as it was. A copy that is read is no reason either.
+#[test]
+fn a_part_that_lacks_nothing_of_a_value_is_compared() {
+    let text = one(true);
+    let (right, left_out) = (Outcome::Matches, not(Why::LeftOut { item: 9000 }));
+    for of in [9022, 9023] {
+        for target in [9011, 9012] {
+            let text = lacking(&text, &mapped(of, target));
+            assert_eq!(of_part(&text, OF_SOLIDS), [right; 3], "{of}");
+            assert_eq!(of_part(&text, OF_SHEETS), [right; 2], "{of}");
+            assert_eq!(of_part(&text, [Kind::BoundingBox]), [right], "{of}");
+        }
+    }
+    let text = |of| lacking(&text, &mapped(of, 9011));
+    assert_eq!(of_part(&text(9021), OF_SOLIDS), [right; 3]);
+    assert_eq!(of_part(&text(9021), OF_SHEETS), [left_out; 2]);
+    assert_eq!(of_part(&text(9021), [Kind::BoundingBox]), [left_out]);
+    assert_eq!(of_part(&text(9020), OF_SOLIDS), [left_out; 3]);
+    assert_eq!(of_part(&text(9020), OF_SHEETS), [right; 2]);
+}
+
+/// Copies of copies are followed 32 deep. The solid 33 deep is left out by the item that has it,
+/// and nothing is where the 33rd is a copy of a placement alone.
+#[test]
+fn a_copy_too_deep_leaves_the_values_of_its_part_unchecked() {
+    let text = one(false);
     let context = id(&text, "GEOMETRIC_REPRESENTATION_CONTEXT");
-    let lacking = and(
-        &listing(&text, 9000),
-        &format!(
-            "#9000=MAPPED_ITEM('',#9001,#9004);\n#9001=REPRESENTATION_MAP(#9002,#9003);\n\
-             #9002=AXIS2_PLACEMENT_3D('',#9004,$,$);\n\
-             #9003=SHAPE_REPRESENTATION('',(#{solid}),#{context});\n\
-             #9004=CARTESIAN_POINT('',(0.,0.,0.));\n"
-        ),
-    );
-    let twice = lacking.replacen("VOLUME_MEASURE(6000.", "VOLUME_MEASURE(12000.", 1);
-    for text in [&lacking, &twice] {
-        let report = open(text).compare();
-        for kind in OF_A_SOLID {
-            let outcome = outcome(&report, part, kind);
-            assert!(
-                matches!(outcome, Outcome::NotChecked { .. }),
-                "{kind:?} {outcome:?}"
+    let chain = |last: u64| {
+        let mut data = mapped(9100, 9010);
+        for k in 1..33 {
+            let (at, next) = (
+                9100 + 3 * (k - 1),
+                if k == 32 { last } else { 9100 + 3 * k },
             );
+            writeln!(
+                data,
+                "#{at}=SHAPE_REPRESENTATION('',(#{}),#{context});\n\
+                 #{}=MAPPED_ITEM('',#{},#9010);\n#{}=REPRESENTATION_MAP(#9010,#{next});",
+                at + 1,
+                at + 1,
+                at + 2,
+                at + 2,
+            )
+            .unwrap();
+        }
+        lacking(&text, &data)
+    };
+    let last = 9100 + 3 * 31 + 1;
+    let left_out = not(Why::LeftOut { item: last });
+    assert_eq!(of_part(&chain(9020), OF_SOLIDS), [left_out; 3]);
+    assert_eq!(of_part(&chain(9022), OF_SOLIDS), [Outcome::Matches; 3]);
+}
+
+/// 10,000 bodies are placed. A block used 9,999 times leaves room for one of the two solids of the
+/// part after it, and one used 10,000 times for none: its values are not checked. Those of the
+/// block are, which has its solid where it is first used.
+#[test]
+fn a_part_with_bodies_past_the_limit_has_its_values_unchecked() {
+    let (small, large) = (block([1.0; 3]), block([2.0; 3]));
+    let part = |name, bodies: &[&'static str]| {
+        let of =
+            |&name: &&'static str| Body::new(name, if name == "one" { &small } else { &large });
+        Part {
+            name,
+            bodies: bodies.iter().map(of).collect(),
+            ..Part::default()
+        }
+    };
+    let child = |part, name| Child {
+        part,
+        placement: at([0.0; 3]),
+        name,
+    };
+    for (uses, pair) in [
+        (9_998, Outcome::Matches),
+        (9_999, not(Why::TooMany)),
+        (10_000, not(Why::TooMany)),
+    ] {
+        let mut children = vec![child(0, "block"); uses];
+        children.push(child(1, "pair"));
+        let parts = [
+            part("block", &["one"]),
+            part("pair", &["one", "two"]),
+            Part {
+                name: "top",
+                children,
+                ..Part::default()
+            },
+        ];
+        let text = file(&parts, &WriteOptions::default());
+        let report = open(&text).compare();
+        let of = |name: &str, kind: Kind| {
+            let of =
+                |a: &&Answer| matches!(a.on, On::Part(_)) && &*a.name == name && a.kind == kind;
+            report.answers.iter().find(of).unwrap().outcome
+        };
+        for kind in OF_SOLIDS {
+            assert_eq!(of("block", kind), Outcome::Matches);
+            assert_eq!(of("pair", kind), pair, "{uses} {kind:?}");
         }
     }
 }
@@ -199,9 +345,14 @@ fn an_assembly_with_a_use_in_itself_has_its_children_unchecked() {
         assembly(2, &[], None),
         assembly(3, &[1, 2], Some(2)),
     ];
-    let [top, whole, short] = children(&parts, [0, 1, 3]);
-    assert_eq!((top, whole), (Outcome::Matches, differs(3, 2)));
-    assert!(matches!(short, Outcome::NotChecked { .. }), "{short:?}");
+    let left_out = Why::UseLeftOut {
+        occurrence: definition(3) + 100,
+        why: UseFault::Cyclic,
+    };
+    assert_eq!(
+        children(&parts, [0, 1, 3]),
+        [Outcome::Matches, differs(3, 2), not(left_out)]
+    );
 }
 
 /// Forty parts, each placed in the one before. The tree goes 32 below the first.
@@ -209,10 +360,14 @@ fn an_assembly_with_a_use_in_itself_has_its_children_unchecked() {
 fn an_assembly_with_uses_too_deep_has_its_children_unchecked() {
     let mut parts: Vec<String> = (0..39).map(|k| assembly(k, &[k + 1], Some(1))).collect();
     parts.push(assembly(39, &[], None));
-    let [above, last, below] = children(&parts, [31, 32, 33]);
-    assert_eq!(above, Outcome::Matches);
-    assert!(matches!(last, Outcome::NotChecked { .. }), "{last:?}");
-    assert!(matches!(below, Outcome::NotChecked { .. }), "{below:?}");
+    let left_out = Why::UseLeftOut {
+        occurrence: definition(32) + 100,
+        why: UseFault::TooDeep,
+    };
+    assert_eq!(
+        children(&parts, [31, 32, 33]),
+        [Outcome::Matches, not(left_out), not(Why::NotRead)]
+    );
 }
 
 /// Part 0 places part 1 and part 18. Parts 1 to 17 each place the next twice, so that the tree
@@ -222,13 +377,17 @@ fn an_assembly_the_tree_ends_in_has_its_children_unchecked() {
     let mut parts = vec![assembly(0, &[1, 18], Some(2))];
     parts.extend((1..18).map(|k| assembly(k, &[k + 1; 2], Some(2))));
     parts.push(assembly(18, &[], None));
-    let [top, last] = children(&parts, [0, 17]);
-    assert!(matches!(top, Outcome::NotChecked { .. }), "{top:?}");
-    assert_eq!(last, Outcome::Matches);
+    let left_out = Why::UseLeftOut {
+        occurrence: definition(0) + 110,
+        why: UseFault::TooMany,
+    };
+    assert_eq!(children(&parts, [0, 17]), [not(left_out), Outcome::Matches]);
 }
 
-/// The centre of what is placed is that of all of it: a row of two blocks, one of which is in an
-/// assembly that is in itself.
+/// The centre of what is placed is that of all of it. The row 'outer' has a block beside the
+/// assembly 'inner', which places a block of its own. Where 'inner' places 'outer' too, what is in
+/// either is not all in the tree. Where it places a part that has no body and places itself,
+/// nothing with a body is missing.
 #[test]
 fn a_placed_assembly_with_a_use_in_itself_has_its_values_unchecked() {
     let body = block([10.0, 20.0, 30.0]);
@@ -237,53 +396,78 @@ fn a_placed_assembly_with_a_use_in_itself_has_its_values_unchecked() {
         placement: at([100.0, 0.0, 0.0]),
         name,
     };
+    let assembly = |name, children| Part {
+        name,
+        children,
+        ..Part::default()
+    };
     let parts = [
         Part {
             name: "block",
             bodies: vec![Body::new("block", &body)],
             ..Part::default()
         },
-        Part {
-            name: "inner",
-            children: vec![child(0, "own")],
-            ..Part::default()
-        },
-        Part {
-            name: "outer",
-            children: vec![child(1, "inner"), child(0, "lone")],
-            ..Part::default()
-        },
-        Part {
-            name: "top",
-            children: vec![child(2, "outer")],
-            ..Part::default()
-        },
+        assembly("inner", vec![child(0, "own")]),
+        assembly("outer", vec![child(1, "in"), child(0, "lone")]),
+        assembly("top", vec![child(2, "out")]),
     ];
     let text = file(&parts, &WriteOptions::default());
     assert_eq!(open(&text).compare().outcome(), Outcome::Matches);
-    // 'inner' places 'outer' too.
+    // Each use's own number, and those of the assembly it is in and of the part it places.
     let used = |name: &str| {
-        let line = format!("=NEXT_ASSEMBLY_USAGE_OCCURRENCE('{name}");
-        let line = text.lines().find(|l| l.contains(&line)).unwrap();
-        let mut ids = line.split('#').skip(1).map(|t| {
-            let digits = t.find(|c: char| !c.is_ascii_digit()).unwrap();
-            t[..digits].parse::<u64>().unwrap()
-        });
-        [ids.next(), ids.next(), ids.next()].map(Option::unwrap)
+        let start = format!("=NEXT_ASSEMBLY_USAGE_OCCURRENCE('{name}");
+        let line = text.lines().find(|l| l.contains(&start)).unwrap();
+        let ids: Vec<u64> = line
+            .split('#')
+            .skip(1)
+            .map(|t| t[..t.find(|c: char| !c.is_ascii_digit()).unwrap()].parse())
+            .collect::<Result<_, _>>()
+            .unwrap();
+        ids[..3].try_into().unwrap()
     };
-    let ([inner, outer_part, inner_part], [lone, ..], [own, ..]) =
-        (used("inner"), used("lone"), used("own"));
+    let [[inside, outer, inner], [lone, ..], [own, ..], [out, ..]]: [[u64; 3]; 4] =
+        ["in", "lone", "own", "out"].map(used);
+    let centres = |entities: &str| {
+        let report = open(&and(&text, entities)).compare();
+        [lone, own, inside, out].map(|o| outcome(&report, On::Occurrence(o), Kind::Centre))
+    };
+    let right = Outcome::Matches;
+    let left_out = not(Why::UseLeftOut {
+        occurrence: 90000,
+        why: UseFault::Cyclic,
+    });
+    let used = format!("#90000=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{inner},#{outer},$);\n");
+    assert_eq!(centres(&used), [right, right, left_out, left_out]);
+    let bodiless = format!(
+        "#90000=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#90003,#90003,$);\n\
+         #90001=PRODUCT('frame','frame','',());\n\
+         #90002=PRODUCT_DEFINITION_FORMATION('','',#90001);\n\
+         #90003=PRODUCT_DEFINITION('design','',#90002,$);\n\
+         #90004=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{inner},#90003,$);\n"
+    );
+    assert_eq!(centres(&bodiless), [right; 4]);
+}
+
+/// A part that places nothing but itself, once more, is an assembly in the file, though the tree
+/// has nothing in it: whether its volume is of its own body alone is not said.
+#[test]
+fn an_assembly_with_nothing_in_the_tree_is_an_assembly() {
+    let text = one(false);
+    let part = id(&text, "=PRODUCT_DEFINITION(");
+    // A part above it, for it to be reached.
     let text = and(
         &text,
         &format!(
-            "#90000=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{inner_part},#{outer_part},$);\n"
+            "#90000=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{part},#{part},$);\n\
+             #90001=PRODUCT('top','top','',());\n\
+             #90002=PRODUCT_DEFINITION_FORMATION('','',#90001);\n\
+             #90003=PRODUCT_DEFINITION('design','',#90002,$);\n\
+             #90004=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#90003,#{part},$);\n"
         ),
     );
     let report = open(&text).compare();
-    for whole in [lone, own] {
-        let outcome = outcome(&report, On::Occurrence(whole), Kind::Centre);
-        assert_eq!(outcome, Outcome::Matches);
+    for kind in OF_SOLIDS {
+        let outcome = outcome(&report, On::Part(part), kind);
+        assert_eq!(outcome, not(Why::Assembly), "{kind:?}");
     }
-    let short = outcome(&report, On::Occurrence(inner), Kind::Centre);
-    assert!(matches!(short, Outcome::NotChecked { .. }), "{short:?}");
 }

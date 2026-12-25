@@ -368,7 +368,7 @@ fn is_definition(ex: &Exchange, id: u64) -> bool {
 }
 
 /// Whether `#id` is a use of a part in an assembly, one of those the number of children counts.
-fn is_occurrence(ex: &Exchange, id: u64) -> bool {
+pub(crate) fn is_occurrence(ex: &Exchange, id: u64) -> bool {
     ex.get(id)
         .is_some_and(|e| e.has("NEXT_ASSEMBLY_USAGE_OCCURRENCE"))
 }

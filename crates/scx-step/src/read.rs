@@ -441,8 +441,14 @@ pub(crate) fn read_with(
     // Those of the bodies came first, whatever their representations.
     assumed.sort_by_key(|a| a.representation);
     let alternatives = shapes::alternatives(ex, &products);
-    let (products, left_out) =
-        products::tree(&products, &lengths, &read_in, &mut holders, &alternatives)?;
+    let (products, left_out) = products::tree(
+        ex,
+        &products,
+        &lengths,
+        &read_in,
+        &mut holders,
+        &alternatives,
+    )?;
     warnings.extend(left_out);
     if holders.short() {
         warnings.push(ImportWarning::FacesNotCompared {

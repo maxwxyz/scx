@@ -13,6 +13,9 @@
 //!   and a part placed wrong or turned wrong moves it.
 //! - **Centroid of an instance.** A `geometric validation property` on the shape of an
 //!   occurrence: the centre of all it places, in the frame of the assembly it is placed in.
+//!
+//! Each is of all that is placed, and compared only where all of it is in the tree: not where a
+//! use of a part was left out of it ([`ProductTree::lacking_uses`]).
 
 use std::collections::BTreeMap;
 
@@ -26,7 +29,7 @@ use super::{
     Judged, Limits, Property, Sum, Totals, Unread, apart, count, counted, is_occurrence, item_name,
     point,
 };
-use crate::products::ProductTree;
+use crate::products::{LackingUses, LeftOutUse, ProductTree};
 
 /// The name every assembly validation property carries.
 pub(crate) const NAME: &str = "assembly validation property";
@@ -99,13 +102,15 @@ pub(super) struct Placed<'a> {
     children: Vec<Vec<usize>>,
     /// What is placed in each definition that is an assembly.
     assemblies: BTreeMap<u64, Assembly>,
+    /// The uses left out of each instance.
+    lacking: BTreeMap<usize, &'a LackingUses>,
 }
 
 /// What occurrences of the kind the practice counts place in an assembly.
 struct Assembly {
-    /// How many there are.
-    children: u64,
-    /// Their notional solids; `Err`: one has no place.
+    /// How many there are; `Err`: more than are in the tree.
+    children: Result<u64, Why>,
+    /// Their notional solids; `Err`: one has no place, or is not in the tree.
     notional: Result<Notional, Why>,
 }
 
@@ -118,7 +123,10 @@ impl<'a> Placed<'a> {
             occurrences: BTreeMap::new(),
             children: vec![Vec::new(); n],
             assemblies: BTreeMap::new(),
+            lacking: tree.lacking_uses.iter().map(|l| (l.instance, l)).collect(),
         };
+        // The first with a place whose children are all in the tree, for what they are.
+        let mut whole: BTreeMap<u64, usize> = BTreeMap::new();
         // Those with a place first, so that they are the ones kept.
         for placed in [true, false] {
             for (i, instance) in tree.instances.iter().enumerate() {
@@ -127,6 +135,9 @@ impl<'a> Placed<'a> {
                 }
                 if let Some(part) = tree.parts.get(instance.part) {
                     out.parts.entry(part.definition).or_insert(i);
+                    if placed && out.lacking(i).and_then(|l| l.counted).is_none() {
+                        whole.entry(part.definition).or_insert(i);
+                    }
                 }
                 if let Some(by) = &instance.by {
                     out.occurrences.entry(by.entity).or_insert(i);
@@ -147,7 +158,10 @@ impl<'a> Placed<'a> {
         out.assemblies = out
             .parts
             .iter()
-            .filter_map(|(&definition, &i)| Some((definition, out.assembly(ex, i)?)))
+            .filter_map(|(definition, i)| {
+                let i = whole.get(definition).unwrap_or(i);
+                Some((*definition, out.assembly(ex, *i)?))
+            })
             .collect();
         out
     }
@@ -184,6 +198,11 @@ impl<'a> Placed<'a> {
         Some((i, self.assemblies.contains_key(&definition)))
     }
 
+    /// What was left out of the uses in instance `i`; `None` for nothing.
+    fn lacking(&self, i: usize) -> Option<&'a LackingUses> {
+        self.lacking.get(&i).copied()
+    }
+
     /// The definitions that are assemblies, in entity order.
     pub(super) fn assemblies(&self) -> impl Iterator<Item = u64> {
         self.assemblies.keys().copied()
@@ -191,7 +210,8 @@ impl<'a> Placed<'a> {
 
     /// Instance `i` as an assembly; `None` when nothing the practice counts is placed in it.
     fn assembly(&self, ex: &Exchange, i: usize) -> Option<Assembly> {
-        let (mut children, mut fault) = (0_u64, None);
+        let lacks = self.lacking(i).and_then(|l| l.counted).map(Why::from);
+        let (mut children, mut fault) = (0_u64, lacks);
         let (mut origins, mut diagonals) = (Moment::default(), Moment::default());
         for &c in self.children.get(i)? {
             let by = self.tree.instances.get(c).and_then(|i| i.by.as_ref());
@@ -215,7 +235,10 @@ impl<'a> Placed<'a> {
             (None, Some(origins), Some(diagonals)) => Ok(Notional { origins, diagonals }),
             (fault, ..) => Err(fault.unwrap_or(Why::NoChildren)),
         };
-        (children > 0).then_some(Assembly { children, notional })
+        (children > 0 || lacks.is_some()).then_some(Assembly {
+            children: lacks.map_or(Ok(children), Err),
+            notional,
+        })
     }
 
     /// The map from the frame of what instance `i` places to that of the instance it is placed
@@ -254,7 +277,10 @@ impl<'a> Placed<'a> {
         }
         let assembly = self.assemblies.get(&definition);
         match stated {
-            Stated::Children(stated) => counted(stated, assembly.map_or(0, |a| a.children)),
+            Stated::Children(stated) => match assembly.map_or(Ok(0), |a| a.children) {
+                Ok(found) => counted(stated, found),
+                Err(why) => Judged::Skipped(why),
+            },
             Stated::Notional(stated, unit) => match assembly.map(|a| &a.notional) {
                 Some(Ok(found)) => judged_notional(stated, unit, found, limits),
                 Some(Err(why)) => Judged::Skipped(*why),
@@ -263,9 +289,9 @@ impl<'a> Placed<'a> {
         }
     }
 
-    /// What the bodies in and below each instance add up to, in its frame, when `own` has those
-    /// of a definition's own bodies in its frame.
-    pub(super) fn sums(&self, mut own: impl FnMut(u64) -> Totals) -> Vec<Totals> {
+    /// What the solids, or `sheets`, in and below each instance add up to, in its frame, when `own`
+    /// has those of a definition's own bodies in its frame.
+    pub(super) fn sums(&self, sheets: bool, mut own: impl FnMut(u64) -> Totals) -> Vec<Totals> {
         let instances = &self.tree.instances;
         let mut out = vec![Totals::Known(Sum::NONE); instances.len()];
         // What an instance places stands after it, so it has its sum when the instance needs it.
@@ -278,6 +304,11 @@ impl<'a> Placed<'a> {
                     Totals::Known(more) => Totals::Known(sum.and(&more)),
                     unknown @ Totals::Unknown(_) => unknown,
                 };
+            }
+            let lacks = self.lacking(i);
+            let lacks = lacks.and_then(|l| if sheets { l.sheets } else { l.solids });
+            if let (Totals::Known(_), Some(lacks)) = (total, lacks) {
+                total = Totals::Unknown(lacks.into());
             }
             if let Some(slot) = out.get_mut(i) {
                 *slot = total;
@@ -346,6 +377,13 @@ impl<'a> Placed<'a> {
             }
         }
         out
+    }
+}
+
+impl From<LeftOutUse> for Why {
+    fn from(left_out: LeftOutUse) -> Self {
+        let LeftOutUse { occurrence, why } = left_out;
+        Self::UseLeftOut { occurrence, why }
     }
 }
 
