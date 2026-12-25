@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
 
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector};
@@ -1653,4 +1654,58 @@ fn an_older_side_is_an_estimate_in_every_net_made_from_it() {
 fn knots_more(s: &NurbsSurface<3>, axis: ParamAxis) -> NurbsSurface<3> {
     let (lo, hi) = s.knot_vector(axis).ends();
     s.insert_knot(axis, lo + 0.375 * (hi - lo), 1).unwrap()
+}
+
+/// Row `PF8525`: weights the size of the least normal number make any distance small in the stored
+/// products. A net whose low u side is an edge half a millimetre long, its second weight `2w`, and the same
+/// net with every weight doubled: neither side is marked, and none is read as a pole though it is said
+/// to be an older one. A side of that weight that is one point to a rounding still is.
+#[test]
+fn a_side_of_tiny_weight_is_no_point_for_its_products() {
+    let w = f64::MIN_POSITIVE;
+    let net = |t: f64, by: f64, end: f64| {
+        let v = KnotVector::new(1, vec![0.0, 0.0, t, t]).unwrap();
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [end, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [2.0, 2.0, 1.0],
+        ];
+        let weights = [1.0, 2.0 * w, 1.0, 1.0].map(|x| x * by).to_vec();
+        let (points, weights) = (Net::new(2, 2, points), Net::new(2, 2, weights));
+        NurbsSurface::new(u, v, points.unwrap(), Some(weights.unwrap())).unwrap()
+    };
+    for t in [fmath::powi(2.0, -495), 1.0] {
+        for by in [1.0, 2.0] {
+            let s = net(t, by, 0.5);
+            let marked = s.clone().with_older_sides();
+            assert_eq!(
+                marked.side_origins(),
+                &[SideOrigin::Unstated; 4],
+                "{t} {by}"
+            );
+            assert!(s.smooth_poles().is_empty(), "{t} {by}");
+            // the second check, asked whatever the first said
+            let [_, b, c, d] = *s.side_origins();
+            let told = s.with_side_origins([SideOrigin::Older, b, c, d]);
+            assert!(told.smooth_poles().is_empty(), "{t} {by}: told so");
+        }
+    }
+    // a unit weight's side a rounding apart, and the same net with its weights scaled down
+    let a = 0.1_f64;
+    for scale in [1.0, fmath::powi(2.0, -900)] {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [a, 0.0, 0.0],
+            [a, 1.0, 0.0],
+            [a.next_up(), 0.0, 0.0],
+            [a, 0.0, 1.0],
+        ];
+        let weights = Net::new(2, 2, [1.0, 1.0, 1.5, 1.0].map(|x| x * scale).to_vec());
+        let points = Net::new(2, 2, points).unwrap();
+        let s = NurbsSurface::new(k(), k(), points, Some(weights.unwrap())).unwrap();
+        let marked = s.with_older_sides();
+        assert_eq!(marked.side_origins()[2], SideOrigin::Older, "{scale}");
+    }
 }

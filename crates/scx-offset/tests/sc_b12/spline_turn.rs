@@ -449,6 +449,107 @@ fn two_halves_of_a_cone_leave_their_rim_open() {
     full_clean("halves", b);
 }
 
+/// `b` with its one collapsed edge stored as edges on the same vertex, its pcurve cut at `cuts`, shares
+/// of its interval: the face walks them in the edge's sense, each in that sense or, for those
+/// `turned`, on the pcurve drawn backwards and against it.
+fn tip_cut(b: &Brep, cuts: &[f64], turned: &[bool]) -> Brep {
+    let shape = |e: &scx_brep::Edge<'_>| matches!(e.shape(), EdgeShape::Collapsed);
+    let tip = b.edges().find(shape).unwrap();
+    let (id, geom) = (tip.id(), tip.geometry().clone());
+    let mut draft = b.edit();
+    let mut edges = vec![id];
+    for _ in cuts {
+        edges.push(draft.add_edge(geom.clone()).unwrap());
+    }
+    draft
+        .edit_face(all_faces(b)[0], |rec| {
+            let uses = &mut rec.loops[0].uses;
+            let k = uses.iter().position(|u| u.edge == id).unwrap();
+            let old = uses.remove(k);
+            let UseGeom::Pcurve { curve, interval } = &old.geom else {
+                panic!("a pcurve")
+            };
+            let mut at = vec![0.0];
+            at.extend(cuts);
+            at.push(1.0);
+            let share = |s: f64| interval.min() + (interval.max() - interval.min()) * s;
+            let mut new: Vec<_> = (at.windows(2).zip(&edges).zip(turned))
+                .map(|((w, &edge), &turned)| {
+                    let mut u = old.clone();
+                    u.edge = edge;
+                    let (a, z) = (share(w[0]), share(w[1]));
+                    if turned {
+                        let (p, q) = (curve.point(a), curve.point(z));
+                        u.sense = u.sense.reversed();
+                        u.geom = UseGeom::Pcurve {
+                            curve: Curve2::Line(Line2::new(q, p - q).unwrap()),
+                            interval: Extent1d::new(0.0, 1.0).unwrap(),
+                        };
+                    } else {
+                        u.geom = UseGeom::Pcurve {
+                            curve: curve.clone(),
+                            interval: Extent1d::new(a, z).unwrap(),
+                        };
+                    }
+                    u
+                })
+                .collect();
+            if old.sense == scx_num::frame::Sense::Reversed {
+                new.reverse();
+            }
+            uses.splice(k..k, new);
+        })
+        .unwrap();
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// A whole turn whose tip is stored as two or three edges, in either sense, is closed by one ball as
+/// it is with one edge: the rim is the same circle in as many arcs (review 1300E). A quarter turn's
+/// rim stays open in pieces too.
+#[test]
+fn a_tip_stored_as_several_edges_is_closed_by_one_ball() {
+    for profile in [&CONE[..], &SHARP[..]] {
+        for (kind, b, quarter) in [
+            ("turn", sheet(profile, TAU), sheet(profile, 0.5 * PI)),
+            ("net", net(profile, TAU), net(profile, 0.5 * PI)),
+        ] {
+            let ball = cap_area(D, slopes(profile)[0]);
+            let all = [
+                (&[0.5][..], &[false, false][..]),
+                (&[0.2, 0.7], &[true, false, true]),
+                (&[0.5], &[false, true]),
+                (&[0.5], &[true, true]),
+                (&[0.2, 0.7], &[false, false, false]),
+            ];
+            // every way of storing it on the cone alone: the spline's takes the same arcs
+            let ways = if profile.len() == 2 {
+                &all[..]
+            } else {
+                &all[..2]
+            };
+            for &(cuts, turned) in ways {
+                let case = format!("{kind} of {}, {cuts:?} {turned:?}", profile.len());
+                let split = tip_cut(&b, cuts, turned);
+                full_clean(&case, &split);
+                for (b, d) in [(&split, D), (&turned_ids(&split, &all_faces(&split)), -D)] {
+                    let o = moved(b, d).unwrap_or_else(|e| panic!("{case} by {d}: {e:?}"));
+                    assert_eq!(o.faces[0].caps.len(), 1, "{case} by {d}");
+                    let made = &o.done.body;
+                    let k = cuts.len();
+                    assert_eq!(counts(made), [2, 5 + k, 3 + k], "{case} by {d}");
+                    let want = swept(profile, D) * TAU + ball;
+                    near(&case, area(made), want, 1e-7);
+                    full_clean(&case, made);
+                }
+            }
+            let o = moved(&tip_cut(&quarter, &[0.5], &[false, true]), D).unwrap();
+            assert!(o.faces[0].caps.is_empty(), "{kind}, a quarter");
+            let want = swept(profile, D) * 0.5 * PI;
+            near("a quarter", area(&o.done.body), want, 1e-7);
+        }
+    }
+}
+
 /// Towards the axis the sheet would have to be cut where it crosses it: still refused.
 #[test]
 fn a_sharp_pole_moved_across_its_axis_is_refused() {

@@ -62,7 +62,7 @@ use crate::surface::{Apex, Route};
 mod apex_rim;
 mod rail;
 
-use apex_rim::Rim;
+use apex_rim::{Rim, RimEdge};
 pub use rail::Rail;
 
 /// How closely a curve must keep to the structure the image proof needs (parallel to the
@@ -557,7 +557,7 @@ fn sheet_of(
         apart: BTreeSet::new(),
         ready: BTreeMap::new(),
         rims: BTreeMap::new(),
-        whole: Vec::new(),
+        arcs: Vec::new(),
         rails: matches!(route, Route::Defined | Route::Identity | Route::Revolved).then_some(aim),
         route,
         given: Vec::new(),
@@ -591,6 +591,14 @@ fn sheet_of(
         }
         loops.push(uses);
         copied.push(LoopRecord::new(kept));
+    }
+    // Asked before the loops are written: where the edge is not at the tip they may not close.
+    let mut whole = Vec::new();
+    for run in apex_rim::closed_runs(std::mem::take(&mut sheet.arcs)) {
+        let first = run.first().ok_or_else(absent)?;
+        let tip = apex_rim::tip(first, &run, body.resolution().zone().mm())
+            .map_err(|(edge, why)| fail_at(made.face, edge, why))?;
+        whole.push((run, tip));
     }
     let surface = made.offset.surface.clone();
     // A distance of zero keeps the surface, so the pcurves carry over as they are, whatever
@@ -645,8 +653,15 @@ fn sheet_of(
         .draft
         .add_face(FaceRecord::new(surface, [shell, shell], records))?;
     let mut caps = Vec::new();
-    for (rim, used, tip) in std::mem::take(&mut sheet.whole) {
-        caps.push(rim.cap(&mut sheet.draft, used, tip, made, shell, doc)?);
+    for (run, tip) in &whole {
+        caps.push(apex_rim::cap(
+            run,
+            &mut sheet.draft,
+            *tip,
+            made,
+            shell,
+            doc,
+        )?);
     }
     let images = std::mem::take(&mut sheet.images);
     let (sheet, _) = sheet
@@ -659,6 +674,11 @@ fn sheet_of(
         caps,
         images,
     })
+}
+
+/// `why` the image of `face`'s edge `edge` cannot be made.
+const fn fail_at(face: FaceId, edge: EdgeId, why: EdgeImage) -> OffsetSheetsError {
+    OffsetSheetsError::Edge { face, edge, why }
 }
 
 /// Each use's groups at its edge's start and end, the uses in loop order: the corners of
@@ -743,9 +763,9 @@ struct Sheet<'b> {
     ready: BTreeMap<EdgeId, rail::Image>,
     /// The collapsed edges the offset opens to a circle ([`Sheet::rims`]).
     rims: BTreeMap<EdgeId, Rim>,
-    /// The rims all the way round, each with its edge, the face's sense along it, its vertex and
-    /// the surface's tip: a ball closes each ([`Rim::cap`]).
-    whole: Vec<(Rim, (EdgeId, Sense, VertexId), Point3)>,
+    /// The rims' edges, in loop order: a ball closes each run of them that goes all the way round,
+    /// one edge or several ([`apex_rim::closed_runs`]).
+    arcs: Vec<RimEdge>,
     /// On a procedural offset or a fitted revolution, the aim its edges' images are fitted
     /// to ([`rail`]).
     rails: Option<f64>,
@@ -861,12 +881,12 @@ impl Sheet<'_> {
         Ok(())
     }
 
-    /// The edge on the circle `rim` the collapsed edge `u` of `face` uses became, between the
-    /// groups `at` of its ends' corners at the source vertex `apex`.
+    /// The edge on the circle `rim` the collapsed edge `u` uses became, between the groups `at` of
+    /// its ends' corners at the source vertex `apex`.
     fn rim_edge(
         &mut self,
         rim: Rim,
-        (face, u): (FaceId, &EdgeUse),
+        u: &EdgeUse,
         apex: VertexId,
         at: [usize; 2],
     ) -> Result<EdgeId, OffsetSheetsError> {
@@ -877,14 +897,13 @@ impl Sheet<'_> {
         let b = self.vertex((apex, at[1]), ends[1])?;
         let id = self.draft.add_edge(EdgeGeom::new(shape, [a, b]))?;
         self.edges.insert(u.edge, id);
-        if closed {
-            let tip = rim.tip().map_err(|why| OffsetSheetsError::Edge {
-                face,
-                edge: u.edge,
-                why,
-            })?;
-            self.whole.push((rim, (id, u.sense, a), tip));
-        }
+        self.arcs.push(RimEdge {
+            rim,
+            source: u.edge,
+            edge: id,
+            sense: u.sense,
+            ends: [a, b],
+        });
         Ok(id)
     }
 
@@ -929,7 +948,7 @@ impl Sheet<'_> {
             .record()
             .surface;
         if let Some(&rim) = self.rims.get(&u.edge) {
-            return self.rim_edge(rim, (made.face, u), geom.ends[0], at);
+            return self.rim_edge(rim, u, geom.ends[0], at);
         }
         let new = match (&geom.shape, &u.geom) {
             (EdgeShape::Collapsed, use_geom) => {

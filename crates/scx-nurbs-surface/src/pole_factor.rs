@@ -88,6 +88,7 @@ use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_nurbs::Approach;
 
+use crate::collapse::near_product;
 use crate::{Boundary, Net, NurbsSurface, ParamAxis, SideOrigin};
 
 /// A smooth pole of a NURBS surface and its factor over the band beside it (module docs).
@@ -550,11 +551,13 @@ impl PoleFactor {
         let mut shift_res = 0.0_f64;
         for &(p, w) in &row {
             for (pc, cc) in p.into_iter().zip(apex) {
-                let tol = gamma(32) * (pc.abs() + cc.abs() * w) + f64::MIN_POSITIVE;
-                let miss = fma(-cc, w, pc).abs();
-                if miss > tol {
-                    return None;
-                }
+                let miss = if one_point.is_some() || exact.is_some() {
+                    let tol = gamma(32) * (pc.abs() + cc.abs() * w) + f64::MIN_POSITIVE;
+                    let miss = fma(-cc, w, pc).abs();
+                    (miss <= tol).then_some(miss)
+                } else {
+                    near_product(pc, cc, w)
+                }?;
                 if one_point.is_none() {
                     shift_res = shift_res.max(miss);
                 }

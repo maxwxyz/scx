@@ -23,7 +23,7 @@
 //! | `Surface::extended_by_distance`, Natural mode (`surface/extend.rs`) | [`NurbsSurface::extended`], to a parameter box (no distance solve) |
 
 use scx_num::certified::gamma;
-use scx_num::eft::{fma, less_product};
+use scx_num::eft::less_product;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, norm3_upper, round_up};
@@ -31,7 +31,7 @@ use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, Coarse, CompatibleCurves, KnotVector, NurbsError, less_point};
 
-use crate::collapse::{product_and_error, same_product};
+use crate::collapse::{near_product, product_and_error, same_product};
 use crate::{
     Boundary, Net, NetCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result, SideOrigin,
 };
@@ -83,10 +83,9 @@ fn near_point<const D: usize>(cells: &(impl Iterator<Item = Control<D>> + Clone)
         return false;
     };
     let a = x0.map(|x| x * (1.0 / w0));
-    cells.clone().all(|(_, x, w)| {
-        x.iter().zip(a).all(|(&x, a)| {
-            fma(-a, w, x).abs() <= gamma(32) * (x.abs() + a.abs() * w) + f64::MIN_POSITIVE
-        })
+    (cells.clone()).all(|(_, x, w)| {
+        let mut near = x.iter().zip(a).map(|(&x, a)| near_product(x, a, w));
+        near.all(|miss| miss.is_some())
     })
 }
 

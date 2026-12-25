@@ -146,77 +146,144 @@ impl Rim {
         })
     }
 
-    /// The surface's tip, the point a ball closing the whole rim is about.
-    ///
-    /// # Errors
-    ///
-    /// [`EdgeImage::OffTip`] where the source's edge is not at it.
-    pub(super) fn tip(&self) -> Result<Point3, EdgeImage> {
-        self.tip.ok_or(EdgeImage::OffTip)
-    }
-
     /// The rim's start and end.
     pub(super) const fn ends(&self) -> [Point3; 2] {
         [self.start, self.end]
     }
+}
 
-    /// The ball's face closing the whole rim `edge`, which the moved face uses in `sense` and
-    /// which starts and ends at `vertex`: about the surface's tip `old` ([`Rim::tip`]), its natural normal the moved
-    /// face's along the rim, with a seam from `vertex` to its pole.
-    ///
-    /// # Errors
-    ///
-    /// [`OffsetSheetsError::Pcurves`] where the rim stands off the ball, and the draft's own
-    /// faults.
-    pub(super) fn cap(
-        &self,
-        draft: &mut Draft,
-        (edge, sense, vertex): (EdgeId, Sense, VertexId),
-        old: Point3,
-        made: &FaceOffset,
-        shell: ShellId,
-        doc: Document,
-    ) -> Result<FaceId, OffsetSheetsError> {
-        // The moved face's natural normal at the rim is the way it moved, the face lies to the
-        // left of its loop about it, and the ball runs on from the rim the other way.
-        let along = made.along.mm();
-        let x = self.start - old;
-        let walk = self.axis.cross(self.start - self.centre) * sense.sign();
-        let into = x.cross(walk) * along.signum();
-        let up = self.axis * -into.dot(self.axis).signum();
-        let radius = Length::from_mm(along.abs());
-        let ball = Frame::new(old, up, x).ok_or_else(absent)?;
-        let faces_out = if along > 0.0 {
-            Sense::Forward
-        } else {
-            Sense::Reversed
-        };
-        let ball = Surface::Sphere(Sphere::new(ball, radius, faces_out).map_err(|_| absent())?);
-        let side = x.cross(up);
-        let seam = Frame::new(old, side, x).ok_or_else(absent)?;
-        let seam = Circle::new(seam, radius, Sense::Forward).map_err(|_| absent())?;
-        let quarter = Extent1d::new(0.0, atan2(side.length(), x.dot(up))).ok_or_else(absent)?;
-        let pole = draft.add_vertex(VertexRecord::new(old + up * along.abs()))?;
-        let seam = draft.add_edge(EdgeGeom::new(
-            EdgeShape::Curve {
-                curve: Curve::Circle(seam),
-                interval: quarter,
-            },
-            [vertex, pole],
-        ))?;
-        let tip = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [pole, pole]))?;
-        let around = vec![
-            (edge, sense.reversed()),
-            (seam, Sense::Forward),
-            (tip, Sense::Forward),
-            (seam, Sense::Reversed),
-        ];
-        let records = draft.exact_loops(&ball, &[around], &doc).map_err(|cause| {
-            OffsetSheetsError::Pcurves {
+/// One edge on a rim, as the moved face uses it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RimEdge {
+    pub(super) rim: Rim,
+    /// The source's collapsed edge.
+    pub(super) source: EdgeId,
+    /// The edge on the circle, and the face's sense along it.
+    pub(super) edge: EdgeId,
+    pub(super) sense: Sense,
+    /// The edge's own start and end.
+    pub(super) ends: [VertexId; 2],
+}
+
+impl RimEdge {
+    /// Where the face's loop comes onto the edge and where it leaves it.
+    const fn walked(&self) -> [VertexId; 2] {
+        let [a, b] = self.ends;
+        match self.sense {
+            Sense::Forward => [a, b],
+            Sense::Reversed => [b, a],
+        }
+    }
+}
+
+/// The runs of `arcs`, a face's rims in loop order, that come back to the vertex they start at, each
+/// in the order the face walks it. A pole's collapsed edge may be stored as several, so its whole
+/// circle is as many edges, end to end; what comes to an end is the open rim of a part turn.
+pub(super) fn closed_runs(mut arcs: Vec<RimEdge>) -> Vec<Vec<RimEdge>> {
+    let mut closed = Vec::new();
+    while !arcs.is_empty() {
+        let first = arcs.remove(0);
+        let [from, mut at] = first.walked();
+        let mut run = vec![first];
+        while at != from {
+            let Some(next) = arcs.iter().position(|a| a.walked()[0] == at) else {
+                break;
+            };
+            let arc = arcs.remove(next);
+            [_, at] = arc.walked();
+            run.push(arc);
+        }
+        if at == from {
+            closed.push(run);
+        }
+    }
+    closed
+}
+
+/// The surface's tip, the one point a ball closing the whole `run` is about.
+///
+/// # Errors
+///
+/// The source's edge that is not at it, to `zone`, and [`EdgeImage::OffTip`].
+pub(super) fn tip(
+    first: &RimEdge,
+    run: &[RimEdge],
+    zone: f64,
+) -> Result<Point3, (EdgeId, EdgeImage)> {
+    let of = |a: &RimEdge| a.rim.tip.ok_or((a.source, EdgeImage::OffTip));
+    let tip = of(first)?;
+    for arc in run {
+        if (of(arc)? - tip).length() > zone {
+            return Err((arc.source, EdgeImage::OffTip));
+        }
+    }
+    Ok(tip)
+}
+
+/// The ball's face closing `run`, a whole rim the moved face walks in this order: about the
+/// surface's tip `old` ([`tip`]), its natural normal the moved face's along the rim, with a seam to
+/// its pole from the vertex the run starts at.
+///
+/// # Errors
+///
+/// [`OffsetSheetsError::Pcurves`] where the rim stands off the ball, and the draft's own
+/// faults.
+pub(super) fn cap(
+    run: &[RimEdge],
+    draft: &mut Draft,
+    old: Point3,
+    made: &FaceOffset,
+    shell: ShellId,
+    doc: Document,
+) -> Result<FaceId, OffsetSheetsError> {
+    let first = run.first().ok_or_else(absent)?;
+    let (rim, sense, [vertex, _]) = (first.rim, first.sense, first.walked());
+    let start = match sense {
+        Sense::Forward => rim.start,
+        Sense::Reversed => rim.end,
+    };
+    // The moved face's natural normal at the rim is the way it moved, the face lies to the
+    // left of its loop about it, and the ball runs on from the rim the other way.
+    let along = made.along.mm();
+    let x = start - old;
+    let walk = rim.axis.cross(start - rim.centre) * sense.sign();
+    let into = x.cross(walk) * along.signum();
+    let up = rim.axis * -into.dot(rim.axis).signum();
+    let radius = Length::from_mm(along.abs());
+    let ball = Frame::new(old, up, x).ok_or_else(absent)?;
+    let faces_out = if along > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let ball = Surface::Sphere(Sphere::new(ball, radius, faces_out).map_err(|_| absent())?);
+    let side = x.cross(up);
+    let seam = Frame::new(old, side, x).ok_or_else(absent)?;
+    let seam = Circle::new(seam, radius, Sense::Forward).map_err(|_| absent())?;
+    let quarter = Extent1d::new(0.0, atan2(side.length(), x.dot(up))).ok_or_else(absent)?;
+    let pole = draft.add_vertex(VertexRecord::new(old + up * along.abs()))?;
+    let seam = draft.add_edge(EdgeGeom::new(
+        EdgeShape::Curve {
+            curve: Curve::Circle(seam),
+            interval: quarter,
+        },
+        [vertex, pole],
+    ))?;
+    let tip = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [pole, pole]))?;
+    let mut around: Vec<_> = (run.iter().rev())
+        .map(|a| (a.edge, a.sense.reversed()))
+        .collect();
+    around.extend([
+        (seam, Sense::Forward),
+        (tip, Sense::Forward),
+        (seam, Sense::Reversed),
+    ]);
+    let records =
+        draft
+            .exact_loops(&ball, &[around], &doc)
+            .map_err(|cause| OffsetSheetsError::Pcurves {
                 face: made.face,
                 cause,
-            }
-        })?;
-        Ok(draft.add_face(FaceRecord::new(ball, [shell, shell], records))?)
-    }
+            })?;
+    Ok(draft.add_face(FaceRecord::new(ball, [shell, shell], records))?)
 }
