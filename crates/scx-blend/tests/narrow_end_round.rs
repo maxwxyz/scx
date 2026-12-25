@@ -18,16 +18,22 @@ use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, RollWhy, 
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceSide, RegionId, ShellRecord,
+    VertexRecord,
+};
 use scx_check::Scope;
+use scx_curve::{Curve, Line};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
@@ -1183,6 +1189,116 @@ fn leaves_at_a_square_step_run_out_beside_a_distant_setback_in_either_order() {
                     match (a, b) {
                         (Ok(a), Ok(b)) if (a - b).abs() < 1e-7 => {}
                         (a, b) => wrong.push(format!("{what}: {a:?}, not {b:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A vertex in space.
+fn point(at: Point3) -> Brep {
+    let mut d = Draft::new();
+    let v = d.add_vertex(VertexRecord::new(at)).unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.lone_vertices.push(v);
+    d.add_shell(shell).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// A straight wire of 0.5 along x.
+fn wire(at: Point3) -> Brep {
+    let mut d = Draft::new();
+    let ends = [0.0, 0.5].map(|x| d.add_vertex(VertexRecord::new(at + Vec3::X * x)).unwrap());
+    let shape = EdgeShape::Curve {
+        curve: Curve::Line(Line::new(at, Vec3::X).unwrap()),
+        interval: Extent1d::new(0.0, 0.5).unwrap(),
+    };
+    let e = d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.wires.push(e);
+    d.add_shell(shell).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// One face of a cube of 0.5, alone.
+fn sheet(at: Point3) -> Brep {
+    let doc = Document::default();
+    let p = |x: f64, y: f64| Point2::new(at.x + x, at.y + y);
+    let c = [p(0.0, 0.0), p(0.5, 0.0), p(0.5, 0.5), p(0.0, 0.5)];
+    let sides = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let span = Span::new(mm(at.z), mm(at.z + 0.5));
+    let cube = extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc)).unwrap();
+    let gone: Vec<FaceId> = cube.body.faces().skip(1).map(scx_brep::Face::id).collect();
+    cube.body.without_faces(&gone, &doc).unwrap()
+}
+
+/// Where the faces with no solid, the wires and the lone vertices of `b` are, by their boxes' corners.
+fn in_space(b: &Brep) -> [Vec<[Point3; 2]>; 3] {
+    let at = |b: scx_num::extent3d::Extent3d| [b.min(), b.max()];
+    let sheets = b
+        .faces()
+        .filter(|f| {
+            !FaceSide::BOTH
+                .iter()
+                .any(|&s| f.shell(s).region().is_solid())
+        })
+        .map(|f| at(f.bounding_box().unwrap()));
+    let wires = b.shells().flat_map(scx_brep::Shell::wires);
+    let points = b.shells().flat_map(scx_brep::Shell::lone_vertices);
+    [
+        sheets.collect(),
+        wires.map(|e| at(e.bounding_box().unwrap())).collect(),
+        points.map(|v| [v.point(); 2]).collect(),
+    ]
+}
+
+/// Row `PF8811`: a sheet, a wire or a lone vertex in the body stays where it was, or the blend is
+/// refused by name: beside a solid that is set aside (a solid's part of a body has none of them) and
+/// in the fill itself, beside the bevel. Clear of the fill, with no solid to set aside, the blend is
+/// the part's alone.
+#[test]
+fn what_is_in_space_with_no_solid_stays_or_the_blend_is_refused() {
+    let part = tab(TAB);
+    let cube = |z: f64| with_block(&part, [-62.5, -9.6, z], [-62.0, -9.1, z + 0.5]);
+    let (far, beside) = (
+        Point3::new(100.0, 100.0, 100.0),
+        Point3::new(-62.5, -9.6, 0.2),
+    );
+    let mut wrong = Vec::new();
+    for (kind, thing) in [(0, sheet as fn(Point3) -> Brep), (1, wire), (2, point)] {
+        for (name, solids, at, stays) in [
+            ("alone, far", part.clone(), far, true),
+            ("alone, in the fill", part.clone(), beside, false),
+            ("cube low", cube(0.2), far, false),
+            ("cube high", cube(5.0), far, false),
+        ] {
+            let doc = Document::default();
+            let body = scx_brep::compound(&[&solids, &thing(at)], &doc).unwrap().0;
+            let was = in_space(&body);
+            assert_eq!(was[kind].len(), 1, "{was:?}");
+            for size in [Ask::Round(4.0), Ask::Chamfer(4.0, 4.0)] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("kind {kind}, {name}, {size:?}, {proofs:?}");
+                    match cornered(&body, size, proofs) {
+                        Ok(made) => {
+                            let alone = cornered(&solids, size, proofs).unwrap().done.body;
+                            let (out, now) = (&made.done.body, in_space(&made.done.body));
+                            let off = vol(out) - vol(&alone);
+                            if !stays || now != was || off.abs() > 1e-7 {
+                                wrong
+                                    .push(format!("{what}: built, {off} more, {was:?} to {now:?}"));
+                            }
+                        }
+                        Err(InsertError::Unrolled {
+                            why: RollWhy::NarrowEnd { .. },
+                            ..
+                        }) if !stays => {}
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
                     }
                 }
             }
