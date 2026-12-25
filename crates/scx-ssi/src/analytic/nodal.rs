@@ -125,7 +125,7 @@ use super::{Intersection, IntersectionCurve};
 /// A vector of intervals.
 type V = [Ivl; 3];
 
-/// The coefficients of `1, cos(phi), sin(phi), cos^2(phi), sin(2 phi)` in a lobe's
+/// The coefficients of `sin^2(phi), cos(phi), sin(phi), cos^2(phi), sin(2 phi)` in a lobe's
 /// homogeneous point `(N, W)`.
 struct Trig {
     n: [V; 5],
@@ -246,12 +246,14 @@ fn spans(
 
 /// Quartic Bernstein controls on `[0, 1]` of each [`Trig`] basis function times
 /// `(1+t^2)^2`, scaled by six. Substituting `t = tan(phi/2)` gives, in order,
-/// `(1+t^2)^2, 1-t^4, 2t(1+t^2), (1-t^2)^2, 4t(1-t^2)`. A power `t^j` contributes
-/// `C(i,j)/C(4,j)` to control i. In particular the last two controls of
-/// `cos^2(phi)` vanish exactly. Forming them by cancellation of large interval
-/// coefficients can lose the entire rounding budget for nearly equal cylinders.
+/// `4t^2, 1-t^4, 2t(1+t^2), (1-t^2)^2, 4t(1-t^2)`. A power `t^j` contributes
+/// `C(i,j)/C(4,j)` to control i. The first two controls of `sin^2(phi)` and the last two of
+/// `cos^2(phi)` vanish exactly, so an end where one of them is 0 takes nothing from the other's
+/// coefficient, however large: a weight `A cos^2(phi) + B sin^2(phi)` is never a difference.
+/// Forming the ends by cancellation of large interval coefficients can lose the entire rounding
+/// budget for nearly equal cylinders, or for a ring torus with a small hole.
 const CONTROLS: [[f64; 5]; 5] = [
-    [6., 6., 8., 12., 24.],
+    [0., 0., 4., 12., 24.],
     [6., 6., 6., 6., 0.],
     [0., 3., 6., 12., 24.],
     [6., 6., 4., 0., 0.],
@@ -413,11 +415,11 @@ fn sphere_cylinder(s: &Revolution, big: f64, c: &Revolution, r: f64) -> Option<(
         p,
         neg(scale(zh, two * ri * root)),
         zero,
-        neg(scale(u, two * ri)),
+        sub(p, scale(u, two * ri)),
         neg(scale(y, ri)),
     ];
     let o = Ivl::from(0.0);
-    let w = [Ivl::from(1.0), o, o, o, o];
+    let w = [Ivl::from(1.0), o, o, Ivl::from(1.0), o];
     Some((Trig { n, w }, p))
 }
 
@@ -473,18 +475,17 @@ pub(super) fn torus_plane(
     let x = unit(cross(zv, nv));
     let z = cross(nv, x);
     // N = D p + 2 d sqrt(R r) cos phi x + r sqrt(R d) sin 2phi z,
-    // D = R + (d - R) cos^2 phi.
-    let (d0, d2) = (bi, d - bi);
+    // D = d cos^2 phi + R sin^2 phi.
     let (none, zero) = ([Ivl::from(0.0); 3], Ivl::from(0.0));
     let trig = Trig {
         n: [
-            scale(p, d0),
+            scale(p, bi),
             scale(x, two * d * (bi * ri).sqrt()),
             none,
-            scale(p, d2),
+            scale(p, d),
             scale(z, ri * (bi * d).sqrt()),
         ],
-        w: [d0, zero, zero, d2, zero],
+        w: [bi, zero, zero, d, zero],
     };
     // The curve meets the meridian circles' angle `psi` at the height `r sin psi`, and where
     // `x^2 = (R + r cos psi)^2 - d^2`: of the two, the one it crosses rather than grazes.
@@ -637,9 +638,10 @@ fn crossing_cylinders(
     let aw2 = rrs / (g * g);
     let (au, aw) = (au2.sqrt(), aw2.sqrt());
     let two = Ivl::from(2.0);
-    // W = u^2 + w^2, over `1, cos, sin, cos^2 phi, sin 2phi`.
+    // W = u^2 + w^2, over `sin^2, cos, sin, cos^2, sin 2phi`.
     let z = Ivl::from(0.0);
-    let w = [aw2 + w0 * w0, z, two * w0 * aw, au2 - aw2, z];
+    let w02 = w0.square();
+    let w = [aw2 + w02, z, two * w0 * aw, au2 + w02, z];
     // N = W p - 2 r u (b + u n + w c).
     let neg = |v: V| v.map(|x| x.times_point(-1.0));
     let ru2 = two * ri * au2;

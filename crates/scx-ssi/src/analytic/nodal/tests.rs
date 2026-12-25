@@ -804,3 +804,31 @@ fn close_cylinder_radii_keep_the_two_lobes() {
         }
     }
 }
+
+/// A ring torus whose hole is small beside it keeps its two lobes: the weight at a lobe's
+/// middle is the hole's radius `d`, which is not made as the difference of two radii.
+#[test]
+fn a_torus_with_a_small_hole_keeps_the_two_lobes() {
+    for d in [1.0 / 1024.0, 1.0 / 1_048_576.0, 1.0 / 1_073_741_824.0] {
+        let [big, small] = [4.0, 4.0 - d];
+        let up = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let (torus, wall) = (ring(up, [big, small], WHOLE), upright(d, 20.0));
+        for result in [solve(&torus, &wall), solve(&wall, &torus)] {
+            let (curves, points) = pieces(&result);
+            assert_eq!((curves.len(), points.len()), (2, 1), "{d}");
+            for c in curves {
+                assert_eq!(c.near, Length::ZERO);
+                for i in 0..=4096 {
+                    let t = c.span.min() + (c.span.max() - c.span.min()) * f64::from(i) / 4096.0;
+                    let p = c.curve.point(t);
+                    let rho = (p.x * p.x + p.y * p.y).sqrt() - big;
+                    let off = (rho * rho + p.z * p.z).sqrt() - small;
+                    assert!(
+                        (p.y - d).abs() < 1e-14 && off.abs() < 1e-10,
+                        "{d} {t} {off}"
+                    );
+                }
+            }
+        }
+    }
+}
