@@ -65,20 +65,9 @@ pub(crate) fn with_lost_pieces(
         return Ok(done);
     }
     let tol = body.resolution().zone().mm();
-    let mut seen: BTreeSet<[u64; 4]> = BTreeSet::new();
-    for f in crate::strip::short::holes_that_come_back_out(body, wall, tol, cx.stop)
-        .map_err(|_| OffsetError::Stopped)?
-    {
-        if open.contains(&f) {
-            continue;
-        }
-        let Some(hole) = Hole::of(body, f, open, wall) else {
-            continue;
-        };
-        // a hole's wall in two faces on one cylinder is asked once
-        if !seen.insert(hole.key()) {
-            continue;
-        }
+    let asked = crate::strip::short::holes_that_come_back_out(body, wall, tol, cx.stop)
+        .map_err(|_| OffsetError::Stopped)?;
+    for hole in holes(body, &asked, open, wall) {
         let boolean = |a: &Brep, b: &Brep, op, cx: &mut Cx<'_>| {
             solid_boolean(a, b, op, cx).map_err(OffsetError::Boolean)
         };
@@ -108,7 +97,7 @@ pub(crate) fn with_lost_pieces(
             .then(joined.report.kind());
         // the joined piece's own faces are the hole's wall moved
         let own = operands_as(joined.changes, |_| {
-            vec![Origin::Offset(scx_brep::Entity::Face(f))]
+            vec![Origin::Offset(scx_brep::Entity::Face(hole.face))]
         });
         let changes = done.changes.then(own, &joined.body, |o| o);
         done = Done::new(joined.body, changes, report);
@@ -116,9 +105,29 @@ pub(crate) fn with_lost_pieces(
     Ok(done)
 }
 
+/// The round holes of the faces `asked` that are not open, each once: a wall in several faces
+/// is one hole, known by its faces, as two holes may have one radius and one stored origin and run
+/// different ways.
+fn holes(body: &Brep, asked: &[FaceId], open: &[FaceId], wall: f64) -> Vec<Hole> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for &f in asked {
+        if open.contains(&f) || seen.contains(&f) {
+            continue;
+        }
+        if let Some(hole) = Hole::of(body, f, open, wall) {
+            seen.extend(hole.faces.iter().copied());
+            out.push(hole);
+        }
+    }
+    out
+}
+
 /// A round hole: its axis' frame, its radius, and the heights its wall stands between, with how
 /// far the wall round it goes on past each.
 struct Hole {
+    /// The face it was asked for.
+    face: FaceId,
     /// Its faces that are not open.
     faces: Vec<FaceId>,
     frame: Frame,
@@ -175,6 +184,7 @@ impl Hole {
             .filter(|g| !open.contains(g))
             .collect();
         (span[1] > span[0]).then_some(Self {
+            face: f,
             faces,
             frame,
             radius,
@@ -183,13 +193,11 @@ impl Hole {
         })
     }
 
-    fn key(&self) -> [u64; 4] {
-        let o = self.frame.origin();
-        [o.x, o.y, o.z, self.radius].map(f64::to_bits)
-    }
-
-    /// Whether every point of `missing` is shown to be the wall `d` or more from the hole's faces,
-    /// to within twice the resolution `tol`. A search that ends undecided shows nothing.
+    /// Whether every point of `missing` is shown to be the wall `d` from the hole's faces, less an
+    /// allowance of two zones (`tol`): a right cavity stands at `d` itself, which no search tells from less.
+    /// Only a certified lower bound of at least `d - 2 tol` shows it. A search cut short (its
+    /// budget, or the precision of its parts) still supplies the bound it had proved, and is held to
+    /// the same; one that supplies less shows nothing. A stop is [`OffsetError::Stopped`].
     fn is_clear_of(
         &self,
         body: &Brep,
@@ -198,7 +206,7 @@ impl Hole {
         cx: &mut Cx<'_>,
     ) -> Result<bool, OffsetError> {
         let theirs: Vec<FaceId> = missing.faces().map(scx_brep::Face::id).collect();
-        // a right cavity stands at `d` itself, which no search tells from less: ask `tol` under it
+        // decided `tol` under `d`, to a bracket `tol` wide: `d - 2 tol` at least where it straddles
         let aim = Aim::Decide {
             allowance: d - tol,
             width: tol,
@@ -251,5 +259,79 @@ impl Hole {
         scx_make::cylinder(&at, Length::from_mm(self.radius + by), height, cx)
             .map(|made| made.body)
             .map_err(|_| unread)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_boolean::boolean;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::*;
+
+    fn block(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+        let at = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+        scx_make::block(&at, size.map(Length::from_mm), cx)
+            .unwrap()
+            .body
+    }
+
+    /// A bore of radius 3, 30 long from the origin along `along`.
+    fn bore(along: Vec3, cx: &mut Cx<'_>) -> Brep {
+        let at = Frame::new(Point3::ORIGIN, along, Vec3::Y).unwrap();
+        scx_make::cylinder(&at, Length::from_mm(3.0), Length::from_mm(30.0), cx)
+            .unwrap()
+            .body
+    }
+
+    fn round(b: &Brep) -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .map(scx_brep::Face::id)
+            .collect()
+    }
+
+    /// Two bores of one radius from one origin, along X and along Z, are two holes in either
+    /// order; one bore cut in two by a slot along it is one hole of two faces.
+    #[test]
+    fn holes_are_known_by_their_faces() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let foot = block([10.0, -5.0, -5.0], [10.0, 10.0, 25.0], cx);
+        let arm = block([-5.0, -5.0, 10.0], [25.0, 10.0, 10.0], cx);
+        let mut b = boolean(&foot, &arm, BooleanOp::Union, cx).unwrap().body;
+        for along in [Vec3::X, Vec3::Z] {
+            let tool = bore(along, cx);
+            b = boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body;
+        }
+        let mut asked = round(&b);
+        for _ in 0..2 {
+            let found = holes(&b, &asked, &[], 1.0);
+            let [p, q] = found.as_slice() else {
+                panic!("{} holes", found.len())
+            };
+            assert_eq!(p.frame.origin(), q.frame.origin());
+            assert!(p.frame.z().as_vec().dot(q.frame.z().as_vec()).abs() < 1e-12);
+            assert!(p.faces.iter().all(|f| !q.faces.contains(f)));
+            assert_eq!(p.faces.len() + q.faces.len(), asked.len());
+            asked.reverse();
+        }
+        let plate = block([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0], cx);
+        let tool = bore(Vec3::Z, cx);
+        let b = boolean(&plate, &tool, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let slot = block([-6.0, -1.0, -1.0], [12.0, 2.0, 12.0], cx);
+        let b = boolean(&b, &slot, BooleanOp::Subtract, cx).unwrap().body;
+        let asked = round(&b);
+        assert_eq!(asked.len(), 2);
+        let found = holes(&b, &asked, &[], 1.0);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found.first().unwrap().faces.len(), 2);
     }
 }

@@ -795,7 +795,8 @@ pub enum OffsetError {
         face: FaceId,
         /// The two faces across its sides.
         beside: [FaceId; 2],
-        /// How far its moved faces could move before it closes.
+        /// How far its moved faces could move before it closes: this face's own limit, not a
+        /// promise that the whole body takes that much, nor that no larger move builds.
         largest: Length,
     },
     /// A moved plane passes where the kept sphere, cylinder or torus beside it ends, so no

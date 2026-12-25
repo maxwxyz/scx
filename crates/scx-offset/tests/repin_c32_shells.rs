@@ -582,6 +582,49 @@ fn a_lip_beside_an_opening_that_leans_more_ends_its_wall_on_it_or_is_refused() {
     }
 }
 
+/// Two lips, one on each side, both openings leaning: by 0.2 the wall's inset ends on the opening, by
+/// 0.08 the body does not close without the lip's top. The refusal names the lip that fails,
+/// whichever side it is on; where both fail, neither is known to be the one, and the deletion's
+/// own refusal stands.
+#[test]
+fn of_two_lips_the_one_that_does_not_close_is_named() {
+    for (left, right) in [(0.2, 0.08), (0.08, 0.2), (0.08, 0.07)] {
+        let side = polygon(&[
+            [0.0, 0.0],
+            [6.0, 0.0],
+            [6.0, 2.4],
+            [5.75, 2.4],
+            [5.75 - 2.6 * right, 5.0],
+            [0.25 + 2.6 * left, 5.0],
+            [0.25, 2.4],
+            [0.0, 2.4],
+        ]);
+        let b = [-4.0, 20.0]
+            .iter()
+            .fold(extrude_xy(side, 0.0, 20.0), |b, &z| {
+                union(&b, &block([0.0, 0.0, z], [6.0, 8.0, 4.0]))
+            });
+        let open = [
+            [0.25 + 1.6 * left, 4.0, 10.0],
+            [5.75 - 1.6 * right, 4.0, 10.0],
+        ];
+        let tops = [[0.1, 2.4, 10.0], [5.9, 2.4, 10.0]].map(|q| face_at(&b, q));
+        let made = shelled(&b, &open, 0.4);
+        let lone = [(left, tops[0]), (right, tops[1])]
+            .into_iter()
+            .filter(|(s, _)| *s < 0.15)
+            .collect::<Vec<_>>();
+        match (&made, lone.as_slice()) {
+            (Err(OffsetError::FaceCloses { face, largest, .. }), [(s, top)]) => {
+                assert_eq!(face, top, "{left} {right}");
+                assert!((largest.mm() - 0.25 / (1.0 + s)).abs() < 1e-9);
+            }
+            (Err(OffsetError::Local(_)), [_, _]) => {}
+            _ => panic!("{left} {right}: {made:?}"),
+        }
+    }
+}
+
 /// A lip under an open side, its own side along the opening, on a body turned in space: past the
 /// lip's width the lip's top turns over and the shell is whole, the volume that of
 /// `crossing_loops::a_lip_thinner_than_the_wall_turns_its_edges_and_its_top_over`.

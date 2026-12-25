@@ -1442,8 +1442,8 @@ pub(crate) fn hollow_choosing(
         let mut dropped = dropped(body, &asks, cx)?;
         // A flat beside an opening that the wall runs backwards goes too, or the shell is refused
         // (the pin's `beside_opening`, solidcraft#37821, row `PF8954`, `crate::strip::opening`).
-        let strips = crate::strip::opening::eliminated(body, &opened, -t, cx.stop)?;
-        dropped.faces.extend(strips.keys());
+        dropped.strips = crate::strip::opening::eliminated(body, &opened, -t, cx.stop)?;
+        dropped.faces.extend(dropped.strips.keys());
         // A convex round a hair over the wall, its inside round below the smallest round,
         // goes from the cavity's source too: its walls meet sharp there (the pin's
         // `sharpen_inside_rounds`, #33441, `crate::sharpen`).
@@ -1454,7 +1454,7 @@ pub(crate) fn hollow_choosing(
         // dome run on over it (Brett, D126, `crate::capped`).
         dropped.run_on = crate::capped::run_on(body, &opened, cx)?;
         if !dropped.is_empty() {
-            let made = hollow_dropped(
+            return hollow_dropped(
                 body,
                 &opened,
                 outer,
@@ -1464,16 +1464,6 @@ pub(crate) fn hollow_choosing(
                 choose,
                 cx,
             );
-            // The body does not close without such a flat, the faces beside it meeting past the
-            // body's own: no shell of this wall is made, and the refusal says which one is.
-            return made.map_err(|e| match (&e, strips.first_key_value()) {
-                (OffsetError::Local(_), Some((&strip, closes)))
-                    if dropped.faces.iter().all(|f| strips.contains_key(f)) =>
-                {
-                    closes.refusal(strip)
-                }
-                _ => e,
-            });
         }
         // A slot whose moved floor lands on the moved face below it, or passes it, is split off
         // the cavity's source, decided up front from the faces' supports (row `PF5723`,
