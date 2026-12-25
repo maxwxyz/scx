@@ -20,8 +20,8 @@ use scx_surface::{Sphere, Surface, Torus};
 
 use super::beside::one_surface;
 use super::outside::same_sphere;
+use super::side_line;
 use super::sphere_run::outwards;
-use super::{revolution, side_line};
 use crate::assemble::{Assembler, BuildError, FaceIn, Result};
 
 /// How far two rings, two balls or a pole's ends may differ and still be one, over the size of the
@@ -46,14 +46,17 @@ fn same_torus(a: &Torus, b: &Torus) -> bool {
 }
 
 /// Whether `surface`, neither a sphere nor a torus, is known to be closed all round: it repeats both
-/// ways, or one way with a pole at either end of the other. An end is a pole here where it is no wider
-/// than the rounding of the surface's width half way between the two ([`rounding`]), a spline's by its
-/// control points ([`scx_nurbs_surface::NurbsSurface::iso_reach`]), never by samples. It need not be
-/// one point as numbers: the ends of a spindle torus's apple are rings of a rounding's radius. The poles
-/// the seams are built to ([`super::poles`]) are held to a reach that grows with the distance from the
-/// origin, where the rim of an open wall may pass for one. All such have two sides, so an edge on one
-/// has a side in every face on it; a spline joined to itself with a twist has not, and repeats neither
-/// way.
+/// ways, or it is a spline that repeats one way with a pole at either end of the other. An end is a
+/// pole here where its control points lie within the rounding of the surface's width half way between
+/// the two ([`rounding`], [`scx_nurbs_surface::NurbsSurface::iso_reach`]), never by samples. It need
+/// not be one point as numbers: the ends of a spindle torus's apple are rings of a rounding's radius.
+/// The poles the seams are built to ([`super::poles`]) are held to a reach that grows with the distance
+/// from the origin, where the rim of an open wall may pass for one. All such have two sides, so an edge
+/// on one has a side in every face on it; a spline joined to itself with a twist has not, and repeats
+/// neither way.
+///
+/// A surface of revolution that ends is not known to be: far from the origin its points have lost how
+/// far off the axis they lie, and a small opening there measures as none.
 fn closed(surface: &Surface) -> bool {
     use ParamDomain::{Bounded, Periodic};
     let domain = surface.domain();
@@ -63,35 +66,23 @@ fn closed(surface: &Surface) -> bool {
         (Bounded(u), v @ Periodic { .. }) => (v, u, [Boundary::UMin, Boundary::UMax]),
         _ => return false,
     };
-    let Periodic { period, base, .. } = round else {
+    let (Periodic { period, base, .. }, Surface::Nurbs(n)) = (round, surface) else {
         return false;
     };
-    // How far apart two points of the line round the surface at `t` lie, half a period from each other.
-    let width = |t: f64| {
-        let [a, b] = [base, base + 0.5 * period].map(|turn| {
-            surface.point(match domain.u {
-                Periodic { .. } => Point2::new(turn, t),
-                _ => Point2::new(t, turn),
-            })
-        });
-        a.distance(b)
-    };
-    let reach = rounding(width(along.mid()));
-    match surface {
-        Surface::Nurbs(n) => sides.into_iter().all(|side| {
-            let (uv, range) = side_line(n, side);
-            n.point(uv, [Approach::Above; 2])
-                .and_then(|p| n.iso_reach(side.along(), uv, range, p, reach))
-                .is_ok_and(|held| held == Some(true))
-        }),
-        // Turned about its axis, an end is as wide as two points of it opposite each other.
-        _ => {
-            revolution(surface).is_some_and(|r| r.poles().len() > 1)
-                && [along.min(), along.max()]
-                    .into_iter()
-                    .all(|t| width(t) <= reach)
-        }
-    }
+    // Two points of the line round the surface half way along, half a period from each other.
+    let [a, b] = [base, base + 0.5 * period].map(|turn| {
+        surface.point(match domain.u {
+            Periodic { .. } => Point2::new(turn, along.mid()),
+            _ => Point2::new(along.mid(), turn),
+        })
+    });
+    let reach = rounding(a.distance(b));
+    sides.into_iter().all(|side| {
+        let (uv, range) = side_line(n, side);
+        n.point(uv, [Approach::Above; 2])
+            .and_then(|p| n.iso_reach(side.along(), uv, range, p, reach))
+            .is_ok_and(|held| held == Some(true))
+    })
 }
 
 /// Whether `a` and `b` are the same ball as numbers: their centres and radii together within the
@@ -162,7 +153,7 @@ mod tests {
     use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
     use std::sync::Arc;
 
-    use scx_curve::{Circle, Curve, Line};
+    use scx_curve::{Circle, Curve};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
@@ -209,30 +200,30 @@ mod tests {
         Surface::Nurbs(Arc::new(n.with_period(ParamAxis::U).unwrap()))
     }
 
-    /// `curve` over `range` turned round the z axis.
-    fn round(curve: &Curve, range: [f64; 2]) -> Surface {
-        let range = Extent1d::new(range[0], range[1]).unwrap();
-        let z = Vec3::new(0.0, 0.0, 1.0);
-        let r = Revolution::new(curve, range, Point3::ORIGIN, z).unwrap();
+    /// An arc of radius 5 about a point of the z axis `h` up, turned round that axis. It stops `short` of
+    /// the axis at both ends: two openings `10 sin(short)` wide.
+    fn open_ball(h: f64, short: f64) -> Surface {
+        let at = Point3::new(0.0, 0.0, h);
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let frame = Frame::new(at, Vec3::new(0.0, 1.0, 0.0), x).unwrap();
+        let arc = Circle::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let t = FRAC_PI_2 - short;
+        let range = Extent1d::new(-t, t).unwrap();
+        let r = Revolution::new(&Curve::Circle(arc), range, at, z).unwrap();
         Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
     }
 
-    /// An open wall's rims are no poles, however far from the origin it stands; a half circle turned
-    /// about its diameter ends in two.
+    /// Rims are no poles, however far from the origin the surface stands: an open wall's, and those of a
+    /// ball with an opening of 4e-5 or 6e-8 mm at either end, which far out measure as nothing.
     #[test]
-    fn an_open_wall_is_not_closed_wherever_it_stands() {
+    fn an_open_surface_is_not_closed_wherever_it_stands() {
         for z in [0.0, FAR] {
-            assert!(!closed(&wall(z)), "a spline at {z}");
-            let line = Line::new(Point3::new(0.25, 0.0, z), Vec3::new(0.0, 0.0, 1.0)).unwrap();
-            assert!(!closed(&round(&Curve::Line(line), [0.0, 10.0])), "at {z}");
+            assert!(!closed(&wall(z)), "{z}");
         }
-        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0));
-        let frame = Frame::from_axes(Point3::ORIGIN, x, y).unwrap();
-        let half = Circle::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
-        assert!(closed(&round(
-            &Curve::Circle(half),
-            [-FRAC_PI_2, FRAC_PI_2]
-        )));
+        let high = 549_755_813_888.0;
+        for (h, short) in [(0.0, 4e-6), (high, 4e-6), (FAR, 6e-9)] {
+            assert!(!closed(&open_ball(h, short)), "{h}");
+        }
     }
 
     /// Neither a large radius nor a large coordinate, alike in both or not, pays for a gap in another

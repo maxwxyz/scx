@@ -271,6 +271,8 @@ struct Ring<'a> {
     unit: f64,
     /// Whether each face lies on a rational spline of the ring.
     spline: bool,
+    /// Added to every point written.
+    shift: Vec3,
 }
 
 const RING: Ring<'static> = Ring {
@@ -282,6 +284,7 @@ const RING: Ring<'static> = Ring {
     backwards: false,
     unit: 1.0,
     spline: false,
+    shift: Vec3::new(0.0, 0.0, 0.0),
 };
 
 impl Ring<'_> {
@@ -335,7 +338,10 @@ impl Ring<'_> {
     }
 
     fn text(&self) -> String {
-        let mut file = File::new(self.unit);
+        let mut file = File {
+            shift: self.shift,
+            ..File::new(self.unit)
+        };
         let on = |u: f64, v: f64| {
             let (s, c) = fmath::sin_cos(v);
             let n = about(u) * c + Vec3::new(0.0, 0.0, s);
@@ -569,6 +575,42 @@ fn a_spindle_torus_as_a_patch_and_the_rest_is_refused_by_name() {
             assert_eq!(why.name(), "step_folded_faces", "{what}: {why}");
         }
     }
+}
+
+/// Wrong today, and held here until row PF9292 cures it: the same spindle with exact edges 1,000 mm from
+/// the origin, where its apple is not proved closed. Sample builds a solid of no volume and says
+/// nothing; Prove refuses it, its sign undecided.
+#[test]
+fn a_spindle_torus_far_from_the_origin_is_still_built_empty_under_sample() {
+    let spindle = Ring {
+        major: 3.0,
+        minor: 5.0,
+        patches: &[[20.0, 80.0, -20.0, 50.0]],
+        off: 0.0,
+        shift: Vec3::new(1000.0, 0.0, 0.0),
+        ..RING
+    };
+    let text = spindle.text();
+    let refused = read(&text, Proofs::Prove);
+    assert!(refused.built.is_empty());
+    assert_eq!(refused.unbuilt[0].why.name(), "sign_undecided");
+    let built = read(&text, Proofs::Sample);
+    assert!(built.unbuilt.is_empty(), "{}", built.unbuilt[0].why);
+    assert!(built.built[0].findings.list.is_empty());
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut budget = cx.budget();
+    let accuracy = RelAccuracy::new(1e-7).unwrap();
+    let v = volume(
+        &built.built[0].body,
+        accuracy,
+        cx.scratch,
+        &mut budget,
+        cx.stop,
+    )
+    .unwrap();
+    assert!(v.value.abs() < 1e-6, "{}", v.value);
 }
 
 /// Half the gap between two equal surfaces, and the uncertainty the file states: wider than the gap,

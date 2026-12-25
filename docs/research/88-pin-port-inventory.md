@@ -166019,11 +166019,12 @@ over, and the file came in as a solid of 1e-4 mm3 or less, or with its sign unde
 - **What was left.** Where no side is settled the rest is still the patch: a contradictory file (the rest's `same_sense` or loop turned), and a spindle torus, whose apple is a spline of its own that no rule completes. Prove ended without a
   sign; Sample built a solid of 2e-13 mm3 with nothing found.
 - **The refusal** (`assemble/seam/folded.rs`, was `unfolded_spheres`): two faces of one shell on the same side of an edge only they use, on one surface that is closed all round. `BuildError::Folded` (`step_folded_faces`), in either mode,
-  before any mass is measured. One surface means the same ball or torus as numbers (centre, axis either way, radii; the meridian's start is free), or an identical spline or revolution that repeats both ways or ends in a pole both ways.
+  before any mass is measured. One surface means the same ball or torus as numbers (centre, axis either way, radii; the meridian's start is free), or an identical surface that repeats both ways, or an identical spline that ends in a pole both ways.
 - **The rounding is local** (t2 1296W). All that two rings or balls differ by together is held to 64 epsilons of the smaller tube or radius, and to the resolution at most. Where they lie takes no part: 960,000,000 mm out, a gap of 1.36e-5 in
   z between two rings passed for rounding, and a sound layer of 0.0041 mm3 was refused. An end is a pole for this refusal where it is no wider than 64 epsilons of the surface's width half way along, a spline's proved by its control points
   (`iso_reach`) and never sampled (`SplinePoleSampled`). The import's own poles keep the pin's `1e-9 (1 + |p|)`, under which an open cylinder of radius 0.25 that far out ends in two. What is written too coarsely to be told
-  one goes on as before the refusal.
+  one goes on as before the refusal, and so does a surface of revolution that ends (t2 1300M): far out its points have lost how far off the axis they lie, and an opening of 4e-5 measured as none.
+- **Still wrong** (PF9292): a spindle with exact edges 1,000 mm from the origin is not proved closed, and Sample builds it with no volume and no finding. `torus_patches` states it.
 - **Not the file's uncertainty** (t2 1295U). Two rings 0.02 apart that share both circles bound a sound layer of 6.031833 mm3. Held to one torus by an uncertainty of 0.021 it was refused. The rule for balls (PF8246) had the same fault: the
   slab between two balls 0.02 apart was refused as well. Both build now, at gaps of 0.001 to 0.1 and uncertainties on either side.
 - **Table.** Rings with the patch clear of the seams, over either, over both, on the hole's side, most of the way round, 1 degree wide, and two patches; loops written backwards, inches, spline edges, the ring as a spline, two frames, R 1 to
