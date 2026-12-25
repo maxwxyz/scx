@@ -280,27 +280,42 @@ fn mark(text: &str) -> Option<Mark> {
     steps.any(device).then_some(Mark::Device)
 }
 
-/// `text` with its escapes of ASCII characters (`%2e`) undone.
+/// `text` with its escapes undone (`%2e`, and those of a character of several bytes in UTF-8, one
+/// after the other). An escape that is part of no such character stays as it is.
 fn unescaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some((before, after)) = rest.split_once('%') {
+    while let Some((before, from)) = rest.split_once('%') {
         out.push_str(before);
-        let c = after
-            .get(..2)
-            .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
-            .and_then(|h| u8::from_str_radix(h, 16).ok())
-            .filter(u8::is_ascii);
-        rest = if let Some(c) = c {
-            out.push(char::from(c));
-            after.get(2..).unwrap_or_default()
-        } else {
+        // The bytes of the escapes that follow one another here.
+        let mut bytes = Vec::new();
+        let mut after = Some(from);
+        rest = from;
+        while let Some((byte, next)) = after.and_then(escaped) {
+            bytes.push(byte);
+            rest = next;
+            after = next.strip_prefix('%');
+        }
+        if bytes.is_empty() {
             out.push('%');
-            after
-        };
+        }
+        for chunk in bytes.utf8_chunks() {
+            out.push_str(chunk.valid());
+            for byte in chunk.invalid() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
     }
     out.push_str(rest);
     out
+}
+
+/// The byte whose two digits `text` starts with, and the rest.
+fn escaped(text: &str) -> Option<(u8, &str)> {
+    let digits = text
+        .get(..2)
+        .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    Some((u8::from_str_radix(digits, 16).ok()?, text.get(2..)?))
 }
 
 /// Whether Windows takes the step `step` of a path for a device: its name up to the first dot,

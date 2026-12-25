@@ -263,6 +263,10 @@ fn every_way_out_of_the_folder_is_marked() {
         ("", "CONIN$", Mark::Device),
         ("aux", "x.stp", Mark::Device),
         ("", "%4eUL.stp", Mark::Device),
+        ("", "COM%C2%B2.stp", Mark::Device),
+        ("parts", "lpt%c2%b9", Mark::Device),
+        ("", "a/%E3%80%80/..%E3%80%80/x.stp", Mark::Climbs),
+        ("", "a%C2%85b.stp", Mark::Odd),
         ("", "a\nb.stp", Mark::Odd),
         ("", "a b:c.stp", Mark::Odd),
     ] {
@@ -281,6 +285,11 @@ fn every_way_out_of_the_folder_is_marked() {
         ("", "x.nul.stp", "x.nul.stp"),
         ("", "comb.stp", "comb.stp"),
         ("console", "100%.stp", "console/100%.stp"),
+        // Escapes that are no text stay as they are, and none is taken for another's part.
+        ("", "COM%C2.stp", "COM%C2.stp"),
+        ("", "COM%B2%C2.stp", "COM%B2%C2.stp"),
+        ("", "COM%C2x%B2.stp", "COM%C2x%B2.stp"),
+        ("", "Gr%C3%B6%C3%9Fe%2.stp", "Gr%C3%B6%C3%9Fe%2.stp"),
         ("", "Größe 5.stp", "Größe 5.stp"),
     ] {
         assert_eq!(at(folder, name).location(), Location::Below(text.into()));
