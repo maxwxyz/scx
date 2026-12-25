@@ -53,9 +53,8 @@ pub(super) fn representations(s: &ProductStructure, kind: &[bool]) -> Vec<usize>
     }
     let shapes = s.definitions.iter().flat_map(|d| d.shapes.iter().copied());
     let own = reached(s, shapes.collect(), &same, &[]);
-    // A relationship written the other way round names its shape second.
-    let tied = s.links.iter().filter(|l| l.construction && !is(l.rep_1));
-    let tied = tied.map(|l| l.rep_2);
+    // One written the other way round names a product's own shape second, which `own` keeps out.
+    let tied = s.links.iter().filter(|l| l.construction).map(|l| l.rep_2);
     let starts = (0..s.representations.len()).filter(|r| is(*r)).chain(tied);
     let construction = reached(s, starts.collect(), &[], &own);
     let marked = construction.iter().enumerate().filter(|(_, c)| **c);

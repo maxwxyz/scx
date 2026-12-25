@@ -240,27 +240,19 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         .cloned()
         .map(ImportWarning::Protocol)
         .collect();
+    // What a context says is read once, whether it reads or not: many representations share it.
+    let mut contexts: BTreeMap<Option<u64>, Result<Resolved, UnitsFault>> = BTreeMap::new();
+    let mut units_of = |ctx: Option<u64>| {
+        *contexts
+            .entry(ctx)
+            .or_insert_with(|| units::resolve(ex, ctx, opts.assume_units))
+    };
     let mut assumed = Vec::new();
+    // What the contexts give cause to say, by representation.
+    let mut of_units: Vec<(Option<u64>, ImportWarning)> = Vec::new();
+    // The units and uncertainty of a representation that bodies are read in, once for each.
     let mut resolve = |representation: Option<u64>, ctx: Option<u64>| {
-        let context = units::resolve(ex, ctx, opts.assume_units).map_err(|f| match f {
-            UnitsFault::Missing(missing) => match representation {
-                Some(representation) => StepError::NoUnits {
-                    representation,
-                    missing,
-                },
-                None => match ctx {
-                    Some(context) => StepError::UnlistedNoUnits { context, missing },
-                    None => StepError::UnlistedContext {
-                        contexts: Vec::new(),
-                    },
-                },
-            },
-            // Only a context names units, so only one can name two: `ctx` is that context.
-            UnitsFault::Conflicting(which) => StepError::ConflictingUnits {
-                context: ctx.or(representation).unwrap_or_default(),
-                which,
-            },
-        })?;
+        let context = units_of(ctx)?;
         if context.assumed.any() {
             assumed.push(AssumedUnits {
                 representation,
@@ -269,7 +261,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             });
         }
         if context.several_uncertainties {
-            warnings.push(ImportWarning::SeveralUncertainties { representation });
+            let several = ImportWarning::SeveralUncertainties { representation };
+            of_units.push((representation, several));
         }
         if let Some(unit) = context.unknown_prefix {
             let prefix = ex
@@ -278,46 +271,55 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                 .and_then(<[Param]>::first)
                 .and_then(Param::as_enum)
                 .map(str::to_owned);
-            warnings.push(ImportWarning::UnknownPrefix {
+            let unknown = ImportWarning::UnknownPrefix {
                 representation,
                 unit,
                 prefix,
                 mm: context.units.len,
-            });
+            };
+            of_units.push((representation, unknown));
         }
-        Ok::<_, StepError>(context)
+        Ok::<_, UnitsFault>(context)
     };
     // One body's plan into `bodies` (a surface model's closed shells beside open ones each a
     // body of its own, [`skeleton::pieces`], every piece under the model's entity, name and
-    // place), or its fault into `skipped`.
-    let mut plan =
-        |entity: u64, name: &str, representation: Option<u64>, context: Resolved, planned, of| {
-            let list = match of {
-                Of::Part => &mut bodies,
-                Of::Construction => &mut construction,
-            };
-            match planned {
-                Ok(p) => {
-                    for (kind, shells) in skeleton::pieces(p) {
-                        list.push(ImportedBody {
-                            entity,
-                            number,
-                            name: name.to_owned(),
-                            kind,
-                            representation,
-                            context,
-                            shells,
-                            proved_to: opts.proved_to,
-                        });
-                        number += 1;
-                    }
+    // place), or its fault into `skipped`, that of its units first.
+    let mut skips_a_part = false;
+    let mut plan = |entity: u64,
+                    name: &str,
+                    representation: Option<u64>,
+                    context: Result<Resolved, P21Error>,
+                    planned,
+                    of| {
+        let list = match of {
+            Of::Part => &mut bodies,
+            Of::Construction => &mut construction,
+        };
+        match context.and_then(|context| Ok((context, planned?))) {
+            Ok((context, p)) => {
+                for (kind, shells) in skeleton::pieces(p) {
+                    list.push(ImportedBody {
+                        entity,
+                        number,
+                        name: name.to_owned(),
+                        kind,
+                        representation,
+                        context,
+                        shells,
+                        proved_to: opts.proved_to,
+                    });
+                    number += 1;
                 }
-                Err(e) => skipped.push(Skipped {
+            }
+            Err(e) => {
+                skips_a_part |= matches!(of, Of::Part);
+                skipped.push(Skipped {
                     entity,
                     why: SkipReason::Malformed(Box::new(e)),
-                }),
+                });
             }
-        };
+        }
+    };
     // Whether a representation the products reach lists something read as a body: a body,
     // or a tessellated item (read by `tessellated`). Only a file whose representations list
     // none is read from its unlisted topology (below).
@@ -335,12 +337,13 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             }
         }
     }
-    let mut no_units: Vec<(u64, &product::Representation)> = Vec::new();
-    let mut contexts: BTreeMap<usize, Resolved> = BTreeMap::new();
+    let mut read_with: BTreeMap<usize, Result<Resolved, UnitsFault>> = BTreeMap::new();
     for (r, rep) in products.representations.iter().enumerate() {
         let lists = |i: &product::Item| own.get(&i.entity) == Some(&r);
         if rep.items.iter().any(lists) {
-            contexts.insert(r, resolve(Some(rep.entity), rep.context)?);
+            let context = resolve(Some(rep.entity), rep.context)
+                .map_err(|fault| refused(Some(rep.entity), rep.context, fault))?;
+            read_with.insert(r, Ok(context));
         }
     }
     let mut seen = BTreeSet::new();
@@ -365,16 +368,12 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                 None => (r, Of::Construction),
             };
             let representation = products.representations.get(r).map(|r| r.entity);
-            let context = match contexts.get(&r) {
-                Some(context) => Ok(*context),
-                None => resolve(representation, rep.context),
-            };
             // Units that do not read refuse a part's shape (above), not a sketch beside it.
-            let Ok(context) = context else {
-                no_units.push((item.entity, rep));
-                continue;
-            };
-            contexts.insert(r, context);
+            let context = read_with
+                .entry(r)
+                .or_insert_with(|| resolve(representation, rep.context));
+            let units = |fault| P21Error::entity(rep.entity, EntityCause::Units(fault));
+            let context = context.map_err(units);
             plan(
                 item.entity,
                 &item.name,
@@ -405,7 +404,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             if contexts.len() > 1 {
                 return Err(StepError::UnlistedContext { contexts });
             }
-            let context = resolve(None, contexts.first().copied())?;
+            let context = contexts.first().copied();
+            let context = resolve(None, context).map_err(|fault| refused(None, context, fault))?;
             for (id, kind) in roots {
                 let name = ex
                     .get(id)
@@ -414,28 +414,19 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                     .unwrap_or_default()
                     .to_owned();
                 let planned = skeleton::unlisted_body(ex, id, kind, opts.closed_models);
-                plan(id, &name, None, context, planned, Of::Part);
+                plan(id, &name, None, Ok(context), planned, Of::Part);
             }
         }
     }
-    for (entity, rep) in no_units {
-        if let Err(fault) = units::resolve(ex, rep.context, opts.assume_units) {
-            let why = P21Error::entity(rep.entity, EntityCause::Units(fault));
-            let why = SkipReason::Malformed(Box::new(why));
-            skipped.push(Skipped { entity, why });
-        }
-    }
+    of_units.sort_by_key(|(representation, _)| *representation);
+    warnings.extend(of_units.into_iter().map(|(_, w)| w));
+    // Construction geometry is any item, also of a part's own shape.
+    let sketches = !products.construction.is_empty();
     let lengths: Lengths = products
         .representations
         .iter()
-        .enumerate()
-        .filter(|(k, r)| {
-            constructs(*k) || r.items.iter().any(|i| matches!(i.kind, ItemKind::Body(_)))
-        })
-        .map(|(_, r)| {
-            let len = units::resolve(ex, r.context, opts.assume_units).map(|c| c.units.len);
-            (r.entity, len)
-        })
+        .filter(|r| sketches || r.items.iter().any(|i| matches!(i.kind, ItemKind::Body(_))))
+        .map(|r| (r.entity, units_of(r.context).map(|c| c.units.len)))
         .collect();
     let (mut products, left_out) = products::tree(ex, &products, &lengths)?;
     warnings.extend(left_out);
@@ -449,7 +440,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             item.numbers.clone_from(numbers);
         }
     }
-    if bodies.is_empty() && skipped.is_empty() {
+    if bodies.is_empty() && !skips_a_part {
         warnings.push(ImportWarning::NoBodies);
     }
     let taken = bodies.iter().chain(&construction).map(|b| b.entity);
@@ -474,6 +465,28 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             raised: Vec::new(),
         },
     })
+}
+
+/// Why the file is refused for the units of `context`, that of the representation
+/// `representation` or, with none, of the file's unlisted topology.
+fn refused(representation: Option<u64>, context: Option<u64>, fault: UnitsFault) -> StepError {
+    match fault {
+        UnitsFault::Missing(missing) => match (representation, context) {
+            (Some(representation), _) => StepError::NoUnits {
+                representation,
+                missing,
+            },
+            (None, Some(context)) => StepError::UnlistedNoUnits { context, missing },
+            (None, None) => StepError::UnlistedContext {
+                contexts: Vec::new(),
+            },
+        },
+        // Only a context names units, so only one can name two: it is that context.
+        UnitsFault::Conflicting(which) => StepError::ConflictingUnits {
+            context: context.or(representation).unwrap_or_default(),
+            which,
+        },
+    }
 }
 
 /// Whose a body is.

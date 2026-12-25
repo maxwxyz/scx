@@ -583,6 +583,247 @@ REPRESENTATION_RELATIONSHIP('','',#20,#21)SHAPE_REPRESENTATION_RELATIONSHIP());"
     assert_eq!(got.products.placed.len(), 1);
 }
 
+/// A plain representation that a relationship of construction geometry names after another of
+/// it, or after one that is the part's own shape though of that kind, is construction geometry
+/// too, and its missing units do not refuse the part. The part's own shape named so is not.
+#[test]
+fn a_chain_of_construction_geometry_goes_through_any_kind() {
+    let last = |context: usize| {
+        square(200, 1.0)
+            + &format!(
+                "#22={SHAPE}('',(#200,#203),#{context});
+#24={TIE}('','',#21,#22);\n"
+            )
+    };
+    let through = square(100, 0.0)
+        + &format!(
+            "#20={SHAPE}('',(#100),#14);
+#21={SKETCH}('',(#103),#14);
+#23={TIE}('','',#20,#21);
+#25={TIE}('','',#21,#20);\n"
+        );
+    let got = read_in(&file(&(through.clone() + &last(14))));
+    assert_eq!(numbers(&got.bodies), [(100, 0)]);
+    assert_eq!(numbers(&got.construction), [(200, 1)]);
+    let items = &got.products.construction;
+    assert_eq!(entities(items), [103, 200, 203]);
+    assert!(items.iter().all(|i| i.part == Some(0)));
+    let got = read_in(&file(&(through + &last(13))));
+    assert_eq!(numbers(&got.bodies), [(100, 0)]);
+    assert_eq!(got.skipped[0].entity, 200);
+
+    let own = square(100, 0.0) + &format!("#20={SKETCH}('',(#100),#14);\n");
+    let tie = format!("#24={TIE}('','',#20,#22);\n");
+    let last = square(200, 1.0) + &format!("#22={SHAPE}('',(#200),#14);\n");
+    let got = read_in(&file(&(own + &last + &tie)));
+    assert_eq!(numbers(&got.bodies), [(100, 0)]);
+    assert_eq!(numbers(&got.construction), [(200, 1)]);
+}
+
+/// Free geometry a part's own representation lists is read in its units, as a body is, whichever
+/// representation stands first, and the sketch that lists it too places it by the ratio: also
+/// one that maps the own shape of a part. Where the own representation has no units, the
+/// sketch's are taken.
+#[test]
+fn free_geometry_of_a_part_is_read_in_the_parts_units() {
+    for (own, sketch) in [(20, 21), (21, 20)] {
+        let text = |own_units: usize| {
+            format!(
+                "{}#30={}('',#8,#{own});
+#{own}={SHAPE}('',(#103),#{own_units});
+#{sketch}={SKETCH}('',(#103),#14);
+#22={TIE}('','',#{own},#{sketch});",
+                square(100, 0.0),
+                "SHAPE_DEFINITION_REPRESENTATION"
+            )
+            .replace("'',#8,#", "#8,#")
+        };
+        let read_with = |units: usize| {
+            let ex = file(&text(units));
+            let got = read_in(&if own == 21 { without(&ex, 9) } else { ex });
+            let [item] = &got.products.construction[..] else {
+                panic!("{got:?}")
+            };
+            item.clone()
+        };
+        let item = read_with(19);
+        assert_eq!((item.representation, item.read_in), (sketch, own));
+        let there = taken(&item.placement, [25.4; 3]);
+        assert!(there.iter().all(|x| (x - 1.0).abs() < 1e-12), "{there:?}");
+        let item = read_with(13);
+        assert_eq!((item.representation, item.read_in), (sketch, sketch));
+        assert_eq!(taken(&item.placement, [1.0; 3]), [1.0; 3]);
+    }
+
+    // `q`'s own shape #45, in millimetres, lists only the point #30. A sketch in inches lists the
+    // point, and one of `p` maps #45.
+    let ex = file(&format!(
+        "#20={SHAPE}('',(),#14);
+#30=CARTESIAN_POINT('',(1.,0.,0.));
+#31={SKETCH}('',(#30),#19);
+#32={SKETCH}('',(#33),#14);
+#33=MAPPED_ITEM('',#34,#35);
+#34=REPRESENTATION_MAP(#35,#45);
+#35=AXIS2_PLACEMENT_3D('',#36,$,$);
+#36=CARTESIAN_POINT('',(0.,0.,0.));
+#37={TIE}('','',#20,#31);
+#38={TIE}('','',#20,#32);
+#42=PRODUCT_DEFINITION('design','',#6,#4);
+#43=PRODUCT_DEFINITION_SHAPE('','',#42);
+#44=SHAPE_DEFINITION_REPRESENTATION(#43,#45);
+#45={SHAPE}('',(#30),#14);"
+    ));
+    let got = read_in(&ex);
+    let [inches, mapped] = &got.products.construction[..] else {
+        panic!("{:?}", got.products.construction)
+    };
+    assert_eq!((inches.read_in, mapped.read_in), (45, 45));
+    assert_eq!(mapped.mapped_by, [33]);
+    // The point is 1 mm where it is mapped, and 1 in in the sketch.
+    assert_eq!(taken(&mapped.placement, [1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+    assert_eq!(taken(&inches.placement, [1.0, 0.0, 0.0]), [25.4, 0.0, 0.0]);
+}
+
+/// What the contexts give cause to say stands in the order of the representations, though a
+/// part's own are read before a sketch.
+#[test]
+fn unit_warnings_stand_in_the_order_of_the_representations() {
+    let ex = file(
+        &(square(100, 0.0)
+            + &square(200, 1.0)
+            + "#40=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-3),#10,'a','');
+#41=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-2),#10,'b','');
+#42=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#40,#41))\
+GLOBAL_UNIT_ASSIGNED_CONTEXT((#10,#11))REPRESENTATION_CONTEXT('',''));
+#20=SHAPE_REPRESENTATION('',(),#14);
+#21=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#200),#42);
+#22=SHAPE_REPRESENTATION('',(#100),#42);
+#23=SHAPE_REPRESENTATION_RELATIONSHIP('','',#20,#22);
+#24=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#21);"),
+    );
+    let got = read_in(&ex);
+    let several: Vec<Option<u64>> = got
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            ImportWarning::SeveralUncertainties { representation } => Some(*representation),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(several, [Some(21), Some(22)]);
+}
+
+/// A part whose only surface is one of its construction geometry has no body, and the read says
+/// so, whether that surface is read or skipped; the skip keeps its cause. A body of the part
+/// that is skipped is said by its skip alone.
+#[test]
+fn a_skipped_construction_surface_is_no_body_of_the_part() {
+    let none = |got: &Imported| got.report.warnings.contains(&ImportWarning::NoBodies);
+    let sketch = |item: usize, context: usize| {
+        read_in(&file(&format!(
+            "{}#20={SHAPE}('',(),#14);
+#21={SKETCH}('',(#{item}),#{context});
+#22={TIE}('','',#20,#21);
+#30=SHELL_BASED_SURFACE_MODEL('',(#99));",
+            square(100, 0.0)
+        )))
+    };
+    for (item, context, skipped) in [(100, 14, 0), (100, 13, 1), (30, 14, 1)] {
+        let got = sketch(item, context);
+        assert_eq!(got.bodies, []);
+        assert_eq!(got.skipped.len(), skipped, "#{item} in #{context}");
+        assert!(none(&got), "#{item} in #{context}");
+    }
+    let got = read_in(&file(&format!(
+        "#20={SHAPE}('',(#30),#14);\n#30=SHELL_BASED_SURFACE_MODEL('',(#99));"
+    )));
+    assert_eq!((got.skipped.len(), none(&got)), (1, false));
+}
+
+/// A context without an angle unit and with many uncertainties is read once, not for each of the
+/// many surfaces of a sketch, nor for each of many sketches that share it: this file is read in
+/// a moment, and took minutes else.
+#[test]
+fn a_context_that_does_not_read_is_read_once() {
+    const MANY: usize = 20_000;
+    let ids = |from: usize| -> String {
+        let ids: Vec<String> = (from..from + MANY).map(|k| format!("#{k}")).collect();
+        ids.join(",")
+    };
+    let mut text = format!(
+        "#20={SHAPE}('',(),#14);
+#21=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT(({}))\
+GLOBAL_UNIT_ASSIGNED_CONTEXT((#10))REPRESENTATION_CONTEXT('',''));
+#22={SKETCH}('',({}),#21);\n",
+        ids(100_000),
+        ids(200_000)
+    );
+    text += &square(1000, 0.0);
+    for k in 0..MANY {
+        text += &format!(
+            "#{}=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-3),#10,'','');
+#{}=SHELL_BASED_SURFACE_MODEL('',(#1002));
+#{}={SKETCH}('',(#{}),#21);\n",
+            100_000 + k,
+            200_000 + k,
+            300_000 + k,
+            200_000 + k,
+        );
+    }
+    let got = read_in(&file(&text));
+    assert_eq!(got.skipped.len(), MANY);
+    assert_eq!(got.construction, []);
+}
+
+/// Ways that go too deep count against the bound of the walk, and are not kept: 2048 ways lead to
+/// a representation at the greatest depth, which maps another 200 times.
+#[test]
+fn ways_that_are_too_deep_are_bounded() {
+    let mut text = format!(
+        "#20={SHAPE}('',(),#14);
+#21={TIE}('','',#20,#1000);
+#22=AXIS2_PLACEMENT_3D('',#23,$,$);
+#23=CARTESIAN_POINT('',(0.,0.,0.));\n"
+    );
+    for level in 0..=33 {
+        let maps = match level {
+            0..11 => 2,
+            32 => 200,
+            33 => 0,
+            _ => 1,
+        };
+        let (rep, map) = (1000 + level, 1100 + level);
+        let items: Vec<String> = (0..maps)
+            .map(|k| format!("#{}", 2000 + 1000 * level + k))
+            .collect();
+        text += &format!(
+            "#{rep}={}('',({}),#14);
+#{map}=REPRESENTATION_MAP(#22,#{});\n",
+            if level == 0 { SKETCH } else { SHAPE },
+            items.join(","),
+            rep.min(1032) + 1
+        );
+        for item in items {
+            text += &format!("{item}=MAPPED_ITEM('',#{map},#22);\n");
+        }
+    }
+    let got = read_in(&file(&text));
+    let left: Vec<String> = got
+        .report
+        .warnings
+        .iter()
+        .filter(|w| matches!(w, ImportWarning::AssemblyLeftOut(_)))
+        .map(ToString::to_string)
+        .collect();
+    // Too deep once, for the one representation; then the bound of the walk.
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(
+        left[0].contains("#1033") && left[1].contains("100000"),
+        "{left:?}"
+    );
+}
+
 /// Parts that share one representation of construction geometry each list it, up to the bound;
 /// what is past it is said, and what no part lists is reported as unused. A long chain of
 /// representations, and one that ties back to its start, are gone through once.

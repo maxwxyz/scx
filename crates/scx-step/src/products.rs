@@ -234,8 +234,8 @@ type Result<T> = core::result::Result<T, StepError>;
 /// representation walks; past it every root is read.
 const TEMPLATE_WORK: usize = 1 << 16;
 
-/// Length factors (millimetres per file unit) of the representations that list a body or
-/// construction geometry, or the fault of the context that has none.
+/// Length factors (millimetres per file unit) of the representations that list a body, or of
+/// all where the file has construction geometry, or the fault of the context that has none.
 pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 
 /// Expand `ps`. `lengths` has the length factor of each representation that lists a body: a
@@ -293,17 +293,22 @@ pub(crate) fn tree(
     }
     let mut read_in = BTreeMap::new();
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
-    // The products' own representations first.
-    for construction in [false, true] {
-        for (k, rep) in ps.representations.iter().enumerate() {
-            if constructs(k) != construction {
-                continue;
-            }
-            for item in &rep.items {
-                if construction || matches!(item.kind, ItemKind::Body(_)) {
-                    read_in.entry(item.entity).or_insert(rep.entity);
-                }
-            }
+    // The products' own representations first; one whose units do not read after all that do.
+    let mut first: Vec<_> = ps.representations.iter().enumerate().collect();
+    first.sort_by_key(|(k, r)| {
+        (
+            !matches!(lengths.get(&r.entity), Some(Ok(_))),
+            constructs(*k),
+        )
+    });
+    for item in first
+        .iter()
+        .flat_map(|(_, r)| r.items.iter().map(|i| (i, r.entity)))
+    {
+        let (item, rep) = item;
+        // Without construction geometry only bodies are looked up.
+        if !ps.construction.is_empty() || matches!(item.kind, ItemKind::Body(_)) {
+            read_in.entry(item.entity).or_insert(rep);
         }
     }
     let construction: BTreeSet<u64> = ps

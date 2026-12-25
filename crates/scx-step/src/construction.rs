@@ -96,7 +96,8 @@ pub struct ConstructionItem {
     /// The representation that lists it here (entity id).
     pub representation: u64,
     /// The representation whose units its numbers are read in: the first that lists it, of the
-    /// products' own if there is one, as with a body.
+    /// products' own if there is one, as with a body. One whose length unit does not read comes
+    /// after those whose does.
     pub read_in: u64,
     /// The mapped items it is reached through, outermost first (entity ids).
     pub mapped_by: Vec<u64>,
@@ -140,6 +141,7 @@ pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, V
         seen: BTreeSet::new(),
         reached: vec![false; ps.representations.len()],
         listed: BTreeSet::new(),
+        too_deep: BTreeSet::new(),
         unmapped: BTreeSet::new(),
         part: None,
         reach: Reach::default(),
@@ -193,6 +195,8 @@ struct List<'a, 'w> {
     reached: Vec<bool>,
     /// The items listed for the part, each through its mapped items.
     listed: BTreeSet<(u64, Vec<u64>)>,
+    /// The representations (entity ids) said to be too deep.
+    too_deep: BTreeSet<u64>,
     /// The mapped items said to be left out.
     unmapped: BTreeSet<u64>,
     part: Option<usize>,
@@ -218,17 +222,19 @@ impl List<'_, '_> {
             .representations
             .get(rep)
             .map_or(0, |r| r.entity);
-        if !self.seen.insert((rep, via.to_vec())) {
-            self.visits(id);
+        // Every attempt counts, and only a way that is gone is kept.
+        if !self.visits(id) {
             return false;
         }
         if via.len() > MAX_ASSEMBLY_DEPTH {
-            let limit = MAX_ASSEMBLY_DEPTH;
-            let error = P21Error::from(Limit::TooDeep { id, limit });
-            self.reach.say(left_out(error));
+            if self.too_deep.insert(id) {
+                let limit = MAX_ASSEMBLY_DEPTH;
+                let error = P21Error::from(Limit::TooDeep { id, limit });
+                self.reach.warnings.push(left_out(error));
+            }
             return false;
         }
-        if !self.visits(id) {
+        if !self.seen.insert((rep, via.to_vec())) {
             return false;
         }
         if let Some(reached) = self.reached.get_mut(rep) {
@@ -237,7 +243,7 @@ impl List<'_, '_> {
         true
     }
 
-    /// Counts one more look at something of `id` that lists nothing new; `false` past
+    /// Counts one more look at something of `id` that is not an item listed; `false` past
     /// [`MAX_VISITS`], after which nothing more is walked.
     fn visits(&mut self, id: u64) -> bool {
         self.reach.visits += 1;
