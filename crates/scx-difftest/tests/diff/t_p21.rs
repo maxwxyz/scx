@@ -1097,13 +1097,16 @@ fn product_x(
     if !ps.left_out.is_empty() {
         return ProductRead::Partial;
     }
-    // scx's own last two fields, which the pin's structure has not: only those at the end, as a
+    // scx's own last four fields, which the pin's structure has not: only those at the end, as a
     // product may have any name.
     let text = format!("{ps:?}");
-    let own = format!(", placing: {:?}, left_out: [] }}", ps.placing);
+    let own = format!(
+        ", placing: {:?}, construction: {:?}, unlocated: {:?}, left_out: [] }}",
+        ps.placing, ps.construction, ps.unlocated
+    );
     let mut text = match text.strip_suffix(&own) {
         Some(shared) => format!("{shared} }}"),
-        None => panic!("ProductStructure no longer ends in `placing` and `left_out`"),
+        None => panic!("ProductStructure no longer ends in `placing` to `left_out`"),
     };
     // Every definition has its formation and product here, the pin's plain fields. The formation's id (the revision) is scx's own field (PF6089): the pin's definition has
     // none, so it is left out of the text compared.
