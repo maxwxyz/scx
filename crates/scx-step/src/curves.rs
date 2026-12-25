@@ -225,6 +225,8 @@ fn is_point(ex: &Exchange, id: u64) -> bool {
 /// Why something is not made: a fault of its own, or the end of all of them.
 enum Fault {
     Of(BuildError),
+    /// [`MAX_DEPTH`] is met on the way here: the same curve may be made on another way.
+    Deep(BuildError),
     /// [`MAX_CURVES`] is met.
     Full,
 }
@@ -378,7 +380,7 @@ impl<'a> Work<'a> {
         match self.held(set, &mut held) {
             Ok(()) => {}
             Err(Fault::Full) => full = true,
-            Err(Fault::Of(e)) => out.left_out.push((set.entity, e)),
+            Err(Fault::Of(e) | Fault::Deep(e)) => out.left_out.push((set.entity, e)),
         }
         let mut seen = BTreeSet::new();
         for h in held {
@@ -418,7 +420,7 @@ impl<'a> Work<'a> {
             };
             match made {
                 Ok(()) => {}
-                Err(Fault::Of(why)) => out.left_out.push((id, why)),
+                Err(Fault::Of(why) | Fault::Deep(why)) => out.left_out.push((id, why)),
                 Err(Fault::Full) => {
                     full = true;
                     break;
@@ -497,7 +499,8 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// The pieces of the curve, edge or `POLY_LOOP` `id`, made once.
+    /// The pieces of the curve, edge or `POLY_LOOP` `id`, made once. One that is too deep here
+    /// is tried again elsewhere, and what that follows counts again.
     fn pieces(
         &mut self,
         id: u64,
@@ -520,7 +523,7 @@ impl<'a> Work<'a> {
             Err(Fault::Of(why)) => {
                 made.insert(id, Err(why.clone()));
             }
-            Err(Fault::Full) => {}
+            Err(Fault::Deep(_) | Fault::Full) => {}
         }
         new
     }
@@ -540,9 +543,8 @@ impl<'a> Work<'a> {
         let e = get(self.ex, id)?;
         if let Some(name) = COMPOSITE.into_iter().find(|n| e.has(n)) {
             if depth >= MAX_DEPTH {
-                return Err(
-                    wrong(e, id, "a curve of fewer composite curves in one another").into(),
-                );
+                let why = wrong(e, id, "a curve of fewer composite curves in one another");
+                return Err(Fault::Deep(BuildError::Malformed(Box::new(why))));
             }
             let mut out = Vec::new();
             for segment in self.list(id, name, 1)? {

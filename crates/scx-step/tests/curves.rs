@@ -399,6 +399,104 @@ fn wireframe_models_come_back_as_edges_and_vertices() {
     assert_eq!(set.left_out, []);
 }
 
+/// An edge's sense is said of its curve as written, so on a trimmed curve that runs against its
+/// basis, also one in another, the edge runs against the basis too: a quarter of a circle, not
+/// the other three.
+#[test]
+fn an_edge_on_a_turned_trimmed_curve_is_the_trimmed_arc() {
+    let r = 0.5_f64.sqrt();
+    let down = [[1.0, 0.0, 0.0], [r, -r, 0.0], [0.0, -1.0, 0.0]];
+    let mut up = down;
+    up.reverse();
+    // #41 runs down the circle, from #43 to #44.
+    for (curve, sense, down_it_goes) in [
+        ("#41", "T", true),
+        ("#41", "F", false),
+        ("#45", "T", true),
+        ("#46", "T", false),
+        ("#46", "F", true),
+        ("#47", "T", true),
+        ("#48", "T", true),
+    ] {
+        let (from, to) = if down_it_goes { (51, 52) } else { (52, 51) };
+        let got = imported(&file(&format!(
+            "#20=EDGE_BASED_WIREFRAME_SHAPE_REPRESENTATION('',(#30),#14);
+#30=EDGE_BASED_WIREFRAME_MODEL('',(#31));
+#31=CONNECTED_EDGE_SET('',(#32));
+#32=EDGE_CURVE('',#{from},#{to},{curve},.{sense}.);
+#40=CIRCLE('',#101,1.);
+#41=TRIMMED_CURVE('',#40,(#43),(#44),.F.,.CARTESIAN.);
+#43=CARTESIAN_POINT('',(1.,0.,0.));
+#44=CARTESIAN_POINT('',(0.,-1.,0.));
+#45=TRIMMED_CURVE('',#41,(#43),(#44),.T.,.CARTESIAN.);
+#46=TRIMMED_CURVE('',#41,(#44),(#43),.F.,.CARTESIAN.);
+#47=CURVE_REPLICA('',#41,#49);
+#48=SURFACE_CURVE('',#41,(#50),.CURVE_3D.);
+#49=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#100,1.,$);
+#50=PLANE('',#101);
+#51=VERTEX_POINT('',#43);
+#52=VERTEX_POINT('',#44);"
+        )));
+        let set = &got.curves[0];
+        assert_eq!(set.left_out, [], "{curve} {sense}");
+        let want = if down_it_goes { down } else { up };
+        assert_way(&set.curves[0].pieces, &want, &format!("{curve} {sense}"));
+    }
+}
+
+/// A composite curve too deep in one curve of a set is made where the set lists it too. Curves
+/// that are too deep count each time they are tried, so many of them end at the bound.
+#[test]
+fn a_curve_too_deep_in_one_is_made_by_itself() {
+    // #1000 is a composite of #1001, and so on; the last is of a polyline. Each lists that
+    // polyline ten times first.
+    let chain: String = (0..20)
+        .map(|k| {
+            let (id, next) = (1000 + k, if k == 19 { 42 } else { 1001 + k });
+            format!(
+                "#{id}=COMPOSITE_CURVE('',(#40,#40,#40,#40,#40,#40,#40,#40,#40,#40,#{}),.F.);
+#{}=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{next});\n",
+                id + 100,
+                id + 100
+            )
+        })
+        .collect();
+    let records = format!(
+        "{chain}#40=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#42);
+#42=POLYLINE('',(#100,#43));
+#43=CARTESIAN_POINT('',(1.,0.,0.));\n"
+    );
+    let set = set_in(14, "#1000,#1016,#1010", &records);
+    let made: Vec<u64> = set.curves.iter().map(|c| c.entity).collect();
+    assert_eq!(made, [1016, 1010]);
+    assert_eq!(set.left_out.len(), 1);
+    assert_eq!(set.left_out[0].0, 1000);
+
+    let many: Vec<usize> = (10_000..16_000).collect();
+    let each: String = many
+        .iter()
+        .map(|id| {
+            format!(
+                "#{id}=COMPOSITE_CURVE('',(#{}),.F.);
+#{}=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#1000);\n",
+                id + 10_000,
+                id + 10_000
+            )
+        })
+        .collect();
+    let list: Vec<String> = many.iter().map(|id| format!("#{id}")).collect();
+    let got = imported(&file(&format!(
+        "#20=SHAPE_REPRESENTATION('',(#30),#14);
+#30=GEOMETRIC_CURVE_SET('',({}));
+{records}{each}",
+        list.join(",")
+    )));
+    let limit = MAX_CURVES;
+    let said = ImportWarning::CurvesLeftOut { limit };
+    assert!(got.read.report.warnings.contains(&said));
+    assert!((5_000..6_000).contains(&got.curves[0].left_out.len()));
+}
+
 /// A curve's colour is its own, else its set's; a surface's colour is not one.
 #[test]
 fn curves_and_points_have_their_names_and_colours() {
