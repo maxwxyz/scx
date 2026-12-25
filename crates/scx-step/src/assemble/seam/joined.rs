@@ -31,17 +31,6 @@ use super::{Work, poles};
 use crate::assemble::{Assembler, FaceIn, Result, reversed};
 use crate::import::Note;
 
-/// What the edges between a face's rims say of its sense.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Between {
-    /// They are seams of the surface itself, and the face is bounded as written.
-    Seams,
-    /// They lie in the face as its sense says.
-    Right,
-    /// They lie in the face its sense would leave out: the sense is wrong.
-    Reversed,
-}
-
 /// A loop's uses.
 type Loop = Vec<(EdgeId, Sense)>;
 
@@ -115,16 +104,17 @@ impl Assembler<'_> {
                 .iter()
                 .cloned()
                 .partition(|l| f.loops.len() > 1 && slit_path(l).is_some());
-            if !matches!(f.surface, Surface::Sphere(_) | Surface::Torus(_)) {
-                continue;
-            }
-            let Some((rims, between)) = rims_of(&loops) else {
+            let closed = matches!(&f.surface, Surface::Sphere(_))
+                || matches!(&f.surface, Surface::Torus(t) if t.pole().is_none());
+            // Bounded by seams alone it is the whole surface, whichever way they run.
+            let Some((rims, between)) = closed
+                .then(|| rims_of(&loops))
+                .flatten()
+                .filter(|(rims, _)| !rims.is_empty())
+            else {
                 continue;
             };
-            let entity = f.entity;
-            let said = match &f.surface {
-                // Bounded by seams alone it is the whole surface, whichever way they run.
-                _ if rims.is_empty() => Some(Between::Seams),
+            let right = match &f.surface {
                 Surface::Sphere(s) => {
                     let ps = poles(&f.surface);
                     let winds = loops.iter().any(|l| {
@@ -133,31 +123,21 @@ impl Assembler<'_> {
                     });
                     self.joined_on_sphere(f, s, &rims, &between, winds)
                 }
-                Surface::Torus(t) if t.pole().is_none() => {
-                    self.joined_on_ring(f, &loops, &rims, &between, work)?
-                }
-                _ => None,
+                _ => self.joined_on_ring(f, &loops, &rims, &between, work)?,
             };
-            let right = match said {
-                Some(Between::Seams) => {
-                    self.seamed.push(entity);
-                    continue;
-                }
-                Some(said) => said == Between::Right,
-                None => continue,
-            };
+            let Some(right) = right else { continue };
             // An edge another face uses too lies between the two.
             if self.uses_of(&between, work)?.values().any(|&n| n != 2) {
                 continue;
             }
-            self.seamed.push(entity);
             if let Some(f) = self.faces.get_mut(fi) {
                 f.loops = rims;
                 f.loops.extend(slits);
                 f.marked = false;
                 f.natural = f.natural == right;
                 if !right {
-                    self.notes.push(Note::TurnedFace { face: entity });
+                    let face = f.entity;
+                    self.notes.push(Note::TurnedFace { face });
                 }
             }
             self.drop_slit(fi, &between, work)?;
@@ -166,8 +146,10 @@ impl Assembler<'_> {
         Ok(parted)
     }
 
-    /// What the edges `between` the `rims` of face `f`, on `sphere`, say of its sense: every rim
-    /// has them on its left, or every one on its right. `None` where neither is certain.
+    /// Whether the sense of face `f`, on `sphere`, is right by the edges `between` its `rims`:
+    /// every rim has them on its left, or every one on its right. `None` where neither is
+    /// certain, or they are a seam of the sphere for the one side or the other
+    /// ([`Self::seamed_at_poles`]).
     fn joined_on_sphere(
         &self,
         f: &FaceIn,
@@ -175,25 +157,22 @@ impl Assembler<'_> {
         rims: &[Loop],
         between: &BTreeSet<EdgeId>,
         winds: bool,
-    ) -> Option<Between> {
+    ) -> Option<bool> {
         let centre = sphere.frame().origin();
         let rims = if outwards(f, sphere) {
             rims.to_vec()
         } else {
             turned(rims)
         };
-        for (said, rims) in [
-            (Between::Right, rims.clone()),
-            (Between::Reversed, turned(&rims)),
-        ] {
+        for (right, rims) in [(true, rims.clone()), (false, turned(&rims))] {
             if self.seamed_at_poles(sphere, &rims, between, winds) {
-                return Some(Between::Seams);
+                return None;
             }
             if rims
                 .iter()
                 .all(|l| between.iter().find_map(|&e| self.left_of(l, e, centre)) == Some(true))
             {
-                return Some(said);
+                return Some(right);
             }
         }
         None
@@ -250,17 +229,19 @@ impl Assembler<'_> {
         rims: &[Loop],
         between: &BTreeSet<EdgeId>,
         work: &mut Work<'_>,
-    ) -> Result<Option<Between>> {
+    ) -> Result<Option<bool>> {
         let surface = &f.surface;
         for l in rims {
-            match self.lift(l, surface, &[], work) {
-                Some(x) if x.turns == [0, 0] => {}
-                other => return Ok(other.map(|_| Between::Seams)),
+            if self
+                .lift(l, surface, &[], work)
+                .is_none_or(|x| x.turns != [0, 0])
+            {
+                return Ok(None);
             }
         }
-        for said in [Between::Right, Between::Reversed] {
+        for right in [true, false] {
             let about = |loops: &[Loop]| {
-                if f.natural == (said == Between::Right) {
+                if f.natural == right {
                     loops.to_vec()
                 } else {
                     turned(loops)
@@ -275,13 +256,13 @@ impl Assembler<'_> {
             }
             match self.region(surface, &about(loops), work)? {
                 None => return Ok(None),
-                Some(true) if patches < 2 => return Ok(Some(Between::Seams)),
+                Some(true) if patches < 2 => return Ok(None),
                 Some(_) => {}
             }
             if self.all_clockwise(surface, &nat, work)?
                 && (nat.len() > 1 || self.off_the_patch(surface, &nat, between, work)?)
             {
-                return Ok(Some(said));
+                return Ok(Some(right));
             }
         }
         Ok(None)

@@ -319,10 +319,6 @@ pub struct Assembled {
     /// Each face key and whether the face's normal is its surface's natural one, as its loops
     /// run (a turned face's as turned), before its shell was turned if it was.
     pub natural: Vec<(u64, bool)>,
-    /// Each face on a sphere or a torus whose own seam, an edge the file has it run out and back,
-    /// shows which side of its rims it is on, whichever way they run, or that is the whole
-    /// surface, its loops seams alone.
-    pub seamed: Vec<u64>,
     /// Each edge key and its edge, in the order first given.
     pub edges: Vec<(u64, EdgeId)>,
     /// Each vertex key and its vertex, in the order first given.
@@ -439,8 +435,6 @@ pub struct Assembler<'a> {
     /// from it
     /// ([`Assembler::within_body`]).
     body: Option<Extent3d>,
-    /// The faces whose own seam shows their side ([`Assembled::seamed`]).
-    seamed: Vec<u64>,
     /// The vertices [`seam`]'s split put on a pole an edge passes off it (PF3603).
     pole_vertices: Vec<VertexId>,
     /// The meridian each piece of such an edge runs on, on its sphere, with its certified
@@ -532,7 +526,6 @@ impl<'a> Assembler<'a> {
             near: BTreeMap::new(),
             proofs: Vec::new(),
             held: None,
-            seamed: Vec::new(),
             pole_vertices: Vec::new(),
             meridians: Vec::new(),
             neighbours: seam::Neighbours::default(),
@@ -1230,7 +1223,6 @@ impl<'a> Assembler<'a> {
                 .filter_map(|f| f.id.map(|id| (f.entity, id)))
                 .collect(),
             natural: self.faces.iter().map(|f| (f.entity, f.natural)).collect(),
-            seamed: self.seamed,
             edges: self
                 .edges
                 .iter()
