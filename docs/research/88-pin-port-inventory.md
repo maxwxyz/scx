@@ -163426,3 +163426,18 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+### PF8943 as built (12-25)
+
+**The feet of a blend between two walls are read from the walls' axes and the edge, not from the walls' tangents.** An upright edge between a bulging and a hollow wall, both r 10 and square to each other, under a top level to 0.1 beside the
+edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at sizes 0.5, 1 and 2 where 1.25, 4.96 and 19.5 are right, nothing found at Full, in both modes; its round was refused (`blend_crease`).
+
+- The crease trim places the ball (`crease::two_walls`) where two circles about the walls' axes meet. They meet on a line square to the axes' own line, and its direction was what is left of the wedge's middle once its part along the axes'
+  line is taken off. Where a hollow and a bulging wall have one radius the middle runs along that line, whatever their angle, and only rounding was left: the feet for a chamfer of 1 stood 3.9 and 2.9 along the walls. The region was a sound
+  solid and the Boolean right, so nothing was found.
+- The direction is now the edge's crossed with the axes' line. It is the same line as before everywhere else.
+- Truth is the top's height over the plan of what is taken, integrated without a kernel, each foot of a chamfer its size along its wall (D59). Taken at 0.5, 1, 2 and 3: chamfer 1.246896, 4.956117, 19.515042 and 43.089880, round 0.537379,
+  2.160612, 8.892786 and 21.189036. scx takes each within 1e-7, in both modes.
+- pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
+- On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
+- Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
