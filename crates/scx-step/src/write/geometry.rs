@@ -428,6 +428,101 @@ mod tests {
         assert_eq!(flags(ruled(uniform, &wrapped)), [Unknown, Unknown]);
     }
 
+    /// The flag of the rational curve with these poles `(x, y, weight)`, one Bézier piece.
+    fn curve_flag(poles: &[[f64; 3]]) -> Logical {
+        let ends = [vec![0.0; poles.len()], vec![1.0; poles.len()]].concat();
+        let knots = KnotVector::new(poles.len() - 1, ends).unwrap();
+        let points = poles.iter().map(|&[x, y, _]| [x, y, 0.0]).collect();
+        let weights = poles.iter().map(|&[.., w]| w).collect();
+        let c = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let g::Curve::BSpline(b) = curve(&Curve::Nurbs(Arc::new(c))).unwrap() else {
+            panic!("not a spline")
+        };
+        b.closed
+    }
+
+    /// The flags of the wall `height` mm high on that curve, the curve along u and along v: the
+    /// curve's own first.
+    fn wall_flags(poles: &[[f64; 3]], height: f64) -> [[Logical; 2]; 2] {
+        let (n, m) = (poles.len(), 2);
+        let ends =
+            |n: usize| KnotVector::new(n - 1, [vec![0.0; n], vec![1.0; n]].concat()).unwrap();
+        [false, true].map(|swapped| {
+            let (rows, cols) = if swapped { (m, n) } else { (n, m) };
+            let (points, weights) = (0..rows * cols)
+                .map(|k| (k / cols, k % cols))
+                .map(|(i, j)| if swapped { (j, i) } else { (i, j) })
+                .map(|(i, j)| {
+                    let [x, y, w] = poles[i];
+                    ([x, y, if j == 0 { 0.0 } else { height }], w)
+                })
+                .unzip();
+            let points = Net::new(rows, cols, points).unwrap();
+            let weights = Net::new(rows, cols, weights).unwrap();
+            let s = NurbsSurface::new(ends(rows), ends(cols), points, Some(weights)).unwrap();
+            let g::Surface::BSpline(b) = surface(&Surface::Nurbs(Arc::new(s))).unwrap() else {
+                panic!("not a spline")
+            };
+            if swapped {
+                [b.v_closed, b.u_closed]
+            } else {
+                [b.u_closed, b.v_closed]
+            }
+        })
+    }
+
+    /// A control point far off with next to no weight makes the net large and the spline not: a
+    /// curve of a few millimetres with a pole at 1e12 mm of weight 1e-12 is open for ends 0.25 mm
+    /// apart and closed for ends that meet, and so is a wall on it in either direction, which is
+    /// open across for a height of 0.25 mm.
+    #[test]
+    fn a_far_pole_of_little_weight_does_not_close_a_spline() {
+        use Logical::{False as Open, True as Closed};
+
+        let far = |end: [f64; 2]| {
+            let light = 1e-12;
+            [
+                [0.0, 0.0, 1.0],
+                [1e12, 0.0, light],
+                [0.0, 1e12, light],
+                [end[0], end[1], 1.0],
+            ]
+        };
+        for (end, want) in [
+            ([1.0, 1.0], Open),
+            ([0.25, 0.0], Open),
+            ([0.0, 0.25], Open),
+            ([0.0, 0.0], Closed),
+        ] {
+            assert_eq!(curve_flag(&far(end)), want, "{end:?}");
+            let wall = wall_flags(&far(end), 0.25);
+            assert_eq!(wall, [[want, Open]; 2], "{end:?}");
+        }
+    }
+
+    /// Each direction is measured by its own lines and by no more than the zone: a strip 1e6 mm
+    /// long is not closed across for being 1e-7 mm wide, and a curve that goes 1e9 mm out and
+    /// back to 1e-4 mm from its start is not closed.
+    #[test]
+    fn a_long_spline_is_not_closed_by_its_length() {
+        use Logical::{False as Open, True as Closed};
+
+        let strip = [[0.0, 0.0, 1.0], [1e6, 0.0, 1.0]];
+        assert_eq!(wall_flags(&strip, 1e-7), [[Open; 2]; 2]);
+        let loops = |gap: f64| {
+            [
+                [0.0, 0.0, 1.0],
+                [1e9, 0.0, 1.0],
+                [0.0, 1e9, 1.0],
+                [gap, 0.0, 1.0],
+            ]
+        };
+        assert_eq!(curve_flag(&loops(1e-4)), Open);
+        assert_eq!(wall_flags(&loops(1e-4), 1.0), [[Open; 2]; 2]);
+        assert_eq!(curve_flag(&loops(0.0)), Closed);
+        assert_eq!(wall_flags(&loops(0.0), 1.0), [[Closed, Open]; 2]);
+    }
+
     /// Where a spline lies says nothing of its ends: a strip round a square and its rim, the end
     /// `gap` mm short of the start, are open for a gap of 1e-6 mm at the origin and three
     /// kilometres off, closed for none, and do not say where the gap is a rounding of so large a
