@@ -18,6 +18,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::Boundary;
 use scx_surface::{Sphere, Surface, Torus};
 
+use super::apple::Spindle;
 use super::beside::one_surface;
 use super::outside::same_sphere;
 use super::side_line;
@@ -32,7 +33,7 @@ const ROUNDING: f64 = 64.0 * f64::EPSILON;
 /// the surface lies takes no part: far from the origin a real gap is no wider for it, and may bound a
 /// sound layer thinner than the last digits there add up to. Nor does the file's allowance. Numbers
 /// rounded coarser than this are not known to be one, and the file goes on as if they were two.
-fn rounding(size: f64) -> f64 {
+pub(super) fn rounding(size: f64) -> f64 {
     (ROUNDING * size).min(Resolution::DEFAULT.zone().mm())
 }
 
@@ -92,9 +93,11 @@ fn same_ball(a: &Sphere, b: &Sphere) -> bool {
 }
 
 /// Whether faces `f` and `g` look the same way out of the one closed surface they are on: one ball
-/// ([`same_ball`]), one ring ([`same_torus`]), or the very same surface of another kind ([`closed`]).
+/// ([`same_ball`]), one ring ([`same_torus`]), one part of one spindle torus (`spindles`, closed
+/// however far out its spline has been rounded), or the very same surface of another kind
+/// ([`closed`]).
 /// `None` where they are not known to be on one.
-fn look_alike(f: &FaceIn, g: &FaceIn) -> Option<bool> {
+fn look_alike(f: &FaceIn, g: &FaceIn, spindles: [Option<&Spindle>; 2]) -> Option<bool> {
     match (&f.surface, &g.surface) {
         (Surface::Sphere(s), Surface::Sphere(o)) => {
             same_ball(s, o).then(|| outwards(f, s) == outwards(g, o))
@@ -102,7 +105,13 @@ fn look_alike(f: &FaceIn, g: &FaceIn) -> Option<bool> {
         (Surface::Torus(s), Surface::Torus(o)) => {
             same_torus(s, o).then(|| (f.natural == g.natural) == (s.sense() == o.sense()))
         }
-        (a, b) => (a == b && closed(a)).then_some(f.natural == g.natural),
+        (a, b) => {
+            let one = match spindles {
+                [Some(s), Some(o)] => s.is(o, rounding(s.minor.mm().min(o.minor.mm()))),
+                _ => a == b && closed(a),
+            };
+            one.then_some(f.natural == g.natural)
+        }
     }
 }
 
@@ -136,7 +145,7 @@ impl Assembler<'_> {
                 continue;
             }
             // Both about the surface's one normal: the same way there is the same side.
-            if look_alike(f, g) == Some(a == b) {
+            if look_alike(f, g, [f, g].map(|x| self.spindles.get(&x.entity))) == Some(a == b) {
                 return Err(BuildError::Folded {
                     face: f.entity,
                     beside: g.entity,

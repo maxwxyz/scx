@@ -36,6 +36,7 @@ use scx_surface::{
     TorusPart, Written, recognize, recognize_written,
 };
 
+pub(crate) use crate::assemble::seam::apple::Spindle;
 use crate::import::{GeomCause, Waits};
 
 mod breaks;
@@ -1126,7 +1127,10 @@ pub(crate) fn sided(s: &geom::Surface) -> bool {
 ///
 /// The part's refusal: a ring torus, a side point at an apex or as near one part as the
 /// other.
-pub(crate) fn spindle_at(s: &geom::Surface, side: Point3) -> Option<Result<Surface, NotMade>> {
+pub(crate) fn spindle_at(
+    s: &geom::Surface,
+    side: Point3,
+) -> Option<Result<(Surface, Spindle), NotMade>> {
     let geom::Surface::Torus {
         position,
         major_radius,
@@ -1135,16 +1139,41 @@ pub(crate) fn spindle_at(s: &geom::Surface, side: Point3) -> Option<Result<Surfa
     else {
         return None;
     };
+    let [major, minor] = [*major_radius, *minor_radius].map(Length::from_mm);
     Some(placed(position).and_then(|frame| {
-        SpindlePart::at(
-            &frame,
-            Length::from_mm(*major_radius),
-            Length::from_mm(*minor_radius),
-            side,
-        )
-        .map_err(surface_err)
-        .and_then(|p| spindle(&p))
+        let made = SpindlePart::at(&frame, major, minor, side).map_err(surface_err)?;
+        let part = made.part();
+        let numbers = Spindle {
+            frame,
+            major,
+            minor,
+            part,
+        };
+        Ok((spindle(&made)?, numbers))
     }))
+}
+
+/// The part of a spindle torus that `s`, a `DEGENERATE_TOROIDAL_SURFACE`, names.
+pub(crate) fn spindle_named(s: &geom::Surface) -> Option<Spindle> {
+    let geom::Surface::DegenerateTorus {
+        position,
+        major_radius,
+        minor_radius,
+        select_outer,
+    } = s
+    else {
+        return None;
+    };
+    Some(Spindle {
+        frame: placed(position).ok()?,
+        major: Length::from_mm(*major_radius),
+        minor: Length::from_mm(*minor_radius),
+        part: if *select_outer {
+            TorusPart::Apple
+        } else {
+            TorusPart::Lemon
+        },
+    })
 }
 
 /// An `OFFSET_SURFACE` whose basis is made exactly as an analytic kind (directly, or as an

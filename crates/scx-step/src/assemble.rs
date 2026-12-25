@@ -157,7 +157,7 @@ mod sampled {
     }
 }
 pub(crate) use reach::{Reach, feature_reach};
-mod seam;
+pub(crate) mod seam;
 #[cfg(test)]
 mod tests;
 mod touching;
@@ -411,6 +411,8 @@ pub struct Assembler<'a> {
     by_ends: BTreeMap<[VertexId; 2], Vec<usize>>,
     faces: Vec<FaceIn>,
     recognized: Vec<Recognition>,
+    /// The part of a spindle torus each such face is on, by the face's entity.
+    spindles: BTreeMap<u64, seam::apple::Spindle>,
     notes: Vec<Note>,
     raised: Vec<Raise>,
     /// Face by face (74 §68): the distance within which a face's own vertices are one, and
@@ -522,6 +524,7 @@ impl<'a> Assembler<'a> {
             copy_uses: Vec::new(),
             faces: Vec::new(),
             recognized: Vec::new(),
+            spindles: BTreeMap::new(),
             notes: Vec::new(),
             raised: Vec::new(),
             join,
@@ -1157,6 +1160,11 @@ impl<'a> Assembler<'a> {
     /// Records what the source's reading changed, in order with the assembly's own notes.
     pub fn note(&mut self, note: Note) {
         self.notes.push(note);
+    }
+
+    /// Records which part of which spindle torus the spline of face `face` is.
+    pub(crate) fn on_spindle(&mut self, face: u64, spindle: seam::apple::Spindle) {
+        self.spindles.insert(face, spindle);
     }
 
     /// Records a face built on a quadric its source wrote as another kind.
