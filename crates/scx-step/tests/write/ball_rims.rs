@@ -10,6 +10,9 @@ use scx_brep::{EdgeId, EdgeShape, VertexId};
 use scx_step::pmi::{Datum, Item, On, Pmi};
 use scx_surface::Surface;
 
+#[path = "ball_bodies.rs"]
+mod ball_bodies;
+
 const X: V = [1.0, 0.0, 0.0];
 
 /// What is taken off a ball, about the line from its centre along `way` (a unit vector).
