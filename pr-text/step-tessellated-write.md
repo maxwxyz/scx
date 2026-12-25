@@ -40,6 +40,6 @@ Measured once, not kept as a test: a mesh of 1,000,000 points and 1,996,002 tria
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --test write --test tessellated`, with the NIST files | 3106271c | 88 + 84 passed |
+| `cargo test -p scx-step --test write --test tessellated`, with the NIST files | ad178f0c | 88 + 87 passed |
 
-Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at 3106271c, which has the fixes of the reviews of the two pull requests below.
+Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at ad178f0c, which has the fixes of the reviews of the two pull requests below.

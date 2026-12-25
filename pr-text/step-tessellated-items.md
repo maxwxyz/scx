@@ -32,7 +32,8 @@ A file with exact alternatives used to place them all in `ProductTree::placed`, 
 - **Sets nest 32 deep at most**, as assemblies do (`MAX_ASSEMBLY_DEPTH`). A solid, shell or wire in the deepest one reads. A set that holds itself is refused by the same limit, as `Malformed::Nesting`.
 - **An item listed beside the set that has it is not a mesh of its own**, as for the faces of a solid, also where the set has it in further sets. Where a `REPOSITIONED_TESSELLATED_ITEM` puts it at another place in the set, the file shows it twice, so both are read.
 - **An edge or vertex is read in a wire or set only**; alone in a representation it is `Unsupported`.
-- **`tessellated()` and `mesh()` still answer `Unsupported` for curves and points**: they promise a welded mesh.
+- **`tessellated()` and `mesh()` still answer `Unsupported` for curves and points**: they promise a welded mesh. Of a set that has faces too they read the faces only; `import` and `Reader` give the curves.
+- **A `MAPPED_ITEM` copies one shape**, the main one or an alternative, by the rule the part itself is placed by, whether or not the file relates the two. A product is the template of such copies, and not a part of its own beside them, where its main shape is copied. Its alternatives have no placement then. Where only an alternative is copied the product stays a part, so that its main shape is not lost.
 - **Where every shape of a part is marked an alternative, the first counts as the main one**, so that the part has a shape.
 - **A second shape without the mark is not an alternative.** It belongs to the main shape, as before.
 
@@ -60,6 +61,11 @@ At 96101f8f, both in code of the pull request below and fixed there:
 - 5051494369 (a mesh is not placed where a body beside it has no angle unit): the same fault as 5051406010, fixed in 3e79e4af. Bodies and meshes have length factors of their own. Test: `a_mesh_is_placed_by_its_length_unit_whatever_is_wrong_with_the_angles_of_a_body`, which has this case as its second one.
 - 5051494375 (factors of 1 and 1.00000005 are one unit): fixed in 63c16bff. Only factors a rounding apart are one unit. Test: `units_far_from_a_millimetre_are_told_apart`.
 
+At c3f68af4, each with a test that failed before its fix:
+
+- 5051627963 (a mapped copy of the main shape has the alternative with it): fixed in 499aa52d. What a mapped item takes with it is what `shapes::given()`, the function the direct way uses, puts in the same shape as the representation it maps. The search for template products uses it too: before, a product whose shapes are related was a template, and one whose shapes are not was placed at the origin beside its copy. Tests: `a_mapped_copy_of_a_shape_has_no_alternative_with_it`, `a_mapped_copy_of_an_alternative_has_that_shape_alone`, each with and without the relation.
+- 5051627968 (`tessellated()` charges curves and points before it refuses them): fixed in 7da2ffe8. An item without triangles is refused before its points are read or counted, and the curves of a set with faces are not read either. Going through the items of a set still counts against the limit of items, as that is the work it bounds. Test: `what_has_no_triangles_leaves_the_points_to_the_next`, with a curve set, a point set, a wire and two sets on a list of 1,000,000 points.
+
 Found by reading the whole change again for the same kinds of fault, each with a test that failed before:
 
 - a9dfe08f: an item in a set in a set beside it was a second mesh; an item that a set beside it puts elsewhere was dropped; two sets that have each other were both dropped with no word. The last two are read or refused by name now.
@@ -84,4 +90,4 @@ This pull request ignores no test: every ignored one is ignored on `main` too.
 
 The branch merges into `main` at b5333a66 without a conflict; no test was run on that merge.
 
-Still running, not a result yet: the same checks at c3f68af4, the head of the branch.
+Still running, not a result yet: the same checks at 499aa52d, the head of the branch.
