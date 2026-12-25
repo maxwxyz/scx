@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_p21::exchange::{Exchange, Instance, Param};
+use scx_p21::exchange::{Exchange, InIdOrder, Instance, Param};
 use scx_p21::product;
 
 use crate::import::Built;
@@ -251,7 +251,13 @@ pub fn read(ex: &Exchange) -> Read {
     if let Some(uuids) = ex.anchor.as_deref().map(anchored).filter(|n| *n > 0) {
         out.notes.push(Note::AnchorSection { uuids });
     }
-    let all = ex.in_id_order();
+    on_entities(&ex.in_id_order(), &mut out);
+    out
+}
+
+/// What the entities `all` say, into `out`. Every entity named is looked up in this one list: a
+/// file may have as many DATA sections as entities, and [`Exchange::get`] asks each in turn.
+fn on_entities(all: &InIdOrder<'_>, out: &mut Read) {
     let mut held = Vec::new();
     for (id, e) in all.iter() {
         if e.has("HASH_BASED_V5_UUID_ATTRIBUTE") {
@@ -268,9 +274,9 @@ pub fn read(ex: &Exchange) -> Read {
         }
     }
     if held.is_empty() {
-        return out;
+        return;
     }
-    let supplemental = supplemental(ex);
+    let supplemental = supplemental(all);
     let mut first: BTreeMap<String, u64> = BTreeMap::new();
     for (entity, e, version) in held {
         // A complex instance (one with an approximate location) has the two attributes in the
@@ -284,7 +290,7 @@ pub fn read(ex: &Exchange) -> Read {
         let mut on = Vec::with_capacity(named.len());
         let mut seen = BTreeSet::new();
         for (step, item) in named {
-            let Some(x) = ex.get(item) else {
+            let Some(x) = all.get(item) else {
                 out.notes.push(Note::MissingItem { entity, item });
                 if let Some(n) = steps.get_mut(step) {
                     *n = n.saturating_sub(1);
@@ -296,7 +302,7 @@ pub fn read(ex: &Exchange) -> Read {
                     item: geometry,
                     aspect: Some(item),
                 },
-                _ => target(ex, item, x),
+                _ => target(all, item, x),
             };
             // A face and an oriented face of it are one item of a set.
             if seen.insert(target) || !steps.is_empty() {
@@ -321,7 +327,6 @@ pub fn read(ex: &Exchange) -> Read {
             entity,
         });
     }
-    out
 }
 
 /// The faces and edges each of `identifiers` stands on in the imported bodies `built` (an
@@ -430,11 +435,11 @@ fn items(p: &Param) -> (Vec<(usize, u64)>, Vec<usize>) {
 
 /// What the entity `e`, `#id`, is to an identifier: the same whether it is written as a simple
 /// instance, which names its own type alone, or as a complex one, which names every supertype too.
-fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
+fn target(all: &InIdOrder<'_>, id: u64, e: &Instance) -> FileTarget {
     let has = |names: &[&str]| names.iter().any(|n| e.has(n));
-    if let Some(face) = skeleton::face_entity(ex, id, e) {
+    if let Some(face) = skeleton::face_entity(all, id, e) {
         FileTarget::Face(face)
-    } else if let Some(edge) = skeleton::edge_entity(ex, id, e) {
+    } else if let Some(edge) = skeleton::edge_entity(all, id, e) {
         FileTarget::Edge(edge)
     } else if e.has("PRODUCT_DEFINITION_SHAPE") {
         let of = e
@@ -442,7 +447,7 @@ fn target(ex: &Exchange, id: u64, e: &Instance) -> FileTarget {
             .unwrap_or_else(|| e.params())
             .get(2)
             .and_then(Param::as_ref_id)
-            .and_then(|d| ex.get(d));
+            .and_then(|d| all.get(d));
         match of {
             Some(d) if is_occurrence(d) => FileTarget::Occurrence(id),
             Some(d) if defines(d) => FileTarget::Product(id),
@@ -546,14 +551,14 @@ fn defines(e: &Instance) -> bool {
 /// usages name in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION`, alone or as a set of one. An aspect of
 /// several is `None`: it is a feature, and giving each attribute on it the whole list would let a
 /// small file ask for a large result.
-fn supplemental(ex: &Exchange) -> BTreeMap<u64, Option<u64>> {
+fn supplemental(all: &InIdOrder<'_>) -> BTreeMap<u64, Option<u64>> {
     let mut out: BTreeMap<u64, Option<u64>> = BTreeMap::new();
-    let plain = |id: u64| ex.get(id).is_some_and(|e| e.name() == "SHAPE_ASPECT");
+    let plain = |id: u64| all.get(id).is_some_and(|e| e.name() == "SHAPE_ASPECT");
     let constructive = |id: u64| {
-        ex.get(id)
+        all.get(id)
             .is_some_and(|e| e.has("CONSTRUCTIVE_GEOMETRY_REPRESENTATION"))
     };
-    for (_, e) in ex.in_id_order().iter() {
+    for (_, e) in all.iter() {
         // A usage of one item written as a complex instance has its attributes in the record of
         // the usage of a set.
         let usage = e
@@ -572,7 +577,7 @@ fn supplemental(ex: &Exchange) -> BTreeMap<u64, Option<u64>> {
             }
         }
     }
-    out.retain(|_, one| one.is_none_or(|item| ex.get(item).is_some()));
+    out.retain(|_, one| one.is_none_or(|item| all.get(item).is_some()));
     out
 }
 

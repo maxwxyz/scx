@@ -573,7 +573,10 @@ and leaves out is named. The code is `pmi/losses.rs`.
   `Loss::More` stands for what is not listed. A count of entries is a count of the file's entities
   only where neither happens, as in the NIST files, whose zones have one tolerance each.
 - **More skips.** `Skip::Kind` names a dimension or tolerance the reader has no record for:
-  `ANGULAR_SIZE`, `DIMENSIONAL_SIZE_WITH_PATH`, `DIMENSIONAL_LOCATION_WITH_PATH`, a
+  `ANGULAR_SIZE`, `DIMENSIONAL_SIZE_WITH_PATH`, `DIMENSIONAL_LOCATION_WITH_PATH`, a simple
+  `DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT`, `DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE` or
+  `EXTERNALLY_DEFINED_DIMENSION_DEFINITION`, a
+  `GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE`, a
   `GEOMETRIC_TOLERANCE` of no kind (a frame below another too, `Broken` before).
   `Skip::Notes(n)` is the file's notes (RP 4.1 §7.4, a property named `semantic text`) and
   `Skip::Callouts(n)` its drawn callouts, one entry each with the first one's id.
@@ -594,9 +597,19 @@ and leaves out is named. The code is `pmi/losses.rs`.
 - **`on_bodies`** takes the `Read` and gives an `OnBodies`: each part on the bodies with what was
   left out of it, and both lists.
 - **One reading for each way of writing.** A datum, a datum system and its references, a value and
-  its notes, a location, a target and the links between them have the same reading as a simple instance and as a complex
-  one, whose attributes are each in the record of their entity; the lists of RP 4.1 may be one
-  member without a list. Of an id two `DATA` sections define, the first is meant.
+  its notes, a location and the links between them have the same reading as a simple instance and
+  as a complex one, whose attributes are each in the record of their entity; the lists of RP 4.1
+  may be one member without a list. Of an id two `DATA` sections define, the first is meant.
+- **Not the same in each way of writing.** Two known deviations:
+  - A placed datum target. Its angle unit (the measure of a conversion) and its placement (the
+    `AXIS2_PLACEMENT_3D` with its point and directions) are read as simple instances only, so a
+    file that writes them complex has the target skipped. With every instance of the 17 NIST files
+    rewritten as a complex one, 17 identifiers put on placed targets no longer find their record:
+    15 for the angle unit, 2 for the placement. Every other identifier finds the same one.
+  - `DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT`, `DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE` and
+    `EXTERNALLY_DEFINED_DIMENSION_DEFINITION`. A simple instance names no more than its own kind
+    and is a `Skip::Kind`. A complex one also names the location, the datum feature or the size it
+    is, and is read as that.
 - **Bounds.** Records share zones and datum systems, so the lists could grow with the product of
   two counts of a file. A record lists 64 losses, a text 200 characters, a file as many losses as
   it has entities and 1024 more; what is past that is one `Loss::More` for each record. The work

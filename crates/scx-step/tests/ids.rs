@@ -69,6 +69,34 @@ fn numbered(k: u64) -> String {
     format!("{k:08x}-0000-5000-8000-000000000000")
 }
 
+/// Each entity of the part in a DATA section of its own reads as the part in one, and of an id
+/// two sections define the first is meant, for what an identifier names and for what that wraps.
+#[test]
+fn a_part_in_many_sections_reads_as_in_one() {
+    let more = "#60=ORIENTED_FACE('',*,#20,.T.);#61=ORIENTED_EDGE('',*,*,#22,.T.);";
+    let on: [u64; 9] = [7, 10, 20, 22, 33, 41, 44, 60, 61];
+    let ids: String = on
+        .iter()
+        .map(|id| {
+            let uuid = numbered(*id);
+            format!(
+                "#{}=V5_UUID_ATTRIBUTE('{uuid}',UUID_SET_ITEM((#{id})));",
+                100 + id
+            )
+        })
+        .collect();
+    let data = format!("{PART}{more}{ids}");
+    let whole = read(&exchange(&data));
+    assert_eq!((whole.identifiers.len(), &whole.notes), (9, &vec![]));
+    let apart = data.replace(";#", ";ENDSEC;DATA;#");
+    let again = "ENDSEC;DATA;#4=X();#20=X();#22=X();#41=X();#43=X();#44=X();";
+    for data in [apart.clone(), apart + again] {
+        let ex = exchange(&data);
+        assert!(ex.sections.len() > 40, "{}", ex.sections.len());
+        assert_eq!(read(&ex), whole);
+    }
+}
+
 #[test]
 fn an_identifier_reads_as_what_it_stands_on() {
     let truth = [
