@@ -8,6 +8,7 @@ use std::sync::Arc;
 use scx_p21::exchange::{Exchange, Instance, ORIENTED_FACE_DEPTH, Param, Record};
 use scx_p21::product::{body_kind, representation_params};
 
+use super::aspect::aspect;
 use super::{Reason, filled, property, reference, text};
 
 /// The most entities followed from a PMI record to its part: a tolerance on a dimension of an
@@ -109,8 +110,8 @@ pub(super) struct Targets<'a> {
     ex: &'a Exchange,
     /// Gathered at the first aspect asked for.
     aspects: Option<Aspects>,
-    /// The items of each aspect asked for.
-    items: BTreeMap<u64, Arc<[Item]>>,
+    /// The items of each aspect asked for, or why they cannot be read.
+    items: BTreeMap<u64, Result<Arc<[Item]>, Reason>>,
     /// What each aspect asked for is by its description, looked through once: many attributes may
     /// share it.
     described: BTreeMap<u64, Described>,
@@ -148,7 +149,7 @@ impl<'a> Targets<'a> {
             }
             if is_pmi(e) {
                 return Ok(On::Pmi {
-                    definition: self.definition(at),
+                    definition: self.definition(at)?,
                     entity: at,
                 });
             }
@@ -159,7 +160,7 @@ impl<'a> Targets<'a> {
                 return Err(Reason::GeometricSet);
             }
             return Ok(On::Shape {
-                definition: self.definition(at),
+                definition: self.definition(at)?,
                 aspect: at,
                 items: self.items(at)?,
             });
@@ -199,44 +200,64 @@ impl<'a> Targets<'a> {
         self.ex.get(product)?.record("PRODUCT")?.first()?.as_str()
     }
 
-    /// The part whose shape aspect or PMI record `#id` is.
-    fn definition(&self, id: u64) -> Option<u64> {
+    /// The part whose shape aspect or PMI record `#id` is, where the file says it.
+    ///
+    /// # Errors
+    /// [`Reason::Dangling`] when an entity on the way to it is not in the file.
+    fn definition(&self, id: u64) -> Result<Option<u64>, Reason> {
         let mut at = id;
         for _ in 0..MAX_STEPS {
-            let e = self.ex.get(at)?;
+            let e = self.ex.get(at).ok_or(Reason::Dangling { entity: at })?;
             if is_definition(e) {
-                return Some(at);
+                return Ok(Some(at));
             }
             // The entity it is of: a tolerance's toleranced aspect, an aspect's shape, a
             // relationship's first aspect, a size's, a shape's definition. A size that is an aspect
             // too, a datum feature, applies to itself.
-            at = if let Some(p) = e.record("GEOMETRIC_TOLERANCE") {
+            let next = if let Some(p) = e.record("GEOMETRIC_TOLERANCE") {
                 reference(p, 3)
-            } else if let Some(p) = e
-                .record("SHAPE_ASPECT")
+            } else if let Some(p) = aspect(e)
                 .or_else(|| e.record("SHAPE_ASPECT_RELATIONSHIP"))
                 .or_else(|| property(e))
             {
                 reference(p, 2)
             } else if let Some(p) = e.record("DIMENSIONAL_SIZE") {
                 reference(p, 0)
-            } else if e.name().ends_with("_TOLERANCE") {
+            } else if is_tolerance(e.name()) {
                 reference(e.params(), 3)
-            } else if matches!(e.name(), "ANGULAR_SIZE" | "DIMENSIONAL_SIZE_WITH_PATH") {
+            } else if matches!(
+                e.name(),
+                "ANGULAR_SIZE"
+                    | "DIMENSIONAL_SIZE_WITH_PATH"
+                    | "EXTERNALLY_DEFINED_DIMENSION_DEFINITION"
+            ) {
                 reference(e.params(), 0)
             } else {
                 reference(e.params(), 2)
-            }?;
+            };
+            let Some(next) = next else { break };
+            at = next;
         }
-        None
+        Ok(None)
     }
 
     /// The items of shape aspect `#id`: those its usages and its shape's representations name,
     /// or, for one with none that is made of others, theirs.
+    ///
+    /// # Errors
+    /// [`Reason::Dangling`] when an item, or an entity on the way to one, is not in the file, and
+    /// [`Reason::Shared`] when the aspects of the file list too many in all.
     fn items(&mut self, id: u64) -> Result<Arc<[Item]>, Reason> {
         if let Some(items) = self.items.get(&id) {
-            return Ok(Arc::clone(items));
+            return items.clone();
         }
+        let items = self.gather(id);
+        self.items.insert(id, items.clone());
+        items
+    }
+
+    /// [`Targets::items`], looked through.
+    fn gather(&mut self, id: u64) -> Result<Arc<[Item]>, Reason> {
         let ex = self.ex;
         let aspects = self.aspects.get_or_insert_with(|| Aspects::new(ex));
         let looks = &mut self.looks;
@@ -252,28 +273,29 @@ impl<'a> Targets<'a> {
         let mut listed = BTreeSet::new();
         let mut list = |items: &mut Vec<Item>, id| {
             if listed.insert(id) {
-                let item = kind(ex, id);
+                let item = kind(ex, id)?;
                 if item.id() == id || listed.insert(item.id()) {
                     items.push(item);
                 }
             }
+            Ok(())
         };
         let mut seen = BTreeSet::from([id]);
         let mut left = vec![id];
         while let Some(at) = left.pop() {
             look()?;
+            let e = ex.get(at).ok_or(Reason::Dangling { entity: at })?;
             // Whether it names items, those listed before among them.
             let mut own = false;
             for &item in aspects.usages.get(&at).into_iter().flatten() {
                 look()?;
                 own = true;
-                list(&mut items, item);
+                list(&mut items, item)?;
             }
-            for rep in aspects.shapes.get(&at).into_iter().flatten() {
+            for &rep in aspects.shapes.get(&at).into_iter().flatten() {
                 look()?;
-                let named = ex
-                    .get(*rep)
-                    .and_then(representation_params)
+                let rep = ex.get(rep).ok_or(Reason::Dangling { entity: rep })?;
+                let named = representation_params(rep)
                     .and_then(|p| p.get(1))
                     .and_then(Param::as_list);
                 for item in named.unwrap_or(&[]) {
@@ -281,11 +303,11 @@ impl<'a> Targets<'a> {
                     look()?;
                     if let Some(item) = item.as_ref_id() {
                         own = true;
-                        list(&mut items, item);
+                        list(&mut items, item)?;
                     }
                 }
             }
-            if !own && ex.get(at).is_some_and(is_composite) {
+            if !own && is_composite(e) {
                 // Last in, first out: pushed in reverse, they are read in the file's order.
                 for &part in aspects.related.get(&at).into_iter().flatten().rev() {
                     look()?;
@@ -295,9 +317,7 @@ impl<'a> Targets<'a> {
                 }
             }
         }
-        let items: Arc<[Item]> = items.into();
-        self.items.insert(id, Arc::clone(&items));
-        Ok(items)
+        Ok(items.into())
     }
 }
 
@@ -358,7 +378,9 @@ impl Aspects {
             } else if e.name() == "SHAPE_ASPECT_RELATIONSHIP"
                 && let (Some(whole), Some(part)) =
                     (reference(e.params(), 2), reference(e.params(), 3))
-                && !ex.get(part).is_some_and(|e| e.has("DATUM"))
+                && !ex
+                    .get(part)
+                    .is_some_and(|e| e.has("DATUM") || e.has("COMMON_DATUM"))
             {
                 out.related.entry(whole).or_default().push(part);
             }
@@ -386,37 +408,36 @@ fn is_occurrence(e: &Instance) -> bool {
     .any(|n| e.has(n))
 }
 
+/// Whether `name` is the entity type of a geometric tolerance.
+fn is_tolerance(name: &str) -> bool {
+    name.ends_with("_TOLERANCE") || name.contains("GEOMETRIC_TOLERANCE_WITH_")
+}
+
 /// Whether `e` is a PMI record: a dimension, a tolerance, a datum, its feature or its target.
 fn is_pmi(e: &Instance) -> bool {
     e.records().iter().any(|r| {
-        r.name.ends_with("_TOLERANCE")
+        is_tolerance(&r.name)
             || matches!(
                 r.name.as_str(),
                 "DIMENSIONAL_SIZE"
                     | "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE"
                     | "DIMENSIONAL_SIZE_WITH_PATH"
                     | "ANGULAR_SIZE"
+                    | "EXTERNALLY_DEFINED_DIMENSION_DEFINITION"
                     | "DIMENSIONAL_LOCATION"
+                    | "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE"
+                    | "DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT"
                     | "DIMENSIONAL_LOCATION_WITH_PATH"
                     | "DIRECTED_DIMENSIONAL_LOCATION"
                     | "ANGULAR_LOCATION"
                     | "DATUM"
+                    | "COMMON_DATUM"
                     | "DATUM_FEATURE"
                     | "DATUM_TARGET"
                     | "DATUM_SYSTEM"
+                    | "DATUM_SYSTEM_FOR_COMPOSITE_GROUP_ELEMENT"
                     | "PLACED_DATUM_TARGET_FEATURE"
             )
-    })
-}
-
-/// The attributes of shape aspect `e` (its name, its description, the shape it is of, and one
-/// more): a simple instance's own, whichever subtype it is, a complex one's `SHAPE_ASPECT`
-/// record.
-fn aspect(e: &Instance) -> Option<&[Param]> {
-    e.record("SHAPE_ASPECT").or_else(|| {
-        (!e.is_complex()
-            && (e.name().ends_with("SHAPE_ASPECT") || e.name() == "CENTRE_OF_SYMMETRY"))
-            .then(|| e.params())
     })
 }
 
@@ -445,10 +466,13 @@ const USES: [(&str, usize); 4] = [
 ];
 
 /// What item `#id` is. One named through its oriented use is the one used.
-fn kind(ex: &Exchange, id: u64) -> Item {
+///
+/// # Errors
+/// [`Reason::Dangling`] when one of the two is not in the file.
+fn kind(ex: &Exchange, id: u64) -> Result<Item, Reason> {
     let mut at = id;
     for _ in 0..=ORIENTED_FACE_DEPTH {
-        let Some(e) = ex.get(at) else { break };
+        let e = ex.get(at).ok_or(Reason::Dangling { entity: at })?;
         let mut uses = USES.into_iter();
         if let Some((p, place)) = uses.find_map(|(name, place)| Some((e.record(name)?, place))) {
             match reference(p, if e.is_complex() { 0 } else { place }) {
@@ -464,7 +488,7 @@ fn kind(ex: &Exchange, id: u64) -> Item {
             "CLOSED_SHELL" | "OPEN_SHELL" => Some(Item::Body(at)),
             name => body_kind(name).map(|_| Item::Body(at)),
         });
-        return item.unwrap_or(Item::Other(id));
+        return Ok(item.unwrap_or(Item::Other(id)));
     }
-    Item::Other(id)
+    Ok(Item::Other(id))
 }

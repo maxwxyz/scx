@@ -37,6 +37,7 @@ use scx_p21::product::representation_params;
 
 use crate::material;
 
+mod aspect;
 mod target;
 mod value;
 
