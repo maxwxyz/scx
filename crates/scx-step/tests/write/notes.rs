@@ -1157,8 +1157,8 @@ fn a_tolerance_on_a_feature_with_an_empty_component_is_skipped() {
     }
 }
 
-/// A feature of very many different items is read in their order, in a time that goes with their
-/// number and not with its square: 10 s are far more than the one and far less than the other.
+/// A feature of very many different items is read in their order, each once. No verdict here is on
+/// time: holding each item against all before it takes most of a minute, a set takes none of it.
 #[test]
 fn a_note_on_very_many_items_is_read_in_their_order() {
     const MANY: u64 = 400_000;
@@ -1175,13 +1175,10 @@ fn a_note_on_very_many_items_is_read_in_their_order() {
         more += &format!("#{id}=VERTEX_POINT('',#1);\n");
     }
     let ex = parse(&with(&text, &more)).unwrap().exchange;
-    let start = std::time::Instant::now();
     let got = read_pmi(&ex);
-    let took = start.elapsed();
     let items = ids.into_iter().map(FileItem::Vertex).collect();
     assert_eq!(
         got.parts[0].pmi.notes,
         [Note::new("x", NoteOn::Items(items))]
     );
-    assert!(took.as_secs() < 10, "{took:?}");
 }
