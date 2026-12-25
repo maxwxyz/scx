@@ -357,12 +357,14 @@ impl EndCut {
 
     /// Whether the section on the feet `p` and `q` lies wholly past every plane: both feet
     /// past each by more than their chord (a round's arc is at most a half turn, inside the
-    /// circle on its chord; a chamfer is its chord).
+    /// circle on its chord; a chamfer is its chord). The distances and the chord are enclosed: a
+    /// plane's origin may lie far off along it, where a distance read plainly loses its sign.
     pub(crate) fn past(&self, p: Point3, q: Point3) -> bool {
-        let w = (q - p).length();
-        self.outs
-            .iter()
-            .all(|&(o, n)| (p - o).dot(n) > w && (q - o).dot(n) > w)
+        let w = length(from(q, p)).hi;
+        self.outs.iter().all(|&(o, n)| {
+            let n = [n.x, n.y, n.z].map(Ivl::from);
+            [p, q].iter().all(|&x| dot(from(x, o), n).lo > w)
+        })
     }
 
     /// Whether a ball's section, the arc about `centre` between its feet, lies wholly past every
@@ -377,11 +379,6 @@ impl EndCut {
     /// This only sizes how far a run is carried on. It proves nothing of the end built there: the
     /// station's solve and the plane that stands for an end wall have errors of their own.
     pub(crate) fn arc_past(&self, centre: Point3, [p, q]: [Point3; 2]) -> bool {
-        let from = |x: Point3, o: Point3| {
-            [(x.x, o.x), (x.y, o.y), (x.z, o.z)].map(|(x, o)| Ivl::difference(x, o))
-        };
-        let dot = |[ax, ay, az]: [Ivl; 3], [bx, by, bz]: [Ivl; 3]| ax * bx + ay * by + az * bz;
-        let length = |[x, y, z]: [Ivl; 3]| (x.square() + y.square() + z.square()).sqrt();
         let (a, b) = (from(p, centre), from(q, centre));
         let (ra, rb) = (length(a), length(b));
         let r = ra.hull(rb);
@@ -399,6 +396,21 @@ impl EndCut {
         };
         (round && m2.is_positive() && self.outs.iter().all(clear)) || self.past(p, q)
     }
+}
+
+/// `x - o`, enclosed.
+fn from(x: Point3, o: Point3) -> [Ivl; 3] {
+    [(x.x, o.x), (x.y, o.y), (x.z, o.z)].map(|(x, o)| Ivl::difference(x, o))
+}
+
+/// The dot product of `a` and `b`, enclosed.
+fn dot([ax, ay, az]: [Ivl; 3], [bx, by, bz]: [Ivl; 3]) -> Ivl {
+    ax * bx + ay * by + az * bz
+}
+
+/// The length of `v`, enclosed.
+fn length([x, y, z]: [Ivl; 3]) -> Ivl {
+    (x.square() + y.square() + z.square()).sqrt()
 }
 
 /// Each of `blend`'s supports' domains grown as the pin grows its base surfaces' before a
@@ -1051,6 +1063,29 @@ mod tests {
                 assert!(across(1.5).arc_past(c, feet), "{far}");
             }
             assert!(!side.arc_past(c, [p, at(0.0, 1.5)]), "{far}");
+        }
+    }
+
+    /// Row `PF9238`: feet 0.00005 and 0.00002 inside a plane through the origin are not past it,
+    /// wherever on the plane its own origin lies: 2^43 off, a distance read plainly comes out
+    /// 0.00098 past. Moved 0.017 past it they are, by more than their chord.
+    #[test]
+    fn a_section_inside_a_plane_is_not_past_it_wherever_the_planes_origin_lies() {
+        let n = Vec3::new(1.0, 1.0, -1.0);
+        for h in [0.0, scx_num::fmath::powi(2.0, 43)] {
+            let plane = Frame::new(Point3::new(-h, 0.0, -h), n, Vec3::new(1.0, -1.0, 0.0)).unwrap();
+            let cut = EndCut::new(&[plane], Point3::new(-5.0, -5.0, 5.0)).unwrap();
+            let (p, q) = (
+                Point3::new(0.0, 0.000_86, 0.000_95),
+                Point3::new(0.0, 0.000_91, 0.000_95),
+            );
+            let c = Point3::new(-0.000_025, 0.000_885, 0.000_95);
+            let on = n * 0.01;
+            for [a, b] in [[p, q], [q, p]] {
+                assert!(!cut.past(a, b) && !cut.arc_past(c, [a, b]), "{h}");
+                assert!(cut.past(a + on, b + on), "{h}");
+                assert!(cut.arc_past(c + on, [a + on, b + on]), "{h}");
+            }
         }
     }
 
