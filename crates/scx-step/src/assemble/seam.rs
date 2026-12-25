@@ -19,9 +19,14 @@
 //!   other along an iso line (split at the crossing where the second has no vertex there).
 //!   A ring torus face with no bounds at all is the whole torus and gets both its seams.
 //!   The seam is an edge of the face's entity that is not the file's. Any other shape waits
-//!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]);
-//!   on a sphere, and on a ring torus beside other bounds, one at no pole bounds nothing and is
-//!   left out first ([`Note::PointsLeftOut`](crate::import::Note::PointsLeftOut)).
+//!   ([`Waits::Seamless`]).
+//! - **Points.** A `VERTEX_LOOP` at a pole is taken by the seam that ends there. One anywhere
+//!   else, on any surface, is where something touches the inside of the face: it stays a loop
+//!   of its own ([`Assembler::point_loops`]). One that fits neither waits
+//!   ([`Waits::VertexLoop`]).
+//! - **Loops through a pole.** Beside a loop that winds round the axis, a hole with a corner at
+//!   the pole (a notch that ends at a cone's tip) is taken into the seam's loop there
+//!   ([`Assembler::through_pole`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
@@ -57,14 +62,16 @@ pub(super) use beside::Neighbours;
 mod about;
 mod bands;
 mod beside;
+mod inside_out;
 mod joined;
 mod lunes;
 mod near;
 mod outside;
-mod points;
 mod round_slit;
 mod slit;
 mod sphere_run;
+mod tips;
+mod told;
 
 /// Where `edge` passes within `reach` of one of `poles` of `surface` (a sphere's poles or a
 /// cone's apex) inside its interval, more than `eps` in from each end, with both its ends
@@ -1409,13 +1416,8 @@ impl Assembler<'_> {
     /// takes each `VERTEX_LOOP` at a pole into the loop there.
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let mut work = Work { budget, stop };
-        // Before the faces are read: a point that bounds nothing says nothing of its face's side.
-        for fi in 0..self.faces.len() {
-            if self.faces.get(fi).is_some_and(|f| !f.loops.is_empty()) {
-                self.leave_out_points(fi, &mut work)?;
-            }
-        }
-        self.read_neighbours(&mut work)?;
+        let bands = self.turn_band_rims(&mut work)?;
+        self.read_neighbours(bands, &mut work)?;
         // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
         // seamed in turn.
         let mut fi = 0;
@@ -1427,9 +1429,6 @@ impl Assembler<'_> {
     }
 
     fn seam_face(&mut self, fi: usize, work: &mut Work<'_>) -> Result<()> {
-        if self.leave_out_points(fi, work)? {
-            return Ok(());
-        }
         if self.complete_slit(fi, work)? {
             return Ok(());
         }
@@ -1466,6 +1465,21 @@ impl Assembler<'_> {
                 g.given.clear();
             }
         }
+        if self.neighbours.open(fi) {
+            let entity = |fi: usize| self.faces.get(fi).map(|f| f.entity);
+            let (of, beside) = self.neighbours.clash(fi);
+            if let Some(of) = entity(of) {
+                return Err(BuildError::Pending {
+                    entity: of,
+                    waits: Waits::Contradicted {
+                        beside: beside.and_then(entity),
+                    },
+                });
+            }
+        }
+        if self.clockwise_through_tip(fi) || self.seam_to_other_pole(fi) {
+            self.turn_over(fi)?;
+        }
         let Some(f) = self.faces.get(fi) else {
             return Ok(());
         };
@@ -1487,11 +1501,22 @@ impl Assembler<'_> {
             return self.seam_face(fi, work);
         }
         // A point already on the face's edges is in its loops.
-        let mut points: Vec<VertexId> = f
+        let bounds: Vec<VertexId> = f
             .points
             .iter()
             .copied()
             .filter(|v| !ends.contains(v))
+            .collect();
+        // One off the poles is a place where something else touches the inside of the face: it
+        // takes nothing from the face and settles no seam, which only keeps clear of it, and
+        // the face is written with it ([`Assembler::point_loops`]). A sphere bounded by points
+        // alone is turned to have its poles at them.
+        let ps = poles(&surface);
+        let whole_ball = f.loops.is_empty() && matches!(surface, Surface::Sphere(_));
+        let mut points: Vec<VertexId> = bounds
+            .iter()
+            .copied()
+            .filter(|&v| whole_ball || self.at_poles(&[v], &ps))
             .collect();
         let domain = surface.domain();
         let pers = [domain.u.period(), domain.v.period()];
@@ -1524,7 +1549,6 @@ impl Assembler<'_> {
         } else {
             f.loops.iter().map(|l| reversed(l)).collect()
         };
-        let ps = poles(&surface);
         let mut lifted = Vec::with_capacity(nat.len());
         for l in &nat {
             match self.lift(l, &surface, &ps, work) {
@@ -1550,23 +1574,37 @@ impl Assembler<'_> {
             return self.seam_face(fi, work);
         }
         // Loops winding round more than twice: one face per band, each seamed as its own.
-        if winding.len() > 2 && self.split_bands(fi, &lifted, &winding, &points, work) {
+        if winding.len() > 2 && self.split_bands(fi, &lifted, &winding, &bounds, work) {
             return self.seam_face(fi, work);
         }
-        // A cone band with a rim the writer gave backwards: that rim turned.
-        if self.turn_cone_rim(fi, &lifted, &winding) {
+        // A band with a rim the writer gave backwards: that rim turned.
+        if self.turn_band_rim(fi, &lifted, &winding, work)? {
+            return self.seam_face(fi, work);
+        }
+        // A rim whose face, as written, is off the surface: the loop says the other side.
+        if let [i] = *winding.as_slice()
+            && lifted
+                .get(i)
+                .is_some_and(|rim| inside_out::runs_off(&surface, rim))
+        {
+            // A hole through the tip that is right as written says it is not.
+            if self.tip_hole_right(fi, i) {
+                return wait(Waits::Seamless);
+            }
+            self.turn_over(fi)?;
             return self.seam_face(fi, work);
         }
         let mut wound = false;
         let seam = match *winding.as_slice() {
-            [] if nat.is_empty() && points.is_empty() => {
-                return match &surface {
-                    Surface::Torus(t) if t.pole().is_none() => {
-                        self.whole_torus(fi, entity, &surface)
-                    }
-                    _ => Ok(()),
-                };
-            }
+            [] if nat.is_empty() && points.is_empty() => match &surface {
+                Surface::Torus(t) if t.pole().is_none() => {
+                    return self.whole_torus(fi, entity, &surface);
+                }
+                _ => match self.whole_spline(&surface, &ps, &mut points)? {
+                    None => return Ok(()),
+                    seam => seam,
+                },
+            },
             [] if points.is_empty() => {
                 // A sphere face with a slit among its bounds: the slit, which lies on the face,
                 // says which side of the other loops the face is (the pin's
@@ -1619,27 +1657,83 @@ impl Assembler<'_> {
                 }
                 return Ok(());
             }
+            // A whole sphere bounded by a point that is not at a pole of its frame, or by two
+            // opposite each other: turned to have its poles there.
+            [] if nat.is_empty()
+                && !points.is_empty()
+                && !self.at_poles(&points, &ps)
+                && let Some(seated) = self.seated_at(&surface, &points) =>
+            {
+                if let Some(f) = self.faces.get_mut(fi) {
+                    f.surface = seated;
+                    f.given.clear();
+                }
+                return self.seam_face(fi, work);
+            }
             [] if nat.is_empty() && matches!(surface, Surface::Sphere(_)) => {
                 self.whole_meridian(&surface, &mut points, 0.0)?
+            }
+            // So is a spline closed round u with a pole at either end, as some writers leave an
+            // ellipsoid (the pin's `whole_spline`): its seam its first column.
+            [] if nat.is_empty()
+                && matches!(surface, Surface::Nurbs(_))
+                && self.at_poles(&points, &ps) =>
+            {
+                match self.whole_spline(&surface, &ps, &mut points)? {
+                    None => return wait(Waits::VertexLoop),
+                    seam => seam,
+                }
             }
             // A sphere less holes that all miss its seam, as OpenCASCADE writes a ball with
             // holes: a `VERTEX_LOOP` at a pole and one loop per rim, none winding round the
             // axis (PF3089). The face holds the pole, so it is the outside of every rim: a
             // meridian from pole to pole clear of them all is its outer bound.
             [] if matches!(surface, Surface::Sphere(_)) && self.at_poles(&points, &ps) => {
-                match self.clear_meridian(&surface, &nat, &points) {
+                match self.clear_meridian(&surface, &nat, &bounds) {
                     Some(u) => self.whole_meridian(&surface, &mut points, u)?,
                     None => return wait(Waits::VertexLoop),
                 }
             }
             [] => return wait(Waits::VertexLoop),
             [a] => {
-                let hull = self.hull(&surface, &nat, &points, [a, a]);
-                self.seam_to_pole(&surface, &lifted, a, pers, hull.as_ref(), &mut points, work)?
+                // Loops through the pole's vertex: the seam ends at that vertex.
+                let tips = self.vertices_at(&nat, a, &ps);
+                let hull = if tips.is_empty() {
+                    self.hull(&surface, &nat, &bounds, [a, a])
+                } else {
+                    let (rest, far) = self.less_meridians(&nat, &lifted, a, &tips);
+                    let bounds: Vec<VertexId> = bounds.iter().copied().chain(far).collect();
+                    self.hull(&surface, &rest, &bounds, [a, a])
+                };
+                // A hole that may reach every angle leaves none to run the seam at.
+                if !tips.is_empty()
+                    && hull
+                        .as_ref()
+                        .is_some_and(|(_, blocked)| blocked.widest_clear().is_none())
+                {
+                    return wait(Waits::Seamless);
+                }
+                points.extend(&tips);
+                let seam = self.seam_to_pole(
+                    &surface,
+                    &lifted,
+                    a,
+                    pers,
+                    hull.as_ref(),
+                    &mut points,
+                    work,
+                )?;
+                points.retain(|v| !tips.contains(v));
+                match seam {
+                    Some(seam) if tips.contains(&seam.vb) => {
+                        self.through_pole(fi, &surface, &lifted, seam, pers)
+                    }
+                    seam => seam,
+                }
             }
             [a, b] if self.wound(&surface, &nat, [a, b]) => {
                 wound = true;
-                self.wound_band(&surface, &nat, &points, &lifted, [a, b], work)?
+                self.wound_band(&surface, &nat, &bounds, &lifted, [a, b], work)?
             }
             [a, b] => match self.band(
                 &surface,
@@ -1647,7 +1741,7 @@ impl Assembler<'_> {
                 a,
                 b,
                 pers,
-                self.hull(&surface, &nat, &points, [a, b]).as_ref(),
+                self.hull(&surface, &nat, &bounds, [a, b]).as_ref(),
                 work,
             )? {
                 None if points.is_empty()
@@ -1991,6 +2085,25 @@ impl Assembler<'_> {
             interval,
             owed: None,
         }))
+    }
+
+    /// A NURBS surface closed round `u` alone with a pole at each end of `v` (its `ps`), whole:
+    /// its first column from the one to the other ([`Self::whole_meridian`]). `None` for any
+    /// other surface, and where the two poles are one point within the allowance, which bounds
+    /// nothing.
+    fn whole_spline(
+        &mut self,
+        surface: &Surface,
+        ps: &[Pole],
+        points: &mut Vec<VertexId>,
+    ) -> Result<Option<Seam>> {
+        let (Surface::Nurbs(n), [south, north]) = (surface, ps) else {
+            return Ok(None);
+        };
+        if (south.point - north.point).length() <= self.allowance() {
+            return Ok(None);
+        }
+        self.whole_meridian(surface, points, n.knot_vector(ParamAxis::U).ends().0)
     }
 
     /// One loop winding once round a sphere's, a cone's or a closed NURBS surface's axis: a
@@ -2920,7 +3033,7 @@ impl Assembler<'_> {
                 }
             }
             f.loops.insert(0, merged);
-            f.points.clear();
+            f.points.retain(|v| !ends.contains(v));
         }
         Ok(())
     }

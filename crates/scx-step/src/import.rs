@@ -49,6 +49,12 @@ pub enum Waits {
     /// A face with a loop that winds round its surface and no seam edge (the writer
     /// needs a seam; adding one is a change to the file's topology).
     Seamless,
+    /// A face whose loops and a neighbour's contradict each other, or some further on, with no
+    /// plane, cylinder or cone to say which are written the wrong way round.
+    Contradicted {
+        /// The face beside it that runs an edge of theirs the same way, where one does.
+        beside: Option<u64>,
+    },
     /// A `VERTEX_LOOP` bound.
     VertexLoop,
     /// An edge with no closed-form pcurve on its face (BR9's fitter).
@@ -71,7 +77,7 @@ impl Waits {
             Self::Extrusion => "step_waits_extrusion",
             Self::OffsetSurface => "step_waits_offset_surface",
             Self::OtherSurface => "step_waits_other_surface",
-            Self::Seamless => "step_waits_seamless",
+            Self::Seamless | Self::Contradicted { .. } => "step_waits_seamless",
             Self::VertexLoop => "step_waits_vertex_loop",
             Self::PcurveFit => "step_waits_pcurve_fit",
             Self::NonManifold => "step_waits_non_manifold",
@@ -320,6 +326,21 @@ impl BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Pending {
+                entity,
+                waits: waits @ Waits::Contradicted { beside },
+            } => {
+                write!(f, "the loops of face #{entity} contradict those of ")?;
+                match beside {
+                    Some(beside) => write!(f, "face #{beside} beside it")?,
+                    None => f.write_str("the faces round it")?,
+                }
+                let name = waits.name();
+                write!(
+                    f,
+                    ", and no flat, cylinder or cone tells which are wrong ({name})"
+                )
+            }
             Self::Pending { entity, waits } => {
                 write!(f, "#{entity} needs {}, not built yet", waits.name())
             }
@@ -533,9 +554,7 @@ pub enum Note {
         edge: u64,
     },
     /// Every face of the shell pointed into the volume: the certified volume sign turned
-    /// them. Where a face of it on a sphere or a torus was turned over before, and one that was
-    /// not now lies against the sense the file gives it, the two are the finding
-    /// [`FaceAndShellTurned`](scx_check::Finding::FaceAndShellTurned) in place of their notes.
+    /// them.
     TurnedShell {
         /// The shell.
         shell: u64,
@@ -705,11 +724,15 @@ pub enum Note {
     },
     /// The edge's certified length is no more than the document's zone: it is no edge at the
     /// document's resolution, its two `VERTEX_POINT`s are one vertex, under the lower entity number, and
-    /// no loop uses it. A document whose resolution is as fine as the file's keeps it.
+    /// no loop uses it. A document whose resolution is as fine as the file's keeps it. Or the
+    /// edge is on a `LINE` and both its ends are at one point (one `VERTEX_POINT`, or two with
+    /// equal coordinates): it has no length in any document. Such an edge that goes with a face
+    /// left out ([`Self::SliverDropped`]) is noted where another face's loop has it at another
+    /// corner, or with an orientation that cannot be read: the file is wrong there.
     EdgeCollapsed {
         /// The `EDGE_CURVE`.
         edge: u64,
-        /// Its two `VERTEX_POINT`s, as the file lists them.
+        /// Its two `VERTEX_POINT`s, as the file lists them (the same twice where it lists one).
         vertices: [u64; 2],
     },
     /// The edge's certified length is no more than the accuracy its certified gap from its
@@ -762,14 +785,6 @@ pub enum Note {
         /// The number of edges left out.
         edges: usize,
     },
-    /// Points the file bounds the face by, on a sphere or a ring torus (a `VERTEX_LOOP`), are at
-    /// no pole of its surface and bound nothing: they were left out with their vertices.
-    PointsLeftOut {
-        /// The face.
-        face: u64,
-        /// The number of points left out.
-        points: usize,
-    },
     /// A slit the file marks as a sphere face's outer bound, beside other loops, is no clear
     /// seam: not one half meridian between the sphere's poles, or one another loop of the
     /// face crosses. It encloses nothing, so it lost the mark and was read as an inner slit
@@ -820,9 +835,9 @@ pub enum Note {
         /// The faces it is split into.
         bands: usize,
     },
-    /// The face is a band of a cone whose two rims the file gave running the same way round
-    /// its axis, their heights apart: the upper rim (or, for a band below both, the lower)
-    /// is turned (the pin's `cone_band_rims`, counted in its "inner loops turned").
+    /// The face is a band whose two rims the file gave running the same way round its surface,
+    /// apart from each other: the upper rim (or, for a band below both, the lower) is turned
+    /// (the pin's `cone_band_rims` and `band_rims`, counted in its "inner loops turned").
     RimTurned {
         /// The face.
         face: u64,
@@ -1033,6 +1048,10 @@ pub struct Import {
     pub built: Vec<Built>,
     /// The bodies read but not built, in the read's order.
     pub unbuilt: Vec<Unbuilt>,
+    /// The meshes, one for each of [`Imported::meshes`], in its order: a mesh that does not
+    /// read says why ([`ImportedMesh::mesh`](crate::ImportedMesh::mesh)). The product tree
+    /// places them ([`ProductTree::meshes`](crate::ProductTree::meshes)).
+    pub meshes: Vec<crate::ImportedMesh>,
 }
 
 impl scx_brep::Located for Apart {

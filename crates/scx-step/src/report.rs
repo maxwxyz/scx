@@ -2,8 +2,9 @@
 //! What a read says besides the bodies: the protocol, the units it was told to assume, the
 //! bodies it skipped, and (from SP2) the accuracy raises it made to enclosed gaps.
 
+use scx_p21::EndsEarly;
 use scx_p21::protocol::{Declared, Doubt};
-use scx_p21::units::{UnitKind, Units};
+use scx_p21::units::{UndefinedPrefix, UnitKind, Units};
 
 use crate::units::MissingUnits;
 
@@ -58,7 +59,8 @@ pub struct AssumedUnits {
     /// The representation (entity id); `None` for the file's unlisted topology, read in the
     /// file's one context ([`ImportedBody::representation`](crate::ImportedBody)).
     pub representation: Option<u64>,
-    /// The units its bodies were read in.
+    /// The units its bodies and meshes were read in, or placed in where another representation
+    /// lists them first, and its mapped items and the origins of the maps of it placed in.
     pub units: Units,
     /// Which of the two the file did not name, so the caller's were used.
     pub which: MissingUnits,
@@ -95,24 +97,36 @@ pub enum ImportWarning {
     /// The file lists no body that this crate reads or skips, and holds none outside every
     /// representation.
     NoBodies,
+    /// The file lists no body that this crate reads or skips, only tessellated geometry
+    /// ([`Import::meshes`](crate::Import::meshes)).
+    OnlyMeshes {
+        /// How many ([`Imported::meshes`](crate::Imported::meshes)).
+        meshes: usize,
+    },
+    /// The file gives a part in shapes that it marks alternatives, with bodies of their own. Where
+    /// the part has components it can have no other shape. They are placed in [`ProductTree::alternatives`](crate::ProductTree::alternatives),
+    /// not among the bodies of the main shapes.
+    AlternativeBodies {
+        /// How many are placed there.
+        placed: usize,
+    },
     /// A context lists several different uncertainties; the largest was taken.
     SeveralUncertainties {
         /// The representation (entity id) whose context it is; `None` for the file's unlisted
         /// topology ([`ImportedBody::representation`](crate::ImportedBody)).
         representation: Option<u64>,
     },
-    /// A context's length unit names an SI prefix STEP does not define; it is read as no
-    /// prefix (the pin's `units::length_unit_note`, #34933, which says so in its warnings).
+    /// A context's length or plane angle unit, or the unit it is a conversion of, has an SI prefix
+    /// STEP does not define; the bodies are read as if it had none, so they may have the wrong size
+    /// (the pin's `units::length_unit_note`, #34933, says so of a length unit's own prefix). No
+    /// figure the file states in such a unit is read, but for an uncertainty in the very unit the
+    /// bodies are read in, which is in the same size as they are.
     UnknownPrefix {
         /// The representation (entity id) whose context it is; `None` for the file's unlisted
         /// topology.
         representation: Option<u64>,
-        /// The length unit (entity id).
-        unit: u64,
-        /// The prefix as written, without its dots; `None` where it is not an enumeration.
-        prefix: Option<String>,
-        /// The millimetres per file unit lengths are read as.
-        mm: f64,
+        /// The unit, the prefix and the size it is read as.
+        undefined: UndefinedPrefix,
     },
     /// A context names a length or plane angle unit whose size cannot be read, so the caller's
     /// assumed unit stands in ([`ImportReport::assumed`]): the bodies may have the wrong size
@@ -181,8 +195,52 @@ pub enum ImportWarning {
         /// Why.
         why: MappedFault,
     },
+    /// The file has no end and only its whole records were read, as the caller asked
+    /// ([`scx_p21::ParseOptions::cut_off`]): bodies, placements and units may be missing that
+    /// nothing read names. Always the first warning.
+    EndsEarly(EndsEarly),
+    /// The references to external files, or their text, pass a limit of [`crate::external`];
+    /// the rest are left out of [`Part::external_files`](crate::Part).
+    ExternalFilesLeftOut {
+        /// The most references followed.
+        limit: usize,
+    },
     /// The tree placed [`MAX_PLACED`](crate::MAX_PLACED) bodies; the rest are left out.
     BodiesLeftOut {
+        /// The limit met.
+        limit: usize,
+    },
+    /// The file holds content no reader of this crate takes, given once for every kind of
+    /// content ([`MAX_UNUSED`](crate::MAX_UNUSED) at most). Records that belong to another one
+    /// given, or only serve what was read (points, units, links), are not counted.
+    Unused {
+        /// What it is, in words (`drawn annotations`, `curves`), or the entity name of a kind
+        /// this crate has no word for.
+        what: String,
+        /// How many there are; at least one.
+        count: usize,
+        /// The first one (entity id).
+        first: u64,
+    },
+    /// The file holds more kinds of unused content than are given
+    /// ([`Unused`](Self::Unused)): the totals of all of them.
+    UnusedInAll {
+        /// The kinds of content, those given included.
+        groups: usize,
+        /// Their records.
+        records: usize,
+    },
+    /// The tree placed [`MAX_PLACED_MESHES`](crate::tessellated::MAX_PLACED_MESHES) meshes;
+    /// the rest are left out. The bodies are placed all the same.
+    MeshesLeftOut {
+        /// The limit met.
+        limit: usize,
+    },
+    /// The file lists tessellated faces or other items beside so many solids, shells, wires and
+    /// sets that not all were looked through
+    /// ([`MAX_LOOK_UPS`](crate::tessellated::MAX_LOOK_UPS)). Nothing is left out for it, but an
+    /// item can be a mesh of its own beside the one that has it.
+    FacesNotCompared {
         /// The limit met.
         limit: usize,
     },
@@ -212,6 +270,17 @@ impl core::fmt::Display for ImportWarning {
         match self {
             Self::Protocol(doubt) => write!(f, "{doubt}"),
             Self::NoBodies => f.write_str("the file lists no body"),
+            Self::OnlyMeshes { meshes } => {
+                write!(
+                    f,
+                    "the file lists no body, only tessellated geometry ({meshes})"
+                )
+            }
+            Self::AlternativeBodies { placed } => write!(
+                f,
+                "bodies of alternative shapes of parts are kept apart from the main shapes \
+                 ({placed} placed)"
+            ),
             Self::SeveralUncertainties {
                 representation: Some(r),
             } => write!(
@@ -225,19 +294,22 @@ impl core::fmt::Display for ImportWarning {
             ),
             Self::UnknownPrefix {
                 representation,
-                unit,
-                prefix,
-                mm,
+                undefined: u,
             } => {
                 if let Some(r) = representation {
                     write!(f, "representation #{r}: ")?;
                 }
-                let shown = prefix
-                    .as_ref()
+                let shown = (u.prefix.as_ref())
                     .map_or_else(|| "that is not a name".to_owned(), |p| format!(".{p}."));
+                let (kind, unit) = named(u.kind);
+                write!(f, "{kind} unit #{} ", u.unit)?;
+                if u.si != u.unit {
+                    write!(f, "is a conversion of #{}, which ", u.si)?;
+                }
                 write!(
                     f,
-                    "length unit #{unit} has the SI prefix {shown}, which STEP does not define, so it is read as no prefix ({mm} mm per unit)"
+                    "has the SI prefix {shown}, which STEP does not define, so it is read as no prefix ({} {unit} per unit)",
+                    u.size
                 )
             }
             Self::UnreadableUnit {
@@ -312,9 +384,29 @@ impl core::fmt::Display for ImportWarning {
                 f,
                 "mapped item #{item}: left out: its placement is not finite"
             ),
+            Self::EndsEarly(early) => early.fmt(f),
+            Self::ExternalFilesLeftOut { limit } => write!(
+                f,
+                "more than {limit} references to external files, or too much text in them: the rest are left out"
+            ),
             Self::BodiesLeftOut { limit } => {
                 write!(f, "more than {limit} bodies: the rest are left out")
             }
+            Self::Unused { what, count, first } => {
+                write!(f, "not used: {what}, {count} record(s), first #{first}")
+            }
+            Self::UnusedInAll { groups, records } => write!(
+                f,
+                "not used in all: {groups} kinds of content, {records} record(s)"
+            ),
+            Self::MeshesLeftOut { limit } => {
+                write!(f, "more than {limit} meshes: the rest are left out")
+            }
+            Self::FacesNotCompared { limit } => write!(
+                f,
+                "more than {limit} look-ups for the solids tessellated faces belong to: some may \
+                 be listed twice"
+            ),
         }
     }
 }
@@ -324,7 +416,7 @@ impl core::fmt::Display for ImportWarning {
 pub struct ImportReport {
     /// The protocol the file declares, and any doubt about it.
     pub declared: Declared,
-    /// Warnings, in the order of representation ids.
+    /// Warnings, in the order of representation ids; what the file holds unused comes last.
     pub warnings: Vec<ImportWarning>,
     /// Units assumed where a context names none, by representation id.
     pub assumed: Vec<AssumedUnits>,

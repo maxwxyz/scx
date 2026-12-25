@@ -268,7 +268,8 @@ pub enum SpanProof {
     /// bound: it says how far the balls are from being exact, not how far the net is from
     /// the exact round, which the singular system there does not bound.
     Closing {
-        /// The certified bound on the offset points' distance ([`TangentClose::gap`]).
+        /// The certified bound on the offset points' distance ([`TangentClose::gap`]); for a
+        /// chamfer held from the edge the largest read at samples, and no bound.
         gap: f64,
         /// The largest distance found between the net and the closing piece's own
         /// sections at the sampled points (not a bound).
@@ -2342,7 +2343,7 @@ fn knot_with(
     // line, `sm_FeetOnKnots`, `solve_before`; rows PF7425, PF7466). Read on one side for both,
     // the span on the other left its sections by the jump times its length however short it was
     // cut: 1.2e-3 mm where a round of 9.995 meets the seam of a wall of least radius 10.
-    let two = at_spine || (!proved && breaks::on_a_crease(blend, x));
+    let two = at_spine || (!proved && blend.on_crease(t, x));
     let lines = |a| {
         if two {
             knot_lines(blend, t, a, x)
@@ -2478,15 +2479,23 @@ fn on_a_line(lines: Lines) -> bool {
 
 /// The feet of the station `x` at `t` on a knot line of their support, with the side each is
 /// read on from `approach` ([`station::feet_on_lines`] to the knot's series order): the
-/// side the feet's derivative along `t` there moves them into, read from the series about
-/// the point ([`point_over`]); none where that is not reached.
+/// side the feet's derivative along `t` there moves them into, which the station's equations
+/// give at the feet themselves ([`Blend::rate_on`], only its sign read); none where that
+/// is not reached. Read from the series about Newton's root of the system on the feet's own
+/// piece, it was not reached where that root lies a rounding past the line, the one place
+/// the side is asked (row PF6126). A chamfer held by its feet's distances has no such rate but
+/// a difference across the very line: its side is the series' own, about the point.
 fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
-    station::feet_on_lines(blend, x, approach, KNOT_ORDER, |on| {
-        let ov = point_over(blend, t, approach, x, on)?;
-        let homes = station::homes_on(x, on);
-        let spine = spine_series(blend, Ivl::from(t), approach);
-        let rate = feet_series(blend, homes, &spine, &ov, 2, Centres::Joined).ok()?;
-        Some(rate.map(|s| s.at(1).mid()))
+    station::feet_on_lines(blend, t, x, approach, KNOT_ORDER, |on| {
+        if blend.held_by_distance() {
+            let ov = point_over(blend, t, approach, x, on)?;
+            let homes = station::homes_on(x, on);
+            let spine = spine_series(blend, Ivl::from(t), approach);
+            let rate = feet_series(blend, homes, &spine, &ov, 2, Centres::Joined).ok()?;
+            return Some(rate.map(|s| s.at(1).mid()));
+        }
+        let near = |u: f64| station::feet_from(blend, u, x).map(|f| feet_x(&f));
+        blend.rate_on(t, x, approach, false, near).ok().flatten()
     })
 }
 
@@ -3492,7 +3501,8 @@ fn close_at(c: &TangentClose, i: usize, n: usize) -> f64 {
 /// cuts 2.5e-7 to 9e-7 wide on a piece 1.6e-5 long), a span's inner row a degenerate row
 /// (`HasDegenerateControlPointRow`, row PF3893: the inner row beside the end is about a
 /// twelfth of the piece's first width at four cubic spans, 1e-6 on #31466's R0.1 round). One
-/// span has no cut and is kept whatever its rows.
+/// span has no cut and is kept whatever its rows, the row beside the end's point made one point
+/// with it where it is as narrow ([`meet_beside_closing_end`], row PF8076).
 // perf: each count tried solves its knots (3 sections each), 4 knots for the four spans
 // taken first; a narrower piece tries 3, 2, then 1 more (at most 30 sections, the old count
 // test's 6 plus the chosen cuts' 3 to 12), PF2141, PF3893
@@ -3521,11 +3531,58 @@ fn close_knots(
         if let Some(end) = ks.last_mut() {
             meet_at_closing_end(&mut end.q, tolerance);
         }
+        if n == 1 {
+            meet_beside_closing_end(&mut ks);
+        }
         if n == 1 || inner_rows_wide(&ks, at_end) {
             return held(blend, layout, c, ks, at_end);
         }
     }
     Err(NetError::Refused)
+}
+
+/// The one span `ks` of a closing piece with the row beside its end's point made one point where
+/// it is point sized within [`crate::health::NET_TOL`]: the derivatives at the end alike down
+/// `v`, their mean. Where the faces part as the square of the way left (row `PF8076`, 14283's
+/// bore touching a turned cut), so does the width of the sections close, and the row beside the
+/// end is one point at every length of the piece but for the rounding of the two rails'
+/// velocities. Stored so, the two rows are the side's pole of second order, which the surface
+/// check reads as one ([`crate::health`]); a hair apart they would cross the span over itself
+/// beside the end. The change is within the tolerance of the row's width and [`closing_bound`]
+/// reads the row stored: against the piece's own sections, not against the stations a held
+/// chamfer's piece only samples. A round's piece is stored by the same rule.
+fn meet_beside_closing_end(ks: &mut [Knot]) {
+    let [from, end] = ks else {
+        return;
+    };
+    let point = |h: &Hom<f64>| {
+        let [x, y, z, w] = *h;
+        Point3::new(x / w, y / w, z / w)
+    };
+    let alike = |q: &[Hom<f64>]| q.windows(2).all(|p| p.first() == p.last());
+    let [_, _, beside, last] = coefs(from, end);
+    let narrow = Extent3d::hull(beside.iter().map(point))
+        .is_some_and(|b| b.is_point_sized(crate::health::NET_TOL));
+    let (Some(a), Some(b)) = (last.first().map(point), last.last().map(point)) else {
+        return;
+    };
+    // an end left as two feet is no point to be the pole of; two readings of one point, which
+    // [`meet_within`] leaves as solved, are
+    let one = a.distance(b) <= MEET_ZERO;
+    if !narrow || !(one || alike(&last)) {
+        return;
+    }
+    let m = a.midpoint(b) - Point3::ORIGIN;
+    for h in &mut end.q {
+        let [.., w] = *h;
+        *h = hom(m, w);
+    }
+    let dq = &mut end.after.dq;
+    #[allow(clippy::cast_precision_loss)]
+    let count = dq.len() as f64;
+    let mean: Hom<f64> =
+        core::array::from_fn(|i| dq.iter().filter_map(|d| d.get(i)).sum::<f64>() / count);
+    dq.fill(mean);
 }
 
 /// The most knots a closing piece's net is cut at ([`held`]).
@@ -3686,7 +3743,9 @@ fn closing_feet(blend: &Blend, c: &TangentClose, ts: Ivl) -> Option<station::Ser
     } else {
         Approach::Above
     };
-    let lines = station::feet_on_lines(blend, home, toward, 2, |_| Some(duv.map(Ivl::mid)));
+    let lines = station::feet_on_lines(blend, ts.mid(), home, toward, 2, |_| {
+        Some(duv.map(Ivl::mid))
+    });
     station::feet_over_run(blend, ts, uv, duv, home, lines)
 }
 
@@ -3785,7 +3844,8 @@ fn closing_cell(
 }
 
 /// Whether every row the closing piece's spans between the knots `ks` store, but its first
-/// (the net's) and its end's point, is wider than the net tolerance in some direction: not
+/// (the net's), its end's point and the one beside that where it is one point exactly
+/// ([`meet_beside_closing_end`]), is wider than the net tolerance in some direction: not
 /// point sized as the surface check reads a row (`degenerate_row`, the pin's
 /// `HasDegenerateControlPointRow`), so not one point either (`HasInternalPole`).
 fn inner_rows_wide(ks: &[Knot], at_end: bool) -> bool {
@@ -3811,8 +3871,10 @@ fn inner_rows_wide(ks: &[Knot], at_end: bool) -> bool {
             _ => Vec::new(),
         })
         .collect();
-    let inner = rows.len().saturating_sub(1);
-    rows.iter().take(inner).all(|q| wide(q))
+    let mut inner = rows.iter().rev().skip(1).peekable();
+    // the pole's second row
+    inner.next_if(|q| q.windows(2).all(|p| p.first() == p.last()));
+    inner.all(|q| wide(q))
 }
 
 /// The section's control points on the closing piece `c` at `t`: from its feet there,

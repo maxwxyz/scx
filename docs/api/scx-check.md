@@ -128,5 +128,5 @@ where no topology holds the contact (`Finding::ShellsTouch`).
 
 One finding is not asked at any level, since the body does not show it:
 `Finding::FaceAndShellTurned` is added by `scx-step`'s import where it turned a face on a
-sphere or a torus over and then the face's whole shell. The body is closed and sound, but may
+sphere or a torus over and faces of its shell with it. The body is closed and sound, but may
 hold the wrong side of that face.

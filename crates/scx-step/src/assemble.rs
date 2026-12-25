@@ -56,7 +56,7 @@ use scx_brep::{
     ShellRecord, Tracked, UseProof, VertexId, VertexRecord, Written, pcurve,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
-use scx_mass::{Sign, volume_sign};
+use scx_mass::{Sign, resolved_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, EdgeEnd, Method, Owed, Proofs, Reads, Recorded,
@@ -369,8 +369,9 @@ struct FaceIn {
     /// Its loops in the source's senses about the face's normal, the outer bound first, with
     /// a collapsed edge at each joint at a pole.
     loops: Vec<Vec<(EdgeId, Sense)>>,
-    /// The vertices of its point bounds: each must be a pole of the surface, which the seam
-    /// pass ([`seam`]) takes into the loop it adds there.
+    /// The vertices of its point bounds. The seam pass ([`seam`]) takes one at a pole of the
+    /// surface into the loop it adds there; any other is a loop of its own
+    /// ([`Self::point_loops`]).
     points: Vec<VertexId>,
     /// The pcurves the source gives, by edge and the use's sense as given ([`BoundSpec`]),
     /// each with the edge's curve it was given over: taken only while the edge still runs
@@ -395,6 +396,8 @@ pub struct Assembler<'a> {
     /// The plan shells some of whose faces parity turned from the file's sides
     /// ([`Self::orient`]): their side is certified ([`Self::finish_draft`]).
     reoriented: BTreeSet<usize>,
+    /// The faces the seam pass turned over ([`seam`]): none is turned a second time.
+    turned_over: BTreeSet<usize>,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: ids::Vertices,
@@ -510,6 +513,7 @@ impl<'a> Assembler<'a> {
             mode: Proofs::Prove,
             left_to_fit: false,
             reoriented: BTreeSet::new(),
+            turned_over: BTreeSet::new(),
             shells,
             draft: Draft::new(),
             vertices: ids::Vertices::default(),
@@ -2141,29 +2145,34 @@ impl<'a> Assembler<'a> {
         doc: Document,
         allowance: f64,
     ) -> Option<EdgeGeom> {
-        let mut edge = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
         let zone = doc.resolution().zone().mm();
         let vx = draft.vertex(v)?;
         let own = zone + vx.accuracy().map_or(0.0, |r| r.acc.length().mm());
-        let Some(far) = pcurve::pole_reach(surface, vx.point()).filter(|&far| far > own) else {
-            return Some(edge);
-        };
-        if far > allowance {
+        let far = pcurve::pole_reach(surface, vx.point()).filter(|&far| far > own);
+        if far.is_some_and(|far| far > allowance) {
             return None;
         }
-        let bound = Length::from_mm(far);
-        edge.accuracy = Accuracy::new(bound).map(|acc| {
-            Arc::new(Recorded {
-                acc,
-                basis: Basis::Certified(Cert {
-                    claim: Claim::CurveOnSurfaces,
-                    bound,
-                    method: Method::Interval,
-                    reads: Reads::NONE,
-                }),
+        Some(Self::collapsed_at(v, far))
+    }
+
+    /// A collapsed edge at vertex `v`, which stands off the point of the face its use is by `far`
+    /// where that is past the vertex's own reach: a certified bound, recorded on the edge.
+    fn collapsed_at(v: VertexId, far: Option<f64>) -> EdgeGeom {
+        let mut edge = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
+        edge.accuracy = far.map(Length::from_mm).and_then(|bound| {
+            Accuracy::new(bound).map(|acc| {
+                Arc::new(Recorded {
+                    acc,
+                    basis: Basis::Certified(Cert {
+                        claim: Claim::CurveOnSurfaces,
+                        bound,
+                        method: Method::Interval,
+                        reads: Reads::NONE,
+                    }),
+                })
             })
         });
-        Some(edge)
+        edge
     }
 
     /// What the fitter is handed for `about`'s uses with no exact pcurve: on a B-spline
@@ -2329,8 +2338,8 @@ impl<'a> Assembler<'a> {
             {
                 // A sphere's face whose side is settled has its loops right: it is the outside of
                 // them, and no seam was found for it. Turned over it would be laid over the faces
-                // beside it.
-                if self.neighbours.settled(fi) {
+                // beside it. One the seam pass turned over contradicts itself.
+                if self.neighbours.settled(fi) || self.turned_over.contains(&fi) {
                     return Err(BuildError::Pending {
                         entity: f.entity,
                         waits: Waits::Seamless,
@@ -2460,6 +2469,9 @@ impl<'a> Assembler<'a> {
                 self.draft
                     .add_face(FaceRecord::new(f.surface.clone(), sides, records))?,
             );
+        }
+        for fi in 0..self.faces.len() {
+            self.point_loops(fi, fit.budget, fit.stop)?;
         }
         Ok(())
     }
@@ -2884,6 +2896,7 @@ impl<'a> Assembler<'a> {
             .finish_unoriented(self.doc)
             .map_err(|u| BuildError::Unfinished(u.cause))?;
         let mut turn = Vec::new();
+        let zone = body.resolution().zone().mm();
         for (k, pair) in shells.iter().enumerate() {
             let Some(shell) = pair.signed else { continue };
             let entity = self.shell_entity(k);
@@ -2904,7 +2917,11 @@ impl<'a> Assembler<'a> {
                     DecisionSite::SolidFacesOut,
                     &mut *budget,
                     |_, _| Ok(read && !mode.proves()),
-                    |cx, budget| volume_sign(&body, shell, &mut Scratch::new(), budget, cx.stop),
+                    |cx, budget| {
+                        // A damaged file can lay a shell's faces on one another: they bound
+                        // nothing, and the enclosure would close in on zero to its cell cap.
+                        resolved_sign(&body, shell, zone, &mut Scratch::new(), budget, cx.stop)
+                    },
                     |cx, lic, budget| sampled::faces_out(lic, &body, shell, budget, cx.stop),
                 )
                 .map(|d| cx.settle(d, at));

@@ -79,6 +79,7 @@ use scx_surface::{Cylinder, Surface};
 use crate::TraceError;
 use crate::chain::{Chain, Measured, Reading, curve_of, decide_sides};
 use crate::closed;
+use crate::link_edge::LinkEdge;
 use crate::size::Size;
 
 /// How much wider than the tangent plane's loop the proof's uv box is tried: room for the
@@ -131,7 +132,7 @@ pub(super) fn joint_sections(
         let rolled = super::rolls_onto(
             body,
             chain,
-            e,
+            &LinkEdge::of(body, link.pieces())?,
             (joins, beside),
             [None; 2],
             size_of(e).scale().mm(),
@@ -159,7 +160,7 @@ pub(super) fn joint_sections(
             let xrolled = super::rolls_onto(
                 body,
                 chain,
-                *x,
+                &LinkEdge::of(body, xlink.pieces())?,
                 (jx, bx),
                 [None; 2],
                 size_of(*x).scale().mm(),
@@ -308,7 +309,7 @@ fn corner_section(
         return Ok(None);
     };
     let (curve, [ta, tb]) = curve_of(body, e)?;
-    let own = super::edge_piece(body, e, curve, [ta, tb]);
+    let own = super::edge_piece(body, &e.into(), curve, [ta, tb]);
     let curve = own.as_ref().unwrap_or(curve);
     let jet = if end == 0 {
         curve.jet::<1>(ta, Approach::Above)

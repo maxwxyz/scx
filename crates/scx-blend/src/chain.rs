@@ -109,6 +109,44 @@ pub struct Chain {
 }
 
 impl Chain {
+    /// Refuses a link over several edges, in this chain or the one its wedge is measured along
+    /// (row `PF7118`): the readers behind a trace's entry still take a link's one edge
+    /// ([`Link::sole`]), which of several is the first, without a word in a release build.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::SeveralEdges`].
+    pub(crate) fn one_edge_each(&self) -> Result<(), TraceError> {
+        let wedge = self.wedge.iter().flat_map(|w| &w.links);
+        match self
+            .links
+            .iter()
+            .chain(wedge)
+            .find(|l| l.pieces.iter().count() > 1)
+        {
+            Some(l) => Err(TraceError::SeveralEdges { edge: l.lead() }),
+            None => Ok(()),
+        }
+    }
+
+    /// An open chain of one link over two edges, which no maker gives yet.
+    #[cfg(test)]
+    pub(crate) fn over_pair(edges: [EdgeId; 2]) -> Self {
+        Self {
+            links: vec![Link {
+                pieces: EdgePieces::pair(edges),
+                forward: true,
+            }],
+            closed: false,
+            turned: Vec::new(),
+            across: Vec::new(),
+            behind: Vec::new(),
+            sharp: Vec::new(),
+            cornered: false,
+            wedge: None,
+        }
+    }
+
     /// The chain of `edges` of `body`, in order.
     ///
     /// # Errors
@@ -423,6 +461,16 @@ struct Tangent {
 /// of the pin's tolerances, so this is the pin's default, fixed.
 pub(crate) const TANGENCY_TOL: f64 = 10.0 * (core::f64::consts::PI / 180.0);
 
+/// Whether two unit directions stand within [`TANGENCY_TOL`] of each other, that angle itself
+/// included (row `PF8740`): it is measured to [`ROUNDING`], so that two edges drawn 10 degrees
+/// apart are read the same whatever the size of the part and wherever it stands, and not by the
+/// last bits of their tangents. The pin compares without the margin: at just 10 degrees it ends
+/// square for most shapes, and for a few by the size of the part.
+pub(crate) fn within_tangency(a: Vec3, b: Vec3) -> bool {
+    let (sin, cos) = (a.cross(b).length(), a.dot(b));
+    cos > 0.0 && fmath::atan2(sin, cos) <= TANGENCY_TOL + ROUNDING
+}
+
 /// How much two blended edges' tangents may turn at their joint and the edges still run on into
 /// each other: the pin's `sm_TestG1Continuity` (solidcore `fillet_corner/g1.rs`
 /// `test_g1_continuity`), the angle between the end tangents under [`TANGENCY_TOL`], whatever
@@ -447,11 +495,10 @@ impl Turns {
     /// How `b` runs on from `a`: `Some(false)` parallel to rounding, `Some(true)` turned within
     /// [`TANGENCY_TOL`], `None` where it does not run on.
     fn joint(self, a: Tangent, b: Tangent) -> Option<bool> {
-        let (sin, cos) = (a.unit.cross(b.unit).length(), a.unit.dot(b.unit));
-        if cos > 0.0 && a.parallel(b) {
+        if a.unit.dot(b.unit) > 0.0 && a.parallel(b) {
             Some(false)
         } else {
-            (cos > 0.0 && self.blended && fmath::atan2(sin, cos) < TANGENCY_TOL).then_some(true)
+            (self.blended && within_tangency(a.unit, b.unit)).then_some(true)
         }
     }
 }
@@ -1164,23 +1211,33 @@ fn rolled_along(body: &Brep, e: EdgeId, r: &Reading) -> bool {
 }
 
 /// Whether `support` is the surface `own`, or `own` carried past its domain by its definition
-/// ([`scx_surface::extend`], as a trace runs a sweep's wall on past an open end, row `PF5521`):
+/// ([`scx_surface::extend`], as a trace runs a sweep's wall on past an open end, row `PF5521`),
+/// or a spline wall run on by its ruled extension ([`crate::trace::ruled_over`], row `PF6126`: a
+/// loft's side beside its rounded seam, whose contact showed `6e-8` rad and was read a crease):
 /// the same surface on `own`'s domain. The two are first compared at `at`, a point of that
 /// domain, where the carried surface is `own` bit for bit.
 fn carried(own: &Surface, support: &Surface, at: Point2) -> bool {
     if own == support {
         return true;
     }
-    let (Surface::Procedural(_), Surface::Procedural(_)) = (own, support) else {
+    if own.point(at) != support.point(at) {
         return false;
-    };
-    let d = support.domain();
-    let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (d.u, d.v) else {
-        return false;
-    };
-    own.point(at) == support.point(at)
-        && scx_surface::extend(own, Extent2d::from_intervals(u, v))
-            .is_ok_and(|x| x.surface == *support)
+    }
+    match (own, support) {
+        (Surface::Procedural(_), Surface::Procedural(_)) => {
+            let d = support.domain();
+            let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (d.u, d.v) else {
+                return false;
+            };
+            scx_surface::extend(own, Extent2d::from_intervals(u, v))
+                .is_ok_and(|x| x.surface == *support)
+        }
+        // perf: the wall run on once more, only where a contact's crease shows past rounding
+        (Surface::Nurbs(n), Surface::Nurbs(s)) => {
+            crate::trace::ruled_over(n, s.domain()).is_ok_and(|x| x == **s)
+        }
+        _ => false,
+    }
 }
 
 /// The side of each face's surface the ball lies on, from the reading (the knife-edge
@@ -2009,16 +2066,17 @@ mod tests {
     }
 
     /// The pin's `sm_TestG1Continuity` at its default tolerance: a blended joint runs on under
-    /// 10 degrees, whatever the size, and not at or over it, nor where the next edge turns back.
+    /// 10 degrees, whatever the size, and not over it, nor where the next edge turns back; at 10
+    /// degrees it runs on ([`within_tangency`]).
     /// With no blend only a parallel joint runs on.
     #[test]
     fn a_blended_joint_runs_on_under_the_pin_s_ten_degrees() {
         let blended = Turns::of(Some(Length::from_mm(2.0)));
-        for deg in [0.0, 1e-9, 4.4e-2, 1.0, 9.999] {
+        for deg in [0.0, 1e-9, 4.4e-2, 1.0, 9.999, 10.0, 10.0 + 1e-9] {
             let (a, b) = apart(deg);
             assert!(blended.joint(a, b).is_some(), "{deg}");
         }
-        for deg in [10.0001, 10.01, 45.0, 170.0, 180.0] {
+        for deg in [10.000_001, 10.0001, 10.01, 45.0, 170.0, 180.0] {
             let (a, b) = apart(deg);
             assert!(blended.joint(a, b).is_none(), "{deg}");
         }
@@ -2652,5 +2710,37 @@ mod tests {
         let (body, _, wall, _) = two_creases_at_one_vertex(1.2 * bound);
         let at = along(&body, wall).unwrap();
         assert!(!unseen_at(&body, wall, &at, reach, 1.0, &mut budget, &stop).unwrap());
+    }
+
+    /// Row PF6126: a round holds a spline wall run on past its edge, and its contact with the
+    /// wall is no crease: the run-on is the wall carried on. A wall one point of whose net is a
+    /// unit in the last place off is another wall, whose crease is read; so is one run on by its
+    /// end pieces' own polynomials in place of the ruled extension.
+    #[test]
+    fn a_spline_wall_run_on_is_the_wall_and_no_other_is() {
+        let wall = |last: f64| {
+            let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 20.0],
+                [5.0, 2.0, 0.0],
+                [5.0, 1.0, 20.0],
+                [10.0, 0.0, 0.0],
+                [9.0, last, 20.0],
+            ];
+            NurbsSurface::new(u, v, Net::new(3, 2, net).unwrap(), None).unwrap()
+        };
+        let own = wall(0.5);
+        let to = Extent2d::from_corners(Point2::new(-1.0, 0.0), Point2::new(2.0, 1.0)).unwrap();
+        let on = Surface::Nurbs(Arc::new(crate::trace::ruled_over(&own, to).unwrap()));
+        let at = Point2::new(0.3, 0.0);
+        assert!(carried(&Surface::Nurbs(Arc::new(own.clone())), &on, at));
+        // the same foot row, so the same point at `at`: the net alone tells them apart
+        let other = Surface::Nurbs(Arc::new(wall(0.5_f64.next_up())));
+        assert_eq!(other.point(at), on.point(at));
+        assert!(!carried(&other, &on, at));
+        let smooth = Surface::Nurbs(Arc::new(own.extended(to).unwrap()));
+        assert!(!carried(&Surface::Nurbs(Arc::new(own)), &smooth, at));
     }
 }

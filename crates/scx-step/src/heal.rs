@@ -22,9 +22,9 @@ use crate::import::{Built, Note};
 
 /// `b`, healed where its import check found faults and the heal leaves fewer.
 ///
-/// A face turned over with its shell ([`Finding::FaceAndShellTurned`]) is no fault a heal can
-/// mend or the check would find again: it is set aside, and put back on what the heal leaves of
-/// the face.
+/// A face turned over with faces of its shell ([`Finding::FaceAndShellTurned`]) is no fault a
+/// heal can mend or the check would find again: it is set aside, and put back on what the heal
+/// leaves of the face.
 pub(crate) fn healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
     let mut turned = Vec::new();
     let faces = &b.faces;

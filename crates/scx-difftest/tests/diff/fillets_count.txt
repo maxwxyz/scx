@@ -25,7 +25,7 @@
 12060-chamfer-closed-shoulder-at-tangent-seam#0 built truth pin=built -
 12060-round-circular-shoulder-between-tangent-walls#0 built truth pin=built -
 12060-round-closed-shoulder-at-tangent-seam#0 built truth pin=built -
-1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 refused truth pin=refused trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
+1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 built sampled pin=refused owed=TangentContact
 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 built sampled pin=built owed=EndBallGrown
 1207-fillet-bar-top-edge-after-boss-arc-round#3 built sampled pin=built owed=EndBallGrown
 1207-fillet-bar-top-edge-and-boss-arc-together#3 built sampled pin=built owed=MixedCorner differs=1e-6
@@ -39,7 +39,7 @@
 12342-round-wall-edge-r5-past-the-wall-refused#0 built truth pin=built -
 1262-fillet-boss-bottom-arc#3 built truth pin=built -
 1390-chamfer-hole-rim-touching-bottom#3 refused truth pin=refused blend_face_closes_to_point
-14283-chamfer-tangent-bore-edges#3 unsupported - pin=built geom_run_out
+14283-chamfer-tangent-bore-edges#3 built sampled pin=built owed=ChamferAlong differs=1e-3
 14755-round-between-cone-and-plane-chamfers#0 built sampled pin=built owed=TraceContraction
 1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
 15437-fillet-round-ends-at-crease-beside-drafted-side#13 built truth pin=built -
@@ -214,7 +214,7 @@
 5129-fillet-concave-edge-where-cylinder-meets-block#3 built truth pin=built -
 5157-chamfer-bottom-loop-of-box-with-rounded-corners#3 built truth pin=built -
 5158-fillet-adjacent-plate-edges-as-thick-as-plate#3 built truth pin=built -
-5158-fillet-round-just-past-a-10mm-face#3 built truth pin=built -
+5158-fillet-round-just-past-a-10mm-face#3 built truth pin=built - differs=1e-6
 5181-two-distance-chamfer-runs-past-tapered-sides#3 built truth pin=built -
 5236-fillet-cylinder-end-with-its-own-radius#3 built truth pin=built -
 5300-fillet-tube-rim-as-wide-as-its-wall#3 built truth pin=built -
@@ -379,7 +379,7 @@ report-peg-front-round-r1-5-then-concave-round-r3#3 built sampled pin=built owed
 report-peg-front-round-then-concave-round-r2#3 built sampled pin=built owed=EndBallGrown
 report-peg-step-front-and-concave-rounds-together-r2#5 built - pin=built -
 report-peg-step-front-round-r2#3 built truth pin=built -
-report-round-branch-tube-under-flange-ledge#20 built truth pin=built -
+report-round-branch-tube-under-flange-ledge#20 built sampled pin=built owed=RailMeetings
 report-round-inside-corner-ending-on-coves#13 built truth pin=built -
 report-round-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
 rim-round-chamfer-edge-and-cone-end-r1#0 built sampled pin=built owed=SideFaceTurn

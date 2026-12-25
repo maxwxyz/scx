@@ -27,6 +27,7 @@
 //! | options `#{ overflow: "keep_edges" / "roll_past" }` | `BlendOptions::edge_overflow`, `EdgeOverflow::KeepEdges` / `RollPast` (the default `KeepEdges`, as scx's) |
 //! | option `#{ wall_foot: "stop" / "cut_under" }` | none: the pin's rounds stop at a wall's foot and its chamfers cut under, whatever is asked |
 //! | option `#{ setback: d }` | a `SetBack` of `d` at every vertex three or more of the edges share |
+//! | option `#{ corner: "setback" }` | a `SetBack` of 1.5 times the size (scx's default) at every vertex just two of them share |
 //! | the NURBS switch (`nurbs` = `on`, PF5895) | `SmApiTurnToNurbs` (`solidcore::topology::api_files::turn_to_nurbs`) on each input of the final operation, just before it |
 //!
 //! The frame is scx's own ([`scx_lab::run::frame`]): the matrix's rows are its x, y and z axes and
@@ -888,11 +889,15 @@ fn build(
             from,
             kind,
             size,
+            sizes,
             overflow,
             // scx's choice alone: the pin's rounds stop at a wall's foot, its chamfers cut under
             wall_foot: _,
+            // the pin has one law: the face carried on
+            extension: _,
             law,
             setback,
+            turns_set_back,
         }) => {
             if from
                 .iter()
@@ -903,15 +908,23 @@ fn build(
             let m = get(*body)?;
             let (record, order) = m.to_record().map_err(|e| pin_error(i, &e))?;
             // every selection's edges, in record order, once each; a selection with none refused
-            let mut all = BTreeSet::new();
-            for sel in from {
+            // with its size: the first's to pick it
+            let mut all = BTreeMap::new();
+            for (k, sel) in from.iter().enumerate() {
                 let edges = selected(case, i, &m, &record, &order, sel)?;
                 if edges.is_empty() {
                     return Err(lab_refusal(i, "lab_no_edges"));
                 }
-                all.extend(edges);
+                let own = *sizes.get(k).unwrap_or(size);
+                for e in edges {
+                    all.entry(e).or_insert(own);
+                }
             }
-            let edges: Vec<usize> = all.into_iter().collect();
+            let (edges, mut each): (Vec<usize>, Vec<f64>) = all.into_iter().unzip();
+            if sizes.is_empty() {
+                // one size for all, as the pin is asked it
+                each.truncate(1);
+            }
             let kind = match kind {
                 BlendKind::Round => Blend::Round,
                 BlendKind::Chamfer => Blend::Chamfer,
@@ -949,8 +962,16 @@ fn build(
                 &order,
                 kind,
                 &edges,
-                &[*size],
-                &setback.map_or_else(Vec::new, |d| set_back(&record, &edges, d)),
+                &each,
+                &{
+                    let mut backs =
+                        setback.map_or_else(Vec::new, |d| set_back(&record, &edges, d, |n| n >= 3));
+                    if *turns_set_back {
+                        // scx's default setback, 1.5 times the radius
+                        backs.extend(set_back(&record, &edges, 1.5 * size, |n| n == 2));
+                    }
+                    backs
+                },
                 Corners::Filled,
                 BlendOptions {
                     edge_overflow: match overflow {
@@ -1010,8 +1031,13 @@ fn faces_at(body: &Body, i: usize, points: &[[f64; 3]]) -> Result<(Order, Vec<us
     Ok((order, faces))
 }
 
-/// Every corner of `record` where three or more of `edges` meet, set `d` back.
-fn set_back(record: &Record, edges: &[usize], d: f64) -> Vec<SetBack> {
+/// Every corner of `record` where a number of `edges` that `takes` says meet, set `d` back.
+fn set_back(
+    record: &Record,
+    edges: &[usize],
+    d: f64,
+    takes: impl Fn(usize) -> bool,
+) -> Vec<SetBack> {
     let mut met: BTreeMap<usize, usize> = BTreeMap::new();
     for e in edges.iter().filter_map(|&e| record.edges.get(e)) {
         for v in BTreeSet::from(e.vertices.map(|v| v as usize)) {
@@ -1019,7 +1045,7 @@ fn set_back(record: &Record, edges: &[usize], d: f64) -> Vec<SetBack> {
         }
     }
     met.into_iter()
-        .filter(|&(_, n)| n >= 3)
+        .filter(|&(_, n)| takes(n))
         .map(|(vertex, _)| SetBack {
             vertex,
             distance: d,

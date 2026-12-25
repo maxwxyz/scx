@@ -133,8 +133,8 @@
 //! One finding is no test of the body, which cannot show it, and `check` never gives it. The
 //! reader of a file that knows it adds it to the list:
 //!
-//! - [`Finding::FaceAndShellTurned`]: a face on a sphere or a torus was turned over, and then
-//!   the shell it is in.
+//! - [`Finding::FaceAndShellTurned`]: a face on a sphere or a torus was turned over, and faces
+//!   of its shell with it.
 
 use std::collections::BTreeSet;
 
@@ -477,10 +477,10 @@ pub enum Finding {
         within: Option<usize>,
     },
     /// Added by a reader, never by [`check`]: the face, on a sphere or a torus, did not fit its
-    /// loops as the file wrote it and was turned over, and the shell it is in then had its
-    /// faces pointing inwards and was turned over whole. The body is closed and sound, but this
-    /// is how one looks whose face was taken on the wrong side of its loops: a ball cut flat comes
-    /// out as the cap that was cut off.
+    /// loops as the file wrote it and was turned over, and a face of its shell that was not
+    /// now has the material on the side the file says is outside. The body is closed and
+    /// sound, but this is how one looks whose face was taken on the wrong side of its loops: a
+    /// ball cut flat comes out as the cap that was cut off.
     FaceAndShellTurned {
         /// The face.
         face: FaceId,

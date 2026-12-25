@@ -1,23 +1,25 @@
 // Written for solidcorex. Apache-2.0.
-//! A face on a sphere or a torus turned over, and then its whole shell (scx#417).
+//! A face on a sphere or a torus turned over, and faces of its shell with it (scx#417).
 //!
-//! On such a surface a face's loop bounds a patch or, run the other way, all the rest. A face
-//! that holds the rest, taken for the patch with a wrong sense, is turned over
-//! ([`Note::TurnedFace`]). With the faces beside it that makes the patch side of the cut, every
-//! face pointing inwards, so the shell is turned as well ([`Note::TurnedShell`]). What comes out
-//! is closed and passes every check: a wrong solid, said by two notes that each read as a repair.
-//! The seam pass settles the side wherever the file shows it (`assemble::seam::beside`). The pair
-//! is left where nothing did, and is a finding there ([`Finding::FaceAndShellTurned`]).
+//! On such a surface a face's loop bounds a patch or, run the other way, all the rest. Where the
+//! file contradicts itself about the side, the face is turned over ([`Note::TurnedFace`]). Taken
+//! for the patch where it holds the rest, it is with the faces beside it the piece the cut takes
+//! off, every face pointing inwards, and those are turned as well. What comes out is closed and
+//! passes every check: a wrong solid, said by notes that each read as a repair. The seam pass
+//! settles the side wherever the file shows it (`assemble::seam::beside`); what is left is a
+//! finding here ([`Finding::FaceAndShellTurned`]).
 //!
-//! What tells it from a repair is the faces that were not turned. In the wrong solid they end up
-//! against the sense the file gives them: the flat of a ball cut flat, taken as the flat of the cap,
-//! looks into the ball. Where the file runs the one loop the wrong way round and its sense is right,
-//! as on a rod bent through patches of a torus, every other face keeps its sense, and the notes stay
-//! notes. So they do where every face was turned over: turned with their shell, the faces all have
-//! the sense the file gives them.
+//! What tells it from a repair is the faces that were not turned for their own loops. In the wrong
+//! solid one of them or all end up against the sense the file gives them: the flat of a ball cut
+//! flat, taken as the flat of the cap, looks into the ball. That takes a second mistake of the file,
+//! where the other side of the face takes one. Where the file runs the one loop the wrong way round
+//! and its sense is right, as on a rod bent through patches of a torus, every other face keeps its
+//! sense, and the notes stay notes. So they do where every face was turned over: turned with their
+//! shell, the faces all have the sense the file gives them.
 //!
-//! A body sewn from faces built one by one is oriented by the stitch, which notes no shell: there
-//! the faces alone tell.
+//! Whether the shell was turned as a whole ([`Note::TurnedShell`]) says nothing here: the faces are
+//! first turned to agree with the one the file lists first, and only where that one points inwards
+//! is the shell turned after it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,25 +31,23 @@ use crate::assemble::Assembled;
 use crate::import::Note;
 use crate::read::ImportedBody;
 
-/// The findings for the faces of `body` on a sphere or a torus that were turned over with their
-/// shells, in the file's order; `built` is the body made of it, `sewn` from its faces or not.
-/// Each takes the place of its face's note and its shell's.
+/// The findings for the faces of `body` on a sphere or a torus that were turned over and faces of
+/// their shells with them, in the file's order; `built` is the body made of it. Each takes the
+/// place of its face's note, and of its shell's where there is one.
 pub(super) fn turned_sides(
     body: &ImportedBody,
     built: &Brep,
-    sewn: bool,
     parts: &mut Assembled,
 ) -> Vec<Finding> {
-    let mut faces: BTreeSet<u64> = BTreeSet::new();
-    let mut shells: BTreeSet<u64> = BTreeSet::new();
-    for n in &parts.notes {
-        match *n {
-            Note::TurnedFace { face } => faces.insert(face),
-            Note::TurnedShell { shell } => shells.insert(shell),
-            _ => false,
-        };
-    }
-    if faces.is_empty() || (shells.is_empty() && !sewn) {
+    let noted: BTreeSet<u64> = parts
+        .notes
+        .iter()
+        .filter_map(|n| match *n {
+            Note::TurnedFace { face } => Some(face),
+            _ => None,
+        })
+        .collect();
+    if noted.is_empty() {
         return Vec::new();
     }
     let mut at: BTreeMap<u64, Vec<FaceId>> = BTreeMap::new();
@@ -59,26 +59,24 @@ pub(super) fn turned_sides(
     // The faces and shells whose notes the findings take the place of.
     let mut said: [BTreeSet<u64>; 2] = Default::default();
     for s in &body.shells {
-        if !(sewn || shells.contains(&s.entity)) {
-            continue;
-        }
         let turned: Vec<(u64, FaceId)> = s
             .faces
             .iter()
-            .filter(|f| faces.contains(&f.entity))
+            .filter(|f| noted.contains(&f.entity))
             .filter_map(|f| Some((f.entity, *at.get(&f.entity)?.first()?)))
             .filter(|&(_, face)| on_closed(built, face))
             .collect();
-        let against = s
-            .faces
-            .iter()
-            .filter(|f| !faces.contains(&f.entity))
-            .filter_map(|f| Some((at.get(&f.entity)?, *natural.get(&f.entity)?)))
-            .any(|(ids, natural)| {
-                ids.iter()
-                    .any(|&id| looks_inwards(built, id, natural != s.reversed))
-            });
-        if turned.is_empty() || !against {
+        let against = || {
+            s.faces
+                .iter()
+                .filter(|f| !noted.contains(&f.entity))
+                .filter_map(|f| Some((at.get(&f.entity)?, *natural.get(&f.entity)?)))
+                .any(|(ids, natural)| {
+                    ids.iter()
+                        .any(|&id| looks_inwards(built, id, natural != s.reversed))
+                })
+        };
+        if turned.is_empty() || !against() {
             continue;
         }
         said[1].insert(s.entity);

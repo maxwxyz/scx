@@ -179,6 +179,7 @@ mod screw_corner;
 mod screw_cross;
 mod screw_meridian;
 mod screw_plane;
+mod screw_touch;
 mod section;
 pub(crate) use section::{beside_tangents, may_meet};
 mod spindle;
@@ -275,7 +276,9 @@ pub struct IntersectionCurve {
     /// How far the curve as written may stand from either surface over its whole length, proved in
     /// intervals, where the closed form reads that apart from [`near`](Self::near): surfaces at a
     /// small angle meet far from a curve that is on both to a rounding. `None` where it does not:
-    /// `near` bounds this too. It says nothing of a pcurve, which may part from the curve along
+    /// `near` bounds this too. Where it is `near` itself, this distance is all that is proved: the
+    /// section may stand farther off (a line along an extrusion the plane cuts at a slope,
+    /// PF8537). It says nothing of a pcurve, which may part from the curve along
     /// the surface.
     pub on_surfaces: Option<Length>,
     /// The curve's pcurves where the closed form knows them, in the first and the second
@@ -932,7 +935,10 @@ fn lens_by(
             // bend's two sides past its axis). perf: a definition match and an axis test per
             // procedural pair; the generators' control points where on one axis.
             .or_else(|| axis_touch::at_poles(a, ae, b, be, tol.mm()))
-            .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()), Closed::Solved)
+            .map(Closed::Solved)
+            // Two parts of spindle tori on one axis: circles about it (row PF8463).
+            .or_else(|| spindle::coaxial_parts(a, ae, b, be, tol.mm(), res.zone().mm()))
+            .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()))
         }
         (_, Surface::Plane(p)) => {
             section::section(a, ae, p, be, tol, res, Order::PlaneSecond, rims)
@@ -1141,6 +1147,8 @@ mod screw_cross_tests;
 mod screw_meridian_tests;
 #[cfg(test)]
 mod screw_plane_tests;
+#[cfg(test)]
+mod screw_touch_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

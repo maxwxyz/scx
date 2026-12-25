@@ -134,7 +134,7 @@ pub(crate) fn cone_wall(
     let mut tools: Vec<Tool> = Vec::with_capacity(chains.len());
     let zone = cx.doc.resolution().zone().mm();
     for planned in chains {
-        let Some(made) = tool(body, planned, asks, fold, held, budget, cx)? else {
+        let Some(made) = tool(body, (plan, planned), asks, fold, held, budget, cx)? else {
             return Ok(None);
         };
         let apart = |t: &Tool| {
@@ -260,7 +260,7 @@ fn take(
 /// A spent budget or a stop.
 fn tool(
     body: &Brep,
-    planned: &Planned,
+    (plan, planned): (&Plan, &Planned),
     asks: &[BlendAsk],
     fold: Option<(f64, Point3)>,
     held: bool,
@@ -324,7 +324,7 @@ fn tool(
         tolerance,
         budget,
         cx.stop,
-        cx.settings.proofs,
+        plan.reads(cx.settings.proofs),
         cx.promotes(),
     ) {
         Ok(p) => p,
@@ -431,8 +431,8 @@ fn tool(
         for (s, [r_lo, r_hi]) in run.blend().supports().iter().zip(rails) {
             let rail = |t: f64| s.surface().point(s.rail().point(t));
             // settled to rounding: the rail's end there is a vertex on the cap's plane
-            let Some(c) = crate::corner::crossing_settled(rail, (at, dir), t, run.spans(), tol)
-            else {
+            let spans = run.spans().iter().map(scx_surface::blend::RailSpan::t);
+            let Some(c) = crate::corner::crossing_in_spans(rail, (at, dir), t, spans, tol) else {
                 return Ok(None);
             };
             if !(r_lo <= c && c <= r_hi) {
