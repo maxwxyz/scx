@@ -176,21 +176,23 @@ pub(crate) fn items(
             break;
         }
         list.of_part(Some(part));
-        let mut reps: Vec<usize> = Vec::new();
-        for &shape in &definition.shapes {
-            reps.extend(walk.shape_of(shape));
-        }
+        let mut reps = walk.shape_of(&definition.shapes);
         reps.sort_unstable();
-        reps.dedup();
         for rep in reps {
             list.shape(rep, &world, &mut Vec::new());
         }
     }
     list.of_part(None);
     list.leave_cut();
-    for &rep in &ps.construction {
-        if list.reached.get(rep) == Some(&false) {
-            list.construction(rep, &world, &mut Vec::new());
+    // What another one places is listed where that puts it, whichever stands first in the file.
+    // What is left then is placed by one another, in a ring: the first of it starts.
+    let placed = list.placed_by_others();
+    for rings in [false, true] {
+        for &rep in &ps.construction {
+            if list.reached.get(rep) == Some(&false) && (rings || placed.get(rep) == Some(&false)) {
+                list.construction(rep, &world, &mut Vec::new());
+                list.leave_cut();
+            }
         }
     }
     for rep in 0..list.sets.len() {
@@ -338,21 +340,51 @@ impl List<'_, '_> {
                 Some(reached) if !*reached => *reached = true,
                 _ => continue,
             }
-            open.extend(self.ties.get(rep).into_iter().flatten().map(|(to, _)| *to));
-            let ps = self.walk.ps;
-            let Some(r) = ps.representations.get(rep) else {
-                continue;
-            };
-            for at in self.maps.get(rep).into_iter().flatten() {
-                let to = r.items.get(*at).and_then(|i| match &i.kind {
-                    ItemKind::Mapped { map, .. } => Some(ps.maps.get(*map)?.representation),
-                    _ => self.unlocated.get(&(rep, i.entity)).copied(),
-                });
-                open.extend(to);
-            }
             // Each is marked once, so its own neighbours are enough.
-            open.extend(self.walk.joined(rep));
+            self.behind(rep, &mut open);
         }
+    }
+
+    /// Adds to `open` what `rep` leads to directly: what is tied to it, what its mapped items
+    /// place and what is the same as it.
+    fn behind(&self, rep: usize, open: &mut Vec<usize>) {
+        open.extend(self.ties.get(rep).into_iter().flatten().map(|(to, _)| *to));
+        self.mapped_from(rep, open);
+        open.extend(self.walk.joined(rep));
+    }
+
+    /// Adds to `open` the representations the mapped items of `rep` place.
+    fn mapped_from(&self, rep: usize, open: &mut Vec<usize>) {
+        let ps = self.walk.ps;
+        let Some(r) = ps.representations.get(rep) else {
+            return;
+        };
+        for at in self.maps.get(rep).into_iter().flatten() {
+            open.extend(r.items.get(*at).and_then(|i| match &i.kind {
+                ItemKind::Mapped { map, .. } => Some(ps.maps.get(*map)?.representation),
+                _ => self.unlocated.get(&(rep, i.entity)).copied(),
+            }));
+        }
+    }
+
+    /// Of the construction geometry not gone through yet, what a mapped item of another of it
+    /// leads to.
+    fn placed_by_others(&self) -> Vec<bool> {
+        let mut open = Vec::new();
+        for &rep in &self.walk.ps.construction {
+            if self.reached.get(rep) == Some(&false) {
+                self.mapped_from(rep, &mut open);
+            }
+        }
+        let mut placed = vec![false; self.reached.len()];
+        while let Some(rep) = open.pop() {
+            match placed.get_mut(rep) {
+                Some(placed) if !*placed => *placed = true,
+                _ => continue,
+            }
+            self.behind(rep, &mut open);
+        }
+        placed
     }
 
     fn entity(&self, rep: usize) -> u64 {
@@ -565,7 +597,7 @@ impl List<'_, '_> {
             },
         };
         via.push(entity);
-        for next in self.walk.shape_of(to) {
+        for next in self.walk.shape_of(&[to]) {
             if self.reach.full {
                 break;
             }

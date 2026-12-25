@@ -401,11 +401,14 @@ pub(crate) fn tree(
         let instance = instances.len();
         // What only construction geometry joins to the shape is of the sketch, not of the shape:
         // another part's own shape, where the two share a sketch. One that both ways reach is
-        // the shape's (`false` sorts first).
-        let shapes = definition.shapes.iter().filter(|_| !reach.full);
-        let mut reps: Vec<(usize, bool)> = shapes.flat_map(|&s| walk.marked(s)).collect();
+        // the shape's.
+        let shapes = if reach.full {
+            &[][..]
+        } else {
+            &definition.shapes
+        };
+        let mut reps = walk.marked(shapes);
         reps.sort_unstable();
-        reps.dedup_by_key(|(rep, _)| *rep);
         let from = placed.len();
         for (rep, sketched) in reps {
             walk.rep(
@@ -700,13 +703,8 @@ impl Walk<'_> {
             let Some(def) = self.ps.definitions.get(d).filter(|d| !d.shapes.is_empty()) else {
                 continue;
             };
-            let mut shapes: Vec<usize> = def
-                .shapes
-                .iter()
-                .flat_map(|&s| self.reached(s, sketches))
-                .collect();
+            let mut shapes = self.reached(&def.shapes, sketches);
             shapes.sort_unstable();
-            shapes.dedup();
             work += shapes.len();
             if work > TEMPLATE_WORK {
                 return BTreeSet::new();
@@ -792,7 +790,7 @@ impl Walk<'_> {
                                 continue;
                             }
                             let regular = placement.inverse().is_some();
-                            let shapes = self.reached(m.representation, sketches);
+                            let shapes = self.reached(&[m.representation], sketches);
                             *work += shapes.len();
                             if *work > TEMPLATE_WORK {
                                 return None;
@@ -826,24 +824,25 @@ impl Walk<'_> {
         self.ps.construction.binary_search(&rep).is_ok()
     }
 
-    /// `rep` and every representation reachable from it through plain relationships.
-    pub fn closure(&self, rep: usize) -> Vec<usize> {
-        self.reached(rep, true)
+    /// `reps`, each once, and every representation reachable from them through plain
+    /// relationships.
+    fn closure(&self, reps: &[usize]) -> Vec<usize> {
+        self.reached(reps, true)
     }
 
-    /// [`Self::closure`] but for what only construction geometry joins to `rep`: parts that
+    /// [`Self::closure`] but for what only construction geometry joins to `reps`: parts that
     /// share a sketch are not one shape.
-    pub fn shape_of(&self, rep: usize) -> Vec<usize> {
-        self.reached(rep, false)
+    pub fn shape_of(&self, reps: &[usize]) -> Vec<usize> {
+        self.reached(reps, false)
     }
 
     /// [`Self::closure`], each with whether [`Self::shape_of`] leaves it out.
-    fn marked(&self, rep: usize) -> Vec<(usize, bool)> {
-        let all = self.closure(rep);
+    fn marked(&self, reps: &[usize]) -> Vec<(usize, bool)> {
+        let all = self.closure(reps);
         if self.ps.construction.is_empty() || all.len() == 1 {
             return all.into_iter().map(|r| (r, false)).collect();
         }
-        let shape: BTreeSet<usize> = self.shape_of(rep).into_iter().collect();
+        let shape: BTreeSet<usize> = self.shape_of(reps).into_iter().collect();
         all.into_iter().map(|r| (r, !shape.contains(&r))).collect()
     }
 
@@ -855,14 +854,17 @@ impl Walk<'_> {
         self.plain.get(rep).map_or(&[][..], Vec::as_slice)
     }
 
-    /// `rep` and what plain relationships join to it, through construction geometry where
+    /// `reps`, each once, and what plain relationships join to them, through construction geometry where
     /// `sketches` says so.
-    fn reached(&self, rep: usize, sketches: bool) -> Vec<usize> {
-        let mut seen = vec![rep];
-        if self.plain.get(rep).is_none_or(Vec::is_empty) {
-            return seen;
+    fn reached(&self, reps: &[usize], sketches: bool) -> Vec<usize> {
+        if let [rep] = reps
+            && self.plain.get(*rep).is_none_or(Vec::is_empty)
+        {
+            return vec![*rep];
         }
-        let mut found = BTreeSet::from([rep]);
+        let mut found = BTreeSet::new();
+        let mut seen = reps.to_vec();
+        seen.retain(|rep| found.insert(*rep));
         let mut at = 0;
         while let Some(&r) = seen.get(at) {
             at += 1;
@@ -891,8 +893,7 @@ impl Walk<'_> {
                 occurrence: occurrence.entity,
             });
         }
-        let shapes = child.shapes.iter();
-        let own: Vec<usize> = shapes.clone().flat_map(|&s| self.shape_of(s)).collect();
+        let own = self.shape_of(&child.shapes);
         let mut wide: Option<Vec<usize>> = None;
         let links: Vec<_> = occurrence
             .placements
@@ -915,7 +916,7 @@ impl Walk<'_> {
             let (mut first_is_child, mut second_is_child) = sides(&own);
             if !first_is_child && !second_is_child {
                 // One that a sketch joins to the child's shape stands for it, as before.
-                let all = || shapes.clone().flat_map(|&s| self.closure(s)).collect();
+                let all = || self.closure(&child.shapes);
                 (first_is_child, second_is_child) = sides(wide.get_or_insert_with(all));
             }
             if first_is_child == second_is_child {
@@ -1029,7 +1030,7 @@ impl Walk<'_> {
                         continue;
                     };
                     via.push(item.entity);
-                    for (next, by_sketch) in self.marked(m.representation) {
+                    for (next, by_sketch) in self.marked(&[m.representation]) {
                         let sketched = sketched || by_sketch;
                         self.rep(next, &placed, via, sketched, instance, out, reach);
                     }
@@ -1167,6 +1168,66 @@ mod tests {
 
     use super::*;
 
+    /// A part whose shape is given as many representations, all said to be the same, has its
+    /// group gone through once, not once for each of them.
+    #[test]
+    fn the_shapes_of_a_part_are_gone_through_together() {
+        const MANY: usize = 1_000;
+        let mut text = String::from(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;
+#4=CARTESIAN_POINT('',(0.,0.,0.));
+#6=PRODUCT_DEFINITION('','',$,$);
+#7=PRODUCT_DEFINITION_SHAPE('','',#6);
+#9=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#4),$);
+",
+        );
+        for rep in 1000..1000 + MANY {
+            writeln!(
+                text,
+                "#{rep}=SHAPE_REPRESENTATION('',(#4),$);
+#{}=SHAPE_DEFINITION_REPRESENTATION(#7,#{rep});",
+                rep + 5000
+            )
+            .unwrap();
+            if rep > 1000 {
+                writeln!(
+                    text,
+                    "#{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{},#{rep});",
+                    rep + 9000,
+                    rep - 1
+                )
+                .unwrap();
+            }
+        }
+        text += "ENDSEC;\nEND-ISO-10303-21;\n";
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let ps = scx_p21::product::read(&ex).unwrap();
+        assert_eq!(ps.definitions[0].shapes.len(), MANY);
+        let walk = walk(&ps);
+        assert_eq!(walk.marked(&ps.definitions[0].shapes).len(), MANY);
+        assert_eq!(construction::items(&walk, &ex).0.len(), 1);
+        let steps = walk.steps.into_inner();
+        assert!((MANY..10 * MANY).contains(&steps), "{steps} steps");
+    }
+
+    /// A walk of `ps`, whose links are all plain.
+    fn walk(ps: &ProductStructure) -> Walk<'_> {
+        static NONE: Lengths = Lengths::new();
+        let mut plain = vec![Vec::new(); ps.representations.len()];
+        for l in &ps.links {
+            plain[l.rep_1].push(l.rep_2);
+            plain[l.rep_2].push(l.rep_1);
+        }
+        Walk {
+            ps,
+            plain,
+            lengths: &NONE,
+            read_in: BTreeMap::new(),
+            steps: core::sync::atomic::AtomicUsize::default(),
+        }
+    }
+
     /// What stands past the depth is marked in one go: a part's shape maps through 33
     /// representations to one that many others are the same as, and each of these is looked at
     /// a few times, not once for each of the others.
@@ -1214,18 +1275,7 @@ REPRESENTATION_CONTEXT('',''));
         let ex = scx_p21::parse(&text).unwrap().exchange;
         let ps = scx_p21::product::read(&ex).unwrap();
         assert_eq!((ps.links.len(), ps.construction.len()), (MANY - 1, 1));
-        let mut plain = vec![Vec::new(); ps.representations.len()];
-        for l in &ps.links {
-            plain[l.rep_1].push(l.rep_2);
-            plain[l.rep_2].push(l.rep_1);
-        }
-        let walk = Walk {
-            ps: &ps,
-            plain,
-            lengths: &Lengths::new(),
-            read_in: BTreeMap::new(),
-            steps: core::sync::atomic::AtomicUsize::default(),
-        };
+        let walk = walk(&ps);
         let (items, _, warnings) = construction::items(&walk, &ex);
         assert_eq!(items.len(), 1);
         // The representations past the depth, each said once.
