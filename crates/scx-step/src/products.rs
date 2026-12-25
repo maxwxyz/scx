@@ -252,6 +252,7 @@ pub(crate) fn tree<'a>(
         full: false,
         no_bodies: false,
         no_meshes: meshes.is_empty(),
+        left_out: BTreeSet::new(),
         meshes: Vec::new(),
         seen: BTreeSet::new(),
         holders,
@@ -406,6 +407,8 @@ struct Reach<'a> {
     no_meshes: bool,
     /// What was left out, in the order met, each said once.
     warnings: Vec<ImportWarning>,
+    /// The mapped items said to be left out.
+    left_out: BTreeSet<u64>,
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
     /// The body or mesh and the mapped items of each placed in the instance being walked.
@@ -456,6 +459,15 @@ impl Reach<'_> {
             self.say(ImportWarning::MeshesLeftOut { limit });
             self.no_meshes = true;
             self.full |= self.no_bodies;
+        }
+    }
+
+    /// Says that mapped item `item` is left out: once, wherever it is met again.
+    fn leave_out(&mut self, item: u64, why: impl FnOnce() -> MappedFault) {
+        if self.left_out.insert(item) {
+            let why = why();
+            self.warnings
+                .push(ImportWarning::MappedItemLeftOut { item, why });
         }
     }
 
@@ -922,10 +934,7 @@ impl Walk<'_> {
                                 .and_then(|(target, origin)| Some(target * origin.inverse()?))
                                 .filter(|local| (*w * *local).is_finite());
                             let Some(local) = local else {
-                                reach.say(ImportWarning::MappedItemLeftOut {
-                                    item: item.entity,
-                                    why: MappedFault::NotFinite,
-                                });
+                                reach.leave_out(item.entity, || MappedFault::NotFinite);
                                 continue;
                             };
                             composed(w, &local, item.entity)
@@ -942,10 +951,9 @@ impl Walk<'_> {
                     reach.had = above;
                     via.pop();
                 }
-                ItemKind::Unread(why) => reach.say(ImportWarning::MappedItemLeftOut {
-                    item: item.entity,
-                    why: MappedFault::Unread(why.clone()),
-                }),
+                ItemKind::Unread(why) => {
+                    reach.leave_out(item.entity, || MappedFault::Unread(why.clone()));
+                }
                 // A mesh: `items` has no other item that holds no body.
                 _ => {
                     let had = reach.had.as_ref();
