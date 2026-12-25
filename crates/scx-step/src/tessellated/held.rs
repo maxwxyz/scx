@@ -16,10 +16,13 @@ pub(crate) struct Holders {
     of: BTreeMap<u64, Vec<u64>>,
     /// Those of them that are in another.
     nested: BTreeMap<u64, Vec<u64>>,
-    /// All of them.
+    /// All of them that are listed.
     all: BTreeSet<u64>,
     /// The items that are asked about.
     items: BTreeSet<u64>,
+    /// The items and the solids, shells, wires and sets that have them, each after those it has;
+    /// none that has itself, however deep.
+    order: Vec<u64>,
     /// The look-ups there are left.
     left: usize,
     /// Whether they did not suffice.
@@ -27,7 +30,7 @@ pub(crate) struct Holders {
 }
 
 impl Holders {
-    /// Those of `items`, all the file's representations list, by entity id.
+    /// Those of `items`, all the file's representations list but drawn annotations, by entity id.
     pub(super) fn new(ex: &Exchange, items: &BTreeMap<u64, &Instance>) -> Self {
         let mut of: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         // How many of the items each has are not known to be free of loops.
@@ -55,7 +58,9 @@ impl Holders {
         }
         let mut free: Vec<u64> = of.keys().copied().collect();
         free.retain(|item| !open.contains_key(item));
+        let mut order = Vec::with_capacity(free.len());
         while let Some(item) = free.pop() {
+            order.push(item);
             for holder in of.get(&item).into_iter().flatten() {
                 if let Some(n) = open.get_mut(holder) {
                     *n -= 1;
@@ -76,13 +81,20 @@ impl Holders {
         let nested = of.iter().map(|(&item, holders)| (item, nested(holders)));
         Self {
             nested: nested.filter(|(_, holders)| !holders.is_empty()).collect(),
-            all: of.values().flatten().copied().collect(),
+            // One that is not among the items does not stand beside any.
+            all: of
+                .values()
+                .flatten()
+                .filter(|holder| items.contains_key(holder))
+                .copied()
+                .collect(),
             // Sets that have each other are refused, each by itself.
             items: items
                 .keys()
                 .filter(|item| of.contains_key(item) && !open.contains_key(item))
                 .copied()
                 .collect(),
+            order,
             of,
             left: MAX_LOOK_UPS,
             short: false,
@@ -122,7 +134,7 @@ impl Holders {
                     return false;
                 }
                 self.left -= 1;
-                if many.binary_search(holder).is_ok() {
+                if many.binary_search(holder).is_ok() && self.all.contains(holder) {
                     return true;
                 }
             }
@@ -141,7 +153,7 @@ impl Holders {
     }
 
     /// The solids, shells, wires and sets that have an item that is asked about.
-    pub(super) fn asked(&self) -> BTreeSet<u64> {
+    fn asked(&self) -> BTreeSet<u64> {
         let mut met = BTreeSet::new();
         let mut todo: Vec<u64> = self.items.iter().copied().collect();
         while let Some(item) = todo.pop() {
@@ -151,10 +163,44 @@ impl Holders {
         met
     }
 
-    /// Leaves out `refused`, solids, shells, wires and sets that do not read: an item that only
-    /// they have is in none.
-    pub(super) fn leave_out(&mut self, refused: &BTreeSet<u64>) {
-        self.all.retain(|holder| !refused.contains(holder));
+    /// Leaves out the solids, shells, wires and sets that do not read, so that an item that only
+    /// they have is in none. `listed` has the items of each representation; `known`, by the place
+    /// of one there, those of them that another has whatever reads; and `reads` says whether one
+    /// reads in the representation at a place.
+    pub(super) fn keep_read(
+        &mut self,
+        listed: &[BTreeSet<u64>],
+        known: &BTreeMap<usize, BTreeSet<u64>>,
+        mut reads: impl FnMut(u64, usize) -> bool,
+    ) {
+        let asked = self.asked();
+        let mut places: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+        for (at, items) in listed.iter().enumerate() {
+            for &holder in items.intersection(&asked) {
+                places.entry(holder).or_default().push(at);
+            }
+        }
+        let beside = |items: &BTreeSet<u64>| items.intersection(&self.all).copied().collect();
+        let beside: Vec<Vec<u64>> = listed.iter().map(beside).collect();
+        // One that is not in the order has itself, or one that does.
+        let order = core::mem::take(&mut self.order);
+        let sound: BTreeSet<u64> = order.iter().copied().collect();
+        self.all.retain(|holder| sound.contains(holder));
+        // Each before those it has, which are read in the first representation where it, or
+        // another that reads, does not stand beside them. One that is nowhere read is in one that
+        // is.
+        for holder in order.into_iter().rev() {
+            let mut places = places.get(&holder).into_iter().flatten();
+            let read_in = places.find(|at| match (known.get(at), beside.get(**at)) {
+                (Some(had), _) => !had.contains(&holder),
+                (None, Some(beside)) => !self.is_in(holder, beside),
+                (None, None) => true,
+            });
+            if read_in.is_some_and(|&at| !reads(holder, at)) {
+                self.all.remove(&holder);
+            }
+        }
+        self.left = MAX_LOOK_UPS;
     }
 
     /// These, asked about no item but those `kept`, and with all the look-ups again.
