@@ -435,3 +435,130 @@ fn pmi_on_a_piece_of_a_bored_balls_seam_has_the_seam_written() {
         assert_eq!(boundaries(&ex)[0], want, "{what}");
     }
 }
+
+/// Flats all round the equator, a gap between each two. The point at the pole says which side of
+/// the rims the ball is on however narrow the gaps are, but a reader has to find a way through one
+/// for its own seam: where the resolution, taken off both sides, closes them all, the file has it.
+#[test]
+fn a_ball_with_holes_nearly_touching_has_a_way_between_them() {
+    let (z, r) = ([0.0, 0.0, 1.0], 10.0);
+    let zone = doc().resolution().zone().mm();
+    for (n, gap, want) in [
+        (3, 1.0, 1),
+        (3, 10.0 * zone, 1),
+        (6, 10.0 * zone, 1),
+        (3, 2.0 * zone, 0),
+    ] {
+        let half = PI / f64::from(n) - 0.5 * gap / r;
+        let flats: Vec<Cut> = (0..n)
+            .map(|i| {
+                let turn = 0.4 + TAU * f64::from(i) / f64::from(n);
+                Cut::Flat {
+                    way: [turn.cos(), turn.sin(), 0.0],
+                    at: r * half.cos(),
+                }
+            })
+            .collect();
+        let what = format!("{n} flats, {gap} mm apart");
+        let (body, volume, area) = cut_ball(z, X, r, &flats);
+        let text = written(&body, "Ball").into_parts().0.text;
+        let (ex, _) = reads_as(&text, flats.len() + 1, volume, area, &what);
+        assert_eq!(boundaries(&ex)[0], want, "{what}");
+    }
+}
+
+/// A flat whose rim passes a pole. Through the pole, the pole is on no side of the rim; just beside
+/// it, the rim may run more than a quarter turn round the pole between two of the points a reader
+/// follows it by, and be taken for one that runs round it. Both have the seam written, and so has a
+/// flat over the pole. The seam stays out with the pole well clear of the rim, and where the rim
+/// crosses the seam, and so has a vertex, just where it is nearest to the pole.
+#[test]
+fn a_rim_beside_a_pole_has_the_seam_written() {
+    let (z, r, wide) = ([0.0, 0.0, 1.0], 10.0, 0.3_f64);
+    // `off` is how far the pole is outside the rim, in mm along the ball, and `turn` how far the
+    // flat is turned from the seam.
+    for (off, turn, want) in [
+        (0.0, 0.6, 0),
+        (1e-3, 0.6, 0),
+        (0.1, 0.6, 0),
+        (-1e-3, 0.6, 0),
+        (-1.0, 0.6, 0),
+        (1.0, 0.6, 1),
+        (0.0, 0.0, 0),
+        (1e-3, 0.0, 1),
+    ] {
+        let tilt = wide + off / r;
+        let way = [
+            tilt.sin() * f64::cos(turn),
+            tilt.sin() * f64::sin(turn),
+            tilt.cos(),
+        ];
+        let what = format!("pole {off} mm outside the rim, {turn} from the seam");
+        let (body, volume, area) = cut_ball(
+            z,
+            X,
+            r,
+            &[Cut::Flat {
+                way,
+                at: r * wide.cos(),
+            }],
+        );
+        let text = written(&body, "Ball").into_parts().0.text;
+        let (ex, _) = reads_as(&text, 2, volume, area, &what);
+        assert_eq!(boundaries(&ex)[0], want, "{what}");
+    }
+}
+
+/// The bored ball's sphere alone, a sheet: nothing beside it says on which side of the rims it
+/// lies, and the point at its pole does.
+#[test]
+fn a_sheet_of_a_bored_ball_is_written_with_a_pole_and_its_rims() {
+    let r = 10.5;
+    let (z, bore) = ([0.0, 0.0, 1.0], 3.0);
+    let (body, ..) = cut_ball(z, X, r, &[Cut::bore(X, bore)]);
+    // The solid's file, its seam kept by a datum, with a sheet of its sphere in place of its shell.
+    let w = with_datum(&body, Item::Edge(seams(&body, z).0[0]));
+    let sphere = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    let id = w.faces[0][0].iter().find(|f| f.0 == sphere).unwrap().1;
+    let sheet: String = w
+        .into_parts()
+        .0
+        .text
+        .split_inclusive('\n')
+        .map(|line| {
+            if let Some((at, _)) = line.split_once("=CLOSED_SHELL(") {
+                return format!("{at}=OPEN_SHELL('',(#{id}));\n");
+            }
+            if let Some((at, of)) = line.split_once("=MANIFOLD_SOLID_BREP('Ball',") {
+                let of = of.trim_end().trim_end_matches(");");
+                return format!("{at}=SHELL_BASED_SURFACE_MODEL('Ball',({of}));\n");
+            }
+            line.replace(
+                "ADVANCED_BREP_SHAPE_REPRESENTATION",
+                "MANIFOLD_SURFACE_SHAPE_REPRESENTATION",
+            )
+        })
+        .collect();
+    let imp = run(|cx| {
+        import(
+            &parse(&sheet).unwrap().exchange,
+            &ReadOptions::default(),
+            cx,
+        )
+    });
+    let imp = imp.unwrap();
+    assert_eq!(imp.built.len(), 1, "{:?}", imp.unbuilt);
+    let sheet = &imp.built[0].body;
+    let area = TAU * r * (r + (r * r - bore * bore).sqrt());
+    let (ex, imp) = read_back(&written(sheet, "Sheet").into_parts().0.text);
+    assert_eq!(boundaries(&ex)[0], 1);
+    assert_eq!(imp.built.len(), 1, "{:?}", imp.unbuilt);
+    assert_eq!(imp.built[0].kind, scx_step::SolidOrSheet::Sheet);
+    let built = &imp.built[0].body;
+    assert_eq!(built.faces().count(), 1);
+    close(measure(built).1, area, 1e-7);
+}
