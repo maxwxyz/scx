@@ -6,7 +6,7 @@ use scx_mesh::{MeshError, MeshRefusal};
 use scx_num::vector3d::Vec3;
 use scx_step::ReadOptions;
 use scx_step::tessellated::{
-    Counted, ImportedMesh, MAX_ITEMS, Malformed, MeshKind, Reader, TessellatedError,
+    Counted, ImportedMesh, MAX_ITEMS, Malformed, MeshKind, Reader, Tessellated, TessellatedError,
     TessellatedMesh, tessellated,
 };
 
@@ -311,6 +311,35 @@ fn curves_and_points_have_no_mesh_to_weld() {
             kind: "TESSELLATED_CURVE_SET".into()
         }
     );
+}
+
+#[test]
+fn what_has_no_triangles_leaves_the_points_to_the_next() {
+    // A list as long as the limit is of curves and points only; the set #14 has a face too.
+    let points = vec!["(0. ,0. ,1. )"; 1_000_000].join(" , ");
+    let data = loose(
+        MM,
+        "#10,#11,#12,#13,#14,#15",
+        &format!(
+            "#10=TESSELLATED_CURVE_SET('',#31,((1,2)));#11=TESSELLATED_POINT_SET('',#31,(1));\
+             #12=TESSELLATED_WIRE('',(#16),$);#16=TESSELLATED_EDGE('',#31,$,(1,2));\
+             #13=TESSELLATED_GEOMETRIC_SET('',(#10,#11,#12));\
+             #14=TESSELLATED_GEOMETRIC_SET('',(#10,#15));\
+             #15=TRIANGULATED_SURFACE_SET('',#30,4,(),(),((1,2,3)));{SQUARE}\
+             #31=COORDINATES_LIST('',1000000,({points}));"
+        ),
+    );
+    let doc = Document::default();
+    let got = tessellated(&exchange(&data), &ReadOptions::default(), &doc);
+    let triangles = |t: &Tessellated| match &t.mesh {
+        Ok(mesh) => Some(mesh.triangles().len()),
+        Err(TessellatedError::Unsupported { entity, .. }) if *entity == t.entity => None,
+        Err(e) => panic!("{e}"),
+    };
+    let got: Vec<_> = got.iter().map(|t| (t.entity, triangles(t))).collect();
+    let none = [10, 11, 12, 13].map(|id| (id, None));
+    assert_eq!(got[..4], none);
+    assert_eq!(got[4..], [(14, Some(1)), (15, Some(1))]);
 }
 
 #[test]
