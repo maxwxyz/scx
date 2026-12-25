@@ -23,10 +23,6 @@ use super::outside::{Told, same_sphere};
 use super::{Work, poles, reversed, revolution, slit};
 use crate::assemble::{Assembler, FaceIn, Result};
 
-/// The sine of the angle up to which two faces are tangent along an edge: far past what a file
-/// rounds a fillet's tangency to, far short of a crease anyone draws.
-const TANGENT: f64 = 1e-2;
-
 /// A face as the file has it, before the seam pass.
 pub(super) struct Seen {
     pub(super) natural: bool,
@@ -370,10 +366,15 @@ impl Assembler<'_> {
         Ok(false)
     }
 
-    /// Whether faces `fi` and `gi` look the same way where they are tangent along an edge of
-    /// `mine` they share, read at its middle; `None` where they are tangent along none. A solid
-    /// runs on smoothly there and does not fold back on itself, so the two lie on opposite sides
-    /// of the edge.
+    /// Whether faces `fi`, on a sphere or a torus, and `gi` look the same way where they are
+    /// tangent along an edge of `mine` they share, read at its middle; `None` where they are
+    /// tangent along none. A solid runs on smoothly there and does not fold back on itself, so the
+    /// two lie on opposite sides of the edge.
+    ///
+    /// Tangent is what the file may have meant so: an edge an allowance off on a surface of radius
+    /// `r` turns its normal by the allowance over `r`, and each of the two may be as far off. Two
+    /// that meet at more than that look opposite ways on a knife edge, which is a body all the
+    /// same (a hollow ball that opens in a flat just under its top).
     pub(super) fn smooth(
         &self,
         fi: usize,
@@ -382,6 +383,12 @@ impl Assembler<'_> {
         work: &mut Work<'_>,
     ) -> Option<bool> {
         let [f, g] = [self.neighbours.face(fi)?, self.neighbours.face(gi)?];
+        let radius = match &f.surface {
+            Surface::Sphere(s) => s.radius(),
+            Surface::Torus(t) => t.minor(),
+            _ => return None,
+        };
+        let tangent = 2.0 * self.allowance() / radius.mm();
         mine.iter()
             .filter(|&&(e, _)| self.neighbours.shared(gi, e))
             .find_map(|&(e, _)| {
@@ -399,7 +406,7 @@ impl Assembler<'_> {
                     Some(if face.natural { n } else { -n })
                 };
                 let (a, b) = (looks(f)?, looks(g)?);
-                (a.cross(b).length() <= TANGENT).then(|| a.dot(b) > 0.0)
+                (a.cross(b).length() <= tangent).then(|| a.dot(b) > 0.0)
             })
     }
 

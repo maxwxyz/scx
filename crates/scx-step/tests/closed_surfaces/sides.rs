@@ -1723,6 +1723,218 @@ fn a_ball_whose_seam_splits_a_rim_is_the_ball_less_its_caps() {
     }));
 }
 
+/// A solid's knife edge is no fold. A cylinder of radius 7 with a hollow ball of radius 5 in it
+/// that opens at a rim 0.03 mm wide in its top, and a post a hair thinner than the ball that is
+/// hollowed out from below: along the rim the ball's inside and the flat, or the wall, look
+/// opposite ways to 0.4 degrees, on the same side of it, and both are right.
+#[test]
+fn a_hollow_with_a_knife_edge_keeps_its_side() {
+    let near = 4.9999_f64;
+    let tiny = (25.0 - near * near).sqrt();
+    let mut cases = Vec::new();
+    for (name, z, x) in AXES {
+        for outer in [true, false] {
+            let mut p = Part::new();
+            let rim = p.circle(UP * near, UP, ACROSS, tiny);
+            let [low, high] = [-6.0, near].map(|h| p.circle(UP * h, UP, ACROSS, 7.0));
+            let sphere = p.sphere(vec(z), vec(x), 5.0);
+            let b = p.marked(rim, true, outer);
+            p.face(&[b], sphere, false);
+            let top = p.plane(UP * near, UP, ACROSS);
+            let bounds = [p.marked(high, true, true), p.bound(rim, false)];
+            p.face(&bounds, top, true);
+            let a = p.axes(Vec3::default(), UP, ACROSS);
+            let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},7.)"));
+            let bounds = [p.bound(low, true), p.bound(high, false)];
+            p.face(&bounds, wall, true);
+            let floor = p.plane(UP * -6.0, UP * -1.0, ACROSS);
+            let b = p.marked(low, false, true);
+            p.face(&[b], floor, true);
+            let ball = 500.0 * PI / 3.0 - cap(5.0, 5.0 - near);
+            let volume = 49.0 * PI * (near + 6.0) - ball;
+            let what = format!("a hollow, axis {name}, outer {outer}");
+            cases.push((what, p.file(1e-5), volume, millionth(volume)));
+
+            let mut p = Part::new();
+            let [rim, high] = [tiny, 8.0].map(|h| p.circle(UP * h, UP, ACROSS, near));
+            let sphere = p.sphere(vec(z), vec(x), 5.0);
+            let b = p.marked(rim, false, outer);
+            p.face(&[b], sphere, false);
+            let a = p.axes(Vec3::default(), UP, ACROSS);
+            let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},{near:?})"));
+            let bounds = [p.bound(rim, true), p.bound(high, false)];
+            p.face(&bounds, wall, true);
+            let top = p.plane(UP * 8.0, UP, ACROSS);
+            let b = p.marked(high, true, true);
+            p.face(&[b], top, true);
+            let volume = near * near * PI * (8.0 - tiny) - cap(5.0, 5.0 - tiny);
+            let what = format!("a post, axis {name}, outer {outer}");
+            cases.push((what, p.file(1e-5), volume, millionth(volume)));
+        }
+    }
+    all_sound(cases);
+}
+
+/// How the wall of a bulging post is written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Barrel {
+    /// A rational spline, its normal out.
+    Spline,
+    /// The same with its parameters exchanged, its normal in.
+    Swapped,
+    /// Its profile turned about the axis.
+    Turned,
+}
+
+/// A ball of radius 5 on a bulging post 7 high, between circles of radius 3. The post's wall is
+/// bounded by its two rims, each run about +z where `runs` says so, or by one loop with a `seam`.
+fn ball_on_a_barrel(
+    (z, x): (Vec3, Vec3),
+    kind: Barrel,
+    runs: [bool; 2],
+    seam: bool,
+    outer: bool,
+) -> String {
+    let profile = [(3.0, -11.0), (4.0, -7.5), (3.0, -4.0)];
+    let mut p = Part::new();
+    let ends = [profile[0], profile[2]].map(|(r, h)| (p.vertex(ACROSS * r + UP * h), h));
+    let [low, high] = ends.map(|(v, h)| p.arc([v, v], (UP * h, UP, ACROSS), 3.0));
+    let sphere = p.sphere(z, x, 5.0);
+    let b = p.marked(high, true, outer);
+    p.face(&[b], sphere, true);
+    let line = |p: &mut Part| {
+        let points = profile.map(|(r, h)| format!("#{}", p.point(ACROSS * r + UP * h)));
+        p.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            points.join(",")
+        ))
+    };
+    let wall = if kind == Barrel::Turned {
+        let line = line(&mut p);
+        let o = p.point(Vec3::default());
+        let up = p.add("DIRECTION('',(0.,0.,1.))");
+        let axis = p.add(&format!("AXIS1_PLACEMENT('',#{o},#{up})"));
+        p.add(&format!("SURFACE_OF_REVOLUTION('',#{line},#{axis})"))
+    } else {
+        let around = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ];
+        let mut net = around.map(|(c, s)| {
+            profile
+                .map(|(r, h)| p.point((ACROSS * c + UP.cross(ACROSS) * s) * r + UP * h))
+                .to_vec()
+        });
+        let mut rows = net.to_vec();
+        let weight = |i: usize| if i % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 };
+        let mut weights: Vec<Vec<f64>> = (0..9).map(|i| vec![weight(i); 3]).collect();
+        let round = ("(3,2,2,2,3)", "(0.,1.,2.,3.,4.)");
+        let along = ("(3,3)", "(0.,1.)");
+        let mut dirs = [round, along];
+        if kind == Barrel::Swapped {
+            rows = (0..3)
+                .map(|j| net.iter_mut().map(|r| r[j]).collect())
+                .collect();
+            weights = (0..3).map(|_| (0..9).map(weight).collect()).collect();
+            dirs.reverse();
+        }
+        let rows: Vec<String> = rows
+            .iter()
+            .map(|r| {
+                let r: Vec<String> = r.iter().map(|k| format!("#{k}")).collect();
+                format!("({})", r.join(","))
+            })
+            .collect();
+        let weights: Vec<String> = weights
+            .iter()
+            .map(|r| {
+                let r: Vec<String> = r.iter().map(|w| format!("{w:?}")).collect();
+                format!("({})", r.join(","))
+            })
+            .collect();
+        p.add(&format!(
+            "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS({},{},{},{},.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))REPRESENTATION_ITEM('')SURFACE())",
+            rows.join(","),
+            dirs[0].0,
+            dirs[1].0,
+            dirs[0].1,
+            dirs[1].1,
+            weights.join(",")
+        ))
+    };
+    let bounds = if seam {
+        let line = line(&mut p);
+        let up = p.between([ends[0].0, ends[1].0], line);
+        vec![p.round(
+            &[(low, runs[0]), (up, true), (high, runs[1]), (up, false)],
+            true,
+        )]
+    } else {
+        vec![p.bound(low, runs[0]), p.bound(high, runs[1])]
+    };
+    p.face(&bounds, wall, kind != Barrel::Swapped);
+    let foot = p.plane(UP * -11.0, UP * -1.0, ACROSS);
+    let b = p.marked(low, false, true);
+    p.face(&[b], foot, true);
+    p.file(1e-5)
+}
+
+/// The ball on the post and the post: its radius is 3 + 2 t (1 - t) at the height 7 t.
+fn on_a_barrel() -> f64 {
+    500.0 * PI / 3.0 - cap(5.0, 1.0) + 7.0 * PI * (9.0 + 2.0 + 2.0 / 15.0)
+}
+
+/// A wall on a spline, or on a profile turned about an axis, that closes round one way says the
+/// side of the ball on it as a cylinder's does. Written right, the ball came in as the cap inside
+/// the post, 230.17 mm³ for 753.77, closed and with no finding.
+#[test]
+fn a_ball_on_a_bulging_post_is_the_ball_and_the_post() {
+    let axes = AXES.map(|(_, z, x)| (vec(z), vec(x)));
+    let mut cases = Vec::new();
+    for axes in axes.into_iter().chain(directions()) {
+        for kind in [Barrel::Spline, Barrel::Swapped, Barrel::Turned] {
+            for (seam, outer) in [(false, true), (false, false), (true, true)] {
+                cases.push((
+                    format!("axis {:?}, {kind:?}, seam {seam}, outer {outer}", axes.0),
+                    ball_on_a_barrel(axes, kind, [true, false], seam, outer),
+                    on_a_barrel(),
+                    millionth(on_a_barrel()),
+                ));
+            }
+        }
+    }
+    all_sound(cases);
+}
+
+/// The same post with both rims of its wall wound one way: the body is refused, or it is the
+/// ball and the post, never the wrong side of the ball.
+#[test]
+fn a_ball_on_a_bulging_post_with_a_rim_backwards_is_never_the_wrong_side() {
+    for (name, z, x) in AXES {
+        for kind in [Barrel::Spline, Barrel::Swapped, Barrel::Turned] {
+            for runs in [true, false] {
+                let what = format!("axis {name}, {kind:?}, both about +z {runs}");
+                let text = ball_on_a_barrel((vec(z), vec(x)), kind, [runs; 2], false, true);
+                match try_read(&text) {
+                    Ok(b) => {
+                        let (v, _) = measured(&b.body);
+                        let off = (v - on_a_barrel()).abs();
+                        assert!(off < millionth(v), "{what}: {v}, {:?}", b.notes);
+                    }
+                    Err(e) => assert!(e.contains("step_waits_seamless"), "{what}: {e}"),
+                }
+            }
+        }
+    }
+}
+
 /// Each body of scx#417 written and read back is the same body.
 #[test]
 fn the_balls_and_the_ring_are_written_and_read_back() {
