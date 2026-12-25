@@ -166017,8 +166017,10 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   nothing said. The same for blind holes, holes in two walls, a mouth over a chamber, a counterbore and corners. Two cubes
   that overlap at a corner, moved in until they part, kept a cube between them (PF9091).
 - **The boundary, in one sentence:** the move is made in stages only where every face moves, all out or all in, and faces
-  that look the same way go equally far (`planar.rs`, `grows`), because the stock or the space round it is then swept by one
-  convex shape, so what is left of a gap that closes is defined; every other move is made in one go, as before.
+  that look the same way go equally far (`planar.rs`, `grows`). That is one speed for each direction, and it is all that is asked:
+  a face that is gone is gone for good, since nothing that looks its way goes further. The distances need not be those of one
+  convex shape. 1 along x and y with 4 along the line between them is let in, though no such shape has it, and is made
+  right (17 sections by four such sets of distances). Every other move is made in one go, as before.
   Normals are the same within `SAME_DIR` and distances equal within the zone, the widths within which this path takes two
   planes for one. The hole above, every face by 4 and the block's side x = 60 by a hair more or
   less: within 0.9 zones 124032.016 and 124031.984, right; past 1.1 zones 123880.020 and 123879.980, the hole 2 x 2 left as
@@ -166030,9 +166032,15 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   wound twice over. Such a face has met something before, so the loops tell: where a loop meets something at one moment
   and again at a later one, and something of what hangs together there has turned round, the move is split between the two;
   where edges turn round in two directions at one place at one moment, it is split at that moment. Else it is one go.
-- **A neck** as wide as it is high closes both ways at once and may have no edge across it to turn round. Two of its long edges
-  then come onto one line along a length, each a corner of the same kind (of the stock, or of the space) and within the
-  other's. The tips of two pieces that pass each other are the other way round, and nothing closes there (`neck_closes`).
+- **Closing round about** (`rings`). Three walls of a triangular throat between two wider pockets meet on one line at one
+  moment. No two of them face each other, and where the pockets share two of the walls one edge alone turns round at each end.
+  So the faces that come together at a place are counted there, as they are just before: corners less edges plus faces is
+  one for a sheet, two for the skin of a whole piece, and nought or less for a ring, the skin of a neck or of a hole's
+  walls. A ring that closes is split at that moment. The number of walls, their lean and how they are split do not matter.
+  Places looked at: where an edge turns round, and one on each stretch of a line that walls come onto.
+- **Nothing inside out gets out.** In a move of this kind every face of the result must look the way a face that moved there
+  looks. A hole or a piece left turned inside out does not, and is refused by name (`Soup::faces_on`). With `rings` taken out
+  this refuses each of the 1342 wrong rows of the sweep of sections; with it in, no row comes to it.
 - **The moments are exact.** Every corner is the meet of three planes that keep their directions, so it goes evenly along a
   line. Corner on face and edge on edge are zeros of linear functions of the part of the move. Nothing is read at points
   of the result, so there is no sample and no debt. Where between two moments the move is split does not show in the
@@ -166055,6 +166063,13 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - **Sweep** (5895 rows with a truth by hand or by counting cells; before is main 9ca028b8aa): wrong 684 before, 12 now, all 12 outside the
   boundary; 824 refused ones build right; 8 wrong ones are refused by name; no right one is lost. Outside the boundary 7200 moves
   of one to three faces, and those with every other face by 0.0005 out or in (14400), answer the same as before in every row.
+- **Sweep of sections** (49522 rows, each against a closed form, the waists against an integral: 17 sections from triangles to a cross; columns, pits and bosses,
+  throats and posts between wider parts that share any of their walls, waists that lean; in and out; before, at and past each
+  moment; one speed and four sets of unlike ones; both modes; checked in full). Before `rings`: 1222 wrong, 44154 right, 4146
+  refused. Now 0, 45442 and 4080; none that was right is lost. The older surveys' 27523 answers are the same.
+- Open too: a void with walls that face each other, 6 x 6 x 20 alone in a block, every face out by 3.6, is refused by name before
+  the winding route is asked. Main refuses it the same.
 - **Cost** (operation alone, instructions, Prove; Sample within 0.2 %), before and after. No closing: a block 3.75 M and 3.75 M, a
   plate with 64 holes 1390.0 M and 1389.6 M. One closing in that plate, which needs a split: 1909 M (a wrong body) and 2527 M.
   Six holes that close one after another: 48.2 M (wrong) and 97.3 M.
+  `rings` and the look at which way faces look add 0.2 % or less to each of these.

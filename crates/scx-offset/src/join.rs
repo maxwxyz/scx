@@ -1642,11 +1642,12 @@ pub(crate) fn staged(
     };
     let mut done: Option<Done<Offset>> = None;
     let (mut left, mut at) = (asks.to_vec(), Some(at));
+    // Each stage after the first reports its own work, and `then` sums them. The search that found
+    // where to split a stage is work of that stage.
+    let mut own = cx.budget();
     for _ in 0..=body.faces().len() {
         let from = done.as_ref().map_or(body, |d| &d.body);
         let now = part(&left, at.unwrap_or(1.));
-        // Each stage reports its own work, and `then` sums them.
-        let mut own = cx.budget();
         let spent = if done.is_some() {
             &mut own
         } else {
@@ -1669,6 +1670,7 @@ pub(crate) fn staged(
             Some(before) => before.then(made),
             None => made,
         };
+        own = cx.budget();
         if rest.is_empty() {
             return Ok(all);
         }
