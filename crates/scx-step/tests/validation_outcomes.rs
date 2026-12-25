@@ -834,9 +834,9 @@ fn sizes(points: impl Iterator<Item = [f64; 3]>) -> [f64; 3] {
 }
 
 /// The corners of a face or an edge of `b`, a body of planes square to the axes.
-fn corners(b: &Brep, item: pmi::Item) -> Vec<[f64; 3]> {
+fn corners(b: &Brep, item: &pmi::Item) -> Vec<[f64; 3]> {
     let ends = |e| b.edge(e).unwrap().ends().to_vec();
-    let vertices = match item {
+    let vertices = match *item {
         pmi::Item::Edge(e) => ends(e),
         pmi::Item::Face(f) => b
             .face(f)
@@ -868,7 +868,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         .unwrap()
         .body;
     // The face, or the edge, whose corners are those of `body` in the box from `lo` to `hi`.
-    let is = |item, lo: [f64; 3], hi: [f64; 3]| {
+    let is = |item: &pmi::Item, lo: [f64; 3], hi: [f64; 3]| {
         let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
         let c = corners(&body, item);
         (0..3).all(|k| {
@@ -879,12 +879,12 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
     };
     let face = |lo, hi| {
         let mut faces = body.faces().map(|f| pmi::Item::Face(f.id()));
-        let item = faces.find(|i| is(i.clone(), lo, hi)).unwrap();
+        let item = faces.find(|i| is(i, lo, hi)).unwrap();
         pmi::On { body: 0, item }
     };
     let edge = |lo, hi| {
         let mut edges = body.edges().map(|e| pmi::Item::Edge(e.id()));
-        let item = edges.find(|i| is(i.clone(), lo, hi)).unwrap();
+        let item = edges.find(|i| is(i, lo, hi)).unwrap();
         pmi::On { body: 0, item }
     };
     let bottom = face([0.0; 3], [40.0, 30.0, 0.0]);
@@ -1011,7 +1011,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         let (mut area, mut length) = (0.0, 0.0);
         for i in items {
             let b = &opened.import.built[i.body].body;
-            let s = sizes(corners(b, i.item.clone()).into_iter());
+            let s = sizes(corners(b, &i.item).into_iter());
             let sides: Vec<f64> = s.into_iter().filter(|x| *x > 1e-9).collect();
             match (i.item, &sides[..]) {
                 (pmi::Item::Face(_), [u, v]) => area += u * v,
