@@ -2,12 +2,9 @@ scx-step: the numbers of user attributes and of PMI records a STEP file states a
 
 Part of #428 (point 5, the last one). Once #425 is in for the numbers of notes, all eight points of the issue are done.
 
-Base: `claude/step-validation-meshes` (`7f94ccb8`, merged in; its newer head is not, see below), the fourth of the stack. It also needs #420: `claude/step-attributes-write` (`79d6d7fc`, merged in), which has #422's `claude/step-export-omitted` (`a20d18af`) in it. Head: `claude/step-validation-attributes`.
+Base: `claude/step-validation-meshes` (`b761c2d6`, merged in, with `main` (`f61b022f`)), the fourth of the stack. It also needs #420: `claude/step-attributes-write` (`229eccc4`, merged in), which has `main` and #422's `claude/step-export-omitted` (`a20d18af`) in it. Head: `claude/step-validation-attributes`.
 
-not final yet, head `32f7798d4fb6ae975ddeb78007bb74c3ec22a6f3`. What is missing:
-
-- The newest head of `claude/step-validation-meshes` (`ab7efa8a`) with `main` (`f61b022f`) in it, and so the rules that no figure without a proved bound (PF7143) and no centroid whose error is not small enough is written. The merge has one conflict, in `crates/scx-p21/src/units.rs`: `main` (`reading`, the units without a stated size) and #420 (`declared`, `is_bare`, the simple units) both rewrote `factor`. How the two go together is for #420 to settle when it takes over `main`; then this branch merges both.
-- The whole tests after that.
+final: `0d1e6d2de297cb9775d6d79ef1671389a71ef5ab`
 
 ## What changes and why
 
@@ -33,17 +30,18 @@ A file can state how many user attributes a part has, by what they are on and by
 ## Limits
 
 - The numbers are compared, not the names and values of the attributes. The file states no more than numbers.
-- `claude/step-validation-outcomes` and #420 both change `factor` in `crates/scx-p21/src/units.rs` as well. The side of #420 is the right one there: it refuses an unknown prefix too, and reads a simple unit, which has its dimensions first. That is solved in this branch.
 - When #425 is merged, `src/pmi/counts.rs` conflicts: its side is the right one, `Count::of` is public there.
 
 ## Checks
 
-On the head `32f7798d`: Clippy of `scx-step` and `scx-p21` as CI has it, the whole tests of `scx-p21` (125 passed) and, of `scx-step`, all `validation` tests with the 33 NIST PMI files, `attributes`, `tessellated` and `write` (334 passed, 0 failed). The rest ran on `e851a9a7`, before the last fixes of the pull requests below and newer heads of #419 and #420 were merged:
+On `0d1e6d2d`: `cargo xtask lint` and `cargo metadata --locked` passed, and the tests of `scx-difftest` compile. They were not run.
 
-- `cargo xtask lint` and `cargo metadata --locked`: passed.
-- Whole tests of `scx-step` with the 33 NIST PMI files: 1099 passed, 0 failed, 11 ignored (those the crate marks so), in 49 test programs. The crate has no doc tests.
-- Whole tests of `scx-p21`: 124 passed, 0 failed. The whole tests of `scx-mass` passed on `cbf086bc` (214); it was the same.
-- Whole tests of `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, which use `scx-step`: 195 passed, 0 failed. `scx-difftest` compiles.
+On `dd26024e`, which differs from it only in `crates/scx-difftest/tests/diff/t_p21.rs`:
+
+- Clippy of `scx-step`, `scx-p21` and `scx-mass` as CI has it, `cargo xtask lint` and `cargo metadata --locked`, that of `prototypes/motor-demo` too: passed.
+- Tests of `scx-step` with the 33 NIST PMI files: 1225 passed, 0 failed, 7 ignored (those the crate marks so), in 52 test programs. Not among them are `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, which passed on `4a6e6dd2`. The one doc test of the crate passed.
+- Whole tests of `scx-p21`: 140 passed, 0 failed. `scx-mass` is the same as on `06b164c6`; its whole tests passed on `4a6e6dd2` (242), and the one test file changed since on `06b164c6`.
+- Whole tests of `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, which use `scx-step`: 196 passed, 0 failed.
 
 Nine of the 33 NIST files state 42 numbers of attributes: 40 match, the one of geometric sets and the integers of CTC 05 (two whole numbers written as `NUMERIC_MEASURE`) are `NotChecked`. The PMI numbers differ in the files, and by the numbers, that `pmi::counts::check` gives.
 
