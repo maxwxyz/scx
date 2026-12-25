@@ -1592,7 +1592,9 @@ mod tests {
     #[test]
     fn a_unit_asks_for_as_few_instances_in_many_sections_as_in_one() {
         const N: usize = 500;
-        let fillers: String = (0..N).map(|k| format!("#{}=X();", 1000 + k)).collect();
+        let fillers: String = (0..N)
+            .map(|k| format!("#{}=X('{}');", 1000 + k, "x".repeat(60)))
+            .collect();
         // The units come last, the ones they are converted from after them.
         let data = format!(
             "{fillers}#100=(GEOMETRIC_REPRESENTATION_CONTEXT(3)\
