@@ -14,7 +14,8 @@
 //! millimetres, like every coordinate. [`crate::validation::read`] reads them back.
 //!
 //! The values come from [`scx_mass::mass`] at the accuracy the caller asks for, and are written
-//! only where the integrator's own estimate is within it; otherwise the part is listed in
+//! only where the integrator's own estimate is within it and is a bound: a reader of the file gets
+//! the figure alone, and no word that its error is a guess. Otherwise the part is listed in
 //! [`Written::omitted`](super::Written::omitted) with the cause. The areas are those of the faces
 //! as the file has them: one between two solids, or between two closed surfaces, is written for
 //! each and counts for each.
@@ -67,6 +68,11 @@ pub struct Validation {
     /// As [`scx_mass::Mass::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
     /// retry (PF1222). The writer has no result body to note it on, so it is reported here.
     pub owed: Option<Owed>,
+    /// As [`scx_mass::Mass::area_owed`]: [`Owed::StripArea`] where the error of an area, the solids'
+    /// or the sheets', is no bound.
+    pub area_owed: Option<Owed>,
+    /// As [`scx_mass::Mass::gaps_proved`]: whether the errors rest on proved gaps alone.
+    pub gaps_proved: bool,
 }
 
 /// Whether [`mass`] has `f` in a body's area: not where it has material on both sides, between two
@@ -128,6 +134,7 @@ pub(crate) fn totals<'b>(
     let spec = MassSpec::new(accuracy).with_about(about);
     let (mut volume, mut first) = (0.0, [0.0; 3]);
     let (mut volume_error, mut owed) = (0.0, None);
+    let (mut area_owed, mut gaps_proved) = (None, true);
     // Added up apart: the smaller of the two is lost in the digits of their sum.
     let (mut solids, mut sheets) = (Skin::NONE, Skin::NONE);
     for (b, written) in bodies.into_iter().filter(|(b, _)| b.faces().len() > 0) {
@@ -140,6 +147,8 @@ pub(crate) fn totals<'b>(
         ];
         volume_error += m.error.volume;
         owed = owed.or(m.owed);
+        area_owed = area_owed.or(m.area_owed);
+        gaps_proved &= m.gaps_proved;
         let mut skin = |f: Face<'_>, area: f64, first: Vec3, error: f64| {
             let skin = if in_surface_model(f) {
                 &mut sheets
@@ -170,6 +179,9 @@ pub(crate) fn totals<'b>(
                 let (area, first) = face_area_moment(face, about, accuracy, scratch, budget, stop)?;
                 skin(face, more * area.value, first * more, more * area.error);
                 owed = owed.or(area.owed);
+                // Not known from the body where it leaves the face out.
+                area_owed = area_owed.or(area.area_owed);
+                gaps_proved &= area.gaps_proved;
             }
         }
     }
@@ -187,19 +199,24 @@ pub(crate) fn totals<'b>(
         solid_area_error: solids.error,
         sheet_area_error: sheets.error,
         owed,
+        area_owed,
+        gaps_proved,
     })
 }
 
-/// Whether the estimate of each value is within `accuracy` of it: what "proved" means for a
-/// number the integrator estimates.
+/// Whether the estimate of each value is within `accuracy` of it, and stands for one: what "proved"
+/// means for a number the integrator estimates. Not where the error of an area is no bound, or where
+/// a gap one rests on is not proved (row PF7143), of the solids or of the sheets.
 pub(crate) fn within(v: &Validation, accuracy: RelAccuracy) -> bool {
-    [
+    let values = [
         (v.volume, v.volume_error),
         (v.solid_area, v.solid_area_error),
         (v.sheet_area, v.sheet_area_error),
-    ]
-    .into_iter()
-    .all(|(value, error)| value.is_none_or(|x| error <= accuracy.get() * x.abs()))
+    ];
+    let near = |x: f64, error: f64| error <= accuracy.get() * x.abs();
+    v.area_owed.is_none()
+        && v.gaps_proved
+        && (values.into_iter()).all(|(value, error)| value.is_none_or(|x| near(x, error)))
 }
 
 fn s(text: &str) -> Param {
