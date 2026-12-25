@@ -78,7 +78,10 @@ use crate::error::{
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
-use crate::meets::{Meet, MeetFits, continued_ruled, folds_first, meet_revolved, meet_surface};
+use crate::meets::{
+    Meet, MeetFits, continued_ruled, fold_behind, folds_first, folds_past, meet_revolved,
+    meet_surface,
+};
 use crate::moved_round;
 use crate::planar::{Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
@@ -1491,7 +1494,23 @@ fn replaced_on_nets(
         offsetting,
         cx,
     );
+    if let Err(refused) = &made
+        && let Some(named) = fold_behind(body, refused, &exacts, budget, stop)
+    {
+        return Err(named);
+    }
     if let Ok(done) = &mut made {
+        // a face run on past its source to where its offset has turned back (row PF9117)
+        for face in folds_past(
+            (&done.body, &done.changes.faces),
+            &with,
+            &exacts,
+            budget,
+            stop,
+        )? {
+            cx.scratch
+                .owe(Owed::FoldPast, Some(scx_brep::Entity::Face(face)));
+        }
         if !rounds.is_empty() {
             done.body = moved_round::recorded(&done.body, &rounds, &rail_edges, aim, cx)?;
         }

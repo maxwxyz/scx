@@ -166008,3 +166008,24 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF8936, PF9117 as built (2026-12-25)
+
+**PF8936.** `scx_offset`'s gates (`join::check_pairs`: offsets, shells, thickened sheets, direct
+edits' whole gates) read of the crossing search only `Undecided::FacesCross`. A pair whose
+intersection the intersector refused (`SsiRefused`) or whose bends tie along a shared edge
+(`FacesTangent`) passed without a word. Such a body now owes `Owed::EditPairs`, on the body as a
+whole and on no edge's record, in every mode, as a direct edit's local gate already did. No body is
+refused for it. `FacesCross` left open is still `offset_faces_undecided`, a crossing found still a
+change of topology. A gate takes the body mutably to note it. A pair refused in one ask after
+another ask of it found a crossing is still reported as refused by the check (`cross.rs` returns at
+the refusal): the debt covers it, no body is known.
+
+**PF9117.** The fold of a wall's offset is proved absent over the source face, not past it. Asked
+now of what the built face takes (`meets::folds_past`): a fold proved is
+`offset_continuation_undefined`, a search ended undecided is owed (`Owed::FoldPast`). No body was
+found that the base builds folded: past a parted edge a wall runs on Ruled, straight along its end's
+tangents, so its offset folds first at the far crease, and there no crease can be made. On a neck
+narrowing up into a plate (front `y = -c(z) x^2`) the base builds up to the wall where the front
+folds, `2 d c(3 + d) = 1`, and refuses past it, but as a defect (`Pcurves(Fit)`) or
+`Section(Uncertified)`. That refusal is now named for the fold (`meets::fold_behind`).

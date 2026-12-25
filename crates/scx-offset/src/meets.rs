@@ -43,8 +43,10 @@
 //!   flat on a triangle, dipping past its hypotenuse, refused a wall the face allows). Past
 //!   the face's box the net is the definition to its bound, folded or not, the definition
 //!   proved to exist there before the fit (its base's normal, row PF3139: a Ruled
-//!   continuation that turns back on itself is refused `Unbounded` up front); a meet that lands
-//!   there is not proved regular, as the pin's is not. Within the box the fold is proved over
+//!   continuation that turns back on itself is refused `Unbounded` up front). What the built
+//!   face takes of it is asked again once the join is made ([`folds_past`], row PF9117; the pin
+//!   does not ask), and a crease that could not be made there is named for the fold
+//!   ([`fold_behind`]). Within the box the fold is proved over
 //!   the face's own part of it only (#20961, the pin's `TrimmedFace`, [`OnFace`]): a fill's
 //!   patch runs past its trimmed loop, where nothing holds its curvature.
 //! - **A whole turn.** The fit opens a periodic base, so its net has no period; where the box
@@ -79,8 +81,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_brep::{Brep, Face, FaceId, UvSide};
-use scx_local::Fit;
+use scx_brep::{Brep, Entity, Face, FaceId, Located, Locus, UvSide};
+use scx_local::{Fit, LocalCause, LocalDefect, LocalError, ReplaceUnsupported};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -89,8 +91,9 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    ApproximateError, ContinueAs, Definition, FaceRegion, OffsetError as SurfaceOffsetError, Place,
-    Procedural, ProceduralError, SideMargins, Surface, SurfaceError,
+    ApproximateError, ContinueAs, Definition, FaceRegion, Fold, Offset,
+    OffsetError as SurfaceOffsetError, Place, Procedural, ProceduralError, SideMargins, Surface,
+    SurfaceError, WholeBox,
 };
 
 use crate::error::{NetWhy, OffsetFacesError, OffsetSurfaceError};
@@ -428,6 +431,125 @@ pub(crate) fn folds_first(
         fold_on(face.surface(), along, over, &OnFace(face), budget, stop)
     })
     .map(|_| ())
+}
+
+/// The first face of `made`, a join's result (`changes` its faces'), on a net run on past its
+/// source face to a place where the offset has turned back on itself, as the refusal that names
+/// the source face (row PF9117). [`folds_first`] and the fit read the fold over the source face alone; the net past it
+/// need not be regular ("Folds on the face", module docs), but the part of it the result's face
+/// takes has to be, or that face lies over itself there. So the fold is asked again over each
+/// such face's own box, on the face's own part of it, of the definition its net was fitted to
+/// (`exacts`, by source face, on the net's own `uv`).
+///
+/// A wall whose base bends tighter past the face than anywhere on it (a parabola cut short of
+/// its apex) folds there under a distance the face itself allows, and may still reach its
+/// neighbour beyond the fold, so nothing else in the join refuses it. The pin asks no such
+/// question (its `refuse_singular_or_folding_offset` reads the face's own domain).
+///
+/// With the faces whose search ended undecided.
+///
+/// # Errors
+///
+/// [`OffsetError::ContinuationUndefined`] with the source face and the box of the result's face;
+/// the budget and the stop.
+// perf: PF9117: one more fold check per face on a fitted net on every offset that builds, over
+// the result's face where `folds_first` read the source's.
+pub(crate) fn folds_past(
+    (made, changes): (&Brep, &scx_brep::EntityChanges<FaceId>),
+    nets: &[(FaceId, Surface)],
+    exacts: &BTreeMap<FaceId, Surface>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<FaceId>, crate::OffsetError> {
+    let mut open = Vec::new();
+    for (source, net) in nets {
+        let Some(Surface::Procedural(p)) = exacts.get(source) else {
+            continue;
+        };
+        let Definition::Offset(o) = p.definition() else {
+            continue;
+        };
+        for id in changes.kept(*source) {
+            // A face the replacement put on another surface is not on this net's `uv`.
+            let Some(face) = made.face(id).filter(|f| f.surface() == net) else {
+                continue;
+            };
+            let Some(over) = face.uv_box().and_then(|b| clamped(b, &o.base().domain())) else {
+                continue;
+            };
+            stop.check().map_err(|_| crate::OffsetError::Stopped)?;
+            let on_face = OnFace(face);
+            match Offset::fold_on(o.base(), o.distance(), (over, &on_face), budget, stop) {
+                Ok(Fold::Clear) => {}
+                Err(ProceduralError::SelfIntersecting { .. }) => {
+                    return Err(crate::OffsetError::ContinuationUndefined {
+                        face: *source,
+                        wall: Length::from_mm(o.distance().mm().abs()),
+                        cell: over,
+                    });
+                }
+                Err(ProceduralError::Fit(ApproximateError::Stopped(_))) => {
+                    return Err(crate::OffsetError::Stopped);
+                }
+                Err(ProceduralError::Fit(ApproximateError::Exhausted(_))) => {
+                    return Err(crate::OffsetError::Exhausted);
+                }
+                // the search ended undecided, or no normal at a corner, or no box to read: not shown
+                // to fold
+                Ok(Fold::Undecided { .. }) | Err(_) => open.push(id),
+            }
+        }
+    }
+    Ok(open)
+}
+
+/// The refusal of the replacement `refused` by its own name where the crease it failed at runs on
+/// an offset that has turned back on itself past its face (row PF9117): the edge's section or its
+/// pcurve could not be made, and the offset of a face beside it, over the box its meets asked for,
+/// is proved to fold there (its own face is proved not to, [`folds_first`]). There is no crease to
+/// make on such a wall, so it is [`OffsetError::ContinuationUndefined`](crate::OffsetError) and
+/// not a defect. `None` for any other refusal: it keeps its name. Asked only of a refused join.
+pub(crate) fn fold_behind(
+    body: &Brep,
+    refused: &LocalError,
+    exacts: &BTreeMap<FaceId, Surface>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<crate::OffsetError> {
+    if !matches!(
+        refused,
+        LocalError::Defect(LocalDefect::Pcurves(_))
+            | LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::Section { .. }))
+    ) {
+        return None;
+    }
+    let beside: Vec<FaceId> = refused
+        .loci()
+        .into_iter()
+        .filter_map(|l| match l {
+            Locus::Entity(Entity::Edge(e)) => body.edge(e),
+            _ => None,
+        })
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .collect();
+    beside.into_iter().find_map(|face| {
+        let Surface::Procedural(p) = exacts.get(&face)? else {
+            return None;
+        };
+        let Definition::Offset(o) = p.definition() else {
+            return None;
+        };
+        let over = o.over();
+        matches!(
+            Offset::fold_on(o.base(), o.distance(), (over, &WholeBox), budget, stop),
+            Err(ProceduralError::SelfIntersecting { .. })
+        )
+        .then(|| crate::OffsetError::ContinuationUndefined {
+            face,
+            wall: Length::from_mm(o.distance().mm().abs()),
+            cell: over,
+        })
+    })
 }
 
 /// A surface query's refusal as the offset's: the stop, the budget, else no box to read.
@@ -2110,5 +2232,78 @@ mod tests {
         let (made, fits) = form_box_shelled(0.125);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(fits, 6);
+    }
+
+    /// Row PF9117: a face on a net is asked for a fold over the part of the net it takes. The
+    /// sheet `y = -x^2 / 2` over `x` in `[-2, 2]` has its least radius, 1, at `x = 0`; moved 1.2
+    /// toward its centres it folds for `|x| < 0.36`. No join is known to build such a face, so the
+    /// result is made by hand: the sheet stands for the face the join wrote.
+    #[test]
+    fn a_face_run_on_over_a_fold_is_refused_and_one_short_of_it_is_not() {
+        let base = NurbsSurface::new(
+            KnotVector::new(2, vec![-2.0, -2.0, -2.0, 2.0, 2.0, 2.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 3.0, 3.0]).unwrap(),
+            Net::new(
+                3,
+                2,
+                [(-2.0, -2.0), (0.0, 2.0), (2.0, -2.0)]
+                    .into_iter()
+                    .flat_map(|(x, y)| [0.0, 3.0].map(|z| [x, y, z]))
+                    .collect(),
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        // The refusals of a move by `d` of the part of the sheet up to `x = to`.
+        let asked = |to: f64, d: f64| {
+            let doc = Document::default();
+            let part = Extent2d::from_bounds(-2.0, 0.0, to, 3.0).unwrap();
+            let sheet = scx_make::nurbs_sheet(
+                base.clone(),
+                Some(&scx_make::Bound::Box(part)),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body;
+            let face = sheet.faces().next().unwrap();
+            let (id, net) = (face.id(), face.surface().clone());
+            let whole = Extent2d::from_bounds(-2.0, 0.0, 2.0, 3.0).unwrap();
+            let exact = crate::surface::implicit(&net, Length::from_mm(d), whole).unwrap();
+            folds_past(
+                (&sheet, &scx_brep::Changes::default().faces),
+                &[(id, net)],
+                &BTreeMap::from([(id, exact)]),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        let folds = |to, d| match asked(to, d) {
+            Ok(open) => {
+                assert!(open.is_empty(), "{open:?}");
+                false
+            }
+            Err(e) => {
+                assert!(
+                    matches!(e, crate::OffsetError::ContinuationUndefined { .. }),
+                    "{e:?}"
+                );
+                true
+            }
+        };
+        assert_eq!(
+            [folds(2.0, 1.2), folds(2.0, -1.2)]
+                .iter()
+                .filter(|&&f| f)
+                .count(),
+            1
+        );
+        for d in [-1.2, -0.9, 0.9, 1.2] {
+            assert!(!folds(-0.5, d), "short of the fold, {d}");
+        }
+        assert!(
+            !folds(2.0, 0.9) && !folds(2.0, -0.9),
+            "under the least radius"
+        );
     }
 }
