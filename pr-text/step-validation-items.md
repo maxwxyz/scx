@@ -4,7 +4,7 @@ Part of #428 (points 4, 7 and 8).
 
 Base: `claude/step-validation-assembly` (`06b164c6`, merged in, with `main` (`f61b022f`)). Head: `claude/step-validation-items`. Third of the stack.
 
-final: `e495ed231afa98b24a0143708c274ffb347a637d`
+final: `e721af6307103715d28e141909742adaa843e904`
 
 ## What changes and why
 
@@ -25,6 +25,7 @@ When writing, `WriteOptions::item_validation` asks for bodies, faces or edges. I
 - The box is written by the points the bodies reach (`tight_body_boxes`), not by the certified box. That one is grown by the body's zone, 0.00001 mm on every side, and would put points outside the part into the file. Where the two are more than 0.001 mm apart, the certified side is written: the search may not have proved a bulge there.
 - An edge's length is stated on its `EDGE_CURVE`. A body written as several solids is named in one `ITEM_IDENTIFIED_REPRESENTATION_USAGE`.
 - A corner of a box may be 0.0001 mm off besides the practice's 0.5 %. The box a caller has of a body is the certified one, 0.00001 mm wider on every side than what the writer states. For a part of a few thousandths of a millimetre that alone is more than 0.5 %.
+- Once the caller's stop is set, `write` ends with the new `WriteError::Cancelled` and gives no file. That holds without validation properties too. Before, the values that were not measured any more were listed in `Written::omitted`, as if they could not be measured, and the file was written.
 - Nothing is totalled from a part of what an aspect names. A list that does not read, an item that is no reference and a shell the caller has nothing of keep the value from being checked.
 - The rules that a figure is written only where its error is a bound (PF7143), and a centroid only where its own error is small enough, hold for single bodies and faces too. One without a bound is not written and is in `Written::omitted` as `Omitted::Item` with no error. Test: `an_items_area_that_no_bound_stands_behind_is_left_out`. Reading keeps to the accuracy alone, as `check` on `main` does: an imported file's gaps are often not proved, and nothing is stated there.
 - The values of a body by itself are those of its faces as they are written, like the part's: a face it has twice in the file counts twice.
@@ -35,12 +36,13 @@ When writing, `WriteOptions::item_validation` asks for bodies, faces or edges. I
 - Centres of faces and of edges are `NotChecked`: `scx-mass` has no centre of a face or an edge.
 - An edge that several edges of the built body stand for is not measured, and its length is `NotChecked`.
 - The box of an assembly or an occurrence is not compared; the practice has boxes for parts only.
+- The box of a part whose diagonal is below about 0.2 mm and whose edges or faces record a coarse accuracy can differ from the one this writer stated for it. The writer states the points the body reaches where the certified box is up to 0.001 mm away. `compare` is given the certified box, and allows a corner 0.0001 mm + 0.5 % of the diagonal. By calculation, a cube of 0.1 mm with an accuracy of 0.0006 mm is such a part. The answer there is a difference where there is none. The caller can widen `Limits::corner`.
 - Subtypes of `SHAPE_ASPECT` written as a simple instance are `NotChecked` (`NotOfAPart`).
 - `scx-bodyq` moves from a dev-dependency to a dependency of `scx-step`. It was already below it through `scx-check`. The lock files of `scx-bench` and `scx-pin-record` were changed by hand, because they need the pin's checkout to be resolved.
 
 ## Review findings
 
-The first seven were right on `11314ada`, the last one on `7e16c175`. All are fixed by further commits. The tests are in `tests/validation_items.rs` where no other file is named; each fails when its fix alone is taken back.
+The first seven were right on `11314ada`, the eighth on `7e16c175`, the four after it on `e495ed23`. All but one are fixed by further commits; that one is named as a limit. The tests are in `tests/validation_items.rs` where no other file is named; each fails when its fix alone is taken back.
 
 - **5051148103, a shell's list that does not read.** Fixed: `Why::Unreadable` with the shell. The same was wrong in two more places. A usage or a representation of the aspect without its items was passed over, and so was a surface model's shell the caller has nothing of. Tests: `a_list_that_does_not_read_gives_no_total_of_the_rest`, `a_surface_model_of_several_shells_is_all_of_them`.
 - **5051148107, limits below 0.** Fixed in `Near::holds` and for the plain fractions. A limit of 0 stays valid for equal values. Test: `the_caller_changes_the_limits`.
@@ -51,6 +53,10 @@ The first seven were right on `11314ada`, the last one on `7e16c175`. All are fi
 - **5051148125, the test helper.** Fixed: it takes every body an entity became. `totals`, `boxed` and `covered` take an item that is there several times. Test: `a_surface_model_of_several_shells_is_all_of_them`.
 
 - **5051697549, a volume's centre accepted as a surface's.** Fixed in `claude/step-validation-assembly`, where the code is from, and merged: where a closed surface was read as a solid, the centre is `NotChecked` before anything is compared. Test: `a_face_written_twice_counts_twice` in `tests/validation_assembly.rs`.
+- **5052725198, a stopped write.** Fixed: once each part and its values are done, the writer looks at the caller's stop, which stays set, and ends with `WriteError::Cancelled`. That covers the totals, the box, the faces, the edges, the bodies by themselves and the affected areas of PMI records alike. Test: `a_stopped_write_gives_no_file`.
+- **5052725193, a shell's member that is no face.** Fixed: a member, or what an oriented face turns, that is neither an `ADVANCED_FACE` nor a `FACE_SURFACE` keeps the value from being checked (`Why::Item`). Test: `a_shells_member_that_is_no_face_has_no_area`.
+- **5052725212, the box of a small part with a coarse accuracy.** Right, and named under Limits. Writing the certified corners would put points outside the part into the file, and a wider default would leave the practice's 0.5 %.
+- **5052725205, the centre of a placed part.** Fixed in `claude/step-validation-meshes` (`ab7efa8a`), where the sums know their error: a centre that is not known well enough is not written and is in `Written::omitted`.
 
 The same merge brings the fix of 5051624604 (a sheet inside a solid). Here the values of the body by itself and of the sheet's face ask the same function as the export. Test: `a_sheet_inside_a_solid_has_a_sheets_values`.
 
@@ -60,7 +66,13 @@ One expected value in a test of this pull request changed: `a_body_of_several_so
 
 ## Checks
 
-On `f398e997`; the head after it brings one changed test of `scx-mass` alone from the base (`tests/faces.rs`), whose four tests passed on `e495ed23`:
+On `e721af63`, which adds the fixes of 5052725198 and 5052725193:
+
+- `cargo xtask lint` and `cargo metadata --locked`: passed.
+- Of `scx-step` the unit tests (168), `validation` (9), `validation_outcomes` (22), `validation_assembly` (28), `validation_items` (24) and `write` (62): all passed.
+- Each of the two fixes taken back alone makes its test fail.
+
+On `f398e997`. What came after it and before `e721af63` is one changed test of `scx-mass` from the base (`tests/faces.rs`), whose four tests passed on `e495ed23`:
 
 - `cargo xtask lint` and `cargo metadata --locked`: passed.
 - Tests of `scx-step` with the 33 NIST PMI files: 969 passed, 0 failed, 7 ignored (those the crate marks so), in 48 test programs. Not among them are `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, which passed on `4a6e6dd2`; what is new here does not touch what they test. The crate has no doc tests.
