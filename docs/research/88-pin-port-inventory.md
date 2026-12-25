@@ -163596,3 +163596,10 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8954 as built (12-25): shells of repin c32, slice 1
+
+- pin `eliminated_strip::beside_opening`, `stops_before`, `meets_open_face`, `inside_sides` (#37840) -> `scx_offset::strip::opening` (whole). A flat between an open face and a wall that the inset runs backwards is left out, or the shell is refused with `FaceCloses`. Where the wall runs along the open face (a lip under an open side) the two never meet: the pin's code refuses that (read, not run), scx builds it whole as before.
+- pin `short_wall::covered`, `kite`, `stretches` (#37947) -> replaced by `scx_offset::skins`: where a round hole's grown circle may come back out past the next side, the body's part of the grown cylinder is joined to the shell where some is missing. The pin refuses, and needs those functions to tell where the piece is in another wall; here the difference tells it. Where the body fills some of the hole's disc, the shell is refused if some is missing at a height where the disc is empty; a piece missing only at the heights of the filling is not told from a boss's own wall, and the shell is returned as built.
+- Extend joins of the shell only. Offset Face and a solid's inset of the same parts were not looked at.
+- Tests: `crates/scx-offset/tests/repin_c32_shells.rs`, with the bodies of #38087, #37451, #38004, #37757, #38262 and #38090, which were right already.
