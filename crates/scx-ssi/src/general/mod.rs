@@ -454,8 +454,8 @@ pub fn intersect_within_under(
 /// method does not: a ring torus and a cylinder on parallel axes off the torus's axis, or on
 /// square axes of the tube's radius (the `tube` module, research 80 `BL15s`, PF1723), two ring
 /// tori of one size on parallel axes with level centres (the `ring_pair` module, PF2205), or two
-/// of one size that mirror each other, over extents whose whole crossing lies in the mirror
-/// plane (the `mirror_rings` module, PF8508). The form holds the whole curves, so such a pair is
+/// of one size that mirror each other and nearly touch, over extents whose whole crossing lies in
+/// the mirror plane (the `mirror_rings` module, PF8508). The form holds the whole curves, so such a pair is
 /// answered with a crease's coincident strip included; asked at the tolerances [`intersect`]
 /// reads (`res`, `within`). Decided from the surfaces, and from the extents only for the mirrored
 /// pair and where a pair is the form's to its numbers' rounding at one crossing of its axes and

@@ -75,6 +75,15 @@ const ROOM: f64 = 0.01;
 /// The most `|cos psi|` may be: `M` then cuts the torus at 18 degrees or more.
 const STEEP: f64 = 0.95;
 
+/// How steeply the tori may cross in the middle of their curve, `2 |T| / r` at `u = 0`, for the
+/// pair to be this module's. A walk's spans are bounded by their chords, some hundreds of them on
+/// a curve a few millimetres long, where the march makes a few tens; a pair that crosses more
+/// steeply is the march's, which resolves it. Measured, not proved: rounds of a ball and of two
+/// hole rims that the march refused crossed at 0.05 or less, and at 1.1 (a ball of radius 14.5 in
+/// a cube of half side 10) making and checking a body with this module's line took about 2.5 times
+/// the work.
+const NEARLY: f64 = 0.1;
+
 /// An angle range, `[from, to]`, over at most a turn.
 type Turn = [f64; 2];
 
@@ -431,6 +440,9 @@ fn taken<'s>(
     bar: f64,
 ) -> Option<(Mirror<'s>, Vec<f64>, f64)> {
     let pair = Mirror::of(a, b, bar)?;
+    if 2.0 * (pair.d - pair.beta * pair.big).abs() > NEARLY * pair.small {
+        return None;
+    }
     let own = tube_of(pair.a.torus, ae);
     let other = tube_of(pair.b.torus, be).map(|v| v * pair.turn);
     let tubes = [own, [other[0].min(other[1]), other[0].max(other[1])]];

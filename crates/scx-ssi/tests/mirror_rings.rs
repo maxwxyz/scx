@@ -141,7 +141,8 @@ fn line(past: f64, (axes, o): Place, senses: [Sense; 2]) {
     );
 }
 
-const SIZES: [f64; 7] = [1e-4, 3e-4, 1e-3, 3e-3, 7e-3, 0.0533, 0.4];
+/// The last crosses near as steeply as the form is asked for; past it the march answers.
+const SIZES: [f64; 7] = [1e-4, 3e-4, 1e-3, 3e-3, 7e-3, 0.0533, 0.1];
 
 #[test]
 fn rounds_that_only_just_cross_meet_in_one_line() {

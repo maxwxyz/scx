@@ -163608,6 +163608,8 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   both faces' tube angles, and a round's face ends where `h` is zero, at its rim on the ball. The module's text has the derivation and the bounds.
 - **How equal.** Sizes and mirror to the rounding of copies (`rounding_of_copies`, 7e-14 mm at this size). A pair further off, or one whose
   rounding could move the line by more than the bar, is not the form's: it is marched, or refused by name before anything is cut.
+- **Only where they nearly touch** (`NEARLY`): the middle of the line crosses at a sine of 0.1 or less. The form's spans are bounded by their chords, hundreds of
+  them on a line a few millimetres long; a steeper pair is the march's, as before the row, whose line has a few tens (PF8808). Read from the surfaces, before either is asked.
 - **In the Boolean** (`faceface.rs`). The pair is asked over what the faces reach where their uv boxes run past the rim. The plane cuts the faces'
   seams too, in closed form (`mirrored_seams`): stage 2 reads a seam running within the resolution as lying on the other face, with no point where the
   line crosses it, and the face's loop then wound round it.
