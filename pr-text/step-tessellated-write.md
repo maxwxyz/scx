@@ -66,14 +66,13 @@ Measured once, not kept as a test: a mesh of 1,000,000 points and 1,996,002 tria
 |---|---|---|
 | `cargo test -p scx-step --lib --test tessellated --test products --test write`, with the NIST files | 3aa84a21 | 161 + 100 + 19 + 90 passed |
 | `cargo xtask lint` (with the format check), `cargo clippy --workspace --all-targets -- -D warnings` | 3aa84a21 | passed |
-| `cargo test -p scx-step` with the test files `analytic`, `extras`, `sc_b18_step`, `sc_b20_step`, `synthetic`, `tiny_rounds` and `tp_kernel` | 267e79bf | 286 passed, 2 ignored |
-| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | bc532160 | 962 passed, 7 ignored |
+| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | 3aa84a21 | 971 passed, 7 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_chamfer` | cb1bdb17 | 2 passed, 3 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_feet` | cb1bdb17 | 2 passed, 1 ignored |
-| `cargo test -p scx-p21` | bc532160 | 120 passed |
-| `cargo metadata --locked` (workspace and `crates/scx-lab`) | bc532160 | passed |
+| `cargo test -p scx-p21` | 3aa84a21 | 120 passed |
+| `cargo metadata --locked` (workspace and `crates/scx-lab`) | 3aa84a21 | passed |
 
-The two `coil_groove_tip` tests take over 15 minutes each. After cb1bdb17, and after the last whole run at bc532160, came merges of the last review fixes of the pull request below. They change the reading of tessellated items and what the report says of assumed units. 025d9509 changes the writing of meshes alone, and 3aa84a21 what is read of them.
+The two `coil_groove_tip` tests take over 15 minutes each and were not run again after cb1bdb17. What came since changes the reading and writing of tessellated items and what the report says of assumed units, not how a body is read or built.
 
 On `main` at f61b022f the branch has two conflicts. One is that of the two pull requests below, in the imports of `crates/scx-step/src/read.rs`. The other is in `crates/scx-step/tests/data/NOTICE`, where both sides add a paragraph at the same place; both stay.
 
