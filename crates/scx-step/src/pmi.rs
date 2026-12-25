@@ -1320,11 +1320,16 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "GEOMETRIC_ITEM_SPECIFIC_USAGE" | "ITEM_IDENTIFIED_REPRESENTATION_USAGE" => {
-                    if let Some(aspect) = at(2) {
+                    // A usage of one item written as a complex instance has its attributes in
+                    // the record of the usage of a set.
+                    let usage = e
+                        .record("ITEM_IDENTIFIED_REPRESENTATION_USAGE")
+                        .unwrap_or(p);
+                    if let Some(aspect) = usage.get(2).and_then(Param::as_ref_id) {
                         let items = r.usages.entry(aspect).or_default();
                         // A set of items is a `SET_REPRESENTATION_ITEM` (a defined type in a
                         // select, so typed: ISO 10303-21 §12.1.8); a bare list is read too.
-                        let item = match p.get(4) {
+                        let item = match usage.get(4) {
                             Some(Param::Typed { name, value })
                                 if name == "SET_REPRESENTATION_ITEM"
                                     || name == "LIST_REPRESENTATION_ITEM" =>
@@ -1557,19 +1562,18 @@ impl<'a> Reader<'a> {
 
     /// The face, edge or vertex `id`.
     fn item(&self, id: u64) -> Why<FileItem> {
-        Ok(match self.get(id)?.name() {
-            "ADVANCED_FACE" => FileItem::Face(id),
-            "EDGE_CURVE" => FileItem::Edge(id),
-            "VERTEX_POINT" => FileItem::Vertex(id),
-            _ => {
-                let e = self.get(id)?;
-                if SUPPLEMENTAL.iter().any(|n| e.has(n)) {
-                    FileItem::Geometry(id)
-                } else {
-                    return Err(Skip::NotAnItem { entity: id });
-                }
-            }
-        })
+        let e = self.get(id)?;
+        if e.has("ADVANCED_FACE") {
+            Ok(FileItem::Face(id))
+        } else if e.has("EDGE_CURVE") {
+            Ok(FileItem::Edge(id))
+        } else if e.has("VERTEX_POINT") {
+            Ok(FileItem::Vertex(id))
+        } else if SUPPLEMENTAL.iter().any(|n| e.has(n)) {
+            Ok(FileItem::Geometry(id))
+        } else {
+            Err(Skip::NotAnItem { entity: id })
+        }
     }
 
     /// The letters of the datum the datum feature `feature` establishes, and its `DATUM`.
