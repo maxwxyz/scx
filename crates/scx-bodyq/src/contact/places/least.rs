@@ -848,7 +848,7 @@ fn weigh<const N: usize>(
         if !curves_up(second, sign) {
             continue;
         }
-        let Some(low) = newton(field, y, &v.pace, sign, work)? else {
+        let Some(low) = newton(field, y, &v.pace, sign, ask.touch, work)? else {
             return Ok(Piece::Cut(value));
         };
         // the least of `sign` times the distance over the piece
@@ -870,12 +870,13 @@ fn weigh<const N: usize>(
 }
 
 /// The one place in `y` where the slopes are 0, `sign` times the field proved to curve up all over
-/// it. `None` where Newton's steps leave `y` or do not settle.
+/// it. `None` where Newton's steps leave `y` or do not settle to `touch`.
 fn newton<const N: usize>(
     field: &Field<'_>,
     y: &[Ivl; N],
     pace: &[f64; N],
     sign: f64,
+    touch: f64,
     work: &mut Work<'_>,
 ) -> Result<Option<Low>, Halt> {
     let mut p = y.map(Ivl::mid);
@@ -895,11 +896,16 @@ fn newton<const N: usize>(
         let size = (0..N)
             .map(|i| (at(&step, i) * at(pace, i)).abs())
             .fold(0.0, f64::max);
-        // the steps no longer shrink: this is the place to rounding
+        // the steps no longer shrink: this is the place to rounding, or they jump to and fro over
+        // it, as they do from about as far beside it as the distance is long
         if N == 0 || size == 0.0 || size >= 0.5 * last {
             let doubt = solve(&h, &g.map(Ivl::mag)).map_or(f64::INFINITY, |d| {
                 (0..N).map(|i| (at(&d, i) * at(pace, i)).abs()).sum()
             });
+            let loose = 2.0 * (doubt + size);
+            if loose > touch {
+                return Ok(None);
+            }
             // a function that curves up is above its tangent plane
             let below = (0..N).fold(ZERO, |s, i| {
                 let w = at(y, i).hi - at(y, i).lo;
@@ -913,7 +919,7 @@ fn newton<const N: usize>(
             return Ok(Some(Low {
                 at: p.to_vec(),
                 value,
-                loose: 2.0 * (doubt + size),
+                loose,
             }));
         }
         last = size;
