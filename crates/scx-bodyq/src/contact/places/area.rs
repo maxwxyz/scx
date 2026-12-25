@@ -304,10 +304,13 @@ pub(super) struct ShapeFoot {
 }
 
 impl Shape {
-    /// The foot of `p`; `None` where it has more than one.
+    /// The foot of `p`; `None` where it has more than one, or where that of a cone is past its apex.
     pub(super) fn foot(&self, p: Point3) -> Option<ShapeFoot> {
         let near = self.near(p.to_vec().map(Ivl::from));
         let s = near.s.mid();
+        if near.is_past() {
+            return None;
+        }
         match near.bend {
             Some(b) => {
                 let n = b.n.map(Ivl::mid);

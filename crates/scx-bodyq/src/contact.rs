@@ -107,7 +107,7 @@ mod sampled;
 mod trim;
 
 pub use places::{
-    GapRate, NearestPlaces, Place, RateBracket, Run, SmallMotion, SomePlaces, Spread,
+    GapRate, NearestPlaces, Place, RateBracket, Run, RunSide, SmallMotion, SomePlaces, Spread,
     nearest_places,
 };
 pub use probe::{CurveGap, CurveWitness, curve_contact};

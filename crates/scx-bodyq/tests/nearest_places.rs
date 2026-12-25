@@ -12,18 +12,20 @@
 )]
 
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, ContactError, GapRate, NearestPlaces, Place, RateBracket,
-    SmallMotion, SomePlaces, Spread, nearest_places,
+    BodyqError, BodyqRefusal, ContactError, GapRate, NearestPlaces, Place, RateBracket, Run,
+    SmallMotion, SomePlaces, Spread, closest_to_point, faces_contact, nearest_places,
 };
-use scx_brep::{Brep, Document, Entity, Face, FaceId};
+use scx_brep::{Brep, Document, EdgeId, Entity, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
-use scx_testkit::bodies::made::{Region, Segment, Span, block, cylinder, extrude, sphere};
+use scx_surface::{Aim, Surface};
+use scx_testkit::bodies::made::{
+    Region, Segment, Span, block, cone, cylinder, extrude, sphere, torus,
+};
 
 /// The bore's radius, the pin's, and half the plate's thickness.
 const BORE: f64 = 5.0;
@@ -402,4 +404,205 @@ fn bad_requests_are_refused() {
         0.0,
         0.0,
     );
+}
+
+/// Numbers in `0..1` from a seed, the same in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn unit(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    fn within(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.unit()
+    }
+
+    fn way(&mut self) -> Vec3 {
+        loop {
+            let v = Vec3::new(
+                self.within(-1.0, 1.0),
+                self.within(-1.0, 1.0),
+                self.within(-1.0, 1.0),
+            );
+            if (0.1..1.0).contains(&v.length()) {
+                return v / v.length();
+            }
+        }
+    }
+
+    fn frame(&mut self, o: Point3) -> Frame {
+        loop {
+            if let Some(f) = Frame::new(o, self.way(), self.way()) {
+                return f;
+            }
+        }
+    }
+}
+
+/// One of the kinds of body the random tests take, `f` its frame.
+fn some_body(kind: usize, f: &Frame) -> Brep {
+    let doc = Document::default();
+    match kind % 6 {
+        0 => block(f, [mm(3.0), mm(4.0), mm(5.0)], &doc).unwrap().body,
+        1 => cylinder(f, mm(1.5), mm(6.0), &doc).unwrap().body,
+        2 => sphere(f, mm(2.0), &doc).unwrap().body,
+        3 => cone(f, [mm(2.5), mm(1.0)], mm(3.0), &doc).unwrap().body,
+        4 => cone(f, [mm(2.0), mm(0.0)], mm(4.0), &doc).unwrap().body,
+        _ => torus(f, mm(3.0), mm(1.0), &doc).unwrap().body,
+    }
+}
+
+/// `f` moved by the small motion `m` made `by` times: shifted, and turned by that many radians.
+fn moved(f: &Frame, m: &SmallMotion, by: f64) -> Frame {
+    let turn = m.turn * by;
+    let angle = turn.length();
+    let spin = |v: Vec3| {
+        if angle == 0.0 {
+            return v;
+        }
+        let k = turn / angle;
+        let (s, c) = fmath::sin_cos(angle);
+        v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c))
+    };
+    let o = m.about + spin(f.origin() - m.about) + m.shift * by;
+    Frame::from_axes(o, spin(f.x().as_vec()), spin(f.z().as_vec())).unwrap()
+}
+
+fn proved_gap(a: &Brep, b: &Brep) -> (f64, f64) {
+    let mut budget = Budget::new(50_000_000);
+    let aim = Aim::Width(1e-9);
+    let g = faces_contact(a, &faces(a), b, &faces(b), aim, &mut budget, &Stop::new())
+        .map(|g| g.gap)
+        .or_else(|e| match e {
+            ContactError::Short { reached, .. } => Ok(reached.gap),
+            e => Err(e),
+        })
+        .unwrap();
+    (g.lower(), g.upper())
+}
+
+/// How far the pair `p`, `q` is from the nearest pair of the run.
+fn off_run(r: &Run, p: Point3, q: Point3) -> f64 {
+    (0..=2000)
+        .map(|k| {
+            let t = r.from + (r.to - r.from) * f64::from(k) / 2000.0;
+            p.distance(r.a.point(t)).max(q.distance(r.b.point(t)))
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Whether the pair `p`, `q` belongs to the place, to `by`.
+fn covers(place: &Place, p: Point3, q: Point3, by: f64) -> bool {
+    let w = [place.witness.a.point, place.witness.b.point];
+    match &place.spread {
+        Spread::Pair => w[0].distance(p).max(w[1].distance(q)) <= by,
+        Spread::Run(runs) => runs.iter().any(|r| off_run(r, p, q) <= by),
+        Spread::Area(_) => (p.distance(q) - place.gap.upper()).abs() <= by,
+    }
+}
+
+/// A random pose of the body `kind` near the body `other`, whose frame is the world's.
+fn beside(dice: &mut Dice) -> Frame {
+    let far = dice.within(4.0, 9.0);
+    let o = Point3::ORIGIN + dice.way() * far;
+    dice.frame(o)
+}
+
+/// Walking from random points of the one body to the nearest point of the other and back ends at a least place. Every
+/// one no farther than the gap and `within` is on the list, and none is nearer than the gap.
+#[test]
+fn no_place_a_walk_finds_is_missing() {
+    let (mut asked, mut crossing, mut found) = (0, 0, 0);
+    let mut wrong: Vec<String> = Vec::new();
+    for case in 0..360 {
+        let mut dice = Dice(523 + case as u64);
+        let (ka, kb) = (case % 6, (case / 6) % 6);
+        let f = beside(&mut dice);
+        let (a, b) = (some_body(ka, &Frame::WORLD), some_body(kb, &f));
+        let within = [0.0, 0.3, 2.0][case / 36 % 3];
+        let (got, units) = ask(&a, &b, within);
+        let got = match got {
+            Ok(g) => g,
+            Err(ContactError::Query(BodyqError::Refused(BodyqRefusal::Crossing { .. }))) => {
+                crossing += 1;
+                continue;
+            }
+            Err(e) => {
+                wrong.push(format!("case {case} ({ka}, {kb}): {e} after {units}"));
+                continue;
+            }
+        };
+        asked += 1;
+        let most = got.gap().upper() + within;
+        for _ in 0..12 {
+            let start = Point3::ORIGIN + dice.way() * 4.0;
+            let Some([p, q]) = walk(&a, &b, start) else {
+                continue;
+            };
+            let d = p.distance(q);
+            if d < got.gap().lower() - 1e-9 {
+                wrong.push(format!(
+                    "case {case} ({ka}, {kb}): {d} below {:?}",
+                    got.gap()
+                ));
+            }
+            if d <= most - 1e-6 {
+                found += 1;
+                if !got.places().iter().any(|s| covers(s, p, q, 1e-2)) {
+                    let list: Vec<_> = got
+                        .places()
+                        .iter()
+                        .map(|p| (p.gap.upper(), &p.on))
+                        .collect();
+                    wrong.push(format!(
+                        "case {case} ({ka}, {kb}) within {within}: {p:?} {q:?} at {d} is not in {list:?}"
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong.join("\n"));
+    assert!(
+        asked > 200 && found > 800,
+        "{asked} asked, {crossing} crossing, {found} found"
+    );
+}
+
+/// The pair of points a walk from `p` ends at, `None` where it has not settled.
+fn walk(a: &Brep, b: &Brep, start: Point3) -> Option<[Point3; 2]> {
+    let ends = [a, b].map(|x| (faces(x), x.edges().map(|e| e.id()).collect::<Vec<EdgeId>>()));
+    let nearest = |body: &Brep, (f, e): &(Vec<FaceId>, Vec<EdgeId>), p: Point3| {
+        let mut own = Budget::unlimited();
+        closest_to_point(body, f, e, p, &mut own, &Stop::new())
+            .unwrap()
+            .unwrap()
+            .point
+    };
+    let mut p = nearest(a, &ends[0], start);
+    let mut last = f64::INFINITY;
+    for _ in 0..3000 {
+        let q = nearest(b, &ends[1], p);
+        let next = nearest(a, &ends[0], q);
+        let step = next.distance(p);
+        p = next;
+        let d = p.distance(q);
+        if step < 1e-9 && last - d < 1e-13 {
+            // the nearest point of a cone is read by its foot and its rim alone, and may be neither
+            let mut dice = Dice(7);
+            let least = (0..40).all(|_| {
+                let by = dice.way() * 1e-3;
+                nearest(a, &ends[0], p + by).distance(q) > d - 1e-9
+                    && nearest(b, &ends[1], q + by).distance(p) > d - 1e-9
+            });
+            return least.then_some([p, q]);
+        }
+        last = d;
+    }
+    None
 }

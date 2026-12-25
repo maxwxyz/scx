@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, Edge, EdgeId, Entity, FaceId, UseGeom, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, Entity, FaceId, VertexId};
 use scx_curve::{Curve, Line};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -23,7 +23,7 @@ use super::rate::{Cover, Track, Way};
 use super::section::{Meet, Reach, Shared};
 use super::shape::Shape;
 use super::slide::{Slide, Stand, slide};
-use super::{Path, Run};
+use super::{Run, RunSide, is_collapsed};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::reads::outward_normal_near;
 
@@ -264,7 +264,7 @@ impl<'a> Side<'a> {
                     Shape::of_surface(u.face().surface()),
                     Some(Shape::Ball { .. })
                 );
-                apex |= matches!(u.geom(), UseGeom::Point(_)) && !smooth;
+                apex |= is_collapsed(u) && !smooth;
             }
             let Some(rim) = Rim::of(e) else { continue };
             for t in [rim.from, rim.to] {
@@ -438,9 +438,10 @@ impl<'a> Pair<'_, 'a> {
                         continue;
                     }
                     let turn = slack * turn;
+                    let whole_line = [f64::NEG_INFINITY, f64::INFINITY];
                     let found = match shared {
                         Shared::Direction { a: dir, .. } => {
-                            self.lines([p, q], n3, dir, gap, turn, work)?
+                            self.lines([p, q], (n3, dir), whole_line, gap, turn, work)?
                         }
                         Shared::Axis { o, a: axis, x, y } => {
                             let on = [p, q].map(|p| (p - o).cross(axis).length() <= slack);
@@ -494,25 +495,29 @@ impl<'a> Pair<'_, 'a> {
         (over.first() < over.last()).then_some((Curve::Line(line), over))
     }
 
-    /// The runs along the lines through `p` and `q` along `dir`.
+    /// The runs along the lines through `p` and `q` along `dir`, no farther along than `from..to`.
     fn lines(
         &mut self,
         [p, q]: [Point3; 2],
-        n: Vec3,
-        dir: Vec3,
+        (n, dir): (Vec3, Vec3),
+        [from, to]: [f64; 2],
         gap: Ivl,
         turn: f64,
         work: &mut Work<'_>,
     ) -> Result<Vec<Find>, Halt> {
-        let Some((la, over)) = self.line_through(p, dir) else {
+        let Some((la, [s, e])) = self.line_through(p, dir) else {
             return Ok(Vec::new());
         };
+        let over = [s.max(from), e.min(to)];
+        if over.first() >= over.last() {
+            return Ok(Vec::new());
+        }
         // the same parameters on the second line
         let q = q - dir * (q - p).dot(dir);
         let Ok(lb) = Line::new(q, dir) else {
             return Err(Halt::Fine);
         };
-        let paths = [Path::Curve(la), Path::Curve(Curve::Line(lb))];
+        let paths = [RunSide::Curve(la), RunSide::Curve(Curve::Line(lb))];
         self.run(&paths, over, (n, None), gap, turn, work)
     }
 
@@ -532,7 +537,7 @@ impl<'a> Pair<'_, 'a> {
             let centre = o + a * (p - o).dot(a);
             let r = (p - centre).length();
             if r <= self.sizes.slack {
-                paths.push(Path::Point(centre));
+                paths.push(RunSide::Point(centre));
                 continue;
             }
             let circle = scx_num::frame::Frame::from_axes(centre, x, a)
@@ -541,7 +546,7 @@ impl<'a> Pair<'_, 'a> {
                     let r = Length::from_mm(r);
                     scx_curve::Circle::new(f, r, scx_num::frame::Sense::Forward).ok()
                 });
-            paths.push(Path::Curve(Curve::Circle(circle.ok_or(Halt::Fine)?)));
+            paths.push(RunSide::Curve(Curve::Circle(circle.ok_or(Halt::Fine)?)));
         }
         let [p, _] = at;
         let centre = o + a * (p - o).dot(a);
@@ -555,7 +560,7 @@ impl<'a> Pair<'_, 'a> {
             from: 0.0,
             to: 0.0,
         };
-        let Ok([pa, pb]) = <[Path; 2]>::try_from(paths) else {
+        let Ok([pa, pb]) = <[RunSide; 2]>::try_from(paths) else {
             return Err(Halt::Fine);
         };
         let whole = [0.0, core::f64::consts::TAU];
@@ -566,7 +571,7 @@ impl<'a> Pair<'_, 'a> {
     /// does not.
     fn run(
         &mut self,
-        paths: &[Path; 2],
+        paths: &[RunSide; 2],
         over: [f64; 2],
         (n, round): (Vec3, Option<Way>),
         gap: Ivl,
@@ -606,7 +611,7 @@ impl<'a> Pair<'_, 'a> {
                 },
                 _ => {
                     let curve = match (pa, pb) {
-                        (Path::Curve(c), _) | (_, Path::Curve(c)) => c.clone(),
+                        (RunSide::Curve(c), _) | (_, RunSide::Curve(c)) => c.clone(),
                         _ => return Err(Halt::Fine),
                     };
                     Way::Along { n, curve, from, to }
@@ -1014,11 +1019,23 @@ impl<'a> Pair<'_, 'a> {
         }
         let to_other = if d >= 0.0 { m } else { -m };
         let on_other = foot + to_other * over;
-        let finds = if flip {
-            self.lines([on_other, foot], -to_other, run, gap, 0.0, work)?
+        let (pair, n) = if flip {
+            ([on_other, foot], -to_other)
         } else {
-            self.lines([foot, on_other], to_other, run, gap, 0.0, work)?
+            ([foot, on_other], to_other)
         };
+        // the line ends at the apex, `foot` at the radius `r` and the line's parameter 0
+        let apex = if sin == 0.0 {
+            f64::NEG_INFINITY
+        } else {
+            -r / sin
+        };
+        let over = if sin < 0.0 {
+            [f64::NEG_INFINITY, apex]
+        } else {
+            [apex, f64::INFINITY]
+        };
+        let finds = self.lines(pair, (n, run), over, gap, 0.0, work)?;
         Ok(Some(finds))
     }
 
@@ -1095,7 +1112,7 @@ impl<'a> Pair<'_, 'a> {
                 Some(n) => strip_way(&strip, &own, p, n, slack).ok_or(Halt::Fine)?,
                 None => (Way::Bare { a, b }, 0.0),
             };
-            let [ca, cb] = paths.map(Path::Curve);
+            let [ca, cb] = paths.map(RunSide::Curve);
             out.push(Find {
                 on: [a, b],
                 gap,
@@ -1426,6 +1443,10 @@ impl<'a> Pair<'_, 'a> {
             Ivl::new(double.lo.max(0.0), double.hi.max(0.0)).sqrt()
         };
         let foot = shape.foot(c);
+        if foot.is_none() && matches!(shape, Shape::Cone { .. }) {
+            // past the apex, which is a vertex of its own
+            return Ok(Vec::new());
+        }
         let bend = shape.near(c.to_vec().map(Ivl::from)).bend;
         let turn = bend.map_or(0.0, |b| b.size() * (slack + low.loose));
         let side = if s.mid() < 0.0 { -1.0 } else { 1.0 };
@@ -1675,14 +1696,14 @@ fn uv_over(f: &Trimmed<'_>) -> Option<[Ivl; 2]> {
 /// The stretches of a path in a patch.
 fn stretches(
     ground: &mut Ground<'_>,
-    path: &Path,
+    path: &RunSide,
     over: [f64; 2],
     slack: f64,
     work: &mut Work<'_>,
 ) -> Result<Vec<[f64; 2]>, Halt> {
     match path {
-        Path::Curve(c) => ground.stretches(c, over, None, slack, work),
-        Path::Point(p) => Ok(if ground.is_inside(*p, slack, work)? {
+        RunSide::Curve(c) => ground.stretches(c, over, None, slack, work),
+        RunSide::Point(p) => Ok(if ground.is_inside(*p, slack, work)? {
             vec![over]
         } else {
             Vec::new()

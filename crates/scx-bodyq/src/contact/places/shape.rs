@@ -48,6 +48,16 @@ pub(super) struct Near {
     /// Its derivatives, `None` where the box may hold a point as near to more than one point of the shape's
     /// core.
     pub(super) bend: Option<Bend>,
+    /// For a cone, how far the foot is from the axis: a foot below 0 is past the apex and none of the cone's.
+    /// 0 for the other shapes.
+    pub(super) wide: Ivl,
+}
+
+impl Near {
+    /// Whether every foot is proved to lie past the apex of a cone.
+    pub(super) const fn is_past(&self) -> bool {
+        self.wide.hi < 0.0
+    }
 }
 
 /// The first two derivatives of a signed distance.
@@ -234,6 +244,7 @@ impl Shape {
         let by = ROUND * (q.norm().hi + self.radius());
         Near {
             s: near.s + Ivl::new(-by, by),
+            wide: near.wide + Ivl::new(-by, by),
             ..near
         }
     }
@@ -250,6 +261,7 @@ impl Shape {
                 Near {
                     s: rho - Ivl::from(r),
                     bend,
+                    wide: ZERO,
                 }
             }
             Self::Plane { n, .. } => {
@@ -261,6 +273,7 @@ impl Shape {
                         n,
                         second: Second::Across([flat; 2]),
                     }),
+                    wide: ZERO,
                 }
             }
             Self::Rod { a, r, .. } => {
@@ -276,6 +289,7 @@ impl Shape {
                 Near {
                     s: rho - Ivl::from(r),
                     bend,
+                    wide: ZERO,
                 }
             }
             Self::Cone { a, r, cos, sin, .. } => {
@@ -288,6 +302,8 @@ impl Shape {
                 Near {
                     s: (rho - Ivl::from(r)) * cos - h * sin,
                     bend,
+                    // the foot is the point less the normal times the distance
+                    wide: (rho * sin + h * cos) * sin + Ivl::from(r) * cos.square(),
                 }
             }
             Self::Ring { a, big, r, .. } => {
@@ -309,6 +325,7 @@ impl Shape {
                 Near {
                     s: dist - Ivl::from(r),
                     bend,
+                    wide: ZERO,
                 }
             }
         }

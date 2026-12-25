@@ -45,7 +45,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, Entity, FaceId};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId, Use};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -177,14 +177,14 @@ pub enum Spread {
 
 /// One side of a [`Run`].
 #[derive(Debug, Clone, PartialEq)]
-pub enum Path {
+pub enum RunSide {
     /// A curve.
     Curve(Curve),
     /// One point, as near to all of the other side: a corner in the middle of a round face.
     Point(Point3),
 }
 
-impl Path {
+impl RunSide {
     /// The point at the parameter `t`.
     #[must_use]
     pub fn point(&self, t: f64) -> Point3 {
@@ -249,9 +249,9 @@ impl Work<'_> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
     /// The points of the first body.
-    pub a: Path,
+    pub a: RunSide,
     /// The points of the second body.
-    pub b: Path,
+    pub b: RunSide,
     /// Where the piece starts.
     pub from: f64,
     /// Where it ends.
@@ -297,7 +297,7 @@ pub fn nearest_places(
         return Err(BodyqError::Refused(BodyqRefusal::Tolerance).into());
     }
     let (faces_a, faces_b) = (parts::listed(a, faces_a)?, parts::listed(b, faces_b)?);
-    let near = near_gap(a, &faces_a, b, &faces_b, budget, stop)?;
+    let near = near_gap(a, &faces_a, b, &faces_b, within, budget, stop)?;
     let mut search = Search {
         within,
         least: near.upper(),
@@ -323,10 +323,16 @@ pub fn nearest_places(
     }
 }
 
+/// Whether the edge of `u` is no longer than a point: the apex of a cone or the pole of a sphere.
+fn is_collapsed(u: Use<'_>) -> bool {
+    matches!(u.edge().shape(), EdgeShape::Collapsed)
+}
+
 /// The share of a caller's budget, and the most work, the first look at the gap may take ([`near_gap`]): a bound on the
 /// work, not a tolerance.
 const FIRST_LOOK: u64 = 8;
 const FIRST_LOOK_MOST: u64 = 2048;
+const SECOND_LOOK_MOST: u64 = 512;
 
 /// The distance two boundaries count as touching at.
 fn touch_of(a: &Brep, b: &Brep) -> f64 {
@@ -340,30 +346,41 @@ fn near_gap(
     faces_a: &[FaceId],
     b: &Brep,
     faces_b: &[FaceId],
+    within: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Bracket, ContactError<SomePlaces>> {
-    let mut own = Budget::new((budget.remaining() / FIRST_LOOK).min(FIRST_LOOK_MOST));
-    let aim = Aim::Decide {
-        allowance: 0.0,
-        width: touch_of(a, b),
-    };
-    let got = super::faces_contact(a, faces_a, b, faces_b, aim, &mut own, stop);
-    budget.record(own.used());
-    match got {
-        Ok(g) => Ok(g.gap),
-        Err(ContactError::Short { reached, why }) => {
-            if matches!(why, Short::Stopped) {
-                let some = SomePlaces {
+    let mut look = |aim: Aim, most: u64| {
+        let mut own = Budget::new((budget.remaining() / FIRST_LOOK).min(most));
+        let got = super::faces_contact(a, faces_a, b, faces_b, aim, &mut own, stop);
+        budget.record(own.used());
+        match got {
+            Ok(g) => Ok(g.gap),
+            Err(ContactError::Short { reached, why }) if why == Short::Stopped => {
+                let reached = SomePlaces {
                     gap: reached.gap,
                     places: Vec::new(),
                 };
-                return Err(ContactError::Short { reached: some, why });
+                Err(ContactError::Short { reached, why })
             }
-            Ok(reached.gap)
+            Err(ContactError::Short { reached, .. }) => Ok(reached.gap),
+            Err(ContactError::Query(e)) => Err(e.into()),
         }
-        Err(ContactError::Query(e)) => Err(e.into()),
+    };
+    let touch = touch_of(a, b);
+    let aim = Aim::Decide {
+        allowance: 0.0,
+        width: touch,
+    };
+    let first = look(aim, FIRST_LOOK_MOST)?;
+    if first.upper().is_finite() {
+        return Ok(first);
     }
+    // proved apart by the boxes alone: a pair of points no farther than need be bounds the search
+    let aim = Aim::Width(within.max(first.lower()).max(touch));
+    let second = look(aim, SECOND_LOOK_MOST)?;
+    let lower = first.lower().max(second.lower()).min(second.upper());
+    Ok(Bracket::new(lower, second.upper()).unwrap_or(second))
 }
 
 fn first_of(faces: &[FaceId]) -> Result<FaceId, BodyqError> {

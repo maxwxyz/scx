@@ -6,16 +6,17 @@
 //! proved, first by the slope of the distance into each face ([`Lie::climb`]), and where that is 0 by its
 //! curvature.
 
-use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, Use, UseGeom, UvSide, Vertex};
+use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, Use, UvSide, Vertex, VertexId};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use super::Work;
 use super::least::lowest;
 use super::shape::Shape;
+use super::{Work, is_collapsed};
 use crate::error::BodyqError;
 use crate::geom::{ABOVE, edge_foot, surface_foot};
 
@@ -342,15 +343,18 @@ fn sectors<'a>(s: &Stand<'a>, v: Vertex<'a>) -> Vec<(Face<'a>, Vec3, f64)> {
     let mut out = Vec::new();
     for &id in s.faces {
         let Some(f) = s.body.face(id) else { continue };
+        if has_apex(f, v.id()) {
+            // no tangent plane: its straight lines are read by [`spokes`]
+            continue;
+        }
         for u in f.uses() {
-            if u.start().id() != v.id() || matches!(u.geom(), UseGeom::Point(_)) {
+            if u.start().id() != v.id() || is_collapsed(u) {
                 continue;
             }
-            // the use before, past one that stays at the vertex
+            // the use before, past one that stays at the vertex: the pole of a sphere
             let mut before = u.prev();
-            let mut pole = None;
-            if matches!(before.geom(), UseGeom::Point(_)) {
-                pole = before.edge().uses().next().map(|_| ());
+            let pole = is_collapsed(before);
+            if pole {
                 before = before.prev();
             }
             let (Some(start), Some(end)) = (leaves(u, false), leaves(before, true)) else {
@@ -362,11 +366,17 @@ fn sectors<'a>(s: &Stand<'a>, v: Vertex<'a>) -> Vec<(Face<'a>, Vec3, f64)> {
             let side = normal.cross(start);
             let by = angle(end.dot(start), end.dot(side));
             // both ways along one edge: a seam or a slit, with the face all round
-            let whole = before.edge().id() == u.edge().id() || pole.is_some() && by <= LEVEL;
+            let whole = before.edge().id() == u.edge().id() || (pole && by <= LEVEL);
             out.push((f, start, if whole { TURN } else { by }));
         }
     }
     out
+}
+
+/// Whether the vertex `id` is the apex of the cone the face `f` lies on.
+fn has_apex(f: Face<'_>, id: VertexId) -> bool {
+    matches!(Shape::of_surface(f.surface()), Some(Shape::Cone { .. }))
+        && f.uses().any(|u| u.start().id() == id && is_collapsed(u))
 }
 
 /// The natural normal of `f` at its point `p`.
@@ -385,26 +395,15 @@ fn spokes(s: &Stand<'_>, m: Vec3) -> f64 {
     };
     let mut most = 0.0_f64;
     for f in s.faces.iter().filter_map(|&f| s.body.face(f)) {
-        let Some(Shape::Cone { .. }) = Shape::of_surface(f.surface()) else {
-            continue;
-        };
-        for u in f.uses() {
-            if u.start().id() != id || !matches!(u.geom(), UseGeom::Point(_)) {
-                continue;
-            }
+        if has_apex(f, id) {
             let Some(uv) = f.uv_box() else { continue };
+            let v = 0.5 * (uv.y_min() + uv.y_max());
             // the lines of the cone run along v, away from the apex into the box
             let (u0, u1) = (uv.x_min(), uv.x_max());
             for k in 0..=SPOKES {
                 let at = u0 + (u1 - u0) * k as f64 / SPOKES as f64;
-                let p = f.surface().point(scx_num::vector2d::Point2::new(
-                    at,
-                    0.5 * (uv.y_min() + uv.y_max()),
-                ));
-                let side = f.contains_uv(scx_num::vector2d::Point2::new(
-                    at,
-                    0.5 * (uv.y_min() + uv.y_max()),
-                ));
+                let at = Point2::new(at, v);
+                let (p, side) = (f.surface().point(at), f.contains_uv(at));
                 if matches!(side, Some(UvSide::Inside | UvSide::Near))
                     && let Some(w) = (p - s.point).normalized()
                 {

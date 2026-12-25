@@ -72,6 +72,8 @@ struct Jets<const N: usize> {
     p: Vec3<Ivl>,
     d: [Vec3<Ivl>; N],
     dd: [[Vec3<Ivl>; N]; N],
+    /// The directions round a cone, which its points do not move along at the apex.
+    way: [Option<Vec3<Ivl>>; N],
 }
 
 /// A distance over a box of parameters.
@@ -85,6 +87,11 @@ struct Values<const N: usize> {
     /// The points, for [`Field::Off`], and how far their feet on the shape lie apart at most, over how far they do.
     points: Vec3<Ivl>,
     stretch: f64,
+    /// Whether their feet are all past the apex of a cone.
+    past: bool,
+    /// Whether the distance is proved to rise or to fall round the axis of a cone all over the box. It has no least
+    /// place there then but the apex, where the slope is 0 whatever the distance does.
+    rounds: bool,
 }
 
 /// A least place.
@@ -167,6 +174,7 @@ impl<const N: usize> Jets<N> {
             p: zero,
             d: [zero; N],
             dd: [[zero; N]; N],
+            way: [None; N],
         }
     }
 
@@ -192,6 +200,14 @@ impl<const N: usize> Jets<N> {
             return None;
         }
         self.p = self.p + p * s;
+        if let (Param::Surface(f @ Surface::Cone(c)), Some(way)) = (of, self.way.get_mut(first)) {
+            // round the axis, as it is off the apex
+            let v = if c.radius().mm() > 0.0 { 0.0 } else { 1.0 };
+            let u = at(y, first);
+            *way = Extent2d::from_bounds(u.lo, v, u.hi, v)
+                .and_then(|b| f.swept_jet_over(b))
+                .map(|j| j.su * s);
+        }
         for (i, (di, row)) in d.iter().zip(&dd).enumerate().take(of.dims()) {
             if let Some(x) = self.d.get_mut(first + i) {
                 *x = *di * s;
@@ -216,13 +232,39 @@ impl Field<'_> {
         matches!(self, Self::Off { shape, .. } if shape.is_surface())
     }
 
-    /// Whether the points of `y`, inside a surface about a point or a curve and some of them maybe on that core,
-    /// are nowhere nearest to the surface: the distance from the core curves up, so what it takes from the
-    /// surface's radius has no least value there.
+    /// Whether the points of `y`, inside a round surface and some of them maybe on its axis or its core, are nowhere
+    /// nearest to the surface. Its distance has a ridge there and no slope.
+    ///
+    /// About a point, a line or a circle the distance from that core curves up, so what it takes from the surface's radius
+    /// has no least value. In a cone the distance is `h sin + r cos - rho cos`, `h` along the axis and `rho` from
+    /// it. With `W` the vector from the axis, a least value along one parameter needs `rho' = h' tan`, and there
+    /// `rho rho'' = |W'|^2 - rho'^2 + W . W''`: none is where `|W'| < |h' tan|`, as `|rho'| <= |W'|`, and none
+    /// where `|W'|^2 - (h' tan)^2 + W . W'' - rho h'' tan > 0`, as the distance curves down.
     fn leaves_core<const N: usize>(&self, y: &[Ivl; N]) -> bool {
         let Self::Off { shape, of } = self else {
             return false;
         };
+        if let Shape::Cone { o, a, cos, sin, .. } = *shape {
+            let mut j = Jets::<N>::still();
+            if j.add(*of, 1.0, y, 0).is_none() {
+                return false;
+            }
+            let (a, tan) = (exact(a), Ivl::from(sin) / Ivl::from(cos));
+            let split = |v: Vec3<Ivl>| {
+                let h = v.dot(a);
+                (v - a * h, h)
+            };
+            let (w, _) = split(j.p - exact(o.to_vec()));
+            return (0..N).any(|i| {
+                let (Some(d), Some(row)) = (j.d.get(i), j.dd.get(i)) else {
+                    return false;
+                };
+                let Some(dd) = row.get(i) else { return false };
+                let ((w1, h1), (w2, h2)) = (split(*d), split(*dd));
+                let over = w1.norm_squared() - (h1 * tan).square();
+                over.hi < 0.0 || (over + w.dot(w2) - w.norm() * h2 * tan).lo > 0.0
+            });
+        }
         let Some(core) = shape.core() else {
             return false;
         };
@@ -235,14 +277,25 @@ impl Field<'_> {
         second.is_some_and(|(_, h)| curves_up(h, 1.0))
     }
 
+    /// Whether the parameter `i` goes round a cone.
+    fn turns(&self, i: usize) -> bool {
+        let first = |p: &Param<'_>| matches!(p, Param::Surface(Surface::Cone(_)));
+        match self {
+            Self::Off { of, .. } => i == 0 && first(of),
+            Self::Apart { a, b } => (i == 0 && first(a)) || (i == a.dims() && first(b)),
+        }
+    }
+
     /// The field over the box `y`, `None` where it cannot be enclosed.
     fn over<const N: usize>(&self, y: &[Ivl; N]) -> Option<Values<N>> {
         let mut j = Jets::still();
+        let mut past = false;
         let (w, turn): (Vec3<Ivl>, Turn) = match self {
             Self::Off { shape, of } => {
                 j.add(*of, 1.0, y, 0)?;
                 if shape.is_surface() {
                     let near = shape.near(j.p);
+                    past = near.is_past();
                     let Some(bend) = near.bend else {
                         return Some(Values {
                             value: near.s,
@@ -250,6 +303,8 @@ impl Field<'_> {
                             pace: j.pace(),
                             points: j.p,
                             stretch: f64::INFINITY,
+                            past,
+                            rounds: false,
                         });
                     };
                     (bend.n, Turn::Signed(near.s, bend))
@@ -295,6 +350,11 @@ impl Field<'_> {
             pace: j.pace(),
             points: j.p,
             stretch,
+            past,
+            rounds: j.way.iter().flatten().any(|way| {
+                let s = w.dot(*way);
+                s.lo > 0.0 || s.hi < 0.0
+            }),
         })
     }
 }
@@ -504,12 +564,20 @@ fn hunt_in<const N: usize>(
             Piece::Cut => {
                 let pace = values.map_or([1.0; N], |v| v.pace);
                 let size = |i: usize| (at(&y, i).hi - at(&y, i).lo) * at(&pace, i);
-                let Some(k) = (0..N).max_by(|&i, &j| size(i).total_cmp(&size(j))) else {
+                let Some(mut k) = (0..N).max_by(|&i, &j| size(i).total_cmp(&size(j))) else {
                     return Err(Halt::Fine);
                 };
+                if size(k) <= SMALL {
+                    // at an apex the points stay and the way round still turns the slopes
+                    let wide = |i: &usize| (at(&y, *i).hi - at(&y, *i).lo) > SMALL;
+                    let Some(round) = (0..N).filter(|&i| field.turns(i)).find(wide) else {
+                        return Err(Halt::Fine);
+                    };
+                    k = round;
+                }
                 let whole = at(&y, k);
                 let mid = whole.mid();
-                if size(k) <= SMALL || !(whole.lo < mid && mid < whole.hi) {
+                if !(whole.lo < mid && mid < whole.hi) {
                     return Err(Halt::Fine);
                 }
                 for half in [Ivl::new(mid, whole.hi), Ivl::new(whole.lo, mid)] {
@@ -544,7 +612,7 @@ fn weigh<const N: usize>(
     };
     let floor = if signed { ask.least_at } else { 0.0 };
     let past = |x: Ivl| x.lo > most || x.hi < -most || x.mag() < floor;
-    if past(v.value) || (!ask.least && v.value.mag() <= ask.touch) {
+    if v.past || past(v.value) || (!ask.least && v.value.mag() <= ask.touch) {
         return Ok(Piece::Drop);
     }
     let Some((slopes, second)) = &v.slope else {
@@ -580,7 +648,7 @@ fn weigh<const N: usize>(
         return Ok(Piece::Drop);
     }
     let zero = signed && value.lo <= 0.0 && value.hi >= 0.0;
-    let slopes_one_way = slopes.iter().any(|s| s.lo > 0.0 || s.hi < 0.0);
+    let slopes_one_way = v.rounds || slopes.iter().any(|s| s.lo > 0.0 || s.hi < 0.0);
     if !zero && (slopes_one_way || !ask.least) {
         return Ok(Piece::Drop);
     }

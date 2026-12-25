@@ -213,8 +213,8 @@ pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb}
 pub use contact::faces_nearest_by_rounds;
 pub use contact::{
     BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, GapRate, Interiors, NearSeed,
-    NearestPlaces, Place, RateBracket, Reached, Run, Seeds, SmallMotion, SomePlaces, Spread,
-    Witness, contact, curve_contact, faces_contact, faces_nearest, nearest_places,
+    NearestPlaces, Place, RateBracket, Reached, Run, RunSide, Seeds, SmallMotion, SomePlaces,
+    Spread, Witness, contact, curve_contact, faces_contact, faces_nearest, nearest_places,
 };
 pub use continuity::{
     Continuity, ContinuityTolerances, Join, JoinTolerances, Limit, Measured, Order, Station,

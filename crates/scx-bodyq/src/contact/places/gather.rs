@@ -14,7 +14,7 @@ use super::super::{Foot, Witness};
 use super::area::Strip;
 use super::parts::{Find, Form};
 use super::rate::{Track, Way};
-use super::{Path, Place, Run, Spread};
+use super::{Place, Run, RunSide, Spread};
 
 /// The entities of each face searched, with itself.
 type Closures = BTreeMap<Entity, BTreeSet<Entity>>;
@@ -115,7 +115,7 @@ fn on_run(r: &Run, w: [Point3; 2], near: f64) -> bool {
     let [p, q] = w;
     let at = match (r.a.parameter(p, [r.from, r.to]), &r.a) {
         (Some(t), _) => t,
-        (None, Path::Point(_)) => match r.b.parameter(q, [r.from, r.to]) {
+        (None, RunSide::Point(_)) => match r.b.parameter(q, [r.from, r.to]) {
             Some(t) => t,
             None => return false,
         },
@@ -288,7 +288,7 @@ impl Run {
     fn is_round(&self) -> bool {
         [&self.a, &self.b]
             .iter()
-            .any(|p| matches!(p, Path::Curve(scx_curve::Curve::Circle(_))))
+            .any(|p| matches!(p, RunSide::Curve(scx_curve::Curve::Circle(_))))
     }
 
     /// The parameter of the points `p` and `q` on the whole curves.
