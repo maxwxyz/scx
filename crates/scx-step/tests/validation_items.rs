@@ -12,12 +12,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use scx_bodyq::BodyqError;
 use scx_brep::{Brep, Entity};
-use scx_mass::RelAccuracy;
+use scx_mass::{MassError, RelAccuracy};
+use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
+use scx_planar::{Region, Segment};
 use scx_step::validation::{
     Kind, Limits, Near, On, Outcome, Report, Unchecked, Value, Why, compare, measure_items, needed,
 };
@@ -516,7 +520,7 @@ fn measure_items_measures_what_the_file_states() {
         let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &cancelled, &trace);
         measure_items(&opened.ex, &opened.import.built, accuracy, &mut cx)
     };
-    assert_eq!(got, Err(scx_mass::MassError::Cancelled));
+    assert_eq!(got, Err(MassError::Cancelled));
 }
 
 /// The sphere of radius 10 about (1, 2, 3) has the box from (-9, -8, -7) to (11, 12, 13), which no
@@ -1052,20 +1056,80 @@ fn a_shells_member_that_is_no_face_has_no_area() {
     }
 }
 
-/// Once the caller's stop is set there is no file. The values that are not measured any more would
-/// be left out of one as if they could not be: those of the part, its box, and its items.
+/// A part's box rests on no integral. It is written beside totals that are left out, here for a gap
+/// that was only sampled, and is said to be missing where it was not found either: with a budget
+/// of one unit of work nothing is measured.
 #[test]
-fn a_stopped_write_gives_no_file() {
-    let body = block([10.0, 20.0, 30.0]);
+fn a_parts_box_does_not_go_by_its_totals() {
+    let body = gaps_inside(round_in_a_cube(false), true);
     let parts = [Part {
         name: "part",
         bodies: vec![Body::new("body", &body)],
         ..Part::default()
     }];
+    let opts = WriteOptions::default();
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let [(0, Omitted::Inexact(v))] = &w.omitted[..] else {
+        panic!("{:?}", w.omitted)
+    };
+    assert!(w.validation.is_empty());
+    assert_eq!(v.bounding_box, Some([[0.0; 3], [10.0; 3]]));
+    let report = open(&w.into_parts().0.text).compare();
+    let [(On::Part(_), Kind::BoundingBox, Outcome::Matches)] = stated(&report)[..] else {
+        panic!("{report:?}")
+    };
+    // A curved side takes work to box.
+    let ends = [Point2::new(0.0, 0.0), Point2::new(10.0, 0.0)];
+    let curved = Segment::Cubic {
+        start: ends[1],
+        c1: Point2::new(9.0, 3.0),
+        c2: Point2::new(2.0, 4.0),
+        end: ends[0],
+    };
+    let body = run(|cx| {
+        let sides = vec![Segment::line(ends[0], ends[1]), curved];
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        scx_make::sheet(&[region], &at([0.0; 3]), cx)
+    })
+    .unwrap()
+    .body;
+    let parts = [Part {
+        name: "part",
+        bodies: vec![Body::new("body", &body)],
+        ..Part::default()
+    }];
+    let w = run(|cx| cx.metered(&mut Budget::new(1), |cx| write(&parts, 0, &opts, cx))).unwrap();
+    let [
+        (0, Omitted::Mass(MassError::Exhausted { .. })),
+        (0, Omitted::Box(BodyqError::Exhausted { .. })),
+    ] = &w.omitted[..]
+    else {
+        panic!("{:?}", w.omitted)
+    };
+    assert!(!w.into_parts().0.text.contains("bounding box"));
+}
+
+/// Once the caller's stop is set there is no file. The values that are not measured any more would
+/// be left out of one as if they could not be: those of the part, its box, and its items. A body
+/// with a void is stopped where the signs of its two shells' volumes are asked: that is no fault
+/// of the body.
+#[test]
+fn a_stopped_write_gives_no_file() {
+    let [body, void] = [block([10.0, 20.0, 30.0]), round_in_a_cube(false)];
     let mut items = WriteOptions::default();
     items.item_validation = ItemValidation::ALL;
     let plain = WriteOptions::default().without_validation();
-    for opts in [WriteOptions::default(), items, plain] {
+    for (body, opts) in [
+        (&body, WriteOptions::default()),
+        (&body, items),
+        (&body, plain.clone()),
+        (&void, plain),
+    ] {
+        let parts = [Part {
+            name: "part",
+            bodies: vec![Body::new("body", body)],
+            ..Part::default()
+        }];
         let written = run(|cx| {
             cx.stop.set();
             write(&parts, 0, &opts, cx)
