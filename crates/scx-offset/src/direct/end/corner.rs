@@ -212,7 +212,8 @@ fn comes_back(
 
 /// An upper bound of how far about the axis the patches of `round` go at the
 /// height of `s`, on whatever contours: the boxes of their charts, laid over
-/// each other. None where a patch has no box.
+/// each other. None where a patch has no box. A patch is left out only where
+/// all of its box stands on one side of the section.
 fn most(b: &Brep, round: &Round, s: Point3, tick: &mut dyn FnMut() -> Option<()>) -> Option<f64> {
     let zone = b.resolution().zone().mm();
     let (o, r) = (round.at.origin(), round.r);
@@ -226,18 +227,25 @@ fn most(b: &Brep, round: &Round, s: Point3, tick: &mut dyn FnMut() -> Option<()>
         };
         let uv = f.uv_box()?;
         let [low, high] = [uv.min(), uv.max()].map(|at| c.point(at));
-        let (h, k) = ((low - s).dot(z), (high - s).dot(z));
-        if h.min(k) > zone || h.max(k) < -zone {
+        let (foot, axis) = (c.frame().origin(), c.frame().z().as_vec());
+        let [own, end] = [low, high].map(|p| foot + axis * (p - foot).dot(axis));
+        // The heights over the box: along its axis between the two ends, and
+        // round it by the radius times the lean, which corners need not show.
+        let (h, k) = ((own - s).dot(z), (end - s).dot(z));
+        let [i, j] = [c.frame().x(), c.frame().y()].map(|d| d.as_vec().dot(z));
+        let far = [foot, low, high, s].map(|p| p.to_vec().length());
+        let spare = c.radius().mm() * scx_num::vector3d::sqrt(i * i + j * j)
+            + 2. * zone
+            + 64. * f64::EPSILON * (c.radius().mm() + far.iter().sum::<f64>());
+        if h.min(k) > spare || h.max(k) < -spare {
             continue;
         }
         // The chart's u is a length along quarter arcs, not the angle.
         let long = c.arcs().angle(uv.x_max()) - c.arcs().angle(uv.x_min());
         // How far the patch's own axis is off at that end, both ways, its lean
-        // from there to the height of `s`, and what its edges may be off by.
-        let axis = c.frame().z().as_vec();
-        let own = c.frame().origin() + axis * (low - c.frame().origin()).dot(axis);
+        // over the whole patch, and what its edges may be off by.
         let off = 2. * z.cross(own - o).length()
-            + 2. * scx_local::TANGENT_ANGLE * h.abs().max(k.abs())
+            + 2. * scx_local::TANGENT_ANGLE * (high - low).length()
             + 2. * zone;
         let pad = about(off, r);
         if long + 2. * pad >= TAU {
@@ -1048,6 +1056,34 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A wide wall whose axis leans within what is one axis: its rim crosses the section though
+    /// both corners of its chart stand on one side of it. Over the section and under it, the
+    /// wall is counted.
+    #[test]
+    fn a_wall_whose_leaning_rim_crosses_the_section_is_counted() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        for side in [1., -1.] {
+            let foot = Point3::new(0., 0., -0.0002 * side);
+            let at = Frame::new(foot, Vec3::new(-8e-9, 0., side), Vec3::X).unwrap();
+            let [r, long] = [100_000., 1.].map(Length::from_mm);
+            let b = scx_make::cylinder(&at, r, long, cx).unwrap().body;
+            let walls = b
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+            let round = Round {
+                at: Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+                r: r.mm(),
+                patches: walls.map(scx_brep::Face::id).collect(),
+            };
+            // The rim stands 0.0002 past the section less 0.0008 cos: under it to cos 0.25.
+            let turn = TAU - 2. * scx_num::fmath::acos(0.25);
+            let got = most(&b, &round, Point3::ORIGIN, &mut || Some(())).unwrap();
+            assert!(got >= turn, "{side}: {got} {turn}");
         }
     }
 

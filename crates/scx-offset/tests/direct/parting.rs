@@ -468,3 +468,40 @@ fn a_short_wall_that_cannot_be_read_keeps_its_square_corner_at_every_size() {
         }
     });
 }
+
+/// A plate with a bulged end over a round foot of the bulge's radius, a neck between them. The
+/// foot goes all the way round, at another height: the corners stay square where the bulge
+/// cannot be read.
+#[test]
+fn a_foot_below_a_bulge_that_cannot_be_read_does_not_count() {
+    in_both(|cx| {
+        for (half, d) in [(8., 5.), (10., 1.), (10., 3.)] {
+            let at = frame(-4., -half, -8.5);
+            let block = scx_make::block(&at, [mm(30.), mm(2. * half), mm(17.)], cx)
+                .unwrap()
+                .body;
+            let disk = stock(&[], 8.5, cx);
+            let plate = scx_boolean::boolean(&disk, &block, scx_boolean::BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+            let plate = wall_cut(&plate, 11., cx);
+            let mut b = plate;
+            for (z, r) in [(-12.5, 3.), (-16.5, 11.)] {
+                let under = scx_make::cylinder(&frame(0., 0., z), mm(r), mm(4.), cx)
+                    .unwrap()
+                    .body;
+                b = scx_boolean::boolean(&b, &under, scx_boolean::BooleanOp::Union, cx)
+                    .unwrap()
+                    .body;
+            }
+            let first = valid(&b, cx);
+            let back = facing(&b, -Vec3::X);
+            let made = direct::move_faces(&b, &[back], Motion::Offset(mm(d)), cx).unwrap();
+            let v = valid(&made.body, cx);
+            assert!(
+                (v - first - 2. * half * 17. * d).abs() < 1e-6,
+                "{half} {d} {v}"
+            );
+        }
+    });
+}
