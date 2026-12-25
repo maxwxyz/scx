@@ -47,7 +47,7 @@ At `a6657cdf`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad`
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 - `external_join` (new): 25 passed. `external_files`: 26 passed. `write`: 61 passed.
-- The whole `scx-step` tests: **still running at this commit.** At `3c9dcade`, before the last merge of the base branch: 887 passed, 0 failed, 11 ignored.
+- The whole `scx-step` tests: all 44 test programs passed, 888 passed, 0 failed, 11 ignored.
 
 Not run: `scx-difftest` tests, and the other crates' tests.
 
