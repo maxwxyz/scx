@@ -534,6 +534,23 @@ fn an_ordered_collection_keeps_its_steps() {
     );
 }
 
+/// A face and an oriented face of it, or an edge and an oriented edge of it, are one item of a
+/// step; in another step the item is there again.
+#[test]
+fn an_item_is_once_in_a_step_and_again_in_another() {
+    let data = format!(
+        "{PART}#60=ORIENTED_FACE('',*,#20,.T.);#61=ORIENTED_EDGE('',*,*,#22,.T.);\
+         #100=V5_UUID_ATTRIBUTE('{A}',UUID_LIST_ITEM(((#20,#60,#21,#20),(#60),(#22,#61,#999))));"
+    );
+    let got = read(&exchange(&data));
+    let (face, edge) = (FileTarget::Face, FileTarget::Edge);
+    assert_eq!(
+        got.identifiers[0].on,
+        [face(20), face(21), face(20), edge(22)]
+    );
+    assert_eq!(got.identifiers[0].steps, [2, 1, 1]);
+}
+
 #[test]
 fn the_text_and_the_kind_are_the_files_own() {
     let got = read(&exchange(&format!(

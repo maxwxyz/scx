@@ -304,9 +304,11 @@ fn on_entities(all: &InIdOrder<'_>, out: &mut Read) {
                 },
                 _ => target(all, item, x),
             };
-            // A face and an oriented face of it are one item of a set.
-            if seen.insert(target) || !steps.is_empty() {
+            // A face and an oriented face of it are one item of a set, or of one step of a list.
+            if seen.insert((step, target)) {
                 on.push(target);
+            } else if let Some(n) = steps.get_mut(step) {
+                *n = n.saturating_sub(1);
             }
         }
         if on.is_empty() {
