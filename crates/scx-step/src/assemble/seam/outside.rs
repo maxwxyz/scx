@@ -11,9 +11,9 @@
 //! - **A face of a run on one sphere**, by the areas of the run
 //!   ([`Assembler::settle_sphere_runs`]).
 //! - **One rim**, by a face beside it ([`Assembler::patch_beside`]): one on the same sphere
-//!   facing the same way, or one on a plane, a cylinder or a cone whose own loops are proved to
-//!   run the right way round and which runs the rim against the face, as two faces of a closed
-//!   shell run an edge they share.
+//!   facing the same way, or one on a surface open one way at least, a plane, a cylinder, a cone
+//!   or a spline, whose own loops are proved to run the right way round and which runs the rim
+//!   against the face, as two faces of a closed shell run an edge they share.
 //! - **Two rims or more** on a sphere, by each other: the face reaches them all, so each must
 //!   have the others on its left ([`Assembler::beyond`]).
 //!
@@ -22,7 +22,10 @@
 //! ([`Assembler::rim_contradicted`], [`Note::TurnedFace`]), before any face is completed. A rim nothing settles stays as read.
 //!
 //! Everything is decided on the Bezier pieces of the edges' NURBS forms ([`sweep`]): enclosures,
-//! no samples, and never by which reading gives a valid body.
+//! no samples, and never by which reading gives a valid body. The one exception is which of a
+//! wall's two rims lies above the other where the wall has no axis: their pcurves say it, which may
+//! be read at samples, and only where the curves are proved to be apart
+//! ([`Assembler::loops_apart`]).
 //!
 //! [`Note::TurnedFace`]: crate::import::Note::TurnedFace
 
@@ -558,9 +561,10 @@ impl Assembler<'_> {
     }
 
     /// Whether the loops of face `gi` with an edge in `rim` run the right way round, the face on
-    /// a plane, a cylinder or a cone, whose loops tell on their own (the pin's `runs_right`):
-    /// the face's outer loop anticlockwise about the surface's natural normal, every other
-    /// clockwise. `None` on another surface, or where the loops cannot be measured.
+    /// a surface open one way at least, whose loops tell on their own: a plane, a cylinder or a
+    /// cone (the pin's `runs_right`), or any other without a pole. The face's outer loop runs
+    /// anticlockwise about the surface's natural normal, every other clockwise. `None` on another
+    /// surface, or where the loops cannot be measured.
     pub(super) fn runs_right(
         &self,
         gi: usize,
