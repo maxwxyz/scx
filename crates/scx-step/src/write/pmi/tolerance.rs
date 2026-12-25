@@ -93,30 +93,20 @@ pub(super) fn first(t: &Tolerance<On>) -> Ap242Edition {
     modifiers.chain(datums).fold(zone, Ord::max)
 }
 
-/// The modifiers of what a tolerance's feature is made of, taken one by one. Edition 4's rules
-/// have one of them at most, on a group (`geometric_tolerance_with_modifiers` WR3, WR4); the
-/// editions before have the first alone, and no such rule.
-fn one_by_one(m: &ToleranceModifier) -> bool {
-    match m {
-        ToleranceModifier::EachRadialElement => true,
-        ToleranceModifier::Other(word) => ["EACH_ELEMENT", "INDIVIDUALLY"].contains(&word.as_str()),
-        _ => false,
-    }
-}
-
 /// That the modifiers of `t` and what it is on go together by the rules of an edition of AP242
 /// that has the modifiers.
 pub(super) fn modifiers_fit(t: &Tolerance<On>) -> Check {
     let no = |m: &ToleranceModifier| PmiCause::ModifierRule {
         word: m.word().to_owned(),
     };
-    let mut each = t.modifiers.iter().filter(|m| one_by_one(m));
+    let mut each = t.modifiers.iter().filter(|m| m.one_by_one());
     let first = each.next();
     if let Some(second) = each.next() {
         return Err(no(second));
     }
     // The two that came with edition 4: a group has two components or more.
-    if let Some(m) = first.filter(|m| matches!(m, ToleranceModifier::Other(_)) && t.items.len() < 2)
+    if let Some(m) =
+        first.filter(|m| matches!(m, ToleranceModifier::Other(_)) && t.elements().len() < 2)
     {
         return Err(no(m));
     }
@@ -136,7 +126,7 @@ pub(super) fn modifiers_fit(t: &Tolerance<On>) -> Check {
 pub(super) fn edition_fits(t: &Tolerance<On>, edition: Ap242Edition) -> Check {
     let wrong = |m: &&ToleranceModifier| match m {
         ToleranceModifier::CircleA => !centre::only(&t.items),
-        m => one_by_one(m) && t.items.len() < 2,
+        m => m.one_by_one() && t.elements().len() < 2,
     };
     match t.modifiers.iter().find(wrong) {
         Some(m) if edition >= Ap242Edition::Fourth => Err(PmiCause::ModifierRule {
@@ -181,20 +171,21 @@ impl Out<'_, '_, '_> {
         Ok(Param::List(list))
     }
 
-    /// The aspect the tolerance `t` is on: that of its items, or the group of one for each where a
-    /// modifier takes them one by one.
+    /// The aspect the tolerance `t` is on: that of its items, or the group of one for each
+    /// element where a modifier takes them one by one.
     pub(super) fn toleranced(&mut self, rec: Record, t: &Tolerance<On>) -> R<u64> {
-        let each = t.modifiers.iter().any(one_by_one);
-        if !each || t.items.len() < 2 || centre::only(&t.items) {
+        let elements = t.elements();
+        let centres = centre::only(&t.items);
+        if elements.len() < 2 || (centres && t.element_sizes.is_empty()) {
             return self.aspect(rec, &t.items);
         }
-        let mut p = self.four("", true);
+        let mut p = self.four("", !centres);
         if let Some(description) = p.get_mut(1) {
             *description = s("multiple elements");
         }
         let group = self.add("COMPOSITE_GROUP_SHAPE_ASPECT", p)?;
-        for item in &t.items {
-            let element = self.aspect(rec, core::slice::from_ref(item))?;
+        for items in elements {
+            let element = self.aspect(rec, items)?;
             self.relate(group, element)?;
         }
         Ok(group)

@@ -286,11 +286,104 @@ fn modifiers_are_on_the_features_their_rules_have_them_on() {
     }
 }
 
+/// Elements of several faces that a modifier takes one by one stay the elements they are: written
+/// as a group of one aspect for each, and read back so. A feature that is no group is one element.
+#[test]
+fn the_elements_a_modifier_takes_one_by_one_keep_their_faces() {
+    let (b, _) = plain();
+    let face = |k, v| on(0, Item::Face(plane(&b, k, v)));
+    let items = vec![face(0, 0.0), face(0, 40.0), face(1, 0.0), face(1, 30.0)];
+    let with = |word: &str, element_sizes| Tolerance {
+        modifiers: vec![ToleranceModifier::of(word)],
+        items: items.clone(),
+        element_sizes,
+        ..position()
+    };
+    let parts = |ex: &Exchange| -> Vec<usize> {
+        let (_, e) = named(ex, "POSITION_TOLERANCE")[0];
+        let aspect = rid(&e.record("GEOMETRIC_TOLERANCE").unwrap()[3]);
+        let relations = named(ex, "SHAPE_ASPECT_RELATIONSHIP");
+        let of = relations.iter().filter(|r| rid(&r.1.params()[2]) == aspect);
+        let faces = |aspect| {
+            let sets = named(ex, "ITEM_IDENTIFIED_REPRESENTATION_USAGE");
+            let set = sets.iter().find(|u| rid(&u.1.params()[2]) == aspect);
+            set.map_or(1, |u| match &u.1.params()[4] {
+                Param::Typed { value, .. } => value.as_list().unwrap().len(),
+                p => panic!("{p:?}"),
+            })
+        };
+        of.map(|r| faces(rid(&r.1.params()[3]))).collect()
+    };
+    for word in ["EACH_RADIAL_ELEMENT", "EACH_ELEMENT", "INDIVIDUALLY"] {
+        assert_eq!(parts(&back(vec![with(word, vec![2, 2])])), [2, 2]);
+        assert_eq!(parts(&back(vec![with(word, vec![1, 3])])), [1, 3]);
+        assert_eq!(parts(&back(vec![with(word, vec![])])), [1; 4]);
+    }
+    // One element of all, which is no group.
+    assert_eq!(parts(&back(vec![with("EACH_RADIAL_ELEMENT", vec![4])])), []);
+    let cause = refused(with("EACH_ELEMENT", vec![4]));
+    assert_eq!(cause.name(), "step_pmi_modifier_rule");
+
+    // A face that comes in as two is still of its element, and one that was an element is one.
+    let split = |sizes| {
+        let pmi = Pmi {
+            tolerances: vec![with("EACH_ELEMENT", sizes)],
+            ..Pmi::default()
+        };
+        let first = items[0].clone();
+        let (split, left) =
+            pmi.map(|i| -> Result<_, ()> { Ok(vec![i.clone(); if *i == first { 2 } else { 1 }]) });
+        assert_eq!(left, vec![]);
+        split.tolerances[0].element_sizes.clone()
+    };
+    assert_eq!(split(vec![2, 2]), [3, 2]);
+    assert_eq!(split(vec![]), [2, 1, 1, 1]);
+}
+
+/// Two elements of a group that share a face cannot be told apart by the faces of the whole: the
+/// record has each face as an element, and that is said. Without a modifier that takes them one by
+/// one nothing is.
+#[test]
+fn elements_that_share_a_face_are_said() {
+    let group = "#60=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#1,.T.);
+#61=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#20);
+#62=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#63);
+#63=COMPOSITE_SHAPE_ASPECT('',$,#1,.T.);
+#64=SHAPE_ASPECT_RELATIONSHIP('',$,#63,#22);
+#65=SHAPE_ASPECT_RELATIONSHIP('',$,#63,#30);\n";
+    let read = |modifier: &str, more: &str| {
+        let more = format!(
+            "{group}{more}#66=(FLATNESS_TOLERANCE()GEOMETRIC_TOLERANCE('','',#40,#60)\
+GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.{modifier}.)));"
+        );
+        let got = changed("", "", &more);
+        assert_eq!(got.skipped, vec![]);
+        let tolerances = &got.parts[0].pmi.tolerances;
+        let t = tolerances.iter().find(|t| t.items.len() == 3).unwrap();
+        let sizes = t.element_sizes.clone();
+        (sizes, got.partial)
+    };
+    assert_eq!(read("EACH_ELEMENT", ""), (vec![1, 2], vec![]));
+    assert_eq!(read("FREE_STATE", ""), (vec![], vec![]));
+    let shared = "#67=SHAPE_ASPECT_RELATIONSHIP('',$,#63,#20);\n";
+    let said = scx_step::pmi::Partial {
+        entity: 66,
+        lost: Loss::Elements,
+    };
+    assert_eq!(read("EACH_ELEMENT", shared), (vec![], vec![said]));
+    assert_eq!(read("FREE_STATE", shared), (vec![], vec![]));
+}
+
 /// A plane a zone lies by is beside the representation of a body: on a part without one the
-/// tolerance is left out, and the file is written.
+/// tolerance is left out, and the file is written. A body without a face has none either.
 #[test]
 fn an_affected_plane_on_a_part_without_a_body_is_left_out() {
     let (b, _) = plain();
+    let far = block([100.0, 0.0, 0.0], [10.0; 3]);
+    let nothing = run(|cx| boolean(&b, &far, BooleanOp::Intersect, cx))
+        .unwrap()
+        .body;
+    assert_eq!(nothing.faces().count(), 0);
     let all_over = |affected_planes| Tolerance {
         items: vec![],
         all_over: true,
@@ -320,22 +413,24 @@ fn an_affected_plane_on_a_part_without_a_body_is_left_out() {
         ],
         ..Pmi::default()
     };
-    let parts = [
-        part("Root", vec![], vec![child], pmi),
-        part(
-            "Block",
-            vec![Body::new("Block", &b)],
-            vec![],
-            Pmi::default(),
-        ),
-    ];
-    let opts = WriteOptions::default().without_validation();
-    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
-    let left: Vec<_> = w.omitted.iter().map(|o| format!("{o:?}")).collect();
-    assert_eq!(left.len(), 1, "{left:?}");
-    assert!(left[0].contains("NoItems"), "{left:?}");
-    let ex = &w.into_parts().0.exchange;
-    assert_eq!(named(ex, "POSITION_TOLERANCE").len(), 1);
+    for bodies in [vec![], vec![Body::new("Nothing", &nothing)]] {
+        let parts = [
+            part("Root", bodies, vec![child.clone()], pmi.clone()),
+            part(
+                "Block",
+                vec![Body::new("Block", &b)],
+                vec![],
+                Pmi::default(),
+            ),
+        ];
+        let opts = WriteOptions::default().without_validation();
+        let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        let left: Vec<_> = w.omitted.iter().map(|o| format!("{o:?}")).collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].contains("NoItems"), "{left:?}");
+        let ex = &w.into_parts().0.exchange;
+        assert_eq!(named(ex, "POSITION_TOLERANCE").len(), 1);
+    }
 }
 
 /// Of a tolerance that is not read, a zone of no one width is said by its form's name.
@@ -675,6 +770,11 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
         value_mm,
     };
     let point = [1.0, 2.0, 3.0];
+    let sized = |word: &str, element_sizes| Tolerance {
+        modifiers: vec![M::of(word)],
+        element_sizes,
+        ..position()
+    };
     let cases = [
         (
             words(&[M::MaximumMaterial, M::LeastMaterial]),
@@ -756,6 +856,10 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
             },
             C::AllOverWithItems,
         ),
+        // Not as many as the items, an element without one, or no modifier to take them.
+        (sized("EACH_ELEMENT", vec![1, 1]), C::ElementSizes),
+        (sized("EACH_ELEMENT", vec![1, 0]), C::ElementSizes),
+        (sized("FREE_STATE", vec![1]), C::ElementSizes),
     ];
     for (t, want) in cases {
         let cause = refused(t);
@@ -1410,6 +1514,7 @@ fn bare(mut t: Tolerance<On>) -> Tolerance<On> {
     for items in projected.chain([&mut t.items]) {
         items.truncate(1);
     }
+    t.element_sizes.clear();
     t.lower = t.lower.into_iter().map(bare).collect();
     t
 }

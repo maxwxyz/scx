@@ -255,6 +255,19 @@ impl ToleranceModifier {
     }
 }
 
+impl ToleranceModifier {
+    /// Whether it takes the elements its tolerance's feature is made of one by one. Edition 4's
+    /// rules have one such modifier at most, on a group (`geometric_tolerance_with_modifiers` WR3,
+    /// WR4); the editions before have the first alone, and no such rule.
+    pub(crate) fn one_by_one(&self) -> bool {
+        match self {
+            Self::EachRadialElement => true,
+            Self::Other(word) => ["EACH_ELEMENT", "INDIVIDUALLY"].contains(&word.as_str()),
+            _ => false,
+        }
+    }
+}
+
 impl From<Material> for ToleranceModifier {
     fn from(m: Material) -> Self {
         match m {

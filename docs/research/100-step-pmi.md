@@ -752,6 +752,10 @@ editions of AP242"):
   a group of one aspect each is written, in every edition; two of the three do not write, nor do the
   last two on one item. `EACH_RADIAL_ELEMENT` on one item stays on a `SHAPE_ASPECT`, right in the
   editions 1 to 3; in a file of edition 4 it is left out and listed, as Ⓐ on faces.
+- The elements those three take one by one: `Tolerance::element_sizes` says how many items each has
+  (two slots of two faces are `[2, 2]`), empty where each item is one. They are read off the
+  components of the group and written as one component each; a feature that is no group is one
+  element. Two elements that share an item are a `Loss::Elements`.
 - A tolerance that no edition holds by its rules (Ⓐ on faces with a word of edition 4) is left out
   before the edition is taken, so that it takes the file nowhere.
 - Everything else (projected and non-uniform zones, affected planes, unit bases, Ⓤ, upper limits,

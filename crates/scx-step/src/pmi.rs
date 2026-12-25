@@ -1334,6 +1334,11 @@ impl<'a> Reader<'a> {
         let (projected, affected_planes) = zone.map_or_else(Default::default, |z| {
             self.of_zone(id, z, &mut room.zones, &mut room.visits)
         });
+        let element_sizes = if all_over {
+            Vec::new()
+        } else {
+            self.element_sizes(e, &items).unwrap_or_default()
+        };
         let tolerance = Tolerance {
             kind,
             name,
@@ -1348,6 +1353,7 @@ impl<'a> Reader<'a> {
             upper_limit_mm: self.upper_limit(e),
             datums,
             items,
+            element_sizes,
             all_over,
             lower: Vec::new(),
         };

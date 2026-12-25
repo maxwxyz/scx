@@ -49,6 +49,9 @@ pub enum Contradiction {
     ZoneName,
     /// A tolerance of the whole part that names items too.
     AllOverWithItems,
+    /// [`Tolerance::element_sizes`] that do not add up to the items, have an element without one,
+    /// or stand beside no modifier that takes elements one by one.
+    ElementSizes,
 }
 
 impl Contradiction {
@@ -70,6 +73,7 @@ impl Contradiction {
             Self::NonUniformForm => "pmi_non_uniform_form",
             Self::ZoneName => "pmi_zone_name",
             Self::AllOverWithItems => "pmi_all_over_with_items",
+            Self::ElementSizes => "pmi_element_sizes",
         }
     }
 }
@@ -91,6 +95,7 @@ impl fmt::Display for Contradiction {
             Self::NonUniformForm => "a zone that is not uniform has a form of another name",
             Self::ZoneName => "a zone's name is not one of its own",
             Self::AllOverWithItems => "a tolerance of the whole part names items",
+            Self::ElementSizes => "the sizes of its elements are not those of its items",
         })
     }
 }
@@ -210,6 +215,10 @@ impl<I> Tolerance<I> {
             (
                 self.all_over && !self.items.is_empty(),
                 Contradiction::AllOverWithItems,
+            ),
+            (
+                !self.element_sizes.is_empty() && !self.has_whole_elements(),
+                Contradiction::ElementSizes,
             ),
         ];
         found.iter().find(|f| f.0).map(|f| f.1).or_else(|| {
