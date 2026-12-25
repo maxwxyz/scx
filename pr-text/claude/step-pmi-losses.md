@@ -2,7 +2,7 @@ scx-step: a PMI import names every modifier, zone and note it does not keep
 
 Closes https://github.com/tangency-labs/scx/issues/421
 
-Branch `claude/step-pmi-losses`, head `034b0068535b3ae648b262a53f32d105883228f4`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
+Branch `claude/step-pmi-losses`, head `91018de94acc641f6f2929168c3c62f87e3c2e19`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
 
 ## The fault
 
@@ -61,10 +61,10 @@ The 17 AP242 files of the NIST PMI corpus, each file checked by `the_nist_files_
 
 No expected value of an existing test was changed. Expected datums gained the id of the `DATUM` in the file under test, and calls follow the new `on_bodies`.
 
-Run at `034b0068`, with the NIST files present:
+Run at `91018de9`, with the NIST files present:
 
-- `scx-step`, PMI tests of the `write` program: 61 passed, 0 failed.
-- `cargo clippy -p scx-step --all-targets -- -D warnings` and `cargo fmt --all -- --check`: passed.
+- `scx-step`, PMI tests of the `write` program: 62 passed, 0 failed.
+- `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all -- --check`: passed.
 - All tests of `scx-step` are running at this commit. At `45f209cd` they gave 863 passed, 0 failed, 11 ignored.
 
 Not run: the tests of any other crate.
@@ -89,7 +89,10 @@ Fourth round, on `45f209cd`:
 - **5051228274**: Fixed in `7ed07f28`. Reader and writer both hold signed deviations from the nominal value, as in RP 4.1 section 5.2.3 (the lower one usually negative), so the limits held are the nominal value plus each deviation. `ValueRange` is an entry where a stated limit is not that value to 1e-6. A class of fit has no numbers to compare with, so limits beside one are an entry too. Test: `limits_as_values_are_said_where_the_deviations_do_not_give_them`.
 - **5051228277**: Fixed in `bc224159`. The scan for standards takes the first definition of an id. So do the two scans for the figures a file states, in `counts` and `elements`, which had the same fault. Test: `what_a_second_definition_of_an_id_says_of_the_part_is_not_read`.
 
-Found in the same way: `034b0068`, the usage that names an aspect's items, the representation of a placed target and the document of a standard as complex instances. Test: `the_links_of_the_pmi_are_the_same_in_each_way_they_are_written`.
+Found in the same way:
+
+- `034b0068`: the usage that names an aspect's items, the representation of a placed target and the document of a standard as complex instances. Test: `the_links_of_the_pmi_are_the_same_in_each_way_they_are_written`.
+- `91018de9`: a target's `movable direction` as a complex instance was left out in silence and is now read. One with another count of ratios than three was left out as well; the target is now skipped as `Broken`, as with a ratio that is no number. Test: `a_targets_movable_direction_is_never_left_out`.
 
 As a cross-check outside the tests, the PMI entities of the 17 NIST files and their links (5383 instances of 40 kinds) were rewritten as complex instances by a script. Each file then reads the same as the original: records, skips, losses and count checks.
 
