@@ -8,14 +8,14 @@
 //! apart from the notes of [`read`](super::read): it is no `semantic text` of the file, so the
 //! counts of notes do not have it. A symbol that is one too is not given twice.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::Exchange;
-use scx_p21::exchange::Param;
+use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::product::representation_params;
 
-use super::notes::Notes;
-use super::{FileItem, Line, NOTE_PROPERTY, Note, NoteOn, Reader, Symbol, push_new};
+use super::notes::{Notes, described};
+use super::{FileItem, Line, Note, NoteOn, Reader, Skip, Skipped, Symbol, Why, is_note};
 
 /// The name of the figure a drawn annotation states its text in.
 const TEXT: &str = "equivalent unicode string";
@@ -86,37 +86,38 @@ pub struct Drawn {
     pub note: Note<FileItem>,
 }
 
-/// The surface texture, weld and general tolerance symbols the drawn annotations of `ex` state as text, in the
-/// order of their properties. One whose text or features pass what is read of a file (as for
-/// notes) is not given.
+/// What [`drawn`] finds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawings {
+    /// The symbols, in the order of their properties.
+    pub symbols: Vec<Drawn>,
+    /// Those left out, by their properties: one whose text or features pass what is read of a
+    /// file (as for notes), or a feature of which the file gives only a part.
+    pub skipped: Vec<Skipped>,
+}
+
+/// The surface texture, weld and general tolerance symbols the drawn annotations of `ex` state as
+/// text.
 #[must_use]
-pub fn drawn(ex: &Exchange) -> Vec<Drawn> {
+pub fn drawn(ex: &Exchange) -> Drawings {
     let all = ex.in_id_order();
-    let stated = |p: &'_ [Param]| {
-        p.first()
-            .and_then(Param::as_str)
-            .is_some_and(|n| n.trim().eq_ignore_ascii_case(TEXT))
-    };
     // Most files state none, so nothing else is gathered before one is found.
-    let any = all.iter().any(|(_, e)| {
-        e.record("DESCRIPTIVE_REPRESENTATION_ITEM")
-            .is_some_and(stated)
-    });
-    if !any {
-        return Vec::new();
+    if !all.iter().any(|(_, e)| stated(e).is_some()) {
+        return Drawings::default();
     }
     // Each drawn element to what it is linked to.
     let mut links: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for (_, e) in all.iter() {
-        if e.name().starts_with("DRAUGHTING_MODEL_ITEM_ASSOCIATION")
-            && let (Some(to), Some(element)) = (reference(e.params(), 2), reference(e.params(), 4))
+        if let Some(p) = association(e)
+            && let (Some(to), Some(element)) = (reference(p, 2), reference(p, 4))
         {
             links.entry(element).or_default().push(to);
         }
     }
     let reader = Reader::new(ex);
     let mut notes = reader.gather_notes(BTreeMap::new());
-    let mut out = Vec::new();
+    let mut out = Drawings::default();
+    let mut texts_of: BTreeMap<u64, Vec<&str>> = BTreeMap::new();
     for (id, e) in all.iter() {
         let Some(on) = e
             .record("PROPERTY_DEFINITION")
@@ -124,19 +125,16 @@ pub fn drawn(ex: &Exchange) -> Vec<Drawn> {
         else {
             continue;
         };
-        let texts: Vec<&str> = notes
-            .representations
-            .get(&id)
-            .into_iter()
+        let reps = notes.representations.get(&id).cloned().unwrap_or_default();
+        // Each representation is gone through once, however many properties share it.
+        for rep in &reps {
+            texts_of.entry(*rep).or_insert_with(|| texts(ex, *rep));
+        }
+        let texts: Vec<&str> = reps
+            .iter()
+            .filter_map(|rep| texts_of.get(rep))
             .flatten()
-            .filter_map(|&rep| representation_params(ex.get(rep)?)?.get(1)?.as_list())
-            .flatten()
-            .filter_map(|item| {
-                let p = ex
-                    .get(item.as_ref_id()?)?
-                    .record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
-                if stated(p) { p.get(1)?.as_str() } else { None }
-            })
+            .copied()
             .collect();
         if texts.is_empty() {
             continue;
@@ -147,13 +145,21 @@ pub fn drawn(ex: &Exchange) -> Vec<Drawn> {
             let Some(kind) = drawn_as.or_else(|| Kind::of_text(text)) else {
                 continue;
             };
-            if notes.budget.take(1, text.len()).is_err() {
-                return out;
-            }
-            let Some((shape, on)) = reader.features(element, &links, &mut notes) else {
-                continue;
+            let read = notes.budget.take(1, text.len());
+            let read = read.and_then(|()| reader.features(element, &links, &mut notes));
+            let (shape, on) = match read {
+                Ok(Some(found)) => found,
+                Ok(None) => continue,
+                Err(why) => {
+                    out.skipped.push(Skipped {
+                        entity: id,
+                        why,
+                        lost: Vec::new(),
+                    });
+                    continue;
+                }
             };
-            out.push(Drawn {
+            out.symbols.push(Drawn {
                 entity: id,
                 kind,
                 shape,
@@ -168,6 +174,32 @@ pub fn drawn(ex: &Exchange) -> Vec<Drawn> {
         }
     }
     out
+}
+
+/// The texts that representation `rep` states.
+fn texts(ex: &Exchange, rep: u64) -> Vec<&str> {
+    let items = ex
+        .get(rep)
+        .and_then(representation_params)
+        .and_then(|p| p.get(1)?.as_list())
+        .unwrap_or(&[]);
+    let items = items.iter().filter_map(Param::as_ref_id);
+    items.filter_map(|item| stated(ex.get(item)?)).collect()
+}
+
+/// The text of `e`, where it is the item an annotation states its text in.
+fn stated(e: &Instance) -> Option<&str> {
+    let (name, text) = described(e)?;
+    name.trim().eq_ignore_ascii_case(TEXT).then_some(text)
+}
+
+/// The attributes of the link of a drawn element to what it is of: a complex instance has them
+/// in the record of the usage it is a kind of.
+fn association(e: &Instance) -> Option<&[Param]> {
+    let link = |r: &Record| r.name.starts_with("DRAUGHTING_MODEL_ITEM_ASSOCIATION");
+    let own = e.records().iter().find(|r| link(r))?;
+    let usage = e.record("ITEM_IDENTIFIED_REPRESENTATION_USAGE");
+    Some(usage.unwrap_or(&own.params))
 }
 
 fn reference(p: &[Param], at: usize) -> Option<u64> {
@@ -219,34 +251,31 @@ fn drawn_kind(ex: &Exchange, element: u64) -> Option<Kind> {
 }
 
 impl Reader<'_> {
-    /// The part's shape and the features the drawn `element` is linked to; `None`
-    /// where it draws a note of the file.
+    /// The part's shape and the features the drawn `element` is linked to; `None` where it draws
+    /// a note of the file. A feature that cannot be read whole is a cause: on the others alone,
+    /// or on the part, the symbol would say something else.
     fn features(
         &self,
         element: u64,
         links: &BTreeMap<u64, Vec<u64>>,
         notes: &mut Notes,
-    ) -> Option<(Option<u64>, NoteOn<FileItem>)> {
+    ) -> Why<Option<(Option<u64>, NoteOn<FileItem>)>> {
         let (mut shape, mut items) = (None, Vec::new());
+        let mut has = BTreeSet::new();
         for &to in links.get(&element).into_iter().flatten() {
-            let note = self
-                .ex
-                .get(to)
-                .and_then(|e| e.record("PROPERTY_DEFINITION"))
-                .and_then(|p| p.first())
-                .and_then(Param::as_str)
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case(NOTE_PROPERTY));
-            if note {
-                return None;
+            if self.find(to).is_some_and(is_note) {
+                return Ok(None);
             }
-            // Another link, such as to a dimension beside it, says nothing of the symbol's.
-            if let Ok((of, on)) = self.note_on(to, notes) {
-                shape = shape.or(Some(of));
-                if let NoteOn::Items(more) = on {
-                    for item in more {
-                        push_new(&mut items, item);
+            match self.note_on(to, notes) {
+                Ok((of, on)) => {
+                    shape = shape.or(Some(of));
+                    if let NoteOn::Items(more) = on {
+                        items.extend(more.into_iter().filter(|i| has.insert(*i)));
                     }
                 }
+                // A link to a dimension beside it, or to nothing, says nothing of the symbol's.
+                Err(Skip::NotePlace { .. } | Skip::Broken) => {}
+                Err(why) => return Err(why),
             }
         }
         let on = if items.is_empty() {
@@ -254,6 +283,6 @@ impl Reader<'_> {
         } else {
             NoteOn::Items(items)
         };
-        Some((shape, on))
+        Ok(Some((shape, on)))
     }
 }
