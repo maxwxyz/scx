@@ -32,7 +32,19 @@ Part of #418 (step 4).
 
 ## Checks
 
-- (WIP: the whole tests, format and Clippy on the final head are still running; their numbers follow here.)
+On 4a62df69:
+
+- `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
+- `cargo test -p scx-step --lib`: 157 passed, 0 failed.
+- `cargo test -p scx-iges -p scx-cadir`, which use the writer: 89 passed, 0 failed.
+- `cargo xtask pin-ledger --check` with the pin at c72e97cac7: fails on main as well, on rows of other crates. Of `solidcore-step`, 20 rows are named on main and 11 here. None of the 11 was changed on this branch.
+
+On 4b01aa11 (since then one line of a unit test in `write/geometry.rs` has changed, which the run above covers):
+
+- `cargo test -p scx-step`: all 43 test programs and the doc tests pass, the two long coil tests included. 860 tests passed, 0 failed, 11 ignored (none of them touched by this branch).
+
+Compared with other states:
+
 - The 815 STEP files of solidcore's tests read again on 3f3d7436: the two with a `LINE` edge of no length now build as solidcore builds them, and none of the other 813 changed.
 - Counter check, the new tests on the sources of 3e3dc893, done on db81ff13: `a_wall_between_two_rims_is_the_band_however_they_wind`, `an_ellipsoid_bounded_by_a_point_at_its_pole_is_whole`, `an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest`, `an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal` and `write colours_and_layers_round_trip_through_the_reader` fail. The other three tests of `rims_and_slits` pass there too: they are cases for ledger rows where scx was right already.
 - Not run: `scx-difftest` and `scx-epoch`.
@@ -45,3 +57,4 @@ Part of #418 (step 4).
 - **5050854906** (`BuildError::Exhausted` becomes `false` and so `Pending`): right, mended in af685795. `rims_apart` and `turn_band_rim` return the error, and a stop is `Cancelled`. Test `bands::tests a_budget_that_ends_among_the_rims_is_an_error`. A nearest point search elsewhere in the seam pass that does not decide still counts as no answer, as on `main`; this branch does not change that.
 - **5050854910** (the tolerance of the closed flags grows with the distance from the origin): right, mended in 4d694667, for curves too, where `main` has the same fault. The measure is the net's size, see "Decisions to review". Test `write::geometry::tests a_spline_far_from_the_origin_is_closed_only_where_its_ends_meet`: a strip and its rim with a gap of 1e-6 mm are `.F.` at the origin and at 3e6 mm (before: `.T.` there), without a gap `.T.` at both, and `.U.` where the gap is one rounding of a coordinate of 3e6 mm.
 
+final: 4a62df69

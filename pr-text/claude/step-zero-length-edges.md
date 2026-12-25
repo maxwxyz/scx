@@ -26,7 +26,14 @@ An edge on a closed curve with one vertex stays the full turn it is.
 
 ## Checks
 
-- (WIP: the whole tests, format and Clippy on the final head are still running; their numbers follow here.)
+On 26216597:
+
+- `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
+- `cargo test -p scx-step`: all 43 test programs and the doc tests pass, the two long coil tests included. 848 tests passed, 0 failed, 11 ignored (none of them touched by this branch). The run began on e7653b9f; the two commits after it change only `tests/no_length_edges.rs` and `tests/tp_step.rs`, and both of these ran as they are on 26216597.
+- Not run: `scx-difftest` and `scx-epoch`.
+
+What the tests hold:
+
 - The new tests: a block 20 x 30 x 10 with one or two such edges, in one loop or two, on one vertex or two: 6000 mm³, 6 faces, 12 edges, 8 vertices, one note for each edge left out and nothing else. The block with a square hole whose rims are `POLY_LOOP`s: 5000 mm³, 10 faces. The box with faces of no size and slivers in every order: 6 faces, no finding.
 - **Round trip of an edge just above the resolution** (`write an_edge_just_above_the_resolution_is_there_after_reading`): a block with one edge of 1.001, 1.1 and 1.9 times the resolution of 1e-5 mm, written with the default and with the loosest uncertainty, once as it is and once with a vertex elsewhere recorded as accurate to 1e-3 mm only, so that the file states 1e-3 mm. After reading: 7 faces, 15 edges, 10 vertices, no note, the short edge as long as it was to 1e-13 mm, the volume to 1e-12. It passes on `main` as well: nothing was lost there, but no test held it.
 - Counter check, the tests on the code of 3e3dc893: `a_line_from_a_vertex_to_itself_is_left_out`, `a_line_between_two_vertices_at_one_point_is_left_out`, `the_line_is_known_however_it_is_written`, `the_line_is_known_as_deep_as_the_reader_reads`, `tp_step a_line_edge_between_two_vertices_at_one_point_is_left_out_of_its_loop` and `tp_step faces_of_no_size_are_left_out_in_any_order` fail. The full circle on one vertex, the edge below the zone and the loop of nothing but such edges hold what did not change and pass there too.
@@ -40,3 +47,4 @@ An edge on a closed curve with one vertex stays the full turn it is.
   - So a second pass would not have been enough. The condition that made them wait is gone, for the reason under "Decisions". Test `tp_step faces_of_no_size_are_left_out_in_any_order`: both sizes, both orders, whole and parted cuts, lines with and without a direction, 32 files, each the box of 6000 mm³ with 6 faces and no finding.
 - **5050868317** (a `LINE` under nine to twelve curves is not found): right, mended in e7653b9f. The limit is now `scx_p21::part42::read::MAX_GEOM_DEPTH` itself. Test `no_length_edges the_line_is_known_as_deep_as_the_reader_reads`: left out under 2, 8, 9 and 12 curves. Under 13, and under two curves that wrap each other, the edge stays and the reader refuses its curve as nested too deep.
 
+final: 26216597
