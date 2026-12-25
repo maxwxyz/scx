@@ -56,6 +56,10 @@ At 025d9509, all fixed in 3aa84a21, each with a test that failed before:
 - 5052649049 (a mesh asked for twice has its layers once): `a_mesh_asked_for_twice_has_its_layers_each_time`.
 - 5052696482 (assumed units out of order): `the_lengths_assumed_are_by_representation_whatever_they_are_for`.
 
+At 3aa84a21, fixed in 66e125c8:
+
+- 5052863676 (the mesh of a face that two regions share names the copy without its colour): it names the first `ADVANCED_FACE` written for the face now, the one that has the colour. Test: `a_mesh_of_a_face_of_two_regions_has_the_colour_of_that_face`, with two blocks that share a wall. It failed before.
+
 ## Checks
 
 Tests in `tests/write/mesh.rs` write a file and read it back: a cylinder beside its exact body with every link, corner and normal compared, a box alone and used twice in an assembly, open meshes, a sheet, colours and layers written from a mesh that was read, and each refusal. The solid of the NIST file `nist_ftc_08_asme1_ap242-e1-tg.stp` (272 faces, 3,388 triangles), written and read again, has the same corners to the bit, the same normals within 1e-14, and the same names and colours.
@@ -64,16 +68,18 @@ Measured once, not kept as a test: a mesh of 1,000,000 points and 1,996,002 tria
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --lib --test tessellated --test products --test write`, with the NIST files | 3aa84a21 | 161 + 100 + 19 + 90 passed |
-| `cargo xtask lint` (with the format check), `cargo clippy --workspace --all-targets -- -D warnings` | 3aa84a21 | passed |
+| `cargo test -p scx-step --lib --test tessellated --test products --test write`, with the NIST files | 66e125c8 | 161 + 100 + 19 + 91 passed |
+| `cargo xtask lint` (with the format check), `cargo clippy --workspace --all-targets -- -D warnings` | 66e125c8 | passed |
 | `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | 3aa84a21 | 971 passed, 7 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_chamfer` | cb1bdb17 | 2 passed, 3 ignored |
 | `cargo test -p scx-step --test coil_groove_tip_feet` | cb1bdb17 | 2 passed, 1 ignored |
 | `cargo test -p scx-p21` | 3aa84a21 | 120 passed |
 | `cargo metadata --locked` (workspace and `crates/scx-lab`) | 3aa84a21 | passed |
 
+After 3aa84a21 came one commit, 66e125c8, which changes the link of a written mesh face alone.
+
 The two `coil_groove_tip` tests take over 15 minutes each and were not run again after cb1bdb17. What came since changes the reading and writing of tessellated items and what the report says of assumed units, not how a body is read or built.
 
 On `main` at f61b022f the branch has two conflicts. One is that of the two pull requests below, in the imports of `crates/scx-step/src/read.rs`. The other is in `crates/scx-step/tests/data/NOTICE`, where both sides add a paragraph at the same place; both stay.
 
-final: 3aa84a21
+final: 66e125c8
