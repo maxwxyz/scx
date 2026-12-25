@@ -26,22 +26,23 @@
 //!
 //! [`Note::TurnedFace`]: crate::import::Note::TurnedFace
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, FaceRecord, ShellId};
+use scx_brep::EdgeId;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Sphere, Surface};
 
 use super::about::{Blocked, Perpendicular, Piece, Sweep, sweep};
 use super::beside::has_seam;
-use super::{Lifted, TURN, meridian, poles, revolution};
+use super::{Lifted, TURN, Work, meridian, poles, revolution};
 use crate::ShellRole;
-use crate::assemble::{Assembler, reversed};
+use crate::assemble::{Assembler, Result, reversed};
 use crate::import::Note;
 
 /// The equal parts an edge's interval is read in, whose pieces' hulls lie close to its curve
@@ -54,6 +55,17 @@ const MAX_SEATS: usize = 12;
 
 /// The `v` of a sphere's equator, midway between its poles at 0 and 1.
 const EQUATOR: f64 = 0.5;
+
+/// What the faces beside a face of one rim say of it ([`Assembler::rim_contradicted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Told {
+    /// It is written the right way round.
+    Right,
+    /// Its loop is reversed.
+    Reversed,
+    /// The face's sense is wrong: with it the face lies back along the one beside it.
+    Folded,
+}
 
 /// How a sphere face that is the outside of its loops gets its seam.
 pub(super) enum Outside {
@@ -117,13 +129,17 @@ impl Assembler<'_> {
         fi: usize,
         nat: &[Vec<(EdgeId, Sense)>],
         lifted: &[Lifted],
-    ) -> Option<Outside> {
+        work: &mut Work<'_>,
+    ) -> Result<Option<Outside>> {
         let Surface::Sphere(sphere) = surface else {
-            return None;
+            return Ok(None);
         };
         let centre = sphere.frame().origin();
         let own = Perpendicular::from_frame(sphere.frame(), TURN);
-        let rims: Vec<Vec<(EdgeId, Sense)>> = if outward(surface, &own, EQUATOR)? > 0.0 {
+        let Some(out) = outward(surface, &own, EQUATOR) else {
+            return Ok(None);
+        };
+        let rims: Vec<Vec<(EdgeId, Sense)>> = if out > 0.0 {
             nat.to_vec()
         } else {
             nat.iter().map(|l| reversed(l)).collect()
@@ -136,20 +152,23 @@ impl Assembler<'_> {
                 .is_some_and(|s| s.turns == 0 && s.area > s.error)
         });
         if bounded {
-            return None;
+            return Ok(None);
         }
         let proved = if self.neighbours.settled(fi) {
             true
         } else if rims.len() == 1 {
-            let mine = self.faces.get(fi)?.loops.first()?;
-            self.patch_beside(fi, mine)
+            let mine = self.faces.get(fi).and_then(|f| f.loops.first());
+            match mine {
+                Some(mine) => self.patch_beside(fi, mine, work)?,
+                None => false,
+            }
         } else {
             rims.iter()
                 .zip(rims.iter().cycle().skip(1))
                 .all(|(l, other)| self.beyond(l, other, centre))
         };
         if !proved {
-            return None;
+            return Ok(None);
         }
         let sweeps = |about: &Perpendicular| -> Option<Vec<Sweep>> {
             rims.iter().map(|l| self.sweep(about, l)).collect()
@@ -187,16 +206,15 @@ impl Assembler<'_> {
                     .hull(&seated, nat, &[], [li, opposite])
                     .is_some_and(|(_, blocked)| blocked.widest_clear().is_some());
             if room {
-                return Some(Outside::Seated(seated));
+                return Ok(Some(Outside::Seated(seated)));
             }
         }
-        let clear = sweeps(&own)?
-            .iter()
-            .all(|s| s.turns == 0 && s.area < -s.error);
-        clear
+        let clear =
+            sweeps(&own).is_some_and(|s| s.iter().all(|s| s.turns == 0 && s.area < -s.error));
+        Ok(clear
             .then(|| self.clear_meridian(surface, nat, &[]))
             .flatten()
-            .map(Outside::Meridian)
+            .map(Outside::Meridian))
     }
 
     /// [`Sweep::ends_held`] of loop `l` about the axis through `centre` along `axis`. `None` too
@@ -241,7 +259,48 @@ impl Assembler<'_> {
     /// `centre` about its outward normal: the face, which reaches `other` without crossing `l`,
     /// is on that side of it too ([`Self::left_of`]).
     fn beyond(&self, l: &[(EdgeId, Sense)], other: &[(EdgeId, Sense)], centre: Point3) -> bool {
-        other.first().and_then(|&(e, _)| self.left_of(l, e, centre)) == Some(true)
+        other
+            .first()
+            .and_then(|&(e, _)| self.left_of(l, e, centre))
+            .or_else(|| self.left_across(l, other, centre))
+            == Some(true)
+    }
+
+    /// [`Self::left_of`] for a loop `other` across the sphere from `l`: two flats of one depth
+    /// have rims whose points are opposite each other, so every axis through a point of one
+    /// meets the other. About the axis towards the middle of `other`, where all of `l` lies lower
+    /// than all of `other`, the sphere above `l` holds `other` and that end of the axis: both are
+    /// on one side of `l`.
+    fn left_across(
+        &self,
+        l: &[(EdgeId, Sense)],
+        other: &[(EdgeId, Sense)],
+        centre: Point3,
+    ) -> Option<bool> {
+        let mut to = Vec3::default();
+        for &(e, _) in other {
+            let x = self.edge_in(e)?;
+            for share in [0.0, 0.25, 0.5, 0.75] {
+                to += x
+                    .curve
+                    .point(x.interval.min() + x.interval.length() * share)
+                    - centre;
+            }
+        }
+        let about = about_axis(centre, to)?;
+        let heights = |l| -> Option<[f64; 2]> {
+            let pieces = self.fine_pieces(&about, l)?;
+            Some(
+                pieces
+                    .iter()
+                    .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
+                        [lo.min(p.heights[0]), hi.max(p.heights[1])]
+                    }),
+            )
+        };
+        let apart = heights(l)?[1] + self.allowance() < heights(other)?[0] - self.allowance();
+        let [there, _] = self.sweep(&about, l).filter(|_| apart)?.ends_held()?;
+        Some(there)
     }
 
     /// Whether loop `l`, on the sphere about `centre` about its outward normal, has edge `e` on
@@ -271,29 +330,42 @@ impl Assembler<'_> {
         surface: &Surface,
         fi: usize,
         nat: &[Vec<(EdgeId, Sense)>],
-    ) -> Option<f64> {
-        let (about, outward) = self.closed_revolution(surface)?;
-        let mine = &self.faces.get(fi)?.loops;
+        work: &mut Work<'_>,
+    ) -> Result<Option<f64>> {
+        let Some((about, outward)) = self.closed_revolution(surface) else {
+            return Ok(None);
+        };
+        let Some(mine) = self.faces.get(fi).map(|f| &f.loops) else {
+            return Ok(None);
+        };
         if nat.is_empty() || nat.len() != mine.len() {
-            return None;
+            return Ok(None);
         }
         for (l, written) in nat.iter().zip(mine) {
-            let s = self.sweep(&about, l)?;
-            let hole = s.turns == 0 && outward * s.area < -s.error;
-            if !hole || !self.patch_beside(fi, written) {
-                return None;
+            let hole = self
+                .sweep(&about, l)
+                .is_some_and(|s| s.turns == 0 && outward * s.area < -s.error);
+            if !hole || !self.patch_beside(fi, written, work)? {
+                return Ok(None);
             }
         }
         let arcs = nat
             .iter()
             .map(|l| self.fine_pieces(&about, l))
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Option<Vec<_>>>();
         let blocked = Blocked {
-            arcs: arcs.iter().flatten().map(Piece::blocked).collect(),
+            arcs: arcs
+                .iter()
+                .flatten()
+                .flatten()
+                .map(Piece::blocked)
+                .collect(),
         };
-        [0.0, 0.25, 0.5, 0.75]
-            .into_iter()
-            .find(|&u| blocked.clear(about.angle_at(u)))
+        Ok(arcs.and(
+            [0.0, 0.25, 0.5, 0.75]
+                .into_iter()
+                .find(|&u| blocked.clear(about.angle_at(u))),
+        ))
     }
 
     /// A revolution closed at both poles whose generator's height goes one way between them:
@@ -339,8 +411,24 @@ impl Assembler<'_> {
         Some((about, outward))
     }
 
-    /// Turns the one rim of face `fi` ([`Self::rim_contradicted`], [`Note::TurnedFace`]): the
-    /// face is then what the rim encloses.
+    /// Sets face `fi` right by what is told of its rim, and returns whether that changed it.
+    pub(super) fn set_right(&mut self, fi: usize, said: Told) -> bool {
+        match said {
+            Told::Right => return false,
+            Told::Reversed => self.turn_rim(fi),
+            Told::Folded => {
+                if let Some(f) = self.faces.get_mut(fi) {
+                    f.natural = !f.natural;
+                    let face = f.entity;
+                    self.notes.push(Note::TurnedFace { face });
+                }
+            }
+        }
+        true
+    }
+
+    /// Turns the one rim of face `fi` ([`Told::Reversed`], [`Note::TurnedFace`]): the face is then
+    /// what the rim encloses.
     pub(super) fn turn_rim(&mut self, fi: usize) {
         let Some(f) = self.faces.get_mut(fi) else {
             return;
@@ -355,11 +443,18 @@ impl Assembler<'_> {
         self.notes.push(Note::TurnedFace { face });
     }
 
-    /// Whether a face beside face `fi` says that its one rim is written the wrong way round, or
-    /// `Some(false)` that it is right: that face is on a plane, a cylinder or a cone, its own
-    /// loops are proved right ([`Self::runs_right`]), and it runs the rim the same way as this
-    /// face, where two faces of a closed shell run it against each other. Not in a sheet, whose
+    /// What the faces beside face `fi` say of its one rim ([`Told`]): each that is right in itself
+    /// ([`Self::runs_right`]) says that the rim is reversed where it runs it the same way as this
+    /// face, for two faces of a closed shell run it against each other. Not in a sheet, whose
     /// faces may face either way. `None` where nothing tells, or they say both.
+    ///
+    /// Where the two are tangent along the rim more is told, on a sphere: they lie on opposite
+    /// sides of it, whichever way each looks ([`Self::smooth`]). A face that runs it against the
+    /// other and looks the other way is folded back along it, and its sense is what is wrong (the
+    /// round tip of a cone). One that runs it the same way and looks the other way is written
+    /// inside out as a whole, and lies where it should.
+    ///
+    /// A spline is asked last, where no other face tells: its loops are fitted for it.
     ///
     /// On a sphere every rim is asked so, whichever way it runs and wherever the poles are: a rim
     /// round a pole has one on each side, and which of its sides holds none depends on the frame.
@@ -374,7 +469,55 @@ impl Assembler<'_> {
     ///
     /// Not a lune the flats beside it left open ([`Self::settle_lunes`]): a void's shell may face
     /// either way, so there a flat that is right in itself still names no side.
-    pub(super) fn rim_contradicted(&self, fi: usize) -> Option<bool> {
+    pub(super) fn rim_contradicted(&self, fi: usize, work: &mut Work<'_>) -> Result<Option<Told>> {
+        let Some(beside) = self.beside_one_rim(fi) else {
+            return Ok(None);
+        };
+        let Some(f) = self.faces.get(fi) else {
+            return Ok(None);
+        };
+        let sphere = matches!(f.surface, Surface::Sphere(_));
+        let mine: Vec<(EdgeId, Sense)> = f.loops.iter().flatten().copied().collect();
+        let rim: BTreeSet<EdgeId> = mine.iter().map(|&(e, _)| e).collect();
+        let (mut said, mut flat) = (Vec::new(), false);
+        for spline in [false, true] {
+            if flat || !said.is_empty() {
+                break;
+            }
+            for (&gi, &against) in &beside {
+                let Some(g) = self.neighbours.face(gi).filter(|g| {
+                    g.shell == f.shell && matches!(g.surface, Surface::Nurbs(_)) == spline
+                }) else {
+                    continue;
+                };
+                match self.runs_right(gi, &rim, work)? {
+                    Some(true) => {
+                        let smooth = sphere.then(|| self.smooth(fi, gi, &mine, work)).flatten();
+                        said.push(match (against, smooth) {
+                            (true, Some(false)) => Told::Folded,
+                            (true, _) | (false, Some(false)) => Told::Right,
+                            (false, _) => Told::Reversed,
+                        });
+                    }
+                    Some(false) => {
+                        flat |= matches!(g.surface, Surface::Plane(_)) && g.loops.len() == 1;
+                    }
+                    None => {}
+                }
+            }
+        }
+        Ok(match said.first() {
+            Some(&first) if said.iter().all(|&s| s == first) => Some(first),
+            // On a sphere they may say both; a revolution's rim that one says is right stays.
+            Some(_) => (!sphere && said.contains(&Told::Right)).then_some(Told::Right),
+            None => flat.then_some(Told::Right),
+        })
+    }
+
+    /// The faces beside the one rim of face `fi` that are asked whether it is written the wrong
+    /// way round ([`Self::rim_contradicted`]), each with whether it runs the rim against the face;
+    /// `None` where the face is not to be asked about.
+    fn beside_one_rim(&self, fi: usize) -> Option<BTreeMap<usize, bool>> {
         let f = self.faces.get(fi)?;
         let [mine] = f.loops.as_slice() else {
             return None;
@@ -404,28 +547,7 @@ impl Assembler<'_> {
                 return None;
             }
         }
-        let rim: BTreeSet<EdgeId> = mine.iter().map(|&(e, _)| e).collect();
-        let (mut right, mut wrong, mut flat) = (false, false, false);
-        for (gi, against) in beside {
-            let Some(g) = self.neighbours.face(gi).filter(|g| g.shell == f.shell) else {
-                continue;
-            };
-            match self.runs_right(gi, &rim) {
-                Some(true) if against => right = true,
-                Some(true) => wrong = true,
-                Some(false) => {
-                    flat |= matches!(g.surface, Surface::Plane(_)) && g.loops.len() == 1;
-                }
-                None => {}
-            }
-        }
-        match (right, wrong) {
-            (false, true) => Some(true),
-            (true, false) => Some(false),
-            // On a sphere they may say both; a revolution's rim that one says is right stays.
-            (true, true) => (!sphere).then_some(false),
-            (false, false) => flat.then_some(false),
-        }
+        Some(beside)
     }
 
     /// Whether the face of `entity` was taken as the narrower of the two lunes of its loop.
@@ -439,59 +561,74 @@ impl Assembler<'_> {
     /// a plane, a cylinder or a cone, whose loops tell on their own (the pin's `runs_right`):
     /// the face's outer loop anticlockwise about the surface's natural normal, every other
     /// clockwise. `None` on another surface, or where the loops cannot be measured.
-    pub(super) fn runs_right(&self, gi: usize, rim: &BTreeSet<EdgeId>) -> Option<bool> {
-        let g = self.neighbours.face(gi)?;
+    pub(super) fn runs_right(
+        &self,
+        gi: usize,
+        rim: &BTreeSet<EdgeId>,
+        work: &mut Work<'_>,
+    ) -> Result<Option<bool>> {
+        let Some(g) = self.neighbours.face(gi) else {
+            return Ok(None);
+        };
         let nat: Vec<Vec<(EdgeId, Sense)>> = if g.natural {
             g.loops.clone()
         } else {
             g.loops.iter().map(|l| reversed(l)).collect()
         };
         match &g.surface {
-            Surface::Plane(_) => self.flat_runs_right(gi, &nat, rim),
-            Surface::Cylinder(_) | Surface::Cone(_) => self.wall_runs_right(&g.surface, &nat, rim),
-            _ => None,
+            Surface::Plane(_) => self.flat_runs_right(&g.surface, &nat, rim, work),
+            Surface::Cylinder(_) | Surface::Cone(_) => {
+                Ok(self.wall_runs_right(&g.surface, &nat, rim))
+            }
+            // Closed neither way, a loop bounds a face one way only there too.
+            Surface::Nurbs(n)
+                if n.period(ParamAxis::U).is_none() && n.period(ParamAxis::V).is_none() =>
+            {
+                self.flat_runs_right(&g.surface, &nat, rim, work)
+            }
+            _ => Ok(None),
         }
     }
 
-    /// [`Self::runs_right`] on a plane, by the certified signed area of the loops' exact
-    /// pcurves: the face as a whole bounds a region ([`Self::plane_way`]), and of the loops with
+    /// [`Self::runs_right`] on a plane or an open spline, by the certified signed area of the loops' exact
+    /// pcurves ([`Self::region`]): the face as a whole bounds a region, and of the loops with
     /// an edge in `rim` one that alone runs clockwise is a hole in it, and one that runs
     /// anticlockwise must be the outer one, enclosing more than all the others.
     fn flat_runs_right(
         &self,
-        gi: usize,
+        surface: &Surface,
         nat: &[Vec<(EdgeId, Sense)>],
         rim: &BTreeSet<EdgeId>,
-    ) -> Option<bool> {
-        if !self.plane_way(gi)? {
-            return Some(false);
+        work: &mut Work<'_>,
+    ) -> Result<Option<bool>> {
+        let whole = self.region(surface, nat, work)?;
+        if whole != Some(true) || nat.len() == 1 {
+            return Ok(whole);
         }
-        if nat.len() == 1 {
-            return Some(true);
-        }
-        let surface = &self.faces.get(gi)?.surface;
-        let way = |loops: &[Vec<(EdgeId, Sense)>]| {
-            let records = self.draft.exact_loops(surface, loops, self.doc).ok()?;
-            FaceRecord::new(surface.clone(), [ShellId::from_raw(0); 2], records).is_bounded_region()
-        };
         for (i, l) in nat.iter().enumerate() {
-            if !l.iter().any(|(e, _)| rim.contains(e)) || !way(core::slice::from_ref(l))? {
+            if !l.iter().any(|(e, _)| rim.contains(e)) {
                 continue;
+            }
+            match self.region(surface, core::slice::from_ref(l), work)? {
+                Some(true) => {}
+                Some(false) => continue,
+                None => return Ok(None),
             }
             // The loop with every other one as a hole in it.
             let mut as_outer = vec![l.clone()];
             for (_, other) in nat.iter().enumerate().filter(|&(k, _)| k != i) {
-                as_outer.push(if way(core::slice::from_ref(other))? {
-                    reversed(other)
-                } else {
-                    other.clone()
-                });
+                match self.region(surface, core::slice::from_ref(other), work)? {
+                    Some(true) => as_outer.push(reversed(other)),
+                    Some(false) => as_outer.push(other.clone()),
+                    None => return Ok(None),
+                }
             }
-            if !way(&as_outer)? {
-                return Some(false);
+            match self.region(surface, &as_outer, work)? {
+                Some(true) => {}
+                said => return Ok(said),
             }
         }
-        Some(true)
+        Ok(Some(true))
     }
 
     /// [`Self::runs_right`] on a cylinder or a cone, by the areas its loops enclose in its angle

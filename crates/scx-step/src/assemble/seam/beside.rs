@@ -16,11 +16,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{EdgeId, VertexId};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_nurbs::Approach;
 use scx_surface::{Surface, Torus};
 
-use super::outside::same_sphere;
+use super::outside::{Told, same_sphere};
 use super::{Work, poles, reversed, revolution, slit};
 use crate::assemble::{Assembler, FaceIn, Result};
+
+/// The sine of the angle up to which two faces are tangent along an edge: far past what a file
+/// rounds a fillet's tangency to, far short of a crease anyone draws.
+const TANGENT: f64 = 1e-2;
 
 /// A face as the file has it, before the seam pass.
 pub(super) struct Seen {
@@ -75,6 +80,13 @@ impl Neighbours {
 
     pub(super) fn face(&self, fi: usize) -> Option<&Seen> {
         self.faces.get(fi)
+    }
+
+    /// Whether face `gi` runs edge `e`.
+    fn shared(&self, gi: usize, e: EdgeId) -> bool {
+        self.users
+            .get(&e)
+            .is_some_and(|u| u.iter().any(|&(k, _)| k == gi))
     }
 
     /// Whether face `fi`, on a sphere, has its side settled: its loops are right.
@@ -229,15 +241,13 @@ impl Assembler<'_> {
         self.neighbours.settled.clone_from(&settled);
         // Whether a rim is turned is told by planes, cylinders and cones alone, and only rims on
         // other surfaces are: no turn bears on another.
-        let told: Vec<(usize, bool)> = (0..self.faces.len())
-            .filter_map(|fi| Some((fi, self.rim_contradicted(fi)?)))
-            .collect();
+        let mut told: Vec<(usize, Told)> = Vec::new();
+        for fi in 0..self.faces.len() {
+            told.extend(self.rim_contradicted(fi, work)?.map(|said| (fi, said)));
+        }
         let mut turned = false;
-        for (fi, wrong) in told {
-            if wrong {
-                self.turn_rim(fi);
-                turned = true;
-            }
+        for (fi, said) in told {
+            turned |= self.set_right(fi, said);
             if matches!(
                 self.faces.get(fi).map(|f| &f.surface),
                 Some(Surface::Sphere(_))
@@ -295,17 +305,29 @@ impl Assembler<'_> {
     ///
     /// - a face of its own kind ([`is_kin`]), where the whole run of them agrees with the faces
     ///   beside it ([`Neighbours::runs_of_kin`]); or
-    /// - a face whose own loops tell that they run the right way round ([`Self::runs_right`]).
+    /// - a face whose own loops tell that they run the right way round ([`Self::runs_right`]); or
+    /// - a face on another sphere or ring, where both runs of kin agree with the faces beside
+    ///   them. Such a face is a patch or the rest of its own surface as this one is: two balls
+    ///   joined are each a ball less the cap inside the other, one scooped out of the other is
+    ///   that cap. A loop that alone were wrong would run the edge the other way.
+    ///
+    /// Not where the two are tangent along an edge and look opposite ways there
+    /// ([`Self::smooth`]): this face's sense is then what is wrong.
     ///
     /// The void shells the reader leaves out are gone before the assembly
     /// (`without_flat_voids`), so every face here counts, as the pin's faces of its shells do.
-    pub(super) fn patch_beside(&self, fi: usize, mine: &[(EdgeId, Sense)]) -> bool {
+    pub(super) fn patch_beside(
+        &self,
+        fi: usize,
+        mine: &[(EdgeId, Sense)],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
         let Some(own) = self.neighbours.face(fi) else {
-            return false;
+            return Ok(false);
         };
         let beside = self.neighbours.beside(fi, mine);
         if beside.values().any(|&against| !against) {
-            return false;
+            return Ok(false);
         }
         let kin = |gi: &usize| {
             self.neighbours
@@ -313,12 +335,67 @@ impl Assembler<'_> {
                 .is_some_and(|g| is_kin(own, g, self.allowance()))
         };
         if self.neighbours.agree.get(&fi) == Some(&true) && beside.keys().any(kin) {
-            return true;
+            return Ok(true);
         }
         let rim: BTreeSet<EdgeId> = mine.iter().map(|&(e, _)| e).collect();
-        beside
-            .keys()
-            .any(|&gi| self.runs_right(gi, &rim) == Some(true))
+        let agrees = |k: &usize| self.neighbours.agree.get(k) == Some(&true);
+        let other = |gi: &usize| {
+            agrees(&fi)
+                && agrees(gi)
+                && self
+                    .neighbours
+                    .face(*gi)
+                    .is_some_and(|g| match (&own.surface, &g.surface) {
+                        (Surface::Sphere(a), Surface::Sphere(b)) => {
+                            !same_sphere(a, b, self.allowance())
+                        }
+                        (Surface::Sphere(_), Surface::Torus(_))
+                        | (Surface::Torus(_), Surface::Sphere(_)) => true,
+                        (a @ Surface::Torus(_), b @ Surface::Torus(_)) => {
+                            !one_surface(a, b, self.allowance())
+                        }
+                        _ => false,
+                    })
+        };
+        for gi in beside.keys() {
+            if other(gi) || self.runs_right(*gi, &rim, work)? == Some(true) {
+                return Ok(self.smooth(fi, *gi, mine, work) != Some(false));
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether faces `fi` and `gi` look the same way where they are tangent along an edge of
+    /// `mine` they share, read at its middle; `None` where they are tangent along none. A solid
+    /// runs on smoothly there and does not fold back on itself, so the two lie on opposite sides
+    /// of the edge.
+    pub(super) fn smooth(
+        &self,
+        fi: usize,
+        gi: usize,
+        mine: &[(EdgeId, Sense)],
+        work: &mut Work<'_>,
+    ) -> Option<bool> {
+        let [f, g] = [self.neighbours.face(fi)?, self.neighbours.face(gi)?];
+        mine.iter()
+            .filter(|&&(e, _)| self.neighbours.shared(gi, e))
+            .find_map(|&(e, _)| {
+                let x = self.edge_in(e)?;
+                let p = x.curve.point(x.interval.mid());
+                let mut looks = |face: &Seen| {
+                    let at = face
+                        .surface
+                        .invert(p, None, None, work.budget, work.stop)
+                        .ok()?;
+                    let n = face
+                        .surface
+                        .normal(at.into_foot().at, [Approach::Above; 2])?
+                        .as_vec();
+                    Some(if face.natural { n } else { -n })
+                };
+                let (a, b) = (looks(f)?, looks(g)?);
+                (a.cross(b).length() <= TANGENT).then(|| a.dot(b) > 0.0)
+            })
     }
 
     /// The faces sharing an edge with `mine` of face `fi` that are its kin on one and the same
