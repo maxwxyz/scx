@@ -163613,6 +163613,10 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   Two walls that each stand steep can meet in a line almost along the net, and their corner goes along that line: at each vertex the projection of the net's normal on the line of every two walls
   outside the group is bounded the same way (`build::corner_stays`), for a shift within the rounding too. `z = 0.1x + y` and `z = 0.1x - y` move their corner by 4.02e-5 for 4e-6, each edge by 5.6e-6.
   A wedge 3.5e-6 beside a plate's wall whose next side leaves it at 9 degrees stays on its own net (2.2e-5 at the corner).
+- **A wall is read from its own side** (`build::read_inside`). Eight twins stayed apart for want of a box of normals at a corner, not for a shallow line: three of `two_ovals` because a face that ends at a crease of its net
+  ends an ulp or two past the knot, and that sliver of the next span, run on as the wall, encloses nothing; four of `two_ovals` (drafted walls) and one of `sphere_box` (blends) because their partials had no enclosure.
+  A stretch at the box's end shorter than the rounding on the surface is now left out, its length is added to the shift, and the partials are taken on the face's side. A drafted wall's partials come from its definition
+  and a blend's from the net it is exactly (`Surface::partials_over`, new). A face whose box passes the cut of a closed net is not proved, and stays apart.
 - **Asked last**, once every other pair is joined, so that a group of three or more is held to one surface and no move adds to another.
 - **Open: a face with a circle in its loops.** `pt-1c163c6a4a8a2e36`, a cylinder of radius 27.5 joined to a block with both floors on one plane, still has 8 faces for 7 as NURBS. The floors are found and
   proved, and the disc's arc has no exact pcurve on the grown net (`takes_boundary` says no), so they stay two. The survivor's own pcurves stand on the net run on, and the other face's can be fitted
@@ -163621,7 +163625,7 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - Points: nine of `spline_plate`'s twins, seven now a match and the two on the curvature round ahead of the pin, which refuses them.
   Eleven more twins now have the plain body's faces and lose their `twin scx` line: nine of `two_ovals` (PF4787), `sphere_box` `seam_in_turn_round_nurbs` and `six_edge_vertex` `unblended_nurbs` (PF6548).
 - Tests: scx-boolean `flat_nets_that_run_on_in_each_other_are_one_face` (joined and cut, the same 8 faces and volume from planes and from nets); scx-surface `cover::along::tests`;
-  `build::edge_tests` (the twisted wall, curved walls steep all along or only at both ends, the shallow line of two steep walls),
+  `build::edge_tests` (the twisted wall, curved walls steep all along or only at both ends, the shallow line of two steep walls), a wall that ends at a crease),
   `a_corner_that_two_leaning_walls_move_past_the_zone_stays_on_its_own_net` and `a_flat_net_a_few_microns_beside_another_is_one_face_with_it` (a real shift, through a whole Boolean).
 
 sampled: none. retries: none. slow-downs: a pair of flat nets in line at an edge costs one proof, two for a bilinear net that grew, and one more writing of their loops; no other merge pays for it.
