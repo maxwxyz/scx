@@ -17,6 +17,7 @@ use scx_mass::RelAccuracy;
 use scx_num::units::Length;
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
+use scx_step::ClosedModels;
 use scx_step::validation::{
     Kind, Limits, Near, On, Outcome, Report, Unchecked, Value, Why, compare, measure_items, needed,
 };
@@ -24,7 +25,7 @@ use scx_step::write::{Body, ItemValidation, Part, WriteOptions};
 
 mod validation_files;
 
-use validation_files::{Opened, at, block, file, frame, open, run, sheet};
+use validation_files::{Opened, at, block, cells, file, frame, open, open_as, run, sheet};
 
 /// The file of one part of `bodies`, with the values of the items `which` has.
 fn part(bodies: &[&Brep], which: ItemValidation) -> String {
@@ -383,6 +384,7 @@ fn a_body_of_several_solids_and_a_sheet_has_an_aspect_for_each_kind() {
             (Kind::Area, right),
             (Kind::Centre, right),
             (Kind::SheetArea, right),
+            (Kind::SheetCentre, right),
         ]
     );
 }
@@ -687,8 +689,8 @@ fn a_centres_limit_goes_by_the_volume_without_a_box() {
 }
 
 /// The caller changes a limit without the others: a volume 1 % off matches within 2 % and differs
-/// within 0.5 %, a centre 0.05 mm off differs within 0.01 mm. A limit that is no number matches
-/// nothing.
+/// within 0.5 %, a centre 0.05 mm off differs within 0.01 mm. A limit that is no number, or is
+/// below 0, matches nothing, whatever the other part of it allows.
 #[test]
 fn the_caller_changes_the_limits() {
     let body = block([10.0, 20.0, 30.0]);
@@ -706,6 +708,30 @@ fn the_caller_changes_the_limits() {
     assert!(!of(&moved, |l| l.centre = Near::new(0.01, 0.0)));
     assert!(!of(&volume(6000.0), |l| l.volume = f64::NAN));
     assert!(!of(&moved, |l| l.centre = Near::new(f64::NAN, 0.0)));
+    assert!(!of(&moved, |l| l.centre = Near::new(-1.0, 1.0)));
+    assert!(!of(&moved, |l| l.centre = Near::new(1.0, -1e-3)));
+    // Nothing is within less than nothing of 0, and 0 is.
+    let nothing = |limit: f64| {
+        let [shape, context, mm] = anchors(&[&body]);
+        let ex = scx_p21::parse(&stating(&[&body], "")).unwrap().exchange;
+        let (face, rep) = (
+            all(&ex, "ADVANCED_FACE")[0],
+            the(&stating(&[&body], ""), "ADVANCED_BREP_SHAPE_REPRESENTATION"),
+        );
+        let entities = format!(
+            "#9030=SHAPE_ASPECT('','',#{shape},.F.);\n#9020={};\n\
+             #9031=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#9030,#{rep},#{face});\n",
+            area(0.0)
+        );
+        let entities = property([9030, context, mm], "#9020", &entities);
+        let mut opened = open(&stating(&[&body], &entities));
+        opened.sizes.insert(face, 0.0);
+        let mut limits = Limits::default();
+        limits.area = limit;
+        stated_outcome(&compare(&opened.ex, &opened.found().within(limits)))
+    };
+    assert_eq!(nothing(0.0), Outcome::Matches);
+    assert!(matches!(nothing(-1.0), Outcome::Differs { .. }));
 }
 
 /// The length of an edge, in inches, against the block's edges of 25.4 mm: 1 in is right, 1.006 in
@@ -779,4 +805,178 @@ fn a_file_of_aspects_that_name_everything_is_cut_off() {
             .iter()
             .all(|a| a.outcome != Outcome::NotStated)
     );
+}
+
+/// Of a body whose cells share a face the file has it twice, and so do the values of the body by
+/// itself: 6 and 10 mm² for the solids, or for the closed surfaces, of its cells.
+#[test]
+fn a_bodys_own_values_have_a_face_written_twice_twice() {
+    for (solid, name) in [
+        (true, "surface area measure"),
+        (false, "independent surface area measure"),
+    ] {
+        let text = part(&[&cells([solid; 2])], ItemValidation::BODIES);
+        let opened = open_as(&text, ClosedModels::Surfaces);
+        // The part's, and the body's.
+        let areas = measures(&opened.ex, name);
+        assert!(same(&areas, &[16.0; 2]), "{areas:?}");
+        let report = opened.compare();
+        assert!(
+            report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+            "{report:#?}"
+        );
+    }
+}
+
+/// A cube of a thousandth of a millimetre states the box its corners reach. The certified box the
+/// caller has of it is wider by the zone, more than 0.5 % of it: that is no difference, a corner
+/// 0.001 mm off is.
+#[test]
+fn a_very_small_parts_box_matches() {
+    let cube = block([1e-3; 3]);
+    let report = open(&part(&[&cube], ItemValidation::default())).compare();
+    let boxes: Vec<Outcome> = stated(&report)
+        .into_iter()
+        .filter(|s| s.1 == Kind::BoundingBox)
+        .map(|s| s.2)
+        .collect();
+    assert_eq!(boxes, [Outcome::Matches]);
+    let ends = [[0.0; 3], [2e-3, 1e-3, 1e-3]].map(|c| point("bounding box corner point", c));
+    let defined = format!("#9020={};\n#9021={};\n", ends[0], ends[1]);
+    let entities = property(anchors(&[&cube]), "#9020,#9021", &defined);
+    let report = open(&stating(&[&cube], &entities)).compare();
+    assert!(matches!(stated_outcome(&report), Outcome::Differs { .. }));
+}
+
+/// An aspect of the block 10 x 20 x 30 that names a face of it by the shell it is in, by an
+/// oriented face, or by a usage, in simple and in complex instances: the area of the face, 200,
+/// 300 or 600 mm², is found.
+/// Where one of the lists does not read, the total of the others is not the value: nothing is
+/// checked.
+#[test]
+fn a_list_that_does_not_read_gives_no_total_of_the_rest() {
+    let body = block([10.0, 20.0, 30.0]);
+    let [shape, context, mm] = anchors(&[&body]);
+    let plain = stating(&[&body], "");
+    let ex = scx_p21::parse(&plain).unwrap().exchange;
+    let faces = all(&ex, "ADVANCED_FACE");
+    let (face, other) = (faces[0], faces[1]);
+    let rep = the(&plain, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let size = |id: u64| {
+        let opened = open(&part(&[&body], ItemValidation::ALL));
+        opened.sizes[&id]
+    };
+    let (one, two) = (size(face), size(other));
+    let of = |value: f64, usage: &str, entities: &str| {
+        let entities = format!(
+            "#9030=SHAPE_ASPECT('','',#{shape},.F.);\n#9020={};\n{usage}{entities}",
+            area(value)
+        );
+        let entities = property([9030, context, mm], "#9020", &entities);
+        stated_outcome(&open(&stating(&[&body], &entities)).compare())
+    };
+    let usage = |items: &str| {
+        format!(
+            "#9031=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#9030,#{rep},\
+             SET_REPRESENTATION_ITEM(({items})));\n"
+        )
+    };
+    // What reads.
+    let shell = format!("#9032=OPEN_SHELL('',(#{other}));\n");
+    let complex = format!(
+        "#9032=( CONNECTED_FACE_SET((#9033)) OPEN_SHELL() REPRESENTATION_ITEM('') \
+         TOPOLOGICAL_REPRESENTATION_ITEM() );\n\
+         #9033=( FACE(*) ORIENTED_FACE(#{other},.T.) REPRESENTATION_ITEM('') \
+         TOPOLOGICAL_REPRESENTATION_ITEM() );\n"
+    );
+    let oriented =
+        format!("#9032=OPEN_SHELL('',(#9033));\n#9033=ORIENTED_FACE('',*,#{other},.T.);\n");
+    let both = usage(&format!("#{face},#9032"));
+    for more in [&shell, &complex, &oriented] {
+        assert_eq!(of(one + two, &both, more), Outcome::Matches, "{more}");
+    }
+    let complex_usage = format!(
+        "#9031=( GEOMETRIC_ITEM_SPECIFIC_USAGE() \
+         ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#9030,#{rep},#{face}) );\n"
+    );
+    assert_eq!(of(one, &complex_usage, ""), Outcome::Matches);
+    let link = format!(
+        "#9040=PROPERTY_DEFINITION('','',#9030);\n#9041=SHAPE_REPRESENTATION('',(#{face}),#{context});\n\
+         #9042=( PROPERTY_DEFINITION_REPRESENTATION(#9040,#9041) SHAPE_DEFINITION_REPRESENTATION() );\n"
+    );
+    assert_eq!(of(one, "", &link), Outcome::Matches);
+    // What does not: the face that does has the area stated.
+    let unreadable = |entity| not(Why::Unreadable { entity });
+    for shell in [
+        "OPEN_SHELL('',$)",
+        "OPEN_SHELL('')",
+        "( CONNECTED_FACE_SET($) OPEN_SHELL() REPRESENTATION_ITEM('') )",
+    ] {
+        let more = format!("#9032={shell};\n");
+        assert_eq!(of(one, &both, &more), unreadable(9032), "{shell}");
+    }
+    let short = "#9035=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#9030);\n";
+    let good = usage(&format!("#{face}"));
+    assert_eq!(of(one, &good, short), unreadable(9030));
+    let link = "#9040=PROPERTY_DEFINITION('','',#9030);\n\
+                #9042=SHAPE_DEFINITION_REPRESENTATION(#9040,$);\n";
+    assert_eq!(of(one, &good, link), unreadable(9030));
+}
+
+/// A surface model of a closed shell and an open one, a box's surface of 2200 mm² and a sheet of
+/// 600 mm² beside it, comes in as a body for each, and the figures of the part and of the model
+/// are those of both. When the caller has nothing of one of its shells, no total of the others is
+/// given for it.
+#[test]
+fn a_surface_model_of_several_shells_is_all_of_them() {
+    let solid = block([10.0, 20.0, 30.0]);
+    let mut draft = solid.edit();
+    for r in solid.regions().filter(|r| r.is_solid()) {
+        draft.region_mut(r.id()).unwrap().solid = false;
+    }
+    let closed = draft.finish(&scx_brep::Document::default()).unwrap().0;
+    let flat = sheet(&at([0.0, 0.0, 50.0]), [20.0, 30.0]);
+    let bodies = [&closed, &flat];
+    let text = stating(&bodies, "");
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    let [a, b] = all(&ex, "SHELL_BASED_SURFACE_MODEL")[..] else {
+        panic!("{text}")
+    };
+    let [c, o] = [the(&text, "CLOSED_SHELL"), the(&text, "OPEN_SHELL")];
+    let rep = the(&text, "MANIFOLD_SURFACE_SHAPE_REPRESENTATION");
+    let [shape, context, mm] = anchors(&bodies);
+    // The first model has both shells, and the second is in no representation.
+    let one = |text: &str| {
+        let text = text.replace(&format!("(#{c}));"), &format!("(#{c},#{o}));"));
+        text.replace(&format!("#{a},#{b},"), &format!("#{a},"))
+    };
+    let value = area(2800.0).replace("'surface", "'independent surface");
+    let entities = format!(
+        "#9030=SHAPE_ASPECT('','',#{shape},.F.);\n#9020={value};\n\
+         #9031=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#9030,#{rep},#{a});\n\
+         #9043=PROPERTY_DEFINITION('geometric validation property','',#{shape});\n\
+         #9044=PROPERTY_DEFINITION_REPRESENTATION(#9043,#9001);\n"
+    );
+    let text = stating(&bodies, &property([9030, context, mm], "#9020", &entities));
+    let mut opened = open(&one(&text));
+    assert_eq!(opened.import.built.len(), 2);
+    let right = |on| (on, Kind::SheetArea, Outcome::Matches);
+    let of_both = stated(&opened.compare());
+    let [(On::Aspect(9030), ..), (part @ On::Part(_), ..)] = of_both[..] else {
+        panic!("{of_both:?}")
+    };
+    assert_eq!(of_both, [right(On::Aspect(9030)), right(part)]);
+
+    // A caller that reads the shells and not the model.
+    let items = &mut opened.parts[0].items;
+    let kinds: Vec<bool> = items
+        .iter()
+        .map(|i| opened.import.built[i.body.unwrap()].body.faces().len() == 1)
+        .collect();
+    for (item, open) in items.iter_mut().zip(kinds) {
+        item.item = if open { o } else { c };
+    }
+    assert_eq!(stated(&opened.compare()), of_both);
+    opened.parts[0].items.retain(|i| i.item == c);
+    assert_eq!(stated(&opened.compare())[0].2, not(Why::Item { item: o }));
 }

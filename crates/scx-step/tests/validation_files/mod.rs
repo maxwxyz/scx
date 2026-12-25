@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use scx_bodyq::tight_body_box;
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Faces, Membership, Rule, boolean, merge};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -27,7 +27,7 @@ use scx_p21::Exchange;
 use scx_planar::{Region, Segment};
 use scx_step::validation::{self, Found, Measured, PartBodies, PartItem, Report, measure_items};
 use scx_step::write::{Part, WriteOptions, write};
-use scx_step::{Import, ReadOptions, SolidOrSheet, import};
+use scx_step::{ClosedModels, Import, ReadOptions, SolidOrSheet, import};
 
 pub fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
@@ -56,6 +56,31 @@ pub fn block(size: [f64; 3]) -> Brep {
     run(|cx| scx_make::block(&at([0.0; 3]), size.map(Length::from_mm), cx))
         .unwrap()
         .body
+}
+
+/// Two cells side by side, 1 x 1 x 1 at x = 0 and 2 x 1 x 1 at x = 1, with the face between them,
+/// each solid or empty: one body of 11 faces.
+pub fn cells(solid: [bool; 2]) -> Brep {
+    let second = run(|cx| {
+        let size = [2.0, 1.0, 1.0].map(Length::from_mm);
+        scx_make::block(&at([1.0, 0.0, 0.0]), size, cx)
+    })
+    .unwrap()
+    .body;
+    run(|cx| {
+        let every = |_: Membership, _: Membership| true;
+        let rule = Rule {
+            solid: &|m: Membership| {
+                (m == Membership::A && solid[0]) || (m == Membership::B && solid[1])
+            },
+            faces: Faces::Where(&every),
+        };
+        merge(&[&block([1.0; 3]), &second], cx)
+            .unwrap()
+            .select(&rule, cx)
+            .unwrap()
+            .body
+    })
 }
 
 /// A rectangular sheet of one face, `size` from the origin of `on` along its x and y.
@@ -111,11 +136,17 @@ pub struct Opened {
 /// `text` read and built, and every built body measured: each part's items are those its
 /// instances' own representations list.
 pub fn open(text: &str) -> Opened {
+    open_as(text, ClosedModels::Solids)
+}
+
+/// [`open`], with the surface models of closed shells read as `closed`.
+pub fn open_as(text: &str, closed: ClosedModels) -> Opened {
     let ex = scx_p21::parse(text).unwrap().exchange;
-    let opts = ReadOptions::default().keeping_refused_as_surfaces();
+    let opts = ReadOptions::default()
+        .keeping_refused_as_surfaces()
+        .reading_closed_models(closed);
     let import = run(|cx| import(&ex, &opts, cx)).unwrap();
     let tree = &import.read.products;
-    let index = |entity: u64| import.built.iter().position(|b| b.entity == entity);
     let mut parts: Vec<PartBodies> = tree
         .instances
         .iter()
@@ -134,10 +165,20 @@ pub fn open(text: &str) -> Opened {
     for p in tree.placed.iter().filter(|p| p.mapped_by.is_empty()) {
         let items = &mut parts[p.instance].items;
         if !items.iter().any(|i| i.item == p.body) {
-            items.push(PartItem {
-                item: p.body,
-                body: index(p.body),
-            });
+            // A surface model of open and closed shells comes in as a body for each kind.
+            let built = import.built.iter().enumerate();
+            let mut bodies: Vec<Option<usize>> = built
+                .filter(|(_, b)| b.entity == p.body)
+                .map(|(i, _)| Some(i))
+                .collect();
+            if bodies.is_empty() {
+                bodies.push(None);
+            }
+            items.extend(
+                bodies
+                    .into_iter()
+                    .map(|body| PartItem { item: p.body, body }),
+            );
         }
     }
     let (mut measured, mut boxes) = (BTreeMap::new(), BTreeMap::new());
