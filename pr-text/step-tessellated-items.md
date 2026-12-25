@@ -45,7 +45,7 @@ A file with exact alternatives used to place them all in `ProductTree::placed`, 
 
 ## Review findings
 
-8fefcfc2 and abf954cc merge the review rounds of `claude/step-tessellated-solids` (their findings are listed there). The fixes hold for wires, sets and alternatives here too: main shapes, alternatives and meshes have a limit of 10,000 placements each, and none ends the others (test in 3e2cc192).
+8fefcfc2, abf954cc and fb20e5b5 merge the review rounds of `claude/step-tessellated-solids` (their findings are listed there). The fixes hold for wires, sets and alternatives here too: main shapes, alternatives and meshes have a limit of 10,000 placements each, and none ends the others (test in 3e2cc192).
 
 At 3e2cc192. Each was checked in the code, and all but the last were reproduced before the fix:
 
@@ -79,4 +79,4 @@ This pull request ignores no test: every ignored one is ignored on `main` too.
 
 The branch merges into `main` at b5333a66 without a conflict; no test was run on that merge.
 
-final: 96101f8f
+Still running, not a result yet: the same checks at fb20e5b5, the head of the branch.

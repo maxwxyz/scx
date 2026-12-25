@@ -28,6 +28,8 @@ New code is in `src/tessellated/{facets,held,item,placed,soup}.rs`. No new depen
 - **Meshes have their own limit of 10,000 placements**, beside the 10,000 of bodies. Reaching one does not end the other, and each has its warning.
 - **A face listed beside a solid or shell that has it is not a mesh of its own**, in the list of meshes and where the tree places them. Whether the solid has it is looked up, with a limit of 2,000,000 look-ups in a file. Past that no face is dropped: it stays a mesh, and the warning `FacesNotCompared` says that some may be there twice.
 - **A shape that lists a mesh in two length units has it twice**, once in each, as the two have different sizes. A face is left out only beside a solid of its own unit. Which of the two the file means is not for the reader to decide. For bodies nothing changes: the first one counts, as on `main`.
+- **Two length units are one where they differ by less than 1 part in 10 million**, about what single precision tells apart. A foot of 304.8 mm and one of 12 inches are one unit then, though an `f64` has them a bit apart, and the foot of the US survey (2 parts in a million more) is another.
+- **A mesh needs a length unit only**, where it is read and where it is placed. A context without an angle unit still leaves the bodies it lists unplaced, as on `main`, where another one reads them, but not the meshes beside them.
 - **`ImportReport::assumed` has every representation whose length unit was assumed**, also one that only places what another representation lists first. The entry has the angle unit of the file where it names one.
 - Drawn annotations (`TESSELLATED_ANNOTATION_OCCURRENCE`) are not listed as meshes.
 
@@ -77,10 +79,16 @@ Third round, at b27bc6a4.
 
 - 5051004734 (a coordinates list that does not read is converted again for every scale): fixed in 6a7a4b68 with the first of the two corrections proposed. A list is looked through once for its greatest coordinate, and each scale is then one comparison. A list too large in one unit still reads in a smaller one. 100 scales of a list of 600,000 points took 2.3 s and take 0.02 s.
 - 5051004730 (a length unit assumed for a second representation is not reported): fixed in 487823a3, for bodies too.
-- 5051148429 (a mesh that a shape lists in two units is placed in one only), reported on the next pull request: the code is from this one, so it is fixed here, in c88f2ef3. Units are compared in single precision: a foot of 304.8 mm and one of 12 inches are one unit, though an `f64` has them a bit apart.
+- 5051148429 (a mesh that a shape lists in two units is placed in one only), reported on the next pull request: the code is from this one, so it is fixed here, in c88f2ef3.
 - 5051148433 (layers in the order of the sections, not of their ids), reported on the next pull request: fixed here in 0cafe291, in `presentation()` itself.
 
-Found by reading the whole change again for work that is repeated and assumptions that are not said:
+Fourth round, at c88f2ef3. Each test below failed before its fix.
+
+- 5051398678 and 5051406016 (units far from a millimetre fall together in single precision): fixed in 3e79e4af. The factors are sorted and compared with each other in double precision, so nothing is rounded, and two factors a last bit apart are one unit wherever they are. With rounded bits as the key there are always two neighbours that round apart. Tests: `units_far_from_a_millimetre_are_told_apart`, `units_a_last_bit_apart_are_one_wherever_they_are`.
+- 5051398680 (the bound on coordinates passes at a negative scale): fixed in ddcac51f, by the size of the scale. Only a direct call of `mesh()` can have such a scale; a file cannot. Test: `a_point_too_far_out_is_refused_whatever_the_sign_of_the_scale`, with an infinite scale and one that is not a number too.
+- 5051406010 (a mesh in inches is placed 25.4 times too large where a body beside it has no angle unit): fixed in 3e79e4af. Bodies and meshes have length factors of their own. Test: `a_mesh_is_placed_by_its_length_unit_whatever_is_wrong_with_the_angles_of_a_body`, with the context without an angle unit as the first and as the second one.
+
+Found by reading the whole change again after the third round for work that is repeated and assumptions that are not said:
 
 - 487823a3: the context of a mesh was read again for each mesh in it. 10,000 meshes in a context of 10,000 units took 16 s, and take 0.04 s; `main` took 0.03 s without reading the meshes.
 - a761ce2d: a mapped item that does not read was compared with all warnings each time it was met. 2,000 of them in a part used 100,000 times took 17 s, and take 0.5 s; `main` was stopped after 30 s. No test can fail for this one, as only the time changes.
@@ -105,4 +113,4 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 
 This pull request ignores no test: every ignored one is ignored on `main` too. The branch merges into `main` at b5333a66 without a conflict; no test was run on that merge.
 
-final: c88f2ef3
+Still running, not a result yet: the same checks at 6e793c66, the head of the branch.
