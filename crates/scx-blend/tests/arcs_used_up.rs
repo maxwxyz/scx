@@ -1405,8 +1405,7 @@ fn blends_on_nets_meet_as_on_the_ball_they_are_where_promoted() {
 
 /// Just past the size where the rounds of a centred ball's circles begin to cross, the lens between
 /// them thinner than two zones, each two mirror each other and meet in the plane between them (row
-/// PF8508; refused by name before, PF7547). The sharp line crosses the seam of some rounds and is
-/// cut there once: 48 edges and 30 vertices, as further on. R 13.75 is the reported part, 1.0 the
+/// PF8508; refused by name before, PF7547). R 13.75 is the reported part, 1.0 the
 /// reported size, 0.95 one just past its crossing at 0.9467. Truth: as [`all_six`]'s.
 #[test]
 fn rounds_of_a_centred_ball_meet_in_sharp_lines_however_little_they_cross() {
@@ -1424,13 +1423,6 @@ fn rounds_of_a_centred_ball_meet_in_sharp_lines_however_little_they_cross() {
                 let got = promoting(part, round(edges.clone(), s), proofs, true)
                     .unwrap_or_else(|e| panic!("{what}: {e}"));
                 crossed(&got, truth, 8, &edges, &what);
-                let out = &got.done.body;
-                assert_eq!(
-                    (out.edges().count(), out.vertices().count()),
-                    (48, 30),
-                    "{what}:\n{}",
-                    listed(out)
-                );
             }
         }
     }

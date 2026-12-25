@@ -6114,11 +6114,6 @@ fn stage(
     // apart: 2 passes in place of 1).
     let mut joined = false;
     let mut pole_joined = Vec::new();
-    // Points stage 2 placed off the crossing they stand for ([`Placed`], PF8508), put there before
-    // a pass that reads them.
-    // perf: one more pass of the stage for two mirrored rounds whose line crosses a seam nearly
-    // along it, and for no other pair.
-    let mut replaced = false;
     // The other halves of welds across a block's edge (PF4075, [`crate::weld::Beside`]):
     // each takes its pair's place from the start of a second pass, as the seeds do, so the
     // answer does not hang on the pairs' order. Only such welds pay the second pass.
@@ -6131,36 +6126,16 @@ fn stage(
     let (mut out, added, spreads, moved) = loop {
         let (mut added, mut spreads, mut joins) = (Vec::new(), Vec::new(), Vec::new());
         let mut moved = Vec::new();
-        let mut placed = Vec::new();
         let (out, made) = pairs(
             ops,
             found,
-            (
-                &mut added,
-                &mut spreads,
-                &mut joins,
-                (&mut moved, &mut placed),
-            ),
+            (&mut added, &mut spreads, &mut joins, &mut moved),
             (&seeds, &shut, &besides),
             (sampled, proofs),
             (&mut asked, &mut kept),
             budget,
             stop,
         )?;
-        if let Some(first) = placed.first() {
-            // A pass with the points in place finds them there.
-            if replaced {
-                return Err(BooleanError::Defect(BooleanDefect::Trace {
-                    operand: first.seam.0.operand(),
-                    face: first.seam.2,
-                }));
-            }
-            place_at_crossings(&mut found.points, &mut found.spans, placed);
-            replaced = true;
-            seeds.clear();
-            seeded = false;
-            continue;
-        }
         let now: Vec<crate::weld::Beside> =
             out.welds.iter().filter_map(|w| w.beside.clone()).collect();
         if now != besides {
@@ -7866,11 +7841,11 @@ fn reached(
 fn pairs<'o>(
     ops: Operands<'o>,
     found: &Interference,
-    (added, spreads, joins, (moved, placed)): (
+    (added, spreads, joins, moved): (
         &mut Vec<Point>,
         &mut Vec<Spreading>,
         &mut Vec<pole_join::Join>,
-        Displaced<'_>,
+        &mut Vec<Moved>,
     ),
     (seeds, shut, besides): (&[EdgeEnd], &BTreeSet<[FaceId; 2]>, &[crate::weld::Beside]),
     (sampled, proofs): (bool, Proofs),
@@ -8625,13 +8600,6 @@ fn pairs<'o>(
                 let Some(end) = end else {
                     continue;
                 };
-                // The seam crosses the other face but once: stage 2's point on the two is this
-                // crossing, read a thousandth of a millimetre along the seam from it, where the
-                // seam comes within the reach of the face. It is put here, never kept beside it.
-                if let Some(old) = at.misread(&of, &found.points, &near, end.point.clone()) {
-                    placed.push(old);
-                    continue;
-                }
                 beside.extend(end.spans.iter().copied());
                 let i = found.points.len() + added.len();
                 ix.add(i, &end.point);
@@ -11894,49 +11862,6 @@ struct Moved {
     faces: [FaceId; 2],
 }
 
-/// A merged point stage 2 placed where a seam crosses the other face of a mirrored pair, and where
-/// that crossing is ([`mirrored_seams`]).
-struct Placed {
-    /// The merged point.
-    index: usize,
-    /// The point where the crossing is.
-    to: Point,
-    /// The seam's side and edge, and the other face.
-    seam: (Side, EdgeId, FaceId),
-    /// The seam's parameter at the point stage 2 placed, and at the crossing.
-    t: [f64; 2],
-}
-
-/// The merged points a pass finds off the place they stand for: at a section's open end, and at a
-/// seam's crossing.
-type Displaced<'a> = (&'a mut Vec<Moved>, &'a mut Vec<Placed>);
-
-/// Each [`Placed`] point where its crossing is, and the seam's lying stretches that ended at the
-/// old place ending there.
-fn place_at_crossings(points: &mut [Point], spans: &mut Vec<Span>, placed: Vec<Placed>) {
-    for p in placed {
-        let (side, edge, face) = p.seam;
-        let [from, to] = p.t;
-        spans.retain_mut(|s| {
-            if (s.side, s.edge, s.face) != (side, edge, face) {
-                return true;
-            }
-            let end = |t: f64| if t == from { to } else { t };
-            let (lo, hi) = (end(s.t.min()), end(s.t.max()));
-            match Extent1d::new(lo, hi).filter(|t| t.length() > 0.0) {
-                Some(t) => {
-                    s.t = t;
-                    true
-                }
-                None => false,
-            }
-        });
-        if let Some(q) = points.get_mut(p.index) {
-            *q = p.to;
-        }
-    }
-}
-
 /// Each [`Moved`] point at its section's end, its gap grown by the move: every member
 /// stood within the gap of the old place, so within that and the move of the new. A point
 /// two ends would move is no such point (a loose section).
@@ -13630,54 +13555,10 @@ pub(crate) fn shares_edge(p: &Point, q: &Point) -> bool {
 struct SeamCut {
     /// Whose seam: 0 or 1 of the pair.
     k: usize,
-    /// The seam's edge, and its parameter at the place.
-    edge: EdgeId,
-    t: f64,
-    /// Whether the plane cuts the seam nowhere else.
-    alone: bool,
     /// The place, on the seam.
     p: Point3,
     /// The seam's end there and its place, where the cut is within the reach of it.
     end: Option<(VertexId, Point3)>,
-}
-
-impl SeamCut {
-    /// The merged point of `near` that stands for this crossing off its place, to be put `to`
-    /// it: on this seam and in the other face alone, where the plane cuts the seam only here.
-    fn misread(
-        &self,
-        of: &[Of<'_>; 2],
-        points: &[Point],
-        near: &[usize],
-        to: Point,
-    ) -> Option<Placed> {
-        let (mine, other) = if self.k == 0 {
-            (&of[0], &of[1])
-        } else {
-            (&of[1], &of[0])
-        };
-        let face = other.face.id();
-        near.iter()
-            .filter(|_| self.alone)
-            .find_map(|&index| {
-                let [a, b] = &points.get(index)?.on;
-                let (own, across) = if self.k == 0 { (a, b) } else { (b, a) };
-                match (own.as_slice(), across.as_slice()) {
-                    ([On::Edge { edge, t }], [On::Face { face: f, .. }])
-                        if *edge == self.edge && *f == face =>
-                    {
-                        Some((index, *t))
-                    }
-                    _ => None,
-                }
-            })
-            .map(|(index, from)| Placed {
-                index,
-                to,
-                seam: (mine.side, self.edge, face),
-                t: [from, self.t],
-            })
-    }
 }
 
 /// Where two rounds of one size that mirror each other are cut in their mirror plane (row PF8508),
@@ -13742,18 +13623,7 @@ fn mirrored_seams(ops: Operands<'_>, of: &[Of<'_>; 2], reach: f64) -> Vec<SeamCu
                     let at = body.vertex(v)?.point();
                     (at.distance(p) <= reach).then_some((v, at))
                 });
-                out.push(SeamCut {
-                    k,
-                    edge: *e,
-                    t: match end {
-                        Some((v, _)) if v == edge.ends()[0] => interval.min(),
-                        Some(_) => interval.max(),
-                        None => t,
-                    },
-                    alone: cuts.len() == 1,
-                    p,
-                    end,
-                });
+                out.push(SeamCut { k, p, end });
             }
         }
     }
