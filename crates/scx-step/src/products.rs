@@ -217,12 +217,21 @@ type Result<T> = core::result::Result<T, StepError>;
 /// representation walks; past it every root is read.
 const TEMPLATE_WORK: usize = 1 << 16;
 
-/// Length factors (millimetres per file unit) of the representations that list a body or a
-/// mesh, or the fault of the context that has none.
-pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
+/// Length factors (millimetres per file unit) of representations, or the fault of the context
+/// that has none.
+pub(crate) type LengthOf = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 
-/// Expand `ps`. `lengths` has the length factor of each representation that lists a body or
-/// one of `meshes`: a body is read in the units of the first representation (in id order)
+/// The length factors of the representations that list a body, and of those that list a mesh. A
+/// context whose angle unit is missing or wrong has none for a body, which has angles, and one
+/// for a mesh, which has none.
+#[derive(Debug, Default)]
+pub(crate) struct Lengths {
+    pub(crate) bodies: LengthOf,
+    pub(crate) meshes: LengthOf,
+}
+
+/// Expand `ps`. `lengths` has the length factor of each representation that lists a body, and
+/// of each that lists one of `meshes`: a body is read in the units of the first representation (in id order)
 /// that lists it, a mesh in those of the representation `meshes` gives it, so an instance
 /// placed through another representation with a different length unit is scaled by the ratio.
 /// `holders` tells which of the meshes are faces that a solid placed with them has.
@@ -255,7 +264,7 @@ pub(crate) fn tree<'a>(
         left_out: BTreeSet::new(),
         meshes: Vec::new(),
         seen: BTreeSet::new(),
-        lengths,
+        units: same_units(&lengths.meshes),
         holders,
         had: None,
         known: BTreeMap::new(),
@@ -390,13 +399,38 @@ pub(crate) fn tree<'a>(
     ))
 }
 
-/// The length unit of a representation, as the bits of its millimetres in single precision: a
-/// foot of 304.8 mm and one of 12 inches are one unit, and differ in the last bit of an `f64`.
-/// `None` where it has none that reads.
-type Unit = Option<u32>;
+/// The length unit of a representation that lists meshes, by [`same_units`]; `None` where it has
+/// none that reads.
+type Unit = Option<usize>;
 /// Meshes of a shape that others of it have, each with the unit both are listed in: in another
 /// unit it is a mesh of another size.
 type Had = Option<Rc<BTreeSet<(Unit, u64)>>>;
+
+/// How much greater than another a length factor can be and be the same unit: about what single
+/// precision tells apart. A foot of 304.8 mm and one of 12 inches differ in the last bit of an
+/// `f64`; the foot of the US survey is greater by 2 parts in a million, and another unit.
+const SAME_UNIT: f64 = 1.000_000_1;
+
+/// The unit of each representation of `lengths` that has one, as a number that those of one
+/// unit share. The factors are compared with each other: rounded, two a last bit apart could
+/// still be two numbers.
+fn same_units(lengths: &LengthOf) -> BTreeMap<u64, usize> {
+    let mut factors: Vec<(f64, u64)> = lengths
+        .iter()
+        .filter_map(|(&rep, mm)| Some((*mm.as_ref().ok()?, rep)))
+        .collect();
+    factors.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut unit, mut least) = (0, 0.0);
+    let mut units = BTreeMap::new();
+    for (mm, rep) in factors {
+        if mm > least * SAME_UNIT {
+            unit += 1;
+            least = mm;
+        }
+        units.insert(rep, unit);
+    }
+    units
+}
 
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
 struct Reach<'a> {
@@ -420,7 +454,8 @@ struct Reach<'a> {
     /// The body or mesh and the mapped items of each placed in the instance being walked, a
     /// mesh with the unit it is placed in.
     seen: BTreeSet<(u64, Unit, Vec<u64>)>,
-    lengths: &'a Lengths,
+    /// The length unit of each representation that lists a mesh.
+    units: BTreeMap<u64, usize>,
     holders: &'a mut Holders,
     /// The faces listed by the representations being walked that a solid or shell of theirs
     /// has.
@@ -458,10 +493,8 @@ impl Reach<'_> {
     }
 
     /// The length unit of representation `rep` (entity id).
-    #[allow(clippy::cast_possible_truncation)]
     fn unit(&self, rep: u64) -> Unit {
-        let length = self.lengths.get(&rep)?;
-        length.as_ref().ok().map(|&mm| (mm as f32).to_bits())
+        self.units.get(&rep).copied()
     }
 
     /// Places `mesh`, once in an instance and unit: a shape written in several representations
@@ -939,7 +972,12 @@ impl Walk<'_> {
                         representation: r.entity,
                         instance,
                         mapped_by: via.clone(),
-                        world: self.sized(self.read_in.get(&item.entity), r.entity, world),
+                        world: sized(
+                            &self.lengths.bodies,
+                            self.read_in.get(&item.entity),
+                            r.entity,
+                            world,
+                        ),
                     });
                 }
                 ItemKind::Mapped { map, target } => {
@@ -987,39 +1025,44 @@ impl Walk<'_> {
                             representation: r.entity,
                             instance,
                             mapped_by: via.clone(),
-                            world: self.sized(self.meshes.get(&item.entity), r.entity, world),
+                            world: sized(
+                                &self.lengths.meshes,
+                                self.meshes.get(&item.entity),
+                                r.entity,
+                                world,
+                            ),
                         });
                     }
                 }
             }
         }
     }
+}
 
-    /// `world` for a body or mesh listed by `rep`, scaled when it was read in a
-    /// representation (`read_in`) with another length unit.
-    fn sized(&self, read_in: Option<&u64>, rep: u64, world: &World) -> World {
-        let World::Placed(w) = world else {
-            return *world;
-        };
-        let Some(&first) = read_in else {
-            return *world;
-        };
-        if first == rep {
-            return *world;
-        }
-        match (self.lengths.get(&rep), self.lengths.get(&first)) {
-            (Some(Err(fault)), _) => World::Unplaced(Unplaced::Units {
-                representation: rep,
-                fault: *fault,
-            }),
-            (Some(Ok(here)), Some(Ok(there))) if here != there => {
-                match Affine::uniform_scaling(Point3::ORIGIN, here / there) {
-                    Ok(s) => composed(w, &s, rep),
-                    Err(_) => World::Unplaced(Unplaced::Degenerate { entity: rep }),
-                }
+/// `world` for a body or mesh listed by `rep`, scaled when it was read in a
+/// representation (`read_in`) with another length unit by `lengths`.
+fn sized(lengths: &LengthOf, read_in: Option<&u64>, rep: u64, world: &World) -> World {
+    let World::Placed(w) = world else {
+        return *world;
+    };
+    let Some(&first) = read_in else {
+        return *world;
+    };
+    if first == rep {
+        return *world;
+    }
+    match (lengths.get(&rep), lengths.get(&first)) {
+        (Some(Err(fault)), _) => World::Unplaced(Unplaced::Units {
+            representation: rep,
+            fault: *fault,
+        }),
+        (Some(Ok(here)), Some(Ok(there))) if here != there => {
+            match Affine::uniform_scaling(Point3::ORIGIN, here / there) {
+                Ok(s) => composed(w, &s, rep),
+                Err(_) => World::Unplaced(Unplaced::Degenerate { entity: rep }),
             }
-            _ => *world,
         }
+        _ => *world,
     }
 }
 
