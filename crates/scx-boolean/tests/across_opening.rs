@@ -225,17 +225,27 @@ fn moved(body: &Brep, map: &Affine, doc: Document) -> Brep {
 /// moved off its axes and on its mirror image, both with every second edge run the other way,
 /// and on its spline copy.
 fn holds(name: &str, body: &Brep, want: &[Gap], doc: Document) {
+    holds_but_copy(name, body, want, want, doc);
+}
+
+/// Not settled where a hole's end lies on the cut of a wall that is a closed net stored as bounded,
+/// as a spline copy's is: that the net's two sides there are one place is not read from it.
+const COPY_CUT_AT_END: Result<OpeningWall, NotAcross> = Err(NotAcross::Unsure);
+
+/// [`holds`], but `copy` on the spline copy.
+fn holds_but_copy(name: &str, body: &Brep, want: &[Gap], copy: &[Gap], doc: Document) {
     let about = Vec3::new(1.0, 2.0, -0.7);
     let turned = Affine::rotation(Point3::new(3.0, -7.0, 11.0), about, 1.1).unwrap();
     let mirror = mirrored().affine;
-    for (how, body, place) in [
-        ("as made", body.clone(), Affine::IDENTITY),
-        ("turned", moved(body, &turned, doc), turned),
-        ("mirrored", moved(body, &mirror, doc), mirror),
+    for (how, body, place, want) in [
+        ("as made", body.clone(), Affine::IDENTITY, want),
+        ("turned", moved(body, &turned, doc), turned, want),
+        ("mirrored", moved(body, &mirror, doc), mirror, want),
         (
             "spline copy",
             nurbs_twin(body, &[]).unwrap().body,
             Affine::IDENTITY,
+            copy,
         ),
     ] {
         let (_, got) = along_edge(&body, &place);
@@ -251,12 +261,24 @@ fn holds(name: &str, body: &Brep, want: &[Gap], doc: Document) {
 #[test]
 fn a_round_hole_is_crossed_at_every_lean_and_seam() {
     let doc = Document::default();
-    for lean in [0.0, 20.0, 45.0, 90.0_f64] {
-        for seam in [0.0, 1.0, -0.7, FRAC_PI_2] {
+    // (at 0 and 90 the axis lies in a face and half the wall is left, on one side of its cut)
+    for (lean, half) in [(0.0_f64, true), (20.0, false), (45.0, false), (90.0, true)] {
+        for (seam, at_end) in [(0.0, true), (1.0, false), (-0.7, false), (FRAC_PI_2, false)] {
             let tool = bore(30.0, R, into(lean.to_radians(), 0.0), seam, doc);
             let body = cut(&base(doc), &tool, doc);
-            let want = [(HOLLOW, 2.0 * R)];
-            holds(&format!("lean {lean}, seam {seam}"), &body, &want, doc);
+            let copy = if at_end && !half {
+                COPY_CUT_AT_END
+            } else {
+                HOLLOW
+            };
+            let [want, copy] = [HOLLOW, copy].map(|x| [(x, 2.0 * R)]);
+            holds_but_copy(
+                &format!("lean {lean}, seam {seam}"),
+                &body,
+                &want,
+                &copy,
+                doc,
+            );
         }
     }
     let along = PI / 4.0;
@@ -273,7 +295,8 @@ fn holes_in_a_row_are_crossed_one_after_another() {
     let d = into(PI / 9.0, 0.0);
     let one = cut(&base(doc), &bore(29.0, R, d, 1.0, doc), doc);
     let two = cut(&one, &bore(31.0, R, d, 0.0, doc), doc);
-    holds("two holes", &two, &[(HOLLOW, 2.0 * R); 2], doc);
+    let copy = [(HOLLOW, 2.0 * R), (COPY_CUT_AT_END, 2.0 * R)];
+    holds_but_copy("two holes", &two, &[(HOLLOW, 2.0 * R); 2], &copy, doc);
     let wide = bore(30.0, 29.5, into(FRAC_PI_2, 0.0), 0.3, doc);
     let wide = cut(&base(doc), &wide, doc);
     holds("wide bore", &wide, &[(HOLLOW, 59.0)], doc);

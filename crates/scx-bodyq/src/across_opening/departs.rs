@@ -4,8 +4,10 @@
 //! read so, since no distance tells a second touch from the known one beside it.
 //!
 //! The face's parameters are cut into cells, and those whose boxes stand off the stretch's box
-//! are dropped. The cells left must make one box `D` that holds the known place (or one on each
-//! side of a closed surface's cut there). With `c` the
+//! are dropped. The cells left must make one box `D` that holds the known place: another part of the
+//! surface that passes near the end may meet the stretch further in. Only where the surface is
+//! stored as periodic does `D` run across its cut, as the one box it is once the part past the cut
+//! is moved by a period. With `c` the
 //! curve and `S` the surface, `S(u, v) - c(t)` is then one to one over `D` and the stretch where
 //! the interval determinant `(S_u x S_v) . c'` is clear of 0: by the mean value theorem taken in
 //! each coordinate, the difference of two of its values is a matrix out of the enclosure times the
@@ -18,11 +20,12 @@
 use scx_brep::Face;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::jet::SurfaceJet;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
@@ -68,22 +71,33 @@ impl Strip<'_> {
         let Some(uv) = f.uv_cover() else {
             return Ok(None);
         };
+        self.clear_over(f.surface(), uv, how, budget, stop)
+    }
+
+    /// [`Strip::clear_of`] for the surface `s` over `uv`.
+    fn clear_over(
+        &self,
+        s: &Surface,
+        uv: Extent2d,
+        how: Meets,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, BodyqError> {
         let mut long = self.most;
         loop {
             let (a, b) = (self.from, self.from + long);
+            // (a strip no longer than the tolerance tells nothing, nor does one that rounding far
+            // from the origin leaves no length; a NaN ends it too)
+            let far = self.curve.point(a).distance(self.curve.point(b));
+            if far.is_nan() || far <= 2.0 * self.tol {
+                return Ok(None);
+            }
             let (lo, hi) = (a.min(b), a.max(b));
             let Some(bx) = curve_box(self.curve, lo, hi).and_then(|x| x.expanded(self.tol)) else {
                 return Ok(None);
             };
-            // (a strip no longer than the tolerance tells nothing)
-            if bx.max_length() < 4.0 * self.tol {
-                return Ok(None);
-            }
-            if let Some(parts) = about(f.surface(), uv, bx, budget, stop)?
-                && !parts.is_empty()
-                && parts
-                    .into_iter()
-                    .all(|d| self.holds(f.surface(), d, [lo, hi], how) == Some(true))
+            if let Some(about) = about(s, uv, bx, budget, stop)?
+                && self.holds(s, &about, [lo, hi], how) == Some(true)
             {
                 return Ok(Some(long.abs()));
             }
@@ -113,10 +127,22 @@ impl Strip<'_> {
         (s.point(at).distance(self.place) <= 2.0 * self.tol).then_some(at)
     }
 
-    /// Whether the proof holds over `about` and `[lo, hi]`; `None` where it cannot be read.
-    fn holds(&self, s: &Surface, about: Extent2d, [lo, hi]: [f64; 2], how: Meets) -> Option<bool> {
-        let at = self.place_in(s, about)?;
-        let (su, sv) = partials(s, about)?;
+    /// Whether the proof holds over `about`, one box in the pieces a cut parts it in, and
+    /// `[lo, hi]`; `None` where it cannot be read.
+    fn holds(
+        &self,
+        s: &Surface,
+        about: &[Extent2d],
+        [lo, hi]: [f64; 2],
+        how: Meets,
+    ) -> Option<bool> {
+        let at = about.iter().find_map(|&d| self.place_in(s, d))?;
+        let mut all: Option<(Vec3<Ivl>, Vec3<Ivl>)> = None;
+        for &d in about {
+            let (u, v) = partials(s, d)?;
+            all = Some(all.map_or((u, v), |(a, b)| (hull(a, u), hull(b, v))));
+        }
+        let (su, sv) = all?;
         let normal = su.cross(sv);
         let [along] = self.curve.enclose_jet_over(lo, hi).d;
         if how == Meets::Across {
@@ -136,9 +162,9 @@ impl Strip<'_> {
     }
 }
 
-/// Boxes of parameters, apart, off which the surface over `uv` stays clear of `bx`; `None`
-/// where the work allowed does not find them. More than one where the known place lies on a
-/// closed surface's cut: each side of the cut then has it.
+/// The one box of parameters off which the surface over `uv` stays clear of `bx`, in the pieces a
+/// periodic surface's cut parts it in; `None` where the cells left make more than one, or none, or
+/// the work allowed does not find them.
 fn about(
     s: &Surface,
     uv: Extent2d,
@@ -180,15 +206,80 @@ fn about(
             open.push((h, depth + 1));
         }
     }
-    // the cells joined where they touch, until those left apart are apart
+    // the cells joined where they touch, also across the cut of a periodic surface
+    let domain = s.domain();
+    let (u, v) = (periodic(domain.u), periodic(domain.v));
     let mut parts: Vec<Extent2d> = Vec::new();
     while let Some(mut r) = left.pop() {
-        while let Some(i) = parts.iter().position(|p| !p.are_disjoint(&r, 0.0)) {
-            r = r.union(parts.swap_remove(i));
+        while let Some((i, p)) = parts
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| Some((i, turned_to(&r, *p, [u, v])?)))
+        {
+            r = r.union(p);
+            parts.swap_remove(i);
         }
         parts.push(r);
     }
-    Ok(Some(parts))
+    let [one] = parts[..] else {
+        return Ok(None);
+    };
+    let (Some(x), Some(y)) = (
+        pieces(one.x_min(), one.x_max(), u),
+        pieces(one.y_min(), one.y_max(), v),
+    ) else {
+        return Ok(None);
+    };
+    Ok(x.iter()
+        .flat_map(|x| {
+            y.iter()
+                .map(|y| Extent2d::from_bounds(x[0], y[0], x[1], y[1]))
+        })
+        .collect())
+}
+
+/// Where a period of a closed direction starts and how long it is, where it is stored as periodic.
+const fn periodic(d: ParamDomain) -> Option<[f64; 2]> {
+    match d {
+        ParamDomain::Periodic { base, period, .. } => Some([base, period]),
+        _ => None,
+    }
+}
+
+/// `p`, moved by whole periods where need be, where it then touches `r`. (The gap a rounding may
+/// leave at the cut joins too: the proof is over the box of both and so over the gap.)
+fn turned_to(r: &Extent2d, p: Extent2d, periods: [Option<[f64; 2]>; 2]) -> Option<Extent2d> {
+    let [u, v] = periods.map(|d| d.map_or([0.0; 3], |[_, period]| [0.0, period, -period]));
+    let gap = periods.map(|d| d.map_or(0.0, |[_, period]| 1e-9 * period));
+    let near = r.expanded_vec(Vec2::new(gap[0], gap[1]))?;
+    u.iter()
+        .flat_map(|&x| v.iter().map(move |&y| [x, y]))
+        .filter_map(|[x, y]| {
+            Extent2d::from_bounds(p.x_min() + x, p.y_min() + y, p.x_max() + x, p.y_max() + y)
+        })
+        .find(|q| !q.are_disjoint(&near, 0.0))
+}
+
+/// `[lo, hi]` cut where a new period starts, each piece moved into the first one; `None` for more
+/// than one period.
+fn pieces(lo: f64, hi: f64, periodic: Option<[f64; 2]>) -> Option<Vec<[f64; 2]>> {
+    let Some([base, period]) = periodic else {
+        return Some(vec![[lo, hi]]);
+    };
+    if hi - lo >= period {
+        return None;
+    }
+    let turn = ((lo - base) / period).floor() * period;
+    let (lo, hi, end) = (lo - turn, hi - turn, base + period);
+    Some(if hi <= end {
+        vec![[lo, hi]]
+    } else {
+        vec![[lo.min(end), end], [base, hi - period]]
+    })
+}
+
+fn hull(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
+    Vec3::new(a.x.hull(b.x), a.y.hull(b.y), a.z.hull(b.z))
 }
 
 fn clear_of_zero(x: Ivl) -> bool {
@@ -202,4 +293,92 @@ fn partials(s: &Surface, r: Extent2d) -> Option<(Vec3<Ivl>, Vec3<Ivl>)> {
         return Some((j.su, j.sv));
     }
     s.jet1_over(r).map(|j| (j.su, j.sv))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_curve::Line;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::*;
+
+    /// The quadratic through the control points `xy`, a knot at each whole number, extruded over
+    /// `z` from -100 to 100.
+    fn wall(xy: &[[f64; 2]]) -> Surface {
+        let spans = u32::try_from(xy.len() - 2).unwrap();
+        let mut knots = vec![0.0; 2];
+        knots.extend((0..=spans).map(f64::from));
+        knots.extend([f64::from(spans); 2]);
+        let points = xy
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, -100.0], [x, y, 100.0]])
+            .collect();
+        let (u, v) = (
+            KnotVector::new(2, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        );
+        let net = Net::new(xy.len(), 2, points).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+    }
+
+    /// How far along x from `x` the proof holds at the tolerance 1, of 1000 asked.
+    fn clear(s: &Surface, x: f64, how: Meets) -> Option<f64> {
+        let place = Point3::new(x, 0.0, 0.0);
+        let line = Curve::Line(Line::new(place, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let strip = Strip {
+            curve: &line,
+            from: 0.0,
+            place,
+            most: 1000.0,
+            tol: 1.0,
+        };
+        let n = s.domain();
+        let end = |d: ParamDomain| match d {
+            ParamDomain::Bounded(e) => [e.min(), e.max()],
+            _ => [-1e4, 1e4],
+        };
+        let (u, v) = (end(n.u), end(n.v));
+        let uv = Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap();
+        strip
+            .clear_over(s, uv, how, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+    }
+
+    /// One smooth open surface whose first leg meets the line at its start and whose return runs
+    /// by the start at `y = 0.003 x + y0` and meets the line further in, at `-y0 / 0.003`: a place
+    /// of its own, however near the start it passes. The proof must end before it, or not hold.
+    #[test]
+    fn a_return_that_passes_near_the_end_is_not_the_end() {
+        let back = |y0: f64| [-4000.0, -2000.0, 0.0, 2000.0, 4000.0].map(|x| [x, 0.003 * x + y0]);
+        let across = [[0.0, -0.1], [0.0, 2000.0], [0.0, 4000.0], [-4000.0, 4000.0]];
+        let along = [
+            [0.0, 0.0],
+            [2000.0, 0.0],
+            [4000.0, 0.0],
+            [4000.0, 4000.0],
+            [-4000.0, 4000.0],
+        ];
+        for (how, first) in [(Meets::Across, &across[..]), (Meets::Along, &along[..])] {
+            // alone, the first leg is clear all the way
+            let alone = [first, &[[-8000.0, 4000.0], [-8000.0, 8000.0]]].concat();
+            assert_eq!(clear(&wall(&alone), 0.0, how), Some(1000.0));
+            let far = clear(&wall(&[first, &back(-1.5)].concat()), 0.0, how).unwrap();
+            assert!(far > 0.0 && far < 500.0, "{far}");
+            // within the tolerance of the start, no strip tells it from the start
+            assert_eq!(clear(&wall(&[first, &back(-0.9)].concat()), 0.0, how), None);
+        }
+    }
+
+    /// Far from the origin, where a coordinate's rounding is above the tolerance, the halving
+    /// ends all the same.
+    #[test]
+    fn a_strip_that_rounds_to_nothing_ends_the_halving() {
+        let x = 1e18;
+        let s = wall(&[[x, -100.0], [x, 0.0], [x, 100.0]]);
+        assert_eq!(clear(&s, x + 4096.0, Meets::Across), None);
+    }
 }

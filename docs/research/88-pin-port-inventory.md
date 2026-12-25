@@ -161579,6 +161579,9 @@ its chain stops at a hole as `tangent_edge_chain` does. A read for the applicati
 - **The wall touches the stretch at its two ends**, where no distance tells a second touch from the known one. Near
   each end it is proved that the wall does not come back to the line (`across_opening/departs.rs`: an interval
   determinant clear of 0 makes surface less line one to one there), and it is measured from there on; no proof is
-  `Unsure`. An edge of a carrying face is let off only where it lies on such a wall, any other is measured over the whole
+  `Unsure`. The surface near the end must be one box of its parameters, joined across a cut only where the surface is
+  stored as periodic: another part of it that passes near the end may meet the line further in. So a closed
+  spline wall stored as bounded, its cut right on the hole's end, is `Unsure` where the bore it copies is crossed (three
+  rows of the tests). An edge of a carrying face is let off only where it lies on such a wall, any other is measured over the whole
   stretch.
 - `Draft::turn_edge` is public: the tests ask bodies with edges run the other way.
