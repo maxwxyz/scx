@@ -276,15 +276,26 @@ impl<'a> Reader<'a> {
 
     /// The entities of [`Reader::qualifiers`].
     pub(super) fn qualifier_ids(&self, id: u64) -> impl Iterator<Item = u64> {
+        let (own, given) = self.qualifier_lists(id);
+        own.iter()
+            .filter_map(Param::as_ref_id)
+            .chain(given.iter().copied())
+    }
+
+    /// How many [`Reader::qualifier_ids`] there are at most, without going through them.
+    pub(super) fn qualifier_count(&self, id: u64) -> usize {
+        let (own, given) = self.qualifier_lists(id);
+        own.len() + given.len()
+    }
+
+    /// The qualifiers of the measure `id` in its own record, and those given it from outside.
+    fn qualifier_lists(&self, id: u64) -> (&'a [Param], &[u64]) {
         let own = self
             .find(id)
             .and_then(|e| e.record("QUALIFIED_REPRESENTATION_ITEM"))
             .and_then(|p| p.first());
-        let given = self.qualifications.get(&id).into_iter().flatten();
-        members(own)
-            .iter()
-            .filter_map(Param::as_ref_id)
-            .chain(given.copied())
+        let given = self.qualifications.get(&id).map_or(&[][..], Vec::as_slice);
+        (members(own), given)
     }
 
     /// The first bound among the qualifiers of the nominal value `id`.

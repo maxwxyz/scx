@@ -863,7 +863,7 @@ impl Reader<'_> {
     fn qualifier_losses(&self, id: u64, bound: bool, lost: &mut Lost) {
         let bound = self.bound(id).filter(|_| bound);
         let format = self.format(id);
-        if !lost.visit(self.qualifiers(id).count()) {
+        if !lost.visit(self.qualifier_count(id)) {
             return;
         }
         for q in self.qualifiers(id) {
