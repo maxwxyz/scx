@@ -1,0 +1,376 @@
+// Written for solidcorex. Apache-2.0.
+//! A bent sheet's face moved with holes through the bend: the bend's rounds follow the face and
+//! each hole keeps its axis, its size and its walls, as if it were drilled after the move
+//! (solidcore's `offset_bent_sheet.rs`, #37621; row PF9349).
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use core::f64::consts::PI;
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId, Origin};
+use scx_check::{Class, Scope};
+use scx_make::Turn;
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{HoleWhy, Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_planar::{Region, Segment, Sense};
+
+use crate::sc_b12::{
+    block, counts, cut, cylinder, extrude_xy, face_at, fillet, frame, mm, offset_at, p2, polygon,
+    rel, union, vol, with_cx,
+};
+
+/// How wide the sheets are.
+const WIDTH: f64 = 50.0;
+
+/// A sheet `t` thick, 60 long and 30 high, bent square with the inside round `r`, the outside one
+/// `r + t`.
+fn bent(t: f64, r: f64) -> Brep {
+    let b = union(
+        &block([0.0; 3], [60.0, WIDTH, t]),
+        &block([60.0 - t, 0.0, 0.0], [t, WIDTH, 30.0]),
+    );
+    let b = fillet(&b, &[[60.0 - t, 25.0, t]], r);
+    fillet(&b, &[[60.0, 25.0, 0.0]], r + t)
+}
+
+/// An upright bore of radius `q` at `at`.
+fn bore(at: [f64; 2], q: f64) -> Brep {
+    cylinder([at[0], at[1], -5.0], [0.0, 0.0, 1.0], q, 60.0)
+}
+
+/// An upright slot of half width `q` whose ends turn about `a` and `b`.
+fn slot(a: [f64; 2], b: [f64; 2], q: f64) -> Brep {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let by = q / scx_num::fmath::hypot(dx, dy);
+    let (nx, ny) = (-dy * by, dx * by);
+    let [al, ar] = [1.0, -1.0].map(|s| p2(a[0] + s * nx, a[1] + s * ny));
+    let [bl, br] = [1.0, -1.0].map(|s| p2(b[0] + s * nx, b[1] + s * ny));
+    let sides = vec![
+        Segment::line(ar, br),
+        Segment::arc(p2(b[0], b[1]), br, bl, Sense::Forward),
+        Segment::line(bl, al),
+        Segment::arc(p2(a[0], a[1]), al, ar, Sense::Forward),
+    ];
+    extrude_xy(sides, -5.0, 60.0)
+}
+
+/// A drill about the upright line through `at`, its section `(radius, height)`.
+fn turned(at: [f64; 2], section: &[[f64; 2]]) -> Brep {
+    with_cx(|cx| {
+        let region = Region::new(polygon(section), Vec::new(), cx.doc.resolution()).unwrap();
+        let f = frame([at[0], at[1], 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        scx_make::revolve(&region, &f, Turn::Full, cx).unwrap().body
+    })
+}
+
+/// `f` run under `proofs`.
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let settings = Settings::new().with_proofs(proofs);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// `b` with its face at `at` moved `d`, proved and sampled, against the volume `want` and `b`'s
+/// number of faces: what is wrong.
+fn moved(b: &Brep, at: [f64; 3], d: f64, want: f64) -> Option<String> {
+    let asks = [(face_at(b, at), mm(d))];
+    [Proofs::Prove, Proofs::Sample]
+        .into_iter()
+        .find_map(|proofs| {
+            let made = match under(proofs, |cx| offset_faces(b, &asks, Join::Extend, cx)) {
+                Ok(done) => done.body,
+                Err(e) => return Some(format!("{proofs:?}: {e:?}")),
+            };
+            let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+            if !(report.is_clean() && report.class == Class::Solid) {
+                return Some(format!("{proofs:?}: {report:?}"));
+            }
+            let faces = (counts(&made)[0], counts(b)[0]);
+            (rel(vol(&made), want) > 1e-9 || faces.0 != faces.1)
+                .then(|| format!("{proofs:?}: {} against {want}, faces {faces:?}", vol(&made)))
+        })
+}
+
+/// Each hole lies within the inside length `60 - t`, so each upright line of it loses the same
+/// `d` as the sheet beside it: `(50 (60 - t) - the holes' section) d` is added.
+#[test]
+fn a_bent_sheets_face_moves_with_upright_holes_through_the_bend() {
+    let round = |q: f64| PI * q * q;
+    let long = |q: f64, l: f64| PI * q * q + 2.0 * q * l;
+    let cases: Vec<(&str, f64, f64, Vec<Brep>, f64)> = vec![
+        (
+            "across the line",
+            3.0,
+            3.0,
+            vec![bore([54.6, 20.0], 1.2)],
+            round(1.2),
+        ),
+        (
+            "touching the line",
+            3.0,
+            3.0,
+            vec![bore([55.0, 20.0], 1.0)],
+            round(1.0),
+        ),
+        (
+            "in the round",
+            2.0,
+            6.0,
+            vec![bore([55.0, 25.0], 1.0)],
+            round(1.0),
+        ),
+        (
+            "two",
+            2.5,
+            5.0,
+            vec![bore([53.0, 12.0], 1.5), bore([55.2, 31.0], 1.5)],
+            2.0 * round(1.5),
+        ),
+        (
+            "wider than the round",
+            4.0,
+            1.0,
+            vec![bore([53.9, 30.0], 2.0)],
+            round(2.0),
+        ),
+        (
+            "a slot along the line",
+            2.0,
+            6.0,
+            vec![slot([52.0, 15.0], [52.0, 30.0], 1.0)],
+            long(1.0, 15.0),
+        ),
+        (
+            "a slot out into the flat",
+            2.0,
+            6.0,
+            vec![slot([44.0, 20.0], [54.0, 20.0], 1.0)],
+            long(1.0, 10.0),
+        ),
+        (
+            "a square hole",
+            2.0,
+            6.0,
+            vec![block([51.0, 18.0, -5.0], [3.0, 4.0, 60.0])],
+            12.0,
+        ),
+        (
+            "a countersink underneath",
+            2.0,
+            6.0,
+            vec![turned(
+                [51.0, 20.0],
+                &[
+                    [0.0, -1.0],
+                    [2.5, -1.0],
+                    [1.0, 0.5],
+                    [1.0, 60.0],
+                    [0.0, 60.0],
+                ],
+            )],
+            round(1.0),
+        ),
+        (
+            "a stepped hole",
+            2.0,
+            6.0,
+            vec![turned(
+                [51.0, 20.0],
+                &[
+                    [0.0, -1.0],
+                    [1.8, -1.0],
+                    [1.8, 0.3],
+                    [1.0, 0.3],
+                    [1.0, 60.0],
+                    [0.0, 60.0],
+                ],
+            )],
+            round(1.0),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, t, r, tools, section) in cases {
+        let b = tools.iter().fold(bent(t, r), |b, tool| cut(&b, tool));
+        for share in [-0.6, 0.3] {
+            let d = share * t;
+            let want = vol(&b) + (WIDTH * (60.0 - t) - section) * d;
+            if let Some(e) = moved(&b, [10.0, 25.0, t], d, want) {
+                wrong.push(format!("{name}, by {d}: {e}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Volumes integrated apart from the kernel: the sheet's section less the hole's chords. The
+/// countersink's cone (radius `1 + 0.3 (z - 1)` from `z = 1` up, about `x = 52`) stands still and
+/// opens on the moved top; the level hole (radius 0.4 at `z = 5.4`) goes in through the inside
+/// round, or through the flange's flat side once the round has moved down past it.
+#[test]
+fn a_countersink_and_a_level_hole_keep_their_place_as_the_top_moves() {
+    let cone = turned(
+        [52.0, 20.0],
+        &[[0.0, -1.0], [1.0, -1.0], [1.0, 1.0], [2.5, 6.0], [0.0, 6.0]],
+    );
+    let level = cylinder([54.0, 20.0, 5.4], [1.0, 0.0, 0.0], 0.4, 20.0);
+    let mut wrong = Vec::new();
+    for (t, r, tool, want) in [
+        (
+            2.0,
+            6.0,
+            &cone,
+            [(-0.5, 7_044.562_069_828), (0.5, 9_939.134_940_079)],
+        ),
+        (
+            3.0,
+            3.0,
+            &level,
+            [(-0.9, 10_193.796_361_553), (0.9, 15_323.589_145_734)],
+        ),
+    ] {
+        let b = cut(&bent(t, r), tool);
+        for (d, want) in want {
+            if let Some(e) = moved(&b, [10.0, 25.0, t], d, want) {
+                wrong.push(format!("{t} thick, by {d}: {e}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The faces on the bend's outside, and the flange's inside: the bottom adds `(50 60 - the hole's
+/// section) d`; the flange's inside takes the inside round along `x`, and what the hole loses to
+/// it is integrated apart from the kernel.
+#[test]
+fn every_face_beside_the_bend_moves_with_a_hole_through_it() {
+    let b = cut(&bent(2.0, 6.0), &bore([55.0, 25.0], 1.0));
+    let mut wrong = Vec::new();
+    for d in [-0.6, 0.6] {
+        let want = vol(&b) + (WIDTH * 60.0 - PI) * d;
+        wrong.extend(moved(&b, [10.0, 25.0, 0.0], d, want).map(|e| format!("bottom {d}: {e}")));
+    }
+    for (d, want) in [(-0.6, 7_653.510_814_906), (0.6, 9_331.269_638_702)] {
+        wrong.extend(moved(&b, [58.0, 25.0, 25.0], d, want).map(|e| format!("flange {d}: {e}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A hole that ends in the sheet keeps its floor: the sheet's own thickness is added or taken off
+/// round it, `(50 (60 - t) - the hole's section) d`.
+#[test]
+fn a_blind_hole_in_the_bend_keeps_its_floor() {
+    let b = cut(
+        &bent(2.0, 6.0),
+        &cylinder([52.0, 20.0, 1.0], [0.0, 0.0, 1.0], 1.0, 60.0),
+    );
+    for d in [-0.5, 0.6] {
+        let want = vol(&b) + (WIDTH * 58.0 - PI) * d;
+        assert_eq!(moved(&b, [10.0, 25.0, 2.0], d, want), None, "by {d}");
+    }
+}
+
+/// The same sheet with every face on NURBS.
+#[test]
+fn a_nurbs_sheet_keeps_its_hole_through_the_bend() {
+    let b = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 1.2));
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    for d in [-0.9, 0.9] {
+        let want = vol(&b) + (WIDTH * 57.0 - PI * 1.44) * d;
+        assert_eq!(moved(&twin, [10.0, 25.0, 3.0], d, want), None, "by {d}");
+    }
+}
+
+/// The top moved up past the flange's end leaves the round no flange to run into: refused as the
+/// sheet without the hole is.
+#[test]
+fn a_flange_moved_away_whole_is_refused() {
+    let sheet = bent(3.0, 3.0);
+    for b in [cut(&sheet, &bore([54.6, 20.0], 1.2)), sheet] {
+        let made = offset_at(&b, &[([10.0, 25.0, 3.0], 28.0)]);
+        assert!(
+            matches!(
+                made,
+                Err(OffsetError::Unsupported(
+                    OffsetUnsupported::TopologyChanges { .. }
+                ))
+            ),
+            "{:?}",
+            made.err()
+        );
+    }
+}
+
+/// Off every coordinate plane, the hole's wall in the moved sheet comes from its wall before.
+#[test]
+fn a_hole_through_a_turned_sheets_bend_keeps_its_wall() {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let doc = Document::default();
+    let mut draft = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 1.2)).edit();
+    draft.transform(&turn, &doc).unwrap();
+    let b = draft.finish(&doc).unwrap().0;
+    let at = |x: f64, y: f64, z: f64| {
+        let p = turn.apply(Point3::new(x, y, z));
+        [p.x, p.y, p.z]
+    };
+    let top = at(10.0, 25.0, 3.0);
+    let wall: FaceId = face_at(&b, at(53.4, 20.0, 1.5));
+    for d in [-1.5, 0.9] {
+        let want = vol(&b) + (WIDTH * 57.0 - PI * 1.44) * d;
+        assert_eq!(moved(&b, top, d, want), None, "by {d}");
+        let done =
+            with_cx(|cx| offset_faces(&b, &[(face_at(&b, top), mm(d))], Join::Extend, cx)).unwrap();
+        let now = face_at(&done.body, at(53.4, 20.0, 1.0));
+        let of = done
+            .changes
+            .faces
+            .origins(now)
+            .map(|o| o.as_slice().to_vec());
+        assert_eq!(of, Some(vec![Origin::Face(wall)]), "by {d}");
+    }
+}
+
+/// A block's round with a hole through it follows the side beside it: the block drawn at its new
+/// width, rounded and drilled the same way.
+#[test]
+fn a_rounded_edge_with_a_hole_through_it_is_not_left_behind() {
+    let s = 0.5_f64.sqrt();
+    let part = |y: f64| {
+        let b = fillet(&block([0.0; 3], [30.0, y, 12.0]), &[[30.0, y, 6.0]], 4.0);
+        cut(&b, &cylinder([20.0, 15.0, 6.0], [s, s, 0.0], 0.5, 60.0))
+    };
+    for d in [-1.0, 1.0] {
+        let b = part(25.0);
+        assert_eq!(
+            moved(&b, [5.0, 25.0, 9.0], d, vol(&part(25.0 + d))),
+            None,
+            "by {d}"
+        );
+    }
+}
+
+/// A plate hangs from the flange close over the hole: the drill, run on past the bend by the move
+/// and the hole's half width, reaches it. The refusal names the hole.
+#[test]
+fn a_hole_under_a_plate_close_to_the_bend_is_named() {
+    let b = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 0.8));
+    let arm = union(
+        &block([53.5, 15.0, 4.0], [2.2, 10.0, 4.0]),
+        &block([53.5, 15.0, 7.0], [3.5, 10.0, 1.0]),
+    );
+    let b = union(&b, &arm);
+    let wall = face_at(&b, [53.8, 20.0, 1.5]);
+    let made = offset_at(&b, &[([10.0, 25.0, 3.0], -0.6)]);
+    assert!(
+        matches!(
+            &made,
+            Err(OffsetError::Unsupported(OffsetUnsupported::Hole { faces, why: HoleWhy::Short }))
+                if faces.contains(&wall)
+        ),
+        "{:?}",
+        made.err()
+    );
+}

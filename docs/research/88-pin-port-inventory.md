@@ -167186,3 +167186,22 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   round 2, both modes: every volume as without the search, none refused.
 - Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
 - slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+
+
+### PF9349 as built (12-26)
+
+**A hole through a round that follows a moved face is filled first, the face moved, and the hole drilled again.** The top of a sheet bent square, holes through the bend: the round with a hole in it did not come off (`NeighbourCount`,
+`MixedLoops`), and beside a slot or a square hole it was not read as a round at all, so the top moved alone and left a step at the bend, a clean solid with nothing said.
+
+- `scx_offset::bend_holes`. A hole is taken where it opens on a round along a straight line (a cylinder tangent to an asked plane) and that round follows the move once the hole is filled. It is chosen before the move and nothing is tried twice, where the pin
+  (#37621, `offset_faces/through_holes.rs`) moves first and takes this route on a refusal.
+- In a thin bend (outside radius under the inside one times the square root of two) the flats' corner lies past the outside round, so that round comes off with the inside one, and holes on it are taken too. A hole that only touches
+  the line between flat and round is taken as well. NURBS faces are read as the planes and cylinders they are.
+- What is read as a hole: walls that turn about one axis (a plain hole, a countersink, a stepped hole) or that run along one direction and close (a slot, a square hole), open at one end or both. The pin reads one cylinder.
+- The tool is the hole's own profile on its own axis, run on past each open end by the farthest the move takes the round and the hole's half width. A tool that ends in the material, goes through a second wall or meets nothing refuses the move
+  and names the hole (`OffsetUnsupported::Hole`, `HoleWhy`). The new wall comes from the old one in the changes.
+- `scx_local`, `delete/cut_edges.rs`: the deletion of a hole that cuts the edge between two of its neighbours. The edge runs on across the opening on its own curve. Before, only holes clear of every edge, or in sharp edges with one opening, closed. The pin
+  lays a patch in each opening instead.
+- A rim's round (a ring) is not taken: it comes off with its holes in it (`mouths`), as before.
+- Left: a slot across the whole round, both lines and all, does not fill (its round is two faces and the closure would have to join them): moves that need it refuse and name the slot. A notch cut in from the bend's end is no hole and is not
+  read: beside one the round is still not seen and the face moves alone, wrong, as before this row.

@@ -1639,6 +1639,19 @@ fn exact_radius(
     Ok(Some(r))
 }
 
+/// Whether one of the faces `of` is a blend that follows the move of `asks`.
+pub(crate) fn follow_asks(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    of: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let with = (Picks::of(offsetting), opened(offsetting));
+    let carried = found(body, asks, Moves::Offset, with, cx)?;
+    Ok(carried.iter().any(|c| of.contains(&c.face)))
+}
+
 /// The offset of `asks` with the blends they touch carried (module docs), or `None` where
 /// they touch none.
 pub(crate) fn with_blends(
