@@ -1695,9 +1695,14 @@ fn flat(mesh: &Mesh, from: usize, face: FaceId) -> Result<bool, TessError> {
     Ok(found)
 }
 
+/// How many times [`meet`] mends the folds of a torus bounded apart in a display: one mended
+/// can leave the triangle beside it folded, where its edge runs along a face nearly tangent to
+/// the ring (PF8585), and cutting the edge there only makes more of them.
+const FOLD_ROUNDS: usize = 4;
+
 /// Checks that the meshed faces `ids` meet ([`cracks`]) and that no triangle folds back on
 /// another face's ([`folded`]), and mends them by meshing one face again, so only its own
-/// triangles change: the chords until none is shared, the folds once, then any chord that left
+/// triangles change: the chords until none is shared, the folds, then any chord that left
 /// shared.
 ///
 /// Where two faces each cut the same corner of the edge between them, both have the triangle on
@@ -1705,12 +1710,17 @@ fn flat(mesh: &Mesh, from: usize, face: FaceId) -> Result<bool, TessError> {
 /// triangles. One of the two, a curved one, gets a point of its surface at the chord's middle.
 /// Splitting one may lay the face on another shared chord, split in turn (a coarse mesh, whose
 /// corners are few, meets several); one still shared after `chord_rounds` rounds, or that comes
-/// back, is [`TessDefect::Doubled`]. A proved mesh has [`CUT_ROUNDS`] of them. A `display` has
-/// one, and its folds are mended without the chords split: on some tori of a narrow hole more
-/// took minutes and ended refused. A folded triangle's face gets the normal it folds back on
+/// back, is [`TessDefect::Doubled`]. A folded triangle's face gets the normal it folds back on
 /// ([`Points::across`]); those still folded then are answered, for [`rounds`] to cut the edge
 /// segments they lean on. A face meshed again that refuses leaves the mesh ([`mend`]) and the
 /// faces met are those left.
+///
+/// A proved mesh has [`CUT_ROUNDS`] rounds for its chords and one for its folds. A `display` of a
+/// body with a torus whose hole is narrower than its tube, held there to the proved bound
+/// ([`Rules::with_most`]), has the same, but [`FOLD_ROUNDS`] for the folds of such tori. Any
+/// other display has one of each, its folds mended without the chords split: on faces held by
+/// their sag at a few points more took minutes (a ring of hole 1.2 of its tube, less a block,
+/// over 100 s, for a refusal in 5 ms).
 #[allow(clippy::too_many_arguments)]
 fn meet<T>(
     body: &Brep,
@@ -1727,10 +1737,17 @@ fn meet<T>(
         let work = jobs.iter().find(|(f, _)| f.id() == *face);
         work.is_some_and(|(_, w)| !matches!(w, Work::Plane(..)))
     };
+    // The faces whose folds are mended again: a display's tori bounded apart.
+    let narrow = |(f, w): &(Face<'_>, Work<'_>)| {
+        let apart = matches!(w, Work::Curved(rules) if rules.is_apart());
+        (display && apart).then_some(f.id())
+    };
+    let rings: Vec<FaceId> = jobs.iter().filter_map(narrow).collect();
+    let display = display && rings.is_empty();
     let chord_rounds = if display { 1 } else { CUT_ROUNDS };
     // Every ask so far: a face meshed again starts afresh, so it is asked them all.
     let mut asks: Vec<Again> = Vec::new();
-    let mut unfolded = false;
+    let mut unfolded = 0;
     for round in 1.. {
         let ids = kept(ids, &run.points.refused);
         let met = cracks(body, &run.mesh, &ids)?;
@@ -1767,10 +1784,12 @@ fn meet<T>(
             }
             // After the chords: two triangles on one chord fold on each other too.
             let folds = folded(&run.mesh, &run.points);
-            if folds.is_empty() || unfolded {
+            let again = unfolded == 0
+                || unfolded < FOLD_ROUNDS && folds.iter().any(|a| rings.contains(&a.face));
+            if folds.is_empty() || !again {
                 return Ok(folds);
             }
-            unfolded = true;
+            unfolded += 1;
             asks.extend(folds);
         }
         // perf: a face meshed again only where a chord lies on an edge, two faces share one, or

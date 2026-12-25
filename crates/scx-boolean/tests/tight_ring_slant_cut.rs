@@ -143,3 +143,19 @@ fn a_ring_cut_on_a_slant_has_a_sound_display_mesh() {
         assert!(bad.is_empty(), "{mode:?}: {bad:#?}");
     }
 }
+
+/// Round a hole a few thousandths of the chord the inner equator is nearly a pole: a triangle
+/// from it to two points of one meridian stands edge on to the ring, and points put into it made
+/// others, past the rounds (PF8585).
+#[test]
+fn a_ring_of_a_hole_far_under_the_chord_has_a_sound_display_mesh() {
+    let mut bad = Vec::new();
+    for mode in [None, Some(Proofs::Sample), Some(Proofs::Defer)] {
+        for hole in [0.0004, 0.00013] {
+            if let Some(w) = wrong(0.3, hole, Some(0.35), mode) {
+                bad.push(format!("{mode:?}, hole {hole}: {w}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
