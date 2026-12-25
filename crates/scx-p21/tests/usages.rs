@@ -473,11 +473,15 @@ fn a_usage_reads_alike_however_it_is_written() {
     }
 }
 
-/// A promissory usage says that a part is meant for an assembly, not where: it is no occurrence,
-/// written either way, and its part is a root as long as nothing places it.
+/// A promissory usage says that a part is meant for an assembly, not where, and a designator over
+/// several levels names a path of other usages: neither is an occurrence, written either way, and
+/// the part is a root as long as nothing else places it.
 #[test]
-fn a_promissory_usage_places_nothing() {
+fn a_usage_without_a_place_is_no_occurrence() {
     for written in [
+        "MULTI_LEVEL_REFERENCE_DESIGNATOR('1','Screw:1','',#10,#20,'R1',())",
+        "(ASSEMBLY_COMPONENT_USAGE('R1')MULTI_LEVEL_REFERENCE_DESIGNATOR(())\
+         PRODUCT_DEFINITION_RELATIONSHIP('1','Screw:1','',#10,#20)PRODUCT_DEFINITION_USAGE())",
         "PROMISSORY_USAGE_OCCURRENCE('1','Screw:1','',#10,#20,$)",
         "(ASSEMBLY_COMPONENT_USAGE($)PRODUCT_DEFINITION_RELATIONSHIP('1','Screw:1','',#10,#20)\
          PRODUCT_DEFINITION_USAGE()PROMISSORY_USAGE_OCCURRENCE())",

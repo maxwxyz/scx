@@ -1305,7 +1305,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         let occurs = pds
             .get(&d)
             .and_then(|&of| ex.get(of))
-            .is_none_or(usage::places);
+            .is_none_or(usage::is_usage);
         if occurs {
             placing.insert(rel);
         }

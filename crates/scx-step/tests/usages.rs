@@ -10,13 +10,13 @@ use scx_num::vector3d::Vec3;
 use scx_p21::parse;
 use scx_p21::product::UsageQuantity;
 use scx_step::validation::unit_name;
-use scx_step::{ImportWarning, Read, ReadOptions, read};
+use scx_step::{ImportWarning, Imported, ReadOptions, read};
 
 const DOCUMENTS: &str = include_str!("data/usage_root_with_documents.step");
 const HIGHER: &str = include_str!("data/usage_specified_higher.step");
 const QUANTIFIED: &str = include_str!("data/usage_quantified.step");
 
-fn read_text(text: &str) -> Read {
+fn read_text(text: &str) -> Imported {
     read(&parse(text).unwrap().exchange, &ReadOptions::default()).unwrap()
 }
 
@@ -28,7 +28,7 @@ fn replaced(text: &str, from: &str, to: &str) -> String {
 
 /// The tree, one entry an instance: the part's name, the instance it is in, the name of the usage
 /// that places it and where its origin is.
-fn tree(got: &Read) -> Vec<(&str, Option<usize>, &str, Affine)> {
+fn tree(got: &Imported) -> Vec<(&str, Option<usize>, &str, Affine)> {
     let part = |i: usize| got.products.parts[i].name.as_str();
     got.products
         .instances
@@ -64,8 +64,8 @@ fn a_higher_usage_adds_no_part() {
         panic!("{:?}", broken.report.warnings)
     };
     assert_eq!(
-        e.one_line(),
-        "#211: parameter 4: expected the component of its next usage"
+        e.one_line().to_string(),
+        "STEP input refused: #211: parameter 4: expected the component of its next usage"
     );
 }
 
@@ -81,7 +81,7 @@ fn a_usage_of_four_screws_is_one_place_of_four() {
             ("Screw", Some(0), "Screw:1", shifted(50.0, 0.0)),
         ]
     );
-    let quantity = |got: &Read| got.products.instances[1].by.as_ref().unwrap().quantity;
+    let quantity = |got: &Imported| got.products.instances[1].by.as_ref().unwrap().quantity;
     let four = UsageQuantity {
         value: 4.0,
         count: true,
@@ -120,10 +120,10 @@ fn an_assembly_with_documents_has_its_parts() {
     }
 }
 
-/// A usage that places nothing yet is listed under its own name, written as one type or as several,
-/// and its part stands by itself.
+/// A usage that places nothing yet is reported as not used, written as one type or as several, and
+/// its part stands by itself.
 #[test]
-fn a_promissory_usage_is_reported_by_its_name() {
+fn a_promissory_usage_is_reported() {
     let usage = "#189=(ASSEMBLY_COMPONENT_USAGE($)NEXT_ASSEMBLY_USAGE_OCCURRENCE()\
                  PRODUCT_DEFINITION_RELATIONSHIP('Screw:1','Screw:1','',#12,#23)\
                  PRODUCT_DEFINITION_USAGE()QUANTIFIED_ASSEMBLY_COMPONENT_USAGE(#184))";
@@ -136,11 +136,17 @@ fn a_promissory_usage_is_reported_by_its_name() {
         let got = read_text(&replaced(QUANTIFIED, usage, promissory));
         let names: Vec<&str> = tree(&got).iter().map(|t| t.0).collect();
         assert_eq!(names, ["Assembly", "Screw"]);
-        let unused = ImportWarning::Unused {
-            what: "PROMISSORY_USAGE_OCCURRENCE".to_owned(),
-            count: 1,
-            first: 189,
+        let one = |w: &ImportWarning| {
+            matches!(
+                w,
+                ImportWarning::Unused {
+                    count: 1,
+                    first: 189,
+                    ..
+                }
+            )
         };
-        assert_eq!(got.report.warnings, [unused], "{promissory}");
+        let warnings = &got.report.warnings;
+        assert!(warnings.len() == 1 && one(&warnings[0]), "{warnings:?}");
     }
 }

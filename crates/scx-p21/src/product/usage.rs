@@ -13,8 +13,12 @@ use crate::error::EntityCause;
 use crate::exchange::{Exchange, Instance, Param};
 use crate::units;
 
-/// The usage that is meant for later: nothing says yet which assembly its component goes into.
-const PROMISSORY: &str = "PROMISSORY_USAGE_OCCURRENCE";
+/// The usages that give a component no place: one meant for later, of which nothing says yet
+/// which assembly its component goes into, and a designator for a path of other usages.
+const PLACELESS: [&str; 2] = [
+    "MULTI_LEVEL_REFERENCE_DESIGNATOR",
+    "PROMISSORY_USAGE_OCCURRENCE",
+];
 const HIGHER: &str = "SPECIFIED_HIGHER_USAGE_OCCURRENCE";
 const QUANTIFIED: &str = "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE";
 
@@ -54,12 +58,13 @@ impl UsageQuantity {
 
 /// The kind of assembly occurrence `e` is, if it is one [`read`](super::read) takes. An instance
 /// of several types is of the most specific one, whichever it lists first. A
-/// `PROMISSORY_USAGE_OCCURRENCE` is none: it places nothing yet.
+/// `PROMISSORY_USAGE_OCCURRENCE` is none, as it places nothing yet, nor is a
+/// `MULTI_LEVEL_REFERENCE_DESIGNATOR`, which names a path of other usages.
 #[must_use]
 pub fn occurrence_of(e: &Instance) -> Option<OccurrenceKind> {
     let mut kind = None;
     for r in e.records() {
-        if r.name == PROMISSORY {
+        if PLACELESS.contains(&r.name.as_str()) {
             return None;
         }
         if let None | Some(OccurrenceKind::AssemblyComponentUsage) = kind {
@@ -69,9 +74,10 @@ pub fn occurrence_of(e: &Instance) -> Option<OccurrenceKind> {
     kind
 }
 
-/// Whether what a `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` gives `e` places a component.
-pub(super) fn places(e: &Instance) -> bool {
-    occurrence_of(e).is_some() || e.has(PROMISSORY)
+/// Whether `e` is a usage of any type: what a `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` gives it is
+/// a component's place, not another shape of the assembly.
+pub(super) fn is_usage(e: &Instance) -> bool {
+    occurrence_of(e).is_some() || PLACELESS.iter().any(|name| e.has(name))
 }
 
 /// The attributes a usage inherits: `id, name, description, relating_product_definition,
