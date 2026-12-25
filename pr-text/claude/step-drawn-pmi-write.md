@@ -58,7 +58,7 @@ It contains `main` at `3d2378fa` and #487 at `f543d422`. At that commit:
 - `cargo test -p scx-step --no-fail-fast` (the whole crate, with the NIST PMI corpus): 1332 passed, 0 failed, 9 ignored.
 - `cargo test -p scx-iges -p scx-cadir -p scx-cadir-model -p scx-rig --no-fail-fast`: 196 passed, 0 failed.
 - `scx-lab`, whole: 280 passed, 0 failed, 2 ignored, without `tests/points.rs`: its `every_point_of_every_published_case_holds` was stopped by the 15 GB memory limit of the machine, the other 19 of that file passed. It does not use `scx-step`; `tests/step_round_trip.rs`, which does, passed.
-- `scx-difftest`: `t_step_replay`, the one test that uses `scx-step`, passed. The rest of the crate was not run to its end.
+- `scx-difftest`: `t_step_replay`, the one test that uses `scx-step`, passed. The `diff` tests in one process, without `rig_corpus_progress` and the form twins: 860 passed, 2 failed, 5 ignored. The two, `booleans_corpus_progress` and `pin_tests_booleans_progress`, pass when run by themselves, here and on `main` at `3d2378fa`. The likely cause is the process-wide proof mode that other tests set (`FORCED` in `proofs.rs`); CI runs each test in a process of its own.
 - `scx-bench` and `scx-pin-record` use `scx-step` too, but need the pin, which was not there: not built.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` and `cargo xtask lint`: clean at `c338b05b`; after it only a doc comment and one line in the lock file of `scx-lab`.
 
