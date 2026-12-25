@@ -8,6 +8,7 @@ use core::f64::consts::PI;
 
 use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_num::fmath;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
@@ -142,15 +143,34 @@ fn the_edge_of_an_open_bore_on_nets_is_chamfered_as_on_the_plate() {
     }
 }
 
-/// No blend's sheet of `b` goes round its rim (its first parameter, the rim's angle) by a whole
-/// turn, or to within a hundredth of one: it would lie on itself.
+/// No blend's sheet of `b` goes round the rim's axis, z, by a whole turn or to within a hundredth
+/// of one: it would lie on itself. The turn is that of the sheet's own points, summed along it at
+/// both sides and between them.
 fn laps(case: &str, b: &Brep) {
     let mut sheets = 0;
     for f in b.faces() {
         if let Surface::Procedural(p) = f.surface() {
             let d = p.net().domain();
-            let turn = (d.x_max() - d.x_min()) / core::f64::consts::TAU;
-            assert!(turn < 0.99, "{case}: {turn} of a turn");
+            for across in [0.0, 0.5, 1.0] {
+                let v = d.y_min() + across * (d.y_max() - d.y_min());
+                let angle = |i: u32| {
+                    let u = d.x_min() + (d.x_max() - d.x_min()) * f64::from(i) / 720.0;
+                    let q = f.surface().point(Point2::new(u, v));
+                    fmath::atan2(q.y, q.x)
+                };
+                let whole = core::f64::consts::TAU;
+                let round: f64 = (0..720)
+                    .map(|i| {
+                        let step = angle(i + 1) - angle(i);
+                        step - whole * (step / whole).round()
+                    })
+                    .sum();
+                let turn = round.abs() / whole;
+                assert!(
+                    turn > 0.5 && turn < 0.99,
+                    "{case}, at {across}: {turn} of a turn"
+                );
+            }
             sheets += 1;
         }
     }

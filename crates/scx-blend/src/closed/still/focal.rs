@@ -24,13 +24,13 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_num::domain::ParamDomain;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::{Blend, Size, Still, Support};
 use scx_surface::{Cylinder, Plane, Surface};
 
@@ -64,20 +64,33 @@ struct Bending {
 /// `S_u x S_v`), from its second fundamental form: the roots of
 /// `(L - kE)(N - kG) - (M - kF)^2`, the larger first, and its principal direction from the
 /// larger row of `II - k I` (the pin's `bending_toward_ball`). `None` at a pole or where the
-/// direction is not defined (an umbilic). A point is a pole where a whole period or range of a
-/// parameter at the speed there is within `tol`: a net's pole is a row of points a rounding
+/// direction is not defined (an umbilic). A point of a net is a pole where the whole
+/// line of the net through it is proved within `tol` of one point
+/// ([`scx_nurbs_surface::NurbsSurface::collapsed`]): a rounded pole is a row of points a rounding
 /// apart, and the tangent along it is that rounding, any way it points (row PF8857: read as a
-/// tangent, a ball's net bent there by a radius of nothing).
+/// tangent, a ball's net bent there by a radius of nothing). A row that is only slow at `uv` is no
+/// pole, and bends as it does.
 fn bending(s: &Surface, uv: Point2, toward: f64, tol: f64) -> Option<Bending> {
     let jet = s.jet::<2>(uv, [Approach::Above; 2]);
     let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
-    let along = |d: ParamDomain| match d {
-        ParamDomain::Bounded(e) => e.length(),
-        d => d.period().unwrap_or(f64::INFINITY),
-    };
-    let over = s.domain();
-    if su.length() * along(over.u) <= tol || sv.length() * along(over.v) <= tol {
-        return None;
+    if let Surface::Nurbs(net) = s {
+        let d = net.domain();
+        let (u, v) = (d.x_interval().length(), d.y_interval().length());
+        // a line within `tol` of a point is slow all along it, but for how its speed varies: the
+        // speed here says which may be one, and the net's points say which is
+        let lines = [
+            (su.length() * u, ParamAxis::U),
+            (sv.length() * v, ParamAxis::V),
+        ];
+        let pole = |&(long, axis): &(f64, ParamAxis)| {
+            long <= tol
+                && net
+                    .collapsed(axis, [uv.x, uv.y], tol, None)
+                    .is_ok_and(|x| x)
+        };
+        if lines.iter().any(pole) {
+            return None;
+        }
     }
     let (suu, suv, svv) = (jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?);
     let m = su.cross(sv);
@@ -750,6 +763,32 @@ mod tests {
     use super::*;
     use scx_num::extent2d::Extent2d;
     use scx_surface::Torus;
+
+    /// t2 1295J: `(u^3 + 8e-6 u, v, v^2 / 2)` at its corner. Its row along `u` starts at 8e-6 to the
+    /// parameter, under the tolerance over the whole range, and is 1 long: no pole, and its bend of
+    /// radius 1 across is read. The same net with that row drawn into a point is one.
+    #[test]
+    fn a_slow_row_is_no_pole() {
+        let knots = |d: usize| {
+            let k = [vec![0.0; d + 1], vec![1.0; d + 1]].concat();
+            scx_nurbs::KnotVector::new(d, k).unwrap()
+        };
+        let net = |size: f64| {
+            let mut points = Vec::new();
+            for x in [0.0, 8e-6 / 3.0, 16e-6 / 3.0, 1.0 + 8e-6] {
+                points.extend([[size * x, 0.0, 0.0], [x, 0.5, 0.0], [x, 1.0, 0.5]]);
+            }
+            let points = scx_nurbs_surface::Net::new(4, 3, points).unwrap();
+            let n = scx_nurbs_surface::NurbsSurface::new(knots(3), knots(2), points, None);
+            Surface::Nurbs(Arc::new(n.unwrap()))
+        };
+        let (at, tol) = (Point2::new(0.0, 0.0), 1e-5);
+        let slow = bending(&net(1.0), at, 1.0, tol).unwrap();
+        assert!((slow.k_max - 1.0).abs() < 1e-9, "{}", slow.k_max);
+        let rho = radius_at(&net(1.0), None, at, 1.0, tol);
+        assert!((rho - 1.0).abs() < 1e-9, "{rho}");
+        assert!(bending(&net(1e-9), at, 1.0, tol).is_none());
+    }
 
     /// Row PF2398: a canal surface about a curved core, the torus of tube radius 2 about the
     /// circle of radius 10 in `z = 0` (the core), stored as its NURBS image so it is read by

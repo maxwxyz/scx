@@ -20,7 +20,7 @@
 //! (and the section plane), from the boundary point. Faces tangent there or apart (the
 //! planes' normals within [`MARGIN_ANGLE`] of dependent, the pin's executive default), and a
 //! meeting not found within [`STEPS`], add no reach, as the pin's tangent and apart pairs add
-//! none. A replaced face whose new surface is a net proved a plane is sized the same
+//! none. A replaced face whose new surface is a net of four points in a plane ([`super::chart`]) is sized the same
 //! way on that surface (row `PF8857`). A face with no neighbour (every edge a seam or lamina edge) has no margin.
 //!
 //! **Certified shift.** Where the new surface beside an edge is a plane, cylinder, cone or
