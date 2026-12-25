@@ -1,0 +1,1368 @@
+diff --git a/solidcore/crates/cad-geom/src/correlation.rs b/solidcore/crates/cad-geom/src/correlation.rs
+new file mode 100644
+index 000000000000..2f133da68fc1
+--- /dev/null
++++ b/solidcore/crates/cad-geom/src/correlation.rs
+@@ -0,0 +1,475 @@
++//! Values that vary together: a correlation matrix, checked and factored.
++//!
++//! Not every set of pairwise correlations can exist: three values cannot all move against each
++//! other. A set that can exist gives a positive semidefinite matrix `R = L L^T`. `L` turns
++//! independent draws into draws with these correlations, and gives the spread of a weighted sum
++//! as a sum of squares, which cancellation cannot turn negative.
++//!
++//! Perfect correlation makes `R` singular, where the plain Cholesky factorization divides by zero.
++//! This one takes the largest remaining diagonal first and stops when nothing remains (N. J.
++//! Higham, "Analysis of the Cholesky decomposition of a semi-definite matrix", in Reliable
++//! Numerical Computation, 1990), so `L` has one column for each independent source of variation.
++
++use crate::det;
++
++/// The most values one matrix may hold.
++pub const MAX_CORRELATED: usize = 256;
++
++/// Why a set of correlations, or the numbers given with it, is refused.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum CorrelationRefused {
++    /// No values, or more than [`MAX_CORRELATED`].
++    Size,
++    /// A pair names a value that is not there, or one value twice.
++    Pair(usize, usize),
++    /// A pair is given more than once.
++    Repeated(usize, usize),
++    /// A pair's correlation is not a number from -1 to 1.
++    OutOfRange(usize, usize),
++    /// Each pair is possible, but no values can have all these correlations at once. The value
++    /// where the contradiction shows is named.
++    Impossible(usize),
++    /// The list given has not one entry for each value or source, or its result is not finite.
++    Numbers,
++}
++
++impl std::fmt::Display for CorrelationRefused {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            Self::Size => write!(f, "correlations need 1 to {MAX_CORRELATED} values"),
++            Self::Pair(a, b) => write!(f, "values {a} and {b} are not a pair of this set"),
++            Self::Repeated(a, b) => {
++                write!(
++                    f,
++                    "the correlation of values {a} and {b} is given more than once"
++                )
++            }
++            Self::OutOfRange(a, b) => {
++                write!(
++                    f,
++                    "the correlation of values {a} and {b} must be from -1 to 1"
++                )
++            }
++            Self::Impossible(a) => write!(
++                f,
++                "no values can have all these correlations at once: those of value {a} contradict \
++                 the others"
++            ),
++            Self::Numbers => f.write_str("the numbers do not fit this set of correlations"),
++        }
++    }
++}
++
++impl std::error::Error for CorrelationRefused {}
++
++/// The factor `L` of a correlation matrix `R = L L^T`.
++#[derive(Clone, Debug, PartialEq)]
++pub struct Correlation {
++    size: usize,
++    /// The columns of `L`, each with one entry for each value.
++    columns: Vec<Vec<f64>>,
++}
++
++impl Correlation {
++    /// The correlations of `size` values, from `(value, value, correlation)` for each pair that is
++    /// correlated; a pair not named is not. The error names values by their place, from 0.
++    pub fn new(size: usize, pairs: &[(usize, usize, f64)]) -> Result<Self, CorrelationRefused> {
++        if size == 0 || size > MAX_CORRELATED {
++            return Err(CorrelationRefused::Size);
++        }
++        let matrix = correlation_matrix(size, pairs)?;
++        // The rounding of the matrix's entries and of the factorization, whose error on entries of
++        // at most 1 grows with the size, with room for correlations rounded coarser than that.
++        factor(matrix, 64.0 * size as f64 * f64::EPSILON)
++    }
++
++    /// How many independent sources of variation there are: the size, less one for each value that
++    /// the others fix completely, to rounding: a correlation less than 2e-15 from 1 counts as 1.
++    #[must_use]
++    pub fn sources(&self) -> usize {
++        self.columns.len()
++    }
++
++    /// Correlated draws from independent ones: `independent` has one value of mean 0 and standard
++    /// deviation 1 for each [source](Self::sources), `out` takes one such value for each member of
++    /// the set. Normal draws stay normal; a sum of draws of another kind has the right spread and
++    /// correlation, but not that kind's shape. After an error `out` holds nothing of use.
++    pub fn correlate(
++        &self,
++        independent: &[f64],
++        out: &mut [f64],
++    ) -> Result<(), CorrelationRefused> {
++        if independent.len() != self.columns.len()
++            || out.len() != self.size
++            || !independent.iter().all(|z| z.is_finite())
++        {
++            return Err(CorrelationRefused::Numbers);
++        }
++        out.fill(0.0);
++        for (column, z) in self.columns.iter().zip(independent) {
++            for (value, l) in out.iter_mut().zip(column) {
++                *value += l * z;
++            }
++        }
++        if out.iter().all(|value| value.is_finite()) {
++            Ok(())
++        } else {
++            Err(CorrelationRefused::Numbers)
++        }
++    }
++
++    /// The standard deviation of a weighted sum of the values. `spreads` has each value's weight
++    /// times its standard deviation, with the weight's sign: `[0.02, -0.01]` for `A - B`. A sum that
++    /// is constant only through correlations other than 0 and ±1 can come out at the size of
++    /// rounding, not at 0.
++    pub fn sum_sigma(&self, spreads: &[f64]) -> Result<f64, CorrelationRefused> {
++        if spreads.len() != self.size || !spreads.iter().all(|s| s.is_finite()) {
++            return Err(CorrelationRefused::Numbers);
++        }
++        // Only spreads near the largest number are scaled, so that no sum of MAX_CORRELATED of them
++        // overflows, and by a power of two: any other number would round them, and large ones that
++        // cancel would no longer do so.
++        let largest = spreads.iter().fold(0.0_f64, |m, s| m.max(s.abs()));
++        let room = if largest > f64::MAX / 1024.0 {
++            1024.0
++        } else {
++            1.0
++        };
++        let mut sigma = 0.0;
++        for column in &self.columns {
++            let terms = column.iter().zip(spreads).map(|(l, s)| l * (s / room));
++            sigma = det::hypot(sigma, exact_sum(terms));
++        }
++        let sigma = room * sigma;
++        if sigma.is_finite() {
++            Ok(sigma)
++        } else {
++            Err(CorrelationRefused::Numbers)
++        }
++    }
++}
++
++/// The sum of `terms`, rounded only at its end: large ones that cancel leave the small ones, in
++/// whatever order they come. The parts kept do not overlap (J. R. Shewchuk, "Adaptive Precision
++/// Floating-Point Arithmetic and Fast Robust Geometric Predicates", 1997).
++fn exact_sum(terms: impl Iterator<Item = f64>) -> f64 {
++    let mut parts: Vec<f64> = Vec::new();
++    for term in terms {
++        let mut sum = term;
++        parts.retain_mut(|part| {
++            (sum, *part) = det::two_sum(sum, *part);
++            *part != 0.0
++        });
++        parts.push(sum);
++    }
++    parts.iter().sum()
++}
++
++/// The full symmetric matrix of the pairs, by rows.
++fn correlation_matrix(
++    size: usize,
++    pairs: &[(usize, usize, f64)],
++) -> Result<Vec<Vec<f64>>, CorrelationRefused> {
++    let mut given: Vec<Vec<Option<f64>>> = vec![vec![None; size]; size];
++    for &(a, b, r) in pairs {
++        if a == b || a >= size || b >= size {
++            return Err(CorrelationRefused::Pair(a, b));
++        }
++        if !(-1.0..=1.0).contains(&r) {
++            return Err(CorrelationRefused::OutOfRange(a, b));
++        }
++        for (row, column) in [(a, b), (b, a)] {
++            let Some(entry) = given.get_mut(row).and_then(|row| row.get_mut(column)) else {
++                return Err(CorrelationRefused::Pair(a, b));
++            };
++            if entry.replace(r).is_some() {
++                return Err(CorrelationRefused::Repeated(a, b));
++            }
++        }
++    }
++    let entry = |i: usize, j: usize, r: Option<f64>| if i == j { 1.0 } else { r.unwrap_or(0.0) };
++    Ok(given
++        .into_iter()
++        .enumerate()
++        .map(|(i, row)| {
++            row.into_iter()
++                .enumerate()
++                .map(|(j, r)| entry(i, j, r))
++                .collect()
++        })
++        .collect())
++}
++
++/// The most that rounding leaves of a value whose variation `columns` columns account for. Columns
++/// that hold nothing of the value leave its remainder exact and are not counted.
++fn own_rounding(columns: u32) -> f64 {
++    8.0 * f64::EPSILON * f64::from(columns + 1)
++}
++
++/// Factors a correlation matrix, the largest remaining diagonal first, until each one is at most
++/// the rounding of the number of columns taken from it.
++///
++/// A value varies together with another by no more than the variation it has left. While more than
++/// `nothing` is left, a matrix that asks for more, by more than `nothing`, is refused. Once no value
++/// has more than that left, its entries are of the size of their own rounding, and may contradict
++/// each other: each is then taken for the most that is possible.
++fn factor(mut rest: Vec<Vec<f64>>, nothing: f64) -> Result<Correlation, CorrelationRefused> {
++    let size = rest.len();
++    let mut taken = vec![0_u32; size];
++    let mut columns = Vec::new();
++    // What is left within `nothing`, and what the columns of such remainders take from it.
++    let rounded = 2.0 * nothing;
++    // A value whose variation is all accounted for has only zeros left in its row and column.
++    for _ in 0..size {
++        let left: Vec<f64> = rest
++            .iter()
++            .enumerate()
++            .map(|(i, row)| row.get(i).copied().unwrap_or(0.0))
++            .collect();
++        let mut pivot: Option<(usize, f64)> = None;
++        for (i, (&left, count)) in left.iter().zip(&taken).enumerate() {
++            if left > own_rounding(*count) && pivot.is_none_or(|(_, most)| left > most) {
++                pivot = Some((i, left));
++            }
++        }
++        let Some((k, largest)) = pivot else {
++            break;
++        };
++        let root = largest.sqrt();
++        let mut column = rest.get(k).cloned().unwrap_or_default();
++        for (i, (entry, &left)) in column.iter_mut().zip(&left).enumerate() {
++            let shared = *entry / root;
++            let (possible, shared) = if largest > nothing {
++                (shared * shared - left <= nothing, shared)
++            } else {
++                let most = left.max(0.0).sqrt();
++                (entry.abs() <= rounded, shared.clamp(-most, most))
++            };
++            if !possible {
++                return Err(CorrelationRefused::Impossible(i));
++            }
++            *entry = shared;
++        }
++        for (i, (row, a)) in rest.iter_mut().zip(&column).enumerate() {
++            for (j, (entry, b)) in row.iter_mut().zip(&column).enumerate() {
++                *entry = if i == k || j == k {
++                    0.0
++                } else {
++                    *entry - a * b
++                };
++            }
++        }
++        for (count, l) in taken.iter_mut().zip(&column) {
++            *count += u32::from(*l != 0.0);
++        }
++        columns.push(column);
++    }
++    // Values with no variation of their own left cannot still vary together.
++    for (i, row) in rest.iter().enumerate() {
++        if row.iter().any(|entry| entry.abs() > rounded) {
++            return Err(CorrelationRefused::Impossible(i));
++        }
++    }
++    Ok(Correlation { size, columns })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::process_spread::{Draws, ProcessKind};
++
++    /// `L L^T`.
++    fn product(c: &Correlation, i: usize, j: usize) -> f64 {
++        c.columns.iter().map(|column| column[i] * column[j]).sum()
++    }
++
++    /// `A - B`: `sqrt(0.02^2 + 0.01^2 - 2 r 0.02 0.01)` is `sqrt(5e-4)` at 0 and `sqrt(3e-4)` at 0.5.
++    #[test]
++    fn a_shared_cause_narrows_a_difference() {
++        let sigma = |r| {
++            Correlation::new(2, &[(0, 1, r)])
++                .unwrap()
++                .sum_sigma(&[0.02, -0.01])
++        };
++        assert!((sigma(0.0).unwrap() - 0.022_360_679_774_997_9).abs() < 1e-15);
++        assert!((sigma(0.5).unwrap() - 0.017_320_508_075_688_77).abs() < 1e-15);
++        assert_eq!(
++            Correlation::new(2, &[]).unwrap().sum_sigma(&[0.02, -0.01]),
++            sigma(0.0)
++        );
++    }
++
++    /// Each pair of -0.9 is possible, but the sum of three such values would have the variance
++    /// `3 + 6 * -0.9 = -2.4`. At -0.5 it is exactly 0, the most three values can oppose each other.
++    #[test]
++    fn three_values_cannot_all_oppose_each_other() {
++        let all = |r| Correlation::new(3, &[(0, 1, r), (0, 2, r), (1, 2, r)]);
++        assert!(matches!(all(-0.9), Err(CorrelationRefused::Impossible(_))));
++        assert!(matches!(
++            all(-0.500_001),
++            Err(CorrelationRefused::Impossible(_))
++        ));
++        let limit = all(-0.5).unwrap();
++        assert_eq!(limit.sources(), 2);
++        assert!(limit.sum_sigma(&[1.0; 3]).unwrap() < 1e-7);
++    }
++
++    #[test]
++    fn perfectly_correlated_values_are_one_source() {
++        let same = Correlation::new(2, &[(0, 1, 1.0)]).unwrap();
++        assert_eq!(same.sources(), 1);
++        assert_eq!(same.sum_sigma(&[0.02, -0.02]), Ok(0.0));
++        assert!((same.sum_sigma(&[0.02, 0.01]).unwrap() - 0.03).abs() < 1e-15);
++        let opposite = Correlation::new(2, &[(0, 1, -1.0)]).unwrap();
++        let mut pair = [0.0; 2];
++        opposite.correlate(&[1.5], &mut pair).unwrap();
++        assert_eq!(pair, [1.5, -1.5]);
++        // A and B are the same, so C cannot follow one and not the other.
++        let split = Correlation::new(3, &[(0, 1, 1.0), (0, 2, 0.5)]);
++        assert!(matches!(split, Err(CorrelationRefused::Impossible(_))));
++    }
++
++    /// `A - B` has the spread `sqrt(2 (1 - r))`, however little that is and however many other values
++    /// the set has. `1 - r^2` is rounded by 1.1e-16, which is 0.6 % of 2e-14 and 6e-5 of 2e-12.
++    #[test]
++    fn nearly_equal_values_keep_the_spread_of_their_difference() {
++        for (size, r, within) in [(2, 1.0 - 1e-14, 1e-2), (MAX_CORRELATED, 1.0 - 1e-12, 1e-4)] {
++            let c = Correlation::new(size, &[(0, 1, r)]).unwrap();
++            assert_eq!(c.sources(), size);
++            let mut spreads = vec![0.0; size];
++            spreads[..2].copy_from_slice(&[1.0, -1.0]);
++            let sigma = c.sum_sigma(&spreads).unwrap();
++            let exact = (2.0 * (1.0 - r)).sqrt();
++            assert!(
++                (sigma / exact - 1.0).abs() < within,
++                "{sigma:e}, not {exact:e}"
++            );
++        }
++    }
++
++    /// B and C each miss a correlation of 1 with A by 1e-14, so with each other by at most 4e-14 (twice
++    /// the angle). 6e-14 contradicts that in the last digits, as rounded correlations do, and is taken
++    /// for 4e-14: `B - C` has the spread `sqrt(2 * 4e-14)`. A correlation is rounded by 1.1e-16, which
++    /// is 1 % of 1e-14.
++    #[test]
++    fn a_contradiction_in_the_last_digits_is_rounding() {
++        let pairs = [
++            (0, 1, 1.0 - 1e-14),
++            (0, 2, 1.0 - 1e-14),
++            (1, 2, 1.0 - 6e-14),
++        ];
++        let sigma = Correlation::new(3, &pairs)
++            .unwrap()
++            .sum_sigma(&[0.0, 1.0, -1.0])
++            .unwrap();
++        assert!((sigma / 8e-14_f64.sqrt() - 1.0).abs() < 1e-2, "{sigma:e}");
++    }
++
++    /// Of values that are the same but for their size, the large ones cancel: the last number of
++    /// each case is left, in whatever order they come. `3e200 - 1e200 - 2e200` is 0 in doubles too,
++    /// and a sum that passes the largest number on its way does not overflow.
++    #[test]
++    fn large_spreads_that_cancel_leave_the_small_one() {
++        for (mut spreads, left) in [
++            (vec![1e200, 1e100, 1.0, -1e200, -1e100], 1.0),
++            (vec![3e200, -1e200, -2e200, 1.0], 1.0),
++            (vec![f64::MAX, f64::MAX, -f64::MAX], f64::MAX),
++        ] {
++            let pairs: Vec<_> = (0..spreads.len())
++                .flat_map(|i| (0..i).map(move |j| (i, j, 1.0)))
++                .collect();
++            let same = Correlation::new(spreads.len(), &pairs).unwrap();
++            for _ in 0..spreads.len() {
++                let sigma = same.sum_sigma(&spreads).unwrap();
++                assert!((sigma / left - 1.0).abs() < 1e-15, "{spreads:?}: {sigma}");
++                spreads.rotate_left(1);
++            }
++        }
++    }
++
++    /// Correlations made from known directions are possible by construction, whatever their
++    /// rounding: 40 values from 5 sources, `R_ij = u_i . u_j`. The factor gives them back.
++    #[test]
++    fn a_large_singular_set_is_factored() {
++        let draws = Draws::new(11);
++        let rows: Vec<Vec<f64>> = (0..40)
++            .map(|i| {
++                let row: Vec<f64> = (0..5)
++                    .map(|j| draws.draw(ProcessKind::Normal, j, i))
++                    .collect();
++                let length = row.iter().map(|x| x * x).sum::<f64>().sqrt();
++                row.iter().map(|x| x / length).collect()
++            })
++            .collect();
++        let dot = |i: usize, j: usize| rows[i].iter().zip(&rows[j]).map(|(a, b)| a * b).sum();
++        let mut pairs: Vec<(usize, usize, f64)> = Vec::new();
++        for i in 0..40 {
++            pairs.extend((0..i).map(|j| (i, j, dot(i, j))));
++        }
++        let c = Correlation::new(40, &pairs).unwrap();
++        assert_eq!(c.sources(), 5);
++        for &(i, j, r) in &pairs {
++            assert!((product(&c, i, j) - r).abs() < 1e-12);
++        }
++        assert!((0..40).all(|i| (product(&c, i, i) - 1.0).abs() < 1e-12));
++    }
++
++    /// Over `n` draws a correlation `r` shows within five standard errors, `(1 - r^2) / sqrt n`
++    /// each for normal values; the bound uses the larger `sqrt((1 + r^2) / n)` of the raw product.
++    #[test]
++    fn correlated_draws_show_their_correlation() {
++        let (n, r) = (100_000, -0.8);
++        let c = Correlation::new(2, &[(0, 1, r)]).unwrap();
++        let draws = Draws::new(5);
++        let mut sum = 0.0;
++        for trial in 0..n {
++            let z = [0, 1].map(|column| draws.draw(ProcessKind::Normal, column, trial));
++            let mut pair = [0.0; 2];
++            c.correlate(&z, &mut pair).unwrap();
++            sum += pair[0] * pair[1];
++        }
++        let shown = sum / n as f64;
++        assert!(
++            (shown - r).abs() < 5.0 * ((1.0 + r * r) / n as f64).sqrt(),
++            "{shown}"
++        );
++    }
++
++    #[test]
++    fn numbers_that_are_no_correlations_are_refused() {
++        use CorrelationRefused as No;
++        assert_eq!(Correlation::new(0, &[]), Err(No::Size));
++        assert_eq!(Correlation::new(usize::MAX, &[]), Err(No::Size));
++        assert_eq!(Correlation::new(2, &[(0, 2, 0.1)]), Err(No::Pair(0, 2)));
++        assert_eq!(Correlation::new(2, &[(1, 1, 1.0)]), Err(No::Pair(1, 1)));
++        assert_eq!(
++            Correlation::new(2, &[(0, 1, 0.1), (1, 0, 0.1)]),
++            Err(No::Repeated(1, 0))
++        );
++        for r in [f64::NAN, f64::INFINITY, 1.000_001, -2.0] {
++            assert_eq!(Correlation::new(2, &[(0, 1, r)]), Err(No::OutOfRange(0, 1)));
++        }
++        let c = Correlation::new(2, &[]).unwrap();
++        assert_eq!(c.sum_sigma(&[1.0]), Err(No::Numbers));
++        assert_eq!(c.sum_sigma(&[1.0, f64::NAN]), Err(No::Numbers));
++        assert_eq!(c.sum_sigma(&[f64::MAX, f64::MAX]), Err(No::Numbers));
++        assert_eq!(c.correlate(&[1.0], &mut [0.0; 2]), Err(No::Numbers));
++        for z in [f64::NAN, f64::INFINITY] {
++            assert_eq!(c.correlate(&[z, 1.0], &mut [0.0; 2]), Err(No::Numbers));
++        }
++        // The second value would be 0.5 + 0.87 times the largest number.
++        let half = Correlation::new(2, &[(0, 1, 0.5)]).unwrap();
++        assert_eq!(
++            half.correlate(&[f64::MAX; 2], &mut [0.0; 2]),
++            Err(No::Numbers)
++        );
++        assert!(
++            c.sum_sigma(&[3e200, 4e200])
++                .is_ok_and(|s| (s / 5e200 - 1.0).abs() < 1e-15)
++        );
++        assert_eq!(
++            Correlation::new(MAX_CORRELATED, &[]).unwrap().sources(),
++            MAX_CORRELATED
++        );
++    }
++}
+diff --git a/solidcore/crates/cad-geom/src/det.rs b/solidcore/crates/cad-geom/src/det.rs
+index 7b8a23743c26..6a105c485cf7 100644
+--- a/solidcore/crates/cad-geom/src/det.rs
++++ b/solidcore/crates/cad-geom/src/det.rs
+@@ -27,6 +27,8 @@
+ 
+ mod atan2;
+ 
++pub(crate) use atan2::two_sum;
++
+ /// The correctly rounded IEEE 754 square root, routed through the kernel's math API.
+ #[inline]
+ #[must_use]
+@@ -220,6 +222,21 @@ pub fn hypot(x: f64, y: f64) -> f64 {
+     libm::hypot(x, y)
+ }
+ 
++/// The complementary error function `1 - erf x`, which keeps its relative accuracy far out where
++/// `1 - erf x` itself would round to zero.
++#[inline]
++#[must_use]
++pub fn erfc(x: f64) -> f64 {
++    libm::erfc(x)
++}
++
++/// The logarithm of the gamma function's magnitude, `ln |Gamma(x)|`: `ln (n!)` at `x = n + 1`.
++#[inline]
++#[must_use]
++pub fn ln_gamma(x: f64) -> f64 {
++    libm::lgamma(x)
++}
++
+ /// `det`'s functions as methods of `f64` and `f32`, so `a.det_atan2(b)` reads as `a.atan2(b)` did.
+ pub trait DetMath: Copy {
+     /// [`sin`].
+diff --git a/solidcore/crates/cad-geom/src/det/atan2.rs b/solidcore/crates/cad-geom/src/det/atan2.rs
+index b2ec97d46d75..b7da6a8b83b0 100644
+--- a/solidcore/crates/cad-geom/src/det/atan2.rs
++++ b/solidcore/crates/cad-geom/src/det/atan2.rs
+@@ -58,7 +58,7 @@ const PI_2: (f64, f64) = (
+ );
+ 
+ /// `a + b` exactly, as the rounded sum and its error (Knuth's two-sum).
+-fn two_sum(a: f64, b: f64) -> (f64, f64) {
++pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
+     let s = a + b;
+     let bb = s - a;
+     (s, (a - (s - bb)) + (b - bb))
+diff --git a/solidcore/crates/cad-geom/src/failure_limit.rs b/solidcore/crates/cad-geom/src/failure_limit.rs
+new file mode 100644
+index 000000000000..3d7b7cbd1b52
+--- /dev/null
++++ b/solidcore/crates/cad-geom/src/failure_limit.rs
+@@ -0,0 +1,288 @@
++//! What a count of failures proves about the failure rate: exact binomial confidence limits.
++//!
++//! A simulation with no failures does not show a rate of zero. These are the one-sided limits of
++//! C. J. Clopper and E. S. Pearson ("The use of confidence or fiducial limits illustrated in the
++//! case of the binomial", Biometrika 26, 1934): the upper limit is the rate at which so few
++//! failures would be only `1 - confidence` likely. For a two-sided interval of confidence `c`, take
++//! both limits at `(1 + c) / 2`.
++
++use crate::det;
++
++/// The most trials a limit is computed for. The work grows with the square root of the trials.
++pub const MAX_LIMIT_TRIALS: u64 = 100_000_000;
++
++/// The most halvings of the interval a rate is searched in: enough to come down from 1 to the
++/// smallest limit there is (about 1e-16 / [`MAX_LIMIT_TRIALS`], 80 halvings) and then to run out
++/// of its 53 bits.
++const MAX_HALVINGS: usize = 200;
++
++/// Why a limit cannot be computed.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum LimitRefused {
++    /// No trials, or more than [`MAX_LIMIT_TRIALS`].
++    Trials,
++    /// More failures than trials.
++    Failures,
++    /// The confidence is not at least 0.5 and below 1.
++    Confidence,
++}
++
++impl std::fmt::Display for LimitRefused {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            Self::Trials => write!(f, "the number of trials must be 1 to {MAX_LIMIT_TRIALS}"),
++            Self::Failures => f.write_str("there cannot be more failures than trials"),
++            Self::Confidence => f.write_str("the confidence must be at least 0.5 and below 1"),
++        }
++    }
++}
++
++impl std::error::Error for LimitRefused {}
++
++/// The failure rate that `failures` in `trials` show is not exceeded, with one-sided `confidence`.
++pub fn failure_rate_upper(
++    failures: u64,
++    trials: u64,
++    confidence: f64,
++) -> Result<f64, LimitRefused> {
++    let doubt = checked_doubt(failures, trials, confidence)?;
++    if failures == trials {
++        return Ok(1.0);
++    }
++    if failures == 0 {
++        // (1 - p)^n = doubt.
++        return Ok(-det::exp_m1(det::ln(doubt) / trials as f64));
++    }
++    // So few failures get less likely as the rate rises.
++    let seen = failures as f64 / trials as f64;
++    Ok(rate_between(seen, 1.0, |p| {
++        at_most(failures, trials, p, 1.0 - p) > doubt
++    }))
++}
++
++/// The failure rate that `failures` in `trials` show is exceeded, with one-sided `confidence`.
++pub fn failure_rate_lower(
++    failures: u64,
++    trials: u64,
++    confidence: f64,
++) -> Result<f64, LimitRefused> {
++    let doubt = checked_doubt(failures, trials, confidence)?;
++    if failures == 0 {
++        return Ok(0.0);
++    }
++    if failures == trials {
++        // p^n = doubt.
++        return Ok(det::exp(det::ln(doubt) / trials as f64));
++    }
++    // So many failures are so few passes. They get more likely as the rate rises.
++    let seen = failures as f64 / trials as f64;
++    Ok(rate_between(0.0, seen, |p| {
++        at_most(trials - failures, trials, 1.0 - p, p) < doubt
++    }))
++}
++
++/// `1 - confidence`, once the counts and the confidence are ones a limit exists for.
++fn checked_doubt(failures: u64, trials: u64, confidence: f64) -> Result<f64, LimitRefused> {
++    if trials == 0 || trials > MAX_LIMIT_TRIALS {
++        return Err(LimitRefused::Trials);
++    }
++    if failures > trials {
++        return Err(LimitRefused::Failures);
++    }
++    // From one half up the limit is on its own side of the rate seen, because the median of the
++    // failures at that rate is the count seen.
++    if !(0.5..1.0).contains(&confidence) {
++        return Err(LimitRefused::Confidence);
++    }
++    Ok(1.0 - confidence)
++}
++
++/// The rate between `low` and `high` up to which `short` holds (it is true, then false).
++fn rate_between(mut low: f64, mut high: f64, short: impl Fn(f64) -> bool) -> f64 {
++    for _ in 0..MAX_HALVINGS {
++        let middle = low + 0.5 * (high - low);
++        if middle <= low || middle >= high {
++            break;
++        }
++        if short(middle) {
++            low = middle;
++        } else {
++            high = middle;
++        }
++    }
++    low + 0.5 * (high - low)
++}
++
++/// What Stirling's formula `(n + 1/2) ln n - n + ln(2 pi) / 2` leaves of `ln (n!)`, for `n` of at
++/// least 1.
++fn beyond_stirling(n: f64) -> f64 {
++    // The next term of the series, 1 / (1188 n^9), is 1e-14 at 16.
++    if n >= 16.0 {
++        let v = 1.0 / (n * n);
++        return (1.0 / 12.0 - (1.0 / 360.0 - (1.0 / 1260.0 - v / 1680.0) * v) * v) / n;
++    }
++    let half_ln_two_pi = 0.918_938_533_204_672_7;
++    det::ln_gamma(n + 1.0) - ((n + 0.5) * det::ln(n) - n + half_ln_two_pi)
++}
++
++/// `x ln(x / mean) - (x - mean)`, given `above = x - mean`: what being off its mean costs a count.
++fn deviance(x: f64, mean: f64, above: f64) -> f64 {
++    x * det::ln_1p(above / mean) - above
++}
++
++/// The probability of at most `count` events in `trials`, each of probability `p` (`q` is
++/// `1 - p`), for `0 < count < trials` and `p` no lower than `count / trials`. There each term of
++/// the sum is smaller than the one above it, so the sum runs down from `count` and stops when the
++/// terms no longer count, after some multiple of `sqrt(trials)` of them.
++///
++/// The first term is taken apart so that no large logarithms cancel (C. Loader, "Fast and accurate
++/// computation of binomial probabilities", 2000): those of the factorials' Stirling formulas go into
++/// the deviances of the two counts, which are small wherever the term is not.
++fn at_most(count: u64, trials: u64, p: f64, q: f64) -> f64 {
++    let (k, n) = (count as f64, trials as f64);
++    let others = n - k;
++    // The smaller of the two probabilities has the digits.
++    let above = if p < q { k - n * p } else { n * q - others };
++    let ln_scaled = beyond_stirling(n)
++        - beyond_stirling(k)
++        - beyond_stirling(others)
++        - deviance(k, n * p, above)
++        - deviance(others, n * q, -above);
++    let mut term = det::exp(ln_scaled) * (n / (std::f64::consts::TAU * k * others)).sqrt();
++    let mut sum = term;
++    let odds = q / p;
++    let mut i = k;
++    while i > 0.0 && term > sum * 1e-18 {
++        term *= i / (n - i + 1.0) * odds;
++        sum += term;
++        i -= 1.0;
++    }
++    sum
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn close(got: f64, want: f64, relative: f64) {
++        assert!((got / want - 1.0).abs() < relative, "{got:e}, not {want:e}");
++    }
++
++    /// `1 - 0.05^(1/10000)` = 299.53 ppm.
++    #[test]
++    fn no_failure_in_ten_thousand_trials_still_allows_300_ppm() {
++        let upper = failure_rate_upper(0, 10_000, 0.95).unwrap();
++        close(upper, 2.995283597766120093e-4, 1e-13);
++        assert_eq!((upper * 1e8).round() / 100.0, 299.53);
++        assert_eq!(failure_rate_lower(0, 10_000, 0.95), Ok(0.0));
++    }
++
++    /// The reference limits solve the binomial sum in 80-digit decimal arithmetic.
++    #[test]
++    fn a_count_of_failures_bounds_the_rate_on_both_sides() {
++        for (failures, trials, confidence, lower, upper) in [
++            (
++                1,
++                10_000,
++                0.95,
++                5.129316283767299801e-6,
++                4.742976591654368784e-4,
++            ),
++            (
++                5,
++                10_000,
++                0.95,
++                1.970349563609188237e-4,
++                1.051013718638481879e-3,
++            ),
++            (
++                82,
++                10_000,
++                0.975,
++                6.526863564763727986e-3,
++                1.016828050626398997e-2,
++            ),
++            (3, 20, 0.9, 5.641789624311600132e-2, 3.041868114074787284e-1),
++            (
++                500,
++                1_000_000,
++                0.95,
++                4.638053461282456775e-4,
++                5.383661633179478256e-4,
++            ),
++            // Few failures in the most trials: `ln (n!)` is 1.7e9 there, and its digits run out.
++            (
++                1,
++                MAX_LIMIT_TRIALS,
++                0.95,
++                5.129329437439552318e-10,
++                4.743864429588649049e-8,
++            ),
++            (
++                20,
++                MAX_LIMIT_TRIALS,
++                0.975,
++                1.221651999975658180e-7,
++                3.088837622105292393e-7,
++            ),
++        ] {
++            close(
++                failure_rate_lower(failures, trials, confidence).unwrap(),
++                lower,
++                1e-9,
++            );
++            close(
++                failure_rate_upper(failures, trials, confidence).unwrap(),
++                upper,
++                1e-9,
++            );
++        }
++    }
++
++    /// One failure in two: at most one means not both, `1 - p^2 = 0.05`. All failing: `p^3 = 0.05`.
++    /// What fails and what passes can change places: the limits mirror.
++    #[test]
++    fn small_counts_match_their_closed_forms() {
++        close(
++            failure_rate_upper(1, 2, 0.95).unwrap(),
++            0.95_f64.sqrt(),
++            1e-13,
++        );
++        close(
++            failure_rate_lower(1, 2, 0.95).unwrap(),
++            1.0 - 0.95_f64.sqrt(),
++            1e-13,
++        );
++        close(
++            failure_rate_lower(3, 3, 0.95).unwrap(),
++            det::cbrt(0.05),
++            1e-13,
++        );
++        assert_eq!(failure_rate_upper(3, 3, 0.95), Ok(1.0));
++        let passes = 1.0 - failure_rate_lower(993, 1000, 0.99).unwrap();
++        close(failure_rate_upper(7, 1000, 0.99).unwrap(), passes, 1e-11);
++    }
++
++    /// The largest count allowed: near the middle the limit is the normal approximation's
++    /// `0.5 + 1.644854 * sqrt(0.25 / n)` = 0.5000822427, to `1 / n`.
++    #[test]
++    fn the_most_trials_allowed_still_give_a_limit() {
++        let upper = failure_rate_upper(MAX_LIMIT_TRIALS / 2, MAX_LIMIT_TRIALS, 0.95).unwrap();
++        assert!((upper - 0.500_082_242_7).abs() < 1e-8, "{upper}");
++        let lower = failure_rate_lower(1, MAX_LIMIT_TRIALS, 1.0 - f64::EPSILON).unwrap();
++        // n * p = 2.2e-16.
++        close(lower, f64::EPSILON / MAX_LIMIT_TRIALS as f64, 1e-6);
++    }
++
++    #[test]
++    fn counts_and_confidences_without_a_limit_are_refused() {
++        for limit in [failure_rate_upper, failure_rate_lower] {
++            assert_eq!(limit(0, 0, 0.95), Err(LimitRefused::Trials));
++            assert_eq!(limit(0, u64::MAX, 0.95), Err(LimitRefused::Trials));
++            assert_eq!(limit(4, 3, 0.95), Err(LimitRefused::Failures));
++            for confidence in [f64::NAN, -1.0, 0.0, 0.49, 1.0, f64::INFINITY] {
++                assert_eq!(limit(1, 3, confidence), Err(LimitRefused::Confidence));
++            }
++        }
++    }
++}
+diff --git a/solidcore/crates/cad-geom/src/lib.rs b/solidcore/crates/cad-geom/src/lib.rs
+index 6ceb523f7e0d..01fa6e890f21 100644
+--- a/solidcore/crates/cad-geom/src/lib.rs
++++ b/solidcore/crates/cad-geom/src/lib.rs
+@@ -10,6 +10,10 @@
+ //! It also thins a triangle mesh for drawing ([`simplify`], display levels of detail), which an
+ //! application with no kernel needs as much as one with a kernel, and finds the box, cylinder or
+ //! sphere that best stands in for a closed mesh ([`simple_shape`], a robot export's collisions).
++//!
++//! The statistics of parts that vary are here too, on plain numbers: normal probabilities
++//! ([`normal_tail`]), processes and their repeatable draws ([`process_spread`]), values that vary
++//! together ([`correlation`]) and what a count of failures proves ([`failure_limit`]).
+ #![forbid(unsafe_code)]
+ 
+ pub mod aabb2;
+@@ -33,6 +37,7 @@ pub mod chain;
+ pub mod chord_step;
+ pub mod circle_points;
+ pub mod constraint;
++pub mod correlation;
+ pub mod cover;
+ pub mod cylinder;
+ pub mod det;
+@@ -48,6 +53,7 @@ pub mod expected_measure;
+ pub mod extrude;
+ pub mod facet_side;
+ pub mod facing;
++pub mod failure_limit;
+ pub mod flat_loop;
+ pub mod forms;
+ pub mod frame;
+@@ -70,6 +76,7 @@ pub mod mesh_facet;
+ pub mod mesh_qualification;
+ pub mod mesh_radius;
+ pub mod narrow_bump;
++pub mod normal_tail;
+ pub mod numbered;
+ pub mod offset_ends;
+ pub mod opposite_rounds;
+@@ -81,6 +88,7 @@ pub mod plane_geom;
+ pub mod plate_layout;
+ pub mod plate_samples;
+ pub mod polyline;
++pub mod process_spread;
+ pub mod profile;
+ pub mod random_shapes;
+ pub mod raster;
+diff --git a/solidcore/crates/cad-geom/src/normal_tail.rs b/solidcore/crates/cad-geom/src/normal_tail.rs
+new file mode 100644
+index 000000000000..d0977cbed118
+--- /dev/null
++++ b/solidcore/crates/cad-geom/src/normal_tail.rs
+@@ -0,0 +1,178 @@
++//! Probabilities of a normally distributed value, accurate far out in the tails.
++//!
++//! `1 - P(below)` loses every digit once the tail is smaller than a rounding error (about eight
++//! standard deviations), and failure rates are tails. Each side is therefore computed as a tail of
++//! its own, from the complementary error function: `P(Z > z) = erfc(z / sqrt 2) / 2` (M. Abramowitz
++//! and I. A. Stegun, Handbook of Mathematical Functions, 1964, 7.1.2 and 26.2.29).
++
++use crate::det;
++
++/// Why a normal distribution cannot be formed.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum NormalRefused {
++    /// The mean is not a finite number.
++    Mean,
++    /// The standard deviation is negative or not a finite number.
++    Sigma,
++}
++
++impl std::fmt::Display for NormalRefused {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(match self {
++            Self::Mean => "the mean must be a finite number",
++            Self::Sigma => "the standard deviation must be zero or a positive finite number",
++        })
++    }
++}
++
++impl std::error::Error for NormalRefused {}
++
++/// The probability that a standard normal value (mean 0, standard deviation 1) is above `z`. NaN
++/// for NaN.
++#[must_use]
++pub fn standard_normal_above(z: f64) -> f64 {
++    0.5 * det::erfc(z * std::f64::consts::FRAC_1_SQRT_2)
++}
++
++/// A normal distribution. A standard deviation of zero is a value that never varies.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Normal {
++    mean: f64,
++    sigma: f64,
++}
++
++impl Normal {
++    /// The distribution with this mean and standard deviation.
++    pub fn new(mean: f64, sigma: f64) -> Result<Self, NormalRefused> {
++        if !mean.is_finite() {
++            return Err(NormalRefused::Mean);
++        }
++        if !sigma.is_finite() || sigma < 0.0 {
++            return Err(NormalRefused::Sigma);
++        }
++        Ok(Self { mean, sigma })
++    }
++
++    /// The mean.
++    #[must_use]
++    pub fn mean(&self) -> f64 {
++        self.mean
++    }
++
++    /// The standard deviation.
++    #[must_use]
++    pub fn sigma(&self) -> f64 {
++        self.sigma
++    }
++
++    /// The probability of a value below `limit`. A value that never varies is not below a limit it
++    /// sits on. NaN for a NaN limit.
++    #[must_use]
++    pub fn below(&self, limit: f64) -> f64 {
++        self.beyond(self.mean, limit)
++    }
++
++    /// The probability of a value above `limit`. A value that never varies is not above a limit it
++    /// sits on. NaN for a NaN limit.
++    #[must_use]
++    pub fn above(&self, limit: f64) -> f64 {
++        self.beyond(limit, self.mean)
++    }
++
++    /// The probability of being further than `far - near` out on one side of the mean.
++    fn beyond(&self, far: f64, near: f64) -> f64 {
++        let margin = far - near;
++        if margin.is_nan() {
++            f64::NAN
++        } else if self.sigma > 0.0 {
++            // Two numbers can lie further apart than the largest number, their halves cannot.
++            let z = if margin.is_finite() {
++                margin / self.sigma
++            } else {
++                2.0 * ((0.5 * far - 0.5 * near) / self.sigma)
++            };
++            standard_normal_above(z)
++        } else if margin < 0.0 {
++            1.0
++        } else {
++            0.0
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn close(got: f64, want: f64, relative: f64) {
++        assert!((got / want - 1.0).abs() < relative, "{got:e}, not {want:e}");
++    }
++
++    /// The reference values are the Mills ratio's continued fraction (Abramowitz and Stegun
++    /// 26.2.14) in 80-digit decimal arithmetic. The bound allows for the rounding of `z / sqrt 2`,
++    /// which the exponential raises by `z^2`: 37^2 * 1.1e-16 = 1.5e-13.
++    #[test]
++    fn a_tail_keeps_its_digits_far_out() {
++        for (z, tail) in [
++            (0.0, 0.5),
++            (1.0, 1.58655253931457051415e-1),
++            (3.6, 1.59108590157533879665e-4),
++            (6.0, 9.86587645037698140701e-10),
++            (10.0, 7.61985302416052606597e-24),
++            (20.0, 2.75362411860623369508e-89),
++            (37.0, 5.72557122252457682268e-300),
++        ] {
++            close(standard_normal_above(z), tail, 1e-12);
++            close(standard_normal_above(-z), 1.0 - tail, 1e-15);
++        }
++        assert_eq!(standard_normal_above(f64::INFINITY), 0.0);
++        assert_eq!(standard_normal_above(f64::NEG_INFINITY), 1.0);
++        assert!(standard_normal_above(f64::NAN).is_nan());
++    }
++
++    /// Mean 0.4 and sigma 1/6 put the limit 0 at 2.4 sigma (8,198 ppm) and 1 at 3.6 (159 ppm).
++    #[test]
++    fn an_off_centre_mean_fails_mostly_on_its_near_side() {
++        let gap = Normal::new(0.4, 0.166667).unwrap();
++        assert_eq!((gap.below(0.0) * 1e6).round(), 8198.0);
++        assert_eq!((gap.above(1.0) * 1e6).round(), 159.0);
++        close(gap.below(0.4), 0.5, 1e-15);
++    }
++
++    /// The limit is two standard deviations of 1e308 from the mean, further than the largest number.
++    #[test]
++    fn a_margin_past_the_largest_number_is_still_a_number_of_sigmas() {
++        let two_sigma = 2.27501319481792072003e-2;
++        close(
++            Normal::new(-1e308, 1e308).unwrap().above(1e308),
++            two_sigma,
++            1e-12,
++        );
++        close(
++            Normal::new(1e308, 1e308).unwrap().below(-1e308),
++            two_sigma,
++            1e-12,
++        );
++        let narrow = Normal::new(1e308, 1e-5).unwrap();
++        assert_eq!(narrow.below(f64::INFINITY), 1.0);
++        assert_eq!(narrow.above(f64::INFINITY), 0.0);
++    }
++
++    #[test]
++    fn a_value_that_never_varies_is_on_one_side_of_a_limit() {
++        let fixed = Normal::new(2.0, 0.0).unwrap();
++        assert_eq!([1.0, 2.0, 3.0].map(|x| fixed.below(x)), [0.0, 0.0, 1.0]);
++        assert_eq!([1.0, 2.0, 3.0].map(|x| fixed.above(x)), [1.0, 0.0, 0.0]);
++        assert!(fixed.below(f64::NAN).is_nan() && fixed.above(f64::NAN).is_nan());
++    }
++
++    #[test]
++    fn numbers_that_form_no_distribution_are_refused() {
++        for mean in [f64::NAN, f64::INFINITY] {
++            assert_eq!(Normal::new(mean, 1.0), Err(NormalRefused::Mean));
++        }
++        for sigma in [-1.0, f64::NAN, f64::INFINITY] {
++            assert_eq!(Normal::new(0.0, sigma), Err(NormalRefused::Sigma));
++        }
++    }
++}
+diff --git a/solidcore/crates/cad-geom/src/process_spread.rs b/solidcore/crates/cad-geom/src/process_spread.rs
+new file mode 100644
+index 000000000000..9d64d43f61fc
+--- /dev/null
++++ b/solidcore/crates/cad-geom/src/process_spread.rs
+@@ -0,0 +1,243 @@
++//! How a process spreads a dimension inside its tolerance, and repeatable random draws from it.
++//!
++//! A draw is a pure function of the seed, the column (which dimension) and the trial, so a
++//! simulation gives the same values however its trials are split into batches or shared between
++//! workers. Each column is a `SplitMix64` sequence (G. L. Steele, D. Lea and C. H. Flood, "Fast
++//! splittable pseudorandom number generators", OOPSLA 2014), which can start at any trial because
++//! its state only counts up. Not for secrets.
++
++use crate::det;
++
++/// The step between two states of a `SplitMix64` sequence.
++const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
++
++/// The shape of a process's spread, symmetric about the middle of the tolerance.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ProcessKind {
++    /// A normal distribution: a process in control. It has no hard limits.
++    Normal,
++    /// Every value in the tolerance is equally likely, and none is outside it.
++    Uniform,
++    /// Most likely in the middle and falling in a straight line to nothing at the limits.
++    Triangular,
++}
++
++impl ProcessKind {
++    /// The standard deviation of a process whose tolerance reaches `half_width` to each side.
++    /// `sigma_level` is how many standard deviations a normal process fits in the half width; the
++    /// other kinds end at the limits and don't read it. `None` for a half width that is negative or
++    /// not finite, or a normal process's level that is not positive and finite.
++    #[must_use]
++    pub fn sigma(self, half_width: f64, sigma_level: f64) -> Option<f64> {
++        if !half_width.is_finite() || half_width < 0.0 {
++            return None;
++        }
++        let sigma = match self {
++            Self::Normal if sigma_level.is_finite() && sigma_level > 0.0 => {
++                half_width / sigma_level
++            }
++            Self::Normal => return None,
++            Self::Uniform | Self::Triangular => half_width / self.reach(),
++        };
++        sigma.is_finite().then_some(sigma)
++    }
++
++    /// How many standard deviations the limits are from the middle, for the kinds that have
++    /// limits: the variance over a half width of 1 is 1/3 (uniform) and 1/6 (triangular).
++    fn reach(self) -> f64 {
++        match self {
++            Self::Normal => f64::INFINITY,
++            Self::Uniform => 3.0_f64.sqrt(),
++            Self::Triangular => 6.0_f64.sqrt(),
++        }
++    }
++
++    /// The value of this kind, with mean 0 and standard deviation 1, that two random numbers in
++    /// (0, 1) give. The normal one is Box and Muller's ("A note on the generation of random normal
++    /// deviates", Annals of Mathematical Statistics 29, 1958).
++    fn standard(self, [first, second]: [f64; 2]) -> f64 {
++        match self {
++            Self::Normal => {
++                (-2.0 * det::ln(first)).sqrt() * det::cos(std::f64::consts::TAU * second)
++            }
++            Self::Uniform => (2.0 * first - 1.0) * self.reach(),
++            Self::Triangular => (first + second - 1.0) * self.reach(),
++        }
++    }
++}
++
++/// The random draws of one seed.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Draws {
++    seed: u64,
++}
++
++impl Draws {
++    /// The draws of `seed`; every seed is a good one.
++    #[must_use]
++    pub fn new(seed: u64) -> Self {
++        Self { seed }
++    }
++
++    /// The draw of `column` in `trial`, with mean 0 and standard deviation 1: scale it by the
++    /// process's [`sigma`](ProcessKind::sigma) and add its mean.
++    #[must_use]
++    pub fn draw(&self, kind: ProcessKind, column: u32, trial: u64) -> f64 {
++        kind.standard(numbers(self.start(column), trial))
++    }
++
++    /// The draws of `column` from trial `first_trial` on, one for each place in `out`: the same as
++    /// [`draw`](Self::draw) gives one by one.
++    pub fn fill(&self, kind: ProcessKind, column: u32, first_trial: u64, out: &mut [f64]) {
++        let start = self.start(column);
++        let mut trial = first_trial;
++        for value in out {
++            *value = kind.standard(numbers(start, trial));
++            trial = trial.wrapping_add(1);
++        }
++    }
++
++    /// Where a column's sequence starts: a mixed place, so columns and seeds don't run in step.
++    fn start(self, column: u32) -> u64 {
++        mix(mix(self.seed.wrapping_add(GOLDEN))
++            .wrapping_add(GOLDEN.wrapping_mul(u64::from(column) + 1)))
++    }
++}
++
++/// The two random numbers of a trial, each in (0, 1).
++fn numbers(start: u64, trial: u64) -> [f64; 2] {
++    let state = start.wrapping_add(GOLDEN.wrapping_mul(trial.wrapping_mul(2)));
++    [GOLDEN, GOLDEN.wrapping_mul(2)].map(|step| {
++        // 52 bits and a half are exact in an f64, so neither 0 nor 1 is reached.
++        ((mix(state.wrapping_add(step)) >> 12) as f64 + 0.5) / (1u64 << 52) as f64
++    })
++}
++
++/// `SplitMix64`'s finaliser: every bit of the result depends on every bit of `z`.
++fn mix(mut z: u64) -> u64 {
++    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
++    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
++    z ^ (z >> 31)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const KINDS: [ProcessKind; 3] = [
++        ProcessKind::Normal,
++        ProcessKind::Uniform,
++        ProcessKind::Triangular,
++    ];
++
++    fn bits(values: &[f64]) -> Vec<u64> {
++        values.iter().map(|v| v.to_bits()).collect()
++    }
++
++    #[test]
++    fn the_same_seed_draws_the_same_values_in_any_batches() {
++        let draws = Draws::new(42);
++        for kind in KINDS {
++            let mut whole = vec![0.0; 1000];
++            draws.fill(kind, 3, 0, &mut whole);
++            for size in [1, 7, 64, 999] {
++                let mut batched = vec![0.0; 1000];
++                let mut first = 0;
++                for batch in batched.chunks_mut(size) {
++                    draws.fill(kind, 3, first, batch);
++                    first += batch.len() as u64;
++                }
++                assert_eq!(
++                    bits(&batched),
++                    bits(&whole),
++                    "{kind:?} in batches of {size}"
++                );
++            }
++            // Backwards, one at a time.
++            for (trial, value) in whole.iter().enumerate().rev() {
++                assert_eq!(draws.draw(kind, 3, trial as u64).to_bits(), value.to_bits());
++            }
++        }
++    }
++
++    /// Over `n` draws the mean is within `5 / sqrt n` of 0 and the variance within
++    /// `5 sqrt((k - 1) / n)` of 1, `k` the kind's kurtosis (3, 9/5 and 12/5): five standard errors.
++    #[test]
++    fn draws_have_the_spread_of_their_kind() {
++        let n = 200_000;
++        for (kind, kurtosis) in KINDS.into_iter().zip([3.0, 1.8, 2.4]) {
++            let mut values = vec![0.0; n];
++            Draws::new(7).fill(kind, 0, 0, &mut values);
++            let mean = values.iter().sum::<f64>() / n as f64;
++            let variance = values.iter().map(|v| v * v).sum::<f64>() / n as f64;
++            assert!(
++                mean.abs() < 5.0 / (n as f64).sqrt(),
++                "{kind:?}: mean {mean}"
++            );
++            let bound = 5.0 * ((kurtosis - 1.0) / n as f64).sqrt();
++            assert!(
++                (variance - 1.0).abs() < bound,
++                "{kind:?}: variance {variance}"
++            );
++            assert!(
++                values.iter().all(|v| v.abs() < kind.reach()),
++                "{kind:?}: beyond its limits"
++            );
++        }
++    }
++
++    /// Neighbouring columns and neighbouring seeds are not correlated: within five standard errors.
++    #[test]
++    fn columns_and_seeds_are_independent() {
++        let n = 200_000;
++        let normals = |seed, column| {
++            let mut values = vec![0.0; n];
++            Draws::new(seed).fill(ProcessKind::Normal, column, 0, &mut values);
++            values
++        };
++        let base = normals(1, 0);
++        for other in [normals(1, 1), normals(2, 0), normals(0, 1)] {
++            let r = base.iter().zip(&other).map(|(a, b)| a * b).sum::<f64>() / n as f64;
++            assert!(r.abs() < 5.0 / (n as f64).sqrt(), "{r}");
++        }
++    }
++
++    #[test]
++    fn extreme_seeds_and_trials_draw_finite_values() {
++        for seed in [0, 1, u64::MAX] {
++            for trial in [0, u64::MAX / 2, u64::MAX] {
++                for kind in KINDS {
++                    assert!(Draws::new(seed).draw(kind, u32::MAX, trial).is_finite());
++                }
++            }
++            Draws::new(seed).fill(ProcessKind::Normal, 0, u64::MAX, &mut [0.0; 3]);
++        }
++        // The largest and smallest random numbers there are stay inside (0, 1).
++        let ends = [0, u64::MAX].map(|b: u64| ((b >> 12) as f64 + 0.5) / (1u64 << 52) as f64);
++        assert!(ends[0] > 0.0 && ends[1] < 1.0);
++    }
++
++    /// Half widths 0.3 and 0.06: 0.3 / 3, 0.3 / sqrt 3 and 0.06 / sqrt 6.
++    #[test]
++    fn a_tolerance_gives_the_standard_deviation_of_its_kind() {
++        let close = |got: Option<f64>, want: f64| (got.unwrap() - want).abs() < 1e-15;
++        assert!(close(ProcessKind::Normal.sigma(0.3, 3.0), 0.1));
++        assert!(close(
++            ProcessKind::Uniform.sigma(0.3, 3.0),
++            0.173_205_080_756_887_73
++        ));
++        assert!(close(
++            ProcessKind::Triangular.sigma(0.06, 3.0),
++            0.024_494_897_427_831_78
++        ));
++        for kind in KINDS {
++            assert_eq!(kind.sigma(0.0, 3.0), Some(0.0));
++            for half_width in [-0.1, f64::NAN, f64::INFINITY] {
++                assert_eq!(kind.sigma(half_width, 3.0), None);
++            }
++        }
++        for level in [0.0, -3.0, f64::NAN, f64::INFINITY, 1e-320] {
++            assert_eq!(ProcessKind::Normal.sigma(0.3, level), None);
++        }
++    }
++}
+diff --git a/solidcore/crates/cad-geom/tests/det_bits.rs b/solidcore/crates/cad-geom/tests/det_bits.rs
+index 72ab2bb5caec..127f98589160 100644
+--- a/solidcore/crates/cad-geom/tests/det_bits.rs
++++ b/solidcore/crates/cad-geom/tests/det_bits.rs
+@@ -62,7 +62,7 @@ const PAIRS: [(f64, f64); 18] = [
+     (0.7, -9.0),
+ ];
+ 
+-const UNARY: [&str; 24] = [
++const UNARY: [&str; 26] = [
+     "sin",
+     "cos",
+     "sin_cos.0",
+@@ -87,6 +87,8 @@ const UNARY: [&str; 24] = [
+     "cbrt",
+     "sqrt",
+     "powi2",
++    "erfc",
++    "ln_gamma",
+ ];
+ 
+ const BINARY: [&str; 5] = ["atan2", "powf", "hypot", "log", "powi"];
+@@ -117,6 +119,8 @@ fn unary(name: &str, x: f64) -> Option<f64> {
+         "cbrt" => det::cbrt(x),
+         "sqrt" => det::sqrt(x),
+         "powi2" => det::powi(x, 2),
++        "erfc" => det::erfc(x),
++        "ln_gamma" => det::ln_gamma(x),
+         _ => return None,
+     })
+ }
+@@ -227,7 +231,7 @@ fn print_table() {
+ 
+ // The table from `print_table` (x86_64 Linux, libm 0.2.16), four values to a line.
+ #[rustfmt::skip]
+-const UNARY_BITS: [[u64; 22]; 24] = [
++const UNARY_BITS: [[u64; 22]; 26] = [
+     // sin
+     [
+         0x0000000000000000, 0x8000000000000000, 0x0000000000000001, 0x01a56e1fc2f8f359,
+@@ -444,6 +448,24 @@ const UNARY_BITS: [[u64; 22]; 24] = [
+         0x4911efc659cf7d4c, 0x3fb70a3d70a3d70a, 0x4019000000000000, 0x412e848000000000,
+         0x7ff0000000000000, 0x3fefffffffffb9a2,
+     ],
++    // erfc
++    [
++        0x3ff0000000000000, 0x3ff0000000000000, 0x3ff0000000000000, 0x3ff0000000000000,
++        0x3feffffff9f12ae0, 0x3fec66b42bb6099a, 0x3fdeb02147ce245c, 0x3fd1116cf45a523c,
++        0x3fc4226162fbddd5, 0x3f9af3e96ff0126b, 0x3f7328f5ec350e67, 0x3ee29d58448397f0,
++        0x36a7d8a7f2a8a2d0, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
++        0x0000000000000000, 0x3ff5420e22077a84, 0x3ffffe5547a64df5, 0x4000000000000000,
++        0x0000000000000000, 0x3fc4226162fc1840,
++    ],
++    // ln_gamma
++    [
++        0x7ff0000000000000, 0x7ff0000000000000, 0x40874385446d71c3, 0x4085963447f87fb5,
++        0x40326bb1bb9c8a88, 0x4002058e35f3deed, 0x3fe250d048e7a1bd, 0x3fc54c87f5de5789,
++        0x0000000000000000, 0xbfbdabdf1a1d104e, 0x0000000000000000, 0x3fea7c795ea35deb,
++        0x40299a8921a7f7d0, 0x40767225b4879463, 0x40aed362888de387, 0x416871921236750d,
++        0x44da49c2d568d5d1, 0x3ff76ffc1f04debc, 0xbfaccbf9f5ed0f20, 0x7ff0000000000000,
++        0x7ff0000000000000, 0x3d644efb432d1310,
++    ],
+ ];
+ #[rustfmt::skip]
+ const BINARY_BITS: [[u64; 18]; 5] = [
