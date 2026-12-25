@@ -10,6 +10,7 @@ use scx_p21::{Exchange, Instance, Param, protocol};
 use crate::error::StepError;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
+use crate::shapes;
 use crate::skeleton::{self, ShellPlan};
 use crate::tessellated::{self, Contexts, ListedMesh};
 use crate::units::{self, Resolved, UnitsFault};
@@ -397,7 +398,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             warnings.push(unknown_prefix(ex, Some(representation), unit, mm));
         }
     }
-    let (products, left_out) = products::tree(&products, &lengths, &read_in, &mut holders)?;
+    let alternatives = shapes::alternatives(ex, &products);
+    let (products, left_out) =
+        products::tree(&products, &lengths, &read_in, &mut holders, &alternatives)?;
     warnings.extend(left_out);
     if holders.short() {
         warnings.push(ImportWarning::FacesNotCompared {
