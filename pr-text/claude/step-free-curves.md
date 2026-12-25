@@ -2,7 +2,7 @@ scx-step: free curves and face-based surface models are read
 
 Closes #427 together with #458, #459, #489, #490 and #494. This is its step 3. Part of #436.
 
-**Stacked** on #494 (`claude/step-construction-geometry`, a02465ad), which lands first.
+**Stacked** on #494 (`claude/step-construction-geometry`), which lands first. Its last commit, fb4d9521, changes one test only, and this branch has the same change.
 
 A `GEOMETRIC_CURVE_SET` or a wireframe model beside a part's body was only named as not used, and a file with nothing else gave no result. A `FACE_BASED_SURFACE_MODEL` was not read at all. Now the curves and points come back with their part, name and colour, and the surface model is a sheet.
 
@@ -29,6 +29,7 @@ A `GEOMETRIC_CURVE_SET` or a wireframe model beside a part's body was only named
 
 ## Limits
 
+- A trim by parameters on a trimmed curve that starts at a point, and itself lies on a trimmed curve or a replica, is in `left_out`.
 - An edge or a loop a representation lists by itself is still only reported.
 - The surfaces of a `GEOMETRIC_SET` are not read. Such a set is still reported, though its curves come back.
 - A set in a construction sketch stays an item of the construction geometry, with id and placement.
@@ -61,6 +62,24 @@ Both apply and are fixed. Each has a test that fails without its fix.
 - **5054255131** (an edge on a `TRIMMED_CURVE` that runs against its basis came back as the other arc): Fixed in dcbb004f: the sense of every trimmed curve down to the basis, also through surface curves and replicas, is combined with the edge's `same_sense`. Test `an_edge_on_a_turned_trimmed_curve_is_the_trimmed_arc`.
 - **5054255134** (a composite curve too deep in one curve was missing where the set lists it by itself): Fixed in 11ae3baf: a depth fault belongs to the way and is not kept for the curve. What is followed again counts against the bound of 1,000,000 again. Test `a_curve_too_deep_in_one_is_made_by_itself`, which checks that bound too.
 
+## Review findings at 500f0e30
+
+Both apply and are fixed. Each has a test that fails without its fix.
+
+- **5054577626** (a free `TRIMMED_CURVE` on a `CURVE_REPLICA` of a turned trimmed curve came back as 270 degrees, not 90): Fixed in ecee02a3: the senses under a trim are taken through replicas, with the same function an edge uses. Test `a_trimmed_curve_on_a_replica_of_a_turned_one_is_the_trimmed_arc`.
+- **5054577631** (curves listed by themselves did not count against `MAX_CURVES`): Fixed in 320ca4ee: each counts before it is made. Test `curves_listed_by_themselves_are_bounded`.
+
+## Review findings at 6e8511cc
+
+Both apply and are fixed in a805c2f4, with the test `a_trim_by_parameters_counts_as_the_curve_it_is_on`, which fails without it.
+
+- **5054974510** (a trim by `PARAMETER_VALUE` on a trimmed curve against its basis was left out): The parameter counts from the first trim of that curve on, the way it runs (ISO 10303-42), and is taken to the basis so. This also corrects a case that was not said: on a trimmed curve that runs with its basis but does not start at 0, another piece came back (0 to 45 degrees where 90 to 135 is meant).
+- **5054974516** (the same on a `CURVE_REPLICA` was left out): A replica counts as its parent; the point there is moved with it.
+
+## The comparison with the pin
+
+`scx-difftest` stopped because the product structure has fields of scx's own that the pin's has not: `construction` and `unlocated`, and `construction` of a link. The comparison leaves these out at the end of their texts and nothing else.
+
 ## With main at 3d2378fa
 
 a107805a is main merged in, 500f0e30 the fixes after it. Main's own changes to the readers are the ground, and what this PR adds is on them:
@@ -72,13 +91,15 @@ a107805a is main merged in, 500f0e30 the fixes after it. Main's own changes to t
 
 ## Checks
 
-At 500f0e30, with the NIST files present:
+At 09e2b6ab: `tests/curves.rs` (19 passed, 0 failed), `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`, all clean. Its code is that of a805c2f4; the two commits after it change how one test computes its sines.
 
-- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1385 passed, 0 failed, 10 ignored.
+At a805c2f4, with the NIST files present:
+
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1388 passed, 0 failed, 10 ignored.
 - The tests of `scx-iges` and `scx-cadir`, which use `scx-step`: 41 and 48 passed, 0 failed.
-- Bodies, placements and warnings of the 33 NIST files: the same as before the merge.
-- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
+- The `t_p21` tests of `scx-difftest`, `p21_corpus` and `p21_units_of_no_stated_size` among them: 9 passed, 0 failed.
+- Bodies, placements and warnings of the 33 NIST files: the same as before the merge with main.
 
 New tests are in `tests/curves.rs`: every kind of curve as the piece it is, units, wireframe models, the plane, names and colours, a curve listed by itself, reasons for what is left out, placements in an assembly, missing units, the limits, the box of 20 x 10 x 30 as a face-based model (6 faces, 2200 mm²), body numbers, and four NIST files. The solid with three free curves beside it, read without a warning, is in `tests/unused.rs`.
 
-final: 500f0e301cdc387e439b47d24d3da9cf5d00b4bc
+final: 09e2b6aba087ca93c971d2732aaa82b3f5d7a1e0
