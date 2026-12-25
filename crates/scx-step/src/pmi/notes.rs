@@ -124,7 +124,24 @@ pub(super) struct Notes {
     budget: Budget,
 }
 
+/// Whether `e` is a shape aspect of any kind: by its name, or by the fourth attribute that every
+/// one has and no other entity on a shape: whether it is on the product's boundary.
+pub(super) fn is_aspect(e: &Instance) -> bool {
+    if e.is_complex() {
+        return e.has("SHAPE_ASPECT");
+    }
+    e.name().ends_with("SHAPE_ASPECT") || e.params().get(3).and_then(Param::as_enum).is_some()
+}
+
 impl Reader<'_> {
+    /// Whether `id` is the shape of a part, not of an occurrence of one.
+    pub(super) fn is_part_shape(&self, id: u64) -> bool {
+        self.find(id)
+            .and_then(shape_of)
+            .and_then(|part| self.find(part))
+            .is_some_and(is_part)
+    }
+
     /// Reads the file's notes onto `parts`, each on its own, once the other records are read.
     pub(super) fn notes(&self, parts: &mut Parts, skipped: &mut Vec<Skipped>) {
         let found = self.note_properties();
@@ -239,12 +256,16 @@ impl Reader<'_> {
     }
 
     /// The part's shape and what of the part the entity `definition` is.
-    fn note_on(&self, definition: u64, notes: &mut Notes) -> Why<(u64, NoteOn<FileItem>)> {
+    pub(super) fn note_on(
+        &self,
+        definition: u64,
+        notes: &mut Notes,
+    ) -> Why<(u64, NoteOn<FileItem>)> {
         let e = self.get(definition)?;
         let other = || Skip::NotePlace { entity: definition };
         if e.has("PRODUCT_DEFINITION_SHAPE") {
             // A shape of an occurrence of a part is none of a part.
-            let part = shape_of(e).and_then(|p| self.find(p)).is_some_and(is_part);
+            let part = self.is_part_shape(definition);
             return part.then_some((definition, NoteOn::Part)).ok_or_else(other);
         }
         if let Some(&shape) = notes.shapes.get(&definition)
@@ -255,14 +276,10 @@ impl Reader<'_> {
         if let Some(&(shape, record)) = notes.on.get(&definition) {
             return Ok((shape, NoteOn::Record(record)));
         }
-        // Only a shape aspect has a part's shape in this place.
+        // Another entity may have a part's shape in the same place, as a property has.
         let shape = self
             .shape(definition)
-            .filter(|&s| {
-                self.ex
-                    .get(s)
-                    .is_some_and(|s| s.has("PRODUCT_DEFINITION_SHAPE"))
-            })
+            .filter(|&s| is_aspect(e) && self.is_part_shape(s))
             .ok_or_else(other)?;
         let items = if let Some(known) = notes.items.get(&definition) {
             notes.budget.take(known.as_ref().map_or(0, Vec::len), 0)?;
