@@ -2,7 +2,7 @@ scx-step: construction geometry is a list of its own for each part
 
 Part of #427 (step 2) and #436 (decision 5).
 
-**Stacked** on #489 (`claude/step-unused-content-findings`, a9980f3d44), which lands first.
+**Stacked** on #489 (`claude/step-unused-content-findings`, 8ad43439), which lands first.
 
 A surface in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` came in as a body of the part, and everything else in one was only reported as not used. Now all of it is a list of its own for each part, and none of it is a body.
 
@@ -48,4 +48,13 @@ All 33 files have the same bodies in the same order as before, counted with the 
 
 ## Checks
 
-The whole tests are running; the results follow here.
+At 5056eb3a, with the NIST files present:
+
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 987 passed, 0 failed, 11 ignored.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
+
+At 4dede536, before #489's last commit was merged in: the tests of `scx-iges`, which imports through `scx-step`: 41 passed, 0 failed. Bodies, placements and warnings of the 33 NIST files compared line by line with a9980f3d44: the "construction geometry" warnings are gone, nothing else differs.
+
+New tests are in `crates/scx-step/tests/construction.rs`: product bodies before, between and after a construction surface; an item in both representations, in either order and in two units; a part used twice in an assembly; PMI on a construction plane and on the face of a construction surface; a sketch in inches and one without units; complex instances and other forms of the records; shared lists against the bounds; the NIST files. In `tests/unused.rs` the cases that expected a "construction geometry" warning now expect none.
+
+final: 5056eb3aee38ebe19cdf9f42b484a43dfd81870b
