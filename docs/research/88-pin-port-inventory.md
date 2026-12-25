@@ -167029,3 +167029,24 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+
+### PF9322 as built (12-25, PR #557 by voki6)
+
+**Two rounds of nearly one radius on one plane meet in a nodal quartic, whose controls are now read from cos² and sin², not from differences of terms of size `R / d`.** The mitre of rounds 4 and 4 + 1e-5
+was refused (`CornerSolve`, or `NearStraight` at a flat corner), because the closed form's rounding bound went past a sixteenth of the tolerance.
+
+- The author's: the lobe's Bernstein controls come from a table in `1, cos, sin, cos², sin 2φ` in `t = tan(φ/2)`. The table was derived again by hand.
+- **Ours, the weight:** the basis is `sin², cos, sin, cos², sin 2φ`, so a weight `a cos² + b sin²` is a sum of positive terms. With the constant term as submitted, 217 of 6,187 tori cut by a tangent plane that main answers in closed form
+  were lost (test `a_torus_with_a_small_hole_keeps_the_two_lobes`).
+- **Ours, the scale:** both halves of a lobe are reparametrised by a power of two until the weights at its middle and its ends are within 32 of one another. Unscaled, a mitre just past the ellipse's reach was up to 2.2e-4 mm³ off, and
+  touching rods 4 and 3.999 took 29 s.
+- Survey, 200,000 cylinder and sphere pairs and 20,000 tori, against main (before the scaling, which rounds nothing): 5,822 cylinder pairs, 99 spheres and 1,993 tori gained, none lost, no bound wider. 1,941 lobes
+  checked in 70 digits: none outside its bound.
+- **Mitres.** Corners of 20 to 179.9 degrees, square to the axes and turned, both orders, Prove and Sample, 4 with 4 ± 1e-12 to 1e-2, volumes against an integral of their own: every body main builds is built, and what main refused from
+  4.6e-6 to 1.25e-5 builds, right to 1e-6 mm³ or better. The ellipse is taken up to 3.33e-6 apart as before (up to 2e-4 mm³ off, inside the tolerance); past it 120 sizes from 3.34e-6 to 5.72e-6 are all right to 1e-8.
+- A block whose axes round off the exact tee is still marched there; it is within 1.7e-7 mm³.
+- Between 1e-7 and 3e-6 a corner within a degree or so of flat stays `NearStraight`, as on main.
+- `crossing/tests.rs`: the pair that must stay general moved from (1.5e-5, 1.5e-5) to (1.5e-5, 1.4e-5). The first lies on the tee and was left general by rounding only; the second is off it, still past two tolerances.
+- **Rods that touch from inside,** 4 and 4 − d, on a 1e-13 lean and none: main refused d = 1e-3, 3.05e-5 and 1e-5 without lean (`Defect(Trace)`); they build, right to 2e-11.
+- slow-downs: with the lean main traced these in 0.3 to 1 s; the closed form takes 2.4 s at 1e-3 and 7.4 s at 1e-4. Where main used the closed form already it is faster: 4.2 s to 1.8 s at 1/256.
+- Tests: the author's; `a_torus_with_a_small_hole_keeps_the_two_lobes`, `the_mitre_is_right_on_both_sides_of_the_ellipses_reach`. sampled: none. retries: none. pin: not asked.
