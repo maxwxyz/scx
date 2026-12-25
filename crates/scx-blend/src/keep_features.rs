@@ -927,6 +927,14 @@ pub(crate) fn ahead(
                     let Some(footbox) = loop_box(l).filter(|_| whole || touches || astride) else {
                         continue;
                     };
+                    // a footprint is an inner loop: the face's outline round a hole whose rim is
+                    // asked is none, however far past it the blend goes (row PF9278)
+                    let record = face.record().loops.get(at);
+                    if normal.is_some()
+                        && record.and_then(|x| x.is_outer(face.surface())) == Some(true)
+                    {
+                        continue;
+                    }
                     let planar = match normal {
                         Some(normal) => {
                             let (at, x_dir) = band.frame_at();

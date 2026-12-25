@@ -130,7 +130,11 @@ fn opened(b: &Brep, at: &[[f64; 3]]) -> Brep {
 
 /// The midpoint rule of `f` over `[a, b]`.
 fn summed(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
-    let n = 200_000_u32;
+    summed_in(200_000, (a, b), f)
+}
+
+/// The midpoint rule of `f` over `[a, b]` in `n` steps.
+fn summed_in(n: u32, (a, b): (f64, f64), f: impl Fn(f64) -> f64) -> f64 {
     let step = (b - a) / f64::from(n);
     (0..n)
         .map(|i| f(a + (f64::from(i) + 0.5) * step))
@@ -1300,6 +1304,72 @@ fn a_round_as_wide_as_the_bar_says_that_it_rolls_past_a_boss_s_foot() {
                     wrong.say(format!("{what}: names {said:?}"));
                 }
                 wrong.volume(&what, &got.map(|d| d.body), want, 2e-4);
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// How far an outline is from the axis, by the angle.
+type Outline<'a> = &'a dyn Fn(f64) -> f64;
+
+/// Row `PF9278`: the blend of a hole's rim, wider than the face round it reaches, takes the outline
+/// for no feature. The outline of a square bar, of two discs and of a disc goes round the axis within
+/// the band as a boss's foot would, and was taken for one and refused. The part is what its section
+/// turned about the axis leaves of it, by an integral over the end face in polar form.
+#[test]
+fn the_outline_round_a_hole_is_no_feature_of_its_rim() {
+    let mut wrong = Wrong::default();
+    let up = [0.0, 0.0, 1.0];
+    let square = block([-8.0, -8.0, 0.0], [16.0, 16.0, 24.0]);
+    let discs = union(
+        &cylinder([-3.0, 0.0, 0.0], up, 10.0, 24.0),
+        &cylinder([3.0, 0.0, 0.0], up, 10.0, 24.0),
+    );
+    let disc = cylinder([0.0; 3], up, 10.0, 24.0);
+    // how far the outline is from the axis, at the angle `a`
+    let to_side = |a: f64| 8.0 / fmath::cos(a).abs().max(fmath::sin(a).abs());
+    let to_disc = |a: f64| {
+        let (s, c) = (fmath::sin(a), fmath::cos(a).abs());
+        3.0 * c + (100.0 - 9.0 * s * s).sqrt()
+    };
+    let parts: [(&str, &Brep, Outline<'_>); 3] = [
+        ("square", &square, &to_side),
+        ("discs", &discs, &to_disc),
+        ("disc", &disc, &|_| 10.0),
+    ];
+    for (name, part, outline) in parts {
+        for floor in [-1.0, 4.0] {
+            let b = cut(part, &cylinder([0.0, 0.0, floor], up, 3.0, 40.0));
+            let edge = [edge_at(&b, [-3.0, 0.0, 24.0])];
+            for r in [4.0, 9.0, 10.1, 12.0] {
+                for bevel in [false, true] {
+                    let down = |rho: f64| {
+                        let t = (3.0 + r - rho).max(0.0);
+                        if bevel {
+                            t
+                        } else {
+                            r - (r * r - t * t).max(0.0).sqrt()
+                        }
+                    };
+                    // eight like parts of the turn, or of a quarter's
+                    let taken = summed_in(200, (0.0, 0.25 * PI), |a| {
+                        [a, 0.5 * PI - a]
+                            .map(|a| summed_in(2000, (3.0, outline(a)), |rho| rho * down(rho)))
+                            .iter()
+                            .sum()
+                    });
+                    let want = vol(&b) - 4.0 * taken;
+                    for proofs in MODES {
+                        let got = if bevel {
+                            chamfer(&b, &edge, r, proofs)
+                        } else {
+                            round(&b, &edge, r, proofs)
+                        };
+                        let what = format!("{name}, floor {floor}, {r}, bevel {bevel}, {proofs:?}");
+                        wrong.volume(&what, &got, want, 1e-2);
+                    }
+                }
             }
         }
     }
