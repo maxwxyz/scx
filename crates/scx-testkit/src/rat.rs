@@ -46,6 +46,12 @@ impl Rat {
         Rat::from(1)
     }
 
+    /// `(num, den, exp)`, the value being `num / den * 2^exp` with `num` and `den` odd and
+    /// without a common factor, `den > 0` (zero is `0 / 1`).
+    pub fn parts(&self) -> (&Int, &Int, i64) {
+        (&self.num, &self.den, self.exp)
+    }
+
     /// The finite `x` exactly; `None` for an infinity or NaN.
     pub fn from_f64(x: f64) -> Option<Rat> {
         if !x.is_finite() {

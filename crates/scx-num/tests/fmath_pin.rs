@@ -68,7 +68,7 @@ type F1 = fn(f64) -> f64;
 type F2 = fn(f64, f64) -> f64;
 
 fn table() -> Vec<(&'static str, u64)> {
-    let unary: [(&str, F1); 25] = [
+    let unary: [(&str, F1); 27] = [
         ("exp", fmath::exp),
         ("exp2", fmath::exp2),
         ("ln", fmath::ln),
@@ -90,6 +90,8 @@ fn table() -> Vec<(&'static str, u64)> {
         ("asinh", fmath::asinh),
         ("acosh", fmath::acosh),
         ("atanh", fmath::atanh),
+        ("erfc", fmath::erfc),
+        ("ln_gamma", fmath::ln_gamma),
         ("cbrt", fmath::cbrt),
         ("powi(2)", |x| fmath::powi(x, 2)),
         ("acos_clamped", acos_clamped),

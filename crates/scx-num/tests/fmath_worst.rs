@@ -82,6 +82,8 @@ fn eval(name: &str, x: f64, y: f64) -> Vec<(&'static str, f64, Option<f64>)> {
         "asinh" => one("asinh", fmath::asinh(x), mp::asinh(x)),
         "acosh" => one("acosh", fmath::acosh(x), mp::acosh(x)),
         "atanh" => one("atanh", fmath::atanh(x), mp::atanh(x)),
+        "erfc" => one("erfc", fmath::erfc(x), mp::erfc(x)),
+        "lgamma" => one("ln_gamma", fmath::ln_gamma(x), mp::ln_gamma(x)),
         "cbrt" => one("cbrt", fmath::cbrt(x), mp::cbrt(x)),
         "hypot" => one("hypot", fmath::hypot(x, y), mp::hypot(x, y)),
         "pow" => one("powf", fmath::powf(x, y), mp::pow(x, y)),
@@ -210,6 +212,8 @@ worst! {
     asinh => "asinh", 0;
     acosh => "acosh", 0;
     atanh => "atanh", 0;
+    erfc => "erfc", 0;
+    ln_gamma => "lgamma", 0;
     cbrt => "cbrt", 0;
     hypot => "hypot", 0;
     powf => "pow", 0;
