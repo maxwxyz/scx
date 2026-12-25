@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_brep::{Brep, Entity};
+use scx_brep::{Brep, Entity, Located, Locus};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_qif::{Body, Header, Identified, Part, QifError, Uuid, Written, write};
@@ -756,6 +756,36 @@ fn a_closed_surface_has_its_shells_identifier() {
     assert_eq!(element.given("closed"), Some("true"));
     let given = element.at("Attributes/AttributeQPId");
     assert_eq!(given.at("Value").text, uuid(1).as_str());
+}
+
+/// An error is one line whatever text it was given, and still holds that text as it was.
+#[test]
+fn an_error_prints_a_refused_text_on_one_line() {
+    let bad = "0f0e5c2a\r\n\u{1b}[2K\u{2028}6f1b";
+    let body = block([0.0; 3], [1.0; 3]);
+    let part = Part::new("one", vec![Body::new("one", &body)]);
+    let header = Header::default().at(bad);
+    let time = run(|cx| write(&document(), &header, &part, cx)).unwrap_err();
+    let uuid = Uuid::new(bad).unwrap_err();
+    assert_eq!(time, QifError::Time(bad.to_owned()));
+    assert_eq!(uuid, QifError::Uuid(bad.to_owned()));
+    for e in [time, uuid] {
+        for text in [e.to_string(), e.one_line().to_string()] {
+            assert!(
+                text.contains(r"`0f0e5c2a\r\n\u{1b}[2K\u{2028}6f1b`"),
+                "{text}"
+            );
+        }
+    }
+}
+
+/// An error about an entity leads to it.
+#[test]
+fn an_error_about_an_entity_has_its_place() {
+    let at = Entity::Edge(block([0.0; 3], [1.0; 3]).edges().next().unwrap().id());
+    let place = vec![Locus::Entity(at)];
+    assert_eq!(QifError::NoSuchEntity { body: 0, at }.loci(), place);
+    assert_eq!(QifError::TwoIdentifiers { body: 0, at }.loci(), place);
 }
 
 /// Two identifiers that differ only in case are one, and keep their letters.
