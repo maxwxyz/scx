@@ -6139,8 +6139,7 @@ fn stage(
                 &mut added,
                 &mut spreads,
                 &mut joins,
-                &mut moved,
-                &mut placed,
+                (&mut moved, &mut placed),
             ),
             (&seeds, &shut, &besides),
             (sampled, proofs),
@@ -7867,12 +7866,11 @@ fn reached(
 fn pairs<'o>(
     ops: Operands<'o>,
     found: &Interference,
-    (added, spreads, joins, moved, placed): (
+    (added, spreads, joins, (moved, placed)): (
         &mut Vec<Point>,
         &mut Vec<Spreading>,
         &mut Vec<pole_join::Join>,
-        &mut Vec<Moved>,
-        &mut Vec<Placed>,
+        Displaced<'_>,
     ),
     (seeds, shut, besides): (&[EdgeEnd], &BTreeSet<[FaceId; 2]>, &[crate::weld::Beside]),
     (sampled, proofs): (bool, Proofs),
@@ -7956,7 +7954,7 @@ fn pairs<'o>(
         // perf: an extent search a torus face of a mirrored pair the box is too wide for.
         if let (Surface::Torus(_), Surface::Torus(_)) = (sa, sb) {
             let form = |a: &Extent2d, b: &Extent2d| {
-                scx_ssi::general::in_closed_form(sa, a, sb, b, res, res.approx())
+                general::in_closed_form(sa, a, sb, b, res, res.approx())
             };
             if !form(&ua, &ub) {
                 let (na, nb) = (
@@ -8602,7 +8600,7 @@ fn pairs<'o>(
         // perf: a torus pair the mirrored form answers; closed form, two roots a seam.
         if let (Surface::Torus(_), Surface::Torus(_)) = (sa, sb)
             && !found_here.curves.is_empty()
-            && scx_ssi::general::in_closed_form(sa, &ua, sb, &ub, res, res.approx())
+            && general::in_closed_form(sa, &ua, sb, &ub, res, res.approx())
         {
             for at in mirrored_seams(ops, &of, reach) {
                 let points = [found.points.as_slice(), added.as_slice()];
@@ -11908,6 +11906,10 @@ struct Placed {
     /// The seam's parameter at the point stage 2 placed, and at the crossing.
     t: [f64; 2],
 }
+
+/// The merged points a pass finds off the place they stand for: at a section's open end, and at a
+/// seam's crossing.
+type Displaced<'a> = (&'a mut Vec<Moved>, &'a mut Vec<Placed>);
 
 /// Each [`Placed`] point where its crossing is, and the seam's lying stretches that ended at the
 /// old place ending there.
