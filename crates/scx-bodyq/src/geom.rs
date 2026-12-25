@@ -12,6 +12,7 @@ use scx_num::interval::{round_down, round_up};
 use scx_num::units::{Accuracy, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::span_tree::{SpanBox, span_box};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqUnsupported};
@@ -255,8 +256,8 @@ const SPANS_PER_UNIT: u64 = 32;
 /// positive by construction). Any other curve may reach (`true`): the caller asks the exact
 /// question.
 ///
-/// The boxes are built from the stored points by `min`/`max` and grown with outward
-/// rounding, so they hold the exact grown hull; `near` must accept every box that holds a
+/// The boxes hold the control points and the curve as it is stored ([`span_box`], row PF8573)
+/// and are grown with outward rounding, so they hold the exact grown hull; `near` must accept every box that holds a
 /// point it is after. One unit of work for each [`SPANS_PER_UNIT`] spans scanned, at least
 /// one for a NURBS curve; nothing for any other.
 ///
@@ -273,14 +274,12 @@ pub(crate) fn may_reach(
     let Curve::Nurbs(n) = curve else {
         return Ok(true);
     };
-    let (p, knots, points) = (n.degree(), n.knots(), n.points());
+    let (p, knots) = (n.degree(), n.knots());
     let grow = round_up(reach.max(0.0));
     let mut scanned = 0_u64;
     let mut hit = false;
-    for s in p..points.len() {
-        let (Some(&a), Some(&b), Some(ctrl)) =
-            (knots.get(s), knots.get(s + 1), points.get(s - p..=s))
-        else {
+    for s in p..n.points().len() {
+        let (Some(&a), Some(&b)) = (knots.get(s), knots.get(s + 1)) else {
             hit = true;
             break;
         };
@@ -290,13 +289,7 @@ pub(crate) fn may_reach(
             continue;
         }
         scanned += 1;
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for c in ctrl {
-            for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(c) {
-                *l = l.min(x);
-                *h = h.max(x);
-            }
-        }
+        let SpanBox { lo, hi } = span_box(n, s);
         let bx = Extent3d::from_bounds(
             round_down(lo[0] - grow),
             round_down(lo[1] - grow),
@@ -344,6 +337,23 @@ mod tests {
     use scx_nurbs::KnotVector;
 
     use super::*;
+
+    /// Control points `2^-16` off the origin whose stored numerators are zero there, at a
+    /// weight of `2^-1060`: the curve passes through the origin, and its span is asked about
+    /// (row PF8573).
+    #[test]
+    fn a_curve_whose_numerators_underflow_may_reach() {
+        let y = 1.0 / 65_536.0;
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[-1.0, y, 0.0], [0.0, y, 0.0], [1.0, y, 0.0]];
+        let c = NurbsCurve::new(k, points, Some(vec![f64::from_bits(1 << 14); 3])).unwrap();
+        assert_eq!(c.point(0.5, Approach::Above).unwrap(), [0.0; 3]);
+        let over = c.domain();
+        let holds = |b: &Extent3d| b.contains_point(Point3::ORIGIN, 0.0);
+        let mut budget = Budget::unlimited();
+        let c = Curve::Nurbs(Arc::new(c));
+        assert!(may_reach(&c, &over, y / 4.0, &mut budget, holds).unwrap());
+    }
 
     /// A degree-1 NURBS polyline along x through `n + 1` points, `y` and `z` zero, its
     /// knots `0..=n` with clamped ends.

@@ -164468,7 +164468,7 @@ it was, for walls of any kind; this reads the crossings of an edge with a wall, 
   - `all_farther_than` of a surface said a patch through the point was farther than 2^-17 from it. The box was the cause.
 - **Not at fault.** `nearest_of_many` in `scx_surface::gap`: its whole search is of the control points' curve, and `point_curve_gap` widens the answer to the stored one; on such a curve of 32 spans it is
   undecided. The first guess of a surface's foot (`nurbs_invert_seed`) and the sampled ray cast (`nurbs_ray`) state no bound.
-- **Left, a false enclosure.** `Curve::enclose_over` on a spline is the hull of the control points (`hull::piece`): on such a curve it gives `y` as 2^-16 where the point is 0. Its jets are of the same curve and
+- **Left, a false enclosure (cured where a product underflowed by PF8799; else open, PF9132).** `Curve::enclose_over` on a spline is the hull of the control points (`hull::piece`): on such a curve it gives `y` as 2^-16 where the point is 0. Its jets are of the same curve and
   are met with each other, so the point cannot be moved to the stored one alone.
 - **Slow-downs** (instructions, the op alone, release, before to after; rational quadratics of 8 and of 512 spans): `invert_within` 0.192M to 0.208M (+8%) and 0.476M to 0.543M (+14%); an edge's
   pick by ray 0.363M to 0.386M (+6%) and 27.9M to 30.1M (+8%), 2 to 9% over six cases; `point_curve_gap` level and 4.20M to 4.29M (+2%). Polynomial curves of 512 spans: +1%. Whole lab points files: `spline_plate` +0.7%,
@@ -166008,3 +166008,20 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF8799 and PF8573 as built (2026-12-25): where a weight underflowed, a spline's boxes are of the curve that is read
+
+Not every false bound is closed by these: the one at ordinary weights stays (PF9132, below).
+
+- **PF8799, the hull boxes** (`scx_curve::hull`): a coefficient about `o` is `w (P - o)` as before, but `H - w o`, `H` the stored numerator, in a coordinate whose product `w P` underflowed (below 1e-280): there the
+  points' hull did not hold the curve that is read. The point, the first derivative and the higher ones take it by one rule (`less`), so they are met as boxes of one curve. The higher derivatives' weights are scaled
+  only where that is exact, as the others' since PF8613.
+  - Left: above 1e-280 the boxes are the control points' curve's, which is the stored one's to one rounding of each numerator, so a stated box can miss the read point by that rounding, as before (open, row PF9132). A derivative over
+    a short span divides by its width, so the rounding of a numerator is magnified there; and the switch is by coordinate, so one span may mix the two readings. Reading the stored
+    numerators everywhere closes that too, but moves every rational hull by a rounding, and a blend on an edge whose curve stands still at an end builds or is refused by the sign of a foot 5e-16 off the end face's rim: of
+    7,380 cells of a size table (pie, still end 0 to 1e-6 off the face, planes and nets) 47 right bodies were lost and 47 gained, and `a_law_read_in_the_parameter_is_warned_of` was refused. A rule in the march that takes a
+    foot first held at the edge's free end as no crossing repaired that test but lost 204 right bodies of the table and built 8 of a wrong volume that the full check passes, so neither is in. As built, every cell is the
+    base's, to the bit.
+- **PF8573, the other boxes of control points.** The places of the row (`gap.rs` `nearest_of_many`, `nurbs_invert.rs`, `pick/least.rs`) were cured at the source by PF8613's `SpanBox`. Three more took the control points
+  alone: `scx_boolean::geom::hull_beyond`, `scx_bodyq::geom::may_reach` (both rule a curve out by its box; now `span_box`), and `Reparam`'s two gaps in `scx_curve::proximity` (now between stored numerators).
+- sampled: none new. retries: none. splits: none.
