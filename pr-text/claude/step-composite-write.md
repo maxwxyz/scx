@@ -41,11 +41,9 @@ One existing test helper in `src/write/edition/tests.rs` (#439) took the only ki
 
 ## Checks
 
-Run at f1c0f1c3485d2d1c1ad3b180b17098f600631119:
+Run at 1167f3b5e53b6f36334b8fdd38a393863ea37d4f, which has the maintainer's seven points on #457 (0b2265f5) merged in:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 924 passed, 0 failed, 11 ignored. The crate has no doctests.
-- `cargo test -p scx-p21`: 120 passed, 0 failed.
-- `cargo xtask lint`: passed.
-- By hand, outside the tests: every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
-
-final: f1c0f1c3485d2d1c1ad3b180b17098f600631119
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
+- `cargo test -p scx-p21`: STILL RUNNING.
+- `cargo xtask lint`: STILL RUNNING.
+- By hand, outside the tests, at f1c0f1c3; the writer has not changed since: every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
