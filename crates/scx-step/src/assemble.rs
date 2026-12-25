@@ -361,8 +361,6 @@ struct FaceIn {
     surface: Surface,
     /// Whether the face's normal (as built) is the surface's natural normal.
     natural: bool,
-    /// Whether the source marks an outer bound, or it is on a plane.
-    bounded: bool,
     /// Whether a bound is marked outer.
     marked: bool,
     /// Its loops in the source's senses about the face's normal, the outer bound first, with
@@ -439,6 +437,8 @@ pub struct Assembler<'a> {
     /// The meridian each piece of such an edge runs on, on its sphere, with its certified
     /// gap ([`Self::pole_meridians`]).
     meridians: Vec<Meridian>,
+    /// The faces as they were before the seam pass, for what lies beside each ([`seam`]).
+    neighbours: seam::Neighbours,
 }
 
 /// A piece of an edge split at a pole it passes off it, on a sphere face: the sphere's
@@ -525,6 +525,7 @@ impl<'a> Assembler<'a> {
             held: None,
             pole_vertices: Vec::new(),
             meridians: Vec::new(),
+            neighbours: seam::Neighbours::default(),
             kept_past: None,
             split: Vec::new(),
             body: None,
@@ -1082,13 +1083,11 @@ impl<'a> Assembler<'a> {
             surface = seated;
             given.clear();
         }
-        let bounded = outer.is_some() || matches!(surface, Surface::Plane(_));
         self.faces.push(FaceIn {
             entity,
             shell,
             surface,
             natural,
-            bounded,
             marked: outer.is_some(),
             loops,
             points,
@@ -1204,6 +1203,7 @@ impl<'a> Assembler<'a> {
                 proofs: self.mode,
             },
         )?;
+        self.unfolded_spheres()?;
         self.orient(&shells)?;
         self.wedges(&shells)?;
         let body = self.finish_draft(&shells, budget, cx)?;
@@ -1974,11 +1974,7 @@ impl<'a> Assembler<'a> {
         // loop meets the pole's line, a whole turn when the uses either side leave it at
         // the same `u` (a face bounded by its seam alone), which no gap would show.
         for lp in 0..face.loops.len() {
-            while let Some((at, v)) = face
-                .loops
-                .get(lp)
-                .and_then(|l| Self::pole_joint(draft, doc, ends, &face.surface, l))
-            {
+            while let Some((at, v)) = Self::pole_joint(draft, doc, ends, face, lp) {
                 let pole = Self::pole_edge(draft, &face.surface, v, doc, allowance).ok_or(
                     BuildError::Pcurve {
                         face: face.entity,
@@ -2091,6 +2087,15 @@ impl<'a> Assembler<'a> {
                         PcurveWriteError::NeedsFit { .. } => BuildError::Pending {
                             entity: face.entity,
                             waits: Waits::PcurveFit,
+                        },
+                        // A search that ran out names the edge and what ran out.
+                        PcurveWriteError::Fit {
+                            edge,
+                            cause: cause @ FitCause::Missed { .. },
+                        } if fit.entities.contains_key(&edge) => BuildError::Unfitted {
+                            face: face.entity,
+                            edge: fit.entities.get(&edge).copied().unwrap_or(face.entity),
+                            cause,
                         },
                         // A fit that fails waits for the fitter, as the pin's fit refusal
                         // does; a stop stays the caller's, and a budget that runs out is the
@@ -2243,16 +2248,16 @@ impl<'a> Assembler<'a> {
         out
     }
 
-    /// The first joint of the loop `uses` (index of the use after it, and its vertex) at a pole
-    /// of the face's `surface` with no collapsed edge on either side.
+    /// The first joint of loop `lp` (index of the use after it, and its vertex) at a pole of
+    /// the face's surface with no collapsed edge on either side.
     fn pole_joint(
         draft: &Draft,
         doc: Document,
         ends: &BTreeMap<EdgeId, [VertexId; 2]>,
-        surface: &Surface,
-        uses: &[(EdgeId, Sense)],
+        face: &FaceIn,
+        lp: usize,
     ) -> Option<(usize, VertexId)> {
-        let poles: Vec<Point3> = match surface {
+        let poles: Vec<Point3> = match &face.surface {
             Surface::Sphere(s) => s.poles().iter().map(|p| p.point).collect(),
             Surface::Cone(c) => vec![c.pole().point],
             Surface::Torus(t) => t.pole().map(|p| p.point).into_iter().collect(),
@@ -2263,6 +2268,7 @@ impl<'a> Assembler<'a> {
             },
             _ => return None,
         };
+        let uses = face.loops.get(lp)?;
         let collapsed = |e: EdgeId| !ends.contains_key(&e);
         let zone = doc.resolution().zone().mm();
         let n = uses.len();
@@ -2308,10 +2314,21 @@ impl<'a> Assembler<'a> {
                 near,
                 &mut fit,
             )?;
-            if f.bounded
-                && FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
-                    == Some(false)
+            // A face whose loops disagree with its same_sense is turned over, whether or not the
+            // source marks an outer bound (the pin's `face_pcurves`; the seam pass has completed
+            // the faces that are the outside of their loops before).
+            if FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
+                == Some(false)
             {
+                // A sphere's face whose side is settled has its loops right: it is the outside of
+                // them, and no seam was found for it. Turned over it would be laid over the faces
+                // beside it.
+                if self.neighbours.settled(fi) {
+                    return Err(BuildError::Pending {
+                        entity: f.entity,
+                        waits: Waits::Seamless,
+                    });
+                }
                 f.natural = !f.natural;
                 Written {
                     records,
