@@ -184,15 +184,22 @@ struct Input {
     stop: Stop,
 }
 
+/// Whose turn it is. Read and changed under one lock, so an input either starts before the time
+/// is over or not at all.
+#[derive(Default)]
+struct Turn {
+    /// The input being run; none between two.
+    input: Option<Arc<Input>>,
+    /// The time is over: no other input starts.
+    over: bool,
+    /// The one running is given up: no other follows.
+    given_up: bool,
+}
+
 /// What the thread that runs the inputs shares with the one that watches it.
 #[derive(Default)]
 struct Shared {
-    /// The input being run; none between two.
-    running: Mutex<Option<Arc<Input>>>,
-    /// The one running is given up: no other follows.
-    given_up: AtomicBool,
-    /// The time is over: no other input starts.
-    over: AtomicBool,
+    turn: Mutex<Turn>,
     /// Every input is run.
     done: AtomicBool,
     /// The inputs started.
@@ -204,34 +211,48 @@ struct Shared {
 }
 
 impl Shared {
-    fn running(&self) -> MutexGuard<'_, Option<Arc<Input>>> {
-        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    fn turn(&self) -> MutexGuard<'_, Turn> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn start(&self, text: String) -> Arc<Input> {
+    /// Starts an input; none once the time is over.
+    fn start(&self, text: String) -> Option<Arc<Input>> {
+        let mut turn = self.turn();
+        if turn.over {
+            return None;
+        }
         let input = Arc::new(Input {
             text,
             since: Clock::start(),
             stop: Stop::new(),
         });
-        *self.running() = Some(Arc::clone(&input));
+        turn.input = Some(Arc::clone(&input));
         self.started.fetch_add(1, Ordering::SeqCst);
-        input
+        Some(input)
+    }
+
+    /// Lets no other input start: whether one still could.
+    fn close(&self) -> bool {
+        !std::mem::replace(&mut self.turn().over, true)
     }
 
     /// The input came back. Does not return where the watch gave it up: the process ends.
     fn end(&self) {
-        *self.running() = None;
-        while self.given_up.load(Ordering::SeqCst) {
-            std::thread::park();
+        let mut turn = self.turn();
+        turn.input = None;
+        if turn.given_up {
+            drop(turn);
+            loop {
+                std::thread::park();
+            }
         }
     }
 
     /// Sets the stop flag of the input running, or gives it up, where its time or the memory is
     /// over. It is the one running until this returns: [`Shared::end`] waits for the lock.
     fn look(&self, target: Target) -> Option<End> {
-        let running = self.running();
-        let input = running.as_ref()?;
+        let mut turn = self.turn();
+        let input = Arc::clone(turn.input.as_ref()?);
         let passed = input.since.passed();
         if target.stop_after().is_some_and(|t| passed > t) && !input.stop.is_set() {
             input.stop.set();
@@ -248,9 +269,9 @@ impl Shared {
             let held = memory().filter(|m| *m > MEMORY)?;
             ("memory", format!("{held} bytes held"))
         };
-        self.given_up.store(true, Ordering::SeqCst);
+        turn.given_up = true;
         Some(End::GivenUp {
-            input: Arc::clone(input),
+            input,
             kind,
             detail,
         })
@@ -282,7 +303,7 @@ fn watch(target: Target, shared: &Shared, total: Duration) -> End {
         if let Some(end) = shared.look(target) {
             return end;
         }
-        let ends = clock.passed() > total && !shared.over.swap(true, Ordering::SeqCst);
+        let ends = clock.passed() > total && shared.close();
         let minute = clock.passed().as_secs() / 60;
         if minute != said || ends {
             said = minute;
@@ -326,7 +347,7 @@ pub fn work(target: Target, total: Duration, seed: u64, dir: &Path) -> Result<Ex
             for i in (1..first.len()).rev() {
                 first.swap(i, rng.below(i + 1));
             }
-            while !shared.over.load(Ordering::SeqCst) {
+            loop {
                 let from_seed = first.pop();
                 let fresh = from_seed.is_none();
                 let text = from_seed.unwrap_or_else(|| {
@@ -335,7 +356,9 @@ pub fn work(target: Target, total: Duration, seed: u64, dir: &Path) -> Result<Ex
                     mutate(&mut rng, base, other, target.changes())
                 });
                 fs::write(findings.current(), &text).map_err(|e| e.to_string())?;
-                let input = shared.start(text);
+                let Some(input) = shared.start(text) else {
+                    return Ok(());
+                };
                 let got = one(target, &input.text, &input.stop);
                 shared.end();
                 match got {
@@ -354,7 +377,6 @@ pub fn work(target: Target, total: Duration, seed: u64, dir: &Path) -> Result<Ex
                     }
                 }
             }
-            Ok(())
         }
     };
     let worker = std::thread::spawn({
@@ -389,7 +411,7 @@ pub fn replay(target: Target, file: &Path) -> Result<ExitCode, String> {
     let shared = Arc::new(Shared::default());
     hear_panics();
     let clock = Clock::start();
-    let input = shared.start(text);
+    let input = shared.start(text).ok_or("the input did not start")?;
     let worker = std::thread::spawn({
         let shared = Arc::clone(&shared);
         move || {
@@ -420,55 +442,75 @@ pub fn replay(target: Target, file: &Path) -> Result<ExitCode, String> {
 mod tests {
     use super::*;
 
-    /// A worker that runs `inputs`, each for its time, until the watch says no other starts.
-    fn worker(shared: &Arc<Shared>, inputs: &'static [(&str, u64)]) {
+    /// A worker that starts inputs called `1`, `2` and so on, up to `most`, each running as long
+    /// as `run` does. The first has started when this returns.
+    fn worker(shared: &Arc<Shared>, most: u32, run: fn(&Shared)) {
         let shared = Arc::clone(shared);
+        let (send, first) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            for (text, ms) in inputs {
-                if shared.over.load(Ordering::SeqCst) {
+            for n in 1..=most {
+                if shared.start(n.to_string()).is_none() {
                     break;
                 }
-                let _input = shared.start((*text).to_owned());
-                std::thread::sleep(Duration::from_millis(*ms));
+                let _ = send.send(());
+                run(&shared);
                 shared.end();
             }
             shared.done.store(true, Ordering::SeqCst);
         });
+        first.recv().unwrap();
+    }
+
+    fn wait_until(shared: &Shared, holds: fn(&Turn) -> bool) {
+        while !holds(&shared.turn()) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The input running when the time is over is watched to its own end; no other starts.
     #[test]
     fn the_last_input_has_its_own_time() {
         let shared = Arc::new(Shared::default());
-        worker(&shared, &[("short", 300), ("next", 300)]);
-        assert!(matches!(
-            watch(Target::Trap, &shared, Duration::ZERO),
-            End::Done
-        ));
+        worker(&shared, 2, |s| wait_until(s, |t| t.over));
+        let end = watch(Target::Trap, &shared, Duration::ZERO);
+        assert!(matches!(end, End::Done));
         assert_eq!(shared.started.load(Ordering::SeqCst), 1);
 
         // One that does not come back in time is a finding, and holds the input itself.
         let shared = Arc::new(Shared::default());
-        worker(&shared, &[("long", 1500), ("next", 300)]);
+        worker(&shared, 2, |s| wait_until(s, |t| t.given_up));
         let End::GivenUp { input, kind, .. } = watch(Target::Trap, &shared, Duration::ZERO) else {
             panic!("no finding");
         };
-        assert_eq!((input.text.as_str(), kind), ("long", "timeout"));
-        // It came back meanwhile: the worker goes no further.
-        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!((input.text.as_str(), kind), ("1", "timeout"));
+        // It comes back now: the worker goes no further.
+        std::thread::sleep(Duration::from_millis(200));
         assert_eq!(shared.started.load(Ordering::SeqCst), 1);
         assert!(!shared.done.load(Ordering::SeqCst));
+    }
+
+    /// An input that is ready only when the time is over does not start.
+    #[test]
+    fn no_input_starts_after_the_time() {
+        let shared = Shared::default();
+        assert!(shared.start("1".to_owned()).is_some());
+        shared.end();
+        assert!(shared.close());
+        assert!(shared.start("2".to_owned()).is_none());
+        assert!(shared.turn().input.is_none());
+        assert_eq!(shared.started.load(Ordering::SeqCst), 1);
+        assert!(!shared.close());
     }
 
     /// The time of one input is not counted against the next: each has a second here.
     #[test]
     fn each_input_has_its_own_time() {
         let shared = Arc::new(Shared::default());
-        worker(&shared, &[("a", 600), ("b", 600), ("c", 600)]);
-        assert!(matches!(
-            watch(Target::Trap, &shared, Duration::MAX),
-            End::Done
-        ));
-        assert_eq!(shared.started.load(Ordering::SeqCst), 3);
+        worker(&shared, 4, |_| {
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        let end = watch(Target::Trap, &shared, Duration::MAX);
+        assert!(matches!(end, End::Done));
+        assert_eq!(shared.started.load(Ordering::SeqCst), 4);
     }
 }
