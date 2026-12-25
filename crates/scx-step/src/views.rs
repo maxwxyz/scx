@@ -163,6 +163,9 @@ impl Views {
         for (name, v) in names.iter_mut().zip(&self.views) {
             let model = self.model(v.model).map_or("", |m| m.name.as_str());
             if shared.get(name).is_some_and(|n| *n > 1) && !model.is_empty() {
+                // A model's name is written once in the file and here for each of its views: of
+                // one longer than any reader shows, the start; letters tell the rest apart.
+                let model: String = model.chars().take(256).collect();
                 *name = format!("{name} {model}");
             }
         }

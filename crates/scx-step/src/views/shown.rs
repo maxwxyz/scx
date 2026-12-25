@@ -43,7 +43,7 @@ impl Views {
     /// The bodies and meshes each model shows, by the model's entity id, of the file `ex` that `read` and
     /// `built` ([`Import::built`](crate::Import::built), or none of them) are of too:
     ///
-    /// - those a representation it maps lists (§9.4.2.1);
+    /// - those a representation it maps lists, itself or by a mapped item (§9.4.2.1);
     /// - where that is a part's own shape and lists none itself, those of the representations
     ///   related to it, which are all of the part's; and where it is an assembly's, all of its
     ///   components' (§9.4.2.3);
@@ -81,6 +81,10 @@ impl Views {
         };
         let bodies = read.bodies.iter().map(|b| b.entity);
         let is_body: BTreeSet<u64> = bodies.chain(read.meshes.iter().map(|m| m.entity)).collect();
+        // The mapped items that place a body or mesh of the part's own (not a component).
+        let bodies = tree.placed.iter().filter_map(|p| p.mapped_by.first());
+        let meshes = tree.meshes.iter().filter_map(|p| p.mapped_by.first());
+        let places: BTreeSet<u64> = bodies.chain(meshes).copied().collect();
         for model in &self.models {
             if model.representations.is_empty() {
                 continue;
@@ -93,7 +97,7 @@ impl Views {
                 .filter(|o| o.hidden)
                 .collect();
             let items = model.representations.iter().map(|r| listed(*r).len());
-            let placed = tree.placed.len() + tree.meshes.len();
+            let placed = (tree.placed.len() + tree.meshes.len()).max(read.bodies.len());
             let work = placed.saturating_mul(1 + hidden.len());
             let Some(less) = left.checked_sub(work.saturating_add(items.sum())) else {
                 break;
@@ -110,57 +114,69 @@ impl Views {
                 built: place.get(&entity).copied(),
             };
             let seen = |body: u64| !invisible.contains(&body);
+            // The bodies and meshes the representations list, and the mapped items of them.
             let mut bodies_of: BTreeSet<u64> = BTreeSet::new();
             // The parts whose own shape is mapped, and those of them that list no body there.
             let (mut assemblies, mut related) = (BTreeSet::new(), BTreeSet::new());
             for &rep in &model.representations {
                 let items = listed(rep).iter().filter_map(Param::as_ref_id);
-                let before = bodies_of.len();
-                bodies_of.extend(items.filter(|i| is_body.contains(i)));
+                let mut lists = false;
+                for item in items.filter(|i| is_body.contains(i) || places.contains(i)) {
+                    bodies_of.insert(item);
+                    lists = true;
+                }
                 if let Some(shape) = shapes.itself(rep) {
                     assemblies.extend(definition_of(ex, shape));
-                    if bodies_of.len() == before {
+                    if !lists {
                         related.insert(shape);
                     }
                 }
             }
-            let out_of_view = |item: u64, representation: u64, way: &Way| {
+            let out_of_view = |item: u64, representation: u64, by: &[u64], way: &Way| {
                 let mapped = bodies_of.contains(&item)
+                    || by.first().is_some_and(|m| bodies_of.contains(m))
                     || shapes
                         .of(representation)
                         .is_some_and(|s| related.contains(&s))
                     || way.within(&assemblies);
                 !mapped
                     || !seen(item)
+                    || !by.iter().all(|m| seen(*m))
                     || hidden
                         .iter()
                         .any(|o| hides(o, &whole, [item, representation], way))
             };
             let shown = if let Some(root) = root {
                 let of = Below { tree, root };
-                let is = |item, representation, instance| {
+                let is = |item, representation, by: &[u64], instance| {
                     let way = of.way(instance);
-                    way.is_some_and(|way| !out_of_view(item, representation, &way))
+                    way.is_some_and(|way| !out_of_view(item, representation, by, &way))
                 };
                 let bodies = tree.placed.iter().enumerate();
                 let meshes = tree.meshes.iter().enumerate();
                 Shown {
                     bodies: bodies
-                        .filter(|(_, p)| is(p.body, p.representation, p.instance))
+                        .filter(|(_, p)| is(p.body, p.representation, &p.mapped_by, p.instance))
                         .map(|(k, p)| shown(p.body, Some(k)))
                         .collect(),
                     meshes: meshes
-                        .filter(|(_, p)| is(p.mesh, p.representation, p.instance))
+                        .filter(|(_, p)| is(p.mesh, p.representation, &p.mapped_by, p.instance))
                         .map(|(k, _)| k)
                         .collect(),
                 }
             } else {
                 // No product structure says where they are.
                 let bodies = read.bodies.iter().map(|b| b.entity);
+                let hides = |o: &&&Override| model.representations.contains(&o.item);
+                let of_hidden: BTreeSet<u64> = hidden
+                    .iter()
+                    .filter(hides)
+                    .flat_map(|o| listed(o.item).iter().filter_map(Param::as_ref_id))
+                    .collect();
                 Shown {
                     bodies: bodies
                         .filter(|b| bodies_of.contains(b) && seen(*b))
-                        .filter(|b| !hidden.iter().any(|o| o.item == *b))
+                        .filter(|b| !of_hidden.contains(b) && !hidden.iter().any(|o| o.item == *b))
                         .map(|b| shown(b, None))
                         .collect(),
                     meshes: Vec::new(),

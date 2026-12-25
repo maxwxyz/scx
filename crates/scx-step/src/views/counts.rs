@@ -300,7 +300,7 @@ pub fn check(stated: &[Stated], drawn: &callouts::Read, views: &Views) -> Vec<Mi
             Figure::Scale(stated) => {
                 let Some(v) = view(on) else { continue };
                 let read = v.at.scale();
-                if read.is_none_or(|r| (r - stated).abs() > 1e-6 * r.abs()) {
+                if read.is_none_or(|r| !r.is_finite() || (r - stated).abs() > 1e-6 * r.abs()) {
                     out.push(Mismatch::Scale {
                         on,
                         stated: *stated,

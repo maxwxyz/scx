@@ -11,7 +11,7 @@ use super::camera::camera;
 use super::section::{MAX_SECTION_PARTS, section};
 use super::{MAX_ENTRIES, Model, Override, Skip, Skipped, View, Views};
 use crate::ReadOptions;
-use crate::callouts::{self, Readers, Shapes, association, mapped, name_of, refs, word};
+use crate::callouts::{self, Readers, Shapes, association, mapped, name_of, refs, styled, word};
 
 /// The saved views of `ex` with the callouts `drawn` ([`crate::callouts::read`] of the same
 /// file); `opts` gives the units a representation leaves out. What is not read is listed in
@@ -58,7 +58,14 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
                     Ok(o) => overrides.extend(o),
                     Err(why) => out.skipped.push(Skipped { entity: item, why }),
                 }
-            } else if let Some(rep) = mapped(ex, e) {
+            } else if let Some(rep) = mapped(ex, e).filter(|_| {
+                // A hidden styled item is known by what it styles.
+                let styles = e.has("STYLED_ITEM").then(|| styled(e).1).flatten();
+                ![Some(item), styles]
+                    .iter()
+                    .flatten()
+                    .any(|i| invisible.contains(i))
+            }) {
                 representations.insert(rep);
             }
         }

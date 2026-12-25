@@ -105,9 +105,10 @@ pub(super) fn one(mut of: impl Iterator<Item = u64>) -> Option<u64> {
 
 /// The representation a `MAPPED_ITEM`, or the styled item of one, shows.
 pub(crate) fn mapped(ex: &Exchange, e: &Instance) -> Option<u64> {
-    let e = match e.name() {
-        "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM" => ex.get(e.params().get(2)?.as_ref_id()?)?,
-        _ => e,
+    let e = if e.has("STYLED_ITEM") || e.has("OVER_RIDING_STYLED_ITEM") {
+        ex.get(super::styled(e).1?)?
+    } else {
+        e
     };
     if e.name() != "MAPPED_ITEM" {
         return None;

@@ -166048,3 +166048,10 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - Changed for what was read before: the walk from a shape aspect to its items is a loop; an `INVISIBILITY` hides the items of every kind of shape representation; the set a callout is drawn with is no mesh of the part.
 - Ours on top: a stop; malformed lists listed; each cause once for an entity; the part found through the product tree's relationships; whole turns after a conversion of degrees; bow ties whose halves cancel refused; a long shared style walked once without losing a colour.
 - Tests: scx-step `callouts`, `extras`, `tessellated`.
+
+## PF9153 and PF9154 as built (2026-12-25): saved views are read, and drawn PMI is written (PRs #477 and #478)
+
+- `scx_step::views::read`, `Views::shown` and `views::counts` (maxwxyz): cameras, sections, what each draughting model shows and hides; docs/research/100, slice 14. A caller asks for them.
+- `WriteOptions::drawn` (maxwxyz): planes, callouts, placeholders and saved views of a part, slice 15. What does not write is left out and listed, or refuses the file; the file takes the lowest edition that holds what can be written. With none given the file is unchanged.
+- Ours on top: a view shows what its shape places by a mapped item, and not what an `INVISIBILITY` of that item or of its styled item hides; whether a representation lists geometry is asked of it alone; figures that are not finite never agree; a link to a missing entity is listed.
+- Tests: scx-step `views`, `write::drawn` (round trips).

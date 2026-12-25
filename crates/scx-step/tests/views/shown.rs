@@ -196,3 +196,53 @@ fn callouts_of_placed_parts_and_those_in_no_view() {
         .products;
     assert_eq!(instances_of(&ex, a.shape.unwrap(), &tree).len(), 4);
 }
+
+/// A part whose shape is one block listed by itself and the same block again by a mapped item
+/// (its list is written by hand): a view of the shape shows both, one that maps it hidden shows
+/// none, and an invisible mapped item hides its own placement alone.
+#[test]
+fn a_view_shows_what_a_mapped_item_places() {
+    let b = block([0.0; 3], [4.0; 3]);
+    let part = [Part {
+        name: "plate",
+        bodies: vec![Body::new("plate", &b)],
+        ..Part::default()
+    }];
+    let w = run(|cx| write_step(&part, 0, &WriteOptions::default(), cx)).unwrap();
+    let text = w.into_parts().0.text;
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    let tree = scx_step::read(&ex, &ReadOptions::default())
+        .unwrap()
+        .products;
+    let (rep, body) = (tree.placed[0].representation, tree.placed[0].body);
+    let context = ex.get(rep).unwrap().params()[2].as_ref_id().unwrap();
+    // The body moves to a representation of its own, which the part's maps twice.
+    let more = format!(
+        "#90001=SHAPE_REPRESENTATION('',(#90003,#{body}),#{context});\n\
+         #90002=REPRESENTATION_MAP(#90003,#90001);\n#90003=AXIS2_PLACEMENT_3D('',#90004,$,$);\n\
+         #90004=CARTESIAN_POINT('',(0.,0.,0.));\n#90005=MAPPED_ITEM('',#90002,#90003);\n\
+         #90006=CARTESIAN_POINT('',(50.,0.,0.));\n#90007=AXIS2_PLACEMENT_3D('',#90006,$,$);\n\
+         #90008=MAPPED_ITEM('',#90002,#90007);\n\
+         #90010=REPRESENTATION_MAP(#90003,#{rep});\n#90011=MAPPED_ITEM('',#90010,#90003);\n\
+         #90012=DRAUGHTING_MODEL('one',(#90011),#{context});\n\
+         #90013=STYLED_ITEM('',(),#90011);\n"
+    );
+    let own = ex.get(rep).unwrap().name().to_owned();
+    let start = text
+        .find(&format!("#{rep}={own}("))
+        .or_else(|| text.find(&format!("#{rep} = {own}(")))
+        .unwrap();
+    let end = start + text[start..].find(';').unwrap();
+    let mapped = format!("#{rep}={own}('',(#90005,#90008),#{context})");
+    let text = format!("{}{mapped}{}", &text[..start], &text[end..]);
+    let shown = |hidden: &str| {
+        let ex = with(&text, &format!("{more}{hidden}"));
+        let (_, v) = views(&ex);
+        let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+        v.shown(&ex, &read, &[]).get(&90012).map(|s| s.bodies.len())
+    };
+    assert_eq!(shown(""), Some(2));
+    assert_eq!(shown("#90020=INVISIBILITY((#90008));\n"), Some(1));
+    // Nothing is mapped any more: the model says nothing of geometry.
+    assert_eq!(shown("#90020=INVISIBILITY((#90013));\n"), None);
+}

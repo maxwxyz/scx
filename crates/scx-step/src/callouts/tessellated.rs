@@ -80,7 +80,10 @@ impl Read<'_, '_, '_> {
             for c in children {
                 match c.as_ref_id() {
                     Some(c) => self.item(c, places, depth + 1),
-                    None => return Err(Skip::Broken),
+                    None => self.skipped.push(Skipped {
+                        entity: id,
+                        why: Skip::Broken,
+                    }),
                 }
             }
             Ok(())
@@ -115,7 +118,7 @@ impl Read<'_, '_, '_> {
                     .iter()
                     .map(|i| {
                         let i = usize::try_from(i.as_i64()?).ok()?.checked_sub(1)?;
-                        Some(placed(point(points.get(i)?, mm)?, places))
+                        Some(placed(point(points.get(i)?, mm)?, places)).filter(|p| p.is_finite())
                     })
                     .collect::<Option<Vec<_>>>()?;
                 Some(vec![Stroke::Line(line)])
@@ -172,7 +175,12 @@ impl Read<'_, '_, '_> {
                         };
                         // Within `u32`: the budget of points is below it.
                         let k = (start + made.len()) as u32;
-                        made.push(placed(p, places));
+                        let p = placed(p, places);
+                        if !p.is_finite() {
+                            bad = Some(Skip::Broken);
+                            return;
+                        }
+                        made.push(p);
                         used.insert(i, k);
                         k
                     };

@@ -692,7 +692,8 @@ fn links(
         let placed = e
             .filter(|e| e.is_complex())
             .and_then(|e| e.record(LINK_PLACED));
-        let Some(definition) = p.get(2).and_then(Param::as_ref_id) else {
+        let definition = p.get(2).and_then(Param::as_ref_id);
+        let Some(definition) = definition.filter(|d| g.ex.get(*d).is_some()) else {
             skipped.push(Skipped {
                 entity,
                 why: Skip::Broken,

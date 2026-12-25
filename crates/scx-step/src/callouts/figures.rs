@@ -219,7 +219,10 @@ pub fn check(stated: &[Stated], drawn: &Read) -> Vec<Mismatch> {
 }
 
 fn near(a: &Figure, b: &Figure) -> bool {
-    let size = |a: f64, b: f64| (a - b).abs() <= NEAR * a.abs().max(b.abs());
+    let size = |a: f64, b: f64| {
+        let most = a.abs().max(b.abs());
+        most.is_finite() && (a - b).abs() <= NEAR * most
+    };
     let at =
         |a: Point3, b: Point3| a.distance(b) <= NEAR_CENTRE + NEAR * a.distance(Point3::ORIGIN);
     match (a, b) {
