@@ -84,7 +84,7 @@ pub(super) struct Slab {
     /// The wall's edges the sides are labelled with.
     pub(super) rims: Rims,
     /// The faces across the runs of the wall's edges along which the slab's sides may leave the body's own, and
-    /// why. On a flat wall only those of cones, and of nets ruled like one.
+    /// why. On a flat wall only those of openings with a side ruled by lines at a slant to the wall's normal.
     pub(super) flared: BTreeMap<FaceId, Flare>,
 }
 
@@ -194,9 +194,7 @@ fn cones(
             On::Flat(p.frame().origin(), n, depth)
         }
         Surface::Cylinder(c) => {
-            let least = inner(body, wall.id(), c.radius().mm(), depth);
-            let most = Ivl::from(c.radius().mm()) + Ivl::from(depth);
-            On::Round(c.frame(), [least, most])
+            On::Round(c.frame(), radii(body, wall.id(), c.radius().mm(), depth))
         }
         _ => return (holes, shut),
     };
@@ -218,7 +216,8 @@ fn cones(
     (holes, shut)
 }
 
-/// Whether `run` goes round a flat milled in a round wall: one plane along the axis, between planes square to it.
+/// Whether `run` goes round a flat milled in a round wall: one plane along the axis,
+/// in one face or two, between planes square to it.
 /// The wall is cut off there as at a chamfer and the slab stands square to it, as where a flat runs out
 /// through the wall's end.
 fn milled_flat(body: &Brep, run: &Run) -> bool {
@@ -230,18 +229,22 @@ fn milled_flat(body: &Brep, run: &Run) -> bool {
         }
     });
     let Some(axis) = wall else { return false };
-    let mut floors = BTreeSet::new();
+    let mut floor: Option<Frame> = None;
     let planes = run.edges.iter().all(|&(_, by)| {
         let Some(Surface::Plane(p)) = body.face(by).map(Face::surface) else {
             return false;
         };
-        let along = Vec3::from(p.frame().z()).dot(axis).abs();
-        if along < 1e-9 {
-            floors.insert(by);
+        let on = *p.frame();
+        let n = Vec3::from(on.z());
+        if n.dot(axis).abs() > 1.0 - 1e-9 {
+            return true;
         }
-        along < 1e-9 || along > 1.0 - 1e-9
+        let first = *floor.get_or_insert(on);
+        n.dot(axis).abs() < 1e-9
+            && n.cross(first.z().into()).length() < 1e-9
+            && (on.origin() - first.origin()).dot(n).abs() < 1e-9
     });
-    planes && floors.len() == 1
+    planes && floor.is_some()
 }
 
 /// The faces of the openings among `runs` that `holes` does not carry on, `shut` the edges of those that close.
@@ -266,25 +269,17 @@ fn flares(
         } else {
             Flare::NotStraight
         };
-        let fans = || {
-            run.edges
-                .iter()
-                .filter_map(|&(_, by)| body.face(by))
-                .all(|f| straight::fans(f.surface()))
-        };
-        // on a flat wall the slab's own side is right where the opening's are all square to it
+        // On a flat wall the slab's own side is right along a side square to it. One ruled by lines that leave
+        // the wall at another slant goes on that way, and is named; a rounded edge has no way on.
         let zone = cx.doc.resolution().zone().mm();
-        let square = |n: Vec3| {
-            run.edges
-                .iter()
-                .filter_map(|&(_, by)| body.face(by))
-                .filter_map(|f| straight::drift(f.surface(), n, depth.abs()))
-                .filter(|d| *d <= zone)
-                .count()
-                == run.edges.len()
+        let slants = |n: Vec3| {
+            let mut sides = run.edges.iter().filter_map(|&(_, by)| body.face(by));
+            sides.any(|f| {
+                straight::leaves(f.surface(), n, depth.abs(), zone)
+                    && straight::drift(f.surface(), n, depth.abs()).is_none_or(|d| d > zone)
+            })
         };
-        let named =
-            flat.is_none_or(|on| why == Flare::NotStraight && fans() && !square(on.z().into()));
+        let named = flat.is_none_or(|on| why == Flare::NotStraight && slants(on.z().into()));
         if named || why == Flare::Closes {
             out.extend(run.edges.iter().map(|&(_, by)| (by, why)));
         }
@@ -702,13 +697,15 @@ fn joined(
     Ok((done.body, faces))
 }
 
-/// The least radius of the slab on the cylinder `wall`, `depth` thick out of the material.
-pub(super) fn inner(body: &Brep, wall: FaceId, r: f64, depth: f64) -> Ivl {
+/// The least and the most radius of the slab on the cylinder `wall` of radius `r`, `depth` thick out of the
+/// material: the wall itself is one of them, and the slab is all to one side of it.
+pub(super) fn radii(body: &Brep, wall: FaceId, r: f64, depth: f64) -> [Ivl; 2] {
     let out = wrap::cylinder_of(body, wall).is_some_and(|(_, _, _, outside)| outside);
+    let (r, thick) = (Ivl::from(r), Ivl::from(depth.abs()));
     if out == (depth > 0.0) {
-        Ivl::from(r)
+        [r, r + thick]
     } else {
-        Ivl::from(r) - Ivl::from(depth.abs())
+        [r - thick, r]
     }
 }
 
@@ -787,9 +784,8 @@ fn straight_hole(
         Surface::Cylinder(c) => {
             let n = way.cross(c.frame().z().into()).normalized()?;
             let section = Section::of(body, run, (way, n.into()), zone)?;
-            let least = inner(body, on.id(), c.radius().mm(), depth);
-            let most = Ivl::from(c.radius().mm()) + Ivl::from(depth.abs());
-            let ends = passes(&section.frame, section.extent(), c.frame(), [least, most])?;
+            let slab = radii(body, on.id(), c.radius().mm(), depth);
+            let ends = passes(&section.frame, section.extent(), c.frame(), slab)?;
             (section, ends)
         }
         _ => return None,
@@ -939,7 +935,7 @@ fn holes(body: &Brep, wall: &BTreeSet<FaceId>, rims: &[Edge<'_>], depth: f64) ->
                         _ => None,
                     })?;
                     let off = away(at, c.frame()) + away(at, &own) + Ivl::from(radius);
-                    let within = inner(body, *wall.first()?, r, depth).lo;
+                    let [Ivl { lo: within, .. }, _] = radii(body, *wall.first()?, r, depth);
                     if off.hi.partial_cmp(&within) != Some(Ordering::Less) {
                         return None;
                     }

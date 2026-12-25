@@ -124,14 +124,23 @@ pub(super) fn drift(s: &Surface, way: Vec3, reach: f64) -> Option<f64> {
     bound.is_finite().then_some(bound)
 }
 
-/// Whether `s` is ruled by lines that may fan out from one another: a cone, or a net of one straight span one
-/// way.
-pub(super) fn fans(s: &Surface) -> bool {
+/// Whether `s` is ruled by lines that leave a flat wall of normal `n`: over `reach` one rises more than `zone`.
+/// The side of a rounded edge is not: it is ruled along the wall, or not at all.
+pub(super) fn leaves(s: &Surface, n: Vec3, reach: f64, zone: f64) -> bool {
+    let rises = |v: Vec3| v.dot(n).abs() * reach > zone * v.length();
     match s {
-        Surface::Cone(_) => true,
-        Surface::Nurbs(n) => [ParamAxis::V, ParamAxis::U]
+        Surface::Plane(p) => n.cross(p.frame().z().into()).length() * reach > zone,
+        Surface::Cylinder(c) => rises(c.frame().z().into()),
+        Surface::Cone(c) => rises(c.frame().z().into()),
+        Surface::Nurbs(net) => [ParamAxis::V, ParamAxis::U]
             .into_iter()
-            .any(|axis| counts(n, axis).0 == 2),
+            .filter(|&axis| counts(net, axis).0 == 2)
+            .filter_map(|axis| ruling(net, axis))
+            .any(rises),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Extrusion(e) => rises(e.along()),
+            _ => false,
+        },
         _ => false,
     }
 }

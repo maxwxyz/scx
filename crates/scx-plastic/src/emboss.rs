@@ -21,8 +21,9 @@
 //! An opening, or a post on the wall, whose sides all run straight one way goes on that way through the slab,
 //! whatever its section and whatever holds its sides (private `straight`, PF9031). On a round wall text raised
 //! over any other opening is refused ([`EmbossCause::OpeningNotStraight`]), and so is one cut off where it is not
-//! decided whether there is an opening ([`EmbossCause::OpeningUndecided`]); on a flat wall its cut stands
-//! square to the wall. A tapered round opening goes on along its cone (private `tapered`, PF9112), and is refused
+//! decided whether there is an opening ([`EmbossCause::OpeningUndecided`]); on a flat wall
+//! its cut stands square to the wall, which is right where the opening's sides do; over one with a side ruled
+//! at a slant that is not carried on, a drafted window, text is refused by the same name. A tapered round opening goes on along its cone (private `tapered`, PF9112), and is refused
 //! where that would close ([`EmbossCause::OpeningCloses`]) or meet another opening
 //! ([`EmbossCause::OpeningMeets`]). A keyway that runs out through an end of a round wall goes on straight too
 //! (private `channel`, PF9114).
@@ -149,7 +150,10 @@ pub enum EmbossCause {
         /// Where.
         at: Point3,
     },
-    /// Raised, a profile is cut off by an opening of a round wall whose sides do not all run straight one
+    /// On a flat wall: raised, a profile is cut off by an opening not carried on, a side of which is ruled by lines
+    /// at a slant to the wall's normal (a drafted window, a tapered hole held as a net).
+    ///
+    /// On a round wall: raised, a profile is cut off by an opening of the wall whose sides do not all run straight one
     /// way (a countersink, a flared or freeform hole), or not all inside the wall's own circle (a hole as wide as
     /// the rod), so there is no way for it to go on through the
     /// added height: square to the wall its sides would flare off the opening's own.

@@ -2208,6 +2208,159 @@ fn raised_text_over_a_square_opening_held_as_nets_builds() {
     }
 }
 
+/// A hole of a bore's wall that opens towards the bore's axis, its apex 2 deep in the wall: raised inwards the
+/// letter goes along the cone at every height, since the apex is on the wall's other side. On the rod the same
+/// cone closes over the wall. The Full check finds nothing, but leaves the wall and the cone
+/// undecided where they meet highest or lowest, wherever their seams are, as after a plain Boolean.
+#[test]
+fn raised_text_over_a_hole_that_opens_into_a_bore_goes_on_along_its_cone() {
+    let way = Vec3::new(0.5_f64.cos(), 0.5_f64.sin(), 0.0);
+    let radii = [2.5, 0.0].map(Length::from_mm);
+    let on = Frame::new(
+        p(0.0, 0.0, 10.0) + way * 22.0,
+        way,
+        Vec3::new(-1.0, 1.0, 0.6),
+    )
+    .unwrap();
+    let drill = with_cx(|cx| scx_make::cone(&on, radii, Length::from_mm(10.0), cx))
+        .unwrap()
+        .body;
+    for (kind, out) in [(Round::Bore, -1.0), (Round::Rod, 1.0)] {
+        let bare = round(kind, 30.0);
+        let body = with_cx(|cx| boolean(&bare, &drill, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let r = rect(6.0, 4.0);
+        let at = p(0.0, 0.0, 10.0) + way * 30.0;
+        for depth in [2.0, 3.0] {
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: Frame::new(at, way * out, Vec3::Z.cross(way)).unwrap(),
+                face: the_face(
+                    &body,
+                    |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 30.0).abs() < 1e-9),
+                ),
+                at,
+                depth,
+            };
+            let got = with_cx(|cx| emboss(&body, &e, cx));
+            if out > 0.0 {
+                assert!(matches!(
+                    got,
+                    Err(FeatureError::Op {
+                        cause: EmbossCause::OpeningCloses { profile: 1, .. },
+                        ..
+                    })
+                ));
+            } else {
+                let want = over_a_cone(out, depth, |x| 0.25 * (32.0 - x));
+                let got = got.unwrap();
+                let got = got.body.body();
+                let found = with_cx(|cx| check(got, cx, Scope::Full)).unwrap();
+                assert!(
+                    found.list.is_empty() && found.undecided.len() <= 1,
+                    "{found:?}"
+                );
+                near(volume(got) - volume(&body), want, 1e-6);
+            }
+        }
+    }
+}
+
+/// The prism of `profile`, drawn in x and z about (20, 10), from y = 14.5 to 15.5; or `turned`, in y and z about
+/// (15, 10), from x = 10 to 30.
+fn across(profile: Vec<Segment>, turned: bool) -> Brep {
+    let (on, long) = if turned {
+        (
+            frame([10.0, 15.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            20.0,
+        )
+    } else {
+        (
+            frame([20.0, 15.5, 10.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+            1.0,
+        )
+    };
+    let r = Region::new(profile, Vec::new(), doc().resolution()).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(long));
+    with_cx(|cx| extrude(&r, &on, span, cx)).unwrap().body
+}
+
+/// A window through a block's top with one flat side or more at a slant to it has no way carried on: raised text
+/// over it is refused by name, whatever holds the sides. Square to the top it would be off by the slant, 2.0e-1
+/// over the drafted window. A window with a rounded edge has no way on there, and the text ends square to the top.
+#[test]
+fn raised_text_over_a_drafted_window_is_refused() {
+    let (block, _) = slab();
+    let at = p(20.0, 15.0, 10.0);
+    // 1 wide at the top, a tenth wider on each side for each mm up
+    let leaning = || {
+        lines(&[
+            (-0.4, -1.0),
+            (0.4, -1.0),
+            (0.6, 1.0),
+            (-0.6, 1.0),
+            (-0.4, -1.0),
+        ])
+    };
+    let window = across(leaning(), false);
+    let drafted = {
+        let wide = {
+            let r = Region::new(leaning(), Vec::new(), doc().resolution()).unwrap();
+            let on = frame([20.0, 16.0, 10.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(2.0));
+            with_cx(|cx| extrude(&r, &on, span, cx)).unwrap().body
+        };
+        with_cx(|cx| boolean(&wide, &across(leaning(), true), BooleanOp::Intersect, cx))
+            .unwrap()
+            .body
+    };
+    let rounded = {
+        let (l, r) = ((-0.5, -0.3), (0.5, -0.3));
+        let mut side = vec![Segment::line(
+            Point2::new(-0.5, -1.0),
+            Point2::new(0.5, -1.0),
+        )];
+        side.push(Segment::line(Point2::new(0.5, -1.0), Point2::new(r.0, r.1)));
+        side.push(arc((0.8, -0.3), r, (0.8, 0.0), Sense::Reversed));
+        side.extend([
+            Segment::line(Point2::new(0.8, 0.0), Point2::new(0.8, 1.0)),
+            Segment::line(Point2::new(0.8, 1.0), Point2::new(-0.8, 1.0)),
+            Segment::line(Point2::new(-0.8, 1.0), Point2::new(-0.8, 0.0)),
+        ]);
+        side.push(arc((-0.8, -0.3), (-0.8, 0.0), l, Sense::Reversed));
+        side.push(Segment::line(
+            Point2::new(l.0, l.1),
+            Point2::new(-0.5, -1.0),
+        ));
+        across(side, false)
+    };
+    for (tool, mouth) in [(&window, None), (&drafted, None), (&rounded, Some(1.6))] {
+        let stored = with_cx(|cx| boolean(&block, tool, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        for body in [&stored, &sides_as_nets(&stored, at, Vec3::Z)] {
+            let r = rect(6.0, 4.0);
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: frame([20.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                face: the_face(body, |f| f.bounding_box().unwrap().min().z > 9.9),
+                at: p(17.5, 15.0, 10.0),
+                depth: 1.0,
+            };
+            let got = built(body, &e);
+            if let Some(mouth) = mouth {
+                near(volume(&got.unwrap().0) - volume(body), 24.0 - mouth, 1e-6);
+            } else {
+                assert!(matches!(
+                    got,
+                    Err(EmbossCause::OpeningNotStraight { profile: 1, .. })
+                ));
+            }
+        }
+    }
+}
+
 /// On a block's top a tapered hole goes on along its cone: the letter less a frustum. Where the cone comes to
 /// its apex under the letter's top, or runs into the hole beside it, the letter is refused by that name.
 #[test]

@@ -20,7 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::rims::middle;
-use super::slab::{Across, Hole, inner, passes};
+use super::slab::{Across, Hole, passes, radii};
 use super::straight::{self, Chain, Section};
 
 fn ends((e, _, ahead): &(Edge<'_>, FaceId, bool)) -> [VertexId; 2] {
@@ -140,13 +140,7 @@ pub(super) fn channels(
             .into_iter()
             .map(|c| tip(&c).map(|[_, to]| (c, past(to))))
             .collect();
-        let slab = {
-            let r = Ivl::from(r);
-            [
-                inner(body, face, c.radius().mm(), depth),
-                r + Ivl::from(depth.abs()),
-            ]
-        };
+        let slab = radii(body, face, c.radius().mm(), depth);
         out.extend(with.and_then(|with| channel(body, &with, c.frame(), slab, zone)));
     };
     for mut chain in chains {
