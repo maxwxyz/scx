@@ -91,6 +91,89 @@ fn a_plane_foot_has_a_constant_signed_normal_at_every_order() {
     }
 }
 
+/// The plane's foot encloses the unit of the exact cross product of the frame's stored axes
+/// (exact arithmetic, no rounding of the test's own), at every coefficient within what the
+/// partials' series give and at the same point. The frames: tilted at random, their axes
+/// off unit and off square by as much as a frame may be, about origins from 1e-12 to 1e12.
+#[test]
+fn a_plane_foot_encloses_the_exact_normal_of_a_rounded_frame() {
+    use super::{D1, Home, K, Ser, foot_series};
+    use scx_num::expansion::Expansion;
+    use scx_num::ring::Ring as _;
+
+    let home = Home {
+        at: Point2::new(0.0, 0.0),
+        sides: ABOVE,
+        on_line: [false; 2],
+    };
+    // the sign of `v - b sqrt(n)`
+    let against = |v: &Expansion, b: f64, n: &Expansion| {
+        let b = Expansion::of(b);
+        if v.sign() != b.sign() {
+            return (v.sign() - b.sign()).signum();
+        }
+        v.sign() * v.mul(v).sub(&b.mul(&b).mul(n)).sign()
+    };
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut unit = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1_u64 << 52) as f64 - 1.0
+    };
+    let e = f64::EPSILON;
+    let mut taken = 0;
+    for i in 0..400 {
+        let scale = [1e-12, 1.0, 1e6, 1e12][i % 4];
+        let o = Point3::new(unit() * scale, unit() * scale, unit() * scale);
+        let f = frame(o, Vec3::new(unit(), unit(), unit()));
+        let (x, z) = (f.x().as_vec(), f.z().as_vec());
+        let (x, z) = (
+            x * (1.0 + 3.0 * e * unit()) + z * (3.0 * e * unit()),
+            z * (1.0 + 3.0 * e * unit()),
+        );
+        let Ok(f) = Frame::from_axes(o, x, z) else {
+            continue;
+        };
+        taken += 1;
+        let plane = Plane::new(f);
+        let [a, b] = [f.x().as_vec(), f.y().as_vec()].map(|v| v.to_array().map(Expansion::of));
+        let n: [Expansion; 3] = core::array::from_fn(|k| {
+            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+            a[i].mul(&b[j]).sub(&a[j].mul(&b[i]))
+        });
+        let square = n[0].mul(&n[0]).add(&n[1].mul(&n[1])).add(&n[2].mul(&n[2]));
+        let (c, d) = (unit() * 50.0, unit() * 50.0);
+        let u = Ser::of([Ivl::new(c, c + 1.0); K]);
+        let v = Ser::of([Ivl::new(d, d + 1e-9); K]).to_order(K - 1);
+        let [px, py, pz] = plane
+            .eval(D1::variable(u, 0), D1::variable(v, 1), home.at)
+            .to_array();
+        let cross = Vec3::new(px.u, py.u, pz.u).cross(Vec3::new(px.v, py.v, pz.v));
+        for side in [Side::Front, Side::Back] {
+            let s = Support::new(Arc::new(Surface::Plane(plane)), side, edge_rail());
+            let (p, m) = foot_series(&s, home, u, v).unwrap();
+            assert_eq!(p, Vec3::new(px.f, py.f, pz.f));
+            let by_partials = cross * (Ser::lift(side.sign()) / cross.dot(cross).sqrt());
+            for ((got, was), n) in (m.to_array().iter().zip(by_partials.to_array())).zip(&n) {
+                assert_eq!(got.order(), was.order());
+                for k in 0..got.order() {
+                    let (got, was) = (got.at(k), was.at(k));
+                    assert!(was.lo <= got.lo && got.hi <= was.hi);
+                }
+                let n = if side.sign() < 0.0 {
+                    n.neg()
+                } else {
+                    n.clone()
+                };
+                let got = got.value();
+                assert!(against(&n, got.lo, &square) >= 0 && against(&n, got.hi, &square) <= 0);
+            }
+        }
+    }
+    assert!(taken > 200, "{taken}");
+}
+
 /// The round of the edge between `z = 0` and `y = 0` with the spine `spine`: its surface is
 /// the cylinder of radius `r` about the line `(x, r, r)`.
 fn square(r: f64, section: Section, spine: impl Into<Spine>) -> Blend {

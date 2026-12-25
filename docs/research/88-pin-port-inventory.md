@@ -167186,3 +167186,16 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   round 2, both modes: every volume as without the search, none refused.
 - Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
 - slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+
+
+### PF9373 as built (12-26, PR #569)
+
+**A plane support's unit normal is enclosed once per foot, as a constant.** The feet's series solve took the partials of every support as series in the feet and formed the normal from them by series products, a reciprocal and a root. On a plane the partials are the frame's `x` and `y` wherever the foot is.
+
+- The normal is `+-(x x y) / |x x y|` in interval arithmetic on the stored axes; every coefficient past the constant one is zero. The point and the home piece test are as before; no other kind of support changes.
+- **Sound.** The axes are taken as stored, neither unit nor square, and every operation rounds outward, so the exact unit normal is held. It lies inside what the partials' series give: there each coefficient past the first was a sum of zeros rounded outward, about 1e-300 wide instead of nought, and the products then went the long way.
+- **Nets change in their last digits.** A net's stations are laid from these series. Over the regular lab points about 6 % of the bodies are stored with other bytes; on the 90 compared one by one (three quarters of the points) no outcome, finding, warning, face or edge count or debt changes. The largest move of an area is 3.3e-9 in 19,461 (6 % of its stated error), of a volume 1.6e-11 in 16,250. Work counts move both ways, +0.07 % over the points where they differ, from -3.2 % to +10.7 % (`dish_loft_rails top_knife`, and +10.5 % `cone_flat_rim outside_round_5`).
+- A body saved before reads as before: a certified span carries no bound in the record, it is proved again when read.
+- Cost of the round alone, instructions: a plate with rounded uprights under a tilted lid, rim 2: Sample -1.8 %, Prove -11 %; under a level lid, rim 7 over uprights of 5: -7.7 %; exact rounds: none.
+- Tests: `a_plane_foot_has_a_constant_signed_normal_at_every_order`, `a_plane_foot_encloses_the_exact_normal_of_a_rounded_frame` (random frames as far off unit and square as a frame may be, about origins from 1e-12 to 1e12, against exact sums; and inside the series' answer).
+- sampled: none. retries: none.
