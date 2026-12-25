@@ -145,7 +145,7 @@ pub struct WriteOptions {
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
     /// The meshes the parts are written with as tessellated geometry; none by default. One of a
-    /// part the root does not reach is left out with the part.
+    /// part the root does not reach is left out with the part, whatever is in it.
     ///
     /// The parser of `scx-p21` refuses a text of fewer than four bytes for each parameter, and a
     /// mesh of short coordinates (`10.`) is less than that. A file that holds little else is
@@ -823,7 +823,7 @@ fn instances(
     {
         return Err(WriteError::Nothing);
     }
-    mesh::check(&opts.meshes, parts)?;
+    mesh::check(&opts.meshes, parts, &reach)?;
     // A material's density is refused before anything is written (the pin's
     // `ExportError::Material`).
     for &pi in &order {
@@ -1136,6 +1136,7 @@ fn instances(
                 name: &name,
                 shape: srep,
                 ctx,
+                bodies: &p.bodies,
                 items: &written_items,
                 faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
                 doc: *cx.doc,

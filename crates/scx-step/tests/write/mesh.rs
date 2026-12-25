@@ -178,6 +178,40 @@ fn a_colour_of_the_body_is_reached_through_the_link() {
 }
 
 #[test]
+fn a_colour_of_the_body_that_the_link_does_not_have_is_the_mesh_s() {
+    let sheet = scx_make::sheet(
+        &[rectangle(0.0, 0.0, 2.0, 1.0)],
+        &at([0.0; 3]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let unit = block([0.0; 3], [1.0; 3]);
+    let [red, blue] = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]].map(|c| Colour::opaque(c).unwrap());
+    let coloured = |body| Body {
+        colour: Some(&red),
+        ..Body::new("B", body)
+    };
+    // The sheet's colour is on its surface model and the mesh is tied to the shell; the open mesh
+    // of the solid is tied to nothing.
+    let of_sheet = mesh_of(&sheet, 0.1, 0);
+    let mut open = mesh_of(&unit, 0.1, 1);
+    open.faces.pop();
+    let mut own = of_sheet.clone();
+    own.colour = Some(blue);
+    let (_, _, imp) = with(
+        &[coloured(&sheet), coloured(&unit)],
+        vec![of_sheet, open, own],
+    );
+    let of = |m: &ImportedMesh| m.style.as_ref().map(|s| s.colour);
+    let got: Vec<_> = imp.meshes.iter().map(of).collect();
+    assert_eq!(
+        got,
+        [Some(red.rgb()), Some(red.rgb()), Some([0.0, 0.0, 1.0])]
+    );
+}
+
+#[test]
 fn a_part_of_a_mesh_alone_is_placed_in_its_assembly() {
     let parts = [
         Part {
@@ -375,6 +409,29 @@ fn a_mesh_that_cannot_be_written_refuses_the_file() {
 }
 
 #[test]
+fn a_face_of_more_points_with_a_normal_than_a_file_may_have_refuses_the_file() {
+    // Each corner has a normal of its own, so three triangles of the same points have nine.
+    let planned = |triangles: usize| {
+        let mut mesh = plain_box();
+        mesh.faces.truncate(1);
+        mesh.faces[0].triangles = vec![[0, 1, 2]; triangles];
+        let normal = |i: usize| Vec3::new(1.0, i as f64, 0.0);
+        let corners = |t: usize| [3 * t, 3 * t + 1, 3 * t + 2].map(normal);
+        mesh.faces[0].normals = (0..triangles).map(corners).collect();
+        let part = Part {
+            name: "P",
+            ..Part::default()
+        };
+        let opts = WriteOptions::default().with_meshes([mesh]);
+        run(|cx| scx_step::write::plan(&[part], 0, &opts, cx)).map(|_| ())
+    };
+    assert_eq!(planned(MAX_VERTICES / 3), Ok(()));
+    let cause = MeshCause::TooMany(Counted::Points);
+    let refused = Err(WriteError::Mesh { mesh: 0, cause });
+    assert_eq!(planned(MAX_VERTICES / 3 + 1), refused);
+}
+
+#[test]
 fn a_mesh_of_a_part_the_root_does_not_reach_is_left_out_with_it() {
     let unit = block([0.0; 3], [1.0; 3]);
     let parts = [
@@ -387,10 +444,18 @@ fn a_mesh_of_a_part_the_root_does_not_reach_is_left_out_with_it() {
     ];
     let mut mesh = plain_box();
     mesh.part = 1;
-    let opts = WriteOptions::default().with_meshes([mesh]);
+    // Nor is one looked at that could not be written.
+    let mut empty = mesh.clone();
+    empty.faces.clear();
+    let opts = WriteOptions::default().with_meshes([mesh.clone(), empty]);
     let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
     assert!(w.meshes.is_empty());
     assert!(!w.into_parts().0.text.contains("TESSELLATED"));
+    // It takes nothing of the points the file may have.
+    let mut large = plain_box();
+    large.positions.resize(MAX_VERTICES, Point3::ORIGIN);
+    let opts = WriteOptions::default().with_meshes([mesh, large]);
+    run(|cx| scx_step::write::plan(&parts, 0, &opts, cx)).unwrap();
     // Of such a part alone there is nothing to write.
     let e = run(|cx| write(&parts[1..], 0, &WriteOptions::default(), cx)).unwrap_err();
     assert_eq!(e, WriteError::Nothing);
