@@ -1047,7 +1047,8 @@ pub struct Findings {
     /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
     /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
     /// In every mode, each blend's face whose search for folds was left open owes
-    /// [`Owed::BlendFaceFold`] (row PF7199).
+    /// [`Owed::BlendFaceFold`] (row PF7199), and so does each that [`check_edit`] and
+    /// [`check_since`] did not ask, the edit having left it as it was (row PF9283).
     pub unchecked: Vec<(Entity, Owed)>,
     /// Whether a question ran out of its share of the budget that `undecided` does not say it
     /// of ([`Findings::ran_short`]).
@@ -1991,8 +1992,16 @@ pub fn check_proved(
 /// uses differ from `base`'s. Those are everything an edge's gaps read, so every other edge
 /// would get `base`'s answer, and is taken as `base` passed it. The ratio limit
 /// ([`Finding::WideEdge`], [`Finding::WideVertex`]) is still read of every edge and vertex.
+///
+/// So are the folds ([`Finding::FaceFolds`]): a face is asked only where it is one of
+/// [`faces_since`], as its surface and trims are all a fold reads. Every other face is taken as
+/// `base` passed it: a fold `base` had, and a stored net's face `base`'s check left undecided, are
+/// not listed again, so a `base` nobody checked is not vouched for. A blend's face is listed as
+/// owing [`Owed::BlendFaceFold`] unasked, as the body keeps no record of what `base`'s check left
+/// open. [`check_feature`] and [`Scope::Full`] ask every face.
+///
 /// A `base` of another resolution scopes nothing. [`check_edit`] is the same check without
-/// the face pairs: [`check`]'s questions, the gaps scoped.
+/// the face pairs: [`check`]'s questions, the gaps and the folds scoped.
 ///
 /// For a caller that holds the body each feature started from: the operation does not check
 /// its own result, the caller asks, with the proofs the operation returned.
@@ -2013,6 +2022,7 @@ pub fn check_since(
         Some(Edit {
             base,
             pairs: Some(cross),
+            every_fold: false,
         }),
         cx,
         scope,
@@ -2020,16 +2030,16 @@ pub fn check_since(
 }
 
 /// [`check`] of `body`, the result of an edit of `base` (the body the feature started from),
-/// asking what [`check`] asks under `scope` and no more, with the gaps scoped as
+/// asking what [`check`] asks under `scope` and no more, with the gaps and the folds scoped as
 /// [`check_since`] scopes them (row `PF2822`): under [`Scope::Feature`] an edge's gaps are
-/// asked only where [`Brep::edges_since`] lists it, and every other edge is taken as `base`
-/// passed it. No face pair is asked under [`Scope::Feature`], as [`check`] asks none; that is
-/// what sets it apart from [`check_since`], which also asks the pairs the edit could have
-/// changed. Under every other scope it is [`check`]. Reads only.
+/// asked only where [`Brep::edges_since`] lists it, a face's folds only where [`faces_since`]
+/// does, and every other edge and face is taken as `base` passed it. No face pair is asked under
+/// [`Scope::Feature`], as [`check`] asks none; that is what sets it apart from [`check_since`],
+/// which also asks the pairs the edit could have changed. Under every other scope it is [`check`]. Reads only.
 ///
-/// The findings are [`check`]'s under `scope`, less the gaps `base` already had on edges the
-/// edit left as they were (the caller checked `base` at its own feature). Nothing is carried
-/// between calls: what is reused is found by comparing `body` with `base` record by record
+/// The findings are [`check`]'s under `scope`, less the gaps and the folds `base` already had on
+/// edges and faces the edit left as they were (the caller checked `base` at its own feature).
+/// Nothing is carried between calls: what is reused is found by comparing `body` with `base` record by record
 /// ([`Brep::changed_since`]), so the caller holds only `base`. A `base` of another resolution
 /// scopes nothing, and the result is [`check`]'s.
 ///
@@ -2047,7 +2057,17 @@ pub fn check_edit(
     cx: &mut Cx<'_>,
     scope: Scope,
 ) -> Result<Findings, CheckError> {
-    checked(body, &[], Some(Edit { base, pairs: None }), cx, scope)
+    checked(
+        body,
+        &[],
+        Some(Edit {
+            base,
+            pairs: None,
+            every_fold: false,
+        }),
+        cx,
+        scope,
+    )
 }
 
 /// The check of a feature's result, `body`, built from `base` with the operation's cross
@@ -2095,7 +2115,12 @@ pub fn check_feature(
     match scope {
         FeatureScope::Full => check(body, cx, Scope::Full),
         FeatureScope::FullExceptOwedPairs => {
-            let mut found = check_since(body, base, cross, cx, Scope::Feature)?;
+            let edit = Edit {
+                base,
+                pairs: Some(cross),
+                every_fold: true,
+            };
+            let mut found = checked(body, &[], Some(edit), cx, Scope::Feature)?;
             // The body's whole owed list, as `Scope::Full` lists it (PF3765 review F2):
             // `check_since` lists deferrals only on the edges the feature changed (PF2822),
             // so the ones carried on untouched edges and their ends are relisted here.
@@ -2144,6 +2169,8 @@ impl FeatureScope {
 struct Edit<'a> {
     base: &'a Brep,
     pairs: Option<&'a [CrossProof]>,
+    /// Whether every face is asked for folds: [`check_feature`]'s owed list is the whole body's.
+    every_fold: bool,
 }
 
 /// Two faces of one body, the lower id first.
@@ -2367,7 +2394,12 @@ fn checked(
                 }
                 vanishing_touches = crossed.touches;
             }
-            let folds = fold::run(body, budget, cx.stop)?;
+            // `since` is of an edit, under `Scope::Feature` alone
+            let moved = since
+                .as_ref()
+                .filter(|_| edit.is_some_and(|e| !e.every_fold))
+                .map(|(_, records)| crate::touched_faces(body, records));
+            let folds = fold::run(body, moved.as_deref(), budget, cx.stop)?;
             list.extend(folds.list);
             undecided.extend(folds.undecided);
             unchecked.extend(folds.unchecked);
