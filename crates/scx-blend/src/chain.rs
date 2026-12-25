@@ -107,7 +107,9 @@ impl Link {
 
 /// How far along an edge a blend's corner is taken to reach, in the blend's size. On the rods of
 /// PF7209 (radius 0.49, leans 10 to 16) the two links of a parted edge are refused from 0.7 times
-/// the shorter one's length on; twice leaves room for a sharper corner.
+/// the shorter one's length on; twice leaves room for a sharper corner. It only chooses which edges
+/// are joined and is measured on that one family: it proves no room for the ball anywhere, and
+/// what is joined is traced and proved as any link is.
 const CORNER_REACH: f64 = 2.0;
 
 /// Whether the seam's vertex of the pair `edge` is so near one end that the blend's corner there

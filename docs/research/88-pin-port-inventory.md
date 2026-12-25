@@ -167035,12 +167035,20 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   no turn, side edge or wedge of another chain at it, at each of its two ends another edge of the blend, and the seam's vertex
   within twice the blend's size of just one of those two corners. That corner takes up the short link's length and leaves its
   joint no room: this is what leans 15 and 16 were refused for. Every other chain keeps its links, as before.
+- **What twice is.** A selector, measured on one family (the rods below, whose two links are refused from 0.7 times the short one's
+  length), on a length read along 16 chords, which is never too long. It is no proof of clearance and nothing rests on it as one: a pair
+  is traced, checked and refused as any link is. On either side of it the answer is one of two routes that both have to be right.
+- **One side of both.** `keeps_side` proves a held chamfer's side on each edge of a pair by itself and lets the sign change within a
+  vertex's zone, so two edges of opposite sides that meet at a tangent seam would both pass. The pair is made only where
+  `wedge::crosses_through` proves the faces to cross at both ends of both edges, by more than a smooth joint's angle, and the sign beside the seam's
+  vertex to be one on both, over a stretch longer than the zone. Rounds are asked the same. Decided at selection, so an edge that
+  fails it keeps the two links it had. The control: a cylinder below a disc and the same disc sheared above it, tangent at the seam.
 - **Why no wider.** The two links build elsewhere, and each wider rule lost bodies. Joined wherever a seam parts an edge: a pair
   that runs out at an end was refused (a drum's rim beside a boss, a fillet at the inner corner of an arm beside a boss's foot); so
-  were eight rims on nets with no period (`chain::at_a_nets_cut`: such a net ends at its cut, and is unrolled for the crossing
+  were eight rims on nets with no period across the seam, whatever it has along it (`chain::at_a_nets_cut`: such a net ends at its cut, and is unrolled for the crossing
   rail only where a link's own end is there); a chamfer as deep as its edge's half was refused; and the valleys of the case lab's
   `spindles`, whose rounds close to a point at both ends, came out as another body without a word
-  (`chain::closes_at_an_end`). A chamfer that needs the curve its faces meet in is left out too: it is written for one edge.
+  (`wedge::crosses_through` leaves both out: the walls are tangent there). A chamfer that needs the curve its faces meet in is left out too: it is written for one edge.
   Leans 15 and 16 on their nets are refused as before.
 - **A setback asked at the seam's vertex** is named (`SetbackAtJoin`) and left out, as at any join.
 - **After the trace.** The plan, the corners, the geometry and the insert read a pair's ends by the edge that ends at the vertex
@@ -167048,13 +167056,15 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   gave a pair's first (`sole`) is gone: what knows one edge asks `single` or `one` and is told of a pair, in release too.
 - **The insert.** The vertex between the two edges is no corner of the plan. The wall's seam that ends there is found from the pair
   (`Insert::beside_pair`), its exit read over the whole strip (PF7074) and re-ended on the rail. One of the pair's two uses gives
-  its place to the rail and the other goes (`Insert::gives_place`), by where the seam leaves.
-- **A held chamfer** reads its side, its straight sections and its constant feet on both edges. A NURBS rim as tight as the
+  its place to the rail and the other goes (`Insert::gives_place`), by where the seam leaves; where none does, only if the two follow each other.
+- **A held chamfer** reads its side, its straight sections and its constant feet on both edges, and is held station by station where the two feet differ. A NURBS rim as tight as the
   chamfer is deep is written for one edge only and refuses a pair (`SeveralEdges`).
 - **Left as they were for a pair:** a chain that starts off its face, a wedge measured along a pair and the crease cut refuse it by
   name; the chord trim, the traced sheet, the capped foot, a coned wall, the rings and the closed floor do not take it.
 - **PF9143.** A run joined over several links kept its first link's debt alone. It now lists them all (`Run::trace_debts`), and so
   does the face made on it; the corners' routes are chosen as before.
+- **Not cured: `BallsFold` of a later link.** Where a link after the first of a joined run owes that its balls do not fold
+  (`Run::fold`), no reader records it: the first link's alone is listed. It is no part of PF9143's list, and stands open by itself.
 - **Measured** on the rods of PF7209 (radius 0.49, leans 6 to 30, rounds and chamfers of 0.05, 0.11 and 0.2) against main: 180
   answers on the rods as built (Prove and Sample), 90 on their nets (Sample). None that was built is refused; 9 sizes refused
   before are built in both modes (rounds at leans 14 to 16, chamfers at 15 and 16), none of them on the nets. A body built before
