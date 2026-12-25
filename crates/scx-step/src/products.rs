@@ -229,16 +229,25 @@ type Result<T> = core::result::Result<T, StepError>;
 /// representation walks; past it every root is read.
 const TEMPLATE_WORK: usize = 1 << 16;
 
-/// Length factors (millimetres per file unit) of the representations that list a body or a
-/// mesh, or the fault of the context that has none.
-pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
+/// Length factors (millimetres per file unit) of representations, or the fault of the context
+/// that has none.
+pub(crate) type LengthOf = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 
-/// Expand `ps`. `lengths` has the length factor of each representation that lists a body or
-/// one of `meshes`: a body is read in the units of the first representation (in id order)
-/// that lists it, a mesh in those of the representation `meshes` gives it, so an instance
-/// placed through another representation with a different length unit is scaled by the ratio.
-/// `holders` tells which of the meshes are items that a solid or set placed with them has. The
-/// shapes in `alternatives` are kept apart from the parts' main ones.
+/// The length factors of the representations that list a body, and of those that list a mesh or a
+/// mapped item. A context whose angle unit is missing or wrong has none for a body, which has
+/// angles, and one for a mesh or a placement, which have none.
+#[derive(Debug, Default)]
+pub(crate) struct Lengths {
+    pub(crate) bodies: LengthOf,
+    pub(crate) meshes: LengthOf,
+}
+
+/// Expand `ps`. `lengths` has the length factor of each representation that lists a body, and
+/// of each that lists one of `meshes`: a body is read in the units of the first representation
+/// (in id order) that lists it, a mesh in those of the representation `meshes` gives it, so an
+/// instance placed through another representation with a different length unit is scaled by the
+/// ratio. `holders` tells which of the meshes are items that a solid or set placed with them
+/// has. The shapes in `alternatives` are kept apart from the parts' main ones.
 pub(crate) fn tree<'a>(
     ps: &'a ProductStructure,
     lengths: &Lengths,
@@ -266,12 +275,13 @@ pub(crate) fn tree<'a>(
         full: false,
         no_bodies: [false; 2],
         no_meshes: meshes.is_empty(),
-        left_out: BTreeSet::new(),
+        left_out: BTreeMap::new(),
         meshes: Vec::new(),
         seen: BTreeSet::new(),
+        path: Vec::new(),
         of: Default::default(),
         shapes: Shapes::default(),
-        lengths,
+        units: same_units(&lengths.meshes),
         holders,
         had: None,
         known: BTreeMap::new(),
@@ -314,6 +324,7 @@ pub(crate) fn tree<'a>(
     let items = ps.representations.iter().map(|r| items(&r.items)).collect();
     let walk = Walk {
         ps,
+        apart: shapes::apart(ps, &plain, alternatives),
         plain,
         lengths,
         read_in,
@@ -324,7 +335,7 @@ pub(crate) fn tree<'a>(
     // perf: a file of two or more roots and no assembly usage pays a walk of each root's
     // mapped items (bounded by TEMPLATE_WORK); +0.74M instructions (+7.9% of the test) on a
     // solid mapped three times in a part (PF3209).
-    let templates = walk.templates();
+    let templates = walk.templates(alternatives);
     // Relies on every node's `parent` being `None` for a root: a placed child is never a template.
     let nodes: Vec<_> = nodes
         .into_iter()
@@ -413,10 +424,9 @@ pub(crate) fn tree<'a>(
     ))
 }
 
-/// The length unit of a representation, as the bits of its millimetres in single precision: a
-/// foot of 304.8 mm and one of 12 inches are one unit, and differ in the last bit of an `f64`.
+/// The length unit of a representation that lists meshes or mapped items, by [`same_units`];
 /// `None` where it has none that reads.
-type Unit = Option<u32>;
+type Unit = Option<usize>;
 /// Meshes of a shape that others of it have, each with the unit both are listed in: in another
 /// unit it is a mesh of another size.
 type Had = Option<Rc<BTreeSet<(Unit, u64)>>>;
@@ -426,8 +436,34 @@ type Had = Option<Rc<BTreeSet<(Unit, u64)>>>;
 enum Shape {
     /// That of a definition: its main one, or its alternative of a representation.
     Part(usize, Option<usize>),
-    /// What a mapped item copies: this representation and those related to it.
+    /// What a mapped item copies: this representation and those that are one shape with it.
     Mapped(usize),
+}
+
+/// How much greater than another a length factor can be and be the same unit: more than the
+/// rounding of a few conversions (a foot of 304.8 mm and one of 12 inches differ in the last bit
+/// of an `f64`), and too little to move the farthest point a mesh can have by 0.001 mm.
+const SAME_UNIT: f64 = 1.000_000_000_001;
+
+/// The unit of each representation of `lengths` that has one, as a number that those of one
+/// unit share. Each factor is compared with the next: rounded, or compared with one for all of
+/// a unit, two a last bit apart could still be two units.
+fn same_units(lengths: &LengthOf) -> BTreeMap<u64, usize> {
+    let mut factors: Vec<(f64, u64)> = lengths
+        .iter()
+        .filter_map(|(&rep, mm)| Some((*mm.as_ref().ok()?, rep)))
+        .collect();
+    factors.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut unit, mut last) = (0, 0.0);
+    let mut units = BTreeMap::new();
+    for (mm, rep) in factors {
+        if mm > last * SAME_UNIT {
+            unit += 1;
+        }
+        last = mm;
+        units.insert(rep, unit);
+    }
+    units
 }
 
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
@@ -446,17 +482,23 @@ struct Reach<'a> {
     no_meshes: bool,
     /// What was left out, in the order met, each said once.
     warnings: Vec<ImportWarning>,
-    /// The mapped items said to be left out.
-    left_out: BTreeSet<u64>,
+    /// The mapped items left out: by which representations, and the faults said of each.
+    left_out: BTreeMap<u64, (BTreeSet<usize>, Vec<MappedFault>)>,
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
-    /// The body or mesh and the mapped items of each placed in the shape of the instance being
-    /// walked, a mesh with the unit it is placed in.
-    seen: BTreeSet<(u64, Unit, Vec<u64>)>,
+    /// The mapped items of each body or mesh placed in the shape of the instance being walked, and
+    /// itself after them. For a mesh each has the unit of the representation that lists it: the
+    /// file writes the target of a mapped item in it as it does a mesh. The instance, these items
+    /// and these units are all that its placement is made of, as an item names one map, and that
+    /// has its origin and one representation.
+    seen: BTreeSet<Vec<(u64, Unit)>>,
+    /// The mapped items being walked, with their units.
+    path: Vec<(u64, Unit)>,
     /// The part being walked and the representation of its shape.
     of: (usize, Given),
     shapes: Shapes,
-    lengths: &'a Lengths,
+    /// The length unit of each representation that lists a mesh or a mapped item.
+    units: BTreeMap<u64, usize>,
     holders: &'a mut Holders,
     /// The items listed by the representations being walked that a solid or set of theirs has.
     had: Had,
@@ -498,18 +540,16 @@ impl Reach<'_> {
     }
 
     /// The length unit of representation `rep` (entity id).
-    #[allow(clippy::cast_possible_truncation)]
     fn unit(&self, rep: u64) -> Unit {
-        let length = self.lengths.get(&rep)?;
-        length.as_ref().ok().map(|&mm| (mm as f32).to_bits())
+        self.units.get(&rep).copied()
     }
 
-    /// Places `mesh`, once in an instance and unit: a shape written in several representations
-    /// can list it in each.
+    /// Places `mesh`, once in an instance by the same items in the same units: a shape written in
+    /// several representations can list it in each.
     fn place_mesh(&mut self, mesh: PlacedMesh) {
         let limit = tessellated::MAX_PLACED_MESHES;
-        let unit = self.unit(mesh.representation);
-        let key = (mesh.mesh, unit, mesh.mapped_by.clone());
+        let mut key = self.path.clone();
+        key.push((mesh.mesh, self.unit(mesh.representation)));
         if self.seen.contains(&key) {
             return;
         }
@@ -529,10 +569,16 @@ impl Reach<'_> {
         if self.of.1.alternative { others } else { main }
     }
 
-    /// Says that mapped item `item` is left out: once, wherever it is met again.
-    fn leave_out(&mut self, item: u64, why: impl FnOnce() -> MappedFault) {
-        if self.left_out.insert(item) {
-            let why = why();
+    /// Says that mapped item `item` of representation `rep` is left out: once, wherever it is
+    /// met again, but where another representation's units give it another fault.
+    fn leave_out(&mut self, rep: usize, item: u64, why: impl FnOnce() -> MappedFault) {
+        let (reps, said) = self.left_out.entry(item).or_default();
+        if !reps.insert(rep) {
+            return;
+        }
+        let why = why();
+        if !said.contains(&why) {
+            said.push(why.clone());
             self.warnings
                 .push(ImportWarning::MappedItemLeftOut { item, why });
         }
@@ -689,6 +735,8 @@ struct Walk<'a> {
     /// Representations related to each by a relationship without a transformation: the same
     /// shape written in another representation.
     plain: Vec<Vec<usize>>,
+    /// What tells a part's alternatives from its main shape ([`shapes::apart`]).
+    apart: Vec<usize>,
     lengths: &'a Lengths,
     /// The representation each body is read in (the first, in id order, that lists it).
     read_in: BTreeMap<u64, u64>,
@@ -703,12 +751,12 @@ impl Walk<'_> {
     /// `mapped_template_products`, kernel `step_in/mod.rs`): a flat file (two roots or more and no
     /// assembly occurrence) can define a part's shape once and copy it with `MAPPED_ITEM`s, and
     /// write a `PRODUCT` for that shape too. Such a product is a template, not a part placed at
-    /// the world's origin, where every representation of its shape is reached by a regular
-    /// mapping from the roots that are kept (those whose shapes are not all mapped). A root
+    /// the world's origin, where every representation of its main shape is reached by a regular
+    /// mapping from those of the roots that are kept (whose shapes are not all mapped). A root
     /// mapped only by other templates (a cycle) is kept. Where the walk would pass
     /// [`TEMPLATE_WORK`] steps (or the body or visit limit) nothing is a template, and every
     /// root is read as before.
-    fn templates(&self) -> BTreeSet<usize> {
+    fn templates(&self, alternatives: &Alternatives) -> BTreeSet<usize> {
         let roots = &self.ps.roots;
         if roots.len() < 2 || roots.len() > TEMPLATE_WORK || !self.ps.occurrences.is_empty() {
             return BTreeSet::new();
@@ -719,9 +767,9 @@ impl Walk<'_> {
             let Some(def) = self.ps.definitions.get(d).filter(|d| !d.shapes.is_empty()) else {
                 continue;
             };
-            let mut shapes: Vec<usize> = def.shapes.iter().flat_map(|&s| self.closure(s)).collect();
-            shapes.sort_unstable();
-            shapes.dedup();
+            let all = shapes::given(self.ps, def, &self.plain, alternatives);
+            let main = all.iter().filter(|g| !g.alternative);
+            let shapes: Vec<usize> = main.map(|g| g.rep).collect();
             work += shapes.len();
             if work > TEMPLATE_WORK {
                 return BTreeSet::new();
@@ -798,7 +846,7 @@ impl Walk<'_> {
                                 continue;
                             }
                             let regular = placement.inverse().is_some();
-                            let shapes = self.closure(m.representation);
+                            let shapes = self.copied(m.representation);
                             *work += shapes.len();
                             if *work > TEMPLATE_WORK {
                                 return None;
@@ -835,6 +883,15 @@ impl Walk<'_> {
             }
         }
         seen
+    }
+
+    /// What a mapped item of `rep` copies: it and those related to it as the same shape. An
+    /// alternative of a part is another shape than its main one, related to it or not.
+    fn copied(&self, rep: usize) -> Vec<usize> {
+        let mut shape = self.closure(rep);
+        let own = self.apart.get(rep);
+        shape.retain(|&r| self.apart.get(r) == own);
+        shape
     }
 
     /// The map that places the child of `occurrence` in its parent.
@@ -967,7 +1024,8 @@ impl Walk<'_> {
             match &item.kind {
                 ItemKind::Body(_) if reach.no_more_bodies() => {}
                 ItemKind::Body(kind) => {
-                    let key = (item.entity, None, via.clone());
+                    let key = via.iter().chain([&item.entity]).map(|&i| (i, None));
+                    let key: Vec<_> = key.collect();
                     if reach.seen.contains(&key) {
                         continue;
                     }
@@ -987,7 +1045,12 @@ impl Walk<'_> {
                         instance,
                         shape: reach.shape(self.ps),
                         mapped_by: via.clone(),
-                        world: self.sized(self.read_in.get(&item.entity), r.entity, world),
+                        world: sized(
+                            &self.lengths.bodies,
+                            self.read_in.get(&item.entity),
+                            r.entity,
+                            world,
+                        ),
                     });
                 }
                 ItemKind::Mapped { map, target } => {
@@ -1004,7 +1067,7 @@ impl Walk<'_> {
                                 .and_then(|(target, origin)| Some(target * origin.inverse()?))
                                 .filter(|local| (*w * *local).is_finite());
                             let Some(local) = local else {
-                                reach.leave_out(item.entity, || MappedFault::NotFinite);
+                                reach.leave_out(rep, item.entity, || MappedFault::NotFinite);
                                 continue;
                             };
                             composed(w, &local, item.entity)
@@ -1012,17 +1075,19 @@ impl Walk<'_> {
                         unplaced @ World::Unplaced(_) => *unplaced,
                     };
                     via.push(item.entity);
-                    let shape = self.closure(m.representation);
+                    reach.path.push((item.entity, unit));
+                    let shape = self.copied(m.representation);
                     let had = reach.had_among(self.ps, Shape::Mapped(m.representation), &shape);
                     let above = core::mem::replace(&mut reach.had, had);
                     for next in shape {
                         self.rep(next, &placed, via, depth + 1, instance, out, reach);
                     }
                     reach.had = above;
+                    reach.path.pop();
                     via.pop();
                 }
                 ItemKind::Unread(why) => {
-                    reach.leave_out(item.entity, || MappedFault::Unread(why.clone()));
+                    reach.leave_out(rep, item.entity, || MappedFault::Unread(why.clone()));
                 }
                 // A mesh: `items` has no other item that holds no body.
                 _ => {
@@ -1037,39 +1102,44 @@ impl Walk<'_> {
                             instance,
                             shape,
                             mapped_by: via.clone(),
-                            world: self.sized(self.meshes.get(&item.entity), r.entity, world),
+                            world: sized(
+                                &self.lengths.meshes,
+                                self.meshes.get(&item.entity),
+                                r.entity,
+                                world,
+                            ),
                         });
                     }
                 }
             }
         }
     }
+}
 
-    /// `world` for a body or mesh listed by `rep`, scaled when it was read in a
-    /// representation (`read_in`) with another length unit.
-    fn sized(&self, read_in: Option<&u64>, rep: u64, world: &World) -> World {
-        let World::Placed(w) = world else {
-            return *world;
-        };
-        let Some(&first) = read_in else {
-            return *world;
-        };
-        if first == rep {
-            return *world;
-        }
-        match (self.lengths.get(&rep), self.lengths.get(&first)) {
-            (Some(Err(fault)), _) => World::Unplaced(Unplaced::Units {
-                representation: rep,
-                fault: *fault,
-            }),
-            (Some(Ok(here)), Some(Ok(there))) if here != there => {
-                match Affine::uniform_scaling(Point3::ORIGIN, here / there) {
-                    Ok(s) => composed(w, &s, rep),
-                    Err(_) => World::Unplaced(Unplaced::Degenerate { entity: rep }),
-                }
+/// `world` for a body or mesh listed by `rep`, scaled when it was read in a
+/// representation (`read_in`) with another length unit by `lengths`.
+fn sized(lengths: &LengthOf, read_in: Option<&u64>, rep: u64, world: &World) -> World {
+    let World::Placed(w) = world else {
+        return *world;
+    };
+    let Some(&first) = read_in else {
+        return *world;
+    };
+    if first == rep {
+        return *world;
+    }
+    match (lengths.get(&rep), lengths.get(&first)) {
+        (Some(Err(fault)), _) => World::Unplaced(Unplaced::Units {
+            representation: rep,
+            fault: *fault,
+        }),
+        (Some(Ok(here)), Some(Ok(there))) if here != there => {
+            match Affine::uniform_scaling(Point3::ORIGIN, here / there) {
+                Ok(s) => composed(w, &s, rep),
+                Err(_) => World::Unplaced(Unplaced::Degenerate { entity: rep }),
             }
-            _ => *world,
         }
+        _ => *world,
     }
 }
 

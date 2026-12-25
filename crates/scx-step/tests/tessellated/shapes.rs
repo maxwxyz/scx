@@ -222,3 +222,63 @@ fn the_limits_of_main_shapes_alternatives_and_meshes_are_apart() {
         assert_eq!(placements(&data), [(20, 95)]);
     }
 }
+
+/// `Side` maps the shape `mapped` of `Block`, which has the solids #50 and #10 in its main shape
+/// #90 and #60 and #21 in the alternative #80, with `more`: the placements of the main shapes,
+/// each with its part, what it has and the items that map it; and those of the alternatives.
+type Placements = Vec<(String, u64, Vec<u64>)>;
+fn copied(mapped: u64, more: &str) -> (Placements, Placements) {
+    let data = two_parts("#50,#10,#92", "#99")
+        + &mapped_bodies(0)
+        + &format!(
+            "#60=MANIFOLD_SOLID_BREP('',#51);#99=MAPPED_ITEM('',#98,#92);\
+             #98=REPRESENTATION_MAP(#92,#{mapped});\
+             #80=TESSELLATED_SHAPE_REPRESENTATION('LOD_1',(#60,#21,#92),#2);\
+             #81=SHAPE_DEFINITION_REPRESENTATION(#304,#80);{MARK}{more}"
+        );
+    let got = read(&data).read;
+    let tree = &got.products;
+    let bodies = tree.placed.iter().chain(&tree.alternatives);
+    let bodies = bodies.map(|p| (p.shape, p.instance, p.body, &p.mapped_by));
+    let meshes = tree.meshes.iter();
+    let meshes = meshes.map(|p| (p.shape, p.instance, p.mesh, &p.mapped_by));
+    let (mut main, mut others) = (Vec::new(), Vec::new());
+    for (shape, instance, item, by) in bodies.chain(meshes) {
+        let of = if tree.shapes[shape].alternative {
+            &mut others
+        } else {
+            &mut main
+        };
+        let part = &tree.parts[tree.instances[instance].part];
+        of.push((part.name.clone(), item, by.clone()));
+    }
+    (main, others)
+}
+
+const RELATED: &str = "#97=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#80);";
+
+#[test]
+fn a_mapped_copy_of_a_shape_has_no_alternative_with_it() {
+    // `Block` is the template of the copy, not a part beside it, whether or not the file relates
+    // its two shapes.
+    let side = |item| ("Side".to_owned(), item, vec![99]);
+    for more in [RELATED, ""] {
+        let (main, others) = copied(90, more);
+        assert_eq!(main, [side(50), side(10)], "{more}");
+        assert_eq!(others, [], "{more}");
+    }
+}
+
+#[test]
+fn a_mapped_copy_of_an_alternative_has_that_shape_alone() {
+    // The main shape of `Block` is not in the copy, so `Block` is a part of its own.
+    let (side, block) = (
+        |item| ("Side".to_owned(), item, vec![99]),
+        |item| ("Block".to_owned(), item, vec![]),
+    );
+    for more in [RELATED, ""] {
+        let (main, others) = copied(80, more);
+        assert_eq!(main, [block(50), side(60), block(10), side(21)], "{more}");
+        assert_eq!(others, [block(60), block(21)], "{more}");
+    }
+}
