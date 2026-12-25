@@ -39,12 +39,12 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Checks
 
-Run at 0fde76ae72ccad9bf78d5db350c12bb18f84c29e, which has `main` at f61b022f merged in:
+Run at b64127f97f3879b16578a27755910fe839c11428, which has `main` at f61b022f merged in:
 
-- `cargo test -p scx-step --test composite`: 97 passed, 0 failed. `cargo test -p scx-step --lib`: 174 passed, 0 failed.
+- `cargo test -p scx-step --test composite`: 98 passed, 0 failed.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
 
-`cargo xtask lint` passed with this commit merged into #463 (ff1132d4). The whole crate last ran before `main` was merged, with 4bbc02ec in #463 (065887e1): all 43 test programs of `scx-step`, the two `coil_groove` ones included: 991 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed. The rest is for the CI. Nothing outside `scx-step` differs from `main`; `scx-difftest` compares the debug output of `scx-p21`'s types, which are unchanged.
+Run with this commit merged into #463 (191da681910394cc965e65fe4eb44ccef0005bba): all 48 test programs of `scx-step`, the two `coil_groove` ones included: 1058 passed, 0 failed, 9 ignored; `cargo test -p scx-p21`: 133 passed, 0 failed; `cargo xtask lint`: passed. Nothing outside `scx-step` differs from `main`; `scx-difftest` compares the debug output of `scx-p21`'s types, which are unchanged.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
@@ -71,6 +71,10 @@ With the bodies back in a list, a layer's context without units skips that body 
 ### Automatic reviews
 
 All of these findings are right and fixed, each with a test in `tests/composite/findings.rs`.
+
+On 0fde76ae:
+
+- **5053223661** (shape.rs, a shape whose representation is not there or is none): fixed. The entity it names is listed as `UnreadKind::Malformed`. `a_shape_without_its_representation_is_said`, both cases, which failed before
 
 On 55b6d507, from the review of #463:
 
@@ -183,4 +187,4 @@ Found beside those eight, on reading the diff for units, placements and nested t
 - Geometry placed by a transformation was given without a word. `a_transformed_representation_is_said`
 - The table of a percentage ply's makeup was dropped. `a_percentage_ply_has_its_makeup`
 
-final: 0fde76ae72ccad9bf78d5db350c12bb18f84c29e
+final: b64127f97f3879b16578a27755910fe839c11428

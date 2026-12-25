@@ -1,6 +1,6 @@
 scx-step: write composite parts in AP242 edition 4 and check their stated counts
 
-Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 0fde76ae), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
+Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, b64127f9), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
 
 ## What changes
 
@@ -78,13 +78,8 @@ On 9dfe45b7: **5052974972** and **5052974978** are in the reader and its tests, 
 
 ## Checks
 
-Run at ff1132d4347f6af721d17887509d775eb1966e18, which has #457 at 0fde76ae and with it `main` at f61b022f merged in:
-
-- `cargo test -p scx-step --test composite`: 123 passed, 0 failed. `--test write`: 80 passed, 0 failed. `--lib`: 181 passed, 0 failed.
-- `cargo xtask lint`, Clippy for the workspace with it: passed.
-
-At 065887e1, before `main` was merged: all 43 test programs of `scx-step`, the two `coil_groove` ones included: 991 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed. The rest is for the CI.
+Run at 191da681910394cc965e65fe4eb44ccef0005bba, which has #457 at b64127f9 and with it `main` at f61b022f merged in: all 48 test programs of `scx-step`, the two `coil_groove` ones included: 1058 passed, 0 failed, 9 ignored; `cargo test -p scx-p21`: 133 passed, 0 failed; `cargo xtask lint`: passed.
 
 - By hand, outside the tests, at f1c0f1c3 (since then the writer leaves more out and writes an angle two layers share once; it has no new kind of record): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
 
-final: ff1132d4347f6af721d17887509d775eb1966e18
+final: 191da681910394cc965e65fe4eb44ccef0005bba
