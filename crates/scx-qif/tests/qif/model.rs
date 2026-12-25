@@ -8,7 +8,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_brep::{Brep, Entity, Located, Locus};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_qif::{Body, Header, Identified, Part, QifError, Uuid, Written, write};
+use scx_qif::{Body, Header, Identified, LengthUnit, Part, QifError, Uuid, Written, write};
 use scx_step::write::{BodyCause, Unwritable};
 use scx_surface::Surface;
 
@@ -45,10 +45,16 @@ fn kept(name: &str, text: String) -> String {
 }
 
 fn written(name: &str, body: &Brep) -> String {
+    written_in(LengthUnit::Millimetre, name, name, body)
+}
+
+/// `body` with its lengths in `unit`, left as `file`.
+fn written_in(unit: LengthUnit, file: &str, name: &str, body: &Brep) -> String {
     let part = Part::new(name, vec![Body::new(name, body)]);
+    let header = Header::default().in_unit(unit);
     kept(
-        name,
-        certified(run(|cx| write(&document(), &Header::default(), &part, cx)).unwrap()),
+        file,
+        certified(run(|cx| write(&document(), &header, &part, cx)).unwrap()),
     )
 }
 
@@ -341,8 +347,16 @@ fn every_face_edge_and_vertex_of_a_body_is_written_once() {
 /// stated piece of its face's surface.
 #[test]
 fn curves_end_at_their_vertices_and_loops_close_on_their_surfaces() {
-    for (name, body, _) in all() {
-        let root = Node::read(&written(name, &body));
+    let units = [LengthUnit::Millimetre, LengthUnit::Inch];
+    for ((name, body, _), unit) in all()
+        .into_iter()
+        .flat_map(|b| units.map(|u| (b.clone(), u)))
+    {
+        let file = match unit {
+            LengthUnit::Inch => format!("inch_{name}"),
+            _ => name.to_owned(),
+        };
+        let root = Node::read(&written_in(unit, &file, name, &body));
         let doc = Doc::new(&root);
         for e in root.named("Edge") {
             let points = doc.along(e);
@@ -613,6 +627,76 @@ fn bodies_of_one_part_share_the_numbering() {
 }
 
 /// Lengths are mm and angles radians, each stated against its SI unit.
+/// The elements and attributes that hold a length or a place. Every other number is a
+/// direction, an angle, a parameter, a weight, a count or a reference.
+const LENGTHS: [&str; 20] = [
+    "XYZ",
+    "StartPoint",
+    "EndPoint",
+    "Radius",
+    "A",
+    "B",
+    "Center",
+    "CPs",
+    "Origin",
+    "Diameter",
+    "Length",
+    "AxisPoint",
+    "DiameterBottom",
+    "DiameterTop",
+    "DiameterMinor",
+    "DiameterMajor",
+    "Location",
+    "domainU",
+    "domainV",
+    "tolerance",
+];
+
+/// A document in inches says what the one in mm says: every length over 25.4, and everything
+/// else, the topology with its numbers too, to the letter.
+#[test]
+fn a_part_in_inches_has_every_length_in_inches_and_all_else_as_in_mm() {
+    let mut seen = BTreeSet::new();
+    for (name, body, _) in all() {
+        let mm = Node::read(&written(name, &body));
+        let inch = written_in(LengthUnit::Inch, &format!("inch_{name}"), name, &body);
+        let inch = Node::read(&inch);
+        let unit = inch.at("FileUnits/PrimaryUnits/LinearUnit");
+        assert_eq!(unit.at("SIUnitName").text, "meter");
+        assert_eq!(unit.at("UnitName").text, "inch");
+        assert_eq!(unit.at("UnitConversion/Factor").text, "0.0254");
+        let mut same = |what: &str, a: &str, b: &str| {
+            if !LENGTHS.contains(&what) || a.is_empty() {
+                assert_eq!(a, b, "{name}: {what}");
+                return;
+            }
+            let (a, b) = (numbers(a), numbers(b));
+            assert_eq!(a.len(), b.len());
+            for (a, b) in a.iter().zip(&b) {
+                assert!(
+                    (a - b * 25.4).abs() <= 4e-16 * a.abs(),
+                    "{name}: {what} {a} {b}"
+                );
+            }
+            seen.insert(what.to_owned());
+        };
+        let (one, other) = (mm.all(), inch.all());
+        assert_eq!(one.len(), other.len(), "{name}");
+        for (a, b) in one.iter().zip(&other) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.attributes.len(), b.attributes.len());
+            for (k, v) in &a.attributes {
+                same(k, v, &b.attributes[k]);
+            }
+            if !matches!(a.name.as_str(), "UnitName" | "Factor") {
+                same(&a.name, &a.text, &b.text);
+            }
+        }
+    }
+    let missing: Vec<_> = LENGTHS.iter().filter(|n| !seen.contains(**n)).collect();
+    assert_eq!(missing, [&"tolerance"]);
+}
+
 #[test]
 fn the_units_are_stated() {
     let root = Node::read(&written("units", &block([0.0; 3], [1.0; 3])));

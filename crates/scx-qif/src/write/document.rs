@@ -6,7 +6,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use super::geometry::{Axes, Curve, Shape, V3};
 use super::model::{BodyOut, EdgeOut, FaceOut, LoopOut, Marked, Model, ShellOut, VertexOut};
 use super::xml::Writer;
-use super::{Header, Part};
+use super::{Header, LengthUnit, Part};
 use crate::error::QifError;
 use crate::uuid::Uuid;
 use crate::{NAMESPACE, VERSION};
@@ -30,7 +30,7 @@ pub(super) struct Document<'a> {
 
 /// The text of `d`.
 pub(super) fn document(d: &Document<'_>) -> Result<String, QifError> {
-    let mut x = Xml(Writer::new()?);
+    let mut x = Xml(Writer::new()?, d.header.unit);
     x.0.start("QIFDocument")?;
     x.0.attribute("xmlns", NAMESPACE)?;
     x.0.attribute("versionQIF", VERSION)?;
@@ -45,7 +45,8 @@ pub(super) fn document(d: &Document<'_>) -> Result<String, QifError> {
     x.element("FileUnits", &[], |x| {
         x.element("PrimaryUnits", &[], |x| {
             unit(x, "AngularUnit", "radian", "radian", None)?;
-            unit(x, "LinearUnit", "meter", "mm", Some("0.001"))
+            let (name, metres) = x.1.stated();
+            unit(x, "LinearUnit", "meter", name, Some(metres))
         })
     })?;
     x.element("Product", &[], |x| product(x, d))?;
@@ -94,7 +95,7 @@ fn product(x: &mut Xml, d: &Document<'_>) -> R {
     x.element("GeometrySet", &[], |x| {
         x.set("PointSet", &m.points, |x, (id, p)| {
             x.element("Point", &[("id", &id.to_string())], |x| {
-                x.0.leaf("XYZ", &vector(*p))
+                x.0.leaf("XYZ", &x.point(*p))
             })
         })?;
         x.set("Curve13Set", &m.curves, |x, (id, c)| curve(x, *id, c))?;
@@ -139,21 +140,21 @@ fn curve(x: &mut Xml, id: u32, c: &Curve) -> R {
         })
     };
     let axes = |x: &mut Xml, f: &Axes| -> R {
-        x.0.leaf("Center", &vector(f.origin))?;
+        x.0.leaf("Center", &x.point(f.origin))?;
         x.0.leaf("DirBeg", &vector(f.x))?;
         x.0.leaf("Normal", &vector(f.z))
     };
     match c {
         Curve::Segment { ends: [a, b] } => whole(x, "Segment13", [0.0, 1.0], &|x| {
-            x.0.leaf("StartPoint", &vector(*a))?;
-            x.0.leaf("EndPoint", &vector(*b))
+            x.0.leaf("StartPoint", &x.point(*a))?;
+            x.0.leaf("EndPoint", &x.point(*b))
         }),
         Curve::Arc {
             radius,
             frame,
             domain,
         } => whole(x, "ArcCircular13", *domain, &|x| {
-            x.0.leaf("Radius", &real(*radius))?;
+            x.0.leaf("Radius", &x.length(*radius))?;
             axes(x, frame)
         }),
         Curve::Ellipse {
@@ -163,8 +164,8 @@ fn curve(x: &mut Xml, id: u32, c: &Curve) -> R {
         } => x.element("ArcConic13", &[("id", &id.to_string())], |x| {
             let given = [("domain", &*list(domain)), ("form", "ELLIPSE")];
             x.element("ArcConic13Core", &given, |x| {
-                x.0.leaf("A", &real(*a))?;
-                x.0.leaf("B", &real(*b))?;
+                x.0.leaf("A", &x.length(*a))?;
+                x.0.leaf("B", &x.length(*b))?;
                 axes(x, frame)
             })
         }),
@@ -193,7 +194,7 @@ fn surface(x: &mut Xml, id: u32, s: &Shape) -> R {
         };
     let axis = |x: &mut Xml, f: &Axes| {
         x.element("Axis", &[], |x| {
-            x.0.leaf("AxisPoint", &vector(f.origin))?;
+            x.0.leaf("AxisPoint", &x.point(f.origin))?;
             x.0.leaf("Direction", &vector(f.z))
         })
     };
@@ -208,9 +209,10 @@ fn surface(x: &mut Xml, id: u32, s: &Shape) -> R {
             frame,
             domain: [u, v],
         } => {
-            let given = [("domainU", &*list(u)), ("domainV", &*list(v))];
+            let [u, v] = [u, v].map(|d| list(&d.map(|t| x.1.of_mm(t))));
+            let given = [("domainU", &*u), ("domainV", &*v)];
             whole(x, "Plane23", &given, &|x| {
-                x.0.leaf("Origin", &vector(frame.origin))?;
+                x.0.leaf("Origin", &x.point(frame.origin))?;
                 x.0.leaf("DirU", &vector(frame.x))?;
                 x.0.leaf("DirV", &vector(frame.y()))
             })
@@ -220,8 +222,8 @@ fn surface(x: &mut Xml, id: u32, s: &Shape) -> R {
             diameter,
             length,
         } => whole(x, "Cylinder23", &[], &|x| {
-            x.0.leaf("Diameter", &real(*diameter))?;
-            x.0.leaf("Length", &real(*length))?;
+            x.0.leaf("Diameter", &x.length(*diameter))?;
+            x.0.leaf("Length", &x.length(*length))?;
             axis(x, frame)?;
             round(x, frame)
         }),
@@ -230,15 +232,15 @@ fn surface(x: &mut Xml, id: u32, s: &Shape) -> R {
             diameters: [bottom, top],
             length,
         } => whole(x, "Cone23", &[], &|x| {
-            x.0.leaf("DiameterBottom", &real(*bottom))?;
-            x.0.leaf("DiameterTop", &real(*top))?;
-            x.0.leaf("Length", &real(*length))?;
+            x.0.leaf("DiameterBottom", &x.length(*bottom))?;
+            x.0.leaf("DiameterTop", &x.length(*top))?;
+            x.0.leaf("Length", &x.length(*length))?;
             axis(x, frame)?;
             round(x, frame)
         }),
         Shape::Sphere { frame, diameter } => whole(x, "Sphere23", &[], &|x| {
-            x.0.leaf("Diameter", &real(*diameter))?;
-            x.0.leaf("Location", &vector(frame.origin))?;
+            x.0.leaf("Diameter", &x.length(*diameter))?;
+            x.0.leaf("Location", &x.point(frame.origin))?;
             x.element("LatitudeLongitudeSweep", &[], |x| {
                 x.0.leaf("DirMeridianPrime", &vector(frame.x))?;
                 x.0.leaf("DomainLatitude", &list(&[-FRAC_PI_2, FRAC_PI_2]))?;
@@ -251,8 +253,8 @@ fn surface(x: &mut Xml, id: u32, s: &Shape) -> R {
             major,
             minor,
         } => whole(x, "Torus23", &[], &|x| {
-            x.0.leaf("DiameterMinor", &real(*minor))?;
-            x.0.leaf("DiameterMajor", &real(*major))?;
+            x.0.leaf("DiameterMinor", &x.length(*minor))?;
+            x.0.leaf("DiameterMajor", &x.length(*major))?;
             axis(x, frame)?;
             x.element("LatitudeLongitudeSweep", &[], |x| {
                 x.0.leaf("DirMeridianPrime", &vector(frame.x))?;
@@ -277,21 +279,21 @@ fn surface(x: &mut Xml, id: u32, s: &Shape) -> R {
 }
 
 fn vertex(x: &mut Xml, v: &Marked<VertexOut>) -> R {
-    x.marked("Vertex", v, &[tolerance(v.what.tolerance)], |x| {
-        x.reference("Point", v.what.point)
-    })
+    let given = [tolerance(x, v.what.tolerance)];
+    x.marked("Vertex", v, &given, |x| x.reference("Point", v.what.point))
 }
 
 fn edge(x: &mut Xml, e: &Marked<EdgeOut>) -> R {
-    x.marked("Edge", e, &[tolerance(e.what.tolerance)], |x| {
+    let given = [tolerance(x, e.what.tolerance)];
+    x.marked("Edge", e, &given, |x| {
         x.reference("Curve", e.what.curve)?;
         x.reference("VertexBeg", e.what.ends[0])?;
         x.reference("VertexEnd", e.what.ends[1])
     })
 }
 
-fn tolerance(t: Option<f64>) -> (&'static str, Option<String>) {
-    ("tolerance", t.map(real))
+fn tolerance(x: &Xml, t: Option<f64>) -> (&'static str, Option<String>) {
+    ("tolerance", t.map(|t| x.length(t)))
 }
 
 fn flag(name: &'static str, on: bool) -> (&'static str, Option<String>) {
@@ -365,10 +367,18 @@ fn vector(v: V3) -> String {
     list(&v)
 }
 
-/// The XML writer with the shapes QIF repeats.
-struct Xml(Writer);
+/// The XML writer with the shapes QIF repeats, and the unit of the lengths it is given in mm.
+struct Xml(Writer, LengthUnit);
 
 impl Xml {
+    fn length(&self, mm: f64) -> String {
+        real(self.1.of_mm(mm))
+    }
+
+    fn point(&self, mm: V3) -> String {
+        vector(mm.map(|x| self.1.of_mm(x)))
+    }
+
     fn element(
         &mut self,
         name: &str,
@@ -420,7 +430,9 @@ impl Xml {
 
     /// The list `name` of `points`, whose count is the points'.
     fn points(&mut self, name: &str, points: &[V3]) -> R {
-        self.counted(name, points.len(), &list(points.as_flattened()))
+        let unit = self.1;
+        let all: Vec<f64> = points.iter().flatten().map(|x| unit.of_mm(*x)).collect();
+        self.counted(name, points.len(), &list(&all))
     }
 
     /// An element with its number, its attributes that have a value and its persistent

@@ -2,7 +2,7 @@
 //! QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it
 //! and what was measured.
 //!
-//! - [`write`](write()): a header, the units (mm and radians) and one part with its surfaces, curves,
+//! - [`write`](write()): a header, the units (mm or inches, and radians) and one part with its surfaces, curves,
 //!   vertices, edges, loops, faces, shells and bodies.
 //! - [`Uuid`]: the persistent identifiers (`QPId`) of the document, the part and its entities.
 //!   The kernel makes none: the caller hands them in ([`Identified`]).
@@ -33,7 +33,7 @@ mod write;
 
 pub use error::QifError;
 pub use uuid::Uuid;
-pub use write::{Body, EntityId, Header, Identified, Part, Written, write};
+pub use write::{Body, EntityId, Header, Identified, LengthUnit, Part, Written, write};
 
 /// The namespace of every QIF 3 element.
 pub const NAMESPACE: &str = "http://qifstandards.org/xsd/qif3";
