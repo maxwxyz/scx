@@ -50,7 +50,7 @@ fn same_torus(a: &Torus, b: &Torus) -> bool {
 /// ways, or it is a spline that repeats one way with a pole at either end of the other. An end is a
 /// pole here where its control points lie within the rounding of the surface's width half way between
 /// the two ([`rounding`], [`scx_nurbs_surface::NurbsSurface::iso_reach`]), never by samples. It need
-/// not be one point as numbers: the ends of a spindle torus's apple are rings of a rounding's radius.
+/// not be one point as numbers: a writer's apple may end in rings of a rounding's radius.
 /// The poles the seams are built to ([`super::poles`]) are held to a reach that grows with the distance
 /// from the origin, where the rim of an open wall may pass for one. All such have two sides, so an edge
 /// on one has a side in every face on it; a spline joined to itself with a twist has not, and repeats
