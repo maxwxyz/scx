@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use super::*;
+use scx_step::callouts::{MAX_ENTRIES, MAX_TRIANGLES};
 
 /// A polyline of `n` points named by `m` curve sets, each a callout: `n · m` points from
 /// `n + m` entities.
@@ -275,4 +276,129 @@ fn a_file_with_one_value_wrong_reads_what_is_right() {
     }
     // Most values matter: a wrong one is seen.
     assert!(unread > spans.len() * 4, "{unread} of {}", spans.len());
+}
+
+/// The file of `m` callouts, each one occurrence `kind` of the item #50 (`more` after it), and
+/// `entities`.
+fn all_of_one(m: usize, kind: &str, more: &str, entities: &str) -> Exchange {
+    let mut s = entities.to_owned();
+    let mut shown = Vec::new();
+    for k in 0..m {
+        let id = 1000 + 2 * k;
+        shown.push(format!("#{id}"));
+        writeln!(
+            s,
+            "#{id}=DRAUGHTING_CALLOUT('c{k}',(#{}));\n#{}={kind}('c{k}',(),#50{more});",
+            id + 1,
+            id + 1
+        )
+        .unwrap();
+    }
+    writeln!(s, "#100=DRAUGHTING_MODEL('',({}),#5);", shown.join(",")).unwrap();
+    file(AP242, MM, &s)
+}
+
+/// A list many callouts share is counted before it is walked, for each of them, whatever comes of
+/// its entries: curves, points and leader lines that are not there, strips too short, triangles
+/// that are none. What is listed stays within the budgets, and every callout is there.
+#[test]
+fn long_lists_named_again_and_again_stop_at_the_budget() {
+    let (n, m) = (100_000, 60);
+    let many = |one: &str| vec![one; n].join(",");
+    let read = |ex: &Exchange| {
+        let r = read(ex, &ReadOptions::default());
+        assert_eq!(r.callouts.len(), m);
+        let over = r.skipped.iter().filter(|s| s.why == Skip::TooMuch).count();
+        (r.skipped.len() - over, over)
+    };
+    let fits = MAX_ENTRIES / n;
+    let set = format!("#50=GEOMETRIC_CURVE_SET('',({}));\n", many("#999"));
+    let ex = all_of_one(m, "ANNOTATION_CURVE_OCCURRENCE", "", &set);
+    let (broken, over) = read(&ex);
+    assert!(
+        broken <= MAX_ENTRIES && broken >= (fits - 1) * n,
+        "{broken}"
+    );
+    assert!(over >= m - fits);
+    let set = format!("#50=GEOMETRIC_SET('',({}));\n", many("#999"));
+    let placed = "ANNOTATION_PLACEHOLDER_OCCURRENCE";
+    let (broken, over) = read(&all_of_one(m, placed, ",.GPS_DATA.,1.", &set));
+    assert!(broken <= MAX_ENTRIES + m && over >= m - fits);
+    let points = "#51=COORDINATES_LIST('',3,((0.,0.,0.),(3.,0.,0.),(0.,4.,0.)));\n";
+    let drawn = "TESSELLATED_ANNOTATION_OCCURRENCE";
+    let strips = format!(
+        "#50=TESSELLATED_GEOMETRIC_SET('',(#52));\n{points}#52=TESSELLATED_CURVE_SET('',#51,({},(1)));\n",
+        many("(0001,0002)")
+    );
+    let (broken, over) = read(&all_of_one(m, drawn, "", &strips));
+    assert!(broken <= fits && over >= m - fits, "{broken} {over}");
+    // No area: nothing is read, and each is counted.
+    for list in [
+        "TRIANGULATED_SURFACE_SET('',#51,3,(),(),({}))",
+        "COMPLEX_TRIANGULATED_SURFACE_SET('',#51,3,(),(),({}),())",
+    ] {
+        let flat = format!(
+            "#50=TESSELLATED_GEOMETRIC_SET('',(#52));\n{points}#52={};\n",
+            list.replace("{}", &many("(0001,0001,0002)"))
+        );
+        let (broken, over) = read(&all_of_one(m, drawn, "", &flat));
+        assert_eq!((broken, over), (0, m - MAX_TRIANGLES / n));
+    }
+}
+
+/// Planes, callouts and models that all name one another: the models listed stay within the
+/// budget, and the callouts past it are read without theirs and listed.
+#[test]
+fn a_plane_of_many_callouts_in_many_models_stops_at_the_budget() {
+    let n = 3000;
+    let mut s = String::new();
+    let ids: Vec<String> = (0..n).map(|k| format!("#{}", 1000 + k)).collect();
+    for id in &ids {
+        writeln!(s, "{id}=DRAUGHTING_CALLOUT('c',());").unwrap();
+    }
+    writeln!(s, "#50=ANNOTATION_PLANE('',(),#51,({}));", ids.join(",")).unwrap();
+    for k in 0..n {
+        writeln!(s, "#{}=DRAUGHTING_MODEL('',(#50),#5);", 10_000 + k).unwrap();
+    }
+    let r = read(&file(AP242, MM, &s), &ReadOptions::default());
+    assert_eq!(r.callouts.len(), n);
+    let models: usize = r.callouts.iter().map(|c| c.models.len()).sum();
+    let whole = r.callouts.iter().filter(|c| c.models.len() == n).count();
+    assert!(models <= MAX_ENTRIES && models == whole * n && whole > MAX_ENTRIES / n - 3);
+    let over = r.skipped.iter().filter(|s| s.why == Skip::TooMuch).count();
+    assert_eq!(over, n - whole);
+}
+
+/// Datum features that all leave their faces to one datum: each face is counted for each.
+#[test]
+fn a_datum_of_many_features_stops_at_the_budget() {
+    let (n, m) = (20_000, 100);
+    let mut s = "#100=DRAUGHTING_MODEL('',(#101),#5);\n#101=DRAUGHTING_CALLOUT('c',());\n\
+        #50=DATUM('',$,#13,.F.,'A');\n"
+        .to_owned();
+    for k in 0..n {
+        let id = 100_000 + 2 * k;
+        writeln!(
+            s,
+            "#{id}=ADVANCED_FACE('',(),$,.T.);\n\
+             #{}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#50,#20,#{id});",
+            id + 1
+        )
+        .unwrap();
+    }
+    for k in 0..m {
+        let id = 1000 + 3 * k;
+        writeln!(
+            s,
+            "#{id}=DATUM_FEATURE('',$,#13,.T.);\n#{}=SHAPE_ASPECT_RELATIONSHIP('',$,#{id},#50);\n\
+             #{}=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#{id},#100,#101);",
+            id + 1,
+            id + 2
+        )
+        .unwrap();
+    }
+    let r = read(&file(AP242, MM, &s), &ReadOptions::default());
+    let read = r.aspects.values().filter(|a| a.len() == n).count();
+    let over = r.skipped.iter().filter(|s| s.why == Skip::TooMuch).count();
+    assert_eq!((read, over), (MAX_ITEMS / (n + 1), m - MAX_ITEMS / (n + 1)));
 }

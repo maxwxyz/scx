@@ -9,9 +9,9 @@ use scx_num::frame::Frame;
 use scx_num::vector3d::Point3;
 use scx_p21::part42::geom::{Curve, Trim, TrimPreference};
 use scx_p21::part42::read::Reader;
-use scx_p21::{Exchange, Param};
+use scx_p21::{Exchange, Instance, Param};
 
-use super::{MAX_DEPTH, Skip, point};
+use super::{MAX_DEPTH, Skip, point, word};
 
 /// A stroke of the pen.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,7 +127,7 @@ fn follow(
     out: &mut Vec<Stroke>,
 ) -> Result<(), Skip> {
     let e = ex.get(id).ok_or(Skip::Broken)?;
-    let kind = || Skip::Curve(e.name().to_owned());
+    let kind = || Skip::Curve(word(e.name()));
     if e.name() != "COMPOSITE_CURVE" {
         // A polyline's points are counted in the file before they are read.
         let n = match (e.name(), e.params().get(1)) {
@@ -135,6 +135,10 @@ fn follow(
             _ => 1,
         };
         take(left, n)?;
+        // Nothing else is read: its lists are not counted.
+        if !drawn(ex, e) {
+            return Err(kind());
+        }
         let c = p42.curve(id).map_err(|_| kind())?;
         let s = stroke(&c).ok_or_else(kind)?;
         out.push(if forward {
@@ -174,6 +178,26 @@ fn follow(
         segments.iter().try_for_each(&mut each)
     } else {
         segments.iter().rev().try_for_each(&mut each)
+    }
+}
+
+/// Whether `e` is of a kind an annotation is drawn with, and no list of it is long but the points
+/// of a polyline.
+fn drawn(ex: &Exchange, e: &Instance) -> bool {
+    match e.name() {
+        "POLYLINE" | "CIRCLE" => true,
+        "TRIMMED_CURVE" => {
+            let p = e.params();
+            let basis = p.get(1).and_then(Param::as_ref_id);
+            basis
+                .and_then(|b| ex.get(b))
+                .is_some_and(|b| matches!(b.name(), "CIRCLE" | "LINE"))
+                && [2, 3].iter().all(|k| {
+                    let trims = p.get(*k).and_then(Param::as_list);
+                    trims.is_none_or(|t| t.len() <= 2)
+                })
+        }
+        _ => false,
     }
 }
 

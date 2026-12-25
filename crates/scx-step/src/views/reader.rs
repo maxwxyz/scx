@@ -9,9 +9,9 @@ use scx_p21::product::representation_params;
 
 use super::camera::camera;
 use super::section::{MAX_SECTION_PARTS, section};
-use super::{Model, Override, Skip, Skipped, View, Views};
+use super::{MAX_ENTRIES, Model, Override, Skip, Skipped, View, Views};
 use crate::ReadOptions;
-use crate::callouts::{self, Readers, name, refs};
+use crate::callouts::{self, Readers, association, name, refs, word};
 
 /// The saved views of `ex` with the callouts `drawn` ([`crate::callouts::read`] of the same
 /// file); `opts` gives the units a representation leaves out. What is not read is listed in
@@ -32,6 +32,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
     }
     let mut readers = Readers::new(ex, opts);
     let mut left = MAX_SECTION_PARTS;
+    let mut entries = MAX_ENTRIES;
     for &model in &g.models {
         let p = ex
             .get(model)
@@ -51,7 +52,10 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
             {
                 cameras.push((item, e));
             } else if e.name() == "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM" {
-                overrides.extend(over_ride(ex, item, e, &invisible));
+                match over_ride(ex, item, e, &invisible, &mut entries) {
+                    Ok(o) => overrides.extend(o),
+                    Err(why) => out.skipped.push(Skipped { entity: item, why }),
+                }
             } else if let Some(rep) = mapped(ex, e) {
                 representations.insert(rep);
             }
@@ -84,10 +88,18 @@ pub fn read(ex: &Exchange, opts: &ReadOptions, drawn: &callouts::Read) -> Views 
             }
         };
         for (id, e) in cameras {
-            match view(ex, p42, id, e, &mut left, &mut out.skipped) {
+            let named = g.named.get(&(id, model));
+            let own = named.map_or("", |n| n.name.as_str());
+            // Many models may show one camera, and each has its name.
+            let shared = if own.is_empty() {
+                name(e).len() / 16
+            } else {
+                0
+            };
+            let read = take(&mut entries, shared)
+                .and_then(|()| view(ex, p42, id, e, &mut left, &mut out.skipped));
+            match read {
                 Ok((at, section)) => {
-                    let named = g.named.get(&(id, model));
-                    let own = named.map_or("", |n| n.name.as_str());
                     out.views.push(View {
                         entity: named.map(|n| n.entity),
                         camera: id,
@@ -120,7 +132,7 @@ fn view(
 ) -> Result<(super::Camera, Option<super::Section>), Skip> {
     // Name, view reference system, view volume, then what a subtype adds.
     if e.is_complex() || !e.name().starts_with("CAMERA_MODEL_D3") {
-        return Err(Skip::Kind(e.name().to_owned()));
+        return Err(Skip::Kind(word(e.name())));
     }
     let p = e.params();
     let at = |k: usize| p.get(k).and_then(Param::as_ref_id).ok_or(Skip::Camera);
@@ -150,25 +162,50 @@ fn mapped(ex: &Exchange, e: &Instance) -> Option<u64> {
         .flatten()
 }
 
-fn over_ride(ex: &Exchange, id: u64, e: &Instance, invisible: &BTreeSet<u64>) -> Option<Override> {
+fn take(left: &mut usize, n: usize) -> Result<(), Skip> {
+    *left = left.checked_sub(n).ok_or(Skip::TooMuch)?;
+    Ok(())
+}
+
+fn over_ride(
+    ex: &Exchange,
+    id: u64,
+    e: &Instance,
+    invisible: &BTreeSet<u64>,
+    left: &mut usize,
+) -> Result<Option<Override>, Skip> {
     // Name, styles, item, the style it overrides, and the context.
     let p = e.params();
-    Some(Override {
+    let Some(item) = p.get(2).and_then(Param::as_ref_id) else {
+        return Ok(None);
+    };
+    take(
+        left,
+        p.get(4).and_then(Param::as_list).map_or(0, <[_]>::len),
+    )?;
+    Ok(Some(Override {
         entity: id,
-        item: p.get(2)?.as_ref_id()?,
+        item,
         path: refs(p.get(4)).collect(),
-        hidden: invisible.contains(&id) || no_style(ex, p.get(1)),
-    })
+        hidden: invisible.contains(&id) || no_style(ex, p.get(1), left)?,
+    }))
 }
 
 /// Whether every style of a style list is a `NULL_STYLE`, and there is one.
-fn no_style(ex: &Exchange, styles: Option<&Param>) -> bool {
-    let mut each = refs(styles)
-        .filter_map(|s| ex.get(s))
-        .flat_map(|s| s.params().first().and_then(Param::as_list).unwrap_or(&[]))
-        .peekable();
-    each.peek().is_some()
-        && each.all(|s| matches!(s, Param::Typed { name, .. } if name == "NULL_STYLE"))
+fn no_style(ex: &Exchange, styles: Option<&Param>, left: &mut usize) -> Result<bool, Skip> {
+    take(left, styles.and_then(Param::as_list).map_or(0, <[_]>::len))?;
+    let mut one = false;
+    for s in refs(styles).filter_map(|s| ex.get(s)) {
+        let each = s.params().first().and_then(Param::as_list).unwrap_or(&[]);
+        take(left, each.len())?;
+        for s in each {
+            if !matches!(s, Param::Typed { name, .. } if name == "NULL_STYLE") {
+                return Ok(false);
+            }
+            one = true;
+        }
+    }
+    Ok(one)
 }
 
 /// A `MODEL_GEOMETRIC_VIEW`.
@@ -176,6 +213,26 @@ struct Named {
     entity: u64,
     name: String,
     default: bool,
+}
+
+/// The name, camera and model of a `MODEL_GEOMETRIC_VIEW`: its first, third and fourth
+/// attributes, or those of a complex one's `CHARACTERIZED_OBJECT` and
+/// `CHARACTERIZED_ITEM_WITHIN_REPRESENTATION`.
+fn geometric_view(e: &Instance) -> Option<(&str, u64, u64)> {
+    if !e.has("MODEL_GEOMETRIC_VIEW") && !e.has("DEFAULT_MODEL_GEOMETRIC_VIEW") {
+        return None;
+    }
+    let (named, within) = if e.is_complex() {
+        (
+            e.record("CHARACTERIZED_OBJECT").unwrap_or(&[]),
+            e.record("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION")?,
+        )
+    } else {
+        (e.params(), e.params().get(2..)?)
+    };
+    let word = named.first().and_then(Param::as_str).unwrap_or("");
+    let at = |k: usize| within.get(k).and_then(Param::as_ref_id);
+    Some((word, at(0)?, at(1)?))
 }
 
 /// What refers to what, gathered in one pass.
@@ -190,13 +247,15 @@ struct Graph {
     parts: BTreeMap<u64, u64>,
     /// The parts of each context.
     contexts: BTreeMap<u64, BTreeSet<u64>>,
-    /// The representations plainly related to each.
-    related: BTreeMap<u64, Vec<u64>>,
+    /// The part each other representation is the shape of through a plain relationship to one of
+    /// those: the first in the file.
+    through: BTreeMap<u64, u64>,
 }
 
 impl Graph {
     fn new(ex: &Exchange) -> Self {
         let mut g = Self::default();
+        let mut related = Vec::new();
         for (id, e) in ex.instances() {
             let p = e.params();
             let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
@@ -204,25 +263,23 @@ impl Graph {
                 g.models.push(id);
                 continue;
             }
+            if let Some(link) = association(e) {
+                g.collects.extend(link.get(3).and_then(Param::as_ref_id));
+                continue;
+            }
+            if let Some((word, camera, model)) = geometric_view(e) {
+                g.named.entry((camera, model)).or_insert_with(|| Named {
+                    entity: id,
+                    name: word.to_owned(),
+                    default: e.has("DEFAULT_MODEL_GEOMETRIC_VIEW"),
+                });
+                continue;
+            }
             match e.name() {
-                "MODEL_GEOMETRIC_VIEW" | "DEFAULT_MODEL_GEOMETRIC_VIEW" => {
-                    if let (Some(camera), Some(model)) = (at(2), at(3)) {
-                        g.named.entry((camera, model)).or_insert_with(|| Named {
-                            entity: id,
-                            name: p.first().and_then(Param::as_str).unwrap_or("").to_owned(),
-                            default: e.name().starts_with("DEFAULT"),
-                        });
-                    }
-                }
                 "MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP" => g.collects.extend(at(3)),
-                "DRAUGHTING_MODEL_ITEM_ASSOCIATION"
-                | "DRAUGHTING_MODEL_ITEM_ASSOCIATION_WITH_PLACEHOLDER" => {
-                    g.collects.extend(at(3));
-                }
                 "SHAPE_REPRESENTATION_RELATIONSHIP" => {
                     if let (Some(a), Some(b)) = (at(2), at(3)) {
-                        g.related.entry(a).or_default().push(b);
-                        g.related.entry(b).or_default().push(a);
+                        related.extend([(a, b), (b, a)]);
                     }
                 }
                 "SHAPE_DEFINITION_REPRESENTATION" => {
@@ -243,17 +300,18 @@ impl Graph {
                 _ => {}
             }
         }
+        for (rep, other) in related {
+            if let Some(part) = g.parts.get(&other) {
+                g.through.entry(rep).or_insert(*part);
+            }
+        }
         g
     }
 
     /// The part `rep` is the shape of, itself or through a plain relationship.
     fn shape_of(&self, rep: u64) -> Option<u64> {
-        self.parts.get(&rep).copied().or_else(|| {
-            self.related
-                .get(&rep)?
-                .iter()
-                .find_map(|r| self.parts.get(r).copied())
-        })
+        let part = self.parts.get(&rep).or_else(|| self.through.get(&rep));
+        part.copied()
     }
 
     fn only_shape(&self, context: u64) -> Option<u64> {

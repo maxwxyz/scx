@@ -444,8 +444,11 @@ on, its links and its placeholders. It is not on the import's path: a caller ask
   part whose shape has its representation's context, and to none where several have.
 - **Placeholders** keep edition 3's leader lines with their symbols and faces.
 - **Not guessed.** A representation with no units draws nothing unless the caller assumes them.
+- **Units of tessellated drawings.** Their coordinates are plain numbers (§8.2): the unit is that of
+  the `TESSELLATED_SHAPE_REPRESENTATION` that lists the occurrence or its set, else the model's.
 - **Bounds.** A file may name one curve, point list or aspect any number of times, so points,
-  triangles and items each have a budget for the whole read, asked before memory is taken.
+  triangles and items each have a budget for the whole read, asked before memory is taken. So have
+  the entries of the lists, a shared list counted before each walk, whatever comes of its entries.
 
 Found on the way: the walk from an aspect to its items was recursive, so a chain of 200 000
 composite aspects overflowed the stack of `pmi::read`; it is a loop now, with the same order.
@@ -474,6 +477,9 @@ marked.
   nests of them are kept as they are. `View::keeps` answers for a point.
 - **`views::counts`** compares what a file states (§10.2.1-2) with what was read: numbers of
   views and annotations, the scale, and the camera's mapping.
+- **Bounds.** Sections have 100 000 parts together and are 32 deep; the paths and styles of the
+  overrides, the camera names and the stated figures have a budget too, as many models or
+  properties may name one.
 
 What the NIST files state, 141 counts, 39 scales and 33 mappings, is what is read, except:
 ctc_05 states 10 views and has 2, stc_09 13 and has 5; ftc_07 and stc_06 state the scale with the

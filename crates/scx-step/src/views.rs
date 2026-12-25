@@ -28,6 +28,10 @@ pub use camera::{Camera, Projection, Setup, Window};
 pub use reader::read;
 pub use section::{MAX_SECTION_PARTS, Section};
 
+/// Most entries of the paths and styles of the overrides of one file's models, one shared by
+/// several models counted once for each; a camera's name counts as one for every 16 bytes.
+pub const MAX_ENTRIES: usize = 1_000_000;
+
 /// The saved views of a file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Views {
@@ -119,6 +123,8 @@ pub enum Skip {
     /// The camera's section does not read, or has more parts than [`MAX_SECTION_PARTS`]; the
     /// view is there without it.
     Section,
+    /// It has more entries than the budget of the read has left ([`MAX_ENTRIES`]).
+    TooMuch,
 }
 
 impl Views {

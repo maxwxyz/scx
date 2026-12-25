@@ -10,11 +10,11 @@ use scx_p21::product::representation_params;
 use scx_p21::units::UnitsFault;
 
 use super::placeholder::{boxed, frame, placeholder};
-use super::strokes::path;
+use super::strokes::{path, take};
 use super::tessellated::{Tessellation, tessellation};
 use super::{
-    Budget, Callout, Drawing, Link, LinkTo, Look, MAX_CALLOUTS, MAX_ITEMS, MAX_POINTS,
-    MAX_TRIANGLES, Plane, Read, Skip, Skipped,
+    Budget, Callout, Drawing, Link, LinkTo, Look, MAX_CALLOUTS, MAX_ENTRIES, MAX_ITEMS, MAX_POINTS,
+    MAX_TRIANGLES, Plane, Read, Skip, Skipped, word,
 };
 use crate::ReadOptions;
 use crate::pmi::{Reader as PmiReader, Skip as PmiSkip, ToleranceKind};
@@ -46,6 +46,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
     let mut left = Budget {
         points: MAX_POINTS,
         triangles: MAX_TRIANGLES,
+        entries: MAX_ENTRIES,
     };
     planes(&g, &groups, &owner, &mut readers, &mut out);
     let mut links = links(&g, &groups, &owner, &mut out.skipped);
@@ -67,17 +68,20 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
     let invisible = crate::presentation::presentation(ex).invisible;
     for (k, c) in groups.iter().enumerate() {
         let holders = || core::iter::once(&c.entity).chain(&c.contents);
-        let on: BTreeSet<u64> = holders()
-            .filter_map(|i| g.on_plane.get(i))
-            .flatten()
-            .copied()
-            .collect();
-        let models: BTreeSet<u64> = holders()
-            .chain(&on)
-            .filter_map(|i| g.in_models.get(i))
-            .flatten()
-            .copied()
-            .collect();
+        // A plane's models are those of every callout on it.
+        let mut shown = |of: &BTreeMap<u64, Vec<u64>>, on: &BTreeSet<u64>| {
+            let lists = || holders().chain(on).filter_map(|i| of.get(i));
+            if take(&mut left.entries, lists().map(Vec::len).sum()).is_err() {
+                out.skipped.push(Skipped {
+                    entity: c.entity,
+                    why: Skip::TooMuch,
+                });
+                return BTreeSet::new();
+            }
+            lists().flatten().copied().collect::<BTreeSet<u64>>()
+        };
+        let on = shown(&g.on_plane, &BTreeSet::new());
+        let models = shown(&g.in_models, &on);
         let links = links.remove(&k).unwrap_or_default();
         let context = holders()
             .chain(&on)
@@ -87,6 +91,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
                 let used = links.iter().find_map(|l| g.used.get(&l.entity))?;
                 g.contexts.get(used).copied()
             })
+            .or_else(|| holders().find_map(|i| g.coordinates.get(i)).copied())
             .flatten();
         let mut callout = Callout {
             entity: c.entity,
@@ -106,16 +111,25 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Read {
             hidden: invisible.contains(&c.entity)
                 || (!c.contents.is_empty() && c.contents.iter().all(|i| invisible.contains(i))),
         };
-        match readers.get(context) {
-            Ok(p42) => {
-                for &id in &c.contents {
-                    occurrence(ex, p42, id, &mut left, &mut callout, &mut out.skipped);
-                }
-            }
-            Err(fault) => out.skipped.push(Skipped {
+        if let Err(fault) = readers.get(context) {
+            out.skipped.push(Skipped {
                 entity: c.entity,
                 why: Skip::Units(fault),
-            }),
+            });
+        } else {
+            for &id in &c.contents {
+                if let Err(why) = occurrence(
+                    &g,
+                    &mut readers,
+                    context,
+                    id,
+                    &mut left,
+                    &mut callout,
+                    &mut out.skipped,
+                ) {
+                    out.skipped.push(Skipped { entity: id, why });
+                }
+            }
         }
         out.callouts.push(callout);
     }
@@ -140,7 +154,7 @@ enum Occurrence {
 }
 
 fn occurrence_kind(e: &Instance) -> Option<Occurrence> {
-    e.records().iter().find_map(|r| match r.name.as_str() {
+    let of = |name: &str| match name {
         "ANNOTATION_OCCURRENCE"
         | "ANNOTATION_CURVE_OCCURRENCE"
         | "ANNOTATION_FILL_AREA_OCCURRENCE"
@@ -159,7 +173,12 @@ fn occurrence_kind(e: &Instance) -> Option<Occurrence> {
         | "DIMENSION_CURVE_TERMINATOR"
         | "EXTERNAL_IMAGE_PLACEMENT_IN_CALLOUT" => Some(Occurrence::Other),
         _ => None,
-    })
+    };
+    // A complex one has its supertypes' records too, which say less.
+    let kinds = || e.records().iter().filter_map(|r| of(&r.name));
+    kinds()
+        .find(|k| *k != Occurrence::Drawn)
+        .or_else(|| kinds().next())
 }
 
 /// Whether an entity type is a `DRAUGHTING_CALLOUT` or a subtype of it (ISO 10303-101 and 242).
@@ -182,20 +201,47 @@ fn is_callout(e: &Instance) -> bool {
 
 /// The name of a representation item: a simple instance's first attribute, a complex one's
 /// `REPRESENTATION_ITEM`.
-pub(crate) fn name(e: &Instance) -> String {
+pub(super) fn name_of(e: &Instance) -> &str {
     let p = if e.is_complex() {
         e.record("REPRESENTATION_ITEM").unwrap_or(&[])
     } else {
         e.params()
     };
-    p.first().and_then(Param::as_str).unwrap_or("").to_owned()
+    p.first().and_then(Param::as_str).unwrap_or("")
+}
+
+/// [`name_of`], owned.
+pub(crate) fn name(e: &Instance) -> String {
+    name_of(e).to_owned()
+}
+
+/// `text`, which any number of callouts may share, taken from `left`.
+pub(super) fn text(text: &str, left: &mut Budget) -> Result<String, Skip> {
+    take(&mut left.entries, text.len() / 16)?;
+    Ok(text.to_owned())
+}
+
+/// The elements of a set of geometry: a simple instance's second attribute, those of a complex
+/// one's `record`.
+pub(super) fn elements<'a>(set: &'a Instance, record: &str) -> Option<&'a [Param]> {
+    if set.is_complex() {
+        set.record(record)?.first()
+    } else {
+        set.params().get(1)
+    }?
+    .as_list()
 }
 
 /// Whether `id` is the shape of a part, and not of a shape aspect or an occurrence.
 pub(crate) fn is_part(ex: &Exchange, id: u64) -> bool {
     ex.get(id).is_some_and(|s| {
+        let own = if s.is_complex() {
+            s.record("PROPERTY_DEFINITION").unwrap_or(&[])
+        } else {
+            s.params()
+        };
         s.has("PRODUCT_DEFINITION_SHAPE")
-            && s.params()
+            && own
                 .get(2)
                 .and_then(Param::as_ref_id)
                 .and_then(|d| ex.get(d))
@@ -205,7 +251,7 @@ pub(crate) fn is_part(ex: &Exchange, id: u64) -> bool {
 
 /// The styles and the item of a styled item: a simple instance's second and third attribute, a
 /// complex one's `STYLED_ITEM`.
-fn styled(e: &Instance) -> (Option<&Param>, Option<u64>) {
+pub(super) fn styled(e: &Instance) -> (Option<&Param>, Option<u64>) {
     let p = if e.is_complex() {
         e.record("STYLED_ITEM").unwrap_or(&[])
     } else {
@@ -220,6 +266,22 @@ pub(crate) fn refs(p: Option<&Param>) -> impl Iterator<Item = u64> + '_ {
         .unwrap_or(&[])
         .iter()
         .filter_map(Param::as_ref_id)
+}
+
+const LINK: &str = "DRAUGHTING_MODEL_ITEM_ASSOCIATION";
+const LINK_PLACED: &str = "DRAUGHTING_MODEL_ITEM_ASSOCIATION_WITH_PLACEHOLDER";
+
+/// The attributes of a `DRAUGHTING_MODEL_ITEM_ASSOCIATION`: name, description, definition, model
+/// and callout. A simple one's subtype has its placeholder after them.
+pub(crate) fn association(e: &Instance) -> Option<&[Param]> {
+    if !e.has(LINK) && !e.has(LINK_PLACED) {
+        None
+    } else if e.is_complex() {
+        e.record("ITEM_IDENTIFIED_REPRESENTATION_USAGE")
+            .or(Some(&[]))
+    } else {
+        Some(e.params())
+    }
 }
 
 /// What refers to what, gathered in one pass.
@@ -237,6 +299,9 @@ struct Graph<'a> {
     in_models: BTreeMap<u64, Vec<u64>>,
     /// The context of the first representation that lists an annotation entity.
     context: BTreeMap<u64, Option<u64>>,
+    /// The context that gives a tessellated drawing's coordinates, plain numbers, their unit: that
+    /// of the `TESSELLATED_SHAPE_REPRESENTATION` that lists the occurrence (§8.2) or its set.
+    coordinates: BTreeMap<u64, Option<u64>>,
     /// The context of each `DRAUGHTING_MODEL`.
     contexts: BTreeMap<u64, Option<u64>>,
     /// The associations.
@@ -261,6 +326,7 @@ impl<'a> Graph<'a> {
             on_plane: BTreeMap::new(),
             in_models: BTreeMap::new(),
             context: BTreeMap::new(),
+            coordinates: BTreeMap::new(),
             contexts: BTreeMap::new(),
             links: Vec::new(),
             used: BTreeMap::new(),
@@ -271,6 +337,13 @@ impl<'a> Graph<'a> {
         for (id, e) in ex.instances() {
             let p = e.params();
             let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
+            if let Some(link) = association(e) {
+                g.links.push(id);
+                if let Some(rep) = link.get(3).and_then(Param::as_ref_id) {
+                    g.used.insert(id, rep);
+                }
+                continue;
+            }
             let shape_link = e.name() == "SHAPE_DEFINITION_REPRESENTATION";
             if let Some(rep) = representation_params(e).filter(|_| !shape_link) {
                 let context = rep.get(2).and_then(Param::as_ref_id);
@@ -278,7 +351,21 @@ impl<'a> Graph<'a> {
                 if model {
                     g.contexts.insert(id, context);
                 }
+                let tessellated = !model
+                    && e.records()
+                        .iter()
+                        .any(|r| r.name.starts_with("TESSELLATED_SHAPE_REPRESENTATION"));
                 for item in refs(rep.get(1)) {
+                    if tessellated {
+                        let is = |i: &Instance| {
+                            i.has("TESSELLATED_ANNOTATION_OCCURRENCE")
+                                || i.has("TESSELLATED_GEOMETRIC_SET")
+                        };
+                        if ex.get(item).is_some_and(is) {
+                            g.coordinates.entry(item).or_insert(context);
+                        }
+                        continue;
+                    }
                     let annotation = ex.get(item).is_some_and(|i| {
                         i.has("ANNOTATION_PLANE") || is_callout(i) || occurrence_kind(i).is_some()
                     });
@@ -312,13 +399,6 @@ impl<'a> Graph<'a> {
                 g.contents.insert(id, list);
             } else {
                 match e.name() {
-                    "DRAUGHTING_MODEL_ITEM_ASSOCIATION"
-                    | "DRAUGHTING_MODEL_ITEM_ASSOCIATION_WITH_PLACEHOLDER" => {
-                        g.links.push(id);
-                        if let Some(rep) = at(3) {
-                            g.used.insert(id, rep);
-                        }
-                    }
                     "ANNOTATION_OCCURRENCE_RELATIONSHIP"
                     | "ANNOTATION_OCCURRENCE_ASSOCIATIVITY" => {
                         if let (Some(a), Some(b)) = (at(2), at(3)) {
@@ -516,7 +596,11 @@ fn links(
 ) -> BTreeMap<usize, Vec<Link>> {
     let mut out: BTreeMap<usize, Vec<Link>> = BTreeMap::new();
     for &entity in &g.links {
-        let p = g.ex.get(entity).map_or(&[][..], Instance::params);
+        let e = g.ex.get(entity);
+        let p = e.and_then(association).unwrap_or(&[]);
+        let placed = e
+            .filter(|e| e.is_complex())
+            .and_then(|e| e.record(LINK_PLACED));
         let Some(definition) = p.get(2).and_then(Param::as_ref_id) else {
             skipped.push(Skipped {
                 entity,
@@ -528,7 +612,9 @@ fn links(
             entity,
             definition,
             to: link_to(g.ex, definition),
-            placeholder: p.get(5).and_then(Param::as_ref_id),
+            placeholder: placed
+                .map_or_else(|| p.get(5), |p| p.first())
+                .and_then(Param::as_ref_id),
         };
         // One callout, or a set of them as the supertype allows.
         let set = match p.get(4) {
@@ -641,71 +727,77 @@ fn shape_of(ex: &Exchange, mut id: u64) -> Option<u64> {
     None
 }
 
-/// Reads the occurrence `id` into `c`.
+/// Reads the occurrence `id` into `c`, whose representation has the context `context`.
 fn occurrence(
-    ex: &Exchange,
-    p42: &mut P42<'_>,
+    g: &Graph<'_>,
+    readers: &mut Readers<'_>,
+    context: Option<u64>,
     id: u64,
     left: &mut Budget,
     c: &mut Callout,
     skipped: &mut Vec<Skipped>,
-) {
-    let read = || -> Result<(), Skip> {
-        let e = ex.get(id).ok_or(Skip::Broken)?;
-        match occurrence_kind(e) {
-            Some(Occurrence::Placeholder) => {
-                c.placeholders
-                    .push(placeholder(ex, p42, id, &mut left.points, skipped)?);
-            }
-            Some(Occurrence::Drawn) => {
-                c.drawings.push(drawing(ex, p42, id, e, left, skipped)?);
-            }
-            Some(Occurrence::Other) | None => return Err(Skip::Content(e.name().to_owned())),
+) -> Result<(), Skip> {
+    let e = g.ex.get(id).ok_or(Skip::Broken)?;
+    match occurrence_kind(e) {
+        Some(Occurrence::Placeholder) => {
+            let p42 = readers.get(context).map_err(Skip::Units)?;
+            c.placeholders
+                .push(placeholder(g.ex, p42, id, left, skipped)?);
         }
-        Ok(())
-    }();
-    if let Err(why) = read {
-        skipped.push(Skipped { entity: id, why });
+        Some(Occurrence::Drawn) => {
+            c.drawings
+                .push(drawing(g, readers, context, id, left, skipped)?);
+        }
+        Some(Occurrence::Other) | None => return Err(Skip::Content(word(e.name()))),
     }
+    Ok(())
 }
 
 fn drawing(
-    ex: &Exchange,
-    p42: &mut P42<'_>,
+    g: &Graph<'_>,
+    readers: &mut Readers<'_>,
+    context: Option<u64>,
     id: u64,
-    e: &Instance,
     left: &mut Budget,
     skipped: &mut Vec<Skipped>,
 ) -> Result<Drawing, Skip> {
-    let (styles, item) = styled(e);
+    let ex = g.ex;
+    let (styles, item) = styled(ex.get(id).ok_or(Skip::Broken)?);
     let item = item.ok_or(Skip::Broken)?;
     let set = ex.get(item).ok_or(Skip::Broken)?;
-    let own = |record: &str| {
-        if set.is_complex() {
-            set.record(record).and_then(|p| p.first())
-        } else {
-            set.params().get(1)
-        }
-    };
+    let presents = text(name_of(set), left)?;
     let filled = set.has("ANNOTATION_FILL_AREA");
     let mut tessellated = Tessellation::default();
-    let curves: Vec<u64> = if filled {
-        refs(own("ANNOTATION_FILL_AREA")).collect()
+    let curves = if filled {
+        elements(set, "ANNOTATION_FILL_AREA")
     } else if set.has("GEOMETRIC_CURVE_SET") || set.has("GEOMETRIC_SET") {
-        refs(own("GEOMETRIC_SET")).collect()
+        elements(set, "GEOMETRIC_SET")
+    } else {
+        None
+    };
+    let own = [Param::Ref(item)];
+    let curves = if let Some(curves) = curves {
+        curves
+    } else if filled || set.has("GEOMETRIC_CURVE_SET") || set.has("GEOMETRIC_SET") {
+        &[]
     } else if set
         .records()
         .iter()
         .any(|r| crate::tessellated::is_name(&r.name))
     {
+        let unit = [id, item].iter().find_map(|i| g.coordinates.get(i));
+        let unit = unit.copied().flatten().or(context);
+        let p42 = readers.get(unit).map_err(Skip::Units)?;
         tessellation(ex, p42, item, left, &mut tessellated, skipped);
-        Vec::new()
+        &[]
     } else {
         // An `ANNOTATION_CURVE_OCCURRENCE` may be of one curve.
-        vec![item]
+        &own[..]
     };
+    take(&mut left.entries, curves.len())?;
+    let p42 = readers.get(context).map_err(Skip::Units)?;
     let mut paths = tessellated.paths;
-    for c in curves {
+    for c in curves.iter().filter_map(Param::as_ref_id) {
         match path(ex, p42, c, &mut left.points) {
             Ok(p) => paths.push(p),
             Err(why) => skipped.push(Skipped { entity: c, why }),
@@ -714,7 +806,7 @@ fn drawing(
     let line = crate::presentation::line(ex, styles);
     Ok(Drawing {
         entity: id,
-        presents: name(set),
+        presents,
         paths,
         filled,
         triangles: tessellated.triangles,
@@ -724,7 +816,10 @@ fn drawing(
                 .width
                 .map(|w| w * p42.units().len)
                 .filter(|w| w.is_finite() && *w >= 0.0),
-            font: line.font,
+            font: match line.font {
+                Some(font) => Some(text(&font, left)?),
+                None => None,
+            },
         },
     })
 }

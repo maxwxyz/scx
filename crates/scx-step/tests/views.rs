@@ -19,7 +19,7 @@ use scx_p21::Exchange;
 use scx_step::callouts::{self, Callout, Shows};
 use scx_step::views::counts::{Count, Mismatch, On};
 use scx_step::views::{
-    MAX_SECTION_PARTS, Projection, Section, Setup, Skip, Skipped, Views, counts, read,
+    MAX_ENTRIES, MAX_SECTION_PARTS, Projection, Section, Setup, Skip, Skipped, Views, counts, read,
 };
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{ReadOptions, import};
@@ -520,4 +520,80 @@ fn shared_names_take_letters() {
     );
     let distinct: std::collections::BTreeSet<_> = names.iter().collect();
     assert_eq!(distinct.len(), 31);
+}
+
+/// One override with a long path in many models, one with many styles, one long camera name in
+/// many views, and one long list of figures of many properties: each is counted every time it is
+/// named, and what is past the budget is listed.
+#[test]
+fn what_many_models_share_stops_at_the_budget() {
+    let (n, m) = (100_000, 30);
+    let many = |one: &str| vec![one; n].join(",");
+    let models = |item: &str| {
+        let mut s = String::new();
+        for k in 0..m {
+            writeln!(s, "#{}=DRAUGHTING_MODEL('',({item}),#5);", 100 + k).unwrap();
+        }
+        s
+    };
+    let over = |v: &Views| v.skipped.iter().filter(|s| s.why == Skip::TooMuch).count();
+    let fits = MAX_ENTRIES / n;
+    let item = "=CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM('',(#211),#14,$,";
+    let path = models("#210") + &format!("#210{item}({}));\n", many("#14"));
+    let (_, v) = views(&file(&path));
+    let paths: usize = v
+        .models
+        .iter()
+        .flat_map(|m| &m.overrides)
+        .map(|o| o.path.len())
+        .sum();
+    assert_eq!((paths, over(&v)), ((fits - 1) * n, m - fits + 1));
+    let null = "NULL_STYLE(.NULL.)";
+    let styles = models("#210")
+        + &format!(
+            "#210{item}());\n#211=PRESENTATION_STYLE_ASSIGNMENT(({}));\n",
+            many(null)
+        );
+    let (_, v) = views(&file(&styles));
+    let hidden = v.models.iter().flat_map(|m| &m.overrides);
+    assert_eq!(
+        (hidden.filter(|o| o.hidden).count(), over(&v)),
+        (fits - 1, m - fits + 1)
+    );
+    let named =
+        models("#210") + &format!("#210=CAMERA_MODEL_D3('{}',#20,#22);\n", "n".repeat(16 * n));
+    let (_, v) = views(&file(&named));
+    assert_eq!((v.views.len(), over(&v)), (fits, m - fits));
+    let mut figures = format!(
+        "#90=REPRESENTATION('',({}),#5);\n#91=INTEGER_REPRESENTATION_ITEM('number of views',1);\n",
+        many("#91")
+    );
+    for k in 0..m {
+        let id = 100 + 2 * k;
+        writeln!(
+            figures,
+            "#{id}=PROPERTY_DEFINITION('pmi validation property','',#13);\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#90);",
+            id + 1
+        )
+        .unwrap();
+    }
+    let stated = counts::stated(&file(&figures), &ReadOptions::default());
+    assert_eq!(stated.len(), 1_000_000);
+}
+
+/// A `MODEL_GEOMETRIC_VIEW` written as a complex instance names its view as a simple one does.
+#[test]
+fn a_complex_view_has_its_name() {
+    let ex = file(
+        "#100=DRAUGHTING_MODEL('m',(#101),#5);\n#101=CAMERA_MODEL_D3('camera',#20,#22);\n\
+         #102=( CHARACTERIZED_ITEM_WITHIN_REPRESENTATION(#101,#100) CHARACTERIZED_OBJECT('Top',$) \
+         DEFAULT_MODEL_GEOMETRIC_VIEW() MODEL_GEOMETRIC_VIEW() SHAPE_ASPECT('Top',$,#13,.F.) );\n",
+    );
+    let (_, v) = views(&ex);
+    let v = &v.views[0];
+    assert_eq!(
+        (v.entity, v.name.as_str(), v.default),
+        (Some(102), "Top", true)
+    );
 }
