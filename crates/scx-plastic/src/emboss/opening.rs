@@ -43,24 +43,33 @@ pub(super) enum Around {
 /// Halvings of an edge before it is not decided on which side of a point it passes.
 const HALVINGS: u32 = 40;
 
-/// The boundary `rims` of `wall` in its runs.
-pub(super) fn runs(body: &Brep, wall: &BTreeSet<FaceId>, rims: &[Edge<'_>]) -> Vec<Run> {
-    let mut found: Vec<Joined> = Vec::new();
+/// The boundary `rims` of `wall` in its runs. Each of `apart` is a run by itself already: another that meets it
+/// at a vertex stays another, with its own answer.
+pub(super) fn runs(
+    body: &Brep,
+    wall: &BTreeSet<FaceId>,
+    rims: &[Edge<'_>],
+    apart: &[&BTreeSet<EdgeId>],
+) -> Vec<Run> {
+    let own = |e: EdgeId| apart.iter().position(|of| of.contains(&e));
+    let mut found: Vec<(Option<usize>, Joined)> = Vec::new();
     for e in rims {
         let Some(by) = e.fins().map(|f| f.face).find(|f| !wall.contains(f)) else {
             continue;
         };
+        let of = own(e.id());
         let mut run = (vec![(e.id(), by)], vec![e.start().id(), e.end().id()]);
-        let (joins, apart): (Vec<_>, Vec<_>) = found
+        let (joins, others): (Vec<_>, Vec<_>) = found
             .into_iter()
-            .partition(|(_, at)| at.iter().any(|v| run.1.contains(v)));
-        for (edges, at) in joins {
+            .partition(|(o, (_, at))| *o == of && at.iter().any(|v| run.1.contains(v)));
+        for (_, (edges, at)) in joins {
             run.0.extend(edges);
             run.1.extend(at);
         }
-        found = apart;
-        found.push(run);
+        found = others;
+        found.push((of, run));
     }
+    let found: Vec<Joined> = found.into_iter().map(|(_, run)| run).collect();
     let arounds: Vec<Around> = (0..found.len())
         .map(|k| around(body, wall, &found, k))
         .collect();

@@ -163461,7 +163461,11 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   own origin came to nothing where a cylinder's two faces started 3 apart, and the opening was missed (t2, 1293I).
 - **A hole beside the axis** goes on where all of it passes inside the slab's inner circle: the wall's own for a raised rod
   and a sunk bore, the depth less for the others. Before, always the depth less: on a rod of 30 raised 1, holes of
-  0.5 at 28.6 to 29.4 off the axis came out 0.5 to 1.7 short. One that touches or breaks through the rod's side is refused.
+  0.5 at 28.6 to 29.4 off the axis came out 0.5 to 1.7 short. One that touches or breaks through the rod's side is refused. Both a round hole's disc and
+  the box of another section are proved inside at the place their drill starts, in interval arithmetic (t2, 1295Z): the
+  unit normal of two nearly parallel directions, 1e7 along the axis, had let a line 5e-5 outside pass.
+- **Two openings whose rims share a vertex** are two runs where one is a drilled round hole, each with its own answer. A
+  body holds such rims as one loop, so today the wall's sheet is refused at that corner before any of it is asked.
 - **Open: the Full check is undecided** (`SsiRefused`) on some ellipses and freeform sections, where the letter's side
   carries on the hole's own as a second net over another stretch. The Boolean alone gives the same: a drilled rod and a
   pad drilled by the same ellipse over another length, joined. Over the same length the two are one face and it is clean.

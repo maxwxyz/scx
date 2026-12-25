@@ -1999,6 +1999,73 @@ fn an_opening_across_two_frames_of_the_wall_is_one() {
     }
 }
 
+/// A round hole and a tapered one beside it whose rims share one point of the wall, whichever was cut first. A
+/// body holds two rims that touch as one loop, so the round one cannot be closed by itself: text raised over
+/// either is refused at the corner between them, never built with the tapered one's sides flared.
+#[test]
+fn text_over_an_opening_that_touches_a_drilled_hole_is_refused() {
+    let l = Length::from_mm;
+    // its seam away from the holes
+    let upright = frame([0.0; 3], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]);
+    let bare = cylinder(&upright, l(30.0), l(20.0), &doc()).unwrap().body;
+    let on = frame([20.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let drill = cylinder(&on, l(0.5), l(20.0), &doc()).unwrap().body;
+    // a square on its corner, wider by 0.1 each way for each mm out, a corner on the hole's rim at the wall
+    let x0 = (900.0_f64 - 0.25).sqrt();
+    let corners: Vec<Point3> = [-5.0, 2.0]
+        .into_iter()
+        .flat_map(|x: f64| {
+            let w = 1.0 + 0.1 * x;
+            [(-w, 0.0), (0.0, -w), (w, 0.0), (0.0, w)].map(|(y, z)| p(x0 + x, 1.5 + y, 10.0 + z))
+        })
+        .collect();
+    let rings: Vec<Vec<usize>> = vec![
+        vec![0, 3, 2, 1],
+        vec![4, 5, 6, 7],
+        vec![0, 1, 5, 4],
+        vec![1, 2, 6, 5],
+        vec![2, 3, 7, 6],
+        vec![3, 0, 4, 7],
+    ];
+    let taper = with_cx(|cx| polyhedron(&corners, &rings, cx)).unwrap().body;
+    for tools in [[&drill, &taper], [&taper, &drill]] {
+        let body = tools.iter().fold(bare.clone(), |b, tool| {
+            with_cx(|cx| boolean(&b, tool, BooleanOp::Subtract, cx))
+                .unwrap()
+                .body
+        });
+        let wall = the_face(
+            &body,
+            |f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 1.0),
+        );
+        let touching = body
+            .vertices()
+            .find(|v| (v.point() - p(x0, 0.5, 10.0)).length() < 1e-4)
+            .unwrap()
+            .id();
+        // over the tapered one, over both, and over the round one's far half
+        for (y, w) in [(1.5_f64, 1.0), (0.0, 6.0), (-1.0, 2.0)] {
+            let r = rect(w, 4.0);
+            let out = Vec3::new((900.0 - y * y).sqrt(), y, 0.0) * (1.0 / 30.0);
+            let at = Point3::ORIGIN + Vec3::Z * 10.0 + out * 30.0;
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: Frame::new(at, out, Vec3::Z.cross(out)).unwrap(),
+                face: wall,
+                at: at + Vec3::Z * 1.9,
+                depth: 1.0,
+            };
+            let Err(EmbossCause::Offset(why)) = built(&body, &e) else {
+                panic!("{y}: not refused by the sheet");
+            };
+            assert!(
+                format!("{why:?}").contains(&format!("{touching:?}")),
+                "{y}: {why:?}"
+            );
+        }
+    }
+}
+
 /// A net that runs along the opening from end to end but bows 2.5e-5 aside at its middle is not straight there,
 /// however long it is.
 #[test]
