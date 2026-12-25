@@ -378,7 +378,7 @@ fn the_links_of_the_nist_files_find_their_records() {
         return;
     }
     let (mut found, mut lost) = (0, 0);
-    let mut unlisted = Vec::new();
+    let mut unlisted: Vec<(String, String)> = Vec::new();
     for (name, ex) in files {
         let r = read(&ex, &ReadOptions::default());
         let p = pmi::read(&ex);
@@ -408,6 +408,12 @@ fn the_links_of_the_nist_files_find_their_records() {
             for (part, record) in records {
                 found += 1;
                 assert_eq!(Some(p.parts[part].shape), c.shape, "{name}");
+                // A size on a datum feature is the record of the datum it establishes.
+                let establishes = matches!(record, Record::Dimension(k)
+                    if p.parts[part].pmi.dimensions[k].datum.is_some());
+                if l.to == LinkTo::Datum && establishes {
+                    continue;
+                }
                 assert!(
                     matches!(
                         (l.to, record),
@@ -421,9 +427,8 @@ fn the_links_of_the_nist_files_find_their_records() {
             }
         }
     }
-    assert_eq!((found, lost), (976, 23));
-    // A datum none of whose features is read, and a kind of dimension that is not looked for.
-    let datum = ("stc_07".to_owned(), "DATUM".to_owned());
-    let angle = ("ctc_04".to_owned(), "ANGULAR_SIZE".to_owned());
-    assert_eq!(unlisted, [vec![angle], vec![datum; 4]].concat());
+    // Four of those found are the datum of `stc_07` that a size establishes. Every other is one
+    // that `pmi::read` lists.
+    assert_eq!((found, lost), (980, 19));
+    assert_eq!(unlisted, []);
 }

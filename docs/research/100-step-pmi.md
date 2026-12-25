@@ -679,8 +679,8 @@ on, its links and its placeholders. It is not on the import's path: a caller ask
 - **Links** name the PMI record, shape aspect, property or part by the file's entity id
   (`Link::definition`). The items of a linked aspect come from the same walk `pmi::read` uses.
 - **To the record.** `pmi::Read::records` has the record of each entity (`PartPmi::ids`), so a link
-  finds the record it names. Of the NIST files' links to dimensions, tolerances, datums and targets 976 find
-  theirs; 23 name one that is not read.
+  finds the record it names. Of the NIST files' links to dimensions, tolerances, datums and targets 980 find
+  theirs; 19 name one that is not read.
 - **To a component** (§9.3.4). `Read::paths` has the occurrences a `COMPONENT_PATH_SHAPE_ASPECT`
   goes through, checked to lead from one to the next, and `Read::components` the instances of the
   product tree they end at. No NIST file has one; the test is an assembly this crate writes.
