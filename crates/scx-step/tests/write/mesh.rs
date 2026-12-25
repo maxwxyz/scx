@@ -212,6 +212,42 @@ fn a_colour_of_the_body_that_the_link_does_not_have_is_the_mesh_s() {
 }
 
 #[test]
+fn a_mesh_of_a_face_of_two_regions_has_the_colour_of_that_face() {
+    // Two unit blocks that share the wall x = 1: a solid each in the file, and the wall in both.
+    let [a, b] = [0.0, 1.0].map(|x| block([x, 0.0, 0.0], [1.0; 3]));
+    let both = run(|cx| scx_boolean::merge(&[&a, &b], cx)?.cells(cx)).unwrap();
+    let both = both.done.body;
+    let written = &written(&both, "B").faces[0][0];
+    let times = |f: FaceId| written.iter().filter(|x| x.0 == f).count();
+    let twice: Vec<FaceId> = both
+        .faces()
+        .map(|f| f.id())
+        .filter(|&f| times(f) == 2)
+        .collect();
+    let [wall] = twice[..] else {
+        panic!("{written:?}");
+    };
+    let red = Colour::opaque([1.0, 0.0, 0.0]).unwrap();
+    let body = Body {
+        faces: &[(wall, red.clone())],
+        ..Body::new("B", &both)
+    };
+    let p = |y, z| Point3::new(1.0, y, z);
+    let mut mesh = Mesh::new(
+        "wall",
+        vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)],
+        vec![MeshFace::new(vec![[0, 1, 2], [0, 2, 3]])],
+    );
+    mesh.body = Some(0);
+    mesh.faces[0].face = Some(wall);
+    let (_, ex, imp) = with(&[body], vec![mesh]);
+    assert_eq!(solids(&ex).len(), 2);
+    let face = &tessellation(&imp.meshes[0]).faces[0];
+    let style = face.style.as_ref().map(|s| s.colour);
+    assert_eq!(style, Some(red.rgb()));
+}
+
+#[test]
 fn a_part_of_a_mesh_alone_is_placed_in_its_assembly() {
     let parts = [
         Part {

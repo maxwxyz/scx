@@ -375,33 +375,36 @@ fn measure_item(w: &mut Writer, name: &str, area: f64) -> Result<u64, P21Error> 
     ))
 }
 
-/// Writes `v` of the part `name` on its `PRODUCT_DEFINITION_SHAPE` `pds`, in the context `ctx`.
-pub(crate) fn write(
+/// Writes the box of the part `name`, by its least and its greatest corner, on its
+/// `PRODUCT_DEFINITION_SHAPE` `pds`, in the context `ctx`.
+pub(crate) fn state_box(
     w: &mut Writer,
-    v: &Validation,
+    [low, high]: [[f64; 3]; 2],
     name: &str,
     pds: u64,
     ctx: u64,
 ) -> Result<(), P21Error> {
-    state(w, v, name, pds, ctx)?;
-    if let Some([low, high]) = v.bounding_box {
-        let low = point(w, BOX_CORNER, low)?;
-        let high = point(w, BOX_CORNER, high)?;
-        let p = Property {
-            family: GEOMETRIC,
-            of: pds,
-            description: &format!("bounding box of {name}"),
-            name: "bounding box",
-            items: &[low, high],
-            ctx,
-        };
-        property(w, &p)?;
-    }
-    Ok(())
+    let low = point(w, BOX_CORNER, low)?;
+    let high = point(w, BOX_CORNER, high)?;
+    let p = Property {
+        family: GEOMETRIC,
+        of: pds,
+        description: &format!("bounding box of {name}"),
+        name: "bounding box",
+        items: &[low, high],
+        ctx,
+    };
+    property(w, &p)
 }
 
 /// Writes the totals of `v` on `of`, the shape of a part or some of it, `name` in words.
-fn state(w: &mut Writer, v: &Validation, name: &str, of: u64, ctx: u64) -> Result<(), P21Error> {
+pub(crate) fn state(
+    w: &mut Writer,
+    v: &Validation,
+    name: &str,
+    of: u64,
+    ctx: u64,
+) -> Result<(), P21Error> {
     let state = |w: &mut Writer, what: &str, rep_name: &str, item: u64| {
         value_of(w, of, &format!("{what} of {name}"), rep_name, item, ctx)
     };

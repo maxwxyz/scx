@@ -508,13 +508,13 @@ pub enum Omitted {
         /// How many records it was given.
         records: usize,
     },
-    /// The mass integrals failed.
+    /// The mass integrals failed: the part's volume, areas and centroids are not written.
     Mass(MassError),
     /// They ran, and their error estimates are past the accuracy asked, or are no bounds
     /// ([`Validation::area_owed`], [`Validation::gaps_proved`]): the values (with their
-    /// estimates) are here, and none is written.
+    /// estimates) are here, and none is written but the box, which rests on none of them.
     Inexact(Validation),
-    /// The part's bounding box was not found. Its other properties are written.
+    /// The part's bounding box was not found. Its other properties stand by themselves.
     Box(BodyqError),
     /// The properties of one item ([`WriteOptions::item_validation`]) are not written: the
     /// integrator refused it, or its estimate is past the accuracy asked or no bound (`None`).
@@ -1104,6 +1104,7 @@ fn instances(
                 cx.stop,
             )
             .map_err(|f| match f {
+                Fault::Body(BodyCause::Sign(MassError::Cancelled)) => WriteError::Cancelled,
                 Fault::Body(cause) => WriteError::Body {
                     part: pi,
                     body: bi,
@@ -1329,18 +1330,28 @@ fn instances(
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();
             let each = bodies.iter().copied().zip(faces);
             let mut budget = cx.budget();
-            match validation::totals(pi, each, accuracy, cx.scratch, &mut budget, cx.stop) {
-                Ok(mut v) if validation::within(&v, accuracy) => {
-                    match validation::bounds(&bodies, cx) {
-                        Ok(b) => v.bounding_box = b,
-                        Err(e) => out.omitted.push((pi, Omitted::Box(e))),
-                    }
-                    validation::write(&mut w, &v, &name, pds, ctx)?;
+            let totals = validation::totals(pi, each, accuracy, cx.scratch, &mut budget, cx.stop);
+            // The box rests on no integral: it stands or fails by itself.
+            let (around, no_box) = match validation::bounds(&bodies, cx) {
+                Ok(around) => (around, None),
+                Err(e) => (None, Some(e)),
+            };
+            let totals = totals.map(|v| Validation {
+                bounding_box: around,
+                ..v
+            });
+            match totals {
+                Ok(v) if validation::within(&v, accuracy) => {
+                    validation::state(&mut w, &v, &name, pds, ctx)?;
                     out.validation.push(v);
                 }
                 Ok(v) => out.omitted.push((pi, Omitted::Inexact(v))),
                 Err(e) => out.omitted.push((pi, Omitted::Mass(e))),
             }
+            if let Some(corners) = around {
+                validation::state_box(&mut w, corners, &name, pds, ctx)?;
+            }
+            out.omitted.extend(no_box.map(|e| (pi, Omitted::Box(e))));
             let items = validation::items::Items {
                 part: pi,
                 which: opts.item_validation,
