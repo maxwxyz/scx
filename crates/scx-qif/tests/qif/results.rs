@@ -750,6 +750,66 @@ fn many_measurements_of_one_long_designator_end() {
     assert_eq!(one(&r).len() + r.skipped.len(), 2000);
 }
 
+/// A long text of an element that many measurements lead to is looked through only as often as the
+/// work allows, whether it is a number, a description, or nothing at all.
+#[test]
+fn many_references_to_an_element_of_long_text_end() {
+    let list: Vec<String> = (1000..6000)
+        .map(|id| measured("Diameter", id, "PASS", &item(101), ""))
+        .collect();
+    let read = |of_item: &str| {
+        let from = "<CharacteristicNominalId>51<";
+        let ours = characteristics();
+        assert!(ours.contains(from));
+        let ours = ours.replacen(from, of_item, 1);
+        let r = results(text(MM, STANDARD, &ours, &all(&list)).as_bytes()).unwrap();
+        (one(&r).len(), r.skipped)
+    };
+    let long = 1 << 20;
+    // White space round a text is nothing once the document is read.
+    let blank = format!("<CharacteristicNominalId>{}51\n<", " ".repeat(long));
+    assert_eq!(read(&blank), (5000, vec![]));
+    let most = scx_qif::read::MAX_WORK / long;
+    let described = format!(
+        "<Description>{}</Description><CharacteristicNominalId>51<",
+        "d".repeat(long)
+    );
+    let (found, skipped) = read(&described);
+    assert!(found > 0 && found <= most, "{found}");
+    assert_eq!(found + skipped.len(), 5000);
+    // A number of a million digits is none, and each look at it counts.
+    let number = format!("<CharacteristicNominalId>{}<", "1".repeat(long));
+    let (found, skipped) = read(&number);
+    let looked = skipped.iter().filter(|s| {
+        !matches!(
+            s,
+            Skipped::Measurement {
+                why: Unreadable::Limit,
+                ..
+            }
+        )
+    });
+    assert_eq!(found, 0);
+    assert!(looked.count() <= most);
+}
+
+/// Measurements without a number are named, each without another look through the document.
+#[test]
+fn many_measurements_without_a_number_are_named() {
+    let list: Vec<String> = (0..20_000)
+        .map(|_| measured("Diameter", 0, "PASS", &item(101), "").replacen(" id=\"0\"", "", 1))
+        .collect();
+    let r = results(text(MM, STANDARD, &characteristics(), &all(&list)).as_bytes()).unwrap();
+    assert!(one(&r).is_empty());
+    let none = Skipped::Measurement {
+        set: 900,
+        id: None,
+        why: Unreadable::Incomplete,
+    };
+    assert_eq!(r.skipped.len(), 20_000);
+    assert!(r.skipped.iter().all(|s| *s == none));
+}
+
 /// The document of two parts: `list` measured in one set that names `of_set`, and the
 /// components 951 and 952 with the serial numbers 001 and 002.
 fn two_parts(started: &str, list: &[String], of_set: &str) -> String {
