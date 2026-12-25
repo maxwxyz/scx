@@ -42,6 +42,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::part42::geom::{self as g, Placement};
@@ -600,13 +601,18 @@ impl<'a> Item<'a> {
     }
 
     fn vertex(&mut self, v: VertexId) -> Result<u64> {
+        self.vertex_at(v, None)
+    }
+
+    /// The `VERTEX_POINT` of `v`, with the point `at` in place of its own where one is given.
+    fn vertex_at(&mut self, v: VertexId, at: Option<Point3>) -> Result<u64> {
         if let Some(&id) = self.vertices.get(&v) {
             return Ok(id);
         }
         let Some(vx) = self.b.vertex(v) else {
             return Err(BodyCause::NotFinite.into());
         };
-        let p = p42::point(self.w, geometry::pt(vx.point()))?;
+        let p = p42::point(self.w, geometry::pt(at.unwrap_or(vx.point())))?;
         let id = self
             .w
             .add_distinct(Instance::simple("VERTEX_POINT", vec![s(), r(p)]))?;
@@ -649,8 +655,9 @@ impl<'a> Item<'a> {
         Ok(id)
     }
 
-    fn vertex_loop(&mut self, v: VertexId) -> Result<u64> {
-        let v = self.vertex(v)?;
+    /// The `VERTEX_LOOP` at the vertex `v`, whose point the file has `at`.
+    fn vertex_loop(&mut self, v: VertexId, at: Option<Point3>) -> Result<u64> {
+        let v = self.vertex_at(v, at)?;
         Ok(self
             .w
             .add_distinct(Instance::simple("VERTEX_LOOP", vec![s(), r(v)]))?)
@@ -713,7 +720,7 @@ impl<'a> Item<'a> {
         let loops: Vec<Vec<Use<'_>>> = if let Some(ball) = unseamed {
             // No outer bound: that one separates the face's inside from its outside (ISO
             // 10303-42, 5.5.18), which a point does not, nor one rim of several.
-            let bound = self.vertex_loop(ball.pole)?;
+            let bound = self.vertex_loop(ball.pole, ball.moved)?;
             bounds.push(self.w.add_distinct(Instance::simple(
                 "FACE_BOUND",
                 vec![s(), r(bound), boolean(true)],

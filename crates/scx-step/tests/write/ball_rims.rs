@@ -598,37 +598,38 @@ fn with_vertex_off(body: &Brep, v: VertexId, by: V) -> Brep {
 }
 
 /// A pole whose vertex is off it by more than the file's uncertainty, though within its own
-/// accuracy: a reader has the uncertainty alone to take a point for the pole by, and left such a
-/// ball unbuilt. The seam is written then, on a bored ball and on a whole one, along the axis and
-/// beside it. The other pole's vertex is not in the file, so it may be off, and a file that states
-/// the loosest accuracy has room for either.
+/// accuracy: a reader takes a point for the pole by the uncertainty alone, and left a ball with
+/// that vertex's point unbuilt. The pole itself is written then, for a bored ball and a whole one,
+/// the vertex off along the axis and beside it. A vertex the uncertainty has at the pole keeps its
+/// own point, as every one does in a file that states the loosest accuracy.
 #[test]
-fn a_pole_off_by_more_than_the_file_says_has_the_seam_written() {
+fn a_pole_off_by_more_than_the_file_says_is_written_where_the_sphere_has_it() {
     let (z, r) = ([0.0, 0.0, 1.0], 10.0);
-    let off = 10.0 * doc().resolution().zone().mm();
+    let zone = doc().resolution().zone().mm();
     let as_loose = WriteOptions::default().stating(ContextUncertainty::Loosest);
     for (name, cuts, faces) in [("whole", vec![], 1), ("bored", vec![Cut::bore(X, 3.0)], 3)] {
         let (body, volume, area) = cut_ball(z, X, r, &cuts);
         let (_, poles) = seams(&body, z);
-        for pole in poles {
-            let up = body.vertex(pole).unwrap().point().z > 0.0;
-            for by in [
-                [0.0, 0.0, off],
-                [0.0, 0.0, -off],
-                [off, 0.0, 0.0],
-                [0.0, off, 0.0],
-            ] {
-                let what = format!(
-                    "{name}, the {} pole off by {by:?}",
-                    if up { "upper" } else { "lower" }
-                );
-                let ball = with_vertex_off(&body, pole, by);
-                for (opts, want) in [(&WriteOptions::default(), usize::from(!up)), (&as_loose, 1)] {
-                    let w = run(|cx| write_bodies("part", &[Body::new("Ball", &ball)], opts, cx));
-                    let text = w.unwrap().into_parts().0.text;
-                    let (ex, _) = reads_as(&text, faces, volume, area, &what);
-                    assert_eq!(boundaries(&ex)[0], want, "{what}, {:?}", opts.uncertainty);
-                }
+        for (pole, way, off) in poles
+            .into_iter()
+            .flat_map(|p| [X, [0.0, 1.0, 0.0], z].map(|way| (p, way)))
+            .flat_map(|(p, way)| [-10.0, -1.2, 0.5, 1.2, 10.0].map(|n| (p, way, n * zone)))
+        {
+            let upper = body.vertex(pole).unwrap().point().z > 0.0;
+            let what = format!("{name}, upper pole {upper}, off by {off} along {way:?}");
+            let ball = with_vertex_off(&body, pole, way.map(|c| c * off));
+            for opts in [&WriteOptions::default(), &as_loose] {
+                let w = run(|cx| write_bodies("part", &[Body::new("Ball", &ball)], opts, cx));
+                let w = w.unwrap();
+                let stated = w.uncertainty;
+                let (ex, _) = reads_as(&w.into_parts().0.text, faces, volume, area, &what);
+                assert_eq!(boundaries(&ex)[0], 1, "{what}");
+                let at = vertex(&ex, refs(&ex, of_type(&ex, "VERTEX_LOOP")[0])[0]);
+                // The lower pole is not in the file.
+                let own = upper && off.abs() <= stated;
+                let from_pole = sub(at, [0.0, 0.0, r]);
+                let gap = sub(from_pole, way.map(|c| if own { c * off } else { 0.0 }));
+                assert!(dot(gap, gap).sqrt() < 1e-12, "{what}: {at:?}");
             }
         }
     }

@@ -350,6 +350,8 @@ pub struct Written {
     /// pole, and each hole's rim, instead.
     pub edges: Vec<Vec<Vec<(EdgeId, u64)>>>,
     /// Each vertex written and its `VERTEX_POINT`, by part and body.
+    /// The point is the vertex's own, but for a pole that bounds a sphere's face alone: where the
+    /// vertex is off it by more than the [`uncertainty`](Self::uncertainty), the pole is written.
     pub vertices: Vec<Vec<Vec<(VertexId, u64)>>>,
     /// The edges, vertices and procedural faces (their nets' gaps, PF1477) written whose
     /// accuracy is worse than the resolution.

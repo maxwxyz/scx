@@ -14,6 +14,7 @@ use scx_brep::{Edge, EdgeId, EdgeShape, Face, Loop, Use, Vertex, VertexId};
 use scx_curve::Curve;
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
+use scx_num::vector3d::Point3;
 use scx_surface::{Sphere, Surface};
 
 use super::{Item, point};
@@ -23,6 +24,8 @@ use crate::assemble::seam_has_room;
 pub(super) struct Unseamed<'b> {
     /// The pole on the face its `VERTEX_LOOP` is at.
     pub pole: VertexId,
+    /// The pole's own point, where the vertex is too far off it for the file.
+    pub moved: Option<Point3>,
     /// Its rims, each in its order about the natural normal; none on a whole sphere.
     pub rims: Vec<Vec<Use<'b>>>,
 }
@@ -81,10 +84,9 @@ fn apart(lp: Loop<'_>) -> Option<(Vec<Edge<'_>>, Vec<Ring<'_>>)> {
     open.is_empty().then_some((seam, rings))
 }
 
-/// How far `v` is from `ball`'s pole on the `side` of its axis (1 or -1), in mm.
-fn off_pole(ball: &Sphere, v: Vertex<'_>, side: f64) -> f64 {
-    let pole = ball.frame().origin() + *ball.frame().z() * (side * ball.radius().mm());
-    (v.point() - pole).length()
+/// `ball`'s pole on the `side` of its axis (1 or -1).
+fn pole_of(ball: &Sphere, side: f64) -> Point3 {
+    ball.frame().origin() + *ball.frame().z() * (side * ball.radius().mm())
 }
 
 impl Item<'_> {
@@ -100,6 +102,11 @@ impl Item<'_> {
     /// the seam's two vertices and edge do (5.5.14). The pole is the one along the placement's
     /// axis, where other systems write it.
     ///
+    /// The point is the pole's vertex as the body has it. That may be off the pole by its own
+    /// accuracy, which the file does not state, and a reader takes a point for the pole by the
+    /// file's uncertainty: a vertex further off than that has the pole itself written, which is on
+    /// the sphere and within the vertex's accuracy of it.
+    ///
     /// The seam is written, as the body has it,
     /// - where it is a loop of its own beside others: it runs through no hole;
     /// - where it does not run from the one pole to the other, each piece of it an arc of a
@@ -107,9 +114,6 @@ impl Item<'_> {
     ///   rim, and a vertex between two pieces is there for a reason the sphere does not give;
     /// - where another face uses it, something else meets a pole, or the file refers to one of its
     ///   pieces or to a pole ([`Self::named`]);
-    /// - where the vertex the point would be at is off the pole by more than the file's
-    ///   uncertainty, though within its own accuracy: a reader has the uncertainty alone to take it
-    ///   for the pole by;
     /// - where two rims share a vertex: a face's bounds share none;
     /// - and where a reader has no room to put a seam back ([`seam_has_room`]): the holes leave
     ///   no meridian clear, or a rim passes so near a pole that a reader may take it for one that
@@ -170,11 +174,8 @@ impl Item<'_> {
         } else {
             return None;
         };
-        // The file does not say how far this point is off, only its uncertainty.
-        if off_pole(ball, pole, 1.0) > self.uncertainty {
-            return None;
-        }
-        let pole = pole.id();
+        let exact = pole_of(ball, 1.0);
+        let moved = ((pole.point() - exact).length() > self.uncertainty).then_some(exact);
         let mut met = BTreeSet::new();
         if !rims.iter().flatten().all(|u| met.insert(u.start().id())) {
             return None;
@@ -187,7 +188,11 @@ impl Item<'_> {
                 EdgeShape::Collapsed => None,
             })
             .collect::<Option<Vec<(&Curve, Extent1d)>>>()?;
-        seam_has_room(face.surface(), &edges, self.uncertainty).then_some(Unseamed { pole, rims })
+        seam_has_room(face.surface(), &edges, self.uncertainty).then_some(Unseamed {
+            pole: pole.id(),
+            moved,
+            rims,
+        })
     }
 
     /// Whether `edge` is a piece of `ball`'s seam and nothing else: used by one face alone, twice,
@@ -211,10 +216,10 @@ impl Item<'_> {
             && (!piece || (arc.frame().z().dot(*frame.z()) * radius).abs() <= on)
     }
 
-    /// Whether `v` is at `ball`'s pole on the `side` of its axis (1 or -1), as accurate as the body
-    /// has it.
+    /// Whether `v` is at `ball`'s pole on the `side` of its axis (1 or -1), as accurate as the
+    /// body has it.
     fn at_pole(&self, ball: &Sphere, v: Vertex<'_>, side: f64) -> bool {
-        off_pole(ball, v, side) <= self.within(v.accuracy())
+        (v.point() - pole_of(ball, side)).length() <= self.within(v.accuracy())
     }
 
     /// The recorded accuracy, never below the body's resolution, in mm.
