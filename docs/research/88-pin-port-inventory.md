@@ -166008,3 +166008,19 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+## PF9237 as built (2026-12-25): two reads of a net's own seam that PF7311 and PF7559 made wrong
+
+A closed net that records no period has a seam since those rows. Two form twins of rounds were lost by it, each for a reason of its own.
+
+- **A loop that starts on the net's seam.** `room::swallowed` asks whether a loop the blend does not bound still lies in the face. With the
+  seam's edges passed over it asks the rim's first point, `u = -2e-14` where the net begins at 0. A point before a bounded domain's start
+  lies in no region of the face, so the rim was "left outside" and the round refused `Consumed`. The point is now held in the wall's
+  domain (`UvDomain::held`, which the drop trace had as its own): a face's loops leave it by rounding alone.
+- **A seam beside an edge, on the other side of it.** `trace::seam_beside` unrolls a net where its seam comes within the round's setback
+  of the edge, so that the rail can cross it. A pocket's opening parts a wall's seam too: the piece left ends beside the opening's upright
+  edge, on the opening's side, and the rail lies on the other. The wall unrolled for it no longer stood for the cylinder it is, and a pair
+  of faces stayed undecided. A part of the seam past an end of the edge and on the side away from the face (`trace::off_ends`) is now left out.
+- The seam PF7311 is about, a ball's across a corner's rail, lies on the face's side and is unrolled as before (`sphere_box_seam_exit`).
+- The pin builds both; it turns a cylinder's seam out of the band (`turn_seam`) where scx unrolls the net.
+- The pin's swept-cut test at two placements with the seam in the window ("0, 0" and "0, 5") still refuses `PastFace` at 0.25 on the net, as before PF7311.
+- sampled: none. retries: none. slow-downs: beside such a seam, its curve is enclosed up to 41 times against the two ends' planes; not measured.

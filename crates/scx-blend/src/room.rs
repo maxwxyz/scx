@@ -564,8 +564,10 @@ fn vertices(face: Face<'_>) -> BTreeSet<VertexId> {
 /// and further than the zone from every edge the blend bounds the face by, puts the loop
 /// outside (row `PF7372`: a mouth touching the contact line may have any of its points there,
 /// its first vertex too, which says nothing of its side). A middle is asked of a curve the face
-/// uses once alone; a pole has no place in the chart. A loop whose place the enclosures do
-/// not decide is taken to be inside.
+/// uses once alone; a pole has no place in the chart. A point is asked in the wall's domain:
+/// a face's loops leave it by rounding alone, and a mouth that starts on the wall's seam,
+/// `-2e-14` where the net begins at 0, was outside every region of it (row `PF9237`). A loop
+/// whose place the enclosures do not decide is taken to be inside.
 ///
 /// # Errors
 ///
@@ -598,6 +600,7 @@ fn swallowed(
         uses.filter(|u| u.edge == e).count()
     };
     let seam = |e: EdgeId| uses_of(e) == 2 && !scx_brep::seam::is_slit(&rec.surface, &rec.loops, e);
+    let domain = face.surface().domain();
     for l in &rest {
         // loops that bound a region only with another (two rings of a tube with no seam) are
         // asked with every loop but this one
@@ -614,7 +617,7 @@ fn swallowed(
                 UseGeom::Point(p) => (*p, None),
             };
             let ats = (i == 0).then_some(start).into_iter().chain(middle);
-            for at in ats {
+            for at in ats.map(|at| domain.held(at)) {
                 let side = by_blend
                     .contains_uv(at)
                     .or_else(|| with_others.contains_uv(at));
