@@ -2,7 +2,8 @@
 //! The index over the DATA sections against the plain walk over them, section by section, and
 //! the work one look-up takes, counted.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use scx_num::hash::Rng;
 
@@ -113,12 +114,12 @@ fn the_index_answers_as_the_walk_over_the_sections() {
                 }
             }
             for id in ids {
-                text.push_str(&format!("#{id}=A('sixteen bytes');"));
+                let _ = write!(text, "#{id}=A('sixteen bytes');");
             }
             text.push_str("ENDSEC;");
         }
         text.push_str("END-ISO-10303-21;");
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for (id, _) in ex.instances() {
             if !seen.insert(id) {
                 warned.push(id);
