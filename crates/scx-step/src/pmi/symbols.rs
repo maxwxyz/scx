@@ -181,7 +181,7 @@ pub fn drawn(ex: &Exchange) -> Drawings {
         });
         // A symbol whose text is not there: what it is, only its geometry's name says.
         let lost = drawn_as.is_some() && has().any(|t| t.missing);
-        let read = read.and_then(|()| if lost { Err(Skip::Broken) } else { Ok(()) });
+        let read = read.and(if lost { Err(Skip::Broken) } else { Ok(()) });
         // What stops one text stops those after it, so a property is named once.
         if let Err(why) = read {
             out.skipped.push(Skipped {
