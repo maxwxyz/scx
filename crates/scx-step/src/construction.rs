@@ -10,13 +10,13 @@
 //! A surface model or a solid among it was read as a body of the file before. Its number then,
 //! and those of the bodies about it, are kept ([`ImportedBody::number`](crate::ImportedBody)).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_num::math::Affine;
 use scx_p21::error::Limit;
 use scx_p21::product::{
-    BodyKind, ItemKind, Link, MAX_ASSEMBLY_DEPTH, MAX_VISITS, ProductStructure, Transformation,
-    body_kind,
+    BodyKind, Item, ItemKind, Link, MAX_ASSEMBLY_DEPTH, MAX_VISITS, ProductStructure,
+    Transformation, body_kind,
 };
 use scx_p21::{Exchange, P21Error};
 
@@ -120,12 +120,24 @@ pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, V
     if ps.construction.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let mut ties: Vec<Vec<(usize, &Link)>> = vec![Vec::new(); ps.representations.len()];
-    for (i, link) in ps.links.iter().enumerate() {
-        if ps.placing.binary_search(&i).is_ok() {
-            continue;
+    let mut ties: Vec<Vec<(usize, Tie<'_>)>> = vec![Vec::new(); ps.representations.len()];
+    let links = ps.links.iter().enumerate();
+    let links = links.filter(|(i, _)| ps.placing.binary_search(i).is_err());
+    let links = links.map(|(_, l)| (l.rep_1, l.rep_2, Tie::Link(l)));
+    let items = ps.representations.iter().flat_map(|r| &r.items);
+    let unread = items.filter(|i| matches!(i.kind, ItemKind::Unread(_)));
+    let unread: BTreeSet<u64> = unread.map(|i| i.entity).collect();
+    let mut unlocated = BTreeMap::new();
+    let mut lost = Vec::new();
+    for l in &ps.unlocated {
+        if unread.contains(&l.entity) {
+            unlocated.insert((l.from, l.entity), l.to);
+        } else {
+            lost.push((l.from, l.to, Tie::Lost(l.entity)));
         }
-        for (from, to) in [(link.rep_1, link.rep_2), (link.rep_2, link.rep_1)] {
+    }
+    for (rep_1, rep_2, link) in links.chain(lost) {
+        for (from, to) in [(rep_1, rep_2), (rep_2, rep_1)] {
             if ps.construction.binary_search(&to).is_ok()
                 && let Some(ties) = ties.get_mut(from)
             {
@@ -137,7 +149,8 @@ pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, V
         walk,
         ex,
         ties,
-        maps: maps(ps),
+        maps: maps(ps, &unlocated),
+        unlocated,
         out: Vec::new(),
         seen: BTreeSet::new(),
         reached: vec![false; ps.representations.len()],
@@ -170,15 +183,26 @@ pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, V
 }
 
 /// The mapped items of each representation, by their places in it.
-fn maps(ps: &ProductStructure) -> Vec<Vec<usize>> {
-    let is = |k: &ItemKind| matches!(k, ItemKind::Mapped { .. });
-    ps.representations
-        .iter()
-        .map(|r| {
-            let items = r.items.iter().enumerate();
-            items.filter(|(_, i)| is(&i.kind)).map(|(k, _)| k).collect()
-        })
-        .collect()
+fn maps(ps: &ProductStructure, unlocated: &BTreeMap<(usize, u64), usize>) -> Vec<Vec<usize>> {
+    let reps = ps.representations.iter().enumerate();
+    reps.map(|(rep, r)| {
+        let is = |i: &Item| match i.kind {
+            ItemKind::Mapped { .. } => true,
+            ItemKind::Unread(_) => unlocated.contains_key(&(rep, i.entity)),
+            _ => false,
+        };
+        let items = r.items.iter().enumerate();
+        items.filter(|(_, i)| is(i)).map(|(k, _)| k).collect()
+    })
+    .collect()
+}
+
+/// What ties construction geometry to a representation.
+#[derive(Clone, Copy)]
+enum Tie<'a> {
+    Link(&'a Link),
+    /// A relationship (entity id) whose transformation cannot be read.
+    Lost(u64),
 }
 
 /// A placement as a key: its matrix, `None` for what is not placed.
@@ -204,16 +228,17 @@ struct List<'a, 'w> {
     ex: &'a Exchange,
     /// The representations of construction geometry tied to each representation, with their
     /// relationships.
-    ties: Vec<Vec<(usize, &'a Link)>>,
+    ties: Vec<Vec<(usize, Tie<'a>)>>,
     maps: Vec<Vec<usize>>,
+    /// What each mapped item whose placement cannot be read maps, by its representation.
+    unlocated: BTreeMap<(usize, u64), usize>,
     out: Vec<ConstructionItem>,
     /// The representations gone through for the part, each through its mapped items and where it
     /// was placed.
     seen: BTreeSet<(usize, Vec<u64>, Place)>,
     /// The representations gone through for any part.
     reached: Vec<bool>,
-    /// The items listed for the part, each through its mapped items and where its
-    /// representation was placed.
+    /// The items listed for the part, each through its mapped items and where it was placed.
     listed: BTreeSet<(u64, Vec<u64>, Place)>,
     /// The representations (entity ids) said to be too deep.
     too_deep: BTreeSet<u64>,
@@ -266,6 +291,9 @@ impl List<'_, '_> {
     /// Counts one more look at something of `id` that is not an item listed; `false` past
     /// [`MAX_VISITS`], after which nothing more is walked.
     fn visits(&mut self, id: u64) -> bool {
+        if self.reach.full {
+            return false;
+        }
         self.reach.visits += 1;
         if self.reach.visits > MAX_VISITS {
             self.reach.full = true;
@@ -314,7 +342,10 @@ impl List<'_, '_> {
             if entered.contains(&rep) {
                 let mut at = before;
                 while let Some(&(through, before)) = at.and_then(|at| way.get(at)) {
-                    if !self.visits(self.entity(rep)) || through == rep {
+                    if !self.visits(self.entity(rep)) {
+                        return;
+                    }
+                    if through == rep {
                         break;
                     }
                     at = before;
@@ -354,9 +385,12 @@ impl List<'_, '_> {
                     if self.visits(r.entity) && !self.unmapped.contains(&item.entity) {
                         self.unmapped(item.entity, MappedFault::Unread(why.clone()));
                     }
+                    self.mapped(rep, k, world, via, true);
                 }
                 _ => {
-                    if !self.listed.insert((item.entity, via.clone(), place(world))) {
+                    let placement = self.walk.sized(item.entity, r.entity, world);
+                    let listed = (item.entity, via.clone(), place(&placement));
+                    if !self.listed.insert(listed) {
                         self.visits(r.entity);
                         continue;
                     }
@@ -375,7 +409,7 @@ impl List<'_, '_> {
                         representation: r.entity,
                         read_in: self.walk.read_in(item.entity).unwrap_or(r.entity),
                         mapped_by: via.clone(),
-                        placement: self.walk.sized(item.entity, r.entity, world),
+                        placement,
                         numbers: Vec::new(),
                     });
                 }
@@ -401,20 +435,32 @@ impl List<'_, '_> {
     fn mapped(&mut self, rep: usize, at: usize, world: &World, via: &mut Vec<u64>, listed: bool) {
         let ps = self.walk.ps;
         let item = ps.representations.get(rep).and_then(|r| r.items.get(at));
-        let Some((entity, map, target)) = item.and_then(|i| match &i.kind {
-            ItemKind::Mapped { map, target } => Some((i.entity, ps.maps.get(*map)?, target)),
-            _ => None,
-        }) else {
+        let Some(item) = item else {
             return;
         };
-        let Some(world) = mapped(world, target, &map.origin, entity) else {
-            if listed && self.visits(entity) {
-                self.unmapped(entity, MappedFault::NotFinite);
+        let entity = item.entity;
+        let (to, world) = match &item.kind {
+            ItemKind::Mapped { map, target } => {
+                let Some(map) = ps.maps.get(*map) else {
+                    return;
+                };
+                let world = mapped(world, target, &map.origin, entity);
+                if world.is_none() && listed && self.visits(entity) {
+                    self.unmapped(entity, MappedFault::NotFinite);
+                }
+                let nowhere = World::Unplaced(Unplaced::Degenerate { entity });
+                (map.representation, world.unwrap_or(nowhere))
             }
-            return;
+            _ => match self.unlocated.get(&(rep, entity)) {
+                Some(&to) => (to, unread(world, entity)),
+                None => return,
+            },
         };
         via.push(entity);
-        for next in self.walk.closure(map.representation) {
+        for next in self.walk.closure(to) {
+            if self.reach.full {
+                break;
+            }
             if listed {
                 self.construction(next, &world, via);
             } else {
@@ -432,7 +478,11 @@ impl List<'_, '_> {
 /// Where what `link` ties to a shape placed by `world` is: with the shape itself, or moved by
 /// the relationship's transformation, which takes `rep_1` into `rep_2`. `to` is the side of
 /// the construction geometry.
-fn tie_placement(world: &World, link: &Link, to: usize) -> World {
+fn tie_placement(world: &World, tie: Tie<'_>, to: usize) -> World {
+    let link = match tie {
+        Tie::Link(link) => link,
+        Tie::Lost(entity) => return unread(world, entity),
+    };
     let Some(transformation) = &link.transformation else {
         return *world;
     };
@@ -461,6 +511,14 @@ fn tie_placement(world: &World, link: &Link, to: usize) -> World {
         }),
         |local| composed(shape, &local, link.entity),
     )
+}
+
+/// Where what `entity` places in `world` is, its placement not read.
+fn unread(world: &World, entity: u64) -> World {
+    match world {
+        World::Placed(_) => World::Unplaced(Unplaced::Unread { entity }),
+        unplaced @ World::Unplaced(_) => *unplaced,
+    }
 }
 
 fn left_out(error: P21Error) -> ImportWarning {

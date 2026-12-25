@@ -144,6 +144,12 @@ pub enum Unplaced {
         /// item).
         entity: u64,
     },
+    /// The placement cannot be read: [`ImportWarning::MappedItemLeftOut`] or
+    /// [`ImportWarning::RecordLeftOut`] says why.
+    Unread {
+        /// The mapped item or the relationship (entity id).
+        entity: u64,
+    },
     /// The length unit of the representation that lists the body is missing or contradictory,
     /// so the size of its numbers against the body's own is not known.
     Units {
@@ -172,7 +178,8 @@ pub struct PlacedBody {
     /// Where it is.
     pub world: World,
     /// Its place in [`ProductTree::placed`] as it would be with the bodies of
-    /// [`ProductTree::placed_construction`] among the others, as they once were.
+    /// [`ProductTree::placed_construction`] among the others, as they once were. The bodies of
+    /// a part that only construction geometry copies had no place; their numbers come last.
     pub number: usize,
 }
 
@@ -240,8 +247,9 @@ const TEMPLATE_WORK: usize = 1 << 16;
 pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 
 /// Expand `ps`. `lengths` has the length factor of each representation that lists a body, and
-/// `read_in` the representation each body is read in (entity ids), so an instance placed through another representation with a
-/// different length unit is scaled by the ratio. `ex` is the file `ps` is read from.
+/// `read_in` the representation each body is read in (entity ids), so an instance placed through
+/// another representation with a different length unit is scaled by the ratio. `ex` is the file
+/// `ps` is read from.
 pub(crate) fn tree(
     ex: &Exchange,
     ps: &ProductStructure,
@@ -322,7 +330,15 @@ pub(crate) fn tree(
     // perf: a file of two or more roots and no assembly usage pays a walk of each root's
     // mapped items (bounded by TEMPLATE_WORK); +0.74M instructions (+7.9% of the test) on a
     // solid mapped three times in a part (PF3209).
-    let templates = walk.templates();
+    // Sketches were followed too once: a part only a sketch copies is one of the file now, and
+    // its bodies are numbered after the others.
+    let once = walk.templates(true);
+    let templates: BTreeSet<usize> = if once.is_empty() || ps.construction.is_empty() {
+        once.clone()
+    } else {
+        once.intersection(&walk.templates(false)).copied().collect()
+    };
+    let is_new = |n: &scx_p21::product::Node| n.parent.is_none() && once.contains(&n.definition);
     // Relies on every node's `parent` being `None` for a root: a placed child is never a template.
     let nodes: Vec<_> = nodes
         .into_iter()
@@ -336,6 +352,7 @@ pub(crate) fn tree(
     let mut instances: Vec<Instance> = Vec::with_capacity(nodes.len());
     // Each with whether construction geometry places it.
     let mut placed: Vec<(PlacedBody, bool)> = Vec::new();
+    let mut new_at = Vec::new();
     for node in &nodes {
         let definition = ps
             .definitions
@@ -399,6 +416,9 @@ pub(crate) fn tree(
                 }
             }
         }
+        if is_new(node) {
+            new_at.push(from..placed.len());
+        }
         instances.push(Instance {
             part: node.definition,
             by: used.map(|o| Use {
@@ -412,8 +432,18 @@ pub(crate) fn tree(
         });
     }
     let (mut of_parts, mut placed_construction) = (Vec::new(), Vec::new());
-    for (number, (mut p, sketched)) in placed.into_iter().enumerate() {
-        p.number = number;
+    let mut number = 0;
+    let mut new_number = placed.len() - new_at.iter().map(ExactSizeIterator::len).sum::<usize>();
+    let mut new_at = new_at.into_iter().peekable();
+    for (at, (mut p, sketched)) in placed.into_iter().enumerate() {
+        while new_at.next_if(|new| new.end <= at).is_some() {}
+        let next = if new_at.peek().is_some_and(|new| new.contains(&at)) {
+            &mut new_number
+        } else {
+            &mut number
+        };
+        p.number = *next;
+        *next += 1;
         if sketched {
             placed_construction.push(p);
         } else {
@@ -620,8 +650,8 @@ impl Walk<'_> {
     /// mapping from the roots that are kept (those whose shapes are not all mapped). A root
     /// mapped only by other templates (a cycle) is kept. Where the walk would pass
     /// [`TEMPLATE_WORK`] steps (or the body or visit limit) nothing is a template, and every
-    /// root is read as before.
-    fn templates(&self) -> BTreeSet<usize> {
+    /// root is read as before. `sketches` is whether a copy among construction geometry counts.
+    fn templates(&self, sketches: bool) -> BTreeSet<usize> {
         let roots = &self.ps.roots;
         if roots.len() < 2 || roots.len() > TEMPLATE_WORK || !self.ps.occurrences.is_empty() {
             return BTreeSet::new();
@@ -641,9 +671,11 @@ impl Walk<'_> {
             }
             products.push((d, shapes));
         }
-        let Some(sources) =
-            self.mapped_shapes(products.iter().flat_map(|p| p.1.iter().copied()), &mut work)
-        else {
+        let Some(sources) = self.mapped_shapes(
+            products.iter().flat_map(|p| p.1.iter().copied()),
+            sketches,
+            &mut work,
+        ) else {
             return BTreeSet::new();
         };
         let (templates, kept): (Vec<_>, Vec<_>) = products
@@ -652,9 +684,11 @@ impl Walk<'_> {
         if templates.is_empty() || kept.is_empty() {
             return BTreeSet::new();
         }
-        let Some(placed) =
-            self.mapped_shapes(kept.iter().flat_map(|p| p.1.iter().copied()), &mut work)
-        else {
+        let Some(placed) = self.mapped_shapes(
+            kept.iter().flat_map(|p| p.1.iter().copied()),
+            sketches,
+            &mut work,
+        ) else {
             return BTreeSet::new();
         };
         templates
@@ -669,11 +703,12 @@ impl Walk<'_> {
     /// `work`, as the tree's walk makes it; `None` where `work` passes [`TEMPLATE_WORK`] or the
     /// bodies listed pass [`MAX_VISITS`] (the walk would refuse). A mapping whose placement is
     /// not finite reaches nothing; one that is finite but singular reaches no shape itself, but
-    /// its mapped items are still followed (a nested operator may undo its scale). What
-    /// construction geometry places is no copy of a part, so nothing is followed from it.
+    /// its mapped items are still followed (a nested operator may undo its scale).
+    /// Construction geometry is followed where `sketches` says so.
     fn mapped_shapes(
         &self,
         starts: impl Iterator<Item = usize>,
+        sketches: bool,
         work: &mut usize,
     ) -> Option<BTreeSet<usize>> {
         let mut frontier: Vec<(usize, Affine)> = starts.map(|r| (r, Affine::IDENTITY)).collect();
@@ -685,7 +720,7 @@ impl Walk<'_> {
                 let Some(r) = self.ps.representations.get(rep) else {
                     continue;
                 };
-                if self.constructs(rep) {
+                if !sketches && self.constructs(rep) {
                     continue;
                 }
                 *work += r.items.len();
@@ -752,11 +787,15 @@ impl Walk<'_> {
     /// `rep` and every representation reachable from it through plain relationships.
     pub fn closure(&self, rep: usize) -> Vec<usize> {
         let mut seen = vec![rep];
+        if self.plain.get(rep).is_none_or(Vec::is_empty) {
+            return seen;
+        }
+        let mut found = BTreeSet::from([rep]);
         let mut at = 0;
         while let Some(&r) = seen.get(at) {
             at += 1;
             for &next in self.plain.get(r).map_or(&[][..], Vec::as_slice) {
-                if !seen.contains(&next) {
+                if found.insert(next) {
                     seen.push(next);
                 }
             }

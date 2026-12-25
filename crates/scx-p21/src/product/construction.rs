@@ -4,7 +4,7 @@
 //! `CONSTRUCTIVE_GEOMETRY_REPRESENTATION`, tied to the shape of a part by a
 //! `CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP`, or the tessellated kind of either.
 
-use super::ProductStructure;
+use super::{Link, ProductStructure};
 use crate::exchange::Instance;
 
 /// The representations of construction geometry.
@@ -38,8 +38,8 @@ pub(super) struct Said {
     pub kind: Vec<bool>,
     /// The representations the mapped items of each place.
     pub maps: Vec<Vec<usize>>,
-    /// Those a relationship of construction geometry names second.
-    pub tied: Vec<usize>,
+    /// The two representations of each relationship of construction geometry.
+    pub tied: Vec<(usize, usize)>,
 }
 
 /// The representations of `s` that hold construction geometry, ascending.
@@ -49,28 +49,55 @@ pub(super) struct Said {
 /// same as one of these. A representation of a product's own shape is none: what
 /// a `SHAPE_DEFINITION_REPRESENTATION` names, whatever its kind, what a relationship without a
 /// transformation says is the same shape, and what the mapped items of these place.
+///
+/// Where one of the two that such a relationship names is of that kind, it does not say the
+/// other is the shape of a product. It says the other is construction geometry only where
+/// records lead from a product's shape to it: else the other may be the shape itself.
 pub(super) fn representations(s: &ProductStructure, said: &Said) -> Vec<usize> {
     let is = |r: usize| said.kind.get(r).copied().unwrap_or(false);
-    let mut same: Vec<Vec<usize>> = vec![Vec::new(); s.representations.len()];
-    for (i, l) in s.links.iter().enumerate() {
-        let apart = l.construction || l.transformation.is_some() || is(l.rep_1) || is(l.rep_2);
-        if apart || s.placing.binary_search(&i).is_ok() {
-            continue;
-        }
-        for (from, to) in [(l.rep_1, l.rep_2), (l.rep_2, l.rep_1)] {
-            if let Some(same) = same.get_mut(from) {
-                same.push(to);
+    let links = s.links.iter().enumerate();
+    let links = links.filter(|(i, _)| s.placing.binary_search(i).is_err());
+    let links: Vec<_> = links.map(|(_, l)| l).collect();
+    let is_same = |l: &Link| !l.construction && l.transformation.is_none();
+    let of_shapes = |l: &Link| is_same(l) && !is(l.rep_1) && !is(l.rep_2);
+    let ends = |l: &Link| (l.rep_1, l.rep_2);
+    let count = s.representations.len();
+    let same = joined(
+        count,
+        links.iter().filter(|l| of_shapes(l)).map(|l| ends(l)),
+    );
+    let shapes = s.definitions.iter().flat_map(|d| d.shapes.iter().copied());
+    let shapes: Vec<usize> = shapes.collect();
+    let own = reached(&said.maps, shapes.clone(), &same, &[]);
+    let any = links
+        .iter()
+        .map(|l| ends(l))
+        .chain(said.tied.iter().copied());
+    let of_a_part = reached(&said.maps, shapes, &joined(count, any), &[]);
+    let led_to = |l: &Link| of_a_part.get(l.rep_1) == Some(&true);
+    let alike = links
+        .iter()
+        .filter(|l| of_shapes(l) || is_same(l) && led_to(l));
+    let alike = joined(count, alike.map(|l| ends(l)));
+    // One written the other way round names a product's own shape second, which `own` keeps out.
+    let starts = (0..s.representations.len()).filter(|r| is(*r));
+    let starts = starts.chain(said.tied.iter().map(|t| t.1)).collect();
+    let construction = reached(&said.maps, starts, &alike, &own);
+    let marked = construction.iter().enumerate().filter(|(_, c)| **c);
+    marked.map(|(r, _)| r).collect()
+}
+
+/// What each of `count` representations is joined to by `pairs`, either way.
+fn joined(count: usize, pairs: impl Iterator<Item = (usize, usize)>) -> Vec<Vec<usize>> {
+    let mut to: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (a, b) in pairs {
+        for (from, other) in [(a, b), (b, a)] {
+            if let Some(to) = to.get_mut(from) {
+                to.push(other);
             }
         }
     }
-    let shapes = s.definitions.iter().flat_map(|d| d.shapes.iter().copied());
-    let own = reached(&said.maps, shapes.collect(), &same, &[]);
-    // One written the other way round names a product's own shape second, which `own` keeps out.
-    let starts = (0..s.representations.len()).filter(|r| is(*r));
-    let starts = starts.chain(said.tied.iter().copied()).collect();
-    let construction = reached(&said.maps, starts, &same, &own);
-    let marked = construction.iter().enumerate().filter(|(_, c)| **c);
-    marked.map(|(r, _)| r).collect()
+    to
 }
 
 /// The representations reached from those `open`, through `same` and through `maps`, but

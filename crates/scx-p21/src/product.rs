@@ -125,6 +125,11 @@ pub struct ProductStructure {
     /// place, and what a relationship without a transformation says is the same as one of
     /// these. A mapped item or a relationship whose placement cannot be read counts too.
     pub construction: Vec<usize>,
+    /// The mapped items ([`ItemKind::Unread`]) and the relationships
+    /// ([`Self::left_out`]) that name two representations but not, in a way that can be read,
+    /// where one is in the other, by the representation they start from. None places a
+    /// component.
+    pub unlocated: Vec<Unlocated>,
     /// What the file gets wrong, in the order of the records at fault: a record left out
     /// (a relationship, an occurrence, a shape or placement of one, a styled item), an item a
     /// representation lists that is not in the file, or a definition kept without its product.
@@ -295,6 +300,18 @@ pub struct Link {
     /// Whether it is a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP` (or the tessellated
     /// kind): `rep_2` is construction geometry of `rep_1`, not the same shape.
     pub construction: bool,
+}
+
+/// A mapped item or a relationship whose placement cannot be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unlocated {
+    /// The mapped item or the relationship (entity id).
+    pub entity: u64,
+    /// The representation that lists the item, or `rep_1` (index into
+    /// [`ProductStructure::representations`]).
+    pub from: usize,
+    /// The representation it maps, or `rep_2`.
+    pub to: usize,
 }
 
 /// The `transformation_operator` of a relationship with transformation.
@@ -1140,7 +1157,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     // Every representation reached, and the maps its mapped items use.
     let mut reps: BTreeSet<u64> = BTreeSet::new();
     let mut maps: BTreeMap<u64, u64> = BTreeMap::new(); // map → the representation it maps
-    let mut mapped: Vec<(u64, u64)> = Vec::new(); // (representation, one it maps)
+    let mut mapped: Vec<(u64, u64, u64)> = Vec::new(); // (representation, item, one it maps)
     while let Some(r) = pending.pop() {
         if !reps.insert(r) {
             continue;
@@ -1160,7 +1177,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                 && let Ok((map, rep)) = mapped_representation(ex, item, ie)
             {
                 maps.insert(map, rep);
-                mapped.push((r, rep));
+                mapped.push((r, item, rep));
                 pending.push(rep);
             }
         }
@@ -1257,6 +1274,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     // Relationships between representations.
     let mut links: BTreeMap<u64, usize> = BTreeMap::new();
     let mut tied = Vec::new();
+    let mut unlocated = Vec::new();
     for (id, [r1, r2]) in link_ids {
         let (Some(l), Some(&rep_1), Some(&rep_2)) = (
             ex.get(id).and_then(link_params),
@@ -1267,10 +1285,15 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         };
         let construction = ex.get(id).is_some_and(construction::ties);
         if construction {
-            tied.push(rep_2);
+            tied.push((rep_1, rep_2));
         }
         let transformation = transformation(ex, &out, id, (rep_1, rep_2), l.operator, assume);
         let Some(transformation) = faults.keep(id, transformation) else {
+            unlocated.push(Unlocated {
+                entity: id,
+                from: rep_1,
+                to: rep_2,
+            });
             continue;
         };
         links.insert(id, out.links.len());
@@ -1361,14 +1384,32 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         .iter()
         .map(|r| ex.get(r.entity).is_some_and(is_construction))
         .collect();
+    unlocated.retain(|l| !placing.contains(&l.entity));
+    let unread: BTreeSet<u64> = out
+        .representations
+        .iter()
+        .flat_map(|r| &r.items)
+        .filter(|i| matches!(i.kind, ItemKind::Unread(_)))
+        .map(|i| i.entity)
+        .collect();
     let mut maps = vec![Vec::new(); kind.len()];
-    for (from, to) in mapped {
+    for (from, item, to) in mapped {
         if let (Some(&from), Some(&to)) = (rep_index.get(&from), rep_index.get(&to))
             && let Some(maps) = maps.get_mut(from)
         {
             maps.push(to);
+            if unread.contains(&item) {
+                unlocated.push(Unlocated {
+                    entity: item,
+                    from,
+                    to,
+                });
+            }
         }
     }
+    unlocated.sort_unstable_by_key(|l| (l.from, l.entity, l.to));
+    unlocated.dedup();
+    out.unlocated = unlocated;
     let said = construction::Said { kind, maps, tied };
     out.construction = construction::representations(&out, &said);
     out.roots = used
