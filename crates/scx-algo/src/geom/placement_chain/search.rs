@@ -13,10 +13,6 @@ use scx_num::interval::{Ivl, cmax, cmin};
 
 use super::{Chain, ChainError, Extreme, Question, Range, Reached, Reading, Verdict, numbered};
 
-/// The most parts of the input box one hunt keeps: with the most inputs a chain has this bounds the
-/// memory of both to about 32 MB. A hunt that has this many stops, as if its budget had run out.
-const MAX_PARTS: usize = 16_384;
-
 /// How many times the width of the best result's own enclosure is as close as a bound is asked to
 /// come. Dividing on makes only the rounding smaller, and that does not get smaller.
 const ROUNDINGS: f64 = 4.0;
@@ -27,6 +23,9 @@ pub(super) struct Ask<'a> {
     pub(super) question: Question,
     pub(super) limits: Option<Ivl>,
     pub(super) gap: f64,
+    /// The most parts of the box a hunt keeps. One that would keep more ends as if its budget had
+    /// run out.
+    pub(super) most_parts: usize,
 }
 
 /// What the two hunts came back with.
@@ -127,7 +126,7 @@ impl Part {
 
 /// The middle of `x`, inside it. The halves are added, as the ends may overflow together.
 fn middle(x: Ivl) -> f64 {
-    (x.lo * 0.5 + x.hi * 0.5).max(x.lo).min(x.hi)
+    cmin(cmax(x.lo * 0.5 + x.hi * 0.5, x.lo), x.hi)
 }
 
 /// The search for one end of the range.
@@ -137,7 +136,8 @@ struct Hunt<'a> {
     /// The limit on this end, signed.
     limit: Option<f64>,
     parts: BinaryHeap<Part>,
-    /// The farthest bound of the parts no longer divided. Infinite until the whole box is read.
+    /// The farthest bound of the parts no longer divided; before the first part is made, the bound
+    /// known for the whole box, infinite until that is read.
     settled: f64,
     /// How far the best inputs read take the result, and those inputs.
     best: Option<(f64, Reached)>,
@@ -192,12 +192,17 @@ impl<'a> Hunt<'a> {
             || self.is_broken()
             || self.bound() - self.reached() <= gap
             || next.bound <= self.settled
-            || self.parts.len() + 2 > MAX_PARTS
+            || self.parts.len() + 2 > self.ask.most_parts
     }
 
-    /// Bounds the whole box.
-    fn start(&mut self, inputs: &[Ivl], work: &mut Work<'_>) -> Result<(), Halt> {
-        let whole = self.bounded(inputs.to_vec(), f64::INFINITY, work)?;
+    /// Takes the bound that the result read over the whole box gives.
+    fn know(&mut self, whole: &Reading) {
+        self.settled = self.end.signed(whole.value).hi;
+    }
+
+    /// Bounds the whole box closer. Where the work runs out on the way the bound known stands.
+    fn start(&mut self, inputs: &[Ivl], whole: &Reading, work: &mut Work<'_>) -> Result<(), Halt> {
+        let whole = self.bounded(inputs.to_vec(), whole, self.settled, work)?;
         self.settled = f64::NEG_INFINITY;
         self.keep(whole);
         Ok(())
@@ -214,7 +219,10 @@ impl<'a> Hunt<'a> {
             return Ok(());
         };
         for half in halves {
-            match self.bounded(half, part.bound, work) {
+            let half = work
+                .read(self.ask, &half)
+                .and_then(|over| self.bounded(half, &over, part.bound, work));
+            match half {
                 Ok(half) => self.keep(half),
                 Err(halt) => {
                     self.parts.push(part);
@@ -232,15 +240,15 @@ impl<'a> Hunt<'a> {
         }
     }
 
-    /// Bounds the result on the box `inputs`, a part of one it is no farther than `above` on, and
-    /// reads it at the box's middle.
+    /// Bounds the result on the box `inputs`, over which it reads `over` and is no farther than
+    /// `above`, and reads it at the box's middle.
     fn bounded(
         &mut self,
         mut inputs: Vec<Ivl>,
+        over: &Reading,
         above: f64,
         work: &mut Work<'_>,
     ) -> Result<Part, Halt> {
-        let mut over = work.read(self.ask, &inputs)?;
         // An input whose effect keeps one sign is extreme at one end.
         let mut set = false;
         for (range, effect) in inputs.iter_mut().zip(&over.by_input) {
@@ -256,9 +264,12 @@ impl<'a> Hunt<'a> {
                 set = true;
             }
         }
-        if set {
-            over = work.read(self.ask, &inputs)?;
-        }
+        let set = if set {
+            Some(work.read(self.ask, &inputs)?)
+        } else {
+            None
+        };
+        let over = set.as_ref().unwrap_or(over);
         let at: Vec<f64> = inputs.iter().copied().map(middle).collect();
         let point: Vec<Ivl> = at.iter().copied().map(Ivl::from).collect();
         let value = work.read(self.ask, &point)?.value;
@@ -312,7 +323,7 @@ impl<'a> Ask<'a> {
             highest: Hunt::new(self, End::Highest),
             lowest: Hunt::new(self, End::Lowest),
         };
-        match found.hunt(inputs, &mut Work { budget, stop }) {
+        match found.hunt(self, inputs, &mut Work { budget, stop }) {
             Ok(()) | Err(Halt::Spent) => Ok(found),
             Err(Halt::Stopped) => Err(ChainError::Stopped),
         }
@@ -320,10 +331,15 @@ impl<'a> Ask<'a> {
 }
 
 impl Found<'_> {
-    fn hunt(&mut self, inputs: &[Ivl], work: &mut Work<'_>) -> Result<(), Halt> {
+    /// The first reading bounds both ends, so work enough for one leaves neither without a bound.
+    fn hunt(&mut self, ask: &Ask<'_>, inputs: &[Ivl], work: &mut Work<'_>) -> Result<(), Halt> {
+        let whole = work.read(ask, inputs)?;
         let mut hunts = [&mut self.highest, &mut self.lowest];
         for hunt in &mut hunts {
-            hunt.start(inputs, work)?;
+            hunt.know(&whole);
+        }
+        for hunt in &mut hunts {
+            hunt.start(inputs, &whole, work)?;
             if hunt.is_broken() {
                 return Ok(());
             }

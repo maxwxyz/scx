@@ -525,7 +525,7 @@ const PINNED: &[(&str, u64)] = &[
     ("roots", 0x7d0fc5232d826a2c),
     ("solve1d", 0x31224adf78560453),
     ("solve_nd", 0x1ebe485c28af86e8),
-    ("placement_chains", 0xe74d95188f2633fa),
+    ("placement_chains", 0x3a89bc324876b0a0),
 ];
 
 #[test]

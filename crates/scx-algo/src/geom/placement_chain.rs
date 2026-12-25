@@ -37,12 +37,13 @@
 //! **Where the search is slow.** An extreme taken along a whole curve of inputs is divided along all
 //! of it: two turns about one axis with nothing between them, of which only the difference counts,
 //! or two that share an input and undo each other. Such a range may stay open by more than the gap
-//! asked for when the budget runs out. It holds the result all the same.
+//! asked for when the budget runs out, or when a search has [`MAX_PARTS`] parts to divide, which it
+//! reaches with any budget. It holds the result all the same.
 //!
 //! **Work.** Reading the chain once charges one unit a link and one for the measure, and the
-//! [`Stop`] is asked after each charge. A part takes at most three readings. The searches for the
-//! lowest and the highest result divide a part each in turn, so neither starves the other. A
-//! budget that runs out is no error: the range proved by then is returned, and a verdict it leaves
+//! [`Stop`] is asked after each charge. The first reading, over the whole box, bounds both ends; a
+//! part then takes at most three. The searches for the lowest and the highest result divide a part
+//! each in turn, so neither starves the other. A budget that runs out is no error: the range proved by then is returned, and a verdict it leaves
 //! open is [`Verdict::Undecided`]. A set [`Stop`] ends the search with [`ChainError::Stopped`] and
 //! no range, as `scx_num::budget` asks of every routine.
 
@@ -65,6 +66,11 @@ pub const MAX_LINKS: usize = 256;
 
 /// The most inputs a chain may have.
 pub const MAX_INPUTS: usize = 64;
+
+/// The most parts of the input box the search for one end of a range keeps to divide further. With
+/// the most inputs a chain has this bounds the memory of both searches to about 32 MB. A search
+/// that would keep more ends as if its budget had run out, however large that is.
+pub const MAX_PARTS: usize = 16_384;
 
 /// How far the images of the axes under a [`Link::Fixed`] may be from unit and from square to each
 /// other.
@@ -184,8 +190,8 @@ pub enum ChainError {
     Limits,
     /// The gap is negative or not finite.
     Gap,
-    /// The result has no derivative here: a distance or an offset of 0, or an angle of 0 or a half
-    /// turn.
+    /// The result has no derivative here, or none that is proved: a distance or an offset of 0, or
+    /// an angle of 0 or a half turn, or one so close to it that its enclosure holds it.
     NoSlope,
     /// The result, or its derivative by an input, is past the largest number.
     TooLarge,
@@ -296,12 +302,16 @@ pub struct Extreme {
 
 impl Extreme {
     /// How much is left open between what is proved and what is reached. Infinite where either is
-    /// missing.
+    /// missing or infinite; never NaN.
     #[must_use]
     pub fn gap(&self) -> f64 {
         let Some(Reached { value, .. }) = &self.reached else {
             return f64::INFINITY;
         };
+        if !self.bound.is_finite() {
+            // An infinite bound less an infinite result is not a number.
+            return f64::INFINITY;
+        }
         // The result lies anywhere in its enclosure: the end farther from the bound counts.
         let open = cmax((self.bound - value.lo).abs(), (self.bound - value.hi).abs());
         round_up(open)
@@ -332,8 +342,9 @@ pub enum Verdict {
     Within(Range),
     /// Proved: these inputs, each inside its range, take the result out of the limits.
     Outside(Reached),
-    /// Neither is proved: the budget ran out, or the result comes closer to a limit than the gap or
-    /// the rounding can tell. The range is what is proved so far.
+    /// Neither is proved: the budget ran out, a search had [`MAX_PARTS`] parts to divide, or the
+    /// result comes closer to a limit than the gap or the rounding can tell. The range is what is
+    /// proved so far.
     Undecided(Range),
 }
 
@@ -537,7 +548,7 @@ fn direction(v: Vec3) -> Option<Vec3<Ivl>> {
 fn unit_or_any(v: Vec3<Ivl>) -> Vec3<Ivl> {
     let part = |x: Ivl, a: Ivl, b: Ivl| {
         let rest = a.square() + b.square();
-        let (near, far) = (Ivl::from(rest.lo.max(0.0)), Ivl::from(rest.hi));
+        let (near, far) = (Ivl::from(cmax(0.0, rest.lo)), Ivl::from(rest.hi));
         let at = |x: f64, rest: Ivl| {
             let x = Ivl::from(x);
             numbered(x / (x.square() + rest).sqrt())
@@ -556,7 +567,7 @@ fn unit_or_any(v: Vec3<Ivl>) -> Vec3<Ivl> {
 /// A length, which is never negative.
 fn length(v: Vec3<Ivl>) -> Ivl {
     let l = numbered(v.norm());
-    Ivl::new(l.lo.max(0.0), l.hi)
+    Ivl::new(cmax(0.0, l.lo), l.hi)
 }
 
 /// The triple product `g . (axis x v)`, read two ways: the first is tight where `v` is along the
@@ -901,7 +912,7 @@ impl Chain {
     ///
     /// [`ChainError`]: a measure without a direction or with a number that is not finite, not one
     /// finite value for each input, a result past the largest number, or one without a derivative
-    /// here ([`ChainError::NoSlope`]).
+    /// here, or too close to one for the rounding to tell ([`ChainError::NoSlope`]).
     pub fn effects(&self, measure: Measure, values: &[f64]) -> Result<Effects, ChainError> {
         let question = measure.question()?;
         let Reading { value, by_input } = self.read(&question, &self.points(values)?);
@@ -919,8 +930,10 @@ impl Chain {
 
     /// The range of the result while each input takes any value in its range, all independent. Each
     /// end is searched for until it is known to within `gap`, in the result's unit, or to four
-    /// roundings of the result where that is more. What is proved always holds; [`Extreme::gap`]
-    /// says how close the search came before the budget ran out.
+    /// roundings of the result where that is more. A search also ends, with the gap still open,
+    /// when the budget runs out or when it has [`MAX_PARTS`] parts to divide, even with an
+    /// unlimited budget. What is proved always holds; [`Extreme::gap`] says how close the search
+    /// came.
     ///
     /// # Errors
     ///
@@ -941,6 +954,7 @@ impl Chain {
             question,
             limits: None,
             gap: checked_gap(gap)?,
+            most_parts: MAX_PARTS,
         }
         .run(inputs, budget, stop)
         .map(search::Found::range)
@@ -976,6 +990,7 @@ impl Chain {
             question,
             limits: Some(limits),
             gap: checked_gap(gap)?,
+            most_parts: MAX_PARTS,
         }
         .run(inputs, budget, stop)
         .map(search::Found::verdict)

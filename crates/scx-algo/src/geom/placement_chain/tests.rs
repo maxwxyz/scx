@@ -155,8 +155,9 @@ fn two_arms_with_tolerances_stay_in_the_range_of_their_corners() {
     assert_eq!(at(&found.highest), [3.1, inputs[1].lo, 4.1]);
     assert!((found.lowest.bound - 4.819256).abs() < 5e-7);
     assert!((found.highest.bound - 5.183015).abs() < 5e-7);
-    // Each effect keeps its sign, so an end takes three readings of four units.
-    assert_eq!(units, 24);
+    // Readings of four units: one over all the tolerances, and as each effect keeps its sign, two
+    // for each end.
+    assert_eq!(units, 20);
 
     let no_low = f64::NEG_INFINITY;
     let within = verdict(&arms, Measure::Distance, &inputs, Ivl::new(no_low, 5.2));
@@ -421,7 +422,7 @@ fn the_largest_chain_takes_the_work_it_states() {
     let (found, units) = range(&stack, Measure::Along(X), &inputs);
     assert_extreme(&found.lowest, 192.0, 1e-11);
     assert_extreme(&found.highest, 320.0, 1e-11);
-    assert_eq!(units, 6 * 257);
+    assert_eq!(units, 5 * 257);
 }
 
 /// 100 cos(t - 45°) over 45° ± 5°, a micrometre inside its limit: proved by dividing the tolerance,
@@ -464,11 +465,83 @@ fn a_budget_that_runs_out_leaves_the_range_reached() {
     // The first reading was refused: a unit a link and one for the measure.
     assert_eq!(used, 3);
 
+    // The first reading, over all the tolerances, bounds both ends.
+    let arms = two_arms();
+    let inputs = [Ivl::new(2.9, 3.1), degrees(89.0, 91.0), Ivl::new(3.9, 4.1)];
+    let first = |units: u64| {
+        let mut budget = Budget::new(units);
+        let stop = Stop::new();
+        let found = arms.range(Measure::Distance, &inputs, GAP, &mut budget, &stop);
+        found.unwrap()
+    };
+    assert_eq!(first(3).proved(), Ivl::whole());
+    let four = first(4);
+    assert!(4.81 < four.lowest.bound && four.lowest.bound < 4.819256);
+    assert!(5.183014 < four.highest.bound && four.highest.bound < 5.19);
+    assert_eq!((four.lowest.reached, four.highest.reached), (None, None));
+
     // A budget others have used from counts what is left.
     let mut budget = Budget::new(1000);
     budget.record(1000 - units + 1);
+    let inputs = [degrees(40.0, 50.0), Ivl::from(100.0)];
     let short = arm.verdict(across, &inputs, limits, 0.0, &mut budget, &Stop::new());
     assert!(matches!(short, Ok(Verdict::Undecided(_))));
+}
+
+/// 100 mm turned twice about one axis reach 100 wherever the turns cancel, along a line of the two.
+/// The search for that end divides all along it, and ends when it has as many parts as it may keep,
+/// whatever the budget. [`MAX_PARTS`] are reached in the same way, after 750,000 units.
+#[test]
+fn a_search_with_too_many_parts_ends_with_its_gap_open() {
+    let turns = chain(&[turn(Z, 0), turn(Z, 1), shift(X, 2)], 3);
+    let inputs = [degrees(-5.0, 7.0), degrees(-6.0, 5.0), Ivl::from(100.0)];
+    let ask = |most_parts: usize, limits: Option<Ivl>| {
+        let mut budget = Budget::unlimited();
+        let ask = search::Ask {
+            chain: &turns,
+            question: Measure::Along(X).question().unwrap(),
+            limits,
+            gap: GAP,
+            most_parts,
+        };
+        let found = ask.run(&inputs, &mut budget, &Stop::new()).unwrap();
+        match limits {
+            None => (Verdict::Undecided(found.range()), budget.used()),
+            Some(_) => (found.verdict(), budget.used()),
+        }
+    };
+    let mut before = f64::INFINITY;
+    for most_parts in [2, 16, 128, 1024] {
+        let (Verdict::Undecided(found), units) = ask(most_parts, None) else {
+            panic!("a range is no verdict");
+        };
+        // The other end is at the corner where both turns are farthest one way. It takes few parts.
+        let corner = 100.0 * fmath::cos(rad(12.0));
+        assert!(found.lowest.bound <= corner);
+        if most_parts >= 128 {
+            assert_extreme(&found.lowest, corner, 1e-12);
+        }
+        let gap = found.highest.gap();
+        assert!(found.highest.bound >= 100.0 && GAP < gap && gap < before);
+        // Three readings a part of four units each: the work ends with the parts, not a budget.
+        assert!(units < 100 * most_parts as u64, "{units}");
+        before = gap;
+    }
+    // A limit inside the gap left open is neither kept nor broken.
+    let limits = Ivl::new(0.0, 100.0 + 0.5 * before);
+    let (open, _) = ask(1024, Some(limits));
+    assert!(matches!(open, Verdict::Undecided(_)), "{open:?}");
+}
+
+/// Of two zeros a platform may take either for the larger. The middle of a range between them has
+/// one sign everywhere.
+#[test]
+fn the_middle_between_two_zeros_has_one_sign() {
+    let arm = chain(&[shift(X, 0)], 1);
+    for (lo, hi, middle) in [(-0.0, 0.0, 0.0f64), (0.0, -0.0, 0.0), (-0.0, -0.0, -0.0)] {
+        let (found, _) = range(&arm, Measure::Distance, &[Ivl::new(lo, hi)]);
+        assert_eq!(at(&found.highest)[0].to_bits(), middle.to_bits());
+    }
 }
 
 #[test]
@@ -518,9 +591,16 @@ fn a_result_past_the_largest_number_has_no_bounds() {
         let (found, _) = range(&still, along, &[]);
         assert_eq!(found.proved(), Ivl::whole());
         assert_eq!(found.highest.gap(), f64::INFINITY);
+        assert_eq!(found.lowest.gap(), f64::INFINITY);
         assert_eq!(still.effects(along, &[]), Err(ChainError::TooLarge));
         let open = verdict(&still, along, &[], Ivl::new(-1.0, 1.0));
         assert!(matches!(open, Verdict::Undecided(_)), "{open:?}");
+    }
+    // At the largest number itself the enclosure reaches past it: the gap is infinite, not NaN.
+    let last = chain(&[Link::Fixed(Affine::translation(X * -f64::MAX))], 0);
+    let (found, _) = range(&last, Measure::Along(X), &[]);
+    for extreme in [&found.lowest, &found.highest] {
+        assert_eq!(extreme.gap(), f64::INFINITY, "{extreme:?}");
     }
     // The widest finite ranges prove nothing either, and end with the budget.
     let arms = two_arms();
@@ -531,7 +611,12 @@ fn a_result_past_the_largest_number_has_no_bounds() {
             .range(measure, &widest, GAP, &mut budget, &Stop::new())
             .unwrap();
         assert_eq!(found.highest.bound, f64::INFINITY);
-        assert!(!found.lowest.bound.is_nan());
+        assert_eq!(found.highest.gap(), f64::INFINITY);
+        // The distance is at least 0, which these ranges reach.
+        assert!(matches!(found.lowest.bound, f64::NEG_INFINITY | 0.0));
+        if measure != Measure::Distance {
+            assert_eq!(found.lowest.gap(), f64::INFINITY);
+        }
     }
     let huge = [f64::MAX, 0.0, f64::MAX];
     let along = Measure::Along(X);
@@ -545,7 +630,7 @@ fn a_chain_of_no_links_ends_where_it_starts() {
     assert_eq!(none.placements(&[]), Ok(Vec::new()));
     let (found, units) = range(&none, Measure::Distance, &[]);
     assert!(found.proved().lo == 0.0 && found.proved().hi < 1e-100);
-    assert_eq!(units, 4);
+    assert_eq!(units, 3);
 }
 
 /// A chain drawn from a seed, the ranges of its inputs and its measures.
