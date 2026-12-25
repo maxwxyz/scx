@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use scx_brep::EdgeId;
 use scx_num::frame::Sense;
 use scx_nurbs_surface::Boundary;
-use scx_surface::{Surface, Torus};
+use scx_surface::{Sphere, Surface, Torus};
 
 use super::beside::one_surface;
 use super::outside::same_sphere;
@@ -20,9 +20,9 @@ use super::sphere_run::outwards;
 use super::{pole_of_side, revolution};
 use crate::assemble::{Assembler, BuildError, FaceIn, Result};
 
-/// How far two rings written as one may differ, over the size of their numbers: the rounding of the
+/// How far two rings, or two balls, written as one may differ, over the size of their numbers: the rounding of the
 /// last digits a writer and a change of units leave. Not the file's allowance, nor the resolution: two
-/// rings a hair apart may bound a layer between them, a sound solid thinner than either.
+/// a hair apart may bound a layer between them, a sound solid thinner than either.
 const ROUNDING: f64 = 64.0 * f64::EPSILON;
 
 /// Whether `a` and `b` are the same torus as numbers, to their last digits ([`ROUNDING`]): the same
@@ -55,13 +55,19 @@ fn closed(surface: &Surface) -> bool {
     }
 }
 
+/// Whether `a` and `b` are the same ball as numbers, to their last digits ([`ROUNDING`]).
+fn same_ball(a: &Sphere, b: &Sphere) -> bool {
+    let size = |s: &Sphere| s.frame().origin().to_vec().length() + s.radius().mm();
+    same_sphere(a, b, ROUNDING * size(a).max(size(b)))
+}
+
 /// Whether faces `f` and `g` look the same way out of the one closed surface they are on: one ball
-/// within `reach`, one ring ([`same_torus`]), or the very same surface of another kind ([`closed`]).
+/// ([`same_ball`]), one ring ([`same_torus`]), or the very same surface of another kind ([`closed`]).
 /// `None` where they are not known to be on one.
-fn look_alike(f: &FaceIn, g: &FaceIn, reach: f64) -> Option<bool> {
+fn look_alike(f: &FaceIn, g: &FaceIn) -> Option<bool> {
     match (&f.surface, &g.surface) {
         (Surface::Sphere(s), Surface::Sphere(o)) => {
-            same_sphere(s, o, reach).then(|| outwards(f, s) == outwards(g, o))
+            same_ball(s, o).then(|| outwards(f, s) == outwards(g, o))
         }
         (Surface::Torus(s), Surface::Torus(o)) => {
             same_torus(s, o).then(|| (f.natural == g.natural) == (s.sense() == o.sense()))
@@ -91,7 +97,6 @@ impl Assembler<'_> {
                 uses.entry(e).or_default().push((fi, way));
             }
         }
-        let reach = self.allowance();
         for u in uses.values() {
             let [(f, a), (g, b)] = u[..] else { continue };
             let (Some(f), Some(g)) = (self.faces.get(f), self.faces.get(g)) else {
@@ -101,7 +106,7 @@ impl Assembler<'_> {
                 continue;
             }
             // Both about the surface's one normal: the same way there is the same side.
-            if look_alike(f, g, reach) == Some(a == b) {
+            if look_alike(f, g) == Some(a == b) {
                 return Err(BuildError::Folded {
                     face: f.entity,
                     beside: g.entity,
