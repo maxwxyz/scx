@@ -126,6 +126,10 @@ impl SurfaceOffset {
 /// certificates; a [`Definition::Offset`](scx_surface::Definition::Offset) charges its fold
 /// check and fit, within `aim` over `over` clamped to the surface's domain.
 ///
+/// Each proof is of the offset as defined. What the definition rests on without proof is said by
+/// [`Surface::offset_rests_on`] of `surface`, whatever is made of the result, and by
+/// [`Surface::rests_on`] of the result while it is that offset.
+///
 /// # Errors
 ///
 /// - [`OffsetSurfaceError::NotFinite`] for `d`;

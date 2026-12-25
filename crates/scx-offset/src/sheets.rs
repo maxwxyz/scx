@@ -439,8 +439,10 @@ pub fn offset_sheets(
         uncrossed(body, &offset, &stitched.done.body, face)?;
         faces.push(SheetFace { offset, face });
     }
+    let mut done = stitched.done;
+    done.rest_on_poles_of(body, asks.iter().map(|a| a.0));
     Ok(OffsetSheets {
-        done: stitched.done,
+        done,
         closed,
         joined: stitched.report,
         faces,

@@ -102,7 +102,7 @@ pub(crate) mod dual;
 mod fold;
 mod in_volume;
 mod meridian;
-mod offset;
+pub(crate) mod offset;
 mod path;
 mod revolved;
 mod same_revolution;
@@ -259,6 +259,13 @@ pub enum ProceduralError {
         /// The point without a normal.
         at: Point2,
     },
+    /// An offset's base comes to one point at its side `side` only to rounding, and neither its
+    /// numbers nor what it was made of say whether that side is a point or a very short edge, whose
+    /// normal is another (row `PF7215`; [`Offset`]). `Refused`.
+    PoleUnstated {
+        /// The side.
+        side: scx_nurbs_surface::Boundary,
+    },
     /// An offset's fit ended with a cell over which its definition has no finite enclosure:
     /// the base's normal is not proved away from zero there (a pole, or a continuation past
     /// the face that turns back on itself), so the offset is not proved defined over the cell,
@@ -318,6 +325,7 @@ impl ProceduralError {
             | Self::PastBase { .. }
             | Self::SelfIntersecting { .. }
             | Self::NoNormal { .. }
+            | Self::PoleUnstated { .. }
             | Self::Unbounded { .. } => ErrorKind::Refused,
             Self::TooFine { .. } | Self::NotWithin { .. } => ErrorKind::Exhausted,
             Self::Net(e) => e.kind(),
@@ -350,6 +358,7 @@ impl ProceduralError {
             Self::PastBase { .. } => "procedural_past_base",
             Self::SelfIntersecting { .. } => "procedural_self_intersecting",
             Self::NoNormal { .. } => "procedural_no_normal",
+            Self::PoleUnstated { .. } => "procedural_pole_unstated",
             Self::Unbounded { .. } => "procedural_unbounded",
             Self::Nested { .. } => "procedural_nested",
             Self::Corner { .. } => "procedural_path_corner",
@@ -418,6 +427,10 @@ impl fmt::Display for ProceduralError {
             Self::NoNormal { at } => {
                 write!(f, "the offset's base has no normal at ({}, {})", at.x, at.y)
             }
+            Self::PoleUnstated { side } => write!(
+                f,
+                "the offset's base is one point at its {side} side only to rounding: it may be a very short edge, and its normal there is not known"
+            ),
             Self::Unbounded { cell } => write!(
                 f,
                 "the offset has no finite enclosure over the base's uv [{}, {}] x [{}, {}]: its normal is not proved nonzero there",
@@ -2639,6 +2652,7 @@ impl Procedural {
     /// A blend net built under [`scx_num::Proofs::Defer`] is [`NetProof::Deferred`], with its
     /// largest sampled distance ([`crate::blend::BlendNet::deferred`]).
     /// So is an offset's net fitted under it ([`OffsetProof::Deferred`]), with its estimate.
+    /// What the definition itself rests on is [`Self::rests_on`].
     #[must_use]
     pub fn proof(&self) -> NetProof {
         if let Definition::Blend(b) = &self.def
@@ -2733,6 +2747,24 @@ impl Procedural {
         })
     }
 
+    /// What the definition rests on without proof ([`Offset::rests_on`]), its own or that of a surface it
+    /// is made on (a blend's supports, the base carried through a volume map): what is read of the
+    /// surface owes it, however near the net is proved to be.
+    #[must_use]
+    pub fn rests_on(&self) -> Option<scx_num::cert::Owed> {
+        match &self.def {
+            Definition::Offset(o) => o.rests_on(),
+            Definition::Blend(b) => {
+                (b.base().blend().supports().iter()).find_map(|s| s.surface().rests_on())
+            }
+            Definition::InVolume(v) => v.base().rests_on(),
+            Definition::Revolution(_)
+            | Definition::Extrusion(_)
+            | Definition::Sweep(_)
+            | Definition::DraftWall(_) => None,
+        }
+    }
+
     /// The definition.
     #[must_use]
     pub const fn definition(&self) -> &Definition {
@@ -2807,7 +2839,8 @@ impl Procedural {
     /// How far this surface's points lie from its net's at the same parameters, proved over the
     /// net's box: [`Procedural::net_pad`] where that is a bound, else the certificate of the net
     /// against its definition (row PF7071), infinite where there is none. Proved at the first
-    /// ask and kept with the surface; a later ask charges `budget` the same work.
+    /// ask and kept with the surface; a later ask charges `budget` the same work. The definition may
+    /// itself rest on an estimate, which no distance to it says: ask [`Self::rests_on`] beside it.
     ///
     /// # Errors
     ///

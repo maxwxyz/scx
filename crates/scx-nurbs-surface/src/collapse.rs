@@ -613,7 +613,7 @@ const fn along(axis: ParamAxis, row: usize, j: usize) -> (usize, usize) {
 
 /// `a b` as its rounded product and that product's error, exactly; `None` where the product is so
 /// large or so small that its error may not be a number of the format.
-fn product_and_error(a: f64, b: f64) -> Option<(f64, f64)> {
+pub(crate) fn product_and_error(a: f64, b: f64) -> Option<(f64, f64)> {
     let (p, e) = two_prod(a, b);
     let whole = a == 0.0 || b == 0.0 || (1e-280..=1e280).contains(&p.abs());
     whole.then_some((p, e))
@@ -622,7 +622,7 @@ fn product_and_error(a: f64, b: f64) -> Option<(f64, f64)> {
 /// Whether `a b = c d` as real numbers. `false` where a product is so large or so small that its
 /// rounding error may not be a number of the format.
 #[allow(clippy::float_cmp)] // the two parts of an exact product are compared as numbers
-fn same_product([a, b]: [f64; 2], [c, d]: [f64; 2]) -> bool {
+pub(crate) fn same_product([a, b]: [f64; 2], [c, d]: [f64; 2]) -> bool {
     // the rounded product and its error are one pair for one real number
     product_and_error(a, b)
         .zip(product_and_error(c, d))

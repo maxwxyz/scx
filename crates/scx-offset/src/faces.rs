@@ -35,6 +35,7 @@ pub struct FaceOffset {
 /// `S_u x S_v`. Each surface is offset by kind over the face's box in uv (a cone's limit
 /// over the face's extent, the radii it reaches)
 /// ([`offset_surface`](crate::offset_surface)); the faces' edges and their neighbours are not touched.
+/// What an offset rests on without proof is [`Surface::offset_rests_on`]'s to say, of the face's surface.
 ///
 /// # Errors
 ///

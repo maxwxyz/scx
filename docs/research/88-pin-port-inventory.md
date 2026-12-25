@@ -166008,3 +166008,39 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF7215, the very short side (2026-12-25): a net says which of its sides is a point
+
+- A net's side whose points agreed to `gamma(32)` was read as a pole, its normal the pole's limit. On `(x + u f(v), v, 0)`,
+  `f = 2^-48 - 2^-23 v + 4 v^2 > 0`, that limit is `-z` and the side's normal `+z`: the offset by 1 was certified at `z = -1` there.
+- The pin's #28777 cures its own such case (`x = 1`) by two tests of size, `STORED` (`gamma(8)`) and `negligible_on_side`. Neither bounds
+  the turn: the same strip at `x = 4` is within `STORED`, and `(1 + u (a + v), v, 1 + a u)`, `a = 2^-48`, passes the second with its
+  corner's normal 45 degrees from the limit. The numbers alone cannot tell a rounded pole from a tiny edge, so the net carries the answer.
+- Each side of a `NurbsSurface` has a `SideOrigin`. `Point(A)`: known from the construction, or from equal or proportional homogeneous
+  points; the side's control points are `A` and its homogeneous points `A` times the weight, rounded. Cuts, knots, degree raises, moves and
+  extensions keep it (`with_poles_of`), so a ball's octant cut again keeps its pole. `Older`: the net came from a record of format 35 or
+  older and the side is one point to `gamma(32)`. `Unstated`: nothing is known.
+- `smooth_poles` gives `Known`, `Estimated` (the pin's rule, on `Older` sides alone) or `Unstated`. `pole_factors`, and with it every
+  regularity proof, sees `Known` alone. An offset that reaches an `Unstated` smooth side is refused, `ProceduralError::PoleUnstated`,
+  implicit and fitted. Cone tips are as they were.
+- The fan of a `Known` or `Older` pole may stand off its plane by its own roundings as well as by the pin's `gamma(64)`: a small face far
+  from the origin is past that by them alone, and its normal at the pole was then read off the roundings.
+- An older file's numbers all stay, but not every answer: with that change of the plane test, 42 of the 2160 implicit offsets of old nets
+  measured, which gave a wrong point before, are now right. None that was right is lost.
+- A net made from another's numbers is made by a constructor that asks for its sides (`from_valid_parts`, `remade`, `remade_homogeneous`), so
+  no edit can leave the history out. `Older` stays on every side that survives, on the cuts left to their rounding too (`split_rounded`),
+  though the points then round onto one: the first half of `(1, 0, 0), (1, 0, 0), (1 + ulp, 0, 0)` is three equal points, and no proof.
+- Record format 36: head tag 7, `pole_points`, a word for each side. The reader takes a point if it is finite, the end is clamped, the products
+  are safe and agree to the bit, and shared corners agree; else the word is dropped, the net unchanged. `Older` is written as such, so it is
+  never made a statement by saving again, and an unmarked net of format 36 is given no guess. Every number of an older file stays.
+- What rests on an estimate owes `Owed::LegacyPole` (90) in every mode. Its net is still bounded against the offset as defined, so no
+  operation refuses it; `Surface::rests_on` says that the definition itself is an estimate. The debt shows on the result of any operation that
+  holds or may have offset such a face (a body-level note, dropped candidates included), in `Findings::unchecked`, and in the `owed` of a mass,
+  area or volume. An offset replaced by a net fitted to it leaves the note on the body, through saves and later edits. What an offset
+  would rest on is asked of the net it reads its poles on, a blend's placed one included (`Surface::offset_rests_on`).
+- A certified fit and the debt answer two questions: the fit how far the net is from the offset as defined, `rests_on` whether that
+  definition is proved. The proof functions keep their signatures and name the second question; `WallReading::rests_on` carries it.
+  No regularity or topology is proved from the estimate.
+- Dearer than the pin: a net from outside whose real pole is stored a rounding apart is refused an offset there.
+
+sampled: `LegacyPole`, on nets of formats up to 35 only. retries: none. slow-downs: none.

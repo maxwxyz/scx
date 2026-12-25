@@ -922,7 +922,7 @@ fn a_ruled_continuation_is_a_kink_of_the_offset() {
     let ruled = crate::extend::extend_by_distance(
         &bend,
         boxed(0.0, 0.0, 1.0, 1.0),
-        scx_nurbs_surface::Boundary::UMax,
+        Boundary::UMax,
         0.5,
         crate::extend::ContinueAs::Ruled,
     )

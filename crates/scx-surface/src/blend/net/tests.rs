@@ -798,6 +798,7 @@ fn a_run_off_the_nets_end_knots_is_refused() {
             done,
             Vec::new(),
             n.how,
+            super::FRESH,
         )
     };
     assert_eq!(made(0.0, 1.0, &done).unwrap(), n);
@@ -1365,6 +1366,7 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
         &spans,
         Vec::new(),
         How::Certified,
+        super::FRESH,
     )
     .unwrap();
     // A new writer can extend either end of a stored net. Each kept

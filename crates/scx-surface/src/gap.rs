@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Certified gaps (research 74 §17): how far a curve strays from a surface, a pcurve's image
 //! from its edge's curve, a vertex from a curve's end and one curve from another, each as a
-//! [`Bracket`] that holds the true gap, never a sampled guess (74 R2).
+//! [`Bracket`] that holds the true gap, never a sampled guess (74 R2). The gap is to the surface as
+//! defined; where a definition rests on an estimate, [`Surface::rests_on`] says so beside it (row
+//! `PF7215`), and a body's check lists the face.
 //!
 //! Every gap is a largest distance over a parameter range, `sup_t d(t)`, found by one branch
 //! and bound over pieces of the range: a max-heap of pieces keyed by an upper bound on `d`

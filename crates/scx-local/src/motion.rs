@@ -403,9 +403,13 @@ fn moved(
     sweep: Sweep,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
-    let done = moved_by_route(body, faces, by, sweep, cx)?;
-    if let Some(done) = &done {
+    let mut done = moved_by_route(body, faces, by, sweep, cx)?;
+    if let Some(done) = &mut done {
         something_left(&done.body, faces)?;
+        // a spline face's offset is given as the net fitted to it, which says nothing of its base
+        if matches!(by, Motion::Offset(_)) {
+            done.rest_on_poles_of(body, faces.iter().copied());
+        }
     }
     Ok(done)
 }

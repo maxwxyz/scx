@@ -877,6 +877,7 @@ fn seams_tried(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let mark = cx.scratch.owed_mark();
+    cx.rest_on_poles(body);
     let on = |cleared: Option<crate::seams::Cleared>, cx: &mut Cx<'_>| match (cleared, outer) {
         (None, _) => hollow(body, open, thickness, join, outer, cx),
         (Some(cleared), None) => {
@@ -3812,6 +3813,7 @@ pub fn offset_sheet(
 ) -> Result<Done<Offset>, OffsetError> {
     let paired = pair(body);
     let mark = cx.scratch.owed_mark();
+    cx.rest_on_poles(body);
     // Round holes and corners whose rim tubes pinch at their axes first (the pin's
     // `offset_with_pinched_rims`, rows PF4659 and PF4749), on a solid of any number of shells
     // as there: a blocked hole or corner is refused before the shells are counted.

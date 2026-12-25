@@ -49,7 +49,7 @@ use crate::invert::Inversion;
 use crate::nurbs_invert;
 use crate::procedural::{TurnAt, WallLine};
 use crate::to_nurbs::{ABOUT, Enclosed, restrict, restrict_about};
-use crate::{Cone, Cylinder, Plane, Procedural, Sphere, Torus};
+use crate::{Cone, Cylinder, Definition, Plane, Procedural, Sphere, Torus};
 use crate::{cone, sphere, torus};
 
 /// A surface in space: one of the kinds.
@@ -391,7 +391,7 @@ impl Surface {
             Self::Cone(k) => [Some(k.pole()), None],
             Self::Torus(k) => [k.pole(), None],
             Self::Procedural(p) => match p.definition() {
-                crate::Definition::Revolution(r) => {
+                Definition::Revolution(r) => {
                     let poles = r.poles();
                     [poles.first().copied(), poles.get(1).copied()]
                 }
@@ -471,11 +471,11 @@ impl Surface {
             return false;
         };
         match p.definition() {
-            crate::Definition::Extrusion(_) | crate::Definition::DraftWall(_) => true,
-            crate::Definition::Revolution(r) => {
+            Definition::Extrusion(_) | Definition::DraftWall(_) => true,
+            Definition::Revolution(r) => {
                 matches!(r.generator(), crate::Generator::Line { .. })
             }
-            crate::Definition::Sweep(s) => {
+            Definition::Sweep(s) => {
                 matches!(s.generator(), crate::Generator::Line { .. })
                     && match s.motion() {
                         crate::Motion::Path(_) => true,
@@ -552,7 +552,7 @@ impl Surface {
     #[must_use]
     pub fn curvature_jet(&self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, 2> {
         if let Self::Procedural(p) = self
-            && let crate::Definition::Blend(b) = p.definition()
+            && let Definition::Blend(b) = p.definition()
         {
             return b
                 .definition_jet(uv, side)
@@ -581,7 +581,7 @@ impl Surface {
         // a blend's definition's normal, on the net's side: within the net's bound of its
         // normal, but the tangential parts of the second partials read a tilted normal's error
         let n = match self {
-            Self::Procedural(p) if matches!(p.definition(), crate::Definition::Blend(_)) => {
+            Self::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
                 let own = su.cross(sv).normalized()?.as_vec();
                 if own.dot(n) < 0.0 { -own } else { own }
             }
@@ -825,11 +825,47 @@ impl Surface {
         }
     }
 
+    /// What the surface's definition rests on without proof ([`Procedural::rests_on`]).
+    #[must_use]
+    pub fn rests_on(&self) -> Option<scx_num::cert::Owed> {
+        match self {
+            Self::Procedural(p) => p.rests_on(),
+            _ => None,
+        }
+    }
+
+    /// What an offset of the surface may rest on without proof: what it rests on itself, or
+    /// `Owed::LegacyPole` where the net an offset reads the surface's poles on, its own or a blend's
+    /// placed one, has a smooth pole by estimate alone ([`scx_nurbs_surface::SmoothPole::Estimated`],
+    /// row `PF7215`). A blend whose offset is the blend of its supports' offsets rests on theirs.
+    ///
+    /// Asked of the surface offset, not of the result: an offset replaced by a surface fitted to it, or
+    /// tried and dropped, leaves none to ask [`Self::rests_on`] of.
+    #[must_use]
+    pub fn offset_rests_on(&self) -> Option<scx_num::cert::Owed> {
+        if let Some(owed) = self.rests_on() {
+            return Some(owed);
+        }
+        if crate::procedural::offset::has_estimated_pole(self) {
+            return Some(scx_num::cert::Owed::LegacyPole);
+        }
+        let Self::Procedural(p) = self else {
+            return None;
+        };
+        match p.definition() {
+            Definition::Blend(b) => {
+                (b.base().blend().supports().iter()).find_map(|s| s.surface().offset_rests_on())
+            }
+            _ => None,
+        }
+    }
+
     /// Whether every point of the surface is proved farther than `d` from `p`, without looking
     /// for the nearest: for a caller that needs the foot only where it is within `d`. On a
     /// NURBS surface the certified search of [`Self::invert`] bounded by `d`; on a procedural
     /// one its net's, `d` widened by the net's certified distance from the surface. `false`
-    /// proves nothing: on every other kind the foot is a closed form and costs no more.
+    /// proves nothing: on every other kind the foot is a closed form and costs no more. Of the
+    /// surface as defined: whether that rests on an estimate is [`Self::rests_on`].
     ///
     /// # Errors
     ///

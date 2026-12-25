@@ -500,11 +500,12 @@ fn level(n: &NurbsSurface<3>) -> Option<(Arc<NurbsSurface<3>>, Balance)> {
         }
     }
     let w = Net::new(rows, cols, scaled_weights).ok()?;
-    NurbsSurface::new(
+    NurbsSurface::remade(
         n.knot_vector(ParamAxis::U).clone(),
         n.knot_vector(ParamAxis::V).clone(),
         n.points().clone(),
         Some(w),
+        *n.side_origins(),
     )
     .ok()
     .map(|l| (Arc::new(l), b))
