@@ -9,7 +9,7 @@ pub enum PerUnit {
     Length(f64),
     /// Each square, by its side (`0.2/□25`).
     Square(f64),
-    /// Each circle, by its diameter (`0.2/Ø25`).
+    /// Each circle, by its diameter (`0.2/⌀25`).
     Circle(f64),
     /// Each rectangle (`0.2/50X25`).
     Rectangle(f64, f64),

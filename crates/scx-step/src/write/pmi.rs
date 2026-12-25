@@ -747,7 +747,7 @@ impl Out<'_, '_, '_> {
             // All over (RP 4.1 §6.3): on the part's shape itself.
             self.at.pds
         } else {
-            self.aspect(rec, &t.items)?
+            self.toleranced(rec, t)?
         };
         let magnitude = self.length(t.value_mm)?;
         let system = if t.datums.is_empty() {

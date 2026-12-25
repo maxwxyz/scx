@@ -52,7 +52,8 @@ pub enum Loss {
         length_mm: Option<f64>,
     },
     /// A zone that is not of one width all along (RP 4.1 §6.9.2.3) by its definition, with a form
-    /// of another name than `non uniform`, or beside the zone the record holds.
+    /// of another name than `non uniform`, or beside the zone the record holds. Of a tolerance that
+    /// is not read, also by its form's name.
     NonUniformZone,
     /// The shape aspects a definition of the zone names as its boundaries. RP 4.1 §6.9.2 does not
     /// use them, and a record has the definition without them.
@@ -638,6 +639,15 @@ impl Reader<'_> {
             let named = !read && matches!(form, Some(Zone::Named(_)));
             if form.as_ref() != Some(&shape) || named {
                 lost.push(Loss::ZoneForm(clip(self.form_name(zone).unwrap_or(""))));
+            }
+            // A record that is read has the form; of one that is not, what its name says is said.
+            let tapered = [
+                Zone::NonUniform,
+                Zone::BetweenNonEquidistantLines,
+                Zone::BetweenNonEquidistantPlanes,
+            ];
+            if !read && form.is_some_and(|f| tapered.contains(&f)) {
+                lost.push(Loss::NonUniformZone);
             }
             let records = self.find(zone).map_or(&[][..], Instance::records);
             let definitions = self.definitions.get(&zone).map_or(&[][..], Vec::as_slice);

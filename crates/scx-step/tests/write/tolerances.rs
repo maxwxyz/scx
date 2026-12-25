@@ -20,7 +20,7 @@ fn plain() -> (Brep, On) {
     (b, top)
 }
 
-/// A Ø position of the block's top face.
+/// A ⌀ position of the block's top face.
 fn position() -> Tolerance<On> {
     Tolerance {
         zone: Zone::Diameter,
@@ -232,6 +232,132 @@ fn datum_systems_that_differ_in_a_modifier_are_two() {
         .map(|s| s.1.params()[0].as_str().unwrap())
         .collect();
     assert_eq!(names, ["A", "A(M)(FREE_STATE)"]);
+    // A word of no table that is one of the short names is not that modifier.
+    let word = |w: &str| on_a(vec![DatumModifier::Other(w.into())]);
+    let ex = back(vec![
+        on_a(vec![DatumModifier::MaximumMaterial]),
+        word("M"),
+        on_a(vec![DatumModifier::LeastMaterial]),
+        word("L"),
+    ]);
+    assert_eq!(named(&ex, "DATUM_SYSTEM").len(), 4);
+}
+
+/// The rules edition 4 has for a tolerance's modifiers (`geometric_tolerance_with_modifiers`):
+/// those that take a feature's elements one by one are on a group of them and one at a time, and
+/// Ⓐ is on one centre. What fits no edition is left out.
+#[test]
+fn modifiers_are_on_the_features_their_rules_have_them_on() {
+    let (b, top) = plain();
+    let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
+    let each = |word: &str| ToleranceModifier::of(word);
+    let of = |modifiers: Vec<ToleranceModifier>, items: Vec<On>| Tolerance {
+        modifiers,
+        items,
+        ..position()
+    };
+    for word in ["EACH_RADIAL_ELEMENT", "EACH_ELEMENT", "INDIVIDUALLY"] {
+        let ex = back(vec![of(
+            vec![each(word)],
+            vec![top.clone(), bottom.clone()],
+        )]);
+        let (_, e) = named(&ex, "POSITION_TOLERANCE")[0];
+        let aspect = rid(&e.record("GEOMETRIC_TOLERANCE").unwrap()[3]);
+        assert_eq!(kind(&ex, aspect), "COMPOSITE_GROUP_SHAPE_ASPECT", "{word}");
+        let relations = named(&ex, "SHAPE_ASPECT_RELATIONSHIP");
+        let parts = relations.iter().filter(|r| rid(&r.1.params()[2]) == aspect);
+        assert_eq!(parts.count(), 2, "{word}");
+    }
+    let rule = |word: &str| PmiCause::ModifierRule { word: word.into() };
+    let both = vec![each("EACH_RADIAL_ELEMENT"), each("INDIVIDUALLY")];
+    let cases = [
+        (of(both, vec![top.clone(), bottom]), "INDIVIDUALLY"),
+        (of(vec![each("EACH_ELEMENT")], vec![top]), "EACH_ELEMENT"),
+        (
+            Tolerance {
+                all_over: true,
+                ..of(vec![ToleranceModifier::CircleA], vec![])
+            },
+            ToleranceModifier::CircleA.word(),
+        ),
+    ];
+    for (t, word) in cases {
+        assert_eq!(refused(t), rule(word));
+    }
+}
+
+/// A plane a zone lies by is beside the representation of a body: on a part without one the
+/// tolerance is left out, and the file is written.
+#[test]
+fn an_affected_plane_on_a_part_without_a_body_is_left_out() {
+    let (b, _) = plain();
+    let all_over = |affected_planes| Tolerance {
+        items: vec![],
+        all_over: true,
+        affected_planes,
+        ..position()
+    };
+    let part = |name, bodies, children, pmi| Part {
+        name,
+        part_number: "",
+        revision: "",
+        bodies,
+        children,
+        pmi,
+    };
+    let child = Child {
+        part: 1,
+        placement: at([0.0; 3]),
+        name: "",
+    };
+    let pmi = Pmi {
+        tolerances: vec![
+            all_over(vec![AffectedPlane::Line {
+                from: [0.0; 3],
+                to: [1.0, 0.0, 0.0],
+            }]),
+            all_over(vec![]),
+        ],
+        ..Pmi::default()
+    };
+    let parts = [
+        part("Root", vec![], vec![child], pmi),
+        part(
+            "Block",
+            vec![Body::new("Block", &b)],
+            vec![],
+            Pmi::default(),
+        ),
+    ];
+    let opts = WriteOptions::default().without_validation();
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let left: Vec<_> = w.omitted.iter().map(|o| format!("{o:?}")).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].contains("NoItems"), "{left:?}");
+    let ex = &w.into_parts().0.exchange;
+    assert_eq!(named(ex, "POSITION_TOLERANCE").len(), 1);
+}
+
+/// Of a tolerance that is not read, a zone of no one width is said by its form's name.
+#[test]
+fn the_tapered_zone_of_a_skipped_tolerance_is_said() {
+    for name in [
+        Zone::NonUniform,
+        Zone::BetweenNonEquidistantLines,
+        Zone::BetweenNonEquidistantPlanes,
+    ] {
+        let form = format!("'{}'", name.name().unwrap());
+        // On a feature without items.
+        let got = changed(
+            "'cylindrical or circular'",
+            &form,
+            "#60=FLATNESS_TOLERANCE('','',#40,#24);
+#61=TOLERANCE_ZONE('',$,#1,.F.,(#60),#44);",
+        );
+        let skipped = got.skipped.iter().find(|s| s.entity == 60).unwrap();
+        assert_eq!(skipped.lost, [Loss::NonUniformZone], "{form}");
+        assert_eq!(got.partial, vec![], "{form}");
+    }
 }
 
 /// Parts of one file whose datums have the same letters, each on another face, with other
@@ -558,6 +684,7 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
         (words(&[M::Other("no word".into())]), C::NotAWord),
         (words(&[M::Other(String::new())]), C::NotAWord),
         (words(&[M::Other("FREE_STATE".into())]), C::NotAWord),
+        (words(&[M::Other("A".repeat(201))]), C::NotAWord),
         (
             datum(vec![
                 DatumModifier::MaximumMaterial,
@@ -611,6 +738,13 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
         (
             Tolerance {
                 zone: Zone::Named("Spherical".into()),
+                ..position()
+            },
+            C::ZoneName,
+        ),
+        (
+            Tolerance {
+                zone: Zone::Named("é".repeat(101)),
                 ..position()
             },
             C::ZoneName,
@@ -1118,6 +1252,16 @@ fn a_centre_of_several_faces_is_written_with_its_plane_or_axis() {
         .map(|r| kind(&ex, rid(&r.1.params()[3])))
         .collect();
     assert_eq!(members, ["CENTRE_OF_SYMMETRY"; 2]);
+    // Ⓐ is on one centre in edition 4 and on faces before it, never on a group of centres.
+    let mut derived = two.clone();
+    derived.tolerances[0].modifiers = vec![ToleranceModifier::CircleA];
+    match export(std::slice::from_ref(&b), derived) {
+        Err(WriteError::Pmi { cause, .. }) => {
+            assert_eq!(cause.name(), "step_pmi_modifier_rule");
+            assert!(cause.to_string().contains("CIRCLE_A"));
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
     two.tolerances[0].items[1].item = Item::Face(walls[0]);
     match export(std::slice::from_ref(&b), two) {
         Err(WriteError::Pmi { cause, .. }) => assert_eq!(cause, PmiCause::CentreNotAlone),
@@ -1128,6 +1272,11 @@ fn a_centre_of_several_faces_is_written_with_its_plane_or_axis() {
         vec![walls[0], plane(&b, 0, 0.0)],
         vec![plane(&b, 0, 0.0), plane(&b, 1, 0.0)],
         vec![plane(&b, 0, 0.0), plane(&b, 0, 0.0)],
+        // One face, once or twice, reads back as the centre of that face, and one face twice
+        // beside another as the centre of the two.
+        vec![walls[0]],
+        vec![walls[0]; 2],
+        vec![walls[0], walls[1], walls[0]],
     ];
     for faces in none {
         match export(std::slice::from_ref(&b), of(faces)) {

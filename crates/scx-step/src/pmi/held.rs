@@ -27,7 +27,7 @@ const MAX_HELD: usize = 64;
 /// The word of a modifier a record can hold: one of an enumeration, not past what is kept of a
 /// text.
 fn short(modifier: &Param) -> Option<&str> {
-    word(modifier).filter(|w| w.len() <= MAX_TEXT && is_word(w))
+    word(modifier).filter(|w| is_word(w))
 }
 
 /// The modifiers the record of the tolerance `e` holds: those of its first [`MAX_HELD`] that have

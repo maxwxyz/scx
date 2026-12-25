@@ -6,6 +6,7 @@ use core::fmt;
 
 use super::datum::DatumRef;
 use super::datum_modifier::{DatumModifier, DatumValue};
+use super::losses::MAX_TEXT;
 use super::modifier::{ToleranceModifier, is_word};
 use super::per_unit::PerUnit;
 use super::tolerance::Tolerance;
@@ -19,7 +20,8 @@ pub enum Contradiction {
     MaximumAndLeast,
     /// One modifier twice: they are a set.
     RepeatedModifier,
-    /// An `Other` modifier whose word is no enumeration word, or is one of the table.
+    /// An `Other` modifier whose word is no enumeration word, is one of the table, or has more
+    /// than 200 characters, which the reader does not keep.
     NotAWord,
     /// The value of a datum reference's modifier is not a positive length.
     DatumModifierValue,
@@ -42,7 +44,8 @@ pub enum Contradiction {
     /// A zone that is not uniform with a form of another name: AP242's rule
     /// `non_uniform_zone_definition_constraint` has it on [`Zone::NonUniform`] alone.
     NonUniformForm,
-    /// A [`Zone::Named`] with no name, or with one of the table's.
+    /// A [`Zone::Named`] with no name, with one of the table's, or with one of more than 200
+    /// bytes, which the reader does not keep.
     ZoneName,
     /// A tolerance of the whole part that names items too.
     AllOverWithItems,
@@ -201,7 +204,7 @@ impl<I> Tolerance<I> {
                 Contradiction::NonUniformForm,
             ),
             (
-                matches!(&self.zone, Zone::Named(n) if Zone::of(n) != self.zone),
+                matches!(&self.zone, Zone::Named(n) if n.len() > MAX_TEXT || Zone::of(n) != self.zone),
                 Contradiction::ZoneName,
             ),
             (

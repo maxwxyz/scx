@@ -684,8 +684,8 @@ begun which tolerances write.
   words of Table 14 are not the schema's (`..._WITHOUT_CONTRAINT`, `TOTAL_RANGE_DEVIATION`): the
   schema's are written, both are read.
 - **Zones.** `Zone` has a value for each name of Table 13 and `Named` for any other, so a name
-  reads and writes as itself; `is_diameter()` and `is_spherical_diameter()` say which are Ø and
-  SØ. This narrows slice 12's reading, which made the names between lines or surfaces a `Width`:
+  reads and writes as itself; `is_diameter()` and `is_spherical_diameter()` say which are ⌀ and
+  S⌀. This narrows slice 12's reading, which made the names between lines or surfaces a `Width`:
   `Width` is now only a tolerance with no zone.
 - **On the zone.** `projected` is a list, as stc_07 has zones with 2 and 4 projections, one for
   each hole; the feature a zone projects from may have no item, as ctc_04's. `affected_planes` are
@@ -707,13 +707,25 @@ begun which tolerances write.
   feature of several faces, a composite one, or a relationship to each (before, the last of
   several relationships was taken for the whole). Written, cylinders about one axis have that
   axis and faces on two parallel planes the plane half way (the x-y plane of a placement, as
-  Figure 54 gives one), held to the body's resolution at the faces' corners; any others do not write (`step_pmi_no_centre`). Several centres and nothing else
-  are one feature too (stc_07 tolerances a pattern of holes by their axes), written as a composite
+  Figure 54 gives one), held to the body's resolution at the faces' corners; any others do not
+  write (`step_pmi_no_centre`), nor does one of fewer than two faces or of one twice, which would
+  read back as another item. Several centres and nothing else are one feature too (stc_07 tolerances a pattern of holes by their axes), written as a composite
   group of each one's aspect; a centre beside a face still does not write. `Item`, `On` and
   `FileItem` are not `Copy` any more, as the item has a list.
 - **Bounds.** A record holds 64 modifiers, projections and planes at most and words of 200 bytes;
-  what is past that is a `Loss`, as are the parts that cannot be read whole. An entity that is
-  skipped has no record, so all of it is said, as before.
+  what is past that is a `Loss`, as are the parts that cannot be read whole. A longer word or zone
+  name does not write. An entity that is skipped has no record, so all of it is said, as before,
+  its non-uniform zone also by the form's name.
+- **Zones that tolerances share** are read once (`pmi/held_zone.rs`). The faces of their projections
+  are charged to the read's visits (16 for each entity and for 1024 more), when they are read and
+  for each tolerance they are handed to; a tolerance past that has none of its zone's projections
+  and planes, and the loss list names them or ends in `Loss::More`.
+- **A feature's items** (`pmi/items.rs`) are found with no recursion, each aspect once. A centre has
+  a set of faces of its own, as centres of one group may share faces; with that a feature could ask
+  for the product of two counts, so one that looks at more items than the file has entities and 1024
+  more is skipped (`Skip::TooManyItems`). A zone projects from a feature that names nothing only
+  where nothing at all is found; one found in part is a `Loss::ProjectedZone`.
+- **`boundaries`** of a zone definition, which §6.9.2 says is not used, is a `Loss::ZoneBoundaries`.
 
 `unused.rs` knows the entities that are read now, so an import no longer lists them as content no
 reader takes; of construction geometry that is only the line of an affected plane.
@@ -731,6 +743,13 @@ editions of AP242"):
 - Ⓐ: `geometric_tolerance_with_modifiers` WR1 asks for a product definitional feature in editions 2
   and 3 and for a lone `CENTRE_OF_SYMMETRY` in edition 4. So Ⓐ on faces asks for edition 2 and on a
   centre for edition 4. In a file named edition 4, Ⓐ on faces is written against that rule.
+  On several centres or on the whole part it fits no edition's rule and does not write
+  (`step_pmi_modifier_rule`).
+- `EACH_RADIAL_ELEMENT`, `EACH_ELEMENT` and `INDIVIDUALLY`: edition 4 has one of them at most (WR4),
+  on a `COMPOSITE_GROUP_SHAPE_ASPECT` (WR3), which has two components or more. On several items such
+  a group of one aspect each is written, in every edition; two of the three do not write, nor do the
+  last two on one item. `EACH_RADIAL_ELEMENT` on one item stays on a `SHAPE_ASPECT`, right in the
+  editions 1 to 3; in a file of edition 4 it is written against that rule.
 - Everything else (projected and non-uniform zones, affected planes, unit bases, Ⓤ, upper limits,
   all over, centres) has the same entities and attributes in all four. Only these rules were read;
   the rest of the schemas' rules were not evaluated.
@@ -739,8 +758,10 @@ NIST: tolerances 348 -> 360 of 362 (10 on a centre of two faces, 2 all over; wha
 ftc_06 and stc_08, one without an item each), datums 102 of 102, targets 21 of 21. The rows of
 slice 12's table for modifiers, projected zones, unit basis and disposition are empty: the
 records hold the 24, 27, 5 and 3. `the_nist_files_tolerances_hold_what_they_say_and_write_again`
-checks these, the issue's eleven named values, and that every tolerance of the 17 files, put on a
-face of a block, is written and reads back equal.
+checks these, the issue's eleven named values, and that what every tolerance of the 17 files says,
+put on a face of a block in place of its own items, is written and reads back equal. The files' own
+centres are not written back there; `a_centre_of_several_faces_is_written_with_its_plane_or_axis`
+does that on bodies of its own.
 
 Not held, and named as a loss: the offset of a `PROJECTED_ZONE_DEFINITION_WITH_OFFSET`, runout,
 directed and oriented zones, cylindrical and spherical unit areas (edition 2). Skipped as before:
