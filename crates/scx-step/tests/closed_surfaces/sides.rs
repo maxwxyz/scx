@@ -2,8 +2,9 @@
 //! scx#417: which side of its loops a face on a ball or a ring is. A closed surface has no
 //! outside of its own, so a rim bounds a patch and, run the other way, all the rest; the reader
 //! must take the side the file means, whichever way the sphere's axes point, wherever the file
-//! starts the loop, and with the cut a hair off the edge it is given. Every volume is a closed
-//! form, or a figure integrated on its own.
+//! starts the loop, and with the cut a hair off the edge it is given. Where nothing in the file
+//! settles the side, a face turned over with its shell is a finding. A point at no pole bounds
+//! nothing. Every volume is a closed form, or a figure integrated on its own.
 
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::fmt::Write as _;
