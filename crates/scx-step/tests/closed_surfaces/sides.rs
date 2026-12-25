@@ -1431,8 +1431,9 @@ fn a_ball_whose_flat_contradicts_itself_is_a_finding() {
     }
 }
 
-/// A rod with domed ends, their balls' axes across it, with all its loops run the wrong way round: every face was turned over, the wall too, which its loops bound one way
-/// only, and then the shell. So each face has the sense the file gives it after all, and the notes stay notes.
+/// A rod with domed ends, their balls' axes across it, with all its loops run the wrong way
+/// round: every face was turned over, the wall too, which its loops bound one way only, and then
+/// the shell. So each face has the sense the file gives it after all, and the notes stay notes.
 #[test]
 fn a_domed_rod_whose_loops_all_run_the_wrong_way_round_is_no_finding() {
     let mut p = Part::new();
