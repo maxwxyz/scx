@@ -210,8 +210,8 @@ fn refers<'a>(text: &'a str, id: &str) -> (&'a str, Vec<&'a str>) {
     (l, l.split('#').skip(2).map(digits).collect())
 }
 
-/// The uses of the longest loop of the ball's face in `text`, as the file lists them.
-fn longest_loop(text: &str) -> &str {
+/// The bounds of the ball's face in `text`.
+fn ball_bounds(text: &str) -> Vec<&str> {
     let faces = text.lines().filter(|l| l.contains("=ADVANCED_FACE("));
     let ball = faces
         .map(|l| refers(text, l[1..].split('=').next().unwrap()).1)
@@ -223,7 +223,15 @@ fn longest_loop(text: &str) -> &str {
         .unwrap();
     ball[..ball.len() - 1]
         .iter()
-        .map(|bound| refers(text, refers(text, bound).1[0]).0)
+        .map(|bound| refers(text, bound).0)
+        .collect()
+}
+
+/// The uses of the longest loop of the ball's face in `text`, as the file lists them.
+fn longest_loop(text: &str) -> &str {
+    ball_bounds(text)
+        .into_iter()
+        .map(|b| refers(text, refers(text, &b[1..b.find('=').unwrap()]).1[0]).0)
         .map(|l| l.split_once("',(").unwrap().1.split(')').next().unwrap())
         .max_by_key(|l| l.matches('#').count())
         .unwrap()
@@ -1300,6 +1308,37 @@ fn a_ball_with_joined_rims_and_the_wrong_sense_is_the_same_ball() {
     }
 }
 
+/// The balls of scx#417 with the bounds of the ball's face run backwards. The seams in them still
+/// say which side of its rims the face is, so the body is the same, and nothing is a finding. With
+/// one of two bounds run so they contradict each other, and the file is refused or read right.
+#[test]
+fn a_ball_with_joined_rims_whose_bounds_run_backwards_is_the_same_ball() {
+    let back = |text: &str, bound: &str| {
+        let turned = bound.replace(",.T.);", ",.F.);");
+        assert_ne!(bound, turned);
+        text.replace(bound, &turned)
+    };
+    for (what, text, volume) in balls() {
+        let bounds = ball_bounds(text);
+        let all = bounds.iter().fold(text.to_owned(), |t, b| back(&t, b));
+        let b = try_read(&all).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let (v, _) = measured(&b.body);
+        assert!((v - volume).abs() < millionth(volume), "{what}: {v}");
+        assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+        if bounds.len() > 1 {
+            for bound in bounds {
+                if let Ok(b) = try_read(&back(text, bound)) {
+                    let (v, _) = measured(&b.body);
+                    assert!(
+                        (v - volume).abs() < millionth(volume),
+                        "{what}, {bound}: {v}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The one body of a file with points left out of its face: a solid with no finding, and how
 /// many points went.
 fn without_points(what: &str, text: &str) -> (f64, f64, usize) {
@@ -1556,28 +1595,6 @@ fn a_domed_rod_whose_loops_all_run_the_wrong_way_round_is_no_finding() {
         "{:?}",
         b.notes
     );
-}
-
-/// The balls of scx#417 with the one bound of the ball's face run backwards. The seams in it still
-/// say which side of its rims the face is, so the body is the same, and that the face and the
-/// shell were turned over is no finding.
-#[test]
-fn a_ball_with_joined_rims_whose_bound_runs_backwards_is_no_finding() {
-    for (what, text, volume) in balls() {
-        let uses = longest_loop(text);
-        let id = |l: &str| l.split('=').next().unwrap().to_owned();
-        let l = id(text.lines().find(|l| l.contains(uses)).unwrap());
-        let bound = text
-            .lines()
-            .find(|x| x.contains("_BOUND(") && x.contains(&format!("{l},")))
-            .unwrap();
-        let back = bound.replace(",.T.);", ",.F.);");
-        assert_ne!(bound, back, "{what}");
-        let b = try_read(&text.replace(bound, &back)).unwrap_or_else(|e| panic!("{what}: {e}"));
-        let (v, _) = measured(&b.body);
-        assert!((v - volume).abs() < millionth(volume), "{what}: {v}");
-        assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
-    }
 }
 
 /// The ball cut flat with a circle of its own for each face, which only a read that closes gaps
