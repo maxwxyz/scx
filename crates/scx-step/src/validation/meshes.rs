@@ -44,6 +44,14 @@ pub(crate) const NAME: &str = "tessellated validation property";
 /// they were read are measured once each.
 const MAX_MAPPED: usize = 4 * (MAX_TRIANGLES + MAX_CORNERS);
 
+/// What a triangle or a segment smaller than [`TINY`] may lose where a product of it is below the
+/// smallest number with all its digits: each of the few products half of the last place there is.
+const LOST: f64 = 8.0 * f64::from_bits(1);
+
+/// Far above where [`LOST`] is any part of the rounding, mm² of a triangle's sides and mm of a
+/// segment.
+const TINY: f64 = 1e-270;
+
 /// What triangles, polylines and points add up to, and how far that may be off by rounding.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sizes {
@@ -56,10 +64,14 @@ pub(crate) struct Sizes {
     /// The squares of the two sides each triangle is measured by, summed: its area's rounding goes
     /// by them, however thin it is.
     sides: f64,
+    /// How many of them have sides, and these below [`TINY`].
+    tiny_facets: u64,
     /// How many segments there are.
     segments: u64,
     /// Their length.
     length: Long,
+    /// How many of them have a length, and it below [`TINY`].
+    tiny_segments: u64,
     /// Their centres weighted by length, not yet divided.
     by_length: [Long; 3],
     /// How many points there are.
@@ -116,8 +128,10 @@ impl Sizes {
         area: Long::ZERO,
         by_area: [Long::ZERO; 3],
         sides: 0.0,
+        tiny_facets: 0,
         segments: 0,
         length: Long::ZERO,
+        tiny_segments: 0,
         by_length: [Long::ZERO; 3],
         points: 0,
         by_point: [Long::ZERO; 3],
@@ -135,23 +149,24 @@ impl Sizes {
     ) -> Self {
         let mut out = Self::NONE;
         for t in triangles {
-            out.triangle(t.map(|i| positions.get(i as usize).copied()));
+            out.triangle(t.map(|i| positions.get(i as usize).copied()), None);
         }
         out.shown = out.hull;
         out
     }
 
-    /// Those of `mesh`, its points moved by `map`; `hidden`: the file hides it.
-    fn of_mesh(mesh: &TessellatedMesh, hidden: bool, map: impl Fn(Point3) -> Point3) -> Self {
-        let at = |i: u32| mesh.positions.get(i as usize).map(|p| map(*p));
+    /// Those of `mesh`, moved by `map` where there is one; `hidden`: the file hides it.
+    fn of_mesh(mesh: &TessellatedMesh, hidden: bool, map: Option<&Affine>) -> Self {
+        let read = |i: u32| mesh.positions.get(i as usize).copied();
+        let at = |i: u32| read(i).map(|p| map.map_or(p, |map| map.apply(p)));
         let mut out = Self::NONE;
         for t in &mesh.triangles {
-            out.triangle(t.map(at));
+            out.triangle(t.map(read), map);
         }
         for c in &mesh.curves {
             for ends in c.points.windows(2) {
                 if let &[a, b] = ends {
-                    out.segment([at(a), at(b)]);
+                    out.segment([read(a), read(b)], map);
                 }
             }
         }
@@ -168,33 +183,51 @@ impl Sizes {
         out
     }
 
-    fn triangle(&mut self, corners: [Option<Point3>; 3]) {
+    /// Adds the triangle of `corners`, moved by `map`. Its sides are taken before they are moved:
+    /// far out, corners that are apart can come to one place.
+    fn triangle(&mut self, corners: [Option<Point3>; 3], map: Option<&Affine>) {
         // A mesh names only points it has, so none is passed over.
         let [Some(a), Some(b), Some(c)] = corners else {
             return;
         };
-        let (u, v) = (b - a, c - a);
+        let sides = [b - a, c - a];
+        let [u, v] = sides.map(|side| map.map_or(side, |map| map.apply_vec(side)));
+        let corners = [a, b, c].map(|p| map.map_or(p, |map| map.apply(p)));
         let area = length(u.cross(v)) / 2.0;
-        let sum = (a - Point3::ORIGIN) + (b - Point3::ORIGIN) + (c - Point3::ORIGIN);
+        let sum = corners
+            .iter()
+            .fold(Vec3::ZERO, |sum, p| sum + (*p - Point3::ORIGIN));
+        let squares = u.dot(u) + v.dot(v);
         self.facets += 1;
         self.area.add(area);
-        self.sides += u.dot(u) + v.dot(v);
+        self.sides += squares;
+        if squares < TINY && sides.iter().all(|&side| side != Vec3::ZERO) {
+            self.tiny_facets += 1;
+        }
         add(&mut self.by_area, sum * (area / 3.0));
-        for p in [a, b, c] {
+        for p in corners {
             self.hull.add(p);
         }
     }
 
-    fn segment(&mut self, ends: [Option<Point3>; 2]) {
+    /// Adds the segment between `ends`, as [`Self::triangle`] does.
+    fn segment(&mut self, ends: [Option<Point3>; 2], map: Option<&Affine>) {
         let [Some(a), Some(b)] = ends else {
             return;
         };
-        let length = length(b - a);
+        let along = b - a;
+        let length = length(map.map_or(along, |map| map.apply_vec(along)));
+        let ends = [a, b].map(|p| map.map_or(p, |map| map.apply(p)));
         self.segments += 1;
         self.length.add(length);
-        let sum = (a - Point3::ORIGIN) + (b - Point3::ORIGIN);
+        if length < TINY && along != Vec3::ZERO {
+            self.tiny_segments += 1;
+        }
+        let sum = ends
+            .iter()
+            .fold(Vec3::ZERO, |sum, p| sum + (*p - Point3::ORIGIN));
         add(&mut self.by_length, sum * (length / 2.0));
-        for p in [a, b] {
+        for p in ends {
             self.hull.add(p);
         }
     }
@@ -210,8 +243,10 @@ impl Sizes {
             area: sum(self.area, more.area),
             by_area: both(self.by_area, more.by_area),
             sides: self.sides + more.sides,
+            tiny_facets: self.tiny_facets.saturating_add(more.tiny_facets),
             segments: self.segments.saturating_add(more.segments),
             length: sum(self.length, more.length),
+            tiny_segments: self.tiny_segments.saturating_add(more.tiny_segments),
             by_length: both(self.by_length, more.by_length),
             points: self.points.saturating_add(more.points),
             by_point: both(self.by_point, more.by_point),
@@ -223,27 +258,41 @@ impl Sizes {
         }
     }
 
+    /// How far a side may be off by the turn and scale of all, as a part of the length found: none
+    /// is known where it is not well below the true one.
+    fn turned(&self) -> f64 {
+        if self.turn < 0.5 {
+            self.turn / (1.0 - self.turn)
+        } else {
+            f64::INFINITY
+        }
+    }
+
     /// The area. Eight last places of the sides' squares are more than the differences, the
-    /// product and its length take; `turn` counts for each of the two, by half. A corner that is `each` off takes `each` times the two sides,
-    /// and all sides together are at most the root of twice their squares and their number.
+    /// product and its length take. Two sides off by a part `t` of theirs take at most `t` times
+    /// their squares, the product of the two errors with it, as `t` is at most 1.
     pub(crate) fn area(&self) -> Known {
-        let sides = (2.0 * self.sides).sqrt() * number(self.facets).sqrt();
-        let error = (8.0 * f64::EPSILON + self.turn) * self.sides + self.each * sides;
-        (self.area.value(), error)
+        let error = (8.0 * f64::EPSILON + self.turned()) * self.sides;
+        (self.area.value(), error + LOST * number(self.tiny_facets))
     }
 
     /// The length of the curves.
     fn curves(&self) -> Known {
         let length = self.length.value();
-        let error =
-            (8.0 * f64::EPSILON + self.turn) * length + 2.0 * self.each * number(self.segments);
-        (length, error)
+        let error = (8.0 * f64::EPSILON + self.turned()) * length;
+        (length, error + LOST * number(self.tiny_segments))
     }
 
     /// The mean of `weighted` by the `weight` it was added up with. What a weight is off moves the
     /// mean by its part of the weight times how large the whole is; the products, their sum and
-    /// the division take less than eight last places of the farthest point.
-    fn mean(&self, weighted: [Long; 3], (weight, off): Known) -> Option<([f64; 3], f64)> {
+    /// the division take less than eight last places of the farthest point. The products of the
+    /// `tiny` ones that were added take more: they lose a last place that does not go by their size.
+    fn mean(
+        &self,
+        weighted: [Long; 3],
+        (weight, off): Known,
+        tiny: u64,
+    ) -> Option<([f64; 3], f64)> {
         let at = weighted.map(|x| x.value() / weight);
         let hull = self.hull.finish()?;
         let [low, high] = corners(hull);
@@ -260,12 +309,19 @@ impl Sizes {
         // A whole of no size has its centre in it, whatever its parts weigh.
         let size = diagonal(hull);
         let error = error + if size > 0.0 { share * size } else { 0.0 };
+        let error = if tiny == 0 {
+            error
+        } else if off < weight {
+            error + LOST * (1.0 + far) * number(tiny) / (weight - off)
+        } else {
+            f64::INFINITY
+        };
         (weight > 0.0).then_some((at, error))
     }
 
     /// The centre of the area and how far it may be off; `None` for no area.
     pub(crate) fn centre(&self) -> Option<([f64; 3], f64)> {
-        self.mean(self.by_area, self.area())
+        self.mean(self.by_area, self.area(), self.tiny_facets)
     }
 
     /// The box about what the file does not hide.
@@ -304,11 +360,12 @@ impl Sizes {
             (Kind::MeshCentre, Value::Point(c)) => point(c, self.centre()),
             (Kind::Segments, Value::Count(n)) => counted(n, self.segments),
             (Kind::CurveLength, Value::Number(l)) => number_of(l, self.curves()),
-            (Kind::CurveCentre, Value::Point(c)) => {
-                point(c, self.mean(self.by_length, self.curves()))
-            }
+            (Kind::CurveCentre, Value::Point(c)) => point(
+                c,
+                self.mean(self.by_length, self.curves(), self.tiny_segments),
+            ),
             (Kind::PointsCentre, Value::Point(c)) => {
-                point(c, self.mean(self.by_point, (number(self.points), 0.0)))
+                point(c, self.mean(self.by_point, (number(self.points), 0.0), 0))
             }
             (Kind::MeshBox, Value::Box(stated)) => match self.shown() {
                 Some(found) => {
@@ -404,7 +461,7 @@ impl<'a> Meshes<'a> {
         *self.own.entry(item).or_insert_with(|| {
             let m = mesh.ok_or(Why::Mesh { item })?;
             let mesh = m.mesh.as_ref().map_err(|_| Why::Mesh { item })?;
-            Ok(Sizes::of_mesh(mesh, m.invisible, |p| p))
+            Ok(Sizes::of_mesh(mesh, m.invisible, None))
         })
     }
 
@@ -422,31 +479,42 @@ impl<'a> Meshes<'a> {
         // An instance with no place gives none to what is in it, whatever maps it there: only what
         // its own representation lists, in the units it was read in, is known to be as it was read.
         let own = p.mapped_by.is_empty() && p.representation == m.representation;
-        if own || (at.placed().is_some() && p.world == *at) {
+        if own {
             return self.own(p.mesh);
         }
         let (parent, world) = at.placed().zip(p.world.placed()).ok_or(unread)?;
-        let local = parent.inverse().ok_or(unread)? * *world;
         let [origin, axes] = rounding(parent, world).ok_or(unread)?;
+        let far = |b: Extent3d| {
+            let [low, high] = corners(b);
+            norm(low).max(norm(high))
+        };
+        let scale = |map: &Affine| {
+            norm([map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array())))
+        };
+        let as_read = self.own(p.mesh)?;
+        // How far out the points are, before the map.
+        let read = as_read.hull.finish().map_or(0.0, far);
+        // One place for the part and the mesh does not say that the map between them does nothing:
+        // far out, a small one is lost in the rounding of the two. It is no more than that.
+        if world == parent {
+            return Ok(Sizes {
+                moved: origin + axes * read,
+                turn: axes * scale(&Affine::IDENTITY),
+                ..as_read
+            });
+        }
+        let local = parent.inverse().ok_or(unread)? * *world;
         let mesh = m.mesh.as_ref().map_err(|_| unread)?;
         let polylines = mesh.curves.iter().map(|c| c.points.len());
         let points = mesh.points.iter().map(|p| p.points.len());
         let size = mesh.triangles.len() + polylines.sum::<usize>() + points.sum::<usize>();
         self.left = self.left.checked_sub(size).ok_or(Why::TooMany)?;
-        let mut sizes = Sizes::of_mesh(mesh, m.invisible, |p| local.apply(p));
-        let far = |b: Extent3d| {
-            let [low, high] = corners(b);
-            norm(low).max(norm(high))
-        };
-        // How far out the points are, before the map and after it.
-        let read = self.own(p.mesh)?.hull.finish().map_or(0.0, far);
+        let mut sizes = Sizes::of_mesh(mesh, m.invisible, Some(&local));
         let moved = sizes.hull.finish().map_or(0.0, far);
         sizes.moved = origin + axes * read;
-        let scale = |map: &Affine| {
-            norm([map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array())))
-        };
-        sizes.turn = axes * scale(&local.inverse().ok_or(unread)?);
-        sizes.each = 8.0 * f64::EPSILON * (scale(&local) * read + moved);
+        let applied = 8.0 * f64::EPSILON * scale(&local);
+        sizes.turn = (axes + applied) * scale(&local.inverse().ok_or(unread)?);
+        sizes.each = applied * read + 8.0 * f64::EPSILON * moved;
         Ok(sizes)
     }
 

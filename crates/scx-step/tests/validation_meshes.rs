@@ -978,6 +978,183 @@ fn a_mapped_mesh_of_a_part_far_out_is_compared_as_well_as_it_is_known() {
     assert_eq!(far(BOX[1]), Outcome::Matches);
 }
 
+/// `x` as a file has it: with a point, and `E` before the exponent.
+fn real(x: f64) -> String {
+    match format!("{x:?}").split_once('e') {
+        Some((digits, exponent)) => {
+            let point = if digits.contains('.') { "" } else { "." };
+            format!("{digits}{point}E{exponent}")
+        }
+        None => format!("{x:?}"),
+    }
+}
+
+/// #50 of `points`: one triangle of three, one segment of two.
+fn drawn(points: &[[f64; 3]]) -> String {
+    let list: Vec<_> = points
+        .iter()
+        .map(|p| format!("({})", p.map(real).join(",")))
+        .collect();
+    let n = list.len();
+    let list = format!("#52=COORDINATES_LIST('',{n},({}));\n", list.join(","));
+    let shape = if n == 3 {
+        "#50=TESSELLATED_SHELL('',(#51),$);\n#51=TRIANGULATED_FACE('',#52,3,(),$,(),((1,2,3)));\n"
+    } else {
+        "#50=TESSELLATED_CURVE_SET('',#52,((1,2)));\n"
+    };
+    format!("{shape}{list}")
+}
+
+/// `data` with #60, a copy of #50 moved by `by`.
+fn copied(data: &str, by: [f64; 3]) -> String {
+    let by = format!("({})", by.map(real).join(","));
+    let frames = FRAMES.replace("(10.,0.,0.)", &by);
+    let list = "#20=TESSELLATED_SHAPE_REPRESENTATION('',(#50),#5);\n";
+    format!("{data}{frames}{}{list}", mapped(60, 20, 62))
+}
+
+fn number(what: &str, x: f64) -> String {
+    let (kind, unit) = match what {
+        "tessellated surface area" => ("AREA_MEASURE", 42),
+        _ => ("LENGTH_MEASURE", 1),
+    };
+    let x = real(x);
+    format!("MEASURE_REPRESENTATION_ITEM|{what}|{kind}({x}),#{unit}")
+}
+
+/// A triangle with two legs of 2^-26 mm at a right angle that a mapped item moves by 2^28 mm along
+/// x and y: its corners round to one place there, and it still has the area 2^-53 mm² and not
+/// none. So has a needle 1 mm long whose short side is lost the area 2^-27 mm², and a segment of
+/// 2^-26 mm its length.
+#[test]
+fn a_small_mesh_moved_far_out_keeps_its_size() {
+    let (d, far) = (1.0 / 67_108_864.0, 268_435_456.0);
+    let o = [0.0; 3];
+    let area = "tessellated surface area";
+    let length = "tessellated curve length";
+    for (points, what, size) in [
+        (vec![o, [d, 0.0, 0.0], [0.0, d, 0.0]], area, d * d / 2.0),
+        (vec![o, [1.0, 0.0, 0.0], [1.0, d, 0.0]], area, d / 2.0),
+        (vec![o, [d, 0.0, 0.0]], length, d),
+    ] {
+        let data = copied(&drawn(&points), [far, far, 0.0]);
+        let of = |x: f64| one("#60", &data, &number(what, x));
+        assert_eq!(of(size), Outcome::Matches, "{points:?}");
+        for wrong in [0.0, 1.01 * size] {
+            let said = of(wrong);
+            assert!(matches!(said, Outcome::Differs { .. }), "{wrong}: {said:?}");
+        }
+    }
+}
+
+/// The triangle (0,0,10), (d,0,10), (0,d,10) with d = 2^-533 mm has an area of 128 times the
+/// smallest number there is, and a third of it is no such number: the centre worked out with it is
+/// at 10.08 and not at 10. A segment of three smallest numbers has a half that is none, and its
+/// centre came to 13.3. Neither size nor centre is compared, where they are or moved, and the
+/// number of facets and of segments is. The writer leaves the area and the centre out, says so,
+/// and states the number and the box.
+#[test]
+fn a_mesh_too_small_for_its_products_has_no_size() {
+    let d = f64::from_bits((1023 - 533) << 52);
+    let short = 3.0 * f64::from_bits(1);
+    let points = [[0.0, 0.0, 10.0], [d, 0.0, 10.0], [0.0, d, 10.0]];
+    let line = [[0.0, 0.0, 10.0], [short, 0.0, 10.0]];
+    for (points, kind, count, what, size) in [
+        (
+            &points[..],
+            "surface",
+            "facets",
+            "tessellated surface area",
+            d * d / 2.0,
+        ),
+        (
+            &line[..],
+            "curve",
+            "segments",
+            "tessellated curve length",
+            short,
+        ),
+    ] {
+        let data = copied(&drawn(points), [5.0, 0.0, 0.0]);
+        for (item, x) in [("#50", 0.0), ("#60", 5.0)] {
+            let of = |stated: &str| one(item, &data, stated);
+            let centre = format!("CARTESIAN_POINT|tessellated {kind} centre point|({x:?},0.,10.)");
+            assert_eq!(of(&centre), not(Why::Uncertain), "{kind} {item}");
+            assert_eq!(
+                of(&number(what, size)),
+                not(Why::Uncertain),
+                "{kind} {item}"
+            );
+            let count = format!("INTEGER_REPRESENTATION_ITEM|number of {count}|1.");
+            assert_eq!(of(&count), Outcome::Matches, "{kind} {item}");
+        }
+    }
+
+    let corners = points.map(|[x, y, z]| Point3::new(x, y, z)).to_vec();
+    let small = Mesh::new("small", corners, vec![MeshFace::new(vec![[0, 1, 2]])]);
+    let parts = [Part {
+        name: "small",
+        ..Part::default()
+    }];
+    let opts = WriteOptions::default().with_meshes([small]);
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let left = w.omitted.iter().map(|(_, o)| match o {
+        Omitted::MeshValue { mesh, kind, .. } => (*mesh, *kind),
+        other => panic!("{other:?}"),
+    });
+    let left: Vec<_> = left.collect();
+    assert_eq!(left, [(None, Kind::MeshArea), (None, Kind::MeshCentre)]);
+    let v = &w.mesh_validation[0];
+    assert_eq!((v.facets, v.area, v.centroid), (1, None, None));
+    assert!(v.bounding_box.is_some());
+}
+
+/// A part that stands 2^28 mm out has a copy of the box 2^-26 mm along x of its origin: the two
+/// places round to one, which says nothing of the copy's. With a limit of 1e-9 mm its centre is
+/// compared neither where it is nor where the box was read; 0.01 mm off is wrong all the same, and
+/// at the practice's limit both match. The box the part lists itself is where it was read.
+#[test]
+fn a_mapped_mesh_at_the_place_of_its_part_is_no_better_known() {
+    let (d, far) = (1.0 / 67_108_864.0, 268_435_456.0);
+    let of = |item: &str, x: f64, tight: bool| {
+        // Listed by the copy's representation too it would be of either.
+        let data = if item == "#60" {
+            copied(&solid(50), [d, 0.0, 0.0])
+        } else {
+            solid(50)
+        };
+        let x = real(x);
+        let centre = format!("CARTESIAN_POINT|tessellated surface centre point|({x},1.,1.5)");
+        let data = format!("{data}{}", property(100, 13, 5, &[&centre]));
+        let mut o = open(&part(item, &data));
+        let out = |x: f64| frame([x, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]).to_affine();
+        let tree = &mut o.import.read.products;
+        assert_eq!(tree.meshes.len(), 1);
+        tree.instances[0].world = World::Placed(out(far));
+        tree.meshes[0].world = World::Placed(out(far + if item == "#60" { d } else { 0.0 }));
+        let mut limits = Limits::PRACTICE;
+        if tight {
+            limits.mesh_point = Near {
+                distance: 1e-9,
+                of_size: 0.0,
+            };
+        }
+        let report = compare(&o.ex, &found(&o).within(limits));
+        let mut stated = report
+            .answers
+            .iter()
+            .filter(|a| a.outcome != Outcome::NotStated);
+        stated.next().unwrap().outcome
+    };
+    for x in [0.5, 0.5 + d] {
+        assert_eq!(of("#60", x, true), not(Why::Uncertain), "{x}");
+        assert_eq!(of("#60", x, false), Outcome::Matches, "{x}");
+    }
+    assert!(matches!(of("#60", 0.51, true), Outcome::Differs { .. }));
+    assert_eq!(of("#50", 0.5, true), Outcome::Matches);
+    assert!(matches!(of("#50", 0.5 + d, true), Outcome::Differs { .. }));
+}
+
 /// A flat grid of 70 x 70 squares on whole numbers, the kind of file whose text is widened so that
 /// it reads back, states 9800 facets, 4900 mm² and its centre, and they match.
 #[test]
