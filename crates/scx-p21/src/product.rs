@@ -74,6 +74,7 @@ mod construction;
 pub use construction::is_construction;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::P21Error;
 use crate::error::{EntityCause, Limit};
@@ -188,8 +189,8 @@ pub struct Representation {
     /// Its representation context (entity id), if the file gives one.
     pub context: Option<u64>,
     /// That context's units and uncertainty, as the file names them: [`Unit::Missing`] when it
-    /// names none, and nothing assumed.
-    pub units: Context,
+    /// names none, and nothing assumed. The representations of one context share it.
+    pub units: Arc<Context>,
 }
 
 /// An item of a representation.
@@ -1183,12 +1184,12 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         }
     }
     let rep_index: BTreeMap<u64, usize> = reps.iter().enumerate().map(|(i, &r)| (r, i)).collect();
-    let mut contexts: BTreeMap<u64, Context> = BTreeMap::new();
-    let mut context_of = |ctx: Option<u64>| -> Context {
-        ctx.map_or_else(Context::default, |c| {
+    let mut contexts: BTreeMap<u64, Arc<Context>> = BTreeMap::new();
+    let mut context_of = |ctx: Option<u64>| -> Arc<Context> {
+        ctx.map_or_else(Arc::default, |c| {
             contexts
                 .entry(c)
-                .or_insert_with(|| units::context(ex, c))
+                .or_insert_with(|| Arc::new(units::context(ex, c)))
                 .clone()
         })
     };

@@ -160,7 +160,7 @@ fn a_part() {
     t += "#60=ADVANCED_BREP_SHAPE_REPRESENTATION('brep',(#101,#65),#20);\n#61=SHAPE_DEFINITION_REPRESENTATION(#54,#62);\n#62=SHAPE_REPRESENTATION('',(),#20);\n#63=SHAPE_REPRESENTATION_RELATIONSHIP('','',#62,#60);\n";
     t += "#65=AXIS2_PLACEMENT_3D('',#66,$,$);\n#66=CARTESIAN_POINT('',(0.,0.,0.));\n";
     t += "#70=STYLED_ITEM('',(#71),#101);\n#71=PRESENTATION_STYLE_ASSIGNMENT((#72));\n#72=SURFACE_STYLE_USAGE(.BOTH.,#73);\n#73=SURFACE_SIDE_STYLE('',(#74));\n#74=SURFACE_STYLE_FILL_AREA(#75);\n#75=FILL_AREA_STYLE('',(#76));\n#76=FILL_AREA_STYLE_COLOUR('',#77);\n#77=COLOUR_RGB('',1.,0.5,0.);\n";
-    let inch = mm(25.4 * 1.0);
+    let inch = std::sync::Arc::new(mm(25.4 * 1.0));
     assert_eq!(
         structure(&t),
         ProductStructure {
@@ -250,7 +250,7 @@ fn a_loose_solid() {
     );
     assert_eq!(s.representations.len(), 1);
     assert_eq!(s.representations[0].entity, 60);
-    assert_eq!(s.representations[0].units, mm(1e-3 * 1000.0));
+    assert_eq!(*s.representations[0].units, mm(1e-3 * 1000.0));
 }
 
 /// The occurrence `#n` of `child` in `parent` placed by an `ITEM_DEFINED_TRANSFORMATION` of
@@ -1075,4 +1075,31 @@ fn a_frame_in_a_context_without_a_length_unit() {
         panic!("a placement");
     };
     assert_eq!(p.origin[0], 25.4);
+}
+
+/// Representations of one context share what it says: its list of uncertainties is not copied
+/// for each of many sketches.
+#[test]
+fn representations_of_one_context_share_it() {
+    const MANY: usize = 3_000;
+    let ids: Vec<String> = (0..MANY).map(|k| format!("#{}", 10_000 + k)).collect();
+    let mut t = format!(
+        "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT(({}))\
+GLOBAL_UNIT_ASSIGNED_CONTEXT((#1))REPRESENTATION_CONTEXT('',''));\n",
+        ids.join(",")
+    );
+    for k in 0..MANY {
+        t += &format!(
+            "#{}=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-3),#1,'','');
+#{}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(),#2);\n",
+            10_000 + k,
+            20_000 + k
+        );
+    }
+    let got = structure(&t).representations;
+    assert_eq!(got.len(), MANY);
+    assert_eq!(got[0].units.distances.len(), MANY);
+    let shared = |r: &Representation| std::sync::Arc::ptr_eq(&r.units, &got[0].units);
+    assert!(got.iter().all(shared));
 }

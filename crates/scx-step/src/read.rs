@@ -458,14 +458,21 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     }
     let taken = bodies.iter().chain(&construction).map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
-    // A tessellated item is listed, but nothing reads its triangles.
+    // A tessellated item is listed, but its triangles are not read here.
     let listed = products
         .construction
         .iter()
         .filter(|i| i.kind != ConstructionKind::Tessellated)
-        .flat_map(|i| i.mapped_by.iter().copied().chain([i.entity]))
+        .map(|i| i.entity)
         .collect();
-    warnings.extend(unused::warnings(ex, &taken, &listed));
+    // The mapped items that lead to one are used, but not all they lead to.
+    let mapped = products
+        .construction
+        .iter()
+        .filter(|i| i.kind != ConstructionKind::Tessellated)
+        .flat_map(|i| i.mapped_by.iter().copied())
+        .collect();
+    warnings.extend(unused::warnings(ex, &taken, &listed, &mapped));
     Ok(Imported {
         bodies,
         construction,

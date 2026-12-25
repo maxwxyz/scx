@@ -881,6 +881,23 @@ fn what_a_mapped_item_places_counts_with_it() {
     assert_eq!(groups(&own), [("construction geometry", 1, 30), one]);
 }
 
+/// A sketch reads the point it maps, not the mesh beside the point: the mesh is reported.
+#[test]
+fn a_mesh_a_sketch_maps_beside_a_point_is_reported() {
+    let records = "#30=CARTESIAN_POINT('',(1.,2.,3.));
+#31=SHAPE_REPRESENTATION('',(#30,#40),#14);
+#32=REPRESENTATION_MAP(#18,#31);
+#33=MAPPED_ITEM('',#32,#18);
+#34=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#33),#14);
+#35=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#34);
+#40=COMPLEX_TRIANGULATED_SURFACE_SET('',#41,3,(),(),((1,2,3)),());
+#41=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));";
+    let got = read(&exchange(&part("#18", records)), &ReadOptions::default()).unwrap();
+    let listed = got.products.construction.iter().map(|i| i.entity);
+    assert_eq!(listed.collect::<Vec<_>>(), [30, 40]);
+    assert_eq!(groups(&got.report), [("tessellated shapes", 1, 40)]);
+}
+
 /// Records that name or point at others do not hide them: an identifier its callout, an
 /// unknown kind the view it refers to.
 #[test]

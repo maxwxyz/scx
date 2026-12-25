@@ -195,13 +195,15 @@ impl<'a> Group<'a> {
 }
 
 /// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped
-/// and `listed` the construction geometry it gives: the named groups in the tables' order,
+/// `listed` the construction geometry it gives and `mapped` the mapped items it comes by, of
+/// which what else they place is not used by that: the named groups in the tables' order,
 /// then the other kinds by their first record; at most
 /// [`MAX_UNUSED`], and the totals where there are more.
 pub(crate) fn warnings(
     ex: &Exchange,
     taken: &BTreeSet<u64>,
     listed: &BTreeSet<u64>,
+    mapped: &BTreeSet<u64>,
 ) -> Vec<ImportWarning> {
     let kinds = Kinds::new(ex);
     let used = kinds.used(taken, listed);
@@ -209,6 +211,7 @@ pub(crate) fn warnings(
     for (id, e) in ex.in_id_order().iter() {
         // Construction geometry a body is made of too is not read as construction geometry.
         if !listed.contains(&id)
+            && !mapped.contains(&id)
             && let Some(group) = kinds.group(id, e, taken)
             && (group == Group::Construction || !used.contains(&id))
         {
