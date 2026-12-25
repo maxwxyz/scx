@@ -113,6 +113,22 @@ fn seen(done: &Done<NoItems>, cx: &mut Cx<'_>) -> (usize, usize, bool) {
     (counts(b).0, counts(b).1, opened)
 }
 
+/// The volume is `truth` but for what the line's own record says was left out, and rounding. It is the
+/// tightest `Opened` one: earlier stages may record whole walls beside it, far more loosely.
+fn holds(done: &Done<NoItems>, truth: f64, case: &str) {
+    let v = volume(&done.body);
+    let all = done.body.removed();
+    let opened = all.iter().filter(|r| r.how == Removal::Opened);
+    let out = opened.map(|r| r.bound).fold(f64::INFINITY, f64::min);
+    // a line kept as one edge has none, and the exact volume
+    let out = if out.is_finite() { out } else { 0. };
+    assert!(out < 1e-7, "{case}: {all:?}");
+    assert!(
+        (v - truth).abs() < out + 1e-8,
+        "{case}: {v} for {truth}, {all:?}"
+    );
+}
+
 /// Triangles with a corner at the origin that point along -x.
 const TIPS: [[[f64; 2]; 3]; 4] = [
     [[0., 0.], [4., -2.], [4., 2.]],
@@ -123,7 +139,7 @@ const TIPS: [[[f64; 2]; 3]; 4] = [
 
 /// Row `PF8542`: a pocket's side at the tip of a triangular hole, or along the end of an oval
 /// one, anywhere the two are one place (to 1e-5): each part gets an edge of its own there, in
-/// both orders. The volume by hand: the plate less the pocket and the hole.
+/// both orders, the hole's walls as made or as nets. The volume by hand: the plate less the pocket and the hole.
 #[test]
 fn a_pocket_that_ends_at_a_holes_tip_leaves_two_edges() {
     each(|proofs, cx| {
@@ -138,20 +154,22 @@ fn a_pocket_that_ends_at_a_holes_tip_leaves_two_edges() {
         // short of an oval's end the wall between is refused as thinner than the resolution
         let hole = prism(oval(2.5, 2.), &at(22.5), 7., cx);
         cases.push((hole, 5. * std::f64::consts::PI, &[0.][..]));
-        for (i, (tool, area, offs)) in cases.iter().enumerate() {
-            let holed = boolean(&stock, tool, BooleanOp::Subtract, cx).unwrap().body;
-            for &off in *offs {
-                let pocket = block([14., 7., -1.], [20. + off, 13., 6.], cx);
-                let pocketed = boolean(&stock, &pocket, BooleanOp::Subtract, cx)
-                    .unwrap()
-                    .body;
-                let truth = 3000. - 30. * (6. + off) - 5. * area;
-                for (order, a, b) in [(0, &holed, &pocket), (1, &pocketed, tool)] {
-                    let case = format!("{proofs:?} hole {i} off {off:e} order {order}");
-                    let done = boolean(a, b, BooleanOp::Subtract, cx).expect(&case);
-                    assert_eq!(seen(&done, cx), (2, 1, true), "{case}");
-                    let v = volume(&done.body);
-                    assert!((v - truth).abs() < 1e-7, "{case}: {v} for {truth}");
+        for (i, (stored, area, offs)) in cases.iter().enumerate() {
+            let net = scx_bodyq::nurbs_twin(stored, &[]).unwrap().body;
+            for (form, tool) in [("stored", stored), ("net", &net)] {
+                let holed = boolean(&stock, tool, BooleanOp::Subtract, cx).unwrap().body;
+                for &off in *offs {
+                    let pocket = block([14., 7., -1.], [20. + off, 13., 6.], cx);
+                    let pocketed = boolean(&stock, &pocket, BooleanOp::Subtract, cx)
+                        .unwrap()
+                        .body;
+                    let truth = 3000. - 30. * (6. + off) - 5. * area;
+                    for (order, a, b) in [(0, &holed, &pocket), (1, &pocketed, tool)] {
+                        let case = format!("{proofs:?} {form} hole {i} off {off:e} order {order}");
+                        let done = boolean(a, b, BooleanOp::Subtract, cx).expect(&case);
+                        assert_eq!(seen(&done, cx), (2, 1, true), "{case}");
+                        holds(&done, truth, &case);
+                    }
                 }
             }
         }
@@ -188,6 +206,70 @@ fn two_posts_joined_only_along_a_line_stay_joined() {
                 assert_eq!(seen(&done, cx), (4, 2, false), "{case}");
                 let v = volume(&done.body);
                 assert!((v - truth).abs() < 1e-9, "{case}: {v} for {truth}");
+            }
+        }
+    });
+}
+
+/// The same two posts on a frame that joins them far below the line: one piece of material without
+/// it, so each has an edge of its own. Where the cut takes the frame's lower part away too, the
+/// line alone holds them, though both come from one solid, and it stays one edge. Laid along y, and
+/// along a line that leans on every axis: the volume is closed over the strips beside the new edges
+/// however they lie, which an upright line does not show.
+#[test]
+fn a_frame_far_from_the_line_is_what_joins_the_posts() {
+    let lays = [
+        (Point3::new(0., 0., 0.), -Vec3::Y, Vec3::X),
+        (
+            Point3::new(3., 4., 5.),
+            Vec3::new(1., 2., 3.),
+            Vec3::new(2., -1., 0.),
+        ),
+    ];
+    each(|proofs, cx| {
+        for (i, (origin, axis, across)) in lays.into_iter().enumerate() {
+            let unit = axis * (1. / axis.length());
+            // a prism on `p`, across the line and up, from `from` on along it
+            let bar = |p: &[[f64; 2]], from: f64, long: f64, cx: &mut Cx<'_>| {
+                let at = Frame::new(origin + unit * from, axis, across).unwrap();
+                prism(polygon(p), &at, long, cx)
+            };
+            let boxed = |[x, y]: [f64; 2], [u, v]: [f64; 2]| [[x, y], [u, y], [u, v], [x, v]];
+            let wedge = bar(&[[-3., -1.], [3., -1.], [0., 3.]], -9., 10., cx);
+            let net = scx_bodyq::nurbs_twin(&wedge, &[]).unwrap().body;
+            let window = bar(&boxed([-6., -3.], [6., 0.]), -9., 10., cx);
+            let framed = |top: f64, cx: &mut Cx<'_>| {
+                let whole = bar(&boxed([-10., -5.], [10., top]), -8., 8., cx);
+                let done = boolean(&whole, &window, BooleanOp::Subtract, cx);
+                done.unwrap().body
+            };
+            let (high, low) = (framed(6., cx), framed(3., cx));
+            let trough = boolean(&high, &wedge, BooleanOp::Subtract, cx);
+            let trough = trough.unwrap().body;
+            let net_trough = boolean(&high, &net, BooleanOp::Subtract, cx).unwrap().body;
+            let lid = bar(&boxed([-11., 3.], [11., 9.]), -9., 10., cx);
+            let base = bar(&boxed([-11., -6.], [11., 0.]), -9., 10., cx);
+            let both = boolean(&lid, &base, BooleanOp::Union, cx).unwrap().body;
+            // the wedge above 0 is 6.75 across and 8 long
+            for (name, a, b, truth, fins, opened) in [
+                ("joined, lid", &trough, &lid, 1280. - 288. - 54., 2, true),
+                ("joined, wedge", &low, &wedge, 1280. - 288. - 54., 2, true),
+                (
+                    "joined, net, lid",
+                    &net_trough,
+                    &lid,
+                    1280. - 288. - 54.,
+                    2,
+                    true,
+                ),
+                ("joined, net wedge", &low, &net, 1280. - 288. - 54., 2, true),
+                ("cut off", &trough, &both, 480. - 54., 4, false),
+            ] {
+                let case = format!("{proofs:?} lay {i} {name}");
+                let done = boolean(a, b, BooleanOp::Subtract, cx).expect(&case);
+                let got = seen(&done, cx);
+                assert_eq!((got.0, got.2), (fins, opened), "{case}");
+                holds(&done, truth, &case);
             }
         }
     });

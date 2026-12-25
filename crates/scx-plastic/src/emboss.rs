@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Mm, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Mm, Removal, Report, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FinishCause};
 use scx_check::Contacts;
 use scx_make::MakeError;
@@ -705,12 +705,20 @@ pub fn emboss(
                 },
             )
         };
-        let cut = |slab: &Slab, cx: &mut Cx<'_>| -> Result<Option<(Brep, Labels)>, EmbossError> {
-            let done = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
-                .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
-            let faces = traced(&done.changes, &sketch, &[&slab.faces]);
-            clip::landed(done.body, faces, cx).map_err(|_| unsettled())
-        };
+        // Where a profile's side just meets an opening's along a line, the letter's two thin ends are
+        // joined round the opening, and the piece comes with an edge for each (PF8542): said here, as
+        // the last Boolean no longer sees it.
+        let mut opened: Vec<Warning> = Vec::new();
+        let mut cut =
+            |slab: &Slab, cx: &mut Cx<'_>| -> Result<Option<(Brep, Labels)>, EmbossError> {
+                let done = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
+                    .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
+                let how = Removal::Opened;
+                opened.clone_from(&done.report.warnings);
+                opened.retain(|w| w.kind == WarningKind::FeatureRemoved { how });
+                let faces = traced(&done.changes, &sketch, &[&slab.faces]);
+                clip::landed(done.body, faces, cx).map_err(|_| unsettled())
+            };
         let Some((mut piece, mut faces)) = cut(&slab, cx)? else {
             missed.push(
                 clip::missed(i + 1, prism, body, &wall, zone, cx)
@@ -745,6 +753,7 @@ pub fn emboss(
                 more = Some(moved.under(prism, body, &wall, d, cx)?);
             }
         }
+        warnings.append(&mut opened);
         // The slab the piece was cut from, and the body it was made from.
         let of = match (&over, &past) {
             (Some(slab), Some(p)) => (&p.body, &slab.rims),

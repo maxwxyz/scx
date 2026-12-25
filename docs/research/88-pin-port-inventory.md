@@ -161287,18 +161287,32 @@ need. A net's rims are not opened.
 
 A plane cut that stops at the tip of a triangular hole, or along the end of an oval one, left one edge of four fins, unwarned, where the
 material's two sharp ends are joined elsewhere. `build/cusp/rail.rs` gives each end an edge of its own (`Removal::Opened`, the edge's
-warning), after the points of `cusp.rs` and by the same sole-link question: two posts that meet only along the top of a trough stay one edge.
+warning). The geometry decides, for every caller: a line that alone holds two parts together (ruling B, PF3057) stays one edge, as two posts
+over a trough. The pin (d917cbe37f) keeps two edges too, coincident and sharing both vertices; four fins is what the contract calls
+`NonManifoldEdge`.
+
+Joined elsewhere is asked of the faces round each end, with every contact taken away: joined across edges of two fins, or bounding one solid
+region as different shells. One region alone does not say it: a cradle cut short keeps its two sides in one region though only the line joins
+them (`trough_touch`). The point contacts of PF8475 ask the same.
+
 A corner's new edge stands off both its sides by `d`, midway between the least that parts the two edges by two zones and the zone; a bent
-wall comes back to where it has turned from the plane by half the zone. What each edge stands off its faces is enclosed over the whole edge.
+wall comes back to where it has turned from the plane by half the zone. The edge's record is the proved bound of what it stands off either
+face over its whole length, and it is always written: `scx_mass` closes the strip between the edge and its faces only where there is a
+record. Without it the volume of two posts on a frame was 3.84e-4 short of 938 while the opening stated 5e-9. An upright line does not show it.
 
-Table: plate 30 x 20 x 5, four triangles and an oval, 13 offsets from 2e-5 short to 2e-5 past, two orders, Prove and Sample; troughs of a
-wedge, a cylinder and an oval, two orders. Wherever the base made the four-fin edge there are now two edges, the full check clean, the volume
-the closed form's to 3e-9 (triangles) and 7e-8 (oval); every other row is the base's. Left as they were: the oval short of the plane, up to
-1e-5 (`ThinnerThanResolution`, before the build); a move or offset exactly onto a triangle's tip (`LoopsCross`; the pin refuses it too); the
-leaning triangle 9e-6 past, pocket first (`Defect(Build)`); the square one 1.1e-5 past (`VertexNotManifold`).
+Tests (`scx-offset` `line_contact`), Prove and Sample, walls stored and as nets: plate 30 x 20 x 5, four triangles and an oval, two orders;
+posts on a frame that joins them far away (two edges) and with the frame cut off (one), laid along y and along (1, 2, 3); troughs of a wedge,
+a cylinder and an oval (one edge). Volumes within the opening's own bound and 1e-8.
 
-A shell or an offset whose walls meet along a line is refused as before, by name (`4711-shell-block-with-hole-clipped-by-notch`): the contact is
-the answer there, not a detail to open. `uncontacted` is `manifold` that also reads the opening's warning, named at the edge.
+A shell or an offset whose walls meet along a line is refused as before, by name (`4711-shell-block-with-hole-clipped-by-notch`):
+`uncontacted` is `manifold` that also reads the opening's warning, named at the edge. A letter raised beside a hole that just meets its side
+builds (rod r 30, hole r 0.5, 5 x 3 raised 1: 14.229732536); it was refused `Unattached`, which stays for one held by the line alone. The pin
+adds 15.174289935 there: it fills the hole (D105, docs/12 `emboss-bridges-an-opening-in-a-wall`).
+
+Left as they were: a line that ends inside a wall, as a blind pocket's (PF9030); a letter whose own edges at the line are arcs (PF9037,
+refused); the oval short of the plane, up to 1e-5 (`ThinnerThanResolution`); a move or offset exactly onto a triangle's tip (`LoopsCross`; the
+pin refuses it too); the leaning triangle 9e-6 past, pocket first (`Defect(Build)`), and the square one 1.1e-5 past (`VertexNotManifold`), both
+PF8989.
 
 ### PF8331 as built (12-24): a cube's corner just past a ball's pole
 

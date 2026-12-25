@@ -23,8 +23,8 @@ use super::{Kept, Side};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::imprint::EndsRaised;
 use scx_brep::{
-    Draft, Drafting, EdgeId, EdgeShape, EdgeUse, Entity, Face, FaceId, Origin, RegionId, UseGeom,
-    VertexId, VertexRecord,
+    Draft, Drafting, EdgeId, EdgeShape, EdgeUse, Entity, Face, FaceId, Origin, RegionId, ShellId,
+    UseGeom, VertexId, VertexRecord,
     op::{Removal, Removed, Warning, WarningKind},
 };
 use scx_curve::Curve;
@@ -625,37 +625,52 @@ fn solids(d: &Draft, face: Face<'_, Drafting<'_>>) -> Option<[Option<RegionId>; 
     Some([front?, back?].map(|r| r.is_solid().then(|| r.id())))
 }
 
-/// Whether the two fans of `o` belong to one piece of material without the contact: their faces
-/// are joined across edges of two fins, or a solid region the draft gives one of them is also the
-/// other's. That second question asks for the shared region alone, not whether the two bound it as
-/// distinct shells: it holds for faces of one shell joined only across edges of more fins too. A
-/// contact that alone holds two parts together is their link, and stays as it is (ruling B of
-/// `PF3057`, which [`crate::mouth::sole_links`] reads for a line). The walk leaves out every contact
-/// at a point, and every edge of four fins, at once, so two that only together hold the parts
-/// both stay.
-// perf: one pass over the edges, only for a contact that is otherwise opened.
+/// Whether the two thin ends of `o` belong to one piece of material without the contact ([`joined`]).
+/// A contact that alone holds two parts together is their link, and stays as it is (ruling B of
+/// `PF3057`, which [`crate::mouth::sole_links`] reads for a line).
 fn linked(d: &Draft, o: &Opening) -> Option<bool> {
-    let of = |side: usize| {
-        let c = o.cuts.iter().find(|c| c.side == side)?;
-        Some(d.edge(c.end.0)?.fins().next()?.face)
-    };
-    joined(d, [of(0)?, of(1)?])
+    let mut ends = [Vec::new(), Vec::new()];
+    for c in &o.cuts {
+        let faces = d.edge(c.end.0)?.fins().map(|f| f.face);
+        ends.get_mut(c.side)?.extend(faces);
+    }
+    joined(d, &ends)
 }
 
-/// [`linked`], of a face of each of the two parts.
-fn joined(d: &Draft, [one, two]: [FaceId; 2]) -> Option<bool> {
-    let (one, two) = (d.face(one)?, d.face(two)?);
+/// Whether two thin ends, each given by the faces round it (which bound the one end's material),
+/// are one piece of material elsewhere: joined across edges of two fins, or bounding one solid
+/// region as shells apart (a cavity's wall and the outside). Two parts of one shell that only
+/// edges of more fins join are not: the draft keeps them in one region, as their operand had
+/// them, where only the contact is left between them. The walk leaves out every contact at a
+/// point, and every edge of four fins, at once, so two that only together hold the parts both
+/// stay.
+// perf: one pass over the edges, only for a contact that is otherwise opened.
+fn joined(d: &Draft, ends: &[Vec<FaceId>; 2]) -> Option<bool> {
     let mut parts = crate::classify::Joins::new(d.faces().map(Face::id));
     for e in d.edges() {
         if let [f, g] = e.fins().map(|x| x.face).collect::<Vec<_>>()[..] {
             parts.join(f, g);
         }
     }
-    if parts.root(one.id()) == parts.root(two.id()) {
+    for end in ends {
+        for pair in end.windows(2) {
+            parts.join(*pair.first()?, *pair.last()?);
+        }
+    }
+    let [one, two] = ends.each_ref().map(|x| x.first().copied());
+    let (one, two) = (one?, two?);
+    if parts.root(one) == parts.root(two) {
         return Some(true);
     }
-    let (own, other) = (solids(d, one)?, solids(d, two)?);
-    Some(own.iter().flatten().any(|r| other.contains(&Some(*r))))
+    let of = |f: FaceId| {
+        let f = d.face(f)?;
+        let solid = solids(d, f)?;
+        let both = f.record().sides.into_iter().zip(solid);
+        Some(both.filter_map(|(s, r)| Some((s, r?))).collect::<Vec<_>>())
+    };
+    let (one, two) = (of(one)?, of(two)?);
+    let apart = |x: &(ShellId, RegionId)| two.iter().any(|y| x.1 == y.1 && x.0 != y.0);
+    Some(one.iter().any(apart))
 }
 
 /// Opens each vertex where the cut left two thin ends of one body meeting at a point: six edge

@@ -14,7 +14,7 @@
 //!   has turned from the plane by half the zone, the edge midway between them.
 //!
 //! The new edges are straight between their two vertices; how far each stands off its two faces
-//! is bounded over the whole of it and recorded where it is past the zone. Only a line whose
+//! is proved over the whole of it and recorded, within the zone too. Only a line whose
 //! material is joined elsewhere is opened: one that alone holds two parts together stays (ruling B
 //! of `PF3057`). A line that ends inside a side (a pocket's floor half way down the hole) has
 //! more than four other edges at that end and is left as it is.
@@ -30,13 +30,14 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::{
     budget::{Budget, Stop},
+    cert::{Basis, Cert, Claim, Method, Reads, Recorded},
     extent1d::Extent1d,
     frame::Sense,
     interval::Ivl,
     vector3d::Vec3,
 };
 use scx_surface::{Aim, Surface, pcurve_edge_gap};
-use std::{cmp::Ordering, collections::BTreeMap};
+use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
 
 /// The line's fins by side: the cutting plane's piece, then the wall's. By the fin, not its
 /// face: a closed wall touched along one line runs up to it from both sides.
@@ -310,7 +311,7 @@ impl Strip {
         let (fans, feet) = feet(straight)
             .map(|x| (straight, x))
             .or_else(|| feet(turned).map(|x| (turned, x)))?;
-        if joined(d, planes.map(|f| f.face)) != Some(true) {
+        if joined(d, &fans.map(|x| x.map(|f| f.face).to_vec())) != Some(true) {
             return None;
         }
         let bends: Vec<bool> = {
@@ -419,7 +420,20 @@ impl Strip {
                 interval: range,
             };
             let mut g = EdgeGeom::new(shape, [p, q]);
-            g.accuracy = super::holding(None, apart(*self.off.get(side)?, at)?, zone);
+            // Recorded within the zone too: the edge stands off both its faces all along, and the
+            // body's volume is closed over the strip between only where that is on record
+            // (`scx_mass`, "Gap closure"). Left out, the volume misses the strip's length times its
+            // width times its distance from the body's middle.
+            // The number bounds the whole edge: it is the proved upper end of each face's gap over
+            // all of the edge's interval, the larger of the two, not a reading at stations.
+            let acc = apart(*self.off.get(side)?, at)?;
+            let basis = Basis::Certified(Cert {
+                claim: Claim::CurveOnSurfaces,
+                bound: acc.length(),
+                method: Method::Interval,
+                reads: Reads::NONE,
+            });
+            g.accuracy = Some(Arc::new(Recorded { acc, basis }));
             Some(g)
         };
         *d.edge_mut(self.id)? = geom(first, 0)?;
