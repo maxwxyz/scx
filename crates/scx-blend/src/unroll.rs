@@ -212,6 +212,11 @@ fn closed_on(s: &Surface) -> Option<(ParamAxis, f64, Extent1d)> {
 /// along `axis` (the derivative's control points over spans at least `h`). The sum is
 /// rounded outward by a relative `2^-40`, far above its few roundings.
 ///
+/// Where a far end rounds outward, that last move of at most `e` can pass through the end the
+/// copy shares with the wrapped face: the two's rows agree there exactly and the speed bound
+/// holds on either side, so it counts the same. A place past the stored copies is no copy's, and
+/// is checked apart.
+///
 /// `M`, `D` and `w_min` are read from the homogeneous points scaled together by one exact power
 /// of two, the largest of their numbers near 1 ([`scx_nurbs::homogeneous_near_one`]): weights
 /// alike of `2^-600` are the same surface, and the squares of what they give are 0 (review
