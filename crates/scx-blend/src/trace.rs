@@ -6074,7 +6074,7 @@ fn run<R: Reach>(
             if ran_on.iter().all(Option::is_none)
                 && reading.faces.iter().all(|f| rims.onto(e, *f).is_none()) =>
         {
-            let stand_in = |f: FaceId| rims.analytic(f).map(scx_surface::StandIn::surface);
+            let stand_in = |f: FaceId| rims.analytic(f);
             crate::chamfer_section::held_constant(body, e, &reading, asked, stand_in, budget, stop)?
         }
         _ => None,

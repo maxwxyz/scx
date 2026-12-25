@@ -9,20 +9,25 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use std::sync::Arc;
+
+use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend};
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::op::{WarningKind, sampled_warnings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::Scope;
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -225,6 +230,145 @@ fn a_chamfer_between_a_hollow_and_a_bulging_net_wall_keeps_its_distances() {
                 (took - want).abs() < 1e-5,
                 "{name}: took {took}, not {want}"
             );
+        }
+    }
+}
+
+/// The bulging and the hollow wall of radius `hollow` beside the upright edge.
+fn walls(body: &Brep, hollow: f64) -> [FaceId; 2] {
+    let on_hollow = |f: FaceId| {
+        let Surface::Nurbs(n) = body.face(f).unwrap().surface() else {
+            panic!("{f:?} is no net");
+        };
+        let [x, y, _] = n.points().row(0).unwrap()[0];
+        (fmath::hypot(x, y + hollow) - hollow).abs() < 1e-6
+    };
+    let beside = body.edge(upright(body)).unwrap().fins().map(|f| f.face);
+    let (h, b): (Vec<FaceId>, Vec<FaceId>) = beside.partition(|f| on_hollow(*f));
+    [b[0], h[0]]
+}
+
+/// `body` with two knots more in its hollow wall's net beside the edge, and the row of points
+/// they leave third from it moved `by` along y: the edge and the wall's tangent there stay, and
+/// the wall's bend at the edge changes by 1.4e-4 of 0.1 for `by` 1e-7.
+fn with_row_moved(body: &Brep, hollow: f64, by: f64) -> Brep {
+    let [_, wall] = walls(body, hollow);
+    let Surface::Nurbs(n) = body.face(wall).unwrap().surface() else {
+        panic!("no net");
+    };
+    let end = n.domain().x_max();
+    let n = [0.06, 0.03].iter().fold(n.as_ref().clone(), |n, back| {
+        n.insert_knot(ParamAxis::U, end - back, 1).unwrap()
+    });
+    let mut points = n.points().clone();
+    let third = points.rows().count() - 3;
+    for p in points.row_mut(third).unwrap() {
+        p[1] += by;
+    }
+    let knots = |a| n.knot_vector(a).clone();
+    let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
+    let moved = NurbsSurface::new(u, v, points, n.weights().cloned()).unwrap();
+    let mut draft = body.edit();
+    draft.face_mut(wall).unwrap().surface = Surface::Nurbs(Arc::new(moved));
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// How far along the bulging wall from the edge the chamfer's two vertices on it stand.
+fn bulging_feet(done: &Brep, bulge: f64) -> Vec<f64> {
+    done.vertices()
+        .map(|v| v.record().point)
+        .filter(|p| (fmath::hypot(p.x - bulge, p.y) - bulge).abs() < 1e-7)
+        .map(|p| bulge * fmath::atan2(p.y, bulge - p.x))
+        .filter(|s| (0.5..1.5).contains(s))
+        .collect()
+}
+
+/// A net 1e-7 off the cylinder it stands for bends by 0.09986 for 0.1 at the edge. Read once
+/// with that bend, both feet stood 1e-4 short of their distance and nothing said so: 0.999923711
+/// on the bulging wall, which had not moved. The same knots with no point moved are the cylinder
+/// but for rounding, and keep the constant feet and their proof.
+#[test]
+fn a_net_wall_a_little_off_its_cylinder_leaves_the_other_foot_where_it_was_asked() {
+    for falls in [false, true] {
+        let round = between_walls(10.0, 10.0, falls);
+        for by in [0.0, 1e-7] {
+            let body = with_row_moved(&round, 10.0, by);
+            let before = volume_of(&body);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                for promotes in [false, true] {
+                    let name = format!("{falls} {by} {proofs:?} {promotes}");
+                    let ask = BlendAsk {
+                        edges: vec![upright(&body)],
+                        size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+                        section: Section::Chord,
+                    };
+                    let done = within(proofs, promotes, |cx| blend(&body, &[ask], cx))
+                        .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                        .done
+                        .body;
+                    let report = within(proofs, promotes, |cx| {
+                        scx_check::check(&done, cx, Scope::Full)
+                    })
+                    .unwrap();
+                    assert!(report.is_clean(), "{name}: {report:?}");
+                    let feet = bulging_feet(&done, 10.0);
+                    assert_eq!(feet.len(), 2, "{name}: {feet:?}");
+                    assert!(
+                        feet.iter().all(|s| (s - 1.0).abs() < 1e-9),
+                        "{name}: {feet:?}"
+                    );
+                    let (took, want) = (before - volume_of(&done), taken(10.0, 10.0, falls, 1.0));
+                    let near = if by > 0.0 { 5e-6 } else { 1e-9 };
+                    assert!(
+                        (took - want).abs() < near,
+                        "{name}: took {took}, not {want}"
+                    );
+                    // sampled only where the stations hold it
+                    let along = WarningKind::Sampled {
+                        owed: Owed::ChamferAlong,
+                    };
+                    let held = sampled_warnings(&done).iter().any(|w| w.kind == along);
+                    assert_eq!(held, by > 0.0, "{name}");
+                }
+            }
+        }
+    }
+}
+
+/// A distance and angle is held on an exact section alone (row `BL30`). The same net was taken
+/// for one, and the foot asked at 1 along the bulging wall stood at 0.999958: refused by name.
+#[test]
+fn an_angle_beside_a_net_a_little_off_its_cylinder_is_refused() {
+    let round = between_walls(10.0, 10.0, false);
+    for by in [0.0, 1e-7] {
+        let body = with_row_moved(&round, 10.0, by);
+        let [along, _] = walls(&body, 10.0);
+        for promotes in [false, true] {
+            let ask = BlendAsk {
+                edges: vec![upright(&body)],
+                size: Size::Chamfer(Chamfer::DistanceAngle {
+                    distance: mm(1.0),
+                    angle: 0.7,
+                    along,
+                }),
+                section: Section::Chord,
+            };
+            match within(Proofs::Sample, promotes, |cx| blend(&body, &[ask], cx)) {
+                Ok(b) if by == 0.0 => {
+                    let feet = bulging_feet(&b.done.body, 10.0);
+                    assert_eq!(feet.len(), 2, "{feet:?}");
+                    assert!(feet.iter().all(|s| (s - 1.0).abs() < 1e-9), "{feet:?}");
+                }
+                Err(InsertError::Plan(PlanError::Trace {
+                    cause:
+                        TraceError::Size {
+                            cause: SizeError::AngleNotHeld { .. },
+                            ..
+                        },
+                    ..
+                })) if by > 0.0 => {}
+                other => panic!("{by} {promotes}: {other:?}"),
+            }
         }
     }
 }
