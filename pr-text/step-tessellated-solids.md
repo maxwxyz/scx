@@ -30,7 +30,7 @@ New code is in `src/tessellated/{facets,held,item,placed,soup}.rs`. No new depen
 - **A shape that lists a mesh in two length units has it twice**, once in each, as the two have different sizes. The same holds for a `MAPPED_ITEM` listed in two units, whose target is in the unit of each. A face is left out only beside a solid of its own unit. Which of the two the file means is not for the reader to decide. For bodies nothing changes: the first one counts, as on `main`.
 - **Two length units are one only where a rounding is between them**: 1 part in 10^12, which moves no point a mesh can have by 0.001 mm. A foot of 304.8 mm and one of 12 inches are one unit then, though an `f64` has them a bit apart.
 - **A mesh needs a length unit only**, where it is read and where it is placed. A context without an angle unit still leaves the bodies it lists unplaced, as on `main`, where another one reads them, but not the meshes beside them.
-- **`ImportReport::assumed` has every representation that lists a body or mesh and whose length unit was assumed**, also one that only places what another representation lists first. One that lists only mapped items or placements is not in it, as on `main`. The entry has the angle unit of the file where it names one.
+- **`ImportReport::assumed` has every representation that lists a body, a mesh or a mapped item and whose length unit was assumed**, also one that only places what another representation lists first. One that lists only the placements of an assembly's components is not in it, as on `main`. The entry has the angle unit of the file where it names one.
 - Drawn annotations (`TESSELLATED_ANNOTATION_OCCURRENCE`) are not listed as meshes.
 
 ## An existing assertion changed
@@ -47,7 +47,7 @@ New code is in `src/tessellated/{facets,held,item,placed,soup}.rs`. No new depen
 
 ## What changes for bodies
 
-- A length unit assumed to place a body in a second representation is in `ImportReport::assumed`, and an SI prefix STEP does not define is warned of there too. `main` scaled the body and said nothing.
+- A length unit assumed to place a body in a second representation, or by a mapped item, is in `ImportReport::assumed`, and an SI prefix STEP does not define is warned of there too. `main` scaled the body and said nothing.
 - `presentation()` goes by entity id over all DATA sections, as its documentation says of the layers: of two looks of one item the first by id counts. In a file of one section nothing changes.
 
 Two limits of the product tree changed too, both in files that go past them:
@@ -91,11 +91,21 @@ Fourth round, at c88f2ef3. Each test below failed before its fix.
 Fifth round, at 6e793c66 and 63c16bff. Each test failed before its fix.
 
 - 5051494375, reported on the next pull request (factors of 1 and 1.00000005 are one unit): right, 1 part in 10 million was too coarse. Fixed here in 63c16bff with 1 part in 10^12. Test: `units_far_from_a_millimetre_are_told_apart`.
-- 5051567441 (two factors a last bit apart at the edge of a unit are two units): fixed in f250f867. Each factor is compared with the next smaller one, so a unit has no edge between two that a rounding tells apart. Test: `units_a_last_bit_apart_are_one_wherever_they_are`.
+- 5051567441 (two factors a last bit apart at the edge of a unit are two units): fixed in f250f867, and its way changed in 302c6d49, see 5051723647. Test: `units_a_last_bit_apart_are_one_wherever_they_are`.
 - 5051564676 (a mapped item listed in two units is placed by one of them): fixed in f250f867. The key has the unit of the representation at every step of the chain. A placement is made of the instance, the mapped items, the origins of their maps, the targets, and the scale of the mesh. The item determines its map and with it the origin; the target and the scale depend on the unit of the listing representation. All of that is in the key now. Test: `a_mapped_item_two_units_list_is_placed_by_each`, with two steps in two units each. Bodies are placed once by an item, as on `main`.
 - 5051567444 (`0.0 / 0.0` in a test fails Clippy): fixed in 63c16bff.
 
-Found by going through that key: since a761ce2d a mapped item that two representations cannot read for two reasons had only the first one said, where `main` says both. Fixed in f250f867. Test: `each_fault_of_a_mapped_item_is_said_once`.
+Sixth round, at f250f867. Each test failed before its fix.
+
+- 5051723647 (neighbours chain a unit past its bound): fixed in 302c6d49. This and 5051567441 ask for opposite things, so the comparison has both: a factor belongs to a unit within 1 part in 10^12 of the unit's least factor, and past that only within 4 roundings (9 parts in 10^16) of the one before it. So a factor in between does not join two that are too far apart, and two a last bit apart are never two units. To make a unit twice as wide as the bound takes more than 1,100 representations, each a few last bits from the next. Test: `units_a_last_bit_apart_are_one_wherever_they_are`, with both cases.
+- 5051723655 (a representation that lists mapped items only is not reported): fixed in 302c6d49, for the assumed length unit and the unknown prefix. Tests: `a_length_assumed_for_a_mapped_item_alone_is_said`, `a_prefix_that_is_not_known_is_said_of_a_second_representation_too`.
+
+Reported on tangency-labs/scx#468, about code of this pull request:
+
+- 5051729775 (the NIST test passes when its file cannot be read): fixed in 76d6671b. Only a missing file is passed over; any other error fails the test with the path and the error.
+- 5051729757 (`MeshKind` has `COMPLEX_TRIANGULATED_SURFACE_SET` as `Other`): right here, as `Other` is for what is not read, and this pull request refuses that type as `Unsupported`. The next one reads it, and there it is a `SurfaceSet`.
+
+Found by going through the key of the fifth round: since a761ce2d a mapped item that two representations cannot read for two reasons had only the first one said, where `main` says both. Fixed in f250f867. Test: `each_fault_of_a_mapped_item_is_said_once`.
 
 Found by reading the whole change again after the third round for work that is repeated and assumptions that are not said:
 
@@ -112,14 +122,16 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | c88f2ef3 | 883 passed, 7 ignored |
-| `cargo test -p scx-step --test coil_groove_tip_chamfer` | c88f2ef3 | 2 passed, 3 ignored |
-| `cargo test -p scx-step --test coil_groove_tip_feet` | c88f2ef3 | 2 passed, 1 ignored |
-| `cargo test -p scx-p21` | c88f2ef3 | 120 passed |
-| `cargo test -p scx-iges`, which reads its files through `scx_step::import` | c88f2ef3 | 41 passed |
-| `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` (with the format check) | c88f2ef3 | passed |
-| `cargo clippy --workspace --all-targets -- -D warnings` | c88f2ef3 | passed |
+| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | 302c6d49 | 890 passed, 7 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_chamfer` | f250f867 | 2 passed, 3 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_feet` | f250f867 | 2 passed, 1 ignored |
+| `cargo test -p scx-p21` | 302c6d49 | 120 passed |
+| `cargo test -p scx-iges`, which reads its files through `scx_step::import` | 302c6d49 | 41 passed |
+| `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` (with the format check) | 302c6d49 | passed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 302c6d49 | passed |
+
+The two `coil_groove_tip` tests take over 15 minutes each and ran on f250f867, the last commit but two. After it came 76d6671b, which changes a test only, and 302c6d49, which changes which length units count as one and which units the report names. Neither touches how a body is read.
 
 This pull request ignores no test: every ignored one is ignored on `main` too. The branch merges into `main` at b5333a66 without a conflict; no test was run on that merge.
 
-Still running, not a result yet: the same checks at f250f867, the head of the branch.
+final: 302c6d49
