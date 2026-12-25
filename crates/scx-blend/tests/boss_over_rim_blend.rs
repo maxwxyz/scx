@@ -247,3 +247,166 @@ fn a_hollow_under_the_boss_hides_no_gap() {
         assert!(gap_refused(&got) || (vol(&got.unwrap()) - (filled - 8.0)).abs() < 1e-6);
     }
 }
+
+/// `picks` of `b` chamfered in one call, each by its own size.
+fn chamfered(b: &Brep, picks: &[(EdgeId, f64)], promoted: bool) -> Result<Brep, InsertError> {
+    let asks: Vec<BlendAsk> = picks
+        .iter()
+        .map(|&(e, d)| BlendAsk {
+            edges: vec![e],
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        })
+        .collect();
+    let settings = Settings::new().with_geometry_promotion_disabled(!promoted);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &asks, &BlendOptions::default(), cx).map(|d| d.done.body)
+}
+
+/// `b`, and `b` with every face a net, which is asked with geometry promotion on and off.
+fn on_nets_too(b: &Brep) -> [(&'static str, Brep, bool); 3] {
+    let net = scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    [
+        ("planes", b.clone(), true),
+        ("nets", net.clone(), true),
+        ("nets, not promoted", net, false),
+    ]
+}
+
+/// What a chamfer of `d` takes of the bar's rim.
+fn bevel_of_bar(d: f64) -> f64 {
+    integral(12.0 - d, 12.0, |rho| 2.0 * PI * rho * (rho - 12.0 + d))
+}
+
+/// A chamfer elsewhere in the same call that makes a flat facing down on the plane of the bar's end is
+/// no gap under a boss of the bar, which has none: the low ridge of a prism beside it, and of an arm
+/// of the same solid, on that plane and a hundredth above it.
+#[test]
+fn a_flat_another_chamfer_makes_on_the_plane_is_no_gap() {
+    let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0);
+    let d = 2.0_f64.sqrt();
+    let mut wrong = Vec::new();
+    // what the chamfer takes of the bar by itself: on nets it is fitted, a little off the cone
+    let alone = on_nets_too(&bar).map(|(on, b, promoted)| {
+        let rim = edge_at(&b, [-12.0, 0.0, 24.0]);
+        let taken = vol(&bar) - vol(&chamfered(&b, &[(rim, d)], promoted).unwrap());
+        let off = (taken - bevel_of_bar(d)).abs();
+        assert!(
+            off < if on == "planes" { 1e-6 } else { 1e-3 },
+            "{on}: {off}"
+        );
+        taken
+    });
+    for up in [0.0, 0.01] {
+        let f = crate::sc::frame([40.0, 5.0, up], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let ridge = crate::sc::polygon(&[[-3.0, 26.0], [0.0, 23.0], [3.0, 26.0]]);
+        let prism = crate::sc::extrude_in(&f, ridge, Vec::new(), 0.0, 10.0);
+        let apart = union(&bar, &prism);
+        let arm = union(
+            &block([37.0, -5.0, 26.0 + up], [17.0, 10.0, 4.0]),
+            &block([50.0, -5.0, -4.0], [4.0, 10.0, 34.0 + up]),
+        );
+        let foot = union(&bar, &block([-12.0, -12.0, -4.0], [66.0, 24.0, 4.0]));
+        let one = union(&union(&foot, &arm), &prism);
+        for (kind, b) in [("apart", &apart), ("one solid", &one)] {
+            let solid = vol(b);
+            for ((on, b, promoted), taken) in on_nets_too(b).into_iter().zip(alone) {
+                let want = solid - taken - 10.0;
+                let picks = [
+                    (edge_at(&b, [-12.0, 0.0, 24.0]), d),
+                    (edge_at(&b, [40.0, 0.0, 23.0 + up]), d),
+                ];
+                for picks in [picks, [picks[1], picks[0]]] {
+                    match chamfered(&b, &picks, promoted) {
+                        Ok(o) if (vol(&o) - want).abs() < 1e-6 => {}
+                        Ok(o) => wrong.push(format!("{kind} {on} {up}: {}, not {want}", vol(&o))),
+                        Err(e) => wrong.push(format!("{kind} {on} {up}: {e:.200}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An underside elsewhere on the plane that the same call makes smaller hides no gap: a block beside the
+/// bar, its lower side on the plane of the bar's end, loses 100 of it to a chamfer, more than the
+/// boss's overhang.
+#[test]
+fn an_underside_that_shrinks_elsewhere_hides_no_gap() {
+    let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0);
+    let boss = cylinder([-2.0, 0.0, 21.0], [0.0, 0.0, 1.0], 7.0, 6.0);
+    let made = union(
+        &union(&bar, &boss),
+        &block([40.0, -10.0, 24.0], [20.0, 20.0, 10.0]),
+    );
+    let (filled, gap) = truth(2.0, 7.0, 5.0, true);
+    let want = filled + 4000.0 - 250.0;
+    for (on, b, promoted) in on_nets_too(&made) {
+        let rim = edge_at(&b, [12.0, 0.0, 24.0]);
+        let picks = [(rim, 5.0), (edge_at(&b, [40.0, 0.0, 24.0]), 5.0)];
+        for picks in [picks, [picks[1], picks[0]]] {
+            named_or_filled(&chamfered(&b, &picks, promoted), &b, rim, (want, gap), on);
+        }
+    }
+}
+
+/// Of two picked rims on one plane the one under the boss is named, whichever is asked first.
+#[test]
+fn the_rim_with_the_gap_is_named_of_two_on_one_plane() {
+    let bar = |x: f64| cylinder([x, 0.0, 0.0], [0.0, 0.0, 1.0], 12.0, 24.0);
+    let boss = cylinder([-2.0, 0.0, 21.0], [0.0, 0.0, 1.0], 7.0, 6.0);
+    let made = union(&union(&bar(0.0), &boss), &bar(40.0));
+    let (filled, gap) = truth(2.0, 7.0, 5.0, true);
+    let want = filled + PI * 144.0 * 24.0 - bevel_of_bar(5.0);
+    for (on, b, promoted) in on_nets_too(&made) {
+        let rim = edge_at(&b, [12.0, 0.0, 24.0]);
+        let picks = [(rim, 5.0), (edge_at(&b, [52.0, 0.0, 24.0]), 5.0)];
+        for picks in [picks, [picks[1], picks[0]]] {
+            named_or_filled(&chamfered(&b, &picks, promoted), &b, rim, (want, gap), on);
+        }
+    }
+}
+
+/// The refusal of the gap at `rim`, with the end it is on and the wall of the boss over it, or the body
+/// with the overhang filled, of the volume `want`.
+fn named_or_filled(
+    got: &Result<Brep, InsertError>,
+    b: &Brep,
+    rim: EdgeId,
+    (want, gap): (f64, f64),
+    what: &str,
+) {
+    match got {
+        Ok(o) => assert!(
+            (vol(o) - want).abs() < 1e-6,
+            "{what}: short by {}, the gap {gap}",
+            want - vol(o)
+        ),
+        Err(InsertError::Kept {
+            cause:
+                KeepError::GapUnder {
+                    support,
+                    edge,
+                    over,
+                },
+            ..
+        }) => {
+            assert_eq!(*edge, rim, "{what}");
+            let end = |f: scx_brep::FaceId| b.face(f).unwrap().uses().any(|u| u.edge().id() == rim);
+            assert!(end(*support), "{what}");
+            // the boss's wall stands on the end and reaches its top
+            let wall = b.face(over.unwrap()).unwrap();
+            assert!(!end(wall.id()), "{what}");
+            let top = wall.uses().filter_map(|u| u.edge().bounding_box());
+            let top = top.map(|x| x.max().z).fold(0.0, f64::max);
+            assert!((top - 27.0).abs() < 1e-4, "{what}: {top}");
+        }
+        // a net is not cut as a plane is there, and the size is refused before anything is built
+        Err(e) if what == "nets, not promoted" => {
+            assert!(e.to_string().contains("too large"), "{what}: {e:.300}");
+        }
+        Err(e) => panic!("{what}: {e:.300}"),
+    }
+}

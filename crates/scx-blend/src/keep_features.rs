@@ -280,6 +280,8 @@ pub enum KeepError {
         support: FaceId,
         /// The picked rim.
         edge: scx_brep::EdgeId,
+        /// The boss's wall over the gap, where one that stands on `support` is told.
+        over: Option<FaceId>,
     },
     /// The body's other solids were not set aside from the one the picks are on (row PF8677).
     Others(ErrorKind),
@@ -477,134 +479,6 @@ struct Slopes {
     /// The depth below the foot at which the sides come together, where that is read: a cone's
     /// apex, a sphere's lowest point, the end of a foot edge between two straight ones.
     meet: Option<f64>,
-}
-
-/// Refuses `made`, the blend of `asks` on `body`, where it cut under a boss standing on the plane
-/// beside a convex circular rim and left a gap there ([`KeepError::GapUnder`]). Under
-/// [`crate::WallFoot::CutUnder`] that is the body asked for.
-///
-/// Read from what the bodies are, not from where a face came from: the undersides on that plane,
-/// the faces turned against it, grow in area only where the blend took what was under one, for a
-/// convex blend adds nothing. One that was there before, over a pocket or past the part's side,
-/// has the area it had, though the blend may have made its face anew.
-///
-/// # Errors
-///
-/// The refusal, a spent budget and a stop.
-///
-/// perf: one pass over the faces of the result for each picked circle beside a plane, a net's read
-/// as [`crate::flat::read_as`] does; the areas only where the result has an underside there.
-pub(crate) fn no_gap_under(
-    body: &Brep,
-    asks: &[BlendAsk],
-    opts: &BlendOptions,
-    made: &Blended,
-    cx: &mut Cx<'_>,
-) -> Result<(), InsertError> {
-    if opts.wall_foot != crate::WallFoot::Stop {
-        return Ok(());
-    }
-    let zone = body.resolution().zone().mm();
-    let mut budget = cx.budget();
-    for (ask, &edge) in asks
-        .iter()
-        .flat_map(|a| a.edges.iter().map(move |e| (a, e)))
-    {
-        let Some(e) = body.edge(edge) else { continue };
-        let EdgeShape::Curve {
-            curve: Curve::Circle(rim),
-            ..
-        } = e.shape()
-        else {
-            continue;
-        };
-        for support in e.fins().map(|f| f.face) {
-            let read = crate::flat::read_as(body, support, 1e-3 * zone, &mut budget, cx.stop)
-                .map_err(|h| InsertError::Plan(h.into()))?;
-            let Some(Surface::Plane(plane)) = read else {
-                continue;
-            };
-            let Some(up) = body.face(support).and_then(|f| out_of(&f, &plane)) else {
-                continue;
-            };
-            let on = (plane.frame().origin(), up);
-            let Some((now, off)) = undersides(&made.done.body, on, zone, &mut budget, cx)? else {
-                continue;
-            };
-            let (was, by) = undersides(body, on, zone, &mut budget, cx)?.unwrap_or((0.0, 0.0));
-            // a strip round the rim as wide as the resolution is none
-            let least = off + by + zone * core::f64::consts::TAU * rim.radius().mm();
-            if now - was <= least {
-                continue;
-            }
-            // a concave blend adds material, and may well add an underside of its own
-            let size = ask.size.scale().mm();
-            let bend = crate::plan::character(body, edge, size, &mut budget, cx.stop)
-                .map_err(InsertError::Plan)?;
-            if matches!(bend, Character::Sharp(Bend::Convex)) {
-                return Err(InsertError::Kept {
-                    face: support,
-                    cause: KeepError::GapUnder { support, edge },
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The area of the faces of `b` on the plane through `at` square to `up`, their material on the
-/// side `up` points to, and how far off it may be. `None` where there is none.
-///
-/// # Errors
-///
-/// A spent budget and a stop. A face not measured counts as none, and any area as its error.
-fn undersides(
-    b: &Brep,
-    (at, up): (Point3, Vec3),
-    zone: f64,
-    budget: &mut scx_num::budget::Budget,
-    cx: &mut Cx<'_>,
-) -> Result<Option<(f64, f64)>, InsertError> {
-    let Ok(accuracy) = scx_mass::RelAccuracy::new(1e-12) else {
-        return Ok(None);
-    };
-    let mut sum: Option<(f64, f64)> = None;
-    for f in b.faces() {
-        budget.charge(1).map_err(InsertError::Exhausted)?;
-        let read = crate::flat::read_as(b, f.id(), 1e-3 * zone, budget, cx.stop)
-            .map_err(|h| InsertError::Plan(h.into()))?;
-        let Some(Surface::Plane(p)) = read else {
-            continue;
-        };
-        if (p.frame().origin() - at).dot(up).abs() > zone
-            || out_of(&f, &p).is_none_or(|n| (n + up).length() > 1e-9)
-        {
-            continue;
-        }
-        let (area, off) = match scx_mass::face_area(f, accuracy, cx.scratch, budget, cx.stop) {
-            Ok(a) => (a.value, a.error),
-            Err(scx_mass::MassError::Cancelled) => return Err(InsertError::Stopped),
-            Err(scx_mass::MassError::Exhausted { limit }) => {
-                return Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }));
-            }
-            Err(_) => (0.0, f64::INFINITY),
-        };
-        let (a, o) = sum.unwrap_or((0.0, 0.0));
-        sum = Some((a + area, o + off));
-    }
-    Ok(sum)
-}
-
-/// The unit normal of `face`, on `plane`, out of the material. `None` for material on both sides or
-/// on none.
-fn out_of(face: &scx_brep::Face<'_>, plane: &scx_surface::Plane) -> Option<Vec3> {
-    let z = Vec3::from(plane.frame().z());
-    let solid = |side| face.shell(side).region().is_solid();
-    match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-        (true, false) => Some(-z),
-        (false, true) => Some(z),
-        _ => None,
-    }
 }
 
 /// The features `asks` keep on `body` (module docs), decided before the blend.
@@ -5781,7 +5655,16 @@ impl scx_brep::Located for KeepError {
             Self::Unbounded { support, .. } => support.loci(),
             Self::MouthNotTold { support, other, .. } => [support.loci(), other.loci()].concat(),
             Self::Planes { edge } => edge.loci(),
-            Self::GapUnder { support, edge } => [support.loci(), edge.loci()].concat(),
+            Self::GapUnder {
+                support,
+                edge,
+                over,
+            } => [
+                support.loci(),
+                edge.loci(),
+                over.map_or_else(Vec::new, |f| f.loci()),
+            ]
+            .concat(),
             Self::BoreNotCarried {
                 support,
                 other,
