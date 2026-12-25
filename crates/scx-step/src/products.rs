@@ -34,7 +34,7 @@ use scx_p21::error::{EntityCause, Limit};
 use scx_p21::part42::geom::Placement;
 use scx_p21::product::{
     BodyKind, Definition, Frame, Item, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence,
-    Operator, ProductStructure, Transformation,
+    Operator, ProductStructure, Transformation, UsageQuantity,
 };
 use scx_p21::units::UnitsFault;
 
@@ -85,6 +85,9 @@ pub struct Use {
     pub name: String,
     /// Its reference designator, when it has one.
     pub reference_designator: Option<String>,
+    /// How much of the part it is for, when it says so (four screws, half a kilogram of glue). It
+    /// is one [`Instance`] all the same: the file gives it one place.
+    pub quantity: Option<UsageQuantity>,
 }
 
 /// One use of a part: a node of the expanded assembly tree.
@@ -396,6 +399,7 @@ pub(crate) fn tree<'a>(
                 id: o.id.clone(),
                 name: o.name.clone(),
                 reference_designator: o.reference_designator.clone(),
+                quantity: o.quantity,
             }),
             parent: node.parent,
             world,

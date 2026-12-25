@@ -375,7 +375,7 @@ fn grams_at(ex: &Exchange, id: u64, depth: usize) -> Option<f64> {
 
 /// The record of a conversion factor `m` that holds its value and unit: the one named
 /// `...MEASURE_WITH_UNIT` with at least two values, wherever a complex instance lists it.
-fn measure_record(m: &Instance) -> Option<&[Param]> {
+pub(crate) fn measure_record(m: &Instance) -> Option<&[Param]> {
     m.records()
         .iter()
         .find(|r| r.name.ends_with("MEASURE_WITH_UNIT") && r.params.len() >= 2)

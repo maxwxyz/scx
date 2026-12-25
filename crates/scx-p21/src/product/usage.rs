@@ -1,0 +1,230 @@
+// Written for solidcorex. Apache-2.0.
+//! The records that use a product definition in another (ISO 10303-44 `assembly_component_usage`
+//! and its subtypes): their attributes, the two usages a higher usage combines, and how much of
+//! its component a usage is for.
+
+use std::collections::BTreeMap;
+
+use super::{
+    Faults, Occurrence, OccurrenceKind, Result, bad, entity, not_a, occurrence_kind, reference,
+};
+use crate::P21Error;
+use crate::error::EntityCause;
+use crate::exchange::{Exchange, Instance, Param};
+use crate::units;
+
+/// The usage that is meant for later: nothing says yet which assembly its component goes into.
+const PROMISSORY: &str = "PROMISSORY_USAGE_OCCURRENCE";
+const HIGHER: &str = "SPECIFIED_HIGHER_USAGE_OCCURRENCE";
+const QUANTIFIED: &str = "QUANTIFIED_ASSEMBLY_COMPONENT_USAGE";
+
+/// The two usages a `SPECIFIED_HIGHER_USAGE_OCCURRENCE` combines. An assembly used twice has its
+/// components placed twice, by one usage each: the higher usage is of one of these placements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HigherUsage {
+    /// `upper_usage` (index into [`ProductStructure::occurrences`](super::ProductStructure)): the
+    /// use of the assembly that has the component, itself a higher one where that is more than one
+    /// level down. These never go round in a circle.
+    pub upper: usize,
+    /// `next_usage`, the use of the component in that assembly: no higher one.
+    pub next: usize,
+}
+
+/// How much of its component a usage is for: the `quantity` of a
+/// `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UsageQuantity {
+    /// How much, as the file writes it, in its unit: finite and above zero.
+    pub value: f64,
+    /// Whether it is a number of pieces (a `COUNT_MEASURE`), and not a mass, a length or another
+    /// measure.
+    pub count: bool,
+    /// The unit (entity id), as the file gives it: [`units::grams`] and [`units::length_mm`] read
+    /// the size of one of a mass or a length. `None` when `$`.
+    pub unit: Option<u64>,
+}
+
+impl UsageQuantity {
+    /// Whether it is one piece, as a usage without a quantity is.
+    #[must_use]
+    pub fn is_one(&self) -> bool {
+        self.count && self.value == 1.0
+    }
+}
+
+/// The kind of assembly occurrence `e` is, if it is one [`read`](super::read) takes. An instance
+/// of several types is of the most specific one, whichever it lists first. A
+/// `PROMISSORY_USAGE_OCCURRENCE` is none: it places nothing yet.
+#[must_use]
+pub fn occurrence_of(e: &Instance) -> Option<OccurrenceKind> {
+    let mut kind = None;
+    for r in e.records() {
+        if r.name == PROMISSORY {
+            return None;
+        }
+        if let None | Some(OccurrenceKind::AssemblyComponentUsage) = kind {
+            kind = occurrence_kind(&r.name).or(kind);
+        }
+    }
+    kind
+}
+
+/// Whether what a `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` gives `e` places a component.
+pub(super) fn places(e: &Instance) -> bool {
+    occurrence_of(e).is_some() || e.has(PROMISSORY)
+}
+
+/// The attributes a usage inherits: `id, name, description, relating_product_definition,
+/// related_product_definition`. An instance of several types has them in the record of the type
+/// that declares them (ISO 10303-21 §12.2.5), a simple one all in its own; one of several types
+/// that writes them all in its usage's is read too.
+pub(super) fn attributes(e: &Instance) -> &[Param] {
+    let own = || {
+        let mut records = e.records().iter();
+        records.find(|r| occurrence_kind(&r.name).is_some() && r.params.len() > 4)
+    };
+    e.record("PRODUCT_DEFINITION_RELATIONSHIP")
+        .or_else(|| own().map(|r| r.params.as_slice()))
+        .unwrap_or_else(|| e.params())
+}
+
+/// The `reference_designator` of a usage.
+pub(super) fn reference_designator(e: &Instance) -> Option<String> {
+    let of = match e.record("PRODUCT_DEFINITION_RELATIONSHIP") {
+        Some(_) => e.record("ASSEMBLY_COMPONENT_USAGE")?.first(),
+        None => attributes(e).get(5),
+    };
+    of?.as_str().map(str::to_owned)
+}
+
+/// The record of `e` that has the attributes type `name` declares itself, and where they start.
+fn declared<'a>(e: &'a Instance, name: &str) -> Option<(&'a [Param], usize)> {
+    Some((e.record(name)?, if e.is_complex() { 0 } else { 6 }))
+}
+
+/// How much of its component usage `#id` is for; `None` when it does not say.
+pub(super) fn quantity(ex: &Exchange, id: u64, e: &Instance) -> Result<Option<UsageQuantity>> {
+    let Some((p, at)) = declared(e, QUANTIFIED) else {
+        return Ok(None);
+    };
+    let measure = reference(id, p, at)?;
+    let m = entity(ex, measure)?;
+    let own = units::measure_record(m).map(|p| (p, 0));
+    // A simple measure item has its name before the two.
+    let (p, at) = own
+        .or_else(|| Some((m.record("MEASURE_REPRESENTATION_ITEM")?, 1)))
+        .ok_or_else(|| not_a(ex, measure, "a measure with its unit"))?;
+    let written = p.get(at);
+    let value = written
+        .and_then(Param::as_f64)
+        .filter(|x| *x > 0.0)
+        .ok_or_else(|| bad(measure, at, "a finite number above zero"))?;
+    let unit = match p.get(at + 1) {
+        None | Some(Param::Unset | Param::Derived) => None,
+        Some(_) => {
+            let unit = reference(measure, p, at + 1)?;
+            entity(ex, unit).map(|_| Some(unit))?
+        }
+    };
+    Ok(Some(UsageQuantity {
+        value,
+        count: matches!(written, Some(Param::Typed { name, .. }) if name == "COUNT_MEASURE"),
+        unit,
+    }))
+}
+
+/// The kind of a usage and the definitions it relates (indices).
+#[derive(Clone, Copy)]
+pub(super) struct Ends {
+    pub(super) kind: OccurrenceKind,
+    pub(super) parent: usize,
+    pub(super) child: usize,
+}
+
+/// `upper_usage` and `next_usage` (entity ids) of higher usage `#id`, which make one path from its
+/// assembly to its component; whether the upper one does so itself is not asked.
+fn combined(
+    ex: &Exchange,
+    usages: &BTreeMap<u64, Ends>,
+    faults: &Faults,
+    id: u64,
+    of: Ends,
+) -> Result<[u64; 2]> {
+    let (p, at) = declared(entity(ex, id)?, HIGHER).unwrap_or_default();
+    let usage = |index| {
+        let usage = reference(id, p, index)?;
+        let ends = faults.needed(ex, usages, usage, "an assembly usage")?;
+        Ok((usage, ends))
+    };
+    let ((upper, above), (next, below)) = (usage(at)?, usage(at + 1)?);
+    if below.kind == OccurrenceKind::SpecifiedHigherUsage {
+        return Err(not_a(ex, next, "a usage one level down"));
+    }
+    if above.parent != of.parent {
+        return Err(bad(id, 3, "the assembly its upper usage is in"));
+    }
+    if below.child != of.child {
+        return Err(bad(id, 4, "the component of its next usage"));
+    }
+    if above.child != below.parent {
+        let expected = "a usage in the component of its upper usage";
+        return Err(bad(id, at + 1, expected));
+    }
+    Ok([upper, next])
+}
+
+/// The two usages (entity ids) each higher usage among `usages` combines. One whose usages are no
+/// path from its assembly to its component is a fault of its own, as is one above which there is
+/// such a one, or a circle.
+pub(super) fn higher(
+    ex: &Exchange,
+    usages: &BTreeMap<u64, Ends>,
+    faults: &mut Faults,
+) -> BTreeMap<u64, [u64; 2]> {
+    let is_higher = |e: &Ends| e.kind == OccurrenceKind::SpecifiedHigherUsage;
+    let mut out = BTreeMap::new();
+    // The higher usages that wait for the one above them, by that; and those decided, each with
+    // what is wrong with it.
+    let mut waiting: BTreeMap<u64, Vec<(u64, [u64; 2])>> = BTreeMap::new();
+    let mut decided: Vec<(u64, Option<P21Error>)> = Vec::new();
+    for (&id, &ends) in usages.iter().filter(|(_, e)| is_higher(e)) {
+        match combined(ex, usages, faults, id, ends) {
+            Ok(two @ [upper, _]) if usages.get(&upper).is_some_and(is_higher) => {
+                waiting.entry(upper).or_default().push((id, two));
+            }
+            Ok(two) => {
+                out.insert(id, two);
+                decided.push((id, None));
+            }
+            Err(e) => decided.push((id, Some(e))),
+        }
+    }
+    while let Some((id, fault)) = decided.pop() {
+        for (below, two) in waiting.remove(&id).into_iter().flatten() {
+            if fault.is_none() {
+                out.insert(below, two);
+            }
+            // The fault itself, not the way to it: that may be as long as the file.
+            decided.push((below, fault.clone()));
+        }
+        if let Some(e) = fault {
+            faults.keep(id, Err::<(), _>(e));
+        }
+    }
+    for (upper, below) in waiting {
+        for (id, _) in below {
+            let round = P21Error::entity(upper, EntityCause::Cycle);
+            faults.keep(id, Err::<(), _>(round));
+        }
+    }
+    out
+}
+
+impl Occurrence {
+    /// Whether it places a component of its own. A higher usage does not: it names a placement
+    /// that two others make.
+    #[must_use]
+    pub fn is_placement(&self) -> bool {
+        self.kind != OccurrenceKind::SpecifiedHigherUsage
+    }
+}

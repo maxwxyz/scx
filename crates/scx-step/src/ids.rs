@@ -625,9 +625,7 @@ const SUBTYPES: [&str; 35] = [
 
 /// Whether the product reader takes `e` as a use of a part.
 fn is_occurrence(e: &Instance) -> bool {
-    e.records()
-        .iter()
-        .any(|r| product::occurrence_kind(&r.name).is_some())
+    product::occurrence_of(e).is_some()
 }
 
 /// Whether the product reader takes `e` as a product definition.
