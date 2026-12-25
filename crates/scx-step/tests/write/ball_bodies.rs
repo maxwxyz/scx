@@ -6,15 +6,20 @@
 use super::*;
 use scx_brep::op::Proofs;
 use scx_num::math::Affine;
+use scx_num::units::Resolution;
 use scx_p21::protocol::Ap242Edition;
 
 const Z: V = [0.0, 0.0, 1.0];
 
 fn under<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
-    let (doc, stop) = (doc(), Stop::new());
+    in_document(&doc(), proofs, f)
+}
+
+fn in_document<R>(doc: &Document, proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let stop = Stop::new();
     let settings = Settings::new().with_proofs(proofs);
     let mut scratch = Scratch::default();
-    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    f(&mut Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
 fn moved(b: &Brep, by: &Affine) -> Brep {
@@ -55,6 +60,25 @@ fn comes_back(text: &str, volume: f64, what: &str) {
         assert_eq!(built.notes.iter().find(turned), None, "{what} {proofs:?}");
         let v = measure(&built.body).0;
         assert!((v / volume - 1.0).abs() < 1e-7, "{what} {proofs:?}: {v}");
+    }
+}
+
+/// Reads `text` in documents ten and a hundred times as coarse as the file: one body, no finding,
+/// this volume. The reader may note what it takes for one point there.
+fn comes_back_coarse(text: &str, volume: f64, what: &str) {
+    let ex = parse(text).unwrap().exchange;
+    for zone in [1e-4, 1e-3] {
+        let doc = Document::with_resolution(Resolution::new(mm(zone)).unwrap());
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let imp = in_document(&doc, proofs, |cx| import(&ex, &ReadOptions::default(), cx));
+            let imp = imp.unwrap();
+            assert!(imp.unbuilt.is_empty(), "{what}, {zone}: {:?}", imp.unbuilt);
+            assert_eq!(imp.built.len(), 1, "{what}, {zone}");
+            let built = &imp.built[0];
+            assert!(built.findings.list.is_empty(), "{what}, {zone}: {built:?}");
+            let v = measure(&built.body).0;
+            assert!((v / volume - 1.0).abs() < 1e-6, "{what}, {zone}: {v}");
+        }
     }
 }
 
@@ -268,8 +292,9 @@ fn a_pole_at_the_limit_of_the_files_uncertainty_is_built() {
 }
 
 /// Three flats round the equator, the gaps between them closed until the writer keeps the seam:
-/// the narrowest gaps it leaves the seam out for, to a part in 1e6, and the widest it does not.
-/// The reader builds both.
+/// the narrowest gaps it leaves the seam out for, to 1e-9 mm, and the widest it does not.
+/// The reader builds both, also in a document a hundred times as coarse as the file, where the first
+/// have just the room its seam needs; and so it does a ball whose rim passes 1e-4 mm from a pole.
 #[test]
 fn flats_as_close_as_the_writer_takes_them_are_built() {
     let (r, zone) = (10.0, doc().resolution().zone().mm());
@@ -288,9 +313,9 @@ fn flats_as_close_as_the_writer_takes_them_are_built() {
             let file = written(&moved(&body, &away), "Ball").into_parts().0;
             (boundaries(&file.exchange)[0], file.text, volume)
         };
-        let (mut shut, mut open) = (zone, 10.0 * zone);
+        let (mut shut, mut open) = (100.0 * zone, 1000.0 * zone);
         assert_eq!((file(shut).0, file(open).0), (0, 1), "at {far:?}");
-        while open - shut > 1e-6 * zone {
+        while open - shut > 1e-4 * zone {
             let middle = 0.5 * (shut + open);
             if file(middle).0 == 1 {
                 open = middle;
@@ -301,6 +326,17 @@ fn flats_as_close_as_the_writer_takes_them_are_built() {
         for gap in [shut, open] {
             let (_, text, volume) = file(gap);
             comes_back(&text, volume, &format!("gaps of {gap} at {far:?}"));
+            comes_back_coarse(&text, volume, &format!("gaps of {gap} at {far:?}"));
         }
+    }
+    let tilt = 0.3 + 1e-4 / r;
+    let flat = Cut::Flat {
+        way: [fmath::sin(tilt), 0.0, fmath::cos(tilt)],
+        at: r * fmath::cos(0.3),
+    };
+    for cuts in [vec![flat], vec![flat, Cut::bore(X, 2.0)]] {
+        let (body, volume, _) = cut_ball(Z, X, r, &cuts);
+        let text = written(&body, "Ball").into_parts().0.text;
+        comes_back_coarse(&text, volume, "a rim beside a pole");
     }
 }

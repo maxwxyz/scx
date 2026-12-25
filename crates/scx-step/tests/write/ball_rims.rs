@@ -457,15 +457,17 @@ fn pmi_on_a_piece_of_a_bored_balls_seam_has_the_seam_written() {
 
 /// Flats all round the equator, a gap between each two. The point at the pole says which side of
 /// the rims the ball is on however narrow the gaps are, but a reader has to find a way through one
-/// for its own seam: where the resolution, taken off both sides, closes them all, the file has it.
+/// for its own seam: where a hundred times the resolution, taken off both sides, closes them all, the
+/// file has it.
 #[test]
 fn a_ball_with_holes_nearly_touching_has_a_way_between_them() {
     let (z, r) = ([0.0, 0.0, 1.0], 10.0);
     let zone = doc().resolution().zone().mm();
     for (n, gap, want) in [
         (3, 1.0, 1),
-        (3, 10.0 * zone, 1),
-        (6, 10.0 * zone, 1),
+        (3, 1000.0 * zone, 1),
+        (6, 1000.0 * zone, 1),
+        (3, 10.0 * zone, 0),
         (3, 2.0 * zone, 0),
     ] {
         let half = PI / f64::from(n) - 0.5 * gap / r;
@@ -504,7 +506,8 @@ fn a_rim_beside_a_pole_has_the_seam_written() {
         (-1.0, 0.6, 0),
         (1.0, 0.6, 1),
         (0.0, 0.0, 0),
-        (1e-3, 0.0, 1),
+        (1e-3, 0.0, 0),
+        (1e-2, 0.0, 1),
     ] {
         let tilt = wide + off / r;
         let way = [
