@@ -6,7 +6,7 @@ Base: `claude/step-validation-meshes` (`7f94ccb8`, merged in; its newer head is 
 
 not final yet, head `32f7798d4fb6ae975ddeb78007bb74c3ec22a6f3`. What is missing:
 
-- The newest head of `claude/step-validation-meshes` (`37e368a2`) with `main` (`f61b022f`) in it, and so the rules that no figure without a proved bound (PF7143) and no centroid whose error is not small enough is written. The merge has one conflict, in `crates/scx-p21/src/units.rs`: `main` (`reading`, the units without a stated size) and #420 (`declared`, `is_bare`, the simple units) both rewrote `factor`. How the two go together is for #420 to settle when it takes over `main`; then this branch merges both.
+- The newest head of `claude/step-validation-meshes` (`ab7efa8a`) with `main` (`f61b022f`) in it, and so the rules that no figure without a proved bound (PF7143) and no centroid whose error is not small enough is written. The merge has one conflict, in `crates/scx-p21/src/units.rs`: `main` (`reading`, the units without a stated size) and #420 (`declared`, `is_bare`, the simple units) both rewrote `factor`. How the two go together is for #420 to settle when it takes over `main`; then this branch merges both.
 - The whole tests after that.
 
 ## What changes and why
