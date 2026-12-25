@@ -2,9 +2,9 @@ scx-step: the number of triangles, area, centre and box of a part's meshes are c
 
 Part of #428 (point 6).
 
-Base: `claude/step-validation-items` (`11314ada`, merged in), the third of the stack. It also needs the meshes of #419: `claude/step-tessellated-write` (`1fb04cdd`, merged in; it has #422's `claude/step-export-omitted` in it). Head: `claude/step-validation-meshes`.
+Base: `claude/step-validation-items` (`7e16c175`, merged in), the third of the stack. It also needs the meshes of #419: `claude/step-tessellated-write` (`fccb36af`, merged in; it has #422's `claude/step-export-omitted` in it). Head: `claude/step-validation-meshes`.
 
-final: `f2b7ec3cbd89d45aff52c28379722ad111e03458`
+final: `1574b890b8c57296441cfe04f4cf6bfc9e238a2f`
 
 ## What changes and why
 
@@ -26,6 +26,8 @@ The new code is in two modules of its own, `src/validation/meshes.rs` and `src/w
 - These values ask for no edition of their own. Every entity and type the writer of this stack uses for validation properties is in the long forms of all four editions of AP242 with the same attributes, and so are the selects that let them stand where they do. The schemas' rules were not evaluated.
 - `plan` lists the values that cannot be measured as the write does, since both go through the same code.
 
+- The review findings on the first pull requests of the stack are fixed there and merged in. For the values here that means: a count in a complex instance is read, a limit below 0 matches nothing, and a mesh that did not come in keeps the total of an aspect or a part from being checked.
+
 ## Limits
 
 - Whether the meshes agree with the exact bodies beside them is not checked, only whether they agree with the numbers.
@@ -33,9 +35,11 @@ The new code is in two modules of its own, `src/validation/meshes.rs` and `src/w
 
 ## Checks
 
-On `f2b7ec3c`:
+On `1574b890`:
 
 - `cargo xtask lint` and `cargo metadata --locked`: passed.
-- Whole tests of `scx-step` with the 33 NIST PMI files: 1006 passed, 0 failed, 11 ignored (those the crate marks so), in 47 test programs. The crate has no doc tests.
-- Whole tests of `scx-p21`: 121 passed, 0 failed.
+- Whole tests of `scx-step` with the 33 NIST PMI files: 1029 passed, 0 failed, 11 ignored (those the crate marks so), in 47 test programs. The crate has no doc tests.
+- Whole tests of `scx-p21`: 121 passed, 0 failed. `scx-mass` is the same as on `cbf086bc`, where its whole tests passed (214).
 - The ten values the NIST file FTC 08 states of its meshes match: 3388 facets and 191437.91216 mm² of the solid, 2 facets and 3406.445 mm² of the shell, the centres, and the part's box.
+
+A newer head of #419, `claude/step-tessellated-write` at `be329e81`, merges without a conflict. In a trial merge that was not pushed (`e851a9a7` of the next pull request with it and `5b6ab1c2` of #420), `validation_meshes`, `tessellated`, `write` and the other validation tests passed. It is not taken over here because two of its own test files fail Clippy at that head (`tests/tessellated/solids.rs:447`, `tests/tessellated/units.rs:232`).
