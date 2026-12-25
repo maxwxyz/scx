@@ -2,7 +2,7 @@ scx-step: a PMI import names every modifier, zone and note it does not keep
 
 Closes https://github.com/tangency-labs/scx/issues/421
 
-Branch `claude/step-pmi-losses`, head `91018de94acc641f6f2929168c3c62f87e3c2e19`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
+Branch `claude/step-pmi-losses`, head `95d8dc97435696f286b07494d1cccfe0e6e9d80c`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
 
 ## The fault
 
@@ -61,9 +61,9 @@ The 17 AP242 files of the NIST PMI corpus, each file checked by `the_nist_files_
 
 No expected value of an existing test was changed. Expected datums gained the id of the `DATUM` in the file under test, and calls follow the new `on_bodies`.
 
-Run at `91018de9`, with the NIST files present:
+Run at `95d8dc97`, with the NIST files present:
 
-- `scx-step`, PMI tests of the `write` program: 62 passed, 0 failed.
+- `scx-step`, PMI tests: 63 passed in the `write` program and 3 unit tests, 0 failed.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all -- --check`: passed.
 - All tests of `scx-step` are running at this commit. At `45f209cd` they gave 863 passed, 0 failed, 11 ignored.
 
@@ -94,8 +94,16 @@ Found in the same way:
 - `034b0068`: the usage that names an aspect's items, the representation of a placed target and the document of a standard as complex instances. Test: `the_links_of_the_pmi_are_the_same_in_each_way_they_are_written`.
 - `91018de9`: a target's `movable direction` as a complex instance was left out in silence and is now read. One with another count of ratios than three was left out as well; the target is now skipped as `Broken`, as with a ratio that is no number. Test: `a_targets_movable_direction_is_never_left_out`.
 
+Fifth round, on `91018de9`. These three are about time, which the testing guide keeps out of tests, so the times are measured outside of them (test build, one machine, best of three):
+
+- **5051382332**: Fixed in `6727a67a`. The limits are borrowed from the file, and a fit's class is copied only into a dimension that is read. 4000 skipped sizes on one fit with 1 MiB of text: 193 ms before, 5.7 ms after. Test: `the_class_of_a_fit_is_the_files_own_text`.
+- **5051394106**: Fixed in `3598decd`. The reader keeps the one id space it walks and finds every entity in it by one binary search, so no lookup of its own goes through the sections any more. The search for datums with the same letters uses the instance at hand. 8000 sections without PMI: 71 ms before, 1.8 ms after; with an `ANGULAR_SIZE` in each: 141 ms and 2.3 ms. Test: `an_entity_is_found_as_the_exchange_finds_it` (the lookup finds the same as `Exchange::get`; it says nothing of the time).
+- **5051394114**: Fixed in `95d8dc97`. Kinds of dimension that are not read go through `skip`, and the composite relationships are kept by their upper frame, as each tolerance went through all of them too. `counts::check` had the same fault for each skipped relationship. 32000 angular sizes beside 32000 relationships in a cycle: read 360 ms before, 33 ms after; check 180 ms and 24 ms. With tolerances in place of the sizes: read 691 ms and 48 ms. A tolerance below such a dimension was also skipped with the dimension's kind as its cause; it now has `ToleranceRelationship`. Test: `a_dimension_that_is_not_read_leads_no_frames`, which failed before.
+
+The other lists and texts that records can share were measured at 4000 and 16000 records in 15 cases. Each takes 4 to 5 times as long for 4 times the records.
+
 As a cross-check outside the tests, the PMI entities of the 17 NIST files and their links (5383 instances of 40 kinds) were rewritten as complex instances by a script. Each file then reads the same as the original: records, skips, losses and count checks.
 
 The answers to the earlier rounds are in `step-pmi-losses.review-444.md` beside this file.
 
-Status: the whole tests of `scx-step` are running at this head. They passed at `45f209cd` (863 passed, 0 failed, 11 ignored).
+Status: the whole tests of `scx-step` are running at this head.
