@@ -18,6 +18,7 @@ use scx_num::units::Length;
 use scx_p21::parse;
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{Import, ReadOptions, SolidOrSheet, import};
+use scx_stitch::open_edges;
 
 /// Every entity the two files write, with its short name in ISO's list
 /// (<https://standards.iso.org/iso/10303/tech/short_names/short-names.txt>).
@@ -166,7 +167,7 @@ fn read(text: &str) -> Import {
     run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap_or_else(|e| panic!("{e}\n{text}"))
 }
 
-/// Holds `text` to one solid of `volume_mm3` and `faces` faces, read with nothing to report.
+/// Holds `text` to one closed solid of `volume_mm3` and `faces` faces, read with nothing to report.
 fn assert_reads_as(text: &str, volume_mm3: f64, faces: usize) {
     let i = read(text);
     assert!(i.unbuilt.is_empty(), "{:?}", i.unbuilt);
@@ -177,6 +178,7 @@ fn assert_reads_as(text: &str, volume_mm3: f64, faces: usize) {
     };
     assert_eq!(built.kind, SolidOrSheet::Solid);
     assert_eq!(built.body.faces().len(), faces);
+    assert!(open_edges(&built.body).is_empty(), "the solid is open");
     let got = volume(
         &built.body,
         RelAccuracy::new(1e-9).unwrap(),

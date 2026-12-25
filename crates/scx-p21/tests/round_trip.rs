@@ -320,6 +320,23 @@ fn a_short_entity_name_is_not_written() {
     round_trip(&Exchange::new(header(), w.finish(None)));
 }
 
+/// A HEADER record is no entity: its name is read as written, a short name of an entity too, so
+/// it is written as it is (finding 5051128282).
+#[test]
+fn a_header_record_with_a_short_name_is_written() {
+    let sl = Record::new("SL", vec![Param::Int(1)]);
+    let mut ex = Exchange {
+        header: header(),
+        ..Exchange::default()
+    };
+    ex.header.records.push(sl.clone());
+    round_trip(&ex);
+    let text = "ISO-10303-21;\nHEADER;\nSL(1);\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
+    let read = parse(text).unwrap().exchange;
+    assert_eq!(read.header.records, [sl]);
+    assert_eq!(write(&read).unwrap(), text);
+}
+
 /// SplitMix64 (Steele, Lea, Flood 2014): a fixed stream for generated cases.
 struct Rng(u64);
 
