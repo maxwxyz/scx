@@ -1500,17 +1500,18 @@ impl Assembler<'_> {
             self.drop_inner_slits(fi, &inner, work)?;
             return self.seam_face(fi, work);
         }
-        // A point already on the face's edges is in its loops.
-        let bounds: Vec<VertexId> = f
-            .points
-            .iter()
-            .copied()
-            .filter(|v| !ends.contains(v))
-            .collect();
+        // A point already on the face's edges is in its loops, and two bounds at one vertex are
+        // one point.
+        let mut bounds: Vec<VertexId> = Vec::with_capacity(f.points.len());
+        for &v in &f.points {
+            if !ends.contains(&v) && !bounds.contains(&v) {
+                bounds.push(v);
+            }
+        }
         // One off the poles is a place where something else touches the inside of the face: it
         // takes nothing from the face and settles no seam, which only keeps clear of it, and
         // the face is written with it ([`Assembler::point_loops`]). A sphere bounded by points
-        // alone is turned to have its poles at them.
+        // alone is turned to have its poles at them, where one axis holds them all.
         let ps = poles(&surface);
         let whole_ball = f.loops.is_empty() && matches!(surface, Surface::Sphere(_));
         let mut points: Vec<VertexId> = bounds
@@ -1671,7 +1672,19 @@ impl Assembler<'_> {
                 return self.seam_face(fi, work);
             }
             [] if nat.is_empty() && matches!(surface, Surface::Sphere(_)) => {
-                self.whole_meridian(&surface, &mut points, 0.0)?
+                // Points no one axis holds stay on the ball, its seam clear of them.
+                let (on, off): (Vec<_>, Vec<_>) =
+                    points.iter().partition(|&&v| self.at_poles(&[v], &ps));
+                points = on;
+                let u = if off.is_empty() {
+                    Some(0.0)
+                } else {
+                    self.clear_meridian(&surface, &nat, &off)
+                };
+                match u {
+                    Some(u) => self.whole_meridian(&surface, &mut points, u)?,
+                    None => None,
+                }
             }
             // So is a spline closed round u with a pole at either end, as some writers leave an
             // ellipsoid (the pin's `whole_spline`): its seam its first column.

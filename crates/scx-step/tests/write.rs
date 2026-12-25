@@ -2387,3 +2387,61 @@ fn a_sheet_through_a_tangent_hole_is_written_beside_the_manifold_solid() {
         assert_eq!((sheet_edges_on(far), solid_edges_on(far)), (1, 1));
     }
 }
+
+/// A ball resting on a block or against a rod touches it at one point, and each of the two faces
+/// has that point as a loop of its own, written as a `VERTEX_LOOP`. The two solids are read back
+/// whole, wherever the ball's axis points, and again from what is written of them.
+#[test]
+fn a_ball_that_touches_another_body_is_read_back() {
+    let block_volume = 20.0 * 20.0 * 5.0;
+    for (z, x) in [
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([0.6, 0.0, 0.8], [0.0, 1.0, 0.0]),
+    ] {
+        let ball = ball(&frame([0.0, 0.0, 3.0], z, x), 3.0);
+        let rod = scx_make::cylinder(
+            &frame([-10.0, 0.0, -2.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            mm(2.0),
+            mm(20.0),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        for (what, other, volume) in [
+            (
+                "block",
+                block([-10.0, -10.0, -5.0], [20.0, 20.0, 5.0]),
+                block_volume,
+            ),
+            ("rod", rod, 80.0 * PI),
+        ] {
+            let what = format!("{what}, axis {z:?}");
+            let both = run(|cx| boolean(&other, &ball, BooleanOp::Union, cx))
+                .unwrap()
+                .body;
+            let want = volume + 36.0 * PI;
+            close(measure(&both).0, want, 1e-9);
+            let mut text = written(&both, "Both").into_parts().0.text;
+            for time in ["once", "twice"] {
+                let (_, imp) = read_back(&text);
+                assert!(imp.unbuilt.is_empty(), "{what}, {time}: {:?}", imp.unbuilt);
+                for b in &imp.built {
+                    assert!(b.findings.list.is_empty(), "{what}, {time}");
+                }
+                let sum: f64 = imp.built.iter().map(|b| measure(&b.body).0).sum();
+                close(sum, want, 1e-9);
+                let bodies: Vec<Body<'_>> = imp
+                    .built
+                    .iter()
+                    .map(|b| Body::new("Part", &b.body))
+                    .collect();
+                text = run(|cx| write_bodies("part", &bodies, &WriteOptions::default(), cx))
+                    .unwrap()
+                    .into_parts()
+                    .0
+                    .text;
+            }
+        }
+    }
+}

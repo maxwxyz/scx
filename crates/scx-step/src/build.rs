@@ -54,6 +54,7 @@ mod curveless;
 mod ellipsoid;
 mod no_length;
 mod slivers;
+mod turned;
 mod voids;
 
 use ellipsoid::{Ellipsoid, Ruled};
@@ -619,6 +620,8 @@ fn finished(
             scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)
         })
         .map_err(BuildError::Check)?;
+    let sides = turned::turned_sides(body, &body_out, stitch.is_some(), &parts);
+    parts.notes.extend(sides);
     // A gap kept within the file's stated uncertainty though past the body's size (row
     // PF2029) holds while the body's edges stay apart at the accuracies it gives them. Where
     // two edges (or an edge and a chain of two, PF2767) or vertices then lie within

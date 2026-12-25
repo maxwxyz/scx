@@ -559,6 +559,15 @@ pub enum Note {
         /// The shell.
         shell: u64,
     },
+    /// The face, on a sphere or a torus, was turned over ([`Note::TurnedFace`]) and then its shell
+    /// ([`Note::TurnedShell`], or the stitch of a body sewn from its faces, which notes none), and
+    /// a face that was not turned lies against the sense the file gives it. The file contradicts
+    /// itself, and the body may hold the wrong side of the face, the cap cut off a ball for the
+    /// ball: closed and sound, so no check finds it.
+    FaceAndShellTurned {
+        /// The face.
+        face: u64,
+    },
     /// Loops of the face that touch at one vertex, written as bounds of their own, are one
     /// loop through the vertex twice (ISO 10303-42's form of such a face, and the kernel's).
     LoopsJoined {
