@@ -137,7 +137,7 @@ pub(super) struct Values<'a> {
     /// Each unit's name that it states itself ([`stated_name`]): many derived units may share one.
     stated: BTreeMap<u64, UnitName>,
     /// The units of each representation context ([`context_units`]).
-    contexts: BTreeMap<u64, BTreeMap<&'a str, Option<u64>>>,
+    contexts: BTreeMap<u64, Result<ContextUnits<'a>, Reason>>,
 }
 
 impl<'a> Values<'a> {
@@ -279,6 +279,10 @@ impl<'a> Values<'a> {
 
     /// The measure `value` of item `#item`, whose unit is the one its representation's context
     /// gives for what it measures (ISO 10303-43 `value_representation_item`).
+    ///
+    /// # Errors
+    /// [`Reason::Dangling`] when the context is not in the file, or gives none for it and has one
+    /// that is not.
     fn in_context(
         &mut self,
         item: u64,
@@ -290,7 +294,12 @@ impl<'a> Values<'a> {
             (Param::Typed { name, .. }, Some(id)) => {
                 let units = self.contexts.entry(id);
                 let units = units.or_insert_with(|| context_units(ex, id));
-                units.get(measured(name)).copied().flatten()
+                let units = units.as_ref().map_err(|reason| *reason)?;
+                match (units.of.get(measured(name)), units.missing) {
+                    (Some(unit), _) => *unit,
+                    (None, Some(entity)) => return Err(Reason::Dangling { entity }),
+                    (None, None) => None,
+                }
             }
             _ => None,
         };
@@ -298,18 +307,33 @@ impl<'a> Values<'a> {
     }
 }
 
-/// The units of representation context `#id`, each under what it measures ([`measured`]): of
-/// several the one whose size is stated or, where none is, the only one. `None` where two of them
-/// differ in size, or there are several without one.
-fn context_units(ex: &Exchange, id: u64) -> BTreeMap<&str, Option<u64>> {
+/// The units of a representation context.
+struct ContextUnits<'a> {
+    /// Each under what it measures ([`measured`]): of several the one whose size is stated or,
+    /// where none is, the only one. `None` where two of them differ in size, or there are several
+    /// without one.
+    of: BTreeMap<&'a str, Option<u64>>,
+    /// The first that is not in the file.
+    missing: Option<u64>,
+}
+
+/// The units of representation context `#id`.
+///
+/// # Errors
+/// [`Reason::Dangling`] when it is not in the file.
+fn context_units(ex: &Exchange, id: u64) -> Result<ContextUnits<'_>, Reason> {
+    let context = ex.get(id).ok_or(Reason::Dangling { entity: id })?;
     // A complex instance has the list alone, a simple one after the context's own two texts.
-    let list = ex
-        .get(id)
-        .and_then(|e| e.record("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
+    let list = context
+        .record("GLOBAL_UNIT_ASSIGNED_CONTEXT")
         .and_then(|p| p.iter().take(3).find_map(Param::as_list))
         .unwrap_or(&[]);
     let mut units: BTreeMap<&str, (Option<u64>, Option<f64>)> = BTreeMap::new();
+    let mut missing = None;
     for unit in list.iter().filter_map(Param::as_ref_id) {
+        if ex.get(unit).is_none() {
+            missing = missing.or(Some(unit));
+        }
         for (kind, size) in kinds(ex, unit) {
             let (kept, its) = units.entry(kind).or_insert((Some(unit), size));
             match (*its, size) {
@@ -320,10 +344,11 @@ fn context_units(ex: &Exchange, id: u64) -> BTreeMap<&str, Option<u64>> {
             }
         }
     }
-    units
-        .into_iter()
-        .map(|(kind, (id, _))| (kind, id))
-        .collect()
+    let of = units.into_iter().map(|(kind, (id, _))| (kind, id));
+    Ok(ContextUnits {
+        of: of.collect(),
+        missing,
+    })
 }
 
 /// What unit `#id` measures, as the names of its types say ([`measured`]), each with its size

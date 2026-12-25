@@ -39,7 +39,10 @@ pub struct Attribute<'a> {
     /// What it says. A measure is in the unit its [`Unit`] says. One in a unit of the caller's own
     /// ([`Unit::Named`]) is written with that unit's name and no size, except that a product of SI
     /// units, named as [`crate::attributes`] names it (`kilogram metre^-3`), is written as those
-    /// units where its quantity is not one the kernel has a unit for.
+    /// units where its quantity is not one the kernel has a unit for. Such a product must be of its
+    /// quantity's dimension ([`AttributeCause::Unit`]): a force is not in `metre`. A ratio may be in
+    /// one that no quantity of the schema has too, as files state a density, and a plain number in
+    /// any.
     pub value: Value,
     /// The name of the group it is in; empty: none. The attributes of one element with the same
     /// group name are one group. A name refused for the attribute is refused here.
@@ -75,19 +78,20 @@ impl<'a> Attribute<'a> {
         let Value::Measure(m) = &self.value else {
             return None;
         };
-        if stated(&m.quantity).is_none() {
+        let Some(stated) = stated(&m.quantity) else {
             return Some(AttributeCause::Quantity);
-        }
-        let measures = match m.unit {
+        };
+        let fits = match &m.unit {
             Unit::Millimetre => m.quantity == Quantity::Length,
             Unit::Radian => m.quantity == Quantity::Angle,
             Unit::SquareMillimetre => m.quantity == Quantity::Area,
             Unit::CubicMillimetre => m.quantity == Quantity::Volume,
             Unit::Gram => m.quantity == Quantity::Mass,
             Unit::Second => m.quantity == Quantity::Time,
-            Unit::Named(_) | Unit::Missing => true,
+            Unit::Named(name) => measures(&m.quantity, stated.dimension, name),
+            Unit::Missing => true,
         };
-        (!measures).then_some(AttributeCause::Unit)
+        (!fits).then_some(AttributeCause::Unit)
     }
 }
 
@@ -211,6 +215,16 @@ const OTHER_MEASURES: [(&str, [i8; 7]); 27] = [
     ("VELOCITY_MEASURE", [1, 0, -1, 0, 0, 0, 0]),
 ];
 
+/// The dimensions of [`Quantity`]'s own variants that have one: a length, an area, a volume, a mass
+/// and a time.
+const SIZED: [[i8; 7]; 5] = [
+    [1, 0, 0, 0, 0, 0, 0],
+    [2, 0, 0, 0, 0, 0, 0],
+    [3, 0, 0, 0, 0, 0, 0],
+    [0, 1, 0, 0, 0, 0, 0],
+    [0, 0, 1, 0, 0, 0, 0],
+];
+
 /// How the file states a quantity.
 struct Stated<'a> {
     /// Its measure type.
@@ -252,36 +266,40 @@ const PREFIXES: [&str; 16] = [
 ];
 
 /// The names of the SI units in a file (ISO 10303-41 `si_unit_name`), each with the entity type of
-/// its units, empty for a derived one.
-const SI_NAMES: [(&str, &str); 28] = [
-    ("METRE", "LENGTH_UNIT"),
-    ("GRAM", "MASS_UNIT"),
-    ("SECOND", "TIME_UNIT"),
-    ("AMPERE", "ELECTRIC_CURRENT_UNIT"),
-    ("KELVIN", "THERMODYNAMIC_TEMPERATURE_UNIT"),
-    ("MOLE", "AMOUNT_OF_SUBSTANCE_UNIT"),
-    ("CANDELA", "LUMINOUS_INTENSITY_UNIT"),
-    ("RADIAN", "PLANE_ANGLE_UNIT"),
-    ("STERADIAN", "SOLID_ANGLE_UNIT"),
-    ("HERTZ", ""),
-    ("NEWTON", ""),
-    ("PASCAL", ""),
-    ("JOULE", ""),
-    ("WATT", ""),
-    ("COULOMB", ""),
-    ("VOLT", ""),
-    ("FARAD", ""),
-    ("OHM", ""),
-    ("SIEMENS", ""),
-    ("WEBER", ""),
-    ("TESLA", ""),
-    ("HENRY", ""),
-    ("DEGREE_CELSIUS", ""),
-    ("LUMEN", ""),
-    ("LUX", ""),
-    ("BECQUEREL", ""),
-    ("GRAY", ""),
-    ("SIEVERT", ""),
+/// its units, empty for a derived one, and its dimension as [`OTHER_MEASURES`] has them.
+const SI_NAMES: [(&str, &str, [i8; 7]); 28] = [
+    ("METRE", "LENGTH_UNIT", [1, 0, 0, 0, 0, 0, 0]),
+    ("GRAM", "MASS_UNIT", [0, 1, 0, 0, 0, 0, 0]),
+    ("SECOND", "TIME_UNIT", [0, 0, 1, 0, 0, 0, 0]),
+    ("AMPERE", "ELECTRIC_CURRENT_UNIT", [0, 0, 0, 1, 0, 0, 0]),
+    (
+        "KELVIN",
+        "THERMODYNAMIC_TEMPERATURE_UNIT",
+        [0, 0, 0, 0, 1, 0, 0],
+    ),
+    ("MOLE", "AMOUNT_OF_SUBSTANCE_UNIT", [0, 0, 0, 0, 0, 1, 0]),
+    ("CANDELA", "LUMINOUS_INTENSITY_UNIT", [0, 0, 0, 0, 0, 0, 1]),
+    ("RADIAN", "PLANE_ANGLE_UNIT", [0; 7]),
+    ("STERADIAN", "SOLID_ANGLE_UNIT", [0; 7]),
+    ("HERTZ", "", [0, 0, -1, 0, 0, 0, 0]),
+    ("NEWTON", "", [1, 1, -2, 0, 0, 0, 0]),
+    ("PASCAL", "", [-1, 1, -2, 0, 0, 0, 0]),
+    ("JOULE", "", [2, 1, -2, 0, 0, 0, 0]),
+    ("WATT", "", [2, 1, -3, 0, 0, 0, 0]),
+    ("COULOMB", "", [0, 0, 1, 1, 0, 0, 0]),
+    ("VOLT", "", [2, 1, -3, -1, 0, 0, 0]),
+    ("FARAD", "", [-2, -1, 4, 2, 0, 0, 0]),
+    ("OHM", "", [2, 1, -3, -2, 0, 0, 0]),
+    ("SIEMENS", "", [-2, -1, 3, 2, 0, 0, 0]),
+    ("WEBER", "", [2, 1, -2, -1, 0, 0, 0]),
+    ("TESLA", "", [0, 1, -2, -1, 0, 0, 0]),
+    ("HENRY", "", [2, 1, -2, -2, 0, 0, 0]),
+    ("DEGREE_CELSIUS", "", [0, 0, 0, 0, 1, 0, 0]),
+    ("LUMEN", "", [0, 0, 0, 0, 0, 0, 1]),
+    ("LUX", "", [-2, 0, 0, 0, 0, 0, 1]),
+    ("BECQUEREL", "", [0, 0, -1, 0, 0, 0, 0]),
+    ("GRAY", "", [2, 0, -2, 0, 0, 0, 0]),
+    ("SIEVERT", "", [2, 0, -2, 0, 0, 0, 0]),
 ];
 
 /// An SI unit: the entity type of its units, its prefix and its name.
@@ -301,11 +319,11 @@ fn si_units(name: &str) -> Option<Vec<(Si, i32)>> {
             return None;
         }
         let unit = unit.to_ascii_uppercase();
-        let known = |name: &str| SI_NAMES.iter().find(|(n, _)| *n == name);
-        let plain = known(&unit).map(|(n, kind)| ((*kind, None, *n), exponent));
+        let known = |name: &str| SI_NAMES.iter().find(|(n, ..)| *n == name);
+        let plain = known(&unit).map(|(n, kind, _)| ((*kind, None, *n), exponent));
         plain.or_else(|| {
             PREFIXES.iter().find_map(|prefix| {
-                let (n, kind) = known(unit.strip_prefix(prefix)?)?;
+                let (n, kind, _) = known(unit.strip_prefix(prefix)?)?;
                 Some(((*kind, Some(*prefix), *n), exponent))
             })
         })
@@ -316,6 +334,33 @@ fn si_units(name: &str) -> Option<Vec<(Si, i32)>> {
         return None;
     }
     name.split(' ').map(one).collect()
+}
+
+/// Whether the unit `name` may be one of `quantity`, whose dimension is `dimension`. Only a product
+/// of SI units says what it measures ([`si_units`]).
+fn measures(quantity: &Quantity, dimension: [i8; 7], name: &str) -> bool {
+    let Some(units) = si_units(name) else {
+        return true;
+    };
+    let mut its = [0; 7];
+    for ((_, _, unit), exponent) in units {
+        let of = SI_NAMES.iter().find(|(n, ..)| *n == unit);
+        for (sum, x) in its.iter_mut().zip(of.map_or([0; 7], |(_, _, d)| *d)) {
+            *sum += i32::from(x) * exponent;
+        }
+    }
+    let is = |dimension: &[i8; 7]| dimension.map(i32::from) == its;
+    match quantity {
+        // Neither has a dimension in the schema.
+        Quantity::Number => true,
+        Quantity::Other(name) if &**name == "CONTEXT_DEPENDENT_MEASURE" => true,
+        // What files state a quantity as that the schema has no type for, a density.
+        Quantity::Ratio => {
+            let typed = OTHER_MEASURES.iter().map(|(_, dimension)| dimension);
+            is(&dimension) || !typed.chain(&SIZED).any(is)
+        }
+        _ => is(&dimension),
+    }
 }
 
 /// An attribute that cannot be written.
@@ -464,25 +509,31 @@ impl Attributes {
     }
 
     /// Writes the attributes `list` of a body's faces, each face's on one `SHAPE_ASPECT` of the
-    /// part's shape `pds`. `written` gives a face's entities by their representations: none for a
-    /// face the body does not have, every other one is written.
+    /// part's shape `pds`. `written` is each face of the body with a representation and an entity it
+    /// has there, looked through once: none for a face the body does not have, every other one is
+    /// written.
     pub(super) fn faces(
         &mut self,
         w: &mut Writer,
         part: usize,
         pds: u64,
         list: &[(FaceId, Attribute<'_>)],
-        written: impl Fn(FaceId) -> BTreeMap<u64, BTreeSet<u64>>,
+        written: impl Iterator<Item = (FaceId, u64, u64)>,
     ) -> Result<(), P21Error> {
         let mut of_faces: BTreeMap<FaceId, Vec<&Attribute<'_>>> = BTreeMap::new();
         for (face, a) in list.iter().filter(|(_, a)| a.fault().is_none()) {
             of_faces.entry(*face).or_default().push(a);
         }
+        // The entities of each of these faces, by their representations.
+        let mut entities: BTreeMap<FaceId, BTreeMap<u64, BTreeSet<u64>>> = BTreeMap::new();
+        for (face, rep, id) in written.filter(|(face, ..)| of_faces.contains_key(face)) {
+            let of_face = entities.entry(face).or_default();
+            of_face.entry(rep).or_default().insert(id);
+        }
         for (face, attributes) in of_faces {
-            let entities = written(face);
-            if entities.is_empty() {
+            let Some(entities) = entities.remove(&face) else {
                 continue;
-            }
+            };
             let aspect = w.add_distinct(Instance::simple(
                 "SHAPE_ASPECT",
                 vec![s(""), Param::Unset, r(pds), Param::Enum("F".into())],
@@ -665,4 +716,53 @@ fn count(w: &mut Writer, name: &str, number: usize) -> Result<u64, P21Error> {
         "INTEGER_REPRESENTATION_ITEM",
         vec![s(name), Param::Real(number as f64)],
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The faces a body is written with are looked through once, however many have attributes, and
+    /// each is named by every entity it has.
+    #[test]
+    fn the_faces_of_a_body_are_looked_through_once() {
+        const FACES: u32 = 1000;
+        let list: Vec<(FaceId, Attribute<'_>)> = (0..FACES)
+            .map(|face| {
+                (
+                    FaceId::from_raw(face),
+                    Attribute::new("n", Value::Integer(1)),
+                )
+            })
+            .collect();
+        let mut looks = 0;
+        // Two of each of twice as many faces, in the representation #7.
+        let written = (0..4 * FACES)
+            .map(|at| {
+                (
+                    FaceId::from_raw(at % (2 * FACES)),
+                    7,
+                    10_000 + u64::from(at),
+                )
+            })
+            .inspect(|_| looks += 1);
+        let mut w = Writer::new();
+        let mut attributes = Attributes::new(1, 2, 3);
+        attributes.faces(&mut w, 0, 4, &list, written).unwrap();
+        assert_eq!(looks, 4 * FACES);
+
+        let section = w.finish(None);
+        let named: Vec<&Param> = section
+            .instances()
+            .iter()
+            .filter(|(_, e)| e.name() == "ITEM_IDENTIFIED_REPRESENTATION_USAGE")
+            .map(|(_, e)| &e.params()[4])
+            .collect();
+        let set = |face: u64| {
+            let ids = [10_000 + face, 10_000 + 2 * u64::from(FACES) + face];
+            Param::typed("SET_REPRESENTATION_ITEM", refs(&ids))
+        };
+        let expected: Vec<Param> = (0..u64::from(FACES)).map(set).collect();
+        assert_eq!(named, expected.iter().collect::<Vec<_>>());
+    }
 }

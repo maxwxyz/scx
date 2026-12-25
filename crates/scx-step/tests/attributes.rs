@@ -1716,6 +1716,143 @@ fn a_complex_usage_names_its_items() {
     );
 }
 
+/// A shape aspect or a PMI record of any subtype is one, as a simple instance too, whose own
+/// attributes come after those it has as an aspect, or after another supertype's.
+#[test]
+fn a_simple_aspect_or_pmi_record_is_read_as_the_complex_one() {
+    let shape = |aspect| On::Shape {
+        definition: Some(PART),
+        aspect,
+        items: [Item::Face(30)].as_slice().into(),
+    };
+    let pmi = |entity| On::Pmi {
+        definition: Some(PART),
+        entity,
+    };
+    for name in [
+        "GEOMETRIC_ALIGNMENT",
+        "CENTRE_OF_SYMMETRY",
+        "SYMMETRIC_SHAPE_ASPECT",
+        "PLACED_FEATURE",
+        "TANGENT",
+        "TOLERANCE_ZONE",
+        "COUNTERBORE_HOLE_OCCURRENCE",
+        "DATUM_REFERENCE_COMPARTMENT",
+    ] {
+        for aspect in [
+            format!("{name}('','',#13,.T.,$)"),
+            format!("( {name}($) SHAPE_ASPECT('','',#13,.T.) )"),
+        ] {
+            let entities =
+                format!("#40={aspect};\n#41=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#30);\n")
+                    + &attribute(100, "a", 40, &text("x"));
+            assert_eq!(whole(&file(MM, &entities))[0].on, shape(40), "{aspect}");
+        }
+    }
+    let related = "'','',#50,#50,'','',#13,.T.";
+    for (name, params) in [
+        ("COMPONENT_FEATURE_JOINT", related),
+        ("ASSEMBLY_JOINT", related),
+        ("INSTANCED_FEATURE", "'','','','',#13,.T."),
+    ] {
+        let entities = format!(
+            "#40={name}({params});\n#41=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#30);\n\
+             #50=COMPONENT_FEATURE('','',#13,.T.);\n"
+        ) + &attribute(100, "a", 40, &text("x"));
+        assert_eq!(whole(&file(MM, &entities))[0].on, shape(40), "{name}");
+    }
+    for record in [
+        "COMMON_DATUM('','',#13,.F.,'A-B')",
+        "( COMMON_DATUM() COMPOSITE_SHAPE_ASPECT() DATUM('A-B') SHAPE_ASPECT('','',#13,.F.) )",
+        "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE('','',#13,.T.,'','',#50,#50)",
+        "DATUM_SYSTEM_FOR_COMPOSITE_GROUP_ELEMENT('','',#13,.F.,(),$)",
+        "EXTERNALLY_DEFINED_DIMENSION_DEFINITION(#50,'thread',$,$)",
+        "GEOMETRIC_TOLERANCE_WITH_MODIFIERS('','',$,#50,(.FREE_STATE.))",
+    ] {
+        let entities = format!("#40={record};\n#50=SHAPE_ASPECT('','',#13,.T.);\n")
+            + &attribute(100, "a", 40, &text("x"));
+        assert_eq!(whole(&file(MM, &entities))[0].on, pmi(40), "{record}");
+    }
+}
+
+/// An attribute whose shape aspect names an entity that is not in the file, or comes to one, is
+/// listed with it, and not given on what is left.
+#[test]
+fn an_aspect_that_names_what_is_not_there_is_listed() {
+    let usage = |item: &str| {
+        format!(
+            "#40=SHAPE_ASPECT('','',#13,.T.);\n\
+             #41=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#30);\n\
+             #42=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#40,#99,{item});\n"
+        )
+    };
+    for entities in [
+        // The item itself, one of a set, and the face an oriented one uses.
+        usage("#999"),
+        usage("SET_REPRESENTATION_ITEM((#31,#999,#32))"),
+        usage("#43") + "#43=ORIENTED_FACE('',*,#999,.T.);\n",
+        // The representation of its shape, and an item of it.
+        "#40=SHAPE_ASPECT('','',#13,.T.);\n#41=SHAPE_DEFINITION_REPRESENTATION(#40,#999);\n".into(),
+        "#40=SHAPE_ASPECT('','',#13,.T.);\n#41=SHAPE_DEFINITION_REPRESENTATION(#40,#42);\n\
+         #42=SHAPE_REPRESENTATION('',(#30,#999),#5);\n"
+            .into(),
+        // An aspect it is made of, and the shape it is of.
+        "#40=COMPOSITE_GROUP_SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=SHAPE_ASPECT_RELATIONSHIP('','',#40,#999);\n"
+            .into(),
+        "#40=SHAPE_ASPECT('','',#999,.T.);\n".into(),
+        // What a tolerance is of.
+        "#40=FLATNESS_TOLERANCE('','',$,#999);\n".into(),
+    ] {
+        let read = all(&file(
+            MM,
+            &(entities.clone()
+                + &attribute(100, "a", 40, &text("x"))
+                + &attribute(110, "b", 40, &text("y"))),
+        ));
+        let missing = Reason::Dangling { entity: 999 };
+        assert_eq!(read.attributes, [], "{entities}");
+        assert_eq!(
+            reasons(&read.left_out),
+            [(105, missing), (115, missing)],
+            "{entities}"
+        );
+    }
+}
+
+/// A value whose unit its context gives is listed where that context, or a unit it might be, is
+/// not in the file. A context without a unit for it gives the value without one.
+#[test]
+fn a_context_that_is_not_there_is_no_missing_unit() {
+    let missing = |entity| Err(Reason::Dangling { entity });
+    let length = |value, unit| Ok(measure(Quantity::Length, value, unit));
+    for (context, expected) in [
+        ("#999", missing(999)),
+        ("#40", missing(998)),
+        ("#41", length(50.8, Unit::Millimetre)),
+        ("#42", length(2.0, Unit::Missing)),
+        ("$", length(2.0, Unit::Missing)),
+    ] {
+        let item = "VALUE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.))";
+        let units = |units: &str| {
+            format!("( GLOBAL_UNIT_ASSIGNED_CONTEXT(({units})) REPRESENTATION_CONTEXT('','') );\n")
+        };
+        let entities = attribute(100, "a", PART, item).replace(",#5);", &format!(",{context});"))
+            + "#40="
+            + &units("#4,#998")
+            + "#41="
+            + &units("#998,#1")
+            + "#42="
+            + &units("#4");
+        let read = all(&file(INCH, &entities));
+        let found: Vec<_> = read.attributes.into_iter().map(|a| Ok(a.value)).collect();
+        let left = reasons(&read.left_out);
+        let left = left.into_iter().map(|(_, reason)| Err(reason));
+        let found: Vec<_> = found.into_iter().chain(left).collect();
+        assert_eq!(found, [expected], "{context}");
+    }
+}
+
 /// Of a context's units of a kind those with a stated size count, whichever record of a complex
 /// conversion factor holds it: two that differ are none, one is the unit beside any without a
 /// size. Without a size there is a unit only where the context names one.

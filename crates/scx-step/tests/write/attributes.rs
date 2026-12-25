@@ -205,7 +205,9 @@ fn every_kind_of_value_is_read_back_as_given() {
         quantity(Quantity::Time, 60.0, Unit::Second),
         quantity(Quantity::Ratio, 0.3, Unit::Missing),
         quantity(Quantity::Ratio, 7.85, named("gram centimetre^-3")),
+        quantity(Quantity::Ratio, 0.2, named("watt metre^-1 kelvin^-1")),
         quantity(Quantity::Number, 4.0, named("teeth")),
+        quantity(Quantity::Number, 4.0, named("newton")),
         // Exponents that no size is worked out from: written as a name.
         quantity(Quantity::Number, 4.0, named("metre second^-0.5")),
         quantity(Quantity::Ratio, 4.0, named("metre^12")),
@@ -224,6 +226,30 @@ fn every_kind_of_value_is_read_back_as_given() {
         ("THERMODYNAMIC_TEMPERATURE_MEASURE", "kelvin"),
         ("ELECTRIC_CURRENT_MEASURE", "milliampere"),
         ("VELOCITY_MEASURE", "metre second^-1"),
+        ("ABSORBED_DOSE_MEASURE", "gray"),
+        ("ACCELERATION_MEASURE", "metre second^-2"),
+        ("AMOUNT_OF_SUBSTANCE_MEASURE", "mole"),
+        ("CAPACITANCE_MEASURE", "picofarad"),
+        ("CONDUCTANCE_MEASURE", "siemens"),
+        ("DOSE_EQUIVALENT_MEASURE", "sievert"),
+        ("ELECTRIC_CHARGE_MEASURE", "coulomb"),
+        ("ELECTRIC_POTENTIAL_MEASURE", "volt"),
+        ("ENERGY_MEASURE", "joule"),
+        ("ENERGY_MEASURE", "kilowatt second"),
+        ("FREQUENCY_MEASURE", "hertz"),
+        ("ILLUMINANCE_MEASURE", "lux"),
+        ("INDUCTANCE_MEASURE", "henry"),
+        ("LUMINOUS_FLUX_MEASURE", "lumen"),
+        ("LUMINOUS_INTENSITY_MEASURE", "candela"),
+        ("MAGNETIC_FLUX_DENSITY_MEASURE", "tesla"),
+        ("MAGNETIC_FLUX_MEASURE", "weber"),
+        ("POWER_MEASURE", "watt"),
+        ("PRESSURE_MEASURE", "newton millimetre^-2"),
+        ("RADIOACTIVITY_MEASURE", "becquerel"),
+        ("RESISTANCE_MEASURE", "ohm"),
+        ("SOLID_ANGLE_MEASURE", "steradian"),
+        // Of no dimension in the schema.
+        ("CONTEXT_DEPENDENT_MEASURE", "watt metre^-1 kelvin^-1"),
         // Not a name the reader gives, so not taken for the SI unit.
         ("FORCE_MEASURE", "Newton"),
         ("PRESSURE_MEASURE", "psi"),
@@ -593,7 +619,8 @@ fn an_attribute_that_cannot_be_written_is_listed_or_refused() {
         group: "Material property",
         ..good.clone()
     };
-    let force = |value, unit| quantity(Quantity::Other("FORCE".into()), value, unit);
+    let named = |unit: &str| Unit::Named(unit.into());
+    let measured = |kind: &str, unit| quantity(Quantity::Other(kind.into()), 1.0, named(unit));
     for (bad, cause) in [
         (
             Attribute::new("Semantic Text", text("x")),
@@ -620,8 +647,25 @@ fn an_attribute_that_cannot_be_written_is_listed_or_refused() {
             Attribute::new("m", quantity(Quantity::Length, 1.0, Unit::Gram)),
             AttributeCause::Unit,
         ),
+        // SI units of another dimension.
         (
-            Attribute::new("m", force(1.0, Unit::Named("newton".into()))),
+            Attribute::new("m", measured("FORCE_MEASURE", "metre")),
+            AttributeCause::Unit,
+        ),
+        (
+            Attribute::new("m", measured("PRESSURE_MEASURE", "newton metre^-1")),
+            AttributeCause::Unit,
+        ),
+        (
+            Attribute::new("m", quantity(Quantity::Length, 1.0, named("second"))),
+            AttributeCause::Unit,
+        ),
+        (
+            Attribute::new("m", quantity(Quantity::Ratio, 1.0, named("millimetre"))),
+            AttributeCause::Unit,
+        ),
+        (
+            Attribute::new("m", measured("FORCE", "newton")),
             AttributeCause::Quantity,
         ),
     ] {
@@ -888,10 +932,13 @@ fn what_an_assembly_says_comes_back_in_every_edition() {
         for (link, given) in links.iter().zip(&parts[0].children) {
             expected.extend(as_read(&On::Occurrence(*link), &given.attributes));
         }
-        let mut found = attributes_of(&ex);
-        assert_eq!(found.len(), expected.len());
-        found.retain(|a| !expected.contains(a));
-        assert_eq!(found, [], "{edition:?}");
+        let found = attributes_of(&ex);
+        // Each is one of those expected, taken once.
+        for a in &found {
+            let at = expected.iter().position(|e| e == a);
+            expected.swap_remove(at.unwrap_or_else(|| panic!("{a:?} in {edition:?}")));
+        }
+        assert_eq!(expected, [], "{edition:?}");
 
         let uses = read.products.instances.iter().filter_map(|i| i.by.as_ref());
         let designators: Vec<_> = uses.map(|by| by.reference_designator.as_deref()).collect();
