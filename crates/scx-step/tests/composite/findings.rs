@@ -958,3 +958,150 @@ fn a_layers_context_without_units_does_not_refuse_the_part() {
     };
     assert_eq!(skipped.entity, model);
 }
+
+/// The offsets of two curves in one representation are each curve's own; one listed beside them
+/// has to agree with each.
+#[test]
+fn another_curves_own_offset_is_not_a_listed_one() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let own = |a: f64| format!("MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE({a:?}),#10)");
+    let (o, d) = (f.point([0.0; 3]), f.direction([1.0, 0.0, 0.0]));
+    let v = f.add(format!("VECTOR('',#{d},1.)"));
+    let curves = [5.0, 9.0].map(|a| {
+        f.add(format!(
+            "(CURVE()CURVE_11()GEOMETRIC_REPRESENTATION_ITEM()LINE(#{o},#{v})\
+             MEASURE_REPRESENTATION_ITEM(){}REPRESENTATION_ITEM(''))",
+            own(a)
+        ))
+    });
+    let bases = curves.map(|c| f.basis(p.table, c));
+    f.add(format!(
+        "REPRESENTATION('',(#{},#{}),#4)",
+        curves[0], curves[1]
+    ));
+    let c = f.composites();
+    assert_eq!(c.unread, []);
+    let offsets = bases.map(|b| {
+        let r = c.rosettes.iter().find(|r| r.entity == b).unwrap();
+        let Basis::Curve { offset, .. } = r.basis else {
+            panic!("{r:?}")
+        };
+        offset.to_degrees().round()
+    });
+    assert_eq!(offsets, [5.0, 9.0]);
+}
+
+/// A sheet a part shows by an aspect of its shape, or states by a property, and a ply maps: it
+/// is the part's.
+#[test]
+fn what_an_aspect_of_a_part_shows_stays_in_the_import() {
+    for how in 0..3 {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+        let f = &mut p.file;
+        let model = f.sheet([10.0, 10.0], 1.0);
+        let rep = f.laid(model);
+        let o = f.point([0.0; 3]);
+        let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+        let map = f.add(format!("REPRESENTATION_MAP(#{at},#{rep})"));
+        let item = f.add(format!("MAPPED_ITEM('',#{map},#{at})"));
+        let whole = f.add(format!("SHAPE_REPRESENTATION('',(#{item}),#4)"));
+        f.aspect(p.plies[0], "outer edge", whole);
+        match how {
+            0 => {}
+            1 => {
+                f.aspect(p.part, "face", rep);
+            }
+            _ => f.property("surface", p.part, rep),
+        }
+        let read = f.imported();
+        let has = |l: &[ImportedBody]| l.iter().any(|b| b.entity == model);
+        assert_eq!((has(&read.bodies), has(&read.layers)), (how > 0, how == 0));
+        assert_eq!(said(&f.composites(), rep, &UnreadKind::Shape), how == 0);
+    }
+}
+
+/// A thickness table whose chain forks takes no piece from a ply of another table.
+#[test]
+fn a_faulty_zone_leaves_the_pieces_of_a_ply() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let pieces = ["Q", "R"].map(|n| {
+        let (_, d) = f.product(n, "ply");
+        f.uses(p.plies[0], d);
+        d
+    });
+    let zone = f.definition("THICKNESS_LAMINATE_TABLE", "", "", p.formation);
+    f.uses(zone, p.plies[0]);
+    let c = f.composites();
+    assert_eq!(c.faults.len(), 1);
+    let found: Vec<_> = c.plies[0]
+        .pieces
+        .iter()
+        .map(|&i| c.plies[i].definition)
+        .collect();
+    assert_eq!(found, pieces);
+}
+
+/// The base surface of a whole shape is the one named so, and what else the shape has stays.
+#[test]
+fn the_base_surface_is_the_one_named_so() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let t = f.definition("PLY_LAMINATE_TABLE", "", "", p.formation);
+    let (other, base) = (f.plane("", 7.0), f.plane("base_surface", 0.0));
+    let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{other},#{base}),#4)"));
+    f.shape(t, rep);
+    let c = f.composites();
+    let table = c.table(t).unwrap();
+    assert_eq!(table.base_surface.as_ref().map(|b| b.entity), Some(base));
+    let left: Vec<_> = table.shapes.iter().flat_map(|s| &s.surfaces).collect();
+    assert_eq!(left.iter().map(|s| s.0).collect::<Vec<_>>(), [other]);
+    assert_eq!(c.unread, []);
+}
+
+/// The plan of a body of many faces is not kept once for each of many contexts.
+#[test]
+fn a_body_in_many_contexts_is_bounded() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    // The shell of a sheet is the record before its model.
+    let shells: Vec<String> = (0..300)
+        .map(|i| format!("#{}", f.sheet([1.0, 1.0], f64::from(i)) - 1))
+        .collect();
+    let model = f.add(format!(
+        "SHELL_BASED_SURFACE_MODEL('',({}))",
+        shells.join(",")
+    ));
+    for _ in 0..100 {
+        let context = f.add(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#10,#3))\
+             REPRESENTATION_CONTEXT('',''))",
+        );
+        let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{model}),#{context})"));
+        f.aspect(p.plies[0], "outer edge", rep);
+    }
+    let c = f.composites();
+    let shapes = &c.plies[0].shapes[1..];
+    let kept = shapes.iter().filter(|s| !s.bodies.is_empty()).count();
+    assert!((2..50).contains(&kept), "{kept}");
+    assert!(said(&c, model, &UnreadKind::TooMany));
+}
+
+/// A percentage ply that uses two tables does not say which is its makeup.
+#[test]
+fn two_makeups_of_a_percentage_ply_are_none() {
+    let mut p = plate("PLY_LAMINATE", &[], 0.0);
+    let f = &mut p.file;
+    let t = f.definition("PERCENTAGE_LAMINATE_TABLE", "", "", p.formation);
+    let d = f.definition("PRODUCT_DEFINITION", "0", "", p.formation);
+    f.uses(t, d);
+    let makeups = ["a", "b"].map(|n| f.definition("THICKNESS_LAMINATE_TABLE", "", n, p.formation));
+    for (n, m) in makeups.into_iter().enumerate() {
+        f.uses(d, m);
+        let c = f.composites();
+        let ply = c.plies.iter().find(|p| p.definition == d).unwrap();
+        assert_eq!(ply.table, (n == 0).then_some(m));
+        assert_eq!(said(&c, d, &UnreadKind::Table), n == 1);
+    }
+}
