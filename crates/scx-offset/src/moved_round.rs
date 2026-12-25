@@ -162,31 +162,26 @@ pub(crate) fn moved_round(
     }))
 }
 
-/// The one `v` the use `u` of a round's face runs along the round at, where it does: a rail.
-pub(crate) fn rail_row(u: &scx_brep::Use<'_>) -> Option<f64> {
-    let (edge, geom) = (u.edge(), u.geom());
-    let (EdgeShape::Curve { .. }, UseGeom::Pcurve { curve, interval }) = (edge.shape(), geom)
-    else {
-        return None;
-    };
-    let [a, m, b] = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
-    let slack = 1.0e-9 * (b.x - a.x).abs();
-    ((a.y - m.y).abs() <= slack && (b.y - m.y).abs() <= slack).then_some(m.y)
-}
-
 /// The rails of `face` on its new net: each edge it meets another face along whose image runs
 /// along the round (one `v` throughout) is the net's row there.
 fn rails(face: Face<'_>, net: &NurbsSurface<3>) -> BTreeMap<EdgeId, Curve> {
     let mut out = BTreeMap::new();
     for u in face.uses() {
         let edge = u.edge();
-        if edge.fins().all(|f| f.face == face.id()) {
-            continue;
-        }
-        let Some(v) = rail_row(&u) else {
+        let (EdgeShape::Curve { .. }, UseGeom::Pcurve { curve, interval }) =
+            (edge.shape(), u.geom())
+        else {
             continue;
         };
-        if let Ok(row) = net.iso(ParamAxis::V, v) {
+        let [a, m, b] = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+        let slack = 1.0e-9 * (b.x - a.x).abs();
+        if edge.fins().all(|f| f.face == face.id())
+            || (a.y - m.y).abs() > slack
+            || (b.y - m.y).abs() > slack
+        {
+            continue;
+        }
+        if let Ok(row) = net.iso(ParamAxis::V, m.y) {
             out.insert(edge.id(), Curve::Nurbs(Arc::new(row)));
         }
     }

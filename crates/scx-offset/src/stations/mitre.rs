@@ -39,11 +39,12 @@
 //! stays the round's own debt, `Owed::MovedRound`, and is part of the record.
 
 use scx_brep::{FaceId, Use, UseGeom, VertexId};
-use scx_curve::Curve2;
+use scx_curve::{AngleAxis, Curve2};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Inversion, SurfaceError};
 
 use super::{
@@ -51,7 +52,6 @@ use super::{
     Stop, Surface, cubic_through, inverted, off_offsets, sampled_record,
 };
 use crate::error::BlendWhy;
-use crate::moved_round::rail_row;
 
 /// A mitre to solve ([`mitre`]).
 pub(super) struct Ask<'a> {
@@ -79,7 +79,8 @@ pub(super) struct Ask<'a> {
 /// The section's place at the rail the source mitre `on` runs to on its moved round's face, and
 /// whether the rail that ends with it is that round's own. The mitre ends at `far`, where a rail
 /// of the round or of `beside` ends too. Where only `beside` has one there, the round goes on to
-/// its own rail past the mitre's end (a leaned wall), and its place is that rail's. `None` where
+/// its own rail past the mitre's end (a leaned wall), and its place is that rail's. A rail
+/// keeps its place over the whole of its edge ([`rail`]). `None` where
 /// no rail ends there (a vertex cuts the mitre before one), or the round has none beyond it.
 pub(super) fn reach(
     on: &Use<'_>,
@@ -110,34 +111,78 @@ pub(super) fn reach(
         .face()
         .uses()
         .filter(ends_here)
-        .find_map(|u| rail_row(&u).filter(|&row| at_end(row)));
+        .find_map(|u| rail(&u, ParamAxis::V).filter(|&row| at_end(row)));
     if let Some(row) = own {
         return Some((row, true));
     }
-    let along = |u: &Use<'_>| match beside.face().surface() {
-        // a cylinder's rail is a ruling
-        Surface::Cylinder(_) => ruling(u),
-        _ => rail_row(u).is_some(),
+    // a cylinder's rail is a ruling
+    let across = match beside.face().surface() {
+        Surface::Cylinder(_) => ParamAxis::U,
+        _ => ParamAxis::V,
     };
-    if !beside.face().uses().any(|u| ends_here(&u) && along(&u)) {
+    if !beside
+        .face()
+        .uses()
+        .any(|u| ends_here(&u) && rail(&u, across).is_some())
+    {
         return None;
     }
     on.face()
         .uses()
-        .filter_map(|u| rail_row(&u))
+        .filter_map(|u| rail(&u, ParamAxis::V))
         .filter(|row| (row - end.y) * (end.y - near) > 0.0)
         .min_by(|a, b| (a - end.y).abs().total_cmp(&(b - end.y).abs()))
         .map(|row| (row, false))
 }
 
-/// Whether the use `u` of a cylinder's face runs along a ruling.
-fn ruling(u: &Use<'_>) -> bool {
+/// The one value of the coordinate `across` the use `u` keeps all along, where it does and its
+/// edge parts the face from another: a rail. A seam between two sides of one face is none.
+fn rail(u: &Use<'_>, across: ParamAxis) -> Option<f64> {
     let UseGeom::Pcurve { curve, interval } = u.geom() else {
-        return false;
+        return None;
     };
-    let [a, m, b] = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
-    let slack = 1.0e-9 * (b.y - a.y).abs();
-    (a.x - m.x).abs() <= slack && (b.x - m.x).abs() <= slack
+    if u.edge().fins().all(|f| f.face == u.face().id()) {
+        return None;
+    }
+    kept(curve, *interval, across)
+}
+
+/// The one value of the coordinate `across` the pcurve keeps over the whole `interval`, by its
+/// form and not by points read on it: a line along the other coordinate, an angle's line that
+/// does not climb, or a NURBS whose every control point that bears on the interval has that
+/// value (the weights are positive, so the curve lies in those points' hull). No drift is
+/// allowed; any other kind is not told to.
+fn kept(curve: &Curve2, interval: Extent1d, across: ParamAxis) -> Option<f64> {
+    let of = |x: f64, y: f64| match across {
+        ParamAxis::U => x,
+        ParamAxis::V => y,
+    };
+    let flat = |rate: f64, value: f64| (rate == 0.0).then_some(value);
+    match curve {
+        Curve2::Line(l) => {
+            let (d, o) = (l.direction(), l.origin());
+            flat(of(d.x, d.y), of(o.x, o.y))
+        }
+        Curve2::AngleLine(l) => match (l.axis(), across) {
+            (AngleAxis::U, ParamAxis::V) | (AngleAxis::V, ParamAxis::U) => {
+                flat(l.rate(), l.other())
+            }
+            _ => None,
+        },
+        Curve2::Nurbs(c) => {
+            // the point `i` of `n` bears on the knots `i` to `i + n's order`
+            let (knots, points) = (c.knots(), c.points());
+            let order = knots.len().checked_sub(points.len())?;
+            let mut values = points
+                .iter()
+                .zip(knots.iter().zip(knots.get(order..)?))
+                .filter(|&(_, (&from, &to))| from < interval.max() && to > interval.min())
+                .map(|(p, _)| of(p[0], p[1]));
+            let first = values.next()?;
+            values.all(|x| x == first).then_some(first)
+        }
+        _ => None,
+    }
 }
 
 /// Whether the pcurve crosses each place `v` of the section once over `interval`, up to steps
@@ -490,6 +535,45 @@ mod tests {
             let made = mitre(ask, Resolution::default(), &mut Budget::unlimited(), &stop);
             assert!(matches!(made, Err(OffsetError::Stopped)));
         });
+    }
+
+    /// A rail keeps its place all along: the cubic with `v` 0.5, 0.75, 0.25, 0.5 reads 0.5 at
+    /// its ends and middle, and 0.5703125 and 0.4296875 at its quarters. It is no row, nor,
+    /// turned, a ruling; the straight ones are, and one is read only on the edge's own stretch.
+    #[test]
+    fn a_wavering_boundary_is_no_rail() {
+        let bezier = |p: [[f64; 2]; 4]| {
+            let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            scx_nurbs::NurbsCurve::new(k, p.to_vec(), None).unwrap()
+        };
+        let turned = |p: [[f64; 2]; 4]| p.map(|[x, y]| [y, x]);
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let waver = [[0.0, 0.5], [1.0, 0.75], [2.0, 0.25], [3.0, 0.5]];
+        let row = waver.map(|[x, _]| [x, 0.5]);
+        for (axis, turn) in [(ParamAxis::V, false), (ParamAxis::U, true)] {
+            let made = |p| bezier(if turn { turned(p) } else { p });
+            let read = |c| kept(&Curve2::Nurbs(Arc::new(c)), whole, axis);
+            let bent = Curve2::Nurbs(Arc::new(made(waver)));
+            for t in [0.0, 0.5, 1.0] {
+                let p = bent.point(t);
+                assert_eq!(if turn { p.x } else { p.y }, 0.5);
+            }
+            assert_eq!(read(made(waver)), None);
+            assert_eq!(read(made(row)), Some(0.5));
+        }
+        let line = |x, y| Curve2::Line(Line2::new(Point2::new(0.0, 0.5), Vec2::new(x, y)).unwrap());
+        assert_eq!(kept(&line(1.0, 0.0), whole, ParamAxis::V), Some(0.5));
+        assert_eq!(kept(&line(1.0, 0.0), whole, ParamAxis::U), None);
+        assert_eq!(kept(&line(1.0, 1.0e-9), whole, ParamAxis::V), None);
+        // flat over the first span, and bent past it
+        let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let p = vec![[0.0, 0.5], [1.0, 0.5], [2.0, 0.6]];
+        let c = Curve2::Nurbs(Arc::new(scx_nurbs::NurbsCurve::new(k, p, None).unwrap()));
+        assert_eq!(kept(&c, whole, ParamAxis::V), Some(0.5));
+        assert_eq!(
+            kept(&c, Extent1d::new(0.0, 2.0).unwrap(), ParamAxis::V),
+            None
+        );
     }
 
     /// A pcurve that turns back across the section is told, one that wavers under the slack is

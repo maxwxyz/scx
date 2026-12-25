@@ -163445,9 +163445,10 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   distance in space from its image clamped to the part. A move that stays inside the part is refused later, as before
   this row, by the rail between the wall and its round: 2.4e-4 off past the wall's end (r 1.5, wall 1 outward;
   `Pcurves(OffSurface)`).
-- **The far end is a rail**, read from the body: the mitre's last vertex must end a rail of one of its two rounds. A
-  mitre a vertex cuts before one, or whose pcurve turns back across the section by more than the zone (read on its
-  control points), is refused as `JoinWhy::Crease`.
+- **The far end is a rail**, read from the body: the mitre's last vertex must end a rail of one of its two rounds. An
+  edge is a rail where its pcurve keeps its place over the whole edge by its form (a line, or control points all on
+  one row), with no drift allowed; a seam is none. A mitre a vertex cuts before a rail, or whose pcurve turns back
+  across the section by more than the zone (read on its control points), is refused as `JoinWhy::Crease`.
 - **Stop and budget** inside an inversion come through as themselves, here and in the reading of every fitted meet
   (`off_offsets`), which took them for a distance that is not finite.
 - **Left under Prove.** On a few of these bodies the offset's gate cannot decide the two rounds apart at the corner where
