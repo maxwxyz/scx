@@ -17,7 +17,7 @@ Part of #418 (step 4).
 **Decisions to review**
 
 - `bands::tests::invalid_multi_band_loop_layouts_are_refused` had the layout "two rims of one side, apart" among the refused ones. That is what fault 1 asks to read, and solidcore changed its own test the same way. The layout is now two of one side on one circle.
-- Closed flags: `.T.` where the two ends meet within 1e-12 of how far the lines of the spline go from their start, and never by more than the zone. That is read at three points of the line itself, for a surface in each direction by its own lines. Neither the size of the net nor its place counts, because a control point of little weight may be any distance off the spline. `.F.` where the ends are further apart than that and than the rounding of the net's coordinates. `.U.` for everything else, so in doubt. Curves are written by the same measure now; `main` took 1e-12 of the largest coordinate and wrote open curves as closed. solidcore takes the model's tolerance. A reader takes the flag as exact, so the tighter measure stays.
+- Closed flags: the two ends are one point where they are no further apart than 1e-12 of how far the lines of the spline go from their start, and than the zone. The flag is written only where that is proved. `.T.` needs a bound from below, three points of the line itself. `.F.` needs one from above, the control points, because with positive weights no point of the spline lies outside their hull, and the ends must be further apart than the rounding of the net's coordinates too. Everything else is `.U.`. For a surface this is asked in each direction by its own lines. Curves are written by the same measure now; `main` took 1e-12 of the largest coordinate and wrote open curves as closed. solidcore takes the model's tolerance. A reader takes the flag as exact, so the tighter measure stays.
 - Two vertices written at one point stay two vertices, as decided with SP2. solidcore joins them. This refuses 5 of the 815 files.
 - Case 1 is merged into this branch, and its two rows are "ported". The rows of case 2 stay "partial" with a pointer to their tests, because that is a pull request of its own.
 - A face of no size no longer hides a vertex written wrong. Where a loop beside it uses one of its edges of no length at another corner, the body is refused by that edge, as it is without the face. `main` leaves the face out and builds the body. It belongs to case 1 and is on its branch too (74a07021 there, 2f25bdff here).
@@ -33,7 +33,7 @@ Part of #418 (step 4).
 
 ## Checks
 
-- (WIP: the whole tests, format and Clippy on a46e5ab1 are still running; their numbers follow here.)
+- (WIP: the whole tests, format and Clippy on 71e78429 are still running; their numbers follow here.)
 
 Compared with other states:
 
@@ -57,3 +57,8 @@ Compared with other states:
   - The rule by which such an edge is left out by itself, that every loop runs on without it, is one function now (`Reading::left_by_loops`), and the slivers ask it too. It is asked once, of the file as it is, so the order of the faces does not matter. A misplaced edge in the loop of the face itself does not count, because that loop goes.
   - Test `no_length_edges a_face_of_no_size_does_not_hide_an_edge_at_another_corner`: all four ways to write the line, the face listed first and last. At the right corner the block is built and the face noted. At the wrong one the body is refused by one of the two edges. The refusal in `a_loop_beside_a_poly_loop_is_looked_at_too` stays as it is.
 - **5051464138** (reported on #473: a use with an orientation that cannot be read is passed over, and its edge of no length is left out everywhere): right, mended there in bbc574e3 and merged in here. The reply is in the text of #473.
+- **5051479040** (three points of a line miss a short spike between them, and ends the rule calls one point are written `.F.`): right, mended in 71e78429.
+  - `.F.` is now written only where the ends are further apart than the bound from above allows, see "Decisions to review". The example of the finding, a polyline with a spike of 1e9 mm between two close knots and its ends 5e-6 mm apart, is `.U.`, as a curve and as a wall on it in either direction. With the ends 2e-5 mm apart it is `.F.`, with ends that meet `.T.`, and without the spike `.F.` as before.
+  - On a surface the farthest control point of a line of the net from the first one of that line is such a bound only where the weights are products of one along and one across. Otherwise the bound is larger by what the weights are off that. Weights that are not positive cannot occur, because the spline types refuse them.
+  - Tests in `write::geometry::tests`: `a_spike_between_the_points_looked_at_leaves_a_spline_unknown` and `a_line_goes_as_far_as_its_two_bounds_say`, which holds 60 nets with even and uneven weights against both bounds. Without the addition for uneven weights it fails.
+  - The bound does not cost many flags: of the 548 flags of the splines in the 815 STEP files of solidcore's tests, 246 of curves and 302 of surfaces, none is `.U.`, and none differs from before.
