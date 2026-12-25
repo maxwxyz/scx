@@ -343,6 +343,23 @@ fn what_has_no_triangles_leaves_the_points_to_the_next() {
 }
 
 #[test]
+fn what_does_not_read_leaves_the_points_to_the_next() {
+    // The set #10 has a list that reads and one that does not; with the first there are three
+    // points left, one too few for #11.
+    let points = vec!["(0. ,0. ,1. )"; 999_997].join(" , ");
+    let data = format!(
+        "#10=TESSELLATED_GEOMETRIC_SET('',(#12,#13));#11=TESSELLATED_POINT_SET('',#30,(1));\
+         #12=TESSELLATED_POINT_SET('',#31,(1));#13=TESSELLATED_POINT_SET('',#32,(1));{SQUARE}\
+         #31=COORDINATES_LIST('',999997,({points}));\
+         #32=COORDINATES_LIST('',3,((0.,0.,0.),(0.,0.,1.),(0.,0.,1.E99)));"
+    );
+    let got = read(&loose(MM, "#10,#11", &data)).meshes;
+    let why = got[0].mesh.as_ref().unwrap_err();
+    assert_eq!(*why, malformed(32, Malformed::Coordinate));
+    assert_eq!(got[1].mesh.as_ref().map(|m| m.points.len()), Ok(1));
+}
+
+#[test]
 fn a_malformed_item_says_what_is_wrong() {
     for (what, data) in [
         (Malformed::Run, "TESSELLATED_CURVE_SET('',#30,((1,2),(3)))"),
