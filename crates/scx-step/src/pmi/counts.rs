@@ -13,7 +13,6 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
 use super::{Dimension, Pmi, Read, Reader, Tolerance, ToleranceKind};
-use crate::validation::{count as whole, item_name};
 
 /// The name every PMI validation property carries.
 const PROPERTY: &str = "pmi validation property";
@@ -143,6 +142,8 @@ pub struct Stated {
 /// one of Table 22's, or not a whole non-negative number, is not read.
 #[must_use]
 pub fn stated(ex: &Exchange) -> Vec<Stated> {
+    use crate::validation;
+
     let mut out = Vec::new();
     for (_, link) in ex.instances() {
         let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
@@ -179,7 +180,9 @@ pub fn stated(ex: &Exchange) -> Vec<Stated> {
             .unwrap_or(&[]);
         for item in items.iter().filter_map(Param::as_ref_id) {
             let Some(e) = ex.get(item) else { continue };
-            if let (Some(count), Some(value)) = (Count::of(item_name(e)), whole(e)) {
+            if let (Some(count), Some(value)) =
+                (Count::of(validation::item_name(e)), validation::count(e))
+            {
                 out.push(Stated {
                     shape,
                     count,

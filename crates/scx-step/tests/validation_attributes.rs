@@ -566,7 +566,7 @@ fn groups_that_many_parts_share_end() {
 }
 
 /// The numbers of a part may be on its shape, also where that is a complex instance: a property by
-/// its supertype, and no group of attributes.
+/// its supertype, and no group of attributes, whatever it is the shape of.
 #[test]
 fn a_complex_shape_is_no_group() {
     let shape = "#14=( PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#12) );\n";
@@ -590,6 +590,20 @@ fn a_complex_shape_is_no_group() {
             (on, Of::Text, Outcome::NotStated),
         ]
     );
+
+    // The shape of a product, which this crate has nothing of: of no part, and no group either.
+    let counts = [("group user attributes", "1.")];
+    for shape in [
+        "#14=PRODUCT_DEFINITION_SHAPE('','',#10);\n",
+        "#14=( PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#10) );\n",
+    ] {
+        assert_eq!(
+            said(&report(&exchange(
+                &(shape.to_owned() + &stated(14, &counts))
+            ))),
+            [(On::Other(Some(14)), Of::InGroup, not(Why::NotOfAPart))]
+        );
+    }
 }
 
 /// The older form of a count, a `VALUE_REPRESENTATION_ITEM` of a `NUMERIC_MEASURE`, reads as the
