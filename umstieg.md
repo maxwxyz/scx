@@ -1,6 +1,8 @@
 # Umstieg von `scx-xml` auf quick-xml
 
-Notiz für später, kein PR-Text. Stand: `claude/qif-read`, 456be180. Umgebaut ist nichts.
+**Erledigt am 25. Dezember 2026:** Alle vier Branches nutzen quick-xml 0.43.0. Was gilt, steht in den PR-Texten von #462 und #472. Neu ist eine Grenze für die Dateigröße (1 GiB). Offen ist nur noch der Abschnitt „PMI-Datensätze“ (#445).
+
+Der Rest ist die Notiz von vorher, Stand `claude/qif-read` 456be180.
 
 Die Angaben zu `scx-xml` und `scx-qif` stammen aus dem Code. Die zu quick-xml sind aus dem Gedächtnis und vor dem Umbau an der gewählten Version zu prüfen.
 

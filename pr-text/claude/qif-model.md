@@ -2,7 +2,9 @@ scx-qif: write a part's model as QIF 3.0 with persistent identifiers
 
 Part of #434 (tracker #436). First of a stack: qif-model, qif-requirements, qif-results, qif-read.
 
-**Base:** `claude/xml-crate` (#431) at c0cd0ee2. That PR has to land first.
+**final: `a5339eee`**, which contains `main` at f61b022f.
+
+**Base:** `main`. Nothing else has to land first. The own XML crate (#449) this branch used before is gone from it.
 
 ## What changes and why
 
@@ -10,6 +12,7 @@ QIF 3.0 (ISO 23952) is the XML format that joins a part's model, its requirement
 
 - `write(document, header, part, cx)` gives the text, the document number of every entity written, and what in it is not certified.
 - The kernel makes no identifiers. The caller hands in the document's `QPId`, the part's `UUID` and, per body, one for any face, edge, vertex, shell or solid region.
+- XML is written with `quick-xml`, the first use of an outside crate under §1.6 (D140). The answers §1.6 asks for are below.
 - The geometry and the division into solids and sheets are `scx-step`'s, as for `scx-iges`, so the three formats share one mapping.
 
 ## Decisions to review
@@ -21,6 +24,22 @@ QIF 3.0 (ISO 23952) is the XML format that joins a part's model, its requirement
 - **Lines** run from vertex to vertex, as in the IGES writer.
 - **Not certified** bodies are written, and the header's `Description` says so in the lines `Provenance::read` reads.
 - `scx-qif` is listed among the kernel crates of `scx-epoch`, as `scx-iges` is.
+- **The writer around `quick-xml`** (`write/xml.rs`) refuses characters XML cannot hold and a document left open. `quick-xml` does neither. Its types stay out of `scx-qif`'s interface.
+
+## Outside crates: `quick-xml` 0.43.0 and `memchr` 2.8.3
+
+`layers.txt` allows `quick-xml` 0.43 as a normal dependency of `scx-qif` alone, without default features and without any feature. That pulls in `memchr` and nothing else.
+
+1. **Need.** QIF is XML. `scx-qif` writes it here and reads it from #472 on. Our own reader and writer was a crate of its own (#449).
+2. **Licence.** `quick-xml` is MIT. `memchr` is Unlicense or MIT. A product that ships them owes the MIT notices.
+3. **Unsafe code.** `quick-xml` forbids it. `memchr` has it for its vector search, on 340 lines that name `unsafe`. We have not reviewed or tested that code ourselves and rely on its wide use.
+4. **Build script and macros.** Neither has a build script or needs a macro crate with these features.
+5. **Network and files.** No network and no environment variables. `quick-xml` can open a file by path (`from_file`), which we never call.
+6. **wasm.** `scx-qif` builds for wasm32 with both. Its tests were not run there.
+7. **Indirect crates.** `memchr` only. There is no smaller choice of features.
+8. **Advisories.** RustSec has two for `quick-xml`, RUSTSEC-2026-0194 and RUSTSEC-2026-0195, both fixed in 0.41.0. It has none for `memchr` (database at bc59f0e of 23 December).
+9. **Maintenance.** Both are active: 0.43.0 is of 20 December, and `memchr` 2.8.4 of 6 December. If `quick-xml` stops, two files in `scx-qif` have to change, the writer here and the reader in #472. #449 would be the replacement.
+10. **Hostile input.** This PR reads nothing. `quick-xml` has almost no limits of its own, so #472 sets them: bytes, depth, attributes, names and nodes, and no document types.
 
 ## The QIF schemas
 
@@ -34,17 +53,14 @@ No schema or sample file is in this PR, and no text of one is copied. The tests 
 
 ## Checks
 
-All runs are finished. Run on bef7e1f9:
+Run on a5339eee:
 
-- `cargo test -p scx-qif`: 19 tests passed
-- `cargo test -p scx-xml -p scx-epoch`: 46 tests and 2 doctests passed
-- `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, and the static checks): passed. There is no pin checkout here, so derivation records were not compared.
-- `cargo check -p scx-qif --target wasm32-unknown-unknown`: passed
-- By hand: the 15 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. The same setup accepts the DMSC's own 58 sample files and rejects three documents broken on purpose.
-- By hand: the DMSC's XSLT checks (`qif-validation-tools`, run through libxslt) report nothing on format or semantics. Their proposed quality hints name what the bodies have: turned faces, a cavity, a sheet's free edges, two bodies in one part.
+- `cargo test -p scx-qif`: 22 tests passed (6 unit, 16 integration)
+- `cargo test -p scx-epoch`: 8 tests passed
+- `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, layers with the list of outside crates, and the other static checks): passed. There is no pin checkout here, so derivation records were not compared.
+- `cargo check -p scx-qif --target wasm32-unknown-unknown` and `cargo metadata --locked`: passed
+- By hand: the 15 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. They are the same bytes the earlier version with our own XML crate wrote. The DMSC's XSLT checks reported nothing on format or semantics for those bytes.
 
-The tests evaluate the written curves and surfaces themselves: edges end at their vertices, loops close and lie on their surfaces, normals point out of the material. Swapping `turned`, the loop direction, the base of a cylinder or an ellipse's quarter turn makes them fail.
-
-- The whole stack (`claude/qif-read` at 456be180) merges without conflict with `claude/xml-crate` at 0e9b8dd1 and `main` at b5333a66. In that merge the tests of `scx-qif` and `scx-xml` and their Clippy pass, and the documents written are the same bytes.
+The tests evaluate the written curves and surfaces themselves: edges end at their vertices, loops close and lie on their surfaces, normals point out of the material.
 
 Not run: the workspace's full test suite and `scx-difftest`. No existing crate's code changes, apart from the crate list in `scx-epoch`.

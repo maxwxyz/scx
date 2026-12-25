@@ -2,7 +2,9 @@ scx-qif: write a part's PMI as QIF features, datums and characteristics
 
 Part of #434 (tracker #436). Second of a stack: qif-model, qif-requirements, qif-results, qif-read.
 
-**Base:** `claude/qif-model`, which stands on `claude/xml-crate` (#431). It also contains `claude/pmi-model-crate` (PR #445, #423) at bcd7d80f. Both have to land first.
+**final: `20fce805`**, which contains `claude/qif-model` (#462) at a5339eee and `main` at f61b022f.
+
+**Base:** `claude/qif-model` (#462). The branch also contains `claude/pmi-model-crate` (#445) at bcd7d80f. This PR stays a draft until those records are in `main`; its paths to them change then.
 
 ## What changes and why
 
@@ -36,15 +38,12 @@ As in the first PR: no schema or sample file is included. The schemas used for c
 
 ## Checks
 
-All runs are finished. Run on 5f07f828:
+Run on 20fce805:
 
-- `cargo test -p scx-qif`: 33 tests passed
-- `cargo test -p scx-pmi-model -p scx-epoch`: 8 tests passed (`scx-pmi-model` has none of its own)
-- `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, and the static checks): passed. There is no pin checkout here, so derivation records were not compared.
+- `cargo test -p scx-qif`: 36 tests passed (8 unit, 28 integration)
+- `cargo test -p scx-epoch`: 8 tests passed
+- `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, layers with the list of outside crates, and the other static checks): passed. There is no pin checkout here, so derivation records were not compared.
 - `cargo check -p scx-qif --target wasm32-unknown-unknown` and `cargo metadata --locked`: passed
-- By hand: the 28 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. This found one fault the tests had not: a line profile without its required vector.
-- By hand: the DMSC's XSLT checks report nothing on format or semantics. Their proposed hints name turned faces, a cavity, a sheet's free edges, two bodies in one part, and that the requirements have no drawn annotation.
-
-- The whole stack (`claude/qif-read` at 456be180) merges without conflict with `claude/xml-crate` at 0e9b8dd1 and `main` at b5333a66. In that merge the tests of `scx-qif` and `scx-xml` and their Clippy pass, and the documents written are the same bytes.
+- By hand: the 28 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. They are the same bytes the earlier version with our own XML crate wrote. The DMSC's XSLT checks reported nothing on format or semantics for those bytes.
 
 Not run: `cargo test -p scx-step` (this PR does not change it; #445 does), the workspace's full test suite and `scx-difftest`.

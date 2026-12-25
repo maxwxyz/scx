@@ -2,7 +2,9 @@ scx-qif: read measured results with the requirement each answers
 
 Part of #434 (tracker #436). Third of a stack: qif-model, qif-requirements, qif-results, qif-read.
 
-**Base:** `claude/qif-requirements`, and with it `claude/qif-model`, `claude/xml-crate` (#431) and `claude/pmi-model-crate` (PR #445). They have to land first.
+**final: `15e532bd`**, which contains `claude/qif-requirements` (#471) at 20fce805 and `main` at f61b022f.
+
+**Base:** `claude/qif-requirements` (#471), and with it #462 and #445. This PR stays a draft until the PMI records of #445 are in `main`.
 
 ## What changes and why
 
@@ -22,7 +24,25 @@ Part of #434 (tracker #436). Third of a stack: qif-model, qif-requirements, qif-
 
 ## Hostile input
 
-The text goes through `scx-xml` with its limits. The reader keeps only the parts it needs, at most 2^22 elements, and takes at most 2^26 steps to follow references, so many references to one large element cannot make its work grow with the square of the size. No count in a file is believed, and nothing recurses. Tests cut a document at every byte, damage it 4000 times, and point 10,000 measurements at one large item.
+`quick-xml` finds the tags, pairs them up, resolves namespaces and replaces the five predefined entities. It has almost no limits and lets some malformed documents through, so `read/xml.rs` adds:
+
+| Limit | Value |
+|---|---|
+| Size of the document | 1 GiB (new; the caller's bytes were not bounded before) |
+| Depth | 256 |
+| Attributes of an element, namespace declarations included | 256, of which 128 declarations in scope (`quick-xml`'s own) |
+| Length of a name or namespace | 1024 bytes |
+| Nodes, those passed over included | 2^24 |
+
+- A document type is refused, so there are no entities but the five and character references.
+- A document cut off anywhere is refused. So are a second root, text outside the root, forbidden characters, wrong names, undeclared prefixes and repeated attributes.
+- UTF-8 and UTF-16 are read, other encodings are refused.
+- An error names the line and column where the piece of markup starts.
+- `ReadError` has its own `XmlFault` and `XmlLimit`, so `quick-xml`'s types stay out of the interface.
+
+Less strict than #449 was: an encoding declaration that contradicts the bytes, such as UTF-16 in a UTF-8 file, is read by the bytes. The value of `standalone` and the order inside the XML declaration are not checked.
+
+The reader keeps only the parts it needs, at most 2^22 elements, and takes at most 2^26 steps to follow references, so many references to one large element cannot make its work grow with the square of the size. No count in a file is believed, and nothing recurses. Tests hold each limit at its value and one beyond it, except the size and the nodes, which they check with a smaller bound. They refuse 61 malformed documents at their place, flip every bit of a sample, read 50,000 random strings of markup, cut a document at every byte, damage it 4000 times, and point 10,000 measurements at one large item.
 
 ## The QIF schemas
 
@@ -34,15 +54,13 @@ Only lengths and angles. Statistics, measured features and point clouds are not 
 
 ## Checks
 
-All runs are finished. Run on 8b9b89dd:
+Run on 15e532bd:
 
-- `cargo test -p scx-qif`: 48 tests passed
+- `cargo test -p scx-qif`: 62 tests passed (22 unit, 40 integration)
 - `cargo test -p scx-epoch`: 8 tests passed
-- `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, and the static checks): passed. There is no pin checkout here, so derivation records were not compared.
+- `cargo xtask lint` (format, Clippy over all targets with `-D warnings`, `scx-difftest` included, layers with the list of outside crates, and the other static checks): passed. There is no pin checkout here, so derivation records were not compared.
 - `cargo check -p scx-qif --target wasm32-unknown-unknown` and `cargo metadata --locked`: passed
-- By hand: the 34 documents the tests leave validate with `xmllint` against the published QIF 3.0.0 schemas.
-- By hand: the reader takes all 58 of the DMSC's samples without an error. It reads every measured characteristic in them, except those in the five files that state no unit.
-
-- The whole stack (`claude/qif-read` at 456be180) merges without conflict with `claude/xml-crate` at 0e9b8dd1 and `main` at b5333a66. In that merge the tests of `scx-qif` and `scx-xml` and their Clippy pass, and the documents written are the same bytes.
+- By hand: the 34 documents the tests write validate with `xmllint` against the published QIF 3.0.0 schemas, keys and references included. They are the same bytes the earlier version with our own XML crate wrote.
+- By hand: the reader takes all 58 of the DMSC's samples without an error and gives 1043 measurements. 12 more state no unit and are named as not read. This ran on `claude/qif-read` at 584b840d, before the last commit of this PR, which changes only a match arm that is never reached.
 
 Not run: the workspace's full test suite and `scx-difftest`.
