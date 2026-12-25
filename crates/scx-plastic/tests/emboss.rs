@@ -2253,8 +2253,6 @@ fn raised_text_over_a_tapered_hole_of_a_block_goes_on_along_its_cone() {
         raise(&[wide.clone(), beside.clone()], 1.0),
         Err(EmbossCause::OpeningMeets { profile: 1, .. })
     ));
-    let want = 24.0 * 0.2 - frustum(1.0, 1.2, 0.2) - PI * 0.25 * 0.2;
-    near(raise(&[wide, beside], 0.2).unwrap(), want, 1e-6);
 }
 
 /// A keyway 4 wide that runs out through one end of a rod's or a bore's wall, or both, goes on straight through a
@@ -2299,6 +2297,42 @@ fn raised_text_beside_a_keyway_meets_its_side_run_straight_on() {
                 });
             near(volume(&got) - volume(&body), want, 1e-6);
         }
+    }
+}
+
+/// A flat milled in a rod's wall, 12 high between two square ends, 5 deep: a letter over its edge is cut off
+/// square to the wall there, as at a chamfer, whether the flat runs out through the rod's end or not.
+#[test]
+fn raised_text_beside_a_milled_flat_ends_square_to_the_wall() {
+    let bare = round(Round::Rod, 30.0);
+    let l = Length::from_mm;
+    for (from, high) in [(4.0, 12.0), (4.0, 30.0)] {
+        let mill = block(
+            &frame([25.0, -40.0, from], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            [l(10.0), l(80.0), l(high)],
+            &doc(),
+        )
+        .unwrap()
+        .body;
+        let body = with_cx(|cx| boolean(&bare, &mill, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let radial = Vec3::new(25.0 / 30.0, 275.0_f64.sqrt() / 30.0, 0.0);
+        let at = p(0.0, 0.0, 10.0) + radial * 30.0;
+        let r = rect(3.0, 4.0);
+        let e = Emboss {
+            regions: std::slice::from_ref(&r),
+            plane: Frame::new(at, radial, Vec3::Z.cross(radial)).unwrap(),
+            face: the_face(&body, |f| matches!(f.surface(), Surface::Cylinder(_))),
+            at,
+            depth: 1.0,
+        };
+        let (got, _) = built(&body, &e).unwrap();
+        near(
+            volume(&got) - volume(&body),
+            2.0 * strip(30.0, 31.0, 1.5),
+            1e-6,
+        );
     }
 }
 

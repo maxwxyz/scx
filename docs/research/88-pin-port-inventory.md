@@ -166144,3 +166144,24 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   touching at the floor, built right before PF9031 under Prove and are refused since (PF9364).
 - **Apart from the volumes, still open:** ten letters sunk on a skew axis under Sample, 1e-6 past touching at the floor, have edges that overlap
   (`EdgesOverlap` in the full check) and nothing warns. Those bodies are not sound, whatever their volume. The same on main.
+
+## PF9112, PF9114 as built (12-25)
+
+Raised text over a tapered round opening of a wall (or round a tapered post) goes on along the opening's own cone, and text over a
+keyway that runs out through an end of a round wall goes on along the keyway's sides.
+
+- `emboss/tapered.rs`: where all sides of an opening are on one stored cone, a solid cone of the same apex, axis and slope is taken off the slab.
+  On a plane its ends are clear of the slab by the two rulings in the plane of the axis and the normal. On a round wall the start is a disc proved
+  inside the slab's least radius and the end one proved past the most, both enclosed. The start is only a candidate from a search over a convex
+  reach.
+- An apex inside the text's height: `OpeningCloses`. A cone that runs into another opening in the slab: `OpeningMeets`, read from the slab's own
+  faces after it is drilled. A cone held as a net, or several cones: `OpeningNotStraight`, now on a flat wall too; before, a flat wall cut
+  it square without a word.
+- `emboss/channel.rs`: the rim of a keyway is a stretch of the wall's end between two of its end circles, or two stretches from end to end with no
+  arc of the wall's end between them. It is closed past the ends and drilled as PF9031's sections are.
+- A flat, one plane along the axis, is no channel: the wall ends there as at a chamfer and the slab stands square to it (PF6779). A flat
+  milled between two square ends is now read so too; PF9031 had refused it.
+- Measured against an integral outside the kernel. Keyways 2 to 40 wide on a rod and in a bore, through one end or both, were wrong by 1.3e-1 at 1 high and
+  1.2 at 3 high, with a clean check. Round holes of 15 to 29.9 in a rod of 30 were right and are.
+- solidcore at d917cbe37f: fills all of these on a round wall, or refuses the profile; on a flat wall it refuses text over a tapered hole.
+- Open: tapered openings with flat sides (a drafted window), on a flat wall still cut square to it; the exact wrap, which keeps its own rule.
