@@ -40,9 +40,10 @@
 //! goes on past it, so the space ends there on the boss's own foot, which stays whole over the
 //! moved face. A bevel runs in under a post so (row PF8580). That holds only while the wall is as it
 //! was: where the space of another face moved with it comes to the wall, such a foot is refused too
-//! ([`keeps_clear`]). So is a foot that is a round's where the moved plane crosses the round's rail:
-//! the round is tangent to the wall, and left whole it would thin to nothing along that rail (the pin's
-//! `RoundPastEdge`, solidcore #38892). The moved plane would have to cut the round, which is not built.
+//! ([`keeps_clear`]). So is a foot that is a round's where the moved plane crosses the round's rail,
+//! or is not proved to miss it ([`crosses`], [`is_rail`]): the round is tangent to the wall, and left
+//! whole it would thin to nothing along that rail (the pin's `RoundPastEdge`, solidcore #38892). The
+//! moved plane would have to cut the round, which is not built.
 //! An added space is not asked at the outline: its side stands there by right where it closes the
 //! mouth of a bore in the wall beside it, or rises past the wall as a step the other way about.
 //!
@@ -100,13 +101,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::Convexity;
+use scx_bodyq::{BodyqError, Convexity, Tangency, proof_reads, tangent_all_along, tangent_sampled};
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
 use scx_brep::{
     Brep, EdgeId, EdgeShape, Entity, EntityChanges, Face, FaceId, Loop, Origin, VertexId,
 };
+use scx_curve::CurveError;
 use scx_make::Span;
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -133,6 +136,9 @@ const STEEP: f64 = 1e-3;
 
 /// The angle, rad, under which two faces read as tangent have no inside corner between them.
 const SMOOTH: f64 = 1e-3;
+
+/// How finely an edge's heights over a plane are read, as a part of the zone they are held to.
+const READ: f64 = 1e-3;
 
 /// The space a face sweeps.
 struct Space {
@@ -386,7 +392,7 @@ fn space(
                 if i > 0 || !add {
                     gaps.insert(side);
                     if i == 0 {
-                        feet.insert(side, inner_edges(part, n, q));
+                        feet.insert(side, inner_edges(part, n, q, cx)?);
                     }
                 } else {
                     fills.insert(side);
@@ -478,60 +484,77 @@ fn passes_mouth(
         })
 }
 
-/// The edges of the inner loops of face `f`, without a loop where the plane `at` crosses an edge
-/// along which the face beyond is tangent to `f`: the rail of a round.
-fn inner_edges(body: &Brep, f: FaceId, at: &Plane) -> BTreeSet<EdgeId> {
-    body.face(f)
-        .into_iter()
-        .flat_map(Face::loops)
-        .filter(|l| l.record().is_outer(l.face().surface()) == Some(false))
-        .map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
-        .filter(|l| {
-            !l.iter().any(|&e| {
-                crossed(body, e, at)
-                    && matches!(
-                        scx_bodyq::convex_mid(body, e, SMOOTH),
-                        Ok(Convexity::Tangent)
-                    )
-            })
-        })
-        .flatten()
-        .collect()
+/// The edges of the inner loops of face `f`, without a loop where the plane `at` crosses a rail
+/// ([`crosses`], [`is_rail`]).
+fn inner_edges(
+    body: &Brep,
+    f: FaceId,
+    at: &Plane,
+    cx: &mut Cx<'_>,
+) -> Result<BTreeSet<EdgeId>, LocalError> {
+    let mut inner = BTreeSet::new();
+    let loops = body.face(f).into_iter().flat_map(Face::loops);
+    for l in loops.filter(|l| l.record().is_outer(l.face().surface()) == Some(false)) {
+        let edges: Vec<_> = l.uses().map(|u| u.edge().id()).collect();
+        let mut cut = false;
+        for &e in &edges {
+            if crosses(body, e, at, cx)? && is_rail(body, e, cx)? {
+                cut = true;
+                break;
+            }
+        }
+        if !cut {
+            inner.extend(edges);
+        }
+    }
+    Ok(inner)
 }
 
-/// Whether edge `e` of `body` has points past the zone on both sides of the plane `at`. Its highest
-/// and lowest points are sought by samples, each then closed in on between its neighbours.
-fn crossed(body: &Brep, e: EdgeId, at: &Plane) -> bool {
+/// Whether edge `e` of `body` may have points past the zone on both sides of the plane `at`:
+/// `false` only where its heights over the plane, enclosed ([`scx_curve::Curve::heights_over`]:
+/// closed forms on a line, a circle and an ellipse, hulls on every other curve), prove it has none.
+fn crosses(body: &Brep, e: EdgeId, at: &Plane, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
     let zone = body.resolution().zone().mm();
-    let (o, z) = (at.frame().origin(), at.frame().z().as_vec());
+    let (o, z) = (at.frame().origin(), at.frame().z());
     let Some(edge) = body.edge(e) else {
-        return false;
+        return Ok(false);
     };
     if let Some(b) = edge.bounding_box() {
-        let [lo, hi] = b.span_along(o, z);
+        let [lo, hi] = b.span_along(o, z.as_vec());
         if lo > -zone || hi < zone {
-            return false;
+            return Ok(false);
         }
     }
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return false;
+        return Ok(false);
     };
-    let height = |s: f64| (curve.point(interval.min() + s * interval.length()) - o).dot(z);
-    let most = |way: f64| {
-        let step = 1.0 / 64.0;
-        let up = |s: f64| way * height(s);
-        let best = (0..=64)
-            .map(|i| f64::from(i) * step)
-            .max_by(|a, b| up(*a).total_cmp(&up(*b)))
-            .unwrap_or(0.0);
-        let (mut lo, mut hi) = ((best - step).max(0.0), (best + step).min(1.0));
-        for _ in 0..40 {
-            let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
-            if up(a) < up(b) { lo = a } else { hi = b }
-        }
-        up(best).max(up(0.5 * (lo + hi)))
+    let fine = READ * zone;
+    match curve.heights_over(*interval, o, z, fine, &mut cx.budget(), cx.stop) {
+        Ok(Some(h)) => Ok(h.most.hi > zone && h.least.lo < -zone),
+        Ok(None) | Err(CurveError::Exhausted(_)) => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Whether the two faces across edge `e` of `body` are tangent along it, as a round is to what it
+/// runs into. Proved ([`tangent_all_along`]) where both faces' normals can be read so, and an
+/// edge it cannot decide counts as a rail. Where they cannot (a swept or an offset face), read
+/// at stations and owed ([`Owed::TangentSampled`]), whichever way it comes out.
+fn is_rail(body: &Brep, e: EdgeId, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
+    let mut budget = cx.budget();
+    let read = if proof_reads(body, e) {
+        tangent_all_along(body, e, SMOOTH, &mut budget, cx.stop)
+            .map(|t| !matches!(t, Tangency::NotTangent { .. }))
+    } else {
+        cx.scratch.owe(Owed::TangentSampled, None);
+        tangent_sampled(body, e, SMOOTH, &mut budget, cx.stop).map(|t| t != Some(false))
     };
-    most(1.0) > zone && most(-1.0) > zone
+    match read {
+        Ok(rail) => Ok(rail),
+        Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+        Err(BodyqError::Exhausted { .. }) => Ok(true),
+        Err(other) => Err(LocalDefect::Tangency(other).into()),
+    }
 }
 
 /// Whether the face `piece` of a cut's result, a piece of the space's side on a wall, is the foot of a boss
