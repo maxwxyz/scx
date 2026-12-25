@@ -1,6 +1,7 @@
 // Written for solidcorex.
-//! What a file holds and the import does not take, so that it says what it left behind: one [`ImportWarning::Unused`] a kind of content, with the number of its records and
-//! the first one's entity id.
+//! What a file holds and the import does not take, so that it says what it left behind: one
+//! [`ImportWarning::Unused`] a kind of content, with the number of its records and the first
+//! one's entity id.
 //!
 //! The readers take entities by kind, so a record is told by its kind (`kinds.rs`):
 //!
