@@ -166008,3 +166008,19 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF9170 as built (12-25): a ball with holes across its seam is written with a pole and its rims (PR #538, scx#417 step 5)
+
+STEP writing, `scx-step` `write/topology/ball.rs`. The kernel closes every loop in `uv`, so a sphere's face that holds both poles has a seam from the one to the other, in pieces where holes lie across it.
+
+- **Before:** one bound went along the seam's pieces and round the holes. **Now** the face has a `VERTEX_LOOP` at the pole along the sphere's axis and one `FACE_BOUND` for each rim, as a whole ball had already. The seam's pieces are not in the file.
+- **Decided before a word is written, never tried:** `Item::unseamed` takes the loop apart. The seam stays, byte for byte as before, where it does not run from pole to pole, where a rim is round a pole or through it, where two rims share a vertex, where another face or a named item
+  (PMI, a persistent identifier) uses the seam or a pole, where the bounds would pass `MAX_BOUNDS`, and where a reader has no room for a seam of its own.
+- **Room for a seam** is the reader's own question (`seam_has_room`: the arcs and `widest_clear` of `clear_meridian`), asked at 100 times the file's uncertainty. A reader widens the rims by its document's resolution where that is the coarser. Asked at the uncertainty alone, a ball whose rim passes 1e-4 mm
+  from a pole was not built in a document of 1e-4 or 1e-3 mm; from the file with its seam it is.
+- **The pole's point** is the vertex's own while that is within the uncertainty less a thousandth, the share the reader leaves to rounding for a point (PF8777), else the pole itself. At the uncertainty itself, 21 of 1728 readings of a vertex put just there were not built; none now. Before, 860 of
+  the 1728 were right and without a note.
+- **Round trips:** 3406 bodies (balls with holes and flats, hollow, lens ends, on a rod, a hollow in a block, joined balls, rims through, over and beside a pole or the seam, mirrored, scaled 0.01 to 1000, far out; 26 placements), read in both modes, from files of the default, the first and the fourth
+  edition, in inches and in documents of 1e-6 to 1e-3 mm. 1198 have the new form, and all of their 14376 readings are right. The other files are the base's to the byte.
+- solidcore (d917cbe37f) reads all 1198 right; of the same bodies' files with the seam it lost 226 (refused, not measured or not valid), all with a rim beside the seam. The reader of a141f51a92 reads all 3406 right in either form.
+- sampled: none. retries: none. splits: none. pin-shape: none. slow-downs: a sphere's face asks for its room once; a body without a sphere asks nothing. Not measured.
