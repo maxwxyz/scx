@@ -26,6 +26,7 @@
 
 use std::sync::Arc;
 
+use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_curve::{Curve, Curve2, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
@@ -38,7 +39,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 use scx_surface::patch::Patch;
 
@@ -545,6 +546,10 @@ impl Pair<'_> {
     /// it at the same parameter: the largest of the readings at [`SPAN_READ`]
     /// ([`span_largest`]), the cut's point there corrected in the plane across the span's
     /// tangent. `None` where a reading has no value or its correction does not converge.
+    ///
+    /// Those three read one smooth piece. Where a pcurve crosses its net's knots, the surface may
+    /// bow between two of them and lie still at all three (row `PF8995`), so a span they hold is
+    /// read again on each piece between the knots ([`Pair::knots_on`], [`piece_largest`]).
     fn span(&self, s0: &State, l0: &Rate, s1: &State, l1: &Rate) -> Option<f64> {
         let w = (s1.p - s0.p).length();
         if w.is_nan() || w <= 0.0 {
@@ -553,29 +558,84 @@ impl Pair<'_> {
         let v3 = |p: Point3| [p.x, p.y, p.z];
         let d3 = |v: Vec3| [v.x, v.y, v.z];
         let v2 = |p: Point2| [p.x, p.y];
-        let mut cut = [Vec3::new(0.0, 0.0, 0.0); 3];
-        let mut lift = [[Vec3::new(0.0, 0.0, 0.0); 3]; 2];
-        for (i, y) in SPAN_READ.iter().enumerate() {
-            let s = 0.5 * (1.0 + y);
+        // the cut's and each lift's distance from the span at the share `s` of it
+        let read = |s: f64| -> Option<[Vec3; 3]> {
             let (x, dx) = hermite(v3(s0.p), d3(l0.t), v3(s1.p), d3(l1.t), w, s);
             let x = Point3::new(x[0], x[1], x[2]);
             let along = Vec3::new(dx[0], dx[1], dx[2]).normalized()?.as_vec();
             let mut uv = [Point2::new(0.0, 0.0); 2];
-            for (k, slot) in uv.iter_mut().enumerate() {
+            let mut lift = [Vec3::new(0.0, 0.0, 0.0); 2];
+            for (k, (slot, off)) in uv.iter_mut().zip(&mut lift).enumerate() {
                 let (a, b) = (s0.uv.get(k)?, s1.uv.get(k)?);
                 let (ra, rb) = (l0.uv.get(k)?, l1.uv.get(k)?);
                 let (q, _) = hermite(v2(*a), v2(*ra), v2(*b), v2(*rb), w, s);
                 *slot = Point2::new(q[0], q[1]);
-                *lift.get_mut(k)?.get_mut(i)? = self.eval(k, *slot)?.p - x;
+                *off = self.eval(k, *slot)?.p - x;
             }
-            *cut.get_mut(i)? = self.correct(uv, x, along)?.p - x;
+            Some([self.correct(uv, x, along)?.p - x, lift[0], lift[1]])
+        };
+        let mut at = [[Vec3::new(0.0, 0.0, 0.0); 3]; 3];
+        for (slot, y) in at.iter_mut().zip(SPAN_READ) {
+            *slot = read(0.5 * (1.0 + y))?;
         }
-        let [la, lb] = lift;
-        Some(
-            span_largest(cut)
-                .max(span_largest(la))
-                .max(span_largest(lb)),
-        )
+        let [[pc, pa, pb], [qc, qa, qb], [rc, ra, rb]] = at;
+        let mut most = span_largest([pc, qc, rc])
+            .max(span_largest([pa, qa, ra]))
+            .max(span_largest([pb, qb, rb]));
+        let knots = if most <= FIT * self.tol {
+            self.knots_on([s0, s1], [l0, l1], w)?
+        } else {
+            Vec::new()
+        };
+        if knots.is_empty() {
+            return Some(most);
+        }
+        // the span is on its states at both ends
+        let still = [Vec3::new(0.0, 0.0, 0.0); 3];
+        let (mut from, mut here) = (0.0, still);
+        for to in knots.into_iter().chain([1.0]) {
+            let there = if to < 1.0 { read(to)? } else { still };
+            let [p, q, r] = PIECE_READ.map(|y| from + (to - from) * 0.5 * (1.0 + y));
+            let [[sc, sa, sb], [ec, ea, eb]] = [here, there];
+            let [[pc, pa, pb], [qc, qa, qb], [rc, ra, rb]] = [read(p)?, read(q)?, read(r)?];
+            most = most
+                .max(piece_largest([sc, pc, qc, rc, ec]))
+                .max(piece_largest([sa, pa, qa, ra, ea]))
+                .max(piece_largest([sb, pb, qb, rb, eb]));
+            // perf: a span off the cut on one piece is not read on the rest
+            if most > FIT * self.tol {
+                break;
+            }
+            (from, here) = (to, there);
+        }
+        Some(most)
+    }
+
+    /// Where along the cubic span from `st[0]` to `st[1]`, `w` long with the leads `l` at its
+    /// ends, its pcurves cross a knot of their nets: the shares in `(0, 1)`, increasing.
+    fn knots_on(&self, st: [&State; 2], l: [&Rate; 2], w: f64) -> Option<Vec<f64>> {
+        let mut out = Vec::new();
+        for (k, s) in self.s.iter().enumerate() {
+            let Some(net) = net_of(s) else { continue };
+            let (a, b) = (st[0].uv.get(k)?, st[1].uv.get(k)?);
+            let (ra, rb) = (l[0].uv.get(k)?, l[1].uv.get(k)?);
+            for (axis, [a, ra, b, rb]) in [
+                (ParamAxis::U, [a.x, ra.x, b.x, rb.x]),
+                (ParamAxis::V, [a.y, ra.y, b.y, rb.y]),
+            ] {
+                let poles = [a, a + w * ra / 3.0, b - w * rb / 3.0, b];
+                let lo = poles.into_iter().fold(f64::INFINITY, f64::min);
+                let hi = poles.into_iter().fold(f64::NEG_INFINITY, f64::max);
+                for knot in knots_within(net, axis, lo, hi) {
+                    let over = poles.map(|p| p - knot);
+                    out.extend(bernstein_roots(&over, 0.0, 1.0, RootLimits::DEFAULT).places);
+                }
+            }
+        }
+        out.retain(|x| *x > 0.0 && *x < 1.0);
+        out.sort_by(f64::total_cmp);
+        out.dedup();
+        Some(out)
     }
 
     /// How far the pcurves `on`, on their surfaces, are from `curve` over the span `over`, at
@@ -694,6 +754,71 @@ fn hermite<const N: usize>(
 /// `y^2 = 1/5`, where the odd part of a residual that vanishes with its slope at both ends,
 /// `(1 - y^2)^2 y`, is largest (it is nothing halfway: review 1220zzLL).
 const SPAN_READ: [f64; 3] = [-0.447_213_595_499_957_9, 0.0, 0.447_213_595_499_957_9];
+
+/// Where along a piece of a span between two knots its fit is read beside its ends, as `y` in
+/// `[-1, 1]`: with them the places a quartic through five readings is steadiest from.
+const PIECE_READ: [f64; 3] = [
+    -std::f64::consts::FRAC_1_SQRT_2,
+    0.0,
+    std::f64::consts::FRAC_1_SQRT_2,
+];
+
+/// The largest length over a piece of a span of the difference that is `d` at its start, at
+/// [`PIECE_READ`] and at its end: of the one quartic through those, read at [`PARTS`] parts
+/// with [`ROOM`].
+fn piece_largest(d: [Vec3; 5]) -> f64 {
+    let [start, before, half, after, end] = d;
+    let r = PIECE_READ[2];
+    let (even, inner) = ((end + start) * 0.5 - half, (after + before) * 0.5 - half);
+    let (odd, slope) = ((end - start) * 0.5, (after - before) * (0.5 / r));
+    let c4 = even * 2.0 - inner * 4.0;
+    let c3 = (odd - slope) * 2.0;
+    let (c2, c1) = (even - c4, odd - c3);
+    let mut most: f64 = 0.0;
+    for i in 0..=PARTS {
+        let y = 2.0 * f64::from(i) / f64::from(PARTS) - 1.0;
+        let v = half + (c1 + (c2 + (c3 + c4 * y) * y) * y) * y;
+        most = most.max(v.dot(v));
+    }
+    most.sqrt() * ROOM
+}
+
+/// The net of a surface that has one; `None` for a plane, a quadric or a torus, one smooth
+/// piece everywhere.
+fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
+    match s {
+        Surface::Nurbs(n) => Some(n),
+        Surface::Procedural(p) => Some(p.net()),
+        _ => None,
+    }
+}
+
+/// The values strictly between `lo` and `hi` at which `net` passes from one piece to the next
+/// along `axis`: its inner knots, and on a net that repeats, those and its seam in every period.
+/// Past an open side the end piece goes on, so a domain's end is none.
+fn knots_within(net: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Vec<f64> {
+    let knots = net.knot_vector(axis);
+    let (d0, d1) = (knots.domain().min(), knots.domain().max());
+    let within = |by: f64, seam: bool| {
+        knots
+            .breakpoints_from(lo - by)
+            .map(|(k, _)| k)
+            .take_while(move |k| *k < hi - by)
+            .filter(move |k| *k > lo - by && *k < d1 && (seam || *k > d0))
+            .map(move |k| k + by)
+    };
+    match net.period(axis) {
+        Some(p) if lo < hi => {
+            let first = ((lo - d0) / p).floor();
+            // a span runs over few periods: the cast saturates
+            let more = ((hi - d0) / p).floor() - first;
+            (0..=more as u32)
+                .flat_map(|i| within((first + f64::from(i)) * p, true))
+                .collect()
+        }
+        _ => within(0.0, false).collect(),
+    }
+}
 
 /// The largest length over a span of the difference that is nothing with its slope at both
 /// ends and `d` at [`SPAN_READ`]: of the one sextic through those, `(1 - y^2)^2 (a + b y +
@@ -3205,8 +3330,16 @@ fn close_in(
             (st, 0.5 * apart)
         };
         let piece = next.p - prev.p;
-        for j in 0..=PARTS {
-            let f = f64::from(j) / f64::from(PARTS);
+        let lead = Rate::straight(&prev, &next)?;
+        let knots = pair.knots_on([&prev, &next], [&lead; 2], piece.length())?;
+        // and on each piece between the nets' knots, which may be shorter than a part (`PF8995`)
+        let ends = || [0.0].into_iter().chain(knots.iter().copied());
+        let between = ends().zip(ends().skip(1).chain([1.0]));
+        let beside = between
+            .filter(|_| !knots.is_empty())
+            .flat_map(|(a, b)| [0.25, 0.5, 0.75, 1.0].map(|y| a + (b - a) * y));
+        let parts = (0..=PARTS).map(|j| f64::from(j) / f64::from(PARTS));
+        for f in parts.chain(beside) {
             let q = prev.p + piece * f;
             for k in 0..2 {
                 let (u0, u1) = (prev.uv.get(k)?, next.uv.get(k)?);
@@ -3679,7 +3812,7 @@ mod tests {
     use super::*;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::Net;
     use scx_surface::{Cone, Cylinder, Plane, Sphere, Torus};
 
     const TOL: f64 = 5e-7;
@@ -5380,11 +5513,9 @@ mod tests {
         }
     }
 
-    /// The high bows marched to from their straight end: the last steps land past them,
-    /// whatever the first is. This states what the rib should be, and fails until row
-    /// `PF8995` is cured.
+    /// The high bows marched to from their straight end: the last steps would land past them,
+    /// whatever the first is, so the spans are read between their nets' knots (row `PF8995`).
     #[test]
-    #[should_panic(expected = "PF8995: the rib is off the cut")]
     fn a_landing_does_not_pass_over_a_bow_beside_the_end() {
         let off: Vec<_> = HIGH
             .into_iter()
@@ -5535,6 +5666,141 @@ mod tests {
             highest = highest.max(p.y);
         }
         Ok((off, highest))
+    }
+
+    /// The rib of the plane `z = 0` and a wall over the profile `y = f(x)`, quartic pieces between
+    /// `at` with the Bezier heights `high` of each, marched from the first of `at` to the last or `back`.
+    fn on_a_wall(at: &[f64], high: &[[f64; 5]], tol: f64, back: bool) -> Result<Marched, Miss> {
+        let (l0, l1) = (at[0], at[at.len() - 1]);
+        let inner = at[1..at.len() - 1].iter().flat_map(|k| [*k; 4]);
+        let knots: Vec<f64> = [l0; 5].into_iter().chain(inner).chain([l1; 5]).collect();
+        let mut points = vec![[l0, high[0][0], -1.0], [l0, high[0][0], 1.0]];
+        for (w, h) in at.windows(2).zip(high) {
+            for i in 1..5_u8 {
+                let x = w[0] + (w[1] - w[0]) * f64::from(i) / 4.0;
+                let y = h[usize::from(i)];
+                points.extend([[x, y, -1.0], [x, y, 1.0]]);
+            }
+        }
+        let wall = NurbsSurface::new(
+            KnotVector::new(4, knots).unwrap(),
+            KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+            Net::new(points.len() / 2, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let end = |x: f64| (Point3::new(x, 0.0, 0.0), [Point2::new(x, 0.0); 2]);
+        let ends = if back {
+            [end(l1), end(l0)]
+        } else {
+            [end(l0), end(l1)]
+        };
+        between(
+            &Surface::Nurbs(Arc::new(wall)),
+            &plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
+            [None, None],
+            ends,
+            tol,
+            tol,
+            None,
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
+        )
+    }
+
+    /// Row `PF8995`: a wall straight but for one bow between two of its knots, shorter than the
+    /// steps that pass it, beside either end or in the middle. The rib follows the bow, either
+    /// way along, held to the profile at 4000 places on it and to the bow's height; where the
+    /// tolerance lets no step in (the bow is steeper than the shortest step reads), it declines.
+    /// The pin passes over it (`bug:surface-march-passes-over-a-short-bow`).
+    #[test]
+    fn a_step_does_not_pass_over_a_bow_between_two_knots() {
+        // the cut's length, the bow's ends, its height, the tolerance, and whether it is followed
+        for (l, a, b, bow, tol, built) in [
+            (1e-5, 0.0, 2.5e-7, 4e-8, 2e-9, true),
+            (1e-5, 0.0, 2.5e-7, 4e-8, 1e-9, true),
+            (1e-5, 0.0, 2.5e-7, 4e-8, 5e-9, false),
+            (2.4e-5, 0.0, 2.4e-7, 2e-5, 5e-6, false),
+            (1.0, 0.61, 0.62, 1e-3, 5e-6, true),
+            (1.0, 0.0, 0.01, 1e-3, 5e-6, true),
+        ] {
+            let places: Vec<f64> = if a > 0.0 {
+                vec![0.0, a, b, l]
+            } else {
+                vec![0.0, b, l]
+            };
+            let high: Vec<[f64; 5]> = places
+                .windows(2)
+                .map(|w| {
+                    let h = if w[0] == a { 16.0 * bow / 6.0 } else { 0.0 };
+                    [0.0, 0.0, h, 0.0, 0.0]
+                })
+                .collect();
+            let f = |x: f64| {
+                let u = ((x - a) / (b - a)).clamp(0.0, 1.0);
+                16.0 * bow * fmath::powi(u * (1.0 - u), 2)
+            };
+            for back in [false, true] {
+                let what = format!("{l:e} long, bow {a:e} to {b:e}, back {back}, at {tol:e}");
+                let m = match on_a_wall(&places, &high, tol, back) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        assert!(!built, "{what}: {e:?}");
+                        assert_eq!(e, Miss::Declined, "{what}");
+                        continue;
+                    }
+                };
+                let mut most = 0.0_f64;
+                for i in 0..=4000 {
+                    let s = f64::from(i) / 4000.0;
+                    let p = m.curve.point(m.over.min() + m.over.length() * s);
+                    let off = (p.y - f(p.x)).abs().max(p.z.abs());
+                    assert!(off <= tol, "{what}: {off:e} off at {p:?}");
+                    most = most.max(p.y);
+                }
+                assert!((most - bow).abs() <= tol, "{what}: {most:e} high");
+            }
+        }
+    }
+
+    /// The largest distance over a piece between two knots is read whole up to the fourth power,
+    /// its ends included.
+    #[test]
+    fn a_pieces_largest_difference_is_read_with_its_ends() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let one = |f: &dyn Fn(f64) -> f64| {
+            let [p, q, r] = PIECE_READ;
+            piece_largest([-1.0, p, q, r, 1.0].map(|y| up * f(y)))
+        };
+        // the largest over [-1, 1] by hand: at an end; at 0.5; at sqrt(0.6)
+        for (f, most) in [
+            (&(|y: f64| 1.0 + y) as &dyn Fn(f64) -> f64, 2.0),
+            (&|y: f64| (1.0 - y * y) * (1.0 + 2.0 * y * y), 1.125),
+            (&|y: f64| y - y * y * y, 2.0 / 27.0_f64.sqrt()),
+        ] {
+            let got = one(f);
+            assert!(got >= most && got <= most * 1.04, "{got} for {most}");
+        }
+    }
+
+    /// The knots a pcurve crosses are the net's inner ones: not its ends, past which the end
+    /// piece goes on.
+    #[test]
+    fn a_nets_pieces_meet_at_its_inner_knots() {
+        let knots = vec![0.0, 0.0, 1.0, 2.0, 5.0, 5.0];
+        let points = (0..4_u8).flat_map(|i| [0.0, 1.0].map(|z| [f64::from(i), 0.0, z]));
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(4, 2, points.collect()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let within = |lo, hi| knots_within(&net, ParamAxis::U, lo, hi);
+        assert_eq!(within(-1.0, 6.0), [1.0, 2.0]);
+        assert_eq!(within(1.0, 2.0), [0.0; 0]);
+        assert_eq!(within(0.5, 2.0), [1.0]);
+        assert_eq!(knots_within(&net, ParamAxis::V, -1.0, 2.0), [0.0; 0]);
     }
 
     /// Review CAA1, item 1: the unit cylinder cut by the plane `z = k x + y` from `(1, 0, k)`

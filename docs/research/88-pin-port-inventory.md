@@ -167888,3 +167888,22 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+## PF8995 as built (2026-12-25): a marched rib's spans are read between their nets' knots
+
+- Was: `rib_march::Pair::span` read a cubic span at three places. A wall straight but for a bow of 4e-8 over the first
+  2.5e-7 of a cut 1e-5 long, marched from the straight end at 1e-9 to 5e-9, gave the chord, 4e-8 off, with no refusal. The
+  same at the default tolerance: a bow 1e-3 high between knots at 0.61 and 0.62 of a cut 1 mm long.
+- Built: a span its three readings hold is read again on each piece between the knots its pcurves cross (a procedural
+  surface's exact net's, a repeating net's seam and knots in every period), at five places a piece, taken as the quartic
+  through them (`knots_on`, `piece_largest`). A close's chord is read between the knots too (`close_in`). One rule for every
+  span; a span that crosses no knot costs one search of the knots more. A step that does not hold is halved, as before.
+- What stays sampled: a piece of one span of degree 5 or more along the span can still hide a difference from its readings.
+- The pin passes over the same bows (docs/12 `surface-march-passes-over-a-short-bow`).
+- Tests: `a_step_does_not_pass_over_a_bow_between_two_knots` (six cuts, both ways along, 4000 places on each against the profile),
+  `a_pieces_largest_difference_is_read_with_its_ends`, `a_nets_pieces_meet_at_its_inner_knots`.
+- No body through the public operations shows it. A round ending on a wall with one bump takes the certified cut, not the
+  march; two rounds that meet beside such a bump gave the same volumes under Sample with and without the change, eight
+  bumps, and Prove refuses all eight either way.
+- Cost, whole test files in instructions, with PF9032's first form on top: eight that march or round nets moved by 0.02 % at most.
+- sampled: no new site. retries: none. splits: none.
