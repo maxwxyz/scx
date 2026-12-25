@@ -406,6 +406,20 @@ fn sets_nest_as_deep_as_assemblies() {
 }
 
 #[test]
+fn a_solid_reads_in_the_deepest_set_there_can_be() {
+    // Its faces are no set of their own, nor are a wire's edges.
+    let deepest = |item: &str, more: &str| {
+        let sets = chain(31).replace("(#131)", &format!("({item})"));
+        only(&loose(MM, "#10", &format!("{sets}{more}{SQUARE}")))
+    };
+    let solid = "#140=TESSELLATED_SOLID('',(#141),$);\
+         #141=TRIANGULATED_FACE('',#30,4,(),$,(),((1,2,3)));";
+    assert_eq!(deepest("#140", solid).mesh.unwrap().triangles.len(), 1);
+    let wire = "#140=TESSELLATED_WIRE('',(#141),$);#141=TESSELLATED_EDGE('',#30,$,(1,2));";
+    assert_eq!(deepest("#140", wire).mesh.unwrap().curves.len(), 1);
+}
+
+#[test]
 fn attributes_an_item_has_too_many_of_are_not_looked_at_each_time_it_is_used() {
     // An item with 100,000 attributes more than its type has, used 100,000 times: by a set
     // that lists it over and over, and by a solid each of its own.

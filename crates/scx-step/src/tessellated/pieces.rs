@@ -248,7 +248,8 @@ impl Reader<'_> {
                 continue;
             };
             let children = children.map_err(|what| bad(met.id, what))?;
-            if met.depth >= MAX_ASSEMBLY_DEPTH {
+            // The others hold no set, so they and what they hold are at most two levels more.
+            if form == Form::Set && met.depth >= MAX_ASSEMBLY_DEPTH {
                 return Err(bad(met.id, Malformed::Nesting));
             }
             if children.len() > self.items {
