@@ -12,7 +12,7 @@ use scx_p21::protocol::Ap242Edition;
 use super::ids::Target;
 
 use super::mesh::MeshCause;
-use crate::pmi::{Contradiction, Item, On, Record};
+use crate::pmi::{Contradiction, Item, On, Record, Unit};
 
 /// A curve or surface kind that has no form in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +225,21 @@ pub enum PmiCause {
         /// Its words.
         words: String,
     },
+    /// A number that the unit of its format does not hold: written in it, it would be zero or past
+    /// the largest number, or two limits or deviations would no longer read back in their order.
+    ValueInUnit {
+        /// The number, in mm or radians; of two out of order, one with a unit.
+        value: f64,
+        /// The unit.
+        unit: Unit,
+    },
+    /// More modifiers than the reader takes of one dimension: 64, its qualifier counted as one.
+    /// The dimension is written without the last ones
+    /// ([`Omitted::Modifier`](crate::write::Omitted)), or the file refused.
+    TooManyModifiers {
+        /// The first that is not written.
+        word: String,
+    },
 }
 
 impl PmiCause {
@@ -268,6 +283,8 @@ impl PmiCause {
             Self::PathOfAnAngle => "step_pmi_path_of_an_angle",
             Self::Format => "step_pmi_format",
             Self::DimensionModifier { .. } => "step_pmi_dimension_modifier",
+            Self::ValueInUnit { .. } => "step_pmi_value_in_unit",
+            Self::TooManyModifiers { .. } => "step_pmi_too_many_modifiers",
         }
     }
 }
@@ -380,6 +397,13 @@ impl fmt::Display for PmiCause {
             },
             Self::PathOfAnAngle => f.write_str("an angle is not measured along a path"),
             Self::Format => f.write_str("a number format does not fit the number it is of"),
+            Self::ValueInUnit { value, unit } => {
+                let unit = unit.name();
+                write!(f, "{value:e} is lost, or its order, when written in {unit}")
+            }
+            Self::TooManyModifiers { word } => {
+                write!(f, "more than 64 modifiers and qualifiers, from {word} on")
+            }
             Self::DimensionModifier { words } => {
                 write!(
                     f,
@@ -854,6 +878,8 @@ impl scx_brep::Located for PmiCause {
             | Self::PathOfAnAngle
             | Self::Format
             | Self::DimensionModifier { .. }
+            | Self::ValueInUnit { .. }
+            | Self::TooManyModifiers { .. }
             | Self::TargetExtent
             | Self::Edition { .. }
             | Self::CheckEdition { .. }

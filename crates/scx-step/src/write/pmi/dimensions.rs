@@ -7,10 +7,9 @@ use scx_p21::exchange::{Instance, Param, Record as P21Record};
 
 use super::check::fit_class;
 use super::{E, Out, PmiCause, R, WriteError, affected, logical, r, real, refs, s};
-use crate::pmi::MAX_TEXT;
 use crate::pmi::{
-    AngleSide, Bound, Dimension, DimensionModifier, Format, Limits, Measured, On, Qualifier, Range,
-    Record, Size, Unit,
+    AngleSide, Bound, Dimension, DimensionModifier, Format, Formats, Limits, MAX_NOTES, MAX_TEXT,
+    Measured, On, Qualifier, Range, Record, Size, Unit,
 };
 
 /// Whether the values of `d` can be written.
@@ -56,6 +55,7 @@ pub(super) fn check(d: &Dimension<On>) -> Result<(), PmiCause> {
         return Err(PmiCause::PathOfAnAngle);
     }
     check_formats(d, angle)?;
+    check_units(d, value)?;
     for (k, m) in d.modifiers.iter().enumerate() {
         // Words that would read back as another modifier or as a qualifier say another thing.
         // The reader does not keep a text that long, as of a zone's name.
@@ -107,6 +107,68 @@ fn check_formats(d: &Dimension<On>, angle: bool) -> Result<(), PmiCause> {
         return Err(PmiCause::Format);
     }
     Ok(())
+}
+
+/// The unit both deviations are written in where either has a format.
+fn deviation_unit(f: &Formats) -> Option<Unit> {
+    f.upper.or(f.lower)?.unit
+}
+
+/// That the numbers of `d` are still what they say once they are in the units of their formats:
+/// a number that is not zero is not written as zero or past the largest there is, and of two limits
+/// or deviations the lower reads back below the upper.
+fn check_units(d: &Dimension<On>, value: f64) -> Result<(), PmiCause> {
+    let unit = |f: Option<Format>| f.and_then(|f| f.unit);
+    read_back(value, unit(d.formats.value))?;
+    if let Some(range) = &d.range {
+        let [lower, upper] =
+            [range.lower, range.upper].map(|l| l.map(|l| (l.value, unit(l.format))));
+        in_order(lower, upper)?;
+    }
+    if let Some(Limits::Deviations { upper, lower }) = &d.limits {
+        let unit = deviation_unit(&d.formats);
+        in_order(Some((*lower, unit)), Some((*upper, unit)))?;
+    }
+    Ok(())
+}
+
+/// That both ends, each with its unit, are held by the file and read back in their order.
+fn in_order(
+    lower: Option<(f64, Option<Unit>)>,
+    upper: Option<(f64, Option<Unit>)>,
+) -> Result<(), PmiCause> {
+    let back = |end: Option<(f64, Option<Unit>)>| end.map(|(v, u)| read_back(v, u)).transpose();
+    if let (Some(l), Some(u)) = (back(lower)?, back(upper)?)
+        && l >= u
+        && let Some((value, unit)) = [upper, lower]
+            .into_iter()
+            .flatten()
+            .find_map(|(v, unit)| Some((v, unit?)))
+    {
+        return Err(PmiCause::ValueInUnit { value, unit });
+    }
+    Ok(())
+}
+
+/// What `v`, written in `unit`, reads back as.
+fn read_back(v: f64, unit: Option<Unit>) -> Result<f64, PmiCause> {
+    let Some(unit) = unit else {
+        return Ok(v);
+    };
+    let written = unit.from_model(v);
+    let back = written * unit.scale();
+    let zero = v != 0.0 && (written == 0.0 || back == 0.0);
+    if zero || !written.is_finite() || !back.is_finite() {
+        return Err(PmiCause::ValueInUnit { value: v, unit });
+    }
+    Ok(back)
+}
+
+/// The modifiers of `d` a file has: beside its qualifier no more than the reader takes as notes
+/// of one dimension. The first list is written, the second is not.
+pub(super) fn written_modifiers(d: &Dimension<On>) -> (&[DimensionModifier], &[DimensionModifier]) {
+    let most = MAX_NOTES - usize::from(d.qualifier.is_some());
+    d.modifiers.split_at(d.modifiers.len().min(most))
 }
 
 impl Out<'_, '_, '_> {
@@ -261,9 +323,10 @@ impl Out<'_, '_, '_> {
         if let Some(q) = d.qualifier {
             items.push(self.note(q.word())?);
         }
-        if !d.modifiers.is_empty() {
-            let mut notes = Vec::with_capacity(d.modifiers.len());
-            for m in &d.modifiers {
+        let (modifiers, _) = written_modifiers(d);
+        if !modifiers.is_empty() {
+            let mut notes = Vec::with_capacity(modifiers.len());
+            for m in modifiers {
                 notes.push(self.note(m.words())?);
             }
             let notes = Param::typed("LIST_REPRESENTATION_ITEM", refs(&notes));
@@ -302,7 +365,7 @@ impl Out<'_, '_, '_> {
                         self.measure_item(*upper, angle, "upper limit")?,
                     ]
                 } else {
-                    let unit = f.upper.or(f.lower).and_then(|f| f.unit);
+                    let unit = deviation_unit(f);
                     [
                         self.deviation(*lower, angle, unit, f.lower)?,
                         self.deviation(*upper, angle, unit, f.upper)?,

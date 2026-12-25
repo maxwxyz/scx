@@ -37,6 +37,19 @@ impl Unit {
         }
     }
 
+    /// Its name, of more than one.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Micrometre => "micrometres",
+            Self::Centimetre => "centimetres",
+            Self::Metre => "metres",
+            Self::Inch => "inches",
+            Self::Foot => "feet",
+            Self::Degree => "degrees",
+        }
+    }
+
     /// Whether it measures an angle.
     #[must_use]
     pub const fn is_angle(self) -> bool {

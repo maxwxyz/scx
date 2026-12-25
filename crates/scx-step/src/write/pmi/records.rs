@@ -316,13 +316,20 @@ impl<'p> Held<'p> {
         out
     }
 
-    /// The modifiers of the tolerances that write which no edition of AP242 has, each with the
-    /// letters of the datum reference it is of.
+    /// The modifiers of the records that write which are not written with them: a dimension's past
+    /// those the reader takes, and a tolerance's that no edition of AP242 has, with the letters of
+    /// the datum reference it is of.
     pub fn modifiers_left_out(&self) -> impl Iterator<Item = (Record, Option<&'p str>, &'p str)> {
-        self.records.tolerances.iter().flat_map(|&(k, t)| {
+        let of_dimensions = self.records.dimensions.iter().flat_map(|&(k, d)| {
+            let (_, left) = super::dimensions::written_modifiers(d);
+            left.iter()
+                .map(move |m| (Record::Dimension(k), None, m.words()))
+        });
+        let of_tolerances = self.records.tolerances.iter().flat_map(|&(k, t)| {
             let left = super::tolerance::unwritten(t).into_iter();
             left.map(move |(datum, word)| (Record::Tolerance(k), datum, word))
-        })
+        });
+        of_dimensions.chain(of_tolerances)
     }
 
     /// The part's dimensioning standard, where RP 4.1 §4 has no text to write it with and the

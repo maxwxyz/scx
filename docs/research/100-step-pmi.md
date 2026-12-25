@@ -872,15 +872,22 @@ Decisions:
   record could not be written again.
 - More refusals: `step_pmi_range`, `step_pmi_path_of_an_angle`, `step_pmi_format`,
   `step_pmi_dimension_modifier`.
+- **A number is checked as the file would have it**, in the unit of its format: one that is not zero
+  and would be written as zero, one past the largest number, and two limits or deviations that would
+  not read back in their order. The dimension is left out and listed, or the strict option refuses
+  the file (`step_pmi_value_in_unit`). In millimetres all of these are written.
 - **No later edition.** The entities, `angle_relator`, `compound_item_definition` and the items a
   `shape_dimension_representation` takes are in all four long forms with the same attributes, so a
   dimension asks for edition 1 alone. Its validation property asks for edition 2, as before.
 - **What a dimension that is skipped says** is all in `Skipped::lost`, but its qualifier: its
   modifiers, limits, principle and path too, which the record of one that is read holds.
-- **Bounds.** A record holds 64 notes, of each compound those among its first 64 items, and texts of
+- **Bounds.** A record holds 64 notes, its qualifier among them, of each compound those among its first 64 items, and texts of
   200 bytes. A longer note or standard is not cut short: the note is a `Loss::DimensionNote`, the
   standard's document is named as not used, and the writer refuses such a modifier
-  (`step_pmi_dimension_modifier`). A value representation is read once, however many dimensions
+  (`step_pmi_dimension_modifier`). A dimension with more than 64 is written with those the reader
+  takes; the rest is listed (`Omitted::Modifier`), or the strict option refuses the file
+  (`step_pmi_too_many_modifiers`). The two texts of a class count as a note for each 200 bytes. A value
+  representation is read once, however many dimensions
   share it. The dimensions of a read hold 4 notes for each entity and for 1024 more, and a pattern's
   features are counted in the read's room before they are gathered; a dimension past either is
   skipped (`Skip::TooManyItems`).

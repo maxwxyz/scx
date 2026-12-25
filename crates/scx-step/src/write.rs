@@ -410,7 +410,7 @@ pub struct Written {
     /// come first ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then
     /// each record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, the modifiers
-    /// no edition has ([`Omitted::Modifier`]), a dimensioning standard
+    /// their records are written without ([`Omitted::Modifier`]), a dimensioning standard
     /// without a text of its own ([`Omitted::Standard`]), and its validation properties: those of
     /// single records that the edition does not take ([`Omitted::Check`]), then what could not be
     /// measured. After all parts come the persistent identifiers, in the order they were handed
@@ -470,13 +470,13 @@ pub enum Omitted {
         /// How many of them are in the file.
         written: usize,
     },
-    /// A modifier of a tolerance that is in the file, or of one of its datum references, by a word
-    /// that no edition of AP242 has ([`PmiCause::UnknownModifier`]): the file says the tolerance
-    /// without it.
+    /// A modifier of a record that is in the file without it: of a tolerance or of one of its datum
+    /// references, by a word that no edition of AP242 has ([`PmiCause::UnknownModifier`]), or of a
+    /// dimension with more of them than the reader takes ([`PmiCause::TooManyModifiers`]).
     Modifier {
-        /// The tolerance, also where the modifier is of a frame below it.
+        /// The dimension, or the tolerance, also where the modifier is of a frame below it.
         record: crate::pmi::Record,
-        /// The letters of the datum reference; none for the tolerance's own modifier.
+        /// The letters of the datum reference; none for the record's own modifier.
         datum: Option<String>,
         /// The modifier's word.
         word: String,
@@ -938,11 +938,16 @@ fn instances(
         if opts.unwritable != OnUnwritable::Refuse {
             return Ok(());
         }
-        let mut unknown = held.modifiers_left_out().map(|(record, _, word)| {
+        let mut unwritten = held.modifiers_left_out().map(|(record, _, word)| {
             let word = word.to_owned();
-            (record, PmiCause::UnknownModifier { word })
+            let cause = if matches!(record, crate::pmi::Record::Dimension(_)) {
+                PmiCause::TooManyModifiers { word }
+            } else {
+                PmiCause::UnknownModifier { word }
+            };
+            (record, cause)
         });
-        if let Some((record, cause)) = held.left.first().cloned().or_else(|| unknown.next()) {
+        if let Some((record, cause)) = held.left.first().cloned().or_else(|| unwritten.next()) {
             return Err(WriteError::Pmi {
                 part,
                 record,

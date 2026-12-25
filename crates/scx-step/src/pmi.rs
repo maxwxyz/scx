@@ -99,6 +99,7 @@ pub use dimension::{
     AngleSide, Bound, Dimension, Formats, Limit, Limits, Location, Measured, Qualifier, Range, Size,
 };
 pub use dimension_modifier::{DimensionModifier, Principle};
+pub(crate) use dimensions::MAX_NOTES;
 pub use format::{Format, Unit};
 pub(crate) use losses::MAX_TEXT;
 pub use losses::{Loss, Partial};

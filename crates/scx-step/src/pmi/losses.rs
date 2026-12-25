@@ -262,6 +262,12 @@ impl Lost<'_> {
         self.list.last() == Some(&Loss::More)
     }
 
+    /// [`Lost::visit`] of each of `counts` in turn, up to the first there is no room for: their sum
+    /// may be more than a `usize` holds.
+    fn visit_each(&mut self, mut counts: impl Iterator<Item = usize>) -> bool {
+        counts.all(|n| self.visit(n))
+    }
+
     /// Whether the `count` members of a list other records may share are looked at. Where they
     /// are too many for what is left of the read, [`Loss::More`] stands for them.
     fn visit(&mut self, count: usize) -> bool {
@@ -789,7 +795,7 @@ impl Reader<'_> {
         }
         let items = members(representation(rep).get(1));
         let compounds = items.iter().filter_map(|i| self.find(i.as_ref_id()?));
-        if !lost.visit(items.len()) || !lost.visit(compounds.map(|x| grouped(x).len()).sum()) {
+        if !lost.visit(items.len()) || !lost.visit_each(compounds.map(|x| grouped(x).len())) {
             return;
         }
         self.note_losses(items, read, lost);
@@ -1057,6 +1063,23 @@ END-ISO-10303-21;
 
     /// Many dimensions share a fit whose class may be long: comparing their limits takes the
     /// class from the file and no copy of it.
+    /// Many references to one long list: the sum of their lengths is past what a `usize` holds.
+    #[test]
+    fn lengths_past_the_largest_count_are_too_many() {
+        let zones = HeldZones::default();
+        let mut visits = usize::MAX;
+        let mut lost = Lost {
+            list: Vec::new(),
+            visits: &mut visits,
+            zones: &zones,
+        };
+        let half = usize::MAX / 2 + 1;
+        assert!(lost.visit_each([].into_iter()));
+        assert!(!lost.visit_each([half; 4].into_iter()));
+        assert_eq!(lost.list, [Loss::More]);
+        assert_eq!(visits, usize::MAX - half);
+    }
+
     #[test]
     fn the_class_of_a_fit_is_the_files_own_text() {
         let file = "ISO-10303-21;

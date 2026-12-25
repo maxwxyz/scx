@@ -28,7 +28,7 @@ pub(super) const ENTITIES: [&str; 8] = [
 /// The most notes of one dimension, and qualifiers of one value, that are looked at for its
 /// record: more than Tables 6 to 8 have. Dimensions share both, so without a bound a file could ask for the product
 /// of two of its counts.
-pub(super) const MAX_NOTES: usize = 64;
+pub(crate) const MAX_NOTES: usize = 64;
 
 /// The text of a `DESCRIPTIVE_REPRESENTATION_ITEM`; none for any other item.
 pub(super) fn note(item: &Instance) -> Option<&str> {
@@ -128,6 +128,11 @@ impl<'a> Reader<'a> {
             && (upper.1 != angle || lower.1 != angle)
         {
             return Err(Skip::NoValue);
+        }
+        // Any number of dimensions may be of one class with long texts, which each has as its own.
+        if let Some(FileLimits::Fit { deviation, grade }) = &limits {
+            let long = (deviation.len() + grade.len()) / MAX_TEXT;
+            room.notes = left_after(room.notes, long)?;
         }
         let [lower, upper] = self.deviation_formats(id);
         Ok((
