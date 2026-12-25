@@ -518,7 +518,6 @@ impl Exchange {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::*;
 
     /// Finding every instance of a file asks for as many ids whether the instances are in one
     /// section or each in one of its own, where asking section by section would be a number that
