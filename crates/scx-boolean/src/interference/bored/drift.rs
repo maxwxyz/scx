@@ -145,7 +145,8 @@ impl Push {
         let u = share(ParamAxis::U, over.x_interval())?;
         let v = share(ParamAxis::V, over.y_interval())?;
         let weights = s.weights().map(Net::points);
-        doubled(most, (1.0 + u) * (1.0 + v) - 1.0, weights)
+        let (u, v) = (Ivl::from(u), Ivl::from(v));
+        doubled(most, (u + v + u * v).hi, weights)
     }
 
     fn curve(self, c: &Curve, d: &Curve, over: Extent1d) -> Option<f64> {
@@ -221,13 +222,17 @@ impl Push {
 
 /// How far the shares of the control points in a point of `over` may pass one in all, their signs left out: 0 inside the
 /// knots' domain. A step `d` past an end whose span is `h` long takes each of the `p` rounds of the recurrence outside
-/// its mean by at most `d / h`, so the shares come to at most `(1 + 2 d / h)^p`.
+/// its mean by at most `d / h`, so the shares come to at most `(1 + 2 d / h)^p`. What that is past one is summed by
+/// itself and rounded up: next to one a small step would round away, and it is 0 only for a box proved inside.
 fn past(k: &KnotVector, over: Extent1d) -> Option<f64> {
     let d = k.domain();
-    let step = (d.min() - over.min()).max(over.max() - d.max());
-    if step <= 0.0 {
+    if d.min() <= over.min() && over.max() <= d.max() {
         return Some(0.0);
     }
+    let less = |a: f64, b: f64| Ivl::from(a) - Ivl::from(b);
+    let step = less(d.min(), over.min())
+        .hi
+        .max(less(over.max(), d.max()).hi);
     let inner = |t: &&f64| **t > d.min() && **t < d.max();
     let first = k
         .knots()
@@ -241,24 +246,28 @@ fn past(k: &KnotVector, over: Extent1d) -> Option<f64> {
         .rfind(inner)
         .copied()
         .unwrap_or_else(|| d.min());
-    let span = (first - d.min()).min(d.max() - last);
-    let each = 1.0 + 2.0 * step / span;
-    let all = (0..k.degree()).fold(1.0, |all, _| all * each);
-    all.is_finite().then_some(all - 1.0)
+    let span = less(first, d.min()).lo.min(less(d.max(), last).lo);
+    if span <= 0.0 {
+        return None;
+    }
+    let each = Ivl::from(2.0) * Ivl::from(step) / Ivl::from(span);
+    let all = (0..k.degree()).fold(Ivl::from(0.0), |e, _| e + each + e * each);
+    all.hi.is_finite().then_some(all.hi)
 }
 
 /// The bound `most` on the control points for a point whose shares pass one in all by `share`: itself for none. With
 /// `r` the largest weight over the least, the sum of the weighted shares is at most `1 + share r / (1 - share r / 2)` of
 /// their signed sum: less than twice it while `share r` is an eighth or less, and past that nothing is said.
 fn doubled(most: f64, share: f64, weights: Option<&[f64]>) -> Option<f64> {
-    if share <= 0.0 {
+    if share == 0.0 {
         return Some(most);
     }
     let (low, high) = weights
         .unwrap_or(&[1.0])
         .iter()
         .fold((f64::INFINITY, 0.0_f64), |(l, h), &w| (l.min(w), h.max(w)));
-    (share * (high / low) <= 0.125).then_some(2.0 * most)
+    let ratio = Ivl::from(high) / Ivl::from(low);
+    ((Ivl::from(share) * ratio).hi <= 0.125).then_some(2.0 * most)
 }
 
 #[cfg(test)]
@@ -406,6 +415,51 @@ mod tests {
         assert_eq!(doubled(1.0, 0.0, Some(&[1.0, 0.1])), Some(1.0));
         assert_eq!(doubled(1.0, hair, Some(&[1.0, 0.1])), Some(2.0));
         assert_eq!(doubled(1.0, 1.25, None), None);
+    }
+
+    /// A line from `x = 2^30` to 0 with weights 1 and nearly `2^56`, read `2^-56` past its first end: there the negative
+    /// share of the far point all but takes up the near one's, and the rounding of the near point, `2^-23`, comes out as
+    /// `2^-7`. Nothing is bounded, for the line or a sheet of it; without weights it is bounded.
+    #[test]
+    fn a_hair_past_the_end_of_a_steeply_weighted_net_has_no_bound() {
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        // 2^-56, 2^30, 2^-23 and (1 - 2^-16) 2^56
+        let (hair, far) = (f64::EPSILON / 16.0, 1_073_741_824.0);
+        let lost = f64::EPSILON * 536_870_912.0;
+        let heavy = (1.0 - 1.0 / 65_536.0) / hair;
+        let by = Vec3::X * (0.125 + lost);
+        let ends = [[far, 0.0, 0.0], [0.0; 3]];
+        let moved = ends.map(|[x, y, z]| [x + by.x, y, z]);
+        assert_eq!((moved[0][0] - far, moved[1][0]), (0.125, by.x));
+        let actual = lost * (1.0 + hair) / (1.0 / 65_536.0 + hair);
+        assert!((actual - 0.007_812_5).abs() < 1e-9, "{actual}");
+
+        let over = Extent1d::new(-hair, 1.0).unwrap();
+        assert!(past(&knots(), over).unwrap() >= 2.0 * hair);
+        let line = |p: [[f64; 3]; 2], w: Option<Vec<f64>>| {
+            Curve::Nurbs(std::sync::Arc::new(
+                NurbsCurve::new(knots(), p.to_vec(), w).unwrap(),
+            ))
+        };
+        let push = Push(by);
+        let weights = || Some(vec![1.0, heavy]);
+        let plain = push.curve(&line(ends, None), &line(moved, None), over);
+        assert!(plain.is_some_and(|m| m >= lost && m < 1e-5));
+        let inside = Extent1d::new(0.0, 1.0).unwrap();
+        let steep = |over| push.curve(&line(ends, weights()), &line(moved, weights()), over);
+        assert!(steep(inside).is_some_and(|m| m >= lost && m < 1e-5));
+        assert_eq!(steep(over), None);
+
+        let sheet = |p: [[f64; 3]; 2], w: Option<[f64; 2]>| {
+            let up = p.map(|[x, y, _]| [x, y, 1.0]);
+            let points = Net::new(2, 2, vec![p[0], up[0], p[1], up[1]]).unwrap();
+            let w = w.map(|[a, b]| Net::new(2, 2, vec![a, a, b, b]).unwrap());
+            NurbsSurface::new(knots(), knots(), points, w).unwrap()
+        };
+        let past_u = Extent2d::from_bounds(-hair, 0.0, 1.0, 1.0).unwrap();
+        let of = |w| push.net(&sheet(ends, w), &sheet(moved, w), past_u);
+        assert_eq!(of(Some([1.0, heavy])), None);
+        assert!(of(None).is_some_and(|m| m >= lost && m < 1e-5));
     }
 
     /// A copy whose wall has another radius bounds nothing.
