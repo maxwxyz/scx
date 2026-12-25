@@ -1592,17 +1592,20 @@ impl<'a> Reader<'a> {
                         .map_err(|_| Skip::Broken)?;
                     at = Some(crate::geom::frame(&placement).ok_or(Skip::Broken)?);
                 }
-            } else if x.name() == "DIRECTION"
-                && x.params().first().and_then(Param::as_str) == Some("movable direction")
-            {
-                let ratios = x.params().get(1).and_then(Param::as_list).unwrap_or(&[]);
-                if let [a, b, c] = ratios {
-                    movable = Some([
-                        a.as_f64().ok_or(Skip::Broken)?,
-                        b.as_f64().ok_or(Skip::Broken)?,
-                        c.as_f64().ok_or(Skip::Broken)?,
-                    ]);
+            } else if x.has("DIRECTION") {
+                let label = losses::attributes(x, "REPRESENTATION_ITEM", 0).first();
+                if label.and_then(Param::as_str) != Some("movable direction") {
+                    continue;
                 }
+                let ratios = losses::attributes(x, "DIRECTION", 1).first();
+                let Some([a, b, c]) = ratios.and_then(Param::as_list) else {
+                    return Err(Skip::Broken);
+                };
+                movable = Some([
+                    a.as_f64().ok_or(Skip::Broken)?,
+                    b.as_f64().ok_or(Skip::Broken)?,
+                    c.as_f64().ok_or(Skip::Broken)?,
+                ]);
             } else if let Ok((v, label, false)) = self.measure(item) {
                 match label {
                     "target length" => length = Some(v),

@@ -1432,3 +1432,41 @@ ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#61,#10,#12))";
         assert_eq!(got.parts[0].pmi.standard, Some(Standard::Iso1101));
     }
 }
+
+/// The direction a target may move in is read in each way it is written, and one that cannot be
+/// read skips the target as a direction with a word for a number does.
+#[test]
+fn a_targets_movable_direction_is_never_left_out() {
+    let target = |direction: &str| {
+        let more = format!(
+            "#60=PLACED_DATUM_TARGET_FEATURE('','point',#1,.T.,'1');
+#61=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#32);
+#62=PROPERTY_DEFINITION('','',#60);
+#63=SHAPE_DEFINITION_REPRESENTATION(#62,#64);
+#64=SHAPE_REPRESENTATION_WITH_PARAMETERS('',(#65,#72),#69);
+#65=AXIS2_PLACEMENT_3D('orientation',#66,#67,#68);
+#66=CARTESIAN_POINT('',(1.,2.,3.));
+#67=DIRECTION('',(0.,0.,1.));
+#68=DIRECTION('',(1.,0.,0.));
+#69=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#70,#71))REPRESENTATION_CONTEXT('',''));
+#70=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#71=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#72={direction};"
+        );
+        changed("", "", &more)
+    };
+    let simple = target("DIRECTION('movable direction',(0.,1.,0.))");
+    let [read] = &simple.parts[0].pmi.targets[..] else {
+        panic!("{:?}", simple.skipped);
+    };
+    let TargetKind::Placed { movable, .. } = &read.kind else {
+        panic!("{read:?}");
+    };
+    assert_eq!(*movable, Some([0.0, 1.0, 0.0]));
+    let complex = "(DIRECTION((0.,1.,0.))GEOMETRIC_REPRESENTATION_ITEM()\
+REPRESENTATION_ITEM('movable direction'))";
+    assert_eq!(target(complex), simple);
+    let flat = target("DIRECTION('movable direction',(0.,1.))");
+    let skipped: Vec<_> = flat.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+    assert_eq!(skipped, [(60, &Skip::Broken)]);
+}
