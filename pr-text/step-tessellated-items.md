@@ -45,7 +45,7 @@ A file with exact alternatives used to place them all in `ProductTree::placed`, 
 
 ## Review findings
 
-8fefcfc2, abf954cc and fb20e5b5 merge the review rounds of `claude/step-tessellated-solids` (their findings are listed there). The fixes hold for wires, sets and alternatives here too: main shapes, alternatives and meshes have a limit of 10,000 placements each, and none ends the others (test in 3e2cc192).
+8fefcfc2, abf954cc, fb20e5b5, 69e59304 and c3f68af4 merge the review rounds of `claude/step-tessellated-solids` (their findings are listed there). The fixes hold for wires, sets and alternatives here too: main shapes, alternatives and meshes have a limit of 10,000 placements each, and none ends the others (test in 3e2cc192).
 
 At 3e2cc192. Each was checked in the code, and all but the last were reproduced before the fix:
 
@@ -54,6 +54,11 @@ At 3e2cc192. Each was checked in the code, and all but the last were reproduced 
 - 5051148433 (layers in the order of the sections): fixed below in 0cafe291, in `presentation()`, and merged here. Test: `the_layers_and_the_look_are_by_id_whatever_section_they_are_in`.
 - 5051148445 (the limit of nesting refuses a solid in the deepest set): fixed in 1b3f110c. Only sets count. Test: `a_solid_reads_in_the_deepest_set_there_can_be`, with a solid and a wire.
 - 5051148452 (the inventory says nothing of a lone edge or vertex): fixed in 96101f8f, there and in the documentation of the module.
+
+At 96101f8f, both in code of the pull request below and fixed there:
+
+- 5051494369 (a mesh is not placed where a body beside it has no angle unit): the same fault as 5051406010, fixed in 3e79e4af. Bodies and meshes have length factors of their own. Test: `a_mesh_is_placed_by_its_length_unit_whatever_is_wrong_with_the_angles_of_a_body`, which has this case as its second one.
+- 5051494375 (factors of 1 and 1.00000005 are one unit): fixed in 63c16bff. Only factors a rounding apart are one unit. Test: `units_far_from_a_millimetre_are_told_apart`.
 
 Found by reading the whole change again for the same kinds of fault, each with a test that failed before:
 
@@ -79,4 +84,4 @@ This pull request ignores no test: every ignored one is ignored on `main` too.
 
 The branch merges into `main` at b5333a66 without a conflict; no test was run on that merge.
 
-Still running, not a result yet: the same checks at fb20e5b5, the head of the branch.
+Still running, not a result yet: the same checks at c3f68af4, the head of the branch.

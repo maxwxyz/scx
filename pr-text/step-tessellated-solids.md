@@ -27,10 +27,10 @@ New code is in `src/tessellated/{facets,held,item,placed,soup}.rs`. No new depen
 - **A missing length unit refuses the mesh, not the file**, unless the caller gave units to assume.
 - **Meshes have their own limit of 10,000 placements**, beside the 10,000 of bodies. Reaching one does not end the other, and each has its warning.
 - **A face listed beside a solid or shell that has it is not a mesh of its own**, in the list of meshes and where the tree places them. Whether the solid has it is looked up, with a limit of 2,000,000 look-ups in a file. Past that no face is dropped: it stays a mesh, and the warning `FacesNotCompared` says that some may be there twice.
-- **A shape that lists a mesh in two length units has it twice**, once in each, as the two have different sizes. A face is left out only beside a solid of its own unit. Which of the two the file means is not for the reader to decide. For bodies nothing changes: the first one counts, as on `main`.
-- **Two length units are one where they differ by less than 1 part in 10 million**, about what single precision tells apart. A foot of 304.8 mm and one of 12 inches are one unit then, though an `f64` has them a bit apart, and the foot of the US survey (2 parts in a million more) is another.
+- **A shape that lists a mesh in two length units has it twice**, once in each, as the two have different sizes. The same holds for a `MAPPED_ITEM` listed in two units, whose target is in the unit of each. A face is left out only beside a solid of its own unit. Which of the two the file means is not for the reader to decide. For bodies nothing changes: the first one counts, as on `main`.
+- **Two length units are one only where a rounding is between them**: 1 part in 10^12, which moves no point a mesh can have by 0.001 mm. A foot of 304.8 mm and one of 12 inches are one unit then, though an `f64` has them a bit apart.
 - **A mesh needs a length unit only**, where it is read and where it is placed. A context without an angle unit still leaves the bodies it lists unplaced, as on `main`, where another one reads them, but not the meshes beside them.
-- **`ImportReport::assumed` has every representation whose length unit was assumed**, also one that only places what another representation lists first. The entry has the angle unit of the file where it names one.
+- **`ImportReport::assumed` has every representation that lists a body or mesh and whose length unit was assumed**, also one that only places what another representation lists first. One that lists only mapped items or placements is not in it, as on `main`. The entry has the angle unit of the file where it names one.
 - Drawn annotations (`TESSELLATED_ANNOTATION_OCCURRENCE`) are not listed as meshes.
 
 ## An existing assertion changed
@@ -84,9 +84,18 @@ Third round, at b27bc6a4.
 
 Fourth round, at c88f2ef3. Each test below failed before its fix.
 
-- 5051398678 and 5051406016 (units far from a millimetre fall together in single precision): fixed in 3e79e4af. The factors are sorted and compared with each other in double precision, so nothing is rounded, and two factors a last bit apart are one unit wherever they are. With rounded bits as the key there are always two neighbours that round apart. Tests: `units_far_from_a_millimetre_are_told_apart`, `units_a_last_bit_apart_are_one_wherever_they_are`.
+- 5051398678 and 5051406016 (units far from a millimetre fall together in single precision): fixed in 3e79e4af. The factors are sorted and compared in double precision, so nothing is rounded. With rounded bits as the key there are always two neighbours that round apart. Tests: `units_far_from_a_millimetre_are_told_apart`, `units_a_last_bit_apart_are_one_wherever_they_are`.
 - 5051398680 (the bound on coordinates passes at a negative scale): fixed in ddcac51f, by the size of the scale. Only a direct call of `mesh()` can have such a scale; a file cannot. Test: `a_point_too_far_out_is_refused_whatever_the_sign_of_the_scale`, with an infinite scale and one that is not a number too.
 - 5051406010 (a mesh in inches is placed 25.4 times too large where a body beside it has no angle unit): fixed in 3e79e4af. Bodies and meshes have length factors of their own. Test: `a_mesh_is_placed_by_its_length_unit_whatever_is_wrong_with_the_angles_of_a_body`, with the context without an angle unit as the first and as the second one.
+
+Fifth round, at 6e793c66 and 63c16bff. Each test failed before its fix.
+
+- 5051494375, reported on the next pull request (factors of 1 and 1.00000005 are one unit): right, 1 part in 10 million was too coarse. Fixed here in 63c16bff with 1 part in 10^12. Test: `units_far_from_a_millimetre_are_told_apart`.
+- 5051567441 (two factors a last bit apart at the edge of a unit are two units): fixed in f250f867. Each factor is compared with the next smaller one, so a unit has no edge between two that a rounding tells apart. Test: `units_a_last_bit_apart_are_one_wherever_they_are`.
+- 5051564676 (a mapped item listed in two units is placed by one of them): fixed in f250f867. The key has the unit of the representation at every step of the chain. A placement is made of the instance, the mapped items, the origins of their maps, the targets, and the scale of the mesh. The item determines its map and with it the origin; the target and the scale depend on the unit of the listing representation. All of that is in the key now. Test: `a_mapped_item_two_units_list_is_placed_by_each`, with two steps in two units each. Bodies are placed once by an item, as on `main`.
+- 5051567444 (`0.0 / 0.0` in a test fails Clippy): fixed in 63c16bff.
+
+Found by going through that key: since a761ce2d a mapped item that two representations cannot read for two reasons had only the first one said, where `main` says both. Fixed in f250f867. Test: `each_fault_of_a_mapped_item_is_said_once`.
 
 Found by reading the whole change again after the third round for work that is repeated and assumptions that are not said:
 
@@ -113,4 +122,4 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 
 This pull request ignores no test: every ignored one is ignored on `main` too. The branch merges into `main` at b5333a66 without a conflict; no test was run on that merge.
 
-Still running, not a result yet: the same checks at 6e793c66, the head of the branch.
+Still running, not a result yet: the same checks at f250f867, the head of the branch.
