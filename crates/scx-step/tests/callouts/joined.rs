@@ -177,3 +177,40 @@ fn the_first_of_two_callouts_of_one_id_is_read() {
         ("kept", 1)
     );
 }
+
+/// An occurrence with a long style list of its own that many callouts have, in contexts of two
+/// units, keeps its colour in each, and its width in the unit of each.
+#[test]
+fn a_shared_occurrence_keeps_its_look_in_every_callout() {
+    let repeated = "#61,".repeat(5000);
+    let ex = file(
+        AP242,
+        MM,
+        &format!(
+            "#60=PRESENTATION_STYLE_ASSIGNMENT((#63));\n#61=NULL_STYLE(.NULL.);\n\
+             #62=COLOUR_RGB('deep',0.25,0.5,1.);\n#63=CURVE_STYLE('',#64,LENGTH_MEASURE(2.),#62);\n\
+             #64=DRAUGHTING_PRE_DEFINED_CURVE_FONT('dashed');\n#8={INCH};\n\
+             #9=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#8,#2)) \
+             REPRESENTATION_CONTEXT('','3D') );\n\
+             #100=DRAUGHTING_MODEL('',(#101),#5);\n#101=DRAUGHTING_CALLOUT('a',(#103));\n\
+             #110=DRAUGHTING_MODEL('',(#111),#9);\n#111=DRAUGHTING_CALLOUT('b',(#103));\n\
+             #103=ANNOTATION_CURVE_OCCURRENCE('c',({repeated}#60),#104);\n\
+             #104=GEOMETRIC_CURVE_SET('note',(#105));\n#105=POLYLINE('',(#106,#107));\n\
+             #106=CARTESIAN_POINT('',(0.,0.,0.));\n#107=CARTESIAN_POINT('',(1.,0.,0.));\n"
+        ),
+    );
+    let r = read(&ex, &ReadOptions::default());
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    let widths: Vec<_> = r
+        .callouts
+        .iter()
+        .map(|c| {
+            let look = &c.drawings[0].look;
+            assert_eq!(look.colour, Some([0.25, 0.5, 1.0]));
+            assert_eq!(look.font.as_deref(), Some("dashed"));
+            look.width.unwrap()
+        })
+        .collect();
+    assert_eq!(widths.len(), 2);
+    assert!((widths[0] - 2.0).abs() < 1e-12 && (widths[1] - 50.8).abs() < 1e-12);
+}

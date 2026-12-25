@@ -166046,7 +166046,7 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - `scx_step::callouts::read` and `read_until` (maxwxyz): callouts, annotation planes, drawings as lines, arcs, areas and triangles, links and placeholders; docs/research/100, slice 13. A caller asks for it; the import does not.
 - In a file without a `DRAUGHTING_CALLOUT` the annotation occurrences that a model or a plane shows stand for callouts (NIST ftc_08, edition 1: 60).
 - Changed for what was read before: the walk from a shape aspect to its items is a loop; an `INVISIBILITY` hides the items of every kind of shape representation; the set a callout is drawn with is no mesh of the part.
-- Ours on top: a stop; malformed lists listed; each cause once for an entity; the part found through the product tree's relationships; whole turns after a conversion of degrees; bow ties whose halves cancel refused; a long shared style walked once without losing a colour.
+- Ours on top: a stop; malformed lists listed; each cause once for an entity; the part found through the product tree's relationships; whole turns after a conversion of degrees; bow ties whose halves cancel refused; a long shared style walked once without losing a colour, and an occurrence's own style list once for all the callouts that have it.
 - Tests: scx-step `callouts`, `extras`, `tessellated`.
 
 ## PF9153 and PF9154 as built (2026-12-25): saved views are read, and drawn PMI is written (PRs #477 and #478)

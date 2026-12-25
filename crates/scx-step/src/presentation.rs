@@ -258,6 +258,17 @@ fn search<'a, T>(
 ) -> Option<T> {
     let mut queue: VecDeque<u64> = VecDeque::new();
     refs(styles?, &mut queue, 0);
+    search_from(ex, long, queue, skip, hit)
+}
+
+/// [`search`] from the references of a style list.
+fn search_from<'a, T>(
+    ex: &'a Exchange,
+    long: &mut Long,
+    mut queue: VecDeque<u64>,
+    skip: impl Fn(&str) -> bool,
+    hit: impl Fn(&'a scx_p21::Instance) -> Option<T>,
+) -> Option<T> {
     let mut seen = BTreeSet::new();
     while let Some(id) = queue.pop_front() {
         if seen.len() > MAX_STYLE_ENTITIES {
@@ -321,7 +332,7 @@ fn rgb_of(e: &scx_p21::Instance) -> Option<[f64; 3]> {
 
 /// How a style list draws lines: the first colour it reaches, and the first `CURVE_STYLE`'s
 /// width, in the file's unit, and font, which is the file's own text: many lines may share it.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Line<'a> {
     pub(crate) colour: Option<[f64; 3]>,
     pub(crate) width: Option<f64>,
@@ -329,10 +340,15 @@ pub(crate) struct Line<'a> {
 }
 
 pub(crate) fn line<'a>(ex: &'a Exchange, long: &mut Long, styles: Option<&Param>) -> Line<'a> {
-    let curve = search(
+    // The list is walked once for the two searches.
+    let mut from = VecDeque::new();
+    if let Some(styles) = styles {
+        refs(styles, &mut from, 0);
+    }
+    let curve = search_from(
         ex,
         long,
-        styles,
+        from.clone(),
         |_| false,
         |e| {
             (e.name() == "CURVE_STYLE").then(|| {
@@ -353,7 +369,7 @@ pub(crate) fn line<'a>(ex: &'a Exchange, long: &mut Long, styles: Option<&Param>
     );
     let (width, font) = curve.unwrap_or_default();
     Line {
-        colour: search(ex, long, styles, |_| false, rgb_of),
+        colour: search_from(ex, long, from, |_| false, rgb_of),
         width,
         font,
     }

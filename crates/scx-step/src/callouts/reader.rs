@@ -21,7 +21,7 @@ use super::{
 };
 use crate::ReadOptions;
 use crate::pmi::{Reader as PmiReader, Skip as PmiSkip, ToleranceKind};
-use crate::presentation::Long;
+use crate::presentation::{Line, Long};
 use crate::tessellated::Contexts;
 
 /// Longest chain of references followed from a PMI record to its part.
@@ -586,6 +586,9 @@ pub(crate) struct Readers<'a> {
     contexts: Contexts<'a>,
     /// The long styles the drawings share.
     long: Long,
+    /// How each occurrence draws its lines, the width in the file's unit: any number of callouts
+    /// may have one, each in a context of its own.
+    lines: BTreeMap<u64, Line<'a>>,
 }
 
 impl<'a> Readers<'a> {
@@ -597,7 +600,16 @@ impl<'a> Readers<'a> {
             by_length: BTreeMap::new(),
             contexts: Contexts::new(ex, opts),
             long: Long::default(),
+            lines: BTreeMap::new(),
         }
+    }
+
+    /// How the occurrence `id` draws its lines: its style list is walked the first time.
+    pub(super) fn line(&mut self, id: u64) -> Line<'a> {
+        let (ex, long) = (self.ex, &mut self.long);
+        *self.lines.entry(id).or_insert_with(|| {
+            crate::presentation::line(ex, long, ex.get(id).and_then(|e| styled(e).0))
+        })
     }
 
     /// The reader of what has points, directions and lengths alone, for which a context need not
@@ -889,7 +901,7 @@ fn drawing(
     skipped: &mut Skips<'_>,
 ) -> Result<Drawing, Skip> {
     let ex = g.ex;
-    let (styles, item) = styled(ex.get(id).ok_or(Skip::Broken)?);
+    let item = styled(ex.get(id).ok_or(Skip::Broken)?).1;
     let item = item.ok_or(Skip::Broken)?;
     let set = ex.get(item).ok_or(Skip::Broken)?;
     let presents = text(name_of(set), left)?;
@@ -942,7 +954,7 @@ fn drawing(
         }
         p42.units().len
     };
-    let line = crate::presentation::line(ex, &mut readers.long, styles);
+    let line = readers.line(id);
     Ok(Drawing {
         entity: id,
         presents,
