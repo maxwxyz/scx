@@ -8512,3 +8512,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF8917, PF8928. Evidence: crates/scx-blend/tests/side_trim.rs.
 - scx: 10 faces on the cones, the round in two at the law's station and no line around the boss. On the NURBS images it builds the same solid since PF8611, 22707.6488, in 12 faces: the wall and the boss's flat side are each left in two there (PF4787). solidcore joins the flat side.
 - Row: PF4787, for scx's own line. Evidence: the two points' pin lines.
+
+### `hollow-moved-along-a-pocket-s-edge-is-two-shells-in-one-place`
+
+**A closed hollow whose side is moved along a pocket's corner edge comes out as a shell of its own that lies on the pocket's edge.**
+
+- Input: a block 33 x 27 x 9 with a pocket x 7..11, y 0..4 from z 5 up and a closed hollow x 4..7, y 4..8, z 4..5; the hollow's top moved out by 0.7. The same with a hollow that stood clear, its side moved onto the edge.
+- Truth: volume 7934.6. The two empty spaces touch along a line and the material beside it is joined elsewhere, so a sound body has an opening there.
+- solidcore (0b976da3bc, every fix on, run): 7934.6, called valid, 16 faces, 36 edges, 24 vertices. scx's full check on that body: `ShellsTouch` at both ends of the line. Moved 0.5 past the edge in x it keeps 36 edges, though hollow and pocket then share a piece of the plane y = 4 with nothing between them; scx opens it.
+- scx: refuses by name, `EdgesMeet`, since PF9302.
+- Row: PF9302, PF9030. Evidence: `crates/scx-offset/tests/touching_hollows.rs`.

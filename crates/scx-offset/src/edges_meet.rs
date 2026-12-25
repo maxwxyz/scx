@@ -17,6 +17,8 @@ use scx_brep::op::Done;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Fin, Origin, ShellId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::tol::zone_reach_3d;
+use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
 use crate::error::{OffsetError, OffsetUnsupported, TopologyCause};
@@ -26,6 +28,23 @@ use crate::planar::spend;
 struct Straight {
     id: EdgeId,
     ends: [Point3; 2],
+    /// The farthest its curve stands off the line between them: none for a line.
+    off: f64,
+}
+
+/// How far apart `s` and `r` may run and still touch, on two shells that share nothing: as the check of a body
+/// held to `zone` reads it, the zone and the rounding of coordinates as large as theirs, and what their curves
+/// may stand off their lines: two that are not shown apart are one.
+fn reach(s: &Straight, r: &Straight, zone: f64) -> f64 {
+    zone_reach_3d(Length::from_mm(zone), s.size().max(r.size())).mm() + s.off + r.off
+}
+
+impl Straight {
+    /// The largest coordinate of its ends.
+    fn size(&self) -> f64 {
+        let of = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+        self.ends.iter().fold(0., |m, &p| of(p).max(m))
+    }
 }
 
 /// How far `p` stands from the line of `s`, and how far along it from its start.
@@ -36,15 +55,15 @@ fn on(s: &Straight, p: Point3) -> (f64, f64) {
     ((p - (a + along * t)).length(), t)
 }
 
-/// Whether `s` and `r` have the same two ends, within `zone`: one edge, however short it is.
-fn same_ends(s: &Straight, r: &Straight, zone: f64) -> bool {
+/// Whether `s` and `r` have the same two ends, within `reach`: one edge, however short it is.
+fn same_ends(s: &Straight, r: &Straight, reach: f64) -> bool {
     let [[a, b], [p, q]] = [s.ends, r.ends];
-    let near = |x: Point3, y: Point3| x.distance(y) <= zone;
+    let near = |x: Point3, y: Point3| x.distance(y) <= reach;
     (near(a, p) && near(b, q)) || (near(a, q) && near(b, p))
 }
 
-/// Whether `s` and `r` run within `zone` of each other over more than a zone.
-fn together(s: &Straight, r: &Straight, zone: f64) -> bool {
+/// Whether `s` and `r` run within `reach` of each other over more than a zone.
+fn together(s: &Straight, r: &Straight, zone: f64, reach: f64) -> bool {
     let [a, b] = r.ends.map(|x| on(s, x).1);
     let long = s.ends[0].distance(s.ends[1]);
     let (lo, hi) = (a.min(b).max(0.), a.max(b).min(long));
@@ -54,20 +73,27 @@ fn together(s: &Straight, r: &Straight, zone: f64) -> bool {
     // between the two ends `r` leaves `s` evenly: its distance is the largest at an end of what they share
     let [u, w] = r.ends;
     let at = |t: f64| on(s, u + (w - u) * ((t - a) / (b - a))).0;
-    at(lo) <= zone && at(hi) <= zone
+    at(lo) <= reach && at(hi) <= reach
 }
 
-/// A straight edge of `b` longer than `zone`.
+/// A straight edge of `b` longer than `zone`: a line, or another curve that its hull keeps within `zone` of
+/// the line between its ends (the edge of two spline walls is a spline, `PF9302`).
 fn straight(b: &Brep, id: EdgeId, zone: f64) -> Option<Straight> {
-    let EdgeShape::Curve {
-        curve: curve @ Curve::Line(_),
-        interval,
-    } = b.edge(id)?.shape()
-    else {
+    let EdgeShape::Curve { curve, interval } = b.edge(id)?.shape() else {
         return None;
     };
     let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
-    (ends[0].distance(ends[1]) > zone).then_some(Straight { id, ends })
+    if ends[0].distance(ends[1]) <= zone {
+        return None;
+    }
+    let mut s = Straight { id, ends, off: 0. };
+    if matches!(curve, Curve::Line(_)) {
+        return Some(s);
+    }
+    let (hull, rounding) = curve.hull_points(interval.min(), interval.max())?;
+    let far = hull.iter().map(|&p| on(&s, p).0);
+    s.off = far.fold(0., f64::max) + 2. * rounding;
+    (s.off <= zone).then_some(s)
 }
 
 /// The refusal naming the input's `edges` that meet, and the faces they bound with those of `round`.
@@ -94,30 +120,32 @@ pub(crate) const fn is(e: &OffsetError) -> bool {
     )
 }
 
-/// Whether `b` holds its edges `s` and `r`, or a stretch they share, twice, as its check reads it: they have
-/// the same two ends, or they run along one another and two of their ends are two vertices within `zone` of each
-/// other, or the shells they are on share nothing and touch there.
+/// Whether `b` holds its edges `s` and `r`, or a stretch they share, twice, as its check reads it. On two shells that
+/// share nothing: they have the same two ends or run along one another, within [`reach`]. On one shell: they have the
+/// same two ends, or they run along one another and two of their ends are two vertices within `zone` of each other;
+/// the zone as it is, since what joins them there has a length the check decides exactly (a riser one zone tall stands).
 fn held_twice(b: &Brep, s: &Straight, r: &Straight, zone: f64) -> bool {
-    if same_ends(s, r, zone) {
-        return true;
-    }
-    if !together(s, r, zone) {
+    let far = reach(s, r, zone);
+    if !same_ends(s, r, far) && !together(s, r, zone, far) {
         return false;
     }
-    let (Some(s), Some(r)) = (b.edge(s.id), b.edge(r.id)) else {
+    let (Some(e), Some(f)) = (b.edge(s.id), b.edge(r.id)) else {
         return false;
     };
-    let [p, q] = [s, r].map(|e| [e.start(), e.end()]);
-    let near = p
-        .iter()
-        .any(|a| (q.iter()).any(|b| a.id() != b.id() && a.point().distance(b.point()) <= zone));
     let shells = |e: Edge| -> Vec<ShellId> {
         let faces = e.fins().filter_map(|f| b.face(f.face));
         let both = |f: Face| [FaceSide::Front, FaceSide::Back].map(|side| f.shell(side).id());
         faces.flat_map(both).collect()
     };
-    let of_r = shells(r);
-    near || !shells(s).iter().any(|x| of_r.contains(x))
+    let [p, q] = [e, f].map(|e| [e.start(), e.end()]);
+    let of_r = shells(f);
+    if !shells(e).iter().any(|x| of_r.contains(x)) {
+        return true;
+    }
+    let near = p
+        .iter()
+        .any(|a| (q.iter()).any(|b| a.id() != b.id() && a.point().distance(b.point()) <= zone));
+    same_ends(s, r, zone) || (near && together(s, r, zone, zone))
 }
 
 /// That no two straight edges of the join `done` of `body` are [`held_twice`]. Two that `body`
@@ -156,14 +184,17 @@ pub(crate) fn apart<K>(
     else {
         return Ok(done);
     };
-    // each with the least and largest place it has along that axis
+    // each with the least and largest place it has along that axis, its curve's stand off the line
+    // in it; the sweep below reaches as far as any pair does (`together`)
     let mut all: Vec<([f64; 2], &Straight)> = (edges.iter())
         .map(|s| {
             let [a, b] = s.ends.map(axis);
-            ([a.min(b), a.max(b)], s)
+            ([a.min(b) - s.off, a.max(b) + s.off], s)
         })
         .collect();
     all.sort_by(|(a, s), (b, r)| a[0].total_cmp(&b[0]).then(s.id.cmp(&r.id)));
+    let size = edges.iter().map(Straight::size).fold(0., f64::max);
+    let far = zone_reach_3d(Length::from_mm(zone), size).mm();
     // the input's edge that `id` was
     let from = |id: EdgeId| {
         body.edge(id).map(Edge::id).or_else(|| {
@@ -178,7 +209,7 @@ pub(crate) fn apart<K>(
     for (i, (over, s)) in all.iter().enumerate() {
         let near = all.iter().skip(i + 1);
         let mut asked = 1;
-        for (_, r) in near.take_while(|(at, _)| at[0] <= over[1] + zone) {
+        for (_, r) in near.take_while(|(at, _)| at[0] <= over[1] + far) {
             asked += 1;
             let mut pair = [s.id, r.id];
             pair.sort_unstable();

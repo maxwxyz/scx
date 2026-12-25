@@ -9,10 +9,18 @@
     clippy::indexing_slicing
 )]
 
-use scx_brep::{Brep, FaceId};
+use scx_boolean::{BooleanError, BooleanUnsupported};
+use scx_brep::{Brep, EdgeId, FaceId};
 use scx_check::{Class, Scope};
 use scx_num::math::{Affine, Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetFacesError, offset_faces, shell};
+use scx_offset::{
+    Join, OffsetError, OffsetFacesError, OffsetUnsupported, TopologyCause, offset_faces, shell,
+};
+
+use scx_brep::Document;
+use scx_num::extent2d::Extent2d;
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::Surface;
 
 use crate::sc_b11::{block, cut, cylinder, face_at, mm, union, vol, with_cx};
 
@@ -321,6 +329,202 @@ fn a_bad_pick_beside_a_good_one_is_refused() {
         assert!(
             matches!(e, OffsetError::Faces(OffsetFacesError::Repeated { face }) if face == good),
             "{picks:?}: {e:?}"
+        );
+    }
+}
+
+/// The pocket beside whose corner edge, x = 7 and y = 4 from its floor at z = 5 up, a hollow comes to
+/// run (the pin's part, #39167), and a hollow that has a corner on that edge's lower end.
+const POCKET: Block = ([7.0, -5.0, 5.0], [11.0, 4.0, 20.0]);
+const HOLLOW: Block = ([4.0; 3], [7.0, 8.0, 5.0]);
+
+fn beside_pocket(hollow: Block) -> (Block, [Block; 2]) {
+    (([0.0; 3], [33.0, 27.0, 9.0]), [hollow, POCKET])
+}
+
+/// `b` with each face the spline image of its plane, one degree up; its ids stay.
+fn splined(b: &Brep) -> Brep {
+    let mut d = b.clone().into_draft();
+    for f in b.faces() {
+        let on = f.uv_box().unwrap();
+        let (u, v) = (on.x_interval(), on.y_interval());
+        let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max()).unwrap();
+        let image = f.surface().to_nurbs(&over).unwrap();
+        let image = image
+            .elevate(ParamAxis::U, 1)
+            .and_then(|s| s.elevate(ParamAxis::V, 1))
+            .unwrap();
+        d.face_mut(f.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(image));
+    }
+    let made = d.finish_unoriented(&Document::default());
+    made.map_err(|u| u.cause).unwrap().0
+}
+
+/// `r` is the refusal that names the two edges of `b`, each by its middle.
+#[track_caller]
+fn meets(name: &str, r: Result<Brep, OffsetError>, b: &Brep, on: [[f64; 3]; 2]) {
+    let e = r.expect_err(name);
+    let OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+        cause: Some(TopologyCause::EdgesMeet { edges }),
+        ..
+    }) = &e
+    else {
+        panic!("{name}: {e:?}");
+    };
+    let mut want = on.map(|p| Some(edge_at(b, p)));
+    let mut got = *edges;
+    want.sort_unstable();
+    got.sort_unstable();
+    assert_eq!(got, want, "{name}");
+}
+
+/// The straight edge of `b` whose middle is at `p`.
+#[track_caller]
+fn edge_at(b: &Brep, p: [f64; 3]) -> EdgeId {
+    let p = Point3::new(p[0], p[1], p[2]);
+    let off = |e: &scx_brep::Edge<'_>| {
+        let [u, v] = [e.start().point(), e.end().point()];
+        (u + (v - u) * 0.5).distance(p)
+    };
+    let near = b.edges().find(|e| off(e) < 1e-3).map(scx_brep::Edge::id);
+    near.unwrap_or_else(|| panic!("no edge at {p:?}"))
+}
+
+/// A hollow whose side is moved so that it runs along the pocket's corner edge: the two empty spaces
+/// touch along a line that ends inside a wall, and the material beside it is joined elsewhere (`PF9302`).
+/// Refused by both edges, whichever side moved. The pin builds it with the right volume, 7934.6
+/// for the top moved by 0.7, as two shells that lie on one another along the line, which the full
+/// check refuses.
+#[test]
+fn a_hollow_moved_along_the_pocket_s_corner_edge_is_refused_by_both_edges() {
+    let (block, cuts) = beside_pocket(HOLLOW);
+    let up = body((block, &cuts));
+    // each side, and the pocket's and the hollow's edge by their middles
+    let sides = [
+        ([5.5, 6.0, 5.0], [7.0, 4.0, 7.0], [7.0, 4.0, 4.5]),
+        ([7.0, 6.0, 4.5], [9.0, 4.0, 5.0], [5.5, 4.0, 5.0]),
+        ([5.5, 4.0, 4.5], [7.0, 2.0, 5.0], [7.0, 6.0, 5.0]),
+    ];
+    for (side, pocket, hollow) in sides {
+        let f = at(&up, side);
+        for b in [up.clone(), turned(&up), splined(&up)] {
+            for d in [0.7, 2.0] {
+                let name = format!("side at {side:?} by {d}");
+                meets(&name, moved(&b, &[f], -d), &up, [pocket, hollow]);
+            }
+            // the other way the two come apart
+            let got = moved(&b, &[f], 0.3).unwrap();
+            crate::sc_b11::sound("moved away", &got);
+        }
+    }
+}
+
+/// The same line reached by a hollow that stood clear: refused alike within the resolution of the
+/// line, and built two zones and more short of it and, between planes, past it. Without the refusal
+/// the body has the right volume and two shells that touch, and nothing says so.
+#[test]
+fn a_clear_hollow_moved_onto_the_pocket_s_corner_edge_is_refused_alike() {
+    const Z: f64 = 1e-5;
+    // the hollow's top is already past the pocket's floor: its side in x, then the one in y
+    for (axis, hollow, side, edge) in [
+        (
+            0,
+            ([4.0; 3], [6.0, 8.0, 5.7]),
+            [6.0, 6.0, 4.8],
+            [6.0, 4.0, 4.85],
+        ),
+        (
+            1,
+            ([4.0, 5.0, 4.0], [7.0, 8.0, 5.7]),
+            [5.5, 5.0, 4.8],
+            [7.0, 5.0, 4.85],
+        ),
+    ] {
+        let (block, cuts) = beside_pocket(hollow);
+        let up = body((block, &cuts));
+        let f = at(&up, side);
+        for (which, b) in [
+            ("up", up.clone()),
+            ("turned", turned(&up)),
+            ("splined", splined(&up)),
+        ] {
+            for past in [-Z, -0.5 * Z, 0.0, 0.5 * Z, Z] {
+                let name = format!("{which} {axis}, {past:e} past");
+                meets(
+                    &name,
+                    moved(&b, &[f], -1.0 - past),
+                    &up,
+                    [[7.0, 4.0, 7.0], edge],
+                );
+            }
+            for past in [-0.5, -5.0 * Z, -2.0 * Z, 2.0 * Z, 5.0 * Z, 0.5] {
+                // between splines the wall opened there is refused, as before
+                if which == "splined" && past > 0.0 {
+                    continue;
+                }
+                let name = format!("{which} {axis}, {past:e} past");
+                let got = moved(&b, &[f], -1.0 - past).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                crate::sc_b11::sound(&name, &got);
+                let mut now = cuts;
+                if axis == 0 {
+                    now[0].1[0] = 7.0 + past;
+                } else {
+                    now[0].0[1] = 4.0 - past;
+                }
+                let (v, want) = (vol(&got), left(block, &now, None));
+                assert!((v - want).abs() < 1e-9 * want, "{name}: {v} against {want}");
+            }
+        }
+    }
+}
+
+/// Every face moved, so that a post in a ring pocket stands on the four lines round a hollow's top
+/// alone: no line opens there without the post coming off, and the refusal stays the Boolean's.
+#[test]
+fn a_part_held_by_its_lines_alone_keeps_the_refusal() {
+    let post = ([11.5, 11.5, 5.0], [16.5, 16.5, 21.0]);
+    let ring = cut(&made(([8.0, 8.0, 5.5], [22.0, 22.0, 20.0])), &made(post));
+    let b = cut(&made(([0.0; 3], [33.0, 27.0, 9.0])), &ring);
+    let b = cut(&b, &made(([12.5, 12.5, 2.5], [15.5, 15.5, 4.5])));
+    let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    for b in [b.clone(), turned(&b)] {
+        let e = moved(&b, &all, -0.5).unwrap_err();
+        let kept = matches!(
+            e,
+            OffsetError::Boolean(BooleanError::Unsupported(
+                BooleanUnsupported::NonManifold { .. }
+            ))
+        );
+        assert!(kept, "{e:?}");
+        // the block, less the ring 14.8 wide round a post 4.2 wide, and the hollow
+        let got = moved(&b, &all, -0.4).unwrap();
+        crate::sc_b11::sound("post", &got);
+        let want = 32.2 * 26.2 * 8.2 - (14.8 * 14.8 - 4.2 * 4.2) * 3.5 - 3.8 * 3.8 * 2.8;
+        assert!((vol(&got) - want).abs() < 1e-9 * want, "{}", vol(&got));
+    }
+}
+
+/// Between spline walls too, two edges of one shell that share a stretch and no end are two: a pocket's
+/// floor level with a tunnel beside it, the pocket's far side moved.
+#[test]
+fn a_shared_stretch_between_splines_still_builds() {
+    let part: (Block, &[Block]) = (
+        ([0.0; 3], [60.0, 50.0, 20.0]),
+        &[
+            ([20.0, 20.0, 3.0], [30.0, 30.0, 99.0]),
+            ([30.0, -1.0, 1.0], [40.0, 31.0, 3.0]),
+        ],
+    );
+    let plain = body(part);
+    let side = at(&plain, [25.0, 20.0, 10.0]);
+    for (which, b) in [("plain", plain.clone()), ("splined", splined(&plain))] {
+        let got = moved(&b, &[side], -1.0).unwrap_or_else(|e| panic!("{which}: {e:?}"));
+        crate::sc_b11::sound(which, &got);
+        // 60 x 50 x 20 less a pocket 10 x 11 x 17 and a tunnel 10 x 31 x 2
+        assert!(
+            (vol(&got) - 57_510.0).abs() < 1e-6,
+            "{which}: {}",
+            vol(&got)
         );
     }
 }

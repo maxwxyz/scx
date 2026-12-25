@@ -163768,7 +163768,7 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - The edge of four faces the body had stays one in the shell. A result that touches itself along any other edge is refused by name as before (`touches_as_before`); the pin takes any. An edge of the result is the old touch where it lies on the old edge over its whole length and has the same uses, each by what became of the same face, and no other (`piece_of`). On it means proved within the body's zone in space, the rounding counted: a line by its two ends against the old segment, one other curve by what it has past the old ends (`along`). A longer touch, or a merge that cannot be read, is refused.
 - The full check says `VertexNotManifold` where two corners touch, of the shell as of the body it was made from: the touch is the body's own and the volume is right.
 - pin `by_shell::{offset_faces_by_shell, moved_apart, touches_where_moved}` (#39167) -> `by_shell::{touch_where_moved, part_moved}` in `offset_faces_by_shell`. Decided up front from the faces asked and the vertices they end at. The pin moves the body whole again where a part fails; here the part's refusal stands, so no retry is added. The faces asked are read against the whole body first: one that is none, or is asked twice, is refused as it is where the body moves whole. perf: such a move is one offset a shell and one Boolean a cavity, where it was one offset.
-- Open: a hollow's side moved so that it runs along the pocket's corner edge (`offset_faces` of its top by -0.7 in the pin's part): refused, `NonManifold` (before, `TopologyChanges`). The pin builds it. PF9302, with Offset Face's rule for lines (PF9030).
+- A hollow's side moved so that it runs along the pocket's corner edge is refused by both edges: PF9302, below.
 - Tests: `crates/scx-offset/tests/touching_hollows.rs`, each body upright and turned, every box body against the sum of its cells.
 - pin #38766 (a loft from a circle to a slot, open at the slot): scx failed in its own way, a defect, `Pcurves(LoopOpen)`, at every size and wall asked with only the slot open, and at some with both ends open. The cavity's edge along a loft's ruling is the ruling moved (`stations::creases`, `smooth_image`), run on to the open plane by the smaller of the two walls' margins. The walls narrow upward and are continued less far than that margin, so the far end of the run-on was on neither and nothing was run on at all. It is now run on as far as both walls are continued (`line_room`). Test: `slot_loft_top.rs`, volumes from the walls' own rulings. Open: turned, one thin wall's full check leaves two pairs of walls undecided, its volume right (PF9304).
 - #39339 (a slice of a low cone, closed, 11 walls against the closed form): right before, nothing to port.
@@ -166103,3 +166103,29 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   lines with both ends free; they were refused as well and now have the cause.
 - **Tests**, `scx-offset/tests/edges_meet.rs`: the line at the distance and 1e-6 either side, as a body and as a room, Prove and Sample; short of it and
   past it, against the volume; walls that shared no edge; the point.
+
+## PF9302 as built (2026-12-26): a hollow moved along a pocket's corner edge is refused by both edges
+
+- **The part** (pin #39167): a block 33 x 27 x 9, a pocket with a corner edge at x 7, y 4 from z 5 up, a closed hollow 3 x 4 x 1 with a corner on that edge's
+  lower end. The hollow's top moved out by 0.7: by hand 8019 - 20.4 - 64 = 7934.6. The two empty spaces touch along 0.7 of a line; the material either
+  side of it is joined elsewhere, so the line would have to open into two edges. It ends inside a wall, where nothing opens it (PF9030).
+- **What the pin builds** (0b976da3bc, run): 7934.6, 16 faces, 36 edges, 24 vertices: the hollow stays a shell of its own that lies on the
+  pocket's edge. Our full check, run on the pin's own body: `ShellsTouch`. Drawn with Booleans instead, the pin has two edges in one place, read here as one.
+- **Before.** The hollow that touched: `NonManifold`, naming an edge of an inner body. A hollow that stood clear and was moved
+  onto the line: built with nothing said, the same counts as the pin's body and the same finding.
+- **Now** both are `TopologyChanges` with `EdgesMeet` and the input's two edges (PF9027), whichever side moved, upright and turned, under Prove and Sample, from a
+  zone short of the line to a zone past it. Two zones either side builds as before.
+  - Touching already, or every face moved: `by_shell::parts_from_lines` reads the edge of four faces the difference leaves, and names each shell's
+    edge by the two faces it had there. A line that alone holds a part (a post in a ring pocket over a hollow) keeps `NonManifold`.
+  - Clear before: `edges_meet::apart`. It missed two kinds. At exactly one zone rounding decided, so the distance is held against the zone
+    and the rounding of the coordinates (`zone_reach_3d`), as the check does. Between spline walls the moved edges are splines: a curve its hull keeps
+    within the zone of its chord counts as straight, and what it stands off is added to the reach. The sweep that picks the pairs reaches as far.
+    Both hold only between two shells that share nothing. Within one shell the zone stands as it is: a step whose riser is one zone tall is sound, and
+    its two long edges are not one.
+- **Not covered.** Spline walls and a hollow that touches already: within a few zones some moves are still refused `SsiPair` by the Boolean before there is a line
+  to read. A clear hollow whose corner comes within a zone of the pocket's corner, at a point, still builds with nothing said and fails the check
+  (`ShellsTouch`, `VerticesWithinCoincidence`), as before.
+- **Sweep:** the 27523 plane-body rows of PF9027 answer the same, word for word.
+- **Cost** of the reading: 0.4 ms of 260 to 360 on a plate with 30 pockets between splines (0.17 of it the hulls), 0.2 ms of 5.2 between planes (one CI machine, wall clock).
+- **Tests**, `scx-offset/tests/touching_hollows.rs`: each side of a touching hollow; a clear one at 0, half a zone and a zone either side, and built from two zones on; the post;
+  a stretch shared between splines that still builds.
