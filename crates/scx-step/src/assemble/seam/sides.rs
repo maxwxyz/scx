@@ -340,8 +340,9 @@ impl Assembler<'_> {
 
     /// Whether a face on a ring torus with the loops `whole` (about the natural normal), its
     /// rims `rims`, is bounded in uv as written: a rim winds round the ring, or its loops bound a
-    /// region and no two rims are each a patch of their own. `None` where that does not show, and
-    /// the face stays as read.
+    /// region and no two rims are each a patch of their own. `None` where that does not show, a rim
+    /// that does not lift or loops whose sign is not decided: the face then stays as read, but its
+    /// seams are no proof of its side.
     fn stands_on_ring(
         &self,
         surface: &Surface,
