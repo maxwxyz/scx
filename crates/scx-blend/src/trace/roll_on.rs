@@ -1376,6 +1376,7 @@ fn march_piece(
             sampled: tracer.sampled,
             exits: tracer.exits,
             exit_past_end: None,
+            joined: run.joined,
             wedge_unkept,
             met_along: [None; 2],
             fold: None,

@@ -11658,6 +11658,11 @@ impl Ctx<'_> {
             }
             None => owed,
         };
+        // what a run joined over several links owes beside its first link's own (row PF9143)
+        let owed = match self.run.joined_debts().basis() {
+            Some(joined) => Some(owed.map_or(joined, |b| b.join(joined))),
+            None => owed,
+        };
         // over closing pieces (research 80 `BL52d`) the net and rails are certified forward
         // only before them; insert records the pieces' backward bound. Where the trace ran
         // on past an end (row PF1008), the rails are bounded over the run's own span, the

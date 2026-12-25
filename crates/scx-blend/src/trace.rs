@@ -12,7 +12,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, INNER_POLE_ZONE, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{DecisionSite, Mark, Owed, Proofs};
+use scx_num::cert::{Basis, Debts, DecisionSite, Mark, Owed, Proofs, Site};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -230,6 +230,9 @@ pub struct Run {
     /// Where its march read a span past the edge's end as holding no exit without the span's
     /// end station proved ([`Run::exit_past_end`]).
     exit_past_end: Option<Owed>,
+    /// What a run joined over several links owes beside its first link's own
+    /// ([`Run::joined_debts`]).
+    joined: Debts,
     /// Whether it is a held chamfer whose wedge is not proved kept ([`Run::wedge_owed`]).
     wedge_unkept: bool,
     /// Per end, the proof the joint's place owes where the section both links meet on is the
@@ -677,6 +680,25 @@ impl Run {
     #[must_use]
     pub const fn exit_past_end(&self) -> Option<Owed> {
         self.exit_past_end
+    }
+
+    /// What a run joined over several links ([`joined_run`]) owes beside its first link's own:
+    /// the later links' ([`Run::trace_debts`]), whose ends it is marched between, and
+    /// [`Owed::TraceAtSeam`] where it crosses a wall's cut (row PF9143). The faces built from it
+    /// record them all; none on a link's own run.
+    #[must_use]
+    pub const fn joined_debts(&self) -> Debts {
+        self.joined
+    }
+
+    /// Everything its trace owes: what it is sampled for, its exits, its spine, and what it was
+    /// joined over.
+    pub(crate) fn trace_debts(&self) -> Debts {
+        [self.sampled(), self.exits, self.exit_past_end, self.rim]
+            .into_iter()
+            .flatten()
+            .map(|owed| owed.site().map_or(Basis::Sampled { owed }, Site::basis))
+            .fold(self.joined, |all, b| all.with(b.debts()))
     }
 
     /// Where it is a held chamfer whose wedge is not proved to keep its side, along the edge or
@@ -7583,6 +7605,7 @@ fn run<R: Reach>(
                 sampled: m.sampled,
                 exits: None,
                 exit_past_end: None,
+                joined: Debts::default(),
                 wedge_unkept: tracer.sides.unkept(&[]),
                 met_along: [None; 2],
                 fold: tracer.fold,
@@ -10797,6 +10820,7 @@ fn march_run<R: Reach>(
         exit_past_end: tracer
             .exit_past_end
             .filter(|_| bwd.exit_past_end || fwd.exit_past_end),
+        joined: Debts::default(),
         wedge_unkept,
         met_along: [None; 2],
         fold: tracer.fold,

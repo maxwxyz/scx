@@ -1213,14 +1213,16 @@ fn group(
         // its supports in the first member's order
         let [a, b] = run.blend().supports();
         let turned = run.faces() != m0.run.faces();
-        centres.push((run.sole(), if turned { [b, a] } else { [a, b] }, curve));
+        let supports = if turned { [b, a] } else { [a, b] };
+        centres.push((run.sole(), supports, curve, run.trace_debts()));
     }
     let links: Vec<_> = centres
         .iter()
-        .map(|(edge, supports, c)| crate::trace::NextLink {
+        .map(|(edge, supports, c, owes)| crate::trace::NextLink {
             edge: *edge,
             supports: *supports,
             centres: c.as_ref(),
+            owes: *owes,
         })
         .collect();
     let Some(mut jr) = crate::trace::joined_run(
@@ -1243,8 +1245,7 @@ fn group(
     // its march), so where the caller asks for proofs a piece that ends at one is not given a
     // joined trace that is sampled, over a support's unrolled seam, for its own: neither for a
     // proved one nor for a held chamfer's, which owes its rails alone. Only the main debt of each
-    // trace is compared: one the first piece's trace has already hides the seam's, and what the
-    // rim or an exit owes is not read
+    // trace is compared (the faces record the rest, [`Run::joined_debts`])
     // perf: the joined march is made before this is read off it
     let owed = jr.run.sampled();
     let at_corner = |m: &Member| {
