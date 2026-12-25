@@ -3963,32 +3963,34 @@ fn plan_body(
     let mut built = Vec::new();
     // the chain of `edges`, `first`'s own, from the end they are given from, its joints read
     // for the blend's size: the one test whichever end it is walked from (row PF7176)
-    let walked = |first: EdgeId, ask: usize, edges: &[EdgeId], closed: bool| {
-        let rolled = |edges: &[EdgeId], open: bool| {
-            Chain::rolled(body, edges, size_of(first), open)
-                .map_err(|cause| PlanError::trace(ask, cause))
-        };
-        // a loop of two or more edges is closed only where its links close it: a single
-        // closed edge is its own loop
-        let mut chain = rolled(edges, !closed && edges.len() > 1)?
-            .joined_across(&across, &behind)
-            .cornered(!closed && edges.len() == 1 && at_a_corner(body, asks, first));
-        if !closed && let Some((group, open)) = wedge_chain(body, edges, &mitred)? {
-            chain = chain.wedged(Some(rolled(&group, open)?));
-        }
-        let constant = asks.get(ask).and_then(|a| match a.size {
-            Size::Radius(r) if a.section == Section::Circle => Some((r.mm(), a.section)),
-            Size::Chamfer(crate::Chamfer::Equal(d)) if a.section == Section::Chord => {
-                Some((d.mm(), a.section))
+    let walked =
+        |(first, ask): (EdgeId, usize), edges: &[EdgeId], closed: bool, budget: &mut Budget| {
+            let rolled = |edges: &[EdgeId], open: bool| {
+                Chain::rolled(body, edges, size_of(first), open)
+                    .map_err(|cause| PlanError::trace(ask, cause))
+            };
+            // a loop of two or more edges is closed only where its links close it: a single
+            // closed edge is its own loop
+            let mut chain = rolled(edges, !closed && edges.len() > 1)?
+                .joined_across(&across, &behind)
+                .cornered(!closed && edges.len() == 1 && at_a_corner(body, asks, first));
+            if !closed && let Some((group, open)) = wedge_chain(body, edges, &mitred)? {
+                chain = chain.wedged(Some(rolled(&group, open)?));
             }
-            _ => None,
-        });
-        if let Some(size) = constant {
-            chain = (chain.over_the_edge(body, size, |e| ask_of.contains_key(&e)))
-                .map_err(|cause| PlanError::trace(ask, cause))?;
-        }
-        Ok::<Chain, PlanError>(chain)
-    };
+            let constant = asks.get(ask).and_then(|a| match a.size {
+                Size::Radius(r) if a.section == Section::Circle => Some((r.mm(), a.section)),
+                Size::Chamfer(crate::Chamfer::Equal(d)) if a.section == Section::Chord => {
+                    Some((d.mm(), a.section))
+                }
+                _ => None,
+            });
+            if let Some(size) = constant {
+                chain =
+                    (chain.over_the_edge(body, size, |e| ask_of.contains_key(&e), budget, stop))
+                        .map_err(|cause| PlanError::trace(ask, cause))?;
+            }
+            Ok::<Chain, PlanError>(chain)
+        };
     for &first in &order {
         if placed.contains(&first) {
             continue;
@@ -4030,7 +4032,7 @@ fn plan_body(
         let edges: Vec<EdgeId> = edges.into_iter().collect();
         placed.extend(edges.iter().copied());
         let ask = ask_of.get(&first).copied().unwrap_or(0);
-        let chain = walked(first, ask, &edges, closed)?;
+        let chain = walked((first, ask), &edges, closed, budget)?;
         built.push((first, edges, chain));
     }
     let asked_chains: Vec<crate::closed::AskedChain> = built
@@ -4165,7 +4167,7 @@ fn plan_body(
                     && !crate::insert::along_every_link(body, &chain, face) =>
             {
                 let back: Vec<EdgeId> = edges.iter().rev().copied().collect();
-                let other = walked(first, ask, &back, false)?;
+                let other = walked((first, ask), &back, false, budget)?;
                 match crate::trace::first_link_off(
                     body, &other, &a.size, a.section, tolerance, neighbours, &rims, budget, stop,
                 ) {

@@ -126,22 +126,6 @@ fn in_a_corners_reach(body: &Brep, edge: &LinkEdge<'_>, size: f64) -> Result<boo
     Ok(within == 1)
 }
 
-/// Whether the two faces of the pair `edge` are tangent at one of its ends, or one has no normal
-/// there: the blend closes to a point at such an end.
-fn closes_at_an_end(body: &Brep, edge: &LinkEdge<'_>) -> Result<bool, TraceError> {
-    let (curve, over) = edge.curve(body)?;
-    let [f, g] = edge.faces(body)[..] else {
-        return Ok(true);
-    };
-    Ok(over.into_iter().any(|t| {
-        let p = curve.point(t);
-        let crossed = normal_at(body, f, p)
-            .zip(normal_at(body, g, p))
-            .map(|(m, n)| m.cross(n).length());
-        crossed.is_none_or(|l| l <= fmath::sin(PARALLEL_ANGLE_RAD))
-    }))
-}
-
 /// Whether the seam that parts the pair `edge` is the cut of a net with no period: such a net ends
 /// there, and is unrolled for the rail that crosses only where a link's own end is at the cut.
 fn at_a_nets_cut(body: &Brep, edge: &LinkEdge<'_>) -> bool {
@@ -238,8 +222,9 @@ impl Chain {
     /// within the blend's reach of just one of them ([`in_a_corners_reach`]): the corner takes that
     /// link's length up and leaves no room for the joint. Any other chain is as it was, its two
     /// links blended one after the other: also where a pair would run out at an end, where its
-    /// faces are tangent at one and the blend closes to a point ([`closes_at_an_end`]), where the
-    /// seam is the cut of a net with no period ([`at_a_nets_cut`]), and where a chamfer needs the
+    /// faces are not proved to cross at each end and at the seam, on one side of each other there
+    /// (the blend closes to a point where they are tangent, [`crate::wedge::crosses_through`]),
+    /// where the seam is the cut of a net with no period ([`at_a_nets_cut`]), and where a chamfer needs the
     /// curve its faces meet in, which is written for one edge ([`crate::trace::rim::is_asked`]).
     ///
     /// # Errors
@@ -250,6 +235,8 @@ impl Chain {
         body: &Brep,
         (size, section): (f64, Section),
         asked: impl Fn(EdgeId) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Self, TraceError> {
         let plain = !self.closed
             && self.wedge.is_none()
@@ -269,7 +256,7 @@ impl Chain {
                     };
                     if edge.ends(body)?.into_iter().all(corner)
                         && in_a_corners_reach(body, &edge, size)?
-                        && !closes_at_an_end(body, &edge)?
+                        && crate::wedge::crosses_through(body, edge.edges(), budget, stop)?
                         && !at_a_nets_cut(body, &edge)
                         && !(section == Section::Chord
                             && crate::trace::rim::is_asked(body, &pieces, size)?)
