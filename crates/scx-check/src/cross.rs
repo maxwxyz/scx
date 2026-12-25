@@ -392,7 +392,10 @@
 //! not share are scored against the other face's `sd`. Two faces of one surface whose
 //! boundaries are all shared are one region or its complement (two lunes of a sphere): the
 //! complement when the classifier found them leaving a shared edge apart, and then clean;
-//! else undecided ([`Why::Enclosure`]). Only a shared piece the tracer gives with width
+//! else one region where the surfaces are the same as numbers, or one plane ([`one_plane`]),
+//! and a point inside one face is proved inside the other past the allowance ([`Pair::laid`],
+//! row PF9165): the faces lie on each other and cross there; else undecided
+//! ([`Why::Enclosure`]). Only a shared piece the tracer gives with width
 //! (`Overlap::has_width` at the allowance, as the boolean reads it) makes the faces one
 //! surface; a piece of no width is where the patches only touch within the coincidence (a
 //! small patch beside a face, PF1516), read as touch points for shells touching and not as
@@ -548,7 +551,8 @@
 //! **Tied folds on one surface** (row `PF2464`). A shared edge whose fold ties says only
 //! that the classifier cannot tell which face lies where near it. Where the closed forms
 //! prove the two surfaces one surface with width at the pair's reach (two planes closer
-//! than it: a box thinner than its reach, whose wide faces a heal brought onto one edge),
+//! than it: a box thinner than its reach, whose wide faces a heal brought onto one edge), or
+//! the two are the very same surface as numbers (two spline sheets laid on each other, row PF9165),
 //! there is no side to tell: the pair is read by the coincident rule above, as it was
 //! before the faces shared the edge, and the tie is no [`Undecided::FacesTangent`]. Any
 //! other tied pair stays [`Undecided::FacesTangent`], unless a net shows the two parting
@@ -2856,8 +2860,8 @@ fn pair<'n, 'b: 'n>(
             }
         }
     }
-    // A tied fold is decided only where the closed forms prove the faces one surface, with
-    // width, at the pair's reach (module doc, "Tied folds on one surface"): then nothing lies
+    // A tied fold is decided only where the closed forms, or their numbers, prove the faces one
+    // surface, with width, at the pair's reach (module doc, "Tied folds on one surface"): then nothing lies
     // on either side of the other near the edge, and the coincident rule reads the pair.
     // That closed form is the pair's own, kept for the asking below.
     let mut proved_one: Option<Intersection> = None;
@@ -2876,6 +2880,13 @@ fn pair<'n, 'b: 'n>(
                 }
                 _ => None,
             }
+        } else if a.surface() == b.surface() {
+            // One spline or procedural surface, as below: its two faces lie on each other here.
+            let pieces = one_surface_overlap(a.surface().domain(), ea, eb);
+            pieces
+                .iter()
+                .any(|o| o.has_width(a.surface(), allowed))
+                .then_some(Intersection::Coincident(pieces))
         } else {
             None
         };
@@ -4255,7 +4266,20 @@ fn pair<'n, 'b: 'n>(
         if items.len() == before && !apart && !unsettled {
             // One surface, the same edges bounding both: the faces are one region or
             // its complement, and faces that leave a shared edge apart are not one.
-            out.undecided.push(open(Why::Enclosure));
+            let laid = match pair.laid(budget, stop) {
+                Ok(l) => l,
+                Err(h) => return halt(h, open, out),
+            };
+            match laid {
+                Some((witness, depth)) => out.list.push(Finding::FacesCross {
+                    a: ia,
+                    b: ib,
+                    witness,
+                    depth,
+                    allowed: Length::from_mm(allowed),
+                }),
+                None => out.undecided.push(open(Why::Enclosure)),
+            }
             return Ok(());
         }
     }
@@ -6521,6 +6545,18 @@ impl From<BodyqError> for Halt {
     }
 }
 
+/// Whether two planes, looking the same way or opposite ways, stand no further apart than the
+/// rounding of `size` over a patch `size` across that holds both faces, wherever their origins are
+/// written on them. The distance from the world's origin takes no part: far out a true gap is no wider
+/// for it, and two planes whose digits are lost there are not known to be one.
+fn one_plane([a, b]: [&scx_surface::Plane; 2], size: f64) -> bool {
+    let [na, nb] = [a, b].map(|p| p.frame().z().as_vec());
+    let off = b.frame().origin() - a.frame().origin();
+    let reach = size + off.length();
+    let apart = off.dot(na).abs().max(off.dot(nb).abs()) + na.cross(nb).length() * reach;
+    reach.is_finite() && apart <= rounding_of_copies(reach).mm()
+}
+
 /// The pair's faces, their boundaries and the inner searches' width.
 struct Pair<'a> {
     body: &'a Brep,
@@ -6561,6 +6597,36 @@ struct Pair<'a> {
 }
 
 impl Pair<'_> {
+    /// For two faces of one surface with the same edges round both: a point of the lower face
+    /// inside the higher one, and its depth, where that is past the allowance. The two are then
+    /// one region, laid on each other (row PF9165); `None` where they are its two sides, or no
+    /// such point is proved.
+    ///
+    /// Only for the very same surface as numbers, or two planes no further apart over the faces than
+    /// the rounding of their own size ([`one_plane`]). Any other two surfaces within the allowance of
+    /// each other may bound a sound body thinner than it, and stay undecided: a box 1e-6 mm high
+    /// comes from a file as its floor and its lid, on the same four edges.
+    fn laid(&self, budget: &mut Budget, stop: &Stop) -> Result<Option<(Point3, Bracket)>, Halt> {
+        let [a, b] = self.faces;
+        let one = match (a.surface(), b.surface()) {
+            (Surface::Plane(x), Surface::Plane(y)) => {
+                let size = self.caps[0].max(self.caps[1]);
+                one_plane([x, y], size)
+            }
+            (x, y) => x == y,
+        };
+        let Some(p) = one.then(|| a.inner_point()).flatten() else {
+            return Ok(None);
+        };
+        let (on_a, _, _) = self.sd(0, p, budget, stop)?;
+        let (on_b, _, _) = self.sd(1, p, budget, stop)?;
+        let (lo, hi) = (on_a.lo.min(on_b.lo), on_a.hi.min(on_b.hi));
+        Ok((lo > self.allowed)
+            .then(|| Bracket::new(lo, hi))
+            .flatten()
+            .map(|depth| (p, depth)))
+    }
+
     /// Whether every item is proved to score no more than the allowance in uv (see the
     /// module doc): its ends within the allowance of a boundary end of a face it is scored
     /// against cut off, and the rest in cells that lie outside such a face. `false` sends
