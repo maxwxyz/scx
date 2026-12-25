@@ -70,4 +70,8 @@ Head of this round: `0e7102c8` (whole `scx-step` tests with the corpus: all 43 t
 
 - **5051738814**: Correct, fixed in `e87a2f20`. A representation is known by its attributes: it lists items. The links to one, whose names end the same way, list none. Test: `a_shape_is_a_representation`, now with five such links; it failed before.
 
-final: e87a2f20
+## Ninth round, checked against `e87a2f20`
+
+- **5051945102**: Correct, fixed in `28238aed` (`abf404e9` only satisfies Clippy). Percent escapes that are a character in UTF-8 are undone before a location is judged, so `COM%C2%B2.stp` is marked `Device`. The text given back is unchanged, and escapes that are no text stay as they are. Test: `every_way_out_of_the_folder_is_marked`, with the new cases; it failed before.
+
+final: abf404e9

@@ -41,6 +41,7 @@ An assembly is often sent as a structure file that holds the products and placem
 
 ## Review findings
 
+- **5051945102**: Correct, fixed in `28238aed` (`abf404e9` only satisfies Clippy). Percent escapes that are a character in UTF-8 are undone before a location is judged, so `COM%C2%B2.stp` is marked `Device`. The text given back is unchanged, and escapes that are no text stay as they are. Test: `every_way_out_of_the_folder_is_marked`, with the new cases; it failed before.
 - **5051738814**: Correct, fixed in `e87a2f20`. A representation is known by its attributes: it lists items. The links to one, whose names end the same way, list none. Test: `a_shape_is_a_representation`, now with five such links; it failed before.
 - **5051598247** and **5051604119** (the same point): Correct, fixed in `4bce07ba`. An equivalence counts only if its other end is a product, a version or a definition. Test: `an_equivalence_with_what_is_no_product_gives_no_files`, which failed before.
 - **5051604126**: Correct, fixed in `4bce07ba`. The module goes through the DATA sections once and looks up every entity in that one sorted list; it no longer calls `Exchange::get` at all, and `external/join.rs` never did. 20,000 empty sections with 60,000 entries took 4.9 s for the test program, now 0.3 s. Test: `many_data_sections_are_searched_once`.
@@ -58,6 +59,12 @@ Found while reading the whole diff for the same kinds of fault:
 
 ## Checks
 
+At `abf404e9`, two commits after `e87a2f20` that change only how escapes in a location are undone, and its test:
+
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- `external_files`: 30 passed. The unit tests of `scx-step`: 152 passed.
+- The whole `scx-step` tests were not repeated at this commit; the whole run is the one at `e87a2f20` below.
+
 At `e87a2f20`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
@@ -67,4 +74,4 @@ At `e87a2f20`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad`
 
 Not run: `scx-difftest` tests, and the other crates' tests.
 
-final: e87a2f20
+final: abf404e9

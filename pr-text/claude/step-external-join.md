@@ -24,13 +24,14 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 ## Limits
 
-- Two names that differ only in how an accent is encoded (one character or two) count as different, though some macOS file systems take them as one.
+- `é` as one character and as `e` with an accent are two names here, though some macOS file systems take them for one file; to treat them as one would need Unicode tables, so a caller that writes there brings names into one spelling first.
 - The structure file carries no validation properties for the assembly as a whole.
 - `join` works on product trees. The caller builds each file's bodies with `import` as before.
 - This overlaps with `claude/step-attributes-write` in `write.rs` and `write/error.rs`. Whichever lands second needs a small merge: the inner write function takes the external file names, and the practices line goes into the file description.
 
 ## Review findings
 
+- **5051916277**: Correct, and not changed. Taking both spellings of an accented letter for one needs Unicode's normalization tables, so a new library, which the maintainers have not approved for the kernel. It is stated in the documentation of `FileNames` (`5db86df1`) and under Limits.
 - **5051734513**: Correct, fixed in `e4fe8172`. Each letter is taken in its lower, upper and lower case again, so `ß`, `ẞ` and `ss` have one key. A test goes through every Unicode character and finds that all its cases share one key (`every_case_of_every_letter_has_one_key`); the pair is also in `letters_with_several_lower_cases_are_one_name`.
 - **5051734509** (the same as 5051738814 on the base PR): Correct, fixed there in `e87a2f20` and merged here. A representation is known by its list of items, so a link to one is none itself. Test: `a_shape_is_a_representation`.
 - **5051486807**: Correct, fixed in `5184c935`. Names are compared with each letter in its upper case and that in its lower case, so `Σ`, `σ` and `ς` are one. This also takes `ß` and `ss` for one: a number too many rather than a file overwritten. Test: `letters_with_several_lower_cases_are_one_name`, which failed before.
@@ -52,6 +53,12 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 Each case of the issue's table is a test: 6200 mm³ from two bolts and a plate, 200 mm³ with the plate's file missing, three levels in one file each, a loop, a structure in inches with a part in millimetres, and the round trip. The marked names are tested in the first PR.
 
+At `5db86df1`, after `e4fe8172` with the base branch merged at `abf404e9` and one more paragraph of documentation:
+
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- `external_join`: 28 passed. `external_files`: 30 passed. `write`: 61 passed. The unit tests of `scx-step`: 153 passed.
+- The whole `scx-step` tests were not repeated at this commit; the whole run is the one at `e4fe8172` below.
+
 At `e4fe8172`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
@@ -60,4 +67,4 @@ At `e4fe8172`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad`
 
 Not run: `scx-difftest` tests, and the other crates' tests.
 
-final: e4fe8172
+final: 5db86df1
