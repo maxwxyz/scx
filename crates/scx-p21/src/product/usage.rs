@@ -151,7 +151,7 @@ fn combined(
     of: Ends,
 ) -> Result<[u64; 2]> {
     let (p, at) = declared(entity(ex, id)?, HIGHER).unwrap_or_default();
-    let usage = |index| {
+    let usage = |index| -> Result<(u64, Ends)> {
         let usage = reference(id, p, index)?;
         let ends = faults.needed(ex, usages, usage, "an assembly usage")?;
         Ok((usage, ends))

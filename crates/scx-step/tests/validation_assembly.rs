@@ -154,6 +154,49 @@ fn a_row_of_four_blocks_states_its_children_and_its_notional_centroid() {
     assert_eq!(placed(&report).len(), 4);
 }
 
+/// One of the four usages is of two cubes, and the file gives them one place: their centre is not
+/// known, so the one cube there is not compared with what the file states of the two. The usages
+/// and their places are as many as before. A usage of one cube is as one that has no quantity.
+#[test]
+fn of_a_usage_of_several_pieces_no_centre_is_compared() {
+    let text = cubes(&row(false), &WriteOptions::default());
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    let (id, usage) = (ex.instances())
+        .find(|(_, e)| e.has("NEXT_ASSEMBLY_USAGE_OCCURRENCE"))
+        .unwrap();
+    let assembly = usage.params()[3].as_ref_id().unwrap();
+    let start = text.find(&format!("#{id}=")).unwrap();
+    let line = &text[start..start + text[start..].find(';').unwrap() + 1];
+    let (inherited, designator) = (line[..line.len() - 2].split_once('(').unwrap().1)
+        .rsplit_once(',')
+        .unwrap();
+    let of = |n: u32| {
+        let quantified = format!(
+            "#90001=CONTEXT_DEPENDENT_UNIT($,'each');\
+             #90002=MEASURE_WITH_UNIT(COUNT_MEASURE({n}.),#90001);\
+             #{id}=(ASSEMBLY_COMPONENT_USAGE({designator})NEXT_ASSEMBLY_USAGE_OCCURRENCE()\
+             PRODUCT_DEFINITION_RELATIONSHIP({inherited})PRODUCT_DEFINITION_USAGE()\
+             QUANTIFIED_ASSEMBLY_COMPONENT_USAGE(#90002));"
+        );
+        open(&replaced(&text, line, &quantified)).compare()
+    };
+    assert_eq!(of(1).outcome(), Outcome::Matches);
+    let two = of(2);
+    let why = Why::Incomplete {
+        definition: assembly,
+    };
+    for a in &two.answers {
+        let several = a.on == On::Occurrence(id) && a.kind == Kind::Centre;
+        let is = if several {
+            Outcome::NotChecked { why }
+        } else {
+            Outcome::Matches
+        };
+        assert_eq!(a.outcome, is, "{a}");
+    }
+    assert_eq!(placed(&two).len(), 4);
+}
+
 /// The fourth cube turned a quarter about its own z: its (10, 10, 10) goes to (290, 10, 10), and
 /// the mean of 10, 110, 210 and 290 is 155.
 #[test]
