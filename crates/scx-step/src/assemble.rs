@@ -56,7 +56,7 @@ use scx_brep::{
     ShellRecord, Tracked, UseProof, VertexId, VertexRecord, Written, pcurve,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
-use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
+use scx_mass::{MassError, MassUnsupported, Sign, solid_sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, EdgeEnd, Method, Owed, Proofs, Reads, Recorded,
@@ -177,12 +177,21 @@ fn certified_sign(
     stop: &Stop,
 ) -> core::result::Result<Sign, MassError> {
     let zone = body.resolution().zone().mm();
-    solid_sign(body, shell, zone, &mut Scratch::new(), budget, stop).map_err(|e| match e {
-        MassError::Unsupported(MassUnsupported::NoVolume { shell }) => {
-            MassError::Unsupported(MassUnsupported::SignUndecided { shell })
+    match solid_sign(body, shell, zone, &mut Scratch::new(), budget, stop) {
+        Err(MassError::Unsupported(MassUnsupported::NoVolume { shell })) => {
+            Err(MassError::Unsupported(MassUnsupported::SignUndecided {
+                shell,
+            }))
         }
-        e => e,
-    })
+        sign @ (Ok(_)
+        | Err(
+            MassError::Exhausted { .. }
+            | MassError::Cancelled
+            | MassError::Unsupported(MassUnsupported::SignUndecided { .. }),
+        )) => sign,
+        // The test for no volume reads each face's box and area, which the sign does not need.
+        Err(_) => volume_sign(body, shell, &mut Scratch::new(), budget, stop),
+    }
 }
 
 /// Whether a face on `surface` has an inner loop written the way its outer one runs turned
