@@ -197,6 +197,35 @@ pub fn face_area(
     })
 }
 
+/// One face's area and that area's first moment about `about`: what the face adds to
+/// [`Mass::area`] and [`Mass::area_first`], whatever is on its sides. A face [`mass`] measured at
+/// `accuracy` is read from the memo.
+///
+/// # Errors
+///
+/// As [`volume`], for the face; [`MassRefusal::BadReference`] for `about`.
+pub fn face_area_moment(
+    face: Face<'_>,
+    about: Point3,
+    accuracy: RelAccuracy,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Estimate, Vec3), MassError> {
+    if !(about.x.is_finite() && about.y.is_finite() && about.z.is_finite()) {
+        return Err(MassError::Refused(MassRefusal::BadReference));
+    }
+    let mut meter = Meter::new(budget, stop);
+    let mut r = memo::integrate(face, Set::Full, accuracy.get(), scratch, &mut meter)?;
+    shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
+    let area = Estimate {
+        value: r.value[0],
+        error: r.error[0],
+        owed: r.owed,
+    };
+    Ok((area, Vec3::new(r.value[1], r.value[2], r.value[3])))
+}
+
 /// The body's mass properties ([`Mass`]) as `spec` asks.
 ///
 /// # Errors

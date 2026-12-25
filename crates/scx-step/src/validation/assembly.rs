@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
 use scx_p21::Exchange;
-use scx_p21::exchange::Param;
+use scx_p21::exchange::{Instance, Param};
 
 use super::outcome::{Kind, Value, Why};
 use super::{
@@ -60,15 +60,7 @@ pub(super) fn stated<'e>(
     };
     let is = |wanted: Kind| name.trim().eq_ignore_ascii_case(wanted.item());
     if is(Kind::Children) {
-        let count = if let Some(item) = e.record("INTEGER_REPRESENTATION_ITEM") {
-            item.get(1)
-        } else {
-            match e.record("VALUE_REPRESENTATION_ITEM").and_then(|i| i.get(1)) {
-                Some(Param::Typed { name, value }) if name == "COUNT_MEASURE" => Some(&**value),
-                _ => None,
-            }
-        };
-        count
+        count(e)
             .and_then(Param::as_i64)
             .and_then(|n| u64::try_from(n).ok())
             .map(Stated::Children)
@@ -81,6 +73,21 @@ pub(super) fn stated<'e>(
         Ok(Stated::Notional(at, unit))
     } else {
         Err(Unread::Name(name))
+    }
+}
+
+/// The number item `e` gives. A simple item has its name before it; a complex one has the name in
+/// its `REPRESENTATION_ITEM`, and an integer item's number in the `LITERAL_NUMBER` it is (some
+/// files have it in the `INTEGER_REPRESENTATION_ITEM`).
+fn count(e: &Instance) -> Option<&Param> {
+    let at = usize::from(!e.is_complex());
+    if let Some(item) = e.record("INTEGER_REPRESENTATION_ITEM") {
+        let own = item.get(at);
+        return own.or_else(|| e.record("LITERAL_NUMBER")?.first());
+    }
+    match e.record("VALUE_REPRESENTATION_ITEM")?.get(at)? {
+        Param::Typed { name, value } if name == "COUNT_MEASURE" => Some(value),
+        _ => None,
     }
 }
 

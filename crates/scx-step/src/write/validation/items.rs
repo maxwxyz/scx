@@ -11,7 +11,7 @@
 //! both solids and sheets has an aspect for each. [`crate::validation::compare`] reads them back.
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, Entity, FaceId};
+use scx_brep::{EdgeId, Entity, FaceId};
 use scx_mass::{MassError, RelAccuracy, edge_length, face_area};
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
@@ -161,7 +161,8 @@ impl Items<'_> {
         if written.solids.is_empty() && written.sheets.is_empty() {
             return Ok(());
         }
-        let one: [&Brep; 1] = [b.body];
+        // As they were written: what is written twice is twice in the items the aspect names.
+        let faces = self.faces.get(body).map_or(&[][..], Vec::as_slice);
         let mut budget = cx.budget();
         let mut left = |error| {
             omitted.push(Omitted::Item {
@@ -172,7 +173,7 @@ impl Items<'_> {
         };
         let v = match totals(
             self.part,
-            &one,
+            [(b.body, faces)],
             self.accuracy,
             cx.scratch,
             &mut budget,
@@ -189,7 +190,6 @@ impl Items<'_> {
             }
         };
         let solids = Validation {
-            area: v.area - v.sheet_area.unwrap_or(0.0),
             sheet_area: None,
             sheet_centroid: None,
             ..v
@@ -197,8 +197,7 @@ impl Items<'_> {
         let sheets = Validation {
             volume: None,
             centroid: None,
-            area: v.sheet_area.unwrap_or(v.area),
-            sheet_area: v.sheet_area.or(Some(v.area)),
+            solid_area: None,
             ..v
         };
         for (kind, items, v) in [

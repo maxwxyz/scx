@@ -8,6 +8,7 @@ use std::sync::Arc;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::cbrt;
 use scx_p21::Exchange;
+use scx_p21::exchange::Param;
 
 use super::assembly::{self, Placed};
 use super::items::{self, Aspects, Group};
@@ -619,7 +620,7 @@ pub fn unit_name(ex: &Exchange, id: u64) -> Option<&str> {
         let e = ex.get(id)?;
         ["CONVERSION_BASED_UNIT", "CONTEXT_DEPENDENT_UNIT"]
             .into_iter()
-            .find_map(|n| e.record(n)?.first()?.as_str())
+            .find_map(|n| e.record(n)?.iter().find_map(Param::as_str))
     };
     own(id).or_else(|| {
         super::elements(ex, id)?

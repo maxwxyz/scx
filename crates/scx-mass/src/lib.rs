@@ -79,7 +79,7 @@ mod spec;
 mod tseries;
 mod turn;
 
-pub use body::{area, face_area, mass, shell_estimate, volume};
+pub use body::{area, face_area, face_area_moment, mass, shell_estimate, volume};
 pub use edge::edge_length;
 pub use enclose::{
     CELL_BUDGET, ORDER, Settle, Sign, SignedVolume, VolumeEnclosure, enclose_net_volume,

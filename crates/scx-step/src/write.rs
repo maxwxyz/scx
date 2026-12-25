@@ -970,9 +970,11 @@ pub fn write(
             }));
         }
         if let Some(accuracy) = opts.validation.filter(|_| !p.bodies.is_empty()) {
+            let faces = out.faces.get(pi).into_iter().flatten().map(Vec::as_slice);
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();
+            let each = bodies.iter().copied().zip(faces);
             let mut budget = cx.budget();
-            match validation::totals(pi, &bodies, accuracy, cx.scratch, &mut budget, cx.stop) {
+            match validation::totals(pi, each, accuracy, cx.scratch, &mut budget, cx.stop) {
                 Ok(mut v) if validation::within(&v, accuracy) => {
                     match validation::bounds(&bodies, cx) {
                         Ok(b) => v.bounding_box = b,

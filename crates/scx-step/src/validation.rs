@@ -193,10 +193,11 @@ impl Property<'_> {
 /// The millimetres in the length unit of representation context `#id`, when it names one length
 /// and the file states its size ([`length_mm`]).
 fn stated_length(ex: &Exchange, id: u64) -> Option<f64> {
-    let units = ex
-        .get(id)?
+    let context = ex.get(id)?;
+    // A context that is nothing else has its identifier and type first.
+    let units = context
         .record("GLOBAL_UNIT_ASSIGNED_CONTEXT")?
-        .first()?
+        .get(if context.is_complex() { 0 } else { 2 })?
         .as_list()?;
     let mut lengths = units
         .iter()
@@ -328,11 +329,15 @@ fn shape_of(ex: &Exchange, id: u64) -> Option<On> {
     if items::is_aspect(ex, id) {
         return Some(On::Aspect(id));
     }
-    let of = ex
-        .get(id)?
-        .record("PRODUCT_DEFINITION_SHAPE")?
-        .get(2)?
-        .as_ref_id()?;
+    let e = ex.get(id)?;
+    let own = e.record("PRODUCT_DEFINITION_SHAPE")?;
+    // A complex instance has it in the PROPERTY_DEFINITION it is.
+    let shape = if e.is_complex() {
+        e.record("PROPERTY_DEFINITION")?
+    } else {
+        own
+    };
+    let of = shape.get(2)?.as_ref_id()?;
     if is_definition(ex, of) {
         Some(On::Part(of))
     } else if is_occurrence(ex, of) {
@@ -580,6 +585,8 @@ struct Sum {
     by_area: [f64; 3],
     /// Whether each has one shell.
     single_shells: bool,
+    /// Whether any has the centre of its volume, which is not its area's.
+    closed: bool,
     /// Whether there is any.
     any: bool,
 }
@@ -592,6 +599,7 @@ impl Sum {
         by_volume: [0.0; 3],
         by_area: [0.0; 3],
         single_shells: true,
+        closed: false,
         any: false,
     };
 
@@ -607,6 +615,7 @@ impl Sum {
             by_volume: sum(self.by_volume, more.by_volume),
             by_area: sum(self.by_area, more.by_area),
             single_shells: self.single_shells && more.single_shells,
+            closed: self.closed || more.closed,
             any: self.any || more.any,
         }
     }
@@ -656,6 +665,7 @@ fn totals<'p>(
             by_volume: m.centroid.map(|c| c * m.volume),
             by_area: m.centroid.map(|c| c * m.area),
             single_shells: m.shells <= 1,
+            closed: m.closed,
             any: true,
         });
     }
@@ -833,7 +843,10 @@ fn judged(
             centre(c, sum.by_volume, sum.volume, size(sum), limits.centre)
         }
         (Kind::SheetCentre, Value::Point(c)) => {
-            centre(c, sum.by_area, sum.area, size(sum), limits.centre)
+            match centre(c, sum.by_area, sum.area, size(sum), limits.centre) {
+                Judged::Off { .. } if sum.closed => Judged::Skipped(Why::CentreOfVolume),
+                judged => judged,
+            }
         }
         _ => Judged::Skipped(Why::Unsupported),
     }
@@ -851,7 +864,9 @@ fn judged(
 /// sheet's its surface models' (an area-weighted centre). A volume or an area matches when it is
 /// within [`RELATIVE`] of the file's figure, a centre when it is within [`RELATIVE`] of the
 /// part's size (the side of a cube of its volume, or of a square of its area); the outer area is
-/// compared only when each body has one shell, the measured area being every shell's.
+/// compared only when each body has one shell, the measured area being every shell's. A surface
+/// model that came in as a closed solid has the centre of its volume, which says nothing against
+/// the file's centre of the area.
 #[must_use]
 pub fn check(
     ex: &Exchange,
