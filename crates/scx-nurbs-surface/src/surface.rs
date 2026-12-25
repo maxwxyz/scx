@@ -166,8 +166,9 @@ pub enum SideOrigin<const D: usize> {
     /// ([`NurbsSurface::with_poles_of`]), or stated by the writer of a record
     /// ([`NurbsSurface::with_stated_points`]).
     Point([f64; D]),
-    /// The side is one point to rounding in a net saved before records stated such points
-    /// ([`NurbsSurface::with_older_sides`]). It may be a point or a very short edge. Only the offset
+    /// The side is one point to rounding in a net read from a file that does not say whether it is one: a
+    /// record saved before records stated such points (row `PF7215`), or a file of another system (row
+    /// `PF8525`; [`NurbsSurface::with_older_sides`]). It may be a point or a very short edge. Only the offset
     /// reads it as a pole, as an estimate that owes `Owed::LegacyPole`; it is never taken as proof
     /// that the side has no width, never rewritten as a point, and never becomes [`Self::Point`].
     Older,

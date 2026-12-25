@@ -915,14 +915,17 @@ impl<const D: usize> NurbsSurface<D> {
         sides
     }
 
-    /// This net, saved in a format that did not state which sides are points, with each side that is
-    /// one point to `gamma(32)` and does not show itself exactly marked [`SideOrigin::Older`] (row
-    /// `PF7215`): the sides a kernel of that time read as points. No number changes.
+    /// This net, read from a file that does not state which sides are points, with each side that is
+    /// one point to `gamma(32)`, does not show itself exactly and has no word of its own marked
+    /// [`SideOrigin::Older`]: the sides an older kernel read as points (row `PF7215`), and those a net
+    /// from another system may have (row `PF8525`). A side wider than that is the edge it is. No number
+    /// changes.
     #[must_use]
     pub fn with_older_sides(self) -> Self {
-        let mut sides = [SideOrigin::Unstated; 4];
+        let mut sides = *self.side_origins();
         for (to, side) in sides.iter_mut().zip(Boundary::ALL) {
-            if self.ends_clamped(side)
+            if *to == SideOrigin::Unstated
+                && self.ends_clamped(side)
                 && one_point(&self.side(side)).is_none()
                 && near_point(&self.side(side))
             {

@@ -166041,6 +166041,25 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - A certified fit and the debt answer two questions: the fit how far the net is from the offset as defined, `rests_on` whether that
   definition is proved. The proof functions keep their signatures and name the second question; `WallReading::rests_on` carries it.
   No regularity or topology is proved from the estimate.
-- Dearer than the pin: a net from outside whose real pole is stored a rounding apart is refused an offset there.
+- Dearer than the pin: a net made by a caller whose real pole is stored a rounding apart is refused an offset there. Nets read from `.sc` and
+  STEP files are not: PF8525, below.
 
 sampled: `LegacyPole`, on nets of formats up to 35 only. retries: none. slow-downs: none.
+
+### PF8525, poles that arrive apart (2026-12-25): a net from another system's file is marked where a side is a point only to rounding
+
+- Of the nets in the pin's saved bodies the difftest keeps, 432 smooth sides (11,856 nets) narrow to a point: 258 are one point exactly, 139 are
+  one point's rounded products whose quotients differ, 35 are one or two units further off, the farthest 7.1e-15 apart. The file does not say of
+  the 174 whether they are points, so after PF7215 an offset there was refused `PoleUnstated`: 14 of 17 such faces, and every shell and offset
+  of the nine bodies that hold one.
+- `scx-import-sc` (a form kept, an offset's base) and `scx-step` (after `poles_within`, an offset's basis) mark such a side `SideOrigin::Older`
+  (`with_older_sides`), as a record of format 35 is read: within the pin's `gamma(32)` (`detect_pole`), on a clamped end. A side the numbers show
+  to be one point is known as before; a wider one is an edge. No number of the file changes, so points and homogeneous points keep one relation.
+- The nine bodies again: all 17 faces, 3 shells and 6 offsets of every face build, their volumes main's to every digit printed; what main refuses
+  is refused by the same cause. The results owe `LegacyPole`, which main did not say.
+- `with_older_sides` keeps a word a side already has. Written to STEP and read again the net and its marks are the same.
+- Not taken: moving such a side onto one point and calling it known. A file's rounded products can be a very short edge's, with another normal.
+- `scx-blend`'s `products_formed` (the join of two parts of one round) makes its net with the sides of the net it is made from.
+
+sampled: `LegacyPole`, now also on nets read from `.sc` and STEP files. retries: none. slow-downs: one pass over the net's sides per net read, not
+measured.

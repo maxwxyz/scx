@@ -1124,6 +1124,12 @@ fn a_side_that_shares_its_corner_with_an_edited_one_is_offset_along_the_limit() 
 /// A flattened ball about `(31.7, -84.3, 12.9)`, half axes 7.3 and 5.84 (z), of one net closed round z that
 /// states its two poles; and the same numbers as a record of format 35 or older gives them.
 fn flattened_ball() -> (NurbsSurface<3>, NurbsSurface<3>) {
+    turned_net(core::f64::consts::FRAC_1_SQRT_2)
+}
+
+/// [`flattened_ball`]'s net, `bend` the weight half-way up each quarter of its meridian: past 1 the
+/// quarter is an arc of a hyperbola, nearer its corner. Second, the same numbers of an older format.
+fn turned_net(bend: f64) -> (NurbsSurface<3>, NurbsSurface<3>) {
     let (c, r) = ([31.7, -84.3, 12.9], 7.3);
     let h = core::f64::consts::FRAC_1_SQRT_2;
     let ring = [
@@ -1142,8 +1148,8 @@ fn flattened_ball() -> (NurbsSurface<3>, NurbsSurface<3>) {
     for (i, [x, y]) in ring.into_iter().enumerate() {
         for (j, [out, up]) in half.into_iter().enumerate() {
             p.push([c[0] + r * x * out, c[1] + r * y * out, c[2] + 0.8 * r * up]);
-            let one = |odd: usize| if odd == 1 { h } else { 1.0 };
-            w.push(one(i % 2) * one(j % 2));
+            let one = |odd: usize, mid: f64| if odd == 1 { mid } else { 1.0 };
+            w.push(one(i % 2, h) * one(j % 2, bend));
         }
     }
     let quarters = |n: u8| -> KnotVector {

@@ -399,7 +399,8 @@ fn products_formed(net: &NurbsSurface<3>, allow: f64) -> Option<NurbsSurface<3>>
         return None;
     }
     let [u, v] = [ParamAxis::U, ParamAxis::V].map(|x| net.knot_vector(x).clone());
-    NurbsSurface::new(u, v, net.points().clone(), Some(w.clone())).ok()
+    let sides = *net.side_origins();
+    NurbsSurface::remade(u, v, net.points().clone(), Some(w.clone()), sides).ok()
 }
 
 /// Where the curve `rib` over `over`, in the parameters of the face `was`, lies against that face.

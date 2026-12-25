@@ -444,8 +444,19 @@ pub(crate) fn knots_joined(s: &geom::Surface, accuracy: Accuracy) -> Option<Knot
 /// surface written with uniform knots, its first lines repeated at its end) clamped on the same
 /// domain, as the pin reads them (`assembly::spline_surface`), so its boundary is its end lines
 /// and a closed one's are one. Breaks join exactly only ([`nurbs_joined`]).
+/// A side that is one point to rounding is marked so ([`marked`]).
 fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
-    Ok(nurbs_joined(b, None)?.0)
+    Ok(marked(nurbs_joined(b, None)?.0))
+}
+
+/// `n`, each side whose points are one only to rounding marked as such
+/// ([`NurbsSurface::with_older_sides`], row `PF8525`), every number as read. A file writes a rational
+/// net's quotients, rounded, so a pole its writer held comes back a rounding apart, and the file does
+/// not say whether it is a pole or a very short edge: an offset reads it as a pole by estimate, and
+/// owes `Owed::LegacyPole` for it. [`poles_within`] makes the sides that lie farther apart poles, and
+/// states how far they moved.
+fn marked(n: NurbsSurface<3>) -> NurbsSurface<3> {
+    n.with_older_sides()
 }
 
 /// [`nurbs`], its breaks joined ([`joined_net`]) exactly or, given an `accuracy`, within it,
@@ -874,6 +885,7 @@ pub(crate) fn cornered(
             let (n, closed) = closed_within(n, rec.accuracy)?;
             // A side only close to a point is an exact pole before anything is measured on it.
             let (n, poled) = poles_within(n, rec.accuracy, corners)?;
+            let n = marked(n);
             // A net that turns back on itself within the allowance is unfolded (the pin's
             // `unfolded_surface`), so the check reads no fold the file's wiggle made.
             let (n, unfolded) = match unfold::surface(&n, rec.accuracy.length())? {
@@ -1435,6 +1447,7 @@ mod tests {
     use scx_num::fmath::hypot;
     use scx_num::vector2d::Point2;
     use scx_nurbs::Approach;
+    use scx_nurbs_surface::SideOrigin;
     use scx_p21::part42::geom::{CurveForm, KnotSpec, Logical, SurfaceForm};
 
     fn accuracy(mm: f64) -> Accuracy {
@@ -2024,6 +2037,70 @@ mod tests {
         }
         assert_eq!(got.with_periods().period(ParamAxis::U), Some(8.0));
         assert_eq!(written.with_periods().period(ParamAxis::U), None);
+    }
+
+    /// Row `PF8525`: a ball's net written by a system that holds homogeneous points alone: the points
+    /// of its poles' sides are quotients, a rounding apart. The net read has the file's points, each
+    /// such side marked as one whose maker's word is missing, and an offset finds both poles. Written and
+    /// read again it is the same net, its marks the same. A side wider than rounding is an edge.
+    #[test]
+    fn a_ball_s_net_written_by_its_quotients_has_its_poles_back() {
+        let mut apart = 0;
+        for (r, x0) in [
+            (0.7, 20.0),
+            (4.1, 2.3),
+            (33.3, 7.1),
+            (5.3, 0.0),
+            (9.7, 11.9),
+        ] {
+            let at = Point3::new(x0, 0.3, -1.7);
+            let f = Frame::new(at, Vec3::new(0.3, -0.4, 0.86), Vec3::new(1.0, 0.2, 0.0)).unwrap();
+            let ball = Sphere::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+            let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let n = Surface::Sphere(ball).to_nurbs(&over).unwrap();
+            let held = NurbsSurface::from_homogeneous(
+                n.knot_vector(ParamAxis::U).clone(),
+                n.knot_vector(ParamAxis::V).clone(),
+                n.weighted_points().unwrap().clone(),
+                n.weights().unwrap().clone(),
+            )
+            .unwrap();
+            let file = written_bspline(&held);
+            let read = nurbs(&file).unwrap();
+            let points: Vec<_> = file.points.iter().flatten().copied().collect();
+            assert_eq!(
+                read.points().points(),
+                points,
+                "radius {r}: no number moves"
+            );
+            let marked = |n: &NurbsSurface<3>| {
+                let older = |s: &&SideOrigin<3>| **s == SideOrigin::Older;
+                n.side_origins().iter().filter(older).count()
+            };
+            let older = marked(&read);
+            apart += older;
+            assert_eq!(read.pole_factors().len(), 2 - older, "radius {r}");
+            assert_eq!(read.smooth_poles().len(), 2, "radius {r}");
+            let again = nurbs(&written_bspline(&read)).unwrap();
+            assert_eq!(again, read, "radius {r}");
+            assert_eq!(again.side_origins(), read.side_origins(), "radius {r}");
+            let mut wide = file.clone();
+            for (row, by) in wide.points.iter_mut().zip([0.0, 1e-9].into_iter().cycle()) {
+                for end in [0, row.len() - 1] {
+                    row[end][0] += by;
+                }
+            }
+            assert_eq!(marked(&nurbs(&wide).unwrap()), 0, "radius {r}: an edge");
+            let d = read.domain();
+            for (i, j) in (0..=8).flat_map(|i| (0..=8).map(move |j| (i, j))) {
+                let u = d.x_min() + d.x_length() * f64::from(i) / 8.0;
+                let v = d.y_min() + d.y_length() * f64::from(j) / 8.0;
+                let p = read.point([u, v], [Approach::Above; 2]).unwrap();
+                let far = Point3::from(p).distance(at);
+                assert!((far - r).abs() < 1e-12, "{r}: {u} {v} at {far}");
+            }
+        }
+        assert!(apart > 0, "every pole here shows itself");
     }
 
     /// An `OFFSET_SURFACE` of a B-spline (the pin's `offset_of_a_spline_is_its_certified_offset`,
