@@ -68,6 +68,14 @@ enum Second {
 const ZERO: Ivl = Ivl::new(0.0, 0.0);
 
 impl Bend {
+    /// The size of the second derivative along unit vectors, at most.
+    pub(super) fn size(&self) -> f64 {
+        match &self.second {
+            Second::Around(k) => k.mag(),
+            Second::Across(w) => w.iter().map(|(_, k)| k.mag()).sum(),
+        }
+    }
+
     /// The second derivative along `u` and `v`.
     pub(super) fn form(&self, u: Vec3<Ivl>, v: Vec3<Ivl>) -> Ivl {
         match &self.second {
@@ -160,6 +168,16 @@ impl Shape {
             o: l.origin(),
             a: l.direction().normalized()?.as_vec(),
             r: 0.0,
+        })
+    }
+
+    /// The point, line or circle the shape is thickened about; `None` for a plane and a cone.
+    pub(super) const fn core(&self) -> Option<Self> {
+        Some(match *self {
+            Self::Ball { o, .. } => Self::Ball { o, r: 0.0 },
+            Self::Rod { o, a, .. } => Self::Rod { o, a, r: 0.0 },
+            Self::Ring { o, a, big, .. } => Self::Ring { o, a, big, r: 0.0 },
+            Self::Plane { .. } | Self::Cone { .. } => return None,
         })
     }
 
@@ -305,12 +323,14 @@ impl Shape {
             Self::Ball { .. } => Squared {
                 w: q,
                 less: [(Vec3::splat(ZERO), ZERO); 2],
+                line: false,
             },
             Self::Rod { a, .. } => {
                 let a = exact(a);
                 Squared {
                     w: Self::split(q, a).0,
                     less: [(a, Ivl::from(1.0)), (Vec3::splat(ZERO), ZERO)],
+                    line: true,
                 }
             }
             Self::Ring { a, big, .. } => {
@@ -323,6 +343,7 @@ impl Shape {
                         (a.cross(e), Ivl::from(big) / rho),
                         (Vec3::splat(ZERO), ZERO),
                     ],
+                    line: false,
                 }
             }
             Self::Plane { .. } | Self::Cone { .. } => return None,
@@ -336,12 +357,19 @@ pub(super) struct Squared {
     pub(super) w: Vec3<Ivl>,
     /// The second derivative is `u . v` less the sum of `(x . u) (x . v) k` over these.
     less: [(Vec3<Ivl>, Ivl); 2],
+    /// Whether it is the distance from a line, the first of `less` along it.
+    line: bool,
 }
 
 impl Squared {
     /// Half the square of the distance.
     pub(super) fn half(&self) -> Ivl {
         self.w.norm_squared() * Ivl::from(0.5)
+    }
+
+    /// How far the nearest points on the curve lie apart at most, over how far the points do.
+    pub(super) fn stretch(&self) -> f64 {
+        self.less.iter().map(|(_, k)| k.hi).fold(1.0, f64::max)
     }
 
     /// The second derivative along `u` and `v`.
@@ -353,6 +381,11 @@ impl Squared {
 
     /// The second derivative along `u` twice.
     pub(super) fn along(&self, u: Vec3<Ivl>) -> Ivl {
+        if self.line {
+            // the same as below, and as exact as the angle is where `u` runs nearly along the line
+            let [(a, _), _] = self.less;
+            return u.cross(a).norm_squared();
+        }
         self.less
             .iter()
             .fold(u.norm_squared(), |s, (x, k)| s - x.dot(u).square() * *k)

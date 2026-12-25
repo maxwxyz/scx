@@ -1,0 +1,551 @@
+// Written for solidcorex. Apache-2.0.
+//! Which points of a surface or a curve lie in a face or an edge.
+//!
+//! A least place of two surfaces counts where both feet lie in their faces, and a run or an area is cut to
+//! them. The boundary of a face is its edges, less the seams, which have the face on both sides. A piece of a
+//! track no edge can meet lies on one side of the face as a whole, so its middle tells ([`Ground::stretches`]);
+//! any other piece is halved. An edge that runs along the track is found first, by the closed form of the two
+//! (a line on a line, a circle on a circle), as no halving would part them. Such a track is on the face's rim,
+//! which belongs to the face.
+
+use scx_brep::{CellSides, Edge, EdgeId, EdgeShape, Face, UvSide};
+use scx_curve::Curve;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+
+use super::super::{exact, scale};
+use super::Work;
+use super::least::Halt;
+use super::shape::Shape;
+use crate::error::{BodyqError, BodyqUnsupported};
+use crate::geom::{curve_foot, face_foot};
+
+/// An edge with what a search asks of it.
+#[derive(Clone)]
+pub(super) struct Rim<'a> {
+    pub(super) id: EdgeId,
+    pub(super) curve: &'a Curve,
+    pub(super) from: f64,
+    pub(super) to: f64,
+    pub(super) shape: Option<Shape>,
+    pub(super) bx: Extent3d,
+    /// Whether it ends where it starts, smoothly.
+    pub(super) round: bool,
+}
+
+impl<'a> Rim<'a> {
+    /// `edge` read, `None` for a collapsed one or one with no box.
+    pub(super) fn of(edge: Edge<'a>) -> Option<Self> {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let [start, end] = edge.ends();
+        let shape = Shape::of_curve(curve);
+        Some(Self {
+            id: edge.id(),
+            curve,
+            from: interval.min(),
+            to: interval.max(),
+            shape,
+            bx: edge.bounding_box()?,
+            round: start == end && matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)),
+        })
+    }
+
+    fn ends(&self) -> [Point3; 2] {
+        [self.curve.point(self.from), self.curve.point(self.to)]
+    }
+
+    /// The least distance from `p` to the edge.
+    fn distance(&self, p: Point3, work: &mut Work<'_>) -> Result<f64, BodyqError> {
+        let unread = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+            at: scx_brep::Entity::Edge(self.id),
+        });
+        let over = Extent1d::new(self.from, self.to).ok_or(unread)?;
+        let foot = curve_foot(self.curve, &over, p, unread, work.budget, work.stop)?;
+        let [a, b] = self.ends();
+        let ends = p.distance(a).min(p.distance(b));
+        Ok(foot.map_or(ends, |(_, _, d)| d.min(ends)))
+    }
+
+    /// The parameter and the point of the foot of `p` on the whole line or circle, the parameter of a
+    /// circle in the turn from the edge's start; `None` for another curve.
+    fn foot(&self, p: Point3) -> Option<(f64, Point3)> {
+        if let Curve::Circle(c) = self.curve {
+            let q = c.frame().to_local(p);
+            let t = fmath::atan2(q.y, q.x) * c.sense().sign();
+            let turn = core::f64::consts::TAU;
+            let turns = ((t - self.from) / turn).floor();
+            let t = t - turns * turn;
+            return Some((t, self.curve.point(t)));
+        }
+        let l = self.curve.as_line()?;
+        let d = l.direction();
+        let t = (p - l.origin()).dot(d) / d.length_squared();
+        Some((t, self.curve.point(t)))
+    }
+}
+
+/// A face with what a search asks of it.
+pub(super) struct Trimmed<'a> {
+    pub(super) face: Face<'a>,
+    /// Its edges but the seams and the collapsed ones.
+    pub(super) rims: Vec<Rim<'a>>,
+    pub(super) shape: Option<Shape>,
+    sides: CellSides<'a>,
+}
+
+impl<'a> Trimmed<'a> {
+    pub(super) fn of(face: Face<'a>) -> Self {
+        let mut edges: Vec<Edge<'a>> = face.uses().map(scx_brep::Use::edge).collect();
+        edges.sort_by_key(|e| e.id());
+        // an edge used twice has the face on both sides
+        let mut rims = Vec::new();
+        for same in edges.chunk_by(|a, b| a.id() == b.id()) {
+            if let [one] = same {
+                rims.extend(Rim::of(*one));
+            }
+        }
+        Self {
+            face,
+            rims,
+            shape: Shape::of_surface(face.surface()),
+            sides: face.cell_sides(),
+        }
+    }
+
+    /// Whether no point of the face has its parameters in `cell`.
+    pub(super) fn is_clear_of(&mut self, cell: Option<Extent2d>) -> bool {
+        cell.is_some_and(|c| self.sides.side_of(c) == Some(UvSide::Outside))
+    }
+
+    pub(super) fn is_inside_uv(&mut self, p: Point2) -> bool {
+        matches!(
+            self.sides.side_of_point(p),
+            Some(UvSide::Inside | UvSide::Near)
+        )
+    }
+
+    /// The least distance from `p` to the face's edges, exact where it is below `most`.
+    fn to_rims(&self, p: Point3, most: f64, work: &mut Work<'_>) -> Result<f64, BodyqError> {
+        let mut least = f64::INFINITY;
+        for r in &self.rims {
+            let bound = r.bx.min_distance_to_point(p);
+            if bound > most || bound >= least {
+                least = least.min(bound);
+                continue;
+            }
+            least = least.min(r.distance(p, work)?);
+        }
+        Ok(least)
+    }
+}
+
+/// A face, an edge or a vertex, to ask whether points lie in it.
+#[allow(clippy::large_enum_variant)] // a handful a search
+pub(super) enum Ground<'a> {
+    Face(Trimmed<'a>),
+    Edge(Rim<'a>),
+    Vertex(Point3),
+}
+
+/// A piece of a track, and the rims of the face that may meet it.
+struct Bit {
+    from: f64,
+    to: f64,
+    rims: Vec<usize>,
+}
+
+impl Ground<'_> {
+    /// Where the feet of a connected set of points lie that are within `reach` of the foot of `p`, which is
+    /// one of them: all inside, all outside, or `None` where that is not proved.
+    pub(super) fn side_within(
+        &mut self,
+        p: Point3,
+        reach: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Option<bool>, BodyqError> {
+        match self {
+            Self::Vertex(_) => Ok(Some(true)),
+            Self::Edge(r) => {
+                if r.round {
+                    return Ok(Some(true));
+                }
+                let Some((t, foot)) = r.foot(p) else {
+                    return Ok(None);
+                };
+                let clear = r.ends().iter().all(|e| foot.distance(*e) > reach);
+                Ok(clear.then_some(t <= r.to && t >= r.from))
+            }
+            Self::Face(f) => {
+                let foot = face_foot(f.face, p, work.budget, work.stop)?;
+                let side = match foot.side {
+                    Some(UvSide::Inside) => true,
+                    Some(UvSide::Outside) => false,
+                    Some(UvSide::Near) | None => return Ok(None),
+                };
+                Ok((f.to_rims(foot.point, reach, work)? > reach).then_some(side))
+            }
+        }
+    }
+
+    /// Whether the foot of `p` lies inside, or no farther than `slack` outside.
+    pub(super) fn is_inside(
+        &mut self,
+        p: Point3,
+        slack: f64,
+        work: &mut Work<'_>,
+    ) -> Result<bool, BodyqError> {
+        match self {
+            Self::Vertex(_) => Ok(true),
+            Self::Edge(r) => {
+                if r.round {
+                    return Ok(true);
+                }
+                let Some((t, foot)) = r.foot(p) else {
+                    return Ok(false);
+                };
+                let near = r.ends().iter().any(|e| foot.distance(*e) <= slack);
+                Ok(near || (r.from <= t && t <= r.to))
+            }
+            Self::Face(f) => {
+                let foot = face_foot(f.face, p, work.budget, work.stop)?;
+                if matches!(foot.side, Some(UvSide::Inside | UvSide::Near)) {
+                    return Ok(true);
+                }
+                Ok(f.to_rims(foot.point, slack, work)? <= slack)
+            }
+        }
+    }
+
+    /// Whether the foot of `p` lies inside and farther than `by` from the boundary.
+    pub(super) fn is_deep(
+        &mut self,
+        p: Point3,
+        by: f64,
+        work: &mut Work<'_>,
+    ) -> Result<bool, BodyqError> {
+        Ok(self.side_within(p, by, work)? == Some(true))
+    }
+
+    /// The stretches of `from..to` of `track` whose feet lie inside, their ends to `slack`. The stretches no
+    /// longer than that are left out. `on` is the shape the feet are taken on where the track is not a curve of
+    /// this face or edge.
+    pub(super) fn stretches(
+        &mut self,
+        track: &Curve,
+        [from, to]: [f64; 2],
+        on: Option<&Shape>,
+        slack: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Vec<[f64; 2]>, Halt> {
+        let line = Shape::of_curve(track);
+        let mut along: Vec<[f64; 2]> = Vec::new();
+        let mut rims = Vec::new();
+        if let (Self::Face(f), None) = (&*self, on) {
+            for (i, r) in f.rims.iter().enumerate() {
+                match line.and_then(|l| beside(track, &l, [from, to], r, slack)) {
+                    Some(over) => along.extend(over),
+                    None => rims.push(i),
+                }
+            }
+        }
+        let mut cuts: Vec<f64> = along
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|t| from < *t && *t < to)
+            .chain([from, to])
+            .collect();
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        let mut todo: Vec<Bit> = cuts
+            .windows(2)
+            .filter_map(|w| match w {
+                &[from, to] => Some(Bit {
+                    from,
+                    to,
+                    rims: rims.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        todo.reverse();
+        let mut inside: Vec<[f64; 2]> = Vec::new();
+        while let Some(bit) = todo.pop() {
+            work.charge(1)?;
+            let mid = 0.5 * (bit.from + bit.to);
+            let on_rim = along.iter().any(|&[a, b]| a <= mid && mid <= b);
+            let step = if on_rim {
+                Side::In
+            } else {
+                self.side_of(track, line.as_ref(), &bit, on, slack, work)?
+            };
+            match step {
+                Side::In => match inside.last_mut() {
+                    Some([_, end]) if *end >= bit.from => *end = bit.to,
+                    _ => inside.push([bit.from, bit.to]),
+                },
+                Side::Out => {}
+                Side::Cut(rims) => {
+                    if !(bit.from < mid && mid < bit.to) {
+                        return Err(Halt::Fine);
+                    }
+                    todo.push(Bit {
+                        from: mid,
+                        to: bit.to,
+                        rims: rims.clone(),
+                    });
+                    todo.push(Bit {
+                        from: bit.from,
+                        to: mid,
+                        rims,
+                    });
+                }
+            }
+        }
+        inside.retain(|&[a, b]| (track.point_over(Ivl::new(a, b)).to_vec()).width() > 4.0 * slack);
+        Ok(inside)
+    }
+
+    /// Where the piece `bit` of `track` lies ([`Self::stretches`]).
+    fn side_of(
+        &mut self,
+        track: &Curve,
+        line: Option<&Shape>,
+        bit: &Bit,
+        on: Option<&Shape>,
+        slack: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Side, Halt> {
+        let p = track.point(0.5 * (bit.from + bit.to));
+        let over = track.point_over(Ivl::new(bit.from, bit.to)).to_vec();
+        let half = (over - exact(p.to_vec())).norm().hi;
+        let small = half <= slack;
+        let Some(shape) = on else {
+            return self.side_on(track, line, bit, p, half, slack, work);
+        };
+        let near = shape.near(over);
+        let reach = near
+            .bend
+            .map_or(f64::INFINITY, |b| half * (1.0 + near.s.mag() * b.size()));
+        Ok(match self.side_within(p, reach, work)? {
+            Some(true) => Side::In,
+            Some(false) => Side::Out,
+            None if small => Side::In,
+            None => Side::Cut(Vec::new()),
+        })
+    }
+
+    /// [`Self::side_of`] for a track that is a curve of this face or edge.
+    #[allow(clippy::too_many_arguments)]
+    fn side_on(
+        &mut self,
+        track: &Curve,
+        line: Option<&Shape>,
+        bit: &Bit,
+        p: Point3,
+        half: f64,
+        slack: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Side, Halt> {
+        let Self::Face(f) = self else {
+            return Ok(match self.side_within(p, half, work)? {
+                Some(true) => Side::In,
+                Some(false) => Side::Out,
+                None if half <= slack => Side::In,
+                None => Side::Cut(Vec::new()),
+            });
+        };
+        let mut meets = Vec::new();
+        for &i in &bit.rims {
+            let Some(r) = f.rims.get(i) else { continue };
+            if r.bx.min_distance_to_point(p) > half {
+                continue;
+            }
+            let apart = line.and_then(|l| closed_distance(track, l, [bit.from, bit.to], r));
+            let clear = match apart {
+                Some(d) if d > slack => true,
+                // (a closed form may bound the distance of the whole circles alone)
+                _ => r.distance(p, work)? > half,
+            };
+            if !clear {
+                meets.push(i);
+            }
+        }
+        if !meets.is_empty() {
+            return Ok(if half <= slack {
+                Side::In
+            } else {
+                Side::Cut(meets)
+            });
+        }
+        // on a surface that closes on itself the middle may be a hair from an edge the piece only runs beside
+        let foot = face_foot(f.face, p, work.budget, work.stop)?;
+        Ok(match foot.side {
+            Some(UvSide::Inside) => Side::In,
+            Some(UvSide::Outside) => Side::Out,
+            Some(UvSide::Near) | None if half <= slack => Side::In,
+            Some(UvSide::Near) | None => Side::Cut(Vec::new()),
+        })
+    }
+}
+
+/// Where a piece of a track lies.
+enum Side {
+    In,
+    Out,
+    /// Not told: the rims that may meet it.
+    Cut(Vec<usize>),
+}
+
+/// The least distance between two segments.
+fn between_segments([a, b]: [Point3; 2], [c, d]: [Point3; 2]) -> f64 {
+    let point_to = |p: Point3, a: Point3, b: Point3| {
+        let v = b - a;
+        let l = v.length_squared();
+        let t = if l > 0.0 {
+            ((p - a).dot(v) / l).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        p.distance(a + v * t)
+    };
+    let ends = point_to(a, c, d)
+        .min(point_to(b, c, d))
+        .min(point_to(c, a, b))
+        .min(point_to(d, a, b));
+    let (u, v, w) = (b - a, d - c, a - c);
+    let n = u.cross(v);
+    let l = n.length_squared();
+    if l <= 0.0 {
+        return ends;
+    }
+    // the feet of the common perpendicular, where they lie in both
+    let s = v.cross(w).dot(n) / l;
+    let t = u.cross(w).dot(n) / l;
+    if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
+        ends.min((w.dot(n) / l.sqrt()).abs())
+    } else {
+        ends
+    }
+}
+
+/// A lower bound on the distance of a piece of a line or a circle from the edge `r`, where the two are lines,
+/// or circles about one axis.
+fn closed_distance(track: &Curve, line: &Shape, [a, b]: [f64; 2], r: &Rim<'_>) -> Option<f64> {
+    match (line, r.shape?) {
+        (Shape::Rod { .. }, Shape::Rod { .. }) => {
+            Some(between_segments([track.point(a), track.point(b)], r.ends()))
+        }
+        (
+            &Shape::Ring { o, a, big, .. },
+            Shape::Ring {
+                o: p,
+                a: n,
+                big: other,
+                ..
+            },
+        ) => {
+            let q = p - o;
+            let h = q.dot(a);
+            // circles that lean or lie beside each other are no closer than this only where they do not
+            let off = (q - a * h).length() + a.cross(n).length() * other;
+            Some((h.abs() - off).max((big - other).abs() - off))
+        }
+        _ => None,
+    }
+}
+
+/// The stretches of `from..to` of `track`, the line or circle `line`, that run along the edge `r` within `slack`;
+/// `None` where the two are not one line or one circle.
+fn beside(
+    track: &Curve,
+    line: &Shape,
+    [from, to]: [f64; 2],
+    r: &Rim<'_>,
+    slack: f64,
+) -> Option<Vec<[f64; 2]>> {
+    let far = scale(&r.bx);
+    match (line, r.shape?) {
+        (&Shape::Rod { o, a, .. }, Shape::Rod { .. }) => {
+            let [p, q] = r.ends();
+            let off = |p: Point3| (p - o).cross(a).length();
+            if off(p) > slack || off(q) > slack {
+                return None;
+            }
+            let l = track.as_line()?;
+            let d = l.direction();
+            let at = |p: Point3| (p - l.origin()).dot(d) / d.length_squared();
+            let (s, t) = (at(p), at(q));
+            let over = [s.min(t).max(from), s.max(t).min(to)];
+            Some(if over.first() < over.last() {
+                vec![over]
+            } else {
+                Vec::new()
+            })
+        }
+        (
+            &Shape::Ring { o, a, big, .. },
+            Shape::Ring {
+                o: p,
+                a: n,
+                big: other,
+                ..
+            },
+        ) => {
+            let off = o.distance(p) + (big - other).abs() + a.cross(n).length() * far;
+            if off > slack {
+                return None;
+            }
+            if r.round {
+                return Some(vec![[from, to]]);
+            }
+            let (Curve::Circle(c), Curve::Circle(k)) = (track, r.curve) else {
+                return None;
+            };
+            let angle = |p: Point3| {
+                let q = c.frame().to_local(p);
+                fmath::atan2(q.y, q.x) * c.sense().sign()
+            };
+            // the edge runs the turns of the track the same way or the other
+            let same = c.frame().z().as_vec().dot(k.frame().z().as_vec())
+                * c.sense().sign()
+                * k.sense().sign();
+            let [s, e] = r.ends();
+            let start = angle(if same > 0.0 { s } else { e });
+            let turn = core::f64::consts::TAU;
+            let long = r.to - r.from;
+            let first = ((from - start - long) / turn).ceil();
+            let mut out = Vec::new();
+            let mut at = start + first * turn;
+            while at < to {
+                let over = [at.max(from), (at + long).min(to)];
+                if over.first() < over.last() {
+                    out.push(over);
+                }
+                at += turn;
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// The widest side of a box.
+trait Width {
+    fn width(self) -> f64;
+}
+
+impl Width for Vec3<Ivl> {
+    fn width(self) -> f64 {
+        (self.x.hi - self.x.lo)
+            .max(self.y.hi - self.y.lo)
+            .max(self.z.hi - self.z.lo)
+    }
+}

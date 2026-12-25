@@ -43,18 +43,32 @@
 //! has no rate. Boundaries that cross have a gap of 0 all along the crossing, which is no place, and are
 //! refused by name ([`BodyqRefusal::Crossing`]).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_brep::{Brep, Entity, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Bracket;
+use scx_num::fmath;
+use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
+use scx_surface::{Aim, Bracket, Short};
 
-use super::{ContactError, Reached, Witness};
+use super::{ContactError, Reached, Witness, cut};
 use crate::error::{BodyqError, BodyqRefusal};
+use crate::geom::coincidence;
 
+mod area;
+mod cover;
+mod gather;
+mod least;
+mod parts;
 mod rate;
+mod section;
 mod shape;
+mod slide;
 
+use least::Halt;
+use parts::{Side, Sizes};
 use rate::Track;
 pub use rate::{GapRate, RateBracket, SmallMotion};
 
@@ -156,18 +170,88 @@ pub enum Spread {
     Pair,
     /// Pairs along two curves, in one or more pieces.
     Run(Vec<Run>),
-    /// Pairs all over two faces, or over several pairs of faces that join.
-    Area(Vec<[FaceId; 2]>),
+    /// Pairs all over two faces, or over several pairs of faces that join. An edge or a vertex may stand for one
+    /// of the two where it runs along the middle of a round face.
+    Area(Vec<[Entity; 2]>),
+}
+
+/// One side of a [`Run`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Path {
+    /// A curve.
+    Curve(Curve),
+    /// One point, as near to all of the other side: a corner in the middle of a round face.
+    Point(Point3),
+}
+
+impl Path {
+    /// The point at the parameter `t`.
+    #[must_use]
+    pub fn point(&self, t: f64) -> Point3 {
+        match self {
+            Self::Curve(c) => c.point(t),
+            Self::Point(p) => *p,
+        }
+    }
+
+    /// The parameter in `from..to` of the point nearest to `p` on a line or a circle. `None` for a point and for
+    /// another curve.
+    fn parameter(&self, p: Point3, [from, to]: [f64; 2]) -> Option<f64> {
+        match self {
+            Self::Point(_) => None,
+            Self::Curve(Curve::Circle(c)) => {
+                let q = c.frame().to_local(p);
+                let t = fmath::atan2(q.y, q.x) * c.sense().sign();
+                if !from.is_finite() {
+                    return Some(t);
+                }
+                // the turn that lies in the stretch, or nearest to it
+                let turn = core::f64::consts::TAU;
+                let t = t + ((0.5 * (from + to) - t) / turn).round() * turn;
+                Some(t.clamp(from, to))
+            }
+            Self::Curve(c) => {
+                let l = c.as_line()?;
+                let d = l.direction();
+                Some(((p - l.origin()).dot(d) / d.length_squared()).clamp(from, to))
+            }
+        }
+    }
+
+    /// About how long the stretch is: exact for a line and a circle.
+    fn length(&self, [from, to]: [f64; 2]) -> f64 {
+        match self {
+            Self::Point(_) => 0.0,
+            Self::Curve(c) => {
+                let [d] = c.jet::<1>(0.5 * (from + to), Approach::Above).d;
+                d.length() * (to - from)
+            }
+        }
+    }
+}
+
+/// The work of a search and the caller's stop.
+struct Work<'b> {
+    budget: &'b mut Budget,
+    stop: &'b Stop,
+}
+
+impl Work<'_> {
+    fn charge(&mut self, units: u64) -> Result<(), BodyqError> {
+        self.stop.check()?;
+        self.budget.charge(units)?;
+        Ok(())
+    }
 }
 
 /// A piece of a place along two curves: at each parameter from `from` to `to` the point of `a` and the
 /// point of `b` are a nearest pair.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
-    /// The curve on the first body, a line or a circle.
-    pub a: Curve,
-    /// The curve on the second body, of the same kind and speed.
-    pub b: Curve,
+    /// The points of the first body.
+    pub a: Path,
+    /// The points of the second body.
+    pub b: Path,
     /// Where the piece starts.
     pub from: f64,
     /// Where it ends.
@@ -212,6 +296,222 @@ pub fn nearest_places(
     if !(within.is_finite() && within >= 0.0) {
         return Err(BodyqError::Refused(BodyqRefusal::Tolerance).into());
     }
-    let _ = (a, faces_a, b, faces_b, budget, stop);
-    Err(BodyqError::Refused(BodyqRefusal::EmptyBody).into())
+    let (faces_a, faces_b) = (parts::listed(a, faces_a)?, parts::listed(b, faces_b)?);
+    let near = near_gap(a, &faces_a, b, &faces_b, budget, stop)?;
+    let mut search = Search {
+        within,
+        least: near.upper(),
+        lower: near.lower(),
+        first: near,
+        finds: Vec::new(),
+        closures: [BTreeMap::new(), BTreeMap::new()],
+        touch: touch_of(a, b),
+        at: [
+            Entity::Face(first_of(&faces_a)?),
+            Entity::Face(first_of(&faces_b)?),
+        ],
+    };
+    let mut work = Work { budget, stop };
+    match search.run(a, &faces_a, b, &faces_b, &mut work) {
+        Ok(()) => search.done(),
+        Err(Halt::Cross) => {
+            let [a, b] = search.at;
+            Err(BodyqError::Refused(BodyqRefusal::Crossing { a, b }).into())
+        }
+        Err(Halt::Fine) => Err(search.short(Short::Precision)),
+        Err(Halt::Cut(e)) => Err(cut(e, search.some())),
+    }
+}
+
+/// The share of a caller's budget, and the most work, the first look at the gap may take ([`near_gap`]): a bound on the
+/// work, not a tolerance.
+const FIRST_LOOK: u64 = 8;
+const FIRST_LOOK_MOST: u64 = 2048;
+
+/// The distance two boundaries count as touching at.
+fn touch_of(a: &Brep, b: &Brep) -> f64 {
+    coincidence(a, None).max(coincidence(b, None))
+}
+
+/// A first bracket of the gap by [`super::faces_contact`]'s search, cut short once the boundaries are proved apart. Its upper
+/// end bounds what the search below has to look at, and a lower end above 0 spares it the crossings.
+fn near_gap(
+    a: &Brep,
+    faces_a: &[FaceId],
+    b: &Brep,
+    faces_b: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Bracket, ContactError<SomePlaces>> {
+    let mut own = Budget::new((budget.remaining() / FIRST_LOOK).min(FIRST_LOOK_MOST));
+    let aim = Aim::Decide {
+        allowance: 0.0,
+        width: touch_of(a, b),
+    };
+    let got = super::faces_contact(a, faces_a, b, faces_b, aim, &mut own, stop);
+    budget.record(own.used());
+    match got {
+        Ok(g) => Ok(g.gap),
+        Err(ContactError::Short { reached, why }) => {
+            if matches!(why, Short::Stopped) {
+                let some = SomePlaces {
+                    gap: reached.gap,
+                    places: Vec::new(),
+                };
+                return Err(ContactError::Short { reached: some, why });
+            }
+            Ok(reached.gap)
+        }
+        Err(ContactError::Query(e)) => Err(e.into()),
+    }
+}
+
+fn first_of(faces: &[FaceId]) -> Result<FaceId, BodyqError> {
+    faces
+        .first()
+        .copied()
+        .ok_or(BodyqError::Refused(BodyqRefusal::EmptyBody))
+}
+
+/// A search for the places.
+struct Search {
+    within: f64,
+    /// The gap is no more than this.
+    least: f64,
+    /// It is no less than this.
+    lower: f64,
+    /// The first bracket of it.
+    first: Bracket,
+    finds: Vec<parts::Find>,
+    closures: [BTreeMap<Entity, BTreeSet<Entity>>; 2],
+    touch: f64,
+    /// The pair read last.
+    at: [Entity; 2],
+}
+
+impl Search {
+    fn run(
+        &mut self,
+        a: &Brep,
+        faces_a: &[FaceId],
+        b: &Brep,
+        faces_b: &[FaceId],
+        work: &mut Work<'_>,
+    ) -> Result<(), Halt> {
+        let mut side_a = Side::of(a, faces_a, self.touch, work)?;
+        let mut side_b = Side::of(b, faces_b, self.touch, work)?;
+        self.closures = [side_a.closures(), side_b.closures()];
+        let (Some(box_a), Some(box_b)) = (side_a.bx(), side_b.bx()) else {
+            return Err(Halt::Fine);
+        };
+        let all = box_a.union(box_b);
+        let far = super::scale(&all);
+        let size = far.max(all.max_dimension());
+        // a body whose edges stand off its faces is read that much farther
+        let off = side_a.stray() + side_b.stray();
+        // boundaries proved apart do not cross; others may by a touch, which is read as a gap of its depth
+        let cross = self.lower <= 0.0;
+        let slack = parts::SLACK * size;
+        let spare = off + slack + if cross { self.touch } else { 0.0 };
+        let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for &fa in faces_a {
+            for &fb in faces_b {
+                work.charge(1)?;
+                if side_a.apart(fa, &side_b, fb) > self.least + self.within + spare {
+                    continue;
+                }
+                for i in side_a.closure(fa) {
+                    pairs.extend(side_b.closure(fb).map(|j| (i, j)));
+                }
+            }
+        }
+        // the nearest boxes first, as what they hold bounds the rest
+        let mut order: Vec<(f64, usize, usize)> = Vec::with_capacity(pairs.len());
+        for (i, j) in pairs {
+            work.charge(1)?;
+            if let (Some(p), Some(q)) = (side_a.patches.get(i), side_b.patches.get(j)) {
+                order.push((p.bx.min_distance(&q.bx), i, j));
+            }
+        }
+        order.sort_by(|x, y| {
+            x.0.total_cmp(&y.0)
+                .then_with(|| (x.1, x.2).cmp(&(y.1, y.2)))
+        });
+        for (d, i, j) in order {
+            let most = self.least + self.within + spare;
+            if d > most {
+                break;
+            }
+            if let (Some(p), Some(q)) = (side_a.patches.get(i), side_b.patches.get(j)) {
+                self.at = [p.entity, q.entity];
+            }
+            let sizes = Sizes {
+                slack,
+                far,
+                touch: self.touch,
+                most,
+                cross,
+            };
+            let found = parts::solve(&mut side_a, i, &mut side_b, j, sizes, work)?;
+            for f in found {
+                self.least = self.least.min(f.gap.hi);
+                self.finds.push(f);
+            }
+        }
+        Ok(())
+    }
+
+    /// The places of the finds within reach.
+    fn places(&mut self) -> Vec<Place> {
+        let most = self.least + self.within;
+        let finds: Vec<_> = core::mem::take(&mut self.finds)
+            .into_iter()
+            .filter(|f| f.gap.lo <= most)
+            .collect();
+        gather::gather(finds, &self.closures, self.touch)
+    }
+
+    /// The complete answer. A gap below every place found has none of them for its own: something was
+    /// missed, and the list is no answer.
+    fn done(mut self) -> Result<NearestPlaces, ContactError<SomePlaces>> {
+        let places = self.places();
+        let lowest = places
+            .iter()
+            .map(|p| p.gap.lower())
+            .fold(f64::INFINITY, f64::min);
+        let gap = Bracket::new(self.lower.max(lowest).min(self.least), self.least);
+        match gap {
+            Some(gap) if lowest <= self.least => Ok(NearestPlaces {
+                gap,
+                within: self.within,
+                places,
+            }),
+            _ => Err(ContactError::Short {
+                reached: SomePlaces {
+                    gap: self.bracket(),
+                    places,
+                },
+                why: Short::Precision,
+            }),
+        }
+    }
+
+    fn bracket(&self) -> Bracket {
+        Bracket::new(self.lower.min(self.least), self.least).unwrap_or(self.first)
+    }
+
+    /// What is found so far.
+    fn some(&mut self) -> SomePlaces {
+        SomePlaces {
+            places: self.places(),
+            gap: self.bracket(),
+        }
+    }
+
+    fn short(&mut self, why: Short) -> ContactError<SomePlaces> {
+        ContactError::Short {
+            reached: self.some(),
+            why,
+        }
+    }
 }

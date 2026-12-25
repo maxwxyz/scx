@@ -15,7 +15,7 @@
 use core::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use scx_brep::{Brep, Entity, FaceId, UvSide};
+use scx_brep::{Brep, Entity, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -27,7 +27,7 @@ use super::super::{ROUND, exact};
 use super::Place;
 use super::shape::Shape;
 use crate::error::{BodyqError, BodyqRefusal};
-use crate::geom::face_foot;
+use crate::geom::{edge_foot, face_foot};
 
 /// The most cuts [`least_over`] makes. A smooth function settles in some 50; one that does not is
 /// answered by the bracket reached.
@@ -186,7 +186,7 @@ pub(super) enum Way {
         centre: Point3,
         radius: f64,
         sign: f64,
-        covers: [Cover; 2],
+        covers: Vec<Cover>,
     },
     /// The inside of an area of two tori about one circle, the normal `sign` times the direction from
     /// the circle.
@@ -196,34 +196,42 @@ pub(super) enum Way {
         major: f64,
         minor: f64,
         sign: f64,
-        covers: [Cover; 2],
+        covers: Vec<Cover>,
     },
     /// A touch with no common normal.
     Bare { a: Entity, b: Entity },
 }
 
-/// A face, kept to ask whether it holds a point.
+/// A face or an edge, kept to ask whether it holds a point.
 #[derive(Clone)]
 pub(super) struct Cover {
     pub(super) body: Brep,
-    pub(super) face: FaceId,
+    pub(super) entity: Entity,
 }
 
 impl core::fmt::Debug for Cover {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "Cover({})", self.face)
+        write!(f, "Cover({})", self.entity)
     }
 }
 
 impl Cover {
-    /// Whether the face holds the foot of `p` on its surface.
+    /// Whether the foot of `p` lies in it. A vertex is the foot of every point.
     fn holds(&self, p: Point3) -> bool {
-        // perf: a closed form on the kinds an area is found on, once a rate and face
-        let mut own = Budget::unlimited();
-        self.body
-            .face(self.face)
-            .and_then(|f| face_foot(f, p, &mut own, &Stop::new()).ok())
-            .is_some_and(|foot| matches!(foot.side, Some(UvSide::Inside | UvSide::Near)))
+        // perf: a closed form on the kinds an area is found on, once a rate and side
+        let (mut own, stop) = (Budget::unlimited(), Stop::new());
+        match self.entity {
+            Entity::Face(f) => self
+                .body
+                .face(f)
+                .and_then(|f| face_foot(f, p, &mut own, &stop).ok())
+                .is_some_and(|foot| matches!(foot.side, Some(UvSide::Inside | UvSide::Near))),
+            Entity::Edge(e) => self.body.edge(e).is_some_and(|e| {
+                let [start, end] = e.ends();
+                start == end || matches!(edge_foot(e, p, &mut own, &stop), Ok(Some(_)))
+            }),
+            _ => true,
+        }
     }
 }
 

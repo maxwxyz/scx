@@ -45,6 +45,7 @@ mod mid_joint;
 mod mid_move_limits;
 mod mid_walls;
 mod mirrored_seat;
+mod nearest_places;
 mod nearest_rims;
 mod normal_angle;
 mod nurbs_cast;
