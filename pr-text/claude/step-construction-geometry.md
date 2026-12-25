@@ -106,8 +106,8 @@ All five apply and are fixed. The tests of the first, second, fourth and fifth f
 
 At 7f8abed4, the last commit, with the NIST files present:
 
-- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): @RESULT494@.
-- The tests of `scx-iges`, which imports through `scx-step`: @IGES494@.
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1016 passed, 0 failed, 11 ignored.
+- The tests of `scx-iges`, which imports through `scx-step`: 41 passed, 0 failed.
 - Bodies, placements and warnings of the 33 NIST files: the same as at bfd985f6.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
