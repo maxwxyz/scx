@@ -274,7 +274,7 @@ pub enum KeepError {
         face: FaceId,
     },
     /// The blend of a circular rim would leave a gap under a boss that overhangs it, which
-    /// [`crate::WallFoot::Stop`] never does (row PF9317 is to build it filled).
+    /// [`crate::WallFoot::Stop`] never does (row PF9317; PF9334 is to build it filled).
     GapUnder {
         /// The face the boss stands on.
         support: FaceId,

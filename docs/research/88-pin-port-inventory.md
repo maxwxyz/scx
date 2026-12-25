@@ -167029,3 +167029,21 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+
+## PF9205, PF9278 as built (12-25): the rim of a turned bar beside its holes
+
+Bosses round the axis are as they were: under `KeepEdges` the blend stops at the foot (D134 to D136). So are concave rims.
+
+| Case | What scx said, and why | Now |
+|---|---|---|
+| PF9278: the rim of a blind hole in a square, two-disc or round bar, the blend wider than the face round it | not kept: the outline of the face went round the axis within the band and was taken for a boss's foot | an outer loop is no footprint (`keep_features::ahead`) |
+| PF9205: a blind hole that holds all of the flat the blend leaves (solidcore 9073.363616 for one rim, 7289.574785 for both) | BL36c. `Band::disc` read a circle round the axis as the disc it bounds | it is read from `abs(d - r)` out, and the hole is kept |
+| PF9205: a hole or a bore across the contact circle (solidcore 10339.707926) | BL16 at some angles round the axis and not at others. The region took the point the mouth's circle starts at, the wall's seam moved round, the circle of the floor or of the far mouth then started elsewhere, and `strayed` read that face as reached | a face whose whole circles only start elsewhere is not changed (`crease::without_rewritten`) |
+| the same, and a bore round the axis, under a round wider than half the bar | BL36c. The ball is wider than its centre's circle, the torus crosses itself, and `turned_region` took its arc's surface for the round only above a floor | taken always; it is still held to three points of the section |
+
+- Every hole astride stays on the insert's route, the one that built some of them before; `keep_features` is not asked for them.
+- Against the base, 2376 blends of a bar's end (12 places round and off the axis, sizes 1 to 12, holes, bores, bosses, rounds and chamfers, both overflow options, both proof modes, nets), each volume against an integral: 244 refused before are right now (122 holes, 122 bores), none that was right is lost. Nine rounds under a boss that hangs over the contact circle were built with a gap by the same change; they are refused by name (PF9317; PF9334 is to build them). Of 300 blends of a hole's rim, 30 refused before are right now.
+- Full check undecided on 18 of the 244 (the crossing of the round that crosses itself with a hole's wall): radius 1 at 0.01 under 11, at 6 under 6.1 in Sample, and nets of radius 1 at 0.5.
+- Still refused: a chamfer as wide as its bar; a blind hole near the wall whose box reaches past the bar (1.2 at 10.4, turned by 0.8: `delete_faces` answers `MeetsOtherFaces` by its boxes).
+- sampled: no new site. A round wider than half the bar states `NurbsEdgeFoot` and `RunAlongSampled`, in Prove too, as such rounds do. retries: none. slow-downs: none known; the outer loop and the turn about the axis are read only for a loop found in the band.
+- Tests: `pin_c32_rounds`.
