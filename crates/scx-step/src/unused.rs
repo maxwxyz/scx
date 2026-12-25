@@ -127,21 +127,44 @@ pub(crate) const SURFACES: [&str; 31] = [
 /// The one shape representation of [`KNOWN`] that lists curves and does not end as the others.
 const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 
-/// The records that only place others or join them to one curve, edge set, face or surface:
-/// what holds one holds what stands in it, as with [`CURVES`] and [`SURFACES`].
-const THROUGH: [&str; 12] = [
+/// The other kinds of [`KNOWN`] that geometry and topology are made of (ISO 10303-42) and that
+/// refer to more of it, those that place it, and the frames of views and symbols: what holds
+/// one holds what stands in it, as with [`CURVES`] and [`SURFACES`]. None leads out of the
+/// geometry. A point and a direction refer to nothing.
+const THROUGH: [&str; 33] = [
+    "AXIS1_PLACEMENT",
+    "AXIS2_PLACEMENT_2D",
+    "AXIS2_PLACEMENT_3D",
+    "CARTESIAN_TRANSFORMATION_OPERATOR",
+    "CARTESIAN_TRANSFORMATION_OPERATOR_2D",
+    "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
+    "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM",
     "COMPOSITE_CURVE_SEGMENT",
     "CONNECTED_EDGE_SET",
     "CONNECTED_FACE_SET",
     "DEFINITIONAL_REPRESENTATION",
+    "DEGENERATE_PCURVE",
+    "EVALUATED_DEGENERATE_PCURVE",
     "FACE_BOUND",
     "FACE_OUTER_BOUND",
     "LOOP",
     "MAPPED_ITEM",
+    "PLACEMENT",
+    "PLANAR_BOX",
+    "POINT_ON_CURVE",
+    "POINT_ON_SURFACE",
+    "POINT_REPLICA",
+    "POLY_LOOP",
     "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT",
     "REPRESENTATION_MAP",
     "SURFACE_PATCH",
     "SYMBOL_REPRESENTATION_MAP",
+    "SYMBOL_TARGET",
+    "VECTOR",
+    "VERTEX",
+    "VERTEX_LOOP",
+    "VERTEX_POINT",
+    "VIEW_VOLUME",
 ];
 
 /// The group of an unused record: a named one, or its kind's own name.
@@ -382,9 +405,18 @@ impl<'a> Kinds<'a> {
             open.push(start);
             while let Some(id) = open.pop() {
                 let records = self.ex.get(id).map_or(&[][..], Instance::records);
+                // A tessellated item holds tessellated items and its placement; the exact shape
+                // it names is the one it stands for (`geometric_link`).
+                let mesh = records.iter().any(|r| tessellated::is_name(&r.name));
+                let inside = |r: &Record| {
+                    !mesh || tessellated::is_name(&r.name) || r.name.contains("PLACEMENT")
+                };
                 for r in records.iter().flat_map(|r| &r.params).flat_map(refs) {
                     let holds = |e: &Instance| {
-                        self.placed.contains_key(&r) || self.mapped.contains(&r) || self.holds(e)
+                        e.records().iter().any(inside)
+                            && (self.placed.contains_key(&r)
+                                || self.mapped.contains(&r)
+                                || self.holds(e))
                     };
                     if !outside.contains(&r)
                         && !held.contains(&r)
@@ -464,5 +496,12 @@ mod tests {
             named("SURFACE", &SURFACES),
             ["COMPOSITE_CURVE_ON_SURFACE", "POINT_ON_SURFACE"]
         );
+        // Of the rest, only what refers to nothing is left out.
+        let all = [&CURVES[..], &SURFACES, &THROUGH].concat();
+        let ends = "EDGE FACE LOOP PATH SHELL VERTEX PLACEMENT VECTOR OPERATOR REPLICA PCURVE";
+        for end in ends.split(' ') {
+            assert_eq!(named(end, &all), [""; 0], "{end}");
+        }
+        assert_eq!(named("POINT", &all), ["CARTESIAN_POINT", "POINT"]);
     }
 }
