@@ -13,6 +13,7 @@ use scx_boolean::{Interference, interference};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -65,14 +66,20 @@ fn plate(at: &Frame) -> Brep {
     extrude(&region, at, span, &doc).unwrap().body
 }
 
+/// The cosine and the sine of `degrees`.
+fn turn(degrees: f64) -> (f64, f64) {
+    let t = degrees.to_radians();
+    (fmath::cos(t), fmath::sin(t))
+}
+
 /// The pin, 20 long, its middle in the plate's: moved by `across` along the frame's `x`, then turned by `degrees` about
 /// its middle toward the way `way` degrees round from `x`.
 fn pin(at: &Frame, across: f64, degrees: f64, way: f64) -> Brep {
     let (x, y, z) = (at.x().as_vec(), at.y().as_vec(), at.z().as_vec());
-    let (w, t) = (way.to_radians(), degrees.to_radians());
-    let toward = x * w.cos() + y * w.sin();
-    let axis = z * t.cos() + toward * t.sin();
-    let side = toward * t.cos() - z * t.sin();
+    let ((cw, sw), (c, s)) = (turn(way), turn(degrees));
+    let toward = x * cw + y * sw;
+    let axis = z * c + toward * s;
+    let side = toward * c - z * s;
     let middle = at.origin() + x * across + z * HALF;
     let base = Frame::new(middle - axis * 10.0, axis, side).unwrap();
     let (r, h) = (Length::from_mm(PIN), Length::from_mm(20.0));
@@ -139,9 +146,9 @@ fn a_pin_past_its_play_is_as_deep_as_it_is_off_past_it() {
 /// Off along the way it leans, the pin is pushed back square to its own axis until its nearer rim is clear.
 #[test]
 fn a_leaning_pin_past_its_play_is_as_deep_as_its_nearer_rim() {
-    for (off, degrees) in [(0.15, 0.25_f64), (0.05, 1.0)] {
-        let t = degrees.to_radians();
-        let want = PIN - ((BORE - off) * t.cos() - HALF * t.sin());
+    for (off, degrees) in [(0.15, 0.25), (0.05, 1.0)] {
+        let (c, s) = turn(degrees);
+        let want = PIN - ((BORE - off) * c - HALF * s);
         each(off, degrees, 0.0, 4 * MOST, |got| {
             let d = depth(&got);
             holds(d, want);
@@ -155,7 +162,8 @@ fn a_leaning_pin_past_its_play_is_as_deep_as_its_nearer_rim() {
 /// the lower is how deep one rim lies, which is less.
 #[test]
 fn a_pin_leaning_across_the_way_it_is_off_is_pushed_clear_of_both_rims() {
-    let (side, play) = (HALF * 0.25_f64.to_radians().tan(), BORE - PIN);
+    let (c, s) = turn(0.25);
+    let (side, play) = (HALF * s / c, BORE - PIN);
     let want = 0.15 - (play * play - side * side).sqrt();
     each(0.15, 0.25, 90.0, 16 * MOST, |got| {
         let d = depth(&got);

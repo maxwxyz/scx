@@ -14,6 +14,7 @@
 use scx_bodyq::{Contact, Interiors, contact, faces_contact};
 use scx_brep::{Brep, Document, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -60,13 +61,19 @@ fn plate(at: &Frame) -> Brep {
     extrude(&region, at, span, &doc).unwrap().body
 }
 
+/// The cosine and the sine of `degrees`.
+fn lean(degrees: f64) -> (f64, f64) {
+    let t = degrees.to_radians();
+    (fmath::cos(t), fmath::sin(t))
+}
+
 /// The pin, 20 long, its middle in the plate's: moved by `across` along the frame's `x`, then
 /// turned by `degrees` about its middle in the plane of `x` and the bore's axis.
 fn pin(at: &Frame, across: f64, degrees: f64) -> Brep {
     let (x, z) = (at.x().as_vec(), at.z().as_vec());
-    let t = degrees.to_radians();
-    let axis = z * t.cos() + x * t.sin();
-    let side = x * t.cos() - z * t.sin();
+    let (c, s) = lean(degrees);
+    let axis = z * c + x * s;
+    let side = x * c - z * s;
     let middle = at.origin() + x * across + z * HALF;
     let base = Frame::new(middle - axis * 10.0, axis, side).unwrap();
     let (r, h) = (Length::from_mm(PIN), Length::from_mm(20.0));
@@ -76,9 +83,9 @@ fn pin(at: &Frame, across: f64, degrees: f64) -> Brep {
 /// The gap of a clear pin: the least distance of the bore's rims from the pin's axis, less its
 /// radius. The rims' nearest points are in the plane the pin leans in.
 fn exact(across: f64, degrees: f64) -> f64 {
-    let t = degrees.to_radians();
+    let (c, s) = lean(degrees);
     let ways = [(BORE, HALF), (BORE, -HALF), (-BORE, HALF), (-BORE, -HALF)];
-    ways.map(|(x, z)| ((x - across) * t.cos() - z * t.sin()).abs() - PIN)
+    ways.map(|(x, z)| ((x - across) * c - z * s).abs() - PIN)
         .into_iter()
         .fold(f64::INFINITY, f64::min)
 }

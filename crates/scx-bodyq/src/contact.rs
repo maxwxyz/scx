@@ -2385,7 +2385,6 @@ fn search_within<'a>(
         Aim::Decide { allowance, width } | Aim::Bound { allowance, width } => allowance - width,
     };
     let mut heap = Queue::new(most);
-    let queued = std::cell::Cell::new(0_u64);
     // whether a pair was set aside for each body's boundary (see `no_inner_least`)
     let mut aside = [false, false];
     // the pairs the search starts from
@@ -2393,13 +2392,12 @@ fn search_within<'a>(
     // the pairs after which it asks whether two faces come nearest at an edge
     let late = started.saturating_add(NESTED_AFTER);
     let (mut ruled_a, mut ruled_b) = (ruled::Ruled::default(), ruled::Ruled::default());
-    let nested = nested::Nested::default();
     // perf: how near two cells come away from the edges of both their faces, which then stand for the rest of them
     // ([`nested`], issue 521): asked once the search has queued many pairs, 0 before and where nothing is proved
-    let inner_gap = |pa: &Part<'a>, pb: &Part<'a>| -> f64 {
+    let inner_gap = |heap: &mut Queue<'a>, pa: &Part<'a>, pb: &Part<'a>| -> f64 {
         match (pa, pb) {
-            (Part::Cell(x), Part::Cell(y)) if queued.get() >= late => {
-                let gap = nested.inner_gap(x.face, y.face);
+            (Part::Cell(x), Part::Cell(y)) if heap.queued >= late => {
+                let gap = heap.nested.inner_gap(x.face, y.face);
                 let boxed = gap > 0.0 && rims_a().is_some() && rims_b().is_some();
                 if boxed { gap } else { 0.0 }
             }
@@ -2414,7 +2412,7 @@ fn search_within<'a>(
                     best: &Best,
                     axis: &mut Axis|
      -> Option<f64> {
-        let seq = queued.get();
+        let seq = heap.queued;
         // perf: boxes further apart than the aim asks settle a pair the search starts from, and
         // boxes no nearer than the best pair settle any other, before the other bounds are read
         let mut lo = box_gap(&pa.bx(), &pb.bx()).max(floor);
@@ -2450,7 +2448,7 @@ fn search_within<'a>(
             *aside = [true; 2];
             return None;
         }
-        let inner = inner_gap(&pa, &pb);
+        let inner = inner_gap(heap, &pa, &pb);
         if inner > lo {
             *aside = [true; 2];
             if inner >= best.upper {
@@ -2477,7 +2475,7 @@ fn search_within<'a>(
             a: pa,
             b: pb,
         });
-        queued.set(seq + 1);
+        heap.queued += 1;
         Some(lo)
     };
     let mut best = Best {
@@ -2691,7 +2689,7 @@ fn search_within<'a>(
             stop.check()?;
             budget.charge(1)?;
             // a pair queued before the search asked where its faces come nearest goes back at that bound, uncut
-            if inner_gap(&top.a, &top.b) > top.lower {
+            if inner_gap(&mut heap, &top.a, &top.b) > top.lower {
                 push(
                     &mut heap, &mut aside, top.a, top.b, top.lower, &best, &mut axis,
                 );
@@ -2778,6 +2776,10 @@ struct Queue<'a> {
     most: usize,
     /// The least lower bound of a pair there was no room for, infinite where there is none.
     spilled: f64,
+    /// The pairs made, those there was no room for among them: each takes its number from it.
+    queued: u64,
+    /// How near the faces of the pairs come away from their edges, asked once many are made ([`NESTED_AFTER`]).
+    nested: nested::Nested,
 }
 
 impl<'a> Queue<'a> {
@@ -2786,6 +2788,8 @@ impl<'a> Queue<'a> {
             pairs: BinaryHeap::new(),
             most,
             spilled: f64::INFINITY,
+            queued: 0,
+            nested: nested::Nested::default(),
         }
     }
 

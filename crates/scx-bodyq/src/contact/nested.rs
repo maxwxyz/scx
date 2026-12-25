@@ -37,7 +37,6 @@
 //!
 //! With both faces' edges in the search, what is proved bounds any two of their cells.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use scx_brep::{Face, FaceId, UvSide};
@@ -50,14 +49,13 @@ use super::{ROUND, exact, heights, radii, scale};
 
 /// The answers of [`inner_gap`], one for each two faces a search meets, the first body's face first.
 #[derive(Default)]
-pub(super) struct Nested(RefCell<BTreeMap<(FaceId, FaceId), f64>>);
+pub(super) struct Nested(BTreeMap<(FaceId, FaceId), f64>);
 
 impl Nested {
     /// [`inner_gap`] of `f` and `g`, worked out once; 0 where nothing is proved.
-    pub(super) fn inner_gap(&self, f: Face<'_>, g: Face<'_>) -> f64 {
+    pub(super) fn inner_gap(&mut self, f: Face<'_>, g: Face<'_>) -> f64 {
         *self
             .0
-            .borrow_mut()
             .entry((f.id(), g.id()))
             .or_insert_with(|| inner_gap(f, g).unwrap_or(0.0))
     }

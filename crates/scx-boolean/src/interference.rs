@@ -48,9 +48,10 @@
 //! the build refuses, so does this (PF6864).
 //!
 //! **Work.** The search's units (one per pair split, cell or piece, projection and range
-//! read), and again for each push of a pin sunk in its bore's wall; `flush_contact`'s on the touching path; the Boolean's stages where the search
+//! read); `flush_contact`'s on the touching path; the Boolean's stages where the search
 //! could not decide; on the overlapping path, the point classifications, a projection per
-//! face for each clearance and a range read per face and direction.
+//! face for each clearance and a range read per face and direction, and the search again for
+//! each push of a pin sunk in the wall of its bore.
 
 use scx_bodyq::{
     BodyqError, BodyqUnsupported, Contact as Met, ContactError, Flush, FlushDoubt, Interiors,
