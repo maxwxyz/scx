@@ -595,3 +595,26 @@ fn a_note_goes_with_the_record_it_is_on() {
     assert_eq!(got.tolerances.len(), pmi.tolerances.len() - 1);
     assert_eq!(got.notes, [Note::new("second", NoteOn::Record(on(1)))]);
 }
+
+/// The `GENERAL_PROPERTY` that some systems give a note beside its property is no attribute the
+/// import left behind; one of another name is.
+#[test]
+fn a_notes_general_property_is_no_unused_attribute() {
+    let (bodies, _) = every_kind();
+    let pmi = Pmi {
+        notes: vec![Note::new("DEBURR", NoteOn::Part)],
+        ..Pmi::default()
+    };
+    let text = export(&bodies, pmi).unwrap().into_parts().0.text;
+    let unused = |name: &str| {
+        let more = format!("#90001=GENERAL_PROPERTY('','{name}',$);\n");
+        let at = text.rfind("ENDSEC;").unwrap();
+        let text = format!("{}{more}{}", &text[..at], &text[at..]);
+        let ex = parse(&text).unwrap().exchange;
+        let report = read(&ex, &ReadOptions::default()).unwrap().report;
+        let of = |w: &ImportWarning| matches!(w, ImportWarning::Unused { .. });
+        report.warnings.iter().filter(|w| of(w)).count()
+    };
+    assert_eq!(unused("semantic text"), 0);
+    assert_eq!(unused("Finish"), 1);
+}
