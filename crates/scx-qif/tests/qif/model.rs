@@ -13,7 +13,7 @@ use scx_step::write::{BodyCause, Unwritable};
 use scx_surface::Surface;
 
 use crate::bodies::{self, V, all, block, run};
-use crate::tree::{Node, numbers};
+use crate::tree::{LENGTHS, Node, numbers, same_in_inches};
 
 const DOCUMENT: &str = "0f0e5c2a-6f1b-4a57-9d0e-3b1c2d4e5f60";
 
@@ -627,31 +627,6 @@ fn bodies_of_one_part_share_the_numbering() {
 }
 
 /// Lengths are mm and angles radians, each stated against its SI unit.
-/// The elements and attributes that hold a length or a place. Every other number is a
-/// direction, an angle, a parameter, a weight, a count or a reference.
-const LENGTHS: [&str; 20] = [
-    "XYZ",
-    "StartPoint",
-    "EndPoint",
-    "Radius",
-    "A",
-    "B",
-    "Center",
-    "CPs",
-    "Origin",
-    "Diameter",
-    "Length",
-    "AxisPoint",
-    "DiameterBottom",
-    "DiameterTop",
-    "DiameterMinor",
-    "DiameterMajor",
-    "Location",
-    "domainU",
-    "domainV",
-    "tolerance",
-];
-
 /// A document in inches says what the one in mm says: every length over 25.4, and everything
 /// else, the topology with its numbers too, to the letter.
 #[test]
@@ -665,33 +640,7 @@ fn a_part_in_inches_has_every_length_in_inches_and_all_else_as_in_mm() {
         assert_eq!(unit.at("SIUnitName").text, "meter");
         assert_eq!(unit.at("UnitName").text, "inch");
         assert_eq!(unit.at("UnitConversion/Factor").text, "0.0254");
-        let mut same = |what: &str, a: &str, b: &str| {
-            if !LENGTHS.contains(&what) || a.is_empty() {
-                assert_eq!(a, b, "{name}: {what}");
-                return;
-            }
-            let (a, b) = (numbers(a), numbers(b));
-            assert_eq!(a.len(), b.len());
-            for (a, b) in a.iter().zip(&b) {
-                assert!(
-                    (a - b * 25.4).abs() <= 4e-16 * a.abs(),
-                    "{name}: {what} {a} {b}"
-                );
-            }
-            seen.insert(what.to_owned());
-        };
-        let (one, other) = (mm.all(), inch.all());
-        assert_eq!(one.len(), other.len(), "{name}");
-        for (a, b) in one.iter().zip(&other) {
-            assert_eq!(a.name, b.name);
-            assert_eq!(a.attributes.len(), b.attributes.len());
-            for (k, v) in &a.attributes {
-                same(k, v, &b.attributes[k]);
-            }
-            if !matches!(a.name.as_str(), "UnitName" | "Factor") {
-                same(&a.name, &a.text, &b.text);
-            }
-        }
+        same_in_inches(&mm, &inch, &mut seen);
     }
     let missing: Vec<_> = LENGTHS.iter().filter(|n| !seen.contains(**n)).collect();
     assert_eq!(missing, [&"tolerance"]);
