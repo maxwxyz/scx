@@ -123,11 +123,17 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
             Target::Items { .. } => None,
         })
         .collect();
+    // The name of each product, looked through once: many parts may be made from it.
+    let mut names: BTreeMap<u64, Option<&str>> = BTreeMap::new();
     for (&part, &material) in &made_from.parts {
         let own = of_parts.get(&material).and_then(|&at| stated.get(at));
-        let name = own
-            .and_then(|s| s.name.clone())
-            .or_else(|| product_name(ex, material));
+        let name = own.and_then(|s| s.name.clone()).or_else(|| {
+            let product = product(ex, material)?;
+            let name = names
+                .entry(product)
+                .or_insert_with(|| product_name(ex, product));
+            name.map(str::to_owned)
+        });
         let density = own.and_then(|s| s.density);
         match of_parts.get(&part).and_then(|&at| stated.get_mut(at)) {
             // Another material's density is not the part's.
@@ -203,7 +209,7 @@ impl MadeFrom {
                     categorised.extend(products.iter().filter_map(Param::as_ref_id));
                 }
             } else if let Some(p) = shape_link(e) {
-                shaped.extend(reference(p, 0).and_then(|shape| part(ex, shape)));
+                shaped.extend(reference(p, 0).and_then(|shape| shaped_part(ex, shape)));
             } else if let Some(p) = e.record("MAKE_FROM_USAGE_OPTION") {
                 let (relates, own) = match e.record("PRODUCT_DEFINITION_RELATIONSHIP") {
                     Some(relates) => (relates, p),
@@ -268,13 +274,12 @@ fn product(ex: &Exchange, definition: u64) -> Option<u64> {
     next(formation, "PRODUCT_DEFINITION_FORMATION")
 }
 
-/// The name of the product of `PRODUCT_DEFINITION` `#definition`, or its id where it has none or
-/// one past [`MAX_NAME`].
-fn product_name(ex: &Exchange, definition: u64) -> Option<String> {
-    let p = ex.get(product(ex, definition)?)?.record("PRODUCT")?;
+/// The name of `PRODUCT` `#product`, or its id where it has none or one past [`MAX_NAME`].
+fn product_name(ex: &Exchange, product: u64) -> Option<&str> {
+    let p = ex.get(product)?.record("PRODUCT")?;
     let text = |at: usize| p.get(at).and_then(Param::as_str).map(str::trim);
     let named = |at| text(at).filter(|t| (1..=MAX_NAME).contains(&t.len()));
-    named(1).or_else(|| named(0)).map(str::to_owned)
+    named(1).or_else(|| named(0))
 }
 
 /// The materials that properties state of parts and their solids, as [`read`] gives them.
@@ -545,6 +550,16 @@ fn part(ex: &Exchange, id: u64) -> Option<u64> {
     }
     let definition = shape_of(ex.get(id)?)?;
     is_definition(definition).then_some(definition)
+}
+
+/// The part whose shape property `#id` of a `SHAPE_DEFINITION_REPRESENTATION` is: also a plain
+/// `PROPERTY_DEFINITION` of the part, as the product reader has it ([`scx_p21::product::read`]).
+fn shaped_part(ex: &Exchange, id: u64) -> Option<u64> {
+    part(ex, id).or_else(|| {
+        let p = ex.get(id)?.record("PROPERTY_DEFINITION")?;
+        let of = p.get(2)?.as_ref_id()?;
+        part(ex, of).filter(|part| *part == of)
+    })
 }
 
 /// The occurrence `#id` is, or whose shape it is.

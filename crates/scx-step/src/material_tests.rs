@@ -404,11 +404,17 @@ fn a_product_with_a_material_property_and_no_shape_is_a_material() {
     assert_eq!(read(&ex), vec![known(84), known(12)]);
     assert_eq!(products(&ex), [84]);
 
-    let shape = "#87=PRODUCT_DEFINITION_SHAPE('','',#84);\n\
-                 #88=SHAPE_DEFINITION_REPRESENTATION(#87,#30);\n";
-    let ex = part(&(entities + shape));
-    assert_eq!(read(&ex), vec![known(84)]);
-    assert_eq!(products(&ex), []);
+    // Its shape may be a plain property of it, as the product reader takes that for a shape too.
+    for property in ["PRODUCT_DEFINITION_SHAPE", "PROPERTY_DEFINITION"] {
+        let shape =
+            format!("#87={property}('','',#84);\n#88=SHAPE_DEFINITION_REPRESENTATION(#87,#30);\n");
+        let ex = part(&(entities.clone() + &shape));
+        assert_eq!(read(&ex), vec![known(84)], "{property}");
+        assert_eq!(products(&ex), [], "{property}");
+        let structure = scx_p21::product::read(&ex).unwrap();
+        let part = structure.definitions.iter().find(|d| d.entity == 84);
+        assert_eq!(part.unwrap().shapes.len(), 1, "{property}");
+    }
     // Nor is a product in no such category that says nothing of a material.
     let ex = part(&(stock("Blank", "detail") + &made_from(90, 84, 1)));
     assert_eq!((read(&ex), products(&ex)), (vec![], vec![]));
@@ -514,6 +520,33 @@ fn complex_products_usages_and_shapes_read_as_the_simple_ones() {
     let shape = "#87=PRODUCT_DEFINITION_SHAPE('','',#84);\n\
          #88=( PROPERTY_DEFINITION_REPRESENTATION(#87,#30) SHAPE_DEFINITION_REPRESENTATION() );\n";
     assert_eq!(products(&part(&(entities + shape))), []);
+}
+
+/// The name of a material product that many parts are made from, each from a definition of its
+/// own, is looked through once, a mebibyte of spaces before it.
+#[test]
+#[allow(clippy::disallowed_types)] // the bound reads the wall clock; no result depends on it
+fn a_shared_name_of_a_material_product_is_looked_through_once() {
+    let name = " ".repeat(1 << 20) + "Steel";
+    let mut entities = stock(&name, "raw material");
+    let ids = (1000..).step_by(3).take(20_000);
+    entities.extend(ids.clone().map(|id: u64| {
+        format!(
+            "#{id}=PRODUCT_DEFINITION('design','',#11,$);\n\
+             #{}=PRODUCT_DEFINITION('design','',#83,$);\n\
+             #{}=MAKE_FROM_USAGE_OPTION('','','',#{id},#{},1,'',$);\n",
+            id + 1,
+            id + 2,
+            id + 1
+        )
+    }));
+    let ex = part(&entities);
+    let start = std::time::Instant::now();
+    let read = read(&ex);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    let made = ids.map(|id| stated(Target::Definition(id), Some("Steel"), None));
+    assert_eq!(read, made.collect::<Vec<_>>());
 }
 
 /// A name past the limit is none, of a property as of a product: each part that shares it would
