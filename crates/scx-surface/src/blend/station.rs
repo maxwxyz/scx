@@ -314,11 +314,15 @@ const GAUSS3: [(f64, f64); 3] = [
 
 /// How far apart the rounding of `f`, the point of `s` at `uv`, and of `from`, one solved to it in
 /// the plane through `c`, may put the two where they are one point: 64 ulps of the largest
-/// number either is summed from: the points, a quadric's origin and the steps from it, and a net's
-/// control points ([`net_reach`]). It scales with the model, grows with its distance from the
-/// origin, and is the same however the surface is parametrized.
+/// number either is summed from ([`summed_from`]). It scales with the model, grows with its distance
+/// from the origin, and is the same however the surface is parametrized.
 fn section_rounding(s: &Surface, [from, f]: [Vec3; 2], uv: Point2) -> f64 {
-    let points = from.length().max(f.length());
+    64.0 * f64::EPSILON * summed_from(s, f, uv).max(from.length())
+}
+
+/// The largest number `f`, the point of `s` at `uv`, is summed from: the point, a quadric's origin
+/// and the step from it, a net's control points ([`net_reach`]).
+fn summed_from(s: &Surface, f: Vec3, uv: Point2) -> f64 {
     let quadric = |origin: Point3| {
         let o = origin - Point3::ORIGIN;
         o.length().max((f - o).length())
@@ -336,7 +340,7 @@ fn section_rounding(s: &Surface, [from, f]: [Vec3; 2], uv: Point2) -> f64 {
             _ => net_reach(q.net(), uv),
         },
     };
-    64.0 * f64::EPSILON * points.max(made)
+    made.max(f.length())
 }
 
 /// The largest distance from the origin of the control points `n`'s point at `uv` is summed from,
@@ -381,8 +385,8 @@ pub(super) fn section_arc(
     let ee = (f - from).dot(f - from);
     // the chord of two readings of one point is their rounding, in any direction (along `d` on
     // the slanted strip's round, at a foot on its seam: the system below is singular): its
-    // length is the arc's to that rounding. By the numbers the points are summed from, never the face's speed or
-    // domain (t2 1246W): what is left off is no longer than the arc of so short a chord, of which
+    // length is the arc's to that rounding. By the numbers the points are summed from, never the
+    // face's speed or domain (t2 1246W): what is left off is no longer than the arc of so short a chord, of which
     // `k^2 chord^3 / 24` is only the leading term
     let rounding = section_rounding(s, [from, f], uv);
     if matches!(s, Surface::Plane(_)) || ee <= rounding * rounding {
@@ -2057,6 +2061,121 @@ pub(super) fn sampled(blend: &Blend, t: f64) -> Result<FeetNear, StationError> {
     feet_from(blend, t, [r1.x, r1.y, r2.x, r2.y])
 }
 
+/// The station's system linearised at one iterate ([`linearised`]).
+struct Linear {
+    v: Value<f64>,
+    /// Which equations they are: 0 another size's, 1 the held distances', 2 + bind the taper's.
+    system: u8,
+    /// The feet's points.
+    p: [Vec3; 2],
+}
+
+/// Why an iterate has no system: the support without a foot there, or without a section to it.
+enum Unread {
+    Foot(usize),
+    Section(usize),
+}
+
+/// The station's system at the feet's parameters `x`, with its Jacobian: the one [`root_near`]
+/// steps by. Its value may be no number.
+fn linearised(
+    blend: &Blend,
+    t: f64,
+    (c, d): (Vec3, Vec3),
+    x: [f64; 4],
+    work: &mut Work<'_>,
+) -> Result<Linear, Unread> {
+    let foot_on = |k: usize, s: &Support, uv: Point2| {
+        jet_at(s.surface(), uv)
+            .map(|j| foot(&j, s.side().sign()))
+            .filter(|f| vec_finite(f.m) && vec_finite(f.mu) && vec_finite(f.mv))
+            .ok_or(Unread::Foot(k))
+    };
+    let [s1, s2] = blend.supports();
+    let [uv1, uv2] = uvs(x);
+    let (a, b) = (foot_on(0, s1, uv1)?, foot_on(1, s2, uv2)?);
+    let p = [a.p, b.p];
+    let at = size_at(blend.size(), t);
+    let SizeAt::Chords(d1, d2) = at else {
+        let v = system(&a, &b, at, c, d);
+        return Ok(Linear { v, system: 0, p });
+    };
+    let lengths = held_lengths(blend, t, c, d, uvs(x), work).map_err(Unread::Section)?;
+    let [(short1, g1), (short2, g2)] = lengths;
+    // row PF5703: where the wedge limits the chord the iterate solves the taper's
+    // equations ([`taper_bind`], as [`held_at`] picks them)
+    if let Some(bind) = taper_bind(blend, t, c, d, uvs(x), lengths, work) {
+        let at = SizeAt::Tapered {
+            d: [d1, d2],
+            short: [short1, short2],
+            bind,
+        };
+        let mut v = system(&a, &b, at, c, d);
+        tapered_columns(&mut v.columns, [(&a, g1, 0), (&b, g2, 2)], [d1, d2]);
+        let system = if bind == 0 { 2 } else { 3 };
+        return Ok(Linear { v, system, p });
+    }
+    let (h1, h2) = (d1 - short1, d2 - short2);
+    let mut v = system(&a, &b, SizeAt::Chords(h1, h2), c, d);
+    held_columns(&mut v.columns, [(&a, h1, g1, 0), (&b, h2, g2, 2)], c);
+    Ok(Linear { v, system: 1, p })
+}
+
+/// How many ulps of the largest number a foot is summed from ([`summed_from`]) its point is taken to be
+/// off by in [`held_reading`]: its surface's frame, products and sums, and the spine's point.
+const FOOT_ULPS: f64 = 8.0;
+
+/// What a sampled knot of a held chamfer reads at its feet `x` at `t` (row `PF7444`): the system
+/// that holds there, as [`held_picked`], and how far, in each parameter, rounding may put `x` from
+/// the station. That is `|J^-1| r`, `J` the system's Jacobian there and `r` what its rows are off
+/// by where each foot's point `F_k` is off by [`FOOT_ULPS`] of the numbers it is summed from, `q_k`:
+///
+/// - `(F_k - c) . D` by `q_k |D|`, `(|F_k - c|^2 - h^2) / 2` by `q_k |F_k - c|`;
+/// - the taper's `L_1 d_2 - L_2 d_1` by `q_1 d_2 + q_2 d_1`, and its `(F_2 - F_1) . m` by
+///   `q_1 + q_2`.
+///
+/// To first order in the rounding, as Newton's last step is. Where the faces turn tangent the
+/// taper's last row turns with the feet by the faces' angle alone, so the feet are known to the
+/// rounding over that angle: 3e-10 at 1e-5 of it, far over the curve's miss between two knots so
+/// near each other. No such reading of another size (0), nor where the system is singular, as at the
+/// closing point itself.
+pub(super) fn held_reading(blend: &Blend, t: f64, x: [f64; 4]) -> (Held, [f64; 4]) {
+    let SizeAt::Chords(d1, d2) = size_at(blend.size(), t) else {
+        return (Held::Read, [0.0; 4]);
+    };
+    let (c, d) = heading(blend, t);
+    let Ok(l) = alone(|work| linearised(blend, t, (c, d), x, work)) else {
+        return (held_picked(blend, t, x), [0.0; 4]);
+    };
+    let [s1, s2] = blend.supports();
+    let ([p1, p2], [uv1, uv2]) = (l.p, uvs(x));
+    let off = |s: &Support, p: Vec3, uv: Point2| {
+        FOOT_ULPS * f64::EPSILON * summed_from(s.surface(), p, uv).max(c.length())
+    };
+    let (q1, q2) = (off(s1, p1, uv1), off(s2, p2, uv2));
+    let plane = d.length();
+    let (held, rows) = match l.system {
+        2 | 3 => (
+            Held::Tapered(if l.system == 2 { 0 } else { 1 }),
+            [q1 * plane, q1 * d2 + q2 * d1, q2 * plane, q1 + q2],
+        ),
+        _ => (
+            Held::Chords,
+            [
+                q1 * plane,
+                q1 * (p1 - c).length(),
+                q2 * plane,
+                q2 * (p2 - c).length(),
+            ],
+        ),
+    };
+    let unsettled = l.v.columns.inverse_of_columns().map(|inverse| {
+        inverse.map(|row| row.iter().zip(rows).map(|(a, r)| a.abs() * r).sum::<f64>())
+    });
+    let read = unsettled.filter(|u| u.iter().all(|v| v.is_finite()));
+    (held, read.unwrap_or([0.0; 4]))
+}
+
 /// Newton's root of the station's system at `t`, started at the feet's parameters `start`;
 /// `c` and `d` are the spine's point and derivative there.
 fn root_near(
@@ -2067,9 +2186,6 @@ fn root_near(
     settle: Settle,
     work: &mut Work<'_>,
 ) -> Result<[f64; 4], StationError> {
-    let [s1, s2] = blend.supports();
-    let surfaces = [s1.surface(), s2.surface()];
-    let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
     // row PF5145: a chamfer held from the edge reads its held distances at each iterate
     // ([`held_at`]); its Newton settles at its residual, as the pin's plane solve iterates (row
@@ -2091,52 +2207,19 @@ fn root_near(
     // settling test across the switch returned the iterate before taking it
     let Ok(root) = newton_in_systems(start, settle, |x| {
         (no_foot, no_section) = (None, None);
-        let mut feet = [None, None];
-        let each = surfaces.iter().zip(signs).zip(uvs(x));
-        for (k, (out, ((s, sign), uv))) in feet.iter_mut().zip(each).enumerate() {
-            let f = jet_at(s, uv).map(|j| foot(&j, sign));
-            match f {
-                Some(f) if vec_finite(f.m) && vec_finite(f.mu) && vec_finite(f.mv) => {
-                    *out = Some(f);
-                }
-                _ => {
-                    no_foot = Some(k);
-                    return Ok::<_, Infallible>(None);
-                }
+        match linearised(blend, t, (c, d), x, work) {
+            Ok(l) => {
+                Ok::<_, Infallible>(value_finite(&l.v).then_some((l.v.f, l.v.columns, l.system)))
             }
-        }
-        let [Some(a), Some(b)] = feet else {
-            return Ok(None);
-        };
-        let at = size_at(size, t);
-        let SizeAt::Chords(d1, d2) = at else {
-            let v = system(&a, &b, at, c, d);
-            return Ok(value_finite(&v).then_some((v.f, v.columns, 0)));
-        };
-        let [(short1, g1), (short2, g2)] = match held_lengths(blend, t, c, d, uvs(x), work) {
-            Ok(held) => held,
-            Err(k) => {
+            Err(Unread::Foot(k)) => {
+                no_foot = Some(k);
+                Ok(None)
+            }
+            Err(Unread::Section(k)) => {
                 no_section = Some(k);
-                return Ok(None);
+                Ok(None)
             }
-        };
-        // row PF5703: where the wedge limits the chord the iterate solves the taper's
-        // equations ([`taper_bind`], as [`held_at`] picks them)
-        if let Some(bind) = taper_bind(blend, t, c, d, uvs(x), [(short1, g1), (short2, g2)], work) {
-            let at = SizeAt::Tapered {
-                d: [d1, d2],
-                short: [short1, short2],
-                bind,
-            };
-            let mut v = system(&a, &b, at, c, d);
-            tapered_columns(&mut v.columns, [(&a, g1, 0), (&b, g2, 2)], [d1, d2]);
-            let system = if bind == 0 { 2 } else { 3 };
-            return Ok(value_finite(&v).then_some((v.f, v.columns, system)));
         }
-        let (h1, h2) = (d1 - short1, d2 - short2);
-        let mut v = system(&a, &b, SizeAt::Chords(h1, h2), c, d);
-        held_columns(&mut v.columns, [(&a, h1, g1, 0), (&b, h2, g2, 2)], c);
-        Ok(value_finite(&v).then_some((v.f, v.columns, 1)))
     });
     if work.ended() {
         return Err(unread(t, no_section.unwrap_or(0), work));

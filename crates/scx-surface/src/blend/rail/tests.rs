@@ -1874,6 +1874,7 @@ fn stored(side: f64, deviation: [f64; 4]) -> RailSpan {
         cells: [whole; 2],
         deviation,
         bound: [1.0; 2],
+        fit: [1.0; 2],
     }
 }
 
@@ -2311,6 +2312,7 @@ fn a_stored_spans_reversal_is_in_its_rates_wherever_it_starts() {
         probe_met_knot_line: false,
         sampled: true,
         held: station::Held::Read,
+        unsettled: [0.0; 4],
     };
     for from in [0.0, 2_097_152.0, -2_097_153.0] {
         for sign in [1.0, -1.0] {

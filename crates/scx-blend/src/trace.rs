@@ -12038,9 +12038,10 @@ fn arriving(dir: f64) -> Approach {
 /// One try of a march's step: the knot it ends at and the span to it.
 type Tried = Result<(RailKnot, RailSpan), TraceError>;
 
-/// A span's certified bound in space, over both rails.
+/// What a march judges a span by, over both rails: the part of its bound a shorter step makes less
+/// ([`RailSpan::fit`]), all of it for a certified span.
 fn worst(span: &RailSpan) -> f64 {
-    let [a, b] = span.bound();
+    let [a, b] = span.fit();
     a.max(b)
 }
 

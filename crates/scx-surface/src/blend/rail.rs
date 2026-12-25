@@ -83,6 +83,11 @@ const SIDE_ROOM: f64 = 1e-5;
 /// against ([`Blend::rail_span_sampled`]).
 const SAMPLED_AT: [f64; 3] = [0.25, 0.5, 0.75];
 
+/// The halvings that place a corner of a held chamfer's rails inside a sampled span
+/// ([`Blend::turn_between`]): to 1/65536 of it, the miss there changing by less than that share of
+/// what the rails move over the span.
+const TURN_HALVINGS: u32 = 16;
+
 /// The share of the way to a narrowing end each station of [`Blend::narrows_from`] leaves, and how
 /// many it takes: to a millionth of the way.
 const NARROWING_STEP: (f64, i32) = (0.875, 104);
@@ -135,6 +140,9 @@ pub struct RailKnot {
     /// The system a held chamfer's station solves here (row `PF5703`, [`station::Held`]):
     /// the spans about the knot read their boxes and series in it.
     held: station::Held,
+    /// How far rounding may put each parameter of a held chamfer's sampled feet from its station
+    /// ([`station::held_reading`], row `PF7444`); 0 on every other knot.
+    unsettled: [f64; 4],
 }
 
 /// Where a rail knot stands: a proved station, or (a sampled trace's knot under
@@ -282,6 +290,7 @@ pub struct RailSpan {
     cells: [Extent2d; 2],
     deviation: [f64; 4],
     bound: [f64; 2],
+    fit: [f64; 2],
 }
 
 impl RailSpan {
@@ -316,6 +325,15 @@ impl RailSpan {
     #[must_use]
     pub const fn bound(&self) -> [f64; 2] {
         self.bound
+    }
+
+    /// Per rail, the part of [`RailSpan::bound`] that a shorter span makes less: the whole of it,
+    /// but for the rounding of a held chamfer's sampled stations ([`Blend::rail_span_sampled`],
+    /// row `PF7444`), which is the same however short the span. A march that halved its steps for
+    /// that never ended near where the faces turn tangent.
+    #[must_use]
+    pub const fn fit(&self) -> [f64; 2] {
+        self.fit
     }
 }
 
@@ -2643,6 +2661,7 @@ impl Blend {
             dxe,
             fourth,
             held: ov.held,
+            unsettled: [0.0; 4],
         })
     }
 
@@ -2922,6 +2941,9 @@ impl Blend {
         if !dx.iter().all(|v| v.is_finite()) {
             return Err(RailError::NoBox { t: [t, t] });
         }
+        // perf: a held chamfer's sampled knot reads its held lengths once more here (two
+        // section quadratures), row PF5703
+        let (held, unsettled) = station::held_reading(self, t, x);
         Ok(RailKnot {
             station: at,
             side,
@@ -2933,9 +2955,8 @@ impl Blend {
             xe: x.map(Ivl::from),
             dxe: dx.map(Ivl::from),
             fourth: [0.0; 4],
-            // perf: a held chamfer's sampled knot reads its held lengths once more here (two
-            // section quadratures), row PF5703
-            held: station::held_picked(self, t, x),
+            held,
+            unsettled,
         })
     }
 
@@ -3062,9 +3083,37 @@ impl Blend {
         Some([moved(s1, uv[0])?, moved(s2, uv[1])?])
     }
 
+    /// Where between the knots `a` and `b` a held chamfer passes from one of its stations' systems to
+    /// another ([`station::Held`]: its distances, or the widest chord clear of a face), from
+    /// either side ([`TURN_HALVINGS`]); none where both knots solve the same one. Its rails
+    /// turn a corner there, which one cubic over the span is farthest from.
+    // perf: PF7444, 16 stations solved without proof, only on the span or two a run whose chamfer
+    // starts to narrow holds
+    fn turn_between(&self, a: &RailKnot, b: &RailKnot) -> impl Iterator<Item = f64> {
+        let turns =
+            a.held != b.held && a.held != station::Held::Read && b.held != station::Held::Read;
+        let (mut lo, mut hi) = (a.t(), b.t());
+        if turns {
+            for _ in 0..TURN_HALVINGS {
+                let mid = 0.5 * (lo + hi);
+                let Ok(near) = station::feet_from(self, mid, hermite(a, b, mid)) else {
+                    break;
+                };
+                if station::held_picked(self, mid, feet_x(&near)) == a.held {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+        }
+        turns.then_some([lo, hi]).into_iter().flatten()
+    }
+
     /// The span of both rails between the knots `a` and `b` as the pin's sampled trace
     /// fits it: the cubic Hermite rails through the knots, their deviation the largest
-    /// distance in uv from the stations solved at [`SAMPLED_AT`] across the span (doubled),
+    /// distance in uv from the stations solved at [`SAMPLED_AT`] across the span (doubled) and
+    /// twice what a held chamfer's stations are off by rounding ([`station::held_reading`]), one more
+    /// station read at each side of a corner its rails turn there ([`Blend::turn_between`]),
     /// each rail's cell its Bézier control hull widened by that deviation, and the bound
     /// in space the deviation through the support's partials at the span's middle. Nothing
     /// is enclosed; research 80 `SE1j`.
@@ -3087,8 +3136,7 @@ impl Blend {
             xb,
         ];
         let mut deviation = [0.0_f64; 4];
-        for f in SAMPLED_AT {
-            let u = a.t() + f * h;
+        for u in (SAMPLED_AT.map(|f| a.t() + f * h).into_iter()).chain(self.turn_between(a, b)) {
             let fit = hermite(a, b, u);
             // solved as the pin's are, in `f64` with no proof (row PF3856)
             let st = station::feet_from(self, u, fit).map_err(|_| RailError::NoBox { t })?;
@@ -3097,16 +3145,24 @@ impl Blend {
                 *dv = dv.max(2.0 * (at4(x, i) - at4(fit, i)).abs());
             }
         }
+        // row PF7444: the stations the fit is measured at, and the one it is asked about, are each
+        // known to their rounding alone. Towards an end where the faces turn tangent it grows as
+        // the angle falls, so it is largest at one of the knots
+        let fitted = deviation;
+        for (i, dv) in deviation.iter_mut().enumerate() {
+            *dv += 2.0 * at4(a.unsettled, i).max(at4(b.unsettled, i));
+        }
         if !deviation.iter().all(|d| d.is_finite()) {
             return Err(RailError::NoBox { t });
         }
         let mid = hermite(a, b, 0.5 * (a.t() + b.t()));
         let mut cells = [None, None];
         let mut bound = [f64::INFINITY; 2];
-        for (j, (support, (cell, bd))) in self
+        let mut fit = [f64::INFINITY; 2];
+        for (j, (support, (cell, (bd, ft)))) in self
             .supports()
             .iter()
-            .zip(cells.iter_mut().zip(bound.iter_mut()))
+            .zip(cells.iter_mut().zip(bound.iter_mut().zip(fit.iter_mut())))
             .enumerate()
         {
             let (iu, iv) = (2 * j, 2 * j + 1);
@@ -3124,7 +3180,9 @@ impl Blend {
             let uv = Point2::new(at4(mid, iu), at4(mid, iv));
             let jet = support.surface().jet::<1>(uv, SAMPLED_SIDE);
             let len = |p: Option<Vec3>| p.map_or(f64::INFINITY, Vec3::length);
-            *bd = len(jet.get(1, 0)) * at4(deviation, iu) + len(jet.get(0, 1)) * at4(deviation, iv);
+            let [su, sv] = [len(jet.get(1, 0)), len(jet.get(0, 1))];
+            let reaches = |dev: [f64; 4]| su * at4(dev, iu) + sv * at4(dev, iv);
+            (*bd, *ft) = (reaches(deviation), reaches(fitted));
         }
         let ctrl = |j: usize| -> [Point2; 4] {
             stored.map(|s| Point2::new(at4(s, 2 * j), at4(s, 2 * j + 1)))
@@ -3136,6 +3194,7 @@ impl Blend {
                 cells: [c0, c1],
                 deviation,
                 bound,
+                fit,
             }),
             _ => Err(RailError::NoBox { t }),
         }
@@ -3336,6 +3395,7 @@ impl Blend {
             cells,
             deviation,
             bound,
+            fit: bound,
         })
     }
 
