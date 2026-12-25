@@ -485,6 +485,46 @@ fn what_is_not_a_bounded_curve_is_left_out_with_its_reason() {
     assert_eq!(set.left_out.len(), 8);
 }
 
+/// A curve a part's shape lists by itself is a set of that curve; an edge is not one, and is
+/// still named by the report.
+#[test]
+fn a_curve_listed_by_itself_is_a_set_of_its_own() {
+    let got = imported(&file(
+        "#20=SHAPE_REPRESENTATION('',(#101,#40,#41,#46),#14);
+#40=COMPOSITE_CURVE('sketch',(#42),.F.);
+#41=(BEZIER_CURVE()BOUNDED_CURVE()B_SPLINE_CURVE(2,(#100,#44,#45),.UNSPECIFIED.,.F.,.F.)CURVE()\
+GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,1.,1.))REPRESENTATION_ITEM('named'));
+#42=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.T.,#43);
+#43=POLYLINE('',(#100,#44));
+#44=CARTESIAN_POINT('',(1.,0.,0.));
+#45=CARTESIAN_POINT('',(1.,1.,0.));
+#46=EDGE_CURVE('',#47,#48,#49,.T.);
+#47=VERTEX_POINT('',#100);
+#48=VERTEX_POINT('',#44);
+#49=POLYLINE('',(#100,#44));",
+    ));
+    let [sketch, spline] = &got.curves[..] else {
+        panic!("{got:?}")
+    };
+    for (set, entity, name) in [(sketch, 40, "sketch"), (spline, 41, "named")] {
+        assert_eq!((set.entity, &set.name[..]), (entity, name));
+        assert_eq!(
+            (set.kind, &set.left_out[..]),
+            (CurveSetKind::Curve, &[][..])
+        );
+        assert_eq!(set.curves.len(), 1);
+        assert_eq!(
+            (set.curves[0].entity, &set.curves[0].name[..]),
+            (entity, name)
+        );
+    }
+    let way = [[0.0; 3], [0.75, 0.25, 0.0], [1.0, 1.0, 0.0]];
+    assert_way(&spline.curves[0].pieces, &way, "spline");
+    assert_eq!(got.read.products.curves.len(), 2);
+    let said = got.read.report.warnings.last().unwrap().to_string();
+    assert_eq!(said, "not used: curves, 1 record(s), first #46");
+}
+
 /// A `GEOMETRIC_SET` gives its curves and points; one that holds a surface too is still named
 /// by the report, as that is not read.
 #[test]

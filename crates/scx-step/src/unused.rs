@@ -13,9 +13,9 @@
 //!
 //! Some things the kind does not say are looked up. A body is unused where the read neither
 //! took nor skipped it (its representation belongs to no product). A curve or surface a shape
-//! representation lists by itself, in no set, is a free one that is not read, also where PMI
-//! names it: the PMI read gives its entity id, nothing gives its shape. A set of curves is read
-//! where it is of a part's shape ([`crate::curves`]) and unused elsewhere. One that a body of the read is made of is used. What
+//! representation lists by itself is a free one, also where PMI names it: the PMI read gives
+//! its entity id. Such a curve or a set of curves is read where it is of a part's shape
+//! ([`crate::curves`]) and unused elsewhere; such a surface is not read. One that a body of the read is made of is used. What
 //! a constructive geometry representation lists is read as construction geometry
 //! ([`ProductTree::construction`](crate::ProductTree::construction)), and what it is made of
 //! with it; only what is past that list's bound is reported. A document is used where the PMI

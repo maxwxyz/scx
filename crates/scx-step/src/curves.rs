@@ -10,7 +10,8 @@
 //!
 //! A set of construction geometry is an item of that
 //! ([`ProductTree::construction`](crate::ProductTree::construction)) and not listed here. A
-//! curve a representation lists by itself, in no set, is not read; the report names it.
+//! curve a representation lists by itself is a set of that curve; an edge or a loop listed so is
+//! not read, and the report names it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -57,21 +58,40 @@ pub enum CurveSetKind {
     Edges,
     /// `SHELL_BASED_WIREFRAME_MODEL`: loops of edges, and lone vertices.
     Shells,
+    /// A curve listed by itself, in no set: the set is the curve.
+    Curve,
 }
 
+/// The kinds of [`CURVES`] that are topology, or of a surface's or a drawing's parameters: they
+/// are no curves of a part by themselves.
+const NOT_LISTED: [&str; 12] = [
+    "BOUNDED_PCURVE",
+    "EDGE",
+    "EDGE_CURVE",
+    "EDGE_LOOP",
+    "OFFSET_CURVE_2D",
+    "OPEN_PATH",
+    "ORIENTED_EDGE",
+    "ORIENTED_PATH",
+    "PATH",
+    "PCURVE",
+    "SEAM_EDGE",
+    "SUBEDGE",
+];
+
 impl CurveSetKind {
-    /// The kind of the entity type `name`, if it is a set of curves.
+    /// The kind of the entity type `name`, if it is a set of curves or a curve.
     pub(crate) fn of(name: &str) -> Option<Self> {
         match name {
             "GEOMETRIC_CURVE_SET" => Some(Self::CurveSet),
             "GEOMETRIC_SET" => Some(Self::Set),
             "EDGE_BASED_WIREFRAME_MODEL" => Some(Self::Edges),
             "SHELL_BASED_WIREFRAME_MODEL" => Some(Self::Shells),
-            _ => None,
+            _ => (CURVES.contains(&name) && !NOT_LISTED.contains(&name)).then_some(Self::Curve),
         }
     }
 
-    /// The kind of an item of a representation, if it is a set of curves.
+    /// The kind of an item of a representation, if it is a set of curves or a curve.
     pub(crate) fn of_item(kind: &ItemKind) -> Option<Self> {
         match kind {
             ItemKind::Other(name) => Self::of(name),
@@ -419,6 +439,7 @@ impl<'a> Work<'a> {
                     });
                 }
             }
+            CurveSetKind::Curve => held.push(Held::Curve(id)),
             CurveSetKind::Edges => {
                 for edges in self.list(id, "EDGE_BASED_WIREFRAME_MODEL", 1)? {
                     match self.list(edges, "CONNECTED_EDGE_SET", 1) {

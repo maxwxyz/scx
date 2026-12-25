@@ -95,6 +95,12 @@ END-ISO-10303-21;
     )
 }
 
+/// [`part`], with `items` in a shape representation #60 of no part, which is not read.
+fn beside(items: &str, records: &str) -> String {
+    let records = format!("{records}\n#60=SHAPE_REPRESENTATION('',({items}),#14);");
+    part("#18", &records)
+}
+
 /// The groups of a report: name, number, first record.
 fn groups(report: &ImportReport) -> Vec<(&str, usize, u64)> {
     report
@@ -180,24 +186,26 @@ fn a_file_without_a_body_says_what_it_holds() {
     }
 }
 
-/// A curve its representation lists by itself is a free curve that is not read, but for one
-/// that a set which is read holds too.
+/// A curve its representation lists by itself is a free curve, and counts once where a set
+/// holds it too; where the representation is a part's, both are read.
 #[test]
 fn a_curve_listed_by_itself_counts_once() {
     let curves = "#30=POLYLINE('',(#15,#16));\n#31=POLYLINE('',(#16,#17));";
     assert_eq!(
-        groups(&report(&part("#18,#30,#31", curves))),
+        groups(&report(&beside("#30,#31", curves))),
         [("curves", 2, 30)]
     );
+    assert_eq!(groups(&report(&part("#18,#30,#31", curves))), []);
     let set = format!("{curves}\n#32=GEOMETRIC_CURVE_SET('',(#30));");
     assert_eq!(
-        groups(&report(&part("#30,#31,#32", &set))),
-        [("curves", 1, 31)]
+        groups(&report(&beside("#30,#31,#32", &set))),
+        [("curves", 2, 31)]
     );
+    assert_eq!(groups(&report(&part("#30,#31,#32", &set))), []);
 }
 
 /// A curve of any kind is a free curve where a shape representation lists it, and none where it
-/// only serves one that is: a basis, a parent, a surface curve's own.
+/// only serves one that is: a basis, a parent, a surface curve's own. A part's is read.
 #[test]
 fn a_listed_curve_of_any_kind_is_a_free_curve() {
     let bspline = "3,(#15,#16,#17,#15),.UNSPECIFIED.,.F.,.F.";
@@ -222,9 +230,11 @@ fn a_listed_curve_of_any_kind_is_a_free_curve() {
 #33=PLANE('',#18);
 #40={curve};"
         );
-        let got = report(&part("#18,#40", &records));
+        let got = report(&beside("#40", &records));
         assert_eq!(groups(&got), [("curves", 1, 40)], "{curve}");
-        assert_eq!(groups(&report(&part("#18", &records))), [], "{curve}");
+        for items in ["#18", "#18,#40"] {
+            assert_eq!(groups(&report(&part(items, &records))), [], "{curve}");
+        }
     }
 }
 
@@ -494,7 +504,7 @@ fn a_listed_curve_counts_with_what_holds_it() {
         ),
     ] {
         assert_eq!(
-            groups(&report(&part(items, &records))),
+            groups(&report(&beside(items, &records))),
             [group],
             "{records}"
         );
@@ -857,21 +867,30 @@ fn what_a_mapped_item_places_counts_with_it() {
         assert_eq!(groups(&report(&part("#18", &records))), [], "{records}");
     }
 
-    // Placed by the part itself: no unused item holds the polyline.
-    let (records, _) = shape.rsplit_once('\n').unwrap();
-    let placed = report(&part("#18,#33", records));
-    assert_eq!(groups(&placed), [("curves", 1, 30)]);
+    // Placed by the part itself: the polyline is read, and no unused item holds a surface.
+    let polyline = "POLYLINE('',(#15,#16))";
+    let surface = shape.replace(polyline, "PLANE('',#18)");
+    for (shape, groups_of) in [(&shape, vec![]), (&surface, vec![("surfaces", 1, 30)])] {
+        let (records, _) = shape.rsplit_once('\n').unwrap();
+        let placed = report(&part("#18,#33", records));
+        assert_eq!(groups(&placed), groups_of);
+    }
 
     for link in [
         "#35=SHAPE_REPRESENTATION_RELATIONSHIP('','',#20,#31);",
         "#35=(REPRESENTATION_RELATIONSHIP('','',#31,#20)SHAPE_REPRESENTATION_RELATIONSHIP());",
         "#35=SHAPE_DEFINITION_REPRESENTATION(#8,#31);",
     ] {
+        let own = report(&part("#18", &format!("{surface}\n{link}")));
+        assert_eq!(groups(&own), [("surfaces", 1, 30), one], "{link}");
         let own = report(&part("#18", &format!("{shape}\n{link}")));
-        assert_eq!(groups(&own), [one, ("curves", 1, 30)], "{link}");
+        assert_eq!(groups(&own), [one], "{link}");
     }
     let own = format!("{sketch}\n#35=SHAPE_DEFINITION_REPRESENTATION(#8,#31);");
     let own = report(&part("#18", &own));
+    assert_eq!(groups(&own), [one]);
+    let own = format!("{sketch}\n#35=SHAPE_DEFINITION_REPRESENTATION(#8,#31);");
+    let own = report(&part("#18", &own.replace(polyline, "PLANE('',#18)")));
     assert_eq!(groups(&own), [("construction geometry", 1, 30), one]);
 }
 

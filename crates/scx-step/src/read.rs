@@ -518,14 +518,22 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     }
     let taken = bodies.iter().chain(&construction).map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
+    // A set of curves that is placed nowhere, or holds what is not read, is reported, though its
+    // curves are made.
+    let placed = products.curves.iter().map(|c| c.entity);
+    let not_read = skipped.iter().map(|s| s.entity);
+    let not_read = not_read.filter(|set| set_by.contains_key(set));
+    let sets_used: BTreeSet<u64> = placed.chain(not_read).collect();
+    let sets_used = sets_used
+        .into_iter()
+        .filter(|set| curves::is_all_read(ex, *set));
     // A tessellated item is listed, but its triangles are not read here.
     let listed = products
         .construction
         .iter()
         .filter(|i| i.kind != ConstructionKind::Tessellated)
         .map(|i| i.entity)
-        // A set that holds what is not read is reported, though its curves are.
-        .chain(set_by.keys().copied().filter(|set| curves::is_all_read(ex, *set)))
+        .chain(sets_used)
         .collect();
     // The mapped items that lead to one are used, but not all they lead to.
     let mapped = products
