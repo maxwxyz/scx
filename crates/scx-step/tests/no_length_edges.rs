@@ -524,6 +524,107 @@ fn a_full_circle_on_one_vertex_stays_an_edge() {
     assert!((a - truth).abs() <= 1e-9 * truth, "{a}");
 }
 
+/// The block with a face of no size at its first corner: two edges on `LINE`s from a vertex to
+/// itself, written as `on` says, in the loop of the block's bottom at that corner and in a loop
+/// of their own, the face listed first or last. Their vertex is the corner's own or, where not
+/// `met`, the one opposite. The two edges and the face with it.
+fn block_with_a_dot(met: bool, on: On, first: bool) -> (Exchange, [u64; 2], u64) {
+    let mut w = W::default();
+    let corner = |i: usize| -> V { std::array::from_fn(|k| SIZE[k] * f64::from(i >> k & 1 == 1)) };
+    let vertices: Vec<u64> = (0..8).map(|i| w.vertex(corner(i))).collect();
+    let at = if met { 0 } else { 3 };
+    let still = [X, Z].map(|along| {
+        let line = w.line(
+            corner(at),
+            if on == On::NoDirection {
+                [0.0; 3]
+            } else {
+                along
+            },
+        );
+        let curve = match on {
+            On::SurfaceCurve => w.wrap(line, 1),
+            On::Trimmed => w.wrap(line, 0),
+            _ => line,
+        };
+        w.edge(vertices[at], vertices[at], curve)
+    });
+    let plane = w.placed("PLANE", corner(at), Z, X, "");
+    let dot = w.face(&[(still[1], false), (still[0], false)], plane);
+    let mut edges = std::collections::BTreeMap::new();
+    let mut faces = Vec::new();
+    for a in 0..3 {
+        let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+        for side in [0, 1 << a] {
+            let mut ring = [side, side | 1 << b, side | 1 << b | 1 << c, side | 1 << c];
+            if side == 0 {
+                ring.reverse();
+            }
+            let mut uses = Vec::new();
+            for k in 0..4 {
+                let (p, q) = (ring[k], ring[(k + 1) % 4]);
+                let (lo, hi) = (p.min(q), p.max(q));
+                let edge = *edges.entry((lo, hi)).or_insert_with(|| {
+                    let (from, to) = (corner(lo), corner(hi));
+                    let line = w.line(from, std::array::from_fn(|i| to[i] - from[i]));
+                    w.edge(vertices[lo], vertices[hi], line)
+                });
+                if a == 2 && side == 0 && p == 0 {
+                    uses.extend(still.map(|e| (e, true)));
+                }
+                uses.push((edge, p == lo));
+            }
+            let unit =
+                |k: usize, x: f64| -> V { std::array::from_fn(|i| if i == k { x } else { 0.0 }) };
+            let normal = unit(a, if side == 0 { -1.0 } else { 1.0 });
+            let plane = w.placed("PLANE", corner(side), normal, unit(b, 1.0), "");
+            faces.push(w.face(&uses, plane));
+        }
+    }
+    faces.insert(if first { 0 } else { faces.len() }, dot);
+    let shell = w.add(format!("CLOSED_SHELL('',({}))", list(&faces)));
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('block',#{shell})"));
+    (w.file(solid), still, dot)
+}
+
+/// A face of nothing but such edges goes with them where the loops beside it run on without
+/// them. Where their vertex is another corner's, the face does not hide that: the body is
+/// refused by one of them, as it is without the face.
+#[test]
+fn a_face_of_no_size_does_not_hide_an_edge_at_another_corner() {
+    for on in [On::Line, On::NoDirection, On::SurfaceCurve, On::Trimmed] {
+        for first in [true, false] {
+            let (ex, _, dot) = block_with_a_dot(true, on, first);
+            let b = built(&ex).unwrap_or_else(|e| panic!("{on:?}, first {first}: {e}"));
+            assert!(b.findings.list.is_empty(), "{on:?}: {:?}", b.findings.list);
+            assert_eq!(
+                (
+                    b.body.faces().len(),
+                    b.body.edges().len(),
+                    b.body.vertices().len()
+                ),
+                (6, 12, 8),
+                "{on:?}, first {first}"
+            );
+            assert!(
+                matches!(*b.notes, [Note::SliverDropped { face, pairs: 0 }] if face == dot),
+                "{on:?}, first {first}: {:?}",
+                b.notes
+            );
+
+            let (ex, still, _) = block_with_a_dot(false, on, first);
+            let e = match built(&ex) {
+                Err(e) => e,
+                Ok(b) => panic!("{on:?}, first {first}: built with {:?}", b.notes),
+            };
+            assert!(
+                matches!(e, BuildError::Degenerate { edge } if still.contains(&edge)),
+                "{on:?}, first {first}: {e:?}"
+            );
+        }
+    }
+}
+
 /// Two such lines and nothing else are no loop.
 #[test]
 fn a_loop_of_edges_without_length_is_refused_by_an_edge() {
