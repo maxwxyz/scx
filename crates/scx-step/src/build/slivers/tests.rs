@@ -15,6 +15,10 @@ const VERTEX: u64 = 1_000_000;
 const EDGE: u64 = 2_000_000;
 const LOOP: u64 = 3_000_000;
 const FACE: u64 = 4_000_000;
+/// Each edge's two `ORIENTED_EDGE`s, against it and along it.
+const USE: u64 = 5_000_000;
+/// Each loop's `FACE_BOUND`.
+const BOUND: u64 = 6_000_000;
 
 /// A sheet body as a file writes it: each edge's two vertices, each loop's uses of the edges,
 /// each face's loops, and the shell's list of faces, all by place.
@@ -41,20 +45,20 @@ impl Sheet {
         for v in vertices {
             let _ = writeln!(s, "#{}=VERTEX_POINT('',#1);", VERTEX + v);
         }
-        for (e, [a, z]) in (EDGE..).zip(&self.edges) {
-            let (a, z) = (VERTEX + a, VERTEX + z);
+        for (k, [a, z]) in (0..).zip(&self.edges) {
+            let (e, a, z) = (EDGE + k, VERTEX + a, VERTEX + z);
             let _ = writeln!(s, "#{e}=EDGE_CURVE('',#{a},#{z},#7,.T.);");
-            // Its two ORIENTED_EDGEs, shared by every loop.
-            let _ = writeln!(s, "#{}=ORIENTED_EDGE('',*,*,#{e},.F.);", 2 * e);
-            let _ = writeln!(s, "#{}=ORIENTED_EDGE('',*,*,#{e},.T.);", 2 * e + 1);
+            let _ = writeln!(s, "#{}=ORIENTED_EDGE('',*,*,#{e},.F.);", USE + 2 * k);
+            let _ = writeln!(s, "#{}=ORIENTED_EDGE('',*,*,#{e},.T.);", USE + 2 * k + 1);
         }
-        for (l, uses) in (LOOP..).zip(&self.loops) {
-            let uses = uses.iter().map(|&(e, f)| 2 * (EDGE + e) + u64::from(f));
+        for (k, uses) in (0..).zip(&self.loops) {
+            let l = LOOP + k;
+            let uses = uses.iter().map(|&(e, f)| USE + 2 * e + u64::from(f));
             let _ = writeln!(s, "#{l}=EDGE_LOOP('',{});", list(uses.collect()));
-            let _ = writeln!(s, "#{}=FACE_BOUND('',#{l},.T.);", 5 * l);
+            let _ = writeln!(s, "#{}=FACE_BOUND('',#{l},.T.);", BOUND + k);
         }
         for (f, loops) in (FACE..).zip(&self.faces) {
-            let bounds = list(loops.iter().map(|l| 5 * (LOOP + l)).collect());
+            let bounds = list(loops.iter().map(|l| BOUND + l).collect());
             let _ = writeln!(s, "#{f}=ADVANCED_FACE('',{bounds},#5,.T.);");
         }
         let faces = list(self.listed.iter().map(|f| FACE + f).collect());
@@ -70,6 +74,7 @@ impl Sheet {
         );
         let ex = scx_p21::parse(&text).unwrap().exchange;
         let mut read = crate::read(&ex, &ReadOptions::default()).unwrap();
+        assert_eq!(read.skipped, []);
         (ex, read.bodies.remove(0))
     }
 
@@ -133,10 +138,11 @@ fn a_loop_is_held_once_however_many_faces_it_bounds() {
     }
 }
 
-/// A random sheet of few edges and vertices, so that uses, loops, faces and listings repeat.
+/// A random sheet of few edges and vertices, so that uses, loops, faces and listings repeat: a
+/// face on each loop, some on one more, and now and then a face listed again.
 fn random(rng: &mut Rng) -> Sheet {
     let mut below = |n: u64| rng.next_u64() % n;
-    let (edges, loops, faces) = (1 + below(9), 1 + below(6), 1 + below(6));
+    let (edges, loops) = (1 + below(9), 1 + below(6));
     Sheet {
         edges: (0..edges).map(|_| [below(5), below(5)]).collect(),
         loops: (0..loops)
@@ -146,10 +152,15 @@ fn random(rng: &mut Rng) -> Sheet {
                     .collect()
             })
             .collect(),
-        faces: (0..faces)
-            .map(|_| (0..1 + below(2)).map(|_| below(loops)).collect())
+        faces: (0..loops)
+            .map(|l| match below(4) {
+                0 => vec![l, below(loops)],
+                _ => vec![l],
+            })
             .collect(),
-        listed: (0..1 + below(7)).map(|_| below(faces)).collect(),
+        listed: (0..loops)
+            .chain((0..below(2)).map(|_| below(loops)))
+            .collect(),
     }
 }
 
