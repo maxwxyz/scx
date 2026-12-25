@@ -1061,6 +1061,37 @@ fn the_column_on_nurbs_faces_rolls_down_as_on_planes_short_of_its_far_edge() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Row `PF8762`: the column on nets moved along its edge, where a chamfer was refused with a defect of
+/// the kernel. A chamfer beside a curved edge puts the cube's top on its plane first; the line that top
+/// shares with the cube's round stays, but the line's far end was solved again from the round's arc and
+/// the plane it touches, 2.5e-5 and 3.3e-5 off at these places. It stays where it is now.
+#[test]
+fn a_chamfer_of_the_column_on_nurbs_faces_is_built_far_along_the_edge() {
+    let part = column_on_round();
+    let e = upright(&part);
+    let mut wrong = Vec::new();
+    for m in placements().into_iter().take(2) {
+        let nets = on_nets(&moved(&part, &m).unwrap());
+        for d in [2.0, 5.0, 9.05, 9.99] {
+            let want = vol(&chamfer_in(&part, &e, d, Proofs::Prove).unwrap().done.body);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let case = format!("{}, chamfer {d}, {proofs:?}", m.name);
+                match chamfer_in(&nets, &e, d, proofs).map(|o| o.done.body) {
+                    Ok(o) => {
+                        sound(&case, &o);
+                        let off = vol(&o) - want;
+                        if off.abs() > 1e-6 {
+                            wrong.push(format!("{case}: {off:e} off"));
+                        }
+                    }
+                    Err(x) => wrong.push(format!("{case}: {x:?}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Row `PF7341`: so it does where the part is turned, its walls' rulings apart by the rounding of
 /// their corners. Every body is a clean solid of the right volume.
 #[test]

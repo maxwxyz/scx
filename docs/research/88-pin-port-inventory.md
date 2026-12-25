@@ -166137,3 +166137,17 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - Test: `runon_inclusive` `a_round_just_short_of_a_leaning_net_leaves_no_shelf_beside_a_top_that_fails_its_proof`.
 
 sampled: none new. retries: none. slow-downs: a plan with a chain off its face beside a net reads the width again; not measured.
+
+## PF8762 as built (12-25, area-lab-column-nets-3): a vertex on the line given for it stays where it is
+
+- Chamfers of the column on nets, moved 4096 or 8192.1 along its edge, were refused with a defect (`Flatten`, `EdgeEndOffVertex`, 2.46e-5 and
+  3.29e-5 over 2e-5). Round 42 built them. Since PF8133 a chamfer beside a curved edge is asked as a run-out before it is built
+  (`carry_on::Route::NarrowEnd`), and that puts the cube's top on its plane first.
+- The line the top shares with the cube's round is given to the replacement and kept. Its far end was solved again all the same, from the
+  round's arc and the plane the arc touches there: a touch solved as a crossing keeps half the digits, 2.5e-5 at 4096.
+- Now (`scx_local` `Work::stays_on_given`) a vertex stays where it is where the curves the caller gives pass through it and it is on the surface
+  every face round it has now, each within the resolution's 1/1024, what a use with no record may stand off by.
+- A round refused at such a place was named by the same defect, from the run-out tried after it; it now keeps its own refusal.
+- Test: `runon_inclusive` `a_chamfer_of_the_column_on_nurbs_faces_is_built_far_along_the_edge`.
+
+sampled: none. retries: none. slow-downs: a replacement with given edges reads each vertex on them once against its faces; not measured.

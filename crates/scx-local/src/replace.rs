@@ -5100,6 +5100,10 @@ impl Work<'_, '_> {
                     .filter_map(|m| self.centroid(&faces, m)),
             )
             .collect();
+        if self.stays_on_given(&round, curves, &faces, old)? {
+            let all: Vec<FaceId> = faces.iter().copied().collect();
+            return self.placed(v, old, &all);
+        }
         // Candidates in order: unchanged edges, carried or given edges, seams, new sections.
         // Each with the run of an unchanged edge of a curved face that stays, whose hits on it
         // come first, and an unchanged edge's interval and recorded accuracy ([`HeldEdge`]).
@@ -5323,6 +5327,43 @@ impl Work<'_, '_> {
             }
             None => self.placed(v, p, &all),
         }
+    }
+
+    /// Whether a vertex at `old`, of the edges `round`, stays there: a curve the caller gives one of them
+    /// passes through it, and it is on the surface every face of `faces` has now, each within what a use
+    /// with no record may stand off by.
+    ///
+    /// Row `PF8762`: a net put on its plane beside a round tangent to it, the line they share given. The
+    /// round's arc touches that plane at the line's end, and solving the two for the vertex loses half
+    /// the digits: 4096 out it came 2.5e-5 along the line's end face, off the line given.
+    fn stays_on_given(
+        &mut self,
+        round: &[scx_brep::Edge<'_>],
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        faces: &BTreeSet<FaceId>,
+        old: Point3,
+    ) -> Result<bool, LocalError> {
+        let near = self.res.zone().mm() / 1024.0;
+        let mut given = false;
+        for e in round {
+            if let Some(NewCurve::Given(c)) = curves.get(&e.id()) {
+                let at = self.feet.invert(c, old, None, self.budget, self.stop)?;
+                if at.foot().distance > near {
+                    return Ok(false);
+                }
+                given = true;
+            }
+        }
+        if !given {
+            return Ok(false);
+        }
+        for &f in faces {
+            let s = self.surface_of(f)?.clone();
+            if self.foot(&s, old)?.1 > near {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Where traced section `c` closes on itself, for vertex `vx` whose one edge is closed
