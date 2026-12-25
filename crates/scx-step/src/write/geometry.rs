@@ -440,7 +440,7 @@ mod tests {
         let turn = KnotVector::new(1, turn).unwrap();
         let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         // One unit in the last place of 3e6.
-        let rounding = 2.0_f64.powi(-31);
+        let rounding = 3e6_f64.next_up() - 3e6;
         for (off, gap, want) in [
             (0.0, 0.0, Closed),
             (0.0, 1e-6, Open),
