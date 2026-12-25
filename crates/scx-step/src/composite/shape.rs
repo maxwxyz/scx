@@ -16,7 +16,7 @@ use scx_p21::product::body_kind;
 use scx_p21::units::Units;
 use scx_p21::{DataSection, P21Error};
 
-use super::graph::{aspect as aspect_of, items, plain, representation, text};
+use super::graph::{LONG, aspect as aspect_of, items, plain, representation, text};
 use super::orientation::item_name;
 use super::unit::{NoValue, angle, length, sizes};
 use super::{Unread, UnreadKind};
@@ -128,6 +128,16 @@ pub struct Segment {
 }
 
 type Context = Option<u64>;
+/// The sizes of the units of a context, a key.
+type Sizes = [u64; 2];
+
+fn sizes_of(units: Units) -> Sizes {
+    [units.len, units.ang].map(f64::to_bits)
+}
+
+/// The most long text (bytes, of names over [`LONG`]) that is copied in one read: any number of
+/// shapes, angles and plies can have one name.
+const MAX_TEXT: usize = 100_000_000;
 type Result<T> = core::result::Result<T, P21Error>;
 
 /// Reads geometry in the units of each representation's context, each entity once.
@@ -149,7 +159,11 @@ pub(super) struct Geometry<'a> {
     /// What each entity met refers to, and how much it holds ([`refer`]).
     refers: BTreeMap<u64, (usize, Vec<u64>)>,
     contexts: BTreeMap<Context, Option<Resolved>>,
-    readers: BTreeMap<Context, Option<Reader<'a>>>,
+    /// One for each size of the units, so that a surface read in contexts of one size is one.
+    readers: BTreeMap<Sizes, Reader<'a>>,
+    /// How much long text may still be copied, and what lost a name to that.
+    text: Links,
+    pub unnamed: BTreeSet<u64>,
     outlines: BTreeMap<(Context, u64), Result<Arc<Outline>>>,
     bodies: BTreeMap<(Context, u64), Result<Vec<Arc<ImportedBody>>>>,
 }
@@ -168,6 +182,8 @@ impl<'a> Geometry<'a> {
             refers: BTreeMap::new(),
             contexts: BTreeMap::new(),
             readers: BTreeMap::new(),
+            text: Links(MAX_TEXT),
+            unnamed: BTreeSet::new(),
             outlines: BTreeMap::new(),
             bodies: BTreeMap::new(),
         }
@@ -176,18 +192,25 @@ impl<'a> Geometry<'a> {
     /// The reader in `context`'s units, or the fault of a context that does not say them.
     fn reader(&mut self, context: Context) -> Result<&mut Reader<'a>> {
         let (ex, normal) = (self.ex, self.normal);
-        let units = self.resolved(context).map(|r| r.units);
-        self.readers
-            .entry(context)
-            .or_insert_with(|| Some(Reader::new(normal, units?)))
-            .as_mut()
-            .ok_or_else(|| {
-                let id = context.unwrap_or_default();
-                match ex.get(id) {
-                    Some(e) => wrong(e, id, "a context with a length and a plane angle unit"),
-                    None => skeleton::fail(id, EntityCause::Missing),
-                }
-            })
+        let Some(units) = self.resolved(context).map(|r| r.units) else {
+            let id = context.unwrap_or_default();
+            return Err(match ex.get(id) {
+                Some(e) => wrong(e, id, "a context with a length and a plane angle unit"),
+                None => skeleton::fail(id, EntityCause::Missing),
+            });
+        };
+        let readers = self.readers.entry(sizes_of(units));
+        Ok(readers.or_insert_with(|| Reader::new(normal, units)))
+    }
+
+    /// `text` for the name of what entity `#id` is read as: empty, and `#id` one of
+    /// [`Self::unnamed`], where more long text than [`MAX_TEXT`] would be copied.
+    pub fn copied(&mut self, id: u64, text: &str) -> String {
+        if text.len() > LONG && !self.text.take(text.len()) {
+            self.unnamed.insert(id);
+            return String::new();
+        }
+        text.to_owned()
     }
 
     fn resolved(&mut self, context: Context) -> Option<Resolved> {
@@ -331,21 +354,22 @@ impl<'a> Geometry<'a> {
             .ok_or_else(|| wrong(e, id, "a body with units"))?;
         let plan = skeleton::body(self.ex, id, kind, self.opts.closed_models)?;
         let name = text(e.params(), 0);
-        Ok(skeleton::pieces(plan)
-            .into_iter()
-            .map(|(kind, shells)| {
-                Arc::new(ImportedBody {
-                    entity: id,
-                    number: ImportedBody::UNNUMBERED,
-                    name: name.to_owned(),
-                    kind,
-                    representation: Some(rep),
-                    context: resolved,
-                    shells,
-                    proved_to: self.opts.proved_to,
-                })
-            })
-            .collect())
+        let pieces = skeleton::pieces(plan);
+        let proved_to = self.opts.proved_to;
+        let mut out = Vec::with_capacity(pieces.len());
+        for (kind, shells) in pieces {
+            out.push(Arc::new(ImportedBody {
+                entity: id,
+                number: ImportedBody::UNNUMBERED,
+                name: self.copied(id, name),
+                kind,
+                representation: Some(rep),
+                context: resolved,
+                shells,
+                proved_to,
+            }));
+        }
+        Ok(out)
     }
 
     /// The shape representation `rep` gives, of the aspect `aspect`, with the items of `more`
@@ -368,10 +392,11 @@ impl<'a> Geometry<'a> {
         } else {
             (ShapeKind::Other, false)
         };
+        let about = of.map_or("", |a| text(a, 1));
         let mut shape = Shape {
             aspect,
-            name: name.to_owned(),
-            description: of.map_or("", |a| text(a, 1)).to_owned(),
+            name: self.copied(rep, name),
+            description: self.copied(rep, about),
             kind,
             manufacturing,
             representation: rep,
@@ -415,10 +440,14 @@ impl<'a> Geometry<'a> {
             let context = representation(e)
                 .and_then(|p| p.get(2))
                 .and_then(Param::as_ref_id);
+            let mut met = BTreeSet::new();
             for item in items(e) {
                 if !links.one() {
                     unread.say(rep, UnreadKind::TooMany);
                     return false;
+                }
+                if !met.insert(item) {
+                    continue;
                 }
                 let set = self.ex.get(item).and_then(|e| {
                     e.record("GEOMETRIC_SET")
@@ -474,10 +503,7 @@ impl<'a> Geometry<'a> {
         let bad = UnreadKind::of;
         let e = self.get(id).map_err(bad)?;
         // What two representations of one shape list in units of one size is one item of it.
-        let size = |v: f64| v.to_bits();
-        let units = self
-            .resolved(context)
-            .map(|r| [size(r.units.len), size(r.units.ang)]);
+        let units = self.resolved(context).map(|r| sizes_of(r.units));
         if !stated.met.insert((units, id)) {
             return Ok(());
         }
@@ -522,7 +548,7 @@ impl<'a> Geometry<'a> {
 /// The measures a shape states, and the items met, each with the sizes of its units.
 #[derive(Default)]
 struct Measures {
-    met: BTreeSet<(Option<[u64; 2]>, u64)>,
+    met: BTreeSet<(Option<Sizes>, u64)>,
     lengths: Vec<core::result::Result<f64, NoValue>>,
     angles: Vec<core::result::Result<f64, NoValue>>,
 }
@@ -739,10 +765,13 @@ fn simple(e: &Instance) -> Option<Instance> {
 /// complex instance as the simple one the geometry reader takes: a file may write any of it as
 /// either, at any depth.
 pub(super) fn normalised(ex: &Exchange) -> Exchange {
-    let mut next = Vec::new();
-    for (_, e) in ex.in_id_order().iter() {
-        next.extend(items(e).filter(|i| ex.get(*i).is_some_and(is_geometry)));
-    }
+    let all: BTreeSet<u64> = ex
+        .in_id_order()
+        .iter()
+        .flat_map(|(_, e)| items(e))
+        .collect();
+    let mut next: Vec<u64> = all.into_iter().collect();
+    next.retain(|i| ex.get(*i).is_some_and(is_geometry));
     let mut instances = BTreeMap::new();
     while let Some(id) = next.pop() {
         if instances.contains_key(&id) {

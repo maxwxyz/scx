@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_p21::exchange::Exchange;
-use scx_p21::part42::geom::Surface;
+use scx_p21::part42::geom::{P3, Surface};
 
 use super::graph::{
     Categories, Graph, Role, Usage, any_table, definition, items, plain, product_of,
@@ -308,11 +308,11 @@ impl Reading<'_> {
             .into_iter()
             .map(|l| Sequence {
                 entity: l.sequence,
-                name: l
-                    .sequence
-                    .and_then(|s| self.ex.get(s))
-                    .map_or("", |e| text(definition(e), 0))
-                    .to_owned(),
+                name: l.sequence.map_or_default(|s| {
+                    let e = self.ex.get(s);
+                    let name = e.map_or("", |e| text(definition(e), 0));
+                    self.geometry.copied(s, name)
+                }),
                 entries: l
                     .entries
                     .into_iter()
@@ -378,15 +378,19 @@ impl Reading<'_> {
             all.filter(|s| !any || is_named(s.0))
         };
         // One entity read in two units is two surfaces.
+        // The reader gives it once for each, and their geometry is not compared: what stands on
+        // shared entities would be met far more often than the file has it.
         let first = surfaces().next()?;
-        let same = |s: &Arc<Surface>| Arc::ptr_eq(s, &first.1) || *s == first.1;
-        let (entity, differ) = (first.0, surfaces().any(|s| s.0 != first.0 || !same(&s.1)));
+        let same = |s: &(u64, Arc<Surface>)| s.0 == first.0 && Arc::ptr_eq(&s.1, &first.1);
+        let (entity, differ) = (first.0, surfaces().any(|s| !same(s)));
         if differ {
             self.unread.say(table, UnreadKind::BaseSurface);
             return None;
         }
         let side = of().find_map(|s| s.directions.first()).copied();
-        let sides = of().flat_map(|s| &s.directions).any(|d| Some(*d) != side);
+        let sides = of()
+            .flat_map(|s| &s.directions)
+            .any(|d| !side.is_some_and(|s| one_sense(s, *d)));
         let at = shapes
             .get(at..)?
             .iter()
@@ -498,11 +502,15 @@ impl Reading<'_> {
                 continue;
             };
             let named = representation(rep).map_or("", |r| text(r, 0));
+            let mut met = BTreeSet::new();
             for id in items(rep) {
                 if !self.steps.one() {
                     // What is left may be the value: there is none, rather than another's.
                     self.unread.say(d, UnreadKind::TooMany);
                     return vec![(d, Default::default(), Err(NoValue))];
+                }
+                if !met.insert(id) {
+                    continue;
                 }
                 let Some(item) = ex.get(id) else { continue };
                 if let Some(v) = value(ex, item) {
@@ -683,12 +691,16 @@ impl Reading<'_> {
                 continue;
             };
             let mut read: Option<(&str, f64)> = None;
+            let mut met = BTreeSet::new();
             let mut one = true;
             for i in items(rep) {
                 if !self.steps.one() {
                     self.unread.say(d, UnreadKind::TooMany);
                     one = false;
                     break;
+                }
+                if !met.insert(i) {
+                    continue;
                 }
                 let Some(e) = self.ex.get(i) else { continue };
                 match angle(self.ex, e) {
@@ -714,37 +726,34 @@ impl Reading<'_> {
             } else {
                 name
             };
-            let mut say = |rosette| {
-                if said.insert((id, rosette)) {
-                    out.push(Orientation {
-                        entity: id,
-                        name: name.to_owned(),
-                        angle,
-                        rosette,
-                    });
-                }
-            };
             let bases = graph.bases.get(&id).map_or(&[][..], Vec::as_slice);
-            let mut any = false;
+            let mut own = Vec::new();
             for &basis in bases {
                 if !self.steps.one() {
                     self.unread.say(d, UnreadKind::TooMany);
                     break;
                 }
-                if let Some(r) = self.rosette(basis) {
-                    say(Some(r));
-                    any = true;
-                }
+                own.extend(self.rosette(basis).map(Some));
             }
-            if !any {
-                say(None);
+            if own.is_empty() {
+                own.push(None);
+            }
+            for rosette in own {
+                if said.insert((id, rosette)) {
+                    out.push(Orientation {
+                        entity: id,
+                        name: self.geometry.copied(id, name),
+                        angle,
+                        rosette,
+                    });
+                }
             }
         }
         out
     }
 
     /// The product of definition `#d` and the name it goes by.
-    fn product(&self, d: u64) -> (Option<u64>, String) {
+    fn product(&mut self, d: u64) -> (Option<u64>, String) {
         let product = || {
             let formation = definition(self.ex.get(d)?).get(2)?.as_ref_id()?;
             product_of(self.ex.get(formation)?)
@@ -758,7 +767,7 @@ impl Reading<'_> {
         } else {
             text(p, 1)
         };
-        (product, name.to_owned())
+        (product, self.geometry.copied(d, name))
     }
 
     /// The index of the material `#d`, read once.
@@ -778,12 +787,12 @@ impl Reading<'_> {
         let own = self.graph.sources(d).is_empty() && !self.graph.made_into.contains_key(&d);
         self.out.materials.push(Material {
             definition: d,
-            id: id.to_owned(),
+            id: self.geometry.copied(d, id),
             name: match stated {
                 Some(s) if own || name.is_empty() => s,
                 _ => name,
             },
-            category: category.unwrap_or("").to_owned(),
+            category: self.geometry.copied(d, category.unwrap_or("")),
             density,
         });
         let at = self.out.materials.len() - 1;
@@ -839,10 +848,24 @@ impl Reading<'_> {
         for rep in core::mem::take(&mut self.border.bodies) {
             self.unread.say(rep, UnreadKind::Shape);
         }
+        for id in core::mem::take(&mut self.geometry.unnamed) {
+            self.unread.say(id, UnreadKind::TooMany);
+        }
         self.out.unread = self.unread.unread;
         self.out.unread.sort_by_key(|u| u.entity);
         self.out
     }
+}
+
+/// Whether two directions, neither of length 0, are of one sense, whatever their lengths.
+fn one_sense(a: P3, b: P3) -> bool {
+    let unit = |d: P3| {
+        let most = d.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        d.map(|x| x / most)
+    };
+    let (a, b) = (unit(a), unit(b));
+    // Scaled so that the largest part is 1, two of one sense are the same but for rounding.
+    a.iter().zip(&b).all(|(x, y)| (x - y).abs() <= 1e-12)
 }
 
 /// Gives each table of `c` its thickness, those a table's laminates are made from before it. A

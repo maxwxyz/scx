@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The basis directions ply angles are measured from (the practice's section 3.1.2.2).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_num::vector3d::Vec3;
@@ -102,10 +102,10 @@ impl Guides {
     }
 }
 
-fn unread_basis(id: u64, item: &Instance, transformed: bool) -> Rosette {
+fn unread_basis(id: u64, name: String, transformed: bool) -> Rosette {
     Rosette {
         entity: id,
-        name: item_name(item).to_owned(),
+        name,
         basis: Basis::Unread,
         transformed,
     }
@@ -163,7 +163,8 @@ pub(super) fn rosette(
                         Ok(g) => *g,
                         Err(what) => {
                             say(id, what.clone());
-                            return Some(unread_basis(id, e, transformed));
+                            let name = geometry.copied(id, item_name(e));
+                            return Some(unread_basis(id, name, transformed));
                         }
                     };
                     geometry.outline(context, i).map(|curve| Basis::Curve {
@@ -184,7 +185,7 @@ pub(super) fn rosette(
         .unwrap_or_else(|| text(p, 0));
     Some(Rosette {
         entity: id,
-        name: name.to_owned(),
+        name: geometry.copied(id, name),
         basis,
         transformed,
     })
@@ -240,9 +241,13 @@ fn of_curve(
     for rep in graph.curve_11.get(&id).map_or(&[][..], Vec::as_slice) {
         let rep = ex.get(*rep);
         let of_basis = rep.is_some_and(|e| e.has("REINFORCEMENT_ORIENTATION_BASIS"));
+        let mut met = BTreeSet::new();
         for item in rep.into_iter().flat_map(items) {
             if !left.one() {
                 return Err(UnreadKind::TooMany);
+            }
+            if !met.insert(item) {
+                continue;
             }
             // The measure another basis is a subtype of is its own.
             let other = |e: &&Instance| !BASES.iter().any(|b| e.has(b.0));
