@@ -11,7 +11,21 @@ use std::cmp::Ordering;
 
 use scx_num::rational::Rational;
 
-use super::LengthUnit;
+use super::{LengthUnit, Omission};
+
+/// The length `value`, given in mm, in `unit`.
+///
+/// # Errors
+///
+/// [`Omission::TooSmall`] where it is not 0 and its number would be.
+pub(super) fn length(unit: LengthUnit, value: f64) -> Result<f64, Omission> {
+    let x = unit.of_mm(value);
+    if x == 0.0 && value != 0.0 {
+        Err(Omission::TooSmall { value })
+    } else {
+        Ok(x)
+    }
+}
 
 /// A nominal value and its deviations in `unit`, given in mm: what they allow together holds
 /// all that was allowed. `None` where one of them is not finite there.
@@ -45,7 +59,9 @@ fn outward(unit: LengthUnit, value: f64, nominal: f64, limit: f64) -> Option<f64
     let step = spacing(nominal) + spacing(near);
     let mut out = near;
     for steps in [1.0, 2.0, 4.0, 8.0] {
-        if reaches([nominal, out], [value, limit]) == Some(true) {
+        // One that is not 0 is not written as 0, where the nominal value makes up for it either.
+        let lost = out == 0.0 && limit > 0.0;
+        if !lost && reaches([nominal, out], [value, limit]) == Some(true) {
             break;
         }
         out = near + steps * step;
@@ -138,6 +154,25 @@ mod tests {
         let mm = LengthUnit::Millimetre;
         assert_eq!(deviations(mm, 8.0, 0.05, -0.02), Some((8.0, 0.05, -0.02)));
         assert_eq!(zone(mm, 0.1), Some(0.1));
+    }
+
+    /// A length that is not 0 is not written as 0, nor is a limit.
+    #[test]
+    fn what_is_not_zero_is_not_written_as_zero() {
+        let (inch, mm) = (LengthUnit::Inch, LengthUnit::Millimetre);
+        let least = f64::from_bits(1);
+        let lost = Err(Omission::TooSmall { value: least });
+        assert_eq!(length(inch, least), lost);
+        assert_eq!(length(mm, least), Ok(least));
+        // The least length with a number in inches, and the one below.
+        assert_eq!(length(inch, f64::from_bits(13)), Ok(least));
+        assert!(length(inch, f64::from_bits(12)).is_err());
+        assert_eq!(length(inch, 0.0), Ok(0.0));
+        assert!(zone(inch, least).unwrap() > 0.0);
+        for value in [5.0, 8.0, 25.4] {
+            let (_, u, l) = deviations(inch, value, least, -least).unwrap();
+            assert!(u > 0.0 && l < 0.0, "{value}");
+        }
     }
 
     /// The greatest and smallest numbers there are end in an answer.

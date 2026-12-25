@@ -11,6 +11,7 @@
 //!   Different items that a requirement takes together are a `Group` of their features.
 //! - A feature is stated once and referred to by every requirement on the same items.
 
+use core::cmp::Ordering;
 use core::f64::consts::{PI, TAU};
 use std::collections::BTreeMap;
 
@@ -92,10 +93,36 @@ pub(super) enum Form {
     },
     Point(V3),
     OtherSurface,
-    /// With a point and the normal of its plane, where it is an arc of a circle or ellipse.
+    /// The plane of an arc of a circle or ellipse.
     OtherCurve {
-        plane: Option<[V3; 2]>,
+        plane: Option<Flat>,
     },
+}
+
+/// The plane of a round curve: its centre, its normal, and how far from the centre it goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Flat {
+    at: V3,
+    normal: V3,
+    reach: f64,
+}
+
+impl Flat {
+    fn off(&self, p: V3) -> f64 {
+        dot(minus(p, self.at), self.normal).abs()
+    }
+
+    /// Whether each curve is in the plane of the other as far as it goes, not at its centre alone.
+    fn same(&self, o: &Self) -> bool {
+        let lean = lean(self.normal, o.normal);
+        self.off(o.at) + o.reach * lean < SAME && o.off(self.at) + self.reach * lean < SAME
+    }
+
+    /// The greatest first, and nothing of which was given first.
+    fn order(&self, o: &Self) -> Ordering {
+        let key = |f: &Self| [[-f.reach, 0.0, 0.0], f.at, f.normal];
+        compare(key(self).as_flattened(), key(o).as_flattened())
+    }
 }
 
 /// What the round surfaces share: where, how big, on which side the material is, and how far
@@ -112,23 +139,38 @@ pub(super) struct Round {
 }
 
 impl Round {
-    /// Whether `o` is the same surface on the same side; `on_axis` where the places may differ
-    /// along the axis.
-    fn same(&self, o: &Self, on_axis: bool) -> bool {
-        let d = minus(o.at, self.at);
-        let off = if on_axis {
-            distance(d, along([0.0; 3], self.axis, dot(d, self.axis)))
-        } else {
-            distance(d, [0.0; 3])
-        };
+    /// Whether `o` is as big, on the same side, and its axis runs the same way.
+    fn alike(&self, o: &Self) -> bool {
         self.side == o.side
             && (self.diameter - o.diameter).abs() < SAME
             && along_same(self.axis, o.axis)
-            && off < SAME
     }
-}
 
-impl Round {
+    /// Whether `o` is alike and has the same centre, and a point `reach` from it stays where it
+    /// is when one axis is taken for the other.
+    fn same(&self, o: &Self, reach: f64) -> bool {
+        self.alike(o) && distance(self.at, o.at) < SAME && reach * lean(self.axis, o.axis) < SAME
+    }
+
+    /// How far `p` is from the axis.
+    fn off(&self, p: V3) -> f64 {
+        let d = minus(p, self.at);
+        distance(d, along([0.0; 3], self.axis, dot(d, self.axis)))
+    }
+
+    /// The two ends of the axis of a surface `length` long.
+    fn ends(&self, length: f64) -> [V3; 2] {
+        [self.at, along(self.at, self.axis, length)]
+    }
+
+    /// Whether the axis of each runs along that of the other over the whole of both. That the
+    /// directions agree is not enough: far away they lead to different places.
+    fn coaxial(&self, length: f64, o: &Self, other: f64) -> bool {
+        along_same(self.axis, o.axis)
+            && o.ends(other).iter().all(|p| self.off(*p) < SAME)
+            && self.ends(length).iter().all(|p| o.off(*p) < SAME)
+    }
+
     /// A number that surfaces which are the same nearly share, and others seldom do: how far
     /// its axis passes from the origin along a direction no part is likely to have, and its size.
     fn mark(&self) -> f64 {
@@ -175,23 +217,44 @@ fn all_round(pieces: &[&Round]) -> bool {
 }
 
 impl Form {
-    /// Whether two faces are pieces of one round feature.
+    /// Whether two faces are pieces of one round feature: the same surface over the reach of
+    /// both, whichever comes first.
     fn joins(&self, o: &Self) -> bool {
         match (self, o) {
-            (Self::Cylinder { round: a, .. }, Self::Cylinder { round: b, .. }) => a.same(b, true),
+            (
+                Self::Cylinder {
+                    round: a,
+                    length: l,
+                },
+                Self::Cylinder {
+                    round: b,
+                    length: m,
+                },
+            ) => a.alike(b) && a.coaxial(*l, b, *m),
             (
                 Self::Cone {
                     round: a,
                     half_angle: p,
-                    ..
+                    length: l,
                 },
                 Self::Cone {
                     round: b,
                     half_angle: q,
-                    ..
+                    length: m,
                 },
-            ) => a.same(b, false) && (p - q).abs() < SAME && dot(a.axis, b.axis) > 0.0,
-            (Self::Sphere { round: a, .. }, Self::Sphere { round: b, .. }) => a.same(b, false),
+            ) => {
+                let reach = l.max(*m);
+                let wider = |angle: f64| scx_num::fmath::tan(angle).abs() * reach;
+                a.same(
+                    b,
+                    reach + 0.5 * a.diameter.max(b.diameter) + wider(p.max(*q)),
+                ) && (p - q).abs() < SAME
+                    && (wider(*p) - wider(*q)).abs() < SAME
+                    && dot(a.axis, b.axis) > 0.0
+            }
+            (Self::Sphere { round: a, .. }, Self::Sphere { round: b, .. }) => {
+                a.same(b, 0.5 * a.diameter.max(b.diameter))
+            }
             (
                 Self::Torus {
                     round: a, minor: p, ..
@@ -199,7 +262,7 @@ impl Form {
                 Self::Torus {
                     round: b, minor: q, ..
                 },
-            ) => a.same(b, false) && (p - q).abs() < SAME,
+            ) => a.same(b, 0.5 * (a.diameter.max(b.diameter) + p.max(*q))) && (p - q).abs() < SAME,
             _ => false,
         }
     }
@@ -231,6 +294,35 @@ impl Form {
             | Self::Sphere { round, .. }
             | Self::Torus { round, .. } => Some(round),
             _ => None,
+        }
+    }
+
+    /// Which of two round forms a feature is stated by: the longest, and then by the numbers of
+    /// its place and size, so that it does not hang on how the faces are numbered.
+    fn order(&self, o: &Self) -> Ordering {
+        let key = |f: &Self| {
+            let (length, other) = match f {
+                Self::Cylinder { length, .. } => (*length, 0.0),
+                Self::Cone {
+                    length, half_angle, ..
+                } => (*length, *half_angle),
+                Self::Torus { minor, .. } => (0.0, *minor),
+                _ => (0.0, 0.0),
+            };
+            f.round().map(|r| {
+                let [from, to] = r.turn.unwrap_or([0.0, TAU]);
+                [
+                    [-length, r.diameter, other],
+                    r.at,
+                    r.axis,
+                    r.from,
+                    [from, to, 0.0],
+                ]
+            })
+        };
+        match (key(self), key(o)) {
+            (Some(a), Some(b)) => compare(a.as_flattened(), b.as_flattened()),
+            (a, b) => a.is_some().cmp(&b.is_some()),
         }
     }
 
@@ -385,8 +477,21 @@ impl<'m> Features<'m> {
                         normal: frame.z,
                         diameter: 2.0 * radius,
                     },
-                    Curve::Arc { frame, .. } | Curve::Ellipse { frame, .. } => Form::OtherCurve {
-                        plane: Some([frame.origin, frame.z]),
+                    Curve::Arc {
+                        radius: reach,
+                        frame,
+                        ..
+                    }
+                    | Curve::Ellipse {
+                        semi: [reach, _],
+                        frame,
+                        ..
+                    } => Form::OtherCurve {
+                        plane: Some(Flat {
+                            at: frame.origin,
+                            normal: frame.z,
+                            reach: *reach,
+                        }),
                     },
                     Curve::Nurbs { .. } => Form::OtherCurve { plane: None },
                 })
@@ -430,22 +535,21 @@ impl<'m> Features<'m> {
         }
         let all = key(items);
         let forms: Vec<Form> = all.iter().map(|on| self.form(*on)).collect::<Made<_>>()?;
-        let parts = pieces(&forms).into_iter().map(|p| -> (Vec<On>, Vec<Form>) {
-            let one = |k: usize| Some((*all.get(k)?, *forms.get(k)?));
-            p.into_iter().filter_map(one).unzip()
-        });
         if all.is_empty() {
             return Err(RequirementCause::NoItems.into());
         }
         let mut out = Vec::new();
-        for (on, forms) in parts {
-            match Form::joined(&forms) {
-                Some(form) => out.push(self.feature(ids, on, &form)?),
-                None => {
-                    for (on, form) in on.into_iter().zip(&forms) {
-                        out.push(self.feature(ids, vec![on], form)?);
-                    }
-                }
+        for mut part in pieces(&forms) {
+            let of: Vec<Form> = part.iter().filter_map(|k| forms.get(*k).copied()).collect();
+            let joined = Form::joined(&of);
+            part.sort_unstable();
+            let on = part.iter().filter_map(|k| all.get(*k).copied());
+            if let Some(form) = joined {
+                out.push(self.feature(ids, on.collect(), &form)?);
+                continue;
+            }
+            for (on, form) in on.zip(part.iter().filter_map(|k| forms.get(*k))) {
+                out.push(self.feature(ids, vec![on], form)?);
             }
         }
         Ok(out)
@@ -490,7 +594,10 @@ impl<'m> Features<'m> {
     }
 }
 
-/// The places in `forms` of those that are pieces of one feature, by the first of each.
+/// The places in `forms` of those that are pieces of one feature, that which states it first
+/// ([`Form::order`]); the features by the first place in each. Every piece joins the one that
+/// states the feature, so in a row of pieces that each lean a little from the last, those that
+/// are off it are features of their own.
 fn pieces(forms: &[Form]) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = Vec::new();
     // The first piece of each, by one number that is nearly the same for all that join: only
@@ -501,7 +608,9 @@ fn pieces(forms: &[Form]) -> Vec<Vec<usize>> {
         // they are away.
         most.max(8.0 * SAME * (1.0 + distance(r.at, [0.0; 3]) + r.diameter))
     });
-    for (k, form) in forms.iter().enumerate() {
+    let mut order: Vec<(usize, &Form)> = forms.iter().enumerate().collect();
+    order.sort_by(|a, b| a.1.order(b.1));
+    for (k, form) in order {
         let Some(round) = form.round() else {
             out.push(vec![k]);
             continue;
@@ -521,6 +630,7 @@ fn pieces(forms: &[Form]) -> Vec<Vec<usize>> {
             out.push(vec![k]);
         }
     }
+    out.sort_by_key(|p| p.iter().min().copied());
     out
 }
 
@@ -758,17 +868,36 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
 /// every other one in it. `None` where none says it, or they lie in several.
 pub(super) fn plane_of(forms: &[Form]) -> Option<V3> {
     let plane = |f: &Form| match f {
-        Form::Circle { centre, normal, .. } => Some([*centre, *normal]),
+        Form::Circle {
+            centre,
+            normal,
+            diameter,
+        } => Some(Flat {
+            at: *centre,
+            normal: *normal,
+            reach: 0.5 * diameter,
+        }),
         Form::OtherCurve { plane } => *plane,
         _ => None,
     };
-    let [at, n] = forms.iter().find_map(plane)?;
-    let on = |p: V3| dot(minus(p, at), n).abs() < SAME;
+    let first = forms.iter().filter_map(plane).min_by(Flat::order)?;
     let fits = |f: &Form| match f {
-        Form::Line { ends: [a, b] } => on(*a) && on(*b),
-        f => plane(f).is_some_and(|[p, m]| on(p) && along_same(m, n)),
+        Form::Line { ends } => ends.iter().all(|p| first.off(*p) < SAME),
+        f => plane(f).is_some_and(|p| first.same(&p)),
     };
-    forms.iter().all(fits).then_some(n)
+    forms.iter().all(fits).then_some(first.normal)
+}
+
+/// The sine of the angle between the lines two unit vectors run along: how far apart they get for
+/// each mm.
+fn lean(a: V3, b: V3) -> f64 {
+    distance(cross(a, b), [0.0; 3])
+}
+
+/// The order of two lists of numbers, by the first that differs.
+fn compare(a: &[f64], b: &[f64]) -> Ordering {
+    let each = a.iter().zip(b).map(|(x, y)| x.total_cmp(y));
+    each.fold(Ordering::Equal, Ordering::then)
 }
 
 /// Whether two unit vectors run along one line.
@@ -796,24 +925,24 @@ pub(super) fn direction(from: &[Form], to: &[Form]) -> Option<V3> {
         });
         return fits.then_some(n);
     }
+    let round = |f: &Form| match f {
+        Form::Cylinder { round, length } => Some((*round, *length)),
+        _ => None,
+    };
     // The axis all of one end lie on.
     let axis = |of: &[Form]| -> Option<Round> {
-        let round = |f: &Form| match f {
-            Form::Cylinder { round, .. } => Some(*round),
-            _ => None,
-        };
-        let first = round(of.first()?)?;
-        let same = |r: Round| {
-            let d = minus(r.at, first.at);
-            let off = along(d, first.axis, -dot(d, first.axis));
-            along_same(r.axis, first.axis) && distance(off, [0.0; 3]) < SAME
-        };
+        let (first, length) = round(of.iter().min_by(|a, b| a.order(b))?)?;
         of.iter()
-            .all(|f| round(f).is_some_and(same))
+            .all(|f| round(f).is_some_and(|(r, l)| first.coaxial(length, &r, l)))
             .then_some(first)
     };
     let (a, b) = (axis(from)?, axis(to)?);
-    if !along_same(a.axis, b.axis) {
+    // As far apart at one end of all of them as at the other.
+    let ends = both().filter_map(round).flat_map(|(r, l)| r.ends(l));
+    let [low, high] = ends
+        .map(|p| dot(minus(p, a.at), a.axis))
+        .fold([0.0_f64; 2], |[low, high], h| [low.min(h), high.max(h)]);
+    if !along_same(a.axis, b.axis) || (high - low) * lean(a.axis, b.axis) >= SAME {
         return None;
     }
     let d = minus(b.at, a.at);
@@ -948,7 +1077,11 @@ mod tests {
             diameter: 4.0,
         };
         let arc = |z: f64| Form::OtherCurve {
-            plane: Some([[5.0, 2.0, z], [0.0, 0.0, -1.0]]),
+            plane: Some(Flat {
+                at: [5.0, 2.0, z],
+                normal: [0.0, 0.0, -1.0],
+                reach: 1.0,
+            }),
         };
         let line = |a: f64, b: f64| Form::Line {
             ends: [[0.0, 0.0, a], [9.0, 0.0, b]],
@@ -960,6 +1093,158 @@ mod tests {
         assert_eq!(plane_of(&[rim(3.0), line(4.0, 4.0)]), None);
         assert_eq!(plane_of(&[rim(3.0), line(3.0, 4.0)]), None);
         assert_eq!(plane_of(&[line(3.0, 3.0)]), None);
+    }
+
+    /// Two rims about one centre, one leaning by less than a direction tells: in one plane while
+    /// they are small, and not where the great one leaves it by 0.0005. The order is no matter.
+    #[test]
+    fn a_large_rim_that_leans_is_not_in_the_plane() {
+        let lean = 5e-7;
+        let rim = |radius: f64, x: f64| Form::Circle {
+            centre: [0.0; 3],
+            normal: [x, 0.0, (1.0 - x * x).sqrt()],
+            diameter: 2.0 * radius,
+        };
+        for (radius, flat) in [(1.0, true), (1000.0, false)] {
+            for (a, b) in [
+                (rim(1.0, 0.0), rim(radius, lean)),
+                (rim(radius, 0.0), rim(1.0, lean)),
+            ] {
+                assert_eq!(plane_of(&[a, b]).is_some(), flat);
+                assert_eq!(plane_of(&[a, b]), plane_of(&[b, a]));
+            }
+        }
+        // A small one far off with its centre in the plane, but not the first in its own.
+        let far = |x: f64| Form::Circle {
+            centre: [1000.0, 0.0, 0.0],
+            normal: [x, 0.0, (1.0 - x * x).sqrt()],
+            diameter: 2.0,
+        };
+        for (all, flat) in [
+            ([rim(1.0, 0.0), far(lean)], false),
+            ([rim(1.0, 0.0), far(0.0)], true),
+        ] {
+            let [a, b] = all;
+            assert_eq!(plane_of(&[a, b]).is_some(), flat);
+            assert_eq!(plane_of(&[b, a]).is_some(), flat);
+        }
+    }
+
+    /// Complete holes of diameter 2 and length 100, the second 1000 up and leaning by `x`.
+    fn two_holes(x: f64) -> [Form; 2] {
+        [([0.0; 3], 0.0), ([0.0, 0.0, 1000.0], x)].map(|(at, x)| Form::Cylinder {
+            round: Round {
+                at,
+                axis: [x, 0.0, (1.0 - x * x).sqrt()],
+                from: [0.0, 1.0, 0.0],
+                diameter: 2.0,
+                side: "INTERNAL",
+                turn: None,
+            },
+            length: 100.0,
+        })
+    }
+
+    /// Holes far apart are one feature where the axis of each runs along that of the other to its
+    /// far end, and two in either order where one leaves it: at 5e-9 the second is on the axis
+    /// of the first, but not the first on that of the second.
+    #[test]
+    fn holes_that_lean_from_each_other_are_two_in_either_order() {
+        for (x, one) in [(0.0, true), (1e-10, true), (5e-9, false), (5e-7, false)] {
+            let [a, b] = two_holes(x);
+            assert_eq!((a.joins(&b), b.joins(&a)), (one, one), "{x}");
+            let made = [[a, b], [b, a]].map(|forms| {
+                let parts = pieces(&forms);
+                assert_eq!(parts.len(), if one { 1 } else { 2 }, "{x}");
+                let part = parts.first().unwrap();
+                let of: Vec<Form> = part.iter().map(|k| forms[*k]).collect();
+                Form::joined(&of).unwrap()
+            });
+            if one {
+                assert_eq!(made[0], made[1]);
+                let Form::Cylinder { round, length } = made[0] else {
+                    panic!("not a cylinder")
+                };
+                assert!((length - 1100.0).abs() < 1e-6 && round.turn.is_none());
+            }
+            // As the ends of a distance they have an axis, or none.
+            let pin = wall([8.0, 0.0, 0.0], 1.0, 4.0, None);
+            let ways = [[a, b], [b, a]].map(|of| direction(&of, &[pin]));
+            assert_eq!(ways[0], ways[1]);
+            assert_eq!(ways[0].is_some(), one, "{x}");
+        }
+    }
+
+    /// Of three holes in a row that each lean a little from the last, which are one does not hang
+    /// on their order.
+    #[test]
+    fn a_row_of_leaning_holes_is_divided_the_same_in_any_order() {
+        let at = |x: f64, length: f64| Form::Cylinder {
+            round: Round {
+                at: [x, 0.0, 0.0],
+                axis: [0.0, 0.0, 1.0],
+                from: [1.0, 0.0, 0.0],
+                diameter: 2.0,
+                side: "INTERNAL",
+                turn: None,
+            },
+            length,
+        };
+        let all = [at(0.0, 5.0), at(0.8e-6, 5.0), at(1.6e-6, 5.0)];
+        assert!(all[0].joins(&all[1]) && all[1].joins(&all[2]) && !all[0].joins(&all[2]));
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let forms = order.map(|k: usize| all[k]);
+            let mut parts: Vec<Vec<usize>> = pieces(&forms)
+                .into_iter()
+                .map(|p| p.into_iter().map(|k| order[k]).collect())
+                .collect();
+            parts.sort();
+            assert_eq!(parts, [vec![0, 1], vec![2]], "{order:?}");
+        }
+    }
+
+    /// Cones and rings about one centre whose axes lean by less than a direction tells join while
+    /// they are small and not where their rims are 0.0005 apart.
+    #[test]
+    fn large_cones_and_rings_that_lean_do_not_join() {
+        let round = |x: f64, diameter: f64| Round {
+            at: [0.0; 3],
+            axis: [x, 0.0, (1.0 - x * x).sqrt()],
+            from: [0.0, 1.0, 0.0],
+            diameter,
+            side: "EXTERNAL",
+            turn: None,
+        };
+        for (size, one) in [(1.0, true), (1000.0, false)] {
+            let cone = |x: f64, length: f64| Form::Cone {
+                round: round(x, 1.0),
+                half_angle: 0.3,
+                length,
+            };
+            let ring = |x: f64| Form::Torus {
+                round: round(x, 2.0 * size),
+                minor: 0.5,
+                latitude: None,
+            };
+            let ball = |x: f64| Form::Sphere {
+                round: round(x, 2.0 * size),
+                latitude: None,
+            };
+            for (a, b) in [
+                (cone(0.0, 1.0), cone(5e-7, size)),
+                (ring(0.0), ring(5e-7)),
+                (ball(0.0), ball(5e-7)),
+            ] {
+                assert_eq!((a.joins(&b), b.joins(&a)), (one, one), "{a:?}");
+            }
+        }
     }
 
     /// A distance's direction is that of its ends as a whole, not of whichever items come first.

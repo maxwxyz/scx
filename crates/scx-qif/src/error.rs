@@ -77,6 +77,11 @@ pub enum Omission {
     DatumTarget,
     /// It establishes a datum by targets, and none of them is in the document.
     NoTarget,
+    /// A length that is not 0 and would be 0 in the document, in its unit.
+    TooSmall {
+        /// The length, mm.
+        value: f64,
+    },
     /// It is wrong in itself.
     Wrong(RequirementCause),
 }
@@ -96,6 +101,9 @@ impl fmt::Display for Omission {
             Self::Datum => f.write_str("its datum is left out"),
             Self::DatumTarget => f.write_str("a target of its datum is left out"),
             Self::NoTarget => f.write_str("every target of its datum is left out"),
+            Self::TooSmall { value } => {
+                write!(f, "its length {value:e} mm would be 0 in the document")
+            }
             Self::Wrong(cause) => cause.fmt(f),
         }
     }

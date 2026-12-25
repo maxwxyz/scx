@@ -890,6 +890,145 @@ fn marks_give_requirements_their_designators_and_identifiers() {
     }
 }
 
+/// Two records of one datum: it has the identifier either of them has, those of both where they
+/// differ, and one where they agree. What is toleranced to it stays.
+#[test]
+fn a_datum_stated_twice_keeps_every_identifier() {
+    let p = Plate::new();
+    let mut t = tolerance(ToleranceKind::Parallelism, vec![p.top], 0.05);
+    t.datums = vec![plain("A")];
+    let pmi = Pmi {
+        datums: vec![datum("A", vec![p.bottom]); 2],
+        tolerances: vec![t],
+        ..Pmi::default()
+    };
+    let cases = [
+        (vec![(0, 1)], vec![1]),
+        (vec![(1, 2)], vec![2]),
+        (vec![(0, 1), (1, 2)], vec![1, 2]),
+        (vec![(0, 2), (1, 1)], vec![2, 1]),
+        (vec![(1, 2), (0, 1)], vec![1, 2]),
+        (vec![(0, 1), (1, 1)], vec![1]),
+    ];
+    for (k, (given, expected)) in cases.into_iter().enumerate() {
+        let marks = given
+            .iter()
+            .map(|(record, id)| Mark {
+                record: Record::Datum(*record),
+                designator: String::new(),
+                uuid: Some(uuid(*id)),
+            })
+            .collect();
+        let pmi = pmi.clone();
+        let w = p.write(Requirements { pmi, marks }).unwrap();
+        let w = w.refusing_left_out().unwrap();
+        assert_eq!(w.requirements.len(), 3);
+        assert_eq!(w.requirements[0].1, w.requirements[1].1);
+        let root = Node::read(&kept(&format!("twice_{k}"), certified(w)));
+        let all = root.at("DatumDefinitions");
+        assert_eq!(all.children.len(), 1);
+        let attributes = all.at("DatumDefinition/Attributes");
+        assert_eq!(attributes.given("n"), Some(&*expected.len().to_string()));
+        let ids: Vec<&str> = attributes
+            .children
+            .iter()
+            .map(|a| a.at("Value").text.as_str())
+            .collect();
+        let expected: Vec<_> = expected.iter().map(|k| uuid(*k)).collect();
+        let expected: Vec<&str> = expected.iter().map(|u| u.as_str()).collect();
+        assert_eq!(ids, expected);
+    }
+}
+
+/// A length that is not 0 but would be in the document's unit is left out by name, whatever
+/// limits it has, and the strict choice refuses it. The same length has a number in mm.
+#[test]
+fn a_length_lost_to_zero_is_left_out_by_name() {
+    let p = Plate::new();
+    let least = f64::from_bits(1);
+    let lost = Omission::TooSmall { value: least };
+    let hole = |limits: Option<Limits>| {
+        let mut d = size(Size::Diameter, vec![p.hole], least);
+        d.limits = limits;
+        d
+    };
+    let fit = Limits::Fit {
+        deviation: "H".to_owned(),
+        grade: "7".to_owned(),
+    };
+    let deviations = Limits::Deviations {
+        upper: 0.1,
+        lower: 0.0,
+    };
+    let distance = Measured::Distance {
+        location: Location::Linear,
+        from: vec![p.bottom],
+        to: vec![p.top],
+    };
+    let pattern = Measured::Pattern {
+        size: Size::Diameter,
+        features: vec![vec![p.hole]],
+    };
+    let dimensions = vec![
+        hole(None),
+        hole(Some(fit)),
+        hole(Some(deviations)),
+        dimension(distance, least),
+        dimension(pattern, least),
+    ];
+    let shapes = [
+        TargetShape::Circle { diameter: least },
+        TargetShape::CircularCurve { diameter: least },
+        TargetShape::Rectangle {
+            length: least,
+            width: 2.0,
+        },
+        TargetShape::Rectangle {
+            length: 2.0,
+            width: least,
+        },
+    ];
+    let named = |k: usize| (k + 1).to_string();
+    let targets = shapes
+        .iter()
+        .enumerate()
+        .map(|(k, s)| point_target(&p, &named(k), *s))
+        .chain([point_target(&p, "9", TargetShape::Point)])
+        .collect();
+    let pmi = Pmi {
+        datums: vec![datum("A", vec![p.bottom])],
+        dimensions,
+        targets,
+        ..Pmi::default()
+    };
+    let w = p.write_in(LengthUnit::Inch, of(pmi.clone())).unwrap();
+    let left = w.left_out().requirements.iter();
+    let left: Vec<_> = left.map(|l| (l.record, l.why)).collect();
+    let expected: Vec<_> = (0..5)
+        .map(Record::Dimension)
+        .chain((0..4).map(Record::Target))
+        .map(|r| (r, lost))
+        .collect();
+    assert_eq!(left, expected);
+    let e = w.refusing_left_out().unwrap_err();
+    assert_eq!((e.name(), e.kind()), ("qif_left_out", ErrorKind::Refused));
+    let (text, left) = p.left(pmi);
+    assert!(left.is_empty(), "{left:?}");
+    let root = Node::read(&text);
+    assert_eq!(characteristic(&root, 0).1.at("TargetValue").number(), least);
+    // A line's length is only in its ends, which are one place in mm too.
+    let line = TargetShape::Line { length: least };
+    let pmi = Pmi {
+        datums: vec![datum("A", vec![p.bottom])],
+        targets: vec![
+            point_target(&p, "1", line),
+            point_target(&p, "2", TargetShape::Point),
+        ],
+        ..Pmi::default()
+    };
+    assert_eq!(p.left(pmi).1, [(Record::Target(0), lost)]);
+}
+
 /// What QIF has no element for is left out by name, and leaves nothing behind.
 #[test]
 fn what_qif_cannot_say_is_named_and_not_written() {

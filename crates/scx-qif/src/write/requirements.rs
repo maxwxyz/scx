@@ -99,7 +99,8 @@ struct DatumOut {
     id: u32,
     features: Vec<u32>,
     targets: Vec<u32>,
-    uuid: Option<Uuid>,
+    /// The identifiers of the records that state it, in their order, each once.
+    uuids: Vec<Uuid>,
 }
 
 /// `all` as the document's sections; its items are entities of `model`.
@@ -383,12 +384,14 @@ const fn material(m: Option<Material>) -> &'static str {
     }
 }
 
-fn persistent(uuid: &Uuid) -> El {
-    El::new("Attributes").with("n", "1").child(
+/// The attributes that hold `uuids`, `None` for none.
+fn persistent<'u>(uuids: impl IntoIterator<Item = &'u Uuid>) -> Option<El> {
+    let each = uuids.into_iter().map(|uuid| {
         El::new("AttributeQPId")
             .with("name", PERSISTENT_ID)
-            .child(El::leaf("Value", uuid.as_str())),
-    )
+            .child(El::leaf("Value", uuid.as_str()))
+    });
+    El::list("Attributes", each.collect())
 }
 
 /// `text` as an `xs:token`, whose white space is single spaces between words.
@@ -481,19 +484,19 @@ impl<'a> Work<'a, '_> {
         Ok(out)
     }
 
-    /// The number of the datum `letters` on `items`. A dimension may state one that a record
-    /// states too: then on the same feature.
+    /// The number of the datum `letters` on `items`. Several records may state one, and a
+    /// dimension too: then on the same feature. It has the identifiers of all of them.
     fn datum(&mut self, letters: &str, items: &[On], uuid: Option<Uuid>) -> Made<u32> {
         if !is_label(letters) {
             return Err(RequirementCause::Letters.into());
         }
         let features = self.features.each(&mut self.ids, items)?;
-        if let Some(d) = self.datums.get(letters) {
-            return if d.features == features {
-                Ok(d.id)
-            } else {
-                Err(RequirementCause::DatumTwice.into())
-            };
+        if let Some(d) = self.datums.get_mut(letters) {
+            if d.features != features {
+                return Err(RequirementCause::DatumTwice.into());
+            }
+            d.uuids.extend(uuid.filter(|u| !d.uuids.contains(u)));
+            return Ok(d.id);
         }
         let id = self.ids.next()?;
         self.letters.push(letters.to_owned());
@@ -503,7 +506,7 @@ impl<'a> Work<'a, '_> {
                 id,
                 features,
                 targets: Vec::new(),
-                uuid,
+                uuids: uuid.into_iter().collect(),
             },
         );
         Ok(id)
@@ -654,7 +657,7 @@ impl<'a> Work<'a, '_> {
             Measured::Angle { .. } => LengthUnit::Millimetre,
             _ => self.unit,
         };
-        let mut target = unit.of_mm(d.value);
+        let mut target = limits::length(unit, d.value)?;
         let allowed = match &d.limits {
             None => El::leaf("NonTolerance", "MEASURED"),
             Some(Limits::Deviations { upper, lower }) => {
@@ -858,7 +861,7 @@ impl<'a> Work<'a, '_> {
                 on,
                 movable,
             } => {
-                let (kind, e) = placed(*shape, at)?;
+                let (kind, e) = placed(*shape, at, self.unit)?;
                 if !e.is_finite() {
                     return Err(RequirementCause::Value {
                         value: f64::INFINITY,
@@ -917,7 +920,7 @@ impl<'a> Work<'a, '_> {
         self.zones.push((z, zone));
         let e = El::new("DatumTarget")
             .id(id)
-            .maybe(mark.and_then(|m| m.uuid.as_ref()).map(persistent))
+            .maybe(persistent(mark.and_then(|m| m.uuid.as_ref())))
             .child(El::leaf("DatumTargetLabel", format!("{}{}", t.datum, t.id)))
             .maybe(lies.map(|f| El::number("FeatureNominalId", f)))
             .child(El::number("TargetZoneId", z))
@@ -977,7 +980,7 @@ impl<'a> Work<'a, '_> {
                     Some(
                         El::new("DatumDefinition")
                             .id(d.id)
-                            .maybe(d.uuid.as_ref().map(persistent))
+                            .maybe(persistent(&d.uuids))
                             .child(El::leaf("DatumLabel", l.as_str()))
                             .maybe(El::ids("DatumTargetIds", &d.targets))
                             .maybe(El::ids("FeatureNominalIds", &d.features)),
@@ -1198,8 +1201,13 @@ fn circle(centre: V3, diameter: f64, normal: V3) -> El {
         .child(El::leaf("Normal", vector(normal)))
 }
 
-/// The kind of the feature zone of a placed target, and its shape.
-fn placed(shape: TargetShape, at: &Frame) -> Made<(&'static str, El)> {
+/// The kind of the feature zone of a placed target, and its shape, for a document in `unit`.
+fn placed(shape: TargetShape, at: &Frame, unit: LengthUnit) -> Made<(&'static str, El)> {
+    let size = |x: f64| -> Made<f64> {
+        let x = size(x)?;
+        limits::length(unit, x)?;
+        Ok(x)
+    };
     let o = point(at.origin());
     let arr = |v: scx_num::vector3d::UnitVec3| [v.x, v.y, v.z];
     let (x, z) = (arr(at.x()), arr(at.z()));
@@ -1208,7 +1216,13 @@ fn placed(shape: TargetShape, at: &Frame) -> Made<(&'static str, El)> {
         TargetShape::Point => ("Point", El::point("Point", o)),
         TargetShape::Line { length } => {
             let h = 0.5 * size(length)?;
-            ("CurveLine", line([along(o, x, -h), along(o, x, h)]))
+            let ends = [along(o, x, -h), along(o, x, h)];
+            // Its length is only in its ends, whose numbers may be the same.
+            let [a, b] = ends.map(|p| p.map(|x| unit.of_mm(x)));
+            if a == b {
+                return Err(Omission::TooSmall { value: length }.into());
+            }
+            ("CurveLine", line(ends))
         }
         TargetShape::Circle { diameter } => ("AreaCircular", circle(o, size(diameter)?, z)),
         TargetShape::CircularCurve { diameter } => ("CurveCircular", circle(o, size(diameter)?, z)),
