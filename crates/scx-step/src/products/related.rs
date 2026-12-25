@@ -12,6 +12,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_p21::product::ProductStructure;
 
@@ -30,7 +32,7 @@ pub(crate) struct Related {
     parts: Vec<Vec<usize>>,
     /// How many representations were looked at to answer, which the tests bound.
     #[cfg(test)]
-    looked_at: core::cell::Cell<usize>,
+    looked_at: AtomicUsize,
 }
 
 impl Related {
@@ -61,7 +63,7 @@ impl Related {
             members,
             parts: Vec::new(),
             #[cfg(test)]
-            looked_at: core::cell::Cell::new(0),
+            looked_at: AtomicUsize::new(0),
         };
         let groups = |shapes: &[usize]| {
             let mut groups: Vec<usize> = shapes.iter().map(|&s| out.group(s)).collect();
@@ -122,7 +124,7 @@ impl Related {
 
     #[cfg(test)]
     fn looked_at(&self, more: usize) {
-        self.looked_at.set(self.looked_at.get() + more);
+        self.looked_at.fetch_add(more, Ordering::Relaxed);
     }
 
     #[cfg(not(test))]

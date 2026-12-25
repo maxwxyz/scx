@@ -222,10 +222,9 @@ const TEMPLATE_WORK: usize = 1 << 16;
 pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 
 /// Expand `ps`, whose representations are one shape as `related` has them. `lengths` has the
-/// length factor of each representation that lists a body: a
-/// body is read in the units of the first representation (in id order) that lists it, so an
-/// instance placed through another representation with a different length unit is scaled by
-/// the ratio.
+/// length factor of each representation that lists a body: a body is read in the units of the
+/// first representation (in id order) that lists it, so an instance placed through another
+/// representation with a different length unit is scaled by the ratio.
 pub(crate) fn tree(
     ps: &ProductStructure,
     related: &Related,

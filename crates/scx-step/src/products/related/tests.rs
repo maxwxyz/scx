@@ -2,6 +2,9 @@
 //! The groups and searches against the plain search they replace, and the work of a walk,
 //! counted: it goes by what the file has, not by how often a part is used.
 
+use std::fmt::Write as _;
+use std::sync::atomic::Ordering;
+
 use scx_num::hash::Rng;
 use scx_p21::Limit;
 use scx_p21::P21Error;
@@ -106,9 +109,9 @@ fn a_long_chain_a_ring_and_a_star_are_searched_in_one_pass() {
         let related = Related::new(&structure(n, &links));
         for start in [0, n / 2, n - 1] {
             assert_eq!(related.all(start).len(), n);
-            let before = related.looked_at.get();
+            let before = related.looked_at.load(Ordering::Relaxed);
             assert_eq!(related.search(start).len(), n);
-            assert!(related.looked_at.get() - before <= 2 * links.len());
+            assert!(related.looked_at.load(Ordering::Relaxed) - before <= 2 * links.len());
         }
     }
 }
@@ -122,7 +125,7 @@ FILE_NAME('t','',(''),(''),'','','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\
 REPRESENTATION_CONTEXT('',''));\n\
 #6=AXIS2_PLACEMENT_3D('',#7,$,$);#7=CARTESIAN_POINT('',(0.,0.,0.));\
 #8=AXIS2_PLACEMENT_3D('',#9,$,$);#9=CARTESIAN_POINT('',(5.,0.,0.));\n\
-#10=MANIFOLD_SOLID_BREP('',#11);#11=CLOSED_SHELL('',());\n";
+#10=MANIFOLD_SOLID_BREP('',#11);#11=CLOSED_SHELL('',());";
 
 /// `levels` parts, each used twice in the one before, so that the last has two to the power of
 /// their number less one uses. Every use of it is placed 5 mm along x. Its shape is #1000, and
@@ -132,10 +135,11 @@ fn doubled(levels: u64, shape: &str) -> ProductStructure {
     for level in 0..levels {
         let part = 100_000 + 100 * level;
         let last = level + 1 == levels;
-        text += &format!(
+        writeln!(
+            text,
             "#{}=PRODUCT('p{level}','p{level}','',());#{}=PRODUCT_DEFINITION_FORMATION('','',#{});\
              #{part}=PRODUCT_DEFINITION('','',#{},#1);#{}=PRODUCT_DEFINITION_SHAPE('','',#{part});\
-             #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{});\n",
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{});",
             part + 1,
             part + 2,
             part + 1,
@@ -144,7 +148,8 @@ fn doubled(levels: u64, shape: &str) -> ProductStructure {
             part + 4,
             part + 3,
             if last { 1000 } else { part + 5 },
-        );
+        )
+        .unwrap();
         if last {
             break;
         }
@@ -155,16 +160,17 @@ fn doubled(levels: u64, shape: &str) -> ProductStructure {
                 100_005 + 100 * level
             }
         };
-        text += &format!("#{}=SHAPE_REPRESENTATION('',(#6,#8),#5);\n", part + 5);
+        writeln!(text, "#{}=SHAPE_REPRESENTATION('',(#6,#8),#5);", part + 5).unwrap();
         for n in [part + 10, part + 20] {
-            text += &format!(
+            writeln!(
+                text,
                 "#{n}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{part},#{},$);\
                  #{}=PRODUCT_DEFINITION_SHAPE('','',#{n});\
                  #{}=ITEM_DEFINED_TRANSFORMATION('','',#6,#8);\
                  #{}=(REPRESENTATION_RELATIONSHIP('','',#{},#{})\
                  REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{})\
                  SHAPE_REPRESENTATION_RELATIONSHIP());\
-                 #{}=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{},#{});\n",
+                 #{}=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{},#{});",
                 part + 100,
                 n + 1,
                 n + 2,
@@ -175,22 +181,23 @@ fn doubled(levels: u64, shape: &str) -> ProductStructure {
                 n + 4,
                 n + 3,
                 n + 1,
-            );
+            )
+            .unwrap();
         }
     }
     text += shape;
-    text += "\nENDSEC;\nEND-ISO-10303-21;\n";
+    text += "\nENDSEC;\nEND-ISO-10303-21;";
     let ex = scx_p21::parse(&text).unwrap().exchange;
     read(&ex).unwrap()
 }
 
 /// `n` representations from #`first` on that list a placement, each related to the next.
 fn chain(first: u64, n: u64) -> String {
-    let reps = (first..first + n).map(|r| format!("#{r}=SHAPE_REPRESENTATION('',(#6),#5);\n"));
+    let reps = (first..first + n).map(|r| format!("#{r}=SHAPE_REPRESENTATION('',(#6),#5);"));
     let links = (first..first + n - 1).map(|r| {
         let link = r + n;
         format!(
-            "#{link}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{r},#{});\n",
+            "#{link}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{r},#{});",
             r + 1
         )
     });
@@ -206,7 +213,7 @@ fn walked(ps: &ProductStructure) -> (ProductTree, Vec<ImportWarning>, usize) {
         .map(|r| (r.entity, Ok(1.0)))
         .collect();
     let (tree, warnings) = tree(ps, &related, &lengths).unwrap();
-    (tree, warnings, related.looked_at.get())
+    (tree, warnings, related.looked_at.load(Ordering::Relaxed))
 }
 
 /// A shape of 500 related representations, the last of which has a solid. Its part is used once,
@@ -264,9 +271,10 @@ fn shapes_that_copy_themselves_end_at_the_limits() {
     let n = 400;
     let mut shape = String::new();
     for r in 0..n {
-        shape += &format!(
+        writeln!(
+            shape,
             "#{}=SHAPE_REPRESENTATION('',(#{},#6),#5);#{}=MAPPED_ITEM('',#{},#8);\
-             #{}=REPRESENTATION_MAP(#6,#{});#{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{},#{});\n",
+             #{}=REPRESENTATION_MAP(#6,#{});#{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{},#{});",
             1000 + r,
             2000 + r,
             2000 + r,
@@ -276,7 +284,8 @@ fn shapes_that_copy_themselves_end_at_the_limits() {
             4000 + r,
             1000 + r,
             1000 + (r + 1) % n,
-        );
+        )
+        .unwrap();
     }
     let (tree, warnings, looked_at) = walked(&doubled(1, &shape));
     assert!(tree.placed.is_empty());
