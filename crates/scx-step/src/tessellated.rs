@@ -8,8 +8,9 @@
 //!   forms (strips and fans); `TESSELLATED_SHELL` and `TESSELLATED_SOLID` of such faces;
 //!   `TESSELLATED_CURVE_SET`, `TESSELLATED_POINT_SET` and `TESSELLATED_WIRE`; and
 //!   `TESSELLATED_GEOMETRIC_SET` of any of these, each placed where a
-//!   `REPOSITIONED_TESSELLATED_ITEM` puts it. Cubic Bézier faces and edges and any other item
-//!   are [`TessellatedError::Unsupported`]. A shell's or solid's tessellated edges and vertices
+//!   `REPOSITIONED_TESSELLATED_ITEM` puts it. Cubic Bézier faces and edges, an edge or
+//!   vertex that a representation lists by itself and any other item are
+//!   [`TessellatedError::Unsupported`]. A shell's or solid's tessellated edges and vertices
 //!   repeat points of its faces and are not read.
 //! - **[`TessellatedMesh`]** is the result: the file's points and triangles, the face of each
 //!   triangle, whether they weld into a closed mesh, and the polylines and lone points.
