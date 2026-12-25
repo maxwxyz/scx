@@ -45,6 +45,7 @@ use scx_curve::Curve;
 use scx_make::Turn;
 use scx_num::fmath::{acos, atan2};
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -248,19 +249,17 @@ pub fn choose_cut(
     let turn = |v: Vec3| atan2(v.dot(y), v.dot(x));
     let mut rims: Vec<(f64, EdgeId, Span)> = Vec::new();
     let mut sides: Vec<[f64; 2]> = Vec::new();
-    let mut holes: Vec<Cylinder> = Vec::new();
-    let mut hole_walls: Vec<FaceId> = Vec::new();
+    let mut arc_walls: Vec<Cylinder> = Vec::new();
+    let mut hole_walls: Vec<(FaceId, Cylinder)> = Vec::new();
     for &f in faces {
         let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
         let Surface::Cylinder(c) = face.surface() else {
             return Ok(None);
         };
-        if face.loops().len() != 1
-            || !along(c, axis, 0.0, tol)
-            || (c.radius().mm() - r_old).abs() > tol
-        {
+        if face.loops().len() != 1 {
             return Ok(None);
         }
+        arc_walls.push(*c);
         let Some(out) = out_side(body, f)? else {
             return Ok(None);
         };
@@ -310,20 +309,11 @@ pub fn choose_cut(
                     else {
                         return Ok(None);
                     };
-                    if round.z.cross(axis.z).length() * r_old > tol
-                        || there * outward(g.surface(), round) > 0.0
-                    {
+                    if there * outward(g.surface(), round) > 0.0 {
                         return Ok(None);
                     }
-                    let same = |h: &Cylinder| {
-                        (h.radius().mm() - hole.radius().mm()).abs() <= tol
-                            && along(h, round, 0.0, tol)
-                    };
-                    if !holes.iter().any(same) {
-                        holes.push(*hole);
-                    }
-                    if !hole_walls.contains(&g.id()) {
-                        hole_walls.push(g.id());
+                    if hole_walls.iter().all(|h| h.0 != g.id()) {
+                        hole_walls.push((g.id(), *hole));
                     }
                 }
                 _ => return Ok(None),
@@ -334,8 +324,36 @@ pub fn choose_cut(
     let lo = rims.iter().fold(f64::INFINITY, |a, r| a.min(r.0));
     let hi = rims.iter().fold(f64::NEG_INFINITY, |a, r| a.max(r.0));
     let whole = |[a, b]: &[f64; 2]| (a - lo).abs() <= tol && (b - hi).abs() <= tol;
-    if holes.is_empty() || hi - lo <= tol || !sides.iter().all(whole) {
+    if hole_walls.is_empty() || hi - lo <= tol || !sides.iter().all(whole) {
         return Ok(None);
+    }
+    // The arcs are one wall and each hole runs along it, read where the wall is; the holes' walls
+    // that are pieces of one hole count once.
+    let slab = Slab {
+        axis,
+        ends: [lo, hi],
+    };
+    if !arc_walls
+        .iter()
+        .all(|c| slab.same(c, cyl, tol) == Some(true))
+    {
+        return Ok(None);
+    }
+    let mut holes: Vec<Cylinder> = Vec::new();
+    for (_, wall) in &hole_walls {
+        if !slab.upright(wall, tol) {
+            return Ok(None);
+        }
+        let mut known = false;
+        for hole in &holes {
+            match slab.same(hole, wall, tol) {
+                Some(same) => known |= same,
+                None => return Ok(None),
+            }
+        }
+        if !known {
+            holes.push(*wall);
+        }
     }
     let (mut low, mut high) = (Vec::new(), Vec::new());
     let mut arcs = [Vec::new(), Vec::new()];
@@ -362,7 +380,7 @@ pub fn choose_cut(
     let mut passed = false;
     let mut cuts = Vec::new();
     for hole in &holes {
-        let away = hole.frame().origin() - axis.o;
+        let away = slab.middle(hole);
         let c = (away - axis.z * away.dot(axis.z)).length();
         let r = hole.radius().mm();
         // The part of the wall's turn in this hole, at either end.
@@ -385,7 +403,7 @@ pub fn choose_cut(
     // of that hole; where two holes overlap, a third can show past them and reach in between them.
     let hidden = d > 0.0
         && Span::any_overlap(&cuts, tol / r_old)
-        && !only_these(body, &hole_walls, faces, &holes, (axis, [lo, hi]), tol);
+        && !only_these(body, &hole_walls, faces, &holes, &slab, tol);
     if !passed || !covered || hidden {
         return Ok(None);
     }
@@ -464,20 +482,15 @@ impl Span {
 /// then asked too. Any other face, or an edge without exactly two uses, may be an opening.
 fn only_these(
     body: &Brep,
-    walls: &[FaceId],
+    walls: &[(FaceId, Cylinder)],
     arcs: &[FaceId],
     holes: &[Cylinder],
-    (axis, ends): (Round, [f64; 2]),
+    slab: &Slab,
     tol: f64,
 ) -> bool {
-    let of_a_hole = |s: &Surface, c: &Cylinder| {
-        Round::of(s).is_some_and(|round| {
-            holes.iter().any(|h| {
-                (h.radius().mm() - c.radius().mm()).abs() <= tol && along(h, round, 0.0, tol)
-            })
-        })
-    };
-    let mut walls = walls.to_vec();
+    let (axis, ends) = (slab.axis, slab.ends);
+    let of_a_hole = |c: &Cylinder| holes.iter().any(|h| slab.same(h, c, tol) == Some(true));
+    let mut walls: Vec<FaceId> = walls.iter().map(|w| w.0).collect();
     let mut next = 0;
     while let Some(&w) = walls.get(next) {
         next += 1;
@@ -508,7 +521,7 @@ fn only_these(
                         return false;
                     }
                 }
-                Some(s @ Surface::Cylinder(c)) if of_a_hole(s, c) => walls.push(across),
+                Some(Surface::Cylinder(c)) if of_a_hole(c) => walls.push(across),
                 _ => return false,
             }
         }
@@ -516,12 +529,96 @@ fn only_these(
     true
 }
 
-/// Whether the axis of `c` runs `off` from the line `axis`, along it.
-fn along(c: &Cylinder, axis: Round, off: f64, tol: f64) -> bool {
-    let away = c.frame().origin() - axis.o;
-    let apart = (away - axis.z * away.dot(axis.z)).length();
-    (apart - off).abs() <= tol
-        && c.frame().z().as_vec().cross(axis.z).length() * c.radius().mm() <= tol
+/// The part of space between two heights over a wall's axis, square to it. Cylinders are compared in
+/// it alone: an origin may lie far off along its axis, where another cylinder's axis can cross it and
+/// still run a radius away where the wall is (review 1296Z).
+#[derive(Debug, Clone, Copy)]
+struct Slab {
+    axis: Round,
+    ends: [f64; 2],
+}
+
+impl Slab {
+    /// Where the axis of `c` meets the two end planes, from the wall's axis origin, enclosed.
+    fn meets(&self, c: &Cylinder) -> [[Ivl; 3]; 2] {
+        let of = |v: Vec3| [v.x, v.y, v.z].map(Ivl::from);
+        let dot = |a: [Ivl; 3], b: [Ivl; 3]| {
+            let [x, y, z] = pairs(a, b, |p, q| p * q);
+            x + y + z
+        };
+        let (z, d) = (of(self.axis.z), of(c.frame().z().as_vec()));
+        let (o, a) = (c.frame().origin(), self.axis.o);
+        let from = pairs([o.x, o.y, o.z], [a.x, a.y, a.z], |p, q| {
+            Ivl::from(p) - Ivl::from(q)
+        });
+        self.ends.map(|h| {
+            let along = (Ivl::from(h) - dot(from, z)) / dot(d, z);
+            pairs(from, d, |p, q| p + q * along)
+        })
+    }
+
+    /// The middle of what the slab holds of the axis of `c`, from the wall's axis origin.
+    fn middle(&self, c: &Cylinder) -> Vec3 {
+        let [a, b] = self.meets(c).map(|p| p.map(Ivl::mid));
+        let [x, y, z] = pairs(a, b, |p, q| 0.5 * (p + q));
+        Vec3::new(x, y, z)
+    }
+
+    /// How far the axis of `c` moves sideways from one end to the other.
+    fn lean(&self, c: &Cylinder) -> Ivl {
+        let [a, b] = self.meets(c);
+        let [p, q] = [a, b].map(|p| self.flat(p));
+        length(pairs(p, q, |p, q| p - q))
+    }
+
+    /// `v` less what of it runs along the wall's axis.
+    fn flat(&self, v: [Ivl; 3]) -> [Ivl; 3] {
+        let z = [self.axis.z.x, self.axis.z.y, self.axis.z.z].map(Ivl::from);
+        let [x, y, w] = pairs(v, z, |p, q| p * q);
+        let up = x + y + w;
+        pairs(v, z, |p, q| p - q * up)
+    }
+
+    /// Whether `c` runs along the wall's axis, its lean over the slab surely within `tol`.
+    fn upright(&self, c: &Cylinder, tol: f64) -> bool {
+        self.lean(c).hi <= tol
+    }
+
+    /// Whether `a` and `b` are one cylinder within `tol` over the slab: the difference of their radii,
+    /// the distance of their axes (straight, so most at an end) and what a leaning section is longer
+    /// than round, together. `Some(false)` where the radii or the axes alone are surely further apart,
+    /// `None` between.
+    fn same(&self, a: &Cylinder, b: &Cylinder, tol: f64) -> Option<bool> {
+        let [r, q] = [a, b].map(|c| Ivl::from(c.radius().mm()));
+        let radii = (r - q).square().sqrt();
+        let ([a0, a1], [b0, b1]) = (self.meets(a), self.meets(b));
+        let [low, high] =
+            [(a0, b0), (a1, b1)].map(|(p, q)| length(self.flat(pairs(p, q, |p, q| p - q))));
+        let axes = Ivl::new(low.lo.max(high.lo), low.hi.max(high.hi));
+        // a section is longer than round by r (1 / cos - 1), at most r tan^2 / 2
+        let [lo, hi] = self.ends.map(Ivl::from);
+        let longer = |c: &Cylinder, r: Ivl| {
+            let tan = self.lean(c) / (hi - lo);
+            Ivl::from(0.5) * r * tan.square()
+        };
+        let most = radii + axes + longer(a, r) + longer(b, q);
+        if most.hi <= tol {
+            Some(true)
+        } else if radii.lo > tol || axes.lo > tol {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
+/// `f` of each coordinate of `a` and `b`.
+fn pairs<T: Copy, U>([a, b, c]: [T; 3], [x, y, z]: [T; 3], f: impl Fn(T, T) -> U) -> [U; 3] {
+    [f(a, x), f(b, y), f(c, z)]
+}
+
+fn length([x, y, z]: [Ivl; 3]) -> Ivl {
+    (x.square() + y.square() + z.square()).sqrt()
 }
 
 /// The body with `ring`'s ring added or taken away (module docs). The ring's wall at the new
