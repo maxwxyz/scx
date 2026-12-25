@@ -354,3 +354,132 @@ fn a_side_rail_still_meets_its_neighbours_after_a_radius_change() {
         body = done.body;
     }
 }
+
+/// A block of 20 mm, its upright edges rounded by `upright` where that is not zero, then its top
+/// edges towards -X, +Y and -Y rounded by `radius`.
+fn three_sides(upright: f64, radius: f64, cx: &mut Cx<'_>) -> Brep {
+    let fr = Frame::new(P::new(-10., -10., -10.), V::Z, V::X).unwrap();
+    let mut body = scx_make::block(&fr, [Length::from_mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let mut round = |body: &Brep, edges: Vec<_>, r: f64, count: usize| {
+        assert_eq!(edges.len(), count);
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        };
+        let made = scx_blend::blend(body, &[ask], cx).unwrap();
+        made.done.body.compact().0
+    };
+    let picked = |b: &Brep, on: &dyn Fn(P, P) -> bool| -> Vec<_> {
+        b.edges()
+            .filter(|e| on(e.start().point(), e.end().point()))
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    if upright > 0. {
+        let edges = picked(&body, &|a, b| (a - b).cross(V::Z).length() < 1e-9);
+        body = round(&body, edges, upright, 4);
+    }
+    let edges = picked(&body, &|a, b| {
+        [V::X * -1., V::Y, V::Y * -1.].iter().any(|&side| {
+            [a, b].iter().all(|p| {
+                (p.z - 10.).abs() < 1e-9 && ((*p - P::ORIGIN).dot(side) - 10.).abs() < 1e-9
+            })
+        })
+    });
+    round(&body, edges, radius, 3)
+}
+
+/// The plane whose outward normal is `out` at 10 mm from the middle, and the round towards -Y,
+/// both moved by `by`.
+fn moved_with_round(body: &Brep, out: V, radius: f64, by: V) -> [(FaceId, Surface); 2] {
+    let to = Affine::from_axes(V::X, V::Y, V::Z, P::ORIGIN + by);
+    let plane = body.faces().find(|f| {
+        f.uses()
+            .all(|u| ((u.edge().start().point() - P::ORIGIN).dot(out) - 10.).abs() < 1e-9)
+    });
+    let round = body.faces().find(|f| {
+        matches!(f.surface(), Surface::Cylinder(c)
+            if (c.radius().mm() - radius).abs() < 1e-9
+                && c.frame().z().as_vec().cross(V::X).length() < 1e-9
+                && c.frame().origin().y < 0.)
+    });
+    [plane.unwrap(), round.unwrap()].map(|f| (f.id(), f.surface().transformed(&to).unwrap().0))
+}
+
+fn volume(body: &Brep) -> f64 {
+    let c = scx_mass::RelAccuracy::new(1e-12).unwrap();
+    let mut scratch = scx_brep::op::Scratch::new();
+    scx_mass::volume(
+        body,
+        c,
+        &mut scratch,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// A bore through the lid stands where the rounds of the run would heal if they came off
+/// together. The side and its round still move, as they do without the run being rebuilt.
+#[test]
+fn a_side_moves_with_its_round_beside_a_bored_lid() {
+    use core::f64::consts::PI;
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let (r, out) = (2.5, 0.3);
+    let whole = three_sides(0., r, cx);
+    let at = Frame::new(P::new(0., 0., -20.), V::Z, V::X).unwrap();
+    let tool = scx_make::cylinder(&at, Length::from_mm(1.), Length::from_mm(40.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&whole, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body
+        .compact()
+        .0;
+    let with = moved_with_round(&b, V::Y * -1., r, V::Y * -out);
+    let done = scx_offset::direct::replace_faces(&b, &with, cx).unwrap();
+    let c = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+    assert!(c.is_clean() && c.class == scx_check::Class::Solid, "{c:?}");
+    // The three rounds take their section along 20, 20 and 20.3 mm, less what two of them share
+    // at each mitre: over a corner square of side r, the lesser of their two depths.
+    let section = (1. - PI / 4.) * r * r;
+    let shared = (5. / 3. - PI / 2.) * r * r * r;
+    let want = 400. * (20. + out) - section * (60. + out) + 2. * shared - 20. * PI;
+    let got = volume(&done.body);
+    assert!((got - want).abs() < 1e-7, "{got} for {want}");
+}
+
+/// Between rounded upright edges a round of the lid has others on both its supports, the lid and
+/// the side, so no single run comes off with it. The lid rises with it, and the side moves with
+/// it, as without a rebuilt run.
+#[test]
+fn a_round_between_upright_ones_moves_with_either_support() {
+    use core::f64::consts::PI;
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let section = 400. - (4. - PI) * 49.;
+    // The lid up by 0.2 mm: the block is taller by its section and the rounds are the same.
+    // The side out by 0.3 mm: the upright rounds follow, and the lid's round towards -X is longer.
+    for (radius, out, by) in [(1., V::Z, 0.2), (2.5, V::Y * -1., 0.3)] {
+        let b = three_sides(7., radius, cx);
+        let before = volume(&b);
+        let with = moved_with_round(&b, out, radius, out * by);
+        let done = scx_offset::direct::replace_faces(&b, &with, cx).unwrap();
+        let c = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+        assert!(c.is_clean() && c.class == scx_check::Class::Solid, "{c:?}");
+        let more = if out == V::Z {
+            by * section
+        } else {
+            by * 400. - by * (1. - PI / 4.) * radius * radius
+        };
+        let got = volume(&done.body) - before;
+        assert!((got - more).abs() < 1e-6, "{got} for {more}");
+    }
+}

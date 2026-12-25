@@ -269,15 +269,20 @@ fn edit(
     })
 }
 
-/// Consecutive rails can still meet at a mitre after a radius edit
-/// has split an equal-radius chain. Do not group separated rails just
-/// because they occur on the same planar loop.
+/// What the loop of a replaced plane says of a round beside it.
 #[derive(Default)]
 struct Rail {
+    /// The whole loop is rails.
     closed: bool,
+    /// The rail beside it in the loop is another round's.
     adjacent: bool,
 }
 
+/// The rounds with a rail on a replaced plane. A loop of rails stays
+/// closed, and consecutive rails still meet at a mitre, after a change of
+/// radius has split an equal-radius chain. Separated rails are not grouped
+/// just because they occur on the same planar loop. Recognition below
+/// distinguishes a round from an ordinary wall.
 fn rail_candidates(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeMap<FaceId, Rail> {
     let mut rounds = BTreeMap::<FaceId, Rail>::new();
     if !with.iter().any(|(_, s)| matches!(s, Surface::Cylinder(_))) {
@@ -315,6 +320,24 @@ fn rail_candidates(body: &Brep, with: &[(FaceId, Surface)]) -> BTreeMap<FaceId, 
                     }
                 }
             }
+        }
+    }
+    rounds
+}
+
+/// The rounds with a rail on the face `plane`.
+fn ruled(body: &Brep, plane: FaceId) -> BTreeSet<FaceId> {
+    let mut rounds = BTreeSet::new();
+    let Some(face) = body.face(plane) else {
+        return rounds;
+    };
+    for u in face.uses() {
+        let edge = u.edge();
+        if let Some(other) = edge.fins().find(|f| f.face != plane)
+            && let Some(round) = body.face(other.face)
+            && crate::blends::rules(round.surface(), edge.shape())
+        {
+            rounds.insert(other.face);
         }
     }
     rounds
@@ -532,15 +555,44 @@ fn replace_chain(
         if !rail.closed && !keeps_rails(body, c, supports, with) {
             continue;
         }
-        if rail.closed || rail.adjacent || chain.faces().len() > 1 {
-            constrained.insert(*id);
-        } else if let Some(&plane) = supports
-            .iter()
-            .find(|&&p| !with.iter().any(|(target, _)| *target == p) && shared_run(body, p, *id))
-        {
-            fixed.insert(plane);
-            constrained.insert(*id);
+        // An open run lies on one plane. Where other rounds stand on both supports of this one (a
+        // rim round between rounded upright edges, whichever of the two planes moves), the run
+        // does not come off by itself, and the cylinder is replaced as any other face.
+        let shared = |p: &&FaceId| ruled(body, **p).iter().any(|f| f != id);
+        if !rail.closed && supports.iter().filter(shared).count() > 1 {
+            continue;
         }
+        // A mitre the replaced planes do not show lies on a support that stays put: another
+        // round of the chain rests on it too, or the run on it does.
+        let kept = || {
+            supports
+                .iter()
+                .filter(|p| !with.iter().any(|(target, _)| target == *p))
+        };
+        let linked = || {
+            let mut chained = chain.faces().iter().zip(chain.supports());
+            chained.any(|(f, on)| f != id && kept().any(|p| on.contains(p)))
+        };
+        let mut plane = None;
+        if !(rail.closed || rail.adjacent || linked()) {
+            plane = kept().find(|&&p| shared_run(body, p, *id)).copied();
+            if plane.is_none() {
+                continue;
+            }
+        }
+        // The rounds of an open run come off together. With another face where they heal (a
+        // bore through the lid, a pocket beside the run) that is not certain to be built, and
+        // the cylinder is replaced as any other face. Read here, before either is tried.
+        if !rail.closed {
+            let mut run: BTreeSet<_> = chain.faces().iter().copied().collect();
+            run.extend(rails.keys());
+            run.extend(plane.iter().flat_map(|&p| ruled(body, p)));
+            if scx_local::stands_in_reach(body, &run.into_iter().collect::<Vec<_>>()) {
+                continue;
+            }
+        }
+        fixed.extend(plane);
+        constrained.insert(*id);
     }
     constrained.extend(corner);
     let Some(&first) = constrained.first() else {
