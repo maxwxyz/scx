@@ -841,13 +841,17 @@ fn counted(stated: u64, found: u64) -> Judged {
     }
 }
 
-/// How far apart two points are.
+/// How far apart two points are, also where the square of that is past every number.
 fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a.iter()
-        .zip(b)
-        .map(|(a, b)| (a - b) * (a - b))
-        .sum::<f64>()
-        .sqrt()
+    let ([ax, ay, az], [bx, by, bz]) = (a, b);
+    let between = [ax - bx, ay - by, az - bz];
+    let length = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let plain = length(between);
+    let most = between.iter().fold(0.0_f64, |most, x| most.max(x.abs()));
+    if plain.is_finite() || !most.is_finite() {
+        return plain;
+    }
+    most * length(between.map(|x| x / most))
 }
 
 /// The space diagonal of a box.
@@ -887,7 +891,7 @@ fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64, near: Near) -
         return Judged::Skipped(Why::NoSize);
     }
     let measured = weighted.map(|x| x / w);
-    // A distance or size that is not a number is past the limit, as the pin's.
+    // A distance or size that is not a number, or is infinite, is past the limit.
     if near.holds(apart(stated, measured), size) {
         Judged::Matches
     } else {

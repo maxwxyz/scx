@@ -17,6 +17,7 @@ use scx_brep::{Brep, Entity};
 use scx_mass::{MassError, RelAccuracy};
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_p21::Exchange;
@@ -694,6 +695,29 @@ fn a_centres_limit_goes_by_the_volume_without_a_box() {
     };
     assert_eq!(of(0.0514), Outcome::Matches);
     assert!(matches!(of(0.0516), Outcome::Differs { .. }));
+}
+
+/// A part whose box, as the caller measured it, is larger than every number has no size to take a
+/// fraction of: its box and a centre a metre off differ, and are not near by that.
+#[test]
+fn a_size_past_every_number_brings_nothing_near() {
+    let body = block([10.0, 20.0, 30.0]);
+    let outcome = |items: &str, defined: &str| {
+        let entities = property(anchors(&[&body]), items, defined);
+        let mut opened = open(&stating(&[&body], &entities));
+        let most = f64::MAX;
+        let boxed = Extent3d::from_bounds(-most, -most, -most, most, most, most).unwrap();
+        for b in opened.boxes.values_mut() {
+            *b = boxed;
+        }
+        stated_outcome(&compare(&opened.ex, &opened.found()))
+    };
+    let centre = format!("#9020={};\n", point("centre point", [5.0, 10.0, 1015.0]));
+    let off = outcome("#9020", &centre);
+    assert!(matches!(off, Outcome::Differs { .. }), "{off:?}");
+    let [low, high] = [[0.0; 3], [10.0, 20.0, 30.0]].map(|c| point("bounding box corner point", c));
+    let off = outcome("#9020,#9021", &format!("#9020={low};\n#9021={high};\n"));
+    assert!(matches!(off, Outcome::Differs { .. }), "{off:?}");
 }
 
 /// The caller changes a limit without the others: a volume 1 % off matches within 2 % and differs

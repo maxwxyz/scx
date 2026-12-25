@@ -522,6 +522,33 @@ fn each_reading_of_the_ten_has_its_own_limit() {
     assert!(found.distance(Value::Point([10.0; 3])).unwrap() < 1e-9);
 }
 
+/// A unit so large that ten of it, or the square of that, is past every number fits nothing by
+/// being so: a centroid at the origin differs, with 10 mm said. A centroid that is one of the
+/// readings still matches, the one in the file's unit where it is a number.
+#[test]
+fn a_reading_past_every_number_is_none() {
+    let outcome = |unit: &str, at: &str| {
+        let item = format!("CARTESIAN_POINT('centre point',({at},{at},{at}))");
+        let unit = INCH.replace("25.4", unit);
+        stated(&pair(&unit, "0.", &stating(ASSEMBLY, 13, &item))).2
+    };
+    // The second has the ten itself past every number, the first its square alone.
+    for (unit, ten) in [("1.E160", "1.E-159"), ("1.E308", "1.E-307")] {
+        let Outcome::Differs { found, .. } = outcome(unit, "0.") else {
+            panic!("{unit}")
+        };
+        assert!(found.distance(Value::Point([10.0; 3])).unwrap() < 1e-9);
+        assert_eq!(outcome(unit, ten), Outcome::Matches, "10 mm in {unit}");
+    }
+    assert_eq!(outcome("1.E160", "10."), Outcome::Matches);
+    let Outcome::Differs { stated, found } = outcome("1.E160", "11.") else {
+        panic!()
+    };
+    // The nearer of the two is a unit off on each axis.
+    let off = stated.distance(found).unwrap() / 1e160;
+    assert!((off - 3.0_f64.sqrt()).abs() < 1e-9, "{off}");
+}
+
 /// What keeps a value of an assembly or of a placed part from being checked is said.
 #[test]
 fn what_keeps_a_value_of_an_assembly_from_being_checked_is_said() {
