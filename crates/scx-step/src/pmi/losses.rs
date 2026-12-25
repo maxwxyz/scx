@@ -1060,7 +1060,7 @@ END-ISO-10303-21;
         };
         let frame = |k: u64| {
             let id = 10 * k;
-            let (unit, own) = if k % 2 == 0 {
+            let (unit, own) = if k.is_multiple_of(2) {
                 (8, String::new())
             } else {
                 (id + 2, inch(id + 2))

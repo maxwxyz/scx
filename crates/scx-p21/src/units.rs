@@ -635,9 +635,9 @@ pub fn context(ex: &impl Lookup, id: u64) -> Context {
 mod tests {
     use super::*;
     use crate::Exchange;
-    use std::cell::Cell;
     use std::f64::consts::PI;
     use std::fmt::Write as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Millimetres, radians and steradians as SolidCraft's writer and its topology tests
     /// (`crates/step/src/topology_tests.rs`, `file`) write them.
@@ -1577,13 +1577,56 @@ mod tests {
     }
 
     /// Looks up what the wrapped one does, and counts how often it is asked.
-    struct Counted<'a, L>(&'a L, Cell<usize>);
+    struct Counted<'a, L> {
+        of: &'a L,
+        asked: AtomicUsize,
+    }
 
     impl<L: Lookup> Lookup for Counted<'_, L> {
         fn instance(&self, id: u64) -> Option<&Instance> {
-            self.1.set(self.1.get() + 1);
-            self.0.instance(id)
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            self.of.instance(id)
         }
+    }
+
+    impl<L> Counted<'_, L> {
+        /// How often it was asked since the last call.
+        fn asks(&self) -> usize {
+            self.asked.swap(0, Ordering::Relaxed)
+        }
+    }
+
+    /// Checks the sizes of the units of the file below, looked up in `ex`, and how many instances
+    /// each asks for.
+    fn asks_as_few_as_it_can(ex: &impl Lookup) {
+        let ex = Counted {
+            of: ex,
+            asked: AtomicUsize::new(0),
+        };
+        let length = |mm| Some((UnitKind::Length, mm));
+        // Each unit, its size and how many instances are asked for.
+        for (id, size, asks) in [
+            (1, length(1.0), 1),
+            (11, length(25.4), 3),
+            (21, length(12.0 * 25.4), 5),
+            (4, length(1e-2 * 1000.0), 1),
+            (31, length(2.54 * (1e-2 * 1000.0)), 5),
+            (3, Some((UnitKind::Other, 1.0)), 1),
+            (999, None, 1),
+        ] {
+            assert_eq!(unit_factor(&ex, id), size, "#{id}");
+            assert_eq!(ex.asks(), asks, "#{id}");
+        }
+        assert_eq!(grams(&ex, 41), Some(500.0));
+        assert_eq!(ex.asks(), 3);
+        // The context, its three units with the four instances the foot is converted from, the
+        // uncertainty and its unit.
+        let c = context(&ex, 100);
+        assert_eq!(ex.asks(), 1 + 3 + 4 + 2);
+        assert_eq!(units_of(&c).len, 12.0 * 25.4);
+        assert_eq!(c.uncertainty(1.0).largest, Some(0.01));
+        assert_eq!(listed(&ex, 100).len(), 2);
+        assert_eq!(ex.asks(), 1 + 3);
     }
 
     /// A unit is asked for once, with the factors and units it is converted from, in what the
@@ -1592,9 +1635,10 @@ mod tests {
     #[test]
     fn a_unit_asks_for_as_few_instances_in_many_sections_as_in_one() {
         const N: usize = 500;
-        let fillers: String = (0..N)
-            .map(|k| format!("#{}=X('{}');", 1000 + k, "x".repeat(60)))
-            .collect();
+        let mut fillers = String::new();
+        for k in 0..N {
+            write!(fillers, "#{}=X('{}');", 1000 + k, "x".repeat(60)).unwrap();
+        }
         // The units come last, the ones they are converted from after them.
         let data = format!(
             "{fillers}#100=(GEOMETRIC_REPRESENTATION_CONTEXT(3)\
@@ -1615,36 +1659,9 @@ mod tests {
         let one = parse(&data);
         let many = parse(&data.replace(";#", ";\nENDSEC;\nDATA;\n#"));
         assert_eq!((one.sections.len(), many.sections.len()), (1, N + 15));
-        let length = |mm| Some((UnitKind::Length, mm));
-        // Each unit, its size and how many instances are asked for.
-        let units = [
-            (1, length(1.0), 1),
-            (11, length(25.4), 3),
-            (21, length(12.0 * 25.4), 5),
-            (4, length(1e-2 * 1000.0), 1),
-            (31, length(2.54 * (1e-2 * 1000.0)), 5),
-            (3, Some((UnitKind::Other, 1.0)), 1),
-            (999, None, 1),
-        ];
-        fn check(ex: &impl Lookup, units: &[(u64, Option<(UnitKind, f64)>, usize)]) {
-            let asked = Counted(ex, Cell::new(0));
-            for &(id, size, asks) in units {
-                assert_eq!(unit_factor(&asked, id), size, "#{id}");
-                assert_eq!(asked.1.take(), asks, "#{id}");
-            }
-            assert_eq!((grams(&asked, 41), asked.1.take()), (Some(500.0), 3));
-            // The context, its three units with the four instances the foot is converted from, the
-            // uncertainty and its unit.
-            let c = context(&asked, 100);
-            assert_eq!(asked.1.take(), 1 + 3 + 4 + 2);
-            assert_eq!(units_of(&c).len, 12.0 * 25.4);
-            assert_eq!(c.uncertainty(1.0).largest, Some(0.01));
-            assert_eq!(listed(&asked, 100).len(), 2);
-            assert_eq!(asked.1.take(), 1 + 3);
-        }
-        check(&one, &units);
-        check(&one.in_id_order(), &units);
-        check(&many, &units);
-        check(&many.in_id_order(), &units);
+        asks_as_few_as_it_can(&one);
+        asks_as_few_as_it_can(&one.in_id_order());
+        asks_as_few_as_it_can(&many);
+        asks_as_few_as_it_can(&many.in_id_order());
     }
 }
