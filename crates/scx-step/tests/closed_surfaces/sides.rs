@@ -1264,6 +1264,29 @@ fn a_ball_with_a_point_on_it_that_is_no_pole_is_the_whole_ball() {
     }
 }
 
+/// Two bounds at one vertex are one point. The ball was refused as a face with no loop, since the
+/// points left out were counted by vertex and those the file lists by bound.
+#[test]
+fn a_ball_with_two_bounds_at_one_point_is_the_whole_ball() {
+    for (name, z, x) in AXES {
+        let mut p = Part::new();
+        let sphere = p.sphere(vec(z), vec(x), 6.0);
+        let v = p.vertex(Vec3::new(2.0, 4.0, 4.0));
+        let bounds = [p.at_vertex(v), p.at_vertex(v)];
+        p.face(&bounds, sphere, true);
+        let (volume, area, out) = without_points(name, &p.file(1e-5));
+        assert!(
+            (volume - 288.0 * PI).abs() < millionth(volume),
+            "{name}: {volume}"
+        );
+        assert!(
+            (area - 144.0 * PI).abs() < millionth(area),
+            "{name}: {area}"
+        );
+        assert_eq!(out, 1, "{name}");
+    }
+}
+
 /// A ring of radii 20 and 5 with its two seams, its loop run the way that holds the ring or
 /// against it, and points that bound its face too. Its face is the file's entity given.
 fn whole_ring(right: bool, points: &[Vec3]) -> (String, u64) {
@@ -1408,28 +1431,65 @@ fn a_ball_whose_flat_contradicts_itself_is_a_finding() {
     }
 }
 
-/// The same with no hole: both faces were turned over with their shell, so the file may as well
-/// run all its loops the wrong way round and mean the cap. It keeps its notes and is no finding.
+/// A pill, a cylinder with a half ball at either end, with all its loops run the wrong way round:
+/// every face was turned over, the wall too, which its loops bound one way only, and then the
+/// shell. So each face has the sense the file gives it after all, and the notes stay notes.
 #[test]
-fn a_cap_whose_faces_are_all_turned_keeps_its_notes() {
-    for (name, z, x) in [AXES[0], AXES[1]] {
-        let (text, _) = ball_with_a_wrong_flat((vec(z), vec(x)), false);
-        let b = read_with(name, &text, &ReadOptions::default());
+fn a_pill_whose_loops_all_run_the_wrong_way_round_is_no_finding() {
+    let mut p = Part::new();
+    let ends = [0.0, 4.0].map(|h| p.vertex(UP * h + ACROSS * 2.0));
+    let [low, high] = [0, 1].map(|i| p.arc([ends[i]; 2], (UP * [0.0, 4.0][i], UP, ACROSS), 2.0));
+    let seam = p.line(ends, ACROSS * 2.0, ACROSS * 2.0 + UP * 4.0);
+    let a = p.axes(Vec3::default(), UP, ACROSS);
+    let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},2.)"));
+    // Right would be the lower rim out, the seam up, the upper rim back, the seam down.
+    let b = p.round(
+        &[(seam, true), (high, true), (seam, false), (low, false)],
+        true,
+    );
+    p.face(&[b], wall, true);
+    for (rim, h, forward) in [(low, 0.0, true), (high, 4.0, false)] {
+        let a = p.axes(UP * h, UP, ACROSS);
+        let ball = p.add(&format!("SPHERICAL_SURFACE('',#{a},2.)"));
+        let b = p.marked(rim, forward, true);
+        p.face(&[b], ball, true);
+    }
+    let b = read_with("pill", &p.file(1e-5), &ReadOptions::default());
+    let (v, _) = measured(&b.body);
+    let volume = 16.0 * PI + 32.0 * PI / 3.0;
+    assert!((v - volume).abs() < millionth(v), "{v}");
+    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    let count = |k: fn(&Note) -> bool| b.notes.iter().filter(|n| k(n)).count();
+    assert_eq!(
+        [
+            count(|n| matches!(n, Note::TurnedFace { .. })),
+            count(|n| matches!(n, Note::TurnedShell { .. })),
+        ],
+        [3, 1],
+        "{:?}",
+        b.notes
+    );
+}
+
+/// The balls of scx#417 with the one bound of the ball's face run backwards. The seams in it still
+/// say which side of its rims the face is, so the body is the same, and that the face and the
+/// shell were turned over is no finding.
+#[test]
+fn a_ball_with_joined_rims_whose_bound_runs_backwards_is_no_finding() {
+    for (what, text, volume) in balls() {
+        let uses = longest_loop(text);
+        let id = |l: &str| l.split('=').next().unwrap().to_owned();
+        let l = id(text.lines().find(|l| l.contains(uses)).unwrap());
+        let bound = text
+            .lines()
+            .find(|x| x.contains("_BOUND(") && x.contains(&format!("{l},")))
+            .unwrap();
+        let back = bound.replace(",.T.);", ",.F.);");
+        assert_ne!(bound, back, "{what}");
+        let b = try_read(&text.replace(bound, &back)).unwrap_or_else(|e| panic!("{what}: {e}"));
         let (v, _) = measured(&b.body);
-        assert!((v - cap(5.0, 2.0)).abs() < millionth(v), "axis {name}: {v}");
-        assert!(b.findings.list.is_empty(), "axis {name}: {:?}", b.findings);
-        assert!(
-            matches!(
-                b.notes[..],
-                [
-                    Note::TurnedFace { .. },
-                    Note::TurnedFace { .. },
-                    Note::TurnedShell { .. }
-                ]
-            ),
-            "axis {name}: {:?}",
-            b.notes
-        );
+        assert!((v - volume).abs() < millionth(volume), "{what}: {v}");
+        assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
     }
 }
 

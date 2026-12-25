@@ -6,20 +6,20 @@
 //! ([`Note::TurnedFace`]). With the faces beside it that makes the patch side of the cut, every
 //! face pointing inwards, so the shell is turned as well ([`Note::TurnedShell`]). What comes out
 //! is closed and passes every check: a wrong solid, said by two notes that each read as a repair.
-//! The reader settles the side wherever the file shows it (`assemble::seam::sides`). The pair is
-//! left where nothing did, and is a finding there ([`Finding::FaceAndShellTurned`]).
+//! The seam pass settles the side wherever the file shows it (`assemble::seam::beside`). The pair
+//! is left where nothing did, and is a finding there ([`Finding::FaceAndShellTurned`]).
 //!
 //! A body sewn from faces built one by one is oriented by the stitch, which notes no shell: there
 //! the pair is read from the way its faces point.
 //!
 //! Two such pairs keep their notes, since no side was taken against what the file says:
 //!
-//! - A face with its own seam, an edge it runs out and back, lies where the seam does whichever
-//!   way its loop runs: a whole ring, or a length of a bent rod ([`Assembled::seamed`]).
-//! - Where every face of the shell was turned over, one of them on a plane or another surface
+//! - A face that runs an edge out and back lies where the edge does whichever way its loop runs:
+//!   a whole ring, a length of a bent rod, or a ball whose rims the file joins
+//!   ([`Assembled::seamed`]).
+//! - Where every face of the shell was turned over, one of them on a cylinder or another surface
 //!   where a loop bounds a face one way only, the file runs all its loops the wrong way round.
-//!   Turned with their shell, the faces all have the sense the file gives them (the pin's dome,
-//!   #25090).
+//!   Turned with their shell, the faces all have the sense the file gives them.
 
 use std::collections::{BTreeMap, BTreeSet};
 

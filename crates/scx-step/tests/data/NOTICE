@@ -87,10 +87,16 @@ bar_stepped_end_sloped.step, block_hole_two_half_arc_rims.step,
 block_hole_two_half_arc_rims_reversed.step, block_vertex_off_its_edges.step,
 elliptic_ring_ends_a_rounding_apart.step, elliptic_ring_seam_opposite_spline_start.step,
 elliptic_ring_seam_opposite_spline_start_above.step,
-elliptic_ring_stretched_ends_a_rounding_apart.step, elliptic_segment.step,
-thin_plate_spline_round.step and tiny_rounds_stepped_bar.step are copied unchanged from
+elliptic_ring_stretched_ends_a_rounding_apart.step, elliptic_segment.step and
+thin_plate_spline_round.step are copied unchanged from
 https://github.com/tangency-labs/solidcraft, directory tests/step-regressions/, at commit
 2250e86ab238167d8fb2c69350ce2ed836cb950f (scx#417). Each is written entity by entity from formulas
 or by a script, or made and exported by SolidCraft itself, as that directory's README.md and
 SolidCraft's attribution records (attribution/pending/) say; none comes from another program.
 Copyright (c) 2026 SolidCraft contributors, licensed MIT OR Apache-2.0.
+
+tiny_rounds_stepped_bar.step and rounded-cylinder-0.69.0.step are copied unchanged from
+https://github.com/tangency-labs/solidcraft at commit c72e97cac7, files
+tests/step-regressions/tiny_rounds_stepped_bar.step (written entity by entity from formulas) and
+crates/engine/src/tests/fixtures/rounded-cylinder-0.69.0.step (a synthetic part exported by
+SolidCraft 0.69.0). Copyright the SolidCraft contributors, MIT OR Apache-2.0.
