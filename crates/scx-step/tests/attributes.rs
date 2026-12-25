@@ -19,6 +19,7 @@ use scx_p21::exchange::Param;
 use scx_step::attributes::{
     Attribute, Item, LeftOut, Limits, Measure, On, Quantity, Read, Reason, Unit, Value, read,
 };
+use scx_step::material::Target;
 use scx_step::write::{WriteOptions, write_bodies};
 use scx_step::{ReadOptions, import};
 
@@ -2138,4 +2139,37 @@ fn a_unit_that_derived_units_share_is_looked_through_in_time() {
     let reason = Reason::TooLong { bytes: 1 << 22 };
     assert_eq!(read.left_out.len(), SHARING);
     assert!(read.left_out.iter().all(|l| l.reason == reason));
+}
+
+/// A material on a part's shape, or on an aspect whose shape is given, is read where those are
+/// complex instances too, and is no attribute there.
+#[test]
+fn a_material_on_a_complex_shape_is_given_by_its_reader() {
+    let entities = "#40=( PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#12) );\n\
+         #41=SHAPE_ASPECT('','',#40,.T.);\n#42=PROPERTY_DEFINITION('','',#41);\n\
+         #43=( PROPERTY_DEFINITION_REPRESENTATION(#42,#44) SHAPE_DEFINITION_REPRESENTATION() );\n\
+         #44=SHAPE_REPRESENTATION('',(#20),#5);\n"
+        .to_owned()
+        + &attribute(100, "material property", 40, &text("steel"))
+        + &attribute(110, "material property", 41, &text("brass"));
+    let ex = file(MM, &entities);
+    let found: Vec<(Target, Option<String>)> = scx_step::material::read(&ex)
+        .into_iter()
+        .map(|m| (m.target, m.name))
+        .collect();
+    let solid = Target::Items {
+        definition: Some(PART),
+        items: vec![20],
+    };
+    assert_eq!(
+        found,
+        [
+            (Target::Definition(PART), Some("steel".to_owned())),
+            (solid, Some("brass".to_owned())),
+        ]
+    );
+    let read = all(&ex);
+    assert_eq!(read.attributes, []);
+    let given = [105, 115].map(|id| (id, Reason::Material));
+    assert_eq!(reasons(&read.left_out), given);
 }

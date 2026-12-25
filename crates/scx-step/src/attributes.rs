@@ -281,7 +281,7 @@ fn property(e: &Instance) -> Option<&[Param]> {
 
 /// The attributes of `e` in the first of `records` that has any: a complex instance keeps those a
 /// type inherits in the record of the supertype, and the type's own record may be empty.
-fn filled<'a>(e: &'a Instance, records: [&str; 2]) -> Option<&'a [Param]> {
+pub(crate) fn filled<'a>(e: &'a Instance, records: [&str; 2]) -> Option<&'a [Param]> {
     let mut filled = records.into_iter().filter_map(|name| e.record(name));
     filled.find(|p| !p.is_empty())
 }

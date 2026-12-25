@@ -27,6 +27,8 @@ use scx_p21::exchange::{Exchange, InIdOrder, Instance, Param};
 use scx_p21::product::representation_params;
 use scx_p21::units;
 
+use crate::attributes::filled;
+
 /// The name every material property carries.
 pub(crate) const NAME: &str = "material property";
 
@@ -324,9 +326,9 @@ fn part(ex: &Exchange, id: u64) -> Option<u64> {
     if is_definition(id) {
         return Some(id);
     }
-    let definition = ex
-        .get(id)?
-        .record("PRODUCT_DEFINITION_SHAPE")?
+    let shape = ex.get(id).filter(|e| e.has("PRODUCT_DEFINITION_SHAPE"))?;
+    // A complex instance has what it is of in the supertype's record.
+    let definition = filled(shape, ["PROPERTY_DEFINITION", "PRODUCT_DEFINITION_SHAPE"])?
         .get(2)?
         .as_ref_id()?;
     is_definition(definition).then_some(definition)
@@ -338,7 +340,15 @@ fn part(ex: &Exchange, id: u64) -> Option<u64> {
 fn aspect_shapes(ex: &Exchange, all: &InIdOrder<'_>) -> BTreeMap<u64, Vec<u64>> {
     let mut out: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for (_, e) in all.iter() {
-        let Some(link) = e.record("SHAPE_DEFINITION_REPRESENTATION") else {
+        let of_shape = Some(e).filter(|e| e.has("SHAPE_DEFINITION_REPRESENTATION"));
+        let link = of_shape.and_then(|e| {
+            let records = [
+                "PROPERTY_DEFINITION_REPRESENTATION",
+                "SHAPE_DEFINITION_REPRESENTATION",
+            ];
+            filled(e, records)
+        });
+        let Some(link) = link else {
             continue;
         };
         let (Some(shape), Some(rep)) = (
