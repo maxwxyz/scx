@@ -61,15 +61,24 @@ Both apply and are fixed. Each has a test that fails without its fix.
 - **5054255131** (an edge on a `TRIMMED_CURVE` that runs against its basis came back as the other arc): Fixed in dcbb004f: the sense of every trimmed curve down to the basis, also through surface curves and replicas, is combined with the edge's `same_sense`. Test `an_edge_on_a_turned_trimmed_curve_is_the_trimmed_arc`.
 - **5054255134** (a composite curve too deep in one curve was missing where the set lists it by itself): Fixed in 11ae3baf: a depth fault belongs to the way and is not kept for the curve. What is followed again counts against the bound of 1,000,000 again. Test `a_curve_too_deep_in_one_is_made_by_itself`, which checks that bound too.
 
+## With main at 3d2378fa
+
+a107805a is main merged in, 500f0e30 the fixes after it. Main's own changes to the readers are the ground, and what this PR adds is on them:
+
+- Relationships of construction geometry join neither the sides of a placement nor parts for external files.
+- `pmi::on_bodies` takes the bodies as an iterator, so that those with curves beside them need no list of their own.
+- The warnings on units and uncertainties stand in the order of the representations.
+- `unused.rs`: the test `a_used_face_does_not_hide_its_plane_among_construction_geometry` puts its list into the part's own shape, because a sketch beside the part is read now and is no group. Its expected values are the same.
+
 ## Checks
 
-At e4a8c684, with the NIST files present:
+At 500f0e30, with the NIST files present:
 
-- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1036 passed, 0 failed, 11 ignored.
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1385 passed, 0 failed, 10 ignored.
 - The tests of `scx-iges` and `scx-cadir`, which use `scx-step`: 41 and 48 passed, 0 failed.
-- Bodies, placements and warnings of the 33 NIST files: the same as at beaad5f9.
+- Bodies, placements and warnings of the 33 NIST files: the same as before the merge.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 
 New tests are in `tests/curves.rs`: every kind of curve as the piece it is, units, wireframe models, the plane, names and colours, a curve listed by itself, reasons for what is left out, placements in an assembly, missing units, the limits, the box of 20 x 10 x 30 as a face-based model (6 faces, 2200 mm²), body numbers, and four NIST files. The solid with three free curves beside it, read without a warning, is in `tests/unused.rs`.
 
-final: e4a8c6848be4372e74290d2e1cd2ed43d35627ce
+final: 500f0e301cdc387e439b47d24d3da9cf5d00b4bc
