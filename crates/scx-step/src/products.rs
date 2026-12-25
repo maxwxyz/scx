@@ -406,10 +406,10 @@ type Unit = Option<usize>;
 /// unit it is a mesh of another size.
 type Had = Option<Rc<BTreeSet<(Unit, u64)>>>;
 
-/// How much greater than another a length factor can be and be the same unit: about what single
-/// precision tells apart. A foot of 304.8 mm and one of 12 inches differ in the last bit of an
-/// `f64`; the foot of the US survey is greater by 2 parts in a million, and another unit.
-const SAME_UNIT: f64 = 1.000_000_1;
+/// How much greater than another a length factor can be and be the same unit: more than the
+/// rounding of a few conversions (a foot of 304.8 mm and one of 12 inches differ in the last bit
+/// of an `f64`), and too little to move the farthest point a mesh can have by 0.001 mm.
+const SAME_UNIT: f64 = 1.000_000_000_001;
 
 /// The unit of each representation of `lengths` that has one, as a number that those of one
 /// unit share. The factors are compared with each other: rounded, two a last bit apart could

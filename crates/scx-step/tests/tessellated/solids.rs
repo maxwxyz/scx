@@ -444,7 +444,7 @@ fn a_point_too_far_out_is_refused_whatever_the_sign_of_the_scale() {
         entity: 30,
         what: Malformed::Coordinate,
     };
-    for scale in [1.0, -1.0, 0.0 / 0.0, f64::INFINITY, f64::NEG_INFINITY] {
+    for scale in [1.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let got = mesh(&ex, 20, scale, &Document::default());
         assert_eq!(got.unwrap_err(), refused, "{scale}");
     }

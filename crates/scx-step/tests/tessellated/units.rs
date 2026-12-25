@@ -212,24 +212,25 @@ fn legs(first: f64, second: f64) -> Vec<f64> {
 
 #[test]
 fn units_far_from_a_millimetre_are_told_apart() {
-    // Past the greatest and below the least number of single precision, and far from both.
+    // Past the greatest and below the least number of single precision, far from both, and two
+    // that are one number in it.
     for (first, second, times) in [
         (1e40, 1e44, 1e4),
         (1e-46, 1e-50, 1e-4),
         (1e-3, 1e3, 1e6),
-        (1.0, 1.000_001, 1.000_001),
+        (1.0, 1.000_000_05, 1.000_000_05),
     ] {
         let legs = legs(first, second);
         assert_eq!(legs.len(), 2, "{first:e} and {second:e}");
         near(legs[0], 1.0, 1e-12);
-        near(legs[1] / times, 1.0, 1e-9);
+        near(legs[1] / times, 1.0, 1e-12);
     }
 }
 
 #[test]
 fn units_a_last_bit_apart_are_one_wherever_they_are() {
     // The first is where a number rounded to 24 bits goes up, so rounding tells the two apart.
-    let edge = 1.0 + 2.0_f64.powi(-24);
+    let edge = 1.0_f64 + 1.0 / 16_777_216.0;
     for unit in [edge, 25.4, 304.8, 1e40, 1e-46] {
         for second in [unit.next_up(), unit.next_down()] {
             assert_eq!(legs(unit, second).len(), 1, "{unit:e} and {second:e}");
