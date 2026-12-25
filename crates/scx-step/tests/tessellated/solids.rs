@@ -364,6 +364,93 @@ fn the_points_of_all_lists_together_have_a_limit() {
 }
 
 #[test]
+fn a_solid_of_too_many_points_leaves_them_to_the_next() {
+    // Two lists of 500,001 points in one solid are too many, and neither is read; the face
+    // after it has 500,000 of its own, which are not.
+    let mut data = String::from("#10=TESSELLATED_SOLID('',(#20,#21),$);");
+    for (k, n) in [500_001, 500_001, 500_000].into_iter().enumerate() {
+        let points = vec!["(0. ,0. ,1. )"; n].join(" , ");
+        data += &format!(
+            "#2{k}=TRIANGULATED_FACE('',#3{k},{n},(),$,(),((1,2,3)));\
+             #3{k}=COORDINATES_LIST('',{n},({points}));"
+        );
+    }
+    let got = read(&loose(MM, "#10,#22", &data)).meshes;
+    assert_eq!(
+        got[0].mesh,
+        Err(TessellatedError::TooMany {
+            entity: 10,
+            what: Counted::Points,
+            count: 1_000_002,
+            left: 1_000_000
+        })
+    );
+    assert_eq!(got[1].mesh.as_ref().unwrap().triangles.len(), 1);
+}
+
+#[test]
+fn points_that_do_not_read_leave_the_limit_to_the_next() {
+    // The first of the two lists of 600,000 points ends with one of two coordinates.
+    let mut data = String::new();
+    for (k, last) in ["(0. ,0. )", "(0. ,0. ,1. )"].into_iter().enumerate() {
+        let points = vec!["(0. ,0. ,1. )"; 599_999].join(" , ");
+        data += &format!(
+            "#2{k}=TRIANGULATED_FACE('',#3{k},600000,(),$,(),((1,2,3)));\
+             #3{k}=COORDINATES_LIST('',600000,({points},{last}));"
+        );
+    }
+    let got = read(&loose(MM, "#20,#21", &data)).meshes;
+    assert_eq!(
+        got[0].mesh,
+        Err(TessellatedError::Malformed {
+            entity: 30,
+            what: Malformed::Coordinate
+        })
+    );
+    assert_eq!(got[1].mesh.as_ref().unwrap().triangles.len(), 1);
+}
+
+#[test]
+fn a_list_too_far_out_in_one_unit_reads_in_a_smaller_one() {
+    // One list with a point at 1e8: 1e9 mm in centimetres is refused, 1e8 mm is not. The
+    // faces are read by their ids, so the one that is refused is first.
+    let centi = "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));";
+    let data = loose(centi, "#20", "")
+        + "#5=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#6))\
+           REPRESENTATION_CONTEXT('',''));#6=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\
+           #91=TESSELLATED_SHAPE_REPRESENTATION('',(#21),#5);\
+           #20=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));\
+           #21=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));\
+           #30=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,-100000000.,0.)));";
+    let got = read(&data).meshes;
+    assert_eq!(
+        got[0].mesh,
+        Err(TessellatedError::Malformed {
+            entity: 30,
+            what: Malformed::Coordinate
+        })
+    );
+    let points = &got[1].mesh.as_ref().unwrap().positions;
+    assert_eq!(points[2].to_array(), [0., -1e8, 0.]);
+}
+
+#[test]
+fn a_point_too_far_out_is_refused_whatever_the_sign_of_the_scale() {
+    let ex = exchange(
+        "#20=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));\
+         #30=COORDINATES_LIST('',3,((0.,0.,0.),(1.E300,0.,0.),(0.,1.,0.)));",
+    );
+    let refused = TessellatedError::Malformed {
+        entity: 30,
+        what: Malformed::Coordinate,
+    };
+    for scale in [1.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let got = mesh(&ex, 20, scale, &Document::default());
+        assert_eq!(got.unwrap_err(), refused, "{scale}");
+    }
+}
+
+#[test]
 fn a_file_of_meshes_only_says_so() {
     let got = read(&loose(MM, "#10", &box_of_faces(|_| [0.; 3])));
     let said = &got.read.report.warnings;

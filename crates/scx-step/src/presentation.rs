@@ -78,7 +78,8 @@ pub fn presentation(ex: &Exchange) -> Presentation {
     let mut reps: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut links: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut targets: Vec<u64> = Vec::new();
-    for (id, e) in ex.instances() {
+    // By id and not section by section: of two looks of an item the first counts.
+    for (id, e) in ex.in_id_order().iter() {
         let p = e.params();
         let rf = |i: usize| p.get(i).and_then(Param::as_ref_id);
         let name = e.name();
@@ -114,10 +115,10 @@ pub fn presentation(ex: &Exchange) -> Presentation {
                     links.entry(b).or_default().push(a);
                 }
             }
-            // A draughting model is a view: what it shows is not hidden everywhere with it.
-            _ if !e.has("DRAUGHTING_MODEL") => {
-                let items = representation_params(e).and_then(|p| p.get(1));
-                if let Some(items) = items.and_then(Param::as_list) {
+            // A draughting model's items are drawn annotations: it hides as itself.
+            _ if e.record("DRAUGHTING_MODEL").is_none() => {
+                let items = representation_params(e).and_then(|p| p.get(1)?.as_list());
+                if let Some(items) = items {
                     reps.insert(id, items.iter().filter_map(Param::as_ref_id).collect());
                 }
             }
