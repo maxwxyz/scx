@@ -330,9 +330,10 @@ pub enum RollWhy {
         edge: EdgeId,
     },
     /// The blend is wider than the end face its edge ends on (a bevel), and its cap at that
-    /// face's foot is not built with the request's other corners (row `PF8578`): only the crease
-    /// trim makes that cap, of convex chains alone. Cut on the face's plane carried on, the
-    /// blend would take too much.
+    /// face's foot is not built with the request's other corners (row `PF8578`): the crease
+    /// trim makes that cap for convex chains alone, and the blend on the part filled to the foot
+    /// (row `PF8811`) did not build. Cut on the face's plane carried on, the blend would take
+    /// too much.
     NarrowEnd {
         /// The end face.
         face: FaceId,
