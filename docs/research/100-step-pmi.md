@@ -678,8 +678,10 @@ the variable that holds it and its text, and a `NoteOn`: the part, items, or ano
   not have or on a note (`step_pmi_note_record`).
 - **Read** from the name, in any case. A property of a datum feature, dimension, tolerance or
   datum target that is read is on that record (of a frame below another, on the uppermost);
-  one of any other shape aspect is on its items. An aspect the file gives no items is a note of
-  the whole part, which is how five of the NIST files write their general notes. The lines are
+  one of any other shape aspect is on its items. An aspect the file gives no items at
+  all is a note of the whole part, which is how five of the NIST files write their general notes;
+  one of which only a part has items is skipped (`NoItems`), and so is a datum that is no record
+  (`NotePlace`). The lines are
   the file's: two files part them by lines of `/n`, others
   put a whole note in one item, whose line breaks (`\X\0A`) part it into lines. The writer gives
   each line an item. New skips:
