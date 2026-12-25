@@ -17,7 +17,7 @@ impl Rng {
     }
 
     /// The next number.
-    pub fn next(&mut self) -> u64 {
+    pub fn draw(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -26,7 +26,7 @@ impl Rng {
 
     /// A number under `n`; 0 where `n` is 0.
     pub fn below(&mut self, n: usize) -> usize {
-        usize::try_from(self.next() % (n.max(1) as u64)).unwrap_or(0)
+        usize::try_from(self.draw() % (n.max(1) as u64)).unwrap_or(0)
     }
 
     /// One of `v`.
@@ -108,6 +108,16 @@ pub fn records(s: &[u8]) -> Vec<Range<usize>> {
     out
 }
 
+/// Which changes an input is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Changes {
+    /// Every kind, those that break the grammar too: for the parser.
+    All,
+    /// Values, names and whole instances: most results still parse, so what reads the exchange
+    /// sees them.
+    Values,
+}
+
 /// Numbers at the edges of what a reader may take a number for.
 const NUMBERS: &[&str] = &[
     "0",
@@ -138,20 +148,26 @@ const NUMBERS: &[&str] = &[
     "99999999999999999999999999",
 ];
 
-const MARKS: &[&str] = &[
+/// Parameters of every other kind.
+const VALUES: &[&str] = &[
     "$",
     "*",
     "()",
-    "(",
-    ")",
-    ",",
     "''",
-    "'\\X2\\D83D\\X0\\'",
     "\"0\"",
     ".T.",
     ".F.",
     ".U.",
     ".UNSPECIFIED.",
+];
+
+/// What the grammar is made of.
+const MARKS: &[&str] = &[
+    "(",
+    ")",
+    ",",
+    "'",
+    "'\\X2\\D83D\\X0\\'",
     ";",
     "/*",
     "ENDSEC;",
@@ -203,9 +219,25 @@ fn list(rng: &mut Rng, s: &[u8]) -> Option<Range<usize>> {
 }
 
 /// One change of `s`, with `other` to take pieces from.
-fn change(rng: &mut Rng, s: &mut Vec<u8>, other: &[u8]) -> Option<()> {
+fn change(rng: &mut Rng, s: &mut Vec<u8>, other: &[u8], changes: Changes) -> Option<()> {
     const REPEATS: &[usize] = &[1, 2, 10, 63, 64, 65, 1000, 20_000];
-    match rng.below(16) {
+    const PARAMETERS: &[Kind] = &[Kind::Number, Kind::Reference, Kind::Enumeration, Kind::Text];
+    let (kinds, any): (usize, &[Kind]) = match changes {
+        Changes::All => (17, &[]),
+        Changes::Values => (12, PARAMETERS),
+    };
+    // The places to cut: every record, or the instances alone.
+    let cuts = |s: &[u8]| {
+        let mut v = records(s);
+        if changes == Changes::Values {
+            v.retain(|r| {
+                s.get(r.clone())
+                    .is_some_and(|t| t.trim_ascii_start().starts_with(b"#"))
+            });
+        }
+        v
+    };
+    match rng.below(kinds) {
         0 | 1 => {
             let at = token(rng, s, &[Kind::Number])?;
             put(s, at, rng.pick(NUMBERS)?.as_bytes());
@@ -237,29 +269,29 @@ fn change(rng: &mut Rng, s: &mut Vec<u8>, other: &[u8]) -> Option<()> {
             put(s, at, &to);
         }
         6 => {
-            let at = token(rng, s, &[])?;
-            let to = token(rng, other, &[])?;
+            let at = token(rng, s, any)?;
+            let to = token(rng, other, any)?;
             put(s, at, &part(other, &to));
         }
         7 => {
-            let at = token(rng, s, &[])?;
-            put(s, at, rng.pick(MARKS)?.as_bytes());
+            let at = token(rng, s, any)?;
+            put(s, at, rng.pick(VALUES)?.as_bytes());
         }
         8 => {
-            let at = rng.pick(&records(s))?.clone();
+            let at = rng.pick(&cuts(s))?.clone();
             put(s, at, b"");
         }
         9 => {
-            let at = rng.pick(&records(s))?.clone();
-            let to = rng.pick(&records(s))?.end;
+            let at = rng.pick(&cuts(s))?.clone();
+            let to = rng.pick(&cuts(s))?.end;
             let copy = part(s, &at);
             put(s, to..to, &copy);
         }
         10 => {
-            let of = records(other);
+            let of = cuts(other);
             let first = rng.below(of.len());
             let last = (first + rng.below(20)).min(of.len().saturating_sub(1));
-            let to = rng.pick(&records(s))?.end;
+            let to = rng.pick(&cuts(s))?.end;
             let copy = part(other, &(of.get(first)?.start..of.get(last)?.end));
             put(s, to..to, &copy);
         }
@@ -305,6 +337,10 @@ fn change(rng: &mut Rng, s: &mut Vec<u8>, other: &[u8]) -> Option<()> {
                 put(s, i..i, &copy);
             }
         }
+        15 => {
+            let at = token(rng, s, &[])?;
+            put(s, at, rng.pick(MARKS)?.as_bytes());
+        }
         _ => {
             if rng.below(4) == 0 {
                 s.truncate(rng.below(s.len()));
@@ -316,10 +352,10 @@ fn change(rng: &mut Rng, s: &mut Vec<u8>, other: &[u8]) -> Option<()> {
 
 /// `base` with a few changes, at most [`MAX_INPUT`] bytes long.
 #[must_use]
-pub fn mutate(rng: &mut Rng, base: &str, other: &str) -> String {
+pub fn mutate(rng: &mut Rng, base: &str, other: &str, changes: Changes) -> String {
     let mut s = base.as_bytes().to_vec();
     for _ in 0..1usize << rng.below(4) {
-        let _ = change(rng, &mut s, other.as_bytes());
+        let _ = change(rng, &mut s, other.as_bytes(), changes);
         s.truncate(MAX_INPUT);
     }
     let mut text = String::from_utf8_lossy(&s).into_owned();

@@ -43,8 +43,20 @@ pub struct Findings(PathBuf);
 
 impl Findings {
     pub fn at(dir: &Path) -> Result<Self, String> {
-        fs::create_dir_all(dir.join("findings")).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for part in ["findings", "stopped"] {
+            fs::create_dir_all(dir.join(part)).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
         Ok(Self(dir.to_path_buf()))
+    }
+
+    /// Keeps up to [`EACH`] inputs that came back only once their stop flag was set: no finding,
+    /// but slow for their size.
+    fn keep_stopped(&self, text: &str) -> Result<(), String> {
+        let mut files = (1..=EACH).map(|n| self.0.join("stopped").join(format!("{n}.step")));
+        let Some(file) = files.find(|f| !f.exists()) else {
+            return Ok(());
+        };
+        fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
     }
 
     fn current(&self) -> PathBuf {
@@ -129,7 +141,7 @@ fn slug(text: &str) -> String {
 fn one(target: Target, text: &str, stop: &Stop) -> Result<Answer, (String, String)> {
     match catch_unwind(AssertUnwindSafe(|| target.run(text, stop))) {
         Ok(Ok(answer)) => Ok(answer),
-        Ok(Err(b)) => Err((b.rule.to_owned(), b.detail)),
+        Ok(Err(b)) => Err((b.rule, b.detail)),
         Err(_) => {
             let (place, text) = PANIC
                 .lock()
@@ -198,7 +210,7 @@ fn watch(target: Target, shared: &Shared, total: Duration) -> End {
             let after = target.stop_after().map_or_else(String::new, |t| {
                 format!(
                     ", {} s after its stop flag was set",
-                    (since.passed() - t).as_secs()
+                    since.passed().saturating_sub(t).as_secs()
                 )
             });
             return End::Kept(
@@ -260,17 +272,18 @@ pub fn work(target: Target, total: Duration, seed: u64, dir: &Path) -> Result<Ex
                 let text = from_seed.unwrap_or_else(|| {
                     let of = |rng: &mut Rng| rng.pick(&pool).map_or("", String::as_str);
                     let (base, other) = (of(&mut rng), of(&mut rng));
-                    mutate(&mut rng, base, other)
+                    mutate(&mut rng, base, other, target.changes())
                 });
                 fs::write(findings.current(), &text).map_err(|e| e.to_string())?;
                 let stop = shared.next();
                 match one(target, &text, &stop) {
                     Err((name, detail)) => findings.keep(target, &name, &detail, &text)?,
+                    // Not kept to change further: it would slow every input made from it.
+                    Ok(_) if stop.is_set() => findings.keep_stopped(&text)?,
                     Ok(answer) => {
                         let before = known.len();
                         known.extend(answer.0);
-                        // One the flag stopped would slow every input made from it.
-                        if fresh && known.len() > before && pool.len() < POOL && !stop.is_set() {
+                        if fresh && known.len() > before && pool.len() < POOL {
                             pool.push(text);
                             shared.kept.fetch_add(1, Ordering::SeqCst);
                         }

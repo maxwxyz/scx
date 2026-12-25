@@ -40,7 +40,9 @@ cargo run --release --manifest-path crates/scx-fuzz/Cargo.toml -- run --seconds 
 This runs the four targets side by side, one process each. Name targets to run only those, and
 give `--seed N` for other changes. The findings are in `target/fuzz/TARGET/findings/` (`--out DIR`
 for another place): `NAME.step` is the input, `NAME.txt` the reason. A panic is kept once for each
-place in the code, a `timeout`, `memory` or `abort` up to ten times.
+place in the code, a `timeout`, `memory` or `abort` up to ten times. `target/fuzz/TARGET/stopped/`
+holds up to ten inputs that came back only after their stop flag was set: no findings, but slow
+for their size.
 
 `.github/workflows/fuzz.yml` runs them every night, 15 minutes each, and when started by hand. A
 run with findings fails and holds them as its artifact `fuzz-findings`. Anyone who can read the

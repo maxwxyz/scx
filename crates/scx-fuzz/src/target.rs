@@ -16,6 +16,8 @@ use scx_step::pmi;
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{Import, ReadOptions};
 
+use crate::mutate::Changes;
+
 /// One entry of the readers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -34,10 +36,27 @@ pub enum Target {
 /// A rule of the readers that an input broke.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Broken {
-    /// The rule, as a word for a file name.
-    pub rule: &'static str,
+    /// The rule, and the kind of the refusal that broke it: the finding's name.
+    pub rule: String,
     /// What was found.
     pub detail: String,
+}
+
+impl Broken {
+    /// What scx wrote is not read: one finding for each kind of refusal.
+    fn refused(rule: &str, why: &impl Debug) -> Self {
+        Self {
+            rule: format!("{rule}-{}", shape(why)),
+            detail: format!("{why:?}"),
+        }
+    }
+
+    fn other(rule: &str, detail: String) -> Self {
+        Self {
+            rule: rule.to_owned(),
+            detail,
+        }
+    }
 }
 
 impl Target {
@@ -63,6 +82,15 @@ impl Target {
             .into_iter()
             .chain([Self::Trap])
             .find(|t| t.name() == name)
+    }
+
+    /// The changes its inputs are given.
+    #[must_use]
+    pub const fn changes(self) -> Changes {
+        match self {
+            Self::Parse | Self::Trap => Changes::All,
+            Self::Import | Self::Pmi | Self::Rewrite => Changes::Values,
+        }
     }
 
     /// How long a call may take before its stop flag is set, for the targets that take one:
@@ -107,7 +135,7 @@ impl Target {
         let ex = &parsed.exchange;
         match self {
             Self::Parse => {
-                parsed.warnings.iter().for_each(|w| seen.note(w));
+                seen.each(&parsed.warnings);
                 read_again(ex)?;
             }
             Self::Pmi => product_data(ex, &mut seen),
@@ -123,17 +151,13 @@ impl Target {
 
 /// `parse(write(x)) == x` for every exchange `write` accepts (`scx_p21::write`).
 fn read_again(ex: &Exchange) -> Result<(), Broken> {
-    let broken = |detail| Broken {
-        rule: "parse-of-write",
-        detail,
-    };
     let Ok(text) = scx_p21::write(ex) else {
         return Ok(());
     };
-    let back = scx_p21::parse(&text).map_err(|e| broken(format!("not read: {e:?}")))?;
+    let back = scx_p21::parse(&text).map_err(|e| Broken::refused("written-refused", &e))?;
     // An id the file gave twice is warned of again.
     if back.exchange != *ex {
-        return Err(broken("another exchange".to_owned()));
+        return Err(Broken::other("written-reads-otherwise", String::new()));
     }
     Ok(())
 }
@@ -141,16 +165,14 @@ fn read_again(ex: &Exchange) -> Result<(), Broken> {
 fn product_data(ex: &Exchange, seen: &mut Answer) {
     let read = pmi::read(ex);
     for p in &read.parts {
-        p.pmi.datums.iter().for_each(|x| seen.note(x));
-        p.pmi.dimensions.iter().for_each(|x| seen.note(x));
-        p.pmi.tolerances.iter().for_each(|x| seen.note(x));
-        p.pmi.targets.iter().for_each(|x| seen.note(x));
+        seen.each(&p.pmi.datums);
+        seen.each(&p.pmi.dimensions);
+        seen.each(&p.pmi.tolerances);
+        seen.each(&p.pmi.targets);
     }
-    read.skipped.iter().for_each(|x| seen.note(x));
-    pmi::counts::check(ex, &read)
-        .iter()
-        .for_each(|x| seen.note(x));
-    pmi::elements::stated(ex).iter().for_each(|x| seen.note(x));
+    seen.each(&read.skipped);
+    seen.each(&pmi::counts::check(ex, &read));
+    seen.each(&pmi::elements::stated(ex));
 }
 
 /// The options that reach the most code. Each acts only where the read or build without it is
@@ -173,12 +195,12 @@ fn import(ex: &Exchange, stop: &Stop, seen: &mut Answer) -> Option<Import> {
             None
         }
         Ok(got) => {
-            got.read.skipped.iter().for_each(|x| seen.note(x));
-            got.read.report.warnings.iter().for_each(|x| seen.note(x));
-            got.unbuilt.iter().for_each(|x| seen.note(x));
+            seen.each(&got.read.skipped);
+            seen.each(&got.read.report.warnings);
+            seen.each(&got.unbuilt);
             for b in &got.built {
-                b.notes.iter().for_each(|x| seen.note(x));
-                b.findings.list.iter().for_each(|x| seen.note(x));
+                seen.each(&b.notes);
+                seen.each(&b.findings.list);
                 seen.note(&b.kind);
             }
             Some(got)
@@ -211,25 +233,16 @@ fn rewrite(ex: &Exchange, stop: &Stop, seen: &mut Answer) -> Result<(), Broken> 
             return Ok(());
         }
     };
-    let back = scx_p21::parse(&file.text).map_err(|e| Broken {
-        rule: "written-not-parsed",
-        detail: format!("{e:?}"),
-    })?;
+    let back = scx_p21::parse(&file.text).map_err(|e| Broken::refused("written-refused", &e))?;
     if !back.warnings.is_empty() || back.exchange != file.exchange {
-        return Err(Broken {
-            rule: "written-reads-otherwise",
-            detail: format!("warnings: {:?}", back.warnings),
-        });
+        let detail = format!("warnings: {:?}", back.warnings);
+        return Err(Broken::other("written-reads-otherwise", detail));
     }
-    let read = scx_step::read(&back.exchange, &ReadOptions::default()).map_err(|e| Broken {
-        rule: "written-not-read",
-        detail: format!("{e:?}"),
-    })?;
+    let read = scx_step::read(&back.exchange, &ReadOptions::default())
+        .map_err(|e| Broken::refused("written-not-read", &e))?;
     if read.bodies.is_empty() || !read.skipped.is_empty() {
-        return Err(Broken {
-            rule: "written-body-skipped",
-            detail: format!("{} bodies, {:?}", read.bodies.len(), read.skipped),
-        });
+        let detail = format!("{} bodies, {:?}", read.bodies.len(), read.skipped);
+        return Err(Broken::other("written-body-skipped", detail));
     }
     import(&back.exchange, stop, seen);
     Ok(())
@@ -253,10 +266,7 @@ fn trap(text: &str) -> Result<(), Broken> {
         std::hint::spin_loop();
     }
     if holds("RULE") {
-        return Err(Broken {
-            rule: "trap",
-            detail: "asked for".to_owned(),
-        });
+        return Err(Broken::other("trap", "asked for".to_owned()));
     }
     Ok(())
 }
@@ -267,15 +277,26 @@ fn trap(text: &str) -> Result<(), Broken> {
 pub struct Answer(pub BTreeSet<u64>);
 
 impl Answer {
+    fn each(&mut self, all: &[impl Debug]) {
+        for what in all {
+            self.note(what);
+        }
+    }
+
     fn note(&mut self, what: &impl Debug) {
-        let mut shape = Shape::default();
-        // An error here is the shape's own: it is full.
-        let _ = write!(shape, "{what:?}");
-        self.0.insert(FixedState::default().hash_one(shape.text));
+        self.0.insert(FixedState.hash_one(shape(what)));
     }
 }
 
-/// The letters of a `Debug` text outside quotes, up to a length.
+/// The names in `what`, without its figures and quoted texts.
+fn shape(what: &impl Debug) -> String {
+    let mut shape = Shape::default();
+    // An error here is the shape's own: it is full.
+    let _ = write!(shape, "{what:?}");
+    shape.text
+}
+
+/// The letters of a `Debug` text outside quotes, up to a length a file name can have.
 #[derive(Default)]
 struct Shape {
     text: String,
@@ -291,10 +312,10 @@ impl Write for Shape {
             }
             // A number goes with its exponent (`1e-7`).
             self.number = c.is_ascii_digit() || (self.number && matches!(c, '.' | 'e' | '-'));
-            if self.quoted || self.number || !(c.is_ascii_alphabetic() || c == '(') {
+            if self.quoted || self.number || !(c.is_ascii_alphabetic()) {
                 continue;
             }
-            if self.text.len() >= 160 {
+            if self.text.len() >= 120 {
                 return Err(core::fmt::Error);
             }
             self.text.push(c);

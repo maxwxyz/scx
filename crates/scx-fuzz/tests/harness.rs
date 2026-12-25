@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use scx_fuzz::mutate::{Kind, MAX_INPUT, Rng, mutate, records, tokens};
+use scx_fuzz::mutate::{Changes, Kind, MAX_INPUT, Rng, mutate, records, tokens};
 use scx_fuzz::seeds;
 use scx_fuzz::target::Target;
 use scx_num::budget::Stop;
@@ -62,26 +62,35 @@ fn the_product_data_seed_is_read_back() {
 #[test]
 fn the_changes_keep_to_the_limit_and_follow_from_the_seed() {
     let all = seeds::all().unwrap();
-    let run = |seed| -> Vec<String> {
-        let mut rng = Rng::new(seed);
-        (0..2000)
-            .map(|i| mutate(&mut rng, &all[i % all.len()], &all[i % 7]))
-            .collect()
-    };
-    let first = run(1);
-    assert!(first.iter().all(|t| t.len() <= MAX_INPUT));
-    let changed = first
-        .iter()
-        .enumerate()
-        .filter(|(i, t)| **t != all[i % all.len()])
-        .count();
-    assert!(changed > 1800, "{changed} of 2000 changed");
-    assert_eq!(first, run(1));
-    assert_ne!(first, run(2));
-    // No text at all is changed too.
-    let mut rng = Rng::new(3);
-    for _ in 0..200 {
-        let _ = mutate(&mut rng, "", "");
+    for changes in [Changes::All, Changes::Values] {
+        let run = |seed| -> Vec<String> {
+            let mut rng = Rng::new(seed);
+            (0..2000)
+                .map(|i| mutate(&mut rng, &all[i % all.len()], &all[i % 7], changes))
+                .collect()
+        };
+        let first = run(1);
+        assert!(first.iter().all(|t| t.len() <= MAX_INPUT));
+        let changed = first
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| **t != all[i % all.len()])
+            .count();
+        assert!(changed > 1800, "{changes:?}: {changed} of 2000 changed");
+        let parsed = first.iter().filter(|t| scx_p21::parse(t).is_ok()).count();
+        // Those that keep to values are read on past the parser, most of them.
+        assert_eq!(
+            parsed > 1000,
+            changes == Changes::Values,
+            "{changes:?}: {parsed}"
+        );
+        assert_eq!(first, run(1));
+        assert_ne!(first, run(2));
+        // No text at all is changed too.
+        let mut rng = Rng::new(3);
+        for _ in 0..200 {
+            let _ = mutate(&mut rng, "", "", changes);
+        }
     }
 }
 
