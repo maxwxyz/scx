@@ -63,6 +63,13 @@ Two tests in `tp_step.rs` changed:
 
 ## Checks
 
-The runs on cf8b91f40 are still going; not final yet.
+final: `cf8b91f4044f999aeabd0c1e734f0aa2f1490cb8`
+
+All on that commit:
+
+- Whole tests of `scx-step`, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them:
+  949 passed, 0 failed, 8 ignored.
+- `cargo test -p scx-check -j 4 --no-fail-fast`: 686 passed, 0 failed, 2 ignored.
+- `cargo xtask lint`: passed.
 
 Base: `claude/step-ball-ring-side` at 8b6999991.
