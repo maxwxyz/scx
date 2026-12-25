@@ -166019,6 +166019,8 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - **Result:** 27 faces under Sample, nothing found, nothing undecided: 15 faces of the body and 12 of the round. The pin has 28, one
   round split at a seam (docs/12 `seam-split-blend-face`), and so has scx on the analytic body: there the two arcs of one hole
   have their supports in opposite orders, and give one torus with opposite senses, which `groups::rounds` keeps apart (PF9139).
+- **Also one face now:** hell.sc's Chamfer4 rim (`chamfer_g1_seam.rs`, `slot_rim_chamfer.rs`), at the elliptic slot's own seam: 16
+  faces, 44 edges and 28 vertices for 17, 46 and 29. The volume moves by 1e-10, 6e-4 from the derived truth, Full clean.
 - **Under Prove** (PF9138) the net keeps 32 faces and one undecided pair, as before: a piece at a corner is not given a sampled trace. A
   certified march over the seam was tried: it starts on the seam's knot line and is refused there (`RailError::KnotLine`).
 - **Table** (post and hole cut away beside the arc; seam off the arc and at 120, 150, 180, 210, 240 degrees; turns 0, 1, 2; plain and
