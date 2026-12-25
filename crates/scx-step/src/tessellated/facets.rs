@@ -408,7 +408,7 @@ impl<'a> Reader<'a> {
         }
         let greatest = self.greatest.entry(id).or_insert_with(|| greatest(points));
         // The greatest is the first to leave the range, as a scale keeps the order.
-        if !greatest.is_some_and(|c| c * mm < MAX_COORDINATE) {
+        if !greatest.is_some_and(|c| c * mm.abs() < MAX_COORDINATE) {
             return Err(bad(Malformed::Coordinate));
         }
         let scaled = |[x, y, z]: [f64; 3]| Point3::new(x * mm, y * mm, z * mm);
