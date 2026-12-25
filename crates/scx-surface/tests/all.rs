@@ -4,6 +4,7 @@
 
 mod about_axis;
 mod across_axis;
+mod angle_sides;
 mod any_curve;
 mod approximate_exact;
 mod arcs_on_planes;

@@ -980,7 +980,7 @@ pub fn curve_on_surface(
                     &target,
                     se,
                     res.zone().mm(),
-                )));
+                )?));
             }
         }
         return nurbs_curve::isolate(n, c, ce, s, &target, se, res, budget, stop);
@@ -1025,7 +1025,7 @@ fn inner_events(
                 let t = if kind == Kind::Root {
                     path.polish(target, t)
                 } else {
-                    t
+                    path.polish_touch(target, t, tol)
                 };
                 if let Some(t) = path.place(t) {
                     events.push(Event::new(c, target, t, kind, tol));
@@ -1713,8 +1713,8 @@ impl Path {
         t
     }
 
-    /// The least and the most distance from a torus's side over the piece `[a, b]` between two
-    /// cuts, whose middle is past that side. Inside the `u` sides the distance is that in the
+    /// The least and the most distance from an angle side over the piece `[a, b]` between two
+    /// cuts, whose middle is past that side. Inside a torus's `u` sides the distance is that in the
     /// meridian plane, and what the distance from the axis and the height are at the ends holds
     /// them between ([`Self::tube_cuts`]), but for `loose`, how far a point of the piece can be from
     /// its middle where they may turn between; past a `u` side (a window of the rounding's width) it
@@ -1729,22 +1729,36 @@ impl Path {
         [loose, error]: [f64; 2],
         side: &OffSide,
     ) -> [f64; 2] {
-        let Shape::Torus { big, small } = target.shape else {
-            return [side.at, side.at];
-        };
-        let ends = [a, b].map(|t| self.placed(target, t).0);
-        if ends.iter().any(|l| {
-            let at = target.tube_side(*l, [big, small], se, side.rounding);
-            matches!(at, Tube::Past)
+        let ends = [a, b].map(|t| self.placed(target, t));
+        if ends.iter().any(|(l, err)| {
+            let rounding = side.rounding.max(target.place_error(*l, *err));
+            matches!(target.angle_side(*l, se, rounding), Some(Turned::Past))
         }) {
             return [f64::INFINITY, f64::INFINITY];
         }
-        if !side.inside {
+        let moved = || {
             let moved = self.speed() * 0.5 * (b - a);
-            return [(side.at - moved).max(0.0), side.at + moved];
-        }
-        let [radius, height] = side.circle;
-        let [p, q] = ends.map(|[x, y, z]| [fmath::hypot(x, y) - radius, z - height]);
+            [(side.at - moved).max(0.0), side.at + moved]
+        };
+        let (big, small) = match target.shape {
+            Shape::Torus { big, small } if side.inside => (big, small),
+            // A line's distance from the side, a stretch of a line, is convex along it: no more
+            // than at the farther end, and no less than the middle's falls short of that.
+            Shape::Hyperboloid { .. } if matches!(self.kind, PathKind::Line { .. }) => {
+                let far = ends
+                    .map(|(l, err)| {
+                        let (at, error) = target.away((l, err), target.on_side(l, side.to, se));
+                        at + error
+                    })
+                    .into_iter()
+                    .fold(side.at, f64::max);
+                return [(2.0 * side.at - far).max(0.0), far];
+            }
+            _ => return moved(),
+        };
+        let phi = TURN.angle(side.to.y);
+        let (radius, height) = (big + small * fmath::cos(phi), small * fmath::sin(phi));
+        let [p, q] = ends.map(|([x, y, z], _)| [fmath::hypot(x, y) - radius, z - height]);
         let least = |x: f64, y: f64| {
             if x * y > 0.0 {
                 x.abs().min(y.abs())
@@ -1849,6 +1863,54 @@ impl Path {
                 break;
             }
             (t, f, grad, d) = (next, g, grad2, d2);
+        }
+        t
+    }
+
+    /// A turning point `t` of the equation where a torus's two sheets come together within `tol`
+    /// (a horn's pole), moved to the distance's own: the equation is the product of the two sheets'
+    /// distances, so there its turn is a threefold root, which rounding places no nearer than a few
+    /// `1e-5` along the curve (the axis of a horn torus read `1.8e-5` from the pole it touches, off
+    /// the side of a face that ends there: row PF9104). Newton steps on the slope of the distance
+    /// from the tube's circle, kept while each lowers it, and only as far as that rounding goes;
+    /// anywhere else `t` stands.
+    fn polish_touch(&self, target: &Target, mut t: f64, tol: f64) -> f64 {
+        let Shape::Torus { big, small } = target.shape else {
+            return t;
+        };
+        let slope = |t: f64| {
+            let ([x, y, z], [a, b, c]) = self.local(target, t);
+            let rho = fmath::hypot(x, y);
+            let (rate, bend) = if rho > 0.0 {
+                let rate = (x * a + y * b) / rho;
+                (rate, ((a * a + b * b) - rate * rate) / rho)
+            } else {
+                (0.0, 0.0)
+            };
+            // half the square of the distance from the tube's circle: its slope and, for a line,
+            // that one's
+            let out = rho - big;
+            let f = out * rate + z * c;
+            (f, rate * rate + out * bend + c * c, [rho, z])
+        };
+        let (mut f, mut rate, [rho, z]) = slope(t);
+        let other = fmath::hypot(rho + big, z) - small;
+        if other.abs() > tol || (fmath::hypot(rho - big, z) - small).abs() > tol {
+            return t;
+        }
+        let whole = self.extent.length() + t.abs();
+        let reach = f64::EPSILON.sqrt().sqrt() * whole;
+        let from = t;
+        for _ in 0..3 {
+            let next = t - f / rate;
+            if !next.is_finite() || next == t || (next - from).abs() > reach {
+                break;
+            }
+            let (g, k, _) = slope(next);
+            if g.abs() >= f.abs() {
+                break;
+            }
+            (t, f, rate) = (next, g, k);
         }
         t
     }
@@ -2180,12 +2242,13 @@ enum Shape {
     },
 }
 
-/// Where a point lies round a torus's tube against an extent ([`Target::tube_side`]).
+/// Where a point lies against an extent's angle sides that no plane has one way in from: round a
+/// torus's tube, or about the axis from a hyperboloid's generator ([`Target::angle_side`]).
 #[derive(Clone, Copy, Debug)]
-enum Tube {
-    /// At this tube angle, inside.
+enum Turned {
+    /// At this angle, inside.
     Within(f64),
-    /// On the side at this tube angle, past it by the rounding alone.
+    /// On the side at this angle, past it by the rounding alone.
     Side(f64),
     /// Outside.
     Past,
@@ -2260,14 +2323,14 @@ impl TubeCuts {
     }
 }
 
-/// A curve's point on a torus's tube-angle side, past it ([`Target::uv_near_over`]).
+/// A curve's point on an angle side, past it ([`Target::uv_near_over`]).
 #[derive(Clone, Copy, Debug)]
 struct OffSide {
-    /// The side's circle about the axis: its radius and its height.
-    circle: [f64; 2],
-    /// Whether the point is inside the `u` sides.
+    /// The patch's point on the side nearest it.
+    to: Point2,
+    /// Whether the point is inside the other two sides.
     inside: bool,
-    /// Its distance from the patch's point on the side.
+    /// Its distance from the patch's point there.
     at: f64,
     /// How far past the side a point may be and be on it.
     rounding: f64,
@@ -2280,7 +2343,7 @@ struct Unresolved;
 
 /// A plane in a target's axes, `normal . l = offset`, holding the points where the uv meets
 /// a side of an extent, and the way into the extent across it: `Some(1.0)` along `normal`,
-/// `Some(-1.0)` against it, `None` when neither is (a torus's tube-angle side).
+/// `Some(-1.0)` against it, `None` when neither is (a torus's tube angle, a hyperboloid's turn).
 #[derive(Clone, Copy, Debug)]
 struct SidePlane {
     normal: [f64; 3],
@@ -2777,8 +2840,8 @@ impl Target {
     /// side within the tolerance is on it, whatever the rounding of the axes says (a
     /// crossing at a face's rim in a tilted frame read `1e-16` outside its uv box and was
     /// dropped). `None` when it is past a side by more than `tol`, or past a side with no one
-    /// way in; a torus's tube-angle sides, circles no plane has one way in from, are asked of
-    /// [`Self::tube_side`] first, with the point as `placed` has it in the axes. A point on one
+    /// way in; an angle side no plane has one way in from ([`Self::has_angle_side`]) is asked of
+    /// [`Self::angle_side`] first, with the point as `placed` has it in the axes. A point on one
     /// that the other sides keep is a hit where the patch's point there is within the geometric
     /// tolerance `zone` of it (`tol` may be a rounding slack), and [`Unresolved`] where its
     /// error does not tell.
@@ -2793,8 +2856,9 @@ impl Target {
         self.uv_near_over(p, placed, &|side| [side.at, side.at], se, tol, zone)
     }
 
-    /// [`Self::uv_near`] of the middle `p` of a piece of a curve, for the whole piece. A torus's
-    /// tube-angle side takes the piece where every point of it is within `zone` of the patch's
+    /// [`Self::uv_near`] of the middle `p` of a piece of a curve, for the whole piece. An
+    /// angle side ([`Self::has_angle_side`]) takes the piece where every point of it is within
+    /// `zone` of the patch's
     /// point there and leaves it where none is; else [`Unresolved`]. `over` gives the least and
     /// the most of that distance over the piece.
     fn uv_near_over(
@@ -2807,39 +2871,53 @@ impl Target {
         zone: f64,
     ) -> Result<Option<Point2>, Unresolved> {
         let within = self.uv_in(p, se);
-        if let Shape::Torus { big, small } = self.shape
-            && se.max().y - se.min().y < 1.0
-        {
-            let size = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
-            let rounding = ROUNDING * (size(p) + size(self.axes.o) + big + small);
+        if self.has_angle_side(se) {
             let (l, err) = placed();
-            let side = self.tube_side(l, [big, small], se, rounding);
-            let v = match side {
-                Tube::Within(_) if within.is_some() => return Ok(within),
-                Tube::Within(v) | Tube::Side(v) => v,
-                Tube::Past => return Ok(None),
+            // The point's place in the model, and here where the curve is stated from farther off.
+            let size = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+            let model = ROUNDING * (size(p) + size(self.axes.o) + self.size());
+            let rounding = model.max(self.place_error(l, err));
+            let side = self.angle_side(l, se, rounding);
+            let angle = match side {
+                None | Some(Turned::Past) => return Ok(None),
+                Some(Turned::Within(_)) if within.is_some() => return Ok(within),
+                Some(Turned::Within(angle) | Turned::Side(angle)) => angle,
             };
-            let past = matches!(side, Tube::Side(_));
-            let Some(round) = Extent2d::from_bounds(se.min().x, 0.0, se.max().x, 1.0) else {
+            // The other two sides, with the angle all round.
+            let (lo, hi) = (se.min(), se.max());
+            let by_u = matches!(self.shape, Shape::Hyperboloid { .. });
+            let round = if by_u {
+                Extent2d::from_bounds(0.0, lo.y, 1.0, hi.y)
+            } else {
+                Extent2d::from_bounds(lo.x, 0.0, hi.x, 1.0)
+            };
+            let Some(round) = round else {
                 return Ok(None);
             };
             let Some(uv) = self.uv_near(p, placed, &round, tol, zone)? else {
                 return Ok(None);
             };
-            if !past {
-                return Ok(Some(Point2::new(uv.x, v)));
+            let on = if by_u {
+                Point2::new(angle, uv.y)
+            } else {
+                Point2::new(uv.x, angle)
+            };
+            if matches!(side, Some(Turned::Within(_))) {
+                return Ok(Some(on));
             }
             // Far off the rounding outgrows the zone: the point must lie within it of the patch's
-            // own point, its distance from the full torus and past either side together.
-            let (u, _) = self.uv_raw((l[0], l[1], l[2]));
-            let (lo, hi) = (se.min().x, se.max().x);
-            let to = Point2::new(onto(u.x, Some(1.0), lo, hi), v);
-            let (at, error) = away((l, err), [big, small], to);
-            let phi = TURN.angle(v);
-            let circle = [big + small * fmath::cos(phi), small * fmath::sin(phi)];
+            // own point, its distance from the full surface and past either side together.
+            let to = self.on_side(l, on, se);
+            let (at, error) = self.away((l, err), to);
+            let (raw, (period, _)) = self.uv_raw((l[0], l[1], l[2]));
+            let inside = if by_u {
+                (lo.y..=hi.y).contains(&raw.y)
+            } else {
+                wrap(raw.x, period, lo.x, hi.x).is_some()
+            };
             let [least, most] = over(&OffSide {
-                circle,
-                inside: wrap(u.x, Some(1.0), lo, hi).is_some(),
+                to,
+                inside,
                 at,
                 rounding,
             });
@@ -2874,29 +2952,65 @@ impl Target {
         )))
     }
 
-    /// Where a point `l` in a torus's axes lies round the tube against `se`: a point past a side
-    /// by no more than `rounding`, that of the point's place in the model, is on it (row PF7507:
-    /// the circle a rim's round ends on touches another such round exactly on that side, and was
-    /// dropped or kept by the last bit of its angle). Not by the tolerance: a curve that comes by
-    /// the side a few times `1e-7` past it does not end on it. How far past is the chord between
-    /// the two directions round the tube.
-    fn tube_side(
-        &self,
-        [x, y, z]: [f64; 3],
-        [big, small]: [f64; 2],
-        se: &Extent2d,
-        rounding: f64,
-    ) -> Tube {
-        let (lo, hi) = (se.min().y, se.max().y);
-        let (uv, (_, period)) = self.uv_raw((x, y, z));
-        if let Some(v) = wrap(uv.y, period, lo, hi) {
-            return Tube::Within(v);
+    /// Whether `se` ends at an angle side that no plane has one way in from: a torus's tube angle,
+    /// or a hyperboloid's turn (the tangent plane that holds one ruling holds one of the other
+    /// family too).
+    fn has_angle_side(&self, se: &Extent2d) -> bool {
+        let (lo, hi) = (se.min(), se.max());
+        match self.shape {
+            Shape::Torus { .. } => hi.y - lo.y < 1.0,
+            Shape::Hyperboloid { .. } => hi.x - lo.x < 1.0,
+            _ => false,
         }
-        let out = fmath::hypot(x, y) - big;
-        let len = fmath::hypot(out, z);
+    }
+
+    /// The size of a surface with an angle side ([`Self::has_angle_side`]).
+    fn size(&self) -> f64 {
+        match self.shape {
+            Shape::Torus { big, small } => big + small,
+            Shape::Hyperboloid { r, .. } => r,
+            _ => 0.0,
+        }
+    }
+
+    /// A bound of the error of a length worked out from a point `l` in the axes, each coordinate
+    /// within `err`, and the surface's size.
+    fn place_error(&self, [x, y, z]: [f64; 3], [ex, ey, ez]: [f64; 3]) -> f64 {
+        let sizes = x.abs() + y.abs() + z.abs() + self.size();
+        ex + ey + ez + ROUNDING * sizes
+    }
+
+    /// Where a point `l` in the axes lies against `se`'s angle sides, round a torus's tube or
+    /// about a hyperboloid's axis from its generator; `None` where `se` has none. A point past a
+    /// side by no more than `rounding`, that of the point's place, is on it (row PF7507:
+    /// the circle a rim's round ends on touches another such round exactly on that side, and was
+    /// dropped or kept by the last bit of its angle; row PF9104: a line that crosses a hyperboloid
+    /// on its angle side). Not by the tolerance: a curve that comes by
+    /// the side a few times `1e-7` past it does not end on it. How far past is the chord between
+    /// the two directions, round the tube or at the point's distance from the axis.
+    fn angle_side(&self, [x, y, z]: [f64; 3], se: &Extent2d, rounding: f64) -> Option<Turned> {
+        if !self.has_angle_side(se) {
+            return None;
+        }
+        let (uv, (around, about)) = self.uv_raw((x, y, z));
+        let (lo, hi) = (se.min(), se.max());
+        // the angle, its bounds, and the point's direction at it, with the radius it is turned at
+        let (at, period, [lo, hi], [cos, sin], radius) =
+            if let Shape::Torus { big, small } = self.shape {
+                let out = fmath::hypot(x, y) - big;
+                let len = fmath::hypot(out, z);
+                (uv.y, about, [lo.y, hi.y], [out / len, z / len], small)
+            } else {
+                let phi = TURN.angle(uv.x);
+                let turned = [fmath::cos(phi), fmath::sin(phi)];
+                (uv.x, around, [lo.x, hi.x], turned, fmath::hypot(x, y))
+            };
+        if let Some(v) = wrap(at, period, lo, hi) {
+            return Some(Turned::Within(v));
+        }
         let past = |v: f64| {
             let phi = TURN.angle(v);
-            small * fmath::hypot(out / len - fmath::cos(phi), z / len - fmath::sin(phi))
+            radius * fmath::hypot(cos - fmath::cos(phi), sin - fmath::sin(phi))
         };
         let (at_lo, at_hi) = (past(lo), past(hi));
         let (v, off) = if at_hi < at_lo {
@@ -2904,11 +3018,50 @@ impl Target {
         } else {
             (lo, at_lo)
         };
-        if off <= rounding {
-            Tube::Side(v)
+        Some(if off <= rounding {
+            Turned::Side(v)
         } else {
-            Tube::Past
+            Turned::Past
+        })
+    }
+
+    /// The patch's point nearest `l` on its angle side through `on`: a circle about a torus's
+    /// axis, or a hyperboloid's ruling, between the other two sides.
+    fn on_side(&self, [x, y, z]: [f64; 3], on: Point2, se: &Extent2d) -> Point2 {
+        let (lo, hi) = (se.min(), se.max());
+        if let Shape::Hyperboloid { r, dy, dz, v0, .. } = self.shape {
+            let phi = TURN.angle(on.x);
+            let (cos, sin) = (fmath::cos(phi), fmath::sin(phi));
+            let along = dy * ((y - r * sin) * cos - (x - r * cos) * sin) + dz * z;
+            let v = v0 + along / (dy * dy + dz * dz);
+            return Point2::new(on.x, v.clamp(lo.y, hi.y));
         }
+        let (raw, (period, _)) = self.uv_raw((x, y, z));
+        Point2::new(onto(raw.x, period, lo.x, hi.x), on.y)
+    }
+
+    /// The distance from a point `l` in the axes, each coordinate within `err`, to the point at
+    /// `uv` of a surface with an angle side, and a bound of its error: the same wherever the
+    /// surface stands.
+    fn away(&self, (l, err): ([f64; 3], [f64; 3]), uv: Point2) -> (f64, f64) {
+        let theta = TURN.angle(uv.x);
+        let (cos, sin) = (fmath::cos(theta), fmath::sin(theta));
+        let [x, y, z] = match self.shape {
+            Shape::Torus { big, small } => {
+                let phi = TURN.angle(uv.y);
+                let rho = big + small * fmath::cos(phi);
+                [rho * cos, rho * sin, small * fmath::sin(phi)]
+            }
+            Shape::Hyperboloid { r, dy, dz, v0, .. } => {
+                let t = uv.y - v0;
+                [r * cos - dy * t * sin, r * sin + dy * t * cos, dz * t]
+            }
+            _ => [f64::NAN; 3],
+        };
+        (
+            fmath::hypot(fmath::hypot(l[0] - x, l[1] - y), l[2] - z),
+            self.place_error(l, err),
+        )
     }
 
     /// The foot of a point in the axes in D13's uv, unwrapped, and the periods of `u` and
@@ -2954,24 +3107,6 @@ impl Target {
             ),
         }
     }
-}
-
-/// The distance from a point `l` in a torus's axes, each coordinate within `err`, to the
-/// torus's point at `uv`, and a bound of its error: the same wherever the torus stands.
-fn away(
-    ([x, y, z], [ex, ey, ez]): ([f64; 3], [f64; 3]),
-    [big, small]: [f64; 2],
-    uv: Point2,
-) -> (f64, f64) {
-    let (theta, phi) = (TURN.angle(uv.x), TURN.angle(uv.y));
-    let rho = big + small * fmath::cos(phi);
-    let (dx, dy) = (x - rho * fmath::cos(theta), y - rho * fmath::sin(theta));
-    let dz = z - small * fmath::sin(phi);
-    let sizes = x.abs() + y.abs() + z.abs() + big + small;
-    (
-        fmath::hypot(fmath::hypot(dx, dy), dz),
-        ex + ey + ez + ROUNDING * sizes,
-    )
 }
 
 /// `x` moved by whole periods to its copy nearest `[lo, hi]`, then clamped into it.
