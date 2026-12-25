@@ -4,7 +4,7 @@
 //! `CONSTRUCTIVE_GEOMETRY_REPRESENTATION`, tied to the shape of a part by a
 //! `CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP`, or the tessellated kind of either.
 
-use super::{ItemKind, ProductStructure};
+use super::ProductStructure;
 use crate::exchange::Instance;
 
 /// The representations of construction geometry.
@@ -30,15 +30,27 @@ pub(super) fn ties(e: &Instance) -> bool {
     RELATIONSHIPS.iter().any(|n| e.has(n))
 }
 
-/// The representations of `s` that hold construction geometry, ascending; `kind` says of each
-/// whether [`is_construction`] holds of it.
+/// What the records say of the representations of a structure (indices into them), whether or
+/// not the placements they give can be read: a mapped item or a relationship left out for its
+/// placement still says what its geometry is.
+pub(super) struct Said {
+    /// Whether [`is_construction`] holds of each.
+    pub kind: Vec<bool>,
+    /// The representations the mapped items of each place.
+    pub maps: Vec<Vec<usize>>,
+    /// Those a relationship of construction geometry names second.
+    pub tied: Vec<usize>,
+}
+
+/// The representations of `s` that hold construction geometry, ascending.
 ///
 /// They are those of that kind and those a relationship of construction geometry names second,
-/// and what their mapped items place. A representation of a product's own shape is none: what
+/// what their mapped items place, and what a relationship without a transformation says is the
+/// same as one of these. A representation of a product's own shape is none: what
 /// a `SHAPE_DEFINITION_REPRESENTATION` names, whatever its kind, what a relationship without a
 /// transformation says is the same shape, and what the mapped items of these place.
-pub(super) fn representations(s: &ProductStructure, kind: &[bool]) -> Vec<usize> {
-    let is = |r: usize| kind.get(r).copied().unwrap_or(false);
+pub(super) fn representations(s: &ProductStructure, said: &Said) -> Vec<usize> {
+    let is = |r: usize| said.kind.get(r).copied().unwrap_or(false);
     let mut same: Vec<Vec<usize>> = vec![Vec::new(); s.representations.len()];
     for (i, l) in s.links.iter().enumerate() {
         let apart = l.construction || l.transformation.is_some() || is(l.rep_1) || is(l.rep_2);
@@ -52,36 +64,33 @@ pub(super) fn representations(s: &ProductStructure, kind: &[bool]) -> Vec<usize>
         }
     }
     let shapes = s.definitions.iter().flat_map(|d| d.shapes.iter().copied());
-    let own = reached(s, shapes.collect(), &same, &[]);
+    let own = reached(&said.maps, shapes.collect(), &same, &[]);
     // One written the other way round names a product's own shape second, which `own` keeps out.
-    let tied = s.links.iter().filter(|l| l.construction).map(|l| l.rep_2);
-    let starts = (0..s.representations.len()).filter(|r| is(*r)).chain(tied);
-    let construction = reached(s, starts.collect(), &[], &own);
+    let starts = (0..s.representations.len()).filter(|r| is(*r));
+    let starts = starts.chain(said.tied.iter().copied()).collect();
+    let construction = reached(&said.maps, starts, &same, &own);
     let marked = construction.iter().enumerate().filter(|(_, c)| **c);
     marked.map(|(r, _)| r).collect()
 }
 
-/// The representations reached from those `open`, through `same` and through mapped items, but
+/// The representations reached from those `open`, through `same` and through `maps`, but
 /// for those `but` marks.
 fn reached(
-    s: &ProductStructure,
+    maps: &[Vec<usize>],
     mut open: Vec<usize>,
     same: &[Vec<usize>],
     but: &[bool],
 ) -> Vec<bool> {
-    let mut seen = vec![false; s.representations.len()];
+    let mut seen = vec![false; maps.len()];
     while let Some(r) = open.pop() {
-        let (Some(seen), Some(rep)) = (seen.get_mut(r), s.representations.get(r)) else {
+        let Some(seen) = seen.get_mut(r) else {
             continue;
         };
         if but.get(r) == Some(&true) || core::mem::replace(seen, true) {
             continue;
         }
         open.extend(same.get(r).into_iter().flatten());
-        open.extend(rep.items.iter().filter_map(|i| match i.kind {
-            ItemKind::Mapped { map, .. } => s.maps.get(map).map(|m| m.representation),
-            _ => None,
-        }));
+        open.extend(maps.get(r).into_iter().flatten());
     }
     seen
 }

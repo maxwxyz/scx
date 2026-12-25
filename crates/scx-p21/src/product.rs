@@ -121,8 +121,9 @@ pub struct ProductStructure {
     /// The representations (indices into [`Self::representations`], ascending) that hold
     /// construction geometry and are no product's own shape: every
     /// `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` ([`is_construction`]), what a relationship of
-    /// construction geometry names second ([`Link::construction`]), and what their mapped items
-    /// place.
+    /// construction geometry names second ([`Link::construction`]), what their mapped items
+    /// place, and what a relationship without a transformation says is the same as one of
+    /// these. A mapped item or a relationship whose placement cannot be read counts too.
     pub construction: Vec<usize>,
     /// What the file gets wrong, in the order of the records at fault: a record left out
     /// (a relationship, an occurrence, a shape or placement of one, a styled item), an item a
@@ -1139,6 +1140,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     // Every representation reached, and the maps its mapped items use.
     let mut reps: BTreeSet<u64> = BTreeSet::new();
     let mut maps: BTreeMap<u64, u64> = BTreeMap::new(); // map → the representation it maps
+    let mut mapped: Vec<(u64, u64)> = Vec::new(); // (representation, one it maps)
     while let Some(r) = pending.pop() {
         if !reps.insert(r) {
             continue;
@@ -1158,6 +1160,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                 && let Ok((map, rep)) = mapped_representation(ex, item, ie)
             {
                 maps.insert(map, rep);
+                mapped.push((r, rep));
                 pending.push(rep);
             }
         }
@@ -1253,6 +1256,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     }
     // Relationships between representations.
     let mut links: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut tied = Vec::new();
     for (id, [r1, r2]) in link_ids {
         let (Some(l), Some(&rep_1), Some(&rep_2)) = (
             ex.get(id).and_then(link_params),
@@ -1261,6 +1265,10 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         ) else {
             continue;
         };
+        let construction = ex.get(id).is_some_and(construction::ties);
+        if construction {
+            tied.push(rep_2);
+        }
         let transformation = transformation(ex, &out, id, (rep_1, rep_2), l.operator, assume);
         let Some(transformation) = faults.keep(id, transformation) else {
             continue;
@@ -1271,7 +1279,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             rep_1,
             rep_2,
             transformation,
-            construction: ex.get(id).is_some_and(construction::ties),
+            construction,
         });
     }
     // Assembly occurrences and their placements.
@@ -1353,7 +1361,16 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         .iter()
         .map(|r| ex.get(r.entity).is_some_and(is_construction))
         .collect();
-    out.construction = construction::representations(&out, &kind);
+    let mut maps = vec![Vec::new(); kind.len()];
+    for (from, to) in mapped {
+        if let (Some(&from), Some(&to)) = (rep_index.get(&from), rep_index.get(&to))
+            && let Some(maps) = maps.get_mut(from)
+        {
+            maps.push(to);
+        }
+    }
+    let said = construction::Said { kind, maps, tied };
+    out.construction = construction::representations(&out, &said);
     out.roots = used
         .iter()
         .enumerate()

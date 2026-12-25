@@ -247,6 +247,26 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             .entry(ctx)
             .or_insert_with(|| units::resolve(ex, ctx, opts.assume_units))
     };
+    let constructs = |rep: usize| products.construction.binary_search(&rep).is_ok();
+    // The representation each body is read by: the first of the products' own shapes that lists
+    // it, also where construction geometry lists it before; else the first of construction
+    // geometry, one whose units read before the others.
+    let mut own: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut sketched: BTreeMap<u64, (usize, bool)> = BTreeMap::new();
+    for (r, rep) in products.representations.iter().enumerate() {
+        for i in &rep.items {
+            if !matches!(i.kind, ItemKind::Body(_)) {
+            } else if !constructs(r) {
+                own.entry(i.entity).or_insert(r);
+            } else {
+                let reads = units_of(rep.context).is_ok();
+                let by = sketched.entry(i.entity).or_insert((r, reads));
+                if reads && !by.1 {
+                    *by = (r, reads);
+                }
+            }
+        }
+    }
     let mut assumed = Vec::new();
     // What the contexts give cause to say, by representation.
     let mut of_units: Vec<(Option<u64>, ImportWarning)> = Vec::new();
@@ -324,19 +344,6 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     // or a tessellated item (read by `tessellated`). Only a file whose representations list
     // none is read from its unlisted topology (below).
     let mut lists_any = false;
-    let constructs = |rep: usize| products.construction.binary_search(&rep).is_ok();
-    // The first representation of the products' own shapes that lists each body: a body one
-    // lists is read by it, also where construction geometry lists it before.
-    let mut own: BTreeMap<u64, usize> = BTreeMap::new();
-    for (r, rep) in products.representations.iter().enumerate() {
-        if !constructs(r) {
-            for i in &rep.items {
-                if matches!(i.kind, ItemKind::Body(_)) {
-                    own.entry(i.entity).or_insert(r);
-                }
-            }
-        }
-    }
     let mut read_with: BTreeMap<usize, Result<Resolved, UnitsFault>> = BTreeMap::new();
     for (r, rep) in products.representations.iter().enumerate() {
         let lists = |i: &product::Item| own.get(&i.entity) == Some(&r);
@@ -365,14 +372,18 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             let planned = skeleton::body(ex, item.entity, kind, opts.closed_models);
             let (r, of) = match own.get(&item.entity) {
                 Some(own) => (*own, Of::Part),
-                None => (r, Of::Construction),
+                None => {
+                    let by = sketched.get(&item.entity).map_or(r, |by| by.0);
+                    (by, Of::Construction)
+                }
             };
-            let representation = products.representations.get(r).map(|r| r.entity);
+            let by = products.representations.get(r).unwrap_or(rep);
+            let representation = Some(by.entity);
             // Units that do not read refuse a part's shape (above), not a sketch beside it.
             let context = read_with
                 .entry(r)
-                .or_insert_with(|| resolve(representation, rep.context));
-            let units = |fault| P21Error::entity(rep.entity, EntityCause::Units(fault));
+                .or_insert_with(|| resolve(representation, by.context));
+            let units = |fault| P21Error::entity(by.entity, EntityCause::Units(fault));
             let context = context.map_err(units);
             plan(
                 item.entity,
@@ -426,9 +437,14 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         .representations
         .iter()
         .filter(|r| sketches || r.items.iter().any(|i| matches!(i.kind, ItemKind::Body(_))))
-        .map(|r| (r.entity, units_of(r.context).map(|c| c.units.len)))
+        .map(|r| (r.entity, r.units.length_factor(opts.assume_units)))
         .collect();
-    let (mut products, left_out) = products::tree(ex, &products, &lengths)?;
+    let sketched = sketched.iter().map(|(body, by)| (body, &by.0));
+    let read_by: BTreeMap<u64, u64> = sketched
+        .chain(&own)
+        .filter_map(|(&body, &r)| Some((body, products.representations.get(r)?.entity)))
+        .collect();
+    let (mut products, left_out) = products::tree(ex, &products, &lengths, read_by)?;
     warnings.extend(left_out);
     assumed.sort_by_key(|a: &AssumedUnits| a.representation);
     let mut numbers: BTreeMap<u64, Vec<usize>> = BTreeMap::new();

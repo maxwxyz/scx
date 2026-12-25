@@ -192,7 +192,7 @@ pub struct ProductTree {
     pub placed: Vec<PlacedBody>,
     /// The solids and surface models of construction geometry that a plain relationship says
     /// are of an instance's shape, by which they were bodies of it once: their placements, in
-    /// the same order. Each is in [`construction`](Self::construction) too.
+    /// the same order. The copy such a sketch maps of a product's own shape is one too. Each is in [`construction`](Self::construction) too.
     pub placed_construction: Vec<PlacedBody>,
     /// The construction geometry, once for each part it is tied to, in the order of the parts.
     pub construction: Vec<ConstructionItem>,
@@ -235,17 +235,18 @@ type Result<T> = core::result::Result<T, StepError>;
 const TEMPLATE_WORK: usize = 1 << 16;
 
 /// Length factors (millimetres per file unit) of the representations that list a body, or of
-/// all where the file has construction geometry, or the fault of the context that has none.
+/// all where the file has construction geometry, or the fault of the context that has none. A
+/// context without a plane angle unit alone still has one.
 pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 
-/// Expand `ps`. `lengths` has the length factor of each representation that lists a body: a
-/// body is read in the units of the first representation (in id order) that lists it, of the
-/// products' own if there is one, so an instance placed through another representation with a
+/// Expand `ps`. `lengths` has the length factor of each representation that lists a body, and
+/// `read_in` the representation each body is read in (entity ids), so an instance placed through another representation with a
 /// different length unit is scaled by the ratio. `ex` is the file `ps` is read from.
 pub(crate) fn tree(
     ex: &Exchange,
     ps: &ProductStructure,
     lengths: &Lengths,
+    mut read_in: BTreeMap<u64, u64>,
 ) -> Result<(ProductTree, Vec<ImportWarning>)> {
     let expanded = ps.instances();
     let nodes = expanded.nodes;
@@ -291,9 +292,10 @@ pub(crate) fn tree(
             }
         }
     }
-    let mut read_in = BTreeMap::new();
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
-    // The products' own representations first; one whose units do not read after all that do.
+    // Any other item is read in the first representation that lists it, the products' own before
+    // the others; one whose length unit does not read after all that do. Without construction
+    // geometry none is looked up.
     let mut first: Vec<_> = ps.representations.iter().enumerate().collect();
     first.sort_by_key(|(k, r)| {
         (
@@ -306,17 +308,10 @@ pub(crate) fn tree(
         .flat_map(|(_, r)| r.items.iter().map(|i| (i, r.entity)))
     {
         let (item, rep) = item;
-        // Without construction geometry only bodies are looked up.
-        if !ps.construction.is_empty() || matches!(item.kind, ItemKind::Body(_)) {
+        if !ps.construction.is_empty() {
             read_in.entry(item.entity).or_insert(rep);
         }
     }
-    let construction: BTreeSet<u64> = ps
-        .construction
-        .iter()
-        .filter_map(|&r| ps.representations.get(r))
-        .map(|r| r.entity)
-        .collect();
     let walk = Walk {
         ps,
         plain,
@@ -339,7 +334,8 @@ pub(crate) fn tree(
         .map(|d| part(ps, d))
         .collect::<Vec<_>>();
     let mut instances: Vec<Instance> = Vec::with_capacity(nodes.len());
-    let mut placed = Vec::new();
+    // Each with whether construction geometry places it.
+    let mut placed: Vec<(PlacedBody, bool)> = Vec::new();
     for node in &nodes {
         let definition = ps
             .definitions
@@ -378,7 +374,7 @@ pub(crate) fn tree(
                 rep,
                 &world,
                 &mut Vec::new(),
-                0,
+                false,
                 instance,
                 &mut placed,
                 &mut reach,
@@ -387,18 +383,18 @@ pub(crate) fn tree(
         // One shape written in several representations lists its body in each: one placement,
         // in the place of the first, by a representation of the shape's own if there is one.
         let mut seen: BTreeMap<(u64, Vec<u64>), usize> = BTreeMap::new();
-        for p in placed.split_off(from) {
+        for (p, sketched) in placed.split_off(from) {
             match seen.entry((p.body, p.mapped_by.clone())) {
                 Entry::Vacant(at) => {
                     at.insert(placed.len());
-                    placed.push(p);
+                    placed.push((p, sketched));
                 }
                 Entry::Occupied(at) => {
                     if let Some(first) = placed.get_mut(*at.get())
-                        && construction.contains(&first.representation)
-                        && !construction.contains(&p.representation)
+                        && first.1
+                        && !sketched
                     {
-                        *first = p;
+                        *first = (p, sketched);
                     }
                 }
             }
@@ -415,12 +411,15 @@ pub(crate) fn tree(
             world,
         });
     }
-    for (number, p) in placed.iter_mut().enumerate() {
+    let (mut of_parts, mut placed_construction) = (Vec::new(), Vec::new());
+    for (number, (mut p, sketched)) in placed.into_iter().enumerate() {
         p.number = number;
+        if sketched {
+            placed_construction.push(p);
+        } else {
+            of_parts.push(p);
+        }
     }
-    let (placed_construction, placed) = placed
-        .into_iter()
-        .partition(|p| construction.contains(&p.representation));
     let (construction, left_out) = construction::items(&walk, ex);
     // What the walk of bodies said already is not said again.
     let item = |w: &ImportWarning| match w {
@@ -435,7 +434,7 @@ pub(crate) fn tree(
         ProductTree {
             parts,
             instances,
-            placed,
+            placed: of_parts,
             placed_construction,
             construction,
         },
@@ -670,7 +669,8 @@ impl Walk<'_> {
     /// `work`, as the tree's walk makes it; `None` where `work` passes [`TEMPLATE_WORK`] or the
     /// bodies listed pass [`MAX_VISITS`] (the walk would refuse). A mapping whose placement is
     /// not finite reaches nothing; one that is finite but singular reaches no shape itself, but
-    /// its mapped items are still followed (a nested operator may undo its scale).
+    /// its mapped items are still followed (a nested operator may undo its scale). What
+    /// construction geometry places is no copy of a part, so nothing is followed from it.
     fn mapped_shapes(
         &self,
         starts: impl Iterator<Item = usize>,
@@ -685,6 +685,9 @@ impl Walk<'_> {
                 let Some(r) = self.ps.representations.get(rep) else {
                     continue;
                 };
+                if self.constructs(rep) {
+                    continue;
+                }
                 *work += r.items.len();
                 if *work > TEMPLATE_WORK {
                     return None;
@@ -739,6 +742,11 @@ impl Walk<'_> {
     /// The representation (entity id) the item `id` is read in.
     pub fn read_in(&self, id: u64) -> Option<u64> {
         self.read_in.get(&id).copied()
+    }
+
+    /// Whether `rep` holds construction geometry.
+    fn constructs(&self, rep: usize) -> bool {
+        self.ps.construction.binary_search(&rep).is_ok()
     }
 
     /// `rep` and every representation reachable from it through plain relationships.
@@ -829,16 +837,17 @@ impl Walk<'_> {
     /// representations its mapped items place. What cannot be walked is left out and said in
     /// `reach` (the pin's `rep_bodies`): a chain of mapped items past [`MAX_ASSEMBLY_DEPTH`],
     /// walks past [`MAX_VISITS`], bodies past [`MAX_PLACED`], a mapped item that cannot be read
-    /// or whose placement is not finite.
+    /// or whose placement is not finite. `sketched` is whether construction geometry leads to
+    /// `rep`.
     #[allow(clippy::too_many_arguments)]
     fn rep(
         &self,
         rep: usize,
         world: &World,
         via: &mut Vec<u64>,
-        depth: usize,
+        sketched: bool,
         instance: usize,
-        out: &mut Vec<PlacedBody>,
+        out: &mut Vec<(PlacedBody, bool)>,
         reach: &mut Reach,
     ) {
         let Some(r) = self.ps.representations.get(rep) else {
@@ -847,7 +856,8 @@ impl Walk<'_> {
         if reach.full {
             return;
         }
-        if depth > MAX_ASSEMBLY_DEPTH {
+        let sketched = sketched || self.constructs(rep);
+        if via.len() > MAX_ASSEMBLY_DEPTH {
             reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
                 Limit::TooDeep {
                     id: r.entity,
@@ -875,7 +885,7 @@ impl Walk<'_> {
                         reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
                         return;
                     }
-                    out.push(PlacedBody {
+                    let body = PlacedBody {
                         body: item.entity,
                         kind: *kind,
                         representation: r.entity,
@@ -883,7 +893,8 @@ impl Walk<'_> {
                         mapped_by: via.clone(),
                         world: self.sized(item.entity, r.entity, world),
                         number: 0,
-                    });
+                    };
+                    out.push((body, sketched));
                 }
                 ItemKind::Mapped { map, target } => {
                     let Some(m) = self.ps.maps.get(*map) else {
@@ -898,7 +909,7 @@ impl Walk<'_> {
                     };
                     via.push(item.entity);
                     for next in self.closure(m.representation) {
-                        self.rep(next, &placed, via, depth + 1, instance, out, reach);
+                        self.rep(next, &placed, via, sketched, instance, out, reach);
                     }
                     via.pop();
                 }

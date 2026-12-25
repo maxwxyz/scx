@@ -225,6 +225,17 @@ impl Context {
             _ => Err(UnitsFault::Missing(missing)),
         }
     }
+
+    /// The length factor of [`Self::units`], also where only the plane angle unit is at fault.
+    ///
+    /// # Errors
+    /// The fault of [`Self::units`] where the length unit has one.
+    pub fn length_factor(&self, assume: Option<Units>) -> Result<f64, UnitsFault> {
+        match (self.length, assume) {
+            (Unit::Named(len), _) | (Unit::Missing, Some(Units { len, .. })) => Ok(len),
+            _ => self.units(assume).map(|(units, _)| units.len),
+        }
+    }
 }
 
 /// A unit factor that reads as a size.

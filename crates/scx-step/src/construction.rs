@@ -101,7 +101,8 @@ pub struct ConstructionItem {
     pub read_in: u64,
     /// The mapped items it is reached through, outermost first (entity ids).
     pub mapped_by: Vec<u64>,
-    /// Where it is in the part's own frame, the item read in the units of
+    /// Where it is in the part's own frame (where relationships put its representation at
+    /// several places, an entry for each), the item read in the units of
     /// [`read_in`](Self::read_in); [`ProductTree::construction_of`](crate::ProductTree::construction_of)
     /// gives it in the world.
     pub placement: World,
@@ -180,6 +181,23 @@ fn maps(ps: &ProductStructure) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// A placement as a key: its matrix, `None` for what is not placed.
+type Place = Option<[u64; 12]>;
+
+fn place(world: &World) -> Place {
+    let World::Placed(at) = world else {
+        return None;
+    };
+    let mut key = [0; 12];
+    let columns = [at.x_axis(), at.y_axis(), at.z_axis(), at.translation_part()];
+    let numbers = columns.iter().flat_map(|v| [v.x, v.y, v.z]);
+    for (key, n) in key.iter_mut().zip(numbers) {
+        // `-0.0` is `0.0`.
+        *key = (n + 0.0).to_bits();
+    }
+    Some(key)
+}
+
 /// The walk that lists construction geometry, from a part's own shape.
 struct List<'a, 'w> {
     walk: &'w Walk<'a>,
@@ -189,12 +207,14 @@ struct List<'a, 'w> {
     ties: Vec<Vec<(usize, &'a Link)>>,
     maps: Vec<Vec<usize>>,
     out: Vec<ConstructionItem>,
-    /// The representations gone through for the part, each through its mapped items.
-    seen: BTreeSet<(usize, Vec<u64>)>,
+    /// The representations gone through for the part, each through its mapped items and where it
+    /// was placed.
+    seen: BTreeSet<(usize, Vec<u64>, Place)>,
     /// The representations gone through for any part.
     reached: Vec<bool>,
-    /// The items listed for the part, each through its mapped items.
-    listed: BTreeSet<(u64, Vec<u64>)>,
+    /// The items listed for the part, each through its mapped items and where its
+    /// representation was placed.
+    listed: BTreeSet<(u64, Vec<u64>, Place)>,
     /// The representations (entity ids) said to be too deep.
     too_deep: BTreeSet<u64>,
     /// The mapped items said to be left out.
@@ -210,18 +230,13 @@ impl List<'_, '_> {
         self.listed.clear();
     }
 
-    /// Whether the walk goes into `rep`: not a second time the same way, not too deep, and not
+    /// Whether the walk goes into `rep`: not a second time the same way to the same place, not too deep, and not
     /// past what one read walks.
-    fn enters(&mut self, rep: usize, via: &[u64]) -> bool {
+    fn enters(&mut self, rep: usize, world: &World, via: &[u64]) -> bool {
         if self.reach.full {
             return false;
         }
-        let id = self
-            .walk
-            .ps
-            .representations
-            .get(rep)
-            .map_or(0, |r| r.entity);
+        let id = self.entity(rep);
         // Every attempt counts, and only a way that is gone is kept.
         if !self.visits(id) {
             return false;
@@ -234,13 +249,18 @@ impl List<'_, '_> {
             }
             return false;
         }
-        if !self.seen.insert((rep, via.to_vec())) {
+        if !self.seen.insert((rep, via.to_vec(), place(world))) {
             return false;
         }
         if let Some(reached) = self.reached.get_mut(rep) {
             *reached = true;
         }
         true
+    }
+
+    fn entity(&self, rep: usize) -> u64 {
+        let reps = &self.walk.ps.representations;
+        reps.get(rep).map_or(0, |r| r.entity)
     }
 
     /// Counts one more look at something of `id` that is not an item listed; `false` past
@@ -267,7 +287,7 @@ impl List<'_, '_> {
     /// The construction geometry tied to `rep`, one of the part's own shape placed by `world`,
     /// and to what its mapped items place.
     fn shape(&mut self, rep: usize, world: &World, via: &mut Vec<u64>) {
-        if self.is_construction(rep) || !self.enters(rep, via) {
+        if self.is_construction(rep) || !self.enters(rep, world, via) {
             return;
         }
         self.tied(rep, world, via);
@@ -283,19 +303,38 @@ impl List<'_, '_> {
     }
 
     /// The construction geometry of `rep`, which `world` places, and what is tied to it in turn,
-    /// however long the chain.
+    /// however long the chain. Two ways to one representation that place it apart give two
+    /// copies; a way back to one it came through gives none.
     fn construction(&mut self, rep: usize, world: &World, via: &mut Vec<u64>) {
-        let mut open = vec![(rep, *world)];
-        while let Some((rep, world)) = open.pop() {
-            if !self.enters(rep, via) {
+        // Each representation gone into, and the way there: the one before (its place here).
+        let mut way: Vec<(usize, Option<usize>)> = Vec::new();
+        let mut entered = BTreeSet::new();
+        let mut open = vec![(rep, *world, None)];
+        while let Some((rep, world, before)) = open.pop() {
+            if entered.contains(&rep) {
+                let mut at = before;
+                while let Some(&(through, before)) = at.and_then(|at| way.get(at)) {
+                    if !self.visits(self.entity(rep)) || through == rep {
+                        break;
+                    }
+                    at = before;
+                }
+                if at.is_some() {
+                    continue;
+                }
+            }
+            if !self.enters(rep, &world, via) {
                 continue;
             }
+            entered.insert(rep);
+            let here = way.len();
+            way.push((rep, before));
             self.items(rep, &world, via);
             if self.reach.full {
                 return;
             }
             let ties = self.ties.get(rep).into_iter().flatten().rev();
-            open.extend(ties.map(|&(to, link)| (to, tie_placement(&world, link, to))));
+            open.extend(ties.map(|&(to, link)| (to, tie_placement(&world, link, to), Some(here))));
         }
     }
 
@@ -317,7 +356,7 @@ impl List<'_, '_> {
                     }
                 }
                 _ => {
-                    if !self.listed.insert((item.entity, via.clone())) {
+                    if !self.listed.insert((item.entity, via.clone(), place(world))) {
                         self.visits(r.entity);
                         continue;
                     }
@@ -375,10 +414,10 @@ impl List<'_, '_> {
             return;
         };
         via.push(entity);
-        if listed {
-            self.construction(map.representation, &world, via);
-        } else {
-            for next in self.walk.closure(map.representation) {
+        for next in self.walk.closure(map.representation) {
+            if listed {
+                self.construction(next, &world, via);
+            } else {
                 self.shape(next, &world, via);
             }
         }
