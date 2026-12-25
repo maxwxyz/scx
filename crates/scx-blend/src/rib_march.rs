@@ -663,6 +663,39 @@ fn hermite<const N: usize>(
     (x, dx)
 }
 
+/// The Bezier points of the cubic from the first of `at` to the last, with the rates `rates`
+/// there over `w[2]`, cut at `share`, less those of the two cubics through the middle one over
+/// `w[0]` and `w[1]`: each part's four.
+fn parts_differ<const N: usize>(
+    at: [[f64; N]; 3],
+    rates: [[f64; N]; 3],
+    w: [f64; 3],
+    share: f64,
+) -> [[[f64; N]; 4]; 2] {
+    let [a, m, b] = at;
+    let [ra, rm, rb] = rates;
+    // `p + r d`, coordinate by coordinate
+    let along = |mut p: [f64; N], r: [f64; N], d: f64| {
+        for (x, y) in p.iter_mut().zip(r) {
+            *x += y * d;
+        }
+        p
+    };
+    let less = |p: [f64; N], q: [f64; N]| along(p, q, -1.0);
+    let mix = |p: [f64; N], q: [f64; N]| along(p, less(q, p), share);
+    let cubic = |p, rp, q, rq, w: f64| [p, along(p, rp, w / 3.0), along(q, rq, -w / 3.0), q];
+    let [p0, p1, p2, p3] = cubic(a, ra, b, rb, w[2]);
+    let (q0, q1, q2) = (mix(p0, p1), mix(p1, p2), mix(p2, p3));
+    let (r0, r1) = (mix(q0, q1), mix(q1, q2));
+    let cut = mix(r0, r1);
+    let [c1, c2, c3, c4] = cubic(a, ra, m, rm, w[0]);
+    let [d1, d2, d3, d4] = cubic(m, rm, b, rb, w[1]);
+    [
+        [less(p0, c1), less(q0, c2), less(r0, c3), less(cut, c4)],
+        [less(cut, d1), less(r1, d2), less(q2, d3), less(p3, d4)],
+    ]
+}
+
 /// Where along a cubic span its fit is read, as `y` in `[-1, 1]`: halfway, and at
 /// `y^2 = 1/5`, where the odd part of a residual that vanishes with its slope at both ends,
 /// `(1 - y^2)^2 y`, is largest (it is nothing halfway: review 1220zzLL).
@@ -697,6 +730,81 @@ struct Rib {
 }
 
 impl Rib {
+    /// Makes one cubic of the first two spans where the curve check would read the first as an
+    /// inner pole: its four poles (the last the second span's, the state's own is not kept,
+    /// [`cubic_rib`]) within [`INNER_POLE_ZONE`] of the start (row `PF9100`). A cut 2.0e-5 to
+    /// 2.13e-5 long on a net of several spans starts so, its first step a thirty-second of the
+    /// length, which the march may not lengthen there: a longer step reads other places and may
+    /// pass over a bow. This passes over nothing: the march is done, and the one cubic is taken
+    /// only where it stands within [`FIT`] of the tolerance from the two it replaces
+    /// ([`Self::start_moved`]) and from the cut ([`Pair::span`]).
+    fn join_short_start(&mut self, pair: &Pair<'_>) {
+        let (Some(&[a, m, b]), Some(&[[la, lm], [ln, lb]])) = (
+            self.states.first_chunk::<3>(),
+            self.leads.first_chunk::<2>(),
+        ) else {
+            return;
+        };
+        let reaches = (m.p + ln.t * ((b.p - m.p).length() / 3.0) - a.p).length();
+        if reaches >= INNER_POLE_ZONE || lm != ln {
+            return;
+        }
+        let fit = FIT * pair.tol;
+        let Some(gap) = pair.span(&a, &la, &b, &lb) else {
+            return;
+        };
+        if gap <= fit && Self::start_moved([&a, &m, &b], [&la, &lm, &lb]) <= fit {
+            self.states.remove(1);
+            self.leads.splice(..2, [[la, lb]]);
+            self.gap = self.gap.max(gap);
+        }
+    }
+
+    /// How far the cubic from the first of `at` to the last stands from the two through the
+    /// middle one, at the same share of their lengths, and its pcurves from theirs (each by the
+    /// surface's partials at the middle state): the most any of their Bezier points differ, which
+    /// bounds the curves between.
+    fn start_moved(at: [&State; 3], leads: [&Rate; 3]) -> f64 {
+        let [a, m, b] = at;
+        let [la, lm, lb] = leads;
+        let (w0, w1) = ((m.p - a.p).length(), (b.p - m.p).length());
+        let w = (b.p - a.p).length();
+        let share = w0 / (w0 + w1);
+        let d3 = |v: Vec3| [v.x, v.y, v.z];
+        let from = |p: Point3| d3(p - a.p);
+        let mut most: f64 = 0.0;
+        let [one, two] = parts_differ(
+            [from(a.p), from(m.p), from(b.p)],
+            [la.t, lm.t, lb.t].map(d3),
+            [w0, w1, w],
+            share,
+        );
+        for d in one.into_iter().chain(two) {
+            most = most.max(Vec3::new(d[0], d[1], d[2]).length());
+        }
+        let v2 = |p: Point2| [p.x, p.y];
+        for (k, e) in m.at.iter().enumerate() {
+            let uv = |st: &State| st.uv.get(k).copied().map_or([f64::NAN; 2], v2);
+            let rate = |l: &Rate| l.uv.get(k).copied().map_or([f64::NAN; 2], v2);
+            let [one, two] = parts_differ(
+                [uv(a), uv(m), uv(b)],
+                [rate(la), rate(lm), rate(lb)],
+                [w0, w1, w],
+                share,
+            );
+            for d in one.into_iter().chain(two) {
+                let off = (e.su * d[0] + e.sv * d[1]).length();
+                // one with no value is never within a tolerance
+                most = if off.is_nan() {
+                    f64::INFINITY
+                } else {
+                    most.max(off)
+                };
+            }
+        }
+        most
+    }
+
     /// [`close`]'s run from `from` pushed, each piece straight; `None` where a piece has no
     /// length.
     fn close_with(&mut self, from: State, run: Vec<(State, f64)>) -> Option<()> {
@@ -803,7 +911,8 @@ pub(crate) fn between(
             let pair = pair.widened([&first, &last]);
             let (along, strip) =
                 heading(&pair, round, &first, &last, reach).ok_or(Miss::Declined)?;
-            let rib = march(&pair, first, last, along, Land::Regular, len, budget, stop)?;
+            let mut rib = march(&pair, first, last, along, Land::Regular, len, budget, stop)?;
+            rib.join_short_start(&pair);
             if strip.is_some_and(|s| !s.holds(a, &rib)) {
                 return Err(Miss::Declined);
             }
@@ -5398,6 +5507,57 @@ mod tests {
                 &Stop::new(),
             );
             assert!(matches!(rib, Err(Miss::Declined)), "{wide:e}: {rib:?}");
+        }
+    }
+
+    /// Row `PF9100`: on a net of two spans a cut 2.06e-5 long starts with a step of a
+    /// thirty-second, 6.4e-7, whose poles the curve check reads as one point. The first two spans
+    /// are made one: the curve passes, and it is on the cut (a circle of radius 1).
+    #[test]
+    fn a_short_start_on_a_net_of_two_spans_is_no_inner_pole() {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        // the half circle of radius 1 about the z axis by two quarters
+        let points = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0]];
+        let net = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+            KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+            Net::new(
+                5,
+                2,
+                points
+                    .iter()
+                    .flat_map(|q| [-1.0, 1.0].map(|z| [q[0], q[1], z]))
+                    .collect(),
+            )
+            .unwrap(),
+            Some(Net::new(5, 2, vec![1.0, 1.0, w, w, 1.0, 1.0, w, w, 1.0, 1.0]).unwrap()),
+        )
+        .unwrap();
+        let wall = Surface::Nurbs(Arc::new(net));
+        let flat = plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+        let len = 2.06e-5;
+        let ends = [0.4, 0.4 + len / 1.645].map(|u| {
+            let p = wall.point(Point2::new(u, 0.0));
+            (p, [Point2::new(u, 0.0), Point2::new(p.x, p.y)])
+        });
+        let long = (ends[1].0 - ends[0].0).length();
+        assert!((2.0e-5..2.13e-5).contains(&long), "{long:e}");
+        let rib = between(
+            &wall,
+            &flat,
+            [None, None],
+            ends,
+            5e-6,
+            5e-6,
+            None,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let k = rib_knots(&rib);
+        assert!(k[1] - k[0] > INNER_POLE_ZONE, "{k:?}");
+        for p in rib_points(&rib).into_iter().chain(rib_readings(&rib)) {
+            assert!((fmath::hypot(p.x, p.y) - 1.0).abs() <= 1e-9 && p.z.abs() <= 1e-9);
         }
     }
 
