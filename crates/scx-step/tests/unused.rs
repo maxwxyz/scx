@@ -515,6 +515,62 @@ fn a_listed_curve_of_a_construction_sketch_is_read() {
     assert_eq!(groups(&report(&part("#18,#30", records))), []);
 }
 
+/// What stands in a representation that is only there to be placed counts with the item that
+/// places it. One a product or another representation has as well is a shape of its own, and
+/// what it lists counts for itself. What a construction sketch places is read with the sketch.
+#[test]
+fn what_a_mapped_item_places_counts_with_it() {
+    let mapped = |source: &str, holder: &str| {
+        format!(
+            "#30=POLYLINE('',(#15,#16));
+#31={source}('',(#18,#30),#14);
+#32=REPRESENTATION_MAP(#18,#31);
+#33=MAPPED_ITEM('',#32,#18);
+#34={holder};"
+        )
+    };
+    let [listed, sketched] = [
+        "SHAPE_REPRESENTATION",
+        "CONSTRUCTIVE_GEOMETRY_REPRESENTATION",
+    ];
+    let callout = "DRAUGHTING_CALLOUT('',(#33))";
+    let (shape, sketch) = (mapped(listed, callout), mapped(sketched, callout));
+    let one = ("drawn annotations", 1, 34);
+    // Mapped again: the polyline by the map #32, that by #36.
+    let twice = shape.replace("(#33)", "(#37)")
+        + "\n#35=SHAPE_REPRESENTATION('',(#33),#14);
+#36=REPRESENTATION_MAP(#18,#35);
+#37=MAPPED_ITEM('',#36,#18);";
+    // A representation that places itself.
+    let ring = shape.replace("(#18,#30)", "(#18,#30,#33)");
+    for (records, group) in [(&shape, one), (&sketch, one), (&twice, one), (&ring, one)] {
+        let got = report(&part("#18", records));
+        assert_eq!(groups(&got), [group], "{records}");
+    }
+
+    for source in [listed, sketched] {
+        let records = mapped(source, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#33),#14)");
+        assert_eq!(groups(&report(&part("#18", &records))), [], "{records}");
+    }
+
+    // Placed by the part itself: no unused item holds the polyline.
+    let (records, _) = shape.rsplit_once('\n').unwrap();
+    let placed = report(&part("#18,#33", records));
+    assert_eq!(groups(&placed), [("curves", 1, 30)]);
+
+    for link in [
+        "#35=SHAPE_REPRESENTATION_RELATIONSHIP('','',#20,#31);",
+        "#35=(REPRESENTATION_RELATIONSHIP('','',#31,#20)SHAPE_REPRESENTATION_RELATIONSHIP());",
+        "#35=SHAPE_DEFINITION_REPRESENTATION(#8,#31);",
+    ] {
+        let own = report(&part("#18", &format!("{shape}\n{link}")));
+        assert_eq!(groups(&own), [one, ("curves", 1, 30)], "{link}");
+    }
+    let own = format!("{sketch}\n#35=SHAPE_DEFINITION_REPRESENTATION(#8,#31);");
+    let own = report(&part("#18", &own));
+    assert_eq!(groups(&own), [("construction geometry", 1, 30), one]);
+}
+
 /// Records that name or point at others do not hide them: an identifier its callout, an
 /// unknown kind the view it refers to.
 #[test]
