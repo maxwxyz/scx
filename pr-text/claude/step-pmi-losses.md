@@ -2,7 +2,7 @@ scx-step: a PMI import names every modifier, zone and note it does not keep
 
 Closes https://github.com/tangency-labs/scx/issues/421
 
-Branch `claude/step-pmi-losses`, head `95d8dc97435696f286b07494d1cccfe0e6e9d80c`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
+Branch `claude/step-pmi-losses`, head `03a74c20c496158a89d0a5e9c2496414f7bd8e63`, based on `main` at `3e3dc89396f2a5fd5b38f0728e25533565440f47`. Not stacked.
 
 ## The fault
 
@@ -10,7 +10,7 @@ Branch `claude/step-pmi-losses`, head `95d8dc97435696f286b07494d1cccfe0e6e9d80c`
 
 ## What changes
 
-This only makes losses visible. Nothing more is kept than before, except the zone names and datum ids below, Ⓜ or Ⓛ written without its list, as in the recommended practice's own examples, and the same entities written as complex instances (next to last item).
+This only makes losses visible. Nothing more is kept than before, except the zone names and datum ids below, Ⓜ or Ⓛ written without its list, as in the recommended practice's own examples, a common datum with an empty list of modifiers, and the same entities written as complex instances (next to last item).
 
 - `Read::partial`: one `Partial { entity, lost: Loss }` for each thing a record that was read does not hold, with its numbers where the file has them (a projected zone's length, a unit basis's size). The code is a new module, `src/pmi/losses.rs`.
 - `Skipped::lost`: the same for an entity that was skipped. `Read::losses()` runs over both.
@@ -36,6 +36,7 @@ This only makes losses visible. Nothing more is kept than before, except the zon
 
 ## Limits
 
+- Of several values, items of one name or tolerance ranges of one dimension the last is read, as before, and the others are not named. No NIST file has such a dimension.
 - Not named: the description text of a tolerance (`stc_07` has 7 such as `4 COPLANAR SURFACES`), the angle selection of an `ANGULAR_LOCATION`, a file's general tolerances, `MEASURE_QUALIFICATION` on a limit, and annotations outside a callout (the tessellated ones of the `ftc_08` `-tg` file).
 - An entry names its record by the file's entity id. Of the records themselves only datums carry that id.
 - `docs/04-decisions.md` and `docs/api/` are not edited.
@@ -61,11 +62,11 @@ The 17 AP242 files of the NIST PMI corpus, each file checked by `the_nist_files_
 
 No expected value of an existing test was changed. Expected datums gained the id of the `DATUM` in the file under test, and calls follow the new `on_bodies`.
 
-Run at `95d8dc97`, with the NIST files present:
+Run at `03a74c20`, with the NIST files present:
 
-- `scx-step`, PMI tests: 63 passed in the `write` program and 3 unit tests, 0 failed.
+- `scx-step`, PMI tests: 64 passed in the `write` program and 3 unit tests, 0 failed.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all -- --check`: passed.
-- All tests of `scx-step` are running at this commit. At `45f209cd` they gave 863 passed, 0 failed, 11 ignored.
+- All tests of `scx-step` are running at this commit. At `45f209cd` they gave 864 passed, 0 failed, 11 ignored.
 
 Not run: the tests of any other crate.
 
@@ -101,6 +102,10 @@ Fifth round, on `91018de9`. These three are about time, which the testing guide 
 - **5051394114**: Fixed in `95d8dc97`. Kinds of dimension that are not read go through `skip`, and the composite relationships are kept by their upper frame, as each tolerance went through all of them too. `counts::check` had the same fault for each skipped relationship. 32000 angular sizes beside 32000 relationships in a cycle: read 360 ms before, 33 ms after; check 180 ms and 24 ms. With tolerances in place of the sizes: read 691 ms and 48 ms. A tolerance below such a dimension was also skipped with the dimension's kind as its cause; it now has `ToleranceRelationship`. Test: `a_dimension_that_is_not_read_leads_no_frames`, which failed before.
 
 The other lists and texts that records can share were measured at 4000 and 16000 records in 15 cases. Each takes 4 to 5 times as long for 4 times the records.
+
+Sixth round, on `95d8dc97`:
+
+- **5051547645**: Fixed in `03a74c20`. Whether a datum reference holds its material modifier is now asked of the function that reads the reference (`referred`), so the reader and the list of losses can not differ. Beside a compartment on a `COMMON_DATUM_LIST` this names the modifier of a compartment or element on a `COMMON_DATUM` entity, and on something that is no `DATUM`. The other choices of what is held (a frame's modifiers, a dimension's qualifier and limits, a zone) already use the reader's own function. A common datum with an empty list of modifiers was skipped as one with a modifier of its own; it is now read. Test: `a_material_modifier_is_held_or_said`, which failed before.
 
 As a cross-check outside the tests, the PMI entities of the 17 NIST files and their links (5383 instances of 40 kinds) were rewritten as complex instances by a script. Each file then reads the same as the original: records, skips, losses and count checks.
 
