@@ -1123,38 +1123,57 @@ fn a_lens_with_one_wrong_sense_stays_the_lens() {
     }
 }
 
-/// Two balls joined as the void of a cylinder: there each ball's face looks into it, whether the
-/// file writes the void's faces so or its shell the other way.
+/// The faces of a cylinder of radius 10 about z between two heights.
+fn drum(p: &mut Part, [low, high]: [f64; 2]) {
+    let [foot, head] = [low, high].map(|h| p.circle(UP * h, UP, ACROSS, 10.0));
+    let a = p.axes(Vec3::default(), UP, ACROSS);
+    let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},10.)"));
+    let bounds = [p.bound(foot, true), p.bound(head, false)];
+    p.face(&bounds, wall, true);
+    for (rim, h, up) in [(foot, low, false), (head, high, true)] {
+        let flat = p.plane(UP * h, if up { UP } else { UP * -1.0 }, ACROSS);
+        let b = p.marked(rim, up, true);
+        p.face(&[b], flat, true);
+    }
+}
+
+/// Two balls joined, and a ball less a smaller one that comes out of it, each as a body and as
+/// the void of a cylinder. There the balls' faces look the other way, written so or by their
+/// shell. In the second the smaller ball's face is all of it but a cap too, and looks into it.
 #[test]
-fn a_void_of_two_joined_balls_is_both_of_them() {
-    let hollow = 1000.0 * PI / 3.0 - 2.0 * cap(5.0, 2.0);
-    let volume = 100.0 * PI * 18.0 - hollow;
+fn two_balls_are_the_same_as_a_body_and_as_a_void() {
+    let r = 52.0_f64.sqrt();
+    let joined = 1000.0 * PI / 3.0 - 2.0 * cap(5.0, 2.0);
+    let less = cap(r, r + 6.0) - cap(5.0, 8.0);
     let mut cases = Vec::new();
     for (first, z, x) in AXES {
         for (second, w, u) in AXES {
-            for reversed in [true, false] {
-                let mut p = Part::new();
-                let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
-                let lower = p.sphere(vec(z), vec(x), 5.0);
-                let axes = p.axes(UP * 6.0, vec(w), vec(u));
-                let upper = p.add(&format!("SPHERICAL_SURFACE('',#{axes},5.)"));
-                for (ball, forward) in [(lower, false), (upper, true)] {
-                    let b = p.marked(rim, forward == reversed, true);
-                    p.face(&[b], ball, reversed);
+            // The first ball about the origin, met by the second along a circle of radius 4.
+            for (what, rim, (middle, r), way, volume) in [
+                ("joined", 3.0, (6.0, 5.0), true, joined),
+                ("one less the other", -3.0, (3.0, r), false, less),
+            ] {
+                for void in [None, Some(true), Some(false)] {
+                    // The faces as those of the body, or each turned over.
+                    let body = void != Some(false);
+                    let mut p = Part::new();
+                    let rim = p.circle(UP * rim, UP, ACROSS, 4.0);
+                    let ball = p.sphere(vec(z), vec(x), 5.0);
+                    let b = p.marked(rim, !body, true);
+                    p.face(&[b], ball, way == body);
+                    let axes = p.axes(UP * middle, vec(w), vec(u));
+                    let ball = p.add(&format!("SPHERICAL_SURFACE('',#{axes},{r:?})"));
+                    let b = p.marked(rim, body, true);
+                    p.face(&[b], ball, body);
+                    let mut whole = volume;
+                    if let Some(reversed) = void {
+                        p.void(reversed);
+                        drum(&mut p, [-6.0, 12.0]);
+                        whole = 1800.0 * PI - volume;
+                    }
+                    let what = format!("{what}, axes {first} and {second}, void {void:?}");
+                    cases.push((what, p.file(1e-5), whole, millionth(whole)));
                 }
-                p.void(reversed);
-                let [low, high] = [-6.0, 12.0].map(|h| p.circle(UP * h, UP, ACROSS, 10.0));
-                let a = p.axes(Vec3::default(), UP, ACROSS);
-                let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},10.)"));
-                let bounds = [p.bound(low, true), p.bound(high, false)];
-                p.face(&bounds, wall, true);
-                for (rim, h, up) in [(low, -6.0, false), (high, 12.0, true)] {
-                    let flat = p.plane(UP * h, if up { UP } else { UP * -1.0 }, ACROSS);
-                    let b = p.marked(rim, up, true);
-                    p.face(&[b], flat, true);
-                }
-                let what = format!("axes {first} and {second}, shell reversed {reversed}");
-                cases.push((what, p.file(1e-5), volume, millionth(volume)));
             }
         }
     }

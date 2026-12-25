@@ -307,9 +307,8 @@ impl Assembler<'_> {
     ///   them. Such a face is a patch or the rest of its own surface as this one is: two balls
     ///   joined are each a ball less the cap inside the other, one scooped out of the other is
     ///   that cap. A loop that alone were wrong would run the edge the other way. The two must
-    ///   cross: one tangent along the edge may be this face's own sphere, written a hair off. And
-    ///   this face must look the way its shell does ([`Self::looks_as_its_shell`]): the lens in two
-    ///   balls, one of them with the wrong sense, says all of that ball but the cap too, inside out.
+    ///   cross ([`Self::cross_soundly`]): one tangent along the edge may be this face's own sphere,
+    ///   written a hair off.
     ///
     /// The void shells the reader leaves out are gone before the assembly
     /// (`without_flat_voids`), so every face here counts, as the pin's faces of its shells do.
@@ -336,9 +335,8 @@ impl Assembler<'_> {
         }
         let rim: BTreeSet<EdgeId> = mine.iter().map(|&(e, _)| e).collect();
         let agrees = |k: &usize| self.neighbours.agree.get(k) == Some(&true);
-        let as_written = agrees(&fi) && self.looks_as_its_shell(own);
         let other = |gi: &usize| {
-            as_written
+            agrees(&fi)
                 && agrees(gi)
                 && self
                     .neighbours
@@ -357,7 +355,7 @@ impl Assembler<'_> {
         };
         for gi in beside.keys() {
             if self.runs_right(*gi, &rim, work)? == Some(true)
-                || other(gi) && !self.tangent(fi, *gi, mine, work)
+                || other(gi) && self.cross_soundly(fi, *gi, mine, work)
             {
                 return Ok(true);
             }
@@ -365,54 +363,86 @@ impl Assembler<'_> {
         Ok(false)
     }
 
-    /// Whether `face`, on a sphere or a torus and all of it but a patch, looks the way such a face of
-    /// its shell does: out of its ball or ring where the shell bounds a body from outside, into it
-    /// round a void.
-    fn looks_as_its_shell(&self, face: &Seen) -> bool {
-        let sense = match &face.surface {
-            Surface::Sphere(s) => s.sense(),
-            Surface::Torus(t) => t.sense(),
-            _ => return false,
-        };
-        let out = (sense == Sense::Forward) == face.natural;
-        self.shells
-            .get(face.shell)
-            .is_some_and(|s| out == ((s.role != ShellRole::Void) != s.reversed))
-    }
-
-    /// Whether faces `fi` and `gi`, each on a sphere or a torus, are tangent along an edge of `mine`
-    /// they share, read at its middle. Where that cannot be read they are taken to be: it only ever
-    /// holds an answer back ([`Self::patch_beside`]).
+    /// Whether faces `fi` and `gi`, each on a sphere or a torus, cross along an edge of `mine` they
+    /// share, read at its middle, as two faces of a body do. Where that cannot be read they are
+    /// taken not to.
     ///
-    /// Tangent is what the file may have meant so: an edge an allowance off on a surface of radius
-    /// `r` turns its normal by the allowance over `r`, and each of the two may be as far off on
-    /// its own.
-    fn tangent(&self, fi: usize, gi: usize, mine: &[(EdgeId, Sense)], work: &mut Work<'_>) -> bool {
-        let [Some(f), Some(g)] = [self.neighbours.face(fi), self.neighbours.face(gi)] else {
-            return true;
+    /// They do not where they are tangent within what the file may have meant so: an edge an
+    /// allowance off on a surface of radius `r` turns its normal by the allowance over `r`, and
+    /// each of the two may be as far off on its own.
+    ///
+    /// Nor do they where the shell is inside out there. Two balls that cross bound the two joined,
+    /// the lens in both, or one less the other. Face `fi` looking into its ball, `gi` out of its
+    /// own and the material all round the edge are the last with every face turned over, or the
+    /// lens with the wrong sense on `fi`.
+    fn cross_soundly(
+        &self,
+        fi: usize,
+        gi: usize,
+        mine: &[(EdgeId, Sense)],
+        work: &mut Work<'_>,
+    ) -> bool {
+        let Some([f, g]) = self
+            .neighbours
+            .face(fi)
+            .zip(self.neighbours.face(gi))
+            .map(<[_; 2]>::from)
+        else {
+            return false;
         };
-        let turn = |s: &Surface| match s {
-            Surface::Sphere(s) => Some(self.allowance() / s.radius().mm()),
-            Surface::Torus(t) => Some(self.allowance() / t.minor().mm()),
-            _ => None,
+        // Whether it looks out of its ball or ring, and how far its normal may be off.
+        let look = |face: &Seen| {
+            let (sense, r) = match &face.surface {
+                Surface::Sphere(s) => (s.sense(), s.radius()),
+                Surface::Torus(t) => (t.sense(), t.minor()),
+                _ => return None,
+            };
+            let out = (sense == Sense::Forward) == face.natural;
+            Some((out, self.allowance() / r.mm()))
         };
-        let (Some(a), Some(b)) = (turn(&f.surface), turn(&g.surface)) else {
-            return true;
+        let (Some((f_out, a)), Some((g_out, b)), Some(shell)) =
+            (look(f), look(g), self.shells.get(f.shell))
+        else {
+            return false;
         };
-        let sine = mine
+        let shared = mine
             .iter()
             .filter(|&&(e, _)| self.neighbours.shared(gi, e))
-            .find_map(|&(e, _)| {
+            .find_map(|&(e, way)| {
                 let x = self.edge_in(e)?;
-                let p = x.curve.point(x.interval.mid());
-                let mut normal = |s: &Surface| {
-                    let at = s.invert(p, None, None, work.budget, work.stop).ok()?;
-                    let n = s.normal(at.into_foot().at, [Approach::Above; 2])?;
-                    Some(n.as_vec())
+                let t = x.interval.mid();
+                let p = x.curve.point(t);
+                let mut normal = |face: &Seen| {
+                    let at = face
+                        .surface
+                        .invert(p, None, None, work.budget, work.stop)
+                        .ok()?;
+                    let n = face
+                        .surface
+                        .normal(at.into_foot().at, [Approach::Above; 2])?
+                        .as_vec();
+                    Some(if face.natural { n } else { -n })
                 };
-                Some(normal(&f.surface)?.cross(normal(&g.surface)?).length())
+                let across = normal(g)?.cross(normal(f)?);
+                let along = x.curve.tangent_dir(t, Approach::Above)?.as_vec();
+                // `f` lies left of the edge: the material is all round it where this is positive.
+                let hollow = across.dot(along);
+                Some((
+                    across.length(),
+                    if way == Sense::Forward {
+                        hollow
+                    } else {
+                        -hollow
+                    },
+                ))
             });
-        sine.is_none_or(|sine| sine <= a + b)
+        let Some((sine, hollow)) = shared else {
+            return false;
+        };
+        // Round a void, or in a shell the file turns, the faces look into what they enclose.
+        let outer = (shell.role != ShellRole::Void) != shell.reversed;
+        let inside_out = f_out != outer && g_out == outer && (hollow > 0.0) == outer;
+        sine > a + b && !inside_out
     }
 
     /// The faces sharing an edge with `mine` of face `fi` that are its kin on one and the same
