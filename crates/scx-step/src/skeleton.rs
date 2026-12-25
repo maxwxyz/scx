@@ -26,7 +26,8 @@ pub enum ShellRole {
     /// `Assembly::closed` over `Kind::Model`). The assembly makes the shells that do not
     /// close [`ShellRole::Sheet`] and keeps this role on those that do.
     Model,
-    /// A shell of a surface model read as the surface it is ([`ClosedModels::Surfaces`]):
+    /// A shell of a surface model read as the surface it is ([`ClosedModels::Surfaces`], and
+    /// any of a `FACE_BASED_SURFACE_MODEL`, whose faces bound nothing):
     /// where its edges close, it bounds a region that holds no material; the assembly makes
     /// one that does not close [`ShellRole::Sheet`].
     ///
@@ -227,12 +228,16 @@ fn shell(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
     plain(ex, id, role)
 }
 
-/// A `CLOSED_SHELL` or `OPEN_SHELL`.
+/// A `CLOSED_SHELL` or `OPEN_SHELL`, or the `CONNECTED_FACE_SET` they are kinds of.
 fn plain(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
     let e = get(ex, id)?;
     let (p, closed) = if let Some(p) = e.record("CLOSED_SHELL") {
         (p, true)
     } else if let Some(p) = e.record("OPEN_SHELL") {
+        (p, false)
+    } else if role == ShellRole::Surface
+        && let Some(p) = e.record("CONNECTED_FACE_SET")
+    {
         (p, false)
     } else {
         return Err(wrong(e, id, "a shell"));
@@ -285,6 +290,13 @@ pub(crate) fn body(
                     s.role = ShellRole::Surface;
                 }
             }
+            Ok((SolidOrSheet::Sheet, shells))
+        }
+        BodyKind::FaceBasedSurfaceModel => {
+            let shells = refs(id, p, 1)?
+                .into_iter()
+                .map(|s| shell(ex, s, ShellRole::Surface).map_err(|x| x.within(id)))
+                .collect::<Result<Vec<_>>>()?;
             Ok((SolidOrSheet::Sheet, shells))
         }
         _ => Err(wrong(e, id, "a body this crate reads")),
@@ -346,7 +358,8 @@ const REFER_DEPTH: usize = 64;
 /// model no other entity refers to, then every shell no solid, model or other shell lists,
 /// then every face no shell lists (each a one-face sheet), in id order within each. A
 /// presentation's reference (a style, a layer, an invisibility) does not count: a styled loose
-/// shell is still unlisted. The pin's `solidcore_step::topology::roots`.
+/// shell is still unlisted. The pin's `solidcore_step::topology::roots`, which knows no
+/// `FACE_BASED_SURFACE_MODEL`: one that nothing lists is not read.
 pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
     fn refer(p: &Param, out: &mut BTreeSet<u64>, depth: usize) {
         match p {
@@ -376,6 +389,7 @@ pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
     }
     let kind = |name: &str| {
         scx_p21::product::body_kind(name)
+            .filter(|k| *k != BodyKind::FaceBasedSurfaceModel)
             .map(Unlisted::Body)
             .or_else(|| SHELL_ITEMS.contains(&name).then_some(Unlisted::Shell))
             .or_else(|| FACE_ITEMS.contains(&name).then_some(Unlisted::Face))

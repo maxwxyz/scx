@@ -38,6 +38,7 @@ use scx_p21::units::UnitsFault;
 use scx_p21::{Exchange, P21Error};
 
 use crate::construction::{self, ConstructionItem};
+use crate::curves::PlacedCurves;
 use crate::error::StepError;
 use crate::report::{ImportWarning, MappedFault};
 
@@ -179,7 +180,8 @@ pub struct PlacedBody {
     pub world: World,
     /// Its place in [`ProductTree::placed`] as it would be with the bodies of
     /// [`ProductTree::placed_construction`] among the others, as they once were. The bodies of
-    /// a part that only construction geometry copies had no place; their numbers come last.
+    /// a part that only construction geometry copies, and those of a
+    /// `FACE_BASED_SURFACE_MODEL`, had no place; their numbers come last.
     pub number: usize,
 }
 
@@ -203,6 +205,9 @@ pub struct ProductTree {
     pub placed_construction: Vec<PlacedBody>,
     /// The construction geometry, once for each part it is tied to, in the order of the parts.
     pub construction: Vec<ConstructionItem>,
+    /// The sets of curves the parts' shapes list, each with its placement, in the order of the
+    /// parts, then of the representations; those of no part last.
+    pub curves: Vec<PlacedCurves>,
 }
 
 impl ProductTree {
@@ -225,12 +230,26 @@ impl ProductTree {
         let of = self.instances.get(instance);
         self.construction.iter().filter_map(move |item| {
             let of = of.filter(|of| item.part == Some(of.part))?;
-            let world = match (&of.world, &item.placement) {
-                (World::Placed(part), World::Placed(local)) => composed(part, local, item.entity),
-                (unplaced @ World::Unplaced(_), _) | (_, unplaced) => *unplaced,
-            };
-            Some((item, world))
+            Some((item, in_world(&of.world, &item.placement, item.entity)))
         })
+    }
+
+    /// The sets of curves of the part of instance `instance`, in order, each with where it is
+    /// in the world.
+    pub fn curves_of(&self, instance: usize) -> impl Iterator<Item = (&PlacedCurves, World)> {
+        let of = self.instances.get(instance);
+        self.curves.iter().filter_map(move |set| {
+            let of = of.filter(|of| set.part == Some(of.part))?;
+            Some((set, in_world(&of.world, &set.placement, set.entity)))
+        })
+    }
+}
+
+/// Where what `entity` is, placed by `local` in a part, is when the part is placed by `part`.
+fn in_world(part: &World, local: &World, entity: u64) -> World {
+    match (part, local) {
+        (World::Placed(part), World::Placed(local)) => composed(part, local, entity),
+        (unplaced @ World::Unplaced(_), _) | (_, unplaced) => *unplaced,
     }
 }
 
@@ -242,12 +261,12 @@ type Result<T> = core::result::Result<T, StepError>;
 const TEMPLATE_WORK: usize = 1 << 16;
 
 /// Length factors (millimetres per file unit) of the representations that list a body, or of
-/// all where the file has construction geometry, or the fault of the context that has none. A
+/// all where the file has construction geometry or sets of curves, or the fault of the context that has none. A
 /// context without a plane angle unit alone still has one.
 pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 
 /// Expand `ps`. `lengths` has the length factor of each representation that lists a body, and
-/// `read_in` the representation each body is read in (entity ids), so an instance placed through
+/// `read_in` the representation each body and set of curves is read in (entity ids), so an instance placed through
 /// another representation with a different length unit is scaled by the ratio. `ex` is the file
 /// `ps` is read from.
 pub(crate) fn tree(
@@ -432,16 +451,18 @@ pub(crate) fn tree(
         });
     }
     let (mut of_parts, mut placed_construction) = (Vec::new(), Vec::new());
+    // What was not placed once is numbered after the rest.
+    let mut last: Vec<bool> = placed
+        .iter()
+        .map(|(p, _)| p.kind == BodyKind::FaceBasedSurfaceModel)
+        .collect();
+    for new in new_at {
+        last.get_mut(new).unwrap_or_default().fill(true);
+    }
     let mut number = 0;
-    let mut new_number = placed.len() - new_at.iter().map(ExactSizeIterator::len).sum::<usize>();
-    let mut new_at = new_at.into_iter().peekable();
-    for (at, (mut p, sketched)) in placed.into_iter().enumerate() {
-        while new_at.next_if(|new| new.end <= at).is_some() {}
-        let next = if new_at.peek().is_some_and(|new| new.contains(&at)) {
-            &mut new_number
-        } else {
-            &mut number
-        };
+    let mut new_number = last.iter().filter(|last| !**last).count();
+    for ((mut p, sketched), last) in placed.into_iter().zip(last) {
+        let next = if last { &mut new_number } else { &mut number };
         p.number = *next;
         *next += 1;
         if sketched {
@@ -450,16 +471,20 @@ pub(crate) fn tree(
             of_parts.push(p);
         }
     }
-    let (construction, left_out) = construction::items(&walk, ex);
+    let (construction, curves, left_out) = construction::items(&walk, ex);
     // What the walk of bodies said already is not said again.
     let item = |w: &ImportWarning| match w {
         ImportWarning::MappedItemLeftOut { item, .. } => Some(*item),
         _ => None,
     };
     let said: BTreeSet<u64> = reach.warnings.iter().filter_map(item).collect();
-    let new = left_out.into_iter();
-    let new = new.filter(|w| item(w).is_none_or(|i| !said.contains(&i)));
-    reach.warnings.extend(new);
+    for new in left_out {
+        match item(&new) {
+            Some(item) if said.contains(&item) => {}
+            Some(_) => reach.warnings.push(new),
+            None => reach.say(new),
+        }
+    }
     Ok((
         ProductTree {
             parts,
@@ -467,6 +492,7 @@ pub(crate) fn tree(
             placed: of_parts,
             placed_construction,
             construction,
+            curves,
         },
         reach.warnings,
     ))

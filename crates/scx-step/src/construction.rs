@@ -20,6 +20,7 @@ use scx_p21::product::{
 };
 use scx_p21::{Exchange, P21Error};
 
+use crate::curves::{self, CurveSetKind, MAX_CURVE_SETS, PlacedCurves};
 use crate::products::{Reach, Walk, World, composed, frame, mapped};
 use crate::report::{ImportWarning, MappedFault};
 use crate::unused::{CURVES, SURFACES};
@@ -115,10 +116,15 @@ pub struct ConstructionItem {
 
 /// The construction geometry of `walk`'s file by part, in the order of the parts, then of the
 /// representations as they are tied, then of their items; what is tied to no part comes last.
-pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, Vec<ImportWarning>) {
+/// With it, in the same order, the sets of curves the parts' own shapes list.
+pub(crate) fn items(
+    walk: &Walk<'_>,
+    ex: &Exchange,
+) -> (Vec<ConstructionItem>, Vec<PlacedCurves>, Vec<ImportWarning>) {
     let ps = walk.ps;
-    if ps.construction.is_empty() {
-        return (Vec::new(), Vec::new());
+    let curves = curves::any(ps);
+    if ps.construction.is_empty() && !curves {
+        return Default::default();
     }
     let mut ties: Vec<Vec<(usize, Tie<'_>)>> = vec![Vec::new(); ps.representations.len()];
     let links = ps.links.iter().enumerate();
@@ -152,6 +158,8 @@ pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, V
         maps: maps(ps, &unlocated),
         unlocated,
         out: Vec::new(),
+        sets: if curves { sets(ps) } else { Vec::new() },
+        curves: Vec::new(),
         seen: BTreeSet::new(),
         reached: vec![false; ps.representations.len()],
         listed: BTreeSet::new(),
@@ -179,7 +187,31 @@ pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, V
             list.construction(rep, &world, &mut Vec::new());
         }
     }
-    (list.out, list.reach.warnings)
+    for rep in 0..list.sets.len() {
+        if list.reached.get(rep) == Some(&false)
+            && list.sets.get(rep).is_some_and(|s| !s.is_empty())
+        {
+            list.curves(rep, &world, &[]);
+        }
+    }
+    (list.out, list.curves, list.reach.warnings)
+}
+
+/// The sets of curves each representation that is no construction geometry lists, by their
+/// places in it.
+fn sets(ps: &ProductStructure) -> Vec<Vec<usize>> {
+    let reps = ps.representations.iter().enumerate();
+    reps.map(|(rep, r)| {
+        if ps.construction.binary_search(&rep).is_ok() {
+            return Vec::new();
+        }
+        let items = r.items.iter().enumerate();
+        items
+            .filter(|(_, i)| CurveSetKind::of_item(&i.kind).is_some())
+            .map(|(k, _)| k)
+            .collect()
+    })
+    .collect()
 }
 
 /// The mapped items of each representation, by their places in it.
@@ -233,6 +265,9 @@ struct List<'a, 'w> {
     /// What each mapped item whose placement cannot be read maps, by its representation.
     unlocated: BTreeMap<(usize, u64), usize>,
     out: Vec<ConstructionItem>,
+    /// The sets of curves of each representation, by their places in it.
+    sets: Vec<Vec<usize>>,
+    curves: Vec<PlacedCurves>,
     /// The representations gone through for the part, each through its mapped items and where it
     /// was placed.
     seen: BTreeSet<(usize, Vec<u64>, Place)>,
@@ -318,6 +353,7 @@ impl List<'_, '_> {
         if self.is_construction(rep) || !self.enters(rep, world, via) {
             return;
         }
+        self.curves(rep, world, via);
         self.tied(rep, world, via);
         for k in 0..self.maps.get(rep).map_or(0, Vec::len) {
             if self.reach.full {
@@ -327,6 +363,41 @@ impl List<'_, '_> {
             if let Some(&at) = at {
                 self.mapped(rep, at, world, via, false);
             }
+        }
+    }
+
+    /// The sets of curves `rep`, one of a part's own shape placed by `world`, lists.
+    fn curves(&mut self, rep: usize, world: &World, via: &[u64]) {
+        let Some(r) = self.walk.ps.representations.get(rep) else {
+            return;
+        };
+        for k in 0..self.sets.get(rep).map_or(0, Vec::len) {
+            if self.reach.full {
+                return;
+            }
+            let at = self.sets.get(rep).and_then(|s| s.get(k));
+            let Some(item) = at.and_then(|at| r.items.get(*at)) else {
+                continue;
+            };
+            let placement = self.walk.sized(item.entity, r.entity, world);
+            let listed = (item.entity, via.to_vec(), place(&placement));
+            if !self.listed.insert(listed) {
+                self.visits(r.entity);
+                continue;
+            }
+            if self.curves.len() >= MAX_CURVE_SETS {
+                self.reach.say(ImportWarning::CurveSetsLeftOut {
+                    limit: MAX_CURVE_SETS,
+                });
+                return;
+            }
+            self.curves.push(PlacedCurves {
+                entity: item.entity,
+                part: self.part,
+                representation: r.entity,
+                mapped_by: via.to_vec(),
+                placement,
+            });
         }
     }
 

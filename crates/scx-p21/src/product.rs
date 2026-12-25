@@ -237,6 +237,8 @@ pub enum BodyKind {
     FacetedBrep,
     /// `SHELL_BASED_SURFACE_MODEL`.
     ShellBasedSurfaceModel,
+    /// `FACE_BASED_SURFACE_MODEL`.
+    FaceBasedSurfaceModel,
 }
 
 /// `REPRESENTATION_MAP`: a representation that mapped items place.
@@ -559,6 +561,7 @@ pub fn body_kind(name: &str) -> Option<BodyKind> {
         "BREP_WITH_VOIDS" => Some(BodyKind::BrepWithVoids),
         "FACETED_BREP" => Some(BodyKind::FacetedBrep),
         "SHELL_BASED_SURFACE_MODEL" => Some(BodyKind::ShellBasedSurfaceModel),
+        "FACE_BASED_SURFACE_MODEL" => Some(BodyKind::FaceBasedSurfaceModel),
         _ => None,
     }
 }

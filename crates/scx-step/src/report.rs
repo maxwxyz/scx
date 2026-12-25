@@ -79,7 +79,7 @@ pub enum SkipReason {
 /// A body the read dropped, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skipped {
-    /// The body (entity id).
+    /// The body, or the set of curves (entity id).
     pub entity: u64,
     /// Why.
     pub why: SkipReason,
@@ -153,6 +153,18 @@ pub enum ImportWarning {
     /// The parts have more construction geometry than
     /// [`MAX_CONSTRUCTION`](crate::MAX_CONSTRUCTION) items; the rest are left out.
     ConstructionLeftOut {
+        /// The limit met.
+        limit: usize,
+    },
+    /// The parts have more than [`MAX_CURVE_SETS`](crate::curves::MAX_CURVE_SETS) sets of curves
+    /// beside their bodies; the rest are left out.
+    CurveSetsLeftOut {
+        /// The limit met.
+        limit: usize,
+    },
+    /// The sets of curves hold more than [`MAX_CURVES`](crate::curves::MAX_CURVES) curves and
+    /// points; the rest are left out.
+    CurvesLeftOut {
         /// The limit met.
         limit: usize,
     },
@@ -259,6 +271,15 @@ impl core::fmt::Display for ImportWarning {
                 f,
                 "more than {limit} items of construction geometry: the rest are left out"
             ),
+            Self::CurveSetsLeftOut { limit } => {
+                write!(f, "more than {limit} sets of curves: the rest are left out")
+            }
+            Self::CurvesLeftOut { limit } => {
+                write!(
+                    f,
+                    "more than {limit} curves and points: the rest are left out"
+                )
+            }
             Self::Unused { what, count, first } => {
                 write!(f, "not used: {what}, {count} record(s), first #{first}")
             }

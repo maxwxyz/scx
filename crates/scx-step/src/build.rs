@@ -1024,12 +1024,15 @@ pub fn import(
     let (construction, construction_unbuilt) = all(&read.construction);
     raised.sort_by_key(|r: &Raise| r.entity);
     read.report.raised = raised;
+    let (curves, left_out) = crate::curves::make(ex, &read.curves, cx);
+    read.report.warnings.extend(left_out);
     Ok(Import {
         read,
         built,
         unbuilt,
         construction,
         construction_unbuilt,
+        curves,
     })
 }
 
