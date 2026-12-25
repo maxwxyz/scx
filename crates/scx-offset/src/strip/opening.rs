@@ -21,7 +21,7 @@
 //! read from the finite section, not from the angle between N1 and N2: the two may be parallel, or
 //! cross far past the body on either side.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::Stop;
@@ -34,7 +34,7 @@ use crate::error::OffsetError;
 use crate::extinct::{Halfspace, plane_of};
 
 /// The strips of `body` beside the open faces `opened` that an inward wall `d` leaves out (module
-/// docs).
+/// docs), each with where it closes: the refusal where the body does not close without it.
 ///
 /// # Errors
 ///
@@ -44,8 +44,8 @@ pub(crate) fn eliminated(
     opened: &BTreeSet<FaceId>,
     d: f64,
     stop: &Stop,
-) -> Result<BTreeSet<FaceId>, OffsetError> {
-    let mut out = BTreeSet::new();
+) -> Result<BTreeMap<FaceId, Closes>, OffsetError> {
+    let mut out = BTreeMap::new();
     if opened.is_empty() {
         return Ok(out);
     }
@@ -63,28 +63,40 @@ pub(crate) fn eliminated(
     for &p in &read.moved {
         stop.check().map_err(|_| OffsetError::Stopped)?;
         match read.strip(p) {
-            Some(Beside::Mated) => {
-                out.insert(p);
+            Some(Beside::Mated(closes)) => {
+                out.insert(p, closes);
             }
-            Some(Beside::Closes { beside, largest }) => {
-                return Err(OffsetError::FaceCloses {
-                    face: p,
-                    beside,
-                    largest: Length::from_mm(largest),
-                });
-            }
+            Some(Beside::Closes(closes)) => return Err(closes.refusal(p)),
             None => {}
         }
     }
     Ok(out)
 }
 
+/// Where a strip's inset closes: its neighbours, and the largest wall that leaves it a width.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Closes {
+    beside: [FaceId; 2],
+    largest: f64,
+}
+
+impl Closes {
+    /// The shell refused for the strip `face`.
+    pub(crate) const fn refusal(self, face: FaceId) -> OffsetError {
+        OffsetError::FaceCloses {
+            face,
+            beside: self.beside,
+            largest: Length::from_mm(self.largest),
+        }
+    }
+}
+
 /// What the inset makes of a strip that it runs backwards.
 enum Beside {
-    /// The wall beside it ends on the open face.
-    Mated,
-    /// No such shape: its neighbours, and the largest wall that leaves it a width.
-    Closes { beside: [FaceId; 2], largest: f64 },
+    /// The wall beside it ends on the open face, where the body closes without the strip.
+    Mated(Closes),
+    /// No such shape.
+    Closes(Closes),
 }
 
 struct Read<'a> {
@@ -161,13 +173,14 @@ impl Read<'_> {
             if self.stops_before(p, [f1, f2], [n1, n2], rail) == Some(true) {
                 return None;
             }
+            let closes = Closes {
+                beside: [f1, f2],
+                largest: width / rate,
+            };
             return Some(if self.meets_open(p, f2, [n1, n2], rail) == Some(true) {
-                Beside::Mated
+                Beside::Mated(closes)
             } else {
-                Beside::Closes {
-                    beside: [f1, f2],
-                    largest: width / rate,
-                }
+                Beside::Closes(closes)
             });
         }
         None
