@@ -1190,10 +1190,7 @@ fn the_bound_of_the_walk_ends_it_for_every_part() {
             id + 1
         );
     }
-    let ex = file(&text);
-    let start = std::time::Instant::now();
-    let got = read_in(&ex);
-    eprintln!("read in {:?}", start.elapsed());
+    let got = read_in(&file(&text));
     assert_eq!(got.products.instances.len(), MANY + 1);
     assert!((20..60).contains(&got.products.construction.len()));
 }
