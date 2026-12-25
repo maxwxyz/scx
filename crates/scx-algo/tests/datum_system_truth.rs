@@ -358,12 +358,42 @@ fn turned_round_references_leave_the_same_motions() {
 }
 
 /// Where nothing is left free the frame is the references' alone: other points and other x axes
-/// for the same planes and axes give the same frame.
+/// for the same planes and axes give the same frame. So they do where each direction leans by a
+/// little that the tolerance does not see.
 #[test]
 fn a_fixed_frame_does_not_depend_on_the_points_given() {
     let mut rng = Rng::new(0xda7a);
     let mut fixed = 0;
-    for (list, system) in systems().filter(|(_, s)| s.left.is_empty()) {
+    let exact = systems().filter(|(_, s)| s.left.is_empty());
+    let exact: Vec<_> = exact.collect();
+    // two directions differ by at most 3.5e-8, and 1e-5 over 230, past any extent here, is 4.3e-8
+    let leaning: Vec<_> = exact
+        .iter()
+        .map(|(list, _)| {
+            let mut lean = |v: Vec3| {
+                let [a, b, c] = [0; 3].map(|_| 1e-8 * rng.next_signed_unit());
+                v + Vec3::new(a, b, c)
+            };
+            let list: Vec<DatumReference> = list
+                .iter()
+                .map(|r| match *r {
+                    DatumReference::Plane(f) => {
+                        DatumReference::Plane(plane_new(f.origin(), lean(*f.z()), *f.x()).unwrap())
+                    }
+                    DatumReference::Axis(l) => {
+                        DatumReference::Axis(Line::new(l.origin, lean(*l.direction)).unwrap())
+                    }
+                    point => point,
+                })
+                .collect();
+            let system = datum_system(&list, &tol()).unwrap();
+            (list, system)
+        })
+        .collect();
+    for ((_, a), (list, b)) in exact.iter().zip(&leaning) {
+        assert_eq!(a.taken, b.taken, "{list:?}");
+    }
+    for (list, system) in exact.into_iter().chain(leaning) {
         fixed += 1;
         let other: Vec<DatumReference> = list
             .iter()
@@ -393,7 +423,7 @@ fn a_fixed_frame_does_not_depend_on_the_points_given() {
             "{list:?}: {got:?} is not {system:?}"
         );
     }
-    assert!(fixed > 10_000, "{fixed}");
+    assert!(fixed > 20_000, "{fixed}");
 }
 
 /// Moving every reference by one rigid motion changes no count and moves the frame by it. Only a

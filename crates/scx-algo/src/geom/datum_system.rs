@@ -47,7 +47,9 @@
 //!   on the first, nearest the second.
 //!
 //! By place, an axis that leans off parallel by a little gives the x axis a parallel one gives;
-//! by its direction, x would turn to wherever it happens to lean.
+//! by its direction, x would turn to wherever it happens to lean. The place is read at the origin
+//! the whole list gives. While the shift along two parallel axes is left free, that is where the
+//! first one is given; what takes the shift moves the origin, and x is read there again.
 //!
 //! What the references do not fix is taken from them where they have it, else picked. The origin
 //! is as near the first reference's given point as what is fixed allows. While a turn about z is
@@ -55,7 +57,8 @@
 //! there is none; a lone point's axes are the world's. So moving every reference by one rigid
 //! motion moves the frame by the same motion, except for a turn that is left free and has no
 //! plane to be read from. Where nothing is left free the frame depends on the planes, axes and
-//! points alone, not on the point or the x axis each happens to be given by.
+//! points alone, not on the point or the x axis each happens to be given by. The given points
+//! only say, right at the tolerance, what counts as parallel or as one and the same axis.
 //!
 //! # Parallel, square and coincident
 //!
@@ -379,6 +382,9 @@ impl Free {
 struct Seated {
     frame: Frame,
     free: Free,
+    /// The axis that gives x by its place while a shift along z is left: what takes the shift
+    /// moves the origin, and with it where that place is read.
+    beside: Option<Line>,
 }
 
 /// The datum system of `references`, one to three of them in order: the first fixes what it can,
@@ -454,19 +460,17 @@ fn widest(points: &[Point3], tol: &Tolerances) -> f64 {
 
 /// The first reference seated.
 fn seat_first(reference: &DatumReference) -> DatumResult<Seated> {
-    Ok(match reference {
-        DatumReference::Plane(plane) => Seated {
-            frame: *plane,
-            free: Free::Plane,
-        },
-        DatumReference::Axis(axis) => Seated {
-            frame: plane_from_normal(axis.origin, *axis.direction)?,
-            free: Free::Axis,
-        },
-        DatumReference::Point(point) => Seated {
-            frame: plane_from_axes(*point, Vec3::X, Vec3::Y)?,
-            free: Free::Point,
-        },
+    let (frame, free) = match reference {
+        DatumReference::Plane(plane) => (*plane, Free::Plane),
+        DatumReference::Axis(axis) => {
+            (plane_from_normal(axis.origin, *axis.direction)?, Free::Axis)
+        }
+        DatumReference::Point(point) => (plane_from_axes(*point, Vec3::X, Vec3::Y)?, Free::Point),
+    };
+    Ok(Seated {
+        frame,
+        free,
+        beside: None,
     })
 }
 
@@ -483,7 +487,7 @@ fn seat_next(
         Free::Axis => on_axis(&seated.frame, reference, ext, tol),
         Free::Point => on_point(seated.frame.origin(), reference, tol),
         Free::Turn => stop_turn(&seated.frame, reference, ext, tol),
-        Free::Shift(axis) => stop_shift(&seated.frame, axis, reference, ext, tol),
+        Free::Shift(axis) => stop_shift(seated, axis, reference, ext, tol),
         Free::Nothing => Ok(None),
     }
 }
@@ -491,7 +495,11 @@ fn seat_next(
 /// A frame and what it leaves, where the reference takes something.
 #[allow(clippy::unnecessary_wraps)] // the shape every step returns
 fn leaves(frame: Frame, free: Free) -> DatumResult<Option<Seated>> {
-    Ok(Some(Seated { frame, free }))
+    Ok(Some(Seated {
+        frame,
+        free,
+        beside: None,
+    }))
 }
 
 /// The second reference after the plane `plane`.
@@ -561,7 +569,11 @@ fn on_axis(
         DatumReference::Axis(second) if parallel(*z, *second.direction, ext, tol) => {
             match toward(&axis, crossing(second, origin, z)?, tol)? {
                 None => Ok(None),
-                Some(x) => leaves(frame(origin, z, x)?, Free::Shift(Axis::Z)),
+                Some(x) => Ok(Some(Seated {
+                    frame: frame(origin, z, x)?,
+                    free: Free::Shift(Axis::Z),
+                    beside: Some(*second),
+                })),
             }
         }
         DatumReference::Axis(second) => {
@@ -637,15 +649,16 @@ fn stop_turn(
     }
 }
 
-/// The third reference where only the shift along `free` of `second` is left: it gives the
-/// origin.
+/// The third reference where only the shift along `free` of the frame is left: it gives the
+/// origin, and x where that is the place of an axis there.
 fn stop_shift(
-    second: &Frame,
+    seated: &Seated,
     free: Axis,
     reference: &DatumReference,
     ext: f64,
     tol: &Tolerances,
 ) -> DatumResult<Option<Seated>> {
+    let second = &seated.frame;
     let line = Line {
         origin: second.origin(),
         direction: match free {
@@ -669,7 +682,26 @@ fn stop_shift(
         }
         DatumReference::Point(point) => foot(&line, *point)?,
     };
-    leaves(moved(second, origin)?, Free::Nothing)
+    let Some(beside) = seated.beside else {
+        return leaves(moved(second, origin)?, Free::Nothing);
+    };
+    let z = second.z();
+    let axis = Line {
+        origin,
+        direction: z,
+    };
+    // It was past the tolerance where the first axis is given. Half of that is asked for here, so
+    // that rounding cannot take the place of an axis at the tolerance's edge: one with less has
+    // come nearer by its lean, and counts by its direction.
+    let half = Tolerances {
+        linear: tol.linear * 0.5,
+        ..*tol
+    };
+    let frame = match toward(&axis, crossing(&beside, origin, z)?, &half)? {
+        Some(x) => frame(origin, z, x)?,
+        None => plane_new(origin, *z, *beside.direction)?,
+    };
+    leaves(frame, Free::Nothing)
 }
 
 /// The point of `line` at the parameter `t`, refused where it is not finite.

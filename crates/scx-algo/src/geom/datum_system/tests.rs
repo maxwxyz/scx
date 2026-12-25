@@ -460,6 +460,47 @@ fn a_third_axis_parallel_by_the_tolerance_goes_by_its_place() {
     assert_near(*s.frame.x(), Y, 1e-15);
 }
 
+/// Two axes parallel by the tolerance, the second leaning by 4e-8, and a third reference that
+/// takes the shift along them: x goes toward the second axis at the origin the list gives, not
+/// where the first axis happens to be given.
+#[test]
+fn the_place_of_a_second_axis_is_read_at_the_final_origin() {
+    let second = axis(p(1.0, 0.0, 0.0), v(0.0, 4e-8, 1.0));
+    let lasts = [ground(), axis(p(0.0, 9.0, 0.0), X), point(7.0, 8.0, 0.0)];
+    for last in lasts {
+        for height in [0.0, 100.0, -60.0] {
+            let list = [axis(p(0.0, 0.0, height), Z), second, last];
+            let s = system(&list);
+            assert_eq!(counts(&s), [4, 1, 1], "{list:?}");
+            assert_near(s.frame.origin().to_vec(), Vec3::ZERO, 1e-13);
+            assert_near(*s.frame.x(), X, 1e-15);
+            let y = s.frame.to_local(p(50.0, 0.0, 0.0)).y;
+            assert!(y.abs() <= 1e-13, "{list:?}: {y:e}");
+        }
+    }
+}
+
+/// A second axis that is apart from the first where the two are given and meets it at the origin
+/// has no place there and counts by its direction, given above the origin or below. So does one
+/// 0.3 of the tolerance away there; one that is still 0.8 of it away has a place.
+#[test]
+fn a_second_axis_that_meets_the_first_at_the_origin_counts_by_its_direction() {
+    let lean = 1.9 * tol().linear.mm() / 100.0;
+    for height in [100.0, -100.0] {
+        let first = axis(p(0.0, 0.0, height), Z);
+        let second = axis(p(0.0, lean * height, height), v(0.0, lean, 1.0));
+        let s = system(&[first, second, ground()]);
+        assert_eq!(counts(&s), [4, 1, 1]);
+        assert_near(*s.frame.x(), Y, 1e-9);
+    }
+    for (share, x) in [(0.8, X), (0.3, Y)] {
+        let off = share * tol().linear.mm();
+        let second = axis(p(off, lean * 100.0, 100.0), v(0.0, lean, 1.0));
+        let s = system(&[axis(p(0.0, 0.0, 100.0), Z), second, ground()]);
+        assert_near(*s.frame.x(), x, 1e-9);
+    }
+}
+
 /// A reference that takes nothing is refused by its place, whatever it is.
 #[test]
 fn a_reference_that_takes_nothing_is_named() {
