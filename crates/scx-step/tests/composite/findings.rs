@@ -1450,3 +1450,101 @@ fn a_height_below_zero_is_rejected() {
         assert_eq!(said(&c, core, &UnreadKind::Thickness), read.is_none());
     }
 }
+
+/// The practice names no property for a thickness or a share, so one with no name is it; one of
+/// another name is not, and is listed where nothing else is stated. A core has its height then.
+#[test]
+fn a_measure_of_another_name_is_not_the_value() {
+    for (name, taken) in [("width", false), ("", true), ("Ply Thickness", true)] {
+        let mut p = plate("COMPOSITE_ASSEMBLY", &[], 0.0);
+        let f = &mut p.file;
+        let s = f.definition(
+            "COMPOSITE_ASSEMBLY_SEQUENCE_DEFINITION",
+            "",
+            "",
+            p.formation,
+        );
+        f.uses(p.table, s);
+        let mut state = |category: &str| {
+            let (_, d) = f.product(category, category);
+            f.uses(s, d);
+            let m = f.add(format!(
+                "MEASURE_REPRESENTATION_ITEM('{name}',LENGTH_MEASURE(200.),#1)"
+            ));
+            let rep = f.add(format!("REPRESENTATION('',(#{m}),#4)"));
+            f.property(name, d, rep);
+            (d, m)
+        };
+        let (_, of_ply) = state("ply");
+        let (core, of_core) = state("processed core");
+        let m = f.add("MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE(10.),#1)");
+        let rep = f.add(format!("BEVELED_SHEET_REPRESENTATION('',(#{m}),#4)"));
+        f.aspect(core, "core shape", rep);
+        let c = f.composites();
+        let thick: Vec<_> = c.plies.iter().map(|p| p.thickness).collect();
+        let (ply, core) = if taken {
+            (Some(200.0), 200.0)
+        } else {
+            (None, 10.0)
+        };
+        assert_eq!(thick, [ply, Some(core)]);
+        for m in [of_ply, of_core] {
+            assert_eq!(said(&c, m, &UnreadKind::OtherMeasure), !taken, "{name}");
+        }
+    }
+    for (name, read) in [
+        ("fibre volume", None),
+        ("", Some(0.5)),
+        ("percent", Some(0.5)),
+    ] {
+        let mut p = plate("PLY_LAMINATE", &[], 0.0);
+        let f = &mut p.file;
+        let t = f.definition("PERCENTAGE_LAMINATE_TABLE", "", "", p.formation);
+        let d = f.definition("PRODUCT_DEFINITION", "0", "", p.formation);
+        f.uses(t, d);
+        let unit = f.add("(NAMED_UNIT(#11)RATIO_UNIT())");
+        let m = f.add(format!(
+            "MEASURE_REPRESENTATION_ITEM('{name}',RATIO_MEASURE(0.5),#{unit})"
+        ));
+        let rep = f.add(format!("REPRESENTATION('',(#{m}),#4)"));
+        f.property("", d, rep);
+        let c = f.composites();
+        let ply = c.plies.iter().find(|p| p.definition == d).unwrap();
+        assert_eq!(ply.percentage, read);
+        assert_eq!(said(&c, m, &UnreadKind::OtherMeasure), read.is_none());
+    }
+}
+
+/// A basis by a placement as a simple instance with the placement's attributes reads as the
+/// complex one. The schema has the complex one alone.
+#[test]
+fn a_simple_placement_basis_is_read() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let o = f.point([1.0, 2.0, 3.0]);
+    let (z, x) = (f.direction([0.0, 0.0, 1.0]), f.direction([0.0, 1.0, 0.0]));
+    for name in ["CARTESIAN_11", "POLAR_11"] {
+        let simple = f.add(format!("{name}('n',#{o},#{z},#{x})"));
+        let complex = f.add(format!(
+            "(AXIS2_PLACEMENT_3D(#{z},#{x}){}GEOMETRIC_REPRESENTATION_ITEM()\
+             PLACEMENT(#{o}){}REPRESENTATION_ITEM('n'))",
+            if name == "CARTESIAN_11" {
+                "CARTESIAN_11()"
+            } else {
+                ""
+            },
+            if name == "POLAR_11" { "POLAR_11()" } else { "" },
+        ));
+        let bases = [simple, complex].map(|item| f.basis(p.table, item));
+        let c = f.composites();
+        assert_eq!(c.unread, []);
+        let [a, b] = bases.map(|b| c.rosettes.iter().find(|r| r.entity == b).unwrap());
+        assert_eq!((&a.name, &a.basis), (&b.name, &b.basis));
+        assert_ne!(a.basis, Basis::Unread);
+    }
+    // One with a name alone has no placement, and is listed.
+    let bare = f.add("CARTESIAN_11('n')");
+    let bare = f.basis(p.table, bare);
+    let c = f.composites();
+    assert!(c.unread.iter().any(|u| u.entity == bare));
+}
