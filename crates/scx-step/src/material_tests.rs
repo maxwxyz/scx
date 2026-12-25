@@ -481,3 +481,23 @@ fn complex_products_usages_and_shapes_read_as_the_simple_ones() {
          #88=( PROPERTY_DEFINITION_REPRESENTATION(#87,#30) SHAPE_DEFINITION_REPRESENTATION() );\n";
     assert_eq!(products(&part(&(entities + shape))), []);
 }
+
+/// A name past the limit is none, of a property as of a product: each part that shares it would
+/// keep it once more.
+#[test]
+fn a_name_past_the_limit_is_no_materials_name() {
+    for (bytes, given) in [(4096, true), (4097, false)] {
+        let name = "x".repeat(bytes);
+        let by_property = material(100, "#12", "", &name, "2700.", "#60") + KG_PER_M3;
+        let by_product = stock(&name, "raw material") + &made_from(90, 84, 1);
+        let expected = |density| {
+            let target = Target::Definition(12);
+            stated(target, given.then_some(&*name), density)
+        };
+        assert_eq!(read(&part(&by_property)), vec![expected(Some(2.7))]);
+        let of_product = read(&part(&by_product));
+        // The product's id is left then.
+        let name = of_product[0].name.as_deref();
+        assert_eq!(name == Some("EN AW-6060"), !given, "{bytes}");
+    }
+}

@@ -57,6 +57,10 @@ const CATEGORIES: [&str; 8] = [
 /// solids of their own needs one, and many aspects may share one long list.
 const ITEMS_PER_ENTITY: usize = 4;
 
+/// The most bytes of a material's name, as many as [`crate::attributes`] reads of a text: each part
+/// that shares a material has its name once more.
+const MAX_NAME: usize = 4096;
+
 /// What a material property is about.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
@@ -105,7 +109,7 @@ pub struct OnOccurrence {
 ///
 /// Many aspects may share one long list of solids. So the lists of all aspects together are read
 /// up to four items for each entity of the file; the material of an aspect whose list goes past
-/// that is not given.
+/// that is not given. Nor is a name of more than 4,096 bytes.
 #[must_use]
 pub fn read(ex: &Exchange) -> Vec<Stated> {
     let all = ex.in_id_order();
@@ -264,11 +268,12 @@ fn product(ex: &Exchange, definition: u64) -> Option<u64> {
     next(formation, "PRODUCT_DEFINITION_FORMATION")
 }
 
-/// The name of the product of `PRODUCT_DEFINITION` `#definition`, or its id where it has none.
+/// The name of the product of `PRODUCT_DEFINITION` `#definition`, or its id where it has none or
+/// one past [`MAX_NAME`].
 fn product_name(ex: &Exchange, definition: u64) -> Option<String> {
     let p = ex.get(product(ex, definition)?)?.record("PRODUCT")?;
     let text = |at: usize| p.get(at).and_then(Param::as_str).map(str::trim);
-    let named = |at| text(at).filter(|t| !t.is_empty());
+    let named = |at| text(at).filter(|t| (1..=MAX_NAME).contains(&t.len()));
     named(1).or_else(|| named(0)).map(str::to_owned)
 }
 
@@ -602,7 +607,7 @@ fn aspect_shapes(ex: &Exchange, all: &InIdOrder<'_>) -> BTreeMap<u64, Vec<u64>> 
 }
 
 /// The material name item `#id` gives: a `DESCRIPTIVE_REPRESENTATION_ITEM`'s description, else
-/// its name (the id), trimmed; `None` for anything else or a blank name.
+/// its name (the id), trimmed; `None` for anything else, a blank name or one past [`MAX_NAME`].
 fn material_name(ex: &Exchange, id: u64) -> Option<&str> {
     let p = ex.get(id)?.record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
     let text = |i: usize| {
@@ -611,7 +616,9 @@ fn material_name(ex: &Exchange, id: u64) -> Option<&str> {
             .map(str::trim)
             .filter(|t| !t.is_empty())
     };
-    text(1).or_else(|| text(0))
+    text(1)
+        .or_else(|| text(0))
+        .filter(|name| name.len() <= MAX_NAME)
 }
 
 /// The value and the unit of `MEASURE_REPRESENTATION_ITEM` `#id`.
