@@ -1470,3 +1470,29 @@ REPRESENTATION_ITEM('movable direction'))";
     let skipped: Vec<_> = flat.skipped.iter().map(|s| (s.entity, &s.why)).collect();
     assert_eq!(skipped, [(60, &Skip::Broken)]);
 }
+
+/// A dimension the reader does not read is no frame: a composite relationship from one to a
+/// tolerance is skipped as what it is, as one from a dimension that is read, and the tolerance
+/// not as a dimension.
+#[test]
+fn a_dimension_that_is_not_read_leads_no_frames() {
+    let below = |upper: u64| {
+        let relationship = "GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','',";
+        let got = changed(
+            "",
+            "",
+            &format!("#60=ANGULAR_SIZE(#20,'',.SMALL.);\n#61={relationship}#{upper},#46);"),
+        );
+        let skipped = got.skipped.into_iter().map(|s| (s.entity, s.why));
+        let mut skipped: Vec<_> = skipped.collect();
+        skipped.sort_by_key(|s| s.0);
+        skipped
+    };
+    let want = [
+        (46, Skip::ToleranceRelationship),
+        (60, Skip::Kind("ANGULAR_SIZE".into())),
+        (61, Skip::ToleranceRelationship),
+    ];
+    assert_eq!(below(50), want);
+    assert_eq!(below(60), want);
+}

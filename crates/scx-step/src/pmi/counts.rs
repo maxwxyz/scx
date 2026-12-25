@@ -272,7 +272,8 @@ impl Reader<'_> {
             Some((aspect_shape(Some(id)), &[Count::DatumTargets]))
         } else if e.name() == "GEOMETRIC_TOLERANCE_RELATIONSHIP" {
             // Only a composite one is counted; the part is the upper frame's.
-            let upper = self.composites.iter().find(|c| c.0 == id)?.1;
+            let own = self.composites.binary_search_by_key(&id, |c| c.0).ok()?;
+            let upper = self.composites.get(own)?.1;
             let gt = self.find(upper)?;
             let gt = gt
                 .record("GEOMETRIC_TOLERANCE")

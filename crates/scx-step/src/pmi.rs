@@ -972,7 +972,11 @@ pub fn read(ex: &Exchange) -> Read {
             }
         } else if let Some(kind) = losses::unread(e) {
             let why = Skip::Kind(kind.to_owned());
-            r.skip_frames(id, &why, &mut done, &mut skipped);
+            if losses::is_tolerance(e) {
+                r.skip_frames(id, &why, &mut done, &mut skipped);
+            } else {
+                r.skip(id, why, &mut done, &mut skipped);
+            }
         }
     }
     // What no chain led to: a cycle of frames below one another, or a relationship of one.
@@ -1201,8 +1205,10 @@ struct Reader<'a> {
     /// Each zone form's and dimension value's name, without the blanks around it.
     names: BTreeMap<u64, &'a str>,
     /// Each `composite` `GEOMETRIC_TOLERANCE_RELATIONSHIP` (RP 4.1 §6.9.9): the relationship,
-    /// then its relating (upper) and related (lower) frames.
+    /// then its relating (upper) and related (lower) frames; in id order of the relationships.
     composites: Vec<(u64, u64, u64)>,
+    /// Upper frame to the relationships from it and the frames below it, in id order.
+    below: BTreeMap<u64, Vec<(u64, u64)>>,
     /// The frames below another, by their entity ids.
     lowers: BTreeSet<u64>,
     /// The relationships that are not `composite`.
@@ -1232,6 +1238,7 @@ impl<'a> Reader<'a> {
             planes: BTreeMap::new(),
             names: BTreeMap::new(),
             composites: Vec::new(),
+            below: BTreeMap::new(),
             lowers: BTreeSet::new(),
             other_relationships: Vec::new(),
             properties: BTreeMap::new(),
@@ -1271,6 +1278,7 @@ impl<'a> Reader<'a> {
                     match (p.first().and_then(Param::as_str), at(2), at(3)) {
                         (Some("composite"), Some(upper), Some(lower)) => {
                             r.composites.push((id, upper, lower));
+                            r.below.entry(upper).or_default().push((id, lower));
                             r.lowers.insert(lower);
                         }
                         _ => r.other_relationships.push(id),
@@ -1954,6 +1962,11 @@ impl<'a> Reader<'a> {
         });
     }
 
+    /// The composite relationships from the frame `id`, each with the frame below it.
+    fn below(&self, id: u64) -> &[(u64, u64)] {
+        self.below.get(&id).map_or(&[], Vec::as_slice)
+    }
+
     /// The frames below the frame `id` (RP 4.1 §6.9.9) read onto `t`, each with the frames
     /// below it. A frame that cannot be read, or that is already below another, is listed in
     /// `skipped` with its relationship, and the frames below it with it.
@@ -1965,10 +1978,7 @@ impl<'a> Reader<'a> {
         done: &mut Done,
         skipped: &mut Vec<Skipped>,
     ) {
-        for &(rel, upper, lower) in &self.composites {
-            if upper != id {
-                continue;
-            }
+        for &(rel, lower) in self.below(id) {
             done.relationships.insert(rel);
             let read = if depth >= MAX_COMPOSITE_DEPTH || done.frames.contains(&lower) {
                 Err(Skip::ToleranceRelationship)
@@ -2018,8 +2028,8 @@ impl<'a> Reader<'a> {
             if done.frames.insert(f) {
                 self.skip(f, why.clone(), done, skipped);
             }
-            for &(rel, upper, lower) in &self.composites {
-                if upper == f && done.relationships.insert(rel) {
+            for &(rel, lower) in self.below(f) {
+                if done.relationships.insert(rel) {
                     skipped.push(Skipped {
                         entity: rel,
                         why: why.clone(),
