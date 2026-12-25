@@ -329,6 +329,21 @@ impl<'a> Reader<'a> {
         self.joined(id, &pieces, mm).map(Some)
     }
 
+    /// Whether item `id` reads by itself, with the triangles and points of the whole budget;
+    /// `None` where fewer than `items` items do not tell. It takes of the budget what
+    /// [`Reader::pieces`] takes, and reads no point.
+    pub(super) fn reads(&mut self, id: u64, mm: f64, items: usize) -> Option<bool> {
+        self.items = items.min(MAX_ITEMS);
+        let pieces = self.pieces(id, mm);
+        match pieces.and_then(|pieces| self.whole(id, &pieces, mm)) {
+            Err(TessellatedError::TooMany {
+                what: Counted::Items,
+                ..
+            }) if items < MAX_ITEMS => None,
+            looked => Some(looked.is_ok()),
+        }
+    }
+
     /// The pieces `pieces` of item `id` as one mesh.
     fn joined(&mut self, id: u64, pieces: &Pieces, mm: f64) -> Result<TessellatedMesh> {
         let Whole {
