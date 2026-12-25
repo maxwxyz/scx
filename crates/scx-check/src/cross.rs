@@ -507,7 +507,9 @@
 //! ([`Withheld::Strip`], PF3776) is not read so: the surfaces traced are the stored ones and the
 //! strip is a place within the coincidence of both, read as one place, as it was before the row.
 //! Such a branch that is a side of one surface lying along the other ([`Certificate::stretch`],
-//! row PF7452) is scored as a crossing is, by its distance from the two surfaces.
+//! row PF7452) is scored as a crossing is, by its distance from the two surfaces. So is one over the
+//! cut of a closed net whose rows are apart ([`Withheld::Cut`], row PF9189): the surfaces cross on
+//! either side of the step, and only in the step is there no point of theirs across the curve.
 //!
 //! [`Certificate::stretch`]: scx_ssi::general::Certificate::stretch
 //!
@@ -4393,12 +4395,13 @@ fn pair<'n, 'b: 'n>(
 }
 
 /// How far `b`'s curve is from what is scored, where it is: a crossing from the true one, and a side
-/// the surfaces cross along from each surface, as both faces are that near all along it (module
-/// doc, "A crossing with no place").
+/// the surfaces cross along, or a crossing over a net's cut, from each surface, as both faces are
+/// that near all along it (module doc, "A crossing with no place").
 fn scored(b: &Branch) -> Option<Length> {
     match b.certificate.curve {
         CurveBound::ToIntersection(d) => Some(d),
         CurveBound::ToSurfaces(d) if b.certificate.stretch.is_some() && !unplaced(b) => Some(d),
+        CurveBound::ToSurfaces(d) if b.withheld() == Some(Withheld::Cut) => Some(d),
         CurveBound::ToSurfaces(_) => None,
     }
 }

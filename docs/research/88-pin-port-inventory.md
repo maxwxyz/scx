@@ -166029,6 +166029,8 @@ turn. Where the net's cut lay so that a side fell on another copy, the end piece
   one that is the surface where a seed is nearest a cut (`certify::Above`). Counted everywhere, a ridge crossing a floor 1e-13 past its cut was left open (scx-check `faces_cross_net_cut`).
   The gap says how near a span is. A crossing is proved on one side of such a cut (`certify::Torn`): no arc is held in a box that meets it, and a span that ends on it, across it, is bounded by its own test as far as that proves a crossing on
   its side, and from there by a crossing of the other surface with the side's end row (`March::up_to_torn`). A curve along the cut has no such proof: a plane through a step of 2e-10 gives no curve.
+  In the step itself there may be no point on the plane across the curve, so a branch that meets such a cut claims its distance from both surfaces and no crossing at every parameter (`Withheld::Cut`, told once of the finished answer by `over_cuts`, whichever method traced it). It stays a crossing to its reader,
+  and the face check scores it by that distance.
 - **The window's ends:** a crease inside the window stays a line of the net, however far out. One that the end passes by a few roundings of the parameter, as the enclosure of a loop along the crease does, is where the net ends, and how far
   the piece carried on is from the surface over that strip is counted (`certify::Strip`). A share of the parameter instead dropped a strip of 1/2048 beside `2^30`.
 - **Booleans:** a box through each corner of the post, 56 cuts, none wrong before or after. 34 built before, 54 now, none lost. The other two, the net's cut half a side before the post's start and the box at that start, one on each axis, are

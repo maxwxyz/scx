@@ -199,7 +199,9 @@ mod certify;
 mod cone;
 mod held;
 
-pub(super) use certify::{inv4, jacobian, radius, reach, rounding_floor, span_residuals};
+pub(super) use certify::{
+    inv4, jacobian, over_torn, radius, reach, rounding_floor, span_residuals,
+};
 
 /// How the march takes a branch's spans: the decision site
 /// [`DecisionSite::MarchCert`](scx_num::cert::DecisionSite::MarchCert) (row PF3302, research 104

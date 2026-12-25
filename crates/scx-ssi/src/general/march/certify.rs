@@ -12,9 +12,9 @@ use scx_nurbs_surface::ParamAxis;
 use super::super::traced::{Away, CurveBound, Definitions, Reading};
 use super::super::{rims, sampled};
 use super::{
-    Approach, Arc, Certificate, Corr, CutAt, Fix, Hermite, Ivl, Length, March, OnSurface, Point2,
-    Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, iv, node_reach, set_coord,
-    solve4, span_length, up,
+    Approach, Arc, Certificate, Corr, Curve2, CutAt, Fix, Hermite, Ivl, Length, March, OnSurface,
+    Point2, Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, iv, node_reach,
+    set_coord, solve4, span_length, up,
 };
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_algo::krawczyk::{Invert, krawczyk_region};
@@ -77,17 +77,26 @@ pub(super) struct Form {
 /// so how far apart they come is a gap as another.
 pub(super) struct Strip {
     axis: usize,
+    /// From the crease to the extent's end, or from its start to the crease.
     on: Ivl,
+    /// Whether the crease is its lower end.
+    from_crease: bool,
     /// The most the surface is from the carried piece over it.
     pub(super) off: f64,
 }
 
 impl Strip {
-    /// Whether the box `uv` reaches past the crease.
+    /// Whether the box `uv` reaches past the crease, the extent's very end included: on the crease
+    /// alone the surface and the piece are one.
     pub(super) fn meets(&self, uv: [Ivl; 2]) -> bool {
         // Met where a bound is no number.
-        uv.get(self.axis)
-            .is_none_or(|t| !(t.hi <= self.on.lo || self.on.hi <= t.lo))
+        uv.get(self.axis).is_none_or(|t| {
+            if self.from_crease {
+                !(t.hi <= self.on.lo || self.on.hi < t.lo)
+            } else {
+                !(t.hi < self.on.lo || self.on.hi <= t.lo)
+            }
+        })
     }
 
     /// The strip `on` across `axis`, where `n` is carried on over it in place of `whole`: from the
@@ -95,7 +104,7 @@ impl Strip {
     fn new(
         [whole, n]: [&NurbsSurface<3>; 2],
         axis: ParamAxis,
-        on: Ivl,
+        (on, from_crease): (Ivl, bool),
         e: &scx_num::extent2d::Extent2d,
     ) -> Option<Self> {
         let across = |other: ParamAxis, x: scx_num::extent1d::Extent1d| {
@@ -120,6 +129,7 @@ impl Strip {
         Some(Self {
             axis: at,
             on,
+            from_crease,
             off: up(up(on.hi - on.lo) * up(speed(whole)? + speed(n)?)),
         })
     }
@@ -136,6 +146,27 @@ pub(super) struct Torn {
 }
 
 impl Torn {
+    /// The cuts of `n` across `axis` inside `(lo, hi)`, where its two rows are apart; `None` where
+    /// they cannot be told.
+    fn within(n: &NurbsSurface<3>, axis: ParamAxis, [lo, hi]: [f64; 2]) -> Option<Vec<Self>> {
+        let (a, b) = n.knot_vector(axis).ends();
+        if n.period(axis).is_none() || (a <= lo && hi <= b) || n.cut_gap(axis) == Some(0.0) {
+            return Some(Vec::new());
+        }
+        let axis_of = match axis {
+            ParamAxis::U => 0,
+            ParamAxis::V => 1,
+        };
+        let cuts = n.knot_lines(axis, lo, hi)?.filter(|l| l.own == b);
+        Some(
+            cuts.map(|l| Self {
+                axis: axis_of,
+                at: l.at,
+            })
+            .collect(),
+        )
+    }
+
     /// Whether the box `uv` meets the cut, or comes within the parameters' rounding of it.
     pub(super) fn meets(&self, uv: [Ivl; 2]) -> bool {
         // Met where a bound is no number.
@@ -144,6 +175,33 @@ impl Torn {
             !(t.hi + near < self.at || self.at < t.lo - near)
         })
     }
+}
+
+/// Whether the curve `p` on `s` over the extent `e` meets a cut there whose two rows are apart
+/// ([`Torn`]), as far as its control points tell.
+pub(in crate::general) fn over_torn(
+    s: &scx_surface::Surface,
+    e: &scx_num::extent2d::Extent2d,
+    p: &Curve2,
+) -> bool {
+    let scx_surface::Surface::Nurbs(n) = s else {
+        return false;
+    };
+    let (u, v) = (e.x_interval(), e.y_interval());
+    let cuts = [(ParamAxis::U, u), (ParamAxis::V, v)]
+        .map(|(axis, x)| Torn::within(n, axis, [x.min(), x.max()]));
+    if cuts.iter().all(|c| c.as_ref().is_some_and(Vec::is_empty)) {
+        return false;
+    }
+    let Curve2::Nurbs(c) = p else {
+        return true;
+    };
+    let over = (c.points().iter())
+        .map(|&[x, y]| [iv(x), iv(y)])
+        .reduce(|[u, v], [x, y]| [u.hull(x), v.hull(y)]);
+    over.is_none_or(|uv| {
+        (cuts.iter()).any(|c| c.as_ref().is_none_or(|c| c.iter().any(|t| t.meets(uv))))
+    })
 }
 
 /// How far from a line of a joined net a parameter of `t` may be told on its wrong side: the
@@ -271,10 +329,7 @@ fn over_copies(n: &Arc<NurbsSurface<3>>, e: &scx_num::extent2d::Extent2d) -> Opt
             ParamAxis::U => 0,
             ParamAxis::V => 1,
         };
-        if n.cut_gap(axis) != Some(0.0) {
-            let cuts = n.knot_lines(axis, lo, hi)?.filter(|l| l.own == b);
-            out.torn.extend(cuts.map(|l| Torn { axis: at, at: l.at }));
-        }
+        out.torn.extend(Torn::within(n, axis, [lo, hi])?);
         // A knot of the degree's multiplicity is cut at as it is; the other axis keeps its period.
         let mut strips = Vec::new();
         let mut ended = |whole: NurbsSurface<3>| -> Option<Arc<NurbsSurface<3>>> {
@@ -294,8 +349,8 @@ fn over_copies(n: &Arc<NurbsSurface<3>>, e: &scx_num::extent2d::Extent2d) -> Opt
                 net = net.split(axis, k).ok()?.0;
             }
             let past = [
-                from.filter(|&k| lo < k).map(|k| Ivl::new(lo, k)),
-                to.filter(|&k| k < hi).map(|k| Ivl::new(k, hi)),
+                from.filter(|&k| lo < k).map(|k| (Ivl::new(lo, k), false)),
+                to.filter(|&k| k < hi).map(|k| (Ivl::new(k, hi), true)),
             ];
             for on in past.into_iter().flatten() {
                 strips.push(Strip::new([&whole, &net], axis, on, e)?);
@@ -1267,6 +1322,8 @@ impl March<'_, '_> {
         // a span claims only `ToSurfaces`, as `CurveBound::join` joins the two claims. So does one
         // with a span conceded at its distance from the walls, which names no span proved so.
         let bound = Length::from_mm(up(dist + round));
+        // At a cut whose rows are apart the claim is weakened where the answer leaves
+        // ([`over_torn`]), whichever way the branch was proved.
         let is_crossing = walls.is_empty() && !is_held;
         let curve = if is_crossing {
             CurveBound::ToIntersection(bound)
@@ -1294,6 +1351,7 @@ impl March<'_, '_> {
                 walls,
                 read,
                 displaced: false,
+                at_cut: false,
                 stretch: None,
             },
         ))
@@ -3588,6 +3646,12 @@ mod tests {
                 assert!(off <= counted + 1e-15, "{u}: {off} past {counted}");
                 assert_eq!(counted > 0.0, u == lo || u == hi, "{u}: {counted}");
                 assert!(counted <= 8.0 * (hi - to), "{u}: {counted}");
+                assert_eq!(sd.net_over(on).is_some(), counted == 0.0, "{u}");
+                // The point alone, the extent's very end among them.
+                let on = [iv(u), Ivl::new(-0.2, 0.2)];
+                let counted = sd.gap_over(on);
+                assert!(off <= counted + 1e-15, "{u}: {off} past {counted}");
+                assert_eq!(counted > 0.0, u == lo || u == hi, "{u}: {counted}");
                 assert_eq!(sd.net_over(on).is_some(), counted == 0.0, "{u}");
             }
         }

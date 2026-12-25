@@ -734,6 +734,7 @@ fn branch(
             walls: None,
             read: None,
             displaced: false,
+            at_cut: false,
             stretch: None,
         },
     })

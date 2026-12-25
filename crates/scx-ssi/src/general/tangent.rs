@@ -857,6 +857,7 @@ fn branch(
         walls: None,
         read: None,
         displaced: false,
+        at_cut: false,
         stretch: None,
     };
     let b = hermite_branch(&pts, ends, r.closed, certificate, swap).map_err(cut)?;

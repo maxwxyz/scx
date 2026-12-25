@@ -37,7 +37,7 @@ use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_ssi::general::{self, Traced};
+use scx_ssi::general::{self, CurveBound, Traced, Withheld};
 use scx_surface::{Closed, Cylinder, PcurveError, Plane, Surface, pcurve_of};
 
 fn mm(x: f64) -> Length {
@@ -1361,6 +1361,11 @@ fn a_window_on_another_copy_of_a_net_is_traced_as_at_home() {
                 wrong.push(format!("{what}: {} branches", t.branches.len()));
             }
             for b in &t.branches {
+                // Through the mouth, the cut's rows are a rounding apart.
+                let why = (cut > 0.0).then_some(Withheld::Cut);
+                if b.withheld() != why {
+                    wrong.push(format!("{what}: claims {:?}", b.certificate.curve));
+                }
                 let (lo, hi) = b.curve.knot_vector().ends();
                 let q = |i: u32| {
                     let x = lo + (hi - lo) * f64::from(i) / 200.0;
@@ -1390,7 +1395,9 @@ fn a_window_on_another_copy_of_a_net_is_traced_as_at_home() {
 /// Row `PF9189`: a plane through the step a closed net makes at its cut meets it nowhere, so no
 /// curve is proved there, though the net joined over the step crosses the plane either way it is
 /// joined. Where the net's ends meet, the same plane meets it along one line. A plane across the
-/// cut meets the net on both sides of it, whether or not the ends meet.
+/// cut meets the net on both sides of it, whether or not the ends meet: one curve, which claims a
+/// crossing on every plane across it only where the ends meet. Where they are apart it runs on
+/// through the step, and claims its distance from both surfaces.
 #[test]
 fn a_plane_through_the_step_at_a_cut_has_no_curve() {
     use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -1436,8 +1443,25 @@ fn a_plane_through_the_step_at_a_cut_has_no_curve() {
             );
         }
         for d in [0.0, 1e-10, -1e-10] {
-            let met = run_general(&(tube(d), w), &floor, 1e-6).unwrap();
-            assert_eq!(met.branches.len(), 1, "{cut} {d}");
+            for flip in [false, true] {
+                let what = format!("cut {cut}, step {d:e}, flip {flip}");
+                let met = if flip {
+                    run_general(&floor, &(tube(d), w), 1e-6)
+                } else {
+                    run_general(&(tube(d), w), &floor, 1e-6)
+                };
+                let met = met.unwrap();
+                let [b] = met.branches.as_slice() else {
+                    panic!("{what}: {} branches", met.branches.len());
+                };
+                assert_eq!(b.contact(), Contact::Transversal, "{what}");
+                let claimed = matches!(b.certificate.curve, CurveBound::ToIntersection(_));
+                assert_eq!(claimed, d == 0.0, "{what}");
+                let why = (d != 0.0).then_some(Withheld::Cut);
+                assert_eq!(b.withheld(), why, "{what}");
+                let far = b.certificate.curve.to_surfaces().mm();
+                assert!(far <= 1e-8, "{what}: {far:e}");
+            }
         }
     }
 }
