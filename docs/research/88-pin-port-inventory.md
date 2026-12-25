@@ -163601,8 +163601,8 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 
 A chamfer held along its faces' sections (ruling D59) is traced sampled in both modes and owes `ChamferAlong`; that, the
 refusals of `rail_span`, `rail_sweep` and `rail_cells` for it, the sampled readings beside them and the debts on its joints
-landed with PF1992. Read at 63 points of every span, the rails of PF1992's own shapes stood within what their spans state
-but for three things, cured here.
+landed with PF1992. Read at 63 points of every span, rails on PF1992's own shapes stood past what their spans state for
+the first two causes below, cured here; one reading is open ("Not settled").
 
 - **The stations' own rounding.** A span's bound was twice the miss read at three stations, as if those were exact. Toward
   an end where the faces turn tangent they are not: the taper's last equation turns with the feet by the faces' angle
@@ -163622,6 +163622,11 @@ but for three things, cured here.
   seam of a cylinder whose axis lies far off had no length.
 - `scx-ssi`: a square whose rim edge may carry a curve was refused (`AlongRim`) though that edge was proved off the other
   face. It is split now, to the floor and on the ordinary budget; an edge not proved off is refused as before.
+- Not settled: on a thin pipe leaning 150 degrees on another, chamfered 0.1 by 0.05, two of the runs traced have 21135 and
+  25110 spans, and the dense read finds 3772 rail pieces of them past their bound, every one by the chamfer's full width
+  (0.1 and 0.05). In the four spans printed whole that is one or two readings of 33: the station there solved to the full
+  width where its neighbours, inside the bound, solved to the narrow one (0.15 against 4e-5). So the reading jumps to
+  another root and the rail does not; no piece is past its bound otherwise. Why the march takes so many spans is not known.
 - Not proved: the bound is read at stations. A turn of the feet between two of them that is no change of system is not
   seen. An enclosure of a section's length over a box is PF6740.
 - Tests: `a_chamfers_rails_stand_within_their_bound_up_to_a_tangent_end`,
