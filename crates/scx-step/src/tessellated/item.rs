@@ -177,6 +177,16 @@ pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
     all
 }
 
+/// Whether `e` is a drawn annotation.
+fn is_drawn(e: &Instance) -> bool {
+    e.records().iter().any(|r| {
+        matches!(
+            r.name.as_str(),
+            "TESSELLATED_ANNOTATION_OCCURRENCE" | "STYLED_TESSELLATED_ITEM_WITH_COLOURS"
+        )
+    })
+}
+
 /// The meshes of the file, by entity id: every tessellated item a representation lists but
 /// the drawn annotations, and those that a solid, shell, wire or set beside them has already.
 /// One that another representation lists alone is a mesh of its own, and so is one beside a
@@ -187,6 +197,8 @@ pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedM
     let items: BTreeMap<u64, &Instance> = representations
         .iter()
         .flat_map(|r| r.items.iter().copied())
+        // One that is no mesh takes the place of none.
+        .filter(|(_, e)| !is_drawn(e))
         .collect();
     let mut holders = Holders::new(ex, &items);
     let mut all = BTreeMap::new();
@@ -223,13 +235,7 @@ pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedM
         .into_iter()
         .filter_map(|(entity, (representation, context))| {
             let e = ex.get(entity)?;
-            let drawn = e.records().iter().any(|r| {
-                matches!(
-                    r.name.as_str(),
-                    "TESSELLATED_ANNOTATION_OCCURRENCE" | "STYLED_TESSELLATED_ITEM_WITH_COLOURS"
-                )
-            });
-            (!drawn).then(|| ListedMesh {
+            (!is_drawn(e)).then(|| ListedMesh {
                 entity,
                 name: name_of(e).to_owned(),
                 kind: MeshKind::of(e),
