@@ -949,10 +949,36 @@ pub(super) fn affected_plane(p: &[Param]) -> bool {
     })
 }
 
+/// `DRAUGHTING_CALLOUT` and its subtypes in the schemas of AP 203, 214 and 242.
+const CALLOUTS: [&str; 17] = [
+    "ANGULAR_DIMENSION",
+    "CURVE_DIMENSION",
+    "DATUM_FEATURE_CALLOUT",
+    "DATUM_TARGET_CALLOUT",
+    "DIAMETER_DIMENSION",
+    "DIMENSION_CURVE_DIRECTED_CALLOUT",
+    "DRAUGHTING_CALLOUT",
+    "DRAUGHTING_ELEMENTS",
+    "GEOMETRICAL_TOLERANCE_CALLOUT",
+    "LEADER_DIRECTED_CALLOUT",
+    "LEADER_DIRECTED_DIMENSION",
+    "LINEAR_DIMENSION",
+    "ORDINATE_DIMENSION",
+    "PROJECTION_DIRECTED_CALLOUT",
+    "RADIUS_DIMENSION",
+    "STRUCTURED_DIMENSION_CALLOUT",
+    "SURFACE_CONDITION_CALLOUT",
+];
+
+/// Whether `e` is a drawn callout, of any kind.
+pub(super) fn is_callout(e: &Instance) -> bool {
+    let mut names = e.records().iter().map(|r| r.name.as_str());
+    names.any(|n| CALLOUTS.contains(&n))
+}
+
 /// The drawn callouts of the file, all in one entry.
 pub(super) fn callouts(all: &InIdOrder<'_>) -> Option<Skipped> {
-    let callout = |e: &Instance| e.records().iter().any(|r| r.name.ends_with("_CALLOUT"));
-    let mut ids = all.iter().filter(|(_, e)| callout(e)).map(|(id, _)| id);
+    let mut ids = all.iter().filter(|(_, e)| is_callout(e)).map(|(id, _)| id);
     let entity = ids.next()?;
     Some(Skipped {
         entity,

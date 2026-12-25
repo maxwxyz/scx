@@ -458,3 +458,90 @@ fn a_drawn_symbol_on_a_complex_part_shape_is_on_the_part() {
     };
     assert_eq!((one.shape, &one.note.on), (Some(90_030), &NoteOn::Part));
 }
+
+/// `DRAUGHTING_CALLOUT` and its subtypes, each as a simple and as a complex instance: a symbol
+/// whose kind only the name of its geometry says is read from all of them.
+#[test]
+fn a_drawn_symbol_is_read_from_every_kind_of_callout() {
+    for kind in [
+        "ANGULAR_DIMENSION",
+        "CURVE_DIMENSION",
+        "DATUM_FEATURE_CALLOUT",
+        "DATUM_TARGET_CALLOUT",
+        "DIAMETER_DIMENSION",
+        "DIMENSION_CURVE_DIRECTED_CALLOUT",
+        "DRAUGHTING_CALLOUT",
+        "DRAUGHTING_ELEMENTS",
+        "GEOMETRICAL_TOLERANCE_CALLOUT",
+        "LEADER_DIRECTED_CALLOUT",
+        "LEADER_DIRECTED_DIMENSION",
+        "LINEAR_DIMENSION",
+        "ORDINATE_DIMENSION",
+        "PROJECTION_DIRECTED_CALLOUT",
+        "RADIUS_DIMENSION",
+        "STRUCTURED_DIMENSION_CALLOUT",
+        "SURFACE_CONDITION_CALLOUT",
+    ] {
+        let simple = format!("{kind}('',(#90040))");
+        let own = if kind == "DRAUGHTING_CALLOUT" {
+            String::new()
+        } else {
+            format!("{kind}() ")
+        };
+        let complex = format!(
+            "({own}DRAUGHTING_CALLOUT((#90040)) GEOMETRIC_REPRESENTATION_ITEM() \
+             REPRESENTATION_ITEM(''))"
+        );
+        for callout in [simple, complex] {
+            let (ex, ..) = file_with(&format!(
+                "#90011=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','Ra 3.2 all over');\n\
+                 #90020={callout};\n\
+                 #90021=PROPERTY_DEFINITION('pmi validation property','',#90020);\n\
+                 #90022=PROPERTY_DEFINITION_REPRESENTATION(#90021,#90010);\n\
+                 #90040=ANNOTATION_OCCURRENCE('',(),#90041);\n\
+                 #90041=GEOMETRIC_CURVE_SET('surface roughness',());\n"
+            ));
+            let got = drawn(&ex);
+            assert_eq!(got.skipped, vec![], "{callout}");
+            let kinds: Vec<_> = got.symbols.iter().map(|d| d.kind).collect();
+            assert_eq!(kinds, [Kind::SurfaceRoughness], "{callout}");
+        }
+    }
+}
+
+/// A symbol whose drawing, text or feature's component the file refers to and does not have is
+/// named, as is one whose link names a set of drawings read on its feature.
+#[test]
+fn a_drawn_symbol_that_refers_to_what_the_file_lacks_is_named() {
+    let property = "#90021=PROPERTY_DEFINITION('pmi validation property','',#90020);\n\
+                    #90022=PROPERTY_DEFINITION_REPRESENTATION(#90021,#90010);\n";
+    let roughness = "#90020=DRAUGHTING_CALLOUT('',(#90040));\n\
+                     #90040=ANNOTATION_OCCURRENCE('',(),#90041);\n\
+                     #90041=GEOMETRIC_CURVE_SET('surface roughness',());\n";
+    let callout = "#90020=DRAUGHTING_CALLOUT('',());\n";
+    let link = "#90030=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#90031,#90000,#90020);\n\
+                #90031=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',$PDS,.T.);\n\
+                #90032=SHAPE_ASPECT_RELATIONSHIP('',$,#90031,#90001);\n\
+                #90033=SHAPE_ASPECT_RELATIONSHIP('',$,#90031,#99999);\n";
+    for case in [
+        // No callout, by itself and in a drawing.
+        SIMPLE.to_owned(),
+        SIMPLE.to_owned()
+            + "#90020=CHARACTERIZED_ITEM_WITHIN_REPRESENTATION('','',#99999,#90000);\n",
+        SIMPLE.to_owned() + "#90020=CHARACTERIZED_ITEM_WITHIN_REPRESENTATION('','',$,#90000);\n",
+        // No text.
+        roughness.to_owned(),
+        // A feature that lacks a component.
+        SIMPLE.to_owned() + callout + link,
+    ] {
+        let got = drawn(&file_with(&(property.to_owned() + &case)).0);
+        assert_eq!(got.symbols, vec![], "{case}");
+        let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+        assert_eq!(skipped, [(90_021, &Skip::Broken)], "{case}");
+    }
+    let set = "#90030=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#90001,#90000,\
+               SET_REPRESENTATION_ITEM((#99998,#90020)));\n";
+    let (ex, _, [face, _]) = file_with(&(property.to_owned() + SIMPLE + callout + set));
+    let on = NoteOn::Items(vec![FileItem::Face(face)]);
+    assert_eq!(drawn(&ex).symbols[0].note.on, on);
+}

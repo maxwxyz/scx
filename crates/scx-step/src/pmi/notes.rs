@@ -7,7 +7,8 @@
 //! attribute may be) is the part; a datum feature, dimension, tolerance or datum target that is
 //! read is that record; any other shape aspect is its items. An aspect the file gives no items at
 //! all is a note of the whole part: that is how several systems write their general notes. One of
-//! which a part has none is skipped: the rest is not all the note is on.
+//! which a part has none, or names something the file does not have, is skipped: the rest is not
+//! all the note is on.
 //!
 //! [`crate::pmi::read`] lists a note it cannot read as skipped. The lines and characters it reads
 //! are at most a few times what the file holds, however many notes share them.
@@ -19,8 +20,8 @@ use scx_p21::product::representation_params;
 
 use super::losses::attributes;
 use super::{
-    COMPOSITES, FileItem, Line, Note, NoteOn, Pmi, Reader, Record, RecordIds, Skip, Skipped, Why,
-    is_record,
+    COMPOSITES, FileItem, Line, NOWHERE, Note, NoteOn, Pmi, Reader, Record, RecordIds, Skip,
+    Skipped, Why, is_record,
 };
 
 /// The name of the property a note is.
@@ -159,7 +160,8 @@ impl Reader<'_> {
         for (id, e) in self.all.iter() {
             let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
             if let Some(p) = e.record("PROPERTY_DEFINITION_REPRESENTATION") {
-                if let (Some(property), Some(rep)) = (at(p, 0), at(p, 1)) {
+                if let Some(property) = at(p, 0) {
+                    let rep = at(p, 1).unwrap_or(NOWHERE);
                     notes.representations.entry(property).or_default().push(rep);
                 }
             } else if let Some(part) = shape_of(e) {
@@ -319,23 +321,25 @@ impl Reader<'_> {
             if COMPOSITES.iter().any(|n| e.has(n)) {
                 // All it relates to is looked at, whether or not it is of use.
                 visit(self.related.get(&aspect).map_or(0, Vec::len))?;
-                let parts = self.components(aspect);
+                let parts = self.components(aspect)?;
                 if !parts.is_empty() {
                     open.extend(parts);
                     continue;
                 }
             }
-            let mut named = 0;
+            let mut named = false;
             if e.has("DATUM_FEATURE") {
                 for d in self.related.get(&aspect).into_iter().flatten() {
                     if self.get(*d)?.has("DATUM") {
-                        named += self.usages.get(d).map_or(0, Vec::len);
+                        // Each list on its own: their sum may be more than a `usize` holds.
+                        let items = self.usages.get(d).map_or(0, Vec::len);
+                        visit(items)?;
+                        named |= items > 0;
                     }
                 }
-                visit(named)?;
             }
-            any |= named > 0;
-            missing |= named == 0;
+            any |= named;
+            missing |= !named;
         }
         match (missing, any) {
             (true, false) => Ok(Vec::new()),
