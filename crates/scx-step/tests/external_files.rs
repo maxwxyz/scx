@@ -231,6 +231,11 @@ fn every_way_out_of_the_folder_is_marked() {
     for (folder, name, why) in [
         ("", "", Mark::Unnamed),
         ("parts/", " ", Mark::Unnamed),
+        ("", ".", Mark::Unnamed),
+        ("", "parts/", Mark::Unnamed),
+        ("parts", "./", Mark::Unnamed),
+        ("", "parts\\. ", Mark::Unnamed),
+        ("", "parts%2f", Mark::Unnamed),
         ("", "..", Mark::Climbs),
         ("..", "x.stp", Mark::Climbs),
         ("a/../../", "x.stp", Mark::Climbs),
@@ -815,4 +820,97 @@ fn references_to_a_documents_many_definitions_are_bounded() {
     ));
     assert_eq!(files(&i, 12).len(), 1);
     assert!(left_out(&i));
+}
+
+/// The files of a managed document of several definitions, versions or equivalences are in the
+/// order of the records that give them, whichever of its entities each is given to.
+#[test]
+fn a_managed_documents_files_are_in_order_across_its_definitions() {
+    // The document's product #30 has the version #31 with #32 and #33, and the version #35 with
+    // #36; a second product #90 is the same document.
+    let data = |equivalences: &str| {
+        let given: String = [
+            (70, 53, 33),
+            (71, 52, 36),
+            (72, 51, 32),
+            (73, 50, 31),
+            (74, 54, 92),
+        ]
+        .iter()
+        .map(|(k, d, to)| format!("#{k}=APPLIED_DOCUMENT_REFERENCE(#{d},'',(#{to}));\n"))
+        .collect();
+        let files: String = (50..55)
+            .map(|k| format!("#{k}=DOCUMENT_FILE('f{k}','',$,$,'',$);\n"))
+            .collect();
+        let i = read_data(&format!(
+            "{}{}{}#33=PRODUCT_DEFINITION('e','',#31,#8);\n\
+             #35=PRODUCT_DEFINITION_FORMATION('2','',#30);\n\
+             #36=PRODUCT_DEFINITION('f','',#35,#8);\n#45=DOCUMENT('','','',$);\n\
+             #60=APPLIED_DOCUMENT_REFERENCE(#45,'',(#12));\n{equivalences}{files}{given}",
+            part(10),
+            part(30),
+            part(90),
+        ));
+        files_named(&i, 12)
+    };
+    let is = |k: u64, what: u64| format!("#{k}=DOCUMENT_PRODUCT_EQUIVALENCE('','',#45,#{what});\n");
+    assert_eq!(data(&is(61, 30)), ["f53", "f52", "f51", "f50"]);
+    assert_eq!(data(&is(61, 31)), ["f53", "f51", "f50"]);
+    assert_eq!(
+        data(&(is(61, 90) + &is(62, 32) + &is(63, 36) + &is(64, 33))),
+        ["f53", "f52", "f51", "f50", "f54"]
+    );
+}
+
+fn files_named(i: &Imported, definition: u64) -> Vec<String> {
+    files(i, definition)
+        .iter()
+        .map(|f| f.name.clone())
+        .collect()
+}
+
+/// Where the limit cuts a managed document's files, the first ones are kept, not those of its
+/// first definition.
+#[test]
+fn the_limit_keeps_a_managed_documents_first_files() {
+    let n = MAX_EXTERNAL_FILES as u64;
+    // The second definition is given `early` first; the first one more than the limit after it.
+    let late: String = (0..n)
+        .map(|k| format!("#{}=APPLIED_DOCUMENT_REFERENCE(#50,'',(#32));\n", 1_000 + k))
+        .collect();
+    let i = read_data(&format!(
+        "{}{}#33=PRODUCT_DEFINITION('e','',#31,#8);\n#45=DOCUMENT('','','',$);\n\
+         #50=DOCUMENT_FILE('late','',$,$,'',$);\n#51=DOCUMENT_FILE('early','',$,$,'',$);\n\
+         #60=APPLIED_DOCUMENT_REFERENCE(#45,'',(#12));\n\
+         #61=DOCUMENT_PRODUCT_EQUIVALENCE('','',#45,#30);\n\
+         #70=APPLIED_DOCUMENT_REFERENCE(#51,'',(#33));\n{late}",
+        part(10),
+        part(30),
+    ));
+    assert_eq!(files_named(&i, 12), ["early", "late"]);
+    assert!(left_out(&i));
+}
+
+/// A managed document needs no definition: its files may be given to its version or its product,
+/// and the equivalence may name either.
+#[test]
+fn a_managed_document_without_a_definition_has_its_files() {
+    for version in [
+        "PRODUCT_DEFINITION_FORMATION('1','',#30)",
+        "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE('1','',#30,.MADE.)",
+        "(PRODUCT_DEFINITION_FORMATION('1','',#30)\
+         PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE(.MADE.))",
+    ] {
+        for (is, to) in [(30, 30), (30, 31), (31, 30), (31, 31)] {
+            let i = read_data(&format!(
+                "{}#30=PRODUCT('d','d','',());\n#31={version};\n#45=DOCUMENT('','','',$);\n\
+                 #50=DOCUMENT_FILE('a','',$,$,'',$);\n\
+                 #60=APPLIED_DOCUMENT_REFERENCE(#45,'',(#12));\n\
+                 #61=DOCUMENT_PRODUCT_EQUIVALENCE('','',#45,#{is});\n\
+                 #62=APPLIED_DOCUMENT_REFERENCE(#50,'',(#{to}));\n",
+                part(10),
+            ));
+            assert_eq!(files_named(&i, 12), ["a"], "{version} {is} {to}");
+        }
+    }
 }
