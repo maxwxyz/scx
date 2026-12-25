@@ -42,6 +42,7 @@ mod measured;
 mod target;
 mod value;
 
+pub(crate) use measured::{QUANTITIES, dimension_of};
 use target::Targets;
 pub use target::{Item, On};
 use value::{Held, Values, item_name};

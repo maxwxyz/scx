@@ -21,7 +21,9 @@ use scx_p21::{P21Error, Writer};
 use super::error::{AttributeCause, WriteError};
 use super::validation::derived;
 use super::{Omitted, Part, r, refs, s};
-use crate::attributes::{self, MAX_ELEMENTS, MAX_EXPONENT, Measure, Quantity, Unit, Value};
+use crate::attributes::{
+    self, MAX_ELEMENTS, MAX_EXPONENT, Measure, QUANTITIES, Quantity, Unit, Value, dimension_of,
+};
 
 /// Whole numbers below this in size are written as reals, which hold them exactly and which a
 /// reader takes back as whole ([`Param::as_i64`]).
@@ -182,56 +184,13 @@ impl AttributeCounts {
     }
 }
 
-/// The measure types a file states other than those of [`Quantity`]'s own variants (ISO 10303-41
-/// `measure_value`), each with the exponents of its dimension: of length, mass, time, electric
-/// current, temperature, amount of substance and luminous intensity.
-const OTHER_MEASURES: [(&str, [i8; 7]); 27] = [
-    ("ABSORBED_DOSE_MEASURE", [2, 0, -2, 0, 0, 0, 0]),
-    ("ACCELERATION_MEASURE", [1, 0, -2, 0, 0, 0, 0]),
-    ("AMOUNT_OF_SUBSTANCE_MEASURE", [0, 0, 0, 0, 0, 1, 0]),
-    ("CAPACITANCE_MEASURE", [-2, -1, 4, 2, 0, 0, 0]),
-    ("CELSIUS_TEMPERATURE_MEASURE", [0, 0, 0, 0, 1, 0, 0]),
-    ("CONDUCTANCE_MEASURE", [-2, -1, 3, 2, 0, 0, 0]),
-    ("CONTEXT_DEPENDENT_MEASURE", [0; 7]),
-    ("DOSE_EQUIVALENT_MEASURE", [2, 0, -2, 0, 0, 0, 0]),
-    ("ELECTRIC_CHARGE_MEASURE", [0, 0, 1, 1, 0, 0, 0]),
-    ("ELECTRIC_CURRENT_MEASURE", [0, 0, 0, 1, 0, 0, 0]),
-    ("ELECTRIC_POTENTIAL_MEASURE", [2, 1, -3, -1, 0, 0, 0]),
-    ("ENERGY_MEASURE", [2, 1, -2, 0, 0, 0, 0]),
-    ("FORCE_MEASURE", [1, 1, -2, 0, 0, 0, 0]),
-    ("FREQUENCY_MEASURE", [0, 0, -1, 0, 0, 0, 0]),
-    ("ILLUMINANCE_MEASURE", [-2, 0, 0, 0, 0, 0, 1]),
-    ("INDUCTANCE_MEASURE", [2, 1, -2, -2, 0, 0, 0]),
-    ("LUMINOUS_FLUX_MEASURE", [0, 0, 0, 0, 0, 0, 1]),
-    ("LUMINOUS_INTENSITY_MEASURE", [0, 0, 0, 0, 0, 0, 1]),
-    ("MAGNETIC_FLUX_DENSITY_MEASURE", [0, 1, -2, -1, 0, 0, 0]),
-    ("MAGNETIC_FLUX_MEASURE", [2, 1, -2, -1, 0, 0, 0]),
-    ("POWER_MEASURE", [2, 1, -3, 0, 0, 0, 0]),
-    ("PRESSURE_MEASURE", [-1, 1, -2, 0, 0, 0, 0]),
-    ("RADIOACTIVITY_MEASURE", [0, 0, -1, 0, 0, 0, 0]),
-    ("RESISTANCE_MEASURE", [2, 1, -3, -2, 0, 0, 0]),
-    ("SOLID_ANGLE_MEASURE", [0; 7]),
-    ("THERMODYNAMIC_TEMPERATURE_MEASURE", [0, 0, 0, 0, 1, 0, 0]),
-    ("VELOCITY_MEASURE", [1, 0, -1, 0, 0, 0, 0]),
-];
-
-/// The dimensions of [`Quantity`]'s own variants that have one: a length, an area, a volume, a mass
-/// and a time.
-const SIZED: [[i8; 7]; 5] = [
-    [1, 0, 0, 0, 0, 0, 0],
-    [2, 0, 0, 0, 0, 0, 0],
-    [3, 0, 0, 0, 0, 0, 0],
-    [0, 1, 0, 0, 0, 0, 0],
-    [0, 0, 1, 0, 0, 0, 0],
-];
-
 /// How the file states a quantity.
 struct Stated<'a> {
     /// Its measure type.
     measure: &'a str,
     /// The entity type of its named units, where the schema has one.
     unit: Option<&'static str>,
-    /// The exponents of its dimension, as [`OTHER_MEASURES`] has them.
+    /// The exponents of its dimension, as [`QUANTITIES`] has them.
     dimension: [i8; 7],
 }
 
@@ -248,8 +207,13 @@ fn stated(quantity: &Quantity) -> Option<Stated<'_>> {
         Quantity::Ratio => ("RATIO_MEASURE", None, [0; 7]),
         Quantity::Number => ("NUMERIC_MEASURE", None, [0; 7]),
         Quantity::Other(name) => {
-            let (measure, dimension) = OTHER_MEASURES.iter().find(|(n, _)| *n == &**name)?;
-            (*measure, None, *dimension)
+            let dimension = match name.strip_suffix("_MEASURE")? {
+                // Each has a variant of its own.
+                "LENGTH" | "PLANE_ANGLE" | "AREA" | "VOLUME" | "MASS" | "TIME" => return None,
+                "CONTEXT_DEPENDENT" => [0; 7],
+                kind => dimension_of(kind)?,
+            };
+            (&**name, None, dimension)
         }
     };
     Some(Stated {
@@ -266,7 +230,7 @@ const PREFIXES: [&str; 16] = [
 ];
 
 /// The names of the SI units in a file (ISO 10303-41 `si_unit_name`), each with the entity type of
-/// its units, empty for a derived one, and its dimension as [`OTHER_MEASURES`] has them.
+/// its units, empty for a derived one, and its dimension as [`QUANTITIES`] has them.
 const SI_NAMES: [(&str, &str, [i8; 7]); 28] = [
     ("METRE", "LENGTH_UNIT", [1, 0, 0, 0, 0, 0, 0]),
     ("GRAM", "MASS_UNIT", [0, 1, 0, 0, 0, 0, 0]),
@@ -355,10 +319,7 @@ fn measures(quantity: &Quantity, dimension: [i8; 7], name: &str) -> bool {
         Quantity::Number => true,
         Quantity::Other(name) if &**name == "CONTEXT_DEPENDENT_MEASURE" => true,
         // What files state a quantity as that the schema has no type for, a density.
-        Quantity::Ratio => {
-            let typed = OTHER_MEASURES.iter().map(|(_, dimension)| dimension);
-            is(&dimension) || !typed.chain(&SIZED).any(is)
-        }
+        Quantity::Ratio => is(&dimension) || !QUANTITIES.iter().any(|(_, dimension)| is(dimension)),
         _ => is(&dimension),
     }
 }
