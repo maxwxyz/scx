@@ -46,8 +46,9 @@ const TELLS: f64 = 0.5;
 /// The share of its size that a part counts for beside its width, when one of two is cut.
 const SIZED: f64 = 0.25;
 
-/// The most pairs held at once: a resource policy as [`super::super::MOST_WAITING`].
-const MOST_HELD: usize = 1 << 20;
+/// The most pairs held at once, those of the spans that wait among them: a resource policy as
+/// [`super::super::MOST_WAITING`].
+pub(super) const MOST_HELD: usize = 1 << 20;
 
 /// What a walk proves the pairs to be past.
 #[derive(Clone, Copy)]
@@ -223,6 +224,8 @@ pub(super) struct Search<'a, 't> {
     pub(super) path: f64,
     /// The longest path a point may go between the two ends of the answer.
     pub(super) aim: f64,
+    /// The most pairs held at once ([`MOST_HELD`]).
+    pub(super) most: usize,
 }
 
 /// A pair waiting in a span.
@@ -388,17 +391,21 @@ impl<'a> Search<'a, '_> {
         let mut first = Vec::new();
         let tops_b = self.b.tops(budget, stop)?;
         for (a, off_a, via_a) in self.a.tops(budget, stop)? {
+            stop.check()?;
             for (b, off_b, via_b) in &tops_b {
-                first.push(Pair {
+                let pair = Pair {
                     a,
                     b: *b,
                     off: off_a + off_b,
                     via: [via_a, *via_b],
                     line: None,
-                });
+                };
+                if self.asked(&pair) {
+                    self.has_room(first.len(), budget)?;
+                    first.push(pair);
+                }
             }
         }
-        first.retain(|p| self.asked(p));
         let mut stack = Vec::new();
         let nearest = matches!(found.goal, Goal::Least { .. });
         let bound = 0.0;
@@ -438,7 +445,8 @@ impl<'a> Search<'a, '_> {
             }
             let middle = 0.5 * (from + to);
             let width = (to - from) * self.path;
-            let mut left = self.span([from, to], pairs, fine, found, budget, stop)?;
+            let waiting = stack.iter().map(|t: &Todo<'a>| t.pairs.len()).sum();
+            let mut left = self.span([from, to], (pairs, waiting), fine, found, budget, stop)?;
             if left.is_empty() {
                 *done = to;
                 continue;
@@ -511,11 +519,21 @@ impl<'a> Search<'a, '_> {
         })
     }
 
-    /// The pairs not proved past the goal all over the span.
+    /// Whether one more pair can be held beside `held`; the budget counts as run out where none can.
+    fn has_room(&self, held: usize, budget: &Budget) -> Result<(), BodyqError> {
+        if held < self.most {
+            return Ok(());
+        }
+        Err(BodyqError::Exhausted {
+            limit: budget.limit(),
+        })
+    }
+
+    /// The pairs not proved past the goal all over the span, `waiting` more being held for others.
     fn span(
         &mut self,
         [from, to]: [f64; 2],
-        pairs: Vec<Pair<'a>>,
+        (pairs, waiting): (Vec<Pair<'a>>, usize),
         fine: f64,
         found: &mut Found<'a>,
         budget: &mut Budget,
@@ -534,7 +552,10 @@ impl<'a> Search<'a, '_> {
         let mut settled = false;
         loop {
             while let Some(pair) = fresh.pop() {
+                stop.check()?;
                 budget.charge(1)?;
+                let held = waiting + fresh.len() + heap.len() + left.len();
+                self.has_room(held, budget)?;
                 let mut got = look(&pair, &span, found.past(), found.hint, by);
                 let sides: &[usize] = match got {
                     Some(Look::Aside(0)) => &[0],
@@ -557,11 +578,6 @@ impl<'a> Search<'a, '_> {
                 if apart.all > found.past() {
                     found.least = found.least.min(apart.all);
                     continue;
-                }
-                if heap.len() + left.len() >= MOST_HELD {
-                    return Err(BodyqError::Exhausted {
-                        limit: budget.limit(),
-                    });
                 }
                 heap.push(Held { apart, seq, pair });
                 seq += 1;

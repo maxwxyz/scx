@@ -49,7 +49,7 @@ use super::{Aim, BoundaryGap, ContactError, Interiors, Part, Witness, contact, t
 use crate::error::{BodyqError, BodyqRefusal};
 use cross::{crosses, witnessed};
 use near::Near;
-use search::{Body, End, Goal, Search, why};
+use search::{Body, End, Goal, MOST_HELD, Search, why};
 pub use travel::Travel;
 
 mod apart;
@@ -187,6 +187,7 @@ pub fn first_contact(
         size: super::scale(&box_a).max(super::scale(&box_b)),
         path: way.path(way.arm(&box_b)),
         aim,
+        most: MOST_HELD,
     };
     let goal = Goal::Clear(clearance);
     let start = if leave_out.is_empty() {
@@ -359,5 +360,59 @@ fn passing((at, near): (f64, Near<'_>)) -> Passing {
         at,
         gap: near.gap,
         points: near.witness(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::{block, torus};
+
+    /// Fewer pairs than the way needs end the walk as a budget does, with no more proved than with
+    /// room for all of them, and never in a clear way.
+    #[test]
+    fn a_walk_with_no_room_for_its_pairs_ends_short() {
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let up = Frame::new(Point3::new(-20.0, 0.3, 4.0), Vec3::X, Vec3::Y).unwrap();
+        let ring = torus(&up, mm(6.0), mm(1.0), &doc).unwrap().body;
+        let bar = Frame::new(Point3::new(0.0, -1.0, 3.0), Vec3::Z, Vec3::X).unwrap();
+        let bar = block(&bar, [mm(30.0), mm(2.0), mm(2.0)], &doc)
+            .unwrap()
+            .body;
+        let way = Travel::shift(Vec3::X, mm(70.0)).unwrap();
+        let back = way.reversed();
+        let walk = |most: usize| {
+            let size = super::super::scale(&whole(&bar).unwrap().union(whole(&ring).unwrap()));
+            let mut search = Search {
+                a: Body::new(&bar),
+                b: Body::new(&ring),
+                there: &way,
+                back: &back,
+                out: &BTreeSet::new(),
+                size,
+                path: 70.0,
+                aim: 1e-6,
+                most,
+            };
+            let mut budget = Budget::new(200_000);
+            let goal = Goal::Clear(0.1);
+            let got = search.walk([0.0, 1.0], goal, None, &mut budget, &Stop::new());
+            got.unwrap()
+        };
+        assert!(matches!(walk(MOST_HELD), End::Clear { .. }));
+        let mut enough = 1;
+        while let End::Short { to, why, .. } = walk(enough) {
+            assert!(matches!(why, Short::Exhausted(_)), "{why:?}");
+            assert!((0.0..1.0).contains(&to));
+            enough += 1;
+        }
+        // 12 would do if only the pairs of the span at hand counted
+        println!("{enough} pairs");
+        assert!(enough > 12);
     }
 }
