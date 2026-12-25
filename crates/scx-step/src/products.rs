@@ -1177,7 +1177,7 @@ impl Walk<'_> {
             ))));
             return;
         }
-        reach.dangling = reach.dangling.or(self.bringing.absent(rep));
+        reach.dangling = reach.dangling.or_else(|| self.bringing.absent(rep));
         let unit = reach.unit(r.entity);
         let items = self.items.get(rep).map_or(&[][..], Vec::as_slice);
         for (at, item) in items.iter().enumerate() {
