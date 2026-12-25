@@ -750,6 +750,58 @@ mod tests {
         assert!(Form::joined(&[p, q]).is_some());
     }
 
+    /// A turn that goes on past the full circle covers its beginning.
+    #[test]
+    fn a_turn_past_the_full_circle_covers_its_beginning() {
+        let bands = |turns: &[[f64; 2]]| {
+            let all: Vec<Form> = turns
+                .iter()
+                .map(|t| wall([1.0, 2.0, 0.0], 1.0, 4.0, Some(*t)))
+                .collect();
+            Form::joined(&all).is_some()
+        };
+        assert!(bands(&[[0.1, 0.2], [0.5, 3.5], [3.5, 6.8]]));
+        assert!(bands(&[[3.5, 6.8], [0.1, 0.2], [0.5, 3.5]]));
+        // The same without what closes it: 6.5 is 0.217 past the circle.
+        assert!(!bands(&[[0.1, 0.2], [0.5, 3.5], [3.5, 6.5]]));
+        assert!(!bands(&[[0.1, 0.2], [0.5, 3.4], [3.5, 6.8]]));
+        assert!(bands(&[[1.0, 1.0 + TAU], [0.1, 0.2]]));
+    }
+
+    /// Two halves of a whole sphere or ring are the whole one. Pieces that end at a latitude are
+    /// not, whatever their turns.
+    #[test]
+    fn halves_of_a_sphere_or_ring_are_the_whole_one() {
+        let round = |turn| Round {
+            at: [1.0, 2.0, 3.0],
+            axis: [0.0, 0.0, 1.0],
+            from: [1.0, 0.0, 0.0],
+            diameter: 6.0,
+            side: "EXTERNAL",
+            turn: Some(turn),
+        };
+        let halves = [[0.0, PI], [PI, TAU]];
+        type Make = fn(Round, Option<[f64; 2]>) -> Form;
+        let sphere: Make = |round, latitude| Form::Sphere { round, latitude };
+        let ring: Make = |round, latitude| Form::Torus {
+            round,
+            minor: 2.0,
+            latitude,
+        };
+        for make in [sphere, ring] {
+            let pieces = halves.map(|t| make(round(t), None));
+            assert!(pieces[0].joins(&pieces[1]));
+            let mut whole = round([0.0; 2]);
+            whole.turn = None;
+            assert_eq!(Form::joined(&pieces), Some(make(whole, None)));
+            let gap = [[0.0, PI], [PI, 6.0]].map(|t| make(round(t), None));
+            assert_eq!(Form::joined(&gap), None);
+            let one_cut = [None, Some([0.0, 1.0])];
+            let cut = [0, 1].map(|k| make(round(halves[k]), one_cut[k]));
+            assert_eq!(Form::joined(&cut), None);
+        }
+    }
+
     #[test]
     fn walls_beside_each_other_or_of_other_sides_do_not_join() {
         let a = wall([1.0, 2.0, 0.0], 1.0, 10.0, None);
