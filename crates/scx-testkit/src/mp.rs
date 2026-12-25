@@ -1279,7 +1279,7 @@ fn exact_pow(a: f64, n: f64) -> Option<f64> {
 // ---------------------------------------------------------------- input
 
 /// A double written as C99 hex (`0x1.8p+3`, `-0x.fffffffffffffp-1022`, `0xd.71bfp-4`), in
-/// decimal (`1`, `-0`, `-1000.0`, `1e-300`), or as `inf`, `nan` or `snan`, each with an optional sign,
+/// decimal (`1`, `-0`, `-1000.0`, `1e-300`), or as `inf`, `nan`, `qnan` or `snan`, each with an optional sign,
 /// rounded to the nearest double as C's `strtod` does (CORE-MATH's files hold a few hex
 /// values below the subnormals); `None` for anything else.
 pub fn parse_f64(s: &str) -> Option<f64> {
@@ -1292,7 +1292,7 @@ pub fn parse_f64(s: &str) -> Option<f64> {
     let sign = |v: f64| if neg { -v } else { v };
     match body {
         "inf" | "infinity" => return Some(sign(f64::INFINITY)),
-        "nan" | "snan" => return Some(f64::NAN),
+        "nan" | "qnan" | "snan" => return Some(f64::NAN),
         _ => {}
     }
     let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) else {
@@ -1417,7 +1417,9 @@ mod tests {
         assert_eq!(parse_f64("0.1"), Some(0.1));
         assert!(parse_f64("-0").is_some_and(|v| v == 0.0 && v.is_sign_negative()));
         assert_eq!(parse_f64("-inf"), Some(f64::NEG_INFINITY));
-        assert!(parse_f64("snan").is_some_and(f64::is_nan));
+        for nan in ["snan", "-qnan"] {
+            assert!(parse_f64(nan).is_some_and(f64::is_nan));
+        }
         // rounded, ties to even
         assert_eq!(parse_f64("0x1.00000000000008p+0"), Some(1.0));
         assert_eq!(
