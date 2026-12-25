@@ -612,7 +612,8 @@ impl<'a> Item<'a> {
         let Some(vx) = self.b.vertex(v) else {
             return Err(BodyCause::NotFinite.into());
         };
-        let p = p42::point(self.w, geometry::pt(at.unwrap_or(vx.point())))?;
+        let at = at.unwrap_or_else(|| vx.point());
+        let p = p42::point(self.w, geometry::pt(at))?;
         let id = self
             .w
             .add_distinct(Instance::simple("VERTEX_POINT", vec![s(), r(p)]))?;
