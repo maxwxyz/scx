@@ -26,21 +26,23 @@ pub(super) struct Chart {
 }
 
 impl Chart {
-    /// `net` as a chart: degree 1 and one span each way, no weights or equal ones, its two sides
-    /// at an angle. `None` for any other.
+    /// `net` as a chart: degree 1 and one span each way, its two sides at an angle, no weights, or
+    /// equal ones whose products with the points are exact: the surface is made of the stored
+    /// products over the weight, and only then are those the points read here
+    /// ([`NurbsSurface::as_polynomial`] at a distance of 0). `None` for any other.
     pub(super) fn of(net: &NurbsSurface<3>) -> Option<Self> {
-        let one = |axis: ParamAxis| net.knot_vector(axis).degree() == 1;
+        let one = |axis: ParamAxis| net.degree(axis) == 1;
+        if !(one(ParamAxis::U) && one(ParamAxis::V) && net.points().points().len() == 4) {
+            return None;
+        }
+        let (net, apart) = net.as_polynomial()?;
+        if apart != 0.0 {
+            return None;
+        }
         let points = net.points();
         let [a, along_v, along_u, far] =
             [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(i, j)| points.get(i, j).map(|p| Vec3::from(*p)));
         let (a, along_v, along_u, far) = (a?, along_v?, along_u?, far?);
-        let even = net.weights().is_none_or(|w| {
-            let w = w.points();
-            w.iter().all(|x| w.first() == Some(x) && *x > 0.0)
-        });
-        if !(one(ParamAxis::U) && one(ParamAxis::V) && points.points().len() == 4 && even) {
-            return None;
-        }
         let (b, c) = (along_u - a, along_v - a);
         // the rounding of the difference is part of it
         let size = [a, along_v, along_u, far].map(Vec3::length);
@@ -125,6 +127,39 @@ mod tests {
             let chart = Chart::of(&net).unwrap();
             assert!(chart.holds(near, 1e-5), "{up}");
             assert_eq!(chart.holds(wide, 1e-5), both, "{up}");
+        }
+    }
+
+    /// t2 1297D: four points in a plane, all of weight `2^-1057`. The products of the small heights
+    /// underflow, to 0, 0, 0 and the least number, so the surface as stored is `h u v`: within the
+    /// zone on its domain, three of it off the plane a domain's length past it. No chart, though its
+    /// points are flat. The same points with no weights, or with a common one of 1 or a half, whose
+    /// products are exact, are one and go on.
+    #[test]
+    fn a_weighted_net_is_a_chart_only_where_its_products_are_exact() {
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let h = 1.0 / 131_072.0;
+        let points = [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.375 * h],
+            [1.0, 0.0, 0.375 * h],
+            [1.0, 1.0, 0.75 * h],
+        ];
+        let net = |weight: Option<f64>| {
+            let weights = weight.map(|w| Net::new(2, 2, vec![w; 4]).unwrap());
+            let points = Net::new(2, 2, points.to_vec()).unwrap();
+            NurbsSurface::new(line(), line(), points, weights).unwrap()
+        };
+        let tiny = net(Some(f64::from_bits(1 << 17)));
+        let s = Surface::Nurbs(Arc::new(tiny.clone()));
+        let (grown, to) = scx_surface::extend_by_margin(&s, tiny.domain(), 1.0);
+        assert!(to.x_max() >= 2.0 && to.y_max() >= 2.0, "{to:?}");
+        let up = grown.point(Point2::new(2.0, 2.0)).z;
+        assert!((up - 4.0 * h).abs() < 1e-12, "{up}");
+        assert!(Chart::of(&tiny).is_none());
+        for weight in [None, Some(1.0), Some(0.5)] {
+            let chart = Chart::of(&net(weight)).unwrap();
+            assert!(chart.holds(to, 1e-5), "{weight:?}");
         }
     }
 }
