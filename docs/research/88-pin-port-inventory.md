@@ -166026,8 +166026,10 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - **How the turn is read.** In the section square to the axis through the middle of that edge, along the contour that
   holds the two flats: from the edge, face by face, back to it. The wall's stretches on that contour are summed,
   other flats and split patches included; a foot at another height or a cap beside the flats on the same foot is
-  another contour and lends nothing. Where the contour cannot be followed (it runs along an edge or through a vertex,
-  or passes an edge that is neither straight nor a conic) the edit stays with the local edit. The sum is a lower bound:
+  another contour and lends nothing. A straight edge that vertices only part in pieces is read as one. Where the
+  contour cannot be followed (it runs along an edge, through a vertex where edges branch or a conic is parted, or
+  passes an edge that is neither straight nor a conic) the edit is refused and names the two flats, unless all the
+  wall at that height goes no more than half way round: there the corner stays square as before. The sum is a lower bound:
   where the contour leaves the wall it loses what that pass can be off by, read at both ends of the resolution in
   height; between two patches it loses nothing. Only a bound over half a turn brings the wall back: flats 60 degrees
   apart at half the radius leave exactly half, and give the square corner whichever way the bar is turned.

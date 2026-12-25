@@ -10,7 +10,9 @@
 //! on the contour of the two flats, at the height of that edge. That is a convention: nothing in a body says
 //! whether it was cut from a bar or is a plate with a bulged end. A plate's
 //! bulge goes half way round at most, and its corners stay square, so up to
-//! half a turn, and where the turn is not known to be more, they do here.
+//! half a turn they do here. Where the contour cannot be read, and the wall may
+//! go further, the edit is refused: the local edit would leave the corner
+//! outside the bar and say nothing.
 
 use super::flat::support::Wall;
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surface};
@@ -18,7 +20,7 @@ use super::{edge_top, flat, scan, section, without};
 use crate::direct::{Request, construct, stage, topology};
 use crate::thin::outward_plane;
 use scx_brep::op::Report;
-use scx_brep::{Edge, EdgeId, EdgeShape, FaceSide, UvSide};
+use scx_brep::{Edge, EdgeId, EdgeShape, FaceSide, UvSide, Vertex};
 use scx_curve::Curve;
 use scx_local::Motion;
 use scx_num::frame::Frame;
@@ -39,7 +41,8 @@ struct Round {
 /// What to do about an edge that leaves the wall.
 struct Plan {
     /// The flats that can be taken off and cut again, those picked first: a flat
-    /// that goes altogether is then not moved past the wall on its own.
+    /// that goes altogether is then not moved past the wall on its own. None where
+    /// it is not known whether the wall comes back.
     lift: Vec<FaceId>,
     /// The two that meet.
     pair: [FaceId; 2],
@@ -125,7 +128,135 @@ fn rounds(b: &Brep, pair: [FaceId; 2], tick: &mut dyn FnMut() -> Option<()>) -> 
     Some(out)
 }
 
-/// Where an edge passes the section: the edge and which of its passes this is,
+/// A straight edge, whole where vertices only part it: the least id of its
+/// pieces, and its two ends.
+struct Run<'a> {
+    id: EdgeId,
+    ends: [Vertex<'a>; 2],
+}
+
+/// The run of `e`. It goes on through a vertex that has two edges and no more,
+/// both on the one line, one each side of the vertex, between the same faces.
+/// An edge that is not straight stands alone.
+fn run<'a>(b: &Brep, e: Edge<'a>, tick: &mut dyn FnMut() -> Option<()>) -> Option<Run<'a>> {
+    let mut out = Run {
+        id: e.id(),
+        ends: [e.start(), e.end()],
+    };
+    let EdgeShape::Curve {
+        curve: curve @ Curve::Line(_),
+        ..
+    } = e.shape()
+    else {
+        return Some(out);
+    };
+    let zone = b.resolution().zone().mm();
+    let (o, along) = (curve.point(0.), curve.point(1.) - curve.point(0.));
+    let between = |e: Edge<'_>| {
+        let mut on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        on.sort_unstable();
+        on
+    };
+    let faces = between(e);
+    let [start, end] = out.ends;
+    for (at, mut from) in out.ends.iter_mut().zip([end, start]) {
+        let mut last = e.id();
+        loop {
+            tick()?;
+            let edges: Vec<Edge<'a>> = at.edges().collect();
+            let next = match edges[..] {
+                [a, c] if a.id() == last && c.id() != last => c,
+                [c, a] if a.id() == last && c.id() != last => c,
+                _ => break,
+            };
+            let far = if next.start().id() == at.id() {
+                next.end()
+            } else {
+                next.start()
+            };
+            let on_line = matches!(
+                next.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            ) && along.cross(far.point() - o).length() <= zone * along.length()
+                && (far.point() - at.point()).dot(at.point() - from.point()) > 0.;
+            if !on_line || between(next) != faces {
+                break;
+            }
+            out.id = out.id.min(next.id());
+            (last, from, *at) = (next.id(), *at, far);
+        }
+    }
+    Some(out)
+}
+
+/// Whether the wall comes back where `edge` leaves it; None where that is not
+/// known.
+fn comes_back(
+    b: &Brep,
+    round: &Round,
+    edge: &Run<'_>,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<bool> {
+    let [p, q] = edge.ends.map(Vertex::point);
+    let s = p + (q - p) * 0.5;
+    match turn(b, round, edge.id, s, tick) {
+        Some(t) => Some(t > PI),
+        // However its contours run, a wall that goes no further than half way
+        // at that height in all stays as it is.
+        None => (most(b, round, s, tick)? <= PI).then_some(false),
+    }
+}
+
+/// An upper bound of how much of the circle the patches of `round` hold at the
+/// height of `s`, on whatever contours: the boxes of their charts, laid over
+/// each other.
+fn most(b: &Brep, round: &Round, s: Point3, tick: &mut dyn FnMut() -> Option<()>) -> Option<f64> {
+    let zone = b.resolution().zone().mm();
+    let (o, z) = (round.at.origin(), round.at.z().as_vec());
+    let mut arcs: Vec<(f64, f64)> = Vec::new();
+    for &id in &round.patches {
+        tick()?;
+        let f = b.face(id)?;
+        let Surface::Cylinder(c) = f.surface() else {
+            return None;
+        };
+        let uv = f.uv_box()?;
+        let [low, high] = [uv.min(), uv.max()].map(|at| c.point(at));
+        let (h, k) = ((low - s).dot(z), (high - s).dot(z));
+        if h.min(k) > zone || h.max(k) < -zone {
+            continue;
+        }
+        // The chart may go about the axis the other way.
+        let from = if c.frame().z().as_vec().dot(z) > 0. {
+            low
+        } else {
+            high
+        } - o;
+        let from = scx_num::fmath::atan2(
+            from.dot(round.at.y().as_vec()),
+            from.dot(round.at.x().as_vec()),
+        );
+        let pad = about(2. * zone, round.r);
+        let from = (from - pad).rem_euclid(TAU);
+        let to = from + uv.x_max() - uv.x_min() + 2. * pad;
+        arcs.push((from, to.min(TAU)));
+        if to > TAU {
+            arcs.push((0., to - TAU));
+        }
+    }
+    arcs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut sum, mut reach) = (0., 0_f64);
+    for (from, to) in arcs {
+        sum += (to - from.max(reach)).max(0.);
+        reach = reach.max(to);
+    }
+    Some(sum)
+}
+
+/// Where an edge passes the section: the run it is of and which of its passes this is,
 /// the place, and how far from there the true one can be.
 #[derive(Clone, Copy)]
 struct Pass {
@@ -135,21 +266,22 @@ struct Pass {
 }
 
 /// A lower bound of how far `round` goes about its axis on the contour that
-/// holds the two flats of `edge`, in the section square to the axis through the
-/// middle of that edge; None where the contour cannot be followed. A patch of
-/// the wall on another contour there, or at another height, counts for nothing.
+/// holds the two flats of the run `edge`, in the section square to the axis
+/// through `s`, its middle; None where the contour cannot be followed. A patch
+/// of the wall on another contour there, or at another height, counts for
+/// nothing.
 ///
 /// Each end of the wall may be off by what its pass is. Where two patches
 /// share the pass nothing is lost between them.
 fn turn(
     b: &Brep,
     round: &Round,
-    edge: Edge<'_>,
+    edge: EdgeId,
+    s: Point3,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<f64> {
-    let s = edge.start().point() + (edge.end().point() - edge.start().point()) * 0.5;
-    let first = edge.fins().next()?.face;
-    let start = (edge.id(), 0);
+    let first = b.edge(edge)?.fins().next()?.face;
+    let start = (edge, 0);
     let (mut face, mut at, mut sum) = (first, start, 0.);
     loop {
         // Each pass is an end of one stretch of a face, so the walk comes back
@@ -207,8 +339,14 @@ fn stretches(
         if e.fins().all(|fin| fin.face == id) {
             continue;
         }
-        for (k, (p, off)) in passes_of(e, s, z, zone)?.into_iter().enumerate() {
-            let of = (e.id(), k);
+        // The pieces of one run pass where it does, once.
+        let run = run(b, e, tick)?;
+        if passes.iter().any(|(_, pass)| pass.of.0 == run.id) {
+            continue;
+        }
+        let ends = run.ends.map(Vertex::point);
+        for (k, (p, off)) in passes_of(e, ends, s, z, zone)?.into_iter().enumerate() {
+            let of = (run.id, k);
             passes.push((0., Pass { of, p, off }));
         }
     }
@@ -289,17 +427,22 @@ fn stretches(
     Some(out)
 }
 
-/// Where the edge `e` passes the plane through `s` square to `z`, and how far
-/// off each place can be where both are off by up to `zone`. None where it runs
+/// Where the edge `e`, a straight one with the ends of its run, passes the plane
+/// through `s` square to `z`, and how far off each place can be where both are off by up to `zone`. None where it runs
 /// along that plane, or is neither straight nor a conic and comes near it.
-fn passes_of(e: Edge<'_>, s: Point3, z: Vec3, zone: f64) -> Option<Vec<(Point3, f64)>> {
+fn passes_of(
+    e: Edge<'_>,
+    [a, b]: [Point3; 2],
+    s: Point3,
+    z: Vec3,
+    zone: f64,
+) -> Option<Vec<(Point3, f64)>> {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return None;
     };
     let up = |p: Point3| (p - s).dot(z);
     match curve {
         Curve::Line(_) => {
-            let [a, b] = [e.start().point(), e.end().point()];
             let (h, k) = (up(a), up(b));
             if h.min(k) > zone || h.max(k) < -zone {
                 return Some(Vec::new());
@@ -384,10 +527,15 @@ fn plan(
         if old.1.cross(next.1).length() <= scx_local::TANGENT_ANGLE {
             continue;
         }
+        // An edge in pieces is read once, as the whole.
+        let run = run(b, edge, tick)?;
+        if run.id != edge.id() {
+            continue;
+        }
         // The faces it ends on, and whether the edit moves any of the four.
         let mut ends = Vec::new();
         let mut asked = pair.iter().any(|&f| target(f).is_some());
-        for v in [edge.start(), edge.end()] {
+        for v in run.ends {
             let mut on = BTreeSet::new();
             for e in v.edges() {
                 on.extend(e.fins().map(|f| f.face).filter(|f| !pair.contains(f)));
@@ -446,10 +594,16 @@ fn plan(
                 // Half the resolution: nearer the wall the corner stands on it.
                 leaves |= off(*at) <= zone && off(to) > 0.5 * zone;
             }
-            if leaves && turn(b, &round, edge, tick).is_some_and(|t| t > PI) {
+            let back = if leaves {
+                comes_back(b, &round, &run, tick)
+            } else {
+                Some(false)
+            };
+            if back != Some(false) {
                 let mut lift = Vec::new();
                 for id in pair {
-                    if ready(b, id, target(id), &round.patches, tick)? {
+                    // Not known: neither is taken off, and the edit is refused.
+                    if back.is_some() && ready(b, id, target(id), &round.patches, tick)? {
                         lift.push(id);
                     }
                 }
@@ -504,7 +658,7 @@ fn ready(
 
 /// Make the edit where it takes the common edge of two flats out of the wall
 /// of the bar they are cut from; None for any other. Where neither of the two
-/// can be taken off, the edit is refused and names them.
+/// can be taken off, or the wall there cannot be read, the edit is refused and names them.
 pub(in crate::direct) fn leaves(
     b: &Brep,
     faces: &[FaceId],
@@ -665,7 +819,9 @@ mod tests {
                 continue;
             };
             assert!(found.is_none());
-            found = turn(b, round, e, tick);
+            let run = run(b, e, tick).unwrap();
+            let [p, q] = run.ends.map(Vertex::point);
+            found = turn(b, round, run.id, p + (q - p) * 0.5, tick);
         }
         found
     }
@@ -824,8 +980,16 @@ mod tests {
             .unwrap();
         let high = 11. * 0.75;
         let zone = 0.009 * high;
-        let pass =
-            |h: f64, zone: f64| passes_of(e, Point3::new(0., 0., h * high), Vec3::Z, zone).unwrap();
+        let pass = |h: f64, zone: f64| {
+            passes_of(
+                e,
+                [Point3::ORIGIN; 2],
+                Point3::new(0., 0., h * high),
+                Vec3::Z,
+                zone,
+            )
+            .unwrap()
+        };
         for side in [0.99, -0.99] {
             let near = pass(side, zone);
             assert_eq!(near.len(), 2);

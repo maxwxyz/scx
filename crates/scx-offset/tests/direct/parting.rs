@@ -248,3 +248,115 @@ fn half_a_turn_of_wall_reads_the_same_whichever_way_it_faces() {
         }
     });
 }
+
+/// A vertex that only parts a straight edge in two changes nothing, at the height the wall is
+/// read and beside it, on an edge of the wall and on the one the flats share.
+#[test]
+fn a_vertex_on_a_straight_edge_does_not_change_the_wall() {
+    in_both(|cx| {
+        let whole = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let upright: Vec<_> = whole
+            .edges()
+            .filter(|e| {
+                (e.start().point() - e.end().point())
+                    .cross(Vec3::Z)
+                    .length()
+                    < 1e-9
+            })
+            .filter(|e| {
+                let [i, j] = e.fins().map(|f| f.face).collect::<Vec<_>>()[..] else {
+                    return false;
+                };
+                i != j
+            })
+            .collect();
+        assert_eq!(upright.len(), 3);
+        let mut stocks = vec![whole.clone()];
+        for e in &upright {
+            let scx_brep::EdgeShape::Curve { interval, .. } = e.shape() else {
+                panic!("a straight edge");
+            };
+            for past in [0., 0.001] {
+                let t = interval.mid() + past;
+                let split = scx_local::split_edge(&whole, e.id(), t, cx).unwrap();
+                assert_eq!(split.done.body.edges().count(), whole.edges().count() + 1);
+                stocks.push(split.done.body);
+            }
+        }
+        for (k, b) in stocks.iter().enumerate() {
+            let [x, y] = [0., 40.].map(|a| facing(b, at(a)));
+            for (picks, flats) in [
+                (&[x, y][..], [10.8, 10.8]),
+                (&[x], [10.8, 10.]),
+                (&[y], [10., 10.8]),
+            ] {
+                let made = direct::move_faces(b, picks, Motion::Offset(mm(0.8)), cx).unwrap();
+                let v = valid(&made.body, cx);
+                assert!((v - apart(17., &flats)).abs() < 1e-6, "{k} {flats:?} {v}");
+                assert_eq!(made.body.faces().count(), 6, "{k} {flats:?}");
+            }
+        }
+    });
+}
+
+/// `b` with its face `id` cut in two along `z = 0`.
+fn cut_level(b: &Brep, id: FaceId, curve: scx_curve::Curve, cx: &mut Cx<'_>) -> Brep {
+    let cut = scx_boolean::Cut::whole(curve);
+    let made = scx_boolean::imprint_curves(b, id, &[cut], cx).unwrap();
+    let made = made.done.body;
+    assert_eq!(made.faces().count(), b.faces().count() + 1);
+    made
+}
+
+/// A wall cut in two level with the middle of the flats' edge is not read there. The edit is
+/// refused by name and no corner is left outside the bar.
+#[test]
+fn a_wall_that_cannot_be_read_is_refused() {
+    in_both(|cx| {
+        let b = stock(&[(0., 10.), (40., 10.)], 8.5, cx);
+        let wall = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let round =
+            scx_curve::Circle::new(frame(0., 0., 0.), mm(11.), scx_num::frame::Sense::Forward)
+                .unwrap();
+        let b = cut_level(&b, wall, scx_curve::Curve::Circle(round), cx);
+        let [x, y] = [0., 40.].map(|a| facing(&b, at(a)));
+        let refused = direct::move_faces(&b, &[x], Motion::Offset(mm(0.8)), cx).unwrap_err();
+        let said = format!("{refused:?}");
+        assert!(said.contains("TopologyChanges"), "{said}");
+        for id in [x, y] {
+            assert!(said.contains(&format!("{id:?}")), "{said}");
+        }
+        // Short of the wall there is nothing to read.
+        let near = direct::move_faces(&b, &[x], Motion::Offset(mm(0.1)), cx).unwrap();
+        assert_eq!(near.body.faces().count(), 6);
+    });
+}
+
+/// The bulge of a plate goes less than half way round whatever its contour is cut into: its
+/// corners stay square where the contour is not read.
+#[test]
+fn a_plate_whose_side_is_cut_level_keeps_its_square_corners() {
+    in_both(|cx| {
+        let block = scx_make::block(&frame(-6., -8., -8.5), [mm(30.), mm(16.), mm(17.)], cx)
+            .unwrap()
+            .body;
+        let disk = stock(&[], 8.5, cx);
+        let b = scx_boolean::boolean(&disk, &block, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let first = valid(&b, cx);
+        let side = facing(&b, -Vec3::Y);
+        let line = scx_curve::Line::new(Point3::new(0., -8., 0.), Vec3::X).unwrap();
+        let b = cut_level(&b, side, scx_curve::Curve::Line(line), cx);
+        let back = facing(&b, -Vec3::X);
+        for d in [1., 3., 6.] {
+            let made = direct::move_faces(&b, &[back], Motion::Offset(mm(d)), cx).unwrap();
+            let v = valid(&made.body, cx);
+            assert!((v - first - 16. * 17. * d).abs() < 1e-6, "{d} {v}");
+        }
+    });
+}
