@@ -41,7 +41,7 @@
 //!
 //! **Two limits of floating point.** Where the distance grows with the fourth power about its least
 //! value, as over a line that touches the circle below it, it is level to rounding over a length
-//! far below a micron, and any point of that is the place (`least::LEVEL_MOST`). And two
+//! below a micron, and any point of that is the place (`least::LEVEL_MOST`). And two
 //! boundaries that cross by no more than coincidence count as touching.
 //!
 //! **What it does not answer** it says. A budget that runs out, and two surfaces that keep nearly
