@@ -29,7 +29,7 @@ use super::document::{Document, R, Unread, flag, moved, need};
 use super::error::{Malformed, ReadError};
 use super::geometry;
 use super::requirements;
-use super::tree::{At, Tree};
+use super::tree::{At, Tree, Wrong};
 use super::units::Units;
 use crate::uuid::Uuid;
 use crate::write::{EntityId, Identified, PERSISTENT_ID, Requirements};
@@ -145,6 +145,16 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
         }
         keep
     })?;
+    parts(&tree, passed_over, opts, cx).map_err(|w| tree.place(w))
+}
+
+/// The part in `tree`.
+fn parts(
+    tree: &Tree<'_>,
+    passed_over: Vec<String>,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Model, Wrong> {
     let root = tree.root();
     let document = root
         .child("QPId")
@@ -194,7 +204,7 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
         .flat_map(At::children)
     {
         let index = out.bodies.len();
-        let id = b.id().ok();
+        let id = b.number();
         if id.is_some_and(|id| foreign.contains(&id)) {
             continue;
         }
@@ -209,7 +219,7 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
         match read {
             Ok(b) => out.bodies.extend(b),
             Err(why) => out.skipped.push(NotRead {
-                id: b.id().ok(),
+                id: b.number(),
                 element: b.name().to_owned(),
                 why,
             }),
@@ -234,7 +244,7 @@ fn the_part<'t, 'a>(
         .named(product, "RootPart")
         .ok()
         .filter(|p| p.name() == "Part")
-        .and_then(|p| p.id().ok());
+        .and_then(|p| p.number());
     let parts: Vec<At<'t, 'a>> = product
         .child("PartSet")
         .into_iter()
@@ -242,13 +252,13 @@ fn the_part<'t, 'a>(
         .collect();
     let Some(part) = parts
         .iter()
-        .find(|p| named.is_some() && p.id().ok() == named)
+        .find(|p| named.is_some() && p.number() == named)
         .or_else(|| parts.first())
         .copied()
     else {
         return (None, None);
     };
-    let own = part.id().ok();
+    let own = part.number();
     let mut lists = |p: At<'t, 'a>| -> Vec<u32> {
         [
             "BodyIds",
@@ -261,10 +271,10 @@ fn the_part<'t, 'a>(
         .collect()
     };
     let mut foreign = BTreeSet::new();
-    for p in parts.iter().filter(|p| p.id().ok() != own) {
+    for p in parts.iter().filter(|p| p.number() != own) {
         foreign.extend(lists(*p));
         skipped.push(NotRead {
-            id: p.id().ok(),
+            id: p.number(),
             element: p.name().to_owned(),
             why: Unread::kind_of(*p),
         });
@@ -302,7 +312,7 @@ fn body<'t, 'a>(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> R<Vec<ModelBody>> {
-    let id = b.id().map_err(|_| Unread::Number)?;
+    let id = b.number().ok_or(Unread::Number)?;
     if b.child("Transform").is_some() {
         return Err(Unread::Transform);
     }
@@ -485,7 +495,7 @@ impl<'t, 'a> Restated<'t, 'a> {
         let f = own(d, id, "Face", used)?;
         self.mark(f);
         let s = d.named(f, "Surface")?;
-        let sid = s.id().map_err(|_| Unread::Number)?;
+        let sid = s.number().ok_or(Unread::Number)?;
         let surface = if let Some(k) = self.surfaces.get(&sid) {
             *k
         } else {
@@ -562,7 +572,7 @@ impl<'t, 'a> Restated<'t, 'a> {
     }
 
     fn edge(&mut self, d: &mut Document<'t, 'a>, e: At<'t, 'a>) -> R<u64> {
-        let id = e.id().map_err(|_| Unread::Number)?;
+        let id = e.number().ok_or(Unread::Number)?;
         if let Some(k) = self.edges.get(&id) {
             return Ok(*k);
         }
@@ -575,7 +585,7 @@ impl<'t, 'a> Restated<'t, 'a> {
         let end = d.named(e, "VertexEnd")?;
         let ends = [self.vertex(d, begin)?, self.vertex(d, end)?];
         let c = d.named(e, "Curve")?;
-        let cid = c.id().map_err(|_| Unread::Number)?;
+        let cid = c.number().ok_or(Unread::Number)?;
         let curve = if let Some(k) = self.curves.get(&cid) {
             *k
         } else {
@@ -599,7 +609,7 @@ impl<'t, 'a> Restated<'t, 'a> {
     }
 
     fn vertex(&mut self, d: &mut Document<'t, 'a>, v: At<'t, 'a>) -> R<u64> {
-        let id = v.id().map_err(|_| Unread::Number)?;
+        let id = v.number().ok_or(Unread::Number)?;
         if let Some(k) = self.vertices.get(&id) {
             return Ok(*k);
         }
@@ -632,7 +642,7 @@ impl<'t, 'a> Restated<'t, 'a> {
         let mut out = BTreeMap::new();
         for e in &self.marked {
             if let Some(uuid) = persistent(*e)? {
-                out.insert(e.id().map_err(|_| Unread::Number)?, uuid);
+                out.insert(e.number().ok_or(Unread::Number)?, uuid);
             }
         }
         Ok(out)

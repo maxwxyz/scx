@@ -1179,6 +1179,140 @@ fn many_requirements_on_one_large_definition_end() {
     assert!(m.skipped.iter().all(|s| s.why == Unread::Limit));
 }
 
+/// The same with one long number: every look at it counts, byte for byte.
+#[test]
+fn many_requirements_on_one_long_number_end() {
+    let body = bodies::plate();
+    let mut r = requirements(&body);
+    r.marks.clear();
+    r.pmi.datums.clear();
+    r.pmi.targets.clear();
+    r.pmi.dimensions.clear();
+    r.pmi
+        .tolerances
+        .retain(|t| t.kind == ToleranceKind::Flatness);
+    assert_eq!(r.pmi.tolerances.len(), 1);
+    let value = r.pmi.tolerances[0].value_mm;
+    let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(r);
+    let text = text_of(&part).0;
+    let long = 1 << 20;
+    let end = "</ToleranceValue>";
+    let text = text.replacen(end, &format!("{}{end}", "0".repeat(long)), 1);
+    let from = text.find("<FlatnessCharacteristicNominal ").unwrap();
+    let end = "</FlatnessCharacteristicNominal>";
+    let to = from + text[from..].find(end).unwrap() + end.len();
+    let one = &text[from..to];
+    let id = one.split('"').nth(1).unwrap();
+    let many: String = (100_000..105_000)
+        .map(|n| one.replacen(&format!("\"{id}\""), &format!("\"{n}\""), 1))
+        .collect();
+    let m = read(&format!("{}{many}{}", &text[..to], &text[to..]));
+    let tolerances = &m.requirements.pmi.tolerances;
+    // The first is as good as any: digits of nothing change no value.
+    assert_eq!(tolerances[0].value_mm, value);
+    let most = scx_qif::read::MAX_WORK / long + 1;
+    assert!(tolerances.len() <= most, "{}", tolerances.len());
+    assert_eq!(tolerances.len() + m.skipped.len(), 5001);
+    assert!(m.skipped.iter().all(|s| s.why == Unread::Limit));
+}
+
+/// A tolerance of zero at a material condition comes back, and a negative one is none.
+#[test]
+fn a_zero_tolerance_comes_back() {
+    let body = bodies::plate();
+    let mut r = requirements(&body);
+    r.marks.clear();
+    r.pmi.dimensions.clear();
+    r.pmi.targets.clear();
+    r.pmi
+        .tolerances
+        .retain(|t| t.kind == ToleranceKind::Position);
+    let t = &mut r.pmi.tolerances[0];
+    (t.value_mm, t.material) = (0.0, Some(Material::Maximum));
+    let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(r);
+    let text = text_of(&part).0;
+    let m = read(&text);
+    assert_eq!(m.skipped, []);
+    let t = &m.requirements.pmi.tolerances[0];
+    assert_eq!((t.value_mm, t.material), (0.0, Some(Material::Maximum)));
+    let m = read(&text.replacen("<ToleranceValue>0<", "<ToleranceValue>-1<", 1));
+    assert!(m.requirements.pmi.tolerances.is_empty());
+    assert_eq!(m.skipped[0].why, Unread::Number);
+}
+
+/// A target on faces or an edge has no place for the direction it moves in: the target is read,
+/// and that it moves is named.
+#[test]
+fn a_movable_target_on_faces_or_an_edge_says_what_is_left_out() {
+    let body = bodies::plate();
+    let mut r = requirements(&body);
+    let fixed = |t: &Target<On>| matches!(t.kind, TargetKind::Area(_) | TargetKind::Curve(_));
+    r.marks.clear();
+    r.pmi.dimensions.clear();
+    r.pmi.tolerances.clear();
+    r.pmi.targets.retain(fixed);
+    let area = r
+        .pmi
+        .targets
+        .iter()
+        .any(|t| matches!(t.kind, TargetKind::Area(_)));
+    let curve = r
+        .pmi
+        .targets
+        .iter()
+        .any(|t| matches!(t.kind, TargetKind::Curve(_)));
+    assert!(area && curve);
+    let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(r.clone());
+    let text = text_of(&part).0;
+    assert_eq!(read(&text).skipped, []);
+    let end = "</DatumTarget>";
+    let moving = "<MovableDatumTarget><DatumTargetTranslationDirection>0 0 1\
+                  </DatumTargetTranslationDirection></MovableDatumTarget>";
+    let m = read(&text.replace(end, &format!("{moving}{end}")));
+    assert_eq!(m.requirements.pmi.targets.len(), r.pmi.targets.len());
+    assert!(m.requirements.pmi.targets.iter().all(fixed));
+    assert_eq!(m.skipped.len(), r.pmi.targets.len());
+    let targets: Vec<u32> = Node::read(&text)
+        .named("DatumTarget")
+        .iter()
+        .map(|t| t.id())
+        .collect();
+    for (s, id) in m.skipped.iter().zip(targets) {
+        assert_eq!((s.element.as_str(), s.id), ("MovableDatumTarget", Some(id)));
+    }
+}
+
+/// A body of many pieces is taken apart once, not once for each piece: every shell is found on
+/// its own piece.
+#[test]
+fn every_shell_of_many_pieces_is_found() {
+    let cubes: Vec<Brep> = (0..40)
+        .map(|k| bodies::emptied(&block([3.0 * f64::from(k), 0.0, 0.0], [1.0; 3])))
+        .collect();
+    let patch = bodies::patch();
+    let all: Vec<&Brep> = cubes.iter().chain([&patch]).collect();
+    let body = compound(&all, &Document::default()).unwrap().0;
+    let text = plain("Many", &body);
+    let root = Node::read(&text);
+    let m = read(&text);
+    assert_eq!(m.skipped, []);
+    assert_eq!(m.bodies.len(), 41);
+    let mut found = Vec::new();
+    for b in &m.bodies {
+        let own: Vec<u32> = b
+            .entities
+            .iter()
+            .filter(|e| matches!(e.entity, Entity::Shell(_)))
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(own.len(), 1);
+        found.extend(own);
+    }
+    found.sort_unstable();
+    let shells: Vec<u32> = root.named("Shell").iter().map(|s| s.id()).collect();
+    assert_eq!(found, shells);
+}
+
 /// A datum without its feature is not read, and then neither is what refers to it: every letter
 /// of a record read is a datum's of the same part.
 #[test]

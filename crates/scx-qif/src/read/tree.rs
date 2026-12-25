@@ -2,7 +2,7 @@
 //! The elements of a document, those a reader asks for, as a flat list.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::error::{Malformed, Position, ReadError};
 use super::xml::{Event, Reader};
@@ -16,26 +16,41 @@ pub const MAX_ELEMENTS: usize = 1 << 22;
 /// one large element, so that work is not bounded by the document's size.
 pub const MAX_WORK: usize = 1 << 26;
 
-/// The steps taken so far.
+/// A text up to this long costs no step beside its element's, a longer one a step for each byte.
+const SHORT: usize = 64;
+
+/// The steps taken so far, and the elements looked at.
 #[derive(Debug, Default)]
-pub(crate) struct Work(usize);
+pub(crate) struct Work {
+    steps: usize,
+    seen: BTreeSet<usize>,
+}
 
 impl Work {
     /// Counts `n` more steps; `None` beyond [`MAX_WORK`], and from then on.
     pub fn spend(&mut self, n: usize) -> Option<()> {
-        self.0 = self.0.saturating_add(n);
-        (self.0 <= MAX_WORK).then_some(())
+        self.steps = self.steps.saturating_add(n);
+        (self.steps <= MAX_WORK).then_some(())
     }
 
-    /// Counts looking through `e`, whose children a reader searches by name.
+    /// Counts looking through `e`: everything a reader may do with what is in it, however often
+    /// something refers to it. The first look is one step for each child, since each element has
+    /// only one. Every other one is all there is in the element: its elements and long texts.
     pub fn visit(&mut self, e: At<'_, '_>) -> Option<()> {
         // Counted when the document was read, so that a refused look costs nothing.
-        self.spend(1 + e.node().map_or(0, |n| n.children))
+        self.spend(0)?;
+        let first = self.seen.insert(e.index);
+        self.spend(
+            e.node()
+                .map_or(1, |n| if first { 1 + n.children } else { n.weight }),
+        )
     }
 }
 
 struct Node<'a> {
     name: &'a str,
+    /// Its attributes. Their values, as its own text, are kept without white space round them, so
+    /// that no look at them has to pass over it again.
     given: Vec<(String, String)>,
     text: Cow<'a, str>,
     /// Where it starts, in bytes.
@@ -45,12 +60,37 @@ struct Node<'a> {
     next: usize,
     /// How many children it has.
     children: usize,
+    /// The steps of a look at all there is in it.
+    weight: usize,
+}
+
+/// The steps of a look at `text`.
+const fn long(text: &str) -> usize {
+    if text.len() > SHORT { text.len() } else { 0 }
+}
+
+/// `text` without white space round it.
+fn trimmed(text: Cow<'_, str>) -> Cow<'_, str> {
+    match text {
+        Cow::Borrowed(t) => Cow::Borrowed(t.trim()),
+        Cow::Owned(t) if t.trim().len() == t.len() => Cow::Owned(t),
+        Cow::Owned(t) => Cow::Owned(t.trim().to_owned()),
+    }
 }
 
 /// A document's elements in document order, the root first.
 pub(crate) struct Tree<'a> {
     text: &'a str,
     nodes: Vec<Node<'a>>,
+}
+
+/// What makes a document wrong and where, as an offset. Finding the line and column is a look
+/// through all the text before, so it is done once, for the error a reader returns
+/// ([`Tree::place`]), and never for one that is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Wrong {
+    at: usize,
+    what: Malformed,
 }
 
 /// An element of a [`Tree`].
@@ -108,7 +148,18 @@ impl<'a> Tree<'a> {
                 }
             }
             let Some(e) = e else {
-                open.pop();
+                let Some((done, _)) = open.pop() else {
+                    continue;
+                };
+                let mut weight = 0;
+                if let Some(n) = nodes.get_mut(done) {
+                    n.text = trimmed(std::mem::take(&mut n.text));
+                    n.weight = n.weight.saturating_add(long(&n.text));
+                    weight = n.weight;
+                }
+                if let Some(p) = open.last().and_then(|o| nodes.get_mut(o.0)) {
+                    p.weight = p.weight.saturating_add(weight);
+                }
                 continue;
             };
             let name = e.name;
@@ -145,14 +196,22 @@ impl<'a> Tree<'a> {
                     p.children += 1;
                 }
             }
+            let mut given = e.given;
+            for (_, v) in &mut given {
+                if v.trim().len() != v.len() {
+                    *v = v.trim().to_owned();
+                }
+            }
+            let weight = 1 + given.iter().map(|(_, v)| long(v)).sum::<usize>();
             nodes.push(Node {
                 name,
-                given: e.given,
+                given,
                 text: Cow::Borrowed(""),
                 at: e.at,
                 first: 0,
                 next: 0,
                 children: 0,
+                weight,
             });
             open.push((index, 0));
         }
@@ -172,8 +231,16 @@ impl<'a> Tree<'a> {
         }
     }
 
+    /// The error `w` is, with its place in the text.
+    pub fn place(&self, w: Wrong) -> ReadError {
+        ReadError::Malformed {
+            at: Position::of(self.text, w.at),
+            what: w.what,
+        }
+    }
+
     /// Every element with a number, by it.
-    pub fn by_id(&self) -> Result<BTreeMap<u32, At<'_, 'a>>, ReadError> {
+    pub fn by_id(&self) -> Result<BTreeMap<u32, At<'_, 'a>>, Wrong> {
         let mut out = BTreeMap::new();
         for index in 0..self.nodes.len() {
             let at = At { tree: self, index };
@@ -204,7 +271,7 @@ impl<'t, 'a> At<'t, 'a> {
 
     /// Its own text without white space round it.
     pub fn text(self) -> &'t str {
-        self.node().map_or("", |n| n.text.trim())
+        self.node().map_or("", |n| &n.text)
     }
 
     pub fn given(self, name: &str) -> Option<&'t str> {
@@ -212,7 +279,7 @@ impl<'t, 'a> At<'t, 'a> {
             .given
             .iter()
             .find(|(n, _)| n == name)
-            .map(|(_, v)| v.trim())
+            .map(|(_, v)| v.as_str())
     }
 
     pub fn children(self) -> impl Iterator<Item = At<'t, 'a>> {
@@ -237,32 +304,36 @@ impl<'t, 'a> At<'t, 'a> {
         path.iter().try_fold(self, |at, name| at.child(name))
     }
 
-    pub fn wrong(self, what: Malformed) -> ReadError {
-        ReadError::Malformed {
-            at: self
-                .node()
-                .map_or(Position::START, |n| Position::of(self.tree.text, n.at)),
+    /// That it is wrong: `what`.
+    pub fn wrong(self, what: Malformed) -> Wrong {
+        Wrong {
+            at: self.node().map_or(0, |n| n.at),
             what,
         }
     }
 
-    /// Its number (`QIFIdType`).
-    pub fn id(self) -> Result<u32, ReadError> {
-        self.given("id")
-            .and_then(id)
-            .ok_or_else(|| self.wrong(Malformed::Id))
+    /// Its number (`QIFIdType`), if it has one.
+    pub fn number(self) -> Option<u32> {
+        self.given("id").and_then(id)
+    }
+
+    /// Its number, which it must have.
+    pub fn id(self) -> Result<u32, Wrong> {
+        self.number().ok_or_else(|| self.wrong(Malformed::Id))
     }
 
     /// The identifier it holds.
-    pub fn uuid(self) -> Result<Uuid, ReadError> {
+    pub fn uuid(self) -> Result<Uuid, Wrong> {
         Uuid::new(self.text()).map_err(|_| self.wrong(Malformed::Uuid))
     }
 }
 
 /// The number `text` writes as an id (`[1-9][0-9]*`, 32 bits).
 pub(crate) fn id(text: &str) -> Option<u32> {
-    let plain = text.bytes().all(|c| c.is_ascii_digit()) && !text.starts_with('0');
-    text.parse().ok().filter(|_| plain)
+    // No longer than the greatest: what is not a number need not be looked through.
+    let plain =
+        text.len() <= 10 && text.bytes().all(|c| c.is_ascii_digit()) && !text.starts_with('0');
+    if plain { text.parse().ok() } else { None }
 }
 
 /// The number `text` writes, finite. The schemas have `xs:decimal` or `xs:double`; neither
@@ -282,6 +353,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::NAMESPACE;
 
     const TEXT: &str = r#"<QIFDocument xmlns="http://qifstandards.org/xsd/qif3"
         versionQIF="3.0.0"><Results>a<b id="1"/>c<x:b xmlns:x="urn:x"><b/></x:b></Results><Plan><b/></Plan></QIFDocument>"#;
@@ -306,13 +378,51 @@ mod tests {
     #[test]
     fn the_work_of_a_document_is_bounded() {
         let mut work = Work::default();
+        // The root, its two children: three steps, then none.
         assert_eq!(work.spend(MAX_WORK - 3), Some(()));
         let tree = Tree::read(TEXT, |_, _| true).unwrap();
-        // The root, its two children: three steps, then none.
         assert_eq!(work.visit(tree.root()), Some(()));
         assert_eq!(work.visit(tree.root()), None);
         assert_eq!(work.spend(0), None);
         assert_eq!(work.spend(usize::MAX), None);
+    }
+
+    /// Another look at an element costs what there is in it, long texts byte for byte. White space
+    /// round a text is gone when the document is read.
+    #[test]
+    fn a_second_look_costs_all_there_is_in_an_element() {
+        let (blank, long) = (" ".repeat(1000), "7".repeat(1000));
+        let text = format!(
+            "<QIFDocument xmlns=\"{NAMESPACE}\" versionQIF=\"3\"><A><B a=\"{long}\">{blank}1 \
+             2<!-- -->{blank}</B><C><D>{long}</D></C></A></QIFDocument>"
+        );
+        let tree = Tree::read(&text, |_, _| true).unwrap();
+        let a = tree.root().child("A").unwrap();
+        assert_eq!(a.child("B").unwrap().text(), "1 2");
+        let kept: usize = tree.nodes.iter().map(|n| n.text.len()).sum();
+        assert_eq!(kept, 1003);
+        let mut work = Work::default();
+        work.visit(a).unwrap();
+        assert_eq!(work.steps, 3);
+        work.visit(a).unwrap();
+        // A, B, C and D, and the two long texts.
+        assert_eq!(work.steps, 3 + 4 + 2000);
+    }
+
+    /// An error is an offset until a reader returns it.
+    #[test]
+    fn an_error_has_its_place_only_when_it_is_returned() {
+        let text = TEXT.replace("id=\"1\"", "id=\"x\"");
+        let tree = Tree::read(&text, |_, _| true).unwrap();
+        let b = tree.root().find(&["Results", "b"]).unwrap();
+        let w = b.id().unwrap_err();
+        assert_eq!(w.at, text.find("<b id").unwrap());
+        assert_eq!(b.number(), None);
+        let place = |line, column| ReadError::Malformed {
+            at: Position { line, column },
+            what: Malformed::Id,
+        };
+        assert_eq!(tree.place(w), place(2, 38));
     }
 
     #[test]

@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::error::{Malformed, ReadError};
-use super::tree::{At, Tree, Work, id, number};
+use super::tree::{At, Tree, Work, Wrong, id, number};
 use super::units::Units;
 use crate::time::is_date_time;
 use crate::uuid::Uuid;
@@ -289,6 +289,15 @@ pub fn results(
         "ActualComponent" => matches!(name, "SerialNumber" | "AsmPathId"),
         _ => true,
     })?;
+    read(&tree, parts, assume_units).map_err(|w| tree.place(w))
+}
+
+/// The results in `tree`; `parts` are what it does not have of the result sets, by their places.
+fn read(
+    tree: &Tree<'_>,
+    mut parts: BTreeMap<usize, Vec<String>>,
+    assume_units: Option<scx_p21::units::Units>,
+) -> Result<Results, Wrong> {
     let root = tree.root();
     let mut out = Results {
         document: root
@@ -341,7 +350,7 @@ pub fn results(
                 }
                 Err(why) => out.skipped.push(Skipped::Measurement {
                     set,
-                    id: m.id().ok(),
+                    id: m.number(),
                     why,
                 }),
             }
@@ -397,7 +406,7 @@ fn time(
 }
 
 /// The identifiers of the documents this one refers to, by the numbers it gives them.
-fn others(root: At<'_, '_>) -> Result<BTreeMap<u32, Uuid>, ReadError> {
+fn others(root: At<'_, '_>) -> Result<BTreeMap<u32, Uuid>, Wrong> {
     let mut out = BTreeMap::new();
     for d in root
         .child("ExternalQIFReferences")
@@ -426,7 +435,7 @@ impl<'t, 'a> Reader<'t, 'a> {
     fn measurement(&mut self, m: At<'t, 'a>) -> Result<Measurement, Unreadable> {
         // perf: once the work is spent, no other measurement asks for any.
         self.work.spend(0).ok_or(Unreadable::Limit)?;
-        let id = m.id().map_err(|_| Unreadable::Incomplete)?;
+        let id = m.number().ok_or(Unreadable::Incomplete)?;
         let name = m.name();
         let kind = name.strip_suffix("CharacteristicMeasurement");
         let (kind, quantity) = match kind {
@@ -517,12 +526,12 @@ impl<'t, 'a> Reader<'t, 'a> {
         }
         out.uuid = of(stated, "UUID")
             .or_else(|| of(Some(item), "UUID"))
-            .and_then(|u| u.uuid().ok());
+            .and_then(|u| Uuid::new(u.text()).ok());
         Some(out)
     }
 
     /// The parts measured, by the document.
-    fn components(&mut self, root: At<'t, 'a>) -> Result<Vec<Component>, ReadError> {
+    fn components(&mut self, root: At<'t, 'a>) -> Result<Vec<Component>, Wrong> {
         let mut out = Vec::new();
         for c in root
             .find(&["Results", "ActualComponentSets"])

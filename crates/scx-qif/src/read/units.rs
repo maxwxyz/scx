@@ -8,8 +8,8 @@
 use core::f64::consts::PI;
 use std::collections::BTreeMap;
 
-use super::error::{Malformed, ReadError};
-use super::tree::{At, number};
+use super::error::Malformed;
+use super::tree::{At, Wrong, number};
 
 /// What a value measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +40,7 @@ impl Units {
     pub fn read(
         document: At<'_, '_>,
         assumed: Option<scx_p21::units::Units>,
-    ) -> Result<Self, ReadError> {
+    ) -> Result<Self, Wrong> {
         let mut out = Self {
             assumed,
             ..Self::default()
@@ -98,7 +98,7 @@ impl Units {
 
 /// The factor from the unit `u` to mm or radians: `Factor` times the SI unit, which a unit
 /// without a conversion is.
-fn factor(u: At<'_, '_>, si: &str) -> Result<f64, ReadError> {
+fn factor(u: At<'_, '_>, si: &str) -> Result<f64, Wrong> {
     let wrong = || u.wrong(Malformed::Unit);
     if u.child("UnitName").is_none_or(|n| n.text().is_empty())
         || u.child("SIUnitName").is_some_and(|n| n.text() != si)

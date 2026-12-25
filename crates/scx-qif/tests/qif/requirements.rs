@@ -330,6 +330,41 @@ fn a_grooved_hole_is_one_feature_and_a_pattern_has_one_each() {
     assert!(near(&ends, &[0.0, 10.0]), "{ends:?}");
 }
 
+/// A tolerance of zero at a material condition is one, in a composite frame too. A negative one is
+/// none, nor is one that is no number.
+#[test]
+fn a_zero_tolerance_at_a_material_condition_is_written() {
+    let p = Plate::new();
+    let zero = |value: f64, lower: f64| {
+        let mut t = tolerance(ToleranceKind::Position, vec![p.hole], value);
+        t.zone = Zone::Diameter;
+        t.material = Some(Material::Maximum);
+        t.datums = vec![plain("A")];
+        let mut below = t.clone();
+        below.value_mm = lower;
+        t.lower = vec![below];
+        Pmi {
+            datums: vec![datum("A", vec![p.bottom])],
+            tolerances: vec![t],
+            ..Pmi::default()
+        }
+    };
+    let root = p.all("zero", zero(0.0, 0.0));
+    let (d, _) = characteristic(&root, 0);
+    assert_eq!(d.at("ToleranceValue").text, "0");
+    assert_eq!(d.at("MaterialCondition").text, "MAXIMUM");
+    let second = d.at("SecondCompositeSegmentPositionDefinition");
+    assert_eq!(second.at("ToleranceValue").text, "0");
+    for (value, lower) in [
+        (-0.1, 0.0),
+        (0.0, -0.1),
+        (f64::NAN, 0.0),
+        (f64::INFINITY, 0.0),
+    ] {
+        assert_eq!(p.refused(zero(value, lower)).name(), "qif_value");
+    }
+}
+
 /// Half a hole in a side, parted by a groove, is two bands over the same half turn: no whole
 /// cylinder, but two pieces with their sweeps.
 #[test]

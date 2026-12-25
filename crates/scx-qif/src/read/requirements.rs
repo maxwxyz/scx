@@ -109,7 +109,7 @@ pub(super) fn read<'t, 'a>(
         root.find(path)
             .into_iter()
             .flat_map(At::children)
-            .filter(|e| e.id().map_or(true, |id| !foreign.contains(&id)))
+            .filter(|e| e.number().is_none_or(|id| !foreign.contains(&id)))
             .collect()
     };
     let r = &mut out.requirements;
@@ -162,7 +162,7 @@ fn note(
     designator: Option<&str>,
     uuid: Option<Uuid>,
 ) {
-    if let Ok(id) = e.id() {
+    if let Some(id) = e.number() {
         numbers.push((record, id));
     }
     if designator.is_some() || uuid.is_some() {
@@ -207,7 +207,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
 
     fn name(&mut self, of: At<'t, 'a>, element: &str, why: Unread) {
         self.skipped.push(NotRead {
-            id: of.id().ok(),
+            id: of.number(),
             element: element.to_owned(),
             why,
         });
@@ -231,7 +231,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         let mut seen = BTreeSet::new();
         let mut open = vec![f];
         while let Some(f) = open.pop() {
-            let id = f.id().map_err(|_| Unread::Number)?;
+            let id = f.number().ok_or(Unread::Number)?;
             if !f.name().ends_with("FeatureNominal") {
                 return Err(Unread::Reference(id));
             }
@@ -273,7 +273,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     }
 
     fn datum(&mut self, e: At<'t, 'a>) -> R<(Datum<On>, Option<Uuid>)> {
-        let id = e.id().map_err(|_| Unread::Number)?;
+        let id = e.number().ok_or(Unread::Number)?;
         let letters = need(e, "DatumLabel")?.text().to_owned();
         if letters.is_empty() || self.taken.contains(&letters) {
             return Err(Unread::Kind(letters));
@@ -331,7 +331,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
 
     fn simple(&mut self, of: At<'t, 'a>, s: At<'t, 'a>) -> R<DatumRef> {
         let d = self.d.follow(need(s, "DatumDefinitionId")?)?;
-        let id = d.id().map_err(|_| Unread::Number)?;
+        let id = d.number().ok_or(Unread::Number)?;
         let letters = self.letters.get(&id).ok_or(Unread::Reference(id))?;
         let letters = self.d.copy(letters)?;
         self.rest(
@@ -665,7 +665,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     }
 
     fn target(&mut self, e: At<'t, 'a>) -> R<(Target<On>, Option<Uuid>)> {
-        let id = e.id().map_err(|_| Unread::Number)?;
+        let id = e.number().ok_or(Unread::Number)?;
         let label = need(e, "DatumTargetLabel")?.text();
         // The datum that lists the target, or else the one its label begins with.
         let datum = self.listed.get(&id).cloned();
