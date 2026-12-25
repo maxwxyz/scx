@@ -166130,5 +166130,8 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   hole comes a little out through the side above it. Only the centred letter has its side along the hole.
 - **Shown** by an integral of the laid prism less the hole, made without a kernel. The two expected volumes differ by just the reported errors
   (1.621e-3, 4.856e-3, 6.320e-3, 7.279e-3 and 7.431e-3 raised). The pin, d917cbe37f, gives the laid volume sunk to 3e-8.
-- **No kernel code changed.** Test: scx-plastic `emboss.rs` `a_letter_off_the_middle_beside_a_hole_is_the_one_laid_round_the_wall`, the five letters
-  raised and sunk, beside a hole along x and beside one along the letter's own radius, which does meet the side along a line.
+- **Nothing was cured for it.** Test: scx-plastic `emboss.rs` `a_letter_off_the_middle_beside_a_hole_is_the_one_laid_round_the_wall`, the five
+  letters raised and sunk, beside a hole along x and beside one along the letter's own radius, which does meet the side along a line.
+- **Found where PF9031 and PF8542 met.** With a hole held as a net now run on straight, a raised letter whose side the hole just meets was
+  refused (`Unattached`), and a sunk one said nothing. The edge of the contact was a NURBS curve of degree 1, and `cusp::rail` read only a stored
+  line. It asks `Curve::as_line` now. `a_hole_that_grazes_a_profile_s_side` holds the net to all it asks of the stored hole, raised too.
