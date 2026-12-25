@@ -285,6 +285,44 @@ fn every_kind_of_value_is_read_back_as_given() {
     );
 }
 
+/// A plain number and a `CONTEXT_DEPENDENT_MEASURE` may be in any unit, one of the kernel's own
+/// too. Such a value has no quantity to be converted by, so it is read back with the unit's name.
+#[test]
+fn a_number_may_be_in_a_unit_of_the_kernel() {
+    let units = [
+        (Unit::Millimetre, "millimetre"),
+        (Unit::Radian, "radian"),
+        (Unit::SquareMillimetre, "millimetre^2"),
+        (Unit::CubicMillimetre, "millimetre^3"),
+        (Unit::Gram, "gram"),
+        (Unit::Second, "second"),
+    ];
+    let b = block([0.0; 3], [1.0; 3]);
+    for of in [
+        Quantity::Number,
+        Quantity::Other("CONTEXT_DEPENDENT_MEASURE".into()),
+    ] {
+        let value = |unit: &Unit| quantity(of.clone(), 4.0, unit.clone());
+        let part = |attributes| Part {
+            bodies: vec![Body::new("Block", &b)],
+            attributes,
+            ..Part::default()
+        };
+        let given = units.iter().map(|(u, _)| Attribute::new("n", value(u)));
+        let (w, ex) = file(&[part(given.collect())], 0);
+        assert_eq!(w.omitted, []);
+        let found: Vec<Value> = attributes_of(&ex).into_iter().map(|a| a.2).collect();
+        let named = units.iter().map(|(_, name)| Unit::Named((*name).into()));
+        let expected: Vec<Value> = named.map(|unit| value(&unit)).collect();
+        assert_eq!(found, expected, "{of:?}");
+        // Written once more, they are the same.
+        let again = expected.iter().map(|v| Attribute::new("n", v.clone()));
+        let (_, ex) = file(&[part(again.collect())], 0);
+        let found: Vec<Value> = attributes_of(&ex).into_iter().map(|a| a.2).collect();
+        assert_eq!(found, expected, "{of:?}");
+    }
+}
+
 /// Two occurrences of one part keep their own designators and attributes, and the part's are
 /// written once.
 #[test]
@@ -662,6 +700,17 @@ fn an_attribute_that_cannot_be_written_is_listed_or_refused() {
         ),
         (
             Attribute::new("m", quantity(Quantity::Ratio, 1.0, named("millimetre"))),
+            AttributeCause::Unit,
+        ),
+        (
+            Attribute::new("m", quantity(Quantity::Ratio, 1.0, Unit::Millimetre)),
+            AttributeCause::Unit,
+        ),
+        (
+            Attribute::new(
+                "m",
+                quantity(Quantity::Other("FORCE_MEASURE".into()), 1.0, Unit::Second),
+            ),
             AttributeCause::Unit,
         ),
         (

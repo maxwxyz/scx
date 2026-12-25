@@ -431,8 +431,9 @@ fn power_of_mm(ex: &Exchange, id: u64, dimension: i32) -> Option<f64> {
 ///
 /// # Errors
 /// [`Reason::TooLong`] past `most` bytes. [`Reason::Dangling`] when the unit, an element or an
-/// element's unit is not in the file, and [`Reason::Unread`] when an element cannot be read
-/// ([`element`]) or a derived unit says nothing: a value is not given as if it had no unit.
+/// element's unit is not in the file, and [`Reason::Unread`] when the unit or an element's is none
+/// ([`is_unit`]), an element cannot be read ([`element`]) or a derived unit says nothing: a value
+/// is not given as if it had no unit.
 fn unit_name(
     ex: &Exchange,
     id: u64,
@@ -442,6 +443,9 @@ fn unit_name(
     let mut stated = |id: u64| {
         let name = known.entry(id).or_insert_with(|| {
             let e = ex.get(id).ok_or(Reason::Dangling { entity: id })?;
+            if !is_unit(e) {
+                return Err(Reason::Unread { entity: id });
+            }
             stated_name(e, most).map(Arc::from)
         });
         name.clone()
@@ -491,6 +495,15 @@ fn unit_name(
         return Err(Reason::Unread { entity: id });
     }
     Ok(out)
+}
+
+/// Whether `e` is a unit, of a kind this reader knows or not: each has `UNIT` at the end of its
+/// type's name, but for the currencies. So has a measure with its unit, which is none.
+fn is_unit(e: &Instance) -> bool {
+    e.records().iter().any(|r| {
+        let name = r.name.as_str();
+        name.ends_with("CURRENCY") || (name.ends_with("_UNIT") && !name.ends_with("_WITH_UNIT"))
+    })
 }
 
 /// The name unit `e` states itself (empty: none): the label of a conversion based or context
