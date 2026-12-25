@@ -51,4 +51,8 @@ nothing, and one offset of a trimmed surface with unequal senses. Each has a cas
 two vertices at one point, is two more, with its cases in
 `crates/scx-step/tests/no_length_edges.rs`.
 
+Read again on 2026-12-25 with main at f61b022f merged in: every file stands in the same row of
+both tables. The files are those of the pin at c72e97cac7. The five functions of
+`assembly/seams.rs` new at d917cbe37f (balls between rings) stay `unmapped` in the ledger.
+
 It says nothing about files the pin's tests do not have.
