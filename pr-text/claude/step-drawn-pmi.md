@@ -15,10 +15,11 @@ Base: `main`. The branch contains `claude/pmi-model-crate` (#445) and `claude/st
 
 It is not on the import's path; a caller asks for it. What is not read is listed with a typed cause.
 
-Two changes outside the new module:
+Three changes outside the new module:
 
 - The walk from a shape aspect to its items is a loop. It was recursive, so a file with a chain of 200,000 composite aspects overflowed the stack of `pmi::read` on `main`.
 - `COMPLEX_TRIANGULATED_SURFACE_SET` is read as triangles.
+- The search of a style list for a colour looks at 4,096 parameters at most, so a long shared style is not walked to its end for each item.
 
 ## Decisions
 
@@ -26,7 +27,9 @@ Two changes outside the new module:
 - In files with no `DRAUGHTING_CALLOUT` (AP203, AP214) an annotation occurrence that a draughting model or annotation plane shows stands for one; related occurrences of one name are one callout.
 - A representation with no units draws nothing unless the caller assumes them.
 - A line spacing that is not positive reads as none, and a leader line of one point is kept, because NIST files have both.
-- Points, triangles and linked items each have a budget for the whole read, asked before memory is taken.
+- The coordinates of a tessellated drawing are in the unit of the `TESSELLATED_SHAPE_REPRESENTATION` that lists it (recommended practice 4.1, 8.2), else the model's.
+- Links and placeholders written as complex instances read as simple ones do.
+- Points, triangles and linked items each have a budget for the whole read, and so have the entries of every list on the way (4,000,000), because many callouts may name one list. Each is asked before the list is walked.
 
 ## Limits
 
@@ -52,10 +55,12 @@ The limits are the issue's: 1,000,000 points, 2,000,000 triangles, 10,000 callou
 
 ## Checks
 
-At `e7a309231135794e8beed44e92e1fc274e8b80a8`:
+final: `3797f31b54371e11ce536686f5a3d0946a6cbd59`
 
-- `cargo test -p scx-step --test callouts --test tessellated` with the NIST PMI corpus: pass.
+At that commit:
+
+- `cargo test -p scx-step --test callouts` with the NIST PMI corpus: pass.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
-- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 879 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 884 passed, 0 failed, 11 ignored.
 
 The corpus test reads all 22 NIST files with PMI: every callout, plane, placeholder, leader line and link, against the files' entity counts. The drawings match 223 stated segment counts, 290 stated lengths and 41 stated areas (within 2e-5), and 20 stated polyline lengths of `ctc_05`, ten of them less the filling of leader ends that its writer leaves out. Without `SCX_CORPUS_CACHE` these tests say so and pass.

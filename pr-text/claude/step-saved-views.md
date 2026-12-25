@@ -19,6 +19,7 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 - **Two camera setups.** AP242 files put the eye at the origin of the view reference system and look along +z. The AP203 files give no view plane distance and have z point to the viewer, as ISO 10303-46 has it. `Camera::looks`, `up` and `right` answer for both.
 - **Names** are the `MODEL_GEOMETRIC_VIEW`'s, else the camera's. `Views::unique_names` follows the practice's import rule for names that repeat.
 - **Camera mapping:** the practice's text maps points into the view reference system; the 33 mappings the NIST files state go out of it. The check accepts both.
+- What many models or properties may share (an override's path and styles, a camera's name, a list of figures) is counted against a budget each time.
 - A section that does not read leaves the view without one and is listed.
 
 ## Limits
@@ -40,11 +41,13 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 
 ## Checks
 
-At `96b6ad0a69a78c76fbcecf6a8e00e6f5ca19be37`:
+final: `c18474302d2f6428cb5486851249ea05ded0405d`
+
+At that commit:
 
 - `cargo test -p scx-step --test callouts --test views` with the NIST PMI corpus: pass.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
-- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 889 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 896 passed, 0 failed, 11 ignored.
 
 The half box: a 10 x 20 x 30 box written by scx, with a section at x = 4, is cut in two; the half the view keeps has volume 3600 with the normal along x, and 2400 with it turned round.
 
