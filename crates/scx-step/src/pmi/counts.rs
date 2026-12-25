@@ -282,22 +282,43 @@ impl Mismatch {
 #[must_use]
 pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
     let reader = Reader::new(ex);
+    let records = read.parts.iter().flat_map(|p| {
+        let ids = p.ids.records().into_keys();
+        ids.map(|id| (id, p.shape))
+    });
+    let places = reader.note_places(&records.collect());
     let mut skipped: BTreeMap<(u64, Count), u64> = BTreeMap::new();
+    let mut unread = BTreeSet::new();
     for s in &read.skipped {
+        if let Some(&(shape, place)) = places.get(&s.entity) {
+            // A note is no element.
+            unread.insert(s.entity);
+            for kind in [Count::Notes, place] {
+                *skipped.entry((shape, kind)).or_default() += 1;
+            }
+            continue;
+        }
         let Some(e) = reader.find(s.entity) else {
             continue;
         };
         let Some((shape, kinds)) = reader.kinds_and_shape(s.entity, e) else {
             continue;
         };
-        // A composite relationship is no element of its own: its frames are. Nor is a note.
-        let element =
-            !kinds.contains(&Count::CompositeTolerances) && !kinds.contains(&Count::Notes);
+        // A composite relationship is no element of its own: its frames are.
+        let element = !kinds.contains(&Count::CompositeTolerances);
         for kind in kinds.iter().chain(element.then_some(&Count::Elements)) {
             *skipped.entry((shape, *kind)).or_default() += 1;
         }
     }
-    let notes = reader.notes_by_place(read);
+    let mut notes: BTreeMap<u64, [u64; 3]> = BTreeMap::new();
+    for (_, (shape, place)) in places.iter().filter(|(id, _)| !unread.contains(id)) {
+        let [part, geometry, pmi] = notes.entry(*shape).or_default();
+        *match place {
+            Count::NotesOnPart => part,
+            Count::NotesOnGeometry => geometry,
+            _ => pmi,
+        } += 1;
+    }
     let empty = Pmi::<super::FileItem>::default();
     let mut out = Vec::new();
     for s in stated(ex) {
@@ -327,37 +348,46 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
     out
 }
 
+/// Whether a note on the record `e` that is not read is on its items: a datum feature's or a
+/// datum target's, which are shape aspects.
+fn is_feature(e: &Instance) -> bool {
+    e.has("DATUM_FEATURE") || e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE")
+}
+
 impl Reader<'_> {
-    /// How many notes of each part were read: on the part, on geometry and on PMI (RP 4.1 Table
-    /// 17), by the entity the file has each on. A shape aspect described `NOTE` was made for the
+    /// Each note of the file by its property: its part's shape and where it is, as the count of
+    /// RP 4.1 Table 17 says it, by the entity the file has it on. `records` are the records read,
+    /// by entity, as the reader finds a note's. A shape aspect described `NOTE` was made for the
     /// note and is no feature of the part, so a note on it is on PMI, as NIST's `stc_08` counts.
-    fn notes_by_place(&self, read: &Read) -> BTreeMap<u64, [u64; 3]> {
-        let skipped: BTreeSet<u64> = read.skipped.iter().map(|s| s.entity).collect();
-        let gathered = self.gather_notes(BTreeMap::new());
-        let mut out: BTreeMap<u64, [u64; 3]> = BTreeMap::new();
-        for (id, on) in self.note_properties() {
-            let Some((on, e)) = on.and_then(|on| Some((on, self.find(on)?))) else {
-                continue;
-            };
-            if skipped.contains(&id) {
-                continue;
+    fn note_places(&self, records: &BTreeMap<u64, u64>) -> BTreeMap<u64, (u64, Count)> {
+        let shapes = self.gather_notes(BTreeMap::new()).shapes;
+        let place = |on: u64| {
+            let e = self.find(on)?;
+            if e.has("PRODUCT_DEFINITION_SHAPE") {
+                return Some((on, Count::NotesOnPart));
             }
-            let (shape, place) = if e.has("PRODUCT_DEFINITION_SHAPE") {
-                (on, 0)
-            } else if let Some(&shape) = gathered.shapes.get(&on) {
-                (shape, 0)
-            } else if let Some((shape, _)) = self.kinds_and_shape(on, e) {
-                (shape, 2)
+            if let Some(&shape) = shapes.get(&on) {
+                return Some((shape, Count::NotesOnPart));
+            }
+            if let Some(&shape) = records.get(&on) {
+                return Some((shape, Count::NotesOnPmi));
+            }
+            // A record that was skipped: a note on it is skipped too, or is on its items.
+            if let Some((shape, _)) = self.kinds_and_shape(on, e).filter(|_| !is_feature(e)) {
+                return Some((shape, Count::NotesOnPmi));
+            }
+            let shape = self.shape(on)?;
+            let described = self.aspect(on).and_then(|p| p.get(1)?.as_str());
+            let its_own = described.is_some_and(|d| d.trim().eq_ignore_ascii_case("note"));
+            let on_pmi = its_own || e.has("DATUM");
+            Some(if on_pmi {
+                (shape, Count::NotesOnPmi)
             } else {
-                let described = self.aspect(on).and_then(|p| p.get(1)?.as_str());
-                let its_own = described.is_some_and(|d| d.trim().eq_ignore_ascii_case("note"));
-                (self.shape(on).unwrap_or(0), if its_own { 2 } else { 1 })
-            };
-            if let Some(n) = out.entry(shape).or_default().get_mut(place) {
-                *n += 1;
-            }
-        }
-        out
+                (shape, Count::NotesOnGeometry)
+            })
+        };
+        let all = self.note_properties().into_iter();
+        all.filter_map(|(id, on)| Some((id, place(on?)?))).collect()
     }
 
     /// The counts an entity the reader skips would have been in (but for [`Count::Elements`]),
@@ -372,12 +402,6 @@ impl Reader<'_> {
         let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
         if e.has("PLACED_DATUM_TARGET_FEATURE") || e.has("DATUM_TARGET") {
             Some((aspect_shape(Some(id)), &[Count::DatumTargets]))
-        } else if let Some(p) = e.record("PROPERTY_DEFINITION") {
-            // A note: on the part's shape itself, or on an aspect of it.
-            let on = at(p, 2)?;
-            let part = self.find(on)?.has("PRODUCT_DEFINITION_SHAPE");
-            let shape = if part { on } else { aspect_shape(Some(on)) };
-            Some((shape, &[Count::Notes]))
         } else if e.name() == "GEOMETRIC_TOLERANCE_RELATIONSHIP" {
             // Only a composite one is counted; the part is the upper frame's.
             let own = self.composites.binary_search_by_key(&id, |c| c.0).ok()?;

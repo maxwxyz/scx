@@ -73,7 +73,7 @@ pub use datum::{Compartment, Datum, DatumRef, Material};
 pub use dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
 pub use losses::{Loss, Partial};
 pub use note::{Line, Note, NoteOn};
-pub(crate) use notes::PROPERTY as NOTE_PROPERTY;
+pub(crate) use notes::{PROPERTY as NOTE_PROPERTY, is_note};
 pub use part::{Pmi, Record};
 pub use standard::Standard;
 pub use symbol::{Symbol, SymbolError};
