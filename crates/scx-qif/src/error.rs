@@ -208,8 +208,10 @@ impl fmt::Display for QifError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Nothing => f.write_str("no body with a face to write"),
-            Self::Uuid(text) => write!(f, "`{text}` is not a UUID"),
-            Self::Time(text) => write!(f, "`{text}` is not a date and time"),
+            Self::Uuid(text) => write!(f, "`{}` is not a UUID", text.escape_debug()),
+            Self::Time(text) => {
+                write!(f, "`{}` is not a date and time", text.escape_debug())
+            }
             Self::Body { body, .. } => write!(f, "body {body} does not write"),
             Self::NoSuchEntity { body, at } => {
                 write!(f, "body {body} has no {} to identify", at.kind().name())
@@ -256,9 +258,8 @@ impl Located for QifError {
         match self {
             Self::Requirement { cause, .. } => cause.loci(),
             Self::Body { cause, .. } => cause.loci(),
-            Self::NoSuchEntity { .. }
-            | Self::TwoIdentifiers { .. }
-            | Self::Nothing
+            Self::NoSuchEntity { at, .. } | Self::TwoIdentifiers { at, .. } => at.loci(),
+            Self::Nothing
             | Self::Uuid(_)
             | Self::Time(_)
             | Self::TooMany
