@@ -257,14 +257,14 @@ impl Reader<'_> {
         if let Some(&(shape, record)) = notes.on.get(&definition) {
             return Ok((shape, NoteOn::Record(record)));
         }
+        let is_shape = |s: u64| {
+            self.find(s)
+                .is_some_and(|s| s.has("PRODUCT_DEFINITION_SHAPE"))
+        };
         // Only a shape aspect has a part's shape in this place.
         let shape = self
             .shape(definition)
-            .filter(|&s| {
-                self.ex
-                    .get(s)
-                    .is_some_and(|s| s.has("PRODUCT_DEFINITION_SHAPE"))
-            })
+            .filter(|&s| is_shape(s))
             .ok_or_else(other)?;
         let items = if let Some(known) = notes.items.get(&definition) {
             notes.budget.take(known.as_ref().map_or(0, Vec::len), 0)?;

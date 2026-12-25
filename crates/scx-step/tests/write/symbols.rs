@@ -338,3 +338,103 @@ fn a_drawn_symbol_whose_feature_is_not_read_is_named() {
     assert_eq!(got.symbols.len() + got.skipped.len(), 500);
     assert!(got.skipped.iter().all(|s| s.why == Skip::TooManyNotes));
 }
+
+/// A symbol linked to a feature whose geometry the file does not have is left out and named: not
+/// on the whole part, nor on the other features alone. A link to nothing says nothing.
+#[test]
+fn a_drawn_symbol_on_a_feature_with_a_broken_reference_is_named() {
+    let drawing = |to: &[u64]| {
+        let mut more = SIMPLE.to_owned()
+            + "#90020=DRAUGHTING_CALLOUT('',());\n\
+               #90021=PROPERTY_DEFINITION('pmi validation property','',#90020);\n\
+               #90022=PROPERTY_DEFINITION_REPRESENTATION(#90021,#90010);\n\
+               #90030=SHAPE_ASPECT('',$,$PDS,.T.);\n\
+               #90031=GEOMETRIC_ITEM_SPECIFIC_USAGE('',$,#90030,$REP,#99999);\n\
+               #90032=SHAPE_ASPECT('',$,#99999,.T.);\n\
+               #90033=DATUM_FEATURE('',$,$PDS,.T.);\n";
+        for (k, to) in (90_040..).zip(to) {
+            more +=
+                &format!("#{k}=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#{to},#90000,#90020);\n");
+        }
+        let (ex, _, [face, _]) = file_with(&more);
+        (drawn(&ex), face)
+    };
+    for (feature, why) in [
+        (90_030, Skip::Broken),
+        (90_032, Skip::NotePlace { entity: 90_032 }),
+        (90_033, Skip::NotePlace { entity: 90_033 }),
+    ] {
+        for to in [&[feature][..], &[90_001, feature], &[feature, 90_001]] {
+            let (got, _) = drawing(to);
+            assert_eq!(got.symbols, vec![], "{to:?}");
+            let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+            assert_eq!(skipped, [(90_021, &why)], "{to:?}");
+        }
+    }
+    let (got, face) = drawing(&[99_999, 90_001]);
+    assert_eq!(got.skipped, vec![]);
+    assert_eq!(
+        got.symbols[0].note.on,
+        NoteOn::Items(vec![FileItem::Face(face)])
+    );
+}
+
+/// Only the validation property of a drawn element gives a drawn symbol. A note whose text has
+/// the same name is read as a note, once, and another property or element draws nothing.
+#[test]
+fn a_note_with_a_drawn_texts_name_is_no_drawn_symbol() {
+    let (ex, ..) = file_with(
+        "#90011=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','SRFAPA');\n\
+         #90020=PROPERTY_DEFINITION('semantic text',$,$PDS);\n\
+         #90021=PROPERTY_DEFINITION_REPRESENTATION(#90020,#90010);\n\
+         #90022=DRAUGHTING_CALLOUT('',());\n\
+         #90023=PROPERTY_DEFINITION('user defined attribute',$,#90022);\n\
+         #90024=PROPERTY_DEFINITION_REPRESENTATION(#90023,#90010);\n\
+         #90025=PROPERTY_DEFINITION('pmi validation property',$,#90001);\n\
+         #90026=PROPERTY_DEFINITION_REPRESENTATION(#90025,#90010);\n",
+    );
+    let read = read_pmi(&ex);
+    assert_eq!(read.parts[0].pmi.notes.len(), 1);
+    assert!(read.parts[0].pmi.notes[0].symbol().is_some());
+    assert_eq!(drawn(&ex), Drawings::default());
+}
+
+/// Texts or links that many properties share count as often as they are gone through, and a
+/// property past what is read is named once, not for each of its texts.
+#[test]
+fn drawn_symbols_that_share_their_texts_or_links_do_not_multiply_them() {
+    // `n` properties of one callout, each of the same representation of `texts` texts.
+    let file = |n: u64, texts: usize, says: &str, links: u64| {
+        let list = vec!["#90011"; texts].join(",");
+        let mut more = format!(
+            "#90011=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','{says}');\n\
+             #90012=REPRESENTATION('',({list}),$);\n\
+             #90020=DRAUGHTING_CALLOUT('',());\n"
+        );
+        for id in (0..n).map(|k| 200_000 + 2 * k) {
+            more += &format!(
+                "#{id}=PROPERTY_DEFINITION('pmi validation property','',#90020);\n\
+                 #{}=PROPERTY_DEFINITION_REPRESENTATION(#{id},#90012);\n",
+                id + 1
+            );
+        }
+        for id in 100_000..100_000 + links {
+            more +=
+                &format!("#{id}=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',$PDS,#90000,#90020);\n");
+        }
+        drawn(&file_with(&more).0)
+    };
+    // 65536 looks in all. The texts of another kind are no symbols, but are looked at.
+    for (got, n, most) in [
+        (file(1000, 1000, "SRF", 0), 1000, 65_536),
+        (file(1000, 1000, "FCF", 0), 1000, 0),
+        (file(500, 1, "SRF", 2000), 500, 33),
+    ] {
+        assert!(got.symbols.len() <= most, "{}", got.symbols.len());
+        assert!(got.skipped.iter().all(|s| s.why == Skip::TooManyNotes));
+        let mut named: Vec<u64> = got.skipped.iter().map(|s| s.entity).collect();
+        assert!((1..n).contains(&named.len()), "{}", named.len());
+        named.dedup();
+        assert_eq!(named.len(), got.skipped.len());
+    }
+}
