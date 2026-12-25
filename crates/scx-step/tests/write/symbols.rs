@@ -594,7 +594,7 @@ fn a_drawn_symbol_that_is_not_whole_is_named() {
 
 /// A long text that many properties share and that is no symbol's costs none of them what may be
 /// read of the symbols beside it. No verdict here is on time: read again for each property, it
-/// takes most of a minute, and read once none of it.
+/// takes half a minute, and read once none of it.
 #[test]
 fn a_long_text_that_is_no_symbol_is_read_once() {
     let long = "x".repeat(2_000_000);
@@ -629,7 +629,7 @@ fn a_letter_beside_a_group_is_no_weld_sign() {
     };
     assert_eq!(welds(r"WLD\w\w\wY"), ["V-Butt with Broad Root Face"]);
     assert_eq!(welds(r"WLD\w\w\wa\nY"), ["V-Butt with Broad Root Face"]);
-    assert_eq!(welds(r"WLD\w\w\w\uY\u5"), ["V-Butt with Broad Root Face"]);
+    assert_eq!(welds(r"WLD\w\w\w\uY\u"), ["V-Butt with Broad Root Face"]);
     assert_eq!(welds(r"WLD\w\w\wY\uidentifier\u"), Vec::<&str>::new());
     // Its own signs are found anywhere.
     assert_eq!(welds("WLD\\w\\w\\w\u{25fa}\\uidentifier\\u"), ["Fillet"]);
