@@ -789,9 +789,16 @@ Decisions:
   record could not be written again.
 - More refusals: `step_pmi_range`, `step_pmi_path_of_an_angle`, `step_pmi_format`,
   `step_pmi_dimension_modifier`.
+- **No later edition.** The entities, `angle_relator`, `compound_item_definition` and the items a
+  `shape_dimension_representation` takes are in all four long forms with the same attributes, so a
+  dimension asks for edition 1 alone. Its validation property asks for edition 2, as before.
+- **What a dimension that is skipped says** is all in `Skipped::lost`, but its qualifier: its
+  modifiers, limits, principle and path too, which the record of one that is read holds.
+- `unused.rs` takes a number format and a type qualifier for used where a dimension's value, limit
+  or deviation has it. One of a tolerance's value is still named, as no record holds it.
 
-What this takes off slice 12's lists: the dimension modifiers, value ranges, `maximum`, `minimum`
-and `average`, the two principles, and the three entities `ANGULAR_SIZE` and `..._WITH_PATH`. New
+What this takes off slice 12's lists for a dimension that is read: the dimension modifiers, value
+ranges, `maximum`, `minimum` and `average`, the two principles, and the three entities `ANGULAR_SIZE` and `..._WITH_PATH`. New
 on them: `Loss::NumberFormat` (a form not of Table 9, or in a unit scx has no name for) and the
 qualifiers of a deviation (`designed`, ctc_05, 2 dimensions).
 

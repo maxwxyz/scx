@@ -4,10 +4,11 @@
 //! those of scx issue 424.
 
 use super::*;
+use scx_p21::protocol::Ap242Edition;
 use scx_step::pmi::{
     AngleSide, Bound, DimensionModifier, Format, Formats, Limit, Loss, Principle, Range, Unit,
 };
-use scx_step::write::Omitted;
+use scx_step::write::{Omitted, plan};
 
 /// A block with a pin beside it, and the pin's side.
 fn block_and_pin() -> (Vec<Brep>, On) {
@@ -596,6 +597,8 @@ fn paths_ranges_principles_and_datum_angles_read_back() {
     ];
     let pmi = of(dimensions);
     let w = export(&bodies, pmi.clone()).unwrap();
+    // Every entity and word of these is in the first edition.
+    assert_eq!((w.edition, &w.needing), (Ap242Edition::First, &vec![]));
     let want = on_file(&w, &pmi);
     let (ex, imp) = read_back(&w.into_parts().0.text);
     let got = read_pmi(&ex);
@@ -909,8 +912,16 @@ fn another_standard_is_text_and_is_not_written() {
     let without = export(&bodies, pmi.clone()).unwrap();
     assert_eq!(without.omitted, vec![]);
     pmi.standard = Some(other.clone());
+    let part = Part {
+        name: "Part",
+        bodies: vec![Body::new("Block", &bodies[0]), Body::new("Pin", &bodies[1])],
+        pmi: pmi.clone(),
+        ..Part::default()
+    };
+    let planned = run(|cx| plan(&[part], 0, &WriteOptions::default(), cx)).unwrap();
     let w = export(&bodies, pmi).unwrap();
     assert_eq!(w.omitted, vec![(0, Omitted::Standard(other))]);
+    assert_eq!(planned.omitted, w.omitted);
     assert_eq!(w.into_parts().0.text, without.into_parts().0.text);
 }
 
