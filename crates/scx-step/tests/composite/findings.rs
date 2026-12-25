@@ -1087,3 +1087,21 @@ fn a_body_in_many_contexts_is_bounded() {
     assert!((2..50).contains(&kept), "{kept}");
     assert!(said(&c, model, &UnreadKind::TooMany));
 }
+
+/// A percentage ply that uses two tables does not say which is its makeup.
+#[test]
+fn two_makeups_of_a_percentage_ply_are_none() {
+    let mut p = plate("PLY_LAMINATE", &[], 0.0);
+    let f = &mut p.file;
+    let t = f.definition("PERCENTAGE_LAMINATE_TABLE", "", "", p.formation);
+    let d = f.definition("PRODUCT_DEFINITION", "0", "", p.formation);
+    f.uses(t, d);
+    let makeups = ["a", "b"].map(|n| f.definition("THICKNESS_LAMINATE_TABLE", "", n, p.formation));
+    for (n, m) in makeups.into_iter().enumerate() {
+        f.uses(d, m);
+        let c = f.composites();
+        let ply = c.plies.iter().find(|p| p.definition == d).unwrap();
+        assert_eq!(ply.table, (n == 0).then_some(m));
+        assert_eq!(said(&c, d, &UnreadKind::Table), n == 1);
+    }
+}
