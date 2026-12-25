@@ -71,10 +71,12 @@ Lengths in mm. `range` and `verdict` were asked for a gap of 1e-9.
 
 ## Checks
 
-At 41a29c2733, on x86-64 Linux:
+At 41a29c2733, on x86-64 Linux; the one commit after it wraps a comment:
 
 - `cargo test -p scx-algo`: 485 passed, 0 failed.
 - `scx-algo`'s library tests and `xplat_pin` on wasm32-wasip1 under wasmtime 51: 324 passed, 0 failed.
-- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed.
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: passed. `cargo xtask lint-static` passed at d956ca1328.
+- The crates that use `scx-algo`, at d956ca1328 merged with the pull request for `erfc` and `ln_gamma` (5c10b47c01): 11,976 passed, 0 failed. That is all tests of 17 of the 21 direct users (bodyq, curve, deform, hlr, interchange, local, mesh, nurbs-surface, planar, repair, sheetmetal, ssi, stitch, surface, teeth, tess, weld) and the library tests of `scx-blend` and `scx-boolean`.
+- Not run to the end on the 4 cores here, and left to CI: the integration tests of `scx-blend` and `scx-boolean`. `scx-offset` and `scx-make` are still running, with no failure so far.
 
 No row in `docs/04-decisions.md`: the ruling is the maintainers'. `docs/research/107-app-geometry-onto-scx.md` has a line for the module.
