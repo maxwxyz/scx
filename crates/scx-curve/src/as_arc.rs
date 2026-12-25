@@ -64,9 +64,9 @@ impl Curve {
     }
 
     /// [`Curve::as_arc_within`] of a NURBS curve of any degree (row `PF9133`: an edge that runs
-    /// along an arc by a pace of its own, with no speed at an end). The two are one point set
-    /// within the bound and share their ends; a curve of higher degree may still turn back on
-    /// itself within a piece, which is not asked.
+    /// along an arc by a pace of its own, with no speed at an end). The bound is of two point
+    /// sets with common ends: a curve of higher degree may turn back on itself within a piece,
+    /// which is not asked, so nothing is said of its length.
     #[must_use]
     pub fn runs_along_arc(&self, over: Extent1d, tol: f64) -> Option<(Circle, Extent1d, f64)> {
         let Self::Nurbs(n) = self else { return None };
@@ -85,11 +85,22 @@ impl Curve {
         let frame = Frame::new(center, z, a - center)?;
         let radius = a.distance(center);
         let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward).ok()?;
+        let (turned, within) = self.stays_on_circle(over, &circle, tol)?;
+        Some((circle, Extent1d::new(0.0, turned)?, within))
+    }
+
+    /// The turn of a NURBS curve over `over` about `circle`, the way of the circle's frame, and
+    /// twice the distance proved between it and the circle's arc between its ends (the largest
+    /// of its pieces'), at most `tol`. `None` as for [`Curve::runs_along_arc`].
+    #[must_use]
+    pub fn stays_on_circle(&self, over: Extent1d, circle: &Circle, tol: f64) -> Option<(f64, f64)> {
+        let Self::Nurbs(n) = self else { return None };
+        let frame = circle.frame();
         let reference = RefCircle {
-            center: center.to_vec(),
+            center: frame.origin().to_vec(),
             x_axis: frame.x().as_vec(),
             y_axis: frame.y().as_vec(),
-            radius,
+            radius: circle.radius().mm(),
         };
         let (mut turned, mut within) = (0.0, 0.0_f64);
         for piece in pieces(n, over) {
@@ -98,10 +109,7 @@ impl Curve {
             within = within.max(h);
         }
         // the pin's `turns_more_than_once` bound
-        if turned > TAU + TURN_SLACK {
-            return None;
-        }
-        Some((circle, Extent1d::new(0.0, turned)?, within))
+        (turned <= TAU + TURN_SLACK).then_some((turned, within))
     }
 }
 
