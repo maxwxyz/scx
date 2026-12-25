@@ -75,6 +75,13 @@ impl SeamExits {
         self.exits.iter().filter(move |e| e.rail == rail)
     }
 
+    /// The exit of a seam ending at `v` that `on` holds of.
+    pub(super) fn at(&self, v: Option<VertexId>, on: impl Fn(EdgeId) -> bool) -> Option<&SeamExit> {
+        self.exits
+            .iter()
+            .find(|e| Some(e.foot.1) == v && on(e.foot.0))
+    }
+
     /// The exit of seam `x` ending at `v`.
     pub(super) fn of(&self, x: EdgeId, v: VertexId) -> Option<&SeamExit> {
         self.exits.iter().find(|e| e.foot == (x, v))
@@ -287,13 +294,13 @@ impl Insert<'_> {
             let mut joins: Vec<VertexId> = Vec::new();
             let mut closed = Vec::new();
             for f in got {
-                let Some(ends) = self.draft.edge(f.sole()).map(scx_brep::Edge::ends) else {
+                let Some(ends) = self.old_ends(f) else {
                     continue;
                 };
                 if ends[0] == ends[1] {
                     closed.push(ends[0]);
                 }
-                joins.extend(ends);
+                joins.extend(self.all_ends(f));
             }
             joins.sort_unstable();
             joins.dedup();
@@ -411,9 +418,7 @@ impl Insert<'_> {
 
     /// The ends of a chain's edges.
     fn ends_of(&self, got: &[BlendFace]) -> impl Iterator<Item = VertexId> {
-        got.iter()
-            .filter_map(|f| self.draft.edge(f.sole()))
-            .flat_map(scx_brep::Edge::ends)
+        got.iter().flat_map(|f| self.all_ends(f))
     }
 
     /// The chains that end at each Turn.
@@ -590,10 +595,10 @@ impl Insert<'_> {
         let (Some(s), Some(&start)) = (run.0.get(piece), run.1.get(piece)) else {
             return Ok(None);
         };
-        let Some(keys) = self.draft.edge(f.sole()).map(|e| {
-            let [a, b] = e.ends();
-            super::seam_keys(f, if f.against { [b, a] } else { [a, b] })
-        }) else {
+        let Some(keys) = self
+            .old_ends(f)
+            .map(|[a, b]| super::seam_keys(f, if f.against { [b, a] } else { [a, b] }))
+        else {
             return Ok(None);
         };
         let over = r.over();

@@ -118,6 +118,11 @@ impl EdgePieces {
         }
     }
 
+    /// The one edge, where there is one.
+    pub(crate) fn single(&self) -> Option<EdgeId> {
+        self.rest.is_empty().then_some(self.lead)
+    }
+
     /// The edge of them that ends at `v`, one of the two vertices the stretch ends at: the one
     /// whose curve, side edges and corner a reader at that end means. The first where `v` is no
     /// such end; of one edge, that one.

@@ -3827,7 +3827,10 @@ fn concave_support_corner(
     {
         return Ok(false);
     }
-    let edges = [face_at(all, a)?, face_at(all, b)?].map(|f| f.at_vertex(body, v));
+    let edges = [
+        face_at(all, a)?.at_vertex(body, v),
+        face_at(all, b)?.at_vertex(body, v),
+    ];
     let on_b: Vec<FaceId> = face_at(all, b)?.rails.iter().map(|r| r.face).collect();
     let Some(shared) = face_at(all, a)?
         .rails
@@ -8429,7 +8432,10 @@ pub(crate) fn mitre(
     };
     let (a, b) = (*a, *b);
     // a turn ending on the face between its two side edges (row `PF1619`)
-    let edges = [face_at(all, a)?, face_at(all, b)?].map(|f| f.at_vertex(body, v));
+    let edges = [
+        face_at(all, a)?.at_vertex(body, v),
+        face_at(all, b)?.at_vertex(body, v),
+    ];
     if let Some(ring) = crate::end_face::ring(body, v, edges) {
         return crate::end_face::mitre(body, all, v, [a, b], &ring, reach, res, budget, stop)
             .map(|()| Vec::new());
