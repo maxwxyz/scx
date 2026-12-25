@@ -42,19 +42,21 @@ use crate::error::Stage;
 struct Hole {
     /// The wall's edges on it.
     rim: BTreeSet<EdgeId>,
-    /// The part of it that passes the slab: where it starts, which way and how far.
-    from: Point3,
+    /// Which way it goes through the slab.
     along: Vec3,
-    length: f64,
     across: Across,
 }
 
-/// What an opening is across its way.
+/// What an opening is across its way, and the part of it that passes the slab.
 enum Across {
-    /// A stored cylinder's circle of this radius, its material outside it.
-    Round(f64),
-    /// Any other section, and how far along the way from its plane the part that passes the slab starts.
-    Section(Section, f64),
+    /// A stored cylinder's circle, its material outside it: from this point of its axis, this far.
+    Round {
+        radius: f64,
+        from: Point3,
+        length: f64,
+    },
+    /// Any other section, and how far along the way from its plane the part starts and ends.
+    Section(Section, [f64; 2]),
 }
 
 /// The slab, and what each face of it stands at.
@@ -430,16 +432,20 @@ fn drilled(
         let make = |e| fail(Stage::Make, EmbossCause::Make(e));
         // One rule for the whole rim: its faces run one way.
         let (drill, rule) = match &h.across {
-            Across::Round(radius) => {
-                let frame = Frame::new(h.from, h.along, across(h.along))
+            Across::Round {
+                radius,
+                from: start,
+                length,
+            } => {
+                let frame = Frame::new(*start, h.along, across(h.along))
                     .ok_or_else(|| fail(Stage::Params, EmbossCause::Frame))?;
-                let (r, l) = (Length::from_mm(*radius), Length::from_mm(h.length));
+                let (r, l) = (Length::from_mm(*radius), Length::from_mm(*length));
                 let made = scx_make::cylinder(&frame, r, l, cx).map_err(make)?;
                 let on = h.rim.first().and_then(|e| whole.rims.get(e));
                 (made.body, on.and_then(|r| rims::bore(from, r.by)))
             }
-            Across::Section(section, start) => {
-                let drill = section.swept(*start, start + h.length, cx).map_err(make)?;
+            Across::Section(section, [lo, hi]) => {
+                let drill = section.swept(*lo, *hi, cx).map_err(make)?;
                 (drill, Some(Rule::Along(h.along)))
             }
         };
@@ -557,7 +563,7 @@ fn straight_hole(
     depth: f64,
     zone: f64,
 ) -> Option<Hole> {
-    let (section, start, length) = match on.surface() {
+    let (section, ends) = match on.surface() {
         Surface::Plane(pl) => {
             let n = Vec3::from(pl.frame().z());
             if straight::drift_of(n, way, depth.abs())? <= zone {
@@ -579,20 +585,20 @@ fn straight_hole(
                 });
             // 1 mm more leaves it clear of the slab
             let past = (depth.abs() + 1.0) / slope;
-            (section, lo - past, hi - lo + 2.0 * past)
+            (section, [lo - past, hi + past])
         }
         Surface::Cylinder(c) => {
             let n = way.cross(c.frame().z().into()).normalized()?;
             let section = Section::of(body, run, (way, n.into()), zone)?;
             let least = inner(body, on.id(), c.radius().mm(), depth);
             let most = Ivl::from(c.radius().mm()) + Ivl::from(depth.abs());
-            let (start, length) =
-                passes(&section.frame, section.extent(), c.frame(), [least, most])?;
-            (section, start, length)
+            let ends = passes(&section.frame, section.extent(), c.frame(), [least, most])?;
+            (section, ends)
         }
         _ => return None,
     };
     let way = Vec3::from(section.frame.z());
+    let length = (Ivl::from(ends[1]) - Ivl::from(ends[0])).hi;
     let straight = run.iter().all(|&(_, f)| {
         body.face(f)
             .and_then(|f| straight::drift(f.surface(), way, length))
@@ -600,10 +606,8 @@ fn straight_hole(
     });
     straight.then(|| Hole {
         rim: run.iter().map(|(e, _)| *e).collect(),
-        from: section.frame.origin(),
         along: way,
-        length,
-        across: Across::Section(section, start),
+        across: Across::Section(section, ends),
     })
 }
 
@@ -614,20 +618,20 @@ fn away(p: Vec3<Ivl>, on: &Frame) -> Ivl {
     (p - held(on.origin().to_vec())).cross(a).norm() / a.norm()
 }
 
-/// Where the drill of a section starts along the z of its frame `f`, and its length, so that it goes through
+/// Where the drill of a section starts and ends along the z of its frame `f`, so that it goes through
 /// one side of the slab about the axis of `on`, from its least radius to its most, and not the other. The
 /// section lies in the box `[[x0, x1], [y0, y1]]`.
 ///
 /// The box's middle place is only a candidate. At the end there each corner is proved inside the least
 /// radius, so all of the box is, a disc being convex: every line of the drill then crosses the slab once
 /// each way from there. At the other end each corner is proved past the most, the same way square to the axis.
-/// `None` where that is not proved.
+/// `None` where that is not proved. The two places are the ones proved, to be swept between as they are.
 fn passes(
     f: &Frame,
     [[x0, x1], [y0, y1]]: [[f64; 2]; 2],
     on: &Frame,
     [least, most]: [Ivl; 2],
-) -> Option<(f64, f64)> {
+) -> Option<[f64; 2]> {
     let a = Vec3::from(on.z());
     let z = Vec3::from(f.z());
     let square = |v: Vec3| v - a * v.dot(a);
@@ -637,10 +641,10 @@ fn passes(
     let mid = 0.5 * (m0 + m1);
     let length = (most.hi + 1.0) / d.length() + 0.5 * (m0 - m1).abs();
     // the rim is at 0 on the way
-    let (start, far) = if mid < 0.0 {
-        (mid, mid + length)
+    let far = if mid < 0.0 {
+        mid + length
     } else {
-        (mid - length, mid - length)
+        mid - length
     };
     let held = |v: Vec3| v.map(Ivl::from);
     let corner = |x: f64, y: f64, up: f64| {
@@ -659,7 +663,7 @@ fn passes(
             let past = if mid < 0.0 { past.lo } else { -past.hi };
             away(corner(x, y, mid), on).hi < least.lo && past > most.hi
         });
-    holds.then_some((start, length))
+    holds.then_some([mid.min(far), mid.max(far)])
 }
 
 /// The holes drilled through a flat or a cylindrical wall, `depth` the slab's.
@@ -711,10 +715,12 @@ fn holes(body: &Brep, wall: &BTreeSet<FaceId>, rims: &[Edge<'_>], depth: f64) ->
                     let from = on - a * half;
                     half.is_finite().then_some(Hole {
                         rim,
-                        from,
                         along: a,
-                        length: 2.0 * half,
-                        across: Across::Round(radius),
+                        across: Across::Round {
+                            radius,
+                            from,
+                            length: 2.0 * half,
+                        },
                     })
                 }
                 Surface::Cylinder(c) => {
@@ -747,10 +753,12 @@ fn holes(body: &Brep, wall: &BTreeSet<FaceId>, rims: &[Edge<'_>], depth: f64) ->
                     let along = if out { a } else { -a };
                     Some(Hole {
                         rim,
-                        from: foot,
                         along,
-                        length: (r + depth.abs() + radius + 1.0) / across.length(),
-                        across: Across::Round(radius),
+                        across: Across::Round {
+                            radius,
+                            from: foot,
+                            length: (r + depth.abs() + radius + 1.0) / across.length(),
+                        },
                     })
                 }
                 _ => None,
@@ -1058,8 +1066,40 @@ mod tests {
                 let f = Frame::new(at, turned, n).unwrap();
                 let over = |x: f64| passes(&f, [[0.0, x], [0.0, 0.1]], &on, radii);
                 assert_eq!(over(0.5), None, "{origin:?}");
-                let (start, length) = over(0.49).unwrap();
-                assert!(start <= 0.0 && start + length >= 0.0, "{start} {length}");
+                let [lo, hi] = over(0.49).unwrap();
+                assert!(lo <= 0.0 && hi >= 0.0, "{lo} {hi}");
+            }
+        }
+    }
+
+    /// The end of the drill inside the slab is the very place the section is proved inside at: got from the
+    /// other end and the length instead it came out 1e-16 short of it, and the section's corner outside. Along
+    /// the way and against it.
+    #[test]
+    fn a_drill_ends_where_its_section_is_proved_inside() {
+        let on = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let (r, depth) = (Ivl::from(0.002), Ivl::from(0.001_776_393_202_250_001));
+        let (least, most) = (r - depth, r + depth);
+        for turn in [1.0, -1.0] {
+            let way = Vec3::new(-0.6, 0.0, 0.8) * turn;
+            let f = Frame::new(Point3::new(0.002, 0.0, 0.0), way, Vec3::Y).unwrap();
+            // the frame's y turns with the way
+            let y = [[0.0, 0.0005], [-0.0005, 0.0]][usize::from(turn < 0.0)];
+            let ends = passes(&f, [[0.0, 0.0001], y], &on, [least, most]).unwrap();
+            let near = if turn > 0.0 { ends[1] } else { ends[0] };
+            for x in [0.0, 0.0001] {
+                for y in y {
+                    let at = [
+                        (Vec3::from(f.x()), x),
+                        (f.y().into(), y),
+                        (f.z().into(), near),
+                    ]
+                    .into_iter()
+                    .fold(f.origin().to_vec().map(Ivl::from), |p, (v, by)| {
+                        p + v.map(Ivl::from) * Ivl::from(by)
+                    });
+                    assert!(away(at, &on).hi < least.lo, "{turn} {x} {y}: {near}");
+                }
             }
         }
     }
