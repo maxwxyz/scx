@@ -451,13 +451,14 @@ pub enum Omitted {
     },
     /// The mass integrals failed.
     Mass(MassError),
-    /// They ran, and their error estimates are past the accuracy asked: the values (with
-    /// their estimates) are here, and none is written.
+    /// They ran, and their error estimates are past the accuracy asked, or are no bounds
+    /// ([`Validation::area_owed`], [`Validation::gaps_proved`]): the values (with their
+    /// estimates) are here, and none is written.
     Inexact(Validation),
     /// The part's bounding box was not found. Its other properties are written.
     Box(BodyqError),
     /// The properties of one item ([`WriteOptions::item_validation`]) are not written: the
-    /// integrator refused it, or its estimate is past the accuracy asked (`None`).
+    /// integrator refused it, or its estimate is past the accuracy asked or no bound (`None`).
     Item {
         /// The body (its index in the part's).
         body: usize,
@@ -467,8 +468,8 @@ pub enum Omitted {
         error: Option<MassError>,
     },
     /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
-    /// integrator refused a face or edge it names, or its estimate is past the accuracy asked
-    /// (`None`). The record's other figures are written.
+    /// integrator refused a face or edge it names, or its estimate is past the accuracy asked or
+    /// no bound (`None`). The record's other figures are written.
     Affected {
         /// The record.
         record: crate::pmi::Record,
