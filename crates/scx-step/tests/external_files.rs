@@ -1105,6 +1105,18 @@ fn a_shape_is_a_representation() {
             [true, false],
         ),
         ("APPLICATION_CONTEXT('')", [true, true]),
+        // Links to a representation, whose names end as a representation's.
+        ("SHAPE_DEFINITION_REPRESENTATION(#70,#72)", [true, true]),
+        ("PROPERTY_DEFINITION_REPRESENTATION(#70,#72)", [true, true]),
+        (
+            "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#70,#72)",
+            [true, true],
+        ),
+        ("MATERIAL_PROPERTY_REPRESENTATION(#70,#72,#9)", [true, true]),
+        (
+            "(PROPERTY_DEFINITION_REPRESENTATION(#70,#72)SHAPE_DEFINITION_REPRESENTATION())",
+            [true, true],
+        ),
     ] {
         let more = format!(
             "#90=PRODUCT_DEFINITION_SHAPE('','',#12);\n\

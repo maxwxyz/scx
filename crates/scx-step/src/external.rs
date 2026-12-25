@@ -467,9 +467,13 @@ fn is_product(ex: &All<'_>, e: u64) -> bool {
         .any(|names| is_one_of(ex, e, names))
 }
 
-/// Whether `#e` is a representation.
+/// Whether `#e` is a representation: it lists items. The links to one (a
+/// `SHAPE_DEFINITION_REPRESENTATION` and its like) are named alike and list none.
 fn is_representation(ex: &All<'_>, e: u64) -> bool {
-    ex.get(e).and_then(representation_params).is_some()
+    ex.get(e)
+        .and_then(representation_params)
+        .and_then(|p| p.get(1))
+        .is_some_and(|items| items.as_list().is_some())
 }
 
 impl<'a> Records<'a> {
