@@ -60,7 +60,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::rc::Rc;
 
-use scx_p21::exchange::{Exchange, Instance, Param};
+use scx_p21::exchange::{Exchange, InIdOrder, Instance, Param};
 use scx_p21::product::{ProductStructure, representation_params};
 
 use crate::products::{Part, ProductTree, plain_links};
@@ -413,8 +413,27 @@ impl Role {
     }
 }
 
+/// Every instance of the file, by id. [`Exchange::get`] goes through the DATA sections one by one,
+/// and a file may have very many; here the sections are gone through once.
+struct All<'a>(InIdOrder<'a>);
+
+impl<'a> All<'a> {
+    fn get(&self, e: u64) -> Option<&'a Instance> {
+        match &self.0 {
+            InIdOrder::One(all) => {
+                let at = all.binary_search_by_key(&e, |i| i.0).ok()?;
+                all.get(at).map(|i| &i.1)
+            }
+            InIdOrder::Merged(all) => {
+                let at = all.binary_search_by_key(&e, |i| i.0).ok()?;
+                all.get(at).map(|i| i.1)
+            }
+        }
+    }
+}
+
 /// The record of `e` called `name`: a simple instance's, or a complex one's part.
-fn of<'a>(ex: &'a Exchange, e: u64, name: &str) -> Option<&'a [Param]> {
+fn of<'a>(ex: &All<'a>, e: u64, name: &str) -> Option<&'a [Param]> {
     ex.get(e).and_then(|i| i.record(name))
 }
 
@@ -427,14 +446,41 @@ fn document(e: &Instance) -> Option<&[Param]> {
 }
 
 /// Whether `#e` is a document.
-fn is_document(ex: &Exchange, e: u64) -> bool {
+fn is_document(ex: &All<'_>, e: u64) -> bool {
     ex.get(e).and_then(document).is_some()
 }
 
+/// Whether `#e` has a record of one of `names`.
+fn is_one_of(ex: &All<'_>, e: u64, names: &[&str]) -> bool {
+    ex.get(e).is_some_and(|i| names.iter().any(|n| i.has(n)))
+}
+
+const PRODUCT: &[&str] = &["PRODUCT"];
+const VERSION: &[&str] = &[
+    "PRODUCT_DEFINITION_FORMATION",
+    "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE",
+];
+const VIEW: &[&str] = &[
+    "PRODUCT_DEFINITION",
+    "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
+];
+
+/// Whether `#e` is a product, a version or a definition of one.
+fn is_product(ex: &All<'_>, e: u64) -> bool {
+    [PRODUCT, VERSION, VIEW]
+        .iter()
+        .any(|names| is_one_of(ex, e, names))
+}
+
+/// Whether `#e` is a representation.
+fn is_representation(ex: &All<'_>, e: u64) -> bool {
+    ex.get(e).and_then(representation_params).is_some()
+}
+
 impl<'a> Records<'a> {
-    fn new(ex: &'a Exchange) -> Self {
+    fn new(ex: &All<'a>) -> Self {
         let mut out = Self::default();
-        for (e, i) in ex.in_id_order().iter() {
+        for (e, i) in ex.0.iter() {
             for r in i.records() {
                 out.record(ex, e, i, &r.name, &r.params);
             }
@@ -443,7 +489,7 @@ impl<'a> Records<'a> {
     }
 
     /// The role the identification with the attributes `own` is in.
-    fn role(&mut self, ex: &'a Exchange, own: &[Param]) -> Role {
+    fn role(&mut self, ex: &All<'a>, own: &[Param]) -> Role {
         let Some(r) = id(own, 1) else {
             return Role::Unsaid;
         };
@@ -453,7 +499,7 @@ impl<'a> Records<'a> {
     }
 
     /// The text of the `EXTERNAL_SOURCE` `s`, empty where it is blank.
-    fn source(&mut self, ex: &'a Exchange, s: u64) -> &'a str {
+    fn source(&mut self, ex: &All<'a>, s: u64) -> &'a str {
         self.sources.entry(s).or_insert_with(|| {
             let own = of(ex, s, "EXTERNAL_SOURCE").or_else(|| of(ex, s, "KNOWN_SOURCE"));
             let source = text(own.unwrap_or(&[]), 0);
@@ -461,7 +507,7 @@ impl<'a> Records<'a> {
         })
     }
 
-    fn record(&mut self, ex: &'a Exchange, e: u64, i: &'a Instance, name: &str, p: &'a [Param]) {
+    fn record(&mut self, ex: &All<'a>, e: u64, i: &'a Instance, name: &str, p: &'a [Param]) {
         match name {
             "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => {
                 // A complex instance keeps the inherited attributes in a record of their own.
@@ -496,7 +542,8 @@ impl<'a> Records<'a> {
                     return;
                 }
                 let items = p.last().and_then(Param::as_list).unwrap_or(&[]);
-                for d in items.iter().filter_map(Param::as_ref_id) {
+                let items = items.iter().filter_map(Param::as_ref_id);
+                for d in items.filter(|d| is_document(ex, *d)) {
                     let at = (stated, name, folder);
                     let known = self.located.entry(d).or_insert(at);
                     if stated && !known.0 {
@@ -511,24 +558,28 @@ impl<'a> Records<'a> {
                 }
                 let version = text(own, 0);
                 let items = p.last().and_then(Param::as_list).unwrap_or(&[]);
-                for d in items.iter().filter_map(Param::as_ref_id) {
+                let items = items.iter().filter_map(Param::as_ref_id);
+                for d in items.filter(|d| is_document(ex, *d)) {
                     self.revised.entry(d).or_insert(version);
                 }
             }
             "DOCUMENT_PRODUCT_EQUIVALENCE" => {
                 let own = inherited(i, "DOCUMENT_PRODUCT_ASSOCIATION", p);
                 let d = id(own, 2).filter(|d| is_document(ex, *d));
-                if let (Some(d), Some(version)) = (d, id(own, 3)) {
+                let product = id(own, 3).filter(|e| is_product(ex, *e));
+                if let (Some(d), Some(version)) = (d, product) {
                     self.versions.entry(d).or_default().push(version);
                 }
             }
             "PRODUCT_DEFINITION_FORMATION"
             | "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE" => {
-                self.formations.extend(id(p, 2).map(|product| (e, product)));
+                let product = id(p, 2).filter(|e| is_one_of(ex, *e, PRODUCT));
+                self.formations.extend(product.map(|product| (e, product)));
             }
             "DOCUMENT_REPRESENTATION_TYPE" => {
                 if text(p, 0).eq_ignore_ascii_case("physical") {
-                    self.physical.extend(id(p, 1));
+                    self.physical
+                        .extend(id(p, 1).filter(|d| is_document(ex, *d)));
                 }
             }
             // The subtype for shapes has the same attributes; in a complex instance its record
@@ -543,7 +594,8 @@ impl<'a> Records<'a> {
                 }
             }
             "PROPERTY_DEFINITION_REPRESENTATION" | "SHAPE_DEFINITION_REPRESENTATION" => {
-                if let (Some(property), Some(rep)) = (id(p, 0), id(p, 1)) {
+                let rep = id(p, 1).filter(|e| is_representation(ex, *e));
+                if let (Some(property), Some(rep)) = (id(p, 0), rep) {
                     let shape = i.has("SHAPE_DEFINITION_REPRESENTATION");
                     self.represented.push((property, rep, shape));
                 }
@@ -559,7 +611,7 @@ const DEFINITION: &str = "external definition";
 const PROPERTY: &str = "document property";
 
 /// The data format `rep` states: its descriptive item `data format`.
-fn format(ex: &Exchange, rep: u64) -> Option<&str> {
+fn format<'a>(ex: &All<'a>, rep: u64) -> Option<&'a str> {
     let items = representation_params(ex.get(rep)?)?.get(1)?.as_list()?;
     items.iter().filter_map(Param::as_ref_id).find_map(|i| {
         let e = ex.get(i)?;
@@ -601,6 +653,7 @@ pub(crate) fn fill(
     structure: &ProductStructure,
     parts: &mut [Part],
 ) -> Option<ImportWarning> {
+    let ex = &All(ex.in_id_order());
     let records = Records::new(ex);
     if records.given.is_empty() {
         return None;
@@ -617,8 +670,8 @@ pub(crate) fn fill(
                 2,
             )
         });
-        // A document is no product, whatever names it as one.
-        let Some(version) = version.filter(|v| !is_document(ex, *v)) else {
+        // Only a version is one, whatever a definition names, and only a product a product.
+        let Some(version) = version.filter(|v| is_one_of(ex, *v, VERSION)) else {
             continue;
         };
         below.entry(version).or_default().push(part.definition);
@@ -628,7 +681,7 @@ pub(crate) fn fill(
             id(own.unwrap_or_else(|| i.params()), 2)
         });
         above.insert(part.definition, version);
-        if let Some(product) = product.filter(|p| !is_document(ex, *p)) {
+        if let Some(product) = product.filter(|p| is_one_of(ex, *p, PRODUCT)) {
             above.insert(version, product);
             below.entry(product).or_default().push(part.definition);
         }
@@ -711,14 +764,12 @@ pub(crate) fn fill(
     // the record's place among them: where a managed document's files are found. Only what names
     // an entity is kept, once, since a list may be gone through for each reference to it.
     let mut given_to: BTreeMap<u64, Vec<(usize, u64)>> = BTreeMap::new();
-    // The document and what it is given to, of a reference's two ends; `None` where neither is a
-    // document. The practices' own section 6.2 writes them the other way round.
+    // The document and what it is given to, of a reference's two ends; `None` where they are not
+    // a document and a product. The practices' own section 6.2 writes them the other way round.
     let ends = |first: u64, item: u64| {
-        if is_document(ex, first) {
-            Some((first, item))
-        } else {
-            is_document(ex, item).then_some((item, first))
-        }
+        [(first, item), (item, first)]
+            .into_iter()
+            .find(|(d, to)| is_document(ex, *d) && is_product(ex, *to))
     };
     if !documents.is_empty() {
         for (at, given) in records.given.iter().enumerate() {
@@ -845,7 +896,7 @@ impl Managed {
 }
 
 struct Fill<'a> {
-    ex: &'a Exchange,
+    ex: &'a All<'a>,
     records: &'a Records<'a>,
     formats: BTreeMap<u64, &'a str>,
     /// The parts' shapes each document is stated to define; empty: it does not say whose.
