@@ -21,13 +21,15 @@
 )]
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -36,6 +38,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_testkit::relations;
 
 /// The radius of the block's upright rounds, and the `x` the front plane ends at.
 const CORNER: f64 = 10.0;
@@ -410,5 +413,40 @@ fn a_slots_rim_beside_rounded_corners_is_chamfered_at_two_distances() {
 fn a_slots_rim_beside_rounded_corners_is_rounded() {
     for walls in WALLS {
         check(walls, |_| Size::Radius(mm(0.5)), [0.5; 2], true);
+    }
+}
+
+/// The same rim with every face on its net and the part turned: rounded wider than the plane
+/// beside it is, sampled, and chamfered, proved.
+#[test]
+fn a_slots_rim_beside_rounded_corners_is_blended_on_nets_and_turned() {
+    let walls = WALLS[0];
+    let flat = walls.block();
+    let faces: Vec<FaceId> = flat.faces().map(Face::id).collect();
+    let net = nurbs_twin_of(&flat, &faces).unwrap().body;
+    let b = relations::moved(&net, &relations::turned()).unwrap();
+    // the twin and the move keep every id
+    let (edges, _) = rim(&flat, walls);
+    let round = (Size::Radius(mm(2.0)), Section::Circle, 2.0, Proofs::Sample);
+    let chamfer = Size::Chamfer(Chamfer::Equal(mm(0.5)));
+    for (size, section, d, proofs) in [round, (chamfer, Section::Chord, 0.5, Proofs::Prove)] {
+        let want = walls.taken([d; 2], section == Section::Circle);
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size,
+            section,
+        };
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let a = blend(&b, &[ask], &mut cx).unwrap().done.body;
+        let report = with_cx(|cx| scx_check::check(&a, cx, Scope::Import).unwrap());
+        assert_eq!(report.class, Class::Solid, "{d}: {report:?}");
+        let got = vol(&b) - vol(&a);
+        assert!(
+            (got - want).abs() < 1e-6 * want,
+            "{d}: took off {got}, expected {want}"
+        );
     }
 }
