@@ -166031,7 +166031,8 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   passes an edge that is neither straight nor a conic) the edit is refused and names the two flats, unless all the
   wall at that height goes no more than half way round: there the corner stays square as before. The sum is a lower bound:
   where the contour leaves the wall it loses what that pass can be off by, read at both ends of the resolution in
-  height; between two patches it loses nothing. Only a bound over half a turn brings the wall back: flats 60 degrees
+  height and with what the edge and its images on the faces may be off by; where such an image is further off than the
+  resolution and can come to the section, the contour is not read; between two patches it loses nothing. Only a bound over half a turn brings the wall back: flats 60 degrees
   apart at half the radius leave exactly half, and give the square corner whichever way the bar is turned.
 - **How far the wall goes where the contour is not read** (`most`). The chart boxes of its patches at that height, laid
   over each other. A round foot right under the wall is one face with it, and its box goes all the way round. So where

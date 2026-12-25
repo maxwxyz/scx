@@ -20,7 +20,7 @@ use super::{edge_top, flat, scan, section, without};
 use crate::direct::{Request, construct, stage, topology};
 use crate::thin::outward_plane;
 use scx_brep::op::Report;
-use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceSide, UvSide, Vertex};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceSide, Use, UvSide, Vertex};
 use scx_curve::Curve;
 use scx_local::{Motion, TANGENT_ANGLE};
 use scx_num::frame::Frame;
@@ -324,19 +324,10 @@ fn held(
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return None;
         };
-        let far = [e.start().point(), s].map(|p| p.to_vec().length());
         // The patch is what its pcurves bound (`within`). Each may be off its
         // edge by the bound of the use, also where the edge has no record.
-        let [acc, bound] = [e.accuracy(), u.bound()].map(|a| a.map_or(0., |a| a.acc.length().mm()));
-        let slab = 4. * zone + acc + bound + 64. * f64::EPSILON * (r + far.iter().sum::<f64>());
-        let range = scx_curve::circle_gap::distance_range(curve, *interval, s, z);
-        let (lo, hi) = if let Some(range) = range {
-            range
-        } else {
-            let [lo, hi] = e.curve_box()?.span_along(s, z);
-            (lo, hi)
-        };
-        if lo > slab || hi < -slab {
+        let [acc, bound] = loose(u);
+        if !near(e, acc + bound, r, (s, z), zone)? {
             continue;
         }
         if acc.max(bound) > zone {
@@ -378,6 +369,31 @@ fn held(
     Some(arcs)
 }
 
+/// The recorded accuracy of the edge of `u`, and how far its image on the face
+/// may be from it. A record of length zero, which only carries a debt, says no
+/// more than none does.
+fn loose(u: Use<'_>) -> [f64; 2] {
+    [u.edge().accuracy(), u.bound()].map(|a| a.map_or(0., |a| a.acc.length().mm()))
+}
+
+/// Whether `e`, or what may be off it by `reach`, comes into the slab about the
+/// section through `s` square to `z`; None where its heights are not known.
+fn near(e: Edge<'_>, reach: f64, r: f64, (s, z): (Point3, Vec3), zone: f64) -> Option<bool> {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    let far = [e.start().point(), s].map(|p| p.to_vec().length());
+    let slab = 4. * zone + reach + 64. * f64::EPSILON * (r + far.iter().sum::<f64>());
+    let range = scx_curve::circle_gap::distance_range(curve, *interval, s, z);
+    let (lo, hi) = if let Some(range) = range {
+        range
+    } else {
+        let [lo, hi] = e.curve_box()?.span_along(s, z);
+        (lo, hi)
+    };
+    Some(lo <= slab && hi >= -slab)
+}
+
 /// Whether the wall patch `f` holds the part of the section through `s` that
 /// starts at the angle `from` and goes `long`, where no edge of it passes. One
 /// point says it; a point can stand on the face's own seam, where it does not.
@@ -417,7 +433,9 @@ struct Pass {
 /// of the wall on another contour there, or at another height, counts for
 /// nothing.
 ///
-/// Each end of the wall may be off by what its pass is. Where two patches
+/// Each end of the wall may be off by what its pass is, the images of the edge
+/// on its faces included. Where such an image is further off than the resolution
+/// and can come to the section, the contour is not followed. Where two patches
 /// share the pass nothing is lost between them.
 fn turn(
     b: &Brep,
@@ -477,21 +495,55 @@ fn stretches(
     let zone = b.resolution().zone().mm();
     let (o, r) = (round.at.origin(), round.r);
     let [x, y, z] = [round.at.x(), round.at.y(), round.at.z()].map(scx_num::math::UnitVec3::as_vec);
-    let mut passes: Vec<(f64, Pass)> = Vec::new();
+    // The edges that pass, one for each run, with what it and its images may be
+    // off by. Both faces of a run read the same figure.
+    let mut runs: Vec<(Run<'_>, Edge<'_>, f64)> = Vec::new();
     for u in f.uses() {
         tick()?;
         let e = u.edge();
+        let mut off = 0_f64;
+        for u in e.uses() {
+            tick()?;
+            let [acc, bound] = loose(u);
+            // The face is what its images bound. One that is further off than
+            // the resolution may pass here where its edge does not, and in what
+            // order is not known.
+            if acc.max(bound) > zone && near(e, acc + bound, r, (s, z), zone)? {
+                return None;
+            }
+            // Of one that stands clear nothing comes here.
+            if acc.max(bound) <= zone {
+                off = off.max(acc + bound);
+            }
+        }
         // A seam bounds the chart, not the face.
         if e.fins().all(|fin| fin.face == id) {
             continue;
         }
         // The pieces of one run pass where it does, once.
         let run = run(b, e, tick)?;
-        if passes.iter().any(|(_, pass)| pass.of.0 == run.id) {
-            continue;
+        if let Some(old) = runs.iter_mut().find(|old| old.0.id == run.id) {
+            old.2 = old.2.max(off);
+        } else {
+            runs.push((run, e, off));
         }
+    }
+    let mut passes: Vec<(f64, Pass)> = Vec::new();
+    for (run, e, off) in runs {
+        tick()?;
+        // A straight one is read between the vertices, wherever they are.
+        let far = match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            } => run
+                .ends
+                .map(|v| v.accuracy().map_or(0., |a| a.acc.length().mm())),
+            _ => [0.; 2],
+        };
+        let off = zone + off + far[0].max(far[1]);
         let ends = run.ends.map(Vertex::point);
-        for (k, (p, off)) in passes_of(e, ends, s, z, zone)?.into_iter().enumerate() {
+        for (k, (p, off)) in passes_of(e, ends, s, z, off)?.into_iter().enumerate() {
             let of = (run.id, k);
             passes.push((0., Pass { of, p, off }));
         }
@@ -1249,21 +1301,8 @@ mod tests {
         }
     }
 
-    /// The image of an edge on the wall may dip where the edge does not, by as much as its use
-    /// says. Under the rim's own height, but within that, the wall is not read from the edges: the
-    /// one point between the uprights stands in the dip, outside, with 240 degrees of wall round it.
-    #[test]
-    fn a_rim_whose_image_dips_to_the_section_keeps_the_box() {
-        use scx_curve::Curve2;
-        use scx_num::cert::{Basis, Recorded};
-        use scx_num::vector2d::Point2;
-        let doc = Document::default();
-        let mut pc = PlainCx::new();
-        let cx = &mut pc.cx(&doc);
-        let mut b = post(-12.5, 21., cx);
-        for a in [0., 40.] {
-            b = flat(&b, a, 10., -8.5, cx);
-        }
+    /// The wall of a bar with two flats, which it has in one face, and its round.
+    fn one_wall(b: &Brep) -> Round {
         let round = Round {
             at: Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
             r: 11.,
@@ -1273,26 +1312,35 @@ mod tests {
                 .map(Face::id)
                 .collect(),
         };
-        let &[wall] = round.patches.as_slice() else {
-            panic!("{:?}", round.patches);
-        };
-        let top = |u: &scx_brep::Use<'_>| {
-            let e = u.edge();
-            [e.start(), e.end()].iter().all(|v| v.point().z > 8.4)
-        };
+        assert_eq!(round.patches.len(), 1);
+        round
+    }
+
+    fn measured(mm: f64) -> std::sync::Arc<scx_num::cert::Recorded> {
+        std::sync::Arc::new(scx_num::cert::Recorded {
+            acc: scx_num::units::Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: scx_num::cert::Basis::Measured,
+        })
+    }
+
+    /// `b`, whose rim above 8.49999 has an image on the wall that dips by `dip` in its middle. The
+    /// edge is as it was, and the use says that its image may be 0.01 off. A finished, clean body.
+    fn dipped(b: &Brep, dip: f64, doc: Document, cx: &mut Cx<'_>) -> Brep {
+        let wall = one_wall(b).patches[0];
         let rim: Vec<EdgeId> = b
             .face(wall)
             .unwrap()
             .uses()
-            .filter(top)
-            .map(|u| u.edge().id())
+            .map(Use::edge)
+            .filter(|e| [e.start(), e.end()].iter().all(|v| v.point().z > 8.49999))
+            .map(Edge::id)
             .collect();
         let &[rim] = rim.as_slice() else {
             panic!("{rim:?}");
         };
         let mut draft = b.edit();
-        let uses = draft.face_mut(wall).unwrap().loops.iter_mut();
-        let rim = uses
+        let loops = draft.face_mut(wall).unwrap().loops.iter_mut();
+        let rim = loops
             .flat_map(|l| &mut l.uses)
             .find(|u| u.edge == rim)
             .unwrap();
@@ -1300,54 +1348,132 @@ mod tests {
             panic!("a rim has an image");
         };
         let (curve, interval) = (curve.clone(), *interval);
-        let (from, long) = (interval.min(), interval.length());
         let at = |k: u32| {
             if k == 512 {
                 interval.max()
             } else {
-                from + long * f64::from(k) / 512.
+                interval.min() + interval.length() * f64::from(k) / 512.
             }
         };
-        let ends = [0, 512].map(|k| curve.point(at(k)).x);
-        let middle = 0.5 * (ends[0] + ends[1]);
+        let middle = 0.5 * (curve.point(at(0)).x + curve.point(at(512)).x);
         let points: Vec<[f64; 2]> = (0..=512)
             .map(|k| {
-                let p: Point2 = curve.point(at(k));
-                [
-                    p.x,
-                    if (p.x - middle).abs() < 1. {
-                        p.y - 0.001
-                    } else {
-                        p.y
-                    },
-                ]
+                let p = curve.point(at(k));
+                let low = if (p.x - middle).abs() < 1. { dip } else { 0. };
+                [p.x, p.y - low]
             })
             .collect();
         let mut knots = vec![at(0)];
         knots.extend((0..=512).map(at));
         knots.push(at(512));
         let line = scx_nurbs::KnotVector::new(1, knots).unwrap();
-        let dip = scx_nurbs::NurbsCurve::new(line, points, None).unwrap();
+        let image = scx_nurbs::NurbsCurve::new(line, points, None).unwrap();
         rim.geom = scx_brep::UseGeom::Pcurve {
-            curve: Curve2::Nurbs(std::sync::Arc::new(dip)),
+            curve: scx_curve::Curve2::Nurbs(std::sync::Arc::new(image)),
             interval,
         };
-        rim.bound = Some(std::sync::Arc::new(Recorded {
-            acc: scx_num::units::Accuracy::new(Length::from_mm(0.01)).unwrap(),
-            basis: Basis::Measured,
-        }));
-        let dipped = draft.finish(&doc).unwrap().0;
-        let checked = scx_check::check(&dipped, cx, scx_check::Scope::Full).unwrap();
+        rim.bound = Some(measured(0.01));
+        let out = draft.finish(&doc).unwrap().0;
+        let checked = scx_check::check(&out, cx, scx_check::Scope::Full).unwrap();
         assert!(checked.is_clean());
+        out
+    }
+
+    /// The image of an edge on the wall may dip where the edge does not, by as much as its use
+    /// says. Under the rim's own height, but within that, the wall is not read from the edges: the
+    /// one point between the uprights stands in the dip, outside, with 240 degrees of wall round it.
+    #[test]
+    fn a_rim_whose_image_dips_to_the_section_keeps_the_box() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mut b = post(-12.5, 21., cx);
+        for a in [0., 40.] {
+            b = flat(&b, a, 10., -8.5, cx);
+        }
+        let round = one_wall(&b);
+        let low = dipped(&b, 0.001, doc, cx);
         let read =
             |b: &Brep, z: f64| most(b, &round, Point3::new(0., 0., z), &mut || Some(())).unwrap();
         let turn = TAU - f64::to_radians(40.) - 2. * scx_num::fmath::acos(10. / 11.);
-        for (b, z) in [(&b, 0.), (&b, 8.4997), (&dipped, 0.)] {
+        for (b, z) in [(&b, 0.), (&b, 8.4997), (&low, 0.)] {
             let got = read(b, z);
             assert!(got >= turn && got < turn + 1e-3, "{z}: {got} {turn}");
         }
-        let got = read(&dipped, 8.4997);
+        let got = read(&low, 8.4997);
         assert!(got > TAU - 1e-9, "{got}");
+    }
+
+    /// Flats 60 degrees apart at 5.4 leave a little under half a turn, 3.120660. With the dip at
+    /// the height of their edge the point between the uprights stands outside, and the turn was
+    /// read the other way about, 3.162519: the wall would have come back. It is not known there.
+    #[test]
+    fn a_dip_in_the_rim_s_image_does_not_turn_the_wall_about() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mut b = post(-12.5, 21., cx);
+        for a in [0., 60.] {
+            b = flat(&b, a, 5.4, 8.4994, cx);
+        }
+        let turn = TAU - PI / 3. - 2. * scx_num::fmath::acos(5.4 / 11.);
+        let got = read(&b).unwrap();
+        assert!(got < turn && got > turn - 2e-2, "{got} {turn}");
+        for dip in [0.0004, 0.001] {
+            assert_eq!(read(&dipped(&b, dip, doc, cx)), None, "{dip}");
+        }
+    }
+
+    /// An upright of the wall in two pieces is one run. What the image of either piece may be off
+    /// by counts where that piece is near the section, whichever comes first, and not elsewhere.
+    #[test]
+    fn a_loose_piece_of_a_split_edge_counts_at_its_own_height() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mut b = post(-8.5, 17., cx);
+        for a in [0., 40.] {
+            b = flat(&b, a, 10., -20., cx);
+        }
+        let wall = one_wall(&b).patches[0];
+        let upright = |b: &Brep| -> Vec<EdgeId> {
+            b.face(wall)
+                .unwrap()
+                .uses()
+                .map(Use::edge)
+                .filter(|e| e.fins().any(|f| f.face != wall))
+                .filter(|e| (e.start().point().z - e.end().point().z).abs() > 1.)
+                .map(Edge::id)
+                .collect()
+        };
+        let whole = read(&b).unwrap();
+        // Parted over the section, and under it.
+        for past in [2., -2.] {
+            let edge = b.edge(upright(&b)[0]).unwrap();
+            let EdgeShape::Curve { interval, .. } = edge.shape() else {
+                panic!("a straight edge");
+            };
+            let split = scx_local::split_edge(&b, edge.id(), interval.mid() + past, cx).unwrap();
+            let split = split.done.body;
+            assert!((read(&split).unwrap() - whole).abs() < 1e-9);
+            let pieces = upright(&split);
+            assert_eq!(pieces.len(), 3);
+            for id in pieces {
+                let ends = split.edge(id).unwrap();
+                let [p, q] = [ends.start(), ends.end()].map(|v| v.point().z);
+                let mut draft = split.edit();
+                let loops = draft.face_mut(wall).unwrap().loops.iter_mut();
+                let mut uses = loops.flat_map(|l| &mut l.uses);
+                uses.find(|u| u.edge == id).unwrap().bound = Some(measured(0.01));
+                let loose = draft.finish(&doc).unwrap().0;
+                let got = read(&loose);
+                if p * q < 0. {
+                    assert_eq!(got, None, "{past} {p} {q}");
+                } else {
+                    assert!((got.unwrap() - whole).abs() < 1e-9, "{past} {p} {q}");
+                }
+            }
+        }
     }
 
     /// An edge that is no line and no level circle, near the section: the box stands.
