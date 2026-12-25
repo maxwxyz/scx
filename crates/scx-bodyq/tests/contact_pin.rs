@@ -118,6 +118,26 @@ fn the_closed_form_gives_the_stated_gaps() {
     }
 }
 
+/// What a pin square to its plate took before a leaning one was bounded by its edges, in each frame: the walls part by
+/// their own bounds, and nothing is added to them.
+#[test]
+fn a_straight_pin_takes_no_more_than_it_did() {
+    let took = [
+        (0.0, [466, 728, 87, 81], [79, 79, 72, 62]),
+        (0.05, [520, 814, 2_646, 2_225], [79, 79, 72, 62]),
+    ];
+    for (across, wide, clear) in took {
+        for ((at, wide), clear) in frames().iter().zip(wide).zip(clear) {
+            let (c, units) = ask(at, across, 0.0, Aim::Width(1e-6));
+            assert!(c.closest.gap.width() <= 1e-6, "{c:?}");
+            assert!(units <= wide, "{across} mm: {units} over {wide}");
+            let (c, units) = ask(at, across, 0.0, Aim::Against(0.0));
+            assert_eq!(c.interiors, Interiors::Disjoint);
+            assert!(units <= clear, "{across} mm: {units} over {clear}");
+        }
+    }
+}
+
 #[test]
 fn a_leaning_pin_is_bracketed_to_a_nanometre_in_a_few_thousand_units() {
     for at in frames() {
