@@ -352,9 +352,9 @@ impl Assembler<'_> {
         // Beside a rim that winds round the ring the patches have one side only. Asked first: it
         // spares every rounded edge that runs round, its two rims and its seam, the search below.
         for l in rims {
-            let patch = |x: Lifted| x.turns == [0, 0];
-            if !self.lift(l, surface, &[], work).is_some_and(patch) {
-                return Ok(Some(true));
+            match self.lift(l, surface, &[], work) {
+                Some(x) if x.turns == [0, 0] => {}
+                other => return Ok(other.map(|_| true)),
             }
         }
         match self.region(surface, whole, work)? {
