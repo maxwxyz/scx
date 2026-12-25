@@ -23,7 +23,7 @@ The documents come from the PMI read's own search (`Reader::standards`), so the 
 
 `claude/step-pmi-dimensions` rewrites the choice of the standard in the same function (`Standard::Other`, no standard of presentation), so `pmi.rs` conflicts there. Whichever lands second keeps that branch's choice, over the tables, and carries the document's id along with the standard.
 
-`claude/step-pmi-losses` touches the same place in `pmi.rs` and conflicts too; both sides stay, with `standards` as it is here.
+`claude/step-pmi-losses` changes `standards` too: it finds the three kinds of links in complex records as well, and looks entities up by `find`. Whichever lands second keeps that way to gather the links, and from here the tables after it, the document's id beside the standard, and `standard_documents`. This merge was read, not built.
 
 `claude/step-construction-geometry` conflicts in `tests/unused.rs` only, where both add tests at the same place; all of them stay. That branch reads what a constructive geometry representation lists, so `a_listed_item_holds_all_it_is_made_of` finds no group there. It needs another holder: `#50=GEOMETRIC_SET('',(#40));` in place of the representation, with `#18,#50,{listed}` as the items of the part, gives `[("geometric sets", 1, 50)]` in every row. Tried on a local merge: all 24 tests pass so, and the table still fails without the vertices.
 
