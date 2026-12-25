@@ -11,6 +11,7 @@
 //! and those of the bodies about it, are kept ([`ImportedBody::number`](crate::ImportedBody)).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_num::math::Affine;
 use scx_p21::error::Limit;
@@ -109,8 +110,8 @@ pub struct ConstructionItem {
     /// The numbers it has among the file's bodies
     /// ([`ImportedBody::number`](crate::ImportedBody)): one for a solid or a surface model
     /// (several where its shells are read apart), none for any other item, nor for one that
-    /// could not be read.
-    pub numbers: Vec<usize>,
+    /// could not be read. Every use of an item shares the list.
+    pub numbers: Arc<[usize]>,
 }
 
 /// The construction geometry of `walk`'s file by part, in the order of the parts, then of the
@@ -296,6 +297,8 @@ impl List<'_, '_> {
     fn leave_cut(&mut self) {
         let mut open = core::mem::take(&mut self.cut);
         while let Some(rep) = open.pop() {
+            #[cfg(test)]
+            self.walk.step();
             match self.reached.get_mut(rep) {
                 Some(reached) if !*reached => *reached = true,
                 _ => continue,
@@ -312,7 +315,8 @@ impl List<'_, '_> {
                 });
                 open.extend(to);
             }
-            open.extend(self.walk.shape_of(rep));
+            // Each is marked once, so its own neighbours are enough.
+            open.extend(self.walk.joined(rep));
         }
     }
 
@@ -443,7 +447,7 @@ impl List<'_, '_> {
                         read_in: self.walk.read_in(item.entity).unwrap_or(r.entity),
                         mapped_by: via.clone(),
                         placement,
-                        numbers: Vec::new(),
+                        numbers: Arc::default(),
                     });
                 }
             }

@@ -229,7 +229,7 @@ fn product_bodies_keep_their_numbers_wherever_a_construction_surface_stands() {
             let [item] = &got.read.products.construction[..] else {
                 panic!("{:?}", got.read.products.construction)
             };
-            assert_eq!((item.entity, item.numbers.as_slice()), (300, &[at][..]));
+            assert_eq!((item.entity, &item.numbers[..]), (300, &[at][..]));
             assert!(matches!(item.kind, ConstructionKind::Body(_)));
             assert_eq!((item.part, item.representation), (Some(0), *sketch as u64));
             assert_eq!(unused(&got.read), Vec::<String>::new());
@@ -298,7 +298,7 @@ fn what_the_product_lists_too_stays_a_body() {
             assert_eq!((item.entity, item.read_in), (200, own));
             assert_eq!(item.representation, sketch);
             assert_eq!(
-                item.numbers,
+                item.numbers[..],
                 [numbered.iter().find(|n| n.0 == 200).unwrap().1]
             );
             // The sketch in inches has the same numbers 25.4 times as large.
@@ -511,7 +511,7 @@ fn a_sketch_without_units_does_not_refuse_the_part() {
     let skipped: Vec<u64> = got.skipped.iter().map(|s| s.entity).collect();
     assert_eq!(skipped, [200]);
     assert_eq!(entities(&got.products.construction), [200, 203]);
-    assert_eq!(got.products.construction[0].numbers, Vec::<usize>::new());
+    assert_eq!(got.products.construction[0].numbers.len(), 0);
     assert!(read(&file(&text(13, 14)), &ReadOptions::default()).is_err());
 }
 
@@ -1193,6 +1193,37 @@ fn the_bound_of_the_walk_ends_it_for_every_part() {
     let got = read_in(&file(&text));
     assert_eq!(got.products.instances.len(), MANY + 1);
     assert!((20..60).contains(&got.products.construction.len()));
+}
+
+/// A surface model in a sketch that many parts share, read as a body for each of its closed and
+/// open shells, has one list of their numbers, not one for each part.
+#[test]
+fn the_uses_of_a_surface_share_its_numbers() {
+    let mut text = square(100, 0.0)
+        + &square(200, 1.0)
+        + &format!(
+            "#20={SHAPE}('',(),#14);
+#21={SKETCH}('',(#30),#14);
+#22={TIE}('','',#20,#21);
+#30=SHELL_BASED_SURFACE_MODEL('',(#102,#202,#31));
+#31=CLOSED_SHELL('',(#101));\n"
+        );
+    for id in (1000..1100).step_by(10) {
+        text += &format!(
+            "#{id}=PRODUCT_DEFINITION('design','',#6,#4);
+#{}=PRODUCT_DEFINITION_SHAPE('','',#{id});
+#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#20);\n",
+            id + 1,
+            id + 2,
+            id + 1
+        );
+    }
+    let items = read_in(&file(&text)).products.construction;
+    assert_eq!(items.len(), 11);
+    for item in &items {
+        assert_eq!(item.numbers[..], [0, 1, 2]);
+        assert!(std::sync::Arc::ptr_eq(&item.numbers, &items[0].numbers));
+    }
 }
 
 /// What the contexts give cause to say stands in the order of the representations, though a
