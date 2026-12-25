@@ -22,8 +22,10 @@ quick-xml = { version = "0.43", default-features = false }
 
 [dev-dependencies]
 scx-blend = { path = "../scx-blend" }
+scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
 scx-make = { path = "../scx-make" }
+scx-mass = { path = "../scx-mass" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 

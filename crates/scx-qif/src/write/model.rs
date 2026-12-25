@@ -16,7 +16,8 @@
 //!   body's, and the identifier of one that has no element is reported.
 //! - **Edges** run along their curves. A collapsed edge (a pole) has no curve, and
 //!   `EdgeType` needs one: its uses are left out, and a loop of nothing else.
-//! - **`tolerance`** of an edge or vertex is the accuracy the kernel records for it, if any.
+//! - **`tolerance`** of an edge or vertex is the accuracy the kernel records for it, if any. A
+//!   line is written from vertex to vertex, so what its own ends miss them by is added.
 //! - **Curves in the surface's parameters** (`Curve12`) are optional and not written.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +26,9 @@ use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceSide, Shell, UseGeom, Vertex, VertexId,
 };
+use scx_num::budget::Stop;
+use scx_num::cert::Recorded;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
 use scx_step::write::{BodyCause, Unwritable, geometry as step, layout, sheet};
 use scx_surface::Surface;
@@ -122,6 +126,9 @@ struct Source<'a> {
     body: usize,
     name: &'a str,
     uuids: BTreeMap<Entity, &'a Uuid>,
+    /// Up to here an accuracy goes without a record.
+    resolution: f64,
+    stop: &'a Stop,
 }
 
 impl Source<'_> {
@@ -149,10 +156,13 @@ pub(super) fn add(
     body: &Body<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<(), QifError> {
+    let stop = cx.stop;
     let mut source = Source {
         body: index,
         name: body.name,
         uuids: BTreeMap::new(),
+        resolution: body.body.resolution().zone().mm(),
+        stop,
     };
     for Identified { entity, uuid } in body.identifiers {
         if !has(body.body, *entity) {
@@ -169,7 +179,10 @@ pub(super) fn add(
         }
     }
     let mut budget = cx.budget();
-    let items = layout(body.body, &mut budget, cx.stop).map_err(|c| source.fail(c))?;
+    let items = layout(body.body, &mut budget, stop).map_err(|c| match c.kind() {
+        ErrorKind::Cancelled => QifError::Cancelled,
+        _ => source.fail(c),
+    })?;
     for (outer, voids) in items.solids {
         let mut item = Item::new(m, ids, &source);
         item.shell(Some(outer), &solid_faces(outer), true, "OUTER")?;
@@ -315,6 +328,7 @@ impl<'m, 's> Item<'m, 's> {
     }
 
     fn face(&mut self, face: Face<'_>, natural_out: bool) -> Result<u32, QifError> {
+        self.source.stop.check().map_err(|_| QifError::Cancelled)?;
         let at = Entity::Face(face.id());
         let unwritable = self.source.unwritable(at);
         // The surface's own normal against the kernel's natural one, which the loops follow.
@@ -412,7 +426,7 @@ impl<'m, 's> Item<'m, 's> {
             what: EdgeOut {
                 curve: curve_id,
                 ends,
-                tolerance: edge.accuracy().map(|a| a.acc.length().mm()),
+                tolerance: edge_tolerance(edge, self.source.resolution),
             },
         });
         Ok(id)
@@ -434,10 +448,39 @@ impl<'m, 's> Item<'m, 's> {
             uuid: self.source.uuid(at),
             what: VertexOut {
                 point,
-                tolerance: vertex.accuracy().map(|a| a.acc.length().mm()),
+                tolerance: stated(vertex.accuracy()),
             },
         });
         Ok(id)
+    }
+}
+
+/// The accuracy a record states: a sampled one can have found no figure, and its zero is none.
+fn stated(record: Option<&Recorded>) -> Option<f64> {
+    let stated = record.and_then(Recorded::stated);
+    stated.map(|a| a.length().mm())
+}
+
+/// How far `edge` as written may be from its faces, where that is more than the body's
+/// `resolution` or has a record. A line is written from vertex to vertex, so it is further off
+/// than its record by what the kernel's own line misses them by, if anything.
+fn edge_tolerance(edge: Edge<'_>, resolution: f64) -> Option<f64> {
+    let recorded = stated(edge.accuracy());
+    let EdgeShape::Curve {
+        curve: curve @ scx_curve::Curve::Line(_),
+        interval,
+    } = &edge.geometry().shape
+    else {
+        return recorded;
+    };
+    let missed = [(interval.min(), edge.start()), (interval.max(), edge.end())]
+        .map(|(t, v)| (curve.point(t) - v.point()).length());
+    let missed = missed[0].max(missed[1]);
+    match recorded {
+        // Up, so that the sum is not below its terms'.
+        Some(r) if missed > 0.0 => Some((r + missed).next_up()),
+        None if missed > resolution => Some((resolution + missed).next_up()),
+        r => r,
     }
 }
 

@@ -883,10 +883,12 @@ version = "0.1.0"
 dependencies = [
  "quick-xml",
  "scx-blend",
+ "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-curve",
  "scx-make",
+ "scx-mass",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",

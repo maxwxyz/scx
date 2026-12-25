@@ -394,7 +394,7 @@ and for the crate split of 11-27.
 ### 1.6 Outside crates
 
 Added 12-24 (PF8565, asked for by Brett with decision D140). What the libraries ship uses the
-standard library alone, but for `scx-qif`, which reads and writes XML with `quick-xml`. A crate from outside the workspace comes in only by review, for the
+standard library alone, but for `scx-qif`, which writes XML with `quick-xml`. A crate from outside the workspace comes in only by review, for the
 libraries that need it, and `cargo xtask layers` (part of `cargo xtask lint`) holds every use to
 what was reviewed:
 

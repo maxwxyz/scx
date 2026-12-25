@@ -3,6 +3,8 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::budget::Stop;
+
 use super::geometry::{Axes, Curve, Shape, V3};
 use super::model::{BodyOut, EdgeOut, FaceOut, LoopOut, Marked, Model, ShellOut, VertexOut};
 use super::xml::Writer;
@@ -26,11 +28,13 @@ pub(super) struct Document<'a> {
     pub part_id: u32,
     pub id_max: u32,
     pub model: &'a Model,
+    /// Ends the writing between two elements of a set.
+    pub stop: &'a Stop,
 }
 
 /// The text of `d`.
 pub(super) fn document(d: &Document<'_>) -> Result<String, QifError> {
-    let mut x = Xml(Writer::new()?, d.header.unit);
+    let mut x = Xml(Writer::new()?, d.header.unit, d.stop);
     x.0.start("QIFDocument")?;
     x.0.attribute("xmlns", NAMESPACE)?;
     x.0.attribute("versionQIF", VERSION)?;
@@ -54,7 +58,7 @@ pub(super) fn document(d: &Document<'_>) -> Result<String, QifError> {
     x.0.finish()
 }
 
-fn header(x: &mut Xml, d: &Document<'_>) -> R {
+fn header(x: &mut Xml<'_>, d: &Document<'_>) -> R {
     let h = d.header;
     x.element("Application", &[], |x| {
         let name = if h.application.is_empty() {
@@ -79,7 +83,7 @@ fn header(x: &mut Xml, d: &Document<'_>) -> R {
 }
 
 /// A unit and what it is of its SI unit.
-fn unit(x: &mut Xml, element: &str, si: &str, name: &str, factor: Option<&str>) -> R {
+fn unit(x: &mut Xml<'_>, element: &str, si: &str, name: &str, factor: Option<&str>) -> R {
     x.element(element, &[], |x| {
         x.0.leaf("SIUnitName", si)?;
         x.0.leaf("UnitName", name)?;
@@ -90,7 +94,7 @@ fn unit(x: &mut Xml, element: &str, si: &str, name: &str, factor: Option<&str>) 
     })
 }
 
-fn product(x: &mut Xml, d: &Document<'_>) -> R {
+fn product(x: &mut Xml<'_>, d: &Document<'_>) -> R {
     let m = d.model;
     x.element("GeometrySet", &[], |x| {
         x.set("PointSet", &m.points, |x, (id, p)| {
@@ -113,7 +117,7 @@ fn product(x: &mut Xml, d: &Document<'_>) -> R {
     x.element("RootPart", &[], |x| x.0.leaf("Id", &d.part_id.to_string()))
 }
 
-fn part(x: &mut Xml, d: &Document<'_>) -> R {
+fn part(x: &mut Xml<'_>, d: &Document<'_>) -> R {
     let p = d.part;
     x.element("Part", &[("id", &d.part_id.to_string())], |x| {
         if !p.name.is_empty() {
@@ -129,17 +133,18 @@ fn part(x: &mut Xml, d: &Document<'_>) -> R {
     })
 }
 
-fn curve(x: &mut Xml, id: u32, c: &Curve) -> R {
-    let whole = |x: &mut Xml, kind: &str, domain: [f64; 2], inside: &dyn Fn(&mut Xml) -> R| {
-        x.element(kind, &[("id", &id.to_string())], |x| {
-            x.element(
-                &format!("{kind}Core"),
-                &[("domain", &list(&domain))],
-                inside,
-            )
-        })
-    };
-    let axes = |x: &mut Xml, f: &Axes| -> R {
+fn curve(x: &mut Xml<'_>, id: u32, c: &Curve) -> R {
+    let whole =
+        |x: &mut Xml<'_>, kind: &str, domain: [f64; 2], inside: &dyn Fn(&mut Xml<'_>) -> R| {
+            x.element(kind, &[("id", &id.to_string())], |x| {
+                x.element(
+                    &format!("{kind}Core"),
+                    &[("domain", &list(&domain))],
+                    inside,
+                )
+            })
+        };
+    let axes = |x: &mut Xml<'_>, f: &Axes| -> R {
         x.0.leaf("Center", &x.point(f.origin))?;
         x.0.leaf("DirBeg", &vector(f.x))?;
         x.0.leaf("Normal", &vector(f.z))
@@ -184,21 +189,23 @@ fn curve(x: &mut Xml, id: u32, c: &Curve) -> R {
     }
 }
 
-fn surface(x: &mut Xml, id: u32, s: &Shape) -> R {
+fn surface(x: &mut Xml<'_>, id: u32, s: &Shape) -> R {
     let id = id.to_string();
-    let whole =
-        |x: &mut Xml, kind: &str, given: &[(&str, &str)], inside: &dyn Fn(&mut Xml) -> R| {
-            x.element(kind, &[("id", &id)], |x| {
-                x.element(&format!("{kind}Core"), given, inside)
-            })
-        };
-    let axis = |x: &mut Xml, f: &Axes| {
+    let whole = |x: &mut Xml<'_>,
+                 kind: &str,
+                 given: &[(&str, &str)],
+                 inside: &dyn Fn(&mut Xml<'_>) -> R| {
+        x.element(kind, &[("id", &id)], |x| {
+            x.element(&format!("{kind}Core"), given, inside)
+        })
+    };
+    let axis = |x: &mut Xml<'_>, f: &Axes| {
         x.element("Axis", &[], |x| {
             x.0.leaf("AxisPoint", &x.point(f.origin))?;
             x.0.leaf("Direction", &vector(f.z))
         })
     };
-    let round = |x: &mut Xml, f: &Axes| {
+    let round = |x: &mut Xml<'_>, f: &Axes| {
         x.element("Sweep", &[], |x| {
             x.0.leaf("DirBeg", &vector(f.x))?;
             x.0.leaf("DomainAngle", &list(&[0.0, TAU]))
@@ -278,12 +285,12 @@ fn surface(x: &mut Xml, id: u32, s: &Shape) -> R {
     }
 }
 
-fn vertex(x: &mut Xml, v: &Marked<VertexOut>) -> R {
+fn vertex(x: &mut Xml<'_>, v: &Marked<VertexOut>) -> R {
     let given = [tolerance(x, v.what.tolerance)];
     x.marked("Vertex", v, &given, |x| x.reference("Point", v.what.point))
 }
 
-fn edge(x: &mut Xml, e: &Marked<EdgeOut>) -> R {
+fn edge(x: &mut Xml<'_>, e: &Marked<EdgeOut>) -> R {
     let given = [tolerance(x, e.what.tolerance)];
     x.marked("Edge", e, &given, |x| {
         x.reference("Curve", e.what.curve)?;
@@ -292,15 +299,15 @@ fn edge(x: &mut Xml, e: &Marked<EdgeOut>) -> R {
     })
 }
 
-fn tolerance(x: &Xml, t: Option<f64>) -> (&'static str, Option<String>) {
-    ("tolerance", t.map(|t| x.length(t)))
+fn tolerance(x: &Xml<'_>, t: Option<f64>) -> (&'static str, Option<String>) {
+    ("tolerance", t.map(|t| real(x.1.bound_of_mm(t))))
 }
 
 fn flag(name: &'static str, on: bool) -> (&'static str, Option<String>) {
     (name, Some(on.to_string()))
 }
 
-fn loop_(x: &mut Xml, l: &LoopOut) -> R {
+fn loop_(x: &mut Xml<'_>, l: &LoopOut) -> R {
     let form = if l.outer { "OUTER" } else { "INNER" };
     x.element("Loop", &[("id", &l.id.to_string()), ("form", form)], |x| {
         x.set("CoEdges", &l.edges, |x, (id, along)| {
@@ -314,7 +321,7 @@ fn loop_(x: &mut Xml, l: &LoopOut) -> R {
     })
 }
 
-fn face(x: &mut Xml, f: &Marked<FaceOut>) -> R {
+fn face(x: &mut Xml<'_>, f: &Marked<FaceOut>) -> R {
     let given = [
         flag("turned", f.what.turned),
         flag("hasOuter", f.what.has_outer),
@@ -325,7 +332,7 @@ fn face(x: &mut Xml, f: &Marked<FaceOut>) -> R {
     })
 }
 
-fn shell(x: &mut Xml, s: &Marked<ShellOut>) -> R {
+fn shell(x: &mut Xml<'_>, s: &Marked<ShellOut>) -> R {
     let given = [
         flag("closed", s.what.closed),
         ("form", Some(s.what.form.to_owned())),
@@ -333,7 +340,7 @@ fn shell(x: &mut Xml, s: &Marked<ShellOut>) -> R {
     x.marked("Shell", s, &given, |x| x.ids("FaceIds", &s.what.faces))
 }
 
-fn body(x: &mut Xml, b: &Marked<BodyOut>) -> R {
+fn body(x: &mut Xml<'_>, b: &Marked<BodyOut>) -> R {
     let label = Some(b.what.label.clone()).filter(|l| !l.is_empty());
     let given = [("label", label), ("form", Some(b.what.form.to_owned()))];
     x.marked("Body", b, &given, |x| {
@@ -367,10 +374,11 @@ fn vector(v: V3) -> String {
     list(&v)
 }
 
-/// The XML writer with the shapes QIF repeats, and the unit of the lengths it is given in mm.
-struct Xml(Writer, LengthUnit);
+/// The XML writer with the shapes QIF repeats, the unit of the lengths it is given in mm, and
+/// what ends it.
+struct Xml<'a>(Writer, LengthUnit, &'a Stop);
 
-impl Xml {
+impl Xml<'_> {
     fn length(&self, mm: f64) -> String {
         real(self.1.of_mm(mm))
     }
@@ -408,7 +416,10 @@ impl Xml {
             return Ok(());
         }
         self.element(name, &[("n", &items.len().to_string())], |x| {
-            items.iter().try_for_each(|i| each(x, i))
+            items.iter().try_for_each(|i| {
+                x.2.check().map_err(|_| QifError::Cancelled)?;
+                each(x, i)
+            })
         })
     }
 
@@ -471,14 +482,32 @@ mod tests {
     /// An accuracy is a length too. No body of the tests in `tests/qif` records one.
     #[test]
     fn a_recorded_accuracy_is_in_the_documents_unit() {
+        let stop = Stop::new();
         for (unit, text) in [
             (LengthUnit::Millimetre, "0.0254"),
-            (LengthUnit::Inch, "0.001"),
+            (LengthUnit::Inch, "0.0010000000000000002"),
         ] {
-            let x = Xml(Writer::new().unwrap(), unit);
+            let x = Xml(Writer::new().unwrap(), unit, &stop);
             let (name, value) = tolerance(&x, Some(0.0254));
             assert_eq!((name, value.as_deref()), ("tolerance", Some(text)));
             assert_eq!(tolerance(&x, None).1, None);
         }
+    }
+
+    /// In inches too, a stated accuracy is no smaller than the recorded one: the nearest
+    /// quotient is below it for about half of all values.
+    #[test]
+    fn an_accuracy_in_inches_is_never_understated() {
+        let stop = Stop::new();
+        let x = Xml(Writer::new().unwrap(), LengthUnit::Inch, &stop);
+        for k in 1..2000 {
+            let mm = 1e-6 * f64::from(k) * 1.37;
+            let stated: f64 = tolerance(&x, Some(mm)).1.unwrap().parse().unwrap();
+            assert!(
+                stated * 25.4 >= mm && stated * 25.4 <= mm * (1.0 + 1e-15),
+                "{mm}"
+            );
+        }
+        assert_eq!(tolerance(&x, Some(0.0)).1.as_deref(), Some("0"));
     }
 }

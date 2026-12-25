@@ -5,7 +5,7 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 29 (29 with a doc comment)
+**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 35 (35 with a doc comment)
 
 ### Entry-point functions
 
@@ -28,7 +28,11 @@
 | `Header::at` | `fn at(mut self, created: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with when the document was made (`Header::created`). |
 | `Header::in_unit` | `const fn in_unit(mut self, unit: LengthUnit) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with the unit of the document's lengths. |
 | `scx_qif::Identified` | `struct Identified` | [write.rs](../../crates/scx-qif/src/write.rs) | An entity's persistent identifier. One identifier may stand on several entities, such as the halves of a hole's cylinder. |
+| `scx_qif::LeftOut` | `struct LeftOut` | [error.rs](../../crates/scx-qif/src/error.rs) | What the caller gave that is not in the document. The shape is never in it. |
+| `LeftOut::is_empty` | `const fn is_empty(&self) -> bool` | [error.rs](../../crates/scx-qif/src/error.rs) | Whether nothing was left out. |
 | `scx_qif::LengthUnit` | `enum LengthUnit` | [write.rs](../../crates/scx-qif/src/write.rs) | The unit a document states its lengths in. Angles are in radians with either. |
+| `scx_qif::LostIdentifier` | `struct LostIdentifier` | [error.rs](../../crates/scx-qif/src/error.rs) | An identifier the document does not have, because QIF has no element for its entity. |
+| `scx_qif::NoElement` | `enum NoElement` | [error.rs](../../crates/scx-qif/src/error.rs) | Why an identified entity has no element in a document. |
 | `scx_qif::Part` | `struct Part<'a>` | [write.rs](../../crates/scx-qif/src/write.rs) | A part: its name, its identifier and its bodies. |
 | `Part::new` | `const fn new(name: &'a str, bodies: Vec<Body<'a>>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | The part `name` made of `bodies`. |
 | `Part::identified` | `fn identified(mut self, uuid: Uuid) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This part with its persistent identifier. |
@@ -36,8 +40,10 @@
 | `scx_qif::Uuid` | `struct Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | A UUID as QIF writes it (`QPIdType`): 32 hexadecimal digits of either case, in groups of 8, 4, 4, 4 and 12 with a hyphen between two groups. |
 | `Uuid::new` | `fn new(text: impl Into<String>) -> Result<Self, QifError>` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | The identifier `text` writes. |
 | `Uuid::as_str` | `fn as_str(&self) -> &str` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | Its text. |
-| `scx_qif::Written` | `struct Written` | [write.rs](../../crates/scx-qif/src/write.rs) | A written document. The text comes out only with what in it is not certified (`Written::into_parts`), as from the other writers. |
-| `Written::into_parts` | `fn into_parts(self) -> (String, Provenance)` | [write.rs](../../crates/scx-qif/src/write.rs) | The text and what in it is not certified. |
+| `scx_qif::Written` | `struct Written` | [write.rs](../../crates/scx-qif/src/write.rs) | A written document. The text comes out only with what in it is not certified and what was left out of it (`Written::into_parts`). |
+| `Written::into_parts` | `fn into_parts(self) -> (String, Provenance, LeftOut)` | [write.rs](../../crates/scx-qif/src/write.rs) | The text, what in it is not certified, and what was left out of it. |
+| `Written::left_out` | `const fn left_out(&self) -> &LeftOut` | [write.rs](../../crates/scx-qif/src/write.rs) | What was left out of the text, to be read before it is saved. |
+| `Written::refusing_left_out` | `fn refusing_left_out(self) -> Result<Self, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | This document, if nothing was left out of it. |
 | `Written::provenance` | `const fn provenance(&self) -> &Provenance` | [write.rs](../../crates/scx-qif/src/write.rs) | What in the text is not certified. |
 
 ### Errors
@@ -66,7 +72,10 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::EntityId` | `EntityId` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Header` | `Header` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Identified` | `Identified` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::LeftOut` | `LeftOut` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::LengthUnit` | `LengthUnit` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::LostIdentifier` | `LostIdentifier` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::NoElement` | `NoElement` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Part` | `Part` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::QifError` | `QifError` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Uuid` | `Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |

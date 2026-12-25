@@ -10,7 +10,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity};
 use scx_step::write::Provenance;
 
-use crate::error::QifError;
+use crate::error::{LeftOut, LostIdentifier, NoElement, QifError};
 use crate::time::is_date_time;
 use crate::uuid::Uuid;
 use model::{Ids, Model};
@@ -32,6 +32,15 @@ impl LengthUnit {
     const fn of_mm(self, mm: f64) -> f64 {
         match self {
             Self::Millimetre => mm,
+            Self::Inch => mm / 25.4,
+        }
+    }
+
+    /// The bound `mm` in this unit, never below it: a rounded quotient could be.
+    fn bound_of_mm(self, mm: f64) -> f64 {
+        match self {
+            Self::Millimetre => mm,
+            Self::Inch if mm > 0.0 => (mm / 25.4).next_up(),
             Self::Inch => mm / 25.4,
         }
     }
@@ -202,26 +211,43 @@ pub struct EntityId {
     pub id: u32,
 }
 
-/// A written document. The text comes out only with what in it is not certified
-/// ([`Written::into_parts`]), as from the other writers.
+/// A written document. The text comes out only with what in it is not certified and what was
+/// left out of it ([`Written::into_parts`]).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[must_use = "a written document says whether its bodies are certified: take it with into_parts"]
 pub struct Written {
     text: String,
     provenance: Provenance,
+    left_out: LeftOut,
     /// Every entity written and its number, in the order of the numbers. An entity on the
     /// boundary of two solids is written for each and comes twice.
     pub entities: Vec<EntityId>,
-    /// The entities with an identifier that is not in the document, because QIF has no element
-    /// for them: a collapsed edge, a region without material, and what only those use.
-    pub unwritten: Vec<(usize, Entity)>,
 }
 
 impl Written {
-    /// The text and what in it is not certified.
-    pub fn into_parts(self) -> (String, Provenance) {
-        (self.text, self.provenance)
+    /// The text, what in it is not certified, and what was left out of it.
+    pub fn into_parts(self) -> (String, Provenance, LeftOut) {
+        (self.text, self.provenance, self.left_out)
+    }
+
+    /// What was left out of the text, to be read before it is saved.
+    #[must_use]
+    pub const fn left_out(&self) -> &LeftOut {
+        &self.left_out
+    }
+
+    /// This document, if nothing was left out of it.
+    ///
+    /// # Errors
+    ///
+    /// [`QifError::LeftOut`] with the list otherwise.
+    pub fn refusing_left_out(self) -> Result<Self, QifError> {
+        if self.left_out.is_empty() {
+            Ok(self)
+        } else {
+            Err(QifError::LeftOut(self.left_out))
+        }
     }
 
     /// What in the text is not certified.
@@ -239,9 +265,13 @@ impl Written {
 ///   (`AttributeQPId`): the topology types have no element for one. The part's is its `UUID`.
 /// - A body that is not certified is written and says so: in the header's `Description`, after
 ///   the caller's, in the lines [`Provenance::read`] reads back.
+/// - An identifier whose entity QIF has no element for is left out and listed
+///   ([`Written::left_out`]); [`Written::refusing_left_out`] refuses instead. The shape is
+///   written whole or not at all.
 /// - The text depends on the arguments alone.
 ///
-/// `cx` serves the volume sign that tells a solid's outer shell from its voids'.
+/// `cx` serves the volume sign that tells a solid's outer shell from its voids', and its stop
+/// ends the work.
 ///
 /// # Errors
 ///
@@ -249,7 +279,8 @@ impl Written {
 /// write: a shell of wires or lone vertices, a surface or curve with no form here (a procedural
 /// surface, a torus that meets itself, a parabola or hyperbola), or a value that is not finite;
 /// [`QifError::NoSuchEntity`] and [`QifError::TwoIdentifiers`] for a wrong list of identifiers;
-/// [`QifError::Time`] and [`QifError::Text`] for text the document cannot hold.
+/// [`QifError::Time`] and [`QifError::Text`] for text the document cannot hold;
+/// [`QifError::Cancelled`] once the stop is set.
 pub fn write(
     document: &Uuid,
     header: &Header,
@@ -278,6 +309,7 @@ pub fn write(
         return Err(QifError::Nothing);
     }
     let text = document::document(&document::Document {
+        stop: cx.stop,
         uuid: document,
         header,
         notes: &provenance.lines(),
@@ -286,23 +318,37 @@ pub fn write(
         id_max: ids.max(),
         model: &model,
     })?;
-    let unwritten = unwritten(part, &model.entities);
+    let left_out = left_out(part, &model.entities);
     Ok(Written {
         text,
         provenance,
+        left_out,
         entities: model.entities,
-        unwritten,
     })
 }
 
-/// The identified entities that `written` does not have.
-fn unwritten(part: &Part<'_>, written: &[EntityId]) -> Vec<(usize, Entity)> {
+/// The identifiers of entities that `written` does not have.
+fn left_out(part: &Part<'_>, written: &[EntityId]) -> LeftOut {
     let written: std::collections::BTreeSet<(usize, Entity)> =
         written.iter().map(|e| (e.body, e.entity)).collect();
-    part.bodies
-        .iter()
-        .enumerate()
-        .flat_map(|(k, b)| b.identifiers.iter().map(move |i| (k, i.entity)))
-        .filter(|at| !written.contains(at))
-        .collect()
+    let lost = part.bodies.iter().enumerate().flat_map(|(body, b)| {
+        let given = b.identifiers.iter().map(|i| i.entity);
+        given.map(move |entity| (body, entity))
+    });
+    LeftOut {
+        identifiers: lost
+            .filter(|at| !written.contains(at))
+            .map(|(body, entity)| LostIdentifier {
+                body,
+                entity,
+                why: match entity {
+                    Entity::Region(_) => NoElement::NoMaterial,
+                    Entity::Vertex(_) => NoElement::OnlyCollapsed,
+                    Entity::Edge(_) => NoElement::Collapsed,
+                    // Every face is written or its body refused.
+                    Entity::Shell(_) | Entity::Face(_) => NoElement::OtherShell,
+                },
+            })
+            .collect(),
+    }
 }

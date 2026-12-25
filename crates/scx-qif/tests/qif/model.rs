@@ -4,11 +4,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::sync::Arc;
 
-use scx_brep::{Brep, Entity, Located, Locus};
+use scx_brep::{Brep, Document, Entity, Located, Locus};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_qif::{Body, Header, Identified, LengthUnit, Part, QifError, Uuid, Written, write};
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector3d::Point3;
+use scx_qif::{
+    Body, Header, Identified, LengthUnit, LostIdentifier, NoElement, Part, QifError, Uuid, Written,
+    write,
+};
 use scx_step::write::{BodyCause, Unwritable};
 use scx_surface::Surface;
 
@@ -17,7 +24,7 @@ use crate::tree::{LENGTHS, Node, numbers, same_in_inches};
 
 const DOCUMENT: &str = "0f0e5c2a-6f1b-4a57-9d0e-3b1c2d4e5f60";
 
-fn document() -> Uuid {
+pub fn document() -> Uuid {
     Uuid::new(DOCUMENT).unwrap()
 }
 
@@ -27,13 +34,13 @@ fn uuid(k: usize) -> Uuid {
 }
 
 fn certified(w: Written) -> String {
-    let (text, p) = w.into_parts();
+    let (text, p, _) = w.into_parts();
     assert!(p.is_certified(), "{p:?}");
     text
 }
 
 /// `text`, left in the folder `SCX_QIF_OUT` names, if it is set.
-fn kept(name: &str, text: String) -> String {
+pub fn kept(name: &str, text: String) -> String {
     if let Some(dir) = std::env::var_os("SCX_QIF_OUT") {
         std::fs::write(
             std::path::Path::new(&dir).join(format!("{name}.qif")),
@@ -58,33 +65,37 @@ fn written_in(unit: LengthUnit, file: &str, name: &str, body: &Brep) -> String {
     )
 }
 
-fn sub(a: V, b: V) -> V {
+pub fn sub(a: V, b: V) -> V {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn dot(a: V, b: V) -> f64 {
+pub fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: V, b: V) -> V {
+pub fn cross(a: V, b: V) -> V {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn norm(a: V) -> f64 {
+pub fn norm(a: V) -> f64 {
     dot(a, a).sqrt()
 }
 fn near(a: V, b: V) -> bool {
-    norm(sub(a, b)) < 1e-9
+    near_by(a, b, 1e-9)
+}
+
+pub fn near_by(a: V, b: V, by: f64) -> bool {
+    norm(sub(a, b)) < by
 }
 
 /// The elements of a document by number.
-struct Doc<'a> {
-    by_id: BTreeMap<u32, &'a Node>,
+pub struct Doc<'a> {
+    pub by_id: BTreeMap<u32, &'a Node>,
 }
 
 impl<'a> Doc<'a> {
-    fn new(root: &'a Node) -> Self {
+    pub fn new(root: &'a Node) -> Self {
         let mut by_id = BTreeMap::new();
         for n in root.all() {
             if n.given("id").is_some() {
@@ -95,7 +106,7 @@ impl<'a> Doc<'a> {
     }
 
     /// The element a reference such as `Surface` names.
-    fn to(&self, reference: &Node) -> &'a Node {
+    pub fn to(&self, reference: &Node) -> &'a Node {
         self.by_id[&reference.ids()[0]]
     }
 
@@ -136,7 +147,7 @@ impl<'a> Doc<'a> {
 }
 
 /// The point of a curve's core at `t`.
-fn curve_point(c: &Node, t: f64) -> V {
+pub fn curve_point(c: &Node, t: f64) -> V {
     let conic = |a: f64, b: f64| {
         let (o, x, z) = (
             c.at("Center").point(),
@@ -540,7 +551,7 @@ fn the_callers_identifiers_stand_on_the_document_the_part_and_the_entities() {
         .describing("A plate with a hole")
         .at("2026-12-24T20:54:44Z");
     let w = run(|cx| write(&document(), &header, &part, cx)).unwrap();
-    assert_eq!(w.unwritten, []);
+    assert!(w.left_out().is_empty());
     let numbers = w.entities.clone();
     let root = Node::read(&kept("identified", certified(w)));
     let doc = Doc::new(&root);
@@ -598,7 +609,16 @@ fn an_identifier_with_no_element_is_reported() {
     }];
     let part = Part::new("Ball", vec![Body::new("Ball", &body).identified(&named)]);
     let w = run(|cx| write(&document(), &Header::default(), &part, cx)).unwrap();
-    assert_eq!(w.unwritten, [(0, Entity::Edge(pole))]);
+    let lost = LostIdentifier {
+        body: 0,
+        entity: Entity::Edge(pole),
+        why: NoElement::Collapsed,
+    };
+    assert_eq!(w.left_out().identifiers, [lost]);
+    let e = w.refusing_left_out().unwrap_err();
+    assert!(matches!(&e, QifError::LeftOut(l) if l.identifiers == [lost]));
+    assert_eq!((e.name(), e.kind()), ("qif_left_out", ErrorKind::Refused));
+    assert_eq!(e.loci(), vec![Locus::Entity(Entity::Edge(pole))]);
 }
 
 /// Several bodies are one part, each entity with the index of its body.
@@ -778,7 +798,12 @@ fn a_closed_surface_has_its_shells_identifier() {
     let named = named.map(|(entity, uuid)| Identified { entity, uuid });
     let part = Part::new("Skin", vec![Body::new("Skin", &skin).identified(&named)]);
     let w = run(|cx| write(&document(), &Header::default(), &part, cx)).unwrap();
-    assert_eq!(w.unwritten, [(0, shell(true))]);
+    let lost = LostIdentifier {
+        body: 0,
+        entity: shell(true),
+        why: NoElement::OtherShell,
+    };
+    assert_eq!(w.left_out().identifiers, [lost]);
     let at = w.entities.iter().find(|n| n.entity == shell(false));
     let id = at.unwrap().id;
     let root = Node::read(&kept("skin", certified(w)));
@@ -828,4 +853,65 @@ fn the_case_of_an_identifier_says_nothing() {
     assert_eq!(a, b);
     assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
     assert_ne!(a.as_str(), b.as_str());
+}
+
+/// A stated accuracy is never smaller than the entity is off. A line is written from vertex to
+/// vertex, so what its own end misses its vertex by counts; a sampled record that found no
+/// figure states none, not 0.
+#[test]
+fn an_accuracy_is_not_understated() {
+    let zone = Document::default().resolution().zone().mm();
+    let body = block([0.0; 3], [10.0; 3]);
+    let at = |q: V| {
+        let q = Point3::new(q[0], q[1], q[2]);
+        let near = |v: &scx_brep::Vertex<'_>| (v.point() - q).length() < 1e-9;
+        body.vertices().find(near).unwrap().id()
+    };
+    let (moved, plain) = (at([10.0; 3]), at([0.0; 3]));
+    let recorded = bodies::edge_at(&body, [5.0, 10.0, 10.0]);
+    let sampled = bodies::edge_at(&body, [5.0, 0.0, 0.0]);
+    let record = |mm: f64, basis: Basis| {
+        let acc = Accuracy::new(Length::from_mm(mm)).unwrap();
+        Some(Arc::new(Recorded { acc, basis }))
+    };
+    let owed = Basis::Sampled {
+        owed: Owed::PinRetry,
+    };
+    let mut draft = body.edit();
+    let v = draft.vertex_mut(moved).unwrap();
+    v.point = Point3::new(10.01, 10.0, 10.0);
+    v.accuracy = record(0.02, Basis::Measured);
+    draft.edge_mut(recorded).unwrap().accuracy = record(1e-3, Basis::Measured);
+    draft.edge_mut(sampled).unwrap().accuracy = record(0.0, owed);
+    draft.vertex_mut(plain).unwrap().accuracy = record(0.0, owed);
+    let body = draft.finish(&Document::default()).unwrap().0;
+
+    let part = Part::new("off", vec![Body::new("off", &body)]);
+    let w = run(|cx| write(&document(), &Header::default(), &part, cx)).unwrap();
+    let ids = w.entities.clone();
+    let (text, provenance, _) = w.into_parts();
+    assert!(!provenance.is_certified());
+    let root = Node::read(&kept("off", text));
+    let doc = Doc::new(&root);
+    let stated = |e: Entity| {
+        let id = ids.iter().find(|i| i.entity == e).unwrap().id;
+        let t = doc.by_id[&id].given("tolerance");
+        t.map(|t| t.parse::<f64>().unwrap())
+    };
+    let near = |x: Option<f64>, y: f64| {
+        let x = x.unwrap();
+        assert!(x >= y - 1e-14 && x < y + 1e-12, "{x} {y}");
+    };
+    near(stated(Entity::Vertex(moved)), 0.02);
+    near(stated(Entity::Edge(recorded)), 0.011);
+    let mut others = 0;
+    for e in body.edges() {
+        if e.id() != recorded && [e.start().id(), e.end().id()].contains(&moved) {
+            near(stated(Entity::Edge(e.id())), 0.01 + zone);
+            others += 1;
+        }
+    }
+    assert_eq!(others, 2);
+    assert_eq!(stated(Entity::Edge(sampled)), None);
+    assert_eq!(stated(Entity::Vertex(plain)), None);
 }

@@ -31,7 +31,7 @@ mod time;
 mod uuid;
 mod write;
 
-pub use error::QifError;
+pub use error::{LeftOut, LostIdentifier, NoElement, QifError};
 pub use uuid::Uuid;
 pub use write::{Body, EntityId, Header, Identified, LengthUnit, Part, Written, write};
 
