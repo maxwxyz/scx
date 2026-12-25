@@ -28,6 +28,10 @@ pub struct PlacedMesh {
     pub mapped_by: Vec<u64>,
     /// Where it is.
     pub world: World,
+    /// Whether only construction geometry places it here: it is no part of the shape, and is in
+    /// [`ProductTree::construction`](crate::ProductTree::construction) too. A sketch that is tied
+    /// to the part by a simple relationship of construction geometry places no mesh.
+    pub construction: bool,
 }
 
 impl ProductTree {

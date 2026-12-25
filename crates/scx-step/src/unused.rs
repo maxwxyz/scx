@@ -14,11 +14,13 @@
 //! Five things the kind does not say are looked up. A body is unused where the read neither
 //! took nor skipped it (its representation belongs to no product). So is a tessellated item
 //! that is no mesh of the read and no part of one, and a name given to a shape, unless it marks
-//! an alternative of a part that has another. What a constructive
-//! geometry representation lists is construction geometry, and a curve or surface a shape
+//! an alternative of a part that has another. A curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
-//! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
-//! document is used where the PMI read takes a part's dimensioning standard from it, or where it
+//! its entity id, nothing gives its shape. One that a body of the read is made of is used. What
+//! a constructive geometry representation lists is read as construction geometry
+//! ([`ProductTree::construction`](crate::ProductTree::construction)), and what it is made of
+//! with it, also where a bound of that list left it out, which is said there. A document is
+//! used where the PMI read takes a part's dimensioning standard from it, or where it
 //! is a part's file, or the managed document that gave it, in
 //! [`Part::external_files`](crate::Part).
 //!
@@ -49,7 +51,7 @@ pub const MAX_UNUSED: usize = 100;
 
 /// The curves of [`KNOWN`] (ISO 10303-42 `curve` and its subtypes) and the edges they are the
 /// shape of, which a shape representation may list by themselves.
-const CURVES: [&str; 38] = [
+pub(crate) const CURVES: [&str; 38] = [
     "BEZIER_CURVE",
     "BOUNDARY_CURVE",
     "BOUNDED_CURVE",
@@ -92,7 +94,7 @@ const CURVES: [&str; 38] = [
 
 /// The surfaces of [`KNOWN`] (ISO 10303-42 `surface` and its subtypes) and the faces and shells
 /// they are the shape of, which a shape representation may list by themselves.
-const SURFACES: [&str; 31] = [
+pub(crate) const SURFACES: [&str; 31] = [
     "ADVANCED_FACE",
     "BEZIER_SURFACE",
     "BOUNDED_SURFACE",
@@ -197,19 +199,23 @@ impl<'a> Group<'a> {
 }
 
 /// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped,
-/// `files` the documents it gave as a part's external files, or found those by, and `meshes` its
-/// meshes with all they have, and the marks of the alternative shapes: the named groups
-/// in the tables' order, then the other kinds by their first record; at most
+/// `files` the documents it gave as a part's external files, or found those by, `meshes` its
+/// meshes with all they have, and the marks of the alternative shapes, `listed` the construction
+/// geometry it gives and `mapped` the mapped items it comes by, of which what else they place is
+/// not used by that: the named groups in the tables' order, then the other kinds by their first
+/// record; at most
 /// [`MAX_UNUSED`], and the totals where there are more.
 pub(crate) fn warnings(
     ex: &Exchange,
     taken: &BTreeSet<u64>,
     files: impl Iterator<Item = u64>,
     meshes: &BTreeSet<u64>,
+    listed: &BTreeSet<u64>,
+    mapped: &BTreeSet<u64>,
 ) -> Vec<ImportWarning> {
     let mut kinds = Kinds::new(ex);
     kinds.documents.extend(files);
-    let used = kinds.used(taken);
+    let used = kinds.used(taken, listed);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
     for (id, e) in ex.in_id_order().iter() {
         if meshes.contains(&id) {
@@ -218,7 +224,9 @@ pub(crate) fn warnings(
         // Left out before the outermost are looked for: a record that is not reported must not
         // hide one that is. Construction geometry a body is made of too is not read as
         // construction geometry.
-        if let Some(group) = kinds.group(id, e, taken)
+        if !listed.contains(&id)
+            && !mapped.contains(&id)
+            && let Some(group) = kinds.group(id, e, taken)
             && (group == Group::Construction || !used.contains(&id))
         {
             unused.push((id, group));
@@ -403,15 +411,13 @@ impl<'a> Kinds<'a> {
         self.walk(outside.into_iter().rev(), used).0
     }
 
-    /// What the bodies `taken` are made of, where the file lists geometry by itself that may be
-    /// among it.
-    fn used(&self, taken: &BTreeSet<u64>) -> HashSet<u64, FixedState> {
-        let mut used = HashSet::with_hasher(FixedState);
-        if !self.placed.is_empty() {
-            let (held, _) = self.walk(taken.iter().map(|id| (*id, true)), &used);
-            used.extend(held.into_keys());
-        }
-        used
+    /// What the construction geometry `listed` is made of and, where the file lists geometry by
+    /// itself that may be among it, the bodies `taken`.
+    fn used(&self, taken: &BTreeSet<u64>, listed: &BTreeSet<u64>) -> HashSet<u64, FixedState> {
+        let taken = taken.iter().filter(|_| !self.placed.is_empty());
+        let none = HashSet::with_hasher(FixedState);
+        let (held, _) = self.walk(taken.chain(listed).map(|id| (*id, true)), &none);
+        held.into_keys().collect()
     }
 
     /// From each of `starts` in turn, down what it holds: the records held, and the starts that

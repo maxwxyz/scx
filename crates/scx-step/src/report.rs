@@ -94,8 +94,9 @@ pub enum ImportWarning {
     /// The file's schema is not fully known (an unknown AP242 edition, an unknown or missing
     /// schema). It is read as far as it goes.
     Protocol(Doubt),
-    /// The file lists no body that this crate reads or skips, and holds none outside every
-    /// representation.
+    /// The file lists no body of a part that this crate reads or skips, and holds none outside
+    /// every representation. It may hold construction geometry
+    /// ([`Imported::construction`](crate::Imported::construction)).
     NoBodies,
     /// The file lists no body that this crate reads or skips, only tessellated geometry
     /// ([`Import::meshes`](crate::Import::meshes)).
@@ -207,6 +208,12 @@ pub enum ImportWarning {
     },
     /// The tree placed [`MAX_PLACED`](crate::MAX_PLACED) bodies; the rest are left out.
     BodiesLeftOut {
+        /// The limit met.
+        limit: usize,
+    },
+    /// The parts have more construction geometry than
+    /// [`MAX_CONSTRUCTION`](crate::MAX_CONSTRUCTION) items; the rest are left out.
+    ConstructionLeftOut {
         /// The limit met.
         limit: usize,
     },
@@ -392,6 +399,10 @@ impl core::fmt::Display for ImportWarning {
             Self::BodiesLeftOut { limit } => {
                 write!(f, "more than {limit} bodies: the rest are left out")
             }
+            Self::ConstructionLeftOut { limit } => write!(
+                f,
+                "more than {limit} items of construction geometry: the rest are left out"
+            ),
             Self::Unused { what, count, first } => {
                 write!(f, "not used: {what}, {count} record(s), first #{first}")
             }

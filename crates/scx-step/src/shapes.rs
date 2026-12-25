@@ -89,6 +89,7 @@ pub(crate) fn kept_apart(
         return alternatives;
     }
     let apart = apart(ps, plain, &alternatives);
+    let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
     // The representations that map each, and those that list a body.
     let mut mapped_by: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
     let mut has = vec![false; ps.representations.len()];
@@ -109,7 +110,8 @@ pub(crate) fn kept_apart(
     }
     while let Some(rep) = todo.pop() {
         match has.get_mut(rep) {
-            Some(has) if !*has => *has = true,
+            // Construction geometry is no body of a shape, nor what only it leads to.
+            Some(has) if !*has && !constructs(rep) => *has = true,
             _ => continue,
         }
         todo.extend(mapped_by.get(rep).into_iter().flatten());
@@ -123,7 +125,9 @@ pub(crate) fn kept_apart(
             continue;
         }
         let all = given(ps, d, plain, &alternatives);
-        let mut with = all.iter().filter(|g| has.get(g.rep) == Some(&true));
+        let mut with = all
+            .iter()
+            .filter(|g| !g.sketched && has.get(g.rep) == Some(&true));
         let first = match with.next() {
             // Those of the main shape are before the others.
             Some(first) => first.alternative.then_some(first.root),
@@ -144,6 +148,9 @@ pub(crate) struct Given {
     /// The one a `SHAPE_DEFINITION_REPRESENTATION` names that it is related to, or is.
     root: usize,
     pub(crate) alternative: bool,
+    /// Whether only construction geometry joins it to the shape: it is of the sketch, such as
+    /// the shape of another part that shares it.
+    pub(crate) sketched: bool,
 }
 
 impl Given {
@@ -155,7 +162,8 @@ impl Given {
 
 /// The representations of `d`'s shape, each once: those of the main shape by id, then each
 /// alternative with those related to it and to no shape before it. `plain` has the
-/// representations each is related to as the same shape.
+/// representations each is related to as the same shape. What a shape is related to through
+/// construction geometry only is its own where no other shape is without that.
 pub(crate) fn given(
     ps: &ProductStructure,
     d: &Definition,
@@ -170,30 +178,51 @@ pub(crate) fn given(
     // A shape of its own is not reached from another, whatever relates the two.
     let mut met: BTreeSet<usize> = d.shapes.iter().copied().collect();
     let mut roots = met.clone();
-    let mut all = Vec::new();
-    let mut reach = |root: usize, alternative: bool, all: &mut Vec<Given>| {
-        let mut todo: Vec<usize> = roots.take(&root).into_iter().collect();
+    let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
+    let related = |rep: usize| plain.get(rep).into_iter().flatten().copied();
+    let mut all: Vec<Given> = Vec::new();
+    // Each shape's place among the shapes, the main ones all in one.
+    let mut order: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut sketches = Vec::new();
+    let roots_of = main.iter().map(|&r| (r, false));
+    for (at, (root, alternative)) in roots_of
+        .chain(others.iter().map(|&r| (r, true)))
+        .enumerate()
+    {
+        if !roots.remove(&root) {
+            continue;
+        }
+        order.insert(root, if alternative { at + 1 } else { 0 });
+        let mut todo = vec![root];
         while let Some(rep) = todo.pop() {
-            all.push(Given {
+            let given = Given {
                 rep,
                 root,
                 alternative,
-            });
-            let related = plain.get(rep).into_iter().flatten();
-            todo.extend(related.filter(|&&next| met.insert(next)));
-        }
-    };
-    for root in main {
-        reach(root, false, &mut all);
-    }
-    all.sort_unstable_by_key(|g| g.rep);
-    for root in others {
-        let from = all.len();
-        reach(root, true, &mut all);
-        if let Some(own) = all.get_mut(from..) {
-            own.sort_unstable_by_key(|g| g.rep);
+                sketched: false,
+            };
+            all.push(given);
+            if constructs(rep) {
+                sketches.push(given);
+            } else {
+                todo.extend(related(rep).filter(|&next| met.insert(next)));
+            }
         }
     }
+    for from in sketches {
+        let mut todo = vec![from.rep];
+        while let Some(rep) = todo.pop() {
+            for next in related(rep).filter(|&next| met.insert(next)) {
+                all.push(Given {
+                    rep: next,
+                    sketched: true,
+                    ..from
+                });
+                todo.push(next);
+            }
+        }
+    }
+    all.sort_by_key(|g| (order.get(&g.root).copied(), g.rep));
     all
 }
 

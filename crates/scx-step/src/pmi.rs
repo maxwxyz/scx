@@ -114,7 +114,9 @@ pub enum FileItem {
     Centre(u64),
     /// Supplemental geometry the file names instead of a face, an edge or a vertex (RP 4.1
     /// §6.8: a point, a curve or a curve set, a surface, an axis, or a whole solid), by its
-    /// entity id. No imported body has it, so [`on_bodies`] leaves a record with it out.
+    /// entity id. No imported body has it, so [`on_bodies`] leaves a record with it out; the
+    /// construction geometry of the file ([`ProductTree::construction`](crate::ProductTree))
+    /// lists it by that id.
     Geometry(u64),
 }
 
@@ -480,11 +482,11 @@ pub struct OnBodies {
 /// from. A record with an item that came in as nothing is left out and listed with that item.
 /// What the reader itself left out comes along in the same two lists.
 #[must_use]
-pub fn on_bodies(read: &Read, built: &[Built]) -> OnBodies {
+pub fn on_bodies<'b>(read: &Read, built: impl IntoIterator<Item = &'b Built>) -> OnBodies {
     let mut faces: BTreeMap<u64, Vec<On>> = BTreeMap::new();
     let mut edges: BTreeMap<u64, Vec<On>> = BTreeMap::new();
     let mut vertices: BTreeMap<u64, Vec<On>> = BTreeMap::new();
-    for (body, b) in built.iter().enumerate() {
+    for (body, b) in built.into_iter().enumerate() {
         for &(id, f) in &b.faces {
             faces.entry(id).or_default().push(On {
                 body,

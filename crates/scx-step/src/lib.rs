@@ -24,6 +24,12 @@
 //!   the world frame ([`PlacedBody`], [`World`]). A placement the file does not give, or gives
 //!   unusably, is [`World::Unplaced`] with its cause; nothing is placed by guess.
 //!
+//! - **Construction geometry** ([`ProductTree::construction`]) is a list of its own for each
+//!   part: the surfaces, curves, points and axes a file keeps beside a part's shape, each with
+//!   its entity id and its placement ([`ConstructionItem`]). None of it is a body. One that was
+//!   read as a body before keeps the number it had, and so do the bodies after it
+//!   ([`Imported::numbered`]).
+//!
 //! - **The build** ([`build`], [`import`]) makes a [`Built`] body of planes, quadrics and tori
 //!   bounded by lines and conics: draft, then each enclosed gap past the file's uncertainty
 //!   raised and recorded ([`Raise`]), exact pcurves, parity and the certified volume sign,
@@ -70,6 +76,7 @@
 pub mod assemble;
 mod build;
 pub mod carriers;
+mod construction;
 mod error;
 pub mod external;
 mod geom;
@@ -93,6 +100,7 @@ pub mod validation;
 pub mod write;
 
 pub use build::{MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_gaps, import};
+pub use construction::{ConstructionItem, ConstructionKind, MAX_CONSTRUCTION};
 pub use error::StepError;
 pub use import::{
     Apart, AsSurfaces, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition, Unbuilt,
