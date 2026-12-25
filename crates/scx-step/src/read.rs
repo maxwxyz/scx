@@ -254,16 +254,16 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     let mut own: BTreeMap<u64, usize> = BTreeMap::new();
     let mut sketched: BTreeMap<u64, (usize, bool)> = BTreeMap::new();
     for (r, rep) in products.representations.iter().enumerate() {
-        for i in &rep.items {
-            if !matches!(i.kind, ItemKind::Body(_)) {
-            } else if !constructs(r) {
+        let is_body = |i: &&product::Item| matches!(i.kind, ItemKind::Body(_));
+        for i in rep.items.iter().filter(is_body) {
+            if !constructs(r) {
                 own.entry(i.entity).or_insert(r);
-            } else {
-                let reads = units_of(rep.context).is_ok();
-                let by = sketched.entry(i.entity).or_insert((r, reads));
-                if reads && !by.1 {
-                    *by = (r, reads);
-                }
+                continue;
+            }
+            let reads = units_of(rep.context).is_ok();
+            let by = sketched.entry(i.entity).or_insert((r, reads));
+            if reads && !by.1 {
+                *by = (r, reads);
             }
         }
     }
@@ -370,13 +370,10 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             .collect();
         for (item, kind) in listed {
             let planned = skeleton::body(ex, item.entity, kind, opts.closed_models);
-            let (r, of) = match own.get(&item.entity) {
-                Some(own) => (*own, Of::Part),
-                None => {
-                    let by = sketched.get(&item.entity).map_or(r, |by| by.0);
-                    (by, Of::Construction)
-                }
-            };
+            let sketched = || sketched.get(&item.entity).map_or(r, |by| by.0);
+            let (r, of) = own
+                .get(&item.entity)
+                .map_or_else(|| (sketched(), Of::Construction), |own| (*own, Of::Part));
             let by = products.representations.get(r).unwrap_or(rep);
             let representation = Some(by.entity);
             // Units that do not read refuse a part's shape (above), not a sketch beside it.
