@@ -167260,3 +167260,47 @@ stated; r 80, 1e-6 off: a sixth of the volume).
   with different starts, a use moved after it was recorded, a debt kept).
 - slow-downs: a gap search a face of each merged edge with a closed form, and one for each use moved: 61 k instructions (0.07%) on a chamfer of
   9.999999 on planes, nothing past noise on the lab's other blend points (release, base against this). sampled: none new. retries, splits, pin-shape: none.
+## PF9031 as built (12-25): text over an opening goes on along the opening's sides
+
+- **The fault.** `slab::holes` carried only a stored cylinder on through the slab. Any other opening was thickened with
+  the wall, so on a round wall its sides stood square to the wall and flared: on a rod of 30, raised 1, 31/30 of the
+  width. Text of 6 x 4 over a round hole of radius 0.5 held as a net came out 1.31e-2 short, over a square of 1 1.67e-2,
+  over a slot 2.44e-2, stored or net, and the Full check was clean: the body is sound, only the wrong one. In a bore
+  the same amounts were too much; sunk round a post too much was cut.
+- **The rule** (`emboss/straight.rs`). An opening's sides give a candidate way: a cylinder's or an extrusion's axis, a net's
+  rulings, or the line two planes meet in. Each side is then bounded over the drill's whole length, in
+  interval arithmetic from its stored numbers, against its own surface run on along the way. Within the resolution
+  the opening goes on along the way as its own section; a side with no such bound is not straight. No angle
+  is compared with a tolerance. A net goes on as its own profile lofted straight, never as the cylinder it may lie on.
+- **A net's bound** holds the net itself against the sweep of the one line taken from it: twice the most by which a
+  control point (its stored numerator over its weight) leaves its row's first seen along the way, and that much again
+  for each row's length the drill is carried past it. One weight along each row is required. A slope alone is no such
+  bound: a net 1000 long that bows 2.5e-5 at its middle slopes by 1e-7 and passed at first (t2, 1293I).
+- **Flat walls** keep their answers: an opening square to the wall is left to the slab. A leaning one goes on at its slant;
+  before, only a stored round one did. A volume cannot show that (a sheared prism has the same), so it was
+  compared by first moments.
+- **The exact wrap keeps its rule** (`emboss_cylinder`, PF7632): text bent round the wall stands square to it, and so
+  does its cut along a window. Only a stored round hole goes on its own way there, as before. The straight rule
+  would take the pocket of `emboss-wrap-covers-a-window-in-the-wall` from 14.689452 to 14.990872.
+- **Not straight.** Raised text cut off by such an opening of a round wall is `OpeningNotStraight`, with the opening's face.
+  On a flat wall a tapered hole is still cut square through the added height, 7.0e-2 more than its cone run on.
+- **Which runs of the wall's edges are openings** (`emboss/opening.rs`). The wall is connected, so all of it is on one side of
+  a run, and a vertex of another run tells which. On a plane or a cylinder laid out flat, in the frame of the wall's
+  first face for all of them, the run goes round that vertex or it does not: each piece of it is halved until its
+  enclosure is clear of the vertex, then counted as its chord. A run round the cylinder's axis, or the only run,
+  is an end. On other walls one flat face across the whole run makes an end, and else the loop's own area
+  tells, where the run is one loop of one face. What stays undecided is its own answer, and raised text cut
+  off there is `OpeningUndecided`. A run that passes one vertex twice is undecided too. Areas added up from each face's
+  own origin came to nothing where a cylinder's two faces started 3 apart, and the opening was missed (t2, 1293I).
+- **A hole beside the axis** goes on where all of it passes inside the slab's inner circle: the wall's own for a raised rod
+  and a sunk bore, the depth less for the others. Before, always the depth less: on a rod of 30 raised 1, holes of
+  0.5 at 28.6 to 29.4 off the axis came out 0.5 to 1.7 short. One that touches or breaks through the rod's side is refused. Both a round hole's disc and
+  the box of another section are proved inside at the place their drill starts, in interval arithmetic (t2, 1295Z): the
+  unit normal of two nearly parallel directions, 1e7 along the axis, had let a line 5e-5 outside pass.
+- **Two openings whose rims share a vertex** are two runs where one is a drilled round hole, each with its own answer. A
+  body holds such rims as one loop, so today the wall's sheet is refused at that corner before any of it is asked.
+- **Open: the Full check is undecided** (`SsiRefused`) on some ellipses and freeform sections, where the letter's side
+  carries on the hole's own as a second net over another stretch. The Boolean alone gives the same: a drilled rod and a
+  pad drilled by the same ellipse over another length, joined. Over the same length the two are one face and it is clean.
+- **Open:** a keyway or a flat that runs out through the wall's end is no closed opening; its side still stands
+  square to the wall.
