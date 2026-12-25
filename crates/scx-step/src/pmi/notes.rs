@@ -68,7 +68,7 @@ pub(crate) fn is_note(e: &Instance) -> bool {
 
 /// What the `PRODUCT_DEFINITION_SHAPE` `e` is the shape of; `None` for any other entity. A complex
 /// instance has it in its `PROPERTY_DEFINITION` record.
-pub(super) fn shape_of(e: &Instance) -> Option<u64> {
+fn shape_of(e: &Instance) -> Option<u64> {
     let p = e
         .has("PRODUCT_DEFINITION_SHAPE")
         .then(|| attributes(e, "PROPERTY_DEFINITION", 0))?;
@@ -76,7 +76,7 @@ pub(super) fn shape_of(e: &Instance) -> Option<u64> {
 }
 
 /// Whether `e` is a part.
-pub(super) fn is_part(e: &Instance) -> bool {
+fn is_part(e: &Instance) -> bool {
     PARTS.iter().any(|n| e.has(n))
 }
 

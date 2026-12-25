@@ -1005,14 +1005,6 @@ impl<'a> Reader<'a> {
         self.aspect(id)?.get(2)?.as_ref_id()
     }
 
-    /// Whether `id` is the shape of a part, not of an occurrence of one.
-    fn is_part_shape(&self, id: u64) -> bool {
-        self.find(id)
-            .and_then(notes::shape_of)
-            .and_then(|part| self.find(part))
-            .is_some_and(notes::is_part)
-    }
-
     /// The items of the shape aspect `aspect`, in file order, each once: those its usages
     /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
     /// geometric elements, a group, all around, between), those of its component aspects.
