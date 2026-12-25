@@ -1325,3 +1325,46 @@ MEASURE_WITH_UNIT(LENGTH_MEASURE({v:?}),#5)REPRESENTATION_ITEM('{name}'))"
         assert_eq!(got.partial, want, "{held} {a:?} {b:?}");
     }
 }
+
+/// A standard and a stated count are of an id's first definition too.
+#[test]
+fn what_a_second_definition_of_an_id_says_of_the_part_is_not_read() {
+    let standard = "#70=PRODUCT_DEFINITION('',$,$,#71);
+#71=PRODUCT_DEFINITION_CONTEXT('',$,'');
+#72=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#70,#71,$);
+#73=APPLIED_DOCUMENT_REFERENCE(#74,'',(#71));
+#74=DOCUMENT('','','',$);
+#75=DOCUMENT_PRODUCT_EQUIVALENCE('','',#74,#76);
+#76=PRODUCT('ISO 1101','','',());";
+    let of = "PRODUCT_DEFINITION_SHAPE('','',$)";
+    let on = "PRODUCT_DEFINITION_SHAPE('','',#70)";
+    let got = changed(of, on, standard);
+    assert_eq!(got.parts[0].pmi.standard, Some(Standard::Iso1101));
+    let entity = "#73=APPLIED_DOCUMENT_REFERENCE(#74,'',(#71));";
+    let unrelated = standard.replace(entity, "#73=CARTESIAN_POINT('',(0.,0.,0.));");
+    let got = changed(of, on, &format!("{unrelated}\nENDSEC;\nDATA;\n{entity}"));
+    assert_eq!(got.parts[0].pmi.standard, None);
+
+    // A figure of the part and one of the position #43, each by its own link.
+    let stated = |links: &str| {
+        let more = format!(
+            "#80=PROPERTY_DEFINITION('pmi validation property','',#1);
+#81=PROPERTY_DEFINITION('pmi validation property','',#43);
+#82=REPRESENTATION('',(#83,#84),$);
+#83=INTEGER_REPRESENTATION_ITEM('number of dimensional sizes',7);
+#84=DESCRIPTIVE_REPRESENTATION_ITEM('datum references','A');
+{links}"
+        );
+        let text = TEXT.replacen("ENDSEC;\nEND-ISO", &format!("{more}\nENDSEC;\nEND-ISO"), 1);
+        let ex = parse(&text).unwrap().exchange;
+        (counts::stated(&ex).len(), elements::stated(&ex).len())
+    };
+    let links = "#85=PROPERTY_DEFINITION_REPRESENTATION(#80,#82);
+#86=PROPERTY_DEFINITION_REPRESENTATION(#81,#82);";
+    assert_eq!(stated(links), (1, 1));
+    let points = "#85=CARTESIAN_POINT('',(0.,0.,0.));\n#86=CARTESIAN_POINT('',(0.,0.,0.));";
+    assert_eq!(
+        stated(&format!("{points}\nENDSEC;\nDATA;\n{links}")),
+        (0, 0)
+    );
+}

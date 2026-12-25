@@ -1331,7 +1331,8 @@ impl<'a> Reader<'a> {
             }
         };
         let (mut contexts, mut applied, mut equivalent) = (Vec::new(), Vec::new(), Vec::new());
-        for (_, e) in self.ex.instances().filter(|(_, e)| !e.is_complex()) {
+        let all = self.ex.in_id_order();
+        for (_, e) in all.iter().filter(|(_, e)| !e.is_complex()) {
             let at = |k| refs_at(e, k);
             match e.name() {
                 "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION" => contexts.push((at(0), at(1))),
