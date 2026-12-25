@@ -19,6 +19,7 @@ use scx_surface::Short;
 
 use super::super::{Cell, Of, Part, Piece, ROUND, Sides, piece, split, tops, trim};
 use super::apart::{Apart, By, Look, Pair, Span, look, size, towards};
+use super::cross::crosses;
 use super::near::{Near, On, near, onto};
 use super::strike::{Strike, Ways, strike};
 use super::travel::Travel;
@@ -592,6 +593,15 @@ impl<'a> Search<'a, '_> {
             };
             if let Some(n) = &near {
                 found.saw(middle, n);
+                if matches!(found.goal, Goal::Clear(c) if c <= fine)
+                    && n.is_real()
+                    && crosses(n, middle, self.ways(), budget)?
+                {
+                    found.meets(middle, n);
+                    let all = apart.all;
+                    left.push(Left { pair, all, near });
+                    continue;
+                }
             }
             if let Some(n) = near.as_ref().and_then(Near::line) {
                 pair.line = Some(n);
@@ -795,6 +805,14 @@ impl<'a> Search<'a, '_> {
         Ok(near)
     }
 
+    pub(super) const fn ways(&self) -> Ways<'_> {
+        Ways {
+            there: self.there,
+            back: self.back,
+            size: self.size,
+        }
+    }
+
     /// Looks for a meeting in the pairs left of a span, the nearest first.
     fn strikes(
         &self,
@@ -805,11 +823,7 @@ impl<'a> Search<'a, '_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), BodyqError> {
-        let ways = Ways {
-            there: self.there,
-            back: self.back,
-            size: self.size,
-        };
+        let ways = self.ways();
         let s = 0.5 * (from + to);
         let enough = |found: &Found<'a>| {
             found

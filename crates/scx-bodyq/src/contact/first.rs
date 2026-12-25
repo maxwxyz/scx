@@ -25,7 +25,8 @@
 //! clearance (`first/near.rs`), or, for a clearance of 0, where they are proved to meet: two
 //! boundaries that are about to touch have a gap above 0 at every place that can be computed, so a
 //! root of the equations of the meeting is proved instead, by an interval Newton step
-//! (`first/strike.rs`).
+//! (`first/strike.rs`). Where they run through each other already, at the start or past the first
+//! contact, the same step proves that at the place as it is (`first/cross.rs`).
 //!
 //! **The least gap** of a clear way is narrowed by a second walk that takes the span with the least
 //! bound first, the two ends of the way before all.
@@ -46,11 +47,13 @@ use scx_surface::{Bracket, Short};
 
 use super::{Aim, BoundaryGap, ContactError, Interiors, Part, Witness, contact, tops};
 use crate::error::{BodyqError, BodyqRefusal};
+use cross::{crosses, witnessed};
 use near::Near;
-use search::{Body, End, Goal, Search};
+use search::{Body, End, Goal, Search, why};
 pub use travel::Travel;
 
 mod apart;
+mod cross;
 mod near;
 mod search;
 mod strike;
@@ -187,7 +190,30 @@ pub fn first_contact(
     };
     let goal = Goal::Clear(clearance);
     let start = if leave_out.is_empty() {
-        placed(a, b, clearance, budget, stop)?
+        let start = placed(a, b, clearance, budget, stop)?;
+        // (`contact` may leave open whether two bodies whose boundaries cross overlap)
+        match start {
+            Some(FirstContact::Short {
+                nearest: Some(n),
+                why: Short::Precision,
+                ..
+            }) if clearance == 0.0 => {
+                let near = witnessed(&n.points, [a, b], search.ways(), budget, stop);
+                let crossed = near.and_then(|near| {
+                    near.map_or(Ok(false), |n| crosses(&n, 0.0, search.ways(), budget))
+                });
+                match crossed {
+                    Ok(true) => Some(FirstContact::Already { nearest: Some(n) }),
+                    Ok(false) => start,
+                    Err(e) => Some(FirstContact::Short {
+                        clear_to: 0.0,
+                        nearest: Some(n),
+                        why: why(e)?,
+                    }),
+                }
+            }
+            _ => start,
+        }
     } else {
         match search.walk([0.0, 0.0], goal, None, budget, stop)? {
             End::Clear { .. } => None,

@@ -27,10 +27,10 @@ use crate::error::BodyqError;
 use crate::geom::surface_foot;
 
 /// Newton's steps toward a root: each doubles the digits, from a start a few parts of the span off.
-const STEPS: usize = 12;
+pub(super) const STEPS: usize = 12;
 
 /// The sizes of the boxes a root is proved in, as multiples of the rounding of a moved point.
-const BOXES: [f64; 4] = [64.0, 1024.0, 16384.0, 262_144.0];
+pub(super) const BOXES: [f64; 4] = [64.0, 1024.0, 16384.0, 262_144.0];
 
 /// The ways a point is moved into a face from its edge, as turns of the `u` direction: even ones,
 /// off the directions a face's edges usually run along.
@@ -153,7 +153,7 @@ fn through<'a>(
     system.root([uv.x, uv.y, s], ways, budget)
 }
 
-fn partials(s: &Surface, uv: Point2) -> [Vec3; 2] {
+pub(super) fn partials(s: &Surface, uv: Point2) -> [Vec3; 2] {
     let j = s.jet::<1>(uv, [Approach::Above; 2]);
     [(1, 0), (0, 1)].map(|(i, k)| j.get(i, k).unwrap_or(Vec3::ZERO))
 }
@@ -315,31 +315,15 @@ impl<'a> System<'a> {
         Ok(None)
     }
 
-    /// Krawczyk's test: the box of about `size` mm about `x` holds a root if it holds the image
-    /// `-C f(x) + (1 - C J) (X - x)`, with `C` near the inverse of the derivatives and `J` their
-    /// enclosure over the box. The last place on the way the image has.
+    /// Whether the box of about `size` mm about `x` is proved to hold a root ([`krawczyk`]), and
+    /// the last place on the way that has it.
     fn proved(&self, x: [f64; 3], size: f64, ways: Ways<'_>) -> Option<f64> {
         let (_, d) = self.read(x, ways);
         let c = inverted(d)?;
         let r = d.map(|d| size / d.length());
         let (f, j) = self.enclose(x, r, ways)?;
-        let dot = |row: Vec3, v: Vec3<Ivl>| {
-            Ivl::from(row.x) * v.x + Ivl::from(row.y) * v.y + Ivl::from(row.z) * v.z
-        };
-        let mut last = None;
-        for (i, (row, r_i)) in c.into_iter().zip(r).enumerate() {
-            let mut k = Ivl::from(0.0) - dot(row, f);
-            for (m, (col, r_m)) in j.into_iter().zip(r).enumerate() {
-                let unit = Ivl::from(if i == m { 1.0 } else { 0.0 });
-                k = k + (unit - dot(row, col)) * Ivl::new(-r_m, r_m);
-            }
-            if !(k.is_finite() && k.lo > -r_i && k.hi < r_i) {
-                return None;
-            }
-            last = Some(k.hi);
-        }
-        let s = x[2];
-        let at = s + last?;
+        let [_, _, last] = krawczyk(f, j, c, r)?;
+        let at = x[2] + last.hi;
         Some(at + ROUND * at.abs())
     }
 
@@ -360,8 +344,35 @@ impl<'a> System<'a> {
     }
 }
 
+/// Krawczyk's test: the box of radii `r` about a point holds a root if it holds the image
+/// `-C f + (1 - C J) (X - x)`, with `f` the value there, `J` the enclosed derivatives over the box
+/// and `c` near their inverse. The image, about the point.
+pub(super) fn krawczyk(
+    f: Vec3<Ivl>,
+    j: [Vec3<Ivl>; 3],
+    c: [Vec3; 3],
+    r: [f64; 3],
+) -> Option<[Ivl; 3]> {
+    let dot = |row: Vec3, v: Vec3<Ivl>| {
+        Ivl::from(row.x) * v.x + Ivl::from(row.y) * v.y + Ivl::from(row.z) * v.z
+    };
+    let mut image = [Ivl::from(0.0); 3];
+    for (i, ((row, r_i), out)) in c.into_iter().zip(r).zip(&mut image).enumerate() {
+        let mut k = Ivl::from(0.0) - dot(row, f);
+        for (m, (col, r_m)) in j.into_iter().zip(r).enumerate() {
+            let unit = Ivl::from(if i == m { 1.0 } else { 0.0 });
+            k = k + (unit - dot(row, col)) * Ivl::new(-r_m, r_m);
+        }
+        if !(k.is_finite() && k.lo > -r_i && k.hi < r_i) {
+            return None;
+        }
+        *out = k;
+    }
+    Some(image)
+}
+
 /// The rows of the inverse of the matrix with the given columns; `None` where it has none.
-fn inverted([a, b, c]: [Vec3; 3]) -> Option<[Vec3; 3]> {
+pub(super) fn inverted([a, b, c]: [Vec3; 3]) -> Option<[Vec3; 3]> {
     let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
     let det = a.dot(bc);
     let k = 1.0 / det;

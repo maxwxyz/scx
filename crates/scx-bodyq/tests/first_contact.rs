@@ -300,6 +300,35 @@ fn a_pin_shifts_across_its_hole() {
     }
 }
 
+/// Bodies that overlap at the start are `Already`, whichever way their boundaries cross: an edge
+/// through a face, or two faces alone, as of a rod through a plate or a ring half sunk in one.
+#[test]
+fn bodies_that_cross_at_the_start_are_already() {
+    let doc = Document::default();
+    for f in frames() {
+        let plate = between(&f, [-9.0, -8.0, 0.0], [7.0, 9.0, 1.0]);
+        let rod = cylinder(&off(&f, 1.0, 0.5, -4.0), mm(1.5), mm(9.0), &doc)
+            .unwrap()
+            .body;
+        let corner = between(&f, [6.0, 8.0, 0.3], [12.0, 12.0, 4.0]);
+        let ring = torus(&off(&f, 0.0, 0.0, 0.4), mm(3.0), mm(1.0), &doc)
+            .unwrap()
+            .body;
+        let away = Travel::shift(way(&f, 0.3, 0.2, 1.0), mm(5.0)).unwrap();
+        for (a, b) in [
+            (&plate, &rod),
+            (&plate, &corner),
+            (&plate, &ring),
+            (&rod, &ring),
+        ] {
+            for (a, b) in [(a, b), (b, a)] {
+                let got = ask(a, b, &away, 0.0);
+                assert!(matches!(got, FirstContact::Already { .. }), "{got:?}");
+            }
+        }
+    }
+}
+
 /// The case issue 526 shares among its parts: the pin tilts about the middle of its hole and meets
 /// both rims at 1.134753°, from the middle on and from a lean of 0.5° on.
 #[test]
@@ -647,7 +676,8 @@ impl Tally {
             for k in 0..=samples {
                 let s = to * k as f64 / samples as f64;
                 let [_, hi] = gap_at(c, s, Aim::Against(least));
-                if hi < least - 1e-9 {
+                // (boundaries that cross are rounding apart, which a bound of 0 does not tell)
+                if hi < least - 1e-9 || (hi <= CROSSED && (least > CROSSED || s < to)) {
                     wrong.push(format!("{}: {hi} at {s}: {got:?}", c.name));
                     break;
                 }
@@ -732,6 +762,9 @@ impl Tally {
         );
     }
 }
+
+/// The gap `contact` gives two boundaries that cross, mm, at most.
+const CROSSED: f64 = 1e-11;
 
 /// Of the random cases every fourth is asked, to keep the tests short: with 1 all are, which takes
 /// about a minute more. (Prime to the number of kinds, so every kind is asked.)
