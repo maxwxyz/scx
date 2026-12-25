@@ -15,6 +15,7 @@ use scx_p21::product::representation_params;
 use super::{Read, Reader, ToleranceKind};
 
 pub use scx_pmi_model::counts::Count;
+pub(crate) use scx_pmi_model::counts::of_records;
 
 /// The name every PMI validation property carries.
 const PROPERTY: &str = "pmi validation property";

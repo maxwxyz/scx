@@ -11,15 +11,21 @@
 //! - a callout is linked to the PMI records of [`Part::pmi`](super::Part::pmi) it shows, to the
 //!   items it is about, or to the whole part.
 //!
-//! What came with a later edition of AP242 needs that edition
-//! ([`WriteOptions::edition`](super::WriteOptions::edition)): placeholders the third, a default
-//! view the second. The `MODEL_GEOMETRIC_VIEW` that names a view, also of the second, is left out
-//! of a file of the first; the camera has the name there.
+//! What came with a later edition of AP242 asks for it
+//! ([`EditionChoice`](super::EditionChoice)): a placeholder for the third, a default view for the
+//! second. The `MODEL_GEOMETRIC_VIEW` that names a view, also of the second, asks for none: a file
+//! of the first has the name on the camera.
 //!
-//! A plane, callout or view that does not write refuses the file with its place and
-//! [`DrawnCause`], unless the caller asks to leave such ones out
-//! ([`WriteOptions::leaving_out_drawn`](super::WriteOptions::leaving_out_drawn)); each is then in
-//! [`Written::omitted`](super::Written::omitted), and the views and relations go on without it.
+//! Every piece is checked before the first instance is written. One that does not write is left
+//! out with its cause and with what would mean something else without it, or refuses the file, as
+//! [`OnUnwritable`](super::OnUnwritable) says:
+//! - the callouts on a plane left out go with it;
+//! - a placeholder goes alone where the callout is drawn as well, and so does the mark of a
+//!   default view; the callout and the view stay;
+//! - a placeholder for a PMI record that is left out goes too: nothing says what to draw there;
+//! - a callout that is drawn stays when a record it shows is left out, and only the link goes
+//!   ([`Omitted::DrawnLink`](super::Omitted::DrawnLink)): what it shows is still what was drawn;
+//! - views and relations go on without the callouts left out.
 
 use std::collections::BTreeSet;
 
@@ -27,15 +33,16 @@ use scx_num::frame::Frame;
 use scx_num::vector3d::Point3;
 use scx_p21::protocol::Ap242Edition;
 
-use super::topology::Named;
 use crate::callouts::{Drawing, Extent, Role, Symbol};
-use crate::pmi::{Item, On, Record};
+use crate::pmi::{On, Record};
 use crate::views::{Camera, Section};
 
 mod check;
+mod held;
 mod out;
 
 pub use check::DrawnCause;
+pub(super) use held::Held;
 pub(super) use out::{Context, RecordOut, write};
 
 /// The drawn PMI of one part.
@@ -83,7 +90,7 @@ pub struct Callout {
 #[derive(Clone, Debug, PartialEq)]
 pub enum About {
     /// A record of the part's semantic PMI. A callout with a placeholder for a record is linked
-    /// through it to the first.
+    /// through it to the first of them.
     Record(Record),
     /// Faces, edges and vertices of the part.
     Items(Vec<On>),
@@ -154,33 +161,28 @@ pub enum Piece {
     Callout(usize),
     /// A view.
     View(usize),
+    /// The placeholder of the callout at this place.
+    Placeholder(usize),
+    /// That the view at this place is the default one.
+    DefaultView(usize),
+}
+
+impl Piece {
+    /// Whether `other` goes where this piece does.
+    pub(super) fn takes(self, other: Self) -> bool {
+        self == other
+            || matches!(
+                (self, other),
+                (Self::Callout(a), Self::Placeholder(b)) | (Self::View(a), Self::DefaultView(b))
+                    if a == b
+            )
+    }
 }
 
 /// The edition a placeholder needs.
 const PLACEHOLDERS: Ap242Edition = Ap242Edition::Third;
 /// The edition a `MODEL_GEOMETRIC_VIEW` needs.
 const NAMED_VIEWS: Ap242Edition = Ap242Edition::Second;
-
-/// Adds the edges and vertices of the part's body `body` that `drawn` is about to `named`, as
-/// [`pmi::named`](super::pmi::named) does.
-pub(super) fn name(named: &mut Named, drawn: &Drawn, body: usize) {
-    let about = drawn.callouts.iter().flat_map(|c| &c.about);
-    let items = about.filter_map(|a| match a {
-        About::Items(items) => Some(items),
-        _ => None,
-    });
-    for on in items.flatten().filter(|on| on.body == body) {
-        match on.item {
-            Item::Edge(e) => {
-                named.edges.insert(e);
-            }
-            Item::Vertex(v) => {
-                named.vertices.insert(v);
-            }
-            Item::Face(_) | Item::Centre(_) => {}
-        }
-    }
-}
 
 /// A name for the global draughting model of the part `part` that no model of the file has and
 /// no view of `all` wants: none for the first, as files have it, then the part's, numbered

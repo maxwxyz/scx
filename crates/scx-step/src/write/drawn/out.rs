@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The entities of a part's drawn PMI, each piece written after [`super::check`] allows it.
+//! The entities of a part's drawn PMI: of the pieces that are [`Held`], as given.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,15 +10,12 @@ use scx_p21::exchange::{Instance, Param, Record as P21Record};
 use scx_p21::part42::geom::{Curve, Placement, Trim, TrimPreference};
 use scx_p21::protocol::Ap242Edition;
 
-use super::{
-    About, Callout, Drawn, DrawnCause, Leader, LeaderTo, NAMED_VIEWS, Piece, Placeholder, Plane,
-    View, check,
-};
+use super::{About, Callout, Held, Leader, LeaderTo, NAMED_VIEWS, Placeholder, Plane, View};
 use crate::callouts::{Arc, Drawing, Extent, Look, Role, Shows, Stroke, Symbol};
 use crate::pmi::Record;
 use crate::views::counts::{self, Count};
 use crate::views::{Projection, Section};
-use crate::write::pmi::{Anchors, entities, write_usages};
+use crate::write::pmi::{Anchors, write_usages};
 use crate::write::{WriteError, axis_item, geometry, p42, r, refs, s};
 
 type R<T> = Result<T, WriteError>;
@@ -38,8 +35,6 @@ pub(in crate::write) struct Context<'a> {
     pub global: String,
     /// Whether to state the numbers of annotations and views.
     pub counts: bool,
-    /// Whether a piece that does not write is left out; if not, the file is refused.
-    pub leave_out: bool,
 }
 
 /// The entity a PMI record is written as. A datum is a feature and, established by it, the
@@ -52,51 +47,14 @@ pub(in crate::write) struct RecordOut {
 }
 
 impl Context<'_> {
-    pub(super) fn record(&self, record: Record) -> Option<RecordOut> {
+    fn record(&self, record: Record) -> Option<RecordOut> {
         self.records.iter().find(|x| x.0 == record).map(|x| x.1)
     }
 }
 
-/// Writes `drawn`; `names` has the names of the views of the file so far. What was left out is
-/// given back.
-pub(in crate::write) fn write(
-    w: &mut Writer,
-    cx: &Context<'_>,
-    drawn: &Drawn,
-    names: &mut BTreeSet<String>,
-) -> R<Vec<(Piece, DrawnCause)>> {
-    let mut left_out = Vec::new();
-    // Whether each piece writes, all decided before the first is written.
-    let mut allowed = |piece: Piece, said: Result<(), DrawnCause>| match said {
-        Ok(()) => Ok(true),
-        Err(cause) if cx.leave_out => {
-            left_out.push((piece, cause));
-            Ok(false)
-        }
-        Err(cause) => Err(WriteError::Drawn {
-            part: cx.at.part,
-            piece,
-            cause,
-        }),
-    };
-    let mut planes = Vec::with_capacity(drawn.planes.len());
-    for (k, p) in drawn.planes.iter().enumerate() {
-        planes.push(allowed(Piece::Plane(k), check::plane(p))?);
-    }
-    let mut callouts = Vec::with_capacity(drawn.callouts.len());
-    for (k, c) in drawn.callouts.iter().enumerate() {
-        let said = check::callout(cx, drawn, c, &planes);
-        callouts.push(allowed(Piece::Callout(k), said)?);
-    }
-    let mut views = Vec::with_capacity(drawn.views.len());
-    let mut default = false;
-    for (k, v) in drawn.views.iter().enumerate() {
-        let said = check::view(cx, drawn, v, names, &mut default);
-        views.push(allowed(Piece::View(k), said)?);
-    }
-    let mut out = Out { w, cx };
-    out.part(drawn, &planes, &callouts, &views)?;
-    Ok(left_out)
+/// Writes what is held of a part's drawn PMI.
+pub(in crate::write) fn write(w: &mut Writer, cx: &Context<'_>, held: &Held<'_>) -> R<()> {
+    Out { w, cx }.part(held)
 }
 
 struct Out<'w, 'a> {
@@ -140,20 +98,18 @@ impl Out<'_, '_> {
         Ok(self.w.add_distinct(Instance::simple(name, params))?)
     }
 
-    fn part(&mut self, d: &Drawn, planes: &[bool], callouts: &[bool], views: &[bool]) -> R<()> {
+    fn part(&mut self, d: &Held<'_>) -> R<()> {
         let mut done: BTreeMap<usize, CalloutOut<'_>> = BTreeMap::new();
         let mut tessellated = Vec::new();
-        for (k, c) in kept(&d.callouts, callouts) {
-            done.insert(k, self.callout(c, &mut tessellated)?);
+        for (k, c) in d.callouts() {
+            let placed = d.placeholders.get(k).copied().unwrap_or(false);
+            done.insert(k, self.callout(c, placed, &mut tessellated)?);
         }
         let mut items = Vec::new();
-        for (k, p) in kept(&d.planes, planes) {
+        for (k, p) in d.planes() {
             let on = done.values().filter(|c| c.of.plane == k);
             let on: Vec<u64> = on.map(|c| c.entity).collect();
             items.push(self.plane(p, &on)?);
-        }
-        if items.is_empty() && !views.contains(&true) {
-            return Ok(());
         }
         items.extend(self.shape()?);
         let global = self.add(
@@ -186,8 +142,9 @@ impl Out<'_, '_> {
             )?;
         }
         let mut n = 0;
-        for (_, v) in kept(&d.views, views) {
-            self.view(v, &done, global)?;
+        for (k, v) in d.views() {
+            let default = d.defaults.get(k).copied().unwrap_or(false);
+            self.view(v, default, &done, global)?;
             n += 1;
         }
         if self.cx.counts {
@@ -322,12 +279,17 @@ impl Out<'_, '_> {
         self.assigned(&styles)
     }
 
-    fn callout<'d>(&mut self, c: &'d Callout, tessellated: &mut Vec<u64>) -> R<CalloutOut<'d>> {
+    fn callout<'d>(
+        &mut self,
+        c: &'d Callout,
+        placed: bool,
+        tessellated: &mut Vec<u64>,
+    ) -> R<CalloutOut<'d>> {
         let mut contents = Vec::new();
         for d in &c.drawings {
             contents.push(self.drawing(&c.name, d, tessellated)?);
         }
-        let placeholder = match &c.placeholder {
+        let placeholder = match c.placeholder.as_ref().filter(|_| placed) {
             Some(p) => Some(self.placeholder(&c.name, p)?),
             None => None,
         };
@@ -502,7 +464,10 @@ impl Out<'_, '_> {
     fn leader(&mut self, l: &Leader, beside: Option<u64>) -> R<u64> {
         let face = match l.to {
             LeaderTo::Annotation => None,
-            LeaderTo::Face(on) | LeaderTo::Beside(_, on) => entities(self.cx.at, on)
+            LeaderTo::Face(on) | LeaderTo::Beside(_, on) => self
+                .cx
+                .at
+                .entities(on)
                 .ok()
                 .and_then(|e| e.first().map(|e| e.1)),
         };
@@ -554,7 +519,7 @@ impl Out<'_, '_> {
                 About::Items(items) => {
                     let mut named = Vec::new();
                     for on in items {
-                        named.extend(entities(self.cx.at, *on).unwrap_or_default());
+                        named.extend(self.cx.at.entities(*on).unwrap_or_default());
                     }
                     let aspect = self.add(
                         "SHAPE_ASPECT",
@@ -582,7 +547,13 @@ impl Out<'_, '_> {
         Ok(())
     }
 
-    fn view(&mut self, v: &View, done: &BTreeMap<usize, CalloutOut<'_>>, global: u64) -> R<()> {
+    fn view(
+        &mut self,
+        v: &View,
+        default: bool,
+        done: &BTreeMap<usize, CalloutOut<'_>>,
+        global: u64,
+    ) -> R<()> {
         let camera = self.camera(v)?;
         let mut items = vec![camera];
         items.extend(self.shape()?);
@@ -604,7 +575,7 @@ impl Out<'_, '_> {
         )?;
         let named = if self.cx.edition < NAMED_VIEWS {
             None
-        } else if v.default {
+        } else if default {
             // As a shape aspect too: its name, no description, the part, `product_definitional`
             // derived.
             Some(self.add(
@@ -738,14 +709,6 @@ impl Out<'_, '_> {
         )?;
         Ok(())
     }
-}
-
-fn kept<'a, T>(all: &'a [T], keep: &'a [bool]) -> impl Iterator<Item = (usize, &'a T)> {
-    all.iter()
-        .enumerate()
-        .zip(keep)
-        .filter(|(_, keep)| **keep)
-        .map(|(x, _)| x)
 }
 
 /// What a callout shows, as [`crate::callouts::Callout::shows`] reads it.

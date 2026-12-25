@@ -4,17 +4,18 @@
 use core::fmt;
 use std::collections::BTreeSet;
 
+use scx_brep::Brep;
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 use scx_p21::protocol::Ap242Edition;
 
-use super::out::Context;
-use super::{About, Callout, Drawn, LeaderTo, NAMED_VIEWS, PLACEHOLDERS, Placeholder, Plane, View};
+use super::{About, Callout, Drawn, LeaderTo, Placeholder, Plane, View};
 use crate::callouts::{Drawing, Extent, Look, Role, Stroke};
-use crate::pmi::On;
+use crate::pmi::{Item, On, Pmi, Record};
 use crate::views::{Section, Setup};
 use crate::write::error::PmiCause;
-use crate::write::pmi::entities;
+use crate::write::pmi::written;
+use crate::write::topology::Named;
 
 /// The fonts a `DRAUGHTING_PRE_DEFINED_CURVE_FONT` may name (its WR1).
 const FONTS: [&str; 5] = [
@@ -60,10 +61,12 @@ pub enum DrawnCause {
     Leader,
     /// The items it is about.
     Items(PmiCause),
-    /// It came with a later edition of AP242 than the file is in.
+    /// The record its placeholder is for is not in the file.
+    RecordLeftOut,
+    /// It came with a later edition of AP242 than the one named for the file.
     Edition {
         /// The first that has it.
-        needs: Ap242Edition,
+        first: Ap242Edition,
     },
     /// The view has no name, or another view's of the file.
     ViewName,
@@ -93,6 +96,7 @@ impl DrawnCause {
             Self::NeedsRecord => "step_drawn_needs_record",
             Self::Leader => "step_drawn_leader",
             Self::Items(_) => "step_drawn_items",
+            Self::RecordLeftOut => "step_drawn_record_left_out",
             Self::Edition { .. } => "step_drawn_edition",
             Self::ViewName => "step_drawn_view_name",
             Self::TwoDefaults => "step_drawn_two_defaults",
@@ -123,8 +127,9 @@ impl fmt::Display for DrawnCause {
             Self::NeedsRecord => "a placeholder for a PMI record is about none",
             Self::Leader => "a leader line has fewer than two points, or no line to be beside",
             Self::Items(_) => "the items it is about do not write",
-            Self::Edition { needs } => {
-                return write!(f, "it needs edition {} of AP242", needs.number());
+            Self::RecordLeftOut => "the PMI record it is a place for is not in the file",
+            Self::Edition { first } => {
+                return write!(f, "it needs edition {} of AP242", first.number());
             }
             Self::ViewName => "the view has no name, or another view's",
             Self::TwoDefaults => "another view is the default one already",
@@ -152,7 +157,7 @@ impl scx_brep::Located for DrawnCause {
     }
 }
 
-type Check = Result<(), DrawnCause>;
+pub(super) type Check = Result<(), DrawnCause>;
 
 fn hold(ok: bool, cause: DrawnCause) -> Check {
     if ok { Ok(()) } else { Err(cause) }
@@ -166,13 +171,43 @@ fn finite(mut points: impl Iterator<Item = Point3>) -> Check {
     hold(points.all(Point3::is_finite), DrawnCause::Number)
 }
 
+/// What the pieces are checked against.
+pub(super) struct Given<'a> {
+    /// The part's bodies, with their edges and vertices that can have an entity.
+    pub bodies: Vec<(&'a Brep, Named)>,
+    pub pmi: &'a Pmi<On>,
+    /// How near two ends are one, mm.
+    pub zone: f64,
+}
+
+impl Given<'_> {
+    fn item(&self, on: On) -> Check {
+        written(&self.bodies, on).map_err(DrawnCause::Items)
+    }
+
+    fn face(&self, on: On) -> Check {
+        hold(matches!(on.item, Item::Face(_)), DrawnCause::Leader)?;
+        self.item(on)
+    }
+}
+
+/// Whether `pmi` was given `record`, in the file or not.
+fn given(pmi: &Pmi<On>, record: Record) -> bool {
+    match record {
+        Record::Datum(k) => k < pmi.datums.len(),
+        Record::Dimension(k) => k < pmi.dimensions.len(),
+        Record::Target(k) => k < pmi.targets.len(),
+        Record::Tolerance(k) => k < pmi.tolerances.len(),
+    }
+}
+
 pub(super) fn plane(p: &Plane) -> Check {
     finite([p.at.origin()].into_iter())?;
     p.size.iter().flatten().try_for_each(|s| positive(*s))
 }
 
-/// Whether `c` writes; `planes` says which planes do.
-pub(super) fn callout(cx: &Context<'_>, of: &Drawn, c: &Callout, planes: &[bool]) -> Check {
+/// Whether `c` writes, but for its placeholder; `planes` says which planes do.
+pub(super) fn callout(at: &Given<'_>, of: &Drawn, c: &Callout, planes: &[bool]) -> Check {
     hold(
         planes.get(c.plane).copied().unwrap_or(false)
             && c.related.iter().all(|k| *k < of.callouts.len()),
@@ -182,35 +217,23 @@ pub(super) fn callout(cx: &Context<'_>, of: &Drawn, c: &Callout, planes: &[bool]
         !c.drawings.is_empty() || c.placeholder.is_some(),
         DrawnCause::Empty,
     )?;
-    c.drawings.iter().try_for_each(|d| drawing(d, cx.zone))?;
-    for a in &c.about {
-        match a {
-            About::Record(rec) => hold(cx.record(*rec).is_some(), DrawnCause::Missing)?,
-            About::Items(items) => {
-                hold(!items.is_empty(), DrawnCause::Items(PmiCause::NoItems))?;
-                items.iter().try_for_each(|on| item(cx, *on))?;
-            }
-            About::Part => {}
+    c.drawings.iter().try_for_each(|d| drawing(d, at.zone))?;
+    c.about.iter().try_for_each(|a| match a {
+        About::Record(record) => hold(given(at.pmi, *record), DrawnCause::Missing),
+        About::Items(items) => {
+            hold(!items.is_empty(), DrawnCause::Items(PmiCause::NoItems))?;
+            items.iter().try_for_each(|on| at.item(*on))
         }
-    }
-    c.placeholder
-        .as_ref()
-        .map_or(Ok(()), |p| placeholder(cx, c, p))
+        About::Part => Ok(()),
+    })
 }
 
-fn item(cx: &Context<'_>, on: On) -> Check {
-    entities(cx.at, on).map(|_| ()).map_err(DrawnCause::Items)
-}
-
-fn placeholder(cx: &Context<'_>, c: &Callout, p: &Placeholder) -> Check {
+/// Whether the placeholder `p` of `c` writes in the edition that has them.
+pub(super) fn placeholder(at: &Given<'_>, c: &Callout, p: &Placeholder) -> Check {
     hold(
-        cx.edition >= PLACEHOLDERS,
-        DrawnCause::Edition {
-            needs: PLACEHOLDERS,
-        },
+        p.role != Role::Gps || first_record(c).is_some(),
+        DrawnCause::NeedsRecord,
     )?;
-    let about_one = c.about.iter().any(|a| matches!(a, About::Record(_)));
-    hold(p.role != Role::Gps || about_one, DrawnCause::NeedsRecord)?;
     positive(p.line_spacing)?;
     finite([p.at.origin()].into_iter())?;
     if let Some(Extent { at, size }) = &p.extent {
@@ -222,26 +245,26 @@ fn placeholder(cx: &Context<'_>, c: &Callout, p: &Placeholder) -> Check {
         finite(l.points.iter().map(|p| p.0))?;
         match l.to {
             LeaderTo::Annotation => {}
-            LeaderTo::Face(on) => face(cx, on)?,
+            LeaderTo::Face(on) => at.face(on)?,
             LeaderTo::Beside(other, on) => {
                 let runs = p.leaders.get(other).map(|l| l.to);
                 hold(
                     other < k && matches!(runs, Some(LeaderTo::Face(_))),
                     DrawnCause::Leader,
                 )?;
-                face(cx, on)?;
+                at.face(on)?;
             }
         }
     }
     Ok(())
 }
 
-fn face(cx: &Context<'_>, on: On) -> Check {
-    hold(
-        matches!(on.item, crate::pmi::Item::Face(_)),
-        DrawnCause::Leader,
-    )?;
-    item(cx, on)
+/// The record the placeholder of `c` is linked to.
+pub(super) fn first_record(c: &Callout) -> Option<Record> {
+    c.about.iter().find_map(|a| match a {
+        About::Record(r) => Some(*r),
+        _ => None,
+    })
 }
 
 fn drawing(d: &Drawing, zone: f64) -> Check {
@@ -318,26 +341,13 @@ fn look(l: &Look) -> Check {
     }
 }
 
-/// Whether `v` writes. `names` has the views of the file so far, `default` whether one of the
-/// part is the default; both are told of `v` where it does.
-pub(super) fn view(
-    cx: &Context<'_>,
-    of: &Drawn,
-    v: &View,
-    names: &mut BTreeSet<String>,
-    default: &mut bool,
-) -> Check {
+/// Whether `v` writes. `names` has the views of the file so far, and is told of `v` where it
+/// does.
+pub(super) fn view<'d>(of: &Drawn, v: &'d View, names: &mut BTreeSet<&'d str>) -> Check {
     hold(
         v.callouts.iter().all(|k| *k < of.callouts.len()),
         DrawnCause::Missing,
     )?;
-    if v.default {
-        hold(
-            cx.edition >= NAMED_VIEWS,
-            DrawnCause::Edition { needs: NAMED_VIEWS },
-        )?;
-        hold(!*default, DrawnCause::TwoDefaults)?;
-    }
     let c = &v.at;
     hold(
         c.setup == Setup::Practice && c.point == Point3::ORIGIN,
@@ -347,18 +357,21 @@ pub(super) fn view(
     positive(c.distance)?;
     c.window.size.iter().try_for_each(|s| positive(*s))?;
     let clips = c.front.iter().chain(&c.back);
+    let stated = c.scale();
     hold(
-        c.window.corner.iter().chain(clips).all(|x| x.is_finite()),
+        c.window
+            .corner
+            .iter()
+            .chain(clips)
+            .chain(&stated)
+            .all(|x| x.is_finite()),
         DrawnCause::Number,
     )?;
     v.section.as_ref().map_or(Ok(()), section)?;
     hold(
-        !v.name.trim().is_empty() && !names.contains(&v.name),
+        !v.name.trim().is_empty() && names.insert(&v.name),
         DrawnCause::ViewName,
-    )?;
-    names.insert(v.name.clone());
-    *default |= v.default;
-    Ok(())
+    )
 }
 
 fn section(s: &Section) -> Check {
