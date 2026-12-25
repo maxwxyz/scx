@@ -1295,3 +1295,94 @@ fn a_tube_tees_bead_feet_meet_along_their_quartic_at_any_accuracy() {
         }
     }
 }
+
+/// Row `PF9189`: the drum of radius 2 about `z` as a net closed round it, against a rod of radius
+/// 1 across it: the rod's mouth is one loop on both, whichever copy of the net's period its window
+/// lies on, and over its cut, with knots a period moves exactly and with ones it rounds.
+#[test]
+fn a_window_on_another_copy_of_a_net_is_traced_as_at_home() {
+    use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+    let at = |z: Vec3, x: Vec3| Frame::new(p(0.0, 0.0, 0.0), z, x).unwrap();
+    let (up, out) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.2, 0.0));
+    let drum = Cylinder::new(at(up, Vec3::new(1.0, 0.0, 0.0)), mm(2.0), Sense::Forward).unwrap();
+    let rod = Cylinder::new(at(out, up), mm(1.0), Sense::Forward).unwrap();
+    let axis = out * (1.0 / fmath::hypot(1.0, 0.2));
+    let rod = (
+        Surface::Cylinder(rod),
+        Extent2d::from_bounds(0.0, 0.5, TAU, 4.0).unwrap(),
+    );
+    let turn = 2.0 * TAU;
+    let mut wrong = Vec::new();
+    // the net's cut, in its u from the x axis: away from the rod, or through its mouth
+    for (dyadic, cut, copies) in [
+        (true, -0.3 * turn, [0.0, 1.0, -1.0, 3.0].as_slice()),
+        (true, 0.01 * turn, [0.0, 1.0, -1.0, 3.0].as_slice()),
+        (false, -0.3 * turn, [0.0, 1.0, -1.0, 3.0].as_slice()),
+        (false, 0.01 * turn, [1.0].as_slice()),
+    ] {
+        let e = Extent2d::from_bounds(cut, -2.0, cut + turn, 2.0).unwrap();
+        let n = drum.to_nurbs(&e).unwrap();
+        let kv = n.knot_vector(ParamAxis::U);
+        let scale = if dyadic { 4.0 / turn } else { 1.0 };
+        let (a, _) = kv.ends();
+        let on = |k: f64| {
+            if dyadic {
+                ((k - a) * scale * 64.0).round() / 64.0
+            } else {
+                k
+            }
+        };
+        let knots = kv.knots().iter().map(|&k| on(k)).collect();
+        let net = NurbsSurface::new(
+            scx_nurbs::KnotVector::new(kv.degree(), knots).unwrap(),
+            n.knot_vector(ParamAxis::V).clone(),
+            n.points().clone(),
+            n.weights().cloned(),
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let period = net.period(ParamAxis::U).unwrap();
+        let mid = net.knot_vector(ParamAxis::U).ends().0 - cut * scale;
+        let s = Surface::Nurbs(Arc::new(net));
+        for &k in copies {
+            let c = mid + k * period;
+            let eighth = period / 8.0;
+            let w = Extent2d::from_bounds(c - eighth, -1.5, c + eighth, 1.5).unwrap();
+            let what = format!("dyadic {dyadic}, cut {cut:.2}, copy {k}");
+            let t = match run_general(&(s.clone(), w), &rod, 1e-6) {
+                Ok(t) => t,
+                Err(e) => {
+                    wrong.push(format!("{what}: {e:?}"));
+                    continue;
+                }
+            };
+            if t.branches.len() != 1 || !t.touches.is_empty() {
+                wrong.push(format!("{what}: {} branches", t.branches.len()));
+            }
+            for b in &t.branches {
+                let (lo, hi) = b.curve.knot_vector().ends();
+                let q = |i: u32| {
+                    let x = lo + (hi - lo) * f64::from(i) / 200.0;
+                    let q = b.curve.point(x, scx_nurbs::Approach::Below).unwrap();
+                    Vec3::new(q[0], q[1], q[2])
+                };
+                if (q(0) - q(200)).length() > 1e-6 {
+                    wrong.push(format!("{what}: not closed"));
+                }
+                let off = (0..=200)
+                    .map(|i| {
+                        let q = q(i);
+                        let to_drum = fmath::hypot(q.x, q.y) - 2.0;
+                        let to_rod = (q - axis * q.dot(axis)).length() - 1.0;
+                        to_drum.abs().max(to_rod.abs())
+                    })
+                    .fold(0.0, f64::max);
+                if off > 1e-6 {
+                    wrong.push(format!("{what}: {off:e} off"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

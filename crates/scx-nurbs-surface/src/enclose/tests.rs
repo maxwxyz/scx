@@ -1759,3 +1759,119 @@ fn both_forms_hold_the_exact_partials_past_either_end_or_both() {
         assert!(read >= least, "{rational}: {read}");
     }
 }
+
+/// The square tube of period 4 through `ring`'s corners, closed round itself in both directions
+/// (a square run round a square), linear between its knots.
+fn square_ring() -> NurbsSurface<3> {
+    let ring = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+    let pts = (ring.iter())
+        .flat_map(|&[x, y]| ring.map(|[r, z]| [(3.0 + r) * x, (3.0 + r) * y, z]))
+        .collect();
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    (NurbsSurface::new(k(), k(), Net::new(5, 5, pts).unwrap(), None).unwrap())
+        .with_period(ParamAxis::U)
+        .unwrap()
+        .with_period(ParamAxis::V)
+        .unwrap()
+}
+
+/// Row `PF9189`: a box on another copy, over a cut or over the corner of both, holds the
+/// partials of each piece it meets, and no others: on a tube of flat sides, those of the sides.
+#[test]
+fn a_lifted_box_holds_the_pieces_of_every_copy_it_meets() {
+    let s = square_ring();
+    let read = |u: [f64; 2], v: [f64; 2]| {
+        let uv = [Ivl::new(u[0], u[1]), Ivl::new(v[0], v[1])];
+        s.partials_over_lifted::<1>(uv, About::Middle).unwrap()
+    };
+    let own = |u: [f64; 2], v: [f64; 2]| {
+        let uv = [Ivl::new(u[0], u[1]), Ivl::new(v[0], v[1])];
+        s.partials_over::<1>(uv, 0, About::Middle).unwrap()
+    };
+    let inside = |small: &SurfaceJet<[Ivl; 3], 1>, big: &SurfaceJet<[Ivl; 3], 1>| {
+        for (i, j) in [(0, 0), (1, 0), (0, 1)] {
+            for (a, b) in small.get(i, j).unwrap().iter().zip(big.get(i, j).unwrap()) {
+                assert!(b.lo <= a.lo && a.hi <= b.hi, "({i}, {j}): {a:?} in {b:?}");
+            }
+        }
+    };
+    let (below, above) = ([3.75, 4.0], [0.0, 0.25]);
+    for k in [-8.0, -4.0, 0.0, 4.0, 400.0] {
+        let over = [3.75 + k, 4.25 + k];
+        let both = read(over, over);
+        for u in [below, above] {
+            for v in [below, above] {
+                inside(&own(u, v), &both);
+            }
+        }
+        // on one side of the cuts, only that side's partials
+        let one = read([4.125 + k, 4.25 + k], [3.5 + k, 3.75 + k]);
+        let home = own([0.125, 0.25], [3.5, 3.75]);
+        inside(&home, &one);
+        inside(&one, &own([0.0, 0.375], [3.375, 3.875]));
+    }
+}
+
+/// Row `PF9189`: knots from `-2^40` to `4h`: the period rounds, so the last knots are not a
+/// period past the first, and a box off the knots has no copy it can be put on. On the knots the
+/// net is read as it is, to the last of them.
+#[test]
+fn a_box_off_knots_the_period_does_not_reach_is_refused() {
+    let (far, h) = (1_099_511_627_776.0, 1.0 / 65_536.0);
+    let knots = [
+        -far,
+        -far,
+        -far / 2.0,
+        0.0,
+        h,
+        2.0 * h,
+        3.0 * h,
+        4.0 * h,
+        4.0 * h,
+    ];
+    let rows = [
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [2.0, 1.0, 1.0],
+        [2.0, 2.0, 1.0],
+        [1.0, 3.0, 100.0],
+        [0.0, 2.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ];
+    let pts = (rows.iter())
+        .flat_map(|&[x, y, z]| [[x, y, 0.0], [x, y, z]])
+        .collect();
+    let net = NurbsSurface::new(
+        KnotVector::new(1, knots.to_vec()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(7, 2, pts).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap();
+    for (net, axis) in [(net.swapped(), ParamAxis::V), (net, ParamAxis::U)] {
+        assert!(!net.period_meets_knots(axis));
+        let read = |lo: f64, hi: f64| {
+            let (along, up) = (Ivl::new(lo, hi), Ivl::from(1.0));
+            let uv = match axis {
+                ParamAxis::U => [along, up],
+                ParamAxis::V => [up, along],
+            };
+            net.partials_over_lifted::<0>(uv, About::Middle)
+        };
+        let z = read(-far, 4.0 * h).unwrap().get(0, 0).unwrap()[2];
+        assert!(z.lo <= 1.0 && z.hi >= 100.0, "{z:?}");
+        let z = read(2.0 * h, 2.0 * h).unwrap().get(0, 0).unwrap()[2];
+        assert!(z.lo <= 100.0 && z.hi >= 100.0, "{z:?}");
+        for (lo, hi) in [(3.0 * h, 5.0 * h), (-far - 1.0, -far), (5.0 * h, 6.0 * h)] {
+            assert_eq!(net.own_parts(axis, Ivl::new(lo, hi)), None);
+            assert!(matches!(
+                read(lo, hi),
+                Err(NurbsSurfaceError::Enclosure(
+                    EnclosureCause::BoxOutside { .. }
+                ))
+            ));
+        }
+    }
+}

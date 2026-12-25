@@ -7,8 +7,9 @@
 //! [`net_crossing`] moves it onto the net: Newton on `F(u, v, t) = S(u, v) - C(t)` from the
 //! given start, then Krawczyk's test ([`krawczyk_region`]) over a box about Newton's root,
 //! with `F` and its columns `(S_u, S_v, -C')` enclosed over the box (the net's partials over
-//! its pieces, [`NurbsSurface::partials_over_continued`], hulled across the knot lines; the
-//! curve's [`Curve::enclose_derivs_over`]). A proved box holds exactly one crossing of the
+//! its pieces, [`NurbsSurface::partials_over_lifted`], hulled across the knot lines, on both
+//! sides of a closed net's cut where the box passes it, row PF9189; the curve's
+//! [`Curve::enclose_derivs_over`]). A proved box holds exactly one crossing of the
 //! curve with the net; the answer is its middle, the curve's point there, and the box's reach
 //! in space as the bound. [`net_crossing`] also takes a start already on the net within the gap
 //! a foot is known to as the crossing's place, which proves no root; a caller that infers
@@ -28,7 +29,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_nurbs_surface::{About, NurbsSurface};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
 /// Where a curve crosses a NURBS net: a proved root, or a start on the net within the gap a
 /// foot is known to ([`net_crossing`]).
@@ -51,7 +52,7 @@ pub struct NetCrossing {
 }
 
 /// A crossing [`net_root`] proved: Krawczyk's box holds a root of the curve and the net (its
-/// end pieces continued past its sides), the only one in that box.
+/// end pieces continued past the sides it does not repeat over), the only one in that box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NetRoot {
     /// The crossing, on the curve whatever part of it the caller asks about.
@@ -90,15 +91,97 @@ impl NetRoot {
 
 type V3 = [Ivl; 3];
 
+/// The net as the solve reads it: along a direction with a period, over all its copies, each
+/// parameter taken to the net's own knots ([`NurbsSurface::partials_over_lifted`]).
+///
+/// The test needs one continuous surface over its box. A closed net's two ends may be a rounding
+/// apart ([`NurbsSurface::cut_gap`]), so a box passes a cut only where that step is counted: `S`
+/// is then the net laid out over its copies as one ([`NurbsSurface::repeated`]), whose points and
+/// partials are the net's to within `gap` and `slopes`, everywhere and not at the cut alone.
+struct Read<'n> {
+    net: &'n NurbsSurface<3>,
+    /// The axes whose cut a box may pass.
+    over_cut: [bool; 2],
+    gap: f64,
+    /// By `u` and by `v`.
+    slopes: [f64; 2],
+}
+
+impl<'n> Read<'n> {
+    /// The net for single points, and boxes that pass no cut.
+    const fn plain(net: &'n NurbsSurface<3>) -> Self {
+        Self {
+            net,
+            over_cut: [false; 2],
+            gap: 0.0,
+            slopes: [0.0; 2],
+        }
+    }
+
+    /// The net to prove a root about `uv`: with its cuts counted where `uv` is beside one, by the
+    /// root of the rounding of a period. A box that reaches a cut from farther off is not read
+    /// ([`system`]). `None` where a cut's step has no bound.
+    ///
+    /// perf: beside the cut of a net whose end rows differ, the net is laid out three times over.
+    fn about(net: &'n NurbsSurface<3>, uv: [f64; 2]) -> Option<Self> {
+        let mut out = Self::plain(net);
+        let axes = [ParamAxis::U, ParamAxis::V].into_iter().zip(uv);
+        for ((axis, x), over) in axes.zip(&mut out.over_cut) {
+            let Some(p) = net.period(axis) else { continue };
+            let turns = (x - net.knot_vector(axis).ends().0) / p;
+            if (turns - turns.round()).abs() > f64::EPSILON.sqrt() {
+                continue;
+            }
+            *over = true;
+            if net.cut_gap(axis)? == 0.0 {
+                continue;
+            }
+            let long = net.repeated(axis, -1..=1)?;
+            out.gap = (out.gap + long.gap).next_up();
+            for (s, d) in out.slopes.iter_mut().zip(long.slopes) {
+                *s = (*s + d).next_up();
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether the box `uv` passes a cut that is not counted.
+    fn passes(&self, uv: [Ivl; 2]) -> bool {
+        let axes = [ParamAxis::U, ParamAxis::V].into_iter().zip(uv);
+        axes.zip(self.over_cut).any(|((axis, t), over)| {
+            !over
+                && self.net.period(axis).is_some()
+                && self.net.own_parts(axis, t).is_none_or(|own| own.len() > 1)
+        })
+    }
+}
+
 /// `F = S - C` over the box `x = (u, v, t)`, and its columns `(S_u, S_v, -C')`, about the
 /// point `o` (the curve's at the start, so the values stay small); `None` where an enclosure
-/// is not finite or the net's partials are not enclosed there.
-fn system(net: &NurbsSurface<3>, curve: &Curve, x: &V3, o: [f64; 3]) -> Option<(V3, [V3; 3])> {
+/// is not finite or the net's partials are not enclosed there, and for a box over a cut whose
+/// step is not counted ([`Read`]).
+fn system(net: &Read<'_>, curve: &Curve, x: &V3, o: [f64; 3]) -> Option<(V3, [V3; 3])> {
     let [u, v, t] = *x;
+    if net.passes([u, v]) {
+        return None;
+    }
     let j = net
-        .partials_over_continued::<1>([u, v], 0, About::Point(o))
+        .net
+        .partials_over_lifted::<1>([u, v], About::Point(o))
         .ok()?;
-    let (s, su, sv) = (j.point(), j.get(1, 0)?, j.get(0, 1)?);
+    let by = |p: V3, d: f64| {
+        if d == 0.0 {
+            p
+        } else {
+            p.map(|x| x + Ivl::new(-d, d))
+        }
+    };
+    let [du, dv] = net.slopes;
+    let (s, su, sv) = (
+        by(j.point(), net.gap),
+        by(j.get(1, 0)?, du),
+        by(j.get(0, 1)?, dv),
+    );
     let c = curve.enclose_derivs_over::<1>(t);
     let [d] = c.d;
     let p = c.point;
@@ -168,7 +251,7 @@ pub fn net_crossing(
         return None;
     }
     // perf: one enclosure of the system at the start, and one pass over the control points.
-    let (f0, _) = system(net, curve, &[uv.x, uv.y, t].map(Ivl::from), o)?;
+    let (f0, _) = system(&Read::plain(net), curve, &[uv.x, uv.y, t].map(Ivl::from), o)?;
     let off = f0
         .iter()
         .fold(0.0_f64, |m, x| m + x.mag() * x.mag())
@@ -200,11 +283,14 @@ pub fn net_root(curve: &Curve, net: &NurbsSurface<3>, t: f64, uv: Point2) -> Opt
     if !o.iter().all(|c| c.is_finite()) {
         return None;
     }
+    let plain = &Read::plain(net);
     let at = |y: [f64; 3]| -> Result<Linearised<3>, Infallible> {
-        Ok(system(net, curve, &y.map(Ivl::from), o)
+        Ok(system(plain, curve, &y.map(Ivl::from), o)
             .map(|(f, cols)| (f.map(Ivl::mid), cols.map(|c| c.map(Ivl::mid)))))
     };
     let root = newton([uv.x, uv.y, t], at).ok().flatten()?;
+    let [ru, rv, _] = root;
+    let net = &Read::about(net, [ru, rv])?;
     let (_, cols) = system(net, curve, &root.map(Ivl::from), o)?;
     let c = cols.map(|c| c.map(Ivl::mid)).inverse_of_columns()?;
     let value = |y: V3| -> Result<_, Infallible> { Ok(system(net, curve, &y, o).map(|(f, _)| f)) };
@@ -219,7 +305,8 @@ pub fn net_root(curve: &Curve, net: &NurbsSurface<3>, t: f64, uv: Point2) -> Opt
     let motion = 1.75 * (ts.hi - ts.lo).next_up() * mag(&minus);
     let t = ts.mid();
     let point = curve.point(t);
-    let bound = (motion + evaluation_gap(curve, t, point)).next_up();
+    // the root is on the net but for the counted step
+    let bound = ((motion + evaluation_gap(curve, t, point)).next_up() + net.gap).next_up();
     let uv_box = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
     let t_box = Extent1d::new(ts.lo, ts.hi)?;
     (bound.is_finite() && point.is_finite()).then(|| NetRoot {

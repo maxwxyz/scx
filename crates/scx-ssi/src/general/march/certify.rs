@@ -48,15 +48,183 @@ const MAX_DEPTH: u32 = 60;
 /// their size is a turn of the curve (`March::sided`); a smaller difference is rounding.
 const JUMP: f64 = 1e-9;
 
-/// One surface's NURBS form, for the enclosures.
-pub(super) fn nurbs(
-    s: &scx_surface::Surface,
-    e: &scx_num::extent2d::Extent2d,
-) -> Option<Arc<NurbsSurface<3>>> {
-    match s {
-        scx_surface::Surface::Nurbs(n) => Some(Arc::clone(n)),
-        _ => s.to_nurbs(e).ok().map(Arc::new),
+/// One surface's NURBS form over an extent, for the enclosures ([`nurbs`]).
+pub(super) struct Form {
+    pub(super) n: Arc<NurbsSurface<3>>,
+    /// How far the surface may be from `n` at one parameter: nought but for a closed net laid out
+    /// over copies whose knots or cuts round.
+    pub(super) gap: f64,
+    /// Where alone it may be so, where one direction's cuts are all that is apart; else anywhere.
+    pub(super) apart: Option<Apart>,
+    /// Whether arcs may be held by `n`'s partials: not where a knot of the copies rounded, which
+    /// moves a crease past a point beside it.
+    pub(super) exact: bool,
+    /// The same, joined by the other row at each cut, where the two differ.
+    pub(super) above: Option<Above>,
+}
+
+/// A closed net laid out over copies whose cuts' two rows lie apart, each cut keeping the row above
+/// it, where [`Form::n`] keeps the one below. Either is one continuous surface, as near the net's
+/// own; but beside a cut each is the surface on one side and the gap off it on the other, where the
+/// gap would count twice. A march is proved on one of the two from end to end, the one that is the
+/// surface where a seed is nearest a cut ([`Above::nearest`]).
+pub(super) struct Above {
+    pub(super) n: Arc<NurbsSurface<3>>,
+    pub(super) apart: Apart,
+}
+
+/// The spans of a net joined at its cuts whose end row is the other side's: the joined net is the
+/// surface itself but over these, as a row moves the points of its first span alone.
+#[derive(Clone, Copy)]
+pub(super) struct Apart {
+    /// The direction with the cuts, where one of them is, and how far apart they lie.
+    axis: usize,
+    cut: f64,
+    period: f64,
+    /// The span beside a cut, from it.
+    span: [f64; 2],
+}
+
+impl Apart {
+    /// Whether the box `uv` meets one of the spans, past the parameters' rounding at a cut
+    /// ([`radius`]'s).
+    pub(super) fn meets(&self, uv: [Ivl; 2]) -> bool {
+        let Some(t) = uv.get(self.axis) else {
+            return true;
+        };
+        let near = 4.0 * f64::EPSILON * (1.0 + t.mag());
+        let [a, b] = self.span;
+        let first = ((t.lo - self.cut + near - b) / self.period).ceil();
+        let last = ((t.hi - self.cut - near - a) / self.period).floor();
+        // Met where a bound is no number.
+        first.partial_cmp(&last) != Some(core::cmp::Ordering::Greater)
     }
+}
+
+impl Above {
+    /// Whether the one of `at` nearest a cut is above it; not where there is none.
+    pub(super) fn nearest(&self, at: impl Iterator<Item = Point2>) -> bool {
+        at.map(|uv| {
+            let x = if self.apart.axis == 0 { uv.x } else { uv.y };
+            let turns = (x - self.apart.cut) / self.apart.period;
+            let past = turns - turns.floor();
+            (past.min(1.0 - past), past < 0.5)
+        })
+        .reduce(|a, b| if b.0 < a.0 { b } else { a })
+        .is_some_and(|(_, above)| above)
+    }
+}
+
+/// One surface's NURBS form over the extent `e`.
+pub(super) fn nurbs(s: &scx_surface::Surface, e: &scx_num::extent2d::Extent2d) -> Option<Form> {
+    match s {
+        scx_surface::Surface::Nurbs(n) => over_copies(n, e),
+        _ => s.to_nurbs(e).ok().map(|n| Form {
+            n: Arc::new(n),
+            gap: 0.0,
+            apart: None,
+            exact: true,
+            above: None,
+        }),
+    }
+}
+
+/// `n` as a net whose own knots hold the extent `e` (row PF9189). The march reads a net's pieces by
+/// its own knots, an end piece carried on past an extent that ends there; a closed net's extent may
+/// lie on another copy of its period, or over its cut, where the piece carried on is not the
+/// surface. There it is the net laid out over the copies the extent meets, in the same parameters,
+/// the cuts between them knot lines like others, and cut down to the extent at the creases it ends
+/// at or short of, so that its end pieces are carried on past those as at a net's own ends: `n`
+/// itself where the extent is on its own knots. An extent's end is on a cut or a crease it passes
+/// by a rounding only.
+///
+/// `None`, so that nothing is shown over the extent, where the copies cannot be told or have no
+/// bound ([`NurbsSurface::repeated`]).
+///
+/// perf: the copies the extent meets, once a march, only for an extent off the net's own knots.
+fn over_copies(n: &Arc<NurbsSurface<3>>, e: &scx_num::extent2d::Extent2d) -> Option<Form> {
+    let mut out = Form {
+        n: Arc::clone(n),
+        gap: 0.0,
+        apart: None,
+        exact: true,
+        above: None,
+    };
+    for (axis, x) in [
+        (ParamAxis::U, e.x_interval()),
+        (ParamAxis::V, e.y_interval()),
+    ] {
+        let Some(period) = n.period(axis) else {
+            continue;
+        };
+        let (a, b) = n.knot_vector(axis).ends();
+        let (lo, hi) = n.param_domain(axis).up_to_cut(x.min(), x.max());
+        if a <= lo && hi <= b {
+            continue;
+        }
+        if !n.period_meets_knots(axis) {
+            return None;
+        }
+        let met = n.copies_met(axis, lo, hi)?;
+        let copies = i32::try_from(*met.start()).ok()?..=i32::try_from(*met.end()).ok()?;
+        let long = out.n.repeated(axis, copies.clone())?;
+        let [by_u, by_v] = long.slopes;
+        let whole = [by_u, by_v, long.twist, long.shift, long.gap] == [0.0; 5];
+        // The rows alone moved, and no weight of theirs: `gap` bounds the other join as well.
+        let above = (long.gap > 0.0 && long.shift == 0.0 && out.n.cut_gap(axis) == Some(long.gap))
+            .then(|| out.n.copies_about(axis, copies.clone(), *copies.end()))
+            .flatten();
+        // A knot of the degree's multiplicity is cut at as it is; the other axis keeps its period.
+        let near = scx_num::consts::EPS_REL * (lo.abs().max(hi.abs()) + period);
+        let ended = |mut net: NurbsSurface<3>| -> Option<Arc<NurbsSurface<3>>> {
+            let creases = |s: &NurbsSurface<3>| -> Vec<f64> {
+                let kv = s.knot_vector(axis);
+                let (a, b) = kv.ends();
+                (kv.breakpoints())
+                    .filter(|&(k, times)| k > a && k < b && times >= kv.degree())
+                    .map(|(k, _)| k)
+                    .collect()
+            };
+            if let Some(&k) = creases(&net).iter().rfind(|&&k| k <= lo + near) {
+                net = net.split(axis, k).ok()?.1;
+            }
+            if let Some(&k) = creases(&net).iter().find(|&&k| k >= hi - near) {
+                net = net.split(axis, k).ok()?.0;
+            }
+            Some(Arc::new(net))
+        };
+        out.n = ended(long.surface)?;
+        // One direction's cuts only: laid out along both, the net below serves.
+        let lone = out.above.take().is_none();
+        if whole {
+            out.exact &= lone;
+            continue;
+        }
+        out.gap = up(out.gap + long.gap);
+        let knots = n.knots(axis);
+        let first = knots.iter().find(|&&k| k > a).map_or(period, |k| k - a);
+        let last = (knots.iter().rev().find(|&&k| k < b)).map_or(period, |k| b - k);
+        let apart = |span| Apart {
+            axis: match axis {
+                ParamAxis::U => 0,
+                ParamAxis::V => 1,
+            },
+            cut: a,
+            period,
+            span,
+        };
+        out.above = above
+            .filter(|_| lone && out.exact)
+            .and_then(ended)
+            .filter(|net| net.knots(axis) == out.n.knots(axis))
+            .map(|n| Above {
+                n,
+                apart: apart([-last, 0.0]),
+            });
+        out.apart = out.above.as_ref().map(|_| apart([0.0, first]));
+        out.exact &= out.above.is_some();
+    }
+    Some(out)
 }
 
 /// The partials of `n` to order `N` over the box `uv`: inside the domain, over it with the
@@ -2506,13 +2674,17 @@ impl March<'_, '_> {
     ) -> Option<f64> {
         let n = self.side(k).n.clone()?;
         let bx = box2(pc);
-        match rough_pieces(&n, bx) {
+        let gap = self.side(k).gap_over(bx);
+        let on = match rough_pieces(&n, bx) {
             None => self.residual_on(k, &n, None, a, b, pc, c, delta),
             // Never empty: each axis lists the piece its range starts in.
             Some(pieces) => pieces.into_iter().try_fold(0.0_f64, |m, piece| {
                 Some(m.max(self.residual_on(k, &n, Some(piece), a, b, pc, c, delta)?))
             }),
-        }
+        };
+        // The root the residuals prove is of the surfaces, not of the nets: the test's map moves
+        // by the gap, no more, wherever its box is.
+        on.map(|r| if gap > 0.0 { up(r + gap) } else { r })
     }
 
     /// [`Self::residual`] against the surface `n` (side `k`), or against its piece `piece`
@@ -2637,8 +2809,6 @@ impl March<'_, '_> {
         let [na, nb] = [self.side(0).n.as_deref()?, self.side(1).n.as_deref()?];
         let [pa, pb] = pc;
         let (xa, xb) = (box2(pa), box2(pb));
-        let fsum = up(on[0] + on[1]);
-        let f = [fsum, fsum, fsum, up(0.5 * fsum)];
         // The mid Jacobian from the boxes' first partials.
         // A span ending on a line its surface turns across reads its own piece there.
         let [ea, eb] = ends;
@@ -2659,14 +2829,6 @@ impl March<'_, '_> {
             -mid(part(&jb, 0, 1)?),
         ];
         let m = inv4(&jacobian(cols, nrm))?;
-        let z: [f64; 4] = match gaps {
-            None => spread(&m, f),
-            Some(_) => m.map(|[r0, r1, r2, r3]| {
-                let len = up(up(r0 * r0 + r1 * r1 + r2 * r2).sqrt());
-                up(up(len * fsum) + up(r3.abs() * up(0.5 * fsum)))
-            }),
-        };
-        let r = radius(z, [xa, xb]);
         let widen = |b: [Ivl; 2], r0: f64, r1: f64| {
             let [u, v] = b;
             [
@@ -2674,8 +2836,28 @@ impl March<'_, '_> {
                 Ivl::checked(v.lo - r1, v.hi + r1),
             ]
         };
-        let [r0, r1, r2, r3] = r;
-        let (wa, wb) = (widen(xa, r0, r1), widen(xb, r2, r3));
+        let boxes = |on: [f64; 2]| {
+            let fsum = up(on[0] + on[1]);
+            let z: [f64; 4] = match gaps {
+                None => spread(&m, [fsum, fsum, fsum, up(0.5 * fsum)]),
+                Some(_) => m.map(|[r0, r1, r2, r3]| {
+                    let len = up(up(r0 * r0 + r1 * r1 + r2 * r2).sqrt());
+                    up(up(len * fsum) + up(r3.abs() * up(0.5 * fsum)))
+                }),
+            };
+            let r = radius(z, [xa, xb]);
+            let [r0, r1, r2, r3] = r;
+            (z, r, widen(xa, r0, r1), widen(xb, r2, r3))
+        };
+        // The residuals count a joined net's gap from the surface where the span's own boxes reach
+        // it ([`Apart`]). Where only the widened ones do, the crossing may lie there: it counts too.
+        let (mut on, (mut z, mut r, mut wa, mut wb)) = (on, boxes(on));
+        let [sa, sb] = [self.side(0), self.side(1)];
+        if sa.gap_over(wa) > sa.gap_over(xa) || sb.gap_over(wb) > sb.gap_over(xb) {
+            // Boxes wider yet may reach the other side's too.
+            on = [up(on[0] + sa.gap), up(on[1] + sb.gap)];
+            (z, r, wa, wb) = boxes(on);
+        }
         // With gaps, the widened boxes must lie inside each net's knots' box, where a read's
         // gap holds (row PF2656): past it, `jets` reads the end pieces continued.
         if gaps.is_some() && !(inside(na, wa) && inside(nb, wb)) {
@@ -2847,7 +3029,7 @@ pub(in crate::general) fn rounding_floor(
         return 0.0;
     };
     pts.iter()
-        .filter_map(|(uv, _)| point_floor([&na, &nb], *uv))
+        .filter_map(|(uv, _)| point_floor([&na.n, &nb.n], *uv))
         .fold(0.0, f64::max)
 }
 
