@@ -231,6 +231,7 @@ fn a_part() {
             }],
             placing: Vec::new(),
             construction: Vec::new(),
+            unlocated: Vec::new(),
             left_out: Vec::new(),
         }
     );

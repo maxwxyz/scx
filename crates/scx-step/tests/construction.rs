@@ -894,6 +894,166 @@ REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{by}){TIE}()SHAPE_REPRESENTATIO
     assert_eq!(at(52), [(30, 5.0), (31, 10.0)]);
 }
 
+/// A plain relationship from a sketch of the part to a representation of any kind makes that one
+/// construction geometry too, and its missing units do not refuse the part. Where nothing leads
+/// from a part's shape to the sketch, the other may be the shape itself, and stays one.
+#[test]
+fn what_is_plainly_the_same_as_a_sketch_is_construction_geometry() {
+    let text = |context: usize| {
+        square(100, 0.0)
+            + &square(200, 1.0)
+            + &format!(
+                "#20={SHAPE}('',(#100),#14);
+#21={SKETCH}('',(#103),#14);
+#22={SHAPE}('',(#200),#{context});
+#23={TIE}('','',#20,#21);
+#24={PLAIN}('','',#21,#22);\n"
+            )
+    };
+    let got = read_in(&file(&text(14)));
+    assert_eq!(numbers(&got.bodies), [(100, 0)]);
+    assert_eq!(numbers(&got.construction), [(200, 1)]);
+    let items = &got.products.construction;
+    assert_eq!(entities(items), [103, 200]);
+    assert!(items.iter().all(|i| i.part == Some(0)));
+    let got = read_in(&file(&text(13)));
+    assert_eq!(numbers(&got.bodies), [(100, 0)]);
+    assert_eq!(got.skipped[0].entity, 200);
+
+    // Without the product's shape #9, no representation is known to be one.
+    let got = read_in(&without(&file(&text(14)), 9));
+    assert_eq!(numbers(&got.bodies), [(100, 0), (200, 1)]);
+}
+
+/// A point that a sketch in millimetres and one in inches both list is at two places, and at
+/// one where both are in millimetres.
+#[test]
+fn an_item_in_two_units_is_listed_in_both() {
+    let at = |second: usize| -> Vec<f64> {
+        let got = read_in(&file(&format!(
+            "#20={SHAPE}('',(),#14);
+#21={SKETCH}('',(#30),#14);
+#22={SKETCH}('',(#30),#{second});
+#23={TIE}('','',#20,#21);
+#24={TIE}('','',#20,#22);
+#30=CARTESIAN_POINT('',(1.,0.,0.));"
+        )));
+        let items = got.products.construction.iter();
+        items
+            .map(|i| taken(&i.placement, [1.0, 0.0, 0.0])[0])
+            .collect()
+    };
+    assert_eq!(at(19), [1.0, 25.4]);
+    assert_eq!(at(14), [1.0]);
+}
+
+/// A part that only a sketch copies was no part of the file's tree once. It is now, and its
+/// body's placement is numbered after those there were.
+#[test]
+fn the_bodies_of_a_part_only_a_sketch_copies_are_numbered_last() {
+    let part = |id: usize, rep: usize| {
+        format!(
+            "#{id}=PRODUCT_DEFINITION('design','',#6,#4);
+#{}=PRODUCT_DEFINITION_SHAPE('','',#{id});
+#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{rep});\n",
+            id + 1,
+            id + 2,
+            id + 1
+        )
+    };
+    let ex = file(
+        &(mapping_sketch().replace(TIE, PLAIN)
+            + &square(200, 1.0)
+            + &square(300, 2.0)
+            + &format!("#22={SHAPE}('',(#200),#14);\n#29={SHAPE}('',(#300),#14);\n")
+            + &part(42, 22)
+            + &part(52, 29)),
+    );
+    let products = read_in(&ex).products;
+    let of = |list: &[scx_step::PlacedBody]| -> Vec<(u64, usize)> {
+        list.iter().map(|p| (p.body, p.number)).collect()
+    };
+    assert_eq!(of(&products.placed), [(100, 0), (200, 3), (300, 2)]);
+    assert_eq!(of(&products.placed_construction), [(200, 1)]);
+}
+
+/// Where the placement of a sketch cannot be read, it is still the part's, and not placed: by a
+/// relationship whose transformation is not in the file, and by a mapped item whose target is
+/// not.
+#[test]
+fn a_sketch_whose_placement_does_not_read_is_still_the_parts() {
+    let tied = format!(
+        "#20={SHAPE}('',(),#14);
+#22={SHAPE}('',(#200),#14);
+#24=(REPRESENTATION_RELATIONSHIP('','',#20,#22)\
+REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#999){TIE}()SHAPE_REPRESENTATION_RELATIONSHIP());\n"
+    );
+    let mapped = mapping_sketch().replace("('',#31,#32)", "('',#31,#999)")
+        + &format!("#22={SHAPE}('',(#200),#14);\n");
+    for (text, entity, via) in [(tied, 24, &[][..]), (mapped, 30, &[30][..])] {
+        let got = read_in(&file(&(text + &square(200, 1.0))));
+        let [item] = &got.products.construction[..] else {
+            panic!("{:?}", got.products.construction)
+        };
+        assert_eq!((item.entity, item.part), (200, Some(0)));
+        assert_eq!(item.mapped_by, via);
+        let nowhere = World::Unplaced(scx_step::Unplaced::Unread { entity });
+        assert_eq!(item.placement, nowhere);
+        let said = |w: &&ImportWarning| match w {
+            ImportWarning::RecordLeftOut(e) => e.id() == Some(entity),
+            ImportWarning::MappedItemLeftOut { item, .. } => *item == entity,
+            _ => false,
+        };
+        assert_eq!(got.report.warnings.iter().filter(said).count(), 1);
+        let of: Vec<_> = got.products.construction_of(0).collect();
+        assert_eq!(of.len(), 1);
+        assert_eq!(of[0].1, nowhere);
+    }
+}
+
+/// Past the bound of the walk nothing more is looked at, and that is said once: a chain of
+/// sketches, each left with a way back.
+#[test]
+fn the_bound_of_the_walk_is_said_once() {
+    const MANY: usize = 40_000;
+    let mut text = format!("#20={SHAPE}('',(),#14);\n#21=CARTESIAN_POINT('',(0.,0.,0.));\n");
+    text += &format!("#99999={TIE}('','',#20,#100000);\n");
+    for k in 0..MANY {
+        let (rep, tie) = (100_000 + k, 200_000 + MANY - k);
+        text += &format!("#{rep}={SKETCH}('',(#21),#14);\n");
+        if k + 1 < MANY {
+            text += &format!("#{tie}={TIE}('','',#{rep},#{});\n", rep + 1);
+        }
+    }
+    let got = read_in(&file(&text));
+    let warnings = got.report.warnings.iter();
+    let left = warnings.filter(|w| matches!(w, ImportWarning::AssemblyLeftOut(_)));
+    assert_eq!(left.count(), 1);
+    assert_eq!(entities(&got.products.construction), [21]);
+}
+
+/// A sketch that maps a long chain of representations said to be the same lists all of them, in
+/// the order of the chain, in a moment.
+#[test]
+fn a_long_chain_of_the_same_shape_is_followed() {
+    const MANY: usize = 30_000;
+    let mut text = mapping_sketch() + &format!("#22={SHAPE}('',(),#14);\n");
+    for k in 0..MANY {
+        let (rep, before) = (100_000 + k, if k == 0 { 22 } else { 99_999 + k });
+        text += &format!(
+            "#{rep}={SHAPE}('',(#{}),#14);
+#{}={PLAIN}('','',#{before},#{rep});
+#{}=CARTESIAN_POINT('',(0.,0.,0.));\n",
+            300_000 + k,
+            200_000 + k,
+            300_000 + k
+        );
+    }
+    let got = read_in(&file(&text));
+    let expected: Vec<u64> = (300_000..).take(MANY).collect();
+    assert_eq!(entities(&got.products.construction), expected);
+}
+
 /// What the contexts give cause to say stands in the order of the representations, though a
 /// part's own are read before a sketch.
 #[test]
