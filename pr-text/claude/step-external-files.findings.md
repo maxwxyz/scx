@@ -66,4 +66,8 @@ Head of this round: `0e7102c8` (whole `scx-step` tests with the corpus: all 43 t
 - **5051604126**: Correct, fixed in `4bce07ba`. The module goes through the DATA sections once and looks up every entity in that one sorted list; it no longer calls `Exchange::get` at all, and `external/join.rs` never did. 20,000 empty sections with 60,000 entries took 4.9 s for the test program, now 0.3 s. Test: `many_data_sections_are_searched_once`.
 - Every row of the table of links was held against the code, both ends, in `4bce07ba`. Besides the equivalence, the shape a property is linked to was not checked to be a representation (test `a_shape_is_a_representation`), and a definition's version and a version's product were taken for that whatever they were (test `an_equivalence_with_what_is_no_product_gives_no_files`).
 
-final: 4bce07ba
+## Eighth round, checked against `4bce07ba`
+
+- **5051738814**: Correct, fixed in `e87a2f20`. A representation is known by its attributes: it lists items. The links to one, whose names end the same way, list none. Test: `a_shape_is_a_representation`, now with five such links; it failed before.
+
+final: e87a2f20

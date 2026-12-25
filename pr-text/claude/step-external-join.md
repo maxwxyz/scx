@@ -31,6 +31,8 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 ## Review findings
 
+- **5051734513**: Correct, fixed in `e4fe8172`. Each letter is taken in its lower, upper and lower case again, so `ß`, `ẞ` and `ss` have one key. A test goes through every Unicode character and finds that all its cases share one key (`every_case_of_every_letter_has_one_key`); the pair is also in `letters_with_several_lower_cases_are_one_name`.
+- **5051734509** (the same as 5051738814 on the base PR): Correct, fixed there in `e87a2f20` and merged here. A representation is known by its list of items, so a link to one is none itself. Test: `a_shape_is_a_representation`.
 - **5051486807**: Correct, fixed in `5184c935`. Names are compared with each letter in its upper case and that in its lower case, so `Σ`, `σ` and `ς` are one. This also takes `ß` and `ss` for one: a number too many rather than a file overwritten. Test: `letters_with_several_lower_cases_are_one_name`, which failed before.
 - **5051486810**: Correct, fixed in `5184c935`. A drive's letter with a colon and a separator is a root like a leading separator, so the folder of the file that names it is not put before it. `C:bolt.stp`, without a separator, stays a name. A file that itself lies at a root (`/a.stp`, `C:\a.stp`) keeps that root for what it names, which was lost before. Test: `a_location_from_a_drive_or_a_root_is_found_as_it_is`, which failed before.
 - **5051486812** (the same as 5051434156): Already fixed in `552616fb`. Test: `a_structure_name_that_is_no_file_is_refused_when_written`.
@@ -50,12 +52,12 @@ What cannot be joined is left out and reported once per part, and the rest is ke
 
 Each case of the issue's table is a test: 6200 mm³ from two bolts and a plate, 200 mm³ with the plate's file missing, three levels in one file each, a loop, a structure in inches with a part in millimetres, and the round trip. The marked names are tested in the first PR.
 
-At `d9c6bf89`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
+At `e4fe8172`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 - `external_join` (new): 28 passed. `external_files`: 30 passed. `write`: 61 passed.
-- The whole `scx-step` tests: all 44 test programs passed, 895 passed, 0 failed, 11 ignored.
+- The whole `scx-step` tests: **still running at this commit.**
 
 Not run: `scx-difftest` tests, and the other crates' tests.
 
-final: d9c6bf89
+final: e4fe8172

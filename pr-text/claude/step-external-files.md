@@ -41,6 +41,7 @@ An assembly is often sent as a structure file that holds the products and placem
 
 ## Review findings
 
+- **5051738814**: Correct, fixed in `e87a2f20`. A representation is known by its attributes: it lists items. The links to one, whose names end the same way, list none. Test: `a_shape_is_a_representation`, now with five such links; it failed before.
 - **5051598247** and **5051604119** (the same point): Correct, fixed in `4bce07ba`. An equivalence counts only if its other end is a product, a version or a definition. Test: `an_equivalence_with_what_is_no_product_gives_no_files`, which failed before.
 - **5051604126**: Correct, fixed in `4bce07ba`. The module goes through the DATA sections once and looks up every entity in that one sorted list; it no longer calls `Exchange::get` at all, and `external/join.rs` never did. 20,000 empty sections with 60,000 entries took 4.9 s for the test program, now 0.3 s. Test: `many_data_sections_are_searched_once`.
 - **5051478283**: Correct, fixed in `7e0ded04`, the other way round than by one more exclusion: a property, an equivalence or a reference is about a document only if its target is a document. Every link is now read only between the kinds of entity it is for, and the module's documentation has them as a table. Test: `a_link_with_an_end_of_another_kind_says_nothing_of_documents`, which failed before.
@@ -57,7 +58,7 @@ Found while reading the whole diff for the same kinds of fault:
 
 ## Checks
 
-At `4bce07ba`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
+At `e87a2f20`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad` files:
 
 - `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 - `external_files` (new): 30 passed.
@@ -66,4 +67,4 @@ At `4bce07ba`, with `SCX_CORPUS_CACHE` set to the fetched `nist-pmi` and `mfcad`
 
 Not run: `scx-difftest` tests, and the other crates' tests.
 
-final: 4bce07ba
+final: e87a2f20
