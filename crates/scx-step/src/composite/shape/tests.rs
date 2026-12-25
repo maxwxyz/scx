@@ -340,3 +340,16 @@ fn a_nested_curve_past_the_limit_is_not_copied() {
         assert_eq!(why == UnreadKind::TooMany, spent, "{why:?}");
     }
 }
+
+/// A context with no units is refused before the curve is looked at.
+#[test]
+fn a_context_without_units_costs_no_geometry() {
+    let ex = exchange(&row("", "", ""), "POLYLINE('',(#10,#20))");
+    let (normal, opts) = (normalised(&ex), ReadOptions::default());
+    let mut g = Geometry::new(&ex, &normal, &opts);
+    // #5 names no length unit.
+    assert!(g.outline(Some(5), 100).is_err());
+    assert!(g.met.is_empty());
+    assert!(g.outline(Some(4), 100).is_ok());
+    assert_eq!(g.met.len(), 3);
+}

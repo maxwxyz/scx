@@ -435,9 +435,13 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             (r.entity, len)
         })
         .collect();
-    let (mut products, left_out) = products::tree(products, &lengths)?;
+    let (mut products, left_out) = products::tree(products, &lengths, BTreeMap::new())?;
     if let Some((_, warning)) = without {
-        products::number_as(&mut products, products::tree(&whole, &lengths)?.0);
+        // A body a part lists is read in that part's representation, wherever it is placed.
+        let entity = |r: usize| whole.representations.get(r).map(|r| r.entity);
+        let read_in = own.iter().filter_map(|(b, &r)| Some((*b, entity(r)?)));
+        let (was, _) = products::tree(&whole, &lengths, read_in.collect())?;
+        products::number_as(&mut products, was);
         warnings.push(warning);
     }
     assumed.sort_by_key(|a: &AssumedUnits| a.representation);

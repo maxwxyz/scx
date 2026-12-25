@@ -1293,3 +1293,109 @@ fn a_shape_says_whether_it_is_whole() {
     assert_eq!(whole, [true, true, false, false, false]);
     assert!(c.plies[0].shapes.iter().all(|s| s.bodies.len() == 1));
 }
+
+/// A ply and a stock material that a table only listed uses too stay in the import, whatever a
+/// table that is read uses: the composite data has the ply as well, with its whole shape.
+#[test]
+fn what_a_listed_table_shares_stays_in_the_import() {
+    for shared in [false, true] {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..2], 0.0);
+        let f = &mut p.file;
+        let o = f.point([0.0; 3]);
+        let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+        let frame = f.add(format!("SHAPE_REPRESENTATION('',(#{at}),#4)"));
+        let model = f.sheet([10.0, 10.0], 1.0);
+        let laid = f.laid(model);
+        f.add(format!(
+            "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{frame},#{laid})"
+        ));
+        f.shape(p.plies[0], frame);
+        let (_, stock) = f.product("loose tape", "filament_assembly");
+        if shared {
+            let old = f.definition("PLY_LAMINATE_DEFINITION", "", "", p.formation);
+            let s = f.definition("PLY_LAMINATE_SEQUENCE_DEFINITION", "", "", p.formation);
+            f.uses(old, s);
+            f.uses(s, p.plies[0]);
+            f.uses(old, stock);
+        }
+        let read = f.imported();
+        let part = |d: u64| read.products.parts.iter().any(|p| p.definition == d);
+        assert_eq!((part(p.plies[0]), part(stock)), (shared, shared));
+        assert!(!part(p.plies[1]));
+        let body = |l: &[ImportedBody]| l.iter().any(|b| b.entity == model);
+        assert_eq!((body(&read.bodies), body(&read.layers)), (shared, !shared));
+        let c = f.composites();
+        let ply = c.plies.iter().find(|x| x.definition == p.plies[0]).unwrap();
+        assert!(
+            ply.shapes
+                .iter()
+                .any(|s| s.bodies.iter().any(|b| b.entity == model))
+        );
+    }
+}
+
+/// A percentage ply made from one table that uses another does not say which is its makeup.
+#[test]
+fn makeups_by_both_ways_have_to_agree() {
+    for same in [true, false] {
+        let mut p = plate("PLY_LAMINATE", &[], 0.0);
+        let f = &mut p.file;
+        let t = f.definition("PERCENTAGE_LAMINATE_TABLE", "", "", p.formation);
+        let d = f.definition("PRODUCT_DEFINITION", "0", "", p.formation);
+        f.uses(t, d);
+        let [a, b] =
+            ["a", "b"].map(|n| f.definition("THICKNESS_LAMINATE_TABLE", "", n, p.formation));
+        f.made_from(d, a);
+        f.uses(d, if same { a } else { b });
+        let c = f.composites();
+        let ply = c.plies.iter().find(|p| p.definition == d).unwrap();
+        assert_eq!(ply.table, same.then_some(a));
+        assert_eq!(said(&c, d, &UnreadKind::Table), !same);
+    }
+}
+
+/// A sheet a layer lists in inches and one part in millimetres, and another part related to the
+/// layer's representation: it is read in millimetres, so its old place in the second part is
+/// 25.4 times as large.
+#[test]
+fn a_placed_layer_has_the_scale_of_the_unit_it_is_read_in() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let inches = f.add(
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#9,#10,#3))\
+         REPRESENTATION_CONTEXT('',''))",
+    );
+    f.text = f.text.replace(
+        "(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1))",
+        "LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1)",
+    );
+    let model = f.sheet([10.0, 10.0], 0.0);
+    let layer = f.add(format!(
+        "MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#{model}),#{inches})"
+    ));
+    f.aspect(p.plies[0], "cutouts", layer);
+    let own = f.add(format!(
+        "MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#{model}),#4)"
+    ));
+    let (_, q) = f.product("q", "part");
+    f.shape(q, own);
+    let o = f.point([0.0; 3]);
+    let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+    let frame = f.add(format!("SHAPE_REPRESENTATION('',(#{at}),#4)"));
+    f.add(format!(
+        "SHAPE_REPRESENTATION_RELATIONSHIP('','',#{frame},#{layer})"
+    ));
+    let (_, a) = f.product("a", "part");
+    f.shape(a, frame);
+    let read = f.imported();
+    let body = read.bodies.iter().find(|b| b.entity == model).unwrap();
+    assert!((body.context.units.len - 1.0).abs() < 1e-12);
+    let [placed] = &read.products.placed_layers[..] else {
+        panic!("{:?}", read.products.placed_layers)
+    };
+    let World::Placed(world) = placed.world else {
+        panic!("{:?}", placed.world)
+    };
+    let x = world.apply(scx_num::vector3d::Point3::new(1.0, 0.0, 0.0)).x;
+    assert!((x - 25.4).abs() < 1e-12, "{x}");
+}

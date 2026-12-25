@@ -142,6 +142,8 @@ pub(super) struct Geometry<'a> {
     met: BTreeSet<u64>,
     met_in: BTreeSet<(Context, u64)>,
     again: Links,
+    /// What each entity met refers to, and how much it holds ([`refer`]).
+    refers: BTreeMap<u64, (usize, Vec<u64>)>,
     contexts: BTreeMap<Context, Option<Resolved>>,
     readers: BTreeMap<Context, Option<Reader<'a>>>,
     outlines: BTreeMap<(Context, u64), Result<Arc<Outline>>>,
@@ -158,6 +160,7 @@ impl<'a> Geometry<'a> {
             met: BTreeSet::new(),
             met_in: BTreeSet::new(),
             again: Links(super::MAX_LINKS),
+            refers: BTreeMap::new(),
             contexts: BTreeMap::new(),
             readers: BTreeMap::new(),
             outlines: BTreeMap::new(),
@@ -189,8 +192,9 @@ impl<'a> Geometry<'a> {
     }
 
     /// Takes from the limit what `#id` stands on that is read in another context already, or is
-    /// the fault that it does not reach.
+    /// the fault that it does not reach. A context without units is refused before.
     fn charge(&mut self, context: Context, id: u64) -> Result<()> {
+        self.reader(context)?;
         let mut here = Vec::new();
         let mut next = vec![id];
         while let Some(at) = next.pop() {
@@ -199,8 +203,13 @@ impl<'a> Geometry<'a> {
             }
             here.push(at);
             let Some(e) = self.ex.get(at) else { continue };
-            let size = refer(e, &mut next);
-            if !self.met.insert(at) && !self.again.take(size) {
+            let (size, to) = self.refers.entry(at).or_insert_with(|| {
+                let mut to = Vec::new();
+                (refer(e, &mut to), to)
+            });
+            if self.met.insert(at) || self.again.take(*size) {
+                next.extend_from_slice(to);
+            } else {
                 // It is not read here, so it is asked for again.
                 for at in here {
                     self.met_in.remove(&(context, at));
