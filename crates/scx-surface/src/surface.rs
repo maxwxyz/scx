@@ -300,6 +300,17 @@ pub(crate) fn nurbs_normal(
     su.cross(sv).normalized()
 }
 
+/// The principal curvatures about the unit normal `n`, the larger first, from the first and
+/// second partials; `None` where they are degenerate or not finite.
+fn principal_pair([su, sv]: [Vec3; 2], [suu, suv, svv]: [Vec3; 3], n: Vec3) -> Option<[f64; 2]> {
+    let (mean, gap) = principal_mean_and_gap(
+        [su.dot(su), su.dot(sv), sv.dot(sv)],
+        [suu.dot(n), suv.dot(n), svv.dot(n)],
+    )?;
+    let k = [mean + gap, mean - gap];
+    k.iter().all(|k| k.is_finite()).then_some(k)
+}
+
 /// The mean of the principal curvatures and half the gap between them, from the first
 /// fundamental form `[E, F, G]` and the second `[L, M, N]`: the eigenvalues of the shape operator
 /// `I^-1 II`, their half gap read off its entries, not as `sqrt(H^2 - K)`, which cancels to
@@ -587,12 +598,46 @@ impl Surface {
             }
             _ => n,
         };
-        let (mean, gap) = principal_mean_and_gap(
-            [su.dot(su), su.dot(sv), sv.dot(sv)],
-            [suu.dot(n), suv.dot(n), svv.dot(n)],
-        )?;
-        let k = [mean + gap, mean - gap];
-        k.iter().all(|k| k.is_finite()).then_some(k)
+        principal_pair([su, sv], [suu, suv, svv], n)
+    }
+
+    /// The principal curvatures of the surface as it is drawn, as
+    /// [`Surface::principal_curvatures`] gives them: a blend face's are its net's
+    /// ([`Surface::jet`]), not its definition's. For what is itself read off the net, its points
+    /// and normals, as an offset of it is.
+    ///
+    /// With them, an **estimate** of how far a blend's net bends from its definition there, 0 for
+    /// every other surface. It is no bound: a net states how far it stands from its definition
+    /// ([`BlendSurface::bound`]), which bounds no curvature. It is `32 bound / h^2`, `h` the
+    /// shorter way across the net's span at `uv`: a cubic that meets a curve's ends and tangents
+    /// over a length `h` stands off it by at most `h^4 M / 384` and off its second derivative by
+    /// at most `h^2 M / 12`, `M` the fourth derivative's size. Infinite where the net's bound is.
+    ///
+    /// [`BlendSurface::bound`]: crate::BlendSurface::bound
+    #[must_use]
+    pub fn drawn_curvatures(&self, uv: Point2, side: [Approach; 2]) -> Option<([f64; 2], f64)> {
+        use scx_nurbs_surface::ParamAxis;
+        let n = self.normal(uv, side)?.as_vec();
+        let jet = self.jet::<2>(uv, side);
+        let first = [jet.get(1, 0)?, jet.get(0, 1)?];
+        let second = [jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?];
+        let k = principal_pair(first, second, n)?;
+        let Self::Procedural(p) = self else {
+            return Some((k, 0.0));
+        };
+        let crate::Definition::Blend(b) = p.definition() else {
+            return Some((k, 0.0));
+        };
+        let across = |axis: ParamAxis, t: f64, side: Approach, rate: Vec3| {
+            let on = b.net().row_span(axis, t, side)?;
+            let knots = b.net().knots(axis);
+            Some((knots.get(on.span + 1)? - knots.get(on.span)?) * rate.length())
+        };
+        let [su, sv] = first;
+        let h =
+            across(ParamAxis::U, uv.x, side[0], su)?.min(across(ParamAxis::V, uv.y, side[1], sv)?);
+        let off = 32.0 * b.bound() / (h * h);
+        Some((k, if off.is_nan() { f64::INFINITY } else { off }))
     }
 
     /// The normal curvature at `uv` along the tangent direction `d` (a vector in the
