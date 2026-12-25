@@ -62,7 +62,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{
     Aim, Closed, GapError, Growth, Short, Surface, SurfaceError, curve_surface_gap, extend,
@@ -2962,7 +2962,7 @@ fn net_edges_stay(
             }
             let x = x.ok_or_else(defect)?;
             let beside = m.draft.face(fin.face).ok_or_else(defect)?;
-            let along = (beside.surface(), &x.record().geom);
+            let along = ((beside.surface(), beside.uv_box()), &x.record().geom);
             if !edge_stays(on, along, by, [rounding, tol], budget, stop)? {
                 return Ok(false);
             }
@@ -3005,7 +3005,7 @@ fn net_corners_stay(
                     continue;
                 }
                 let x = x.ok_or_else(defect)?;
-                let beside = m.draft.face(fin.face).ok_or_else(defect)?.surface();
+                let beside = m.draft.face(fin.face).ok_or_else(defect)?;
                 let UseGeom::Pcurve { curve, interval } = &x.record().geom else {
                     return Ok(false);
                 };
@@ -3018,7 +3018,8 @@ fn net_corners_stay(
                     EdgeShape::Curve { curve, .. } => Some((curve, t, last == 1)),
                     EdgeShape::Collapsed => None,
                 };
-                at.push((beside, curve.point(t), (edge.id(), along)));
+                let on = (beside.surface(), beside.uv_box());
+                at.push((on, curve.point(t), (edge.id(), along)));
             }
         }
     }
@@ -3037,21 +3038,20 @@ fn net_corners_stay(
     Ok(true)
 }
 
-/// A face's use at a vertex: its surface, the vertex's image on it, and the edge with its curve,
-/// the vertex's parameter there and whether the edge ends there.
-type Wall<'a> = (
-    &'a Surface,
-    Point2,
-    (EdgeId, Option<(&'a Curve, f64, bool)>),
-);
+/// A face's surface and the box of the face on it.
+type On<'a> = (&'a Surface, Option<Extent2d>);
 
-/// The sine under which a wall runs on in the net smoothly, at the end of a round say: the two
+/// A face's use at a vertex: the face, the vertex's image on it, and the edge with its curve, the
+/// vertex's parameter there and whether the edge ends there.
+type Wall<'a> = (On<'a>, Point2, (EdgeId, Option<(&'a Curve, f64, bool)>));
+
+/// The sine under which two faces run on in each other smoothly, at the end of a round say: they
 /// were made tangent, and this is what rounding leaves of that.
 const SMOOTH_SINE: f64 = 1e-9;
 
 /// The normals of the wall `w` over every way of twice `tol` from its vertex ([`normal_about`]).
-fn wall_normal((s, uv, _): &Wall<'_>, tol: f64) -> Option<Vec3<Ivl>> {
-    normal_about(s, *uv, exactly2(*uv), 2.0 * tol)
+fn wall_normal((on, uv, _): &Wall<'_>, tol: f64) -> Option<Vec3<Ivl>> {
+    normal_about(*on, *uv, exactly2(*uv), 2.0 * tol)
 }
 
 /// Whether the corner of the walls `a` and `b`, each with its [`wall_normal`], with a flat of normal `n` stays within `tol` where
@@ -3059,10 +3059,11 @@ fn wall_normal((s, uv, _): &Wall<'_>, tol: f64) -> Option<Vec3<Ivl>> {
 ///
 /// The corner goes along the line the walls, run on, meet in: the height falls along it by the
 /// projection of `n` on its unit direction, which is bounded over boxes of both walls that hold
-/// every way of twice `tol` from the corner. Two walls so nearly in one that over that way they
-/// part by less than a thousandth of `tol` meet in no such line. The edge they share is then the
-/// line, run on; two that share none have no corner between them, and each of them is held where
-/// it meets the flat.
+/// every way of twice `tol` from the corner. Two walls that run on in each other smoothly there
+/// ([`SMOOTH_SINE`]: a wall's two sides of its own seam, a round and what it is tangent to), or so
+/// nearly that over that way they part by less than a thousandth of `tol`, meet in no such line.
+/// The edge they share is then the line, run on; two that share none have no corner between them,
+/// and each of them is held where it meets the flat.
 ///
 /// Scope: a shift within `rounding` is not asked beside a wall that runs on in the flat smoothly
 /// ([`SMOOTH_SINE`]). No crossing places that corner, and no first order bound says how far it goes.
@@ -3073,12 +3074,12 @@ fn corner_stays(
     [by, rounding]: [f64; 2],
     tol: f64,
 ) -> bool {
-    let above = [Approach::Above; 2];
-    let smooth = |(s, uv, _): &Wall<'_>| {
-        s.normal(*uv, above)
-            .is_some_and(|w| n.cross(*w).length() <= SMOOTH_SINE)
+    let at = |((s, _), uv, _): &Wall<'_>| s.normal(*uv, [Approach::Above; 2]).map(|w| *w);
+    let (Some(na), Some(nb)) = (at(a), at(b)) else {
+        return false;
     };
-    if by <= rounding && (smooth(a) || smooth(b)) {
+    let smooth = |w: Vec3| n.cross(w).length() <= SMOOTH_SINE;
+    if by <= rounding && (smooth(na) || smooth(nb)) {
         return true;
     }
     let way = 2.0 * tol;
@@ -3086,16 +3087,18 @@ fn corner_stays(
     let high = Ivl::from(by) + Ivl::from(2.0 * rounding);
     let falls =
         |d: Vec3<Ivl>| (Ivl::from(tol) * Ivl::from(n.dot(d).mig())).lo >= (high * d.norm()).hi;
-    let (Some(p), Some(q)) = (p, q) else {
-        return false;
-    };
-    let d = p.cross(q);
-    if falls(d) {
-        return true;
-    }
-    let part = (Ivl::from(way) * d.norm()).hi;
-    if part > (Ivl::from(1e-3 * tol) * p.norm() * q.norm()).lo {
-        return false;
+    if na.cross(nb).length() > SMOOTH_SINE {
+        let (Some(p), Some(q)) = (p, q) else {
+            return false;
+        };
+        let d = p.cross(q);
+        if falls(d) {
+            return true;
+        }
+        let part = (Ivl::from(way) * d.norm()).hi;
+        if part > (Ivl::from(1e-3 * tol) * p.norm() * q.norm()).lo {
+            return false;
+        }
     }
     let ((ea, along), (eb, _)) = (&a.2, &b.2);
     if ea != eb {
@@ -3150,25 +3153,28 @@ fn exactly2(p: Point2) -> Point2<Ivl> {
     Point2::new(Ivl::from(p.x), Ivl::from(p.y))
 }
 
-/// `s` over the parameters `over` and maybe more, run on where they pass its end. Of a net without a
-/// period only the piece about them (`room` more each way) is run on, by its own polynomial: the
-/// caller's bound over `over` is what shows that the piece does not fold there, where
-/// [`Surface::grown_over`] would prove it of the whole net, however long. `None` where it has no
-/// such continuation.
-fn run_on_about(s: &Surface, over: Extent2d, room: Vec2) -> Option<Surface> {
-    if let Surface::Nurbs(net) = s
-        && [ParamAxis::U, ParamAxis::V]
-            .iter()
-            .all(|&a| net.period(a).is_none())
-    {
+/// `s` over the parameters `over` and maybe more, run on where they pass the end of `face`, the box
+/// of the face on it. Of a net only the face's own piece about them (`room` more each way) is run
+/// on, by its own polynomial: past a crease of the net another wall stands. The caller's bound over
+/// `over` is what shows that the piece does not fold there, where [`Surface::grown_over`] would
+/// prove it of the whole net, however long. `None` where it has no such continuation.
+fn run_on_about((s, face): On<'_>, over: Extent2d, room: Vec2) -> Option<Surface> {
+    if let Surface::Nurbs(net) = s {
         let d = net.domain();
-        if over.is_contained_by(&d, 0.0) {
+        let own = |f: Extent1d, d: Extent1d| f.intersect(d).unwrap_or(d);
+        let face = face.unwrap_or(d);
+        let (u, v) = (
+            own(face.x_interval(), d.x_interval()),
+            own(face.y_interval(), d.y_interval()),
+        );
+        let own = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())?;
+        if over.is_contained_by(&own, 0.0) {
             return Some(s.clone());
         }
         let near = over.expanded_vec(room)?;
         let (u, v) = (
-            near.x_interval().intersect(d.x_interval())?,
-            near.y_interval().intersect(d.y_interval())?,
+            near.x_interval().intersect(u)?,
+            near.y_interval().intersect(v)?,
         );
         let piece = net
             .restrict(&Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())?)
@@ -3186,14 +3192,14 @@ fn run_on_about(s: &Surface, over: Extent2d, room: Vec2) -> Option<Surface> {
 /// The normal `S_u x S_v` of `s` over a box of its parameters that holds `p` and every way on `s`
 /// of length `way` from there, on `s` run on where the box passes its end ([`run_on_about`]);
 /// `at` is a point in `p`. `None` where that is not proved.
-fn normal_about(s: &Surface, at: Point2, p: Point2<Ivl>, way: f64) -> Option<Vec3<Ivl>> {
+fn normal_about((s, face): On<'_>, at: Point2, p: Point2<Ivl>, way: f64) -> Option<Vec3<Ivl>> {
     let jet = s.jet::<1>(at, [Approach::Above; 2]);
     let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
     // `w = su du + sv dv` gives `|du| <= |w| |sv| / |su x sv|`: the room for the way by the
     // partials at `at`, doubled, and held to the box's own below
     let room = Vec2::new(sv.length(), su.length()) * (2.0 * way / su.cross(sv).length());
     let box_ = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?.expanded_vec(room)?;
-    let j = run_on_about(s, box_, room)?.swept_jet_over(box_)?;
+    let j = run_on_about((s, face), box_, room)?.swept_jet_over(box_)?;
     let normal = j.su.cross(j.sv);
     let holds = |room: f64, other: Vec3<Ivl>| {
         (Ivl::from(room) * normal.norm()).lo >= (Ivl::from(way) * other.norm()).hi
@@ -3221,7 +3227,7 @@ const EDGE_PIECES: u64 = 256;
 /// have no enclosure, and at a pole.
 fn edge_stays(
     on: &Surface,
-    (beside, image): (&Surface, &UseGeom),
+    (beside, image): (On<'_>, &UseGeom),
     by: f64,
     [rounding, tol]: [f64; 2],
     budget: &mut Budget,
@@ -3246,7 +3252,7 @@ fn edge_stays(
             return Ok(false);
         }
         let mid = 0.5 * (a + b);
-        let jet = beside.jet::<1>(curve.point(mid), above);
+        let jet = beside.0.jet::<1>(curve.point(mid), above);
         let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
             return Ok(false);
         };
@@ -6358,7 +6364,7 @@ mod edge_tests {
         let sizes = [ROUNDING, TOL];
         edge_stays(
             &on(net),
-            (wall, &image),
+            ((wall, None), &image),
             SHIFT,
             sizes,
             &mut budget,
@@ -6430,7 +6436,7 @@ mod edge_tests {
         };
         let (a, b) = (wall(a), wall(b));
         let (e, o) = (EdgeId::from_raw(0), Point2::new(0.0, 0.0));
-        let (a, b) = ((&a, o, (e, None)), (&b, o, (e, None)));
+        let (a, b) = (((&a, None), o, (e, None)), ((&b, None), o, (e, None)));
         let [p, q] = [&a, &b].map(|w| wall_normal(w, TOL));
         corner_stays(on, (&a, p), (&b, q), [by, ROUNDING], TOL)
     }
