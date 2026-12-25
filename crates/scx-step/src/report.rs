@@ -92,8 +92,8 @@ pub enum ImportWarning {
     /// The file's schema is not fully known (an unknown AP242 edition, an unknown or missing
     /// schema). It is read as far as it goes.
     Protocol(Doubt),
-    /// The file lists no body that this crate reads or skips, and holds none outside every
-    /// representation.
+    /// The file lists no body of a part that this crate reads or skips, and holds none outside
+    /// every representation. It may have layers' ([`Imported::layers`](crate::Imported::layers)).
     NoBodies,
     /// A context lists several different uncertainties; the largest was taken.
     SeveralUncertainties {
@@ -122,14 +122,18 @@ pub enum ImportWarning {
     RecordLeftOut(Box<scx_p21::P21Error>),
     /// The file has laminate tables, whose plies, cores and stock materials are products used as
     /// an assembly's are. They are layers of a part, not parts: they are not in
-    /// [`Imported::products`](crate::Imported::products), nor their shapes in
+    /// [`Imported::products`](crate::Imported::products), and their bodies are in
+    /// [`Imported::layers`](crate::Imported::layers), not in
     /// [`Imported::bodies`](crate::Imported::bodies). [`composite::read`](crate::composite::read)
-    /// has them.
+    /// has the layers. Those of a table it only lists (under an old name, or a smeared material)
+    /// are parts still, and not named here.
     PliesNotParts {
-        /// The tables (entity ids), those not read among them.
+        /// The tables (entity ids), those that are a fault among them.
         tables: Vec<u64>,
         /// The `PRODUCT_DEFINITION`s left out of the assembly (entity ids).
         definitions: Vec<u64>,
+        /// The bodies that only layers list (entity ids), in the order they are listed.
+        bodies: Vec<u64>,
     },
     /// No top-level product reaches these through the assembly's usages: their parent is not
     /// in the file, or they are components of one another. Their structure is left out; their
@@ -210,11 +214,13 @@ impl core::fmt::Display for ImportWarning {
             Self::PliesNotParts {
                 tables,
                 definitions,
+                bodies,
             } => write!(
                 f,
-                "{} laminate table(s): {} plies, cores and materials are layers, not parts of the assembly",
+                "{} laminate table(s): {} plies, cores and materials and {} bodies of theirs are layers, not parts of the assembly",
                 tables.len(),
                 definitions.len(),
+                bodies.len(),
             ),
             Self::ProductsNotReached {
                 definitions,

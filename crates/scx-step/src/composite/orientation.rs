@@ -37,6 +37,9 @@ pub struct Rosette {
     pub name: String,
     /// The direction.
     pub basis: Basis,
+    /// Its representation stands in another by a transformation, which is not applied: the
+    /// direction is in its own coordinates, not the part's.
+    pub transformed: bool,
 }
 
 /// Where the fibres of a ply of 0° run. In every kind the 33 direction is the normal of the
@@ -68,12 +71,16 @@ pub enum Basis {
 
 impl Rosette {
     /// The direction (a unit vector) the fibres of a ply at `angle` run, where it is the same at
-    /// every point: for [`Basis::Placement`] with usable directions. `None` for the others.
+    /// every point: for [`Basis::Placement`] with usable directions. `None` for the others, and
+    /// for one that is [`transformed`](Self::transformed).
     #[must_use]
     pub fn fibre(&self, angle: f64) -> Option<Vec3> {
         let Basis::Placement(p) = &self.basis else {
             return None;
         };
+        if self.transformed {
+            return None;
+        }
         let turned = crate::geom::frame(p)?.turned(angle)?;
         Some(turned.x().as_vec())
     }
@@ -95,11 +102,12 @@ impl Guides {
     }
 }
 
-fn unread_basis(id: u64, item: &Instance) -> Rosette {
+fn unread_basis(id: u64, item: &Instance, transformed: bool) -> Rosette {
     Rosette {
         entity: id,
         name: item_name(item).to_owned(),
         basis: Basis::Unread,
+        transformed,
     }
 }
 
@@ -116,7 +124,8 @@ pub(super) fn rosette(
         .get(id)
         .filter(|e| e.has("REINFORCEMENT_ORIENTATION_BASIS"))?;
     let p = representation(e)?;
-    if graph.moved.contains(&id) {
+    let transformed = graph.moved.contains(&id);
+    if transformed {
         unread.push(Unread {
             entity: id,
             what: UnreadKind::Transformed,
@@ -125,17 +134,20 @@ pub(super) fn rosette(
     let context = p.get(2).and_then(Param::as_ref_id);
     // The schema has one item; the practice's figure 18 lists a curve's offset and sense beside
     // it.
-    let item = items(e).find_map(|i| {
+    let mut listed = items(e).filter_map(|i| {
         let e = ex.get(i)?;
         let kind = BASES.iter().find(|k| e.has(k.0))?;
         Some((i, e, kind.1))
     });
+    let item = listed.next();
+    let several = listed.any(|(i, ..)| item.is_some_and(|first| first.0 != i));
     let mut say = |entity, what| {
         unread.push(Unread { entity, what });
         Basis::Unread
     };
     let basis = match item {
         None => say(id, UnreadKind::OtherBasis),
+        Some(_) if several => say(id, UnreadKind::SeveralBases),
         Some((_, _, Kind::PointArray)) => say(id, UnreadKind::PointArray),
         Some((_, _, Kind::UserDefined)) => say(id, UnreadKind::UserDefined),
         Some((i, e, kind)) => {
@@ -151,7 +163,7 @@ pub(super) fn rosette(
                         Ok(g) => *g,
                         Err(what) => {
                             say(id, what.clone());
-                            return Some(unread_basis(id, e));
+                            return Some(unread_basis(id, e, transformed));
                         }
                     };
                     geometry.outline(context, i).map(|curve| Basis::Curve {
@@ -166,6 +178,7 @@ pub(super) fn rosette(
         }
     };
     let name = item
+        .filter(|_| !several)
         .map(|(_, e, _)| item_name(e))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| text(p, 0));
@@ -173,6 +186,7 @@ pub(super) fn rosette(
         entity: id,
         name: name.to_owned(),
         basis,
+        transformed,
     })
 }
 

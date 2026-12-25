@@ -17,13 +17,17 @@
 //!
 //! So [`read`](crate::read) would take the layers for parts. It leaves them out of the assembly
 //! ([`Composites`] has them) and says so
-//! ([`ImportWarning::PliesNotParts`](crate::ImportWarning::PliesNotParts)).
+//! ([`ImportWarning::PliesNotParts`](crate::ImportWarning::PliesNotParts)). Their bodies are a
+//! list of their own ([`Imported::layers`](crate::Imported::layers)), and every body keeps the
+//! number it had among all ([`Imported::numbered`](crate::Imported::numbered)).
 //!
 //! Lengths are millimetres, angles radians. Nothing is guessed: what a file does not say is
 //! `None`, a chain that cannot be followed is a [`Fault`] of its table alone, and what is met and
 //! not read is in [`Composites::unread`]. That is where the names before the second edition of
 //! AP209 (`PLY_LAMINATE_DEFINITION` and so on), a smeared material, and an orientation from a
-//! point array or a user's own rule are.
+//! point array or a user's own rule are. The layers of a table under an old name or a smeared
+//! material stay in the import as its parts. Where the file states two different things and one
+//! is meant, neither is taken, and that is in the list too.
 
 mod graph;
 mod orientation;
@@ -45,8 +49,9 @@ pub use shape::{BaseSurface, Outline, Segment, Shape, ShapeKind};
 
 /// The most links one read follows through the chains of its tables, over all of them, and
 /// apart from those the most steps it takes to what plies share (their pieces, bases and
-/// values), to the items of their shapes, and to what is listed beside curve bases. A file whose tables or plies share long chains can
-/// state far more than it has entities. A table past the first is [`Fault::TooMany`]; what the
+/// values), to the items of their shapes, to what is listed beside curve bases, and to the values
+/// of geometry read again in a further context. A file whose tables or plies share long chains
+/// can state far more than it has entities. A table past the first is [`Fault::TooMany`]; what the
 /// others leave out is said by [`UnreadKind::TooMany`].
 pub const MAX_LINKS: usize = 1_000_000;
 
@@ -100,7 +105,8 @@ pub struct LaminateTable {
     /// The table (entity id).
     pub entity: u64,
     /// The part it describes: the `PRODUCT_DEFINITION` made from it, else the only other one of
-    /// the table's `PRODUCT_DEFINITION_FORMATION`.
+    /// the table's `PRODUCT_DEFINITION_FORMATION`. `None` also where several are made from it
+    /// ([`UnreadKind::Part`]).
     pub part: Option<u64>,
     /// Which table it is.
     pub kind: TableKind,
@@ -114,7 +120,8 @@ pub struct LaminateTable {
     /// The thickness of all layers (mm): the sum of the sequences', each as thick as its thickest
     /// entry; for a percentage table the total it states. `None` where one of them is not known.
     pub thickness: Option<f64>,
-    /// The surface the first layer lies on, and the side the material is on.
+    /// The surface the first layer lies on, and the side the material is on. `None` also where
+    /// the file names several ([`UnreadKind::BaseSurface`]), which are then in `shapes`.
     pub base_surface: Option<BaseSurface>,
     /// The table's other shapes: the resulting surface, a zone's boundary, an edge of part.
     pub shapes: Vec<Shape>,
@@ -174,7 +181,7 @@ pub struct Ply {
     /// Its shapes, by the kind each is stated as.
     pub shapes: Vec<Shape>,
     /// The table a [`PlyKind::Laminate`] is made from, or the makeup of a percentage ply
-    /// (entity id).
+    /// (entity id). `None` also where there are several ([`UnreadKind::Table`]).
     pub table: Option<u64>,
     /// The pieces the ply is put together from, in order, or a core's cores and added material
     /// (indices into [`Composites::plies`]). Empty on a piece.
@@ -303,7 +310,8 @@ pub enum UnreadKind {
     OtherBasis,
     /// A ply made from several materials: the one first in rank is [`Ply::material`].
     OtherMaterial,
-    /// A ply that states several lengths and does not say which is its thickness.
+    /// A ply that states several lengths and does not say which is its thickness, or a core
+    /// whose bevelled sheets state several heights.
     Thickness,
     /// A measure whose unit does not say its size, or that has no number: it gives no value.
     Unit,
@@ -314,6 +322,24 @@ pub enum UnreadKind {
     /// the geometry reader's. What is left of this ply's values, pieces or shapes, or this basis
     /// or item, is not read.
     TooMany,
+    /// The angles one representation states differ: a ply's has no [`Orientation`] of it, a
+    /// shape no [`Shape::angle`].
+    Angle,
+    /// The lengths a shape states differ: it has no [`Shape::length`].
+    Length,
+    /// The shares a percentage ply states differ: it has no [`Ply::percentage`].
+    Percentage,
+    /// The directions of a base surface differ: it has no [`BaseSurface::side`].
+    Side,
+    /// A table has several base surfaces: it has no [`LaminateTable::base_surface`].
+    BaseSurface,
+    /// A basis lists several directions: none is read.
+    SeveralBases,
+    /// Several definitions are made from a table: it has no [`LaminateTable::part`].
+    Part,
+    /// A laminate is made from several tables, or a percentage ply uses several: it has no
+    /// [`Ply::table`].
+    Table,
     /// The representation of a shape or basis stands in another by a transformation, which is
     /// not applied: its geometry is in its own coordinates, not the part's.
     Transformed,
@@ -353,6 +379,14 @@ impl UnreadKind {
             Self::Unit => "composite_unit",
             Self::CurveOffset => "composite_curve_offset",
             Self::TooMany => "composite_too_many",
+            Self::Angle => "composite_angle",
+            Self::Length => "composite_length",
+            Self::Percentage => "composite_percentage",
+            Self::Side => "composite_side",
+            Self::BaseSurface => "composite_base_surface",
+            Self::SeveralBases => "composite_several_bases",
+            Self::Part => "composite_part",
+            Self::Table => "composite_table",
             Self::Transformed => "composite_transformed",
             Self::Shape => "composite_shape",
             Self::PiecesLoop => "composite_pieces_loop",
@@ -401,7 +435,8 @@ impl Composites {
 
     /// The direction the fibres of `ply` run in `table`, in the part's coordinates (a unit
     /// vector), where one direction holds for the whole ply: a basis given by a placement. For
-    /// any other basis it depends on the point ([`Basis`]), and this is `None`.
+    /// any other basis it depends on the point ([`Basis`]), and one that is
+    /// [`transformed`](Rosette::transformed) is not in the part's coordinates: this is `None`.
     #[must_use]
     pub fn fibre(&self, table: &LaminateTable, ply: &Ply) -> Option<Vec3> {
         let o = self.orientation(table, ply)?;
