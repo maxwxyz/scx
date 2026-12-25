@@ -60,6 +60,7 @@ use crate::geom::coincidence;
 mod area;
 mod cover;
 mod gather;
+mod knots;
 mod least;
 mod parts;
 mod rate;

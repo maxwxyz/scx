@@ -25,6 +25,7 @@ use scx_surface::Surface;
 use super::super::exact;
 use super::Work;
 use super::cover::{Ground, Trimmed};
+use super::knots::Over;
 use super::shape::Shape;
 use crate::error::BodyqError;
 
@@ -553,17 +554,18 @@ fn solve<const N: usize>(h: &[[f64; N]; N], g: &[f64; N]) -> Option<[f64; N]> {
 /// A field of no parameters is one distance, which is its own least.
 pub(super) fn hunt(
     field: &Field<'_>,
-    over: &[Ivl],
+    over: &Over,
     ask: Ask,
     room: &mut Room<'_, '_>,
     work: &mut Work<'_>,
 ) -> Result<Vec<Low>, Halt> {
-    match over {
-        [] => hunt_in(field, [], ask, room, work),
-        &[a] => hunt_in(field, [a], ask, room, work),
-        &[a, b] => hunt_in(field, [a, b], ask, room, work),
-        &[a, b, c] => hunt_in(field, [a, b, c], ask, room, work),
-        &[a, b, c, d] => hunt_in(field, [a, b, c, d], ask, room, work),
+    let cuts = &over.cuts;
+    match *over.whole.as_slice() {
+        [] => hunt_in(field, [], cuts, ask, room, work),
+        [a] => hunt_in(field, [a], cuts, ask, room, work),
+        [a, b] => hunt_in(field, [a, b], cuts, ask, room, work),
+        [a, b, c] => hunt_in(field, [a, b, c], cuts, ask, room, work),
+        [a, b, c, d] => hunt_in(field, [a, b, c, d], cuts, ask, room, work),
         _ => Err(Halt::Fine),
     }
 }
@@ -639,9 +641,36 @@ fn add_level<const N: usize>(
     (piece.width() <= most).then(|| levels.push(piece))
 }
 
+/// The pieces of `over` between the `cuts` of each parameter.
+fn cut_at<const N: usize>(over: [Ivl; N], cuts: &[Vec<f64>]) -> Vec<[Ivl; N]> {
+    let mut out = vec![over];
+    for (i, cuts) in cuts.iter().enumerate() {
+        for &t in cuts {
+            let parts = out.iter().flat_map(|y| {
+                let side = at(y, i);
+                let put = |x: Ivl| {
+                    let mut part = *y;
+                    if let Some(s) = part.get_mut(i) {
+                        *s = x;
+                    }
+                    part
+                };
+                if side.lo < t && t < side.hi {
+                    vec![put(Ivl::new(side.lo, t)), put(Ivl::new(t, side.hi))]
+                } else {
+                    vec![*y]
+                }
+            });
+            out = parts.collect();
+        }
+    }
+    out
+}
+
 fn hunt_in<const N: usize>(
     field: &Field<'_>,
     over: [Ivl; N],
+    cuts: &[Vec<f64>],
     ask: Ask,
     room: &mut Room<'_, '_>,
     work: &mut Work<'_>,
@@ -649,7 +678,7 @@ fn hunt_in<const N: usize>(
     let mut out = Vec::new();
     let mut levels: Vec<Level<N>> = Vec::new();
     let widest = LEVEL_MOST * ask.touch;
-    let mut todo = vec![over];
+    let mut todo = cut_at(over, cuts);
     while let Some(y) = todo.pop() {
         work.charge(1)?;
         let values = field.over(&y);

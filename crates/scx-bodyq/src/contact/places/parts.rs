@@ -11,13 +11,12 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
-use scx_surface::Surface;
 
 use super::super::{Part, ROUND, scale, trim};
 use super::Work;
 use super::area::{Sheet, Strip, circle_about, feet_of, overlap, strips_of};
 use super::cover::{Ground, Rim, Trimmed};
+use super::knots::Over;
 use super::least::{Ask, Field, Halt, Low, Param, Room, hunt};
 use super::rate::{Cover, Track, Way};
 use super::section::{Meet, Reach, Shared};
@@ -736,6 +735,14 @@ impl<'a> Pair<'_, 'a> {
         q: Point3,
         work: &mut Work<'_>,
     ) -> Result<Option<Vec3>, Halt> {
+        // on its rim a face is one of the faces of an edge, and touched as that is
+        for (patch, at) in [(&mut *self.a, p), (&mut *self.b, q)] {
+            if matches!(patch.ground, Ground::Face(_))
+                && !patch.ground.is_deep(at, self.sizes.touch, work)?
+            {
+                return Ok(None);
+            }
+        }
         let mut out = |side: usize, e: Entity, at: Point3| -> Result<Option<Vec3>, Halt> {
             let Entity::Face(f) = e else { return Ok(None) };
             let body = if side == 0 {
@@ -1281,7 +1288,7 @@ impl<'a> Pair<'_, 'a> {
             return Ok(());
         };
         let surface = f.face.surface();
-        let over = uv_over(f).ok_or(Halt::Fine)?;
+        let over = Over::face(f).ok_or(Halt::Fine)?;
         let field = Field::Off {
             shape,
             of: Param::Surface(surface),
@@ -1395,7 +1402,8 @@ impl<'a> Pair<'_, 'a> {
                     .is_some_and(|f| f.s * way.signum() > 0.5 * deep);
                 both = past
                     && of.ground.is_inside(q.point, 0.0, work)?
-                    && other.ground.is_inside(q.point, 0.0, work)?;
+                    // (at its rim the other is only touched)
+                    && other.ground.is_deep(q.point, 0.5 * deep, work)?;
                 if !both {
                     break;
                 }
@@ -1432,18 +1440,16 @@ impl<'a> Pair<'_, 'a> {
             _ => None,
         };
         let mut own = Vec::new();
-        let (param, over): (Param<'_>, Vec<Ivl>) = match (&mut of.ground, core, &middle) {
-            (Ground::Vertex(p), ..) => (Param::Point(*p), Vec::new()),
-            (Ground::Edge(r), ..) => (Param::Curve(r.curve), vec![Ivl::new(r.from, r.to)]),
-            (Ground::Face(_), Some(Shape::Ball { o, .. }), _) => (Param::Point(o), Vec::new()),
-            (Ground::Face(_), _, Some((c, [from, to]))) => {
-                (Param::Curve(c), vec![Ivl::new(*from, *to)])
-            }
+        let (param, over): (Param<'_>, Over) = match (&mut of.ground, core, &middle) {
+            (Ground::Vertex(p), ..) => (Param::Point(*p), Over::point()),
+            (Ground::Edge(r), ..) => (Param::Curve(r.curve), Over::along([r.from, r.to])),
+            (Ground::Face(_), Some(Shape::Ball { o, .. }), _) => (Param::Point(o), Over::point()),
+            (Ground::Face(_), _, Some((c, over))) => (Param::Curve(c), Over::along(*over)),
             (Ground::Face(f), ..) => {
                 let surface = f.face.surface();
-                let over = uv_over(f).ok_or(Halt::Fine)?;
+                let over = Over::face(f).ok_or(Halt::Fine)?;
                 own.push((0, f));
-                (Param::Surface(surface), over.to_vec())
+                (Param::Surface(surface), over)
             }
         };
         let is_edge = matches!(param, Param::Curve(_)) && middle.is_none();
@@ -1541,19 +1547,18 @@ impl<'a> Pair<'_, 'a> {
     /// The least places of two patches neither of which has a closed form.
     fn apart(&mut self, work: &mut Work<'_>) -> Result<Vec<Find>, Halt> {
         let sizes = self.sizes;
-        let (mut own, mut over) = (Vec::new(), Vec::new());
-        let param = |g: &'_ mut Ground<'a>| -> Option<(Param<'a>, Vec<Ivl>)> {
+        let mut own = Vec::new();
+        let param = |g: &'_ mut Ground<'a>| -> Option<(Param<'a>, Over)> {
             Some(match g {
-                Ground::Vertex(p) => (Param::Point(*p), Vec::new()),
-                Ground::Edge(r) => (Param::Curve(r.curve), vec![Ivl::new(r.from, r.to)]),
-                Ground::Face(f) => (Param::Surface(f.face.surface()), uv_over(f)?.to_vec()),
+                Ground::Vertex(p) => (Param::Point(*p), Over::point()),
+                Ground::Edge(r) => (Param::Curve(r.curve), Over::along([r.from, r.to])),
+                Ground::Face(f) => (Param::Surface(f.face.surface()), Over::face(f)?),
             })
         };
         let (pa, oa) = param(&mut self.a.ground).ok_or(Halt::Fine)?;
         let (pb, ob) = param(&mut self.b.ground).ok_or(Halt::Fine)?;
-        let first = oa.len();
-        over.extend(oa);
-        over.extend(ob);
+        let first = pa.dims();
+        let over = oa.with(ob);
         if let Ground::Face(f) = &mut self.a.ground {
             own.push((0, f));
         }
@@ -1654,11 +1659,11 @@ fn same_pair(f: &Find, g: &Find, by: f64) -> bool {
 fn level_of(s: &Shape, t: &Shape) -> Option<f64> {
     Some(match (*s, *t) {
         (Shape::Plane { o, .. }, Shape::Plane { o: p, n }) => (o - p).dot(n).abs(),
-        (Shape::Cone { o, a, r, cos, sin }, Shape::Cone { .. }) => {
-            // a point of the first, off its axis
+        (Shape::Cone { o, a, r, cos, sin }, Shape::Cone { o: p, r: q, .. }) => {
+            // a point of the first where it is wide enough for the foot to be before the second's apex
             let e = a.any_perp().as_vec();
-            let h = if r > 0.0 { 0.0 } else { 1.0 };
-            let p = o + e * (r + h * sin / cos) + a * h;
+            let wider = q + (p - o).length();
+            let p = o + e * (r + wider) + a * (wider * cos / sin);
             t.foot(p)?.s.abs()
         }
         _ => (s.radius() - t.radius()).abs(),
@@ -1722,34 +1727,6 @@ fn strip_way(strip: &Strip, shape: &Shape, at: Point3, n: Vec3, slack: f64) -> O
         to,
     };
     Some((way, turn))
-}
-
-/// The box of parameters of a face, `None` where it is unbounded or the surface bends sharply inside it.
-fn uv_over(f: &Trimmed<'_>) -> Option<[Ivl; 2]> {
-    let b = f.face.uv_cover().or_else(|| f.face.uv_box())?;
-    let within = |lo: f64, hi: f64, t: f64| lo < t && t < hi;
-    let sharp = match f.face.surface() {
-        Surface::Nurbs(n) => {
-            let on = |axis: ParamAxis, lo: f64, hi: f64| {
-                let p = n.degree(axis);
-                let knots = n.knots(axis);
-                knots
-                    .chunk_by(|a, b| a == b)
-                    .any(|same| same.len() >= p && same.iter().all(|&t| within(lo, hi, t)))
-            };
-            on(ParamAxis::U, b.x_min(), b.x_max()) || on(ParamAxis::V, b.y_min(), b.y_max())
-        }
-        Surface::Procedural(p) => !p
-            .kinks_inside(ParamAxis::U, b.x_min(), b.x_max())
-            .is_empty(),
-        _ => false,
-    };
-    (!sharp).then(|| {
-        [
-            Ivl::new(b.x_min(), b.x_max()),
-            Ivl::new(b.y_min(), b.y_max()),
-        ]
-    })
 }
 
 /// The stretches of a path in a patch.

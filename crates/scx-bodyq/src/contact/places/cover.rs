@@ -368,6 +368,9 @@ impl Ground<'_> {
             return self.side_on(bit, p, half, slack, work);
         };
         let near = shape.near(over);
+        if near.is_past() {
+            return Ok(Side::Out);
+        }
         let reach = near
             .bend
             .map_or(f64::INFINITY, |b| half * (1.0 + near.s.mag() * b.size()));

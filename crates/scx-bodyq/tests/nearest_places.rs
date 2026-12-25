@@ -13,7 +13,7 @@
 
 use scx_bodyq::{
     BodyqError, BodyqRefusal, ContactError, GapRate, NearestPlaces, Place, RateBracket, Run,
-    SmallMotion, SomePlaces, Spread, closest_to_point, faces_contact, nearest_places,
+    SmallMotion, SomePlaces, Spread, closest_to_point, faces_contact, nearest_places, nurbs_twin,
 };
 use scx_brep::{Brep, Document, EdgeId, Entity, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
@@ -22,7 +22,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Aim, Surface};
+use scx_surface::{Aim, Short, Surface};
 use scx_testkit::bodies::made::{
     Region, Segment, Span, block, bowl, cone, countersink, cylinder, extrude, sphere, torus,
 };
@@ -519,8 +519,9 @@ fn moved(f: &Frame, m: &SmallMotion, by: f64) -> Frame {
     Frame::from_axes(o, spin(f.x().as_vec()), spin(f.z().as_vec())).unwrap()
 }
 
+/// The bracket of the gap `contact` proves, as narrow as it comes.
 fn proved_gap(a: &Brep, b: &Brep) -> (f64, f64) {
-    let mut budget = Budget::new(50_000_000);
+    let mut budget = Budget::new(50_000);
     let aim = Aim::Width(1e-9);
     let g = faces_contact(a, &faces(a), b, &faces(b), aim, &mut budget, &Stop::new())
         .map(|g| g.gap)
@@ -530,6 +531,145 @@ fn proved_gap(a: &Brep, b: &Brep) -> (f64, f64) {
         })
         .unwrap();
     (g.lower(), g.upper())
+}
+
+/// What a comparison of rates with differences came to.
+struct Rated {
+    /// How much less than its rate the gap may open for the sliding of its place.
+    slide: f64,
+    read: usize,
+    single: usize,
+    wrong: Vec<String>,
+}
+
+impl Rated {
+    /// The rates of the gap of the body `ka` and `kb`, in the frame `f`, against the differences of two gaps `contact` proves,
+    /// the second body moved by `H` along `m` and against it.
+    ///
+    /// A listed pair of points opens by the rate and a term in `H`, and the gap by no more than that. It may open by
+    /// less, as the nearest pair slides: by a term in `H` where the distance grows with the square about the place, and in
+    /// the cube root of `H` where it grows with the fourth power.
+    fn compare(&mut self, case: &str, [ka, kb]: [usize; 2], f: &Frame, m: &SmallMotion) {
+        const H: f64 = 1e-4;
+        let (a, b) = (some_body(ka, &Frame::WORLD), some_body(kb, f));
+        let Ok(got) = ask(&a, &b, 0.01).0 else {
+            return;
+        };
+        if got.gap().lower() < 0.05 {
+            return;
+        }
+        let rate = got.rate(m).unwrap();
+        let here = proved_gap(&a, &b);
+        let mut read = true;
+        for (by, r) in [(H, rate.along), (-H, rate.against)] {
+            let there = proved_gap(&a, &some_body(kb, &moved(f, m, by)));
+            let (lo, hi) = ((there.0 - here.1) / H, (there.1 - here.0) / H);
+            read &= hi - lo < 1e-3;
+            if r.width() > 1e-3 || r.lower() > hi + self.slide || r.upper() < lo - 2e-4 {
+                self.wrong.push(format!(
+                    "{case}: {r:?} against {lo} .. {hi} by {by}, {:?}",
+                    got.places()
+                ));
+            }
+        }
+        if read {
+            self.read += 1;
+            self.single += usize::from(got.places().len() == 1);
+        }
+    }
+
+    fn check(&self, read: usize, single: usize) {
+        assert!(
+            self.wrong.is_empty(),
+            "{}: {}",
+            self.wrong.len(),
+            self.wrong.join("\n")
+        );
+        assert!(
+            self.read >= read && self.single >= single,
+            "{} read, {} of one place",
+            self.read,
+            self.single
+        );
+    }
+}
+
+/// A shift and a turn at once, about a point near both bodies.
+fn some_motion(dice: &mut Dice) -> SmallMotion {
+    SmallMotion {
+        shift: dice.way() * dice.within(0.0, 1.0),
+        turn: dice.way() * dice.within(0.0, 0.4),
+        about: Point3::ORIGIN + dice.way() * dice.within(0.0, 5.0),
+    }
+}
+
+/// The same about one axis, where a cone's apex, a rim or a whole face is as near all round.
+#[test]
+fn rates_about_one_axis_are_differences() {
+    rated(9900, 2, &[1, 2, 3, 4, 5, 6, 7], on_the_axis, 2e-2).check(20, 10);
+}
+
+/// Every pair of the bodies `kinds`, `turns` times.
+fn rated(
+    seed: u64,
+    turns: usize,
+    kinds: &[usize],
+    pose: fn(&mut Dice) -> Frame,
+    slide: f64,
+) -> Rated {
+    let mut rated = Rated {
+        slide,
+        read: 0,
+        single: 0,
+        wrong: Vec::new(),
+    };
+    let n = kinds.len();
+    for case in 0..turns * n * n {
+        let mut dice = Dice(seed + case as u64);
+        let pair = [kinds[case % n], kinds[case / n % n]];
+        let f = pose(&mut dice);
+        let m = some_motion(&mut dice);
+        rated.compare(
+            &format!("case {} {pair:?}", seed + case as u64),
+            pair,
+            &f,
+            &m,
+        );
+    }
+    rated
+}
+
+/// Rates are the differences of proved gaps: of a block, a pin and a ball in general positions, where one place is
+/// listed almost always.
+#[test]
+fn rates_are_differences_of_proved_gaps() {
+    rated(7000, 20, &[0, 1, 2], beside, 2e-3).check(100, 100);
+}
+
+/// The same at quarter turns on a grid, where the nearest places are runs, areas and several at once and the rate for
+/// a motion is not that against it.
+#[test]
+fn rates_of_runs_and_areas_are_differences() {
+    rated(8000, 20, &[0, 1, 2], on_a_grid, 2e-2).check(50, 20);
+}
+
+/// The same for the other kinds of body.
+#[test]
+fn rates_of_other_shapes_are_differences() {
+    rated(9000, 1, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], beside, 2e-3).check(50, 20);
+}
+
+/// The same for the other kinds of body on the grid.
+#[test]
+fn rates_of_other_shapes_on_a_grid_are_differences() {
+    rated(
+        9500,
+        1,
+        &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        on_a_grid,
+        2e-2,
+    )
+    .check(50, 20);
 }
 
 /// How far the pair `p`, `q` is from the nearest pair of the run.
@@ -665,6 +805,13 @@ fn on_a_grid(dice: &mut Dice) -> Frame {
     Frame::new(o, z, ways[x]).unwrap()
 }
 
+/// A frame about the same axis, the same way up or the other, where round faces lie about each other.
+fn on_the_axis(dice: &mut Dice) -> Frame {
+    let h = (dice.within(-6.0, 6.0) * 2.0).round() / 2.0;
+    let z = if dice.unit() < 0.5 { Vec3::Z } else { -Vec3::Z };
+    Frame::new(Point3::new(0.0, 0.0, h), z, dice.way()).unwrap()
+}
+
 #[test]
 fn no_place_a_walk_finds_is_missing() {
     random_pairs(523, 1, 0.0, beside).check(70, 200);
@@ -689,6 +836,352 @@ fn no_near_place_is_missing_on_a_grid() {
 #[test]
 fn no_far_place_is_missing_on_a_grid() {
     random_pairs(5523, 2, 2.0, on_a_grid).check(70, 400);
+}
+
+/// A budget too small ends the search by name with a proved bracket and places that are on the whole list too, never
+/// with a list.
+#[test]
+fn a_small_budget_never_gives_a_list() {
+    let f = Frame::WORLD;
+    let cases = [
+        (plate(&f), pin(&f, 0.0, 0.5_f64.to_radians())),
+        (plate(&f), pin(&f, 0.05, 0.0)),
+        (channel(&f), ball(&f, 0.01)),
+        (
+            some_body(5, &f),
+            some_body(3, &Dice(5).frame(at(&f, 5.0, 4.0, 3.0))),
+        ),
+    ];
+    for (a, b) in &cases {
+        let (whole, units) = ask(a, b, 0.05);
+        let whole = whole.unwrap();
+        let run = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            nearest_places(a, &faces(a), b, &faces(b), 0.05, &mut budget, &Stop::new())
+        };
+        // (the first look at the gap takes an eighth of the budget, and no more than about 2000)
+        let enough = run(units + 20_000).unwrap();
+        assert_eq!(enough.places().len(), whole.places().len());
+        for k in 0..40 {
+            let limit = units * k / 40;
+            let (reached, why) = match run(limit) {
+                Err(ContactError::Short { reached, why }) => (reached, why),
+                // (where less for the first look does as well)
+                Ok(got) if limit > units / 2 => {
+                    assert_eq!(got.places().len(), whole.places().len());
+                    continue;
+                }
+                other => panic!("{limit} units of {units}: {other:?}"),
+            };
+            assert!(matches!(why, Short::Exhausted { .. }), "{why:?}");
+            let gap = reached.gap;
+            assert!(
+                gap.lower() <= whole.gap().upper() && gap.upper() >= whole.gap().lower(),
+                "{gap:?} for {:?}",
+                whole.gap()
+            );
+            for p in &reached.places {
+                let [q, r] = [p.witness.a.point, p.witness.b.point];
+                assert!(
+                    whole.places().iter().any(|w| covers(w, q, r, 1e-4)),
+                    "{p:?}"
+                );
+            }
+        }
+        // a stop that is set
+        let stop = Stop::new();
+        stop.set();
+        let mut budget = Budget::unlimited();
+        let got = nearest_places(a, &faces(a), b, &faces(b), 0.05, &mut budget, &stop);
+        assert!(
+            matches!(
+                got,
+                Err(ContactError::Short {
+                    why: Short::Stopped,
+                    ..
+                })
+            ),
+            "{got:?}"
+        );
+    }
+}
+
+/// Where the boundaries touch the common normal stands in for the direction between the two points.
+#[test]
+fn a_touch_has_the_rate_along_the_common_normal() {
+    for f in frames() {
+        // a ball on a flat
+        let floor = block(&f, [mm(10.0), mm(10.0), mm(2.0)], &Document::default());
+        let floor = floor.unwrap().body;
+        let on = Frame::new(
+            at(&f, 5.0, 5.0, 3.0),
+            way(&f, 0.0, 0.0, 1.0),
+            way(&f, 1.0, 0.0, 0.0),
+        );
+        let b = sphere(&on.unwrap(), mm(1.0), &Document::default())
+            .unwrap()
+            .body;
+        let got = places(&floor, &b, 0.001);
+        assert_eq!(got.places().len(), 1, "{:?}", got.places());
+        assert!(got.gap().lower() == 0.0 && got.gap().upper() < 1e-9);
+        let up = SmallMotion::shifted(way(&f, 0.0, 0.0, 1.0));
+        check_rate(got.rate(&up).unwrap(), 1.0, -1.0);
+        let aside = SmallMotion::shifted(way(&f, 0.6, 0.8, 0.0));
+        check_rate(got.rate(&aside).unwrap(), 0.0, 0.0);
+
+        // a pin against the wall of its hole, along a line
+        let (a, b) = (plate(&f), pin(&f, 0.1, 0.0));
+        let got = places(&a, &b, 0.001);
+        assert_eq!(got.places().len(), 1, "{:?}", got.places());
+        assert!(matches!(&got.places()[0].spread, Spread::Run(r) if r.len() == 1));
+        let x = SmallMotion::shifted(way(&f, 1.0, 0.0, 0.0));
+        check_rate(got.rate(&x).unwrap(), -1.0, 1.0);
+
+        // a block on a block
+        let over = Frame::new(
+            at(&f, 0.0, 0.0, 2.0),
+            way(&f, 0.0, 0.0, 1.0),
+            way(&f, 1.0, 0.0, 0.0),
+        );
+        let b = block(
+            &over.unwrap(),
+            [mm(10.0), mm(10.0), mm(2.0)],
+            &Document::default(),
+        );
+        let got = places(&floor, &b.unwrap().body, 0.001);
+        assert_eq!(got.places().len(), 1, "{:?}", got.places());
+        assert!(matches!(&got.places()[0].spread, Spread::Area(_)));
+        check_rate(got.rate(&up).unwrap(), 1.0, -1.0);
+        let turn = SmallMotion::turned(way(&f, 1.0, 0.0, 0.0), at(&f, 5.0, 5.0, 2.0));
+        check_rate(got.rate(&turn).unwrap(), -5.0, -5.0);
+    }
+}
+
+/// The pin that leans until it touches both rims: `5 cos t - 5 sin t = 4.9`, at 1.134753 degrees.
+#[test]
+fn a_pin_that_leans_until_it_touches() {
+    let t = fmath::acos(4.9 / (5.0 * 2.0_f64.sqrt())) - core::f64::consts::FRAC_PI_4;
+    assert!(
+        (t.to_degrees() - 1.134_753).abs() < 1e-6,
+        "{}",
+        t.to_degrees()
+    );
+    let (s, c) = fmath::sin_cos(t);
+    for f in frames() {
+        let got = places(&plate(&f), &pin(&f, 0.0, t), 0.001);
+        assert_eq!(got.places().len(), 2, "{:?}", got.places());
+        assert!(got.gap().upper() < 1e-8, "{:?}", got.gap());
+        let more = SmallMotion::turned(way(&f, 0.0, 1.0, 0.0), at(&f, 0.0, 0.0, HALF));
+        let rate = -5.0 * s - 5.0 * c;
+        check_rate(got.rate(&more).unwrap(), rate, -rate);
+    }
+}
+
+/// Two edges that touch crosswise have no common normal, so no rate, and that is said by name. Boundaries that
+/// cross have no nearest place.
+#[test]
+fn an_edge_on_an_edge_has_no_rate() {
+    let doc = Document::default();
+    let size = [mm(4.0), mm(4.0), mm(4.0)];
+    for f in frames() {
+        let a = block(&f, size, &doc).unwrap().body;
+        // the second stands on its edge, which rises by 0.3 radians over the first and crosses the first's upper edge
+        let (sn, cs) = fmath::sin_cos(0.3);
+        let on_edge = |x: f64, y: f64, z: f64| {
+            let o = at(&f, x, y - 2.0 * cs, z - 2.0 * sn);
+            Frame::new(o, way(&f, -1.0, -sn, cs), way(&f, 1.0, -sn, cs)).unwrap()
+        };
+        let b = block(&on_edge(2.0, 0.0, 4.0), size, &doc).unwrap().body;
+        let got = places(&a, &b, 0.0);
+        assert_eq!(got.places().len(), 1, "{:?}", got.places());
+        assert!(got.gap().upper() < 1e-9);
+        let [first, second] = got.places()[0].on[0];
+        assert!(matches!(
+            [first, second],
+            [Entity::Edge(_), Entity::Edge(_)]
+        ));
+        assert_eq!(
+            got.rate(&SmallMotion::shifted(way(&f, 0.0, 0.0, 1.0))),
+            Err(BodyqError::Refused(BodyqRefusal::NoCommonNormal {
+                a: first,
+                b: second
+            }))
+        );
+        let deep = block(&on_edge(2.0, 1.0, 3.0), size, &doc).unwrap().body;
+        let (got, _) = ask(&a, &deep, 0.0);
+        assert!(
+            matches!(
+                got,
+                Err(ContactError::Query(BodyqError::Refused(
+                    BodyqRefusal::Crossing { .. }
+                )))
+            ),
+            "{got:?}"
+        );
+    }
+}
+
+/// Only the faces asked about count, their edges and vertices with them.
+#[test]
+fn a_part_of_the_faces_is_searched_alone() {
+    let f = Frame::WORLD;
+    let (a, b) = (channel(&f), ball(&f, 0.0));
+    let walls: Vec<FaceId> = a
+        .faces()
+        .filter(|w| {
+            let Surface::Plane(p) = w.surface() else {
+                return false;
+            };
+            let bx = w.bounding_box().unwrap();
+            p.normal(Point2::new(0.0, 0.0)).as_vec().x.abs() > 0.5 && bx.min().x.abs() < 3.0
+        })
+        .map(Face::id)
+        .collect();
+    assert_eq!(walls.len(), 2);
+    let run = |list: &[FaceId], within: f64| {
+        let mut budget = Budget::new(10_000);
+        nearest_places(&a, list, &b, &faces(&b), within, &mut budget, &Stop::new()).unwrap()
+    };
+    let x = SmallMotion::shifted(Vec3::X);
+    // with 3 to reach the floor is one place more, 4 from the ball, and so are the walls' far sides, 3 from it
+    assert_eq!(run(&faces(&a), 3.1).places().len(), 5);
+    let both = run(&walls, 3.1);
+    assert_eq!(both.places().len(), 2);
+    check_rate(both.rate(&x).unwrap(), -1.0, -1.0);
+    for w in walls {
+        let one = run(&[w], 3.1);
+        assert_eq!(one.places().len(), 1);
+        assert_eq!(
+            one.places()[0].on,
+            vec![[Entity::Face(w), Entity::Face(faces(&b)[0])]]
+        );
+        let r = one.rate(&x).unwrap();
+        assert!((r.along.lower() + r.against.lower()).abs() < CLOSE);
+    }
+}
+
+/// Round faces about one middle are nearest all over: a ball in a bowl, a wedge with its edge along the middle of a
+/// round channel, a cone in a countersink.
+#[test]
+fn faces_about_one_middle_are_nearest_all_over() {
+    let doc = Document::default();
+    for f in frames() {
+        let shift = |x: f64, y: f64, z: f64| SmallMotion::shifted(way(&f, x, y, z));
+        let a = bowl(&f, mm(3.0), mm(4.0), &doc).unwrap().body;
+        let b = sphere(&f, mm(2.0), &doc).unwrap().body;
+        let got = places(&a, &b, 0.001);
+        assert_eq!(got.places().len(), 1, "{:?}", got.places());
+        check_gap(&got.places()[0], 1.0);
+        assert!(matches!(&got.places()[0].spread, Spread::Area(_)));
+        // the bowl is the lower half, its rim level with the middle
+        check_rate(got.rate(&shift(0.0, 0.0, -1.0)).unwrap(), -1.0, 0.0);
+        check_rate(got.rate(&shift(0.6, 0.8, 0.0)).unwrap(), -1.0, -1.0);
+        check_swapped(&a, &b, 0.001, &[shift(0.0, 0.0, -1.0)]);
+
+        // a channel of radius 5 along the frame's -y, its rims 0.5 radians below the middle, and a wedge with its edge
+        // along the middle
+        let turned = Frame::new(
+            at(&f, 0.0, 0.0, 0.0),
+            way(&f, 0.0, -1.0, 0.0),
+            way(&f, 1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let p = Point2::new;
+        let (low, out) = fmath::sin_cos(0.5);
+        let (x, y) = (5.0 * out, -5.0 * low);
+        let outline = vec![
+            Segment::line(p(-8.0, -8.0), p(8.0, -8.0)),
+            Segment::line(p(8.0, -8.0), p(8.0, y)),
+            Segment::line(p(8.0, y), p(x, y)),
+            Segment::arc(p(0.0, 0.0), p(x, y), p(-x, y), Sense::Reversed),
+            Segment::line(p(-x, y), p(-8.0, y)),
+            Segment::line(p(-8.0, y), p(-8.0, -8.0)),
+        ];
+        let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+        let a = extrude(&region, &turned, Span::new(mm(0.0), mm(10.0)), &doc)
+            .unwrap()
+            .body;
+        let b = drawn(&turned, &[[0.0, 0.0], [0.4, 2.0], [-0.4, 2.0]], None, 10.0);
+        let got = places(&a, &b, 0.001);
+        assert_eq!(got.places().len(), 1, "{:?}", got.places());
+        check_gap(&got.places()[0], 5.0);
+        check_rate(got.rate(&shift(0.0, 0.0, -1.0)).unwrap(), -1.0, low);
+        check_rate(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), -out, -out);
+        check_rate(got.rate(&shift(0.0, 1.0, 0.0)).unwrap(), 0.0, 0.0);
+
+        // a cone of half slope with its apex 1.5 inside a countersink of the same slope
+        let a = countersink(&f, [mm(1.0), mm(2.5)], mm(3.0), mm(3.5), &doc);
+        let a = a.unwrap().body;
+        let base = Frame::new(
+            at(&f, 0.0, 0.0, 5.0),
+            way(&f, 0.0, 0.0, -1.0),
+            way(&f, 1.0, 0.0, 0.0),
+        );
+        let b = cone(&base.unwrap(), [mm(2.0), mm(0.0)], mm(4.0), &doc)
+            .unwrap()
+            .body;
+        let got = places(&a, &b, 0.001);
+        assert_eq!(got.places().len(), 1, "{:?}", got.places());
+        let cos = 2.0 / 5.0_f64.sqrt();
+        let sin = 1.0 / 5.0_f64.sqrt();
+        check_gap(&got.places()[0], 1.5 * cos);
+        check_rate(got.rate(&shift(0.0, 0.0, 1.0)).unwrap(), sin, -sin);
+        check_rate(got.rate(&shift(1.0, 0.0, 0.0)).unwrap(), -cos, -cos);
+        // about the middle of the countersink's upper rim the apex, 2 below, moves farthest along the normal
+        let turn = SmallMotion::turned(way(&f, 0.0, 1.0, 0.0), at(&f, 0.0, 0.0, 3.0));
+        check_rate(got.rate(&turn).unwrap(), -2.0 * cos, -2.0 * cos);
+        check_swapped(&a, &b, 0.001, &[turn]);
+    }
+}
+
+/// The NURBS image of a body has the places the body has, or the search says that it could not tell.
+#[test]
+fn a_nurbs_image_has_the_same_places_or_none() {
+    let f = Frame::WORLD;
+    let mut told = 0;
+    for (a, b, within) in [
+        (channel(&f), ball(&f, 0.0), 0.001),
+        (plate(&f), pin(&f, 0.0, 0.5_f64.to_radians()), 0.001),
+        (
+            some_body(5, &f),
+            some_body(2, &Dice(3).frame(at(&f, 5.0, 4.0, 3.0))),
+            0.001,
+        ),
+        (
+            some_body(1, &f),
+            some_body(0, &Dice(4).frame(at(&f, 3.0, 4.0, 2.0))),
+            0.001,
+        ),
+    ] {
+        let exact = places(&a, &b, within);
+        for keep in [faces(&b), Vec::new()] {
+            let twin = nurbs_twin(&b, &keep).unwrap().body;
+            let image = nurbs_twin(&a, &[]).unwrap().body;
+            let (got, units) = ask(&image, &twin, within);
+            println!(
+                "{units} units: {:?}",
+                got.as_ref().map(|g| g.places().len())
+            );
+            match got {
+                Ok(got) => {
+                    told += 1;
+                    assert!((got.gap().upper() - exact.gap().upper()).abs() < 1e-6);
+                    assert_eq!(got.places().len(), exact.places().len());
+                }
+                Err(ContactError::Short { reached, .. }) => {
+                    assert!(reached.gap.lower() <= exact.gap().upper() + 1e-6);
+                }
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+    }
+    assert!(told >= 4, "{told}");
+}
+
+#[test]
+fn no_place_about_one_axis_is_missing() {
+    random_pairs(6523, 2, 0.0, on_the_axis).check(70, 100);
+    random_pairs(7523, 2, 1.0, on_the_axis).check(70, 200);
 }
 
 /// The least place a walk from `start` ends at, `None` where it has not settled, or where it rests on a point that is

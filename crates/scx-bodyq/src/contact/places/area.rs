@@ -105,6 +105,19 @@ pub(super) fn feet_of(
     agrees.then_some(made)
 }
 
+/// The one foot all points of `curve`, a circle about the axis `shape`, have on it.
+fn one_foot(curve: &Curve, [from, to]: [f64; 2], shape: &Shape, slack: f64) -> Option<Point3> {
+    if !matches!(curve, Curve::Circle(_)) {
+        return None;
+    }
+    let foot = |k: f64| shape.foot(curve.point(from + k * (to - from)));
+    let first = foot(0.0)?.point;
+    TRIED
+        .iter()
+        .all(|&k| foot(k).is_some_and(|f| f.point.distance(first) <= slack))
+        .then_some(first)
+}
+
 /// The stretches of `rim` over `other`.
 pub(super) fn strips_of(
     side: usize,
@@ -117,12 +130,16 @@ pub(super) fn strips_of(
     let feet = feet_of(rim.curve, over, &other.shape, slack);
     let pieces = match &feet {
         Some(f) => other.ground.stretches(f, over, None, slack, work)?,
-        None => {
-            let on = other.shape;
-            other
-                .ground
-                .stretches(rim.curve, over, Some(&on), slack, work)?
-        }
+        None => match one_foot(rim.curve, over, &other.shape, slack) {
+            Some(p) if other.ground.is_inside(p, slack, work)? => vec![over],
+            Some(_) => Vec::new(),
+            None => {
+                let on = other.shape;
+                other
+                    .ground
+                    .stretches(rim.curve, over, Some(&on), slack, work)?
+            }
+        },
     };
     let strip = |[from, to]: [f64; 2]| Strip {
         side,
