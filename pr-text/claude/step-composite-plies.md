@@ -32,21 +32,21 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 ## Limits
 
 - The test files are written by the tests from the practice's figures. No file of another program was at hand, so this shows that the reader follows the text, not that it reads what others write.
-- The practice names no property for a ply's thickness. The reader takes the length whose item, representation or property is named `thickness`, else the only one.
+- The practice names no property for a ply's thickness. The reader takes the length whose item, representation or property is named `thickness`, else one with no name at all. One under any other name, such as a thickness named in another language, is not taken but listed (`UnreadKind::OtherMeasure`). A percentage ply's share goes the same way, by `percent`.
 - Limited length or area indicators, courses, sectors and tessellated ply shapes are not read.
 - `docs/api` is not regenerated: it is already behind on `main`, and doing so rewrites 47 files.
 - A stock material's density comes from the existing `material::read`, which still reads an unknown SI prefix as none.
 
 ## Checks
 
-Run at 950a811cae8786cb6f7fc04333e787ca0626b473:
+Run at 20dd860599ae6a7af6e0c23b22fa8f923602949c:
 
-- `cargo test -p scx-step --test composite`: 84 passed, 0 failed. `cargo test -p scx-step --lib`: 159 passed, 0 failed.
+- `cargo test -p scx-step --test composite`: 86 passed, 0 failed. `cargo test -p scx-step --lib`: 159 passed, 0 failed.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
 
 The other test programs of `scx-step` but the two `coil_groove` ones ran with an earlier commit, 95f5cc25, merged into #463 (23d47958): 967 passed, 0 failed, 7 ignored, and `cargo xtask lint` passed there.
 
-Run in full at 3d57a28c, before the last seven findings: all 43 test programs of `scx-step`, the two `coil_groove` ones included, 920 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed.
+Run in full at 3d57a28c, before the last nine findings: all 43 test programs of `scx-step`, the two `coil_groove` ones included, 920 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
@@ -74,7 +74,13 @@ With the bodies back in a list, a layer's context without units skips that body 
 
 All of these findings are right and fixed, each with a test in `tests/composite/findings.rs`.
 
-On 1acaf108 (each test failed before its fix):
+On 1acaf108, by Codex (each test failed before its fix):
+
+- **5052297536** (read.rs, a `width` taken for a core's thickness): fixed. A length under another name is no thickness, so the height counts. The share of a percentage ply had the same fault and is fixed too. `a_measure_of_another_name_is_not_the_value`
+- **5052297541** (orientation.rs, simple `CARTESIAN_11` and `POLAR_11`): fixed. With a placement's attributes they read as the complex ones. The edition 4 schema allows the complex form alone, and one with a name alone is still listed. `a_simple_placement_basis_is_read`
+- **5052297549**: the same as 5052243033 below.
+
+On 1acaf108, by CodeRabbit (each test failed before its fix):
 
 - **5052243033**, and **5052233687** on #463 (read.rs, a bevelled height below 0): fixed. It is rejected as a stated thickness below 0 is: no height, `UnreadKind::Thickness`, and no other sheet settles it. `a_height_below_zero_is_rejected`
 - **5052243037** (shape.rs, the list of a nested curve): fixed. It is walked where it is, not copied, and each entry is taken from the limit before it is looked at. `a_nested_list_is_charged_entry_by_entry`
@@ -153,4 +159,4 @@ Found beside those eight, on reading the diff for units, placements and nested t
 - Geometry placed by a transformation was given without a word. `a_transformed_representation_is_said`
 - The table of a percentage ply's makeup was dropped. `a_percentage_ply_has_its_makeup`
 
-final: 950a811cae8786cb6f7fc04333e787ca0626b473
+final: 20dd860599ae6a7af6e0c23b22fa8f923602949c

@@ -1,6 +1,6 @@
 scx-step: write composite parts in AP242 edition 4 and check their stated counts
 
-Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 950a811c), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
+Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 20dd8605), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
 
 ## What changes
 
@@ -65,18 +65,18 @@ On a3c33add:
 
 ## Checks
 
-Run at 0d61ef21f9337706ee8bb8047be00f634e111f1f, which has #457 at 950a811c merged in:
+Run at 211f4e68114acbf1bd79bd6decdfd0c1734fe374, which has #457 at 20dd8605 merged in:
 
-- `cargo test -p scx-step --test composite`: 108 passed, 0 failed. `cargo test -p scx-step --lib`: 166 passed, 0 failed.
+- `cargo test -p scx-step --test composite`: 110 passed, 0 failed. `cargo test -p scx-step --lib`: 166 passed, 0 failed.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
 
-At 23d47958, two merges earlier:
+At 23d47958, three merges earlier:
 
 - `cargo test -p scx-step`, 41 of 43 test programs, all but the two `coil_groove` ones: 967 passed, 0 failed, 7 ignored.
 - `cargo xtask lint`: passed.
 
-At 668bcb01, three merges earlier: all 43 programs, the two `coil_groove` ones included, 967 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed.
+At 668bcb01, four merges earlier: all 43 programs, the two `coil_groove` ones included, 967 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed.
 
 - By hand, outside the tests, at f1c0f1c3 (since then the writer leaves more out and writes an angle two layers share once; it has no new kind of record): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
 
-final: 0d61ef21f9337706ee8bb8047be00f634e111f1f
+final: 211f4e68114acbf1bd79bd6decdfd0c1734fe374
