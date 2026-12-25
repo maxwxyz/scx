@@ -61,6 +61,7 @@ use scx_surface::{Plane, Recognized, Surface, SurfaceError, recognize};
 use crate::end_sheet::{Sheet, SheetExit};
 use crate::flat::Halt;
 use crate::own_turn::OwnTurn;
+use crate::pieces::EdgePieces;
 use crate::retried::Retried;
 use crate::{Leave, Plan, Run, TraceEnd, TraceError};
 
@@ -2888,6 +2889,53 @@ pub(crate) fn open_turn(
     }
     let gap = core::f64::consts::TAU - (tv[1] - tv[0]).abs();
     (gap > 0.0 && !e.is_closed(body).ok()?).then_some(gap)
+}
+
+/// How far past an open end on the edge `e`, an arc of a circle or an ellipse, a run of the chain
+/// of `links` goes round before it meets the run past the chain's other end or the chain itself:
+/// the turn that all its arcs of that one circle leave, half of it where both ends are on it (row
+/// `PF8856`: a rim cut in two by a seam leaves no more open than one that is whole). `None` for any
+/// other curve, and where they leave nothing.
+pub(crate) fn open_turn_past(
+    body: &Brep,
+    e: &crate::link_edge::LinkEdge<'_>,
+    links: &[EdgePieces],
+) -> Option<f64> {
+    let (curve, _) = e.curve(body).ok()?;
+    let (frame, [a, b]) = match curve {
+        Curve::Circle(c) => (*c.frame(), [c.radius().mm(); 2]),
+        Curve::Ellipse(c) => (*c.frame(), [c.semi_x().mm(), c.semi_y().mm()]),
+        _ => return None,
+    };
+    let tol = body.resolution().approx().mm();
+    // what of the turn an edge of a link holds, where it is an arc of the same curve
+    let held = |x: EdgeId| -> Option<f64> {
+        let edge = body.edge(x)?;
+        let EdgeShape::Curve {
+            curve: other,
+            interval,
+        } = edge.shape()
+        else {
+            return None;
+        };
+        let same = matches!(other, Curve::Circle(_) | Curve::Ellipse(_))
+            && [0.0, 0.3, 0.7, 1.0].iter().all(|k| {
+                let p = other.point(interval.min() + k * interval.length());
+                let d = p - frame.origin();
+                let [x, y] = [d.dot(frame.x().as_vec()), d.dot(frame.y().as_vec())];
+                let at = fmath::atan2(y / b, x / a);
+                // the angle runs either way by the curve's sense
+                [at, -at]
+                    .iter()
+                    .any(|t| (curve.point(*t) - p).length() <= tol)
+            });
+        same.then(|| interval.length())
+    };
+    let all = links.iter().flat_map(EdgePieces::iter);
+    let gap = core::f64::consts::TAU - all.filter_map(held).sum::<f64>();
+    let ends = [links.first()?, links.last()?];
+    let both = ends.iter().all(|x| x.iter().any(|x| held(x).is_some()));
+    (gap > 0.0).then_some(if both { 0.5 * gap } else { gap })
 }
 
 /// Whether runs past an open arc's ends to `on` (spine parameters, its ends at `tv`) fit in

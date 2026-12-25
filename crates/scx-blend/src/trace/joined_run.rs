@@ -419,6 +419,18 @@ fn march_joined(
             limit
         };
     }
+    // each end's own cap, the far one read through its link's map, where it is nearer than the
+    // limit: one round an arc keeps the net's two ends apart (row PF8856)
+    let mut caps = lims;
+    let own_cap = run.room.and_then(|r| r.caps.get(1 - end).copied());
+    let far_cap = (last.room.and_then(|r| r.caps.get(far).copied()))
+        .zip(out.maps.last())
+        .map(|(c, (joint, at, scale))| joint + (c - at) / scale);
+    for (i, own) in [(1 - end, own_cap), (end, far_cap)] {
+        if let (Some(c), Some(own)) = (caps.get_mut(i), own) {
+            *c = if i == 0 { c.max(own) } else { c.min(own) };
+        }
+    }
     let wedge_unkept = run.wedge_unkept || tracer.sides.unkept(&spans);
     out.run = Run {
         blend,
@@ -426,7 +438,7 @@ fn march_joined(
         joints,
         lims,
         // the joined spine's parameter is not the member's: its run on keeps these limits
-        room: run.room.map(|r| super::room::Room { caps: lims, ..r }),
+        room: run.room.map(|r| super::room::Room { caps, ..r }),
         // the group's face is its net: no closed form is read off the joined spine
         exact: None,
         sampled: tracer.sampled,

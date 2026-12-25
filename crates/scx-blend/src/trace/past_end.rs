@@ -117,7 +117,12 @@ fn march_past(
         };
         let lim = run.lims.get(end).copied().unwrap_or(t0);
         let want = t0 + dir * EXTENSION * (b.t()[1] - a.t()[0]);
-        if (want - lim) * dir > 0.0 { lim } else { want }
+        // nor past the run's own cap there, which leaves the net's ends apart round an arc
+        let cap = run.room().and_then(|r| r.caps.get(end)).copied();
+        [Some(lim), cap]
+            .into_iter()
+            .flatten()
+            .fold(want, |to, x| if (to - x) * dir > 0.0 { x } else { to })
     };
     if !((limit - t0) * dir > 0.0) {
         return Ok(None);
