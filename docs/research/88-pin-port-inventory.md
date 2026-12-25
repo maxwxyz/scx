@@ -166008,3 +166008,53 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF8509, PF9091 as built (12-25): what closes as a body of planes grows or shrinks is gone
+
+- **What was wrong.** Every face of the block 60 x 40 x 30 with a hole 6 x 6 through it, out by 4 in Offset Face: the
+  hole's walls pass their opposites both ways across, its outline is turned inside out twice, and it winds as a hole
+  2 x 2 does. The positive fill rule of `scx-offset` `planar.rs` left that hole: 123880 for 124032, checked clean,
+  nothing said. The same for blind holes, holes in two walls, a mouth over a chamber, a counterbore and corners. Two cubes
+  that overlap at a corner, moved in until they part, kept a cube between them (PF9091).
+- **The boundary, in one sentence:** the move is made in stages only where every face moves, all out or all in, and faces
+  that look the same way go equally far (`planar.rs`, `grows`), because the stock or the space round it is then swept by one
+  convex shape, so what is left of a gap that closes is defined; every other move is made in one go, as before.
+  Normals are the same within `SAME_DIR` and distances equal within the zone, the widths within which this path takes two
+  planes for one. The hole above, every face by 4 and the block's side x = 60 by a hair more or
+  less: within 0.9 zones 124032.016 and 124031.984, right; past 1.1 zones 123880.020 and 123879.980, the hole 2 x 2 left as
+  before, wrong and not said. The same with one wall of the hole. So the step at the boundary is main's old fault, not a new one.
+- **Why not every move.** A stage cleans the body, and a face that was only passed becomes a face of the new body and
+  goes on from there: a void's floor under a floor pushed down leaves a pillar. With one to three faces going far and the
+  rest 0.0005 either way, stages gave another volume than main in 280 of some 12300 rows main builds, and refused 1046.
+- **The rule** (`planar/stages.rs`). The raw offset is read rightly until a face crosses a place that is already
+  wound twice over. Such a face has met something before, so the loops tell: where a loop meets something at one moment
+  and again at a later one, and something of what hangs together there has turned round, the move is split between the two;
+  where edges turn round in two directions at one place at one moment, it is split at that moment. Else it is one go.
+- **A neck** as wide as it is high closes both ways at once and may have no edge across it to turn round. Two of its long edges
+  then come onto one line along a length, each a corner of the same kind (of the stock, or of the space) and within the
+  other's. The tips of two pieces that pass each other are the other way round, and nothing closes there (`neck_closes`).
+- **The moments are exact.** Every corner is the meet of three planes that keep their directions, so it goes evenly along a
+  line. Corner on face and edge on edge are zeros of linear functions of the part of the move. Nothing is read at points
+  of the result, so there is no sample and no debt. Where between two moments the move is split does not show in the
+  result: a test splits at four places, and the sweep, run at three, gives the same answer in every row.
+- **Two corners that only pass** are no closing (two chambers that meet along an overlap come apart): told where all edges at the
+  place run along one direction or square to it, by whether a wall there loses its width.
+- **The stages** (`join.rs`, `staged`). Each is offset, gated and named, and the next one starts on its body, so what closed is
+  gone from it. Each passes a meeting or stops at one, so it advances; more stages than the body has faces are refused.
+- **A name that was lost.** A face more of whose outline had turned inside out than not was taken to look the other way, and the
+  face of the result on its plane named no origin. What is left the right way round is now named by how the
+  outline winds round it, only where the face names nothing else on that plane. This holds for every move.
+- **A floor and an underside that touch at a corner** and part (`over`): the wall and the side between them get the edge they need.
+- **A corner of two split planes** (`slides`): a wall and the end over it, both cut on along one leaning plane, meet at a corner of
+  four faces in two planes. Moved, the cuts part there; the raw offset had no edge for that and every distance was refused.
+- **Refused by name:** meetings nearer to each other than 16 zones and not within one, where the order matters; a split at a
+  moment when the body touches itself elsewhere.
+- solidcore refuses all of these by name (`an edge of its offset closes to nothing`), so there was no route to port.
+- Open: a hole whose own walls close it while the outside stands or goes elsewhere is left open again as before, silently (a
+  row of its own); round holes, slots and nets are refused where they close, as solidcore refuses the round hole.
+- **Sweep** (5895 rows with a truth by hand or by counting cells; before is main 9ca028b8aa): wrong 684 before, 12 now, all 12 outside the
+  boundary; 824 refused ones build right; 8 wrong ones are refused by name; no right one is lost. Outside the boundary 7200 moves
+  of one to three faces, and those with every other face by 0.0005 out or in (14400), answer the same as before in every row.
+- **Cost** (operation alone, instructions, Prove; Sample within 0.2 %), before and after. No closing: a block 3.75 M and 3.75 M, a
+  plate with 64 holes 1390.0 M and 1389.6 M. One closing in that plate, which needs a split: 1909 M (a wrong body) and 2527 M.
+  Six holes that close one after another: 48.2 M (wrong) and 97.3 M.

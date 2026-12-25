@@ -53,7 +53,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, note_owed};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, Origin, VertexId};
 use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
@@ -80,7 +80,7 @@ use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
 use crate::meets::{Meet, MeetFits, continued_ruled, folds_first, meet_revolved, meet_surface};
 use crate::moved_round;
-use crate::planar::{Planar, planar_offset};
+use crate::planar::{BETWEEN, Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
 
 /// How the offsets of two faces across an edge are joined.
@@ -1575,26 +1575,129 @@ fn resolve(
     if !resolvable {
         return Err(refused);
     }
-    match planar_offset(body, asks, budget, cx) {
+    let every = crate::planar::grows(body, asks);
+    match planar_offset(body, asks, every.then_some(BETWEEN), budget, cx) {
         Ok(None) => Err(refused),
+        // Refused as the winding path's own refusals are, below.
+        Ok(Some(Planar::Closes { at })) => match staged(body, asks, at, BETWEEN, budget, cx) {
+            Err(e) if changes(&e) && !changes(&refused) => Err(refused),
+            other => other,
+        },
         Ok(Some(Planar::Empty)) => Err(match convex_reach(body, asks, budget) {
             Ok(Some(Reach::Empty { short })) => OffsetError::Collapses { short },
             Ok(_) => OffsetError::NoSolid,
             Err(_) => OffsetError::Exhausted,
         }),
-        Ok(Some(Planar::Solid(built))) => {
-            let (brep, changes, warnings) = *built;
-            gate(&brep, cx)?;
-            let mut report = Report::empty(budget.used());
-            report.warnings = warnings;
-            let mut done = Done::new(brep, changes, report);
-            done.report.closed = crate::used_up::closures(body, asks, &done);
-            Ok(done)
-        }
+        Ok(Some(Planar::Solid(built))) => solid(body, asks, *built, budget, cx),
         // The winding path's own refusal hides no more telling cause.
         Err(e) if changes(&e) && !changes(&refused) => Err(refused),
         Err(e) => Err(e),
     }
+}
+
+/// What the winding path built, gated and reported.
+fn solid(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    (brep, changes, warnings): (Brep, Changes, Vec<scx_brep::op::Warning>),
+    budget: &scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    gate(&brep, cx)?;
+    let mut report = Report::empty(budget.used());
+    report.warnings = warnings;
+    let mut done = Done::new(brep, changes, report);
+    done.report.closed = crate::used_up::closures(body, asks, &done);
+    Ok(done)
+}
+
+/// The move `asks` made by winding number in stages, the first as far as its part `at`, where
+/// something has closed that the raw offset would go on counting, and on from there on the body
+/// without it (row `PF8509`, `planar/stages.rs`).
+///
+/// Every stage goes past a contact, or to one, so it advances. More stages than the body has faces
+/// are refused.
+///
+/// perf: one more offset by winding number, with its gate, for each stage (1.3 times the instructions for
+/// one split on a plate with 64 holes, twice for six holes that close in turn).
+pub(crate) fn staged(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    at: f64,
+    between: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let refuse = || {
+        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+            faces: asks.iter().map(|a| a.0).collect(),
+            cause: None,
+        })
+    };
+    // A refusal of a stage names faces the caller does not have.
+    let named = |e: OffsetError| if e.changes_topology() { refuse() } else { e };
+    let part = |asks: &[(FaceId, Length)], k: f64| -> Vec<(FaceId, Length)> {
+        let to = |&(f, d): &(FaceId, Length)| (f, Length::from_mm(d.mm() * k));
+        asks.iter().map(to).collect()
+    };
+    let mut done: Option<Done<Offset>> = None;
+    let (mut left, mut at) = (asks.to_vec(), Some(at));
+    for _ in 0..=body.faces().len() {
+        let from = done.as_ref().map_or(body, |d| &d.body);
+        let now = part(&left, at.unwrap_or(1.));
+        // Each stage reports its own work, and `then` sums them.
+        let mut own = cx.budget();
+        let spent = if done.is_some() {
+            &mut own
+        } else {
+            &mut *budget
+        };
+        let made = match planar_offset(from, &now, Some(between), spent, cx).map_err(named)? {
+            Some(Planar::Closes { at: sooner }) if at.is_none() => {
+                at = Some(sooner);
+                continue;
+            }
+            Some(Planar::Solid(built)) => solid(from, &now, *built, spent, cx).map_err(named)?,
+            Some(Planar::Empty) => return Err(OffsetError::NoSolid),
+            Some(Planar::Closes { .. }) | None => return Err(refuse()),
+        };
+        let rest = match at {
+            Some(k) => going_on(&made, &part(&left, 1. - k)).ok_or_else(refuse)?,
+            None => Vec::new(),
+        };
+        let all = match done {
+            Some(before) => before.then(made),
+            None => made,
+        };
+        if rest.is_empty() {
+            return Ok(all);
+        }
+        (left, at, done) = (rest, None, Some(all));
+    }
+    Err(refuse())
+}
+
+/// What the faces of `done` still have to go, from what the faces they come from had, `left`.
+/// `None` where faces that go on unlike came to lie on one plane: they are one face now, and the
+/// rest of the move cannot part them.
+fn going_on(done: &Done<Offset>, left: &[(FaceId, Length)]) -> Option<Vec<(FaceId, Length)>> {
+    let left: BTreeMap<FaceId, Length> = left.iter().copied().collect();
+    let mut rest = Vec::new();
+    for face in done.body.faces() {
+        let origins = done.changes.faces.origins(face.id());
+        let mut far = origins.into_iter().flat_map(|o| o.iter()).map(|o| match o {
+            Origin::Face(f) => left.get(f).map_or(0., |d| d.mm()),
+            _ => 0.,
+        });
+        let first = far.next()?;
+        if far.any(|d| d != first) {
+            return None;
+        }
+        if first != 0. {
+            rest.push((face.id(), Length::from_mm(first)));
+        }
+    }
+    Some(rest)
 }
 
 /// No asked face and no neighbour across its edges is procedural but `rounds`: the general surface
@@ -3096,7 +3199,7 @@ mod tests {
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
         let block = scx_make::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), cx).unwrap();
-        let none = scx_brep::Changes::default();
+        let none = Changes::default();
         let mut made: Done<Offset> = Done::new(block.body, none, Report::empty(0));
         let ids: Vec<FaceId> = made.body.faces().map(Face::id).collect();
         let open = Undecided::FacesCross {
