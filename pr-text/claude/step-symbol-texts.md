@@ -10,11 +10,14 @@ The recommended practices have no entity for a surface texture or a weld symbol,
 - In a STEP file a symbol travels as a note. `pmi::symbols::drawn` also reads the texts that only a drawn annotation states, with their kind from Table 18 of the PMI practice.
 
 **Decisions**
-- A drawn symbol whose feature cannot be read whole is left out and listed (`Drawings::skipped`). On the whole part it would say something else. A link to an entity the file does not have is passed over.
+- A drawn symbol whose feature cannot be read whole is left out and listed (`Drawings::skipped`). On the whole part it would say something else. So is one whose drawing or text the file does not have. A drawing link whose target is missing is passed over.
 - Only the `pmi validation property` of a drawn element gives a drawn symbol, so a note is not read twice.
 - Nothing is guessed. A text that breaks the form stays a note, and `Note::symbol` gives the cause. A parameter line of another form is `None` and stays in its zone.
 - The specification's layout has the parameters in zone 4, but its examples of section 7.4 have them last of three zones. Zone 3 of three is taken for them only if it has a value that reads.
 - The issue's `SymbolText { kind, text, items }` is `Drawn` for a drawn symbol and `Note` for a written one, so that a symbol is not in two lists.
+
+**Changes to what `main` has**
+- `Skip::Callouts` counts every subtype of `DRAUGHTING_CALLOUT`, also those whose name does not end in `_CALLOUT`, such as `LEADER_DIRECTED_DIMENSION`.
 
 **Checks of the issue**
 
@@ -34,7 +37,7 @@ On the third row: section 8.8 of the specification gives `⩗` (U+2A57) as Bevel
 - No NIST file has a surface texture or a weld. The specification's examples and files made in the tests check this change; no file from a CAD system does.
 
 **Checks that ran**
-- Whole tests of `scx-step`, with the NIST files in place: 1204 passed, 0 failed, 9 ignored (f5f9255a).
-- Clippy for all targets of `scx-step`, warnings as errors: clean (f5f9255a).
-- The tests for the second review were run against the code before the fixes and failed there.
-- Format, `cargo xtask lint` and Clippy over the whole workspace ran on the top of the stack (#456, 19b66004): clean.
+- Whole tests of `scx-step`, with the NIST files in place: 1209 passed, 0 failed, 9 ignored (71502d7d).
+- Clippy for all targets of `scx-step`, warnings as errors: clean (71502d7d).
+- The tests for the second and third review were run against the code before the fixes and failed there.
+- Format, `cargo xtask lint` and Clippy over the whole workspace ran on the top of the stack (#456, 98addad0): clean.

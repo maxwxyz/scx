@@ -18,6 +18,7 @@ In the file a note is a `PROPERTY_DEFINITION` named `semantic text` with one `DE
 - The text and items read for notes are limited to a small multiple of the file's size, so notes that share one long text do not multiply it.
 
 **Changes to what `main` has**
+- A feature that refers to a component or an item the file does not have is skipped as `Skip::Broken`, for every record on it. Before, a tolerance, dimension or pattern was read on what was left.
 - `Reader::gather`, which finds the items of every record, goes through nested features in a loop. A deep chain of them overflowed the stack. #467 has a loop of its own, which can take this one's place.
 - `Skip::Notes` is gone, since the notes are read. A note that cannot be read is an entry of its own, with its cause. The two rows of `each_entity_without_a_record_is_one_entry_with_its_kind` for it are removed.
 - `the_nist_files_say_what_the_records_do_not_hold` now counts the notes read. Its expected numbers are unchanged.
@@ -39,7 +40,7 @@ In the file a note is a `PROPERTY_DEFINITION` named `semantic text` with one `DE
 - `nist_ctc_01` has two more texts, in unnamed properties on an aspect described `NOTE`. They are not in the practice's form and are not read. The attribute reader leaves them out too, as notes, so for now neither reader returns them.
 
 **Checks that ran**
-- Whole tests of `scx-step`, with the NIST files in place: 1181 passed, 0 failed, 9 ignored (d7320ab9).
-- Clippy for all targets of `scx-step`, warnings as errors: clean (d7320ab9).
-- Each test for a review comment was run against the code before its fix and failed there.
-- Format, `cargo xtask lint` and Clippy over the whole workspace ran on the top of the stack (#456, 19b66004): clean.
+- Whole tests of `scx-step`, with the NIST files in place: 1184 passed, 0 failed, 9 ignored (39f86dc4).
+- Clippy for all targets of `scx-step`, warnings as errors: clean (39f86dc4).
+- Each test for a review comment was run against the code before its fix and failed there. The one for the overflow on 32-bit targets fails only on such a target: built for `i686-unknown-linux-musl`, it failed on d7320ab9 and passed on 4bf9b1ef.
+- Format, `cargo xtask lint` and Clippy over the whole workspace ran on the top of the stack (#456, 98addad0): clean.

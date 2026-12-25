@@ -12,7 +12,7 @@ Part of #425 (its third pull request). Stacked on #455, on `main` at 3d2378facc.
 - A face with a tolerance of any kind is left out of the group, as the issue's box has it. Section 6.3 of the practice leaves out only faces with a tolerance of the same type.
 - The practice gives the group no mark, so the writer names it `unless otherwise specified`.
 - Tolerances of the whole part have a list of their own, because every record of `Pmi::tolerances` has at least one item. Both new lists count as geometric tolerances.
-- A general tolerance that cannot be read whole is skipped whole, with its cause. Half a table would give a dimension the wrong tolerance.
+- A general tolerance that cannot be read whole is skipped whole, with its cause. Half a table would give a dimension the wrong tolerance. That includes a table or standard the file refers to and does not have, and a standard without a name.
 - A cell with decimal places and no deviations follows Figure 3 of the practice. Rules WR3 and WR4 of the 2014 edition of the module ask a cell for more than that.
 - The NIST census test adds the tolerances of the whole part to its sum. Its expected values are unchanged.
 
@@ -31,7 +31,7 @@ Part of #425 (its third pull request). Stacked on #455, on `main` at 3d2378facc.
 | A standard and a class are a document and text (point 9) | met, `general_tolerances_read_back_as_they_were_written` |
 
 **Limits**
-- A cell of the table written as a complex instance is not read; its general tolerance is skipped with a cause.
+- `Pmi::standard`, which `main` has already, still reads the standard's product and edition only from simple instances. `Pmi::general` reads both forms.
 - Another system's "unless otherwise specified" group has no mark, so it reads as an ordinary tolerance of its faces and is not checked.
 - No NIST file has a table of general tolerances, so files made in the tests check that part.
 
@@ -42,7 +42,9 @@ Part of #425 (its third pull request). Stacked on #455, on `main` at 3d2378facc.
 The test found a fault. `check_unspecified` held a part's general tolerance against every imported body, so in an assembly it reported the other part's faces as missing. It now takes the indices of the part's own bodies (50724bca).
 
 **Checks that ran**
-All on 19b66004, with the NIST files in place:
-- Whole tests of `scx-step`, `scx-iges`, `scx-cadir` and `scx-rig`: 1408 passed, 0 failed, 9 ignored.
+All on 98addad0, with the NIST files in place:
+- Whole tests of `scx-step`, `scx-iges`, `scx-cadir` and `scx-rig`: 1415 passed, 0 failed, 9 ignored.
 - `step_replay` of `scx-difftest`: passed.
 - Format, `cargo xtask lint` and Clippy over the whole workspace, warnings as errors: clean.
+
+The tests for the third review were run against the code before the fixes and failed there.
