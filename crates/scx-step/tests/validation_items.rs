@@ -900,6 +900,12 @@ fn a_list_that_does_not_read_gives_no_total_of_the_rest() {
          ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#9030,#{rep},#{face}) );\n"
     );
     assert_eq!(of(one, &complex_usage, ""), Outcome::Matches);
+    // A drawing's link to the aspect is no usage of geometry.
+    let drawn = format!(
+        "#9036=( DRAUGHTING_MODEL_ITEM_ASSOCIATION() \
+         ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#9030,#{rep},#{context}) );\n"
+    );
+    assert_eq!(of(one, &complex_usage, &drawn), Outcome::Matches);
     let link = format!(
         "#9040=PROPERTY_DEFINITION('','',#9030);\n#9041=SHAPE_REPRESENTATION('',(#{face}),#{context});\n\
          #9042=( PROPERTY_DEFINITION_REPRESENTATION(#9040,#9041) SHAPE_DEFINITION_REPRESENTATION() );\n"

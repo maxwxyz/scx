@@ -19,7 +19,7 @@ use scx_brep::op::Cx;
 use scx_brep::{EdgeId, FaceId};
 use scx_mass::{Estimate, MassError, RelAccuracy, edge_length, face_area};
 use scx_p21::Exchange;
-use scx_p21::exchange::{Instance, Param};
+use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::product::representation_params;
 
 use super::outcome::Why;
@@ -112,6 +112,12 @@ impl<'e> Aspects<'e> {
     pub(super) fn new(ex: &'e Exchange) -> Self {
         let mut out: BTreeMap<u64, Vec<Option<&Param>>> = BTreeMap::new();
         for (_, e) in ex.instances() {
+            // What a drawing or a requirement links to an aspect is none of its geometry; a
+            // complex instance of such a link has the record of a usage all the same.
+            let links = |r: &Record| r.name.ends_with("_ITEM_ASSOCIATION");
+            if e.records().iter().any(links) {
+                continue;
+            }
             // A complex instance has what it takes from another entity in that one's record.
             let (usages, link): (&[&str], _) = if e.is_complex() {
                 (
