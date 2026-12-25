@@ -166030,6 +166030,7 @@ where the log's net has stopped at the wall. Three faults, on one family of bodi
   walked foot replaces the net's own only where the vertex stands on the side of the end face's uv extent the walk goes out over, and the surface goes
   toward the rail's end all the way from there (`nears`: the derivative's part along the chord is above zero, in intervals): then the way is off
   the face from the vertex on, over what the net has left past it, and passes no foot. Anywhere else the foot on the net stands. Not limited to circles; a procedural surface has no such boxes, and no walk.
+  The boxes cover the exact line to its own ends, its extent and points enclosed outward (t2 1302W: a last knot span of `2^-57` lost in `a + (b - a)`).
 - **A net that closes on itself** (`Ctx::closes_round`). At 19.99999 of 20 the rail's end is the net's other end, and a net with two ends does not
   close there. Refused as `PastSideEdge`, naming 19.98999, which builds. The solids build 19.99999.
 - A round that follows a half-round nose stored as nets builds with it: the lab points `follow_f2_3_nurbs` (solidcore's volume) and

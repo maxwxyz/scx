@@ -14226,6 +14226,10 @@ fn walked(
 /// Whether `fs`, carried on by its end pieces, goes toward `way` all along the straight line `[a, b]` in
 /// its parameters: its derivative along the line has a part along `way` above zero over boxes that cover
 /// the line, so no plane square to `way` is met twice. `false` where the boxes do not show it.
+///
+/// The line is the exact one from `a` to `b`. Its extent and its points are enclosed outward and its ends
+/// are `a` and `b` themselves: with `a` far larger than the last knot span, `a + (b - a)` rounds to
+/// a place short of `b`, and a whole span would go unread (t2 1302W).
 fn nears(
     fs: &Surface,
     [a, b]: [Point2; 2],
@@ -14234,17 +14238,34 @@ fn nears(
 ) -> Result<bool, SurfaceError> {
     /// The most halvings of the line: an arc of a third of a turn takes four.
     const HALVINGS: u32 = 8;
-    let d = b - a;
-    let at = |k: f64| Point2::new(a.x + d.x * k, a.y + d.y * k);
+    let d = [Ivl::difference(b.x, a.x), Ivl::difference(b.y, a.y)];
+    // the line's coordinate from `a` to `b` over `lo..hi` of it: monotone, and never past its ends
+    let over = |[a, b]: [f64; 2], d: Ivl, lo: f64, hi: f64| {
+        let at = |k: f64| {
+            if k <= 0.0 {
+                Ivl::from(a)
+            } else if k >= 1.0 {
+                Ivl::from(b)
+            } else {
+                Ivl::from(a) + d.times_point(k)
+            }
+        };
+        let on = at(lo).hull(at(hi));
+        [on.lo.max(a.min(b)), on.hi.min(a.max(b))]
+    };
     let along =
         |s: Vec3<Ivl>| s.x.times_point(way.x) + s.y.times_point(way.y) + s.z.times_point(way.z);
     let mut left = vec![(0.0, 1.0, 0)];
     while let Some((lo, hi, cut)) = left.pop() {
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         // none over a box so wide that a weight carried on is not shown above zero: halved too
-        let gain = bounds(&[at(lo), at(hi)])
+        let [u, v] = [
+            over([a.x, b.x], d[0], lo, hi),
+            over([a.y, b.y], d[1], lo, hi),
+        ];
+        let gain = Extent2d::from_bounds(u[0], v[0], u[1], v[1])
             .and_then(|b| fs.jet1_over(b))
-            .map(|jet| along(jet.su).times_point(d.x) + along(jet.sv).times_point(d.y));
+            .map(|jet| along(jet.su) * d[0] + along(jet.sv) * d[1]);
         if gain.is_some_and(|g| g.lo > 0.0) {
             continue;
         }
@@ -17290,5 +17311,66 @@ mod walk_tests {
             let [_, end] = walk(&fs, Point3::ORIGIN, q).unwrap();
             assert!((end - on(0.1)).length() < 1e-3, "swap {swap}: {end:?}");
         }
+    }
+
+    /// t2 1302W: `(x(u), v, z(u))` on the knots `-2`, `0` and `h / 2`, `h = 2^-56`, the face over `[-2, -1]`.
+    /// Carried on, it holds `(6, 0, 0)` at `h` and at `4 h`, and is at `(9, 0, -1)` between. The walk
+    /// lands on the second, and `4 h + 1` rounds to 1: the way from `-1` has to be read to `4 h` itself.
+    #[test]
+    fn a_way_is_read_to_its_end_past_a_short_last_span() {
+        let h = f64::EPSILON / 16.0;
+        let first = (0..5).map(|i| {
+            let i = f64::from(i);
+            [-8.0 + 5.0 * i - 8.0 * i * (i - 1.0) / 12.0, 0.0]
+        });
+        let last = (1..5).map(|j| {
+            let j = f64::from(j);
+            let a = j * (j - 1.0) / 12.0;
+            let b = a * (j - 2.0) / 2.0;
+            let c = b * (j - 3.0);
+            [
+                4.0 + j / 16.0 + a / 2.0 - b / 16.0,
+                (a - 0.625 * b + c / 16.0) / 8.0,
+            ]
+        });
+        let rows: Vec<[f64; 2]> = first.chain(last).collect();
+        let along = [vec![-2.0; 5], vec![0.0; 4], vec![h / 2.0; 5]].concat();
+        let along = || KnotVector::new(4, along.clone()).unwrap();
+        let across = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let p = |i: usize, v: usize| [rows[i][0], [0.0, 1.0][v], rows[i][1]];
+        let q = Point3::new(6.0, 0.0, 0.0);
+        let mut ways = Vec::new();
+        for swap in [false, true] {
+            let at = |u: f64, v: f64| {
+                if swap {
+                    Point2::new(v, u)
+                } else {
+                    Point2::new(u, v)
+                }
+            };
+            let net = if swap {
+                let points = (0..2).flat_map(|v| (0..9).map(move |i| (i, v)));
+                let net = Net::new(2, 9, points.map(|(i, v)| p(i, v)).collect()).unwrap();
+                NurbsSurface::new(across(), along(), net, None)
+            } else {
+                let points = (0..9).flat_map(|i| (0..2).map(move |v| (i, v)));
+                let net = Net::new(9, 2, points.map(|(i, v)| p(i, v)).collect()).unwrap();
+                NurbsSurface::new(along(), across(), net, None)
+            };
+            let fs = Surface::Nurbs(Arc::new(net.unwrap()));
+            for (u, to) in [
+                (-1.0, Point3::ORIGIN),
+                (h, q),
+                (2.0 * h, Point3::new(9.0, 0.0, -1.0)),
+                (4.0 * h, q),
+            ] {
+                assert!((fs.point(at(u, 0.0)) - to).length() < 1e-9, "{u}");
+            }
+            let face = bounds(&[at(-2.0, 0.0), at(-1.0, 1.0)]);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let way = walked(&fs, || face, Point3::ORIGIN, q, REACH, &mut budget, &stop);
+            ways.push(way.unwrap());
+        }
+        assert_eq!(ways, [None, None], "along u, along v");
     }
 }
