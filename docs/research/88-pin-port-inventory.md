@@ -163456,3 +163456,25 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **solidcore** refuses all of these but the drafted ones (docs/12
   `shell-of-a-spline-block-with-its-rim-rounded-refused`), so no function of it is ported here.
 - retries: none. sampled: `CreaseStations`, pending.
+
+## PF9145 as built (2026-12-26): the round of a leaned spline wall drops as the straight ones do
+
+- **What was wrong.** A shell of a block with a leaned spline side, its top rim rounded no larger than the wall: every
+  round's offset collapses. A side leaned outward meets its round lower than the straight sides meet theirs, so that
+  round's end runs out convex onto the end walls. Such an end is taken only on a round of a corner, read off the
+  round's rails (`drop.rs`, `PF1960`), and a stored round was given none. So nothing dropped, and the rounds were
+  refused as a chain (`offset_unsupported_blend`). Of a side leaned the other way the straight rounds run out, onto
+  the spline wall, and those have rulings.
+- **Now** a stored round's rails are its edges to the two supports of its definition. The rounds drop, and the
+  cavity is the sharp block's offset. No two rails may have opposite normals (before, the first two only).
+- **Why it is right.** The argument of `PF1960` never used that the round is a cylinder: a ball of the round's radius
+  inside the body without it does not reach the round's own material, whatever the round runs out onto. The rails'
+  normals, read at one place each, choose the route and prove nothing: where two supports do not meet, the deletion
+  refuses.
+- **Also cured.** The twisted loft of acid test 9 with its lower edges rounded, shelled (`acid_9_twisted_loft`
+  `bot_shell`, `PF7689`).
+- **Left under Prove.** Leaned 0.2 degrees either way with a round of 1.5, the spline's round comes from the blend with a
+  net of no bound and no mark, so it is not read as a round and nothing drops: refused by the old name, right under
+  Sample.
+- **solidcore** drops every collapsed face (`offset_executive/p2.rs`, `collapsed_faces`), whatever its edges are.
+- retries: none. sampled: none new.

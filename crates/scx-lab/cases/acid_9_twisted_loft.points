@@ -135,8 +135,7 @@ point bot
   expect match
 
 point bot_shell
-  note Failure: the edges at z 0 rounded r 1, then shelled from the top: scx cannot carry a round through the offset; solidcore builds 16250.414909. Truth not derived.
-  row PF7689
+  note The edges at z 0 rounded r 1, then shelled from the top. Truth 16250.415: the wall is no thinner than the round, so the void is the sharp loft's, 144379.028 less 16289.701 (point loft), and the rounded loft is 144339.742 (point bot).
   mode sample
   param ball no
   param bore no
@@ -146,8 +145,7 @@ point bot_shell
   param top 0.0
   param wall 1.0
   pin {"area":32660.704996159973,"edges":36,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":16250.4149091735}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_blend","node":2,"outcome":"offset_unsupported_blend","rank":0,"volume":null}
+  expect match
 
 point rims
   note The edges at both ends rounded r 1, no shell. Truth 144300.456356 (each end takes 39.285987). Some 260 s, nearly all scx's Full check.
