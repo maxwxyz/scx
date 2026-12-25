@@ -384,6 +384,10 @@ impl Reading<'_> {
             && s.bodies.is_empty()
             && s.curves.is_empty()
             && s.points.is_empty()
+            && s.placements.is_empty()
+            && s.length.is_none()
+            && s.angle.is_none()
+            && !sides
         {
             shapes.remove(at);
         }
@@ -571,12 +575,13 @@ impl Reading<'_> {
         let stated = self.thickness(d);
         let height = if kind == PlyKind::Core && stated.is_none() {
             let bevelled = |s: &&Shape| {
-                let e = self.ex.get(s.representation);
-                e.is_some_and(|e| e.has("BEVELED_SHEET_REPRESENTATION"))
+                let mut from = s.representations.iter().filter_map(|r| self.ex.get(*r));
+                from.any(|e| e.has("BEVELED_SHEET_REPRESENTATION"))
             };
-            let mut heights = shapes.iter().filter(bevelled).filter_map(|s| s.length);
+            let sheets = || shapes.iter().filter(bevelled);
+            let mut heights = sheets().filter_map(|s| s.length);
             let height = heights.next();
-            if heights.any(|h| Some(h) != height) {
+            if heights.any(|h| Some(h) != height) || sheets().any(|s| s.length_rejected) {
                 self.unread.say(d, UnreadKind::Thickness);
                 None
             } else {

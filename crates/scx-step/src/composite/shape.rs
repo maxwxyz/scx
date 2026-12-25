@@ -2,6 +2,9 @@
 //! The shapes of plies, cores and laminate tables (the practice's sections 3.1.1 and 3.1.2.3
 //! to 3.1.2.6), each with its geometry as the file gives it.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -63,6 +66,8 @@ pub struct Shape {
     pub manufacturing: bool,
     /// Its representation (entity id).
     pub representation: u64,
+    /// Every representation its items are from: its own, then those related to it.
+    pub representations: Vec<u64>,
     /// Its solids and sheets, planned as [`read`](crate::read) plans a part's: build them with
     /// [`build_body`](crate::build_body). They are [`ImportedBody::UNNUMBERED`]; the import has
     /// the same ones, with their numbers, in [`Imported::layers`](crate::Imported::layers).
@@ -84,6 +89,12 @@ pub struct Shape {
     /// The angle it states (radians): the bevel of a core's sheet. Of several that differ,
     /// none ([`UnreadKind::Angle`]).
     pub angle: Option<f64>,
+    /// Every body it lists is in [`bodies`](Self::bodies): none was one that does not read, and
+    /// no limit ended the list.
+    pub whole: bool,
+    /// It states a length that is none, or several that differ, which [`length`](Self::length)
+    /// cannot tell from none.
+    pub(super) length_rejected: bool,
 }
 
 /// The surface a table's first layer lies on.
@@ -255,6 +266,10 @@ impl<'a> Geometry<'a> {
         if depth >= MAX_JOINED {
             return Err(too_many(id, MAX_JOINED));
         }
+        // Before the list is copied, which wrappers of one curve would each do.
+        if depth > 0 && self.joined.0 == 0 {
+            return Err(too_many(id, super::MAX_LINKS));
+        }
         let mut listed = skeleton::refs(id, p, usize::from(!e.is_complex()))?;
         if !forward {
             listed.reverse();
@@ -339,6 +354,7 @@ impl<'a> Geometry<'a> {
             kind,
             manufacturing,
             representation: rep,
+            representations: core::iter::once(rep).chain(more.iter().copied()).collect(),
             bodies: Vec::new(),
             surfaces: Vec::new(),
             curves: Vec::new(),
@@ -347,11 +363,17 @@ impl<'a> Geometry<'a> {
             directions: Vec::new(),
             length: None,
             angle: None,
+            whole: true,
+            length_rejected: false,
         };
         let mut stated = Measures::default();
         if self.items(rep, more, &mut shape, &mut stated, links, unread) {
             shape.length = Measures::one(&stated.lengths, rep, UnreadKind::Length, unread);
             shape.angle = Measures::one(&stated.angles, rep, UnreadKind::Angle, unread);
+            shape.length_rejected = shape.length.is_none() && !stated.lengths.is_empty();
+        } else {
+            shape.whole = false;
+            shape.length_rejected = true;
         }
         Some(shape)
     }
@@ -407,7 +429,15 @@ impl<'a> Geometry<'a> {
         to: (&mut Shape, &mut Measures),
         unread: &mut Unsaid,
     ) {
-        if let Err(what) = self.add(rep, context, id, to) {
+        let (shape, stated) = to;
+        if let Err(what) = self.add(rep, context, id, (shape, stated)) {
+            // What is none of these may be a body, or hold one.
+            let none = |e: &Instance| {
+                is_geometry(e)
+                    || e.has("MEASURE_REPRESENTATION_ITEM")
+                    || e.has("DESCRIPTIVE_REPRESENTATION_ITEM")
+            };
+            shape.whole &= self.ex.get(id).is_some_and(none);
             unread.say(id, what);
         }
     }
@@ -422,6 +452,14 @@ impl<'a> Geometry<'a> {
     ) -> core::result::Result<(), UnreadKind> {
         let bad = UnreadKind::of;
         let e = self.get(id).map_err(bad)?;
+        // What two representations of one shape list in units of one size is one item of it.
+        let size = |v: f64| v.to_bits();
+        let units = self
+            .resolved(context)
+            .map(|r| [size(r.units.len), size(r.units.ang)]);
+        if !stated.met.insert((units, id)) {
+            return Ok(());
+        }
         if body_kind(e.name()).is_some() {
             to.bodies.extend(self.body(rep, context, id).map_err(bad)?);
         } else if e.has("AXIS2_PLACEMENT_3D") {
@@ -439,6 +477,12 @@ impl<'a> Geometry<'a> {
                     .and_then(|r| r.direction(id))
                     .map_err(bad)?,
             );
+        } else if is_surface(e) {
+            to.surfaces
+                .push((id, self.surface(context, id).map_err(bad)?));
+        } else if is_curve(e) {
+            // Also one that carries a measure: the offset of the basis it is too.
+            to.curves.push(self.outline(context, id).map_err(bad)?);
         } else if e.has("MEASURE_REPRESENTATION_ITEM") {
             let (length, angle) = (length(self.ex, e), angle(self.ex, e));
             let none = matches!(length, Some(Err(_))) || matches!(angle, Some(Err(_)));
@@ -447,11 +491,6 @@ impl<'a> Geometry<'a> {
             if none {
                 return Err(UnreadKind::Unit);
             }
-        } else if is_surface(e) {
-            to.surfaces
-                .push((id, self.surface(context, id).map_err(bad)?));
-        } else if is_curve(e) {
-            to.curves.push(self.outline(context, id).map_err(bad)?);
         } else {
             return Err(UnreadKind::Item(e.name().to_owned()));
         }
@@ -459,9 +498,10 @@ impl<'a> Geometry<'a> {
     }
 }
 
-/// The measures a shape states.
+/// The measures a shape states, and the items met, each with the sizes of its units.
 #[derive(Default)]
 struct Measures {
+    met: BTreeSet<(Option<[u64; 2]>, u64)>,
     lengths: Vec<core::result::Result<f64, NoValue>>,
     angles: Vec<core::result::Result<f64, NoValue>>,
 }
@@ -554,8 +594,9 @@ fn is_surface(e: &Instance) -> bool {
     e.records().iter().any(|r| {
         let n = r.name.as_str();
         n == "PLANE"
-            || n.ends_with("SURFACE")
+            || (n.ends_with("SURFACE") && !COMPOSITES.contains(&n))
             || n.starts_with("SURFACE_OF")
+            || n == "SURFACE_REPLICA"
             || n.starts_with("B_SPLINE_SURFACE")
     })
 }
@@ -593,9 +634,10 @@ fn shape_kind(name: &str) -> (ShapeKind, bool) {
     (kind, manufacturing)
 }
 
-/// The entities the geometry reader takes as simple instances, each with the supertypes whose
-/// attributes come before its own. A B-spline is read as a complex instance too.
-pub(crate) const CARRIERS: [(&str, &[&str]); 27] = [
+/// The entities the geometry reader takes as simple instances only, each with the supertypes
+/// whose attributes come before its own; a B-spline is read as a complex instance too. The tests
+/// hold this against what the reader takes.
+pub(crate) const CARRIERS: [(&str, &[&str]); 33] = [
     ("CARTESIAN_POINT", &[]),
     ("DIRECTION", &[]),
     ("VECTOR", &[]),
@@ -621,16 +663,47 @@ pub(crate) const CARRIERS: [(&str, &[&str]); 27] = [
     ("CYLINDRICAL_SURFACE", &["ELEMENTARY_SURFACE"]),
     ("CONICAL_SURFACE", &["ELEMENTARY_SURFACE"]),
     ("SPHERICAL_SURFACE", &["ELEMENTARY_SURFACE"]),
+    (
+        "DEGENERATE_TOROIDAL_SURFACE",
+        &["ELEMENTARY_SURFACE", "TOROIDAL_SURFACE"],
+    ),
     ("TOROIDAL_SURFACE", &["ELEMENTARY_SURFACE"]),
     ("SURFACE_OF_REVOLUTION", &["SWEPT_SURFACE"]),
     ("SURFACE_OF_LINEAR_EXTRUSION", &["SWEPT_SURFACE"]),
+    ("OFFSET_SURFACE", &[]),
+    ("RECTANGULAR_TRIMMED_SURFACE", &[]),
+    ("SURFACE_REPLICA", &[]),
+    // What a replica is moved by has a name and a description of its own.
+    (
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM",
+        &[
+            "FUNCTIONALLY_DEFINED_TRANSFORMATION",
+            "CARTESIAN_TRANSFORMATION_OPERATOR",
+            "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
+        ],
+    ),
+    (
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
+        &[
+            "FUNCTIONALLY_DEFINED_TRANSFORMATION",
+            "CARTESIAN_TRANSFORMATION_OPERATOR",
+        ],
+    ),
 ];
+
+/// The representation of a curve in a surface's parameters.
+const PARAMETRIC: &str = "DEFINITIONAL_REPRESENTATION";
 
 /// The geometric entity a complex instance is, as a simple instance: its own attributes after
 /// those it inherits. `None` for one that is read as it is, or is none of these.
 fn simple(e: &Instance) -> Option<Instance> {
-    if !e.is_complex() || e.has("DEGENERATE_TOROIDAL_SURFACE") {
+    if !e.is_complex() {
         return None;
+    }
+    if e.has(PARAMETRIC) {
+        // No item: its name is the representation's.
+        let own = e.record("REPRESENTATION")?;
+        return Some(Instance::simple(PARAMETRIC, own.to_vec()));
     }
     let (kind, inherits) = CARRIERS.iter().find(|c| e.has(c.0))?;
     let mut params = vec![Param::Str(item_name(e).to_owned())];
