@@ -360,13 +360,13 @@ impl Reader<'_> {
     /// by entity, as the reader finds a note's. A shape aspect described `NOTE` was made for the
     /// note and is no feature of the part, so a note on it is on PMI, as NIST's `stc_08` counts.
     fn note_places(&self, records: &BTreeMap<u64, u64>) -> BTreeMap<u64, (u64, Count)> {
-        let shapes = self.gather_notes(BTreeMap::new()).shapes;
-        let place = |on: u64| {
+        let mut notes = self.gather_notes(BTreeMap::new());
+        let mut place = |on: u64| {
             let e = self.find(on)?;
             if e.has("PRODUCT_DEFINITION_SHAPE") {
                 return Some((on, Count::NotesOnPart));
             }
-            if let Some(&shape) = shapes.get(&on) {
+            if let Some(&shape) = notes.shapes.get(&on) {
                 return Some((shape, Count::NotesOnPart));
             }
             if let Some(&shape) = records.get(&on) {
@@ -380,10 +380,13 @@ impl Reader<'_> {
             let described = self.aspect(on).and_then(|p| p.get(1)?.as_str());
             let its_own = described.is_some_and(|d| d.trim().eq_ignore_ascii_case("note"));
             let on_pmi = its_own || e.has("DATUM");
-            Some(if on_pmi {
-                (shape, Count::NotesOnPmi)
-            } else {
-                (shape, Count::NotesOnGeometry)
+            if on_pmi {
+                return Some((shape, Count::NotesOnPmi));
+            }
+            // An aspect without items is the whole part, as the reader has it.
+            Some(match self.note_on(on, &mut notes) {
+                Ok((_, NoteOn::Part)) => (shape, Count::NotesOnPart),
+                _ => (shape, Count::NotesOnGeometry),
             })
         };
         let all = self.note_properties().into_iter();

@@ -1039,3 +1039,146 @@ fn items_whose_number_is_past_32_bits_are_past_the_limit() {
     let why = got.skipped.iter().find(|s| s.entity == 90_001).unwrap();
     assert_eq!(why.why, Skip::TooManyNotes);
 }
+
+/// A note of the text `x`, property #90001, on `on`.
+fn note_on(on: u64) -> String {
+    format!(
+        "#90001=PROPERTY_DEFINITION('semantic text',$,#{on});\n\
+         #90002=PROPERTY_DEFINITION_REPRESENTATION(#90001,#90003);\n\
+         #90003=REPRESENTATION('',(#90004),$);\n\
+         #90004=DESCRIPTIVE_REPRESENTATION_ITEM('','x');\n"
+    )
+}
+
+/// Another property of the part, and an aspect of an occurrence of it, are nothing of the part a
+/// note may be on: it is skipped, and not on the whole part or a part of its own.
+#[test]
+fn a_note_on_a_property_or_on_an_occurrences_aspect_is_skipped() {
+    let (text, pds, rep, [face, _]) = plain();
+    let occurrence = "#90011=PRODUCT_DEFINITION_SHAPE('','',#90012);\n\
+         #90012=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',$,$,$);\n";
+    for on in [
+        format!("#90010=PROPERTY_DEFINITION('semantic text',$,#{pds});\n"),
+        format!("#90010=PROPERTY_DEFINITION('',$,#{pds});\n"),
+        format!("#90010=SHAPE_ASPECT('',$,#90011,.T.);\n{occurrence}"),
+        format!(
+            "#90010=SHAPE_ASPECT('',$,#90011,.T.);\n{occurrence}\
+             #90013=GEOMETRIC_ITEM_SPECIFIC_USAGE('',$,#90010,#{rep},#{face});\n"
+        ),
+    ] {
+        let got = read_pmi(
+            &parse(&with(&text, &(note_on(90_010) + &on)))
+                .unwrap()
+                .exchange,
+        );
+        assert!(got.parts.iter().all(|p| p.pmi.notes.is_empty()), "{on}");
+        let why = got.skipped.iter().find(|s| s.entity == 90_001);
+        let place = Skip::NotePlace { entity: 90_010 };
+        assert_eq!(why.map(|s| &s.why), Some(&place), "{on}");
+    }
+    // An aspect of the part without items is the part, whatever its last attribute.
+    for end in [".T.", ".U.", "$"] {
+        let on = format!("#90010=SHAPE_ASPECT('',$,#{pds},{end});\n");
+        let got = read_pmi(
+            &parse(&with(&text, &(note_on(90_010) + &on)))
+                .unwrap()
+                .exchange,
+        );
+        assert_eq!(got.parts[0].pmi.notes, [Note::new("x", NoteOn::Part)]);
+    }
+}
+
+/// A note on an aspect without items is read on the part, and counts as one there, also where it
+/// has no text and is skipped. One on an aspect made for it, described `NOTE`, is on PMI.
+#[test]
+fn a_note_on_an_empty_aspect_counts_as_one_on_the_part() {
+    let (text, pds, ..) = plain();
+    for (word, on_part) in [("$", 1), ("'NOTE'", 0)] {
+        for says in ["x", ""] {
+            let stated = format!(
+                "#90010=SHAPE_ASPECT('',{word},#{pds},.T.);\n\
+                 #90020=PROPERTY_DEFINITION('pmi validation property','',#{pds});\n\
+                 #90021=PROPERTY_DEFINITION_REPRESENTATION(#90020,#90022);\n\
+                 #90022=REPRESENTATION('',(#90023,#90024,#90025),$);\n\
+                 #90023=INTEGER_REPRESENTATION_ITEM('number of semantic text notes on part',{on_part});\n\
+                 #90024=INTEGER_REPRESENTATION_ITEM('number of semantic text notes on geometry',0);\n\
+                 #90025=INTEGER_REPRESENTATION_ITEM('number of semantic text notes on PMI',{});\n",
+                1 - on_part
+            );
+            let note = note_on(90_010).replace("'x'", &format!("'{says}'"));
+            let ex = parse(&with(&text, &(note + &stated))).unwrap().exchange;
+            let got = read_pmi(&ex);
+            assert_eq!(got.skipped.len(), usize::from(says.is_empty()));
+            let off = counts::check(&ex, &got);
+            assert!(off.iter().all(counts::Mismatch::accounted), "{off:?}");
+            assert_eq!(off.len(), got.skipped.len(), "{word} {off:?}");
+        }
+    }
+}
+
+/// A tolerance on a feature of which one component has no items is skipped, whichever comes
+/// first and whatever kind the empty one is.
+#[test]
+fn a_tolerance_on_a_feature_with_an_empty_component_is_skipped() {
+    let (text, pds, rep, [face, _]) = plain();
+    let ex = parse(&text).unwrap().exchange;
+    let mut units = ex.instances().filter(|(_, e)| e.has("LENGTH_UNIT"));
+    let unit = units.next().unwrap().0;
+    let own = format!(
+        "#90001=FLATNESS_TOLERANCE('','',#90002,#90010);\n\
+         #90002=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#{unit});\n\
+         #90010=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#{pds},.T.);\n\
+         #90011=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+         #90012=GEOMETRIC_ITEM_SPECIFIC_USAGE('',$,#90011,#{rep},#{face});\n"
+    );
+    let empty = [
+        format!("#90013=DATUM_FEATURE('',$,#{pds},.T.);\n"),
+        format!("#90013=SHAPE_ASPECT('',$,#{pds},.T.);\n"),
+        format!(
+            "#90013=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+             #90014=ITEM_IDENTIFIED_REPRESENTATION_USAGE('',$,#90013,#{rep},SET_REPRESENTATION_ITEM(()));\n"
+        ),
+    ];
+    let relate = |a: u64, b: u64| {
+        format!(
+            "#90020=SHAPE_ASPECT_RELATIONSHIP('',$,#90010,#{a});\n\
+             #90021=SHAPE_ASPECT_RELATIONSHIP('',$,#90010,#{b});\n"
+        )
+    };
+    let read = |more: String| read_pmi(&parse(&with(&text, &more)).unwrap().exchange);
+    let whole = read(own.clone() + &relate(90_011, 90_011));
+    assert_eq!(whole.parts[0].pmi.tolerances.len(), 1, "{whole:?}");
+    for empty in empty {
+        for (a, b) in [(90_011, 90_013), (90_013, 90_011)] {
+            let got = read(format!("{own}{empty}{}", relate(a, b)));
+            let why = got.skipped.iter().find(|s| s.entity == 90_001);
+            assert_eq!(why.map(|s| &s.why), Some(&Skip::NoItems), "{empty} {a}");
+        }
+    }
+}
+
+/// A feature of very many different items is read in their order, each once. No verdict here is on
+/// time: holding each item against all before it takes most of a minute, a set takes none of it.
+#[test]
+fn a_note_on_very_many_items_is_read_in_their_order() {
+    const MANY: u64 = 400_000;
+    let (text, pds, rep, _) = plain();
+    let ids: Vec<u64> = (0..MANY).map(|k| 1_000_000 + (k * 7) % MANY).collect();
+    let list: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+    let mut more = note_on(90_010)
+        + &format!(
+            "#90010=SHAPE_ASPECT('',$,#{pds},.T.);\n\
+             #90011=ITEM_IDENTIFIED_REPRESENTATION_USAGE('',$,#90010,#{rep},SET_REPRESENTATION_ITEM(({})));\n",
+            list.join(",")
+        );
+    for id in 1_000_000..1_000_000 + MANY {
+        more += &format!("#{id}=VERTEX_POINT('',#1);\n");
+    }
+    let ex = parse(&with(&text, &more)).unwrap().exchange;
+    let got = read_pmi(&ex);
+    let items = ids.into_iter().map(FileItem::Vertex).collect();
+    assert_eq!(
+        got.parts[0].pmi.notes,
+        [Note::new("x", NoteOn::Items(items))]
+    );
+}
