@@ -453,6 +453,7 @@ impl<'a, 'p> There<'a, 'p> {
                     Record::Dimension(k) => k < p.pmi.dimensions.len(),
                     Record::Tolerance(k) => k < p.pmi.tolerances.len(),
                     Record::Target(k) => k < p.pmi.targets.len(),
+                    Record::Note(k) => k < p.pmi.notes.len(),
                 };
                 let written = self.written.contains(&(part, record_key(record)));
                 if !written && self.part(part).is_some_and(given) {
@@ -561,6 +562,7 @@ const fn record_key(record: Record) -> RecordKey {
         Record::Dimension(k) => (1, k),
         Record::Tolerance(k) => (2, k),
         Record::Target(k) => (3, k),
+        Record::Note(k) => (4, k),
     }
 }
 

@@ -1,23 +1,23 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
-//! The semantic PMI counts of a part (CAx-IF recommended practice 4.1 §10.1.1, Table 22), the
-//! writer's and the reader's. A part states them in one `pmi validation property` on its
+//! The semantic PMI counts of a part (CAx-IF recommended practice 4.1 §10.1.1, Table 22) and
+//! those of its text notes (§7.4.3, Table 17), the writer's and the reader's. A part states them in one `pmi validation property` on its
 //! `PRODUCT_DEFINITION_SHAPE`; [`stated`] reads what a file says and [`check`] compares each
 //! figure with what [`read`](super::read) found for the part, so a record the reader lost, or a
 //! count the file's writer made another way, shows. Nothing here fails or refuses: a mismatch
 //! is a finding for the caller.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
-use super::{Dimension, Pmi, Read, Reader, Tolerance};
+use super::{Dimension, Note, NoteOn, Pmi, Read, Reader, Tolerance};
 
 /// The name every PMI validation property carries.
 const PROPERTY: &str = "pmi validation property";
 
-/// One of the part-level counts of RP 4.1 Table 22.
+/// One of the part-level counts of RP 4.1 Tables 22 and 17.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Count {
     /// `number of semantic pmi elements`: the datums, dimensions, geometric tolerances and datum
@@ -40,10 +40,19 @@ pub enum Count {
     DatumFeatures,
     /// `number of datum targets`: the placed and the explicit ones.
     DatumTargets,
+    /// `number of semantic text notes`: all of the part's. A note is no PMI element
+    /// ([`Self::Elements`], §10.1.1).
+    Notes,
+    /// `number of semantic text notes on part`.
+    NotesOnPart,
+    /// `number of semantic text notes on geometry`.
+    NotesOnGeometry,
+    /// `number of semantic text notes on PMI`.
+    NotesOnPmi,
 }
 
 impl Count {
-    /// Every count the writer states, in the order it writes them.
+    /// Every count the writer states of a part with PMI, in the order it writes them.
     pub const WRITTEN: [Self; 7] = [
         Self::Elements,
         Self::Locations,
@@ -52,6 +61,14 @@ impl Count {
         Self::CompositeTolerances,
         Self::Datums,
         Self::DatumTargets,
+    ];
+
+    /// The counts it states after those of a part with notes.
+    pub const OF_NOTES: [Self; 4] = [
+        Self::Notes,
+        Self::NotesOnPart,
+        Self::NotesOnGeometry,
+        Self::NotesOnPmi,
     ];
 
     /// Its representation item's name.
@@ -66,15 +83,19 @@ impl Count {
             Self::Datums => "number of datums",
             Self::DatumFeatures => "number of datum features",
             Self::DatumTargets => "number of datum targets",
+            Self::Notes => "number of semantic text notes",
+            Self::NotesOnPart => "number of semantic text notes on part",
+            Self::NotesOnGeometry => "number of semantic text notes on geometry",
+            Self::NotesOnPmi => "number of semantic text notes on PMI",
         }
     }
 
     fn of(name: &str) -> Option<Self> {
-        let all = [Self::DatumFeatures]
+        let mut all = [Self::DatumFeatures]
             .into_iter()
             .chain(Self::WRITTEN)
-            .collect::<Vec<_>>();
-        all.into_iter().find(|c| c.name() == name)
+            .chain(Self::OF_NOTES);
+        all.find(|c| c.name() == name)
     }
 }
 
@@ -90,6 +111,12 @@ impl<I> Pmi<I> {
             &tolerances,
             self.targets.len(),
         )
+    }
+
+    /// Each count of `Count::OF_NOTES` of these records.
+    #[must_use]
+    pub fn note_counts(&self) -> [(Count, u64); 4] {
+        of_notes(&self.notes)
     }
 }
 
@@ -121,6 +148,31 @@ pub(crate) fn of_records<I>(
         (Count::CompositeTolerances, n(frames - tolerances.len())),
         (Count::Datums, n(datums)),
         (Count::DatumTargets, n(targets)),
+    ]
+}
+
+/// Each count of `Count::OF_NOTES` of `notes`.
+pub(crate) fn of_notes<'n, I: 'n>(
+    notes: impl IntoIterator<Item = &'n Note<I>>,
+) -> [(Count, u64); 4] {
+    let (mut part, mut geometry, mut pmi) = (0, 0, 0);
+    for note in notes {
+        match note.on {
+            NoteOn::Part => part += 1,
+            NoteOn::Items(_) => geometry += 1,
+            NoteOn::Record(_) => pmi += 1,
+        }
+    }
+    note_figures([part, geometry, pmi])
+}
+
+/// The figures of so many notes on the part, on geometry and on PMI.
+const fn note_figures([part, geometry, pmi]: [u64; 3]) -> [(Count, u64); 4] {
+    [
+        (Count::Notes, part + geometry + pmi),
+        (Count::NotesOnPart, part),
+        (Count::NotesOnGeometry, geometry),
+        (Count::NotesOnPmi, pmi),
     ]
 }
 
@@ -230,8 +282,22 @@ impl Mismatch {
 #[must_use]
 pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
     let reader = Reader::new(ex);
+    let records = read.parts.iter().flat_map(|p| {
+        let ids = p.ids.records().into_keys();
+        ids.map(|id| (id, p.shape))
+    });
+    let places = reader.note_places(&records.collect());
     let mut skipped: BTreeMap<(u64, Count), u64> = BTreeMap::new();
+    let mut unread = BTreeSet::new();
     for s in &read.skipped {
+        if let Some(&(shape, place)) = places.get(&s.entity) {
+            // A note is no element.
+            unread.insert(s.entity);
+            for kind in [Count::Notes, place] {
+                *skipped.entry((shape, kind)).or_default() += 1;
+            }
+            continue;
+        }
         let Some(e) = reader.find(s.entity) else {
             continue;
         };
@@ -244,6 +310,15 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
             *skipped.entry((shape, *kind)).or_default() += 1;
         }
     }
+    let mut notes: BTreeMap<u64, [u64; 3]> = BTreeMap::new();
+    for (_, (shape, place)) in places.iter().filter(|(id, _)| !unread.contains(id)) {
+        let [part, geometry, pmi] = notes.entry(*shape).or_default();
+        *match place {
+            Count::NotesOnPart => part,
+            Count::NotesOnGeometry => geometry,
+            _ => pmi,
+        } += 1;
+    }
     let empty = Pmi::<super::FileItem>::default();
     let mut out = Vec::new();
     for s in stated(ex) {
@@ -253,10 +328,12 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
             .find(|p| p.shape == s.shape)
             .map_or(&empty, |p| &p.pmi);
         let found = pmi.counts();
-        let figure = match s.count {
-            Count::DatumFeatures => found.iter().find(|c| c.0 == Count::Datums),
-            c => found.iter().find(|f| f.0 == c),
+        let notes = note_figures(notes.get(&s.shape).copied().unwrap_or_default());
+        let of = match s.count {
+            Count::DatumFeatures => Count::Datums,
+            c => c,
         };
+        let figure = found.iter().chain(&notes).find(|f| f.0 == of);
         let read_n = figure.map_or(0, |f| f.1);
         if read_n != s.value {
             out.push(Mismatch {
@@ -271,7 +348,51 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
     out
 }
 
+/// Whether a note on the record `e` that is not read is on its items: a datum feature's or a
+/// datum target's, which are shape aspects.
+fn is_feature(e: &Instance) -> bool {
+    e.has("DATUM_FEATURE") || e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE")
+}
+
 impl Reader<'_> {
+    /// Each note of the file by its property: its part's shape and where it is, as the count of
+    /// RP 4.1 Table 17 says it, by the entity the file has it on. `records` are the records read,
+    /// by entity, as the reader finds a note's. A shape aspect described `NOTE` was made for the
+    /// note and is no feature of the part, so a note on it is on PMI, as NIST's `stc_08` counts.
+    fn note_places(&self, records: &BTreeMap<u64, u64>) -> BTreeMap<u64, (u64, Count)> {
+        let mut notes = self.gather_notes(BTreeMap::new());
+        let mut place = |on: u64| {
+            let e = self.find(on)?;
+            if e.has("PRODUCT_DEFINITION_SHAPE") {
+                return Some((on, Count::NotesOnPart));
+            }
+            if let Some(&shape) = notes.shapes.get(&on) {
+                return Some((shape, Count::NotesOnPart));
+            }
+            if let Some(&shape) = records.get(&on) {
+                return Some((shape, Count::NotesOnPmi));
+            }
+            // A record that was skipped: a note on it is skipped too, or is on its items.
+            if let Some((shape, _)) = self.kinds_and_shape(on, e).filter(|_| !is_feature(e)) {
+                return Some((shape, Count::NotesOnPmi));
+            }
+            let shape = self.shape(on)?;
+            let described = self.aspect(on).and_then(|p| p.get(1)?.as_str());
+            let its_own = described.is_some_and(|d| d.trim().eq_ignore_ascii_case("note"));
+            let on_pmi = its_own || e.has("DATUM");
+            if on_pmi {
+                return Some((shape, Count::NotesOnPmi));
+            }
+            // An aspect without items is the whole part, as the reader has it.
+            Some(match self.note_on(on, &mut notes) {
+                Ok((_, NoteOn::Part)) => (shape, Count::NotesOnPart),
+                _ => (shape, Count::NotesOnGeometry),
+            })
+        };
+        let all = self.note_properties().into_iter();
+        all.filter_map(|(id, on)| Some((id, place(on?)?))).collect()
+    }
+
     /// The counts an entity the reader skips would have been in (but for [`Count::Elements`]),
     /// and its part's shape (0 where its references do not lead to one).
     fn kinds_and_shape(&self, id: u64, e: &Instance) -> Option<(u64, &'static [Count])> {

@@ -63,16 +63,20 @@ mod datum;
 mod dimension;
 pub mod elements;
 mod losses;
-
-use body_contexts::body_contexts;
+mod note;
+mod notes;
 mod part;
 mod standard;
 mod target;
 mod tolerance;
 
+use body_contexts::body_contexts;
+
 pub use datum::{Compartment, Datum, DatumRef, Material};
 pub use dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
 pub use losses::{Loss, Partial};
+pub use note::{Line, Note, NoteOn};
+pub(crate) use notes::{PROPERTY as NOTE_PROPERTY, is_note};
 pub use part::{Pmi, Record};
 pub use standard::Standard;
 pub use target::{Target, TargetKind, TargetShape};
@@ -170,9 +174,16 @@ pub enum Skip {
     /// a size as an angle (`ANGULAR_SIZE`), a size or a location along a path
     /// (`DIMENSIONAL_SIZE_WITH_PATH`), or a `GEOMETRIC_TOLERANCE` of no [`ToleranceKind`].
     Kind(String),
-    /// The file's notes (RP 4.1 §7.4: a property named `semantic text`), all in one entry with
-    /// the first one's `PROPERTY_DEFINITION`.
-    Notes(usize),
+    /// A text note with no text.
+    NoText,
+    /// A text note on something other than a part, a feature of it or a record that is read.
+    NotePlace {
+        /// What it is on.
+        entity: u64,
+    },
+    /// A text note past the lines and characters read of a file, which count each time several
+    /// notes share them.
+    TooManyNotes,
     /// The file's drawn PMI (`DRAUGHTING_CALLOUT` and its kinds), all in one entry with the
     /// first one: how the annotations are drawn, not what they say.
     Callouts(usize),
@@ -181,7 +192,7 @@ pub enum Skip {
 /// An entity the reader left out, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skipped {
-    /// The datum feature, dimension, tolerance or datum target; of notes and callouts the first.
+    /// The datum feature, dimension, tolerance, datum target or note; of callouts the first.
     pub entity: u64,
     /// Why.
     pub why: Skip,
@@ -407,7 +418,8 @@ pub fn read(ex: &Exchange) -> Read {
         why: Skip::ToleranceRelationship,
         lost: Vec::new(),
     }));
-    skipped.extend(losses::notes_and_callouts(&r.all));
+    r.notes(&mut parts, &mut skipped);
+    skipped.extend(losses::callouts(&r.all));
     done.partial.extend(r.duplicate_letters(&mut done.room));
     if !parts.is_empty() {
         let standards = Reader::standards(&r.all);
@@ -588,10 +600,19 @@ pub(crate) const SUPPLEMENTAL: [&str; 19] = [
     "BREP_WITH_VOIDS",
 ];
 
-/// Push `item` unless `out` has it.
-fn push_new(out: &mut Vec<FileItem>, item: FileItem) {
-    if !out.contains(&item) {
-        out.push(item);
+/// Items in the order they were found, each once.
+#[derive(Default)]
+struct Found {
+    items: Vec<FileItem>,
+    has: BTreeSet<FileItem>,
+}
+
+impl Found {
+    /// Puts `item` last unless it is there.
+    fn push(&mut self, item: FileItem) {
+        if self.has.insert(item) {
+            self.items.push(item);
+        }
     }
 }
 
@@ -678,6 +699,16 @@ struct Reader<'a> {
 
 type Why<T> = Result<T, Skip>;
 
+/// What stands for a reference the file leaves out where one has to be: no instance has the id 0
+/// (ISO 10303-21 §6.4.4), so looking it up is [`Skip::Broken`], as for an id the file does not
+/// have.
+const NOWHERE: u64 = 0;
+
+/// The id `p` refers to, or [`NOWHERE`].
+fn refers(p: &Param) -> u64 {
+    p.as_ref_id().unwrap_or(NOWHERE)
+}
+
 impl<'a> Reader<'a> {
     fn new(ex: &'a Exchange) -> Self {
         let mut r = Self {
@@ -762,20 +793,21 @@ impl<'a> Reader<'a> {
                         };
                         match item {
                             Some(Param::List(l)) => {
-                                items.extend(l.iter().filter_map(Param::as_ref_id));
+                                items.extend(l.iter().map(refers));
                             }
-                            Some(x) => items.extend(x.as_ref_id()),
-                            None => {}
+                            Some(x) => items.push(refers(x)),
+                            None => items.push(NOWHERE),
                         }
                     }
                 }
                 "SHAPE_ASPECT_RELATIONSHIP" => {
-                    if let (Some(a), Some(b)) = (at(2), at(3)) {
-                        if losses::affected_plane(p) {
-                            planes.push((a, b));
-                        } else {
-                            r.related.entry(a).or_default().push(b);
+                    let plane = losses::affected_plane(p);
+                    match (at(2), at(3)) {
+                        (Some(a), Some(b)) if plane => planes.push((a, b)),
+                        (Some(a), b) if !plane => {
+                            r.related.entry(a).or_default().push(b.unwrap_or(NOWHERE));
                         }
+                        _ => {}
                     }
                 }
                 "SHAPE_ASPECT_DERIVING_RELATIONSHIP" => {
@@ -937,18 +969,29 @@ impl<'a> Reader<'a> {
     /// name or, for a composite aspect with none (RP 4.1 §6.4, §6.5.2: a feature of several
     /// geometric elements, a group, all around, between), those of its component aspects.
     fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
-        let mut out = Vec::new();
-        self.gather(aspect, &mut out, &mut BTreeSet::new())?;
-        if out.is_empty() {
+        let mut out = Found::default();
+        self.gather(aspect, &mut out)?;
+        if out.items.is_empty() {
             return Err(Skip::NoItems);
         }
-        Ok(out)
+        Ok(out.items)
     }
 
-    fn gather(&self, aspect: u64, out: &mut Vec<FileItem>, seen: &mut BTreeSet<u64>) -> Why<()> {
-        if !seen.insert(aspect) {
-            return Ok(());
+    /// Goes through `aspect` and its components in file order, each once. They may lead to one
+    /// another to any depth, so there is no recursion.
+    fn gather(&self, aspect: u64, out: &mut Found) -> Why<()> {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![aspect];
+        while let Some(aspect) = open.pop() {
+            if seen.insert(aspect) {
+                open.extend(self.gather_one(aspect, out)?.into_iter().rev());
+            }
         }
+        Ok(())
+    }
+
+    /// Puts the items `aspect` itself names into `out`, or gives the components it stands for.
+    fn gather_one(&self, aspect: u64, out: &mut Found) -> Why<Vec<u64>> {
         let e = self.get(aspect)?;
         if e.has("CENTRE_OF_SYMMETRY") {
             let source = self
@@ -957,54 +1000,59 @@ impl<'a> Reader<'a> {
                 .ok_or(Skip::CentreNotOfOneFace)?;
             return match self.usages.get(source).map(Vec::as_slice) {
                 Some([face]) if self.get(*face)?.name() == "ADVANCED_FACE" => {
-                    push_new(out, FileItem::Centre(*face));
-                    Ok(())
+                    out.push(FileItem::Centre(*face));
+                    Ok(Vec::new())
                 }
                 _ => Err(Skip::CentreNotOfOneFace),
             };
         }
         if let Some(list) = self.usages.get(&aspect) {
+            if list.is_empty() {
+                return Err(Skip::NoItems);
+            }
             for &id in list {
-                push_new(out, self.item(id)?);
+                out.push(self.item(id)?);
             }
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let parts = self.components(aspect);
-        if !parts.is_empty() && COMPOSITES.iter().any(|n| e.has(n)) {
-            for m in parts {
-                self.gather(m, out, seen)?;
+        if COMPOSITES.iter().any(|n| e.has(n)) {
+            let parts = self.components(aspect)?;
+            if !parts.is_empty() {
+                return Ok(parts);
             }
-            return Ok(());
         }
         // A datum feature with neither: some writers name its items on the `DATUM` it
         // establishes (NIST ctc_02, ftc_06, stc_08).
         if e.has("DATUM_FEATURE") {
+            // Of its own: what a component before it has says nothing of this one.
+            let mut named = false;
             for d in self.related.get(&aspect).into_iter().flatten() {
                 if self.get(*d)?.has("DATUM")
                     && let Some(list) = self.usages.get(d)
                 {
+                    named |= !list.is_empty();
                     for &id in list {
-                        push_new(out, self.item(id)?);
+                        out.push(self.item(id)?);
                     }
                 }
             }
-            if !out.is_empty() {
-                return Ok(());
+            if named {
+                return Ok(Vec::new());
             }
         }
         Err(Skip::NoItems)
     }
 
     /// The component aspects of `aspect`: what it relates to, but the `DATUM` a datum feature
-    /// establishes.
-    fn components(&self, aspect: u64) -> Vec<u64> {
-        self.related
-            .get(&aspect)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|m| self.find(*m).is_some_and(|e| !e.has("DATUM")))
-            .collect()
+    /// establishes. One the file does not have is a cause: the others are not all of it.
+    fn components(&self, aspect: u64) -> Why<Vec<u64>> {
+        let mut out = Vec::new();
+        for &m in self.related.get(&aspect).into_iter().flatten() {
+            if !self.get(m)?.has("DATUM") {
+                out.push(m);
+            }
+        }
+        Ok(out)
     }
 
     /// The face, edge or vertex `id`.
@@ -1241,7 +1289,7 @@ impl<'a> Reader<'a> {
                         .and_then(Param::as_str)
                         == Some("pattern of features"));
             if pattern {
-                let members = self.components(aspect);
+                let members = self.components(aspect)?;
                 if members.len() < 2 {
                     return Err(Skip::PatternTooSmall);
                 }

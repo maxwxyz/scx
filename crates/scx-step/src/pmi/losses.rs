@@ -949,39 +949,16 @@ pub(super) fn affected_plane(p: &[Param]) -> bool {
     })
 }
 
-/// The notes and the drawn callouts of the file, one entry for each of the two that it has.
-pub(super) fn notes_and_callouts(all: &InIdOrder<'_>) -> Vec<Skipped> {
-    let (mut notes, mut callouts) = ((0, 0), (0, 0));
-    let count = |(first, n): &mut (u64, usize), id| {
-        if *n == 0 {
-            *first = id;
-        }
-        *n += 1;
-    };
-    for (id, e) in all.iter() {
-        let note = e
-            .record("PROPERTY_DEFINITION")
-            .and_then(|p| p.first())
-            .and_then(Param::as_str)
-            .is_some_and(|n| n.trim().eq_ignore_ascii_case("semantic text"));
-        if note {
-            count(&mut notes, id);
-        } else if e.records().iter().any(|r| r.name.ends_with("_CALLOUT")) {
-            count(&mut callouts, id);
-        }
-    }
-    let entry = |entity, why| Skipped {
+/// The drawn callouts of the file, all in one entry.
+pub(super) fn callouts(all: &InIdOrder<'_>) -> Option<Skipped> {
+    let callout = |e: &Instance| e.records().iter().any(|r| r.name.ends_with("_CALLOUT"));
+    let mut ids = all.iter().filter(|(_, e)| callout(e)).map(|(id, _)| id);
+    let entity = ids.next()?;
+    Some(Skipped {
         entity,
-        why,
+        why: Skip::Callouts(1 + ids.count()),
         lost: Vec::new(),
-    };
-    [
-        (notes.1 > 0).then(|| entry(notes.0, Skip::Notes(notes.1))),
-        (callouts.1 > 0).then(|| entry(callouts.0, Skip::Callouts(callouts.1))),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    })
 }
 
 #[cfg(test)]

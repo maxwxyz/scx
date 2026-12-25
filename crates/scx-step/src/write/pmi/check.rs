@@ -13,8 +13,8 @@ use super::super::error::PmiCause;
 use super::super::topology::{Named, writable};
 use super::records::{Check, Held, One};
 use crate::pmi::{
-    Datum, Dimension, Item, Limits, Measured, On, Pmi, Qualifier, Target, TargetKind, TargetShape,
-    Tolerance,
+    Datum, Dimension, Item, Limits, Measured, Note, NoteOn, On, Pmi, Qualifier, Record, Target,
+    TargetKind, TargetShape, Tolerance,
 };
 
 /// The records of `pmi`, on the part's `bodies`, that write, and why the others do not. With
@@ -28,6 +28,12 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
     let mut seen = Seen {
         bodies: bodies.iter().map(|b| (b.body, writable(b.body))).collect(),
         figures,
+        records: [
+            pmi.datums.len(),
+            pmi.dimensions.len(),
+            pmi.tolerances.len(),
+            pmi.targets.len(),
+        ],
         given: pmi
             .datums
             .iter()
@@ -42,6 +48,7 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
         One::Dimension(d) => seen.dimension(d),
         One::Target(t) => seen.target(t),
         One::Tolerance(t) => seen.tolerance(t),
+        One::Note(n) => seen.note(n),
     });
     out
 }
@@ -52,6 +59,8 @@ struct Seen<'a, 'p> {
     bodies: Vec<(&'a Brep, Named)>,
     /// Whether a target's area or length is stated.
     figures: bool,
+    /// How many datums, dimensions, tolerances and datum targets are given.
+    records: [usize; 4],
     /// The letters of every datum given, one that does not write too.
     given: BTreeSet<&'p str>,
     /// The letters of the datums that write.
@@ -237,6 +246,24 @@ impl<'p> Seen<'_, 'p> {
         }
         self.targets.insert(number);
         Ok(())
+    }
+
+    /// A note: a text, on what has an entity. One on a record that is given and left out is told
+    /// apart after ([`Held::sift`]).
+    fn note(&self, n: &Note<On>) -> Check {
+        if n.lines.iter().all(|l| l.text.trim_matches('\n').is_empty()) {
+            return Err(PmiCause::NoteText);
+        }
+        let [datums, dimensions, tolerances, targets] = self.records;
+        match &n.on {
+            NoteOn::Part => Ok(()),
+            NoteOn::Items(items) => self.feature(items),
+            NoteOn::Record(Record::Datum(k)) if *k < datums => Ok(()),
+            NoteOn::Record(Record::Dimension(k)) if *k < dimensions => Ok(()),
+            NoteOn::Record(Record::Tolerance(k)) if *k < tolerances => Ok(()),
+            NoteOn::Record(Record::Target(k)) if *k < targets => Ok(()),
+            NoteOn::Record(_) => Err(PmiCause::NoteRecord),
+        }
     }
 
     /// A tolerance and the frames below it, each before those below it as they are written: a

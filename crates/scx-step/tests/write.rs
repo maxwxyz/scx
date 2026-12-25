@@ -46,6 +46,8 @@ mod mesh;
 
 #[path = "write/everything.rs"]
 mod everything;
+#[path = "write/notes.rs"]
+mod notes;
 #[path = "write/pmi.rs"]
 mod pmi;
 #[path = "x/same_file.rs"]

@@ -4,6 +4,7 @@
 
 use super::datum::Datum;
 use super::dimension::{Dimension, Measured};
+use super::note::{Note, NoteOn};
 use super::standard::Standard;
 use super::target::{Target, TargetKind};
 use super::tolerance::Tolerance;
@@ -21,6 +22,8 @@ pub struct Pmi<I> {
     pub tolerances: Vec<Tolerance<I>>,
     /// Its datum targets.
     pub targets: Vec<Target<I>>,
+    /// Its text notes.
+    pub notes: Vec<Note<I>>,
 }
 
 impl<I> Default for Pmi<I> {
@@ -31,6 +34,7 @@ impl<I> Default for Pmi<I> {
             dimensions: Vec::new(),
             tolerances: Vec::new(),
             targets: Vec::new(),
+            notes: Vec::new(),
         }
     }
 }
@@ -46,6 +50,8 @@ pub enum Record {
     Tolerance(usize),
     /// A datum target.
     Target(usize),
+    /// A text note.
+    Note(usize),
 }
 
 impl<I> Pmi<I> {
@@ -56,12 +62,15 @@ impl<I> Pmi<I> {
             && self.dimensions.is_empty()
             && self.tolerances.is_empty()
             && self.targets.is_empty()
+            && self.notes.is_empty()
     }
 
     /// Each record with each item replaced by what `f` makes of it (none, one or several);
-    /// a record with an item `f` refuses is left out, listed with the first refusal. The
-    /// standard is kept.
-    pub fn map<J, X>(
+    /// a record with an item `f` refuses is left out, listed with the first refusal, and so is
+    /// a note on such a record, with the record's refusal. A note on a record keeps to it where
+    /// its index moves; one on a record there is none of stays as it is, for the writer to
+    /// refuse. The standard is kept.
+    pub fn map<J, X: Clone>(
         &self,
         mut f: impl FnMut(&I) -> Result<Vec<J>, X>,
     ) -> (Pmi<J>, Vec<(Record, X)>) {
@@ -152,6 +161,122 @@ impl<I> Pmi<I> {
                 Err(x) => left.push((Record::Target(k), x)),
             }
         }
+        let moved = Moved::new(&left);
+        for (k, n) in self.notes.iter().enumerate() {
+            let on = match &n.on {
+                NoteOn::Part => Ok(NoteOn::Part),
+                NoteOn::Items(items) => all(items).map(NoteOn::Items),
+                NoteOn::Record(r) => moved.to(*r).map(NoteOn::Record),
+            };
+            match on {
+                Ok(on) => out.notes.push(Note {
+                    lines: n.lines.clone(),
+                    on,
+                }),
+                Err(x) => left.push((Record::Note(k), x)),
+            }
+        }
         (out, left)
+    }
+}
+
+/// Where the records of a [`Pmi`] go when some are left out: those, in their order.
+struct Moved<X>(Vec<(Record, X)>);
+
+impl<X: Clone> Moved<X> {
+    /// Without those of `left`.
+    fn new(left: &[(Record, X)]) -> Self {
+        let mut left = left.to_vec();
+        left.sort_by_key(|l| l.0);
+        Self(left)
+    }
+
+    /// How many left out are before `record`.
+    fn before(&self, record: Record) -> usize {
+        self.0.partition_point(|l| l.0 < record)
+    }
+
+    /// Where `record` goes, or why it was left out.
+    fn to(&self, record: Record) -> Result<Record, X> {
+        let at = self.before(record);
+        if let Some((_, x)) = self.0.get(at).filter(|l| l.0 == record) {
+            return Err(x.clone());
+        }
+        let gone = |first: Record| at - self.before(first);
+        Ok(match record {
+            Record::Datum(k) => Record::Datum(k - gone(Record::Datum(0))),
+            Record::Dimension(k) => Record::Dimension(k - gone(Record::Dimension(0))),
+            Record::Tolerance(k) => Record::Tolerance(k - gone(Record::Tolerance(0))),
+            Record::Target(k) => Record::Target(k - gone(Record::Target(0))),
+            Record::Note(_) => record,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A note keeps to its record where records before it are left out, goes with the record's
+    /// own refusal where that one is, and a note on items goes by them.
+    #[test]
+    fn a_note_follows_its_record() {
+        let datum = |letters: &str, item: u8| Datum {
+            letters: letters.to_owned(),
+            items: vec![item],
+        };
+        let pmi = Pmi {
+            datums: vec![datum("A", 1), datum("B", 2), datum("C", 3)],
+            notes: vec![
+                Note::new("part", NoteOn::Part),
+                Note::new("on A", NoteOn::Record(Record::Datum(0))),
+                Note::new("on B", NoteOn::Record(Record::Datum(1))),
+                Note::new("on C", NoteOn::Record(Record::Datum(2))),
+                Note::new("on 2", NoteOn::Items(vec![2])),
+                Note::new("on 3", NoteOn::Items(vec![3])),
+            ],
+            ..Pmi::default()
+        };
+        let (got, left) = pmi.map(|&i| if i == 2 { Err(i) } else { Ok(vec![i, i + 10]) });
+        assert_eq!(
+            left,
+            [
+                (Record::Datum(1), 2),
+                (Record::Note(2), 2),
+                (Record::Note(4), 2)
+            ]
+        );
+        let notes: Vec<_> = got.notes.iter().map(|n| (n.text(), n.on.clone())).collect();
+        assert_eq!(
+            notes,
+            [
+                ("part".to_owned(), NoteOn::Part),
+                ("on A".to_owned(), NoteOn::Record(Record::Datum(0))),
+                ("on C".to_owned(), NoteOn::Record(Record::Datum(1))),
+                ("on 3".to_owned(), NoteOn::Items(vec![3, 13])),
+            ]
+        );
+    }
+
+    /// Notes count by what they are on, and are no PMI elements (RP 4.1 §7.4.3, §10.1.1).
+    #[test]
+    fn notes_are_counted_by_what_they_are_on() {
+        let pmi = Pmi {
+            datums: vec![Datum {
+                letters: "A".to_owned(),
+                items: vec![0],
+            }],
+            notes: vec![
+                Note::new("a\nb", NoteOn::Part),
+                Note::new("c", NoteOn::Items(vec![0])),
+                Note::new("d", NoteOn::Items(vec![0])),
+                Note::new("e", NoteOn::Record(Record::Datum(0))),
+            ],
+            ..Pmi::default()
+        };
+        assert_eq!(pmi.note_counts().map(|c| c.1), [4, 1, 2, 1]);
+        assert_eq!(pmi.counts()[0].1, 1);
+        assert_eq!(pmi.notes[0].lines.len(), 2);
+        assert_eq!(pmi.notes[0].text(), "a\nb");
     }
 }

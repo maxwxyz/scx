@@ -6,6 +6,7 @@
 //! [`check`] and the file's edition say of each, so what is below writes records that passed.
 
 mod check;
+mod notes;
 mod records;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,9 +25,9 @@ use scx_surface::Surface;
 use super::error::PmiCause;
 use super::topology::Named;
 use super::{WriteError, geometry, p42, r, refs, s};
-use crate::pmi::counts::Count;
+use crate::pmi::counts::{Count, of_notes};
 use crate::pmi::{
-    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Record,
+    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, NoteOn, On, Record,
     Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
 };
 
@@ -200,11 +201,19 @@ pub(crate) fn write(
     for &(k, t) in &records.tolerances {
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
     }
+    let of: BTreeMap<Record, u64> = out.done.entities.iter().copied().collect();
+    for &(k, n) in &records.notes {
+        out.note(k, n, &of).map_err(|e| e.into_write(fail))?;
+    }
     out.context(records.standard)
         .map_err(|e| e.into_write(fail))?;
     if counts {
-        out.counts(records.counts())
-            .map_err(|e| e.into_write(fail))?;
+        let mut counts = records.counts().to_vec();
+        // Those of notes only for a part with one, and then all of them (§7.4.3).
+        if !records.notes.is_empty() {
+            counts.extend(of_notes(records.notes.iter().map(|n| n.1)));
+        }
+        out.counts(&counts).map_err(|e| e.into_write(fail))?;
     }
     Ok(out.done)
 }
@@ -230,8 +239,13 @@ pub(crate) fn named(records: &Records<'_>, body: usize) -> Named {
         frames.extend(&t.lower);
     }
     let datums = records.datums.iter().flat_map(|d| &d.1.items);
+    let noted = records.notes.iter().flat_map(|n| match &n.1.on {
+        NoteOn::Items(items) => &items[..],
+        NoteOn::Part | NoteOn::Record(_) => &[],
+    });
     let mut out = Named::default();
-    for on in datums.chain(measured).chain(targets).chain(toleranced) {
+    let on = datums.chain(measured).chain(targets).chain(toleranced);
+    for on in on.chain(noted) {
         match on.item {
             Item::Edge(e) if on.body == body => {
                 out.edges.insert(e);
@@ -602,9 +616,9 @@ impl Out<'_, '_, '_> {
     /// The part's semantic PMI validation properties (RP 4.1 §10.1.1): the number of its
     /// records and of each PMI type of Table 22, every one given (0 for none), combined in one
     /// property (§10.3). An integer representation item's value is written as a real (§10.1).
-    fn counts(&mut self, counts: [(Count, u64); 7]) -> R<()> {
+    fn counts(&mut self, counts: &[(Count, u64)]) -> R<()> {
         let mut items = Vec::with_capacity(counts.len());
-        for (count, n) in counts {
+        for &(count, n) in counts {
             let value = Param::Real(f64::from(u32::try_from(n).unwrap_or(u32::MAX)));
             items.push(self.add("INTEGER_REPRESENTATION_ITEM", vec![s(count.name()), value])?);
         }

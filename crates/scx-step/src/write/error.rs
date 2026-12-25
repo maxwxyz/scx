@@ -180,6 +180,12 @@ pub enum PmiCause {
         /// The datum's letters.
         letters: String,
     },
+    /// A text note with no text.
+    NoteText,
+    /// A text note on a record the part does not have, or on another note.
+    NoteRecord,
+    /// A text note on a record that was left out.
+    RecordLeftOut,
 }
 
 impl PmiCause {
@@ -214,6 +220,9 @@ impl PmiCause {
             Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
             Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
             Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
+            Self::NoteText => "step_pmi_note_text",
+            Self::NoteRecord => "step_pmi_note_record",
+            Self::RecordLeftOut => "step_pmi_record_left_out",
         }
     }
 }
@@ -291,6 +300,9 @@ impl fmt::Display for PmiCause {
                     first.number()
                 )
             }
+            Self::NoteText => f.write_str("a note has no text"),
+            Self::NoteRecord => f.write_str("a note is on a record the part does not have"),
+            Self::RecordLeftOut => f.write_str("the record the note is on was left out"),
             Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
             Self::DatumTargetLeftOut { letters } => {
                 write!(f, "a datum target of its datum `{letters}` was left out")
@@ -643,6 +655,7 @@ const fn record_words(record: Record) -> (&'static str, usize) {
         Record::Dimension(k) => ("dimension", k),
         Record::Tolerance(k) => ("tolerance", k),
         Record::Target(k) => ("datum target", k),
+        Record::Note(k) => ("note", k),
     }
 }
 
@@ -746,6 +759,9 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetExtent
             | Self::Edition { .. }
             | Self::CheckEdition { .. }
+            | Self::NoteText
+            | Self::NoteRecord
+            | Self::RecordLeftOut
             | Self::DatumLeftOut { .. }
             | Self::DatumTargetLeftOut { .. }
             | Self::NoTargetLeft { .. } => Vec::new(),

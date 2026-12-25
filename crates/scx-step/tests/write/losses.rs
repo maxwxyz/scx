@@ -195,8 +195,8 @@ fn an_affected_plane_related_to_its_feature_the_other_way_round_is_not_named() {
     assert_eq!(got.parts, whole.parts);
 }
 
-/// Each single entity the reader has no record for is one entry with its kind; the file's notes
-/// and its drawn callouts are one entry each, with their number.
+/// Each single entity the reader has no record for is one entry with its kind; the file's drawn
+/// callouts are one entry, with their number.
 #[test]
 fn each_entity_without_a_record_is_one_entry_with_its_kind() {
     let whole = changed("", "", "");
@@ -233,15 +233,6 @@ fn each_entity_without_a_record_is_one_entry_with_its_kind() {
         (
             "#60=GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE('g','',#40,#20,(#41));",
             kind("GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE"),
-        ),
-        (
-            "#60=PROPERTY_DEFINITION('semantic text','a note',#43);",
-            Skip::Notes(1),
-        ),
-        (
-            "#60=PROPERTY_DEFINITION('semantic text','a note',#43);
-#61=PROPERTY_DEFINITION('semantic text','another',#1);",
-            Skip::Notes(2),
         ),
         ("#60=DRAUGHTING_CALLOUT('',());", Skip::Callouts(1)),
         (
@@ -963,9 +954,10 @@ fn the_nist_files_say_what_the_records_do_not_hold() {
                 other => panic!("{name} #{entity} {other:?}"),
             }
         }
+        // The notes are read since: none is skipped.
+        found.counted[0] = got.parts.iter().map(|p| p.pmi.notes.len()).sum();
         for s in &got.skipped {
             match &s.why {
-                Skip::Notes(n) => found.counted[0] += n,
                 Skip::Callouts(n) => found.counted[1] += n,
                 Skip::Kind(_) => found.skipped[0] += 1,
                 Skip::CentreNotOfOneFace => found.skipped[1] += 1,

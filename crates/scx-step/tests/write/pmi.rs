@@ -75,7 +75,7 @@ fn vertex(b: &Brep, at: V) -> VertexId {
         .id()
 }
 
-fn on(body: usize, item: Item) -> On {
+pub(super) fn on(body: usize, item: Item) -> On {
     On { body, item }
 }
 
@@ -154,7 +154,6 @@ pub(super) fn every_kind() -> (Vec<Brep>, Pmi<On>) {
     let corner = vertex(&b, [0.0; 3]);
     let pmi = Pmi {
         standard: Some(Standard::Asme2009),
-        targets: vec![],
         datums: vec![
             Datum {
                 letters: "A".into(),
@@ -302,13 +301,14 @@ pub(super) fn every_kind() -> (Vec<Brep>, Pmi<On>) {
                 vec![face(0, 0.0)],
             ),
         ],
+        ..Pmi::default()
     };
     let [p0, p1] = pins;
     (vec![b, p0, p1], pmi)
 }
 
 /// Writes `bodies` as one part with `pmi`.
-fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
+pub(super) fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
     let names = ["Block", "Pin", "Pin 2", "Body"];
     let bodies: Vec<Body<'_>> = bodies
         .iter()
@@ -340,7 +340,7 @@ fn first_on_bodies(read: &Read, built: &[scx_step::Built]) -> (Pmi<On>, Vec<(Rec
 }
 
 /// The first part's `pmi` on the file's entities the write gave for each item.
-fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
+pub(super) fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
     on_file_of(w, 0, pmi)
 }
 
@@ -374,7 +374,7 @@ fn on_file_of(w: &Written, part: usize, pmi: &Pmi<On>) -> Pmi<FileItem> {
     got
 }
 
-fn named<'e>(ex: &'e Exchange, kind: &str) -> Vec<(u64, &'e Instance)> {
+pub(super) fn named<'e>(ex: &'e Exchange, kind: &str) -> Vec<(u64, &'e Instance)> {
     ex.instances().filter(|(_, e)| e.has(kind)).collect()
 }
 
@@ -2135,7 +2135,7 @@ fn nist_files_read_the_standard_they_apply() {
 }
 
 /// The NIST PMI files' folder under `SCX_CORPUS_CACHE`, if it is there.
-fn nist_dir() -> Option<std::path::PathBuf> {
+pub(super) fn nist_dir() -> Option<std::path::PathBuf> {
     let dir = std::path::PathBuf::from(std::env::var_os("SCX_CORPUS_CACHE")?)
         .join("nist-pmi/NIST-PMI-STEP-Files");
     if dir.is_dir() {

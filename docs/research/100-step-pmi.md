@@ -613,8 +613,8 @@ The code is `pmi/losses.rs`.
   `EXTERNALLY_DEFINED_DIMENSION_DEFINITION`, a
   `GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE`, a
   `GEOMETRIC_TOLERANCE` of no kind (a frame below another too, `Broken` before).
-  `Skip::Notes(n)` is the file's notes (RP 4.1 §7.4, a property named `semantic text`) and
-  `Skip::Callouts(n)` its drawn callouts, one entry each with the first one's id.
+  `Skip::Callouts(n)` is the file's drawn callouts, one entry with the first one's id. Its notes
+  were one entry likewise (`Skip::Notes`) until slice 13 read them.
 - **Zone names (RP 4.1 Table 13).** `within a circle` and `within a cylinder` are Ø, `within a
   sphere` SØ, the names between lines or surfaces a width. Any other name was a width before, which
   is wrong for a cone: it is `Zone::Unknown` and one `Loss::ZoneForm`. The names of zones that
@@ -677,7 +677,7 @@ What the 17 AP242 files of NIST have of these kinds
 | value qualifiers | 3: average 2, maximum 1 | ftc_11 |
 | tolerance principle | 4: independency | stc_07 |
 | size as an angle | 1 | ctc_04 |
-| notes | 96 | 13 files |
+| notes (read since slice 13) | 96 | 13 files |
 | drawn callouts | 840 | 16 files |
 
 The value ranges are the ones to look at first: these 35 dimensions state their limits as an
@@ -694,8 +694,48 @@ tessellated ones of the ftc_08 `-tg` file), an affected plane whose relationship
 plane to a toleranced feature, and all but the last of several `PLUS_MINUS_TOLERANCE`s or
 `nominal value`s of one dimension.
 
+## Slice 13: text notes (12-24, issue 425)
+
+RP 4.1 §7.4, Figure 77. `Pmi::notes: Vec<Note<I>>`; a `Note` is its lines, each with the name of
+the variable that holds it and its text, and a `NoteOn`: the part, items, or another record.
+
+- **Written** as a `PROPERTY_DEFINITION` named `semantic text` on the part's shape, on a shape
+  aspect of the items or on the record's entity (a datum's `DATUM_FEATURE`), with one
+  `REPRESENTATION` of one `DESCRIPTIVE_REPRESENTATION_ITEM` for each line. No `GENERAL_PROPERTY`:
+  the figure has none, and with one the property is a user attribute to a reader that does not
+  know the name. Refused: a note with no text (`step_pmi_note_text`), on a record the part does
+  not have or on a note (`step_pmi_note_record`).
+- **Read** from the name, in any case. A property of a datum feature, dimension, tolerance or
+  datum target that is read is on that record (of a frame below another, on the uppermost);
+  one of any other shape aspect is on its items. An aspect the file gives no items at
+  all is a note of the whole part, which is how five of the NIST files write their general notes;
+  one of which only a part has items is skipped (`NoItems`), and so is a datum that is no record
+  (`NotePlace`). The lines are
+  the file's: two files part them by lines of `/n`, others
+  put a whole note in one item, whose line breaks (`\X\0A`) part it into lines. The writer gives
+  each line an item. New skips:
+  `NoText`, `NotePlace`, and `TooManyNotes` past the lines and characters read, which are at most
+  four times what the file holds (or 65536), so that notes sharing one long text do not multiply
+  it.
+- **Carried** by `Pmi::map`: a note on a record keeps to it when its index moves, and is left out
+  with the record's own refusal when the record is.
+- **Left out** with the record it is on (`step_pmi_record_left_out`). A note on a tolerance or an
+  ordinary size is a `PROPERTY_DEFINITION` on that record, which AP242 takes from edition 2 on
+  (D153): it takes the file there, and is left out of a file named to be edition 1.
+- **Counted** (§7.4.3, Table 17) by `Pmi::note_counts`, stated beside the counts of Table 22 for
+  a part that has a note, all four then. A part without one states what it did before. A note is
+  no semantic PMI element (§10.1.1).
+
+All 96 notes of the 17 NIST AP242 files read, every line of them: 14 on the part, 72 on items,
+10 on a record. stc_08 states its 3 notes as
+"on PMI": each is on a shape aspect described `NOTE`, made for it. `check` counts such a note so,
+and its figures agree.
+ctc_01 has two texts more, in properties without a name on an aspect described `NOTE`: they are
+not the practice's form and are not read as notes.
+
+Tests: `crates/scx-step/tests/write/notes.rs`, and the unit tests of `pmi/part.rs`.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.
-- Records for what slice 12 names: the value ranges first, then modifiers, zones, unit basis and
-  notes.
+- Records for what slice 12 names: the value ranges first, then modifiers, zones, unit basis.

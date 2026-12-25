@@ -11,6 +11,9 @@
 //! [`PmiCause::DatumTargetLeftOut`]. Where letters are given twice, the datum a frame means is
 //! not known, so the frames that name them go too, though one of the two is written.
 //!
+//! A note on a record left out goes with it ([`PmiCause::RecordLeftOut`]): it says something of
+//! that record alone.
+//!
 //! A datum itself stays with the targets it has left, and that they are fewer is listed
 //! ([`Omitted::TargetSet`]). With none left it goes, and so does a size that establishes it: the
 //! file would say that the whole feature is the datum ([`PmiCause::NoTargetLeft`]).
@@ -23,15 +26,28 @@ use super::super::Omitted;
 use super::super::edition::{Element, Needs, Taken};
 use super::super::error::PmiCause;
 use crate::pmi::counts::{self, Count};
-use crate::pmi::{Datum, Dimension, On, Pmi, Record, Standard, Target, Tolerance};
+use crate::pmi::{Datum, Dimension, Note, NoteOn, On, Pmi, Record, Standard, Target, Tolerance};
 
 /// The first edition of AP242 that holds a record of a part's PMI.
 pub(crate) type First<'a> = &'a dyn Fn(&Pmi<On>, Record) -> Ap242Edition;
 
-/// Edition 1 holds every record there is: a kind or a value a later one brought is told apart
-/// here. A composite tolerance is one record, so it needs what the latest of its frames does.
-pub(crate) const fn first(_: &Pmi<On>, _: Record) -> Ap242Edition {
-    Ap242Edition::First
+/// Edition 1 holds every record there is, but for a note on a tolerance or an ordinary size: the
+/// note is a property on that record's entity, which takes one only from edition 2 on
+/// ([`super::ON_A_RECORD`]). A composite tolerance is one record, so it needs what the latest of
+/// its frames does.
+pub(crate) fn first(pmi: &Pmi<On>, record: Record) -> Ap242Edition {
+    let Record::Note(k) = record else {
+        return Ap242Edition::First;
+    };
+    match pmi.notes.get(k).map(|n| &n.on) {
+        Some(NoteOn::Record(Record::Tolerance(_))) => super::ON_A_RECORD,
+        Some(&NoteOn::Record(Record::Dimension(k)))
+            if pmi.dimensions.get(k).is_some_and(super::ordinary_size) =>
+        {
+            super::ON_A_RECORD
+        }
+        _ => Ap242Edition::First,
+    }
 }
 
 /// Reports each of `records`, of the PMI `pmi` of the part `part`, with the edition it needs.
@@ -55,6 +71,7 @@ pub(crate) struct Records<'p> {
     pub dimensions: Vec<(usize, &'p Dimension<On>)>,
     pub targets: Vec<(usize, &'p Target<On>)>,
     pub tolerances: Vec<(usize, &'p Tolerance<On>)>,
+    pub notes: Vec<(usize, &'p Note<On>)>,
 }
 
 impl Records<'_> {
@@ -64,7 +81,9 @@ impl Records<'_> {
         let dimensions = self.dimensions.iter().map(|r| Record::Dimension(r.0));
         let targets = self.targets.iter().map(|r| Record::Target(r.0));
         let tolerances = self.tolerances.iter().map(|r| Record::Tolerance(r.0));
-        datums.chain(dimensions).chain(targets).chain(tolerances)
+        let notes = self.notes.iter().map(|r| Record::Note(r.0));
+        let all = datums.chain(dimensions).chain(targets).chain(tolerances);
+        all.chain(notes)
     }
 
     /// Whether there is none.
@@ -73,6 +92,7 @@ impl Records<'_> {
             && self.dimensions.is_empty()
             && self.targets.is_empty()
             && self.tolerances.is_empty()
+            && self.notes.is_empty()
     }
 
     /// Their counts ([`Pmi::counts`]), read off them where they are: a copy of a composite
@@ -96,6 +116,7 @@ pub(super) enum One<'p> {
     Dimension(&'p Dimension<On>),
     Target(&'p Target<On>),
     Tolerance(&'p Tolerance<On>),
+    Note(&'p Note<On>),
 }
 
 pub(super) type Check = Result<(), PmiCause>;
@@ -167,6 +188,7 @@ impl<'p> Held<'p> {
                 dimensions: pmi.dimensions.iter().enumerate().collect(),
                 targets: pmi.targets.iter().enumerate().collect(),
                 tolerances: pmi.tolerances.iter().enumerate().collect(),
+                notes: pmi.notes.iter().enumerate().collect(),
             },
             left: Vec::new(),
         }
@@ -182,8 +204,8 @@ impl<'p> Held<'p> {
     }
 
     /// Leaves out the records `own` gives a cause for, in the order they are written, and those
-    /// that rest on one of them: datums, then dimensions (a size may establish a datum), targets
-    /// and tolerances.
+    /// that rest on one of them: datums, then dimensions (a size may establish a datum), targets,
+    /// tolerances and the notes on them.
     pub(super) fn sift(&mut self, mut own: impl FnMut(Record, One<'p>) -> Check) {
         let Self { records, left } = self;
         let mut lost = Lost::default();
@@ -239,6 +261,14 @@ impl<'p> Held<'p> {
                 datums.try_for_each(|d| lost.whole(&d.letters))
             },
         );
+        let gone: BTreeSet<Record> = left.iter().map(|(record, _)| *record).collect();
+        pass(&mut records.notes, left, Record::Note, |record, n| {
+            own(record, One::Note(n))?;
+            match n.on {
+                NoteOn::Record(on) if gone.contains(&on) => Err(PmiCause::RecordLeftOut),
+                _ => Ok(()),
+            }
+        });
     }
 
     /// What the file's list says of the PMI `pmi` these are the records of
@@ -256,6 +286,7 @@ impl<'p> Held<'p> {
             Record::Dimension(k) => (1, k),
             Record::Target(k) => (2, k),
             Record::Tolerance(k) => (3, k),
+            Record::Note(k) => (4, k),
         });
         out.extend(
             left.into_iter()

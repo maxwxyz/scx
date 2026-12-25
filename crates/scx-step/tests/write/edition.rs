@@ -106,7 +106,7 @@ pub(super) fn plate() -> (Brep, Pmi<On>) {
                 vec![face(1, 40.0)],
             ),
         ],
-        targets: vec![],
+        ..Pmi::default()
     };
     pmi.targets = vec![
         target(&pmi, "A", "1", TargetShape::Point),
