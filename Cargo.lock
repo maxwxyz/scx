@@ -848,13 +848,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scx-pmi-model"
-version = "0.1.0"
-dependencies = [
- "scx-num",
-]
-
-[[package]]
 name = "scx-prismatic"
 version = "0.1.0"
 dependencies = [
@@ -894,7 +887,6 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-p21",
- "scx-pmi-model",
  "scx-step",
  "scx-surface",
 ]
@@ -1027,7 +1019,6 @@ dependencies = [
  "scx-offset",
  "scx-p21",
  "scx-planar",
- "scx-pmi-model",
  "scx-record",
  "scx-repair",
  "scx-ssi",

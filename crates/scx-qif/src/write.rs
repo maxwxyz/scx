@@ -11,9 +11,7 @@ mod xml;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity};
-use scx_pmi_model::dimension::{Location, Size};
-use scx_pmi_model::part::{Pmi, Record};
-use scx_step::pmi::On;
+use scx_step::pmi::{Location, On, Pmi, Record, Size};
 use scx_step::write::Provenance;
 
 use crate::error::QifError;
@@ -182,7 +180,7 @@ pub enum Omission {
     Fit,
     /// A material modifier on a kind of tolerance that has none in QIF.
     Material,
-    /// A zone shape the kind of tolerance does not have in QIF.
+    /// A zone shape the kind of tolerance does not have in QIF, or one that is not known.
     Zone,
     /// Datums on a form tolerance.
     Datums,

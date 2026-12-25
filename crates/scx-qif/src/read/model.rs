@@ -55,7 +55,7 @@ pub struct Model {
     /// identifiers of the records.
     pub requirements: Requirements,
     /// Each record of [`requirements`](Self::requirements) and its number in the document.
-    pub numbers: Vec<(scx_pmi_model::part::Record, u32)>,
+    pub numbers: Vec<(scx_step::pmi::Record, u32)>,
     /// What is not read, and why.
     pub skipped: Vec<NotRead>,
     /// The parts of the document that a model reader passes over, by their elements' names, such

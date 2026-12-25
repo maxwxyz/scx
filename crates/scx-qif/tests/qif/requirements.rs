@@ -7,16 +7,14 @@ use std::f64::consts::FRAC_PI_2;
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_pmi_model::datum::{Compartment, Datum, DatumRef, Material};
-use scx_pmi_model::dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
-use scx_pmi_model::part::{Pmi, Record};
-use scx_pmi_model::standard::Standard;
-use scx_pmi_model::target::{Target, TargetKind, TargetShape};
-use scx_pmi_model::tolerance::{Tolerance, ToleranceKind, Zone};
 use scx_qif::{
     Body, Header, Mark, Omission, Part, QifError, RequirementCause, Requirements, Written, write,
 };
-use scx_step::pmi::{Item, On};
+use scx_step::pmi::{
+    Compartment, Datum, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On, Pmi,
+    Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
+    Zone,
+};
 use scx_surface::Surface;
 
 use crate::bodies::{self, V, frame, run};
@@ -811,6 +809,8 @@ fn what_qif_cannot_say_is_named_and_not_written() {
     round.material = Some(Material::Maximum);
     let mut flat = tolerance(ToleranceKind::Flatness, vec![p.top], 0.1);
     flat.zone = Zone::Diameter;
+    let mut vague = tolerance(ToleranceKind::Position, vec![p.hole], 0.1);
+    vague.zone = Zone::Unknown;
     let mut form = tolerance(ToleranceKind::Flatness, vec![p.top], 0.1);
     form.datums = vec![plain("A")];
     let mut mixed = tolerance(ToleranceKind::Position, vec![p.hole], 0.1);
@@ -829,7 +829,7 @@ fn what_qif_cannot_say_is_named_and_not_written() {
             fit,
             distance,
         ],
-        tolerances: vec![round, flat, form, mixed, section],
+        tolerances: vec![round, flat, form, mixed, section, vague],
         targets: vec![Target {
             datum: "A".to_owned(),
             id: "1".to_owned(),
@@ -853,6 +853,7 @@ fn what_qif_cannot_say_is_named_and_not_written() {
             (Record::Tolerance(2), Omission::Datums),
             (Record::Tolerance(3), Omission::Composite),
             (Record::Tolerance(4), Omission::SectionPlane),
+            (Record::Tolerance(5), Omission::Zone),
         ]
     );
     assert_eq!(w.requirements.len(), 1);
