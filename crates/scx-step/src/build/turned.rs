@@ -5,15 +5,19 @@
 //! that holds the rest, taken for the patch with a wrong sense, is turned over
 //! ([`Note::TurnedFace`]). With the faces beside it that makes the patch side of the cut, every
 //! face pointing inwards, so the shell is turned as well ([`Note::TurnedShell`]). What comes out
-//! is closed and passes every check: a wrong solid, said by two notes that each read as a repair.
-//! The seam pass settles the side wherever the file shows it (`assemble::seam::beside`). The pair
-//! is left where nothing did, and is a finding there ([`Finding::FaceAndShellTurned`]).
+//! is closed and passes every check, and the two notes each read as a repair. So the pair has a
+//! note of its own, [`Note::FaceAndShellTurned`], beside them. The seam pass settles the side
+//! wherever the file shows it (`assemble::seam::beside`); this is for where it does not.
+//!
+//! It is no finding of the check's: the file contradicts itself, and the body may be the one meant
+//! all the same. A ball cut flat whose sense is wrong, with its flat's sense and loop both wrong,
+//! comes in right by the same two turns.
 //!
 //! What tells it from a repair is the faces that were not turned. In the wrong solid they end up
 //! against the sense the file gives them: the flat of a ball cut flat, taken as the flat of the cap,
 //! looks into the ball. Where the file runs the one loop the wrong way round and its sense is right,
-//! as on a rod bent through patches of a torus, every other face keeps its sense, and the notes stay
-//! notes. So they do where every face was turned over: turned with their shell, the faces all have
+//! as on a rod bent through patches of a torus, every other face keeps its sense, and there is no
+//! such note. Nor is there where every face was turned over: turned with their shell, the faces all have
 //! the sense the file gives them.
 //!
 //! A body sewn from faces built one by one is oriented by the stitch, which notes no shell: there
@@ -22,22 +26,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, FaceId, FaceSide};
-use scx_check::Finding;
 use scx_surface::Surface;
 
 use crate::assemble::Assembled;
 use crate::import::Note;
 use crate::read::ImportedBody;
 
-/// The findings for the faces of `body` on a sphere or a torus that were turned over with their
+/// The notes for the faces of `body` on a sphere or a torus that were turned over with their
 /// shells, in the file's order; `built` is the body made of it, `sewn` from its faces or not.
-/// Each takes the place of its face's note and its shell's.
+/// They come beside the notes of each turn.
 pub(super) fn turned_sides(
     body: &ImportedBody,
     built: &Brep,
     sewn: bool,
-    parts: &mut Assembled,
-) -> Vec<Finding> {
+    parts: &Assembled,
+) -> Vec<Note> {
     let mut faces: BTreeSet<u64> = BTreeSet::new();
     let mut shells: BTreeSet<u64> = BTreeSet::new();
     for n in &parts.notes {
@@ -56,18 +59,20 @@ pub(super) fn turned_sides(
     }
     let natural: BTreeMap<u64, bool> = parts.natural.iter().copied().collect();
     let mut found = Vec::new();
-    // The faces and shells whose notes the findings take the place of.
-    let mut said: [BTreeSet<u64>; 2] = Default::default();
+    let mut said: BTreeSet<u64> = BTreeSet::new();
     for s in &body.shells {
         if !(sewn || shells.contains(&s.entity)) {
             continue;
         }
-        let turned: Vec<(u64, FaceId)> = s
+        let turned: Vec<u64> = s
             .faces
             .iter()
             .filter(|f| faces.contains(&f.entity))
-            .filter_map(|f| Some((f.entity, *at.get(&f.entity)?.first()?)))
-            .filter(|&(_, face)| on_closed(built, face))
+            .map(|f| f.entity)
+            .filter(|e| {
+                at.get(e)
+                    .is_some_and(|ids| ids.iter().any(|&id| on_closed(built, id)))
+            })
             .collect();
         let against = s
             .faces
@@ -81,26 +86,13 @@ pub(super) fn turned_sides(
         if turned.is_empty() || !against {
             continue;
         }
-        said[1].insert(s.entity);
-        for (entity, face) in turned {
-            if said[0].insert(entity) {
-                found.push(Finding::FaceAndShellTurned { face });
+        for entity in turned {
+            if said.insert(entity) {
+                found.push(Note::FaceAndShellTurned { face: entity });
             }
         }
     }
-    parts.notes.retain(|n| match n {
-        Note::TurnedFace { face } => !said[0].contains(face),
-        Note::TurnedShell { shell } => !said[1].contains(shell),
-        _ => true,
-    });
     found
-}
-
-/// Whether `finding` is the import's own ([`turned_sides`]), not the check's of the body. The seam
-/// pass settles the side of a face by gaps it always proves, so the body built again with every gap
-/// proved has the same one.
-pub(super) const fn by_import(finding: &Finding) -> bool {
-    matches!(finding, Finding::FaceAndShellTurned { .. })
 }
 
 /// Whether `face` has the material of `built` on the side it looks to: its surface's natural

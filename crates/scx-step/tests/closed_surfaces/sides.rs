@@ -3,20 +3,20 @@
 //! outside of its own, so a rim bounds a patch and, run the other way, all the rest; the reader
 //! must take the side the file means, whichever way the sphere's axes point, wherever the file
 //! starts the loop, and with the cut a hair off the edge it is given. Where nothing in the file
-//! settles the side, a face turned over with its shell is a finding. A point at no pole bounds
+//! settles the side, a face turned over with its shell has a note that says so. A point at no pole bounds
 //! nothing. Every volume is a closed form, or a figure integrated on its own.
 
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::fmt::Write as _;
 
-use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_check::Finding;
+use scx_brep::{Document, UseGeom};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
 use scx_step::{Built, Note, ReadOptions, SolidOrSheet, import};
+use scx_surface::Surface;
 
 use super::{measured, run, text};
 
@@ -1425,76 +1425,64 @@ fn a_ball_with_joined_rims_whose_bounds_run_backwards_is_the_same_ball() {
     }
 }
 
-/// The one body of a file with points left out of its face: a solid with no finding, and how
-/// many points went.
-fn without_points(what: &str, text: &str) -> (f64, f64, usize) {
-    let b = try_read(text).unwrap_or_else(|e| panic!("{what}: {e}"));
-    assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
-    assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
-    let mut out = 0;
-    for n in &b.notes {
-        match n {
-            Note::PointsLeftOut { points, .. } => out += points,
-            n => panic!("{what}: {n:?}"),
-        }
-    }
-    let (v, a) = measured(&b.body);
-    (v, a, out)
-}
-
-/// A `VERTEX_LOOP` at a point that is no pole bounds nothing. A ball of radius 6 with one, or two,
-/// is the whole ball, 288 pi mm³ and 144 pi mm², whichever way its axis points and its face runs,
-/// and a note counts the points. It was refused.
-#[test]
-fn a_ball_with_a_point_on_it_that_is_no_pole_is_the_whole_ball() {
-    let points = [Vec3::new(2.0, 4.0, 4.0), Vec3::new(-4.0, 4.0, -2.0)];
-    for (name, z, x) in AXES {
-        for n in [1, 2] {
-            for same in [true, false] {
-                let what = format!("axis {name}, {n} points, sense {same}");
-                let mut p = Part::new();
-                let sphere = p.sphere(vec(z), vec(x), 6.0);
-                let bounds: Vec<u32> = points[..n].iter().map(|&q| p.at_point(q)).collect();
-                p.face(&bounds, sphere, same);
-                let b = try_read(&p.file(1e-5)).unwrap_or_else(|e| panic!("{what}: {e}"));
-                let (v, a) = measured(&b.body);
-                assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
-                assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
-                assert!((v - 288.0 * PI).abs() < millionth(v), "{what}: {v}");
-                assert!((a - 144.0 * PI).abs() < millionth(a), "{what}: {a}");
-                let left =
-                    |k: &Note| matches!(k, Note::PointsLeftOut { points, .. } if *points == n);
-                assert_eq!(
-                    b.notes.iter().filter(|k| left(k)).count(),
-                    1,
-                    "{what}: {:?}",
-                    b.notes
-                );
+/// The points the faces of `b` have as loops of their own: the surface each is on, and how far off
+/// it the point's edge is recorded to stand, 0 where nothing is.
+fn own_points(b: &Built) -> Vec<(&Surface, f64)> {
+    let mut out = Vec::new();
+    for f in b.body.faces() {
+        for l in f.loops() {
+            let uses: Vec<_> = l.uses().collect();
+            if let [u] = uses[..]
+                && matches!(u.geom(), UseGeom::Point(_))
+            {
+                let far = u.edge().accuracy().map_or(0.0, |r| r.acc.length().mm());
+                out.push((f.surface(), far));
             }
         }
     }
+    out
 }
 
-/// Two bounds at one vertex are one point. The ball was refused as a face with no loop, since the
-/// points left out were counted by vertex and those the file lists by bound.
+/// The one body of a file with points on a face: a solid with no finding and no note but of a
+/// shell turned, its volume and area, and how many [`own_points`] it has.
+fn with_points(what: &str, text: &str) -> (f64, f64, usize) {
+    let b = try_read(text).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
+    assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+    let turned = |n: &Note| matches!(n, Note::TurnedShell { .. });
+    assert!(b.notes.iter().all(turned), "{what}: {:?}", b.notes);
+    let (v, a) = measured(&b.body);
+    (v, a, own_points(&b).len())
+}
+
+/// A ball of radius 6 bounded by points alone is the whole ball, 288 pi mm³ and 144 pi mm²,
+/// whichever way its axis points and its face runs. One point is made a pole, and two bounds at one
+/// vertex are one point. Points no axis holds stay on the ball, where something touches it.
 #[test]
-fn a_ball_with_two_bounds_at_one_point_is_the_whole_ball() {
+fn a_ball_bounded_by_points_alone_is_the_whole_ball() {
+    let points = [
+        Vec3::new(2.0, 4.0, 4.0),
+        Vec3::new(-4.0, 4.0, -2.0),
+        // On the meridian a seam starts from, about the first of the axes.
+        Vec3::new(6.0, 0.0, 0.0),
+    ];
     for (name, z, x) in AXES {
-        let mut p = Part::new();
-        let sphere = p.sphere(vec(z), vec(x), 6.0);
-        let v = p.vertex(Vec3::new(2.0, 4.0, 4.0));
-        let bounds = [p.at_vertex(v), p.at_vertex(v)];
-        p.face(&bounds, sphere, true);
-        let (volume, area, out) = without_points(name, &p.file(1e-5));
-        assert!(
-            (volume - 288.0 * PI).abs() < millionth(volume),
-            "{name}: {volume}"
-        );
-        assert!(
-            (area - 144.0 * PI).abs() < millionth(area),
-            "{name}: {area}"
-        );
-        assert_eq!(out, 1, "{name}");
+        for (at, kept) in [(&[0][..], 0), (&[0, 0], 0), (&[0, 1], 2), (&[0, 1, 2], 3)] {
+            for same in [true, false] {
+                let what = format!("axis {name}, points {at:?}, sense {same}");
+                let mut p = Part::new();
+                let sphere = p.sphere(vec(z), vec(x), 6.0);
+                let vs = points.map(|q| p.vertex(q));
+                let bounds: Vec<u32> = at.iter().map(|&i| p.at_vertex(vs[i])).collect();
+                p.face(&bounds, sphere, same);
+                let (v, a, own) = with_points(&what, &p.file(1e-5));
+                assert!((v - 288.0 * PI).abs() < millionth(v), "{what}: {v}");
+                assert!((a - 144.0 * PI).abs() < millionth(a), "{what}: {a}");
+                // One of them at a pole of the ball's own axes is on its seam.
+                let on_seam = at.contains(&2) && vec(z).cross(points[2]).length() == 0.0;
+                assert_eq!(own, kept - usize::from(on_seam), "{what}");
+            }
+        }
     }
 }
 
@@ -1525,45 +1513,50 @@ fn whole_ring(right: bool, points: &[Vec3]) -> (String, u64) {
     (p.file(1e-5), face)
 }
 
-/// The same on a ring, which has no pole at all, bounded by its seams and a point where another
-/// body touches it: the whole ring.
+/// A ring, which has no pole at all, bounded by its seams and a point where something touches it:
+/// the whole ring, with the point.
 #[test]
 fn a_ring_with_a_point_on_it_is_the_whole_ring() {
     let (text, _) = whole_ring(true, &[Vec3::new(0.0, 20.0, 5.0)]);
-    let (v, a, out) = without_points("ring", &text);
+    let (v, a, own) = with_points("ring", &text);
     assert!((v - 1000.0 * PI * PI).abs() < millionth(v), "{v}");
     assert!((a - 400.0 * PI * PI).abs() < millionth(a), "{a}");
-    assert_eq!(out, 1);
+    assert_eq!(own, 1);
 }
 
-/// A point beside other bounds, on the ball cut flat: it says nothing about the side, wherever it
-/// lies. On the rim's own vertex it is on the loop already, and there is nothing to note.
+/// How far a point may stand off the cut ball does not hang on where the two lie: within the
+/// file's allowance it is a loop of its own on the ball, and past it by more than a thousandth the
+/// file waits by name. In between, far out, a last digit of the coordinates is 7.5e-9, and a point
+/// written at the allowance reads as one a ten thousandth past it: it is kept there, its edge
+/// recording how far off it stands (one within the resolution records nothing), and waits near the origin.
 #[test]
-fn a_cut_ball_with_a_point_on_it_is_the_cut_ball() {
-    for (name, z, x) in [AXES[0], AXES[1]] {
-        for (at, noted) in [
-            (Some(Vec3::new(0.0, 3.0, -4.0)), 1),
-            // On the cap that was cut off.
-            (Some(Vec3::new(0.0, 1.4, 4.8)), 1),
-            (None, 0),
-        ] {
-            let what = format!("axis {name}, point {at:?}");
+fn a_point_off_the_cut_ball_waits_wherever_the_ball_lies() {
+    for far in [0.0, 33_554_432.0] {
+        for (share, on) in [(0.9999, true), (1.0001, far > 0.0), (1.002, false)] {
+            let what = format!("at {far}, {share} of the allowance");
+            let (gap, o): (f64, _) = (share * 1e-5, Vec3::new(far, 0.0, 0.0));
             let mut p = Part::new();
-            let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
-            let sphere = p.sphere(vec(z), vec(x), 5.0);
-            let point = match at {
-                Some(at) => p.at_point(at),
-                // The rim's vertex, the file's second entity.
-                None => p.at_vertex(2),
-            };
-            let bounds = [p.marked(rim, false, true), point];
+            let rim = p.circle(o + UP * 3.0, UP, ACROSS, 4.0);
+            let a = p.axes(o, UP, ACROSS);
+            let sphere = p.add(&format!("SPHERICAL_SURFACE('',#{a},5.)"));
+            let off = Vec3::new(5.0, (gap * (10.0 + gap)).sqrt(), 0.0);
+            let bounds = [p.marked(rim, false, true), p.at_point(o + off)];
             p.face(&bounds, sphere, true);
-            let plane = p.plane(UP * 3.0, UP, ACROSS);
+            let plane = p.plane(o + UP * 3.0, UP, ACROSS);
             let b = p.marked(rim, true, true);
             p.face(&[b], plane, true);
-            let (v, _, out) = without_points(&what, &p.file(1e-5));
-            assert!((v - 448.0 * PI / 3.0).abs() < millionth(v), "{what}: {v}");
-            assert_eq!(out, noted, "{what}");
+            let read = try_read(&p.file(1e-5));
+            if on {
+                let b = read.unwrap_or_else(|e| panic!("{what}: {e}"));
+                let kept = own_points(&b);
+                assert!(
+                    matches!(kept[..], [(Surface::Sphere(_), r)] if r < gap + 5e-8 && (r >= gap - 1e-14 || share < 1.0 && r == 0.0)),
+                    "{what}: {kept:?}"
+                );
+            } else {
+                let e = read.err().unwrap_or_else(|| panic!("{what}: read"));
+                assert!(e.contains("step_waits_vertex_loop"), "{what}: {e}");
+            }
         }
     }
 }
@@ -1577,23 +1570,16 @@ fn read_with(what: &str, text: &str, opts: &ReadOptions) -> Built {
     imp.built.pop().unwrap()
 }
 
-/// Asserts `b` is the wrong side of the ball, of `volume`, with the one finding that its `face`
-/// and its shell were turned over, and no note that says the same.
+/// Asserts `b` is the wrong side of the ball, of `volume`, with a sound check and the one note
+/// that its `face` and its shell were turned over, beside that of the face.
 fn found_turned(what: &str, b: &Built, face: u64, volume: f64) {
     let (v, _) = measured(&b.body);
     assert!((v - volume).abs() < 1e-3, "{what}: {v}");
-    let &(_, id) = b.faces.iter().find(|(entity, _)| *entity == face).unwrap();
-    assert_eq!(
-        b.findings.list,
-        [Finding::FaceAndShellTurned { face: id }],
-        "{what}"
-    );
-    let said = |n: &Note| match *n {
-        Note::TurnedFace { face: f } => f == face,
-        Note::TurnedShell { .. } => true,
-        _ => false,
-    };
-    assert!(!b.notes.iter().any(said), "{what}: {:?}", b.notes);
+    assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+    for want in [Note::TurnedFace { face }, Note::FaceAndShellTurned { face }] {
+        let count = b.notes.iter().filter(|n| **n == want).count();
+        assert_eq!(count, 1, "{what}, {want:?}: {:?}", b.notes);
+    }
 }
 
 /// The floor of a hole: flat, or a spline surface that bulges into the hole by `k` pi / 2 mm³.
@@ -1635,10 +1621,10 @@ fn ball_with_a_wrong_flat((z, x): (Vec3, Vec3), floor: Option<Floor>) -> (String
 
 /// A drilled ball whose flat is written with the wrong sense: the flat contradicts itself, so the
 /// ball's side is not settled, and it comes in as the cap with a peg where the hole is, closed.
-/// The ball's face and the shell were both turned over for it, and that is a finding, no longer
-/// two notes. It stays one where the import heals.
+/// The ball's face and the shell were both turned over for it, and a note says so beside the
+/// two of the turns, also where the import heals.
 #[test]
-fn a_ball_whose_flat_contradicts_itself_is_a_finding() {
+fn a_ball_whose_flat_contradicts_itself_is_noted() {
     for (name, z, x) in [AXES[0], AXES[1]] {
         let (text, ball) = ball_with_a_wrong_flat((vec(z), vec(x)), Some(Floor::Flat));
         for (how, opts) in [
@@ -1654,7 +1640,7 @@ fn a_ball_whose_flat_contradicts_itself_is_a_finding() {
 
 /// The same with a spline floor in the hole, read with the gaps of its edges sampled. A body with
 /// a spline is built again with them proved where its check finds a fault, but which side the
-/// ball's face is does not hang on them: the finding asks for no second build. So the read
+/// ball's face is does not hang on them, and the note asks for no second build. So the read
 /// finishes on what one proved build takes. It was refused, out of budget, with the first build
 /// done.
 #[test]
@@ -1687,7 +1673,7 @@ fn a_ball_turned_with_its_shell_is_not_built_again_for_its_spline_floor() {
 /// round: every face was turned over, the wall too, which its loops bound one way only, and then
 /// the shell. So each face has the sense the file gives it after all, and the notes stay notes.
 #[test]
-fn a_domed_rod_whose_loops_all_run_the_wrong_way_round_is_no_finding() {
+fn a_domed_rod_whose_loops_all_run_the_wrong_way_round_has_the_two_notes_alone() {
     let mut p = Part::new();
     let ends = [0.0, 4.0].map(|h| p.vertex(UP * h + ACROSS * 2.0));
     let [low, high] = [0, 1].map(|i| p.arc([ends[i]; 2], (UP * [0.0, 4.0][i], UP, ACROSS), 2.0));
@@ -1724,27 +1710,34 @@ fn a_domed_rod_whose_loops_all_run_the_wrong_way_round_is_no_finding() {
     );
 }
 
+/// The ball cut flat at z = 3 with a circle of its own for each face, the flat's `off` higher, and
+/// the ball's face as the file's entity.
+fn ball_in_two((z, x): (Vec3, Vec3), off: f64) -> (String, u64) {
+    let mut p = Part::new();
+    let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+    let sphere = p.sphere(z, x, 5.0);
+    let b = p.marked(rim, false, true);
+    p.face(&[b], sphere, true);
+    let ball = u64::from(p.faces[0]);
+    let at = UP * (3.0 + off);
+    let rim = p.circle(at, UP, ACROSS, 4.0);
+    let plane = p.plane(at, UP, ACROSS);
+    let b = p.marked(rim, true, true);
+    p.face(&[b], plane, true);
+    (p.file(1e-3), ball)
+}
+
 /// The ball cut flat with a circle of its own for each face, which only a read that closes gaps
 /// joins. Its faces are built one by one, with none beside them to settle the side, and the
-/// stitch turns what it sews without a note. Along x and y that is the cap, and a finding; along
+/// stitch turns what it sews without a note. Along x and y that is the cap, and is noted; along
 /// z the ball stands as written.
 #[test]
-fn a_ball_sewn_on_the_wrong_side_is_a_finding() {
+fn a_ball_sewn_on_the_wrong_side_is_noted() {
     for (name, z, x) in AXES {
         for off in [0.0, 1e-5] {
             let what = format!("axis {name}, off {off:?}");
-            let mut p = Part::new();
-            let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
-            let sphere = p.sphere(vec(z), vec(x), 5.0);
-            let b = p.marked(rim, false, true);
-            p.face(&[b], sphere, true);
-            let ball = u64::from(p.faces[0]);
-            let at = UP * (3.0 + off);
-            let rim = p.circle(at, UP, ACROSS, 4.0);
-            let plane = p.plane(at, UP, ACROSS);
-            let b = p.marked(rim, true, true);
-            p.face(&[b], plane, true);
-            let b = read_with(&what, &p.file(1e-3), &ReadOptions::default().closing_gaps());
+            let (text, ball) = ball_in_two((vec(z), vec(x)), off);
+            let b = read_with(&what, &text, &ReadOptions::default().closing_gaps());
             assert!(b.stitch.is_some(), "{what}");
             if name == "z" {
                 let (v, _) = measured(&b.body);
@@ -1762,7 +1755,7 @@ fn a_ball_sewn_on_the_wrong_side_is_a_finding() {
 /// it is the rod, with the two notes and no finding (after the pin's
 /// `a_bent_rod_whose_torus_faces_are_all_turned_is_the_rod`, #34575).
 #[test]
-fn a_bent_rod_run_the_wrong_way_round_is_no_finding() {
+fn a_bent_rod_run_the_wrong_way_round_has_the_two_notes_alone() {
     let side = UP.cross(ACROSS);
     let mut p = Part::new();
     let ends = [ACROSS, side].map(|d| p.vertex(d * 6.0));
@@ -1804,7 +1797,7 @@ fn a_bent_rod_run_the_wrong_way_round_is_no_finding() {
 /// shell are turned over, but it has no rim and so no other side to be on. It is the ring of
 /// radii 20 and 5 with the two notes, and no finding.
 #[test]
-fn a_whole_ring_run_the_wrong_way_round_is_no_finding() {
+fn a_whole_ring_run_the_wrong_way_round_has_the_two_notes_alone() {
     let (text, face) = whole_ring(false, &[]);
     let b = read_with("ring", &text, &ReadOptions::default());
     let (v, _) = measured(&b.body);
@@ -2595,4 +2588,44 @@ fn a_ball_on_a_spline_cut_across_its_axis_is_the_ball_less_the_cap() {
         ));
     }
     all_sound(cases);
+}
+
+/// The same two turns can bring the body in right: a ball cut flat with its sense wrong, and its
+/// flat's sense and loop both wrong, is the ball less the cap. The note stands, the file
+/// contradicts itself, but the body has no finding, which would keep a right part from use.
+#[test]
+fn a_ball_that_comes_in_right_by_two_turns_has_no_finding() {
+    for (name, z, x) in AXES {
+        let text = cut_ball((vec(z), vec(x)), 0.0, 1e-5, true);
+        let text = turned_over(&text, "SPHERICAL_SURFACE(", (true, false));
+        let text = turned_over(&text, "=PLANE(", (true, true));
+        let b = read_with(name, &text, &ReadOptions::default());
+        let (v, _) = measured(&b.body);
+        assert!((v - 448.0 * PI / 3.0).abs() < millionth(v), "{name}: {v}");
+        assert!(b.findings.list.is_empty(), "{name}: {:?}", b.findings.list);
+        let said = |n: &&Note| matches!(n, Note::FaceAndShellTurned { .. });
+        assert_eq!(
+            b.notes.iter().filter(said).count(),
+            1,
+            "{name}: {:?}",
+            b.notes
+        );
+    }
+}
+
+/// A point two faces of one body both have on the edge between them, no vertex of that edge, is
+/// inside neither: the file waits by name.
+#[test]
+fn a_point_two_faces_of_a_body_share_waits() {
+    let mut p = Part::new();
+    let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+    let v = p.vertex(UP * 3.0 + UP.cross(ACROSS) * 4.0);
+    let sphere = p.sphere(UP, ACROSS, 5.0);
+    let bounds = [p.marked(rim, false, true), p.at_vertex(v)];
+    p.face(&bounds, sphere, true);
+    let plane = p.plane(UP * 3.0, UP, ACROSS);
+    let bounds = [p.marked(rim, true, true), p.at_vertex(v)];
+    p.face(&bounds, plane, true);
+    let e = try_read(&p.file(1e-5)).err().unwrap();
+    assert!(e.contains("step_waits_vertex_loop"), "{e}");
 }

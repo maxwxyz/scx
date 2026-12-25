@@ -1470,7 +1470,6 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
         Finding::EdgesOverlap { face, a, b, .. } => loops_key(19, *face, *a, *b),
         Finding::SurfaceFlaw { face, .. } => (16, Entity::Face(*face), None, 0, 0),
         Finding::FaceFolds { face, .. } => (26, Entity::Face(*face), None, 0, 0),
-        Finding::FaceAndShellTurned { face } => (29, Entity::Face(*face), None, 0, 0),
         Finding::FacePinched { face, at } => (28, Entity::Face(*face), None, 0, at.z.to_bits()),
         Finding::Slit { face, edge, .. } => {
             (27, Entity::Face(*face), Some(Entity::Edge(*edge)), 0, 0)

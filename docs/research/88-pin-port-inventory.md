@@ -166008,3 +166008,17 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF8987 as built (2026-12-25): balls bounded by points alone, and a face turned with its shell (PR #497, scx#417 steps 3 and 4)
+
+- **Points.** A `VERTEX_LOOP` off the poles is where something touches the face, and is kept as a loop of its own (PF8777). The PR left such points out,
+  as step 3 of the issue asks; but a union leaves the point, scx writes it, and reads back what it wrote. What this adds:
+  - a whole ball bounded by points no one axis holds was refused. It keeps the frame the file gives, each point a loop of its own, its seam on a
+    meridian clear of them. One point, or two opposite each other, are its poles as before (PF8763);
+  - two bounds at one vertex are one point.
+- **A face on a ball or a ring turned over, then its shell** (`build/turned.rs`): `Note::FaceAndShellTurned` beside the two notes, where a face that was not
+  turned lies against its sense in the file. The PR had it as a finding of the check. The same two turns also bring right bodies in: a ball of radius 5 cut at 3 with its
+  sense wrong and its flat's sense and loop both wrong is 469.145, as meant. A finding is a defect of the body, and callers refuse a body for one.
+- It does not name every wrong side: with the ball's sense alone wrong the cut ball is its cap, 54.454, with `TurnedShell` alone, as before.
+- pin-shape: none. sampled: none. retries: none. splits: none. slow-downs: none.
+- Tests: `tests/closed_surfaces/sides.rs`; every closed form's distance in `seam/tips.rs`; the touching balls written, read and written again in `tests/write.rs`.

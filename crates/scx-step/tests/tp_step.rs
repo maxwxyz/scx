@@ -1719,24 +1719,18 @@ fn a_point_off_a_flat_face_waits_however_far_along_it_the_part_lies() {
     }
 }
 
-/// Two `VERTEX_LOOP`s not opposite each other: no one seam reaches both, so the face waits by name.
+/// Two `VERTEX_LOOP`s not opposite each other: no one seam reaches both, so each stays a point on
+/// the whole ball, its seam between the poles of its own frame, with a vertex at each.
 #[test]
-fn two_vertex_loops_no_axis_holds_wait() {
-    let e = try_built(&ball_bounded_by_points(
-        &[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
-        true,
-    ))
-    .unwrap_err();
-    assert!(
-        matches!(
-            e,
-            BuildError::Pending {
-                waits: Waits::VertexLoop,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
+fn two_vertex_loops_no_axis_holds_stay_on_the_whole_ball() {
+    for same_sense in [true, false] {
+        let points = [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0]];
+        let s = built(&ball_bounded_by_points(&points, same_sense));
+        let [regions, shells, faces, _, vertices] = counts(&s);
+        assert_eq!([regions, shells, faces, vertices], [2, 2, 1, 4]);
+        near(vol(&s), 4.0 / 3.0 * PI * 125.0);
+        near(sheet_area(&s), 4.0 * PI * 25.0);
+    }
 }
 
 /// A cylinder radius 3, height 5, about `z`, whose side is bounded by its two rim circles and

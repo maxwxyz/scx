@@ -127,11 +127,10 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     // pcurves show (`Owed::StepEdgeGap`, rows SD147, PF5824). An edge that stands off its
     // face past the zone is not placed so: the build is refused, or its check finds the edge
     // off. Such a body is built again with every gap proved, as under Prove, so a sampled
-    // build never keeps an edge off its face. A stop is never built again. Nor is a body with no
-    // finding but the import's own, which no gap changes ([`turned::by_import`]).
+    // build never keeps an edge off its face. A stop is never built again.
     let proofs = cx.settings.proofs;
     match made(proofs, cx, work) {
-        (Ok(b), _) if b.findings.list.iter().all(turned::by_import) => Ok(b),
+        (Ok(b), _) if b.findings.list.is_empty() => Ok(b),
         (Err(e), _) if e.kind() == ErrorKind::Cancelled || cx.stop.is_set() => Err(e),
         // perf: a second build, of a refused or faulted spline or procedural body (PF5824)
         // under Defer or Sample only
@@ -615,17 +614,13 @@ fn finished(
     let body_out = joined_touching(body_out, &mut parts, cx, work)?;
     linked(&body_out, &parts)?;
     open_closed_shells(body, &body_out, &mut parts);
-    let mut findings = cx
+    let findings = cx
         .metered(work, |cx| {
             scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)
         })
         .map_err(BuildError::Check)?;
-    findings.list.extend(turned::turned_sides(
-        body,
-        &body_out,
-        stitch.is_some(),
-        &mut parts,
-    ));
+    let sides = turned::turned_sides(body, &body_out, stitch.is_some(), &parts);
+    parts.notes.extend(sides);
     // A gap kept within the file's stated uncertainty though past the body's size (row
     // PF2029) holds while the body's edges stay apart at the accuracies it gives them. Where
     // two edges (or an edge and a chain of two, PF2767) or vertices then lie within
