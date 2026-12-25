@@ -80,8 +80,18 @@ struct SectorPatch {
     inside: f64,
     /// `l`, `m`, `n` at the particular solution, each piece's coefficients.
     at_particular: [Vec<Vec<f64>>; 3],
-    /// Their change per free unknown, `k * free + f`.
-    per_free: Vec<Vec<Vec<f64>>>,
+    /// Their change per free unknown: piece, coefficient, `l`, `m`, `n`, then unknown, the
+    /// last side by side as the scan reads them ([`Self::shares`]).
+    per_free: Vec<f64>,
+}
+
+impl SectorPatch {
+    /// The change of component `k` (`l`, `m`, `n`) of a piece's coefficient `i` per each of
+    /// the `free` unknowns.
+    fn shares(&self, free: usize, k: usize, piece: usize, i: usize) -> Option<&[f64]> {
+        let start = ((piece * self.coefficients + i) * 3 + k) * free;
+        self.per_free.get(start..start + free)
+    }
 }
 
 /// The sector rows of a fill (module docs), over `free` unknowns, built when a scan asks.
@@ -151,6 +161,15 @@ impl SectorRows {
         let [first, ..] = &at_particular;
         let coefficients = first.first().map_or(0, Vec::len);
         let count = first.len() * coefficients * weights.len();
+        let mut side_by_side = Vec::with_capacity(first.len() * coefficients * per_free.len());
+        for piece in 0..first.len() {
+            for i in 0..coefficients {
+                for unknown in &per_free {
+                    let c = unknown.get(piece).and_then(|c| c.get(i));
+                    side_by_side.push(*c.ok_or(defect("a sector's coefficients"))?);
+                }
+            }
+        }
         let start = self.slots;
         self.slots += count;
         self.patches.push(SectorPatch {
@@ -162,7 +181,7 @@ impl SectorRows {
             scale,
             inside: INSIDE * factor * scale,
             at_particular,
-            per_free,
+            per_free: side_by_side,
         });
         Ok(())
     }
@@ -236,12 +255,15 @@ impl QpRows for SectorRows {
         scratch.clear();
         scratch.resize(self.free, 0.0);
         let mut dmax = 0.0_f64;
-        for (f, rf) in scratch.iter_mut().enumerate() {
-            let mut s = 0.0;
-            for (k, &wk) in w.iter().enumerate() {
-                s += patch.side * wk * coefficient(&patch.per_free, k * self.free + f, piece, i);
+        for (k, &wk) in w.iter().enumerate() {
+            for (rf, c) in scratch
+                .iter_mut()
+                .zip(patch.shares(self.free, k, piece, i)?)
+            {
+                *rf += patch.side * wk * c;
             }
-            *rf = s;
+        }
+        for s in scratch.iter() {
             dmax = dmax.max(s.abs());
         }
         // no free height in it: the certificate decides it (a NaN is no row either)
@@ -293,8 +315,11 @@ impl QpRows for SectorRows {
                             regular &= c.is_finite() && c.abs() <= big;
                             *v = c;
                             *a = c.abs();
-                            for (f, &yf) in y.iter().enumerate() {
-                                let c = coefficient(&patch.per_free, k * self.free + f, piece, i);
+                            let Some(shares) = patch.shares(self.free, k, piece, i) else {
+                                regular = false;
+                                continue;
+                            };
+                            for (&c, &yf) in shares.iter().zip(y) {
                                 regular &= c.is_finite() && c.abs() <= big;
                                 raw_scale = raw_scale.max(c.abs());
                                 let term = yf * c;
