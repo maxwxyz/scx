@@ -5,10 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_p21::exchange::{Exchange, Instance, ORIENTED_FACE_DEPTH, Param};
+use scx_p21::exchange::{Exchange, Instance, ORIENTED_FACE_DEPTH, Param, Record};
 use scx_p21::product::{body_kind, representation_params};
 
-use super::{Reason, property, reference, text};
+use super::{Reason, filled, property, reference, text};
 
 /// The most entities followed from a PMI record to its part: a tolerance on a dimension of an
 /// aspect of a part's shape needs five.
@@ -114,7 +114,7 @@ pub(super) struct Targets<'a> {
     /// What each aspect asked for is by its description, looked through once: many attributes may
     /// share it.
     described: BTreeMap<u64, Described>,
-    /// The items and aspects that may still be looked at.
+    /// The entries of lists, usages and aspects that may still be looked at.
     looks: usize,
 }
 
@@ -141,8 +141,9 @@ impl<'a> Targets<'a> {
             if is_occurrence(e) {
                 return Ok(On::Occurrence(at));
             }
-            if let Some(p) = e.record("PRODUCT_DEFINITION_SHAPE") {
-                at = reference(p, 2).ok_or(Reason::NotOnAPart { entity: at })?;
+            if e.has("PRODUCT_DEFINITION_SHAPE") {
+                let of = property(e).and_then(|p| reference(p, 2));
+                at = of.ok_or(Reason::NotOnAPart { entity: at })?;
                 continue;
             }
             if is_pmi(e) {
@@ -188,8 +189,13 @@ impl<'a> Targets<'a> {
 
     /// The part number of part `#definition`: its `PRODUCT`'s id.
     pub(super) fn part_number(&self, definition: u64) -> Option<&'a str> {
-        let formation = reference(self.ex.get(definition)?.params(), 2)?;
-        let product = reference(self.ex.get(formation)?.params(), 2)?;
+        // A complex instance has them in the supertype's record.
+        let of = |id, record| {
+            let e = self.ex.get(id)?;
+            reference(e.record(record).unwrap_or_else(|| e.params()), 2)
+        };
+        let formation = of(definition, "PRODUCT_DEFINITION")?;
+        let product = of(formation, "PRODUCT_DEFINITION_FORMATION")?;
         self.ex.get(product)?.record("PRODUCT")?.first()?.as_str()
     }
 
@@ -209,6 +215,7 @@ impl<'a> Targets<'a> {
             } else if let Some(p) = e
                 .record("SHAPE_ASPECT")
                 .or_else(|| e.record("SHAPE_ASPECT_RELATIONSHIP"))
+                .or_else(|| property(e))
             {
                 reference(p, 2)
             } else if let Some(p) = e.record("DIMENSIONAL_SIZE") {
@@ -269,10 +276,13 @@ impl<'a> Targets<'a> {
                     .and_then(representation_params)
                     .and_then(|p| p.get(1))
                     .and_then(Param::as_list);
-                for item in named.unwrap_or(&[]).iter().filter_map(Param::as_ref_id) {
+                for item in named.unwrap_or(&[]) {
+                    // Also one that names nothing: many aspects may share the list.
                     look()?;
-                    own = true;
-                    list(&mut items, item);
+                    if let Some(item) = item.as_ref_id() {
+                        own = true;
+                        list(&mut items, item);
+                    }
                 }
             }
             if !own && ex.get(at).is_some_and(is_composite) {
@@ -295,6 +305,12 @@ impl Aspects {
     fn new(ex: &Exchange) -> Self {
         let mut out = Self::default();
         for (_, e) in ex.in_id_order().iter() {
+            // What a drawing or a requirement links to an aspect is none of its geometry. The
+            // complex instance has the record of a usage all the same.
+            let links = |r: &Record| r.name.contains("_ITEM_ASSOCIATION");
+            if e.records().iter().any(links) {
+                continue;
+            }
             let usage = filled(
                 e,
                 [
@@ -349,13 +365,6 @@ impl Aspects {
         }
         out
     }
-}
-
-/// The attributes of `e` in the first of `records` that has any: a complex instance keeps those a
-/// type inherits in the record of the supertype, and the type's own record may be empty.
-fn filled<'a>(e: &'a Instance, records: [&str; 2]) -> Option<&'a [Param]> {
-    let mut filled = records.into_iter().filter_map(|name| e.record(name));
-    filled.find(|p| !p.is_empty())
 }
 
 /// Whether `e` is a part: a product's definition.
@@ -426,25 +435,36 @@ fn is_composite(e: &Instance) -> bool {
     .any(|n| e.has(n))
 }
 
-/// What item `#id` is. A face or an edge named through its oriented use is the one used.
+/// The oriented uses of an item, each with the place of the one used in a simple instance: after
+/// what it inherits, which a complex instance has in other records.
+const USES: [(&str, usize); 4] = [
+    ("ORIENTED_FACE", 2),
+    ("ORIENTED_EDGE", 3),
+    ("ORIENTED_CLOSED_SHELL", 2),
+    ("ORIENTED_OPEN_SHELL", 2),
+];
+
+/// What item `#id` is. One named through its oriented use is the one used.
 fn kind(ex: &Exchange, id: u64) -> Item {
     let mut at = id;
     for _ in 0..=ORIENTED_FACE_DEPTH {
         let Some(e) = ex.get(at) else { break };
-        let used = match e.name() {
-            "ADVANCED_FACE" | "FACE_SURFACE" => return Item::Face(at),
-            "EDGE_CURVE" => return Item::Edge(at),
-            "VERTEX_POINT" => return Item::Vertex(at),
-            "CLOSED_SHELL" | "OPEN_SHELL" => return Item::Body(at),
-            n if body_kind(n).is_some() => return Item::Body(at),
-            "ORIENTED_FACE" => reference(e.params(), 2),
-            "ORIENTED_EDGE" => reference(e.params(), 3),
-            _ => None,
-        };
-        match used {
-            Some(used) => at = used,
-            None => break,
+        let mut uses = USES.into_iter();
+        if let Some((p, place)) = uses.find_map(|(name, place)| Some((e.record(name)?, place))) {
+            match reference(p, if e.is_complex() { 0 } else { place }) {
+                Some(used) => at = used,
+                None => break,
+            }
+            continue;
         }
+        let item = e.records().iter().find_map(|r| match r.name.as_str() {
+            "ADVANCED_FACE" | "FACE_SURFACE" => Some(Item::Face(at)),
+            "EDGE_CURVE" => Some(Item::Edge(at)),
+            "VERTEX_POINT" => Some(Item::Vertex(at)),
+            "CLOSED_SHELL" | "OPEN_SHELL" => Some(Item::Body(at)),
+            name => body_kind(name).map(|_| Item::Body(at)),
+        });
+        return item.unwrap_or(Item::Other(id));
     }
     Item::Other(id)
 }
