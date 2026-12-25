@@ -140,6 +140,23 @@ impl Holders {
         false
     }
 
+    /// The solids, shells, wires and sets that have an item that is asked about.
+    pub(super) fn asked(&self) -> BTreeSet<u64> {
+        let mut met = BTreeSet::new();
+        let mut todo: Vec<u64> = self.items.iter().copied().collect();
+        while let Some(item) = todo.pop() {
+            let of = self.of.get(&item).into_iter().flatten();
+            todo.extend(of.copied().filter(|&holder| met.insert(holder)));
+        }
+        met
+    }
+
+    /// Leaves out `refused`, solids, shells, wires and sets that do not read: an item that only
+    /// they have is in none.
+    pub(super) fn leave_out(&mut self, refused: &BTreeSet<u64>) {
+        self.all.retain(|holder| !refused.contains(holder));
+    }
+
     /// These, asked about no item but those `kept`, and with all the look-ups again.
     pub(super) fn only(mut self, kept: impl Fn(&u64) -> bool) -> Self {
         self.items.retain(kept);

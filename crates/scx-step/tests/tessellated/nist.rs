@@ -10,16 +10,20 @@ use scx_step::write::Mesh;
 use crate::fixture::{area, corners, near, read_file, volume, whole, written};
 
 /// The file read, or `None` without `SCX_CORPUS_CACHE` (or the file): a test then says so and
-/// passes.
+/// passes. A file that is there and cannot be read fails it.
 fn nist() -> Option<Import> {
     let Some(dir) = std::env::var_os("SCX_CORPUS_CACHE").map(std::path::PathBuf::from) else {
         eprintln!("SCX_CORPUS_CACHE not set: the NIST file is not read");
         return None;
     };
     let path = dir.join("nist-pmi/NIST-PMI-STEP-Files/nist_ftc_08_asme1_ap242-e1-tg.stp");
-    let Ok(text) = std::fs::read(&path) else {
-        eprintln!("no {}: not read", path.display());
-        return None;
+    let text = match std::fs::read(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("no {}: not read", path.display());
+            return None;
+        }
+        Err(e) => panic!("{}: {e}", path.display()),
     };
     Some(read_file(&String::from_utf8_lossy(&text)))
 }

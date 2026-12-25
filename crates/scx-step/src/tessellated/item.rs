@@ -15,7 +15,7 @@ use super::facets::Reader;
 use super::held::Holders;
 use super::pieces::Form;
 use super::soup::TessellatedMesh;
-use super::{Contexts, TessellatedError, is_item, kind_name};
+use super::{Contexts, MAX_ITEMS, MAX_LOOK_UPS, TessellatedError, is_item, kind_name};
 use crate::presentation::{Presentation, Style, presentation};
 
 /// What kind of tessellated item a mesh is read from.
@@ -179,8 +179,9 @@ pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
 
 /// The meshes of the file, by entity id: every tessellated item a representation lists but
 /// the drawn annotations, and those that a solid, shell, wire or set beside them has already.
-/// One that another representation lists alone is a mesh of its own. With them, the solids,
-/// shells, wires and sets that have a listed item.
+/// One that another representation lists alone is a mesh of its own, and so is one beside a
+/// solid, shell, wire or set that does not read. With them, the solids, shells, wires and sets
+/// that have a listed item.
 pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedMesh>, Holders) {
     let representations = representations(ex);
     let items: BTreeMap<u64, &Instance> = representations
@@ -189,9 +190,23 @@ pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedM
         .collect();
     let mut holders = Holders::new(ex, &items);
     let mut all = BTreeMap::new();
-    for r in representations {
-        let items: BTreeSet<u64> = r.items.iter().map(|(item, _)| *item).collect();
-        let had = holders.had(&items);
+    let representations: Vec<_> = representations
+        .into_iter()
+        .map(|r| {
+            let items: BTreeSet<u64> = r.items.iter().map(|(item, _)| *item).collect();
+            (r, items)
+        })
+        .collect();
+    // Where the units do not read no item does, and one that has others says so for them.
+    let mut nowhere: BTreeMap<u64, BTreeSet<u64>> = representations
+        .iter()
+        .filter(|(r, _)| contexts.length(r.context).is_err())
+        .map(|(r, items)| (r.id, holders.had(items)))
+        .collect();
+    let refused = refused(ex, contexts, &representations, &holders.asked());
+    holders.leave_out(&refused);
+    for (r, items) in &representations {
+        let had = nowhere.remove(&r.id).unwrap_or_else(|| holders.had(items));
         for &item in items.difference(&had) {
             all.entry(item).or_insert((r.id, r.context));
         }
@@ -219,6 +234,37 @@ pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedM
         })
         .collect();
     (meshes, holders)
+}
+
+/// Those of `asked`, solids, shells, wires and sets, that do not read by themselves in the units
+/// of the first of `representations` that lists them. Together they are looked through as long as
+/// [`MAX_LOOK_UPS`] items last; the rest is taken to read.
+fn refused(
+    ex: &Exchange,
+    contexts: &mut Contexts<'_>,
+    representations: &[(Representation<'_>, BTreeSet<u64>)],
+    asked: &BTreeSet<u64>,
+) -> BTreeSet<u64> {
+    let mut first = BTreeMap::new();
+    for (r, items) in representations {
+        for &item in items.intersection(asked) {
+            first.entry(item).or_insert(r.context);
+        }
+    }
+    let mut reader = Reader::new(ex);
+    let mut left = MAX_LOOK_UPS;
+    let mut refused = BTreeSet::new();
+    for (item, context) in first {
+        let read = contexts.length(context).map(|mm| {
+            let read = reader.reads(item, mm, left);
+            left -= left.min(MAX_ITEMS) - reader.items;
+            read
+        });
+        if matches!(read, Err(_) | Ok(Some(false))) {
+            refused.insert(item);
+        }
+    }
+    refused
 }
 
 /// Reads each of `listed` ([`Imported::meshes`](crate::Imported::meshes)) in millimetres
