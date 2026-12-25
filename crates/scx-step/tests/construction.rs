@@ -743,7 +743,7 @@ fn a_skipped_construction_surface_is_no_body_of_the_part() {
 
 /// A context without an angle unit and with many uncertainties is read once, not for each of the
 /// many surfaces of a sketch, nor for each of many sketches that share it: this file is read in
-/// a moment, and took minutes else.
+/// a moment, and took more than 8 GB of memory else.
 #[test]
 fn a_context_that_does_not_read_is_read_once() {
     const MANY: usize = 20_000;
