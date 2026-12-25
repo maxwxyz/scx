@@ -163607,10 +163607,11 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   parameter (`rib_march::section_of`). Feet that disagree are refused. Where the wanted arc runs past the closing point, the curve and its pcurves
   are split in the other arc and joined there (`CutPiece::closed_at`): the same curve, closing elsewhere. Nothing is traced again, and the seam of
   the wall stays where it is. Where a round has no section parameter the arcs' middles answer, as before.
-- **The join's bounds.** Ends that are one point, in space and in the chart after a whole period, keep the trace's bounds. Where the join moves an
-  end, the curve's bound grows by the move and is claimed from both surfaces only, and both pcurves are enclosed against the joined curve over the
-  whole arc, that gap recorded where it is the larger; what the trace owes stays. A seam that is no period of the chart, or a gap past the
-  tolerance, declines the join: `RibNeedsGeneral`.
+- **The join's bounds.** None is taken over from the trace, whether or not an end moved: a knot past the join, or a control point moved on by the
+  period, may round, and beside a span of 2^-42 that put the wall's image 4.9e-4 off a cut whose ends were one point. Both pcurves are enclosed
+  against the joined curve over the whole arc, feet included; the larger gap is recorded, for the curve as its distance from both surfaces (the
+  claim to the intersection was the old curve's); what the trace owes stays. A seam that is no period of the chart, a gap past the tolerance, or a
+  foot that moved by more than it, declines the join: `RibNeedsGeneral`.
 - **Still wrong: the wall's own seam across the end.** Its two pieces are one cut by one surface, so together they run from rail to rail once. Where
   the seam crosses the end twice (an opening parts it at the edge, and both its parts reach the end), or only past a rail, the end is cut in two
   all the same: a wrong round whose faces cross, or a chamfer whose end runs out and back along itself (`EdgesOverlap`, its volume right). Both
@@ -163620,4 +163621,5 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **Measured**, both pieces of the foot, 5 leans, 5 offsets, 8 seams, sizes 0.3 to 1.5, both kinds and modes, 5600 blends against the integral over
   the section: 392 wrong and faulted before and right now, 3239 right before and after, 1921 refused before and after by the same names; 14 rounds
   wrong and faulted and 34 chamfers faulted before and after, all where the wall's seam does not cross the end just once.
-- **Tests**, `closed_end_cut`, and three of the join alone beside it in `geom.rs`: a cylinder's period, ends 8e-6 apart, a bounded seam.
+- **Tests**, `closed_end_cut`, and five of the join alone beside it in `geom.rs`: a cylinder's period, ends 8e-6 apart, ends one
+  rounding apart, a bounded seam, a rounding of the turn.

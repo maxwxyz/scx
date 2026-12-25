@@ -6481,18 +6481,23 @@ impl CutPiece {
     /// `over`'s middle and joined where it closed, the curve and its pcurves alike. `None`
     /// where it is not a NURBS curve, or its ends or a pcurve's do not meet within `tol`.
     ///
-    /// A join of ends that are one point keeps every bound. One that moves an end, of the curve
-    /// or of a pcurve, does not: the curve's bound is widened by the move, as its distance from
-    /// both surfaces ([`CurveBound::ToSurfaces`]), and both pcurves are enclosed against it over
-    /// the whole arc, its feet included, that gap recorded where it is the larger; `None` where
-    /// the gap is past `tol` and the bound the trace gave. What the trace owes, and whether it
-    /// was proved, stays.
-    // perf: two certified gap searches over the arc, in every mode, only where a join moved an end
+    /// No bound is taken over, whether or not an end moved: a split, a knot past the join or a
+    /// control point moved on by a period may each round, and beside a short span a rounding of
+    /// the parameter is a step in space. Both pcurves (those written for it, of a closed form)
+    /// are enclosed against the joined curve over the whole arc, its feet included. The larger
+    /// gap is how far the curve stands from both surfaces ([`CurveBound::ToSurfaces`], or a
+    /// closed form's `walls`): what was proved of the intersection was of the old curve. `None`
+    /// where that gap is past `tol` and the bound the trace gave, or a foot is `tol` off where it
+    /// was. What the trace owes, and whether it was proved, stays.
+    // perf: two certified gap searches over the arc, in every mode, only for a cut whose wanted arc
+    // runs past its closing point; for a closed form the caller's two more
+    #[allow(clippy::too_many_arguments)]
     fn closed_at(
         self,
         over: Extent1d,
         surfaces: [&Surface; 2],
         tol: f64,
+        res: Resolution,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(Self, Extent1d)>, Off> {
@@ -6500,56 +6505,56 @@ impl CutPiece {
             return Ok(None);
         };
         let (dom, at) = (n.domain(), over.mid());
-        let Some(arc) = Extent1d::new(over.max(), over.min() + dom.length()) else {
+        let joined = n
+            .split(at)
+            .and_then(|(first, second)| second.joined(&first, tol));
+        let (Ok(curve), Some(arc)) = (joined, Extent1d::new(over.max(), over.min() + dom.length()))
+        else {
             return Ok(None);
         };
-        let Some((curve, moved)) = n.split(at).ok().and_then(|(first, second)| {
-            let apart = self
-                .curve
-                .point(dom.max())
-                .distance(self.curve.point(dom.min()));
-            let curve = second.joined(&first, tol).ok()?;
-            // the joint is the ends' middle: one control point of each part goes half their
-            // distance, and no point of either part goes further
-            Some((Curve::Nurbs(Arc::new(curve)), 0.5 * apart))
-        }) else {
+        let curve = Curve::Nurbs(Arc::new(curve));
+        let feet = [(over.max(), arc.min()), (over.min(), arc.max())];
+        if !feet
+            .iter()
+            .all(|(was, is)| self.curve.point(*was).distance(curve.point(*is)) <= tol)
+        {
             return Ok(None);
-        };
-        let mut piece = Self { curve, ..self };
-        if let Some([on_round, on_face]) = piece.traced.take() {
-            let [s0, s1] = surfaces;
-            let (Some((on_round, a)), Some((on_face, b))) = (
-                image_closed_at(&on_round, s0, (dom, at), tol),
-                image_closed_at(&on_face, s1, (dom, at), tol),
-            ) else {
-                return Ok(None);
-            };
-            if moved > 0.0 || a || b {
-                let had = piece.stands.map_or(0.0, Length::mm);
-                let mut stands = had;
-                for (s, pc) in [(s0, &on_round), (s1, &on_face)] {
-                    let gap = match enclosed(s, pc, &piece.curve, arc, tol, budget, stop) {
-                        Ok(gap) => gap,
-                        Err(Off::Gap(_)) => return Ok(None),
-                        Err(spent) => return Err(spent),
-                    };
-                    let gap = round_up(gap + scx_surface::standing_rounding(&piece.curve, s, arc));
-                    if !(gap <= tol.max(had)) {
-                        return Ok(None);
-                    }
-                    stands = stands.max(gap);
-                }
-                piece.stands = Some(Length::from_mm(stands));
-            }
-            piece.traced = Some([on_round, on_face]);
         }
-        if moved > 0.0 {
-            let more = |d: Length| Length::from_mm(round_up(d.mm() + moved));
-            if let Some((bound, _)) = &mut piece.traced_bound {
-                *bound = CurveBound::ToSurfaces(more(bound.to_surfaces()));
-            } else {
-                piece.walls = Some(more(piece.walls.unwrap_or(Length::from_mm(0.0))));
+        let [s0, s1] = surfaces;
+        let images = match &self.traced {
+            Some([on_round, on_face]) => [
+                image_closed_at(on_round, s0, (dom, at), tol),
+                image_closed_at(on_face, s1, (dom, at), tol),
+            ],
+            None => surfaces.map(|s| pcurve_of(&curve, s, arc, res).ok()),
+        };
+        let [Some(on_round), Some(on_face)] = images else {
+            return Ok(None);
+        };
+        let had = self.stands.or(self.walls).map_or(0.0, Length::mm);
+        let mut off = 0.0_f64;
+        for (s, pc) in [(s0, &on_round), (s1, &on_face)] {
+            let gap = match enclosed(s, pc, &curve, arc, tol, budget, stop) {
+                Ok(gap) => gap,
+                Err(Off::Gap(_)) => return Ok(None),
+                Err(spent) => return Err(spent),
+            };
+            let gap = round_up(gap + scx_surface::standing_rounding(&curve, s, arc));
+            if !(gap <= tol.max(had)) {
+                return Ok(None);
             }
+            off = off.max(gap);
+        }
+        let off = Length::from_mm(off);
+        let mut piece = Self { curve, ..self };
+        if piece.traced.is_some() {
+            piece.traced = Some([on_round, on_face]);
+            piece.stands = Some(off);
+            piece.traced_bound = piece
+                .traced_bound
+                .map(|(_, owed)| (CurveBound::ToSurfaces(off), owed));
+        } else {
+            piece.walls = Some(off);
         }
         Ok(Some((piece, arc)))
     }
@@ -6557,7 +6562,7 @@ impl CutPiece {
 
 /// The pcurve `on` of a closed curve on `s`, over its domain `dom`, split at `at` and joined
 /// where it closed, as [`CutPiece::closed_at`]: the part moved past the join on the turn of a
-/// periodic surface where the other left off. With it, whether the join moved an end. `None`
+/// periodic surface where the other left off, its bound the caller's to enclose. `None`
 /// where it runs by another parameter, or its ends do not meet: apart on `s` by more than
 /// `tol`, or at one place of `s` that its chart has twice (a seam that is no period), so that
 /// the middle of the two in the chart is another place.
@@ -6566,7 +6571,7 @@ fn image_closed_at(
     s: &Surface,
     (dom, at): (Extent1d, f64),
     tol: f64,
-) -> Option<(Curve2, bool)> {
+) -> Option<Curve2> {
     let Curve2::Nurbs(n) = on else {
         return None;
     };
@@ -6600,7 +6605,7 @@ fn image_closed_at(
     .ok()?;
     let gap = round_up((onward - last).length());
     let joined = second.joined(&first, gap).ok()?;
-    Some((Curve2::Nurbs(Arc::new(joined)), onward != last))
+    Some(Curve2::Nurbs(Arc::new(joined)))
 }
 
 /// Which arc of a closed cut joins its feet ([`Ctx::inner_arc`]).
@@ -10614,9 +10619,9 @@ impl Ctx<'_> {
                 CutArc::Between(over) => (piece, over),
                 // perf: PF9039: only where the wanted arc runs past the closing point, one split
                 // and join of the cut and of its two pcurves, nothing traced again; and two gap
-                // searches where the join moves an end
+                // searches over the arc
                 CutArc::Past(over) => piece
-                    .closed_at(over, [surface, fs], self.tol, budget, self.stop)
+                    .closed_at(over, [surface, fs], self.tol, self.res, budget, self.stop)
                     .map_err(|e| self.off(f, self.tol, e))?
                     .ok_or(general)?,
             };
@@ -16661,11 +16666,13 @@ mod closed_at_tests {
     use scx_num::budget::{Budget, Stop};
     use scx_num::cert::{Basis, Debts, Owed};
     use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
-    use scx_num::units::Length;
+    use scx_num::units::{Length, Resolution};
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
     use scx_ssi::general::CurveBound;
     use scx_surface::{Cylinder, Extrusion, Plane, Procedural, Surface};
     use std::sync::Arc;
@@ -16707,7 +16714,8 @@ mod closed_at_tests {
     fn moved(piece: CutPiece, over: [f64; 2], wall: &Surface) -> Option<(CutPiece, Extent1d)> {
         let over = Extent1d::new(over[0], over[1]).unwrap();
         let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
-        let made = piece.closed_at(over, [wall, &ground()], TOL, budget, &stop);
+        let surfaces = [wall, &ground()];
+        let made = piece.closed_at(over, surfaces, TOL, Resolution::DEFAULT, budget, &stop);
         made.unwrap_or_else(|_| panic!("spent"))
     }
 
@@ -16768,12 +16776,12 @@ mod closed_at_tests {
     }
 
     /// Row `PF9039`: a cut round a cylinder that closes on one point is moved past its closing
-    /// point by the wall's period, on both images, and keeps every bound it had.
+    /// point by the wall's period, on both images, its bounds enclosed anew and as near.
     #[test]
-    fn a_cut_round_a_periodic_wall_closes_elsewhere_with_its_bounds() {
+    fn a_cut_round_a_periodic_wall_closes_elsewhere_with_bounds_that_hold() {
         let (piece, wall) = circle_cut(0.0);
-        let (had, stood) = (piece.traced_bound, piece.stands);
         let turn = wall.domain().u.period().unwrap();
+        let (_, owed) = piece.traced_bound.unwrap();
         let (piece, arc) = moved(piece, [1.0, 5.0], &wall).unwrap();
         assert_eq!((arc.min(), arc.max()), (5.0, 1.0 + turn));
         let feet = [(arc.min(), 5.0), (arc.max(), 1.0)];
@@ -16781,8 +16789,13 @@ mod closed_at_tests {
             let foot = wall.point(Point2::new(u, 0.0));
             assert!(piece.curve.point(t).distance(foot) < 1e-7);
         }
-        assert!(reads_off(&piece, arc, turn, &wall) <= stood.unwrap().mm());
-        assert_eq!((piece.traced_bound, piece.stands), (had, stood));
+        let (off, stands) = (reads_off(&piece, arc, turn, &wall), piece.stands.unwrap());
+        assert!(
+            off <= stands.mm() && stands.mm() <= off + 1e-7,
+            "{off} {stands:?}"
+        );
+        let bound = CurveBound::ToSurfaces(stands);
+        assert_eq!(piece.traced_bound, Some((bound, owed)));
     }
 
     /// Row `PF9039`: ends 8e-6 of the turn apart are joined in their middle, the curve over its
@@ -16792,11 +16805,7 @@ mod closed_at_tests {
     #[test]
     fn a_cut_whose_ends_are_moved_together_records_bounds_that_hold() {
         let (piece, wall) = circle_cut(8e-6);
-        let ((had, owed), decided) = (piece.traced_bound.unwrap(), piece.decided);
-        let ends = piece
-            .curve
-            .point(0.0)
-            .distance(wall.point(Point2::new(8e-6, 0.0)));
+        let ((_, owed), decided) = (piece.traced_bound.unwrap(), piece.decided);
         let (piece, arc) = moved(piece, [1.0, 5.0], &wall).unwrap();
         let joint = wall.domain().u.period().unwrap() + 8e-6;
         let off = reads_off(&piece, arc, joint, &wall);
@@ -16804,11 +16813,7 @@ mod closed_at_tests {
         let stands = piece.stands.unwrap().mm();
         assert!(off <= stands && stands <= off + 1e-7, "{off} {stands}");
         let (bound, still) = piece.traced_bound.unwrap();
-        let CurveBound::ToSurfaces(d) = bound else {
-            panic!("{bound:?}");
-        };
-        let more = d.mm() - had.to_surfaces().mm();
-        assert!((more - 0.5 * ends).abs() < 1e-9, "{more} {ends}");
+        assert_eq!(bound, CurveBound::ToSurfaces(piece.stands.unwrap()));
         assert_eq!((still, piece.decided), (owed, decided));
 
         let (piece, wall) = circle_cut(3e-5);
@@ -16832,5 +16837,102 @@ mod closed_at_tests {
         assert_eq!(wall.domain().u.period(), None);
         assert!(reads_off(&piece, over(0.0, 1.0), 0.5, &wall) < 1e-12);
         assert!(moved(piece, [0.125, 0.875], &wall).is_none());
+    }
+
+    /// The degree one curve through `points` at the parameters `at`.
+    fn line_through<const N: usize>(at: &[f64], points: &[[f64; N]]) -> NurbsCurve<N> {
+        NurbsCurve::new(clamped(at), points.to_vec(), None).unwrap()
+    }
+
+    fn clamped(at: &[f64]) -> KnotVector {
+        let (first, last) = (at[0], at[at.len() - 1]);
+        KnotVector::new(1, [&[first], at, &[last]].concat()).unwrap()
+    }
+
+    /// The wall over the closed profile `points` at the parameters `at`, z from -1 to 1 over
+    /// [0, 1], periodic round the profile.
+    fn round_wall(at: &[f64], points: &[[f64; 2]]) -> Surface {
+        let net = points
+            .iter()
+            .flat_map(|[x, y]| [[*x, *y, -1.0], [*x, *y, 1.0]]);
+        let net = Net::new(points.len(), 2, net.collect()).unwrap();
+        let wall = NurbsSurface::new(clamped(at), clamped(&[0.0, 1.0]), net, None).unwrap();
+        Surface::Nurbs(Arc::new(wall.with_period(ParamAxis::U).unwrap()))
+    }
+
+    /// Row `PF9039`, t2's controls: a wall with a span of 2^-42 in its chart, across which it goes
+    /// 1 on, and a cut whose ends are one point. A turn on, the span is a rounding shorter: in the
+    /// first cut a control point of the wall's image, in the second a knot of the curve, so the
+    /// two part by 4.9e-4 though no end moved. Neither is taken with the bound it had.
+    #[test]
+    fn a_cut_a_rounding_of_the_turn_takes_off_the_wall_is_not_joined() {
+        let v = 0.125 + fmath::powi(2.0, -42) + fmath::powi(2.0, -53);
+        let at = |v: f64| [0.0, 0.125, v, 0.5, 0.75, 0.875, 1.0];
+        let points = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [0.0, 0.0],
+        ];
+        let wall = round_wall(&at(v), &points);
+        let on = line_through(&at(0.25), &at(v).map(|u| [u, 0.5]));
+        let control = traced(&line_through(&at(0.25), &points), on, 1e-9);
+        let on = line_through(&[0.0, 1.0], &[[0.0, 0.5], [1.0, 0.5]]);
+        let knot = traced(&line_through(&at(v), &points), on, 1e-9);
+        for (piece, over, place) in [(control, [0.25, 0.75], 0.25), (knot, [0.375, 0.625], v)] {
+            let read = |piece: &CutPiece, t: f64| {
+                let [on_wall, _] = piece.traced.as_ref().unwrap();
+                piece.curve.point(t).distance(wall.point(on_wall.point(t)))
+            };
+            assert_eq!(read(&piece, place), 0.0);
+            assert_eq!(piece.curve.point(0.0), piece.curve.point(1.0));
+            let made = moved(piece, over, &wall);
+            let off = made.map(|(p, _)| (read(&p, 1.0 + place), p.stands));
+            assert_eq!(off, None);
+        }
+    }
+
+    /// Row `PF9039`: ends one rounding apart have no middle: the joint is one of them, and the
+    /// other goes the whole way, off a wall whose corner there has both. No bound recorded is less
+    /// than that way, of a traced cut or of a closed form; at 2^30, where a rounding is 2.4e-7,
+    /// the cut may be declined.
+    #[test]
+    fn a_cut_whose_ends_have_no_middle_never_records_less_than_one_goes() {
+        let mut short = Vec::new();
+        for far in [1024.0_f64, 1_073_741_824.0] {
+            let next = far.next_up();
+            let last = 1.0 - fmath::powi(2.0, -30);
+            let round = [
+                [far, 0.0],
+                [far - 1.0, 1.0],
+                [far - 1.0, -1.0],
+                [next, -1.0],
+                [next, 0.0],
+                [far, 0.0],
+            ];
+            let wall = round_wall(&[0.0, 0.25, 0.5, 0.75, last, 1.0], &round);
+            let at = [0.0, 0.25, 0.5, 0.75, 1.0];
+            let on = [0.0, 0.25, 0.5, 0.75, last].map(|u| [u, 0.5]);
+            for closed_form in [false, true] {
+                let flat = line_through(&at, &round[..5]);
+                let mut piece = traced(&flat, line_through(&at, &on), 0.0);
+                if closed_form {
+                    (piece.traced, piece.traced_bound, piece.stands) = (None, None, None);
+                }
+                let made = moved(piece, [0.3, 0.6], &wall);
+                assert!(made.is_some() || closed_form || far > 1024.0);
+                let Some((piece, _)) = made else { continue };
+                assert_eq!(piece.curve.point(1.0).x, far);
+                let traced = piece.traced_bound.map(|(b, _)| b.to_surfaces());
+                let bound = traced.or(piece.walls).unwrap().mm();
+                if bound < next - far {
+                    short.push((far, closed_form, bound));
+                }
+            }
+        }
+        assert_eq!(short, []);
     }
 }
