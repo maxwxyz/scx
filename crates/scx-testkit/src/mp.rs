@@ -658,10 +658,12 @@ fn sinh_cosh_iv(a: f64, p: u64) -> Option<(Iv, Iv)> {
 
 /// `erfc x` for `|x| <= 28`: `1 - 2/sqrt(pi) (x - x^3/3 + x^5/(5 2!) - ...)`.
 ///
-/// The terms rise to `e^(x^2)` and the value falls to `e^(-x^2)`, so the sum carries
-/// `2 x^2 log2(e)` bits more than asked. The terms alternate, and fall where the sum is cut.
+/// The terms rise to `e^(x^2)`, and for `x > 0` the value falls to `e^(-x^2)`: the sum carries
+/// `x^2 log2(e)` bits more than asked for each. The terms alternate, and fall where the sum
+/// is cut.
 fn erfc_iv(x: f64, p: u64) -> Option<Iv> {
-    let w = p + (2.9 * x * x) as u64 + 64;
+    let lost = if x > 0.0 { 2.9 } else { 1.45 };
+    let w = p + (lost * x * x) as u64 + 64;
     let v = Iv::f64(x);
     let x2 = v.mul(&v, w);
     let mut pw = v.clone();

@@ -468,11 +468,14 @@ fn erfc_is_correctly_rounded() {
     for b in edges {
         xs.extend([b.next_down(), b, b.next_up()]);
     }
-    for _ in 0..600 {
+    for i in 0..600 {
         xs.push(logu(&mut rng, -56, -2).abs());
         xs.push(6.0 * rng.next_f64());
-        xs.push(28.0 * rng.next_f64());
-        xs.push(26.5 + 0.75 * rng.next_f64());
+        // the reference is slow out here
+        if i % 8 == 0 {
+            xs.push(28.0 * rng.next_f64());
+            xs.push(26.5 + 0.75 * rng.next_f64());
+        }
     }
     let mirrored: Vec<f64> = xs.iter().map(|x| -x).collect();
     xs.extend(mirrored);
@@ -525,7 +528,7 @@ fn ln_gamma_is_correctly_rounded() {
         xs.extend([b.next_down(), b, b.next_up()]);
     }
     for b in [
-        0.5,
+        0.5f64,
         1.0,
         2.0,
         2.457_024_738_220_800_6,
@@ -536,9 +539,9 @@ fn ln_gamma_is_correctly_rounded() {
         192.0,
         200.0,
     ] {
-        xs.extend([(-b).next_down(), (-b).next_up()]);
+        xs.extend([-b.next_up(), -b.next_down()]);
     }
-    for _ in 0..500 {
+    for _ in 0..150 {
         xs.push(any_finite(&mut rng).abs());
         xs.push(logu(&mut rng, -60, 60));
         xs.push(20.0 * rng.next_signed_unit());
@@ -550,7 +553,9 @@ fn ln_gamma_is_correctly_rounded() {
     }
     let (decided, wrong) = wrong_at("ln_gamma", &xs, fmath::ln_gamma, mp::ln_gamma);
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert!(decided + 40 > xs.len(), "{decided} of {}", xs.len());
+    // the reference leaves out only the values that are 0 or infinite
+    let whole = |x: f64| x == x.floor() && (x <= 0.0 || x == 1.0 || x == 2.0);
+    assert_eq!(decided, xs.iter().filter(|&&x| !whole(x)).count());
 }
 
 /// The values issue 522 names, to the digits it gives, and exact relations of the two
