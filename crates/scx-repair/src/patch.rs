@@ -2299,6 +2299,13 @@ fn held_to_runs(
                 why: Short::Exhausted(_) | Short::Precision,
             }) if reached.upper().is_finite() => reached,
             Err(_) if stop.is_set() => return Err(Fail::Error(RepairError::Cancelled)),
+            // Out of work before any bracket: that, not a fault of the fill.
+            Err(GapError::Undecided {
+                why: Short::Exhausted(_),
+                ..
+            }) => {
+                return Err(Fail::Error(RepairError::Exhausted { item: 0, work: 0 }));
+            }
             Err(_) => return Err(defect()),
         };
         let need = gap.upper();

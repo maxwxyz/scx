@@ -42,7 +42,7 @@ if blend != "none" {
     let edges = [between(cyl, past), between(cyl, above), between(above, past)];
     let out = round(body, edges, r, #{ setback: s });
     let at = [c, sqrt(R * R - c * c), h];
-    expect(out, #{ check: "clean", smooth: #{ near: at, within: s, angle: 0.5 } });
+    expect(out, #{ check: "clean", smooth: #{ near: at, within: s + r, angle: 0.5 } });
     show(out);
 }
 

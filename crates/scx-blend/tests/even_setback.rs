@@ -5,6 +5,8 @@
 //! it took the least degree from 3 to 9 whose certificate held, which steps with the setback
 //! (on the box here 8 at 1.20 r, 6 from 1.21, 5 from 1.235), and the body jumped at each step.
 
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
 use scx_blend::{BlendAsk, BlendOptions, SetBack, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -46,7 +48,7 @@ fn rounded(body: &Brep, at: Point3, r: f64, s: f64) -> f64 {
         .vertices()
         .find(|v| (v.point() - at).length() < 1e-9)
         .unwrap();
-    let edges: Vec<EdgeId> = corner.edges().map(|e| e.id()).collect();
+    let edges: Vec<EdgeId> = corner.edges().map(scx_brep::Edge::id).collect();
     assert_eq!(edges.len(), 3);
     let opts = BlendOptions {
         setbacks: edges
@@ -91,7 +93,14 @@ fn bends_one_way(volumes: &[f64], slack: f64) {
 fn a_box_corner_has_no_jump_as_its_setback_grows() {
     let body = block([60.0, 40.0, 20.0]);
     let volumes: Vec<f64> = (119..=130)
-        .map(|k| rounded(&body, Point3::new(60.0, 40.0, 20.0), 2.0, f64::from(k) * 0.02))
+        .map(|k| {
+            rounded(
+                &body,
+                Point3::new(60.0, 40.0, 20.0),
+                2.0,
+                f64::from(k) * 0.02,
+            )
+        })
         .collect();
     bends_one_way(&volumes, 1e-3);
 }
@@ -132,7 +141,7 @@ fn a_corner_s_patch_has_one_shape_at_every_size() {
     let taken = |r: f64| {
         let l = 10.0 * r;
         let v = rounded(&block([l; 3]), Point3::new(l, l, l), r, 1.24 * r);
-        1000.0 - v / r.powi(3)
+        1000.0 - v / (r * r * r)
     };
     let one = taken(1.0);
     for r in [0.5, 2.0, 5.0, 20.0] {

@@ -302,6 +302,16 @@ impl QpRows for SectorRows {
         let mut scratch = Vec::new();
         for patch in &self.patches {
             let mut slot = patch.start;
+            let turned: Vec<[f64; 3]> = patch
+                .weights
+                .iter()
+                .map(|w| w.map(|wk| patch.side * wk))
+                .collect();
+            let tame = patch
+                .weights
+                .iter()
+                .flatten()
+                .all(|x| x.is_finite() && x.abs() <= 2.0);
             let pieces = patch.at_particular.first().map_or(0, Vec::len);
             for piece in 0..pieces {
                 for i in 0..patch.coefficients {
@@ -328,7 +338,13 @@ impl QpRows for SectorRows {
                             }
                         }
                     }
-                    for w in &patch.weights {
+                    // the division by the row's size may underflow too: its absolute
+                    // error scales with that size, at most six times the largest
+                    // affine coefficient
+                    let underflow =
+                        operations * f64::MIN_POSITIVE * (1.0 + raw_scale) * (1.0 + y_size) * 8.0;
+                    regular &= tame;
+                    for w in &turned {
                         let current = slot;
                         slot += 1;
                         if taken.get(current).copied().ok_or(QpError::Defect)? {
@@ -337,28 +353,14 @@ impl QpRows for SectorRows {
                         let mut v = 0.0;
                         let mut a = patch.inside.abs();
                         if cheap {
-                            for (k, &wk) in w.iter().enumerate() {
-                                let weight = patch.side * wk;
-                                v += weight * value.get(k).copied().unwrap_or(f64::NAN);
-                                a += weight.abs() * magnitude.get(k).copied().unwrap_or(f64::NAN);
+                            for ((weight, value), size) in w.iter().zip(&value).zip(&magnitude) {
+                                v += weight * value;
+                                a += weight.abs() * size;
                             }
                             v -= patch.inside;
                         }
-                        // the division by the row's size may underflow too: its absolute
-                        // error scales with that size, at most six times the largest
-                        // affine coefficient
-                        let underflow = operations
-                            * f64::MIN_POSITIVE
-                            * (1.0 + raw_scale)
-                            * (1.0 + y_size)
-                            * 8.0;
                         let bound = 1.0e-10 * a + underflow;
-                        if regular
-                            && w.iter().all(|x| x.is_finite() && x.abs() <= 2.0)
-                            && v.is_finite()
-                            && a.is_finite()
-                            && v > bound
-                        {
+                        if regular && v.is_finite() && a.is_finite() && v > bound {
                             continue;
                         }
                         let Some(b) = self.row(current, &mut scratch) else {

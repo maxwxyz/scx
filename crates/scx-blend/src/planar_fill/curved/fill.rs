@@ -67,6 +67,9 @@ use crate::planar_fill::certify::fundamentals;
 use crate::setback::spring_on::{CurvedFace, SpringFace, spring_halves};
 
 /// The degree of `F`'s height, at every corner (module docs).
+// perf: beside a cylinder a corner builds 4 to 5 times slower than at the least certified degree
+// (83 to 120 ms before, 417 to 602 now, PF8801): the programme's rows and the certificate's halvings
+// grow with the degree. The jump between degrees is what that buys off.
 const DEGREE: usize = 9;
 /// The programme's tolerance (the pin's).
 const QP_TOL: f64 = 1.0e-13;

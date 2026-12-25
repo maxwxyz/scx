@@ -1162,7 +1162,7 @@ fn a_rolling_ball_pick_refuses_unequal_radii_but_the_suitcase() {
 /// face, ruling D72 (a)): its rails cross the patch's next joins (wall | patch faces either
 /// side of the cusp face) past the End's plane at `V`, onto faces that continue the cusp face
 /// smoothly, so the round runs on straight, its rails on the walls continued, and the patch
-/// cuts it. The cut is one crease across four patch faces (each round's, and the two parts
+/// cuts it. The cut is one crease across five patch faces (each round's, and the three
 /// between them past the cusp's own patch, which goes whole: row `PF8521`), tangent where it starts at
 /// each rail's crossing (the cylinder and the patch both touch the wall there) and sharp
 /// between. The volume is the input's less what lies inside the part of `[16, 20]^2` outside
@@ -1286,7 +1286,7 @@ fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
         .collect();
     assert_eq!(
         crease.len(),
-        4,
+        5,
         "{:?}",
         crease.iter().map(|e| e.id()).collect::<Vec<_>>()
     );

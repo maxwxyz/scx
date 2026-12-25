@@ -182,15 +182,21 @@ impl Gate<'_> {
             .map_err(|e| format!("the edges asked for could not be picked ({})", e.name))?;
         // a law's radius has its own gate, `rails`
         let radius = law.is_none().then_some(*size);
+        let corners: Vec<Point3> = asked
+            .iter()
+            .filter_map(|&e| input.body.edge(e))
+            .flat_map(|e| [e.start().point(), e.end().point()])
+            .collect();
         let mut out = Vec::new();
         let mut rounds = BTreeSet::new();
         let mut held = false;
         for &e in &asked {
             let sides = sides(input, made, e);
-            let own: BTreeSet<FaceId> = sides
+            let mut own: BTreeSet<FaceId> = sides
                 .iter()
                 .flat_map(|sides| self.joining(&made.rounds, sides))
                 .collect();
+            self.leave_patch(&mut own, &corners);
             if self.in_reach(&input.body, e) {
                 held = true;
                 let why = match &sides {
@@ -229,6 +235,39 @@ impl Gate<'_> {
             .copied()
             .filter(|&f| sides.iter().all(|side| meets(f, side)))
             .collect()
+    }
+
+    /// Takes a set-back corner's own faces out of a round's `own`: the piece of its patch that
+    /// the round runs into meets the same two sides. It has no radius to read and lies whole at
+    /// one of `corners`, the ends of the edges asked, every edge within reach of it; near the
+    /// gate's corner it is then held as the patch ([`Self::patch`]). Only beside a face with a
+    /// radius, so an edge with no other face still fails.
+    fn leave_patch(&self, own: &mut BTreeSet<FaceId>, corners: &[Point3]) {
+        let (read, unread): (Vec<FaceId>, Vec<FaceId>) =
+            own.iter().partition(|&&f| self.radius(f).is_some());
+        if read.is_empty() {
+            return;
+        }
+        for f in unread {
+            let edges = edges_between(self.body, |on| on.contains(&f));
+            let whole_at = |&p: &Point3| {
+                edges
+                    .iter()
+                    .all(|&e| self.comes_near(self.body, e, p, self.s.within))
+            };
+            if corners.iter().any(whole_at) {
+                own.remove(&f);
+            }
+        }
+    }
+
+    /// The radius of the round that the face `f` is, where it is read.
+    fn radius(&self, f: FaceId) -> Option<f64> {
+        match self.body.face(f)?.surface() {
+            Surface::Cylinder(c) => Some(c.radius().mm()),
+            Surface::Torus(t) => Some(t.minor().mm()),
+            s => ball(s),
+        }
     }
 
     /// Why the round of the input's edge `e`, between `sides`, does not hold, or none: `own`
@@ -315,19 +354,11 @@ impl Gate<'_> {
     /// the radius it is defined by, which its net is proved to. A surface whose radius is not read
     /// here fails: it is not taken for the round asked.
     fn radius_off(&self, f: FaceId, r: f64) -> Option<String> {
-        let surface = self.body.face(f)?.surface();
-        let got = match surface {
-            Surface::Cylinder(c) => c.radius().mm(),
-            Surface::Torus(t) => t.minor().mm(),
-            s => match ball(s) {
-                Some(r) => r,
-                None => {
-                    return Some(format!(
-                        "the radius of its {} face is not read",
-                        super::surface_kind(s)
-                    ));
-                }
-            },
+        let Some(got) = self.radius(f) else {
+            return Some(format!(
+                "the radius of its {} face is not read",
+                super::surface_kind(self.body.face(f)?.surface())
+            ));
         };
         ((got - r).abs() > SAME_RADIUS * r).then(|| format!("its radius is {got}, not {r}"))
     }
@@ -407,6 +438,33 @@ mod tests {
     const PLATE: &str = "describe(\"plate\", \"one edge rounded\");\n\
         let b = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 15.0, 15.0, 4.0);\n\
         show(round(b, between(face(b, \"+x\"), face(b, \"+y\")), 5.0));\n";
+
+    /// A box corner's three rounds 1, set back 2: each round runs into a piece of the patch that
+    /// meets the round's own two sides. The gate holds with every piece in reach; where the reach
+    /// ends inside them, a piece is not told from the round, and it does not hold.
+    #[test]
+    fn a_set_back_corner_s_patch_is_no_round() {
+        let case = case(
+            "describe(\"set back\", \"a box corner\");\n\
+             let b = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 10.0, 10.0, 10.0);\n\
+             let x = face(b, \"+x\");\n\
+             let y = face(b, \"+y\");\n\
+             let z = face(b, \"+z\");\n\
+             let edges = [between(x, y), between(y, z), between(x, z)];\n\
+             show(round(b, edges, 1.0, #{ setback: 2.0 }));\n",
+        );
+        let (node, input, whole) = made(&case);
+        let gate = |within: f64| {
+            let s = SmoothNear {
+                near: [10.0, 10.0, 10.0],
+                within,
+                angle: 0.5,
+            };
+            unmet(&case, node, Some(&input), &whole, &s, &Stop::new())
+        };
+        assert_eq!(gate(2.5), Vec::<String>::new());
+        assert!(!gate(1.0).is_empty());
+    }
 
     #[test]
     fn a_sharp_edge_from_the_corner_is_held_however_long_and_wherever_split() {

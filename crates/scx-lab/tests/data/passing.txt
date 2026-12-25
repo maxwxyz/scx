@@ -610,6 +610,8 @@ undecided dish_loft_rails design
 undecided dish_loft_rails design_nurbs
 undecided drafted_tray rim_round_1
 undecided drafted_tray rim_round_1_nurbs
+undecided flat_disc_corner round_2_set_back_4
+undecided flat_disc_corner set_back
 undecided groove_tip_in_sphere chamfer_both_nurbs
 undecided groove_tip_in_sphere chamfer_one_nurbs
 undecided ramp_pinched_round r6
