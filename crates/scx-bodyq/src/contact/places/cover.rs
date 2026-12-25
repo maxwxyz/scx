@@ -30,6 +30,9 @@ use crate::geom::{ABOVE, curve_foot, face_foot};
 /// as near to them.
 const BESIDE: f64 = 0.25;
 
+/// The edges of a face that are looked at for one unit of work.
+const RIMS: u64 = 64;
+
 /// An edge with what a search asks of it.
 #[derive(Clone)]
 pub(super) struct Rim<'a> {
@@ -168,6 +171,7 @@ impl<'a> Trimmed<'a> {
 
     /// The least distance from `p` to the face's edges, exact where it is below `most`.
     fn to_rims(&self, p: Point3, most: f64, work: &mut Work<'_>) -> Result<f64, BodyqError> {
+        work.charge(self.rims.len() as u64 / RIMS)?;
         let mut least = f64::INFINITY;
         for r in &self.rims {
             let bound = r.bx.min_distance_to_point(p);
@@ -284,6 +288,7 @@ impl Ground<'_> {
         let mut rims = Vec::new();
         let mut met: Vec<f64> = Vec::new();
         if let (Self::Face(f), None) = (&*self, on) {
+            work.charge(f.rims.len() as u64 / RIMS)?;
             for (i, r) in f.rims.iter().enumerate() {
                 let over = line.and_then(|l| beside(track, &l, [from, to], r, slack));
                 match (over, line.and_then(|l| meets(track, &l, r))) {

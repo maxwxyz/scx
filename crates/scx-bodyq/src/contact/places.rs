@@ -47,12 +47,19 @@
 //! **What it does not answer** it says. A budget that runs out, and two surfaces that keep nearly
 //! one distance along a line none of the forms above knows (two spline faces that follow each
 //! other), end in [`ContactError::Short`] with the places found so far as [`SomePlaces`], a type of
-//! its own that has no rate. So does a spline face that bends sharply inside. Boundaries that cross
+//! its own that has no rate. So do a spline face that bends sharply inside, and a cone that touches
+//! a cylinder all along a line: at any gap above that the line is a [`Run`]. Boundaries that cross
 //! have a gap of 0 all along the crossing, which is no place, and are refused by name
 //! ([`BodyqRefusal::Crossing`]).
+//!
+//! **The work** is counted in units of the budget. Pairs of parts whose boxes lie apart cost
+//! nothing, but the boxes of one large face reach all over it, so two plates facing each other cost
+//! about the square of the number of holes in them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 
+use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::{Brep, EdgeShape, Entity, FaceId, Use};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -317,6 +324,7 @@ pub fn nearest_places(
         finds: Vec::new(),
         closures: [BTreeMap::new(), BTreeMap::new()],
         touch: touch_of(a, b),
+        off: 0.0,
         at: [
             Entity::Face(first_of(&faces_a)?),
             Entity::Face(first_of(&faces_b)?),
@@ -324,7 +332,7 @@ pub fn nearest_places(
     };
     let mut work = Work { budget, stop };
     match search.run(a, &faces_a, b, &faces_b, &mut work) {
-        Ok(()) => search.done(),
+        Ok(()) => search.done(&mut work),
         Err(Halt::Cross) => {
             let [a, b] = search.at;
             Err(BodyqError::Refused(BodyqRefusal::Crossing { a, b }).into())
@@ -344,6 +352,9 @@ fn is_collapsed(u: Use<'_>) -> bool {
 const FIRST_LOOK: u64 = 8;
 const FIRST_LOOK_MOST: u64 = 2048;
 const SECOND_LOOK_MOST: u64 = 512;
+
+/// The steps for each find that a search cut short may take to join them: a bound on the work.
+const JOINS: u64 = 64;
 
 /// The distance two boundaries count as touching at.
 fn touch_of(a: &Brep, b: &Brep) -> f64 {
@@ -414,6 +425,8 @@ struct Search {
     finds: Vec<parts::Find>,
     closures: [BTreeMap<Entity, BTreeSet<Entity>>; 2],
     touch: f64,
+    /// How far the edges and vertices may stand off their faces.
+    off: f64,
     /// The pair read last.
     at: [Entity; 2],
 }
@@ -438,34 +451,37 @@ impl Search {
         let size = far.max(all.max_dimension());
         // a body whose edges stand off its faces is read that much farther
         let off = side_a.stray() + side_b.stray();
+        self.off = off;
         // boundaries proved apart do not cross; others may by a touch, which is read as a gap of
         // its depth
         let cross = self.lower <= 0.0;
         let slack = parts::SLACK * size;
         let spare = off + slack + if cross { self.touch } else { 0.0 };
-        let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
-        for &fa in faces_a {
-            for &fb in faces_b {
-                work.charge(1)?;
-                if side_a.apart(fa, &side_b, fb) > self.least + self.within + spare {
-                    continue;
-                }
-                for i in side_a.closure(fa) {
-                    pairs.extend(side_b.closure(fb).map(|j| (i, j)));
-                }
-            }
-        }
+        // the pairs whose boxes come within reach, each of them counted
+        let boxes: Vec<_> = side_b.patches.iter().map(|q| q.bx).collect();
+        let tree = BoxTree::new(&boxes);
+        let mut space = Overlaps::new();
         // those with a closed form first, and the nearest boxes first, as what they hold bounds the
         // rest
-        let mut order: Vec<(bool, f64, usize, usize)> = Vec::with_capacity(pairs.len());
-        for (i, j) in pairs {
+        let mut order: Vec<(bool, f64, usize, usize)> = Vec::new();
+        for (i, p) in side_a.patches.iter().enumerate() {
             work.charge(1)?;
-            if let (Some(p), Some(q)) = (side_a.patches.get(i), side_b.patches.get(j)) {
-                // no two points of the pair are farther apart than the two boxes reach
-                let both = p.bx.union(q.bx);
-                self.least = self.least.min((both.max() - both.min()).length());
-                let open = !p.is_closed(q, slack, far);
-                order.push((open, p.bx.min_distance(&q.bx), i, j));
+            let reach = self.least + self.within + spare;
+            let cut = tree.visit(&p.bx, reach, &mut space, |j, bx| {
+                if let Err(e) = work.charge(1) {
+                    return ControlFlow::Break(e);
+                }
+                let apart = p.bx.min_distance(bx);
+                if let Some(q) = side_b.patches.get(j).filter(|_| apart <= reach) {
+                    // no two points of the pair are farther apart than the two boxes reach
+                    let both = p.bx.union(q.bx);
+                    self.least = self.least.min((both.max() - both.min()).length());
+                    order.push((!p.is_closed(q, slack, far), apart, i, j));
+                }
+                ControlFlow::Continue(())
+            });
+            if let ControlFlow::Break(e) = cut {
+                return Err(e.into());
             }
         }
         order.sort_by(|x, y| {
@@ -497,20 +513,28 @@ impl Search {
         Ok(())
     }
 
-    /// The places of the finds within reach.
-    fn places(&mut self) -> Vec<Place> {
+    /// The finds within reach.
+    fn near(&self) -> Vec<parts::Find> {
         let most = self.least + self.within;
-        let finds: Vec<_> = core::mem::take(&mut self.finds)
-            .into_iter()
-            .filter(|f| f.gap.lo <= most)
-            .collect();
-        gather::gather(finds, &self.closures, self.touch)
+        let near = self.finds.iter().filter(|f| f.gap.lo <= most);
+        near.cloned().collect()
+    }
+
+    /// The places of the finds within reach, each step of joining them counted by `go_on`.
+    fn places(
+        &self,
+        go_on: impl FnMut() -> Result<(), BodyqError>,
+    ) -> Result<Vec<Place>, BodyqError> {
+        gather::gather(self.near(), &self.closures, self.touch, self.off, go_on)
     }
 
     /// The complete answer. A gap below every place found has none of them for its own: something
     /// was missed, and the list is no answer.
-    fn done(mut self) -> Result<NearestPlaces, ContactError<SomePlaces>> {
-        let places = self.places();
+    fn done(self, work: &mut Work<'_>) -> Result<NearestPlaces, ContactError<SomePlaces>> {
+        let places = match self.places(|| work.charge(1)) {
+            Ok(places) => places,
+            Err(e) => return Err(cut(e, self.some())),
+        };
         let lowest = places
             .iter()
             .map(|p| p.gap.lower())
@@ -536,15 +560,18 @@ impl Search {
         Bracket::new(self.lower.min(self.least), self.least).unwrap_or(self.first)
     }
 
-    /// What is found so far.
-    fn some(&mut self) -> SomePlaces {
+    /// What is found so far. The search has ended, so joining the finds has a small budget of its
+    /// own; where that runs out each find is given for itself.
+    fn some(&self) -> SomePlaces {
+        let mut own = Budget::new(JOINS * (1 + self.finds.len() as u64));
+        let joined = self.places(|| Ok(own.charge(1)?));
         SomePlaces {
-            places: self.places(),
+            places: joined.unwrap_or_else(|_| gather::single(self.near(), self.touch)),
             gap: self.bracket(),
         }
     }
 
-    fn short(&mut self, why: Short) -> ContactError<SomePlaces> {
+    fn short(&self, why: Short) -> ContactError<SomePlaces> {
         ContactError::Short {
             reached: self.some(),
             why,

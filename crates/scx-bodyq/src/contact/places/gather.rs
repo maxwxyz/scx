@@ -4,11 +4,14 @@
 //!
 //! One place is found many times: the nearest pair on the line where a cylinder is cut in two is
 //! one of each half and one of the line, and the area of a pin in a bore cut in two is two areas.
-//! Those that touch are one.
+//! Those that touch are one. Two that touch have boxes that do, so only those are compared.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_algo::box_tree::BoxTree;
 use scx_brep::Entity;
+use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
 use scx_surface::Bracket;
 
@@ -17,47 +20,98 @@ use super::area::Strip;
 use super::parts::{Find, Form};
 use super::rate::{Track, Way};
 use super::{Place, Run, RunSide, Spread};
+use crate::error::BodyqError;
 
 /// The entities of each face searched, with itself.
 type Closures = BTreeMap<Entity, BTreeSet<Entity>>;
 
-/// The places `finds` make up, the nearest first. `closures` are those of the two sides; two points
-/// within `near` are one.
-pub(super) fn gather(finds: Vec<Find>, closures: &[Closures; 2], near: f64) -> Vec<Place> {
+/// The places `finds` make up, the nearest first. `closures` are those of the two sides, whose edges
+/// and vertices may stand `off` their faces; two points within `near` are one. `go_on` is asked
+/// before each step and for each two that are compared.
+pub(super) fn gather(
+    finds: Vec<Find>,
+    closures: &[Closures; 2],
+    near: f64,
+    off: f64,
+    mut go_on: impl FnMut() -> Result<(), BodyqError>,
+) -> Result<Vec<Place>, BodyqError> {
     let mut group: Vec<usize> = (0..finds.len()).collect();
-    for (i, f) in finds.iter().enumerate() {
-        for (j, g) in finds.iter().enumerate().skip(i + 1) {
-            if root(&group, i) != root(&group, j) && touch(f, g, closures, near) {
-                let (a, b) = (root(&group, i), root(&group, j));
-                if let Some(x) = group.get_mut(a.max(b)) {
-                    *x = a.min(b);
-                }
-            }
+    let boxes: Vec<Extent3d> = finds.iter().map(first_box).collect();
+    for (i, j) in BoxTree::new(&boxes).self_pairs_until(near + off, &mut go_on)? {
+        let (a, b) = (root(&mut group, i), root(&mut group, j));
+        if a != b
+            && let (Some(f), Some(g)) = (finds.get(i), finds.get(j))
+            && touch(f, g, closures, near)
+            && let Some(x) = group.get_mut(a.max(b))
+        {
+            *x = a.min(b);
         }
     }
     let mut members: BTreeMap<usize, Vec<Find>> = BTreeMap::new();
     for (i, f) in finds.into_iter().enumerate() {
-        members.entry(root(&group, i)).or_default().push(f);
+        members.entry(root(&mut group, i)).or_default().push(f);
     }
-    let mut places: Vec<Place> = members
-        .into_values()
-        .filter_map(|m| place(m, near))
-        .collect();
+    let mut places = Vec::new();
+    for m in members.into_values() {
+        places.extend(place(m, near, &mut go_on)?);
+    }
+    in_order(&mut places);
+    Ok(places)
+}
+
+/// Each of `finds` as a place of its own.
+pub(super) fn single(finds: Vec<Find>, near: f64) -> Vec<Place> {
+    let one = |f| place(vec![f], near, &mut || Ok(())).ok().flatten();
+    let mut places: Vec<Place> = finds.into_iter().filter_map(one).collect();
+    in_order(&mut places);
+    places
+}
+
+/// The box of the points of a find on the first body.
+fn first_box(f: &Find) -> Extent3d {
+    let of = |r: &Run| match &r.a {
+        RunSide::Point(p) => Extent3d::from_point(*p),
+        RunSide::Curve(c) => {
+            let on = c.point_over(Ivl::new(r.from.min(r.to), r.from.max(r.to)));
+            let low = Point3::new(on.x.lo, on.y.lo, on.z.lo);
+            Extent3d::from_corners(low, Point3::new(on.x.hi, on.y.hi, on.z.hi))
+        }
+    };
+    let made = match &f.form {
+        Form::Pair => {
+            let [p, _] = f.witness;
+            Extent3d::from_point(p)
+        }
+        Form::Run(runs) => {
+            let boxes: Option<Vec<Extent3d>> = runs.iter().map(of).collect();
+            boxes.and_then(|b| b.into_iter().reduce(Extent3d::union))
+        }
+        Form::Area(_) => None,
+    };
+    made.unwrap_or(f.bx)
+}
+
+/// The nearest first.
+fn in_order(places: &mut [Place]) {
     places.sort_by(|p, q| {
         p.gap
             .upper()
             .total_cmp(&q.gap.upper())
             .then_with(|| p.on.cmp(&q.on))
     });
-    places
 }
 
-fn root(group: &[usize], mut i: usize) -> usize {
+/// The first member of the group of `i`, the way there cut short.
+fn root(group: &mut [usize], mut i: usize) -> usize {
     while let Some(&up) = group.get(i) {
         if up == i {
             break;
         }
-        i = up;
+        let next = group.get(up).copied().unwrap_or(up);
+        if let Some(x) = group.get_mut(i) {
+            *x = next;
+        }
+        i = next;
     }
     i
 }
@@ -68,7 +122,15 @@ fn touch(f: &Find, g: &Find, closures: &[Closures; 2], near: f64) -> bool {
         return false;
     }
     match (&f.form, &g.form) {
-        (Form::Area(s), Form::Area(t)) => s.iter().any(|x| t.iter().any(|y| joins(x, y))),
+        (Form::Area(s), Form::Area(t)) => {
+            let key = |x: &Strip| (x.side, x.entity);
+            let mut of: BTreeMap<_, Vec<&Strip>> = BTreeMap::new();
+            for y in t {
+                of.entry(key(y)).or_default().push(y);
+            }
+            let same = |x: &Strip| of.get(&key(x)).into_iter().flatten();
+            s.iter().any(|x| same(x).any(|y| joins(x, y)))
+        }
         (Form::Area(_), _) => holds(f, g, closures),
         (_, Form::Area(_)) => holds(g, f, closures),
         (Form::Pair, Form::Pair) => same(f.witness, g.witness, near),
@@ -138,7 +200,11 @@ fn rank(on: &[Entity; 2]) -> usize {
 }
 
 /// The place some finds that touch make up.
-fn place(mut finds: Vec<Find>, near: f64) -> Option<Place> {
+fn place(
+    mut finds: Vec<Find>,
+    near: f64,
+    go_on: &mut impl FnMut() -> Result<(), BodyqError>,
+) -> Result<Option<Place>, BodyqError> {
     let form = |f: &Find| match f.form {
         Form::Area(_) => 2,
         Form::Run(_) => 1,
@@ -163,10 +229,11 @@ fn place(mut finds: Vec<Find>, near: f64) -> Option<Place> {
     let mut areas: Vec<[Entity; 2]> = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
     let mut on: Vec<[Entity; 2]> = Vec::new();
+    let mut seen = BTreeSet::new();
     let mut tracks: Vec<Track> = Vec::new();
     let mut bare: Vec<Track> = Vec::new();
     for f in &finds {
-        if !on.contains(&f.on) {
+        if seen.insert(f.on) {
             on.push(f.on);
         }
         match &f.form {
@@ -185,7 +252,9 @@ fn place(mut finds: Vec<Find>, near: f64) -> Option<Place> {
             }
         }
     }
-    let first = finds.first()?;
+    let Some(first) = finds.first() else {
+        return Ok(None);
+    };
     let [p, q] = first.witness;
     let [a, b] = first.on;
     if let Some(rest) = on.get_mut(1..) {
@@ -202,10 +271,10 @@ fn place(mut finds: Vec<Find>, near: f64) -> Option<Place> {
     } else if runs.is_empty() {
         Spread::Pair
     } else {
-        Spread::Run(joined(runs, near))
+        Spread::Run(joined(runs, near, go_on)?)
     };
-    Some(Place {
-        gap: Bracket::new(lower.min(least), least)?,
+    Ok(Bracket::new(lower.min(least), least).map(|gap| Place {
+        gap,
         spread,
         witness: Witness {
             a: Foot {
@@ -219,29 +288,38 @@ fn place(mut finds: Vec<Find>, near: f64) -> Option<Place> {
         },
         on,
         tracks,
-    })
+    }))
 }
 
 /// The runs with those along one pair of curves that meet made one.
-fn joined(runs: Vec<Run>, near: f64) -> Vec<Run> {
+fn joined(
+    runs: Vec<Run>,
+    near: f64,
+    go_on: &mut impl FnMut() -> Result<(), BodyqError>,
+) -> Result<Vec<Run>, BodyqError> {
     let mut out: Vec<Run> = Vec::new();
     for r in runs {
         let mut r = r;
         // as long as one of those kept meets it, take that in
-        while let Some(i) = out.iter().position(|k| along(k, &r, near).is_some()) {
-            let k = out.swap_remove(i);
-            if let Some([from, to]) = along(&k, &r, near) {
+        let mut i = 0;
+        while let Some(k) = out.get(i) {
+            go_on()?;
+            if let Some([from, to]) = along(k, &r, near) {
+                let k = out.swap_remove(i);
                 r = Run {
                     from: k.from.min(from),
                     to: k.to.max(to),
                     ..k
                 };
+                i = 0;
+            } else {
+                i += 1;
             }
         }
         out.push(r);
     }
     out.sort_by(|x, y| y.length().total_cmp(&x.length()));
-    out
+    Ok(out)
 }
 
 /// The stretch of the run `k`'s curves that `r` covers, where `r` runs along them and meets `k`.

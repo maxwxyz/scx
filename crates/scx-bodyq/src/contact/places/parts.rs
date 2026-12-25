@@ -47,10 +47,11 @@ pub(super) struct Patch<'a> {
 /// One side of a search.
 pub(super) struct Side<'a> {
     body: &'a Brep,
+    /// The faces searched, in order.
     pub(super) faces: &'a [FaceId],
     pub(super) patches: Vec<Patch<'a>>,
     /// The patches of each face: itself, its edges and its vertices.
-    pub(super) of_face: BTreeMap<FaceId, Vec<usize>>,
+    of_face: BTreeMap<FaceId, Vec<usize>>,
 }
 
 /// The lengths a search reads by.
@@ -84,6 +85,8 @@ pub(super) struct Find {
     pub(super) form: Form,
     pub(super) witness: [Point3; 2],
     pub(super) tracks: Vec<Track>,
+    /// The box of what it is found on in the first body.
+    pub(super) bx: Extent3d,
 }
 
 impl Patch<'_> {
@@ -146,6 +149,7 @@ impl<'a> Side<'a> {
                 bends: None,
             });
             for u in face.uses() {
+                work.charge(1)?;
                 let edge = u.edge();
                 if let Entry::Vacant(e) = edges.entry(edge.id()) {
                     let made = side.edge(edge, touch, work)?;
@@ -169,7 +173,10 @@ impl<'a> Side<'a> {
 
     /// Whether `edge` is a seam: both its uses in the faces searched are one smooth face's.
     fn is_seam(&self, edge: Edge<'_>) -> bool {
-        let uses = || edge.uses().filter(|u| self.faces.contains(&u.face().id()));
+        let uses = || {
+            edge.uses()
+                .filter(|u| self.faces.binary_search(&u.face().id()).is_ok())
+        };
         let mut on: Vec<FaceId> = uses().map(|u| u.face().id()).collect();
         let twice = on.len() == 2;
         on.dedup();
@@ -252,13 +259,19 @@ impl<'a> Side<'a> {
     /// The patch of a vertex; none where the faces searched are smooth there: on a seam, at the
     /// pole of a sphere or where a circle closes.
     fn vertex(&mut self, vertex: scx_brep::Vertex<'a>) -> Vec<usize> {
-        let near = |e: &Edge<'_>| e.uses().any(|u| self.faces.contains(&u.face().id()));
+        let near = |e: &Edge<'_>| {
+            e.uses()
+                .any(|u| self.faces.binary_search(&u.face().id()).is_ok())
+        };
         let mut kept = 0;
         let mut round = false;
         let mut apex = false;
         let mut stray = vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
         for e in vertex.edges().filter(near) {
-            for u in e.uses().filter(|u| self.faces.contains(&u.face().id())) {
+            for u in e
+                .uses()
+                .filter(|u| self.faces.binary_search(&u.face().id()).is_ok())
+            {
                 let smooth = matches!(
                     Shape::of_surface(u.face().surface()),
                     Some(Shape::Ball { .. })
@@ -297,26 +310,9 @@ impl<'a> Side<'a> {
         vec![at]
     }
 
-    /// The patches of the faces `f`, as a set.
-    pub(super) fn closure(&self, f: FaceId) -> impl Iterator<Item = usize> + '_ {
-        self.of_face.get(&f).into_iter().flatten().copied()
-    }
-
     /// The most an edge of the faces searched may stand off them.
     pub(super) fn stray(&self) -> f64 {
         self.patches.iter().map(|p| p.stray).fold(0.0, f64::max)
-    }
-
-    /// The distance of the box of `f` from the box of the face `g` of `other`.
-    pub(super) fn apart(&self, f: FaceId, other: &Self, g: FaceId) -> f64 {
-        let bx = |side: &Self, f: FaceId| {
-            let at = side.of_face.get(&f).and_then(|own| own.first().copied());
-            at.and_then(|i| side.patches.get(i)).map(|p| p.bx)
-        };
-        match (bx(self, f), bx(other, g)) {
-            (Some(p), Some(q)) => p.min_distance(&q),
-            _ => 0.0,
-        }
     }
 
     /// The box of it all.
@@ -629,6 +625,7 @@ impl<'a> Pair<'_, 'a> {
                 }]),
                 witness,
                 tracks: vec![self.track(way, turn)],
+                bx: self.a.bx,
             });
         }
         Ok(out)
@@ -857,6 +854,7 @@ impl<'a> Pair<'_, 'a> {
                 off: track.off + loose,
                 ..track
             }],
+            bx: self.a.bx,
         }])
     }
 
@@ -946,6 +944,7 @@ impl<'a> Pair<'_, 'a> {
             form: Form::Area(area.strips),
             witness: [p, q],
             tracks,
+            bx: self.a.bx,
         }])
     }
 
@@ -1163,7 +1162,8 @@ impl<'a> Pair<'_, 'a> {
         } else {
             self.faces[1]
         }
-        .contains(&face);
+        .binary_search(&face)
+        .is_ok();
         let known = feet_of(rim.curve, [rim.from, rim.to], &shape, slack).is_some();
         if !known {
             // the area of the edge's own face over the other holds it
@@ -1219,6 +1219,7 @@ impl<'a> Pair<'_, 'a> {
                 }]),
                 witness: ends,
                 tracks: vec![self.track(way, turn)],
+                bx: self.a.bx,
             });
         }
         Ok(Some(out))
