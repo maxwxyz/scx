@@ -1431,9 +1431,9 @@ fn a_ball_whose_flat_contradicts_itself_is_a_finding() {
     }
 }
 
-/// A pill, a cylinder with a half ball at either end, with all its loops run the wrong way round:
-/// every face was turned over, the wall too, which its loops bound one way only, and then the
-/// shell. So each face has the sense the file gives it after all, and the notes stay notes.
+/// A pill, a cylinder with a half ball at either end, their axes across it, with all its loops run
+/// the wrong way round: every face was turned over, the wall too, which its loops bound one way
+/// only, and then the shell. So each face has the sense the file gives it after all, and the notes stay notes.
 #[test]
 fn a_pill_whose_loops_all_run_the_wrong_way_round_is_no_finding() {
     let mut p = Part::new();
@@ -1449,7 +1449,7 @@ fn a_pill_whose_loops_all_run_the_wrong_way_round_is_no_finding() {
     );
     p.face(&[b], wall, true);
     for (rim, h, forward) in [(low, 0.0, true), (high, 4.0, false)] {
-        let a = p.axes(UP * h, UP, ACROSS);
+        let a = p.axes(UP * h, ACROSS, UP);
         let ball = p.add(&format!("SPHERICAL_SURFACE('',#{a},2.)"));
         let b = p.marked(rim, forward, true);
         p.face(&[b], ball, true);
