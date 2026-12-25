@@ -235,4 +235,5 @@ owed_kinds! {
     LineBesideTouch = 53, "line_beside_touch", "none", pending;
     NodeArmUnread = 42, "node_arm_unread", "none", pending;
     OtherWallGap = 113, "other_wall_gap", "none", pending;
+    MissedRun = 69, "missed_run", "none", pending;
 }

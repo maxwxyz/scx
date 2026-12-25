@@ -163596,3 +163596,50 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8596 as built (2026-12-25)
+
+A ball cut flat in four patches, an edge passing its sphere's pole closely: the body was right and
+its measure was not, by far more than it stated (r 5, 1e-5 rad off: 4.8e-4 low in 410.5 with 1.2e-6
+stated; r 80, 1e-6 off: a sixth of the volume).
+
+- **Cause.** The face's integral runs `-G(u, v) du` along the trims. Beside a pole `u` turns half a
+  round within about the distance to it. Where that lies between a piece's end and its outermost
+  node, or between two nodes, both rules read the tail alone and agree.
+- **Cure** (`scx-mass`, `kronrod::Travel`). `u`'s run over a piece is known from the trim's stored
+  `u` at the piece's ends, never reduced by whole turns. The piece's Kronrod sum of `du/dt` is
+  compared with it; the shortfall times `|G|` is the piece's error where that is larger, and the
+  piece is halved while it is over what is asked. At the last halving it is stated. Differences
+  within the roundings of `u` (at the size of a turn) and of `du/dt` at the nodes are left alone, and
+  at most 192 halvings an integral are made for it, so it never makes a face give up. It holds on
+  every surface but a plane, whose chart does not magnify.
+- **`|G|` there** is the largest read at the nodes and at three more points along the run, as far
+  from the line `G` is integrated from as the piece's nodes and ends stand. The nodes alone are not
+  enough: near the middle of a great circle at r 80, 1e-6 off, `G` was 0.06 at every one and about
+  56 in the missing quarter turn, and 1.2e-6 of the volume was lost with a quarter of that stated.
+  The face's own scale is far too much: with it a shell of 15.7 mm3 with rims of radius 1e4 stated
+  406 at 1e-6. The scale only screens the pieces on which nothing need be read.
+- **Owed 69 `MissedRun`** (pending): where the halvings end with a run still missing, the figure
+  stated is an estimate, not a bound: the run is known, the largest `|G|` there and that `u` runs one
+  way are not. The measure says so (`Estimate::owed`, `Mass::owed`).
+  Counted with a build that stops where it is owed: none of 251 tests (the pin's recorded calls,
+  the Sample progress tests, sweeps and sews, balls read from STEP) reaches either ending. Not a
+  count over the whole suite. Unit tests force both endings.
+- **What it does not see.** A stretch hidden from the nodes over which `u` goes out and comes back
+  to the same value has no shortfall. What is lost is then the area inside that loop, of the order
+  of the hidden stretch squared, not a sector of the sphere. Beside a circle's rim the way out is
+  quick and the way back slow: the nodes read one without the other, and the comparison finds it.
+  On such rims the old measure was off by up to 1.2e-5 of the volume at 1e-6 asked with 5.9e-7
+  stated (5.2e-5 on a cap; 35 of 1860 measures); now none of them is off by more than it states.
+- **Not touched.** With the pole within about 5e-6 mm of a trim the STEP reader refuses some of
+  these files (`pcurve_undecided`), before and after. Of two compared, the pin refuses one and builds
+  the other with the right volume and a failed check.
+- **Cost.** Instructions of `volume` at 1e-8 on twelve lab cases at their defaults (release): 1.5% to 6.0%
+  more, median 2.5% (`groove_tip_in_sphere` 59.30M to 62.86M, `sphere_box` 97.70M to 102.85M, `torus_groove_rim`
+  424.4M to 431.0M). Same value to the bit on all twelve; the stated error grew on two, by 0.6% at
+  most. A plane's faces pay nothing.
+- **The pin** (d917cbe37f) is right wherever it builds these files: its trims are splines and it
+  splits them at their knots (`trim_curve_breaks`). scx's are exact and have none, so its rule has
+  nothing to act on here.
+- Tests: `scx-step` `a_ball_cut_flat_with_a_trim_beside_its_pole_measures_as_asked`; `scx-mass`
+  `a_turn_between_the_nodes_and_the_end_is_not_left_out`, `a_jump_no_halving_resolves_is_stated`.
