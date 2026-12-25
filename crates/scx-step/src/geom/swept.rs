@@ -17,6 +17,7 @@ use scx_surface::{
     revolved_halves,
 };
 
+use super::trims::runs_as_made;
 use super::{NotMade, Recognize, curve, point, surface_err, vec};
 use crate::import::{GeomCause, Waits};
 use scx_num::units::Length;
@@ -156,11 +157,19 @@ fn generator(c: &geom::Curve) -> Result<SweptCurve, NotMade> {
                 })
             }
         }
-        _ => Ok(SweptCurve {
-            curve: curve(c)?,
-            mid: None,
-            ends: None,
-        }),
+        // A replica of a trimmed curve runs as the trimmed curve does.
+        _ => {
+            let made = curve(c)?;
+            Ok(SweptCurve {
+                curve: if runs_as_made(c) {
+                    made
+                } else {
+                    made.reversed()
+                },
+                mid: None,
+                ends: None,
+            })
+        }
     }
 }
 

@@ -166008,3 +166008,20 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF9324 as built (12-25)
+
+**An edge on a `TRIMMED_CURVE` that runs against its basis is the arc its two senses say, no longer the other one.** Reported by the author of #527. ISO 10303-42: `sense_agreement` says whether the trimmed curve runs as its basis, `same_sense`
+whether the edge runs as its curve. scx read the basis and dropped the first, as the pin does (docs/12 `step-trimmed-curve-sense-ignored`): on a circle, an ellipse or a closed spline the solid was the one over the rest of the curve, nothing found at Full.
+
+- `geom::trims::run` says how an edge runs along the curve made of its file's, for all four readers of an `EDGE_CURVE`'s sense: the edge itself, the short-edge join, the slivers and the peer of an edge with no curve. The curve that is stored is the basis
+  as before; only the edge's way along it changes. Nested trims, and `SURFACE_CURVE`s and replicas between, each count.
+- **Senses against trims.** The trims name the arc a second time. The middle of the arc decides which the trims cut, so no tolerance is needed. Where they cut the other arc the file contradicts itself: against the basis the trims' arc is built (what was built
+  before), along the basis the arc of the senses (as before). Both are said, `Note::TrimsDisagree`.
+- Trims under a replica are not compared: the senses decide there, unsaid.
+- On a whole circle (one vertex) no trim can tell. The senses decide; a file that says `same_sense` of the basis is mended by its loops, as the right file was before.
+- The profile of a swept surface already turned with its trim's sense; a replica of such a trim now does too.
+- pin: the same wrong solids at d917cbe37f. Our writer writes no `TRIMMED_CURVE`.
+- Tests: `scx-step/tests/trimmed_edges.rs`, files made in the test: nine arcs, both senses, both ways of the edge, trims by parameter, point and both, radians and degrees, past the start, `SURFACE_CURVE` outside and inside, one trim on another; replicas; a whole cylinder; one with its rims in two arcs, also
+  with one arc's curve left out; the contradictions. On main 192 of the first 288 files failed. The repository's 144 STEP files and NIST's 33 build the same bodies, notes and warnings as before (none of the 144 has such a curve; NIST's 4 against their basis are on no edge of a body).
+- sampled: none. retries: none. slow-downs: up to four feet more for an edge on a trimmed closed curve, nothing for any other.
