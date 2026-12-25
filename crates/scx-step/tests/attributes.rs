@@ -2062,6 +2062,33 @@ fn a_complex_item_is_of_its_kind() {
     assert_eq!(items, expected);
 }
 
+/// A unit is named by its label also where it is a simple instance, which has it after the
+/// dimensions, and by its elements where it is a derived one of a kind of its own.
+#[test]
+fn a_simple_unit_is_named_by_its_label_or_its_elements() {
+    let item = |unit: u64| format!("MEASURE_REPRESENTATION_ITEM('',NUMERIC_MEASURE(1.),#{unit})");
+    let entities = "#40=CONTEXT_DEPENDENT_UNIT(#43,'HRC');\n\
+         #41=CONVERSION_BASED_UNIT(#43,'dozen',#42);\n\
+         #42=RATIO_MEASURE_WITH_UNIT(RATIO_MEASURE(12.),#44);\n\
+         #43=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n#44=RATIO_UNIT(#43);\n\
+         #45=VELOCITY_UNIT((#46,#47));\n#46=DERIVED_UNIT_ELEMENT(#48,1.);\n\
+         #47=DERIVED_UNIT_ELEMENT(#49,-1.);\n#48=SI_UNIT(*,.MILLI.,.METRE.);\n\
+         #49=SI_UNIT(*,$,.SECOND.);\n"
+        .to_owned()
+        + &attribute(100, "a", PART, &item(40))
+        + &attribute(110, "a", PART, &item(41))
+        + &attribute(120, "a", PART, &item(45));
+    let found: Vec<Value> = whole(&file(MM, &entities))
+        .into_iter()
+        .map(|a| a.value)
+        .collect();
+    let named = |name: &str| measure(Quantity::Number, 1.0, Unit::Named(name.into()));
+    assert_eq!(
+        found,
+        [named("HRC"), named("dozen"), named("millimetre second^-1")]
+    );
+}
+
 /// A named unit that many derived units share, with a label of a mebibyte of spaces or a list as
 /// long after its name, is not looked through for each of them. Nor is a part's number that is
 /// given again.

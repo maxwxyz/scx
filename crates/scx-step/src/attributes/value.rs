@@ -450,9 +450,10 @@ fn quantity_of_unit(ex: &Exchange, id: u64) -> Quantity {
 /// exponent that is not a whole number up to [`MAX_EXPONENT`].
 fn elements(ex: &Exchange, id: u64) -> Option<Vec<(u64, i32)>> {
     let e = ex.get(id)?;
-    let list = ["DERIVED_UNIT", "AREA_UNIT", "VOLUME_UNIT"]
-        .into_iter()
-        .find_map(|n| e.record(n)?.first()?.as_list())?;
+    // A derived unit of a kind of its own has them in its own record (`VELOCITY_UNIT((..))`), or as
+    // a complex instance in `DERIVED_UNIT`.
+    let mut units = e.records().iter().filter(|r| r.name.ends_with("_UNIT"));
+    let list = units.find_map(|r| r.params.first()?.as_list())?;
     if list.len() > MAX_ELEMENTS {
         return None;
     }
@@ -564,13 +565,11 @@ fn unit_name(
 /// # Errors
 /// [`Reason::TooLong`] past `most` bytes.
 fn stated_name<'a>(e: &'a Instance, most: usize) -> Result<String, Reason> {
-    let label = |n: &str| {
-        let name = e.record(n)?.first()?.as_str()?.trim();
-        (!name.is_empty()).then_some(name)
-    };
+    // A simple instance has the dimensions before it.
+    let label = |n: &str| e.record(n)?.iter().take(2).find_map(Param::as_str);
     let label = label("CONVERSION_BASED_UNIT").or_else(|| label("CONTEXT_DEPENDENT_UNIT"));
     let mut out = String::new();
-    if let Some(label) = label {
+    if let Some(label) = label.map(str::trim).filter(|l| !l.is_empty()) {
         if label.len() > most {
             return Err(Reason::TooLong { bytes: label.len() });
         }
