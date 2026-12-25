@@ -1803,3 +1803,124 @@ fn a_complex_shape_is_of_its_part() {
     };
     assert_eq!(on, [On::Part(PART), aspect, On::Occurrence(42)]);
 }
+
+/// A value without a unit of its own is in its context's unit of what it measures, whatever that
+/// is: converted where the size is stated, under the unit's name where it is not. A context that
+/// gives no such unit, or two, gives none.
+#[test]
+fn a_context_gives_the_unit_of_every_quantity() {
+    let units = "#40=( MASS_UNIT() NAMED_UNIT(*) SI_UNIT(.KILO.,.GRAM.) );\n\
+         #41=( CONVERSION_BASED_UNIT('minute',#42) NAMED_UNIT(*) TIME_UNIT() );\n\
+         #42=TIME_MEASURE_WITH_UNIT(TIME_MEASURE(60.),#43);\n\
+         #43=( NAMED_UNIT(*) SI_UNIT($,.SECOND.) TIME_UNIT() );\n\
+         #44=AREA_UNIT((#45));\n#45=DERIVED_UNIT_ELEMENT(#48,2.);\n\
+         #46=DERIVED_UNIT((#47));\n#47=DERIVED_UNIT_ELEMENT(#48,3.);\n\
+         #48=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.) );\n\
+         #49=SI_FORCE_UNIT((#40),*,$,.NEWTON.);\n\
+         #50=( CONTEXT_DEPENDENT_UNIT('percent') NAMED_UNIT(#59) RATIO_UNIT() );\n\
+         #51=( NAMED_UNIT(*) SI_UNIT($,.KELVIN.) THERMODYNAMIC_TEMPERATURE_UNIT() );\n\
+         #52=( NAMED_UNIT(*) SI_UNIT($,.DEGREE_CELSIUS.) THERMODYNAMIC_TEMPERATURE_UNIT() );\n\
+         #53=( CONTEXT_DEPENDENT_UNIT('HRC') NAMED_UNIT(#59) );\n\
+         #54=PRESSURE_UNIT((#45));\n#55=PRESSURE_UNIT((#47));\n\
+         #59=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n\
+         #60=( GLOBAL_UNIT_ASSIGNED_CONTEXT((#40,#41,#44,#46,#49,#50,#51,#52,#53,#54,#55)) REPRESENTATION_CONTEXT('','') );\n\
+         #61=GLOBAL_UNIT_ASSIGNED_CONTEXT('','',(#40,#51));\n";
+    let other = |name: &str| Quantity::Other(name.into());
+    let named = |name: &str| Unit::Named(name.into());
+    let cases = [
+        (60, "MASS_MEASURE(2.)", Quantity::Mass, 2000.0, Unit::Gram),
+        (60, "TIME_MEASURE(2.)", Quantity::Time, 120.0, Unit::Second),
+        (
+            60,
+            "AREA_MEASURE(2.)",
+            Quantity::Area,
+            200.0,
+            Unit::SquareMillimetre,
+        ),
+        // A derived unit that is an area's or a volume's by its elements alone.
+        (
+            60,
+            "VOLUME_MEASURE(2.)",
+            Quantity::Volume,
+            2000.0,
+            Unit::CubicMillimetre,
+        ),
+        (
+            60,
+            "FORCE_MEASURE(2.)",
+            other("FORCE_MEASURE"),
+            2.0,
+            named("newton"),
+        ),
+        (
+            60,
+            "POSITIVE_RATIO_MEASURE(2.)",
+            Quantity::Ratio,
+            2.0,
+            named("percent"),
+        ),
+        // Degrees Celsius are no kelvins, and which of the two a temperature is in is not said.
+        (
+            60,
+            "CELSIUS_TEMPERATURE_MEASURE(2.)",
+            other("CELSIUS_TEMPERATURE_MEASURE"),
+            2.0,
+            named("degree celsius"),
+        ),
+        (
+            60,
+            "THERMODYNAMIC_TEMPERATURE_MEASURE(2.)",
+            other("THERMODYNAMIC_TEMPERATURE_MEASURE"),
+            2.0,
+            Unit::Missing,
+        ),
+        (
+            60,
+            "CONTEXT_DEPENDENT_MEASURE(2.)",
+            other("CONTEXT_DEPENDENT_MEASURE"),
+            2.0,
+            named("HRC"),
+        ),
+        (
+            60,
+            "PRESSURE_MEASURE(2.)",
+            other("PRESSURE_MEASURE"),
+            2.0,
+            Unit::Missing,
+        ),
+        (
+            60,
+            "LENGTH_MEASURE(2.)",
+            Quantity::Length,
+            2.0,
+            Unit::Missing,
+        ),
+        // A context that is a simple instance.
+        (61, "MASS_MEASURE(2.)", Quantity::Mass, 2000.0, Unit::Gram),
+        (
+            61,
+            "THERMODYNAMIC_TEMPERATURE_MEASURE(2.)",
+            other("THERMODYNAMIC_TEMPERATURE_MEASURE"),
+            2.0,
+            named("kelvin"),
+        ),
+        (
+            61,
+            "CELSIUS_TEMPERATURE_MEASURE(2.)",
+            other("CELSIUS_TEMPERATURE_MEASURE"),
+            2.0,
+            Unit::Missing,
+        ),
+    ];
+    let mut entities = units.to_owned();
+    entities.extend((0..).zip(&cases).map(|(k, (context, value, ..))| {
+        let item = format!("VALUE_REPRESENTATION_ITEM('',{value})");
+        attribute(100 + 10 * k, "a", PART, &item).replace("),#5);", &format!("),#{context});"))
+    }));
+    let found: Vec<Value> = whole(&file(MM, &entities))
+        .into_iter()
+        .map(|a| a.value)
+        .collect();
+    let expected = cases.map(|(_, _, quantity, value, unit)| measure(quantity, value, unit));
+    assert_eq!(found, expected);
+}
