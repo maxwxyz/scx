@@ -2291,6 +2291,11 @@ declares in either form. The PMI's reader is gone. What follows:
   followed five). A value in a unit that is neither a length nor an angle, whose size it took to be
   that of the prefix, is not read.
 
+The functions take the instances from whatever the caller has (`exchange::Lookup`): the exchange, or
+its list in id order. The PMI passes its list, as it does for every other entity. A file may have as
+many DATA sections as records, and `Exchange::get` asks each in turn. A unit and what it is converted
+from are looked up once, or twice where the unit's type does not say what it measures.
+
 `scx-step` `tests/inch_of_si_unit.rs` has the block of 1 x 2 x 3 inches in 160 spellings: volume,
 dimension, tolerance and validation properties agree in all of them.
 
