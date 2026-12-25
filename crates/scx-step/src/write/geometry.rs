@@ -74,15 +74,16 @@ fn least(ends: (f64, f64), far: f64, at: impl Fn(f64) -> Option<[f64; 3]>) -> f6
     (gone.into_iter().fold(0.0, f64::max) - EVALUATED * far).max(0.0)
 }
 
-/// How far a line of `n` along `axis` goes from its start at most, mm, all of them looked at.
+/// How far a line of `n` along `axis` goes from its start at most, mm, all of its lines looked
+/// at.
 ///
-/// Every weight is positive, so a point of the surface is a mean of its control points. Of a
-/// polynomial surface the points at the two ends of a line's piece take the same share of each
-/// line of the net, and the piece is no longer than the farthest control point of a line of the
-/// net is from that line's first. So it is where the weights are products of one along and one
-/// across. Where they are not, by a part `e` of themselves at most, the shares of the net's
-/// lines differ by `2 e / (1 - e)` of themselves at most, which moves a mean of the lines'
-/// first control points by that part of their spread, and by no more than twice the spread.
+/// Every weight is positive, so a point of the surface is a mean of the control points. Where
+/// the weights are products of one along and one across, as on a polynomial surface, a line's
+/// start and its other points give each line of the net the same share, so none is farther from
+/// the start than a control point is from the first one of its line of the net. Where a weight
+/// is off such a product by a part `e` of it at most, the shares differ by `2 e / (1 - e)` of
+/// themselves at most. That moves a mean of the first control points by that part of their
+/// spread, and never by more than twice the spread.
 fn most(n: &NurbsSurface<3>, axis: ParamAxis) -> f64 {
     let (net, weights) = (n.points(), n.weights());
     let (lines, steps) = match axis {
