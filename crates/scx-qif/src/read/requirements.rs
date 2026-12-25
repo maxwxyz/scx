@@ -11,13 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::Entity;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_step::pmi::Record;
-use scx_step::pmi::Standard;
-use scx_step::pmi::{Compartment, Datum, DatumRef, Material};
-use scx_step::pmi::{Dimension, Limits, Location, Measured, Qualifier, Size};
-use scx_step::pmi::{Item, On};
-use scx_step::pmi::{Target, TargetKind, TargetShape};
-use scx_step::pmi::{Tolerance, ToleranceKind, Zone};
+use scx_step::pmi::{
+    Compartment, Datum, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On,
+    Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
+    Zone,
+};
 
 use super::document::{Document, R, Unread, V3, cross, direction, finite, moved, need, unit};
 use super::model::{Model, NotRead, persistent};

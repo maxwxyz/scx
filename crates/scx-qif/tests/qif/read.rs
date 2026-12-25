@@ -11,13 +11,11 @@ use scx_num::error::ErrorKind;
 use scx_p21::units::Units;
 use scx_qif::read::{Model, ReadError, Unread, model};
 use scx_qif::{Body, EntityId, Header, Identified, Mark, Part, Requirements, Uuid, write};
-use scx_step::pmi::Standard;
-use scx_step::pmi::{Compartment, Datum, DatumRef, Material};
-use scx_step::pmi::{Dimension, Limits, Location, Measured, Qualifier, Size};
-use scx_step::pmi::{Item, On};
-use scx_step::pmi::{Pmi, Record};
-use scx_step::pmi::{Target, TargetKind, TargetShape};
-use scx_step::pmi::{Tolerance, ToleranceKind, Zone};
+use scx_step::pmi::{
+    Compartment, Datum, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On, Pmi,
+    Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
+    Zone,
+};
 use scx_step::{Built, Note, ReadOptions, SolidOrSheet};
 use scx_surface::Surface;
 
