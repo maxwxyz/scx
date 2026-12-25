@@ -167029,3 +167029,28 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+## PF7118, PF7209, PF9143 as built, slice 4 (12-25): a rim a support's seam parts takes one blend
+- **The rule.** `Chain::over_the_edge` is the one maker of a pair: a constant round or an equal chamfer over an open chain of
+  exactly two links, both run the same way, which `LinkEdge::of` proves to be one stretch of one curve between the same two faces;
+  no turn, side edge or wedge of another chain at it. Every other chain keeps its links, as before.
+- **After the trace.** The plan, the corners, the geometry and the insert read a pair's ends by the edge that ends at the vertex
+  (`at_vertex`), its range by the pair's curve, its faces by either edge, and name it by its first. The reader of one edge that
+  gave a pair's first (`sole`) is gone: what knows one edge asks `single` or `one` and is told of a pair, in release too.
+- **The insert.** The vertex between the two edges is no corner of the plan. The wall's seam that ends there is found from the pair
+  (`Insert::beside_pair`), its exit read over the whole strip (PF7074) and re-ended on the rail. One of the pair's two uses gives
+  its place to the rail and the other goes (`Insert::gives_place`), by where the seam leaves.
+- **A held chamfer** reads its side, its straight sections and its constant feet on both edges. A NURBS rim as tight as the
+  chamfer is deep is written for one edge only and refuses a pair (`SeveralEdges`).
+- **Left as they were for a pair:** a chain that starts off its face, a wedge measured along a pair and the crease cut refuse it by
+  name; the chord trim, the traced sheet, the capped foot, a coned wall, the rings and the closed floor do not take it.
+- **PF9143.** A run joined over several links kept its first link's debt alone. It now lists them all (`Run::trace_debts`), and so
+  does the face made on it; the corners' routes are chosen as before.
+- **Measured** on the rods of PF7209 (radius 0.49, leans 6 to 30, rounds and chamfers of 0.05, 0.11 and 0.2), against the step
+  before: 180 answers on the rods as built (Prove and Sample) and 90 on their nets (Sample). None that was built is refused; 9
+  sizes refused before are built, on the nets too (rounds at leans 14 to 16, chamfers at 15 and 16). A body built before has the
+  same volume to 6e-7 (Prove 3.5e-7) and one face fewer, without the seam's cut. Lean 15: 21.0526270 for 21.0526274 by
+  quadrature; lean 16: 20.9099763 for 20.9099763; the same with the seam at 0, 90, 180 and 270 degrees. The pin has eight faces
+  there, the round cut at the seam.
+- **Wider:** at 0.01, 0.3, 0.4 and 0.6 (240 answers) none is lost and 17 sizes refused before are built in Sample, 15 of them in
+  Prove; 13 of these are the body the rod gives with its seam at 180 degrees, to 1e-9. Rounds of 0.6 at leans 14 and 15 are
+  refused in Prove (`blend_mitre`) wherever the seam is.
