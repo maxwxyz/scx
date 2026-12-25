@@ -27,7 +27,11 @@ An edge on a closed curve with one vertex stays the full turn it is.
 
 ## Checks
 
-- (WIP: the whole tests on e08bf006 are still running; format and Clippy passed there. The numbers follow here.)
+On e08bf006:
+
+- `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
+- `cargo test -p scx-step`: all 43 test programs and the doc tests pass, the two long coil tests included. 851 tests passed, 0 failed, 11 ignored (none of them touched by this branch).
+- Not run: `scx-difftest` and `scx-epoch`.
 
 What the tests hold:
 
@@ -54,3 +58,5 @@ What the tests hold:
 - **5051359130** (reported on #479: a sliver takes its edges of no length out of every loop, so one at another corner goes unseen): right, mended here in 74a07021, because the code is case 1's.
   - Measured with the block: two lines from a vertex to itself in the loop of its bottom at one corner, their vertex the opposite one, and a face bounded by these two lines alone. 26216597 builds the plain block. `main` does so as well for a bare `LINE` and for one under a `SURFACE_CURVE` or a `TRIMMED_CURVE`, and refuses only a line with direction (0, 0, 0).
   - The rule by which such an edge is left out by itself is one function now (`Reading::left_by_loops`), and the slivers ask it too, once and of the file as it is, so the order of the faces does not matter. Test `no_length_edges a_face_of_no_size_does_not_hide_an_edge_at_another_corner`.
+
+final: e08bf006
