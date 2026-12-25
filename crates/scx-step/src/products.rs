@@ -23,11 +23,11 @@
 //! and bodies placed past [`MAX_PLACED`]. Each is an [`ImportWarning`]; the bodies the file
 //! lists are still read, placed or not.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_p21::P21Error;
 use scx_p21::error::{EntityCause, Limit};
 use scx_p21::part42::geom::Placement;
 use scx_p21::product::{
@@ -35,7 +35,9 @@ use scx_p21::product::{
     ProductStructure, Transformation,
 };
 use scx_p21::units::UnitsFault;
+use scx_p21::{Exchange, P21Error};
 
+use crate::construction::{self, ConstructionItem};
 use crate::error::StepError;
 use crate::report::{ImportWarning, MappedFault};
 
@@ -169,10 +171,13 @@ pub struct PlacedBody {
     pub mapped_by: Vec<u64>,
     /// Where it is.
     pub world: World,
+    /// Its place in [`ProductTree::placed`] as it would be with the bodies of
+    /// [`ProductTree::placed_construction`] among the others, as they once were.
+    pub number: usize,
 }
 
-/// The product structure of a file: its parts, the assembly expanded into instances, and every
-/// body placed.
+/// The product structure of a file: its parts, the assembly expanded into instances, every
+/// body placed, and the parts' construction geometry.
 ///
 /// The order is the file's, and deterministic: roots in definition order, each instance
 /// followed by its occurrences' instances in occurrence order, bodies by instance, then by
@@ -185,6 +190,12 @@ pub struct ProductTree {
     pub instances: Vec<Instance>,
     /// Every body of every instance, with its placement. A body used `n` times is `n` entries.
     pub placed: Vec<PlacedBody>,
+    /// The solids and surface models of construction geometry that a plain relationship says
+    /// are of an instance's shape, by which they were bodies of it once: their placements, in
+    /// the same order. Each is in [`construction`](Self::construction) too.
+    pub placed_construction: Vec<PlacedBody>,
+    /// The construction geometry, once for each part it is tied to, in the order of the parts.
+    pub construction: Vec<ConstructionItem>,
 }
 
 impl ProductTree {
@@ -197,6 +208,23 @@ impl ProductTree {
     pub fn placements_of(&self, body: u64) -> impl Iterator<Item = &PlacedBody> {
         self.placed.iter().filter(move |p| p.body == body)
     }
+
+    /// The construction geometry of the part of instance `instance`, in order, each with where
+    /// it is in the world.
+    pub fn construction_of(
+        &self,
+        instance: usize,
+    ) -> impl Iterator<Item = (&ConstructionItem, World)> {
+        let of = self.instances.get(instance);
+        self.construction.iter().filter_map(move |item| {
+            let of = of.filter(|of| item.part == Some(of.part))?;
+            let world = match (&of.world, &item.placement) {
+                (World::Placed(part), World::Placed(local)) => composed(part, local, item.entity),
+                (unplaced @ World::Unplaced(_), _) | (_, unplaced) => *unplaced,
+            };
+            Some((item, world))
+        })
+    }
 }
 
 type Result<T> = core::result::Result<T, StepError>;
@@ -206,15 +234,16 @@ type Result<T> = core::result::Result<T, StepError>;
 /// representation walks; past it every root is read.
 const TEMPLATE_WORK: usize = 1 << 16;
 
-/// Length factors (millimetres per file unit) of the representations that list a body, or the
-/// fault of the context that has none.
+/// Length factors (millimetres per file unit) of the representations that list a body or
+/// construction geometry, or the fault of the context that has none.
 pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 
 /// Expand `ps`. `lengths` has the length factor of each representation that lists a body: a
-/// body is read in the units of the first representation (in id order) that lists it, so an
-/// instance placed through another representation with a different length unit is scaled by
-/// the ratio.
+/// body is read in the units of the first representation (in id order) that lists it, of the
+/// products' own if there is one, so an instance placed through another representation with a
+/// different length unit is scaled by the ratio. `ex` is the file `ps` is read from.
 pub(crate) fn tree(
+    ex: &Exchange,
     ps: &ProductStructure,
     lengths: &Lengths,
 ) -> Result<(ProductTree, Vec<ImportWarning>)> {
@@ -243,6 +272,16 @@ pub(crate) fn tree(
         if link.transformation.is_some() || ps.placing.binary_search(&i).is_ok() {
             continue;
         }
+        // Nor does one that ties construction geometry to a shape. A complex instance of it was
+        // read as a plain relationship before it was told apart: it is walked still, for the
+        // numbers of the bodies placed then, and what it leads to is taken out below.
+        if link.construction
+            && !ex
+                .get(link.entity)
+                .is_some_and(scx_p21::Instance::is_complex)
+        {
+            continue;
+        }
         if link.rep_1 < plain.len() && link.rep_2 < plain.len() {
             if let Some(l) = plain.get_mut(link.rep_1) {
                 l.push(link.rep_2);
@@ -253,13 +292,26 @@ pub(crate) fn tree(
         }
     }
     let mut read_in = BTreeMap::new();
-    for rep in &ps.representations {
-        for item in &rep.items {
-            if matches!(item.kind, ItemKind::Body(_)) {
-                read_in.entry(item.entity).or_insert(rep.entity);
+    let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
+    // The products' own representations first.
+    for construction in [false, true] {
+        for (k, rep) in ps.representations.iter().enumerate() {
+            if constructs(k) != construction {
+                continue;
+            }
+            for item in &rep.items {
+                if construction || matches!(item.kind, ItemKind::Body(_)) {
+                    read_in.entry(item.entity).or_insert(rep.entity);
+                }
             }
         }
     }
+    let construction: BTreeSet<u64> = ps
+        .construction
+        .iter()
+        .filter_map(|&r| ps.representations.get(r))
+        .map(|r| r.entity)
+        .collect();
     let walk = Walk {
         ps,
         plain,
@@ -327,14 +379,25 @@ pub(crate) fn tree(
                 &mut reach,
             );
         }
-        // One shape written in several representations lists its body in each: one placement.
-        let mut seen = BTreeSet::new();
-        let mut at = 0;
-        placed.retain(|p| {
-            let keep = at < from || seen.insert((p.body, p.mapped_by.clone()));
-            at += 1;
-            keep
-        });
+        // One shape written in several representations lists its body in each: one placement,
+        // in the place of the first, by a representation of the shape's own if there is one.
+        let mut seen: BTreeMap<(u64, Vec<u64>), usize> = BTreeMap::new();
+        for p in placed.split_off(from) {
+            match seen.entry((p.body, p.mapped_by.clone())) {
+                Entry::Vacant(at) => {
+                    at.insert(placed.len());
+                    placed.push(p);
+                }
+                Entry::Occupied(at) => {
+                    if let Some(first) = placed.get_mut(*at.get())
+                        && construction.contains(&first.representation)
+                        && !construction.contains(&p.representation)
+                    {
+                        *first = p;
+                    }
+                }
+            }
+        }
         instances.push(Instance {
             part: node.definition,
             by: used.map(|o| Use {
@@ -347,11 +410,23 @@ pub(crate) fn tree(
             world,
         });
     }
+    for (number, p) in placed.iter_mut().enumerate() {
+        p.number = number;
+    }
+    let (placed_construction, placed) = placed
+        .into_iter()
+        .partition(|p| construction.contains(&p.representation));
+    let (construction, left_out) = construction::items(&walk, ex);
+    for w in left_out {
+        reach.say(w);
+    }
     Ok((
         ProductTree {
             parts,
             instances,
             placed,
+            placed_construction,
+            construction,
         },
         reach.warnings,
     ))
@@ -359,17 +434,17 @@ pub(crate) fn tree(
 
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
 #[derive(Default)]
-struct Reach {
+pub(crate) struct Reach {
     /// Representations walked, across the whole tree (the pin's `visits`).
-    visits: usize,
+    pub visits: usize,
     /// Whether [`MAX_VISITS`] or [`MAX_PLACED`] has been met: nothing more is walked.
-    full: bool,
+    pub full: bool,
     /// What was left out, in the order met, each said once.
-    warnings: Vec<ImportWarning>,
+    pub warnings: Vec<ImportWarning>,
 }
 
 impl Reach {
-    fn say(&mut self, w: ImportWarning) {
+    pub fn say(&mut self, w: ImportWarning) {
         if !self.warnings.contains(&w) {
             self.warnings.push(w);
         }
@@ -515,13 +590,14 @@ fn placeholder_identifier(n: &str) -> bool {
         || n.eq_ignore_ascii_case("none")
 }
 
-struct Walk<'a> {
-    ps: &'a ProductStructure,
+pub(crate) struct Walk<'a> {
+    pub ps: &'a ProductStructure,
     /// Representations related to each by a relationship without a transformation: the same
     /// shape written in another representation.
     plain: Vec<Vec<usize>>,
     lengths: &'a Lengths,
-    /// The representation each body is read in (the first, in id order, that lists it).
+    /// The representation each body, and each item of construction geometry, is read in: the
+    /// first, in id order, that lists it, of the products' own before the others.
     read_in: BTreeMap<u64, u64>,
 }
 
@@ -649,8 +725,13 @@ impl Walk<'_> {
         Some(mapped)
     }
 
+    /// The representation (entity id) the item `id` is read in.
+    pub fn read_in(&self, id: u64) -> Option<u64> {
+        self.read_in.get(&id).copied()
+    }
+
     /// `rep` and every representation reachable from it through plain relationships.
-    fn closure(&self, rep: usize) -> Vec<usize> {
+    pub fn closure(&self, rep: usize) -> Vec<usize> {
         let mut seen = vec![rep];
         let mut at = 0;
         while let Some(&r) = seen.get(at) {
@@ -790,31 +871,19 @@ impl Walk<'_> {
                         instance,
                         mapped_by: via.clone(),
                         world: self.sized(item.entity, r.entity, world),
+                        number: 0,
                     });
                 }
                 ItemKind::Mapped { map, target } => {
                     let Some(m) = self.ps.maps.get(*map) else {
                         continue;
                     };
-                    let placed = match world {
-                        World::Placed(w) => {
-                            // The pin's `mapped_placement`: a mapping with no frame, or one whose
-                            // placement composed with those above it is not finite, places
-                            // nothing; the item is left out, the walk goes on.
-                            let local = frame(target)
-                                .zip(frame(&m.origin))
-                                .and_then(|(target, origin)| Some(target * origin.inverse()?))
-                                .filter(|local| (*w * *local).is_finite());
-                            let Some(local) = local else {
-                                reach.say(ImportWarning::MappedItemLeftOut {
-                                    item: item.entity,
-                                    why: MappedFault::NotFinite,
-                                });
-                                continue;
-                            };
-                            composed(w, &local, item.entity)
-                        }
-                        unplaced @ World::Unplaced(_) => *unplaced,
+                    let Some(placed) = mapped(world, target, &m.origin, item.entity) else {
+                        reach.say(ImportWarning::MappedItemLeftOut {
+                            item: item.entity,
+                            why: MappedFault::NotFinite,
+                        });
+                        continue;
                     };
                     via.push(item.entity);
                     for next in self.closure(m.representation) {
@@ -834,7 +903,7 @@ impl Walk<'_> {
 
     /// `world` for a body listed by `rep`, scaled when the body was read in a representation
     /// with another length unit.
-    fn sized(&self, body: u64, rep: u64, world: &World) -> World {
+    pub fn sized(&self, body: u64, rep: u64, world: &World) -> World {
         let World::Placed(w) = world else {
             return *world;
         };
@@ -860,12 +929,26 @@ impl Walk<'_> {
     }
 }
 
+/// Where the mapped item `entity` puts what its map holds, `world` being where the item's own
+/// representation is. The pin's `mapped_placement`: `None` for a mapping with no frame, or one
+/// whose placement composed with those above it is not finite, which places nothing; the item
+/// is left out, the walk goes on.
+pub(crate) fn mapped(world: &World, target: &Frame, origin: &Frame, entity: u64) -> Option<World> {
+    let World::Placed(w) = world else {
+        return Some(*world);
+    };
+    let local = frame(target)? * frame(origin)?.inverse()?;
+    (*w * local)
+        .is_finite()
+        .then(|| composed(w, &local, entity))
+}
+
 /// `outer` after `inner`, placed by `entity` (an occurrence, a mapped item or a
 /// representation): [`Unplaced::Degenerate`] naming it where the product leaves the finite
 /// range or loses an axis (scales whose product overflows, or underflows to nothing), so
 /// that one placement is not placed and the rest of the file still is (PF3203). Each map
 /// alone is regular; only their product is not.
-fn composed(outer: &Affine, inner: &Affine, entity: u64) -> World {
+pub(crate) fn composed(outer: &Affine, inner: &Affine, entity: u64) -> World {
     let map = *outer * *inner;
     let regular = map.is_finite()
         && [map.x_axis(), map.y_axis(), map.z_axis()]
@@ -879,7 +962,7 @@ fn composed(outer: &Affine, inner: &Affine, entity: u64) -> World {
 }
 
 /// The map from a file's frame to its parent: a placement's, or an operator's.
-fn frame(f: &Frame) -> Option<Affine> {
+pub(crate) fn frame(f: &Frame) -> Option<Affine> {
     match f {
         Frame::Placement(p) => placement(p),
         Frame::Operator(o) => operator(o),

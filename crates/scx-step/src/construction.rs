@@ -1,0 +1,391 @@
+// Written for solidcorex. Apache-2.0.
+//! The construction geometry of a file's parts, a list of its own beside their bodies: what a
+//! `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` lists (CAx-IF recommended practice "Supplemental
+//! Geometry" 1.3), the surfaces, curves, points, axes and sketches a design was made with.
+//!
+//! An item is listed with the part whose shape its representation is tied to, by its entity id
+//! and its placement in that part ([`ConstructionItem`]). What a part's own representation lists
+//! too stays a body or free geometry of the part as well.
+//!
+//! A surface model or a solid among it was read as a body of the file before. Its number then,
+//! and those of the bodies about it, are kept ([`ImportedBody::number`](crate::ImportedBody)).
+
+use scx_num::math::Affine;
+use scx_p21::product::{BodyKind, ItemKind, ProductStructure, body_kind};
+use scx_p21::{Exchange, P21Error};
+
+use crate::products::{Reach, Walk, World, composed, frame};
+use crate::report::{ImportWarning, MappedFault};
+use crate::unused::{CURVES, SURFACES};
+use crate::{Unplaced, tessellated};
+use scx_p21::error::Limit;
+use scx_p21::product::{Link, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Transformation};
+use std::collections::BTreeSet;
+
+/// The most items of construction geometry listed, of all parts together: parts may share a
+/// representation, so without a bound a file could ask for the product of two of its counts.
+/// Past it the rest are left out ([`ImportWarning::ConstructionLeftOut`]).
+pub const MAX_CONSTRUCTION: usize = 100_000;
+
+/// What an item of construction geometry is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConstructionKind {
+    /// A solid or a surface model, read as an [`ImportedBody`](crate::ImportedBody) of
+    /// [`Imported::construction`](crate::Imported::construction).
+    Body(BodyKind),
+    /// A surface, with bounds (a face or a shell) or without.
+    Surface,
+    /// A curve, with bounds (an edge) or without.
+    Curve,
+    /// A set of curves, points or surfaces, as a sketch is written.
+    Set,
+    /// A point.
+    Point,
+    /// A placement or an axis: a coordinate system.
+    Placement,
+    /// A tessellated item. Its triangles are not read here ([`crate::tessellated`]).
+    Tessellated,
+    /// Any other entity.
+    Other,
+}
+
+impl ConstructionKind {
+    /// The kind of the entity `id`.
+    fn of(ex: &Exchange, id: u64) -> Self {
+        let Some(e) = ex.get(id) else {
+            return Self::Other;
+        };
+        let is = |of: &dyn Fn(&str) -> bool| e.records().iter().any(|r| of(&r.name));
+        if let Some(body) = body_kind(e.name()) {
+            Self::Body(body)
+        } else if is(&tessellated::is_name) {
+            Self::Tessellated
+        } else if is(&|n| n.contains("PLACEMENT")) {
+            Self::Placement
+        } else if is(&|n| n.ends_with("_SET")) {
+            Self::Set
+        } else if is(&|n| SURFACES.contains(&n)) {
+            Self::Surface
+        } else if is(&|n| CURVES.contains(&n)) {
+            Self::Curve
+        } else if is(&|n| n.ends_with("POINT") || n.starts_with("POINT_ON_")) {
+            Self::Point
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// One item of a part's construction geometry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConstructionItem {
+    /// The item (entity id), as PMI names it too
+    /// ([`FileItem::Geometry`](crate::pmi::FileItem::Geometry)).
+    pub entity: u64,
+    /// Its name.
+    pub name: String,
+    /// What it is.
+    pub kind: ConstructionKind,
+    /// The part (index into [`ProductTree::parts`](crate::ProductTree::parts)); `None` where
+    /// the file ties its representation to no part's shape.
+    pub part: Option<usize>,
+    /// The representation that lists it here (entity id).
+    pub representation: u64,
+    /// The representation whose units its numbers are read in: the first that lists it, of the
+    /// products' own if there is one, as with a body.
+    pub read_in: u64,
+    /// The mapped items it is reached through, outermost first (entity ids).
+    pub mapped_by: Vec<u64>,
+    /// Where it is in the part's own frame, the item read in the units of
+    /// [`read_in`](Self::read_in); [`ProductTree::construction_of`](crate::ProductTree::construction_of)
+    /// gives it in the world.
+    pub placement: World,
+    /// The numbers it has among the file's bodies
+    /// ([`ImportedBody::number`](crate::ImportedBody)): one for a solid or a surface model
+    /// (several where its shells are read apart), none for any other item, nor for one that
+    /// could not be read.
+    pub numbers: Vec<usize>,
+}
+
+/// The construction geometry of `walk`'s file by part, in the order of the parts, then of the
+/// representations as they are tied, then of their items; what is tied to no part comes last.
+pub(crate) fn items(walk: &Walk<'_>, ex: &Exchange) -> (Vec<ConstructionItem>, Vec<ImportWarning>) {
+    let ps = walk.ps;
+    if ps.construction.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut ties: Vec<Vec<(usize, &Link)>> = vec![Vec::new(); ps.representations.len()];
+    for (i, link) in ps.links.iter().enumerate() {
+        if ps.placing.binary_search(&i).is_ok() {
+            continue;
+        }
+        for (from, to) in [(link.rep_1, link.rep_2), (link.rep_2, link.rep_1)] {
+            if ps.construction.binary_search(&to).is_ok()
+                && let Some(ties) = ties.get_mut(from)
+            {
+                ties.push((to, link));
+            }
+        }
+    }
+    let mut list = List {
+        walk,
+        ex,
+        ties,
+        maps: maps(ps),
+        out: Vec::new(),
+        seen: BTreeSet::new(),
+        reached: vec![false; ps.representations.len()],
+        listed: BTreeSet::new(),
+        part: None,
+        reach: Reach::default(),
+    };
+    let world = World::Placed(Affine::IDENTITY);
+    for (part, definition) in ps.definitions.iter().enumerate() {
+        list.of_part(Some(part));
+        let mut reps: Vec<usize> = Vec::new();
+        for &shape in &definition.shapes {
+            reps.extend(walk.closure(shape));
+        }
+        reps.sort_unstable();
+        reps.dedup();
+        for rep in reps {
+            list.shape(rep, &world, &mut Vec::new());
+        }
+    }
+    list.of_part(None);
+    for &rep in &ps.construction {
+        if list.reached.get(rep) == Some(&false) {
+            list.construction(rep, &world, &mut Vec::new());
+        }
+    }
+    (list.out, list.reach.warnings)
+}
+
+/// The mapped items of each representation, by their places in it.
+fn maps(ps: &ProductStructure) -> Vec<Vec<usize>> {
+    let is = |k: &ItemKind| matches!(k, ItemKind::Mapped { .. });
+    ps.representations
+        .iter()
+        .map(|r| {
+            let items = r.items.iter().enumerate();
+            items.filter(|(_, i)| is(&i.kind)).map(|(k, _)| k).collect()
+        })
+        .collect()
+}
+
+/// The walk that lists construction geometry, from a part's own shape.
+struct List<'a, 'w> {
+    walk: &'w Walk<'a>,
+    ex: &'a Exchange,
+    /// The representations of construction geometry tied to each representation, with their
+    /// relationships.
+    ties: Vec<Vec<(usize, &'a Link)>>,
+    maps: Vec<Vec<usize>>,
+    out: Vec<ConstructionItem>,
+    /// The representations gone through for the part, each through its mapped items.
+    seen: BTreeSet<(usize, Vec<u64>)>,
+    /// The representations gone through for any part.
+    reached: Vec<bool>,
+    /// The items listed for the part, each through its mapped items.
+    listed: BTreeSet<(u64, Vec<u64>)>,
+    part: Option<usize>,
+    reach: Reach,
+}
+
+impl List<'_, '_> {
+    fn of_part(&mut self, part: Option<usize>) {
+        self.part = part;
+        self.seen.clear();
+        self.listed.clear();
+    }
+
+    /// Whether the walk goes into `rep`: not a second time the same way, not too deep, and not
+    /// past what one read walks.
+    fn enters(&mut self, rep: usize, via: &[u64]) -> bool {
+        if self.reach.full || !self.seen.insert((rep, via.to_vec())) {
+            return false;
+        }
+        let id = self
+            .walk
+            .ps
+            .representations
+            .get(rep)
+            .map_or(0, |r| r.entity);
+        if via.len() > MAX_ASSEMBLY_DEPTH {
+            let limit = MAX_ASSEMBLY_DEPTH;
+            self.reach.say(left_out(Limit::TooDeep { id, limit }));
+            return false;
+        }
+        self.reach.visits += 1;
+        if self.reach.visits > MAX_VISITS {
+            self.reach.full = true;
+            let limit = MAX_VISITS;
+            self.reach
+                .say(left_out(Limit::TooManyInstances { id, limit }));
+            return false;
+        }
+        if let Some(reached) = self.reached.get_mut(rep) {
+            *reached = true;
+        }
+        true
+    }
+
+    /// The construction geometry tied to `rep`, one of the part's own shape placed by `world`,
+    /// and to what its mapped items place.
+    fn shape(&mut self, rep: usize, world: &World, via: &mut Vec<u64>) {
+        if self.is_construction(rep) || !self.enters(rep, via) {
+            return;
+        }
+        self.tied(rep, world, via);
+        for k in 0..self.maps.get(rep).map_or(0, Vec::len) {
+            let at = self.maps.get(rep).and_then(|m| m.get(k));
+            if let Some(&at) = at {
+                self.mapped(rep, at, world, via, false);
+            }
+        }
+    }
+
+    /// The construction geometry of `rep`, which `world` places, and what is tied to it in turn,
+    /// however long the chain.
+    fn construction(&mut self, rep: usize, world: &World, via: &mut Vec<u64>) {
+        let mut open = vec![(rep, *world)];
+        while let Some((rep, world)) = open.pop() {
+            if !self.enters(rep, via) {
+                continue;
+            }
+            self.items(rep, &world, via);
+            if self.reach.full {
+                return;
+            }
+            let ties = self.ties.get(rep).into_iter().flatten().rev();
+            open.extend(ties.map(|&(to, link)| (to, tie_placement(&world, link, to))));
+        }
+    }
+
+    /// The items `rep` lists.
+    fn items(&mut self, rep: usize, world: &World, via: &mut Vec<u64>) {
+        let ps = self.walk.ps;
+        let Some(r) = ps.representations.get(rep) else {
+            return;
+        };
+        for (k, item) in r.items.iter().enumerate() {
+            if self.reach.full {
+                return;
+            }
+            match &item.kind {
+                ItemKind::Mapped { .. } => self.mapped(rep, k, world, via, true),
+                ItemKind::Unread(why) => self.reach.say(ImportWarning::MappedItemLeftOut {
+                    item: item.entity,
+                    why: MappedFault::Unread(why.clone()),
+                }),
+                _ => {
+                    if !self.listed.insert((item.entity, via.clone())) {
+                        continue;
+                    }
+                    if self.out.len() >= MAX_CONSTRUCTION {
+                        self.reach.full = true;
+                        self.reach.say(ImportWarning::ConstructionLeftOut {
+                            limit: MAX_CONSTRUCTION,
+                        });
+                        return;
+                    }
+                    self.out.push(ConstructionItem {
+                        entity: item.entity,
+                        name: item.name.clone(),
+                        kind: ConstructionKind::of(self.ex, item.entity),
+                        part: self.part,
+                        representation: r.entity,
+                        read_in: self.walk.read_in(item.entity).unwrap_or(r.entity),
+                        mapped_by: via.clone(),
+                        placement: self.walk.sized(item.entity, r.entity, world),
+                        numbers: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// The representations of construction geometry tied to `rep`, of a part's own shape.
+    fn tied(&mut self, rep: usize, world: &World, via: &mut Vec<u64>) {
+        for k in 0..self.ties.get(rep).map_or(0, Vec::len) {
+            let tie = self.ties.get(rep).and_then(|t| t.get(k));
+            if let Some(&(to, link)) = tie {
+                self.construction(to, &tie_placement(world, link, to), via);
+            }
+        }
+    }
+
+    /// What the mapped item at `at` of `rep` places: `listed` where it stands among
+    /// construction geometry, else of the part's own shape.
+    fn mapped(&mut self, rep: usize, at: usize, world: &World, via: &mut Vec<u64>, listed: bool) {
+        let ps = self.walk.ps;
+        let item = ps.representations.get(rep).and_then(|r| r.items.get(at));
+        let Some((entity, map, target)) = item.and_then(|i| match &i.kind {
+            ItemKind::Mapped { map, target } => Some((i.entity, ps.maps.get(*map)?, target)),
+            _ => None,
+        }) else {
+            return;
+        };
+        let Some(world) = crate::products::mapped(world, target, &map.origin, entity) else {
+            if listed {
+                self.reach.say(ImportWarning::MappedItemLeftOut {
+                    item: entity,
+                    why: MappedFault::NotFinite,
+                });
+            }
+            return;
+        };
+        via.push(entity);
+        if listed {
+            self.construction(map.representation, &world, via);
+        } else {
+            for next in self.walk.closure(map.representation) {
+                self.shape(next, &world, via);
+            }
+        }
+        via.pop();
+    }
+
+    fn is_construction(&self, rep: usize) -> bool {
+        self.walk.ps.construction.binary_search(&rep).is_ok()
+    }
+}
+
+/// Where what `link` ties to a shape placed by `world` is: with the shape itself, or moved by
+/// the relationship's transformation, which takes `rep_1` into `rep_2`. `to` is the side of
+/// the construction geometry.
+fn tie_placement(world: &World, link: &Link, to: usize) -> World {
+    let Some(transformation) = &link.transformation else {
+        return *world;
+    };
+    let World::Placed(shape) = world else {
+        return *world;
+    };
+    let forward = link.rep_1 == to;
+    let local = match transformation {
+        Transformation::Frame(f) => {
+            frame(f).and_then(|f| if forward { Some(f) } else { f.inverse() })
+        }
+        Transformation::Items { item_1, item_2, .. } => {
+            let (from, onto) = if forward {
+                (item_1, item_2)
+            } else {
+                (item_2, item_1)
+            };
+            frame(onto)
+                .zip(frame(from).and_then(|f| f.inverse()))
+                .map(|(onto, from)| onto * from)
+        }
+    };
+    local.map_or(
+        World::Unplaced(Unplaced::Degenerate {
+            entity: link.entity,
+        }),
+        |local| composed(shape, &local, link.entity),
+    )
+}
+
+fn left_out(limit: Limit) -> ImportWarning {
+    ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(limit)))
+}

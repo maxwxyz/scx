@@ -12,10 +12,12 @@
 //! - any other kind is reported by its own entity name.
 //!
 //! Four things the kind does not say are looked up. A body is unused where the read neither
-//! took nor skipped it (its representation belongs to no product). What a constructive
-//! geometry representation lists is construction geometry, and a curve or surface a shape
+//! took nor skipped it (its representation belongs to no product). A curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
-//! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
+//! its entity id, nothing gives its shape. One that a body of the read is made of is used. What
+//! a constructive geometry representation lists is read as construction geometry
+//! ([`ProductTree::construction`](crate::ProductTree::construction)), and what it is made of
+//! with it; only what is past that list's bound is reported. A
 //! document that stands for a product is read as that product.
 //!
 //! **A record is counted once, as the outermost thing it belongs to**, of whatever group. A
@@ -44,7 +46,7 @@ pub const MAX_UNUSED: usize = 100;
 
 /// The curves of [`KNOWN`] (ISO 10303-42 `curve` and its subtypes) and the edges they are the
 /// shape of, which a shape representation may list by themselves.
-const CURVES: [&str; 38] = [
+pub(crate) const CURVES: [&str; 38] = [
     "BEZIER_CURVE",
     "BOUNDARY_CURVE",
     "BOUNDED_CURVE",
@@ -87,7 +89,7 @@ const CURVES: [&str; 38] = [
 
 /// The surfaces of [`KNOWN`] (ISO 10303-42 `surface` and its subtypes) and the faces and shells
 /// they are the shape of, which a shape representation may list by themselves.
-const SURFACES: [&str; 31] = [
+pub(crate) const SURFACES: [&str; 31] = [
     "ADVANCED_FACE",
     "BEZIER_SURFACE",
     "BOUNDED_SURFACE",
@@ -168,16 +170,21 @@ impl<'a> Group<'a> {
     }
 }
 
-/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped:
-/// the named groups in the tables' order, then the other kinds by their first record; at most
+/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped
+/// and `listed` the construction geometry it gives: the named groups in the tables' order, then the other kinds by their first record; at most
 /// [`MAX_UNUSED`], and the totals where there are more.
-pub(crate) fn warnings(ex: &Exchange, taken: &BTreeSet<u64>) -> Vec<ImportWarning> {
+pub(crate) fn warnings(
+    ex: &Exchange,
+    taken: &BTreeSet<u64>,
+    listed: &BTreeSet<u64>,
+) -> Vec<ImportWarning> {
     let kinds = Kinds::new(ex);
-    let used = kinds.used(taken);
+    let used = kinds.used(taken, listed);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
     for (id, e) in ex.in_id_order().iter() {
         // Construction geometry a body is made of too is not read as construction geometry.
-        if let Some(group) = kinds.group(id, e, taken)
+        if !listed.contains(&id)
+            && let Some(group) = kinds.group(id, e, taken)
             && (group == Group::Construction || !used.contains(&id))
         {
             unused.push((id, group));
@@ -344,13 +351,12 @@ impl<'a> Kinds<'a> {
         self.walk(outside.into_iter().rev()).0
     }
 
-    /// What the bodies `taken` are made of, where the file lists curves or surfaces by
-    /// themselves that may be among it.
-    fn used(&self, taken: &BTreeSet<u64>) -> HashSet<u64, FixedState> {
-        if self.placed.values().all(|g| *g == Group::Construction) {
-            return HashSet::with_hasher(FixedState);
-        }
-        self.walk(taken.iter().copied()).0
+    /// What the construction geometry `listed` is made of and, where the file lists curves or
+    /// surfaces by themselves that may be among it, the bodies `taken`.
+    fn used(&self, taken: &BTreeSet<u64>, listed: &BTreeSet<u64>) -> HashSet<u64, FixedState> {
+        let free = self.placed.values().any(|g| *g != Group::Construction);
+        let taken = taken.iter().filter(|_| free);
+        self.walk(taken.chain(listed).copied()).0
     }
 
     /// From each of `starts` in turn, down what it holds: the records held, and the starts that
