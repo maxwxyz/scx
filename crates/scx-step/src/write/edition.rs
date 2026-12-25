@@ -23,7 +23,8 @@
 //! AP242"). One value is wider than its long form allows: the validation property of a tolerance
 //! or a size is a `PROPERTY_DEFINITION` on that record, and `definition` takes one only from
 //! edition 2 on (`characterized_item`). These properties are written in edition 1 as they always
-//! were and ask for no other; one of NIST's six edition 1 files (CTC 04) has them too.
+//! were and ask for no other, so they are the exception to "everything" above and are not among
+//! the needs; one of NIST's six edition 1 files (CTC 04) has them too.
 
 use scx_p21::protocol::Ap242Edition;
 
@@ -36,7 +37,9 @@ const NAME: &str = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EditionChoice {
-    /// The lowest that holds everything that is written: nothing is left out for its sake.
+    /// The lowest that holds everything that is written: nothing is left out for its sake. The
+    /// validation property of a size or a tolerance does not count: it is written in edition 1
+    /// too, whose schema allows one on such a record from edition 2 on only.
     #[default]
     LowestThatFits,
     /// This one, also where a lower one would do. What it does not hold is left out, with what
@@ -59,7 +62,8 @@ pub enum Element {
     },
 }
 
-/// Something a file holds that edition 1 of AP242 does not.
+/// Something a file holds that edition 1 of AP242 does not. The validation property of a size or
+/// a tolerance is none ([`EditionChoice::LowestThatFits`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Need {
     /// What it is.

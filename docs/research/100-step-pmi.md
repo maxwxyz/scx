@@ -425,13 +425,15 @@ catalogue: bug:step-pmi-applies-to-star and bug:step-pmi-datum-name.
 ## The editions of AP242 (12-24, #422)
 
 Which edition a file is in (the maintainers' decision of 12-24): with none named, the lowest that
-holds everything that is written; nothing is left out to stay on a lower one. A named edition is
-taken, also where a lower one would do. What it does not hold is left out, with what would be wrong
-without it, and each is in `Written::omitted` with its cause (`PmiCause::Edition`, `DatumLeftOut`,
-`DatumTargetLeftOut`); never the shape, which is all in edition 1. What no edition has a form for is
-a record that does not write, whatever the edition. `WriteOptions::edition` is that choice
-(`EditionChoice::LowestThatFits`, the default, or `Named`), `Written::edition` the edition taken and
-`Written::needing` what in the file edition 1 does not hold, with the first edition that does.
+holds everything that is written, one kind of validation property aside (below); nothing is left out
+to stay on a lower one. A named edition is taken, also where a lower one would do. What it does not
+hold is left out, with what would be wrong without it, and each is in `Written::omitted` with its
+cause (`PmiCause::Edition`, `DatumLeftOut`, `DatumTargetLeftOut`); never the shape, which is all in
+edition 1. What no edition has a form for is a record that does not write, whatever the edition.
+`WriteOptions::edition` is that choice (`EditionChoice::LowestThatFits`, the default, or `Named`),
+`Written::edition` the edition taken and `Written::needing` what in the file edition 1 does not hold,
+with the first edition that does, those validation properties again aside: an empty list is no proof
+that a file with them fits edition 1.
 
 The edition is in the identifier in `FILE_SCHEMA` and the year of the
 `APPLICATION_PROTOCOL_DEFINITION` (`write/edition.rs`): `442 1 1 4` and 2014, `442 3 1 4` and 2020,

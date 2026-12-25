@@ -18,6 +18,10 @@
 //!
 //! A part's values are of its main shape. Where that has nothing a value could be of, they are of
 //! the one alternative shape that has.
+//!
+//! A total is compared only where all of a shape is there: not where a mesh of it did not read, a
+//! mapped item was left out of it ([`ProductTree::lacking`]) or a limit ended the walk
+//! ([`ProductTree::meshes_cut`]), as the rest could agree with the file by chance.
 
 use std::collections::BTreeMap;
 
