@@ -56,21 +56,28 @@ pub fn block(size: [f64; 3]) -> Brep {
         .body
 }
 
-/// A cube of 10 mm in one body with sheets of 4 x 4 mm across z, their middles at `middles`. One
-/// inside the cube has its material on both sides.
-pub fn cube_with_sheets(middles: &[[f64; 3]]) -> Brep {
-    let mut all = vec![block([10.0; 3])];
-    for [x, y, z] in middles {
-        all.push(sheet(&at([x - 2.0, y - 2.0, *z]), [4.0, 4.0]));
-    }
-    let all: Vec<&Brep> = all.iter().collect();
+/// A cube of 10 mm with a sheet inside it: 4 x 4 mm across z, its middle at (2, 5, 5), with one
+/// side on the cube's wall at x = 0. One solid of one shell, which the sheet has on both sides.
+pub fn cube_with_a_flap() -> Brep {
+    let half = |z: f64| {
+        let size = [4.0, 4.0, 2.0].map(Length::from_mm);
+        run(|cx| scx_make::block(&at([0.0, 3.0, z]), size, cx))
+            .unwrap()
+            .body
+    };
+    // Of the faces of two blocks in the cube the one between them stays.
+    let (below, above) = (half(3.0), half(5.0));
     run(|cx| {
-        let every = |_: Membership, _: Membership| true;
+        let flap = |m: Membership, o: Membership| (m.bits() | o.bits()) & 0b110 == 0b110;
         let rule = Rule {
             solid: &|m: Membership| m.bits() & 1 == 1,
-            faces: Faces::Where(&every),
+            faces: Faces::Where(&flap),
         };
-        merge(&all, cx).unwrap().select(&rule, cx).unwrap().body
+        merge(&[&block([10.0; 3]), &below, &above], cx)
+            .unwrap()
+            .select(&rule, cx)
+            .unwrap()
+            .body
     })
 }
 

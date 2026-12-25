@@ -30,6 +30,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
 
+use super::topology::in_surface_model;
+
 pub(crate) mod assembly;
 
 /// The name every geometric validation property carries.
@@ -49,8 +51,8 @@ pub struct Validation {
     pub centroid: Option<[f64; 3]>,
     /// The area of its solids alone, mm^2; `None` when it has none.
     pub solid_area: Option<f64>,
-    /// The area of its sheets alone, the faces with no material on either side, mm^2; `None` when
-    /// it has none.
+    /// The area of its sheets alone, the faces the file has in surface models, mm^2: those with no
+    /// material on either side, and a sheet inside a solid. `None` when it has none.
     pub sheet_area: Option<f64>,
     /// The centroid of its sheets' area; `None` when it has none.
     pub sheet_centroid: Option<[f64; 3]>,
@@ -67,18 +69,12 @@ pub struct Validation {
     pub owed: Option<Owed>,
 }
 
-/// Whether `f` has no material on either side: a sheet's face.
-fn bare(f: Face<'_>) -> bool {
+/// Whether [`mass`] has `f` in a body's area: not where it has material on both sides, between two
+/// solids or as a sheet inside one.
+fn in_mass(f: Face<'_>) -> bool {
     FaceSide::BOTH
         .iter()
-        .all(|&side| !f.shell(side).region().is_solid())
-}
-
-/// Whether `f` has material on both sides: it is in the shells of two solids.
-fn between_solids(f: Face<'_>) -> bool {
-    FaceSide::BOTH
-        .iter()
-        .all(|&side| f.shell(side).region().is_solid())
+        .any(|&side| !f.shell(side).region().is_solid())
 }
 
 /// The area of some faces, its moment about the origin and the integrator's error estimate.
@@ -144,13 +140,23 @@ pub(crate) fn totals<'b>(
         ];
         volume_error += m.error.volume;
         owed = owed.or(m.owed);
-        // The body's own area is that of its faces once each, but for those between two solids,
-        // which it leaves out.
-        let sheet = b.faces().all(bare);
-        let alike = sheet || !b.faces().any(bare);
-        if alike {
-            let skin = if sheet { &mut sheets } else { &mut solids };
-            skin.add(m.area, m.area_first, m.error.area);
+        let mut skin = |f: Face<'_>, area: f64, first: Vec3, error: f64| {
+            let skin = if in_surface_model(f) {
+                &mut sheets
+            } else {
+                &mut solids
+            };
+            skin.add(area, first, error);
+        };
+        // The body's own area is that of some of its faces, once each: taken as it is where they
+        // are all of one kind.
+        let own = b.faces().find(|&f| in_mass(f)).filter(|&one| {
+            let kind = in_surface_model(one);
+            let mut own = b.faces().filter(|&f| in_mass(f));
+            own.all(|f| in_surface_model(f) == kind)
+        });
+        if let Some(one) = own {
+            skin(one, m.area, m.area_first, m.error.area);
         }
         let mut times: BTreeMap<FaceId, u32> = BTreeMap::new();
         for (id, _) in written {
@@ -158,12 +164,11 @@ pub(crate) fn totals<'b>(
         }
         for (id, times) in times {
             let Some(face) = b.face(id) else { continue };
-            let counted = u32::from(alike && !between_solids(face));
+            let counted = u32::from(own.is_some() && in_mass(face));
             let more = f64::from(times.saturating_sub(counted));
             if more > 0.0 {
                 let (area, first) = face_area_moment(face, about, accuracy, scratch, budget, stop)?;
-                let skin = if bare(face) { &mut sheets } else { &mut solids };
-                skin.add(more * area.value, first * more, more * area.error);
+                skin(face, more * area.value, first * more, more * area.error);
                 owed = owed.or(area.owed);
             }
         }
