@@ -282,19 +282,19 @@ fn is_kin(a: &Seen, b: &Seen, reach: f64) -> bool {
             s.sense() == o.sense()
         }
         (Surface::Torus(t), Surface::Torus(o)) => t.sense() == o.sense(),
-        (Surface::Nurbs(s), Surface::Nurbs(o)) if a.whole && b.whole => {
-            let one = match (&a.spindle, &b.spindle) {
-                (Some(p), Some(q)) => p.is(q, rounding(p.minor.mm().min(q.minor.mm()))),
-                _ => s == o,
-            };
-            if !one {
-                return false;
-            }
-            true
-        }
+        (Surface::Nurbs(_), Surface::Nurbs(_)) if a.whole && b.whole && one_spline(a, b) => true,
         _ => return false,
     };
     normals == (a.natural == b.natural)
+}
+
+/// Whether two faces are on one spline: the same part of one spindle torus as numbers, or else the
+/// same spline.
+fn one_spline(a: &Seen, b: &Seen) -> bool {
+    match (&a.spindle, &b.spindle) {
+        (Some(p), Some(q)) => p.is(q, rounding(p.minor.mm().min(q.minor.mm()))),
+        _ => a.surface == b.surface,
+    }
 }
 
 /// Whether one of `loops` runs an edge twice, a seam. A slit among other loops (PF3202: a bore

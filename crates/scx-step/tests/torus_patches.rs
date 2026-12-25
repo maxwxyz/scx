@@ -588,7 +588,7 @@ fn spindle_volume(major: f64, minor: f64, lemon: bool) -> f64 {
     let c = (tt - rr).sqrt();
     // The integral of s from 0 to a.
     let under =
-        |a: f64| 0.5 * (a * (tt - a * a).max(0.0).sqrt() + tt * (a / minor).min(1.0).asin());
+        |a: f64| 0.5 * (a * (tt - a * a).max(0.0).sqrt() + tt * fmath::asin((a / minor).min(1.0)));
     let side = if lemon { -major } else { major };
     let discs = 2.0 * PI * (rr * c + tt * c - c * c * c / 3.0 + 2.0 * side * under(c));
     if lemon {
