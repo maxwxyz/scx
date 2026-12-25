@@ -2187,6 +2187,85 @@ fn a_blend_face_without_its_net_is_rebuilt() {
     );
 }
 
+/// Faces of revolution nets the builder before row `PF9133` wrote, over a run from 0 to a
+/// quarter and `3e-8`, and to a quarter and `8e-14`, with the spans each net has. The tolerance
+/// each was kept to is between that builder's bound and today's.
+const PAST_QUARTER_FACES: [(&str, usize); 2] = [
+    (include_str!("data/net_v35_past_quarter.txt"), 2),
+    (include_str!("data/net_v35_quarter_slack.txt"), 1),
+];
+
+/// Row `PF9133` (t2 1302P): a net the builder before it wrote reads back as it was where today's
+/// build refuses at its tolerance, in both encodings, and writes itself back. One with a
+/// control value moved is neither builder's and is refused.
+#[test]
+fn a_revolution_net_of_the_builder_before_reads_at_its_own_tolerance() {
+    for (text, spans) in PAST_QUARTER_FACES {
+        let face: Surface = from_txt(text).unwrap();
+        assert_eq!(txt(&face).trim_end(), text.trim_end());
+        face_round_trips(&face);
+        let Surface::Procedural(p) = &face else {
+            panic!("{face:?}")
+        };
+        let Definition::Blend(b) = p.definition() else {
+            panic!("{face:?}")
+        };
+        let net = b.base();
+        assert_eq!(net.spans().len(), spans);
+        assert!(net.bound().unwrap() <= net.tolerance());
+        // no new blend has that net
+        let now = net.blend().to_nurbs_revolved(net.along(), net.tolerance());
+        assert!(matches!(now, Err(NetError::Refused)), "{now:?}");
+        let moved = |by: &dyn Fn(f64) -> f64| {
+            let n = net.hermite();
+            let mut rows = n.points().clone();
+            rows.row_mut(0).unwrap()[1][0] = by(rows.points()[1][0]);
+            let net_moved = n.with_points(rows).unwrap();
+            BlendNet::from_parts(NetParts {
+                blend: net.blend().clone(),
+                tolerance: net.tolerance(),
+                fit: net.fit(),
+                joints: net.joints().to_vec(),
+                claims: net.spans().iter().map(|s| s.proof().into()).collect(),
+                net: net_moved,
+                revolved: net.revolved_run(),
+                reserve: net.reserve(),
+            })
+        };
+        assert!(moved(&|x| x).is_ok());
+        assert!(moved(&f64::next_up).is_err());
+    }
+}
+
+/// Row `PF9133`: a body whose round ends `1e-13` past a quarter turn, written by the main before
+/// it with the short span, reads and is written again as it was.
+#[test]
+fn a_body_with_a_span_past_a_quarter_reads_as_it_was() {
+    let text = include_str!("data/body_v35_past_quarter.txt");
+    let doc = Document::default();
+    let body = scx_record::read_text(text, &doc, Limits::default()).unwrap();
+    let spans: Vec<usize> = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Blend(b) => Some(b.base().spans().len()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spans, [2]);
+    let now = scx_record::write_text(&body).unwrap();
+    let header = format!("SCXB {} ", scx_record::FORMAT_VERSION);
+    assert_eq!(
+        now.replacen(&header, "SCXB 35 ", 1).trim_end(),
+        text.trim_end()
+    );
+    let bytes = scx_record::encode(&body).unwrap();
+    let back = scx_record::decode(&bytes, &doc, Limits::default()).unwrap();
+    assert_eq!(now, scx_record::write_text(&back).unwrap());
+}
+
 /// A stored net that is not the blend's form, or whose certificates do not fit it, is refused
 /// with the net's own cause; corrupt bytes never panic, and what is read writes itself back.
 #[test]

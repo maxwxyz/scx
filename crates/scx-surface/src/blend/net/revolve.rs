@@ -81,6 +81,17 @@ impl Leader {
     }
 }
 
+/// Whose revolution net is built ([`Blend::revolved_by`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Writer {
+    /// Today's, the one every new net is.
+    Now,
+    /// The one before row `PF9133`, for reading its records only: an end past a quarter by more
+    /// than the rounding [`Arcs::bezier`] allows had a span of its own, and what an end within
+    /// that rounding runs on by was not counted in the bound.
+    SpanPastQuarter,
+}
+
 /// The operations a stored homogeneous coordinate is the exact one's rounding by (module
 /// docs, "Its certificate"): the section's apex (6), the arc's control value (4), the turn
 /// (4), the weight's product (1) and the elevation (3).
@@ -108,27 +119,20 @@ impl Blend {
         along: Extent1d,
         tolerance: f64,
     ) -> Result<Option<BlendNet>, NetError> {
-        self.revolved_as(along, tolerance, ABOUT)
+        self.revolved_by(along, tolerance, Writer::Now)
     }
 
-    /// [`Blend::to_nurbs_revolved`], an end past a quarter opening a span of its own but for the
-    /// rounding [`Arcs::bezier`] allows: as nets were written before row `PF9133`, to read one
-    /// back.
-    pub(super) fn to_nurbs_revolved_split(
+    /// The revolution net as `writer` builds it: [`Blend::to_nurbs_revolved`]'s, or for a record
+    /// alone an older one's, by its own arcs and its own certificate.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Blend::to_nurbs_revolved`], against that writer's bound.
+    pub(super) fn revolved_by(
         &self,
         along: Extent1d,
         tolerance: f64,
-    ) -> Result<Option<BlendNet>, NetError> {
-        self.revolved_as(along, tolerance, 0.0)
-    }
-
-    /// The revolution net, an end past a quarter on the arc before it where that stays within
-    /// the angle `apart` of the circle.
-    fn revolved_as(
-        &self,
-        along: Extent1d,
-        tolerance: f64,
-        apart: f64,
+        writer: Writer,
     ) -> Result<Option<BlendNet>, NetError> {
         super::check(along, tolerance, NetFit::Exact)?;
         let Some((rev, layout, section)) = self.revolution(along) else {
@@ -137,7 +141,13 @@ impl Blend {
         let arcs = Arcs::turn(TAU);
         let leader = Leader::Arcs(arcs);
         let (u0, u1) = (leader.u(along.min()), leader.u(along.max()));
-        let (knots, ctrl, off) = arcs.bezier_past(u0, u1, apart);
+        let (knots, ctrl, off) = match writer {
+            Writer::Now => arcs.bezier_past(u0, u1, ABOUT),
+            Writer::SpanPastQuarter => {
+                let (knots, ctrl) = arcs.bezier(u0, u1);
+                (knots, ctrl, 0.0)
+            }
+        };
         let slid = off * (section.iter()).fold(0.0_f64, |m, (q, _)| m.max(q.x.abs()));
         // `lo` three times, each break twice, `hi` three times: the spans' ends in order
         let mut ends: Vec<f64> = knots.iter().copied().skip(2).step_by(2).collect();
