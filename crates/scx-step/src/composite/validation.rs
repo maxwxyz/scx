@@ -205,8 +205,9 @@ pub(crate) fn surface_rank(kind: ShapeKind, manufacturing: bool) -> Option<u8> {
 }
 
 /// The surface areas of the plies of `c` whose laid or projected shape is made of sheets, each
-/// sheet built and measured to `accuracy`. A ply with no such shape, or with a sheet that does
-/// not build or measure, has none; one drawn as a solid has a volume, and no such area.
+/// sheet built and measured to `accuracy`. A ply with no such shape, with a body of it that was
+/// not read ([`Shape::whole`]), or with a sheet that does not build with every face or does not
+/// measure, has none; one drawn as a solid has a volume, and no such area.
 pub fn areas(
     ex: &Exchange,
     c: &Composites,
@@ -219,10 +220,11 @@ pub fn areas(
         let shape = p
             .shapes
             .iter()
-            .filter(|s| !s.bodies.is_empty())
+            .filter(|s| !s.bodies.is_empty() || !s.whole)
             .filter_map(|s| Some((surface_rank(s.kind, s.manufacturing)?, s)))
             .min_by_key(|s| s.0);
         if let Some((_, s)) = shape
+            && s.whole
             && let Some(a) = sheet_area(ex, s, opts, accuracy, cx)
         {
             areas.insert(p.definition, a);
@@ -244,6 +246,10 @@ fn sheet_area(
             return None;
         }
         let built = build_body(ex, b, opts, cx).ok()?;
+        let left_out = built.surfaces.as_ref().map(|s| !s.left_out.is_empty());
+        if left_out == Some(true) {
+            return None;
+        }
         let mut budget = cx.budget();
         let a = area(&built.body, accuracy, cx.scratch, &mut budget, cx.stop).ok()?;
         total += a.value;

@@ -1059,3 +1059,359 @@ fn a_nested_laminate_comes_back_from_inches_and_millimetres() {
     );
     all_match(&ex, &c);
 }
+
+const TABLES: [TableKind; 4] = [
+    TableKind::Ply,
+    TableKind::CompositeAssembly,
+    TableKind::Thickness,
+    TableKind::Percentage,
+];
+const PLIES: [PlyKind; 5] = [
+    PlyKind::Ply,
+    PlyKind::Core,
+    PlyKind::FilamentLaminate,
+    PlyKind::Laminate,
+    PlyKind::Percentage,
+];
+
+fn table<'a>(part: usize, kind: TableKind, entries: &[usize]) -> Table<'a> {
+    Table {
+        part,
+        kind,
+        name: "t",
+        description: "zone",
+        sequences: match kind {
+            TableKind::Percentage => vec![Sequence {
+                name: "",
+                entries: entries.to_vec(),
+            }],
+            _ => entries
+                .iter()
+                .map(|&p| Sequence {
+                    name: "",
+                    entries: vec![p],
+                })
+                .collect(),
+        },
+        thickness: None,
+        base: None,
+        rosettes: Vec::new(),
+    }
+}
+
+/// Writes `c` for the parts `plate` and `skin` with nothing refused, and compares what is read
+/// back with every table kept: how many there are, and why the first other one was left out.
+fn kept_come_back(c: &Composite<'_>) -> (usize, Option<CompositeCause>) {
+    let b = sheet(0.0);
+    let mut parts = parts(&b);
+    parts.push(Part {
+        name: "skin",
+        ..Part::default()
+    });
+    let doc = Document::default();
+    let opts = WriteOptions::default();
+    let w = write_composite(&parts, 0, c, &opts, &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|e| panic!("{e}: {c:?}"));
+    let mut left: Vec<usize> = Vec::new();
+    let mut why = None;
+    for (_, o) in &w.omitted {
+        if let Omitted::Composite { record, cause } = o {
+            if let Record::Table(t) = record {
+                left.push(*t);
+                why = why.or_else(|| Some(cause.clone()));
+            }
+        }
+    }
+    let text = w.into_parts().0.text;
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    // No record names one that is not there.
+    let data = &text[text.find("DATA;").unwrap()..];
+    for id in data.split('#').skip(1) {
+        let id: String = id.chars().take_while(char::is_ascii_digit).collect();
+        assert!(ex.get(id.parse().unwrap()).is_some(), "#{id}: {c:?}");
+    }
+    let back = read(&ex, &ReadOptions::default());
+    assert_eq!(
+        (&back.unread[..], &back.faults[..]),
+        (&[][..], &[][..]),
+        "{c:?}"
+    );
+    let given: Vec<_> = (0..c.tables.len()).filter(|t| !left.contains(t)).collect();
+    assert_eq!(back.tables.len(), given.len(), "{c:?}");
+    // The tables of a part come in the order they are given in, each part's after its own.
+    for (t, r) in given.iter().map(|&t| &c.tables[t]).zip(&back.tables) {
+        assert_eq!(t.kind, r.kind);
+        let entries: Vec<&Ply<'_>> = t
+            .sequences
+            .iter()
+            .flat_map(|q| &q.entries)
+            .map(|&p| &c.plies[p])
+            .collect();
+        let read: Vec<_> = back.entries(r).collect();
+        assert_eq!(entries.len(), read.len(), "{c:?}");
+        for (p, r) in entries.iter().zip(read) {
+            assert_eq!(p.kind, r.kind, "{c:?}");
+            let o = back.orientation(&back.tables[0], r);
+            let o = o.or(r.orientations.first());
+            assert_eq!(p.angle.map(|a| a.radians), o.map(|o| o.angle), "{c:?}");
+            assert_eq!(p.angle.is_some(), !r.orientations.is_empty());
+            assert!(r.orientations.len() <= 1, "{c:?}");
+            if p.kind == PlyKind::Laminate {
+                assert!(r.table.is_some(), "{c:?}");
+                continue;
+            }
+            assert_eq!(p.name, r.name);
+            assert_eq!(
+                (p.thickness, p.percentage),
+                (r.thickness, r.percentage),
+                "{c:?}"
+            );
+            assert_eq!(p.material.is_some(), r.material.is_some(), "{c:?}");
+            let pieces = p.pieces.iter().map(|&q| (c.plies[q].kind, c.plies[q].name));
+            let pieces: Vec<_> = pieces.collect();
+            let read: Vec<_> = r.pieces.iter().map(|&q| &back.plies[q]).collect();
+            let read: Vec<_> = read.iter().map(|q| (q.kind, q.name.as_str())).collect();
+            assert_eq!(pieces, read, "{c:?}");
+        }
+    }
+    all_match(&ex, &back);
+    let import = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let laminates = c.tables.iter().any(|t| t.part == 1);
+    assert!(
+        import.products.parts.len() <= 1 + usize::from(laminates),
+        "{c:?}"
+    );
+    (given.len(), why)
+}
+
+/// Every kind of ply as a layer of every kind of table, alone, with a piece of every kind, and
+/// with each field a ply can have: the table comes back as it was given, or it is left out with
+/// its cause. The write itself never fails.
+#[test]
+fn every_ply_in_every_table_comes_back_or_is_left_out() {
+    let ply = |kind, name| Ply {
+        part: (kind == PlyKind::Laminate).then_some(1),
+        ..Ply::new(kind, name)
+    };
+    let mut kept = std::collections::BTreeSet::new();
+    let mut count = [0; 2];
+    for t in TABLES {
+        for entry in PLIES {
+            for piece in PLIES.map(Some).into_iter().chain([None]) {
+                for field in 0..5 {
+                    let mut p = ply(entry, "layer");
+                    match field {
+                        0 => {}
+                        1 => p.material = Some(0),
+                        2 => p.thickness = Some(0.25),
+                        3 => p.percentage = Some(40.0),
+                        _ => {
+                            p.angle = Some(Angle {
+                                radians: 0.5,
+                                name: "a",
+                                rosette: 0,
+                            });
+                        }
+                    }
+                    let mut plies = vec![p, ply(PlyKind::Ply, "of the skin")];
+                    if let Some(piece) = piece {
+                        plies[0].pieces = vec![2];
+                        plies.push(ply(piece, "piece"));
+                    }
+                    let c = Composite {
+                        materials: vec![Stock {
+                            id: "M",
+                            name: "tape",
+                            category: "filament_assembly",
+                            density: None,
+                        }],
+                        rosettes: vec![Rosette {
+                            name: "main",
+                            basis: Basis::Placement(UP),
+                        }],
+                        plies,
+                        tables: vec![table(0, t, &[0]), table(1, TableKind::Ply, &[1])],
+                    };
+                    let (n, _) = kept_come_back(&c);
+                    // The skin's is written where it is a layer.
+                    let whole = n == 2 || (n == 1 && entry != PlyKind::Laminate);
+                    count[usize::from(whole)] += 1;
+                    if whole && piece.is_none() && field == 0 {
+                        kept.insert((t, entry));
+                    }
+                }
+            }
+        }
+    }
+    use PlyKind::{Core, FilamentLaminate, Laminate, Percentage};
+    let expected = [
+        (TableKind::Ply, PlyKind::Ply),
+        (TableKind::CompositeAssembly, PlyKind::Ply),
+        (TableKind::CompositeAssembly, Core),
+        (TableKind::CompositeAssembly, FilamentLaminate),
+        (TableKind::CompositeAssembly, Laminate),
+        (TableKind::Thickness, PlyKind::Ply),
+        (TableKind::Thickness, Core),
+        (TableKind::Thickness, FilamentLaminate),
+        (TableKind::Percentage, Percentage),
+    ];
+    assert_eq!(kept, expected.into_iter().collect());
+    assert!(count[0] > 0 && count[1] > 0, "{count:?}");
+}
+
+/// A percentage ply as a piece has no part whose definition it could be.
+#[test]
+fn a_percentage_ply_is_no_piece() {
+    let sheets = sheets();
+    let mut c = four(&sheets);
+    c.plies.push(Ply::new(PlyKind::Percentage, "share"));
+    c.plies[0].pieces = vec![4];
+    let (kept, why) = kept_come_back(&c);
+    assert_eq!(
+        (kept, why),
+        (0, Some(CompositeCause::BadReference { ply: 0 }))
+    );
+}
+
+/// A laminate whose part has two tables does not say which it is made from.
+#[test]
+fn a_laminate_of_two_tables_is_no_layer() {
+    let layers = |tables| Composite {
+        plies: vec![
+            Ply {
+                part: Some(1),
+                ..Ply::new(PlyKind::Laminate, "")
+            },
+            Ply::new(PlyKind::Ply, "a"),
+            Ply::new(PlyKind::Ply, "b"),
+        ],
+        tables,
+        ..Composite::default()
+    };
+    let nested = table(0, TableKind::CompositeAssembly, &[0]);
+    let own = table(1, TableKind::Ply, &[1, 2]);
+    let zone = table(1, TableKind::Thickness, &[1, 2]);
+    let c = layers(vec![nested.clone(), own.clone()]);
+    assert_eq!(kept_come_back(&c), (2, None));
+    let c = layers(vec![nested, own.clone(), zone.clone()]);
+    let why = kept_come_back(&c).1;
+    assert_eq!(why, Some(CompositeCause::Tables { ply: 0 }));
+    // Of a part that is no layer, both are written.
+    let c = Composite {
+        tables: vec![Table { part: 0, ..own }, Table { part: 0, ..zone }],
+        ..layers(Vec::new())
+    };
+    assert_eq!(kept_come_back(&c), (2, None));
+}
+
+/// A shape of a solid beside a sheet has no representation: its table goes, not the file.
+#[test]
+fn solids_beside_sheets_leave_the_table_out() {
+    let (sheets, solid) = (sheets(), block());
+    let mut c = four(&sheets);
+    c.plies[2].shapes[0].bodies.push(&solid);
+    let cause = CompositeCause::Shape { ply: 2 };
+    assert_eq!(kept_come_back(&c), (0, Some(cause)));
+}
+
+/// Geometry the geometry writer or reader refuses leaves the table out, wherever it is.
+#[test]
+fn geometry_with_no_form_leaves_the_table_out() {
+    let sheets = sheets();
+    let line = |scale, x| Curve::Line {
+        origin: [x, 0.0, 0.0],
+        vector: Vector {
+            orientation: [1.0, 1.0, 0.0],
+            magnitude: 1.0,
+            scale,
+        },
+    };
+    let curves = [
+        line([1.0, 2.0, 1.0], 0.0),
+        line([1.0; 3], f64::NAN),
+        Curve::Circle {
+            position: UP,
+            radius: 0.0,
+        },
+    ];
+    let outline = |c: &Curve| Outline {
+        entity: 0,
+        segments: vec![Segment {
+            curve: Arc::new(c.clone()),
+            same_sense: true,
+        }],
+    };
+    for curve in &curves {
+        let mut c = four(&sheets);
+        c.rosettes[0].basis = Basis::Cylinder(Arc::new(outline(curve)));
+        let cause = CompositeCause::Basis { rosette: 0 };
+        assert_eq!(kept_come_back(&c), (0, Some(cause)), "{curve:?}");
+        let mut c = four(&sheets);
+        c.plies[1].shapes.push(PlyShape {
+            kind: ShapeKind::OuterEdge,
+            manufacturing: false,
+            bodies: Vec::new(),
+            curves: vec![outline(curve)],
+        });
+        let cause = CompositeCause::Shape { ply: 1 };
+        assert_eq!(kept_come_back(&c), (0, Some(cause)), "{curve:?}");
+    }
+    let mut c = four(&sheets);
+    let radius = -1.0;
+    let base = Surface::Sphere {
+        position: UP,
+        radius,
+    };
+    c.tables[0].base = Some((base, [0.0, 0.0, 1.0]));
+    let cause = CompositeCause::Base { table: 0 };
+    assert_eq!(kept_come_back(&c), (0, Some(cause)));
+}
+
+/// Two layers that are one part share its definition: they need one angle, and one place in a
+/// sequence.
+#[test]
+fn layers_of_one_part_need_one_angle() {
+    let angle = |radians, rosette| {
+        Some(Angle {
+            radians,
+            name: "a",
+            rosette,
+        })
+    };
+    let layers = |angles: [Option<Angle<'static>>; 2]| Composite {
+        rosettes: vec![
+            Rosette {
+                name: "r",
+                basis: Basis::Placement(UP),
+            };
+            2
+        ],
+        plies: angles
+            .into_iter()
+            .map(|angle| Ply {
+                part: Some(1),
+                angle,
+                ..Ply::new(PlyKind::Laminate, "")
+            })
+            .chain([Ply::new(PlyKind::Ply, "a")])
+            .collect(),
+        tables: vec![
+            table(0, TableKind::CompositeAssembly, &[0, 1]),
+            table(1, TableKind::Ply, &[2]),
+        ],
+        ..Composite::default()
+    };
+    assert_eq!(kept_come_back(&layers([angle(0.5, 0); 2])), (2, None));
+    assert_eq!(kept_come_back(&layers([None; 2])), (2, None));
+    let differ = Some(CompositeCause::Angles { ply: 1 });
+    for other in [angle(0.75, 0), angle(0.5, 1), None] {
+        assert_eq!(kept_come_back(&layers([angle(0.5, 0), other])).1, differ);
+    }
+    let mut c = layers([None; 2]);
+    c.tables[0].sequences = vec![Sequence {
+        name: "",
+        entries: vec![0, 1],
+    }];
+    let why = kept_come_back(&c).1;
+    assert_eq!(why, Some(CompositeCause::Repeated { ply: 1 }));
+}

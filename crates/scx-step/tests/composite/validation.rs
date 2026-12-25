@@ -4,8 +4,8 @@
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_mass::RelAccuracy;
-use scx_step::ReadOptions;
 use scx_step::composite::validation::{Answer, Areas, On, Outcome, Quantity, Why, areas, compare};
+use scx_step::{ReadOptions, build_body};
 
 use super::file::{FOUR, Plate, plate};
 
@@ -146,4 +146,62 @@ fn what_is_not_compared_says_so() {
             not(Why::Unreadable)
         ]
     );
+}
+
+/// A laid shape with a body that does not read, or a sheet a face of which does not build, has
+/// no area: that of the rest is not the ply's.
+#[test]
+fn a_part_of_a_shape_has_no_area() {
+    let mut p = plate("PLY_LAMINATE", &[], 0.0);
+    let f = &mut p.file;
+    let s = f.definition("PLY_LAMINATE_SEQUENCE_DEFINITION", "", "", p.formation);
+    f.uses(p.table, s);
+    let mut ply = |more: fn(&mut super::file::File) -> String, faces: bool| {
+        let (_, d) = f.product("ply", "ply");
+        f.uses(s, d);
+        let mut model = f.sheet([10.0, 10.0], 1.0);
+        // The records before a sheet's model are its shell and its face.
+        let face = model - 2;
+        let more = more(f);
+        let items = if faces {
+            let shell = f.add(format!("OPEN_SHELL('',(#{face}{more}))"));
+            model = f.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+            format!("#{model}")
+        } else {
+            format!("#{model}{more}")
+        };
+        let rep = f.add(format!("SHAPE_REPRESENTATION('',({items}),#4)"));
+        f.aspect(d, "laid ply shape", rep);
+        d
+    };
+    let whole = ply(|_| String::new(), false);
+    let lost = ply(
+        |f| format!(",#{}", f.add("SHELL_BASED_SURFACE_MODEL('',(#999999))")),
+        false,
+    );
+    let two = ply(|f| format!(",#{}", f.sheet([10.0, 10.0], 5.0) - 2), true);
+    let refused = ply(
+        |f| {
+            let face = f.sheet([10.0, 10.0], 5.0) - 2;
+            let bound = face - 7;
+            let plane = f.add("ORIENTED_SURFACE('',.T.)");
+            format!(
+                ",#{}",
+                f.add(format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)"))
+            )
+        },
+        true,
+    );
+    let doc = Document::default();
+    let (ex, c) = (p.file.exchange(), p.file.composites());
+    let opts = ReadOptions::default().keeping_refused_as_surfaces();
+    let accuracy = RelAccuracy::new(1e-6).unwrap();
+    let areas = areas(&ex, &c, &opts, accuracy, &mut PlainCx::new().cx(&doc));
+    let sheet = c.plies.iter().find(|p| p.definition == refused).unwrap();
+    let body = &sheet.shapes[0].bodies[0];
+    let built = build_body(&ex, body, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(built.surfaces.unwrap().left_out.len(), 1);
+    let near = |d: u64, a: f64| areas.get(&d).is_some_and(|x| (x - a).abs() < 1e-3);
+    assert!(near(whole, 100.0) && near(two, 200.0), "{areas:?}");
+    assert_eq!((areas.get(&lost), areas.get(&refused)), (None, None));
 }

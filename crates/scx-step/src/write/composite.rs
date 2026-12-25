@@ -18,10 +18,12 @@ use scx_brep::Brep;
 use scx_brep::op::Cx;
 use scx_mass::RelAccuracy;
 use scx_num::cert::Owed;
-use scx_p21::exchange::{self, Instance, Param};
+use scx_p21::exchange::{self, Exchange, Instance, Param};
 use scx_p21::part42::geom::{Curve, P3, Placement, Surface};
+use scx_p21::part42::read::Reader;
 use scx_p21::part42::write as p42;
 use scx_p21::protocol::Ap242Edition;
+use scx_p21::units::Units;
 use scx_p21::{P21Error, Writer};
 
 use super::edition::{Element, Needs, Taken};
@@ -120,6 +122,11 @@ impl<'a> Ply<'a> {
     }
 }
 
+/// The material of `p` that is written: of a laminate none is, it is its layers'.
+fn stock(p: &Ply<'_>) -> Option<usize> {
+    p.material.filter(|_| p.kind != PlyKind::Laminate)
+}
+
 /// A fibre angle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Angle<'a> {
@@ -199,7 +206,7 @@ impl Composite<'_> {
             Some(Entry {
                 ply: p,
                 kind: of.kind,
-                material: of.material,
+                material: stock(of),
                 angle: of.angle.map(|a| a.radians),
                 rosette: of.angle.map(|a| a.rosette),
             })
@@ -393,7 +400,7 @@ impl Held {
             let plies = plies.iter().filter_map(|&p| c.plies.get(p));
             plies.filter_map(f).collect::<BTreeSet<usize>>()
         };
-        let materials = used(|p| p.material);
+        let materials = used(stock);
         rosettes.extend(used(|p| p.angle.map(|a| a.rosette)));
         // The new index of each kept, in order.
         let index = |of: &BTreeSet<usize>| -> BTreeMap<usize, usize> {
@@ -490,8 +497,10 @@ struct Sift<'a, 'c> {
     faults: Vec<Option<CompositeCause>>,
     /// The plies that are pieces.
     pieces: BTreeSet<usize>,
-    /// The parts that have a table.
-    laminates: BTreeSet<usize>,
+    /// The parts that have a table, and whether that is the only one.
+    laminates: BTreeMap<usize, bool>,
+    /// The angle each part is a layer at, of the tables that write.
+    angles: BTreeMap<usize, Option<Angle<'a>>>,
     /// The descriptions of the zones that write.
     zones: BTreeSet<&'a str>,
     /// The part each percentage ply is a definition of.
@@ -505,10 +514,15 @@ impl<'a, 'c> Sift<'a, 'c> {
             parts,
             faults: Vec::new(),
             pieces: BTreeSet::new(),
-            laminates: c.tables.iter().map(|t| t.part).collect(),
+            laminates: BTreeMap::new(),
+            angles: BTreeMap::new(),
             zones: BTreeSet::new(),
             owner: BTreeMap::new(),
         };
+        for t in &c.tables {
+            let more = s.laminates.contains_key(&t.part);
+            s.laminates.insert(t.part, !more);
+        }
         s.faults = (0..c.plies.len()).map(|p| s.ply(p).err()).collect();
         for ply in 0..c.plies.len() {
             if let (Err(cause), Some(f @ None)) = (s.pieces(ply), s.faults.get_mut(ply)) {
@@ -525,11 +539,20 @@ impl<'a, 'c> Sift<'a, 'c> {
             return Err(CompositeCause::BadReference { ply });
         };
         let missing = CompositeCause::BadReference { ply };
-        let laminate = p
-            .part
-            .is_some_and(|q| q < self.parts && self.laminates.contains(&q));
-        if (p.kind == PlyKind::Laminate) != p.part.is_some() || p.part.is_some() && !laminate {
+        let laminate = p.part.filter(|q| *q < self.parts);
+        let laminate = laminate.and_then(|q| self.laminates.get(&q));
+        if (p.kind == PlyKind::Laminate) != p.part.is_some()
+            || p.part.is_some() != laminate.is_some()
+        {
             return Err(missing);
+        }
+        if laminate == Some(&false) {
+            return Err(CompositeCause::Tables { ply });
+        }
+        if p.percentage.is_some() && !matches!(p.kind, PlyKind::Percentage | PlyKind::Laminate)
+            || p.kind == PlyKind::Laminate && !p.pieces.is_empty()
+        {
+            return Err(CompositeCause::Misplaced { ply });
         }
         size(p.thickness, 0.0)?;
         size(p.percentage, 0.0)?;
@@ -547,7 +570,18 @@ impl<'a, 'c> Sift<'a, 'c> {
         for shape in &p.shapes {
             let empty = shape.bodies.is_empty() && shape.curves.is_empty();
             let both = !shape.bodies.is_empty() && !shape.curves.is_empty();
-            if empty || both || aspect(shape).is_none() || !shape.curves.iter().all(joinable) {
+            let curves = || shape.curves.iter().all(|o| joinable(o) && has_form(o));
+            // One representation has solids or sheets, never both.
+            let one = shape
+                .bodies
+                .iter()
+                .map(|b| topology::forms(b))
+                .all(|f| f == [true, false] || f == [false, true])
+                && shape.bodies.windows(2).all(|b| match b {
+                    [a, b] => topology::forms(a) == topology::forms(b),
+                    _ => true,
+                });
+            if empty || both || !one || aspect(shape).is_none() || !curves() {
                 return Err(CompositeCause::Shape { ply });
             }
         }
@@ -559,7 +593,9 @@ impl<'a, 'c> Sift<'a, 'c> {
         let c = self.c;
         for &q in c.plies.get(ply).map_or(&[][..], |p| p.pieces.as_slice()) {
             let whole = c.plies.get(q).filter(|p| p.pieces.is_empty() && q != ply);
-            if whole.is_none_or(|p| p.kind == PlyKind::Laminate) {
+            // A percentage ply is a definition of the part of its table, which a piece has not.
+            let none = |p: &Ply<'_>| matches!(p.kind, PlyKind::Laminate | PlyKind::Percentage);
+            if whole.is_none_or(none) {
                 return Err(CompositeCause::BadReference { ply });
             }
             if let Some(Some(cause)) = self.faults.get(q) {
@@ -595,6 +631,11 @@ impl<'a, 'c> Sift<'a, 'c> {
                 return Err(CompositeCause::NotANumber { value: 0.0 });
             }
         }
+        if let Some((surface, _)) = &t.base
+            && !reads(|w| p42::surface(w, surface), |r, id| r.surface(id).is_ok())
+        {
+            return Err(CompositeCause::Base { table });
+        }
         if t.thickness.is_some() && t.kind != TableKind::Percentage
             || t.kind == TableKind::Percentage && t.sequences.len() > 1
             || t.kind == TableKind::Thickness && t.sequences.iter().any(|q| q.entries.len() != 1)
@@ -603,9 +644,12 @@ impl<'a, 'c> Sift<'a, 'c> {
         }
         // In a chain of plies none can come twice; in a sequence none lies beside itself.
         let mut seen = BTreeSet::new();
+        let mut parts = BTreeSet::new();
+        let mut angles: BTreeMap<usize, Option<Angle<'a>>> = BTreeMap::new();
         for q in &t.sequences {
             if t.kind != TableKind::Thickness {
                 seen.clear();
+                parts.clear();
             }
             for &ply in &q.entries {
                 let p = c.plies.get(ply).ok_or(CompositeCause::BadTable { table })?;
@@ -626,6 +670,17 @@ impl<'a, 'c> Sift<'a, 'c> {
                 if !seen.insert(ply) || self.pieces.contains(&ply) {
                     return Err(CompositeCause::Repeated { ply });
                 }
+                // Layers that are one part are one definition in the file, with one angle.
+                if let Some(part) = p.part {
+                    if !parts.insert(part) {
+                        return Err(CompositeCause::Repeated { ply });
+                    }
+                    let before = angles.get(&part).or_else(|| self.angles.get(&part));
+                    if before.is_some_and(|a| *a != p.angle) {
+                        return Err(CompositeCause::Angles { ply });
+                    }
+                    angles.insert(part, p.angle);
+                }
             }
         }
         if t.kind == TableKind::Thickness {
@@ -636,6 +691,7 @@ impl<'a, 'c> Sift<'a, 'c> {
                 self.owner.insert(ply, t.part);
             }
         }
+        self.angles.extend(angles);
         Ok(())
     }
 
@@ -662,7 +718,7 @@ impl<'a, 'c> Sift<'a, 'c> {
             .flat_map(|p| p.pieces.iter().copied())
             .collect();
         plies.extend(pieces);
-        let materials: BTreeSet<usize> = c.plies.iter().filter_map(|p| p.material).collect();
+        let materials: BTreeSet<usize> = c.plies.iter().filter_map(stock).collect();
         let angles = c.plies.iter().filter_map(|p| Some(p.angle?.rosette));
         let listed = c.tables.iter().flat_map(|t| t.rosettes.iter().copied());
         let rosettes: BTreeSet<usize> = angles.chain(listed).collect();
@@ -722,11 +778,35 @@ fn joinable(o: &Outline) -> bool {
     }
 }
 
+/// Whether the geometry reader takes what the geometry writer makes of something: each refuses
+/// some that the other's types can hold.
+fn reads(
+    make: impl FnOnce(&mut Writer) -> Exchanged<u64>,
+    read: impl FnOnce(&mut Reader<'_>, u64) -> bool,
+) -> bool {
+    let mut w = Writer::new();
+    let Ok(root) = make(&mut w) else {
+        return false;
+    };
+    let mut ex = Exchange::default();
+    ex.sections.push(w.finish(None));
+    let units = Units { len: 1.0, ang: 1.0 };
+    read(&mut Reader::new(&ex, units), root)
+}
+
+/// Whether every curve of `o` has a form in the file.
+fn has_form(o: &Outline) -> bool {
+    o.segments
+        .iter()
+        .all(|g| reads(|w| p42::curve(w, &g.curve), |r, id| r.curve(id).is_ok()))
+}
+
 /// Whether a basis has a form: a placement that makes a frame, or a curve that is bounded or
 /// one of the kinds a complex instance is written of.
 fn writable(b: &Basis) -> bool {
     let curve = |o: &Outline| {
         joinable(o)
+            && has_form(o)
             && o.segments.iter().all(|g| {
                 bounded(&g.curve)
                     || matches!(
@@ -740,7 +820,10 @@ fn writable(b: &Basis) -> bool {
             })
     };
     match b {
-        Basis::Placement(p) | Basis::Radial(p) => crate::geom::frame(p).is_some(),
+        Basis::Placement(p) | Basis::Radial(p) => {
+            crate::geom::frame(p).is_some()
+                && reads(|w| p42::placement(w, p), |r, id| r.placement(id).is_ok())
+        }
         Basis::Curve {
             curve: c, offset, ..
         } => offset.is_finite() && curve(c),
@@ -777,6 +860,8 @@ struct Writing<'a, 'w> {
     density: Option<u64>,
     /// The number of the last usage: each has an id of its own.
     usages: usize,
+    /// The definitions that have their angle: layers of one part share it.
+    turned: BTreeSet<u64>,
     /// The products of each category, in the order first met.
     categories: Vec<(String, Vec<u64>)>,
 }
@@ -798,6 +883,7 @@ pub(super) fn write(
         ratio: None,
         density: None,
         usages: 0,
+        turned: BTreeSet::new(),
         categories: Vec::new(),
     };
     let mut materials = Vec::with_capacity(c.materials.len());
@@ -1128,6 +1214,7 @@ impl Writing<'_, '_> {
         };
         if let Some(a) = p.angle
             && let Some(&basis) = rosettes.get(a.rosette)
+            && self.turned.insert(d)
         {
             let (rad, ctx) = (self.at.rad, self.at.ctx);
             let item = self.measure(a.name, "PLANE_ANGLE_MEASURE", a.radians, rad)?;

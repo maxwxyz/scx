@@ -351,8 +351,31 @@ pub enum CompositeCause {
         /// The rosette.
         rosette: usize,
     },
+    /// A laminate used as a layer is of a part with several tables, and does not say which of
+    /// them it is made from.
+    Tables {
+        /// The ply.
+        ply: usize,
+    },
+    /// Two layers are one part, and have different angles or bases: the file has one place for
+    /// both.
+    Angles {
+        /// The ply that has another than the layers before it.
+        ply: usize,
+    },
+    /// A ply has something its kind does not write: a share that is no percentage ply's, or a
+    /// laminate's pieces.
+    Misplaced {
+        /// The ply.
+        ply: usize,
+    },
+    /// A base surface that has no form in the file.
+    Base {
+        /// The table.
+        table: usize,
+    },
     /// A shape of a ply with no geometry, of a kind that is no ply's, of solids beside sheets
-    /// or curves, or with a curve that does not join.
+    /// or curves, or with a curve that does not join or has no form in the file.
     Shape {
         /// The ply.
         ply: usize,
@@ -391,6 +414,10 @@ impl CompositeCause {
             Self::Unused => "step_composite_unused",
             Self::NotANumber { .. } => "step_composite_not_a_number",
             Self::Basis { .. } => "step_composite_basis",
+            Self::Tables { .. } => "step_composite_tables",
+            Self::Angles { .. } => "step_composite_angles",
+            Self::Misplaced { .. } => "step_composite_misplaced",
+            Self::Base { .. } => "step_composite_base",
             Self::Shape { .. } => "step_composite_shape",
             Self::Body { cause, .. } => cause.name(),
         }
@@ -417,6 +444,15 @@ impl fmt::Display for CompositeCause {
             Self::Unused => f.write_str("no table has it"),
             Self::NotANumber { value } => write!(f, "{value} is not a number it can have"),
             Self::Basis { rosette } => write!(f, "rosette {rosette} has no direction to write"),
+            Self::Tables { ply } => write!(f, "the part of laminate {ply} has several tables"),
+            Self::Angles { ply } => {
+                write!(
+                    f,
+                    "ply {ply} is a part that is a layer at another angle too"
+                )
+            }
+            Self::Misplaced { ply } => write!(f, "ply {ply} has something its kind does not"),
+            Self::Base { table } => write!(f, "the base surface of table {table} has no form"),
             Self::Shape { ply } => write!(f, "a shape of ply {ply} has no form in the file"),
             Self::Body { ply, .. } => write!(f, "a body of ply {ply} does not write"),
         }
@@ -705,6 +741,10 @@ impl scx_brep::Located for CompositeCause {
             | Self::Unused
             | Self::NotANumber { .. }
             | Self::Basis { .. }
+            | Self::Tables { .. }
+            | Self::Angles { .. }
+            | Self::Misplaced { .. }
+            | Self::Base { .. }
             | Self::Shape { .. } => Vec::new(),
         }
     }
