@@ -68,13 +68,15 @@ Further tests cover each item kind, nested placements in millimetres and inches,
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | 3e2cc192 | 897 passed, 7 ignored |
-| `cargo test -p scx-step --test coil_groove_tip_chamfer` | 3e2cc192 | 2 passed, 3 ignored |
-| `cargo test -p scx-step --test coil_groove_tip_feet` | 3e2cc192 | 2 passed, 1 ignored |
-| `cargo test -p scx-p21` | 3e2cc192 | 120 passed |
-| `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` (with the format check) | 3e2cc192 | passed |
-| `cargo clippy --workspace --all-targets -- -D warnings` | 3e2cc192 | passed |
+| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | 96101f8f | 911 passed, 7 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_chamfer` | 96101f8f | 2 passed, 3 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_feet` | 96101f8f | 2 passed, 1 ignored |
+| `cargo test -p scx-p21` | 96101f8f | 120 passed |
+| `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` (with the format check) | 96101f8f | passed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 96101f8f | passed |
 
 This pull request ignores no test: every ignored one is ignored on `main` too.
 
-Still running, not a result yet: the same checks at 96101f8f, the head of the branch.
+The branch merges into `main` at b5333a66 without a conflict; no test was run on that merge.
+
+final: 96101f8f
