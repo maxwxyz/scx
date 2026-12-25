@@ -166022,10 +166022,14 @@ surface leaves the plane all its points are on: at `2^-1064` a square with every
   of `NurbsSurface::as_polynomial`, the reading `scx_local`'s flat chart has, and that is added to its skew. Where the extent asked runs on past
   the net's knots, both are taken as much larger as a bilinear map can grow there. For weights under `2^-1024` that bound is infinite unless
   every product is zero, so such a net is never read as the plane, right or not: the pair goes on to the general method.
-- **What went wrong.** The predicates only, on nets made by hand. A block with such a net for its front, 9 sizes from `2^-3` to `2^-20` of rounding: `finish` or
-  the Boolean refuses it by name before either call is reached, as evaluating it is as rough as its products. No wrong body was found.
-- **Not covered.** `Plane::holds` speaks of the net's own knots. `net_in_plane` also proves that the face stays on them; the merge and the net held to
-  the plane in `analytic::flat` do not.
+- **What the weights did.** The predicates only, on nets made by hand. A block with such a net for its front, 9 sizes from `2^-3` to `2^-20` of rounding: `finish` or
+  the Boolean refuses it by name before either call is reached, as evaluating it is as rough as its products. No wrong body came of the weights.
+- **Past the knots** (`Plane::holds_over`). `Plane::holds` speaks of the net's own knots, and a face may run on past them, where the net goes on as its end
+  span's polynomial. A Full-clean block whose front lies in the plane on its knots and bulges `1.4e-5` past them, with all four sides in the plane, lost the bulge
+  in a union with a block beside it, both orders (before this row too). The continuation's own stored coefficients are now read as well, as far as the face's trims go
+  (`Face::net_reach`): `scx-blend`'s `net_on_plane`, moved to `scx-surface`. The merge asks it of the face, the groove's wall of its face, and
+  `analytic::flat` of the extent asked. A face the proof does not reach keeps its net.
 - Tests: scx-surface `plane::tests::a_plane_holds_no_patch_whose_products_leave_it`; scx-ssi `curve_kind::squares_whose_products_leave_their_points_are_no_one_plane`
   and `a_rectangle_net_run_on_past_its_knots_is_no_plane`, each red before; `scx-boolean` `tests/flat_walls.rs` as it was. Through the
-  Boolean, scx-make `flat_nurbs_beside_plane::a_flat_patch_with_weights_is_its_plane`: weights whose products are rounded in their last bit merge as before.
+  Boolean, scx-make `flat_nurbs_beside_plane::a_flat_patch_with_weights_is_its_plane`: weights whose products are rounded in their last bit merge as before,
+  and `a_patch_that_leaves_the_plane_past_its_knots_stays_apart`, beside the same net without the bulge, which merges.

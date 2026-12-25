@@ -294,7 +294,7 @@ fn on_tangent(
     };
     let n = tangent_outward_by(body, f, v, None, budget, stop)?;
     Ok(n.is_some_and(|n| {
-        crate::free_cap::net_on_plane(now.surface(), over, (at.point(), n), tolerance(body))
+        scx_surface::net_on_plane(now.surface(), over, (at.point(), n), tolerance(body))
     }))
 }
 
@@ -668,7 +668,7 @@ mod tests {
             let mid = s.normal(uv.mid(), [scx_nurbs::Approach::Above; 2]).unwrap();
             let middle = (s.point(uv.mid()), mid.as_vec());
             assert!(
-                crate::free_cap::net_on_plane(s, trims(now).unwrap(), middle, tol),
+                scx_surface::net_on_plane(s, trims(now).unwrap(), middle, tol),
                 "{k}"
             );
             let ends = |x: f64| {

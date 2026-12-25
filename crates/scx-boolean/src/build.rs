@@ -2724,7 +2724,10 @@ fn merge(
                 } else {
                     (v0, s1)
                 };
-                plane.holds(net, ops.a.resolution().zone()) && one_side() && {
+                let zone = ops.a.resolution().zone();
+                // as far as the face runs, past the net's knots too: there it may leave the plane
+                let lies = || (flat.net_reach()).is_some_and(|r| plane.holds_over(net, &r, zone));
+                plane.holds(net, zone) && one_side() && lies() && {
                     stop.check()?;
                     budget.charge(1)?;
                     takes_boundary(m, flat, on, doc)

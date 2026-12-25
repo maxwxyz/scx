@@ -101,6 +101,8 @@ impl Plane {
     /// `PF9014`). With every `w` positive its height is the average of the `(N - w o) . n / w`, so it
     /// is within `zone` where each `|(N - w o) . n|` is within `w zone`. Both sides are enclosed, so
     /// products too small to tell are declined. Ends at the first point that is not so near.
+    ///
+    /// It says nothing of a face that runs on past the knots: [`Plane::holds_over`] does.
     #[must_use]
     pub fn holds(&self, net: &NurbsSurface<3>, zone: Length) -> bool {
         // Room for the rounding of the normal's length.

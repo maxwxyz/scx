@@ -21,7 +21,8 @@
 //! within it, and the uvs map back exactly by the inverse affine map.
 //!
 //! The other patch is taken where the whole net lies within a quarter of the coincidence of
-//! that plane ([`Plane::holds`]: its weights positive, its stored points so near), so the two are one
+//! that plane over the extent asked ([`Plane::holds_over`]: its weights positive, its stored points so near,
+//! and what it goes on as past its knots), so the two are one
 //! plane to within the coincidence. Only a coincident or an empty answer is taken; anything
 //! else, and a pair the section does not answer, goes on as before.
 //!
@@ -175,7 +176,7 @@ pub(super) fn coplanar(
         let Some(f) = Flat::of(fl, fe, bar) else {
             continue;
         };
-        if !f.plane.holds(on, Length::from_mm(bar)) {
+        if !f.plane.holds_over(on, oe, Length::from_mm(bar)) {
             continue;
         }
         let pe = f.extent(fe)?;

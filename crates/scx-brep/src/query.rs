@@ -327,35 +327,6 @@ impl Face<'_> {
         past.is_finite().then_some((uv, past * (1.0 + 1e-12)))
     }
 
-    /// [`Face::uv_cover`] of a face on a net, not cut where the face runs on past an open end: a
-    /// box holding all of the face, for a caller that reads the net's continuation there. `None`
-    /// for a face on no net.
-    ///
-    /// perf: the loops' stored numbers read once for a side cut to an open end.
-    #[must_use]
-    pub fn net_reach(self) -> Option<Extent2d> {
-        let Surface::Nurbs(net) = self.surface() else {
-            return None;
-        };
-        let (c, whole) = (
-            self.uv_cover()?,
-            Boundary::of(self.rec).uncut_box(self.rec)?,
-        );
-        let side = |axis, cut: f64, whole: f64, above| {
-            let kept = cut == whole
-                || net.period(axis).is_some()
-                || self.uses().all(|u| u.geom().stays(axis, cut, above));
-            if kept { cut } else { whole }
-        };
-        let (u, v) = (ParamAxis::U, ParamAxis::V);
-        Extent2d::from_bounds(
-            side(u, c.x_min(), whole.x_min(), true),
-            side(v, c.y_min(), whole.y_min(), true),
-            side(u, c.x_max(), whole.x_max(), false),
-            side(v, c.y_max(), whole.y_max(), false),
-        )
-    }
-
     /// The plane the face lies in, by a point of it and its unit normal out of the solid: its
     /// own, or the one its net lies in. A net with no weight under zero lies in the hull of its
     /// control points over its own parameters, and every one of them is read, as it is stored,
@@ -402,6 +373,35 @@ impl Face<'_> {
 }
 
 impl<S: Stage> Face<'_, S> {
+    /// [`Face::uv_cover`] of a face on a net, not cut where the face runs on past an open end: a
+    /// box holding all of the face, for a caller that reads the net's continuation there. `None`
+    /// for a face on no net.
+    ///
+    /// perf: the loops' stored numbers read once for a side cut to an open end.
+    #[must_use]
+    pub fn net_reach(self) -> Option<Extent2d> {
+        let Surface::Nurbs(net) = self.surface() else {
+            return None;
+        };
+        let (c, whole) = (
+            self.uv_cover()?,
+            Boundary::of(self.rec).uncut_box(self.rec)?,
+        );
+        let side = |axis, cut: f64, whole: f64, above| {
+            let kept = cut == whole
+                || net.period(axis).is_some()
+                || self.uses().all(|u| u.geom().stays(axis, cut, above));
+            if kept { cut } else { whole }
+        };
+        let (u, v) = (ParamAxis::U, ParamAxis::V);
+        Extent2d::from_bounds(
+            side(u, c.x_min(), whole.x_min(), true),
+            side(v, c.y_min(), whole.y_min(), true),
+            side(u, c.x_max(), whole.x_max(), false),
+            side(v, c.y_max(), whole.y_max(), false),
+        )
+    }
+
     /// A box holding the face's region in uv: the hull of its loops when it has an outer
     /// loop, one window of its surface's domain when it is holes in the whole domain, and
     /// `None` when that is unbounded or a pcurve cannot be enclosed. Filled on first read.
