@@ -166023,5 +166023,5 @@ whether the edge runs as its curve. scx read the basis and dropped the first, as
 - The profile of a swept surface already turned with its trim's sense; a replica of such a trim now does too.
 - pin: the same wrong solids at d917cbe37f. Our writer writes no `TRIMMED_CURVE`.
 - Tests: `scx-step/tests/trimmed_edges.rs`, files made in the test: nine arcs, both senses, both ways of the edge, trims by parameter, point and both, radians and degrees, past the start, `SURFACE_CURVE` outside and inside, one trim on another; replicas; a whole cylinder; one with its rims in two arcs, also
-  with one arc's curve left out; the contradictions. On main 192 of the first 288 files failed. The repository's 144 STEP files and NIST's 33 build the same bodies, notes and warnings as before (none of the 144 has such a curve; NIST's 4 against their basis are on no edge of a body).
+  with one arc's curve left out; the contradictions. On main 144 of the first 288 files gave a wrong solid, 112 by its volume and 32 mirrored at the right one. The repository's 144 STEP files and NIST's 33 build the same bodies, notes and warnings as before (none of the 144 has such a curve; NIST's 4 against their basis are on no edge of a body).
 - sampled: none. retries: none. slow-downs: up to four feet more for an edge on a trimmed closed curve, nothing for any other.
