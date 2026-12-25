@@ -167560,3 +167560,28 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   Why the steps are shorter was not looked into, and nothing here changes it.
 - pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
 - Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `rib_march::tests::a_curve_run_on_has_ended_only_at_a_side_of_a_wall` (that cylinder, and a net's side), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).
+
+## PF9049 as built (2026-12-25): the numbers of user attributes and of PMI records a STEP file states are compared (PR #519, #428)
+
+- `validation::compare` with `Found::attributes(&attributes::read(..))` answers for each number of an `attribute validation property` (CAx-IF
+  practice for user defined attributes 1.8, section 8): by what the attributes are on, by type, the groups of a part, and the members of each
+  group (`On::Group`). With `Found::pmi(&pmi::read(..))` it answers for the numbers of a `pmi validation property`, as `pmi::counts::check` does.
+- A number that is not the one read is `Why::Attribute` and no difference only where attributes the file may count another way make up for it.
+  What counts for that is of the same part (or of a part the file does not say) and may be in that number: a material as a text or a measure, a
+  note as a text, an attribute on a face and an edge as either, one whose aspect names nothing as any but an occurrence's.
+- Where the reader lost an attribute that would be in just that number (a limit, a value or a unit that does not read), a short number differs,
+  whatever else could make up for it. By type this is not known: the list of what is left out has no types.
+- A property named by two associations is read twice. It is counted once, and the second time only as one the file may count, so it does not
+  stand in for one that was lost.
+- An attribute the file has in several groups is read in the first by id. The numbers of those groups, and how many the part has, are not judged
+  when they are not the ones found.
+- The number a file states of a group (`group user attributes`) is no attribute: where the group has a general property too, `attributes::read`
+  gave it as a whole number of the group's name. The group's other values are read as before.
+- Groups in each other are followed for as many steps as the file has entities. The order of the entities in the file changes no answer.
+- The numbers are validation properties: with `WriteOptions::validation` off none is written.
+- Ours on top of the PR: which attributes may make up for which number, what the reader lost, attributes given twice or in several groups, the
+  walk by id, and the number of PMI records counted once for each part. Not taken from it: its text that a named edition 1 keeps the checks of
+  sizes and tolerances (PF8712, D153 have it otherwise).
+- Not compared: `geometric set user attributes`, the names and values of attributes, and the numbers of notes, which no reader here has yet
+  (#425): they are `Why::Unsupported`.
+- Tests: `scx-step` `tests/validation_attributes.rs`, `tests/write/attributes.rs`.

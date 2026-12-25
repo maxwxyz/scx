@@ -12,6 +12,7 @@ use std::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_p21::Exchange;
+use scx_step::pmi::counts::Count;
 use scx_step::pmi::{self, counts, elements};
 use scx_step::validation::{
     Answer, Finding, Found, Kind, Limits, Measured, On, Outcome, PartBodies, PartItem, Quantity,
@@ -992,9 +993,14 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         "{m:?}"
     );
     assert_eq!((m.shells, m.closed), (2, true));
-    let report = opened.compare();
+    let records = pmi::read(&opened.ex);
+    let report = compare(&opened.ex, &opened.found().pmi(&records));
     let said: Vec<(Kind, Outcome)> = report.answers.iter().map(|a| (a.kind, a.outcome)).collect();
     let matches = Outcome::Matches;
+    let (records, said): (Vec<_>, Vec<_>) =
+        said.into_iter().partition(|a| matches!(a.0, Kind::Pmi(_)));
+    let numbers = Count::WRITTEN.map(|count| (Kind::Pmi(count), matches));
+    assert_eq!(records, numbers);
     assert_eq!(
         said,
         [
@@ -1101,7 +1107,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         }
     }
     // The counts, those of the PMI given.
-    let counted: Vec<(counts::Count, u64)> = counts::stated(&opened.ex)
+    let counted: Vec<(Count, u64)> = counts::stated(&opened.ex)
         .iter()
         .map(|c| (c.count, c.value))
         .collect();

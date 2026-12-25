@@ -577,7 +577,7 @@ impl<'a> Comparison<'a> {
         let (count, n) = pmi::stated(self.ex, item)?;
         let judged = match (&self.pmi, shape) {
             (None, _) => Judged::Skipped(Why::NoPmi),
-            (Some(records), Some(shape)) => records.judged(shape, count, n),
+            (Some(records), Some(shape)) => records.judged(self.ex, shape, count, n),
             (Some(_), None) => Judged::Skipped(Why::NotOfAPart),
         };
         Ok((Kind::Pmi(count), judged))

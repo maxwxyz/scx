@@ -1,16 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! The numbers of PMI records a file states of its parts (a `pmi validation property`), against
-//! the records read: [`crate::pmi::counts`] counts and compares them, and what it says becomes
-//! an answer for each value.
-
-use std::collections::BTreeMap;
+//! the records read, counted as [`crate::pmi::counts`] counts them: an answer for each value.
 
 use scx_p21::Exchange;
 
 use super::outcome::{Kind, Why};
 use super::{Judged, Unread, count, counted, item_name};
 use crate::pmi::Read;
-use crate::pmi::counts::{Count, check, stated as all_stated};
+use crate::pmi::counts::{Count, Figures};
 
 /// The name every PMI validation property carries.
 pub(super) const NAME: &str = "pmi validation property";
@@ -24,30 +21,23 @@ pub(super) fn stated(ex: &Exchange, id: u64) -> Result<(Count, u64), Unread<'_>>
     Ok((of, n))
 }
 
-/// What was read for each number a file states.
-pub(super) struct Records {
-    /// By the part's shape, the count and the file's number.
-    found: BTreeMap<(u64, Count, u64), u64>,
-}
+/// How many records of each part were read.
+pub(super) struct Records(Figures);
 
 impl Records {
     pub(super) fn new(ex: &Exchange, read: &Read) -> Self {
-        let mut found: BTreeMap<_, _> = all_stated(ex)
-            .into_iter()
-            .map(|s| ((s.shape, s.count, s.value), s.value))
-            .collect();
-        for m in check(ex, read) {
-            found.insert((m.shape, m.count, m.stated), m.read);
-        }
-        Self { found }
+        Self(Figures::new(ex, read))
     }
 
-    /// The outcome for `n` records of `count` that the file states of the part shape `#shape`.
-    pub(super) fn judged(&self, shape: u64, count: Count, n: u64) -> Judged {
-        self.found
-            .get(&(shape, count, n))
-            .map_or(Judged::Skipped(Why::Unsupported), |&found| {
-                counted(n, found)
-            })
+    /// The outcome for `n` records of `count` that the file states of the part shape `#shape`, as
+    /// [`crate::pmi::counts::check`] has it: a part without a record has none.
+    pub(super) fn judged(&self, ex: &Exchange, shape: u64, count: Count, n: u64) -> Judged {
+        if !ex
+            .get(shape)
+            .is_some_and(|e| e.has("PRODUCT_DEFINITION_SHAPE"))
+        {
+            return Judged::Skipped(Why::Unsupported);
+        }
+        counted(n, self.0.of(shape, count))
     }
 }

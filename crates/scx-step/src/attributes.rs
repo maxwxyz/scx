@@ -37,6 +37,7 @@ use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 
 use crate::material;
+use crate::validation::AttributeCount;
 
 mod aspect;
 mod measured;
@@ -602,7 +603,10 @@ impl<'a> Reader<'a> {
                 return leave(self, values, reason);
             }
         };
-        let mut listed = 0;
+        let (mut listed, mut counted) = (0, false);
+        let heads = &self.links.heads;
+        let is_group =
+            heads.contains(&found.property) || found.general.is_some_and(|g| heads.contains(&g));
         let reps = self.representations(found);
         for (at, &rep) in reps.iter().enumerate() {
             if self.looks == 0 {
@@ -622,6 +626,12 @@ impl<'a> Reader<'a> {
                 continue;
             };
             for (k, item) in items.iter().enumerate() {
+                // How many attributes a group has (section 8) is stated of the group and is none.
+                if is_group && self.looks > 0 && self.is_group_count(item) {
+                    self.looks -= 1;
+                    counted = true;
+                    continue;
+                }
                 let taken = self.taken.get(&on.holder()).copied().unwrap_or(0);
                 let full = if taken >= self.limits.attributes {
                     Some(Reason::TooMany)
@@ -662,8 +672,23 @@ impl<'a> Reader<'a> {
             }
         }
         if listed == 0 {
-            leave(self, 1, Reason::NoValue);
+            let reason = if counted {
+                Reason::Group
+            } else {
+                Reason::NoValue
+            };
+            leave(self, 1, reason);
         }
+    }
+
+    /// Whether `item`, of a group's representation, states how many attributes the group has.
+    fn is_group_count(&mut self, item: &Param) -> bool {
+        let of = item.as_ref_id();
+        let of = of.and_then(|id| Some((id, item_name(self.ex.get(id)?))));
+        of.is_some_and(|(id, name)| {
+            let known = AttributeCount::InGroup.name();
+            self.trimmed(id, name).eq_ignore_ascii_case(known)
+        })
     }
 
     /// The name of the value item `#id` gives, one of `several` of the attribute `name`.

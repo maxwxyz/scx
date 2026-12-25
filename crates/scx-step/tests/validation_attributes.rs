@@ -330,6 +330,8 @@ fn attributes_on_geometry_of_no_body_are_counted_too() {
             let want = match of {
                 Some(of) if of == count => Outcome::Matches,
                 Some(_) => off(1, 0),
+                // It names points and curves, and no surface.
+                None if item == 77 && count == Of::Face => off(1, 0),
                 None => not(Why::Attribute { entity: 105 }),
             };
             assert_eq!(outcome, want, "#{item}: {count:?}");
@@ -897,4 +899,246 @@ fn a_number_of_pmi_records_reads_in_every_form() {
             );
         }
     }
+}
+
+/// The attributes a file may count another way make up only for numbers they may be in: a
+/// material on one part hides nothing at another, and one on a face and an edge nothing of the
+/// vertices. Where the reader lost one itself, a short number is a difference, whatever else there is.
+#[test]
+fn what_may_be_counted_another_way_hides_no_other_loss() {
+    let steel = "DESCRIPTIVE_REPRESENTATION_ITEM('material name','steel')";
+    let material = |target| attribute(100, "material property", target, steel);
+    let numbers = [
+        ("part user attributes", "2."),
+        ("text user attributes", "2."),
+        ("boolean user attributes", "1."),
+    ];
+    let compared = |entities: &str, limit: usize| {
+        let ex = exchange(&(entities.to_owned() + &stated(PART, &numbers)));
+        let limits = Limits {
+            attributes: limit,
+            ..Limits::default()
+        };
+        let answers = said(&within(&ex, &limits));
+        [answers[0].2, answers[1].2, answers[2].2]
+    };
+    let may = not(Why::Attribute { entity: 105 });
+    // On the part itself it may be the missing one, and it is no yes or no.
+    let here = compared(&(material(PART) + &text(110, PART)), 9);
+    assert_eq!(here, [may, may, off(1, 0)]);
+    let there = compared(&(material(PAIR) + &text(110, PART)), 9);
+    assert_eq!(there, [off(2, 1), off(2, 1), off(1, 0)]);
+    // The second text is over the limit. Of which type it was the reader does not say.
+    let lost = material(PART) + &text(110, PART) + &text(120, PART);
+    assert_eq!(compared(&lost, 9)[..2], [Outcome::Matches; 2]);
+    assert_eq!(compared(&lost, 1), [off(2, 1), may, off(1, 0)]);
+
+    let both = "#50=SHAPE_ASPECT('','',#13,.F.);\n#51=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',\
+                #50,$,SET_REPRESENTATION_ITEM((#30,#32)));\n";
+    let counts = [Of::Face, Of::Edge, Of::Vertex, Of::Solid, Of::Part].map(|c| (c.name(), "1."));
+    let ex = exchange(&(both.to_owned() + &text(100, 50) + &stated(PART, &counts)));
+    let answers: Vec<_> = said(&report(&ex)).into_iter().map(|a| a.2).collect();
+    assert_eq!(answers[..5], [may, may, off(1, 0), off(1, 0), off(1, 0)]);
+}
+
+/// A property with two associations is read twice. It is counted once, and may be counted twice:
+/// it does not stand in for an attribute that was lost, which would make the number match.
+#[test]
+fn an_attribute_given_twice_does_not_stand_for_a_lost_one() {
+    let again = "#130=GENERAL_PROPERTY('','other',$);\n\
+                 #131=GENERAL_PROPERTY_ASSOCIATION('','',#130,#101);\n";
+    let entities = text(100, PART)
+        + again
+        + &property(200, "g", PART, &[("group user attributes", "2.")])
+        + "#240=PROPERTY_DEFINITION_RELATIONSHIP('decomposition','',#200,#101);\n";
+    let read = attributes::read(&exchange(&entities), &Limits::default());
+    assert_eq!(read.attributes.len(), 2);
+    let compared = |n: &str| {
+        let counts = [("part user attributes", n), ("text user attributes", n)];
+        let ex = exchange(&(entities.clone() + &stated(PART, &counts)));
+        said(&report(&ex))
+            .into_iter()
+            .map(|a| a.2)
+            .collect::<Vec<_>>()
+    };
+    let right = Outcome::Matches;
+    let may = not(Why::Attribute { entity: 131 });
+    assert_eq!(compared("1."), [right, right, may]);
+    assert_eq!(compared("2."), [may; 3]);
+    assert_eq!(compared("3."), [off(3, 1), off(3, 1), may]);
+}
+
+/// An attribute that the file has in two groups is in one of them or in both: neither number is a
+/// difference, nor that of the part's groups. A group beside them has its own number checked, and
+/// the order in which the file has its entities changes nothing.
+#[test]
+fn an_attribute_in_two_groups_is_no_difference() {
+    let member = |id: u64, group: u64, member: u64| {
+        format!("#{id}=PROPERTY_DEFINITION_RELATIONSHIP('decomposition','',#{group},#{member});\n")
+    };
+    let group = |id, n| property(id, "g", PART, &[("group user attributes", n)]);
+    let entities = text(100, PART)
+        + &text(110, PART)
+        + &group(200, "1.")
+        + &group(220, "1.")
+        + &group(240, "2.")
+        + &member(260, 200, 101)
+        + &member(261, 220, 101)
+        + &member(262, 240, 111)
+        + &stated(PART, &[("user attribute groups", "3.")]);
+    let backwards: String = entities.lines().rev().flat_map(|l| [l, "\n"]).collect();
+    let right = Outcome::Matches;
+    let may = not(Why::Attribute { entity: 105 });
+    for entities in [entities, backwards] {
+        let mut groups = of_groups(&entities);
+        groups.sort_by_key(|a| (a.0, a.1));
+        assert_eq!(
+            groups,
+            [
+                (On::Part(PART), Of::Groups, may),
+                (On::Group(200), Of::InGroup, right),
+                (On::Group(220), Of::InGroup, may),
+                (On::Group(240), Of::InGroup, off(2, 1)),
+            ]
+        );
+    }
+}
+
+/// What the writer makes of attributes and of PMI together reads back with every number right, and
+/// so it does where the file has its group among the general properties too. Without PMI those
+/// numbers are gone and the others stay; without validation there is none.
+#[test]
+fn attributes_and_pmi_are_written_and_read_back_together() {
+    let b = block([10.0; 3]);
+    let faces: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+    let of = |name, value, group| Attribute { name, value, group };
+    let of_faces = [
+        (faces[0], of("ground", Said::Boolean(true), "finish")),
+        (faces[2], of("roughness", Said::Real(0.8), "")),
+    ];
+    let datum = Datum {
+        letters: "A".into(),
+        items: vec![PmiOn {
+            body: 0,
+            item: Item::Face(faces[0]),
+        }],
+    };
+    let written = |datums: Vec<_>, opts: &WriteOptions| {
+        let part = Part {
+            name: "part",
+            bodies: vec![Body {
+                face_attributes: &of_faces,
+                ..Body::new("b", &b)
+            }],
+            attributes: vec![
+                of("coating", Said::Text("ZnNi".into()), "finish"),
+                of("layers", Said::Integer(3), ""),
+            ],
+            pmi: Pmi {
+                datums,
+                ..Pmi::default()
+            },
+            ..Part::default()
+        };
+        file(&[part], opts)
+    };
+    let numbers = |text: &str| {
+        let report = report(&scx_p21::parse(text).unwrap().exchange);
+        let (mut attributes, mut records) = (0, 0);
+        for a in &report.answers {
+            match a.kind {
+                Kind::Attributes(_) => attributes += 1,
+                Kind::Pmi(_) => records += 1,
+                _ => continue,
+            }
+            assert_eq!(a.outcome, Outcome::Matches, "{a}");
+        }
+        (attributes, records)
+    };
+    let opts = WriteOptions::default();
+    let both = written(vec![datum.clone()], &opts);
+    let (attributes, records) = numbers(&both);
+    assert_eq!(records, Count::WRITTEN.len());
+    assert_eq!(numbers(&written(Vec::new(), &opts)), (attributes, 0));
+
+    // The same groups by the general properties of what the file has.
+    let ex = scx_p21::parse(&both).unwrap().exchange;
+    let at = |p: &[scx_p21::exchange::Param], k: usize| p[k].as_ref_id().unwrap();
+    let general: BTreeMap<u64, u64> = ex
+        .instances()
+        .filter_map(|(_, e)| e.record("GENERAL_PROPERTY_ASSOCIATION"))
+        .map(|p| (at(p, 3), at(p, 2)))
+        .collect();
+    let mut more = String::new();
+    for (k, p) in ex
+        .instances()
+        .filter_map(|(_, e)| e.record("PROPERTY_DEFINITION_RELATIONSHIP"))
+        .enumerate()
+    {
+        let (group, member) = (at(p, 2), general[&at(p, 3)]);
+        // The writer gives a group no general property of its own.
+        assert!(!general.contains_key(&group));
+        let id = 900_000 + 10 * k;
+        writeln!(
+            more,
+            "#{id}=GENERAL_PROPERTY('','finish',$);\n\
+             #{}=GENERAL_PROPERTY_ASSOCIATION('','',#{id},#{group});\n\
+             #{}=GENERAL_PROPERTY_RELATIONSHIP('decomposition','',#{id},#{member});",
+            id + 1,
+            id + 2
+        )
+        .unwrap();
+    }
+    // One attribute of the part and one of a face, each in a group of its own.
+    assert_eq!(more.lines().count(), 6);
+    let end = both.rfind("ENDSEC;").unwrap();
+    let forms = format!("{}{more}{}", &both[..end], &both[end..]);
+    // A group's own number is no attribute, also where the group has a general property.
+    let read = |text: &str| {
+        let ex = scx_p21::parse(text).unwrap().exchange;
+        let read = attributes::read(&ex, &Limits::default());
+        let groups = read.left_out.iter();
+        let groups = groups.filter(|l| l.reason == attributes::Reason::Group);
+        (read.attributes.len(), groups.count())
+    };
+    assert_eq!((read(&both), read(&forms)), ((4, 0), (4, 2)));
+    assert_eq!(numbers(&forms), (attributes, records));
+
+    let bare = written(vec![datum], &opts.without_validation());
+    let report = report(&scx_p21::parse(&bare).unwrap().exchange);
+    let answers = said(&report);
+    assert!(!answers.is_empty());
+    assert!(answers.iter().all(|a| a.2 == Outcome::NotStated));
+}
+
+/// Many properties that share one long list of numbers of PMI are read to the limit and no further.
+#[test]
+fn shared_numbers_of_pmi_records_end() {
+    let long = 20_000_u64;
+    let mut entities = String::new();
+    let list: Vec<String> = (0..long).map(|k| format!("#{}", 100_000 + k)).collect();
+    for item in &list {
+        writeln!(
+            entities,
+            "{item}=INTEGER_REPRESENTATION_ITEM('number of datums',0.);"
+        )
+        .unwrap();
+    }
+    writeln!(
+        entities,
+        "#99999=REPRESENTATION('',({}),#5);",
+        list.join(",")
+    )
+    .unwrap();
+    for k in 0..long {
+        let (p, l) = (200_000 + 2 * k, 200_001 + 2 * k);
+        writeln!(
+            entities,
+            "#{p}=PROPERTY_DEFINITION('pmi validation property','',#13);\n\
+             #{l}=PROPERTY_DEFINITION_REPRESENTATION(#{p},#99999);"
+        )
+        .unwrap();
+    }
+    let answers = report(&exchange(&entities)).answers;
+    assert_eq!(answers.last().unwrap().outcome, not(Why::TooMany));
 }

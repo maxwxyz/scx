@@ -12,14 +12,15 @@
 use std::fmt::Write as _;
 
 use scx_num::vector3d::Point3;
-use scx_step::World;
+use scx_step::pmi::counts::Count;
 use scx_step::validation::{
-    Answer, Found, Kind, Limits, Near, On, Outcome, Report, Value, Why, compare,
+    Answer, AttributeCount, Found, Kind, Limits, Near, On, Outcome, Report, Value, Why, compare,
 };
 use scx_step::write::{
     Body, Child, FileNames, ItemValidation, Mesh, MeshFace, MeshValidation, Omitted, Part,
     WriteOptions, Written, write, write_files,
 };
+use scx_step::{World, attributes, pmi};
 
 mod validation_files;
 
@@ -1528,6 +1529,59 @@ fn a_mapped_mesh_put_by_directions_that_are_nearly_one_is_uncertain() {
     assert_eq!(of(&copy), not(Why::Uncertain));
     let copy = copy_of(along, &at_origin(64), &place(72, near));
     assert_eq!(of(&copy), Outcome::Matches);
+}
+
+/// The numbers of user attributes and of PMI records are counts: in a file whose mesh has no known
+/// length they are judged all the same. The part has one attribute, a text, and no datum; a file that
+/// states two attributes differs.
+#[test]
+fn an_uncertain_mesh_leaves_the_numbers_of_attributes_and_pmi_judged() {
+    let near = nearly_one(1.0 / 68_719_476_736.0);
+    let turned = operator(72, [near[1], None, near[0]]);
+    let along = [[0.0; 3], [2.0, 0.0, 0.0]];
+    let copy = copy_of(along, &axes(64, [0.0; 3], [None; 2]), &turned);
+    let attribute = "#200=GENERAL_PROPERTY('','finish',$);\n\
+                     #201=PROPERTY_DEFINITION('finish','',#12);\n#202=REPRESENTATION('',(#203),#5);\n\
+                     #203=DESCRIPTIVE_REPRESENTATION_ITEM('','matt');\n\
+                     #204=PROPERTY_DEFINITION_REPRESENTATION(#201,#202);\n\
+                     #205=GENERAL_PROPERTY_ASSOCIATION('','',#200,#201);\n";
+    let of = |id, of, name: &str, items: &[&str]| {
+        let name = format!("'{name} validation property'");
+        property(id, of, 5, items).replace("'tessellated validation property'", &name)
+    };
+    let (on, texts) = (AttributeCount::Part, AttributeCount::Text);
+    let count = |name: &str, n: u64| format!("INTEGER_REPRESENTATION_ITEM|{name}|{n}.");
+    for n in [1, 2] {
+        let numbers = [count(on.name(), n), count(texts.name(), 1)];
+        let entities = [
+            copy.as_str(),
+            attribute,
+            &of(100, 13, "tessellated", &[&number(LENGTH, 2.0)]),
+            &of(300, 12, "attribute", &[&numbers[0], &numbers[1]]),
+            &of(400, 13, "pmi", &[&count(Count::Datums.name(), 0)]),
+        ];
+        let o = open(&part("#50", &entities.concat()));
+        let attributes = attributes::read(&o.ex, &attributes::Limits::default());
+        let records = pmi::read(&o.ex);
+        let found = found(&o).attributes(&attributes).pmi(&records);
+        let mut limits = Limits::PRACTICE;
+        limits.mesh_point = Near::new(1e-9, 0.0);
+        let mut answers = said(&compare(&o.ex, &found.within(limits)));
+        answers.retain(|a| a.2 != Outcome::NotStated);
+        let first = if n == 1 {
+            Outcome::Matches
+        } else {
+            let (stated, found) = (Value::Count(n), Value::Count(1));
+            Outcome::Differs { stated, found }
+        };
+        let said = [
+            (Kind::CurveLength, not(Why::Uncertain)),
+            (Kind::Attributes(on), first),
+            (Kind::Attributes(texts), Outcome::Matches),
+            (Kind::Pmi(Count::Datums), Outcome::Matches),
+        ];
+        assert_eq!(answers, said.map(|(kind, is)| (On::Part(12), kind, is)));
+    }
 }
 
 /// The operator #`id` of `scale` with X, Y and Z of its own.

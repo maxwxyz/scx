@@ -20,7 +20,7 @@ use scx_p21::exchange::{Instance, Param};
 use super::outcome::Kind;
 use super::outcome::{On, Why};
 use super::{Judged, Unread, count, counted, is_definition, is_occurrence, item_name, shape_of};
-use crate::attributes::{Attribute, Item, On as Place, Read, Reason, Value, filled};
+use crate::attributes::{Attribute, Item, LeftOut, On as Place, Read, Reason, Value, filled};
 
 /// The name every attribute validation property carries.
 pub(super) const NAME: &str = "attribute validation property";
@@ -126,13 +126,14 @@ impl AttributeCount {
             .find(|c| name.eq_ignore_ascii_case(c.name()))
     }
 
-    /// Whether it is of the values of one type.
-    const fn is_of_type(self) -> bool {
-        matches!(
-            self,
-            Self::Integer | Self::Real | Self::Text | Self::Boolean | Self::Measure
-        )
-    }
+    /// Those of the values of one type.
+    const TYPES: [Self; 5] = [
+        Self::Integer,
+        Self::Real,
+        Self::Text,
+        Self::Boolean,
+        Self::Measure,
+    ];
 
     /// The numbers a value of the type of `value` is in.
     const fn of_value(value: &Value) -> &'static [Self] {
@@ -163,13 +164,7 @@ impl AttributeCount {
     }
 }
 
-/// The one number that all of `each` is in; `None` where there is none, or several.
-fn only(mut each: impl Iterator<Item = Option<AttributeCount>>) -> Option<AttributeCount> {
-    let first = each.next()??;
-    each.all(|other| other == Some(first)).then_some(first)
-}
-
-/// Values that belong to a number this crate cannot tell.
+/// Values that a file may count, or may not.
 #[derive(Clone, Copy, Default)]
 struct Loose {
     values: u64,
@@ -184,64 +179,99 @@ impl Loose {
     }
 }
 
+/// The numbers one attribute may be in by what it is on: one where that is certain.
+type Kinds = BTreeSet<AttributeCount>;
+
+/// The numbers of attributes on geometry.
+const GEOMETRY: [AttributeCount; 4] = [
+    AttributeCount::Solid,
+    AttributeCount::Face,
+    AttributeCount::Edge,
+    AttributeCount::Vertex,
+];
+
 /// What was gone through while counting.
 #[derive(Default)]
 struct Seen {
-    /// The attributes counted: one can have several values.
-    counted: BTreeSet<u64>,
+    /// The values counted, by property and item: two associations can name one property.
+    values: BTreeSet<(u64, u64)>,
+    /// The attributes whose groups were gone through: one can have several values.
+    grouped: BTreeSet<u64>,
+    /// The first group each of their properties is in.
+    properties: BTreeMap<u64, Option<u64>>,
     /// The groups counted, which can have several members: by the definition, or by the general
     /// property and the part.
     groups: BTreeSet<(u64, Option<u64>)>,
     /// How many of them have been come to.
     steps: usize,
-    /// The number an attribute on each aspect is in, and one on each item that is no face, edge,
-    /// vertex or body: many can share one with many items.
-    elements: BTreeMap<u64, Option<AttributeCount>>,
+    /// The numbers an attribute on each aspect may be in, and one on each item that is no face,
+    /// edge, vertex or body: many can share one with many items.
+    elements: BTreeMap<u64, Kinds>,
 }
 
 impl Seen {
-    /// The number an attribute on `items` of aspect `#aspect` is in; `None` where they are of no
-    /// one kind the practice has a number for.
-    fn element(&mut self, ex: &Exchange, aspect: u64, items: &[Item]) -> Option<AttributeCount> {
+    /// The numbers an attribute on `items` of aspect `#aspect` may be in: the one of all of them, or
+    /// each of theirs. Of an aspect that names none it may be any but the one of occurrences.
+    fn element(&mut self, ex: &Exchange, aspect: u64, items: &[Item]) -> Kinds {
         if let Some(known) = self.elements.get(&aspect) {
-            return *known;
+            return known.clone();
         }
-        let element = only(items.iter().map(|item| match *item {
-            Item::Face(_) => Some(AttributeCount::Face),
-            Item::Edge(_) => Some(AttributeCount::Edge),
-            Item::Vertex(_) => Some(AttributeCount::Vertex),
-            Item::Body(_) => Some(AttributeCount::Solid),
-            Item::Other(id) => *self.elements.entry(id).or_insert_with(|| other(ex, id)),
-        }));
-        self.elements.insert(aspect, element);
-        element
+        let mut kinds = Kinds::new();
+        for item in items {
+            match *item {
+                Item::Face(_) => kinds.extend([AttributeCount::Face]),
+                Item::Edge(_) => kinds.extend([AttributeCount::Edge]),
+                Item::Vertex(_) => kinds.extend([AttributeCount::Vertex]),
+                Item::Body(_) => kinds.extend([AttributeCount::Solid]),
+                Item::Other(id) => {
+                    kinds.extend(
+                        self.elements
+                            .entry(id)
+                            .or_insert_with(|| other(ex, id))
+                            .iter(),
+                    );
+                }
+            }
+        }
+        if items.is_empty() {
+            kinds.extend(GEOMETRY);
+            kinds.extend([AttributeCount::Part, AttributeCount::Pmi]);
+        }
+        self.elements.insert(aspect, kinds.clone());
+        kinds
     }
 }
 
-/// The number an attribute on item `#id`, some geometry or a set of it, is in.
-fn other(ex: &Exchange, id: u64) -> Option<AttributeCount> {
-    let e = ex.get(id)?;
-    let sets = ["GEOMETRIC_CURVE_SET", "GEOMETRIC_SET"];
-    if !sets.iter().any(|n| e.has(n)) {
-        return AttributeCount::of_geometry(e);
-    }
-    // Of a complex one the GEOMETRIC_SET has the list alone.
-    let at = usize::from(!e.is_complex());
-    let list = sets.iter().find_map(|n| e.record(n)?.get(at)?.as_list())?;
-    let of = |x: &Param| AttributeCount::of_geometry(ex.get(x.as_ref_id()?)?);
-    only(list.iter().map(of))
+/// The numbers an attribute on item `#id`, some geometry or a set of it, may be in.
+fn other(ex: &Exchange, id: u64) -> Kinds {
+    let known = || {
+        let e = ex.get(id)?;
+        let sets = ["GEOMETRIC_CURVE_SET", "GEOMETRIC_SET"];
+        if !sets.iter().any(|n| e.has(n)) {
+            return Some(Kinds::from([AttributeCount::of_geometry(e)?]));
+        }
+        // Of a complex one the GEOMETRIC_SET has the list alone.
+        let at = usize::from(!e.is_complex());
+        let list = sets.iter().find_map(|n| e.record(n)?.get(at)?.as_list())?;
+        let of = |x: &Param| AttributeCount::of_geometry(ex.get(x.as_ref_id()?)?);
+        list.iter().map(of).collect::<Option<Kinds>>()
+    };
+    known()
+        .filter(|kinds| !kinds.is_empty())
+        .unwrap_or_else(|| Kinds::from(GEOMETRY))
 }
 
 /// The groups of a file, by the `decomposition`s of its properties (section 5.2.2) or of their
-/// general ones (section 5.2.1), as [`crate::attributes::read`] has them.
+/// general ones (section 5.2.1), as [`crate::attributes::read`] has them: of several that decompose
+/// into one property the first by id.
 ///
 /// Both forms give the same groups: one is known by the `PROPERTY_DEFINITION` that defines it, where
 /// the file has its own number of attributes. A general property can be the group of many parts and
 /// have such a definition on each. One without any is a group of each part all the same.
 #[derive(Default)]
 struct Groups {
-    /// Each property, general or of an element, to the group that decomposes into it.
-    above: BTreeMap<u64, u64>,
+    /// Each property, general or of an element, to the groups that decompose into it.
+    above: BTreeMap<u64, Vec<u64>>,
     /// Each `PROPERTY_DEFINITION` to its `GENERAL_PROPERTY`, by the first association.
     general: BTreeMap<u64, u64>,
     /// The first `PROPERTY_DEFINITION` of a group's general property on each element.
@@ -256,7 +286,7 @@ impl Groups {
     fn new(ex: &Exchange) -> Self {
         let mut out = Self::default();
         let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
-        for (_, e) in ex.instances() {
+        for (_, e) in ex.in_id_order().iter() {
             if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
                 if let (Some(general), Some(own)) = (at(p, 2), at(p, 3)) {
                     out.general.entry(own).or_insert(general);
@@ -269,10 +299,10 @@ impl Groups {
                     .is_some_and(|n| n.trim().eq_ignore_ascii_case("decomposition"))
                 && let (Some(group), Some(member)) = (at(p, 2), at(p, 3))
             {
-                out.above.entry(member).or_insert(group);
+                out.above.entry(member).or_default().push(group);
             }
         }
-        let groups: BTreeSet<u64> = out.above.values().copied().collect();
+        let groups: BTreeSet<u64> = out.above.values().flatten().copied().collect();
         for (&own, &general) in &out.general {
             if !groups.contains(&general) {
                 continue;
@@ -289,17 +319,21 @@ impl Groups {
         out
     }
 
-    /// The group that property `#own`, whose general property is `general`, is in at part `#part`:
-    /// its definition, or its general property where the file has no definition of it there.
-    fn of(&self, ex: &Exchange, own: u64, general: Option<u64>, part: u64) -> Option<u64> {
-        let group = *(self.above.get(&own)).or_else(|| self.above.get(&general?))?;
+    /// The groups that name property `#own`, or its general property `general`; that of the
+    /// property itself, which decides, comes first.
+    fn all(&self, own: u64, general: Option<u64>) -> impl Iterator<Item = u64> {
+        let of = |id| self.above.get(&id).into_iter().flatten().copied();
+        of(own).chain(general.into_iter().flat_map(of))
+    }
+
+    /// What group `#group` of property `#own` is at part `#part`: its definition, or its general
+    /// property where the file has no definition of it there.
+    fn at(&self, ex: &Exchange, group: u64, own: u64, part: Option<u64>) -> u64 {
         let there = || self.on_element.get(&(group, element_of(ex, own)?));
-        Some(
-            there()
-                .or_else(|| self.on_part.get(&(group, part)))
-                .copied()
-                .unwrap_or(group),
-        )
+        there()
+            .or_else(|| self.on_part.get(&(group, part?)))
+            .copied()
+            .unwrap_or(group)
     }
 }
 
@@ -309,22 +343,58 @@ fn element_of(ex: &Exchange, id: u64) -> Option<u64> {
     filled(ex.get(id)?, records)?.get(2)?.as_ref_id()
 }
 
+/// The part that `#element`, what a property is of, belongs to: itself, the one its shape or its
+/// aspect is of, or the assembly in which it is an occurrence.
+fn part_of(ex: &Exchange, element: u64) -> Option<u64> {
+    match on(ex, element) {
+        Some(On::Part(part)) => Some(part),
+        Some(On::Occurrence(id)) => holder(ex, id),
+        Some(_) => None,
+        None => {
+            let e = ex.get(element)?;
+            let aspect = e.record("SHAPE_ASPECT").unwrap_or_else(|| e.params());
+            match shape_of(ex, aspect.get(2)?.as_ref_id()?)? {
+                On::Part(part) => Some(part),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// An attribute, its property and that one's general one.
+type Association = (u64, u64, Option<u64>);
+
+/// How sure it is that a file counts an attribute.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Counted {
+    /// It was read.
+    Read,
+    /// It was read, or is known, as something else, and the file may count it.
+    Perhaps,
+    /// The reader lost it.
+    Lost,
+}
+
 /// The attributes read, counted as the practice counts them.
 pub(super) struct Attributes {
     /// The numbers of each part (its `PRODUCT_DEFINITION`) and of each group.
     counts: BTreeMap<(u64, AttributeCount), u64>,
-    /// Those on elements of no one kind, by part.
-    unsorted: BTreeMap<u64, Loose>,
+    /// What the file may count in each of them besides.
+    more: BTreeMap<(u64, AttributeCount), Loose>,
+    /// And in those of any part: attributes of parts the file does not say.
+    anywhere: BTreeMap<AttributeCount, Loose>,
     /// Those read as real numbers that the file may count as whole ones, by part.
     whole: BTreeMap<u64, Loose>,
-    /// Those of parts the file does not say, and what is written as an attribute and has a place
-    /// of its own: a material, the text of a note.
-    unsure: Loose,
-    /// Those on geometric sets a program keeps for itself, which are counted by type.
-    sets: Loose,
+    /// The numbers from which the reader lost an attribute for certain.
+    lost: BTreeSet<(u64, AttributeCount)>,
+    /// The groups, and the parts with groups, for which the file names two groups for one
+    /// attribute; and the attribute.
+    tangled: BTreeMap<u64, u64>,
     /// Whether not all groups were counted: general properties in each other can make many groups
     /// of each of many parts.
     cut: bool,
+    /// Whether not all of `tangled` were found.
+    cut_tangled: bool,
     /// The definitions of the file's groups.
     heads: BTreeSet<u64>,
 }
@@ -335,76 +405,166 @@ impl Attributes {
         let mut groups = Groups::new(ex);
         let mut out = Self {
             counts: BTreeMap::new(),
-            unsorted: BTreeMap::new(),
+            more: BTreeMap::new(),
+            anywhere: BTreeMap::new(),
             whole: BTreeMap::new(),
-            unsure: Loose::default(),
-            sets: Loose::default(),
+            lost: BTreeSet::new(),
+            tangled: BTreeMap::new(),
             cut: false,
+            cut_tangled: false,
             heads: core::mem::take(&mut groups.heads),
         };
         let Some(read) = read else { return out };
-        for left in &read.left_out {
-            let values = u64::try_from(left.values).unwrap_or(u64::MAX);
-            match left.reason {
-                Reason::GeometricSet => out.sets.add(left.entity, values),
-                Reason::Material | Reason::Note => out.unsure.add(left.entity, values),
-                _ => {}
-            }
-        }
         let mut seen = Seen::default();
+        // Those of parts the file does not say last: a group of theirs can be known by another.
+        let mut unsure = Vec::new();
         for a in &read.attributes {
-            out.add(ex, a, &groups, &mut seen);
+            unsure.extend(out.add(ex, a, &groups, &mut seen));
+        }
+        for of in unsure {
+            out.group(ex, of, None, Counted::Perhaps, &groups, &mut seen);
+        }
+        for left in &read.left_out {
+            out.leave(ex, left, &groups, &mut seen);
         }
         out
     }
 
-    fn add(&mut self, ex: &Exchange, a: &Attribute, groups: &Groups, seen: &mut Seen) {
+    /// Adds `values` values that the file may count in number `count` of `of` (`None`: of any
+    /// part).
+    fn loosen(&mut self, of: Option<u64>, count: AttributeCount, entity: u64, values: u64) {
+        let loose = match of {
+            Some(of) => self.more.entry((of, count)).or_default(),
+            None => self.anywhere.entry(count).or_default(),
+        };
+        loose.add(entity, values);
+    }
+
+    fn one(&mut self, of: u64, count: AttributeCount) {
+        let n = self.counts.entry((of, count)).or_default();
+        *n = n.saturating_add(1);
+    }
+
+    /// Counts a value read. Gives what [`Self::group`] needs where the file does not say its part.
+    fn add(
+        &mut self,
+        ex: &Exchange,
+        a: &Attribute,
+        groups: &Groups,
+        seen: &mut Seen,
+    ) -> Option<Association> {
         // The practice counts attributes in its own form (section 5.1), which a property that
         // stands alone does not have.
-        let Some(link) = ex
-            .get(a.entity)
-            .and_then(|e| e.record("GENERAL_PROPERTY_ASSOCIATION"))
-        else {
-            return;
-        };
-        let (part, element) = match &a.on {
-            Place::Part(id) => (Some(*id), Some(AttributeCount::Part)),
-            // At the part in which the occurrence is one, whichever level it is of.
-            Place::Occurrence(id) => (holder(ex, *id), Some(AttributeCount::Instance)),
-            Place::Shape {
-                definition,
-                aspect,
-                items,
-            } => (*definition, seen.element(ex, *aspect, items)),
-            Place::Pmi { definition, .. } => (*definition, Some(AttributeCount::Pmi)),
-        };
-        let Some(part) = part else {
-            self.unsure.add(a.entity, 1);
-            return;
-        };
-        let mut one = |of, count| {
-            let n: &mut u64 = self.counts.entry((of, count)).or_default();
-            *n = n.saturating_add(1);
-        };
+        let (own, general) = associated(ex, a.entity)?;
+        let (part, kinds) = place(ex, &a.on, seen);
+        // A second association of the same property gives its values again. The file may count them
+        // twice or once.
+        let first = seen.values.insert((own, a.item));
+        let whole = may_be_whole(ex, a);
         for &count in AttributeCount::of_value(&a.value) {
-            one(part, count);
+            match part {
+                Some(part) if first => self.one(part, count),
+                _ => self.loosen(part, count, a.entity, 1),
+            }
         }
-        if may_be_whole(ex, a) {
-            self.whole.entry(part).or_default().add(a.entity, 1);
+        if whole {
+            self.loosen(part, AttributeCount::Integer, a.entity, 1);
+            if let (Some(part), true) = (part, first) {
+                self.whole.entry(part).or_default().add(a.entity, 1);
+            }
         }
-        match element {
-            Some(count) => one(part, count),
-            None => self.unsorted.entry(part).or_default().add(a.entity, 1),
+        let mut each = kinds.iter().copied();
+        match (part, each.next(), each.next()) {
+            (Some(part), Some(count), None) if first => self.one(part, count),
+            _ => {
+                for &count in &kinds {
+                    self.loosen(part, count, a.entity, 1);
+                }
+            }
         }
-        if !seen.counted.insert(a.entity) {
+        if !seen.grouped.insert(a.entity) {
+            return None;
+        }
+        let of = (a.entity, own, general);
+        if part.is_none() {
+            return Some(of);
+        }
+        self.group(ex, of, part, Counted::Read, groups, seen);
+        None
+    }
+
+    /// Takes in values the reader left out: of a material, a note's text or a geometric set, which
+    /// the file may count as attributes, or of an attribute that is lost.
+    fn leave(&mut self, ex: &Exchange, left: &LeftOut, groups: &Groups, seen: &mut Seen) {
+        let Some((own, general)) = associated(ex, left.entity) else {
             return;
+        };
+        let values = u64::try_from(left.values).unwrap_or(u64::MAX);
+        let (types, sure): (&[AttributeCount], _) = match left.reason {
+            Reason::Note => (&[AttributeCount::Text], Counted::Perhaps),
+            Reason::Material => (
+                &[
+                    AttributeCount::Text,
+                    AttributeCount::Real,
+                    AttributeCount::Measure,
+                ],
+                Counted::Perhaps,
+            ),
+            Reason::GeometricSet => (&AttributeCount::TYPES, Counted::Perhaps),
+            // No attribute, or one the file need not count.
+            Reason::Group | Reason::Validation | Reason::NoValue => return,
+            _ => (&[], Counted::Lost),
+        };
+        let (part, kinds) = if let Some(on) = &left.on {
+            place(ex, on, seen)
+        } else {
+            let part = element_of(ex, own).and_then(|id| part_of(ex, id));
+            (part, Kinds::new())
+        };
+        for &count in types {
+            self.loosen(part, count, left.entity, values);
         }
-        // The group it is in, and the groups that one is in.
-        let at = |k: usize| link.get(k).and_then(Param::as_ref_id);
-        let Some(own) = at(3) else { return };
-        let mut above = groups.of(ex, own, at(2), part);
+        if sure == Counted::Perhaps {
+            for &count in &kinds {
+                self.loosen(part, count, left.entity, values);
+            }
+        } else if let (Some(part), 1) = (part, kinds.len()) {
+            self.lost.extend(kinds.iter().map(|&count| (part, count)));
+        }
+        if seen.grouped.insert(left.entity) {
+            self.group(ex, (left.entity, own, general), part, sure, groups, seen);
+        }
+    }
+
+    /// Counts the attribute `entity` in its group, by its property `own` and that one's general
+    /// one, and that group and those it is in among the groups of `part`.
+    fn group(
+        &mut self,
+        ex: &Exchange,
+        (entity, own, general): Association,
+        part: Option<u64>,
+        sure: Counted,
+        groups: &Groups,
+        seen: &mut Seen,
+    ) {
+        let mut above = self.above(ex, (entity, own, general), part, groups, seen, true);
+        // Of two associations of one property the file may count one.
+        let before = seen.properties.get(&own).copied();
+        let again = before.is_some();
+        seen.properties.entry(own).or_insert(above);
+        if again && before != Some(above) {
+            for of in [before.flatten(), above, part].into_iter().flatten() {
+                self.tangled.entry(of).or_insert(entity);
+            }
+        }
         if let Some(group) = above {
-            one(group, AttributeCount::InGroup);
+            match sure {
+                Counted::Read if !again => self.one(group, AttributeCount::InGroup),
+                Counted::Lost => {
+                    self.lost.insert((group, AttributeCount::InGroup));
+                }
+                _ => self.loosen(Some(group), AttributeCount::InGroup, entity, 1),
+            }
         }
         while let Some(group) = above {
             if seen.steps >= ex.len() {
@@ -413,12 +573,52 @@ impl Attributes {
             }
             seen.steps += 1;
             let defined = element_of(ex, group).is_some();
-            if !seen.groups.insert((group, (!defined).then_some(part))) {
+            if !seen.groups.insert((group, part.filter(|_| !defined))) {
                 return;
             }
-            one(part, AttributeCount::Groups);
-            above = groups.of(ex, group, groups.general.get(&group).copied(), part);
+            match (part, sure) {
+                (Some(part), Counted::Read) => self.one(part, AttributeCount::Groups),
+                (Some(part), Counted::Lost) => {
+                    self.lost.insert((part, AttributeCount::Groups));
+                }
+                (None, Counted::Lost) => {}
+                _ => self.loosen(part, AttributeCount::Groups, entity, 1),
+            }
+            let general = groups.general.get(&group).copied();
+            above = self.above(ex, (entity, group, general), part, groups, seen, false);
         }
+    }
+
+    /// The group that property `own` is in at `part`. Where the file names several, the first, and
+    /// which of them has it is not certain: neither for the groups, if it is the attribute itself
+    /// (`direct`), nor for how many the part has.
+    fn above(
+        &mut self,
+        ex: &Exchange,
+        (entity, own, general): Association,
+        part: Option<u64>,
+        groups: &Groups,
+        seen: &mut Seen,
+        direct: bool,
+    ) -> Option<u64> {
+        let mut all = groups
+            .all(own, general)
+            .map(|group| groups.at(ex, group, own, part));
+        let first = all.next()?;
+        for other in all {
+            if seen.steps >= ex.len() {
+                (self.cut, self.cut_tangled) = (true, true);
+                break;
+            }
+            seen.steps += 1;
+            if other != first {
+                let two = [first, other].into_iter().filter(|_| direct);
+                for of in two.chain(part) {
+                    self.tangled.entry(of).or_insert(entity);
+                }
+            }
+        }
+        Some(first)
     }
 
     /// The groups' definitions.
@@ -426,37 +626,51 @@ impl Attributes {
         &self.heads
     }
 
-    /// The outcome for `stated` attributes of `count`, of part or group `#of`.
+    /// The outcome for `stated` attributes of `count`, of part or group `#of`. A number that is not
+    /// the one found is no difference where attributes the file may count another way make up for
+    /// it, unless the reader lost one of just that number.
     pub(super) fn judged(&self, of: u64, count: AttributeCount, stated: u64) -> Judged {
+        let grouped = matches!(count, AttributeCount::Groups | AttributeCount::InGroup);
         if count == AttributeCount::Groups && self.cut {
             return Judged::Skipped(Why::TooMany);
         }
         let found = self.counts.get(&(of, count)).copied().unwrap_or(0);
-        // Attributes that were read and may be the ones missing.
-        let mut loose = vec![self.unsure];
-        if count.is_of_type() {
-            loose.push(self.sets);
-        } else if !matches!(count, AttributeCount::Groups | AttributeCount::InGroup) {
-            loose.extend(self.unsorted.get(&of));
+        let differs = counted(stated, found);
+        if stated == found {
+            return differs;
         }
-        let whole = self.whole.get(&of).copied().unwrap_or_default();
-        if count == AttributeCount::Integer {
-            loose.push(whole);
+        if count == AttributeCount::InGroup && self.cut_tangled {
+            return Judged::Skipped(Why::TooMany);
         }
-        let more = loose.iter().fold(0_u64, |n, l| n.saturating_add(l.values));
-        let first = loose.iter().find_map(|l| l.first);
-        match (first, whole.first) {
-            (Some(entity), _) if found < stated && stated - found <= more => {
-                Judged::Skipped(Why::Attribute { entity })
-            }
-            (_, Some(entity))
-                if count == AttributeCount::Real
-                    && stated < found
-                    && found - stated <= whole.values =>
+        if let (true, Some(&entity)) = (grouped, self.tangled.get(&of)) {
+            return Judged::Skipped(Why::Attribute { entity });
+        }
+        let loose = if stated < found {
+            let whole = self.whole.get(&of);
+            whole
+                .filter(|_| count == AttributeCount::Real)
+                .copied()
+                .unwrap_or_default()
+        } else if self.lost.contains(&(of, count)) {
+            Loose::default()
+        } else {
+            let anywhere = self.anywhere.get(&count);
+            let anywhere = anywhere.filter(|_| count != AttributeCount::InGroup);
+            let mut loose = self.more.get(&(of, count)).copied().unwrap_or_default();
+            if let Some(&Loose {
+                values,
+                first: Some(first),
+            }) = anywhere
             {
+                loose.add(first, values);
+            }
+            loose
+        };
+        match loose.first {
+            Some(entity) if stated.abs_diff(found) <= loose.values => {
                 Judged::Skipped(Why::Attribute { entity })
             }
-            _ => counted(stated, found),
+            _ => differs,
         }
     }
 
@@ -466,6 +680,30 @@ impl Attributes {
             .keys()
             .copied()
             .filter(|(_, count)| !matches!(count, AttributeCount::Groups | AttributeCount::InGroup))
+    }
+}
+
+/// The property that association `#id` gives a general one, and that one; `None`: it is no
+/// association.
+fn associated(ex: &Exchange, id: u64) -> Option<(u64, Option<u64>)> {
+    let link = ex.get(id)?.record("GENERAL_PROPERTY_ASSOCIATION")?;
+    let at = |k: usize| link.get(k).and_then(Param::as_ref_id);
+    Some((at(3)?, at(2)))
+}
+
+/// The part in whose numbers an attribute on `on` is, if the file says it, and the numbers it may
+/// be in by what it is on.
+fn place(ex: &Exchange, on: &Place, seen: &mut Seen) -> (Option<u64>, Kinds) {
+    match on {
+        Place::Part(id) => (Some(*id), Kinds::from([AttributeCount::Part])),
+        // At the part in which the occurrence is one, whichever level it is of.
+        Place::Occurrence(id) => (holder(ex, *id), Kinds::from([AttributeCount::Instance])),
+        Place::Shape {
+            definition,
+            aspect,
+            items,
+        } => (*definition, seen.element(ex, *aspect, items)),
+        Place::Pmi { definition, .. } => (*definition, Kinds::from([AttributeCount::Pmi])),
     }
 }
 
