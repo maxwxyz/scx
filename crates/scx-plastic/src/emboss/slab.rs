@@ -587,8 +587,10 @@ fn drilled(
     if holes.is_empty() {
         return Ok(whole);
     }
-    let mut drills = Vec::new();
-    let mut labels = Vec::new();
+    let (mut drills, mut labels) = (Vec::new(), Vec::new());
+    // a cone can run into another drill, and what a face of two tools joined first came from is not kept:
+    // each is taken off by itself
+    let mut cones = Vec::new();
     for h in holes {
         let make = |e| fail(Stage::Make, EmbossCause::Make(e));
         // One rule for the whole rim: its faces run one way.
@@ -624,12 +626,25 @@ fn drilled(
             }
         }
         let side = From::Beside(h.rim.clone());
-        labels.push(drill.faces().map(|f| (f.id(), side.clone())).collect());
-        drills.push(drill);
+        let label: Labels = drill.faces().map(|f| (f.id(), side.clone())).collect();
+        if matches!(h.across, Across::Cone(_)) {
+            cones.push((drill, label));
+        } else {
+            labels.push(label);
+            drills.push(drill);
+        }
     }
-    let drills: Vec<&Brep> = drills.iter().collect();
-    let first = (&whole.body, &whole.faces);
-    let (body, faces) = joined(first, &drills, &labels, BooleanOp::Subtract, cx)?;
+    let (mut body, mut faces) = (whole.body, whole.faces);
+    if !drills.is_empty() {
+        let drills: Vec<&Brep> = drills.iter().collect();
+        let op = BooleanOp::Subtract;
+        (body, faces) = joined((&body, &faces), &drills, &labels, op, cx)?;
+    }
+    // perf: one Boolean for each cone
+    for (cone, label) in cones {
+        let op = BooleanOp::Subtract;
+        (body, faces) = joined((&body, &faces), &[&cone], &[label], op, cx)?;
+    }
     Ok(Slab {
         body,
         faces,
