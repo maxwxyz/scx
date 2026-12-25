@@ -1416,10 +1416,14 @@ fn p21_units_of_no_stated_size() {
         // Beside one that reads: the pin keeps the last.
         (wibble, RAD, "#7,#3,#6", "#7", (25.4, deg, Some(500.0))),
         (wibble, RAD, "#3,#7,#6", "#7", (1000.0, deg, Some(500.0))),
+        (turn, RAD, "#7,#1,#6", "#7", (1.0, deg, Some(500.0))),
+        (MM, turn, "#3,#6,#4", "#3", (25.4, 1.0, Some(12.7))),
     ] {
         let text = small_part(length, angle, listed, unc);
         // The unit that the pin reads the geometry in, alone.
-        let last = listed.replace("#7,#3", "#3").replace("#3,#7", "#7");
+        let last = (listed.replace("#7,#3", "#3").replace("#3,#7", "#7"))
+            .replace("#7,#1", "#1")
+            .replace("#6,#4", "#4");
         let size = if length == BOGUS {
             "SI_UNIT($,.METRE.)"
         } else {
@@ -1445,6 +1449,24 @@ fn p21_units_of_no_stated_size() {
             let left = guesses - usize::from(guess);
             assert_eq!(c.pin_units.unknown_base, left, "{name}: twice #{id}");
         }
+        // Nor is what is read in it: the context's length, angle and uncertainty, the product.
+        let (len, ang, unc) = context;
+        for wrong in [
+            (2.0 * len, ang, unc),
+            (len, 2.0 * ang, unc),
+            (len, ang, unc.map(|u| 2.0 * u)),
+        ] {
+            let mut other = pin();
+            other.contexts = [(9, wrong)].into();
+            let mut c = Corpus::default();
+            compare_read(&name, &text, Ok(other), &mut c);
+            assert_eq!(c.contexts.bad.len(), 1, "{name}: {wrong:?}");
+        }
+        let mut other = pin();
+        other.product = hash_text(&Err(()));
+        let mut c = Corpus::default();
+        compare_read(&name, &text, Ok(other), &mut c);
+        assert_eq!(c.products.bad.len(), 1, "{name}: no product");
     }
     assert!(
         bad.is_empty(),

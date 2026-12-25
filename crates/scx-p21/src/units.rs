@@ -844,6 +844,32 @@ mod tests {
         assert_eq!(read("#5", "#5"), (metre, none, Some(5), vec![(0.5, None)]));
     }
 
+    /// The context's length unit with an undefined prefix is named whatever length unit is listed
+    /// beside it (finding 5051135921): the same size with a prefix STEP defines, or a conversion of
+    /// that unit, which states no size, so that the size read is the named unit's alone.
+    #[test]
+    fn an_undefined_prefix_is_named_beside_another_length_unit() {
+        let units = "#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));\
+             #6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#5);\
+             #7=(CONVERSION_BASED_UNIT('INCH',#6)LENGTH_UNIT()NAMED_UNIT(*));\
+             #8=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\
+             #9=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.WIBBLE.,.METRE.));";
+        for (listed, named) in [
+            ("#5,#8", Some(5)),
+            ("#8,#5", Some(5)),
+            ("#5,#7", Some(5)),
+            ("#5,#9", Some(9)),
+            ("#8", None),
+        ] {
+            let c = ctx(units, listed, "");
+            assert_eq!(
+                (c.length, c.unknown_prefix),
+                (Unit::Named(1000.0), named),
+                "{listed}"
+            );
+        }
+    }
+
     #[test]
     fn two_different_units_conflict() {
         let c = ctx(
