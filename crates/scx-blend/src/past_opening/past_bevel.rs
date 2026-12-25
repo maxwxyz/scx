@@ -7,7 +7,7 @@
 //! every other corner cuts an edge's end on its end face's plane. So here the end face is
 //! moved out to the cap: what the bevel took off the part between itself and the cap is filled
 //! in ([`filling`]), all the asks are blended on that part as they would be on any other, and the
-//! fill is cut away again, all but what stood in it before. The section the blend ends with then lies on
+//! fill is cut away again. The section the blend ends with then lies on
 //! the cap, and beside the bevel it takes what its section takes of the part there.
 //!
 //! **Decided from the geometry**, before anything is built ([`carried`]):
@@ -18,9 +18,16 @@
 //! - the blend there is of one size along a line, between faces that are planes as they stand,
 //!   and the end face is bounded by lines, with no other asked edge at its corners.
 //!
+//! **Other solids.** One the fill can reach (by their boxes) is set aside before the fill and put
+//! back after the cut as it was, told as itself ([`apart`]): in the fill it would be blended and cut
+//! away with it. Not asked where it touches the blended solid or shares a cavity with it; refused
+//! where a concave chain's fill runs into it.
+//!
 //! Every end so capped gets its fill before the one blend. Once the route is chosen, a step that
 //! gives nothing is the blend's refusal ([`RollWhy::NarrowEnd`]), as it is where one of the
-//! ends is not such a one. Corners taken apart into passes (Mixed ones) are not asked here: each pass is
+//! ends is not such a one, and, read before the blend, where something of the blended solid (an
+//! arm, a rib) stands in the fill or against a side of it ([`sides_clear`]): the blend would run
+//! into it. Corners taken apart into passes (Mixed ones) are not asked here: each pass is
 //! read on its own.
 //!
 //! The end face goes with the fill and comes back with the cut: the new face is told as made
@@ -29,10 +36,12 @@
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Operand, Origin, Origins,
+    PartError, RegionId, VertexId,
 };
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -109,10 +118,11 @@ pub(crate) fn carried(
     }
     let mark = cx.scratch.owed_mark();
     let mut meter = Meter::new(cx, budget.used(), false, None)?;
-    let done = built(body, asks, &ends, opts, &mut meter, cx);
+    let done = on_fills(body, plan, asks, &ends, opts, &mut meter, cx);
     budget.record(meter.used().saturating_sub(budget.used()));
-    let (mut done, work) = match done? {
-        Some(done) => (done, meter.used()),
+    let mut done = match done? {
+        Some(Some(done)) => done,
+        Some(None) => return Ok(Past::Not),
         None => {
             return Err(InsertError::Unrolled {
                 overflow: Box::new(first.overflow()),
@@ -120,6 +130,7 @@ pub(crate) fn carried(
             });
         }
     };
+    let work = meter.used();
     let warnings = settle(&mut done.done.body, cx.scratch, mark);
     let Blended { done, made, fills } = done;
     let report = Report::new(warnings, Vec::new(), Vec::new(), work);
@@ -172,6 +183,176 @@ fn stands(body: &Brep, end: &NarrowEnd, asked: &impl Fn(EdgeId) -> bool, cx: &Cx
                     .is_some_and(|x| x.edges().all(|e| e.id() == end.edge || !asked(e.id())))
             })
         })
+}
+
+/// The asks blended past `ends`, the solids the fills reach set aside meanwhile; `Some(None)`
+/// where a solid in reach cannot be set aside, and `None` where the part stands in a fill or
+/// against its side (module docs), read before anything is blended, or a step gives nothing.
+fn on_fills(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    ends: &[NarrowEnd],
+    opts: &BlendOptions,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Step<Option<Blended>> {
+    let mut fills = Vec::with_capacity(ends.len());
+    for end in ends {
+        let Some(fill) = filling(body, end, m, cx)? else {
+            return Ok(None);
+        };
+        fills.push(fill);
+    }
+    let set_aside = match apart(body, asks, &fills, cx) {
+        Apart::Whole => None,
+        Apart::Aside(parts) => Some(parts),
+        Apart::Not => return Ok(Some(None)),
+    };
+    let part = set_aside.as_ref().map_or(body, |parts| &parts.0);
+    for fill in &fills {
+        let Some(within) = m.op(part, fill, BooleanOp::Intersect, cx)? else {
+            return Ok(None);
+        };
+        if within.body.faces().next().is_some() {
+            return Ok(None);
+        }
+    }
+    let Some(done) = built(part, asks, ends, &fills, opts, m, cx)? else {
+        return Ok(None);
+    };
+    match set_aside {
+        None => Ok(Some(Some(done))),
+        Some(parts) => {
+            // a concave chain's fill may run into it: nothing else is added to the part
+            let rest = &parts.1;
+            if plan.chains().iter().any(|c| c.bend() != Bend::Convex) {
+                let Some(met) = m.op(&done.done.body, rest, BooleanOp::Intersect, cx)? else {
+                    return Ok(None);
+                };
+                if met.body.faces().next().is_some() {
+                    return Ok(None);
+                }
+            }
+            put_back(done, rest, cx).map(|done| Some(Some(done)))
+        }
+    }
+}
+
+/// What [`apart`] answers.
+enum Apart {
+    /// No other solid is in reach of a fill.
+    Whole,
+    /// The body without the solids in reach, and those.
+    Aside(Box<(Brep, Brep)>),
+    /// One in reach cannot be set aside (module docs).
+    Not,
+}
+
+/// `body` without the solids no ask is on whose box meets that of one of `fills`, and those.
+fn apart(body: &Brep, asks: &[BlendAsk], fills: &[Brep], cx: &Cx<'_>) -> Apart {
+    let tol = cx.doc.resolution().zone().mm();
+    let on = |lump: RegionId| {
+        body.region(lump)
+            .into_iter()
+            .flat_map(scx_brep::Region::shells)
+            .flat_map(scx_brep::Shell::faces)
+            .map(|(f, _)| f)
+    };
+    let asked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+    let near = |r: RegionId| {
+        let mut all: Option<Extent3d> = None;
+        for f in on(r) {
+            // a face with no box may be anywhere
+            let Some(b) = f.bounding_box() else {
+                return true;
+            };
+            all = Some(all.map_or(b, |a| a.union(b)));
+        }
+        fills.iter().any(|fill| match (all, fill.bounding_box()) {
+            (Some(a), Some(b)) => !a.are_disjoint(&b, tol),
+            _ => true,
+        })
+    };
+    let reached: Vec<RegionId> = body
+        .lumps()
+        .filter(|&r| !on(r).any(|f| f.uses().any(|u| asked(u.edge().id()))) && near(r))
+        .collect();
+    if reached.is_empty() {
+        return Apart::Whole;
+    }
+    let is = |r: RegionId| reached.contains(&r);
+    let touching = body
+        .region_contacts()
+        .iter()
+        .any(|c| is(c.regions[0]) != is(c.regions[1]));
+    // a cavity one of each stands on: neither is outside the other
+    let nested = body
+        .regions()
+        .filter(|r| !r.is_solid() && !r.is_outside())
+        .any(|r| {
+            let mut walls = r
+                .shells()
+                .flat_map(scx_brep::Shell::faces)
+                .map(|(f, side)| is(f.shell(side.other()).region().id()));
+            walls
+                .next()
+                .is_some_and(|first| walls.any(|other| other != first))
+        });
+    // what an import left out is listed on the body: each part would list it again
+    if touching || nested || !body.removed().is_empty() {
+        return Apart::Not;
+    }
+    let kept: Vec<RegionId> = body.lumps().filter(|&r| !is(r)).collect();
+    match (body.part(&kept, cx.doc), body.part(&reached, cx.doc)) {
+        (Ok((part, _)), Ok((rest, _))) => Apart::Aside(Box::new((part, rest))),
+        _ => Apart::Not,
+    }
+}
+
+/// `done` with the solids `rest` that [`apart`] took off beside it again, as they were: each of
+/// their faces, edges and vertices told as the one it was.
+fn put_back(done: Blended, rest: &Brep, cx: &Cx<'_>) -> Result<Blended, InsertError> {
+    /// `now` is `was` under a new id.
+    fn moved<I: Copy + Ord>(c: &mut EntityChanges<I>, was: I, now: I, origin: Origin) {
+        c.removed.push(was);
+        c.created.push((now, Origins::new(vec![origin])));
+    }
+    let Blended { done, made, fills } = done;
+    let (body, maps) = scx_brep::compound(&[&done.body, rest], cx.doc).map_err(|e| match e {
+        PartError::Unfinished(u) => crate::pole_fault::unfinished(cx.doc.resolution())(u),
+        // a table run out: it takes no region and removes none
+        _ => InsertError::Full,
+    })?;
+    let mut changes = done.changes;
+    if let Some(map) = maps.get(1) {
+        for f in rest.faces().map(scx_brep::Face::id) {
+            if let Some(now) = map.face(f) {
+                moved(&mut changes.faces, f, now, Origin::Face(f));
+            }
+        }
+        for e in rest.edges().map(scx_brep::Edge::id) {
+            if let Some(now) = map.edge(e) {
+                moved(&mut changes.edges, e, now, Origin::Edge(e));
+            }
+        }
+        for v in rest.vertices().map(scx_brep::Vertex::id) {
+            if let Some(now) = map.vertex(v) {
+                moved(&mut changes.vertices, v, now, Origin::Vertex(v));
+            }
+        }
+    }
+    changes.faces.removed.sort_unstable();
+    changes.faces.created.sort_unstable();
+    changes.edges.removed.sort_unstable();
+    changes.edges.created.sort_unstable();
+    changes.vertices.removed.sort_unstable();
+    changes.vertices.created.sort_unstable();
+    Ok(Blended::new(
+        Done::new(body, changes, done.report),
+        made,
+        fills,
+    ))
 }
 
 /// What the end face of `end` leaves empty before its cap: the end face's outline swept along the
@@ -272,38 +453,35 @@ fn outline(body: &Brep, face: FaceId, frame: &Frame, cx: &Cx<'_>) -> Option<Vec<
     Some(corners)
 }
 
-/// The asks blended on the part filled at `ends`, the fills cut away again; `None` where a step
-/// gives nothing.
+/// The asks blended on the part with `fills` at `ends`, which stand clear of it, the fills cut
+/// away again; `None` where a step gives nothing.
 fn built(
     body: &Brep,
     asks: &[BlendAsk],
     ends: &[NarrowEnd],
+    fills: &[Brep],
     opts: &BlendOptions,
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Step<Blended> {
+    let point = |end: &NarrowEnd| body.vertex(end.vertex).map(scx_brep::Vertex::point);
     let mut filled = body.clone();
     let mut before: Option<Changes> = None;
-    let mut fills = Vec::with_capacity(ends.len());
-    let mut tools = Vec::with_capacity(ends.len());
-    for end in ends {
-        let Some(fill) = filling(body, end, m, cx)? else {
+    for (fill, end) in fills.iter().zip(ends) {
+        let Some(joined) = m.op(&filled, fill, BooleanOp::Union, cx)? else {
             return Ok(None);
         };
-        let Some(joined) = m.op(&filled, &fill, BooleanOp::Union, cx)? else {
+        let Some(at) = point(end) else {
             return Ok(None);
         };
-        // the fill less what stands in it already, to be cut away again
-        let Some(tool) = m.op(&fill, body, BooleanOp::Subtract, cx)? else {
+        if sides_clear(fill, at, end, &joined.body, m, cx)? != Some(true) {
             return Ok(None);
-        };
+        }
         before = Some(then(before, joined.changes, &joined.body));
         filled = joined.body;
-        fills.push(fill);
-        tools.push(tool.body);
     }
     // the asked edge and its faces run on into the fill as one
-    let Some((merged, merges)) = splits_merged(filled, &fills, m, cx)? else {
+    let Some((merged, merges)) = splits_merged(filled, fills, m, cx)? else {
         return Ok(None);
     };
     let before = then(before, merges, &merged);
@@ -313,7 +491,7 @@ fn built(
         .map(|v| (v.id(), v.point()))
         .collect::<Vec<_>>()
     {
-        for fill in &fills {
+        for fill in fills {
             if m.class(fill, q, cx)?.is_some_and(|c| c != OUTSIDE) {
                 on_fill.push(v);
                 break;
@@ -346,14 +524,14 @@ fn built(
     let mut out = done.body;
     // each end face that comes back, with the face it was
     let mut back: Vec<(FaceId, FaceId)> = Vec::new();
-    for (tool, end) in tools.iter().zip(ends) {
+    for (tool, end) in fills.iter().zip(ends) {
         let Some(cut) = m.op(&out, tool, BooleanOp::Subtract, cx)? else {
             return Ok(None);
         };
         crate::keep_features::carry_made(&mut made, &mut corners, &cut.changes, &cut.body);
         let old: Vec<FaceId> = tool
             .faces()
-            .filter(|f| lies_on(tool, f.id(), body, end))
+            .filter(|f| point(end).is_some_and(|at| lies_on(tool, f.id(), at, end.normal)))
             .map(scx_brep::Face::id)
             .collect();
         for (f, os) in &cut.changes.faces.created {
@@ -382,8 +560,39 @@ fn built(
     )))
 }
 
+/// Whether nothing of the part stands against a side of `fill` in `joined`, the part with it: off
+/// the plane of `end`'s face, through `at`, the corners in or on the fill are its own, all of them.
+/// What stands against a side has a corner there, or parts or covers an edge of the fill.
+fn sides_clear(
+    fill: &Brep,
+    at: Point3,
+    end: &NarrowEnd,
+    joined: &Brep,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Step<bool> {
+    let tol = fill.resolution().approx().mm();
+    let off = |b: &Brep| -> Vec<Point3> {
+        b.vertices()
+            .map(scx_brep::Vertex::point)
+            .filter(|p| (*p - at).dot(end.normal).abs() > tol)
+            .collect()
+    };
+    let held = |p: Point3, among: &[Point3]| among.iter().any(|q| p.distance(*q) <= tol);
+    let (own, now) = (off(fill), off(joined));
+    if !own.iter().all(|&p| held(p, &now)) {
+        return Ok(Some(false));
+    }
+    for p in now {
+        if !held(p, &own) && m.class(fill, p, cx)?.is_none_or(|c| c != OUTSIDE) {
+            return Ok(Some(false));
+        }
+    }
+    Ok(Some(true))
+}
+
 /// Whether every asked edge is still itself on `filled`, and each of `ends`' runs on past where
-/// it ended: no longer at the end's vertex, and not cut there.
+/// it ended: to the cap's plane, and not cut before it.
 fn run_on(body: &Brep, filled: &Brep, asks: &[BlendAsk], ends: &[NarrowEnd]) -> bool {
     let kept = asks
         .iter()
@@ -394,30 +603,30 @@ fn run_on(body: &Brep, filled: &Brep, asks: &[BlendAsk], ends: &[NarrowEnd]) -> 
             return false;
         };
         let along = |p: Point3| (p - at.point()).dot(end.out);
-        let deep = along(end.cap.at);
-        let far = along(e.start().point()).max(along(e.end().point()));
-        // it ends at the cap, on the cap's plane
+        let [a, b] = [e.start().point(), e.end().point()];
+        let last = if along(a) > along(b) { a } else { b };
         let tol = filled.resolution().approx().mm();
-        deep > tol
-            && far > tol
+        along(last) > tol
+            && (last - end.cap.at).dot(end.cap.normal).abs() <= tol
             && edge_middle(filled, end.edge).is_some()
             && faces_at(filled, e.start().id()).len() >= 3
             && faces_at(filled, e.end().id()).len() >= 3
     })
 }
 
-/// Whether `face` of `tool` lies on the plane of `end`'s face, facing into the part.
-fn lies_on(tool: &Brep, face: FaceId, body: &Brep, end: &NarrowEnd) -> bool {
-    let Some(at) = body.vertex(end.vertex).map(scx_brep::Vertex::point) else {
-        return false;
-    };
+/// Whether `face` of `tool` lies on the plane through `at` square to `n`.
+fn lies_on(tool: &Brep, face: FaceId, at: Point3, n: Vec3) -> bool {
     let tol = tool.resolution().approx().mm();
-    crate::runout::outward(tool, face).is_some_and(|n| n.dot(end.normal) < 0.0)
-        && tool.face(face).is_some_and(|f| {
-            f.loops()
-                .flat_map(scx_brep::Loop::uses)
-                .flat_map(|u| u.edge().ends())
-                .filter_map(|v| tool.vertex(v))
-                .all(|v| (v.point() - at).dot(end.normal).abs() <= tol)
-        })
+    corners(tool, face)
+        .iter()
+        .all(|p| (*p - at).dot(n).abs() <= tol)
+}
+
+/// The corners of `face` of `body`.
+fn corners(body: &Brep, face: FaceId) -> Vec<Point3> {
+    body.face(face)
+        .into_iter()
+        .flat_map(scx_brep::Face::uses)
+        .map(|u| u.start().point())
+        .collect()
 }
