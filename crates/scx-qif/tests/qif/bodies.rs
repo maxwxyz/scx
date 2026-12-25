@@ -172,6 +172,11 @@ pub fn alone(body: &Brep, which: impl Fn(&Face<'_>) -> bool, outside: bool) -> B
             let back = back.map(|u| EdgeUse::new(u.edge, u.sense.reversed(), u.geom.clone()));
             *l = LoopRecord::new(back.collect());
         }
+        for e in &edges {
+            for fin in &mut draft.adjacency_mut(*e).unwrap().fins {
+                fin.sense = fin.sense.reversed();
+            }
+        }
     }
     for r in body.regions() {
         for s in r.shells() {

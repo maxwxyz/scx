@@ -716,7 +716,7 @@ fn a_face_with_no_outer_bound_on_an_endless_surface_is_refused() {
     };
     for (body, element) in [(&cube, "Plane23"), (&can, "Cylinder23"), (&horn, "Cone23")] {
         let piece = side(body, false);
-        let root = Node::read(&written("piece", &piece));
+        let root = Node::read(&written(&format!("piece_{element}"), &piece));
         assert_eq!(root.named(element).len(), 1);
 
         let rest = side(body, true);
