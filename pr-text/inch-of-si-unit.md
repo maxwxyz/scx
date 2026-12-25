@@ -29,6 +29,8 @@ Two functions are new and public:
 - `units::declared` gives the attributes that a unit's own type declares, in either form.
 - `units::listed` gives the length and angle units of a context. The validation reader uses it, so that it finds the unit the geometry finds.
 
+The unit functions take the instances from whatever the caller has, through the new trait `exchange::Lookup`: the `Exchange`, which asks each DATA section in turn, or its `InIdOrder`, which halves one list. So there is one rule for the size of a unit and no second copy of it. The PMI passes the list it uses for every other entity, for the unit of a measure and for the context of a placed datum target. A unit and what it is converted from are looked up once, or twice where the unit's type does not say what it measures.
+
 This contains #485, which changes the same lines, and has to land after it. #485 conflicted with `main`. The conflicts are resolved so that a prefix STEP does not define reads as #485 has it, and an uncertainty in a unit without a size of its own stays unread, as `main` has it. One expectation of #485's test `an_undefined_si_prefix_states_no_size` changed with that.
 
 ## Before and after
@@ -63,19 +65,32 @@ An SI unit that is the context's own unit in one of these forms was a missing un
 - `Context::unreadable` names such a unit where its type or its SI base says that it is a length or an angle. A simple unit that says neither is not in that list. The import is still refused for the missing length unit.
 - A unit without `LENGTH_UNIT` or `PLANE_ANGLE_UNIT` is not taken for a second unit of a context that lists one with it. So a context that reads today keeps its unit.
 - The length unit of a context with a prefix STEP does not define is still read as one without a prefix, with the warning, but only where `LENGTH_UNIT` says that it is a length.
+- The validation properties, the materials, the PMI validation properties and the import look their entities up in the exchange, as on `main`, and so does the PMI for the axis placement of a placed datum target. In a file of very many DATA sections that is still one look through the sections for each entity.
 - Other quantities (time, force, temperature) are not read here. #460 adds its own readers for plane angles and seconds and a `units::declared` with the same name and signature. The one that lands second has to be merged by hand in `units.rs`.
 
 ## Checks
 
-All on 9ad8f7573b, on Linux x86-64.
+All on 2e375e7e6b, on Linux x86-64, except where another commit is named.
 
 - `crates/scx-step/tests/inch_of_si_unit.rs`, 7 tests. The block of 1 x 2 x 3 inches in 160 spellings: the inch as a simple and a complex instance, of the metre, centimetre, millimetre and micrometre in four forms, with the factor in four forms, and of a foot and a mil that are converted themselves. In each the volume is 98,322.384 mm³, the dimension 25.4 mm with its deviations, the flatness 0.508 mm, the validation volume, area and centre agree, and `compare` answers `Matches`. The same for contexts in an SI unit, a degree of a radian in four forms (PMI angle, and a cone's half angle in the geometry), a density per cubic inch, and nine units without a size and a length in radians, which every reader refuses. On `main` 6 of the 7 fail; the one that passes is the block in millimetres.
-- `scx-p21`: six new tests in `units.rs`, on the forms above, the bound on conversions, cycles, units beside one another in a context, and uncertainties. Three existing ones have a new expectation: `a_complex_inch_factor_is_read_for_a_density_and_not_for_geometry` (geometry now reads it), `a_unit_whose_si_base_is_not_its_kind_has_no_strict_size` (the length in radians, above) and `an_undefined_si_prefix_states_no_size` (a unit of the metre without a type is now a length, so its undefined prefix leaves it without a size). The first two have new names.
+- `scx-p21`: seven new tests in `units.rs`, on the forms above, the bound on conversions, cycles, units beside one another in a context, uncertainties, and how many instances a unit asks for. The last one counts: 1 for an SI unit, 3 for an inch, 5 for a foot of inches, 10 for a context with the foot, a radian, a steradian and an uncertainty, the same in one DATA section and in 515, from the exchange and from the list. Three existing ones have a new expectation: `a_complex_inch_factor_is_read_for_a_density_and_not_for_geometry` (geometry now reads it), `a_unit_whose_si_base_is_not_its_kind_has_no_strict_size` (the length in radians, above) and `an_undefined_si_prefix_states_no_size` (a unit of the metre without a type is now a length, so its undefined prefix leaves it without a size). The first two have new names.
+- `scx-step`: a new test in `pmi/losses.rs` reads 1,000 tolerances with each entity in a DATA section of its own, 500 in one inch that the last sections define and 500 each in an inch of its own. Read again by a reader that has the list but an empty exchange, the PMI is the same, so no unit is looked for section by section. The test fails when `measure` asks the exchange.
+- Lookups counted with a counter in `Exchange::get` that is not part of this, over the 33 NIST files and the 128 STEP files in the repository. No file asks more often than on `main` in any of the five readers:
+
+  | Reader | `main` | This |
+  |---|---|---|
+  | PMI | 383 | 76 |
+  | Validation properties | 3,316 | 3,201 |
+  | Materials | 2,548 | 2,548 |
+  | PMI validation properties | 12,305 | 11,506 |
+  | Import | 604,376 | 601,924 |
+
+  16,000 tolerances in 16,001 DATA sections: `pmi::read` asks the exchange 0 times on both and takes 18 ms on both.
 - The 33 NIST files (17 AP242, 16 AP203) and the 128 STEP files in the repository, read with `main` and with this: the size of every unit, every context, the PMI, the validation properties, the PMI validation properties, the materials, the import report and the volume of every body are the same to the bit.
 - The same 33 NIST files with each of their 668 named SI and conversion based units rewritten as a simple instance, by a script that is not part of this: all of the above is the same to the bit as for the original. On `main` 32 of the 33 are refused. The other one has no solids.
-- All tests of `scx-p21`, `scx-step`, `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, with the NIST files in `SCX_CORPUS_CACHE`: 1,543 passed, none failed, 10 are marked as ignored.
-- `scx-difftest`, on the recorded answers of the pin: 863 passed, none failed, which is what the `difftest` job runs. The rig corpus (`rig_corpus_progress`) passes too. `t_p21` has a new test, `p21_units_in_forms_the_pin_does_not_know`. Where a unit is in one of these forms, the comparison takes what the pin's reader makes of it (a simple centimetre is 1, so its inch is 2.54 mm) and counts it as the pin's defect. The recorded files have no such unit, so the pin's values in the new test are written by hand from its code as ported here.
+- All tests of `scx-p21`, `scx-step`, `scx-iges`, `scx-cadir`, `scx-cadir-model` and `scx-rig`, with the NIST files in `SCX_CORPUS_CACHE`: 1,545 passed, none failed, 10 are marked as ignored.
+- `scx-difftest`, on the recorded answers of the pin: the 10 tests of `t_p21` pass. All 863 that the `difftest` job runs, and the rig corpus (`rig_corpus_progress`), passed on 9ad8f7573b, before the units were looked up in the list. `t_p21` has a new test, `p21_units_in_forms_the_pin_does_not_know`. Where a unit is in one of these forms, the comparison takes what the pin's reader makes of it (a simple centimetre is 1, so its inch is 2.54 mm) and counts it as the pin's defect. The recorded files have no such unit, so the pin's values in the new test are written by hand from its code as ported here.
 - `cargo xtask lint`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo metadata --locked` pass.
-- `scx-lab`: `step_round_trip`, its one test file that reads STEP, passes (2 tests).
+- `scx-lab`: `step_round_trip`, its one test file that reads STEP, passed on 9ad8f7573b (2 tests).
 
 Not run here: the form twins of `scx-difftest`, the other tests of `scx-lab`, and `scx-bench` and `scx-pin-record`, which need the pin's sources.
