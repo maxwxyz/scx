@@ -5,8 +5,8 @@
 //! The readers take entities by kind, so a record is told by its kind (`kinds.rs`):
 //!
 //! - a kind the import does not take stands in a named group ([`GROUPS`]): the drawn
-//!   annotations (a caller reads them with [`crate::callouts`]), the saved views, the free
-//!   curves;
+//!   annotations and the saved views (a caller reads them with [`crate::callouts`] and
+//!   [`crate::views`]), the free curves;
 //! - a kind a reader takes, or that only serves other records (a point, a unit, a style, a
 //!   link), is not reported ([`KNOWN`], [`LINKS`]);
 //! - any other kind is reported by its own entity name.
