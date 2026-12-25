@@ -366,7 +366,7 @@ fn each_occurrence_keeps_its_designator_and_its_attributes() {
 }
 
 /// The `ADVANCED_FACE`s of face `f` of the first body of part 0.
-fn faces_of(w: &Written, f: scx_brep::FaceId) -> Vec<Item> {
+fn faces_of(w: &Written, f: FaceId) -> Vec<Item> {
     let mut ids: Vec<u64> = w.faces[0][0]
         .iter()
         .filter(|(face, _)| *face == f)
