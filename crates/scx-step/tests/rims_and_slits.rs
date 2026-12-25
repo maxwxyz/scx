@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Faces whose bounds say little about the side they keep: a wall between two rims wound
-//! alike, an ellipsoid bounded by the point at its pole or by nothing, or with its seam as a
-//! bound of its own, a bound that walks lines out and back, a bent rod whose faces are all
-//! written the wrong way round; and the side of an offset or a replica of a trimmed surface.
+//! alike, alone and beside a ball that takes its side from it, and an ellipsoid bounded by the
+//! point at its pole or by nothing; and the side of an offset or a replica of a trimmed surface.
+//! A bound that walks lines out and back, and an ellipsoid's seam as a bound of its own, are in
+//! `tp_step.rs` and `analytic.rs`.
 //!
 //! The cases follow the pin's STEP tests (`topology_tests.rs`; each test names its own). The
 //! bodies are written here entity by entity and judged by their closed forms.
@@ -16,7 +17,6 @@
     clippy::float_cmp
 )]
 
-use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::fmt::Write as _;
 
@@ -25,7 +25,6 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_check::{Scope, check};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{cos, sin};
 use scx_p21::{Exchange, parse};
 use scx_step::{Built, Note, ReadOptions, import};
 
@@ -118,15 +117,6 @@ impl W {
     }
     fn edge(&mut self, a: u64, b: u64, curve: u64) -> u64 {
         self.add(format!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)"))
-    }
-    fn line(&mut self, (va, a): (u64, V), (vb, b): (u64, V)) -> u64 {
-        let (o, d) = (
-            self.xyz("CARTESIAN_POINT", a),
-            self.xyz("DIRECTION", on(b, -1.0, a)),
-        );
-        let v = self.add(format!("VECTOR('',#{d},1.)"));
-        let l = self.add(format!("LINE('',#{o},#{v})"));
-        self.edge(va, vb, l)
     }
     fn circle(&mut self, c: V, z: V, x: V, r: f64) -> u64 {
         let a = self.axis(c, z, x);
@@ -484,6 +474,46 @@ fn a_wall_between_two_rims_is_the_band_however_they_wind() {
     hold(cases);
 }
 
+/// A ball of radius 5 on a post of radius 3 and 7 mm long, the ball one face with no seam, its
+/// sphere's axis along the post and across it. Which side of its rim the ball's face is, the
+/// post's wall says, a rim of it written backwards or not: that rim is turned before the wall is
+/// asked, wherever the two are in the shell. The ball lacks a cap 1 mm high:
+/// `63 pi + 500 pi / 3 - 14 pi / 3`.
+#[test]
+fn a_ball_on_a_post_takes_its_side_from_a_wall_with_a_rim_backwards() {
+    let mut cases = Vec::new();
+    for axis in [Z, X] {
+        for runs in [[true, false], [true, true], [false, false]] {
+            for ball_agrees in [true, false] {
+                for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+                    let mut w = W::default();
+                    let top = [0.0, 0.0, 7.0];
+                    let (low, high) = (w.ring(O, Z, X, 3.0), w.ring(top, Z, X, 3.0));
+                    let foot = w.disk(O, neg(Z), low, false);
+                    let bounds = [
+                        w.bound(&[(low, runs[0])], false),
+                        w.bound(&[(high, runs[1])], false),
+                    ];
+                    let post = w.surface("CYLINDRICAL_SURFACE", (O, Z, X), ",3.");
+                    let wall = w.face(&bounds, post, true);
+                    // All the ball but its cap below is on the left of the rim about +z.
+                    let rim = w.bound(&[(high, ball_agrees)], false);
+                    let place = ([0.0, 0.0, 11.0], axis, if axis == X { Y } else { X });
+                    let sphere = w.surface("SPHERICAL_SURFACE", place, ",5.");
+                    let ball = w.face(&[rim], sphere, true);
+                    let faces = [foot, wall, ball];
+                    let ex = w.solid(&order.map(|k| faces[k]));
+                    let what = format!(
+                        "axis {axis:?}, rims {runs:?}, ball's own {ball_agrees}, order {order:?}"
+                    );
+                    cases.push((what, ex, 3, PI * (63.0 + 486.0 / 3.0)));
+                }
+            }
+        }
+    }
+    hold(cases);
+}
+
 /// An ellipsoid as some writers leave it, a single rational spline face closed on itself whose
 /// two ends are drawn to a point, bounded by a `VERTEX_LOOP` at a pole or by nothing at all, is
 /// the whole ellipsoid (the pin's #30664). A point off the poles bounds nothing the reader knows.
@@ -526,54 +556,6 @@ fn an_ellipsoid_bounded_by_a_point_at_its_pole_is_whole() {
         }
         let off = solid(&ellipsoid(&[[a, 0.0, 0.0]], swapped));
         assert!(off.is_err(), "{off:?}");
-    }
-    hold(cases);
-}
-
-/// The same ellipsoid cut flat across its x axis, its seam written as a bound of its own beside
-/// the rim of the cut: the face is the ellipsoid less the cap, whichever bound comes first and
-/// whichever is marked as the outer one (the pin's `mark_seam_outer` on a spline).
-#[test]
-fn an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest() {
-    let [a, b, c] = [100.0, 60.0, 80.0];
-    let rows = [
-        [0.0, 0.0, -c, 1.0],
-        [2.0 * a, 2.0 * b, -c, 1.0 / 3.0],
-        [2.0 * a, 2.0 * b, c, 1.0 / 3.0],
-        [0.0, 0.0, c, 1.0],
-    ];
-    // The cut at x = -0.6 a takes a cap 0.4 of the semi-axis high; its rim is 0.8 of the section.
-    let at = [-0.6 * a, 0.0, 0.0];
-    let want = PI * a * b * c * (4.0 / 3.0 - 0.4 * 0.4 * 2.6 / 3.0);
-    let mut cases = Vec::new();
-    for swapped in [false, true] {
-        for (seam_first, outer) in [(true, "the seam"), (false, "the rim"), (false, "neither")] {
-            let mut w = W::default();
-            let (south, north) = (w.vertex([0.0, 0.0, -c]), w.vertex([0.0, 0.0, c]));
-            let frame = w.axis(O, neg(Y), X);
-            let column = w.add(format!("ELLIPSE('',#{frame},{a:?},{c:?})"));
-            let seam = w.edge(south, north, column);
-            let start = w.vertex(on(at, 0.8 * c, Z));
-            let frame = w.axis(at, neg(X), Z);
-            let section = w.add(format!("ELLIPSE('',#{frame},{:?},{:?})", 0.8 * c, 0.8 * b));
-            let rim = w.edge(start, start, section);
-            let seam = w.bound(&[(seam, true), (seam, false)], outer == "the seam");
-            let hole = w.bound(&[(rim, false)], outer == "the rim");
-            let bounds = if seam_first {
-                [seam, hole]
-            } else {
-                [hole, seam]
-            };
-            let surface = wall_net(&mut w, &rows, swapped);
-            let rest = w.face(&bounds, surface, !swapped);
-            let flat = w.disk(at, neg(X), rim, true);
-            cases.push((
-                format!("swapped {swapped}, seam first {seam_first}, {outer} the outer bound"),
-                w.solid(&[rest, flat]),
-                2,
-                want,
-            ));
-        }
     }
     hold(cases);
 }
@@ -667,262 +649,4 @@ fn trim(w: &mut W, basis: u64, senses: [bool; 2]) -> u64 {
     w.add(format!(
         "RECTANGULAR_TRIMMED_SURFACE('',#{basis},0.,{TAU:?},0.,4.,{u},{v})"
     ))
-}
-
-/// A closed polygon of the vertices `ring`, as uses of the lines in `edges`.
-fn polygon(
-    w: &mut W,
-    edges: &mut BTreeMap<(u64, u64), u64>,
-    ring: &[(u64, V)],
-) -> Vec<(u64, bool)> {
-    (0..ring.len())
-        .map(|k| {
-            let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
-            if let Some(&e) = edges.get(&(b.0, a.0)) {
-                return (e, false);
-            }
-            (
-                *edges.entry((a.0, b.0)).or_insert_with(|| w.line(a, b)),
-                true,
-            )
-        })
-        .collect()
-}
-
-/// The six faces of the block from the origin to `size`, its top with the further bounds `inner`.
-fn block(w: &mut W, size: V, inner: &[u64]) -> Vec<u64> {
-    let corner =
-        |i: usize| -> V { std::array::from_fn(|k| if i >> k & 1 == 1 { size[k] } else { 0.0 }) };
-    let vertices: Vec<(u64, V)> = (0..8).map(|i| (w.vertex(corner(i)), corner(i))).collect();
-    let mut edges = BTreeMap::new();
-    let mut faces = Vec::new();
-    for a in 0..3 {
-        let (b, c) = ((a + 1) % 3, (a + 2) % 3);
-        for side in [0, 1 << a] {
-            let mut ring = [side, side | 1 << b, side | 1 << b | 1 << c, side | 1 << c];
-            if side == 0 {
-                ring.reverse();
-            }
-            let uses = polygon(w, &mut edges, &ring.map(|i| vertices[i]));
-            let mut bounds = vec![w.bound(&uses, true)];
-            if a == 2 && side != 0 {
-                bounds.extend(inner);
-            }
-            let n: V = std::array::from_fn(|k| match (k == a, side) {
-                (false, _) => 0.0,
-                (true, 0) => -1.0,
-                (true, _) => 1.0,
-            });
-            let plane = w.plane(corner(side), n);
-            faces.push(w.face(&bounds, plane, true));
-        }
-    }
-    faces
-}
-
-/// A face's bound that walks lines branching from a point (a Y, a cross, a branch off a branch)
-/// out and back encloses nothing: the block is the plain block (the pin's #37222).
-#[test]
-fn a_branched_slit_in_a_face_takes_nothing_from_it() {
-    let at: [V; 6] = [
-        [5.0, 5.0],
-        [8.0, 5.0],
-        [10.0, 7.0],
-        [10.0, 3.0],
-        [8.0, 9.0],
-        [12.0, 9.0],
-    ]
-    .map(|[x, y]| [x, y, 10.0]);
-    // Each branch by its two ends, then the walk: a branch by its place, out or back.
-    type Slit = (
-        &'static str,
-        &'static [[usize; 2]],
-        &'static [(usize, bool)],
-    );
-    let slits: [Slit; 4] = [
-        ("one line", &[[0, 1]], &[(0, true), (0, false)]),
-        (
-            "a Y",
-            &[[0, 1], [1, 2], [1, 3]],
-            &[
-                (0, true),
-                (1, true),
-                (1, false),
-                (2, true),
-                (2, false),
-                (0, false),
-            ],
-        ),
-        (
-            "a cross",
-            &[[0, 1], [1, 2], [1, 3], [1, 4]],
-            &[
-                (1, true),
-                (1, false),
-                (0, false),
-                (0, true),
-                (2, true),
-                (2, false),
-                (3, true),
-                (3, false),
-            ],
-        ),
-        (
-            "a branch off a branch",
-            &[[0, 1], [1, 2], [1, 3], [2, 5]],
-            &[
-                (0, true),
-                (2, true),
-                (2, false),
-                (1, true),
-                (3, true),
-                (3, false),
-                (1, false),
-                (0, false),
-            ],
-        ),
-    ];
-    hold(
-        slits
-            .iter()
-            .map(|(what, branches, walk)| {
-                let mut w = W::default();
-                let vertices = at.map(|p| (w.vertex(p), p));
-                let edges: Vec<u64> = branches
-                    .iter()
-                    .map(|&[a, b]| w.line(vertices[a], vertices[b]))
-                    .collect();
-                let uses: Vec<(u64, bool)> = walk.iter().map(|&(k, out)| (edges[k], out)).collect();
-                let slit = w.bound(&uses, false);
-                let faces = block(&mut w, [20.0, 20.0, 10.0], &[slit]);
-                (what.to_string(), w.solid(&faces), 6, 4000.0)
-            })
-            .collect(),
-    );
-}
-
-/// A cavity of triangular section (4 wide, 6 deep, 10 long: 120 mm³) whose upper edge lies in the
-/// block's top face, that line written as one, two or three pieces, each with an edge of its own
-/// for either side of the cavity: the top's inner bound walks out on one side's edges and back on
-/// the other's (the pin's #37222).
-#[test]
-fn a_cavity_touching_a_face_along_a_line_in_pieces_keeps_the_face() {
-    let cuts: [&[f64]; 3] = [&[], &[9.0], &[7.0, 12.0]];
-    hold(
-        cuts.iter()
-            .map(|cuts| {
-                let mut w = W::default();
-                let line: Vec<(u64, V)> = [&[5.0], *cuts, &[15.0]]
-                    .concat()
-                    .iter()
-                    .map(|&x| (w.vertex([x, 10.0, 10.0]), [x, 10.0, 10.0]))
-                    .collect();
-                let [x, y] = [(); 2].map(|()| -> Vec<u64> {
-                    line.windows(2).map(|e| w.line(e[0], e[1])).collect()
-                });
-                let along = |es: &[u64]| es.iter().map(|&e| (e, true)).collect::<Vec<_>>();
-                let against = |es: &[u64]| es.iter().rev().map(|&e| (e, false)).collect::<Vec<_>>();
-                let slit = w.bound(&[along(&y), against(&x)].concat(), false);
-                let mut faces = block(&mut w, [20.0, 20.0, 10.0], &[slit]);
-                let low = [
-                    [5.0, 8.0, 4.0],
-                    [15.0, 8.0, 4.0],
-                    [5.0, 12.0, 4.0],
-                    [15.0, 12.0, 4.0],
-                ]
-                .map(|p| (w.vertex(p), p));
-                let (start, end) = (line[0], line[line.len() - 1]);
-                let [a, b, c, d, a0, a1, b0, b1] = [
-                    (low[0], low[1]),
-                    (low[2], low[3]),
-                    (low[0], low[2]),
-                    (low[1], low[3]),
-                    (start, low[0]),
-                    (end, low[1]),
-                    (start, low[2]),
-                    (end, low[3]),
-                ]
-                .map(|(p, q)| w.line(p, q));
-                // Each face's normal points out of the part, into the cavity.
-                for (uses, o, n) in [
-                    (
-                        [along(&x), vec![(a1, true), (a, false), (a0, false)]].concat(),
-                        low[0].1,
-                        [0.0, 6.0, -2.0],
-                    ),
-                    (
-                        [against(&y), vec![(b0, true), (b, true), (b1, false)]].concat(),
-                        low[2].1,
-                        [0.0, -6.0, -2.0],
-                    ),
-                    (
-                        vec![(a, true), (d, true), (b, false), (c, false)],
-                        low[0].1,
-                        Z,
-                    ),
-                    (vec![(a0, true), (c, true), (b0, false)], low[0].1, X),
-                    (vec![(b1, true), (d, false), (a1, false)], low[1].1, neg(X)),
-                ] {
-                    let bound = w.bound(&uses, true);
-                    let plane = w.plane(o, unit(n));
-                    faces.push(w.face(&[bound], plane, true));
-                }
-                (format!("cuts {cuts:?}"), w.solid(&faces), 11, 3880.0)
-            })
-            .collect(),
-    );
-}
-
-/// A rod of radius 1 bent round 5 through three quarter turns, each a face on the one torus with
-/// its seam, between two flat ends (the pin's #34575): (3/4) 2π 5 of π. The torus faces' loops are
-/// written the right way round, or all three the wrong way round, where only the flats show it.
-#[test]
-fn a_bent_rod_whose_torus_faces_are_all_turned_is_the_rod() {
-    let mut cases = Vec::new();
-    for turned in [false, true] {
-        let mut w = W::default();
-        let out = |t: f64| [cos(t), sin(t), 0.0];
-        let quarter = |k: usize| k as f64 * PI / 2.0;
-        // A section at each quarter: a circle about the way the rod runs, from its outermost point.
-        let vertices = [0, 1, 2, 3].map(|k| w.vertex(on(O, 6.0, out(quarter(k)))));
-        let sections = [0, 1, 2, 3].map(|k| {
-            let d = out(quarter(k));
-            let k3 = w.circle(on(O, 5.0, d), cross(Z, d), d, 1.0);
-            w.edge(vertices[k], vertices[k], k3)
-        });
-        let seams = [0, 1, 2].map(|k| {
-            let circle = w.circle(O, Z, X, 6.0);
-            w.edge(vertices[k], vertices[k + 1], circle)
-        });
-        let mut faces = Vec::new();
-        for k in 0..3 {
-            // Along the rod on the seam, back round the far section, against the seam and round
-            // the near one.
-            let mut uses = vec![
-                (seams[k], true),
-                (sections[k + 1], false),
-                (seams[k], false),
-                (sections[k], true),
-            ];
-            if turned {
-                uses = uses.iter().rev().map(|&(e, along)| (e, !along)).collect();
-            }
-            let bound = w.bound(&uses, true);
-            let torus = w.surface("TOROIDAL_SURFACE", (O, Z, X), ",5.,1.");
-            faces.push(w.face(&[bound], torus, true));
-        }
-        for (k, along) in [(0, false), (3, true)] {
-            let d = out(quarter(k));
-            let way = cross(Z, d);
-            let n = if along { way } else { neg(way) };
-            faces.push(w.disk(on(O, 5.0, d), n, sections[k], along));
-        }
-        cases.push((
-            format!("turned {turned}"),
-            w.solid(&faces),
-            5,
-            0.75 * TAU * 5.0 * PI,
-        ));
-    }
-    hold(cases);
 }

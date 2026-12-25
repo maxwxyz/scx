@@ -75,7 +75,6 @@ impl Assembler<'_> {
                 shell: f.shell,
                 surface: f.surface.clone(),
                 natural: f.natural,
-                bounded: f.bounded,
                 marked: false,
                 loops: b
                     .winding
