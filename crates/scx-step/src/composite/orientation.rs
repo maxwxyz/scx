@@ -235,7 +235,9 @@ fn of_curve(
             if !left.one() {
                 return Err(UnreadKind::TooMany);
             }
-            let Some(e) = ex.get(item).filter(|_| item != id) else {
+            // The measure another basis is a subtype of is its own.
+            let other = |e: &&Instance| !BASES.iter().any(|b| e.has(b.0));
+            let Some(e) = ex.get(item).filter(other) else {
                 continue;
             };
             if let Some(a) = angle(ex, e) {

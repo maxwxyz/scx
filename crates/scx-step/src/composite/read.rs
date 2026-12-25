@@ -250,6 +250,8 @@ impl Reading<'_> {
         let marked = self.zoned.contains_key(&(id, zone));
         let mut layers = Vec::new();
         let mut seen = BTreeSet::new();
+        // Of a chain that is a fault none is taken from the plies' pieces.
+        let mut joins = Vec::new();
         let mut at = id;
         loop {
             let mut next = None;
@@ -265,10 +267,11 @@ impl Reading<'_> {
                 if next.is_some_and(|(_, n)| n != u.child) {
                     return Err(Fault::Branches { at });
                 }
-                chained.insert(u.entity);
+                joins.push(u.entity);
                 next = Some((u.entity, u.child));
             }
             let Some((occurrence, ply)) = next else {
+                chained.extend(joins);
                 return Ok(layers);
             };
             if self.role(ply).is_none() {
@@ -340,34 +343,53 @@ impl Reading<'_> {
     }
 
     /// Takes the base surface out of the shapes of table `#table`: the one whose aspect is named
-    /// so, else the one whose surface is. Where they name several, all stay among the shapes.
+    /// so, else the one whose surface is; of several surfaces the one named so. Where they name
+    /// several, all stay among the shapes, as does what else the shape has.
     fn base_surface(&mut self, table: u64, shapes: &mut Vec<Shape>) -> Option<BaseSurface> {
-        let named = |s: &Shape| {
-            s.surfaces.iter().any(|(id, _)| {
-                self.ex
-                    .get(*id)
-                    .is_some_and(|e| plain(item_name(e)) == "base surface")
-            })
+        let ex = self.ex;
+        let is_named = |id: u64| {
+            ex.get(id)
+                .is_some_and(|e| plain(item_name(e)) == "base surface")
         };
+        let named = |s: &Shape| s.surfaces.iter().any(|s| is_named(s.0));
         let by_kind = |s: &Shape| s.kind == ShapeKind::BaseSurface && !s.surfaces.is_empty();
         let any = shapes.iter().any(by_kind);
         let is = |s: &Shape| if any { by_kind(s) } else { named(s) };
         let at = shapes.iter().position(is)?;
         let of = || shapes.iter().filter(|s| is(s));
-        let entity = of().find_map(|s| s.surfaces.first())?.0;
-        if of().flat_map(|s| &s.surfaces).any(|s| s.0 != entity) {
+        let any = of().any(named);
+        let surfaces = || {
+            let all = of().flat_map(|s| &s.surfaces).map(|s| s.0);
+            all.filter(|&id| !any || is_named(id))
+        };
+        let entity = surfaces().next()?;
+        if surfaces().any(|id| id != entity) {
             self.unread.say(table, UnreadKind::BaseSurface);
             return None;
         }
         let side = of().find_map(|s| s.directions.first()).copied();
         let sides = of().flat_map(|s| &s.directions).any(|d| Some(*d) != side);
-        let s = shapes.remove(at);
+        let at = shapes
+            .get(at..)?
+            .iter()
+            .position(|s| is(s) && s.surfaces.iter().any(|s| s.0 == entity))?
+            + at;
+        let s = shapes.get_mut(at)?;
+        let surface = s.surfaces.iter().find(|s| s.0 == entity)?.1.clone();
+        s.surfaces.retain(|s| s.0 != entity);
         if sides {
             self.unread.say(s.representation, UnreadKind::Side);
         }
+        if s.surfaces.is_empty()
+            && s.bodies.is_empty()
+            && s.curves.is_empty()
+            && s.points.is_empty()
+        {
+            shapes.remove(at);
+        }
         Some(BaseSurface {
             entity,
-            surface: s.surfaces.into_iter().next()?.1,
+            surface,
             side: side.filter(|_| !sides),
         })
     }

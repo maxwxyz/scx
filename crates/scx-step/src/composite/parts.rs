@@ -247,9 +247,13 @@ impl Walk<'_> {
             })
         };
         let mut parts: BTreeSet<usize> = BTreeSet::new();
+        // What a part's shape, an aspect of it or a property of the part gives is the part's.
         for d in &ps.definitions {
             if !of.layers.contains(&d.entity) {
-                parts.extend(&d.shapes);
+                let shown = self.graph.shapes_of(d.entity).map(|s| s.1);
+                let stated = self.graph.properties_of(d.entity).iter();
+                let more = shown.chain(stated.map(|p| p.representation));
+                parts.extend(d.shapes.iter().copied().chain(more.filter_map(index)));
             }
         }
         let structural = of.layers.iter().chain(&of.structure);
