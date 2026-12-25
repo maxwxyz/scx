@@ -29,7 +29,7 @@ const ROUNDING: f64 = 64.0 * f64::EPSILON;
 /// centre, axis (either way along it) and radii, wherever their meridians start.
 fn same_torus(a: &Torus, b: &Torus) -> bool {
     let size = |t: &Torus| t.frame().origin().to_vec().length() + t.major().mm() + t.minor().mm();
-    let [s, o] = [a, b].map(|t| Surface::Torus(t.clone()));
+    let [s, o] = [a, b].map(|t| Surface::Torus(*t));
     one_surface(&s, &o, ROUNDING * size(a).max(size(b)))
 }
 
