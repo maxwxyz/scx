@@ -711,7 +711,7 @@ fn search(
 ) -> Result<Window, Missed> {
     let support = *run.faces().get(k).ok_or(Missed::NoCrossing)?;
     let s = run.blend().supports().get(k).ok_or(Missed::NoCrossing)?;
-    let branch = match side_edge(body, run.sole(), v, support, f) {
+    let branch = match side_edge(body, run.at_vertex(body, v), v, support, f) {
         Some((x, w)) => near_branch(body, run, (k, f), (x.id(), w), tv, budget, stop)?,
         None => None,
     };
@@ -791,11 +791,10 @@ pub(crate) fn cut_on_trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let tv = match body.edge(run.sole()).map(scx_brep::Edge::shape) {
-        Some(EdgeShape::Curve { interval, .. }) if end == 0 => interval.min(),
-        Some(EdgeShape::Curve { interval, .. }) => interval.max(),
-        _ => return Ok(false),
+    let Ok((_, [t0, t1])) = run.along(body).and_then(|e| e.curve(body)) else {
+        return Ok(false);
     };
+    let tv = if end == 0 { t0 } else { t1 };
     let (Some(TraceEnd::RunsOut { t: reached }), Some(&inner)) = (
         run.ends().get(k).and_then(|e| e.get(end)).copied(),
         run.rails().get(k).and_then(|r| r.get(1 - end)),
@@ -895,7 +894,7 @@ fn crossing_owing(
     let s = run.blend().supports().get(k).ok_or(Missed::NoCrossing)?;
     let vertex = body.vertex(v).ok_or(Missed::NoCrossing)?;
     // the side edge, from the vertex it leaves the end from
-    let (ek, v) = match side_edge(body, run.sole(), v, support, f) {
+    let (ek, v) = match side_edge(body, run.at_vertex(body, v), v, support, f) {
         Some((x, w)) => (Some(x), w),
         None => (None, v),
     };
@@ -986,7 +985,7 @@ fn crossing_owing(
         support: (s, support),
         stands: &stands,
         at: (f, v),
-        asked: run.sole(),
+        asked: run.at_vertex(body, v),
         net,
         edge: ek.id(),
         curve,
@@ -1904,20 +1903,15 @@ pub(crate) fn turned_away(
     stop: &Stop,
 ) -> Result<Option<(FaceId, EdgeId)>, Halt> {
     let k = l.rail();
-    let Some(f) = runs_out_onto(body, v, run.sole(), &run.faces()) else {
+    let Some(f) = runs_out_onto(body, v, run.at_vertex(body, v), &run.faces()) else {
         return Ok(None);
     };
-    let Some(EdgeShape::Curve { interval, .. }) = body.edge(run.sole()).map(scx_brep::Edge::shape)
-    else {
+    let Ok((_, [t0, t1])) = run.along(body).and_then(|e| e.curve(body)) else {
         return Ok(None);
     };
     // past the vertex along the spine, on the rail's last parameter on its face
     let [lo, hi] = l.t();
-    let (t_v, inside) = if l.end() == 0 {
-        (interval.min(), hi)
-    } else {
-        (interval.max(), lo)
-    };
+    let (t_v, inside) = if l.end() == 0 { (t0, hi) } else { (t1, lo) };
     let past = inside - t_v;
     if past == 0.0 || (past < 0.0) != (l.end() == 0) {
         return Ok(None);
@@ -1925,7 +1919,7 @@ pub(crate) fn turned_away(
     let (Some(s), Some(&support)) = (run.blend().supports().get(k), run.faces().get(k)) else {
         return Ok(None);
     };
-    let Some((side, _)) = support_edge(body, v, run.sole(), support) else {
+    let Some((side, _)) = support_edge(body, v, run.at_vertex(body, v), support) else {
         return Ok(None);
     };
     let at = s.surface().point(s.rail().point(inside));
@@ -2045,7 +2039,7 @@ fn near_branch(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Meets>, Halt> {
-    let sole = run.sole();
+    let sole = run.at_vertex(body, v);
     // topology and the kinds first
     if end_at(body, sole, v).is_none()
         || runs_out_onto(body, v, sole, &run.faces()) != Some(f)

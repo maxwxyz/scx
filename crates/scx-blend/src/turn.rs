@@ -100,11 +100,13 @@ fn foot_at(body: &Brep, run: &Run, j: usize, v: VertexId, at: Point3) -> Option<
     let t = run.rails().get(j).copied()?;
     let foot = |t: f64| support.surface().point(support.rail().point(t));
     let [p0, p1] = [foot(t[0]), foot(t[1])];
-    Some(match crate::runout::end_at(body, run.sole(), v) {
-        Some(0) => p0,
-        None if (p0 - at).length() <= (p1 - at).length() => p0,
-        Some(_) | None => p1,
-    })
+    Some(
+        match crate::runout::end_at(body, run.at_vertex(body, v), v) {
+            Some(0) => p0,
+            None if (p0 - at).length() <= (p1 - at).length() => p0,
+            Some(_) | None => p1,
+        },
+    )
 }
 
 /// Whether the turn at `corner` of two chamfers, chords or rounds on curved supports is

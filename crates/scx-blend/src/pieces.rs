@@ -118,6 +118,14 @@ impl EdgePieces {
         }
     }
 
+    /// The edge of them that ends at `v`, one of the two vertices the stretch ends at: the one
+    /// whose curve, side edges and corner a reader at that end means. The first where `v` is no
+    /// such end; of one edge, that one.
+    pub(crate) fn at_vertex(&self, body: &Brep, v: VertexId) -> EdgeId {
+        let last = !self.rest.is_empty() && self.ends(body).is_some_and(|[_, far]| far == v);
+        self.at_end(last)
+    }
+
     /// The faces beside them, each edge's in its fins' order: one face once per edge it borders.
     pub(crate) fn faces<'a>(&'a self, body: &'a Brep) -> impl Iterator<Item = FaceId> + 'a {
         self.iter()

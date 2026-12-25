@@ -604,6 +604,11 @@ impl Run {
         self.pieces.sole()
     }
 
+    /// Its edge that ends at `v` ([`EdgePieces::at_vertex`]).
+    pub(crate) fn at_vertex(&self, body: &Brep, v: VertexId) -> EdgeId {
+        self.pieces.at_vertex(body, v)
+    }
+
     /// The edge or the pair it was traced along.
     ///
     /// # Errors

@@ -4468,7 +4468,9 @@ fn plan_body(
                                     all_onto_next(body, t.runs(), k, &ls, end, v)
                                 });
                         let turn_end = match ev.get(end) {
-                            Some(&v) => turn_of_two(body, v, run.sole(), &order, &links)?,
+                            Some(&v) => {
+                                turn_of_two(body, v, run.at_vertex(body, v), &order, &links)?
+                            }
                             None => false,
                         };
                         let capped = match ev.get(end) {
@@ -5825,7 +5827,7 @@ fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
         .iter()
         .filter_map(|p| p.trace.as_ref())
         .flat_map(Trace::runs)
-        .filter(|r| blended.contains(&r.sole()))
+        .filter(|r| blended.iter().any(|&e| r.covers(e)))
         .collect();
     let at_v = |r: &Run| {
         r.ends().iter().all(|rail| {

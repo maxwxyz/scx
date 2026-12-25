@@ -2348,9 +2348,9 @@ impl NetPlan<'_> {
         balls: &[],
     };
 
-    /// How the net of the run of `edge` is fitted, and under which proofs.
-    fn of(&self, edge: EdgeId) -> (NetBy, Proofs) {
-        if self.turned.contains(&edge) {
+    /// How the net of `run` is fitted, and under which proofs.
+    fn of(&self, run: &Run) -> (NetBy, Proofs) {
+        if self.turned.iter().any(|&e| run.covers(e)) {
             (NetBy::Turn, self.proofs)
         } else {
             (NetBy::Fit, self.proofs)
@@ -2457,7 +2457,7 @@ pub(crate) fn chain_faces(
         if let Some(p) = past.as_ref().filter(|p| p.before == i) {
             r.lens(p, runs)?;
         }
-        let (net, proofs) = nets.of(run.sole());
+        let (net, proofs) = nets.of(run);
         let mut stations = turn_stations(body, plan, run, budget)?;
         for t in cap_stations(run, &r, tol) {
             if !stations.contains(&t) {
@@ -2602,10 +2602,9 @@ fn turn_stations(
     run: &Run,
     budget: &mut Budget,
 ) -> Result<Vec<f64>, GeomError> {
-    let Some(edge) = body.edge(run.sole()) else {
+    let Some(ends) = run.pieces().ends(body) else {
         return Ok(Vec::new());
     };
-    let ends = [edge.start().id(), edge.end().id()];
     let mut out = Vec::new();
     for (end, &v) in ends.iter().enumerate() {
         let Some(corner) = plan.corner(v).filter(|c| c.kind() == CornerKind::Turn) else {
@@ -2710,9 +2709,8 @@ fn tangent_end_stations(
     run: &Run,
     leaves: &[Leave],
 ) -> Vec<(f64, Option<scx_surface::blend::Contact>)> {
-    let tv = match body.edge(run.sole()).map(scx_brep::Edge::shape) {
-        Some(scx_brep::EdgeShape::Curve { interval, .. }) => [interval.min(), interval.max()],
-        _ => return Vec::new(),
+    let Ok((_, tv)) = run.along(body).and_then(|e| e.curve(body)) else {
+        return Vec::new();
     };
     // each rail's end's leave as [`ready`] takes it: the first read there
     let first = |l: &Leave| {
@@ -2763,8 +2761,7 @@ fn past_the_end(
     };
     let link = runs.iter().position(|r| r.covers(at.link));
     let before = runs.iter().enumerate().find_map(|(i, r)| {
-        let e = body.edge(r.sole())?;
-        let ends = [e.start().id(), e.end().id()];
+        let ends = r.pieces().ends(body)?;
         (!r.covers(at.link) && ends.contains(&at.join))
             .then(|| (i, usize::from(ends[1] == at.join)))
     });
@@ -3568,7 +3565,7 @@ fn ready(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Ready, GeomError> {
-    let e = run.sole();
+    let e = run.lead();
     let blend = run.blend();
     for (s, face) in blend.supports().iter().zip(run.faces()) {
         if Implicit::of(s.surface()).is_none()
@@ -3577,8 +3574,10 @@ fn ready(
             return Err(GeomError::NeedsFitter { face });
         }
     }
-    let edge = body.edge(e).ok_or(GeomError::Empty { edge: e })?;
-    let verts = (edge.start().id(), edge.end().id());
+    let empty = |_| GeomError::Empty { edge: e };
+    let along = run.along(body).map_err(empty)?;
+    let [start, end] = along.ends(body).map_err(empty)?;
+    let verts = (start, end);
     let leave = |j: usize, end: usize| leaves.iter().find(|l| l.rail() == j && l.end() == end);
     let split_faces = |end: usize| crate::corner::split_faces(plan, run, end);
     // each rail's run: from where it leaves (the certified window's middle), else the middle
@@ -3599,10 +3598,7 @@ fn ready(
             }
         }
     }
-    let tv = match edge.shape() {
-        scx_brep::EdgeShape::Curve { interval, .. } => [interval.min(), interval.max()],
-        scx_brep::EdgeShape::Collapsed => return Err(GeomError::Empty { edge: e }),
-    };
+    let (curve, tv) = along.curve(body).map_err(empty)?;
     for ((j, r), traced) in runs.iter_mut().enumerate().zip(run.ends()) {
         for (((end, t), at), own) in r.iter_mut().enumerate().zip(traced).zip(tv) {
             if let Some(l) = leave(j, end) {
@@ -3640,6 +3636,7 @@ fn ready(
         .zip(&mut square)
         .zip(&mut cliff);
     for ((((slot, plane), sq), wall), (end, v)) in at.zip([(0, verts.0), (1, verts.1)]) {
+        let e = along.at_end(end);
         *slot = match plan.corner(v).map(crate::Corner::kind) {
             Some(CornerKind::End(EndKind::AtSmooth { .. })) => {
                 let at_v = tv.get(end).copied();
@@ -3749,6 +3746,7 @@ fn ready(
     let mut open_cut: [Option<OpenEnd>; 2] = [None, None];
     let at = open_cut.iter_mut().zip(capped).zip(kinds).zip(tv);
     for (end, ((((slot, cap), kind), t), v)) in at.zip([verts.0, verts.1]).enumerate() {
+        let e = along.at_end(end);
         if cap
             && kind == Some(CornerKind::End(EndKind::Open))
             && open_on_free_edges(body, run, e, v, t, run.one_point(tol)).is_err()
@@ -3757,12 +3755,9 @@ fn ready(
         }
     }
     // the spine's length per unit of its parameter, a straight one's where a cap is on an end face
-    let rate = match edge.shape() {
-        scx_brep::EdgeShape::Curve { curve, interval } => {
-            crate::corner::straight_rate(curve, *interval, tol).map_or(1.0, Vec3::length)
-        }
-        scx_brep::EdgeShape::Collapsed => 1.0,
-    };
+    let rate = Extent1d::new(tv[0], tv[1])
+        .and_then(|over| crate::corner::straight_rate(curve, over, tol))
+        .map_or(1.0, Vec3::length);
     // the edge of the face a capped rail ends on can lie in the cap's plane (a ruling an arc rim
     // runs past): the trace's parameter there and the vertex's are one, read two ways, and may
     // come apart by their rounding
@@ -3841,6 +3836,7 @@ fn ready(
     let mut turned = [None, None];
     let mut owed: [[Option<Owed>; 2]; 2] = [[None; 2]; 2];
     for (end, (v, kind)) in [verts.0, verts.1].into_iter().zip(kinds).enumerate() {
+        let e = along.at_end(end);
         // (an end capped at the vertex is cut by its cap, not by an end face: row PT6's has
         // none, row PF4311's rail misses its side edge on one)
         if kind != Some(CornerKind::End(EndKind::RunsOut))
@@ -3887,8 +3883,7 @@ fn ready(
                 ([TraceEnd::RunsOut { .. }, TraceEnd::RunsOut { .. }], Some(true), Some(&on))
                     if let Some(r) = crate::turn::circle_of(run.blend()) =>
                 {
-                    match crate::enters_past_end::rail_middle(body, &e.into(), on, r, budget, stop)
-                    {
+                    match crate::enters_past_end::rail_middle(body, &along, on, r, budget, stop) {
                         Ok(at) => at.unwrap_or(inner),
                         Err(crate::TraceError::Exhausted(x)) => {
                             return Err(GeomError::Exhausted(x));
@@ -4098,6 +4093,7 @@ fn ready(
     // face's surface, inside the face it rolled onto, read first: its end face is the
     // rolled-off face's neighbour, which [`end_face`] does not name
     for (slot, (end, v)) in turned.iter_mut().zip([(0, verts.0), (1, verts.1)]) {
+        let e = along.at_end(end);
         if slot.is_some()
             || kinds.get(end).copied().flatten() != Some(CornerKind::End(EndKind::OnEndFace))
             || capped.get(end).copied().unwrap_or(true)
@@ -4163,6 +4159,7 @@ fn ready(
     }
     // an end on its end face that no rail turned back at, whose rail stopped past the vertex
     for (end, v) in [(0, verts.0), (1, verts.1)] {
+        let e = along.at_end(end);
         if kinds.get(end).copied().flatten() == Some(CornerKind::End(EndKind::OnEndFace))
             && turned.get(end).is_some_and(Option::is_none)
             && seams.get(end).is_some_and(Option::is_none)
@@ -4247,6 +4244,7 @@ fn ready(
         (1, verts.1, e01, e11, r01, r11),
     ];
     let ends = at_ends.map(|(end, v, a, b, ta, tb)| -> Result<EndAt, GeomError> {
+        let e = along.at_end(end);
         let kind = kinds.get(end).copied().flatten();
         // a plain join shares its section; the rail on a face that runs on smoothly into
         // the next edge's face crosses that seam (a boundary), the other runs on (a join)
@@ -5234,7 +5232,7 @@ fn cap_rule(
     keep: &mut Extent1d,
 ) -> Result<Vec<(crate::trace::Valley, Option<Capping>)>, GeomError> {
     let inside = |t: f64, x: Extent1d| x.min() < t && t < x.max();
-    let edge = on.run.sole();
+    let edge = on.run.lead();
     // each end's cap on a plane: a smooth vertex's square to the edge, or an end face's
     let plane = |end: &EndAt| match end {
         EndAt::Square(_, f, frame) => Some((*frame, *f)),
@@ -13660,8 +13658,8 @@ fn rail_past_end_face(
     lone: Option<f64>,
     tol: f64,
 ) -> Result<(), GeomError> {
-    let e = run.sole();
-    let Some(edge) = body.edge(e) else {
+    let e = run.lead();
+    let Some(verts) = run.pieces().ends(body) else {
         return Ok(());
     };
     // only a convex round cuts into what lies past its end; a concave round past its end face
@@ -13683,39 +13681,38 @@ fn rail_past_end_face(
     // 1218zc): a chain that leaves the pair and comes back to it holds a link of another
     // stretch, whose middle says nothing of this end
     let ends = |x: EdgeId| body.edge(x).map(|y| [y.start().id(), y.end().id()]);
-    let mut split = vec![e];
+    let mut split: Vec<EdgeId> = run.pieces().iter().collect();
     let mut grew = true;
     while grew {
         grew = false;
         for r in runs {
-            let x = r.sole();
+            let x = r.lead();
             if split.contains(&x) || faces(x) != own {
                 continue;
             }
-            let Some(xe) = ends(x) else { continue };
+            let Some(xe) = r.pieces().ends(body) else {
+                continue;
+            };
             if split
                 .iter()
                 .filter_map(|&y| ends(y))
                 .any(|ye| ye.iter().any(|v| xe.contains(v)))
             {
-                split.push(x);
+                split.extend(r.pieces().iter());
                 grew = true;
             }
         }
     }
     let middles: Vec<(&Run, f64, Point3)> = runs
         .iter()
-        .filter(|r| split.contains(&r.sole()))
+        .filter(|r| split.contains(&r.lead()))
         .filter_map(|r| {
-            let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(r.sole())?.shape()
-            else {
-                return None;
-            };
-            let t = lone.unwrap_or_else(|| interval.min() + 0.5 * interval.length());
+            let (curve, [a, b]) = r.along(body).ok()?.curve(body).ok()?;
+            let t = lone.unwrap_or_else(|| a + 0.5 * (b - a));
             Some((r, t, curve.point(t)))
         })
         .collect();
-    for (end, v) in [edge.start().id(), edge.end().id()].into_iter().enumerate() {
+    for (end, v) in verts.into_iter().enumerate() {
         // an end a roll-on to an End settles (`Run::rolls_on`) runs past its face by design
         if run.rolls_on(end)
             || plan.corner(v).map(crate::Corner::kind) != Some(CornerKind::End(EndKind::OnEndFace))

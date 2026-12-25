@@ -1043,7 +1043,8 @@ pub(crate) fn walled_fill(
         || !plan.chains().iter().any(|p| {
             // the walls are read past circles only: a plan of lines reads no section
             p.chain().links().iter().any(|l| {
-                body.edge(l.sole()).is_some_and(|e| {
+                // a pair's edges are on one curve
+                body.edge(l.lead()).is_some_and(|e| {
                     matches!(
                         e.shape(),
                         EdgeShape::Curve {

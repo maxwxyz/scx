@@ -918,8 +918,7 @@ pub(crate) fn past_short_side(body: &Brep, plan: &Plan) -> Option<ShortSide> {
             .zip(c.leaves())
             .enumerate()
             .find_map(|(run, (r, leaves))| {
-                let edge = body.edge(r.sole())?;
-                [edge.start().id(), edge.end().id()]
+                (r.along(body).ok()?.ends(body).ok()?)
                     .into_iter()
                     .enumerate()
                     .find_map(|(end, v)| {
