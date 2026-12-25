@@ -27,11 +27,7 @@ An edge on a closed curve with one vertex stays the full turn it is.
 
 ## Checks
 
-On bbc574e3:
-
-- `cargo xtask lint` (format, Clippy as in CI): passed. No pin checkout, so the derivation records were not compared.
-- `cargo test -p scx-step`: all 43 test programs and the doc tests pass, the two long coil tests included. 850 tests passed, 0 failed, 11 ignored (none of them touched by this branch).
-- Not run: `scx-difftest` and `scx-epoch`.
+- (WIP: the whole tests on e08bf006 are still running; format and Clippy passed there. The numbers follow here.)
 
 What the tests hold:
 
@@ -51,8 +47,10 @@ What the tests hold:
   - Measured on 74a07021 with a block: two such lines in the loop of its bottom at the right corner, and one of them once more in the loop of its top with the orientation `$`. It was built with 6 faces, 12 edges and 8 vertices. `main` refuses it, but builds it too where a face of no size uses the same edges.
   - The walk over the loops now hands on such a use without an orientation, and it holds its edge. The build then refuses the body, also where the use stands at the right corner, because the file is malformed there. Edges that have a length below the zone are handled as on `main`.
   - Test `no_length_edges an_edge_with_a_use_that_cannot_be_read_is_not_left_out`: a second use at the wrong corner with and without an orientation, at the right corner with and without one, and the wrong ones with a face of no size on the same edges too. Only the well written one is built.
+- **5051694478** (`left_by_loops` keeps an edge of no length with every face whose loop holds it, so a loop shared by F faces gives E x F entries before the body is refused): right, mended in e08bf006.
+  - Two different faces are kept for an edge at most. They answer both questions asked of them: whether a face holds the edge, and whether one other than a given face does. Which files are read or refused does not change.
+  - Test `build::no_length::tests::a_loop_many_faces_share_is_kept_with_two_of_them` counts the faces kept, not the time: 20 such edges in one loop shared by 1, 2, 3 and 50 faces, with and without an orientation, at the right corner and at another. On bbc574e3 it fails from three faces on.
+  - One thing stays as on `main`: the search for slivers copies the whole loop for each face that uses it (`file_faces` in `build/slivers.rs`), so a file like that still takes memory by E x F there. This branch does not change that.
 - **5051359130** (reported on #479: a sliver takes its edges of no length out of every loop, so one at another corner goes unseen): right, mended here in 74a07021, because the code is case 1's.
   - Measured with the block: two lines from a vertex to itself in the loop of its bottom at one corner, their vertex the opposite one, and a face bounded by these two lines alone. 26216597 builds the plain block. `main` does so as well for a bare `LINE` and for one under a `SURFACE_CURVE` or a `TRIMMED_CURVE`, and refuses only a line with direction (0, 0, 0).
   - The rule by which such an edge is left out by itself is one function now (`Reading::left_by_loops`), and the slivers ask it too, once and of the file as it is, so the order of the faces does not matter. Test `no_length_edges a_face_of_no_size_does_not_hide_an_edge_at_another_corner`.
-
-final: bbc574e3
