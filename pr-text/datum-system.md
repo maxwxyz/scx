@@ -13,7 +13,7 @@ Closes #525. Part of #526.
 - **References**: one to three `DatumReference`s in order, each a plane (`Frame`), an axis (`Line`) or a point.
 - **Result**: the frame, for each reference the motions it takes (`taken`), and what is left (`left`). A `Motion` is a shift along or a turn about an axis of the frame, by name.
 - **Axes**: z is the first direction in the list, x the next one that is not along z, its part square to z, and y is z × x. Directions keep the sign they are given. Where the last turn is about z, a point gives x by its place, and so does an axis that is parallel to z by the tolerance or within about 26 degrees of it: a second hole that leans a little still gives the x axis a straight one gives.
-- **Origin**: where the references meet, moved only along what the earlier ones left free. What stays free is as near the first reference's given point as it can be. Where nothing is left free, the frame does not depend on the point or x axis a plane or axis is given by. The module text holds the whole rule.
+- **Origin**: where the references meet, moved only along what the earlier ones left free. What stays free is as near the first reference's given point as it can be. Where nothing is left free, the frame does not depend on the point or x axis a plane or axis is given by, also where the references lean within the tolerance: the place of an axis is read at the origin the whole list gives. The given points only say, right at the tolerance, what counts as parallel or as one and the same axis. The module text holds the whole rule.
 - **Refusals**: a reference that takes nothing is named by its place (`TakesNothing { reference }`). So are an empty list, more than three references, a coordinate that is not finite, and tolerances that decide nothing. A direction of no length is refused where the plane or axis is made (`DatumError::NoDirection`).
 - **Parallel, square, coincident** are decided by `datum`'s own functions. A tilt is read over the extent of the two given points farthest apart, so turning the whole list changes no decision but by rounding. Once the tolerance has taken two directions as not parallel, no fixed angle refuses them again.
 - **Position**: the system is worked out from the first reference's given point, which is added at the end. A part 1e12 from the world's origin, its points exact there, has the same axes to the bit, and its origin is off by no more than one step between two numbers at that distance.
@@ -64,9 +64,9 @@ On the open question in the issue: this belongs in the kernel, because the rule 
 
 ## Checks
 
-At commit 891a70ee:
+At commit 42af59f1:
 
-- `cargo xtask tests scx-algo`: 482 passed, 0 failed, 0 skipped. 24 of them are for the datum system: 17 with values worked out by hand, 7 truth tests.
+- `cargo xtask tests scx-algo`: 484 passed, 0 failed, 0 skipped. 26 of them are for the datum system: 19 with values worked out by hand, 7 truth tests.
 - `cargo clippy --workspace --all-targets -- -D warnings`: no findings.
 - `cargo xtask lint`: passed.
 
