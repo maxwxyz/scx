@@ -26,7 +26,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{Section, Support};
+use scx_surface::blend::Section;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -334,7 +334,25 @@ fn a_rim_chamfer_led_past_both_joints_reads_back_with_both_leads() {
 #[test]
 fn a_rim_chamfer_of_version_23_that_lost_a_lead_is_refused() {
     use crate::toilet_rim_chamfer::held_nets;
-    use scx_record::{ReadCause, Record, TextWriter, Writer};
+    use scx_record::{ReadCause, Record, Sink, TextWriter, WriteError, Writer};
+    use scx_surface::blend::{RolledOff, Side};
+    fn put_unsided<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
+        lead.surface.put(w)?;
+        lead.seam.put(w)?;
+        for x in [lead.span[0], lead.span[1], lead.seed.x, lead.seed.y] {
+            w.f64(x)?;
+        }
+        // one bound at most: the spine parameter, and whether the lead holds above it
+        let past = lead.on[0]
+            .map(|t| (t, true))
+            .or_else(|| lead.on[1].map(|t| (t, false)));
+        w.bool(past.is_some());
+        if let Some((joint, after)) = past {
+            w.f64(joint)?;
+            w.bool(after);
+        }
+        Ok(())
+    }
     fn bin<T: Record>(v: &T) -> Vec<u8> {
         let mut w = Writer::new();
         v.put(&mut w).unwrap();
@@ -353,22 +371,25 @@ fn a_rim_chamfer_of_version_23_that_lost_a_lead_is_refused() {
     for net in held_nets(&made) {
         for s in net.blend().supports() {
             let Some(lead) = s.lead() else { continue };
-            let one =
-                Support::new(s.shared().clone(), s.side(), s.rail().clone()).led_by(lead.clone());
-            // the list of one, its count dropped and its tag the old one
-            let (now, mut old) = (bin(s), bin(&one));
-            let tag = bin(s.surface()).len();
-            let count = tag + 1 + bin(s.rail()).len();
-            old[tag] -= 2;
-            old.drain(count..count + 4);
+            // the first lead alone behind the old tag, no count and no side of its seam
+            let (tag, word) = match s.side() {
+                Side::Front => (2, "front_led"),
+                Side::Back => (3, "back_led"),
+            };
+            let mut w = Writer::new();
+            put_unsided(&mut w, lead).unwrap();
+            let now = bin(s);
+            let old = [bin(s.surface()), vec![tag], bin(s.rail()), w.finish()].concat();
             // every face the support is written with; none left where an earlier net shared it
             let mut found = 0;
             while let Some(at) = bytes.windows(now.len()).position(|w| w == now) {
                 bytes.splice(at..at + now.len(), old.iter().copied());
                 found += 1;
             }
-            let rail = txt(s.rail());
-            let old = txt(&one).replacen(&format!("_leads {rail} 1 "), &format!("_led {rail} "), 1);
+            let mut w = TextWriter::new();
+            put_unsided(&mut w, lead).unwrap();
+            let tail = w.finish();
+            let old = [&txt(s.surface()), word, &txt(s.rail()), tail.trim_end()].join(" ");
             assert_eq!(words.matches(&txt(s)).count(), found);
             words = words.replace(&txt(s), &old);
             lost += s.leads().len() - 1;
