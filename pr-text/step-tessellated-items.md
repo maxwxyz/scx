@@ -66,6 +66,13 @@ At c3f68af4, each with a test that failed before its fix:
 - 5051627963 (a mapped copy of the main shape has the alternative with it): fixed in 499aa52d. What a mapped item takes with it is what `shapes::given()`, the function the direct way uses, puts in the same shape as the representation it maps. The search for template products uses it too: before, a product whose shapes are related was a template, and one whose shapes are not was placed at the origin beside its copy. Tests: `a_mapped_copy_of_a_shape_has_no_alternative_with_it`, `a_mapped_copy_of_an_alternative_has_that_shape_alone`, each with and without the relation.
 - 5051627968 (`tessellated()` charges curves and points before it refuses them): fixed in 7da2ffe8. An item without triangles is refused before its points are read or counted, and the curves of a set with faces are not read either. Going through the items of a set still counts against the limit of items, as that is the work it bounds. Test: `what_has_no_triangles_leaves_the_points_to_the_next`, with a curve set, a point set, a wire and two sets on a list of 1,000,000 points.
 
+At 499aa52d, each with a test that failed before its fix:
+
+- 5051846359 (an item beside a set that does not read is lost with it): fixed in 33c94d1a. A solid, shell, wire or set takes the place of the items listed beside it only where it reads: its items, lists, indices and coordinates are checked first, without reading a point. Where it does not, it says why and the items beside it are meshes of their own, in the product tree too. The next set that has them and reads still takes their place. Where a representation's length unit does not read, nothing in it does, so the set alone says so there. Two limits: all sets together are looked through for 2,000,000 items, and any after that is taken to read; and a set is checked against the limits of a whole read, so one that is refused only because the meshes before it used them up still takes its items with it. Tests: `an_item_beside_a_set_that_does_not_read_is_a_mesh_of_its_own`, `an_item_beside_a_set_in_units_that_do_not_read_is_a_mesh_where_they_do`, `a_face_beside_its_solid_is_placed_with_it_where_that_does_not_read`, and more in `a_short_file_cannot_ask_for_items_without_end`.
+- 5051846364 (a list that reads is charged though a later one of the item is wrong): fixed in 87765f13. All lists of an item are checked before the first is read and charged. Test: `what_does_not_read_leaves_the_points_to_the_next`, with 999,997 points before a wrong list and 4 after it.
+
+Both faults are in the pull request below too, for solids and shells and their faces, and are fixed here only.
+
 Found by reading the whole change again for the same kinds of fault, each with a test that failed before:
 
 - a9dfe08f: an item in a set in a set beside it was a second mesh; an item that a set beside it puts elsewhere was dropped; two sets that have each other were both dropped with no word. The last two are read or refused by name now.
@@ -88,6 +95,6 @@ Further tests cover each item kind, nested placements in millimetres and inches,
 
 This pull request ignores no test: every ignored one is ignored on `main` too.
 
-The branch merges into `main` at b5333a66 without a conflict; no test was run on that merge.
+On `main` at f61b022f it has one conflict, in the imports of `crates/scx-step/src/read.rs`: the line has to name both `MissingUnits` and `UnitKind`, `use scx_p21::units::{MissingUnits, UnitKind, Units};`.
 
-Still running, not a result yet: the same checks at 1bddf8cf, the head of the branch.
+Still running, not a result yet: lint, workspace Clippy, `scx-p21` and `scx-step` without the two `coil_groove_tip` tests at 33c94d1a, the head of the branch.

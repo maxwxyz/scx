@@ -40,6 +40,8 @@ Measured once, not kept as a test: a mesh of 1,000,000 points and 1,996,002 tria
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --test write --test tessellated`, with the NIST files | cb1bdb17 | 88 + 88 passed |
+| `cargo test -p scx-step --test write --test tessellated`, with the NIST files | 81416421 | 88 + 92 passed |
 
-Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at cb1bdb17, which has the fixes of the reviews of the two pull requests below.
+On `main` at f61b022f the branch has two conflicts. One is that of the two pull requests below, in the imports of `crates/scx-step/src/read.rs`. The other is in `crates/scx-step/tests/data/NOTICE`, where both sides add a paragraph at the same place; both stay.
+
+Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at 81416421, which has the fixes of the reviews of the two pull requests below.

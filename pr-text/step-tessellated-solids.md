@@ -132,6 +132,6 @@ Tests of the issue's other cases: a box in millimetres and in inches, strips ove
 
 The two `coil_groove_tip` tests take over 15 minutes each and ran on f250f867, the last commit but two. After it came 76d6671b, which changes a test only, and 302c6d49, which changes which length units count as one and which units the report names. Neither touches how a body is read.
 
-This pull request ignores no test: every ignored one is ignored on `main` too. The branch merges into `main` at b5333a66 without a conflict; no test was run on that merge.
+This pull request ignores no test: every ignored one is ignored on `main` too. On `main` at f61b022f it has one conflict, in the imports of `crates/scx-step/src/read.rs`: the line has to name both `MissingUnits` and `UnitKind`, `use scx_p21::units::{MissingUnits, UnitKind, Units};`.
 
 final: 302c6d49
