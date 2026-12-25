@@ -17,6 +17,8 @@
 //! one vertex (row PF8475). An edge shared by two contacts is trimmed at
 //! each of its own ends; where the two would meet on it both contacts stay as they are.
 
+mod rail;
+
 use super::{Kept, Side};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::imprint::EndsRaised;
@@ -27,7 +29,7 @@ use scx_brep::{
 };
 use scx_curve::Curve;
 use scx_num::{
-    budget::Stop,
+    budget::{Budget, Stop},
     cert::{Basis, Recorded},
     certified::gamma,
     extent1d::Extent1d,
@@ -403,7 +405,9 @@ impl Opening {
     }
     // Each surviving corner has its own closed fan, read from consecutive
     // uses, including both ends of a single circular edge.
-    fn connected(&self, d: &Draft) -> Option<()> {
+    // Along a straight contact (`rail`, its edge) the end next to it round a face
+    // is the edge's own, which goes with the end beside it.
+    fn connected(&self, d: &Draft, rail: Option<EdgeId>) -> Option<()> {
         for c in &self.cuts {
             let edge = d.edge(c.end.0)?;
             if edge.fins().len() != 2 {
@@ -416,6 +420,9 @@ impl Opening {
                 } else {
                     end(after, false)
                 };
+                if Some(neighbor.0) == rail {
+                    continue;
+                }
                 if self.cut(neighbor)?.side != c.side {
                     return None;
                 }
@@ -423,7 +430,7 @@ impl Opening {
         }
         Some(())
     }
-    fn apply(&self, d: &mut Draft, raised: &EndsRaised, zone: f64) -> Option<()> {
+    fn apply(&self, d: &mut Draft, raised: &EndsRaised, zone: f64) -> Option<[VertexId; 2]> {
         // Both points are new, so neither keeps what the one vertex held.
         let made = |(point, miss): (Point3, f64)| {
             let mut r = VertexRecord::new(point);
@@ -464,7 +471,7 @@ impl Opening {
                 }
             }
         }
-        Some(())
+        Some(ids)
     }
 }
 
@@ -499,7 +506,7 @@ impl Opening {
     }
 }
 
-fn record(d: &mut Draft, w: &mut Vec<Warning>, v: VertexId, area: f64, zone: f64) {
+fn record(d: &mut Draft, w: &mut Vec<Warning>, entity: Entity, area: f64, zone: f64) {
     let how = Removal::Opened;
     d.note_removed(Removed {
         how,
@@ -509,7 +516,7 @@ fn record(d: &mut Draft, w: &mut Vec<Warning>, v: VertexId, area: f64, zone: f64
         owed: None,
     });
     w.push(Warning {
-        entity: Entity::Vertex(v),
+        entity,
         kind: WarningKind::FeatureRemoved { how },
     });
 }
@@ -548,7 +555,7 @@ fn point(d: &Draft, v: VertexId, ends: &[End], zone: f64) -> Option<(Opening, f6
     if o.cuts.iter().filter(|x| x.side == 0).count() != 3 {
         return None;
     }
-    o.connected(d)?;
+    o.connected(d, None)?;
     // Three spans a side, each within `width` of the straight end: no more than `4 width` round the
     // film, over `2 reach`. Its section is at most `width^2 / 2`, so the volume is under area x zone.
     let area = 8. * o.reach * o.width;
@@ -630,9 +637,14 @@ fn solids(d: &Draft, face: Face<'_, Drafting<'_>>) -> Option<[Option<RegionId>; 
 fn linked(d: &Draft, o: &Opening) -> Option<bool> {
     let of = |side: usize| {
         let c = o.cuts.iter().find(|c| c.side == side)?;
-        d.face(d.edge(c.end.0)?.fins().next()?.face)
+        Some(d.edge(c.end.0)?.fins().next()?.face)
     };
-    let (one, two) = (of(0)?, of(1)?);
+    joined(d, [of(0)?, of(1)?])
+}
+
+/// [`linked`], of a face of each of the two parts.
+fn joined(d: &Draft, [one, two]: [FaceId; 2]) -> Option<bool> {
+    let (one, two) = (d.face(one)?, d.face(two)?);
     let mut parts = crate::classify::Joins::new(d.faces().map(Face::id));
     for e in d.edges() {
         if let [f, g] = e.fins().map(|x| x.face).collect::<Vec<_>>()[..] {
@@ -647,13 +659,15 @@ fn linked(d: &Draft, o: &Opening) -> Option<bool> {
 }
 
 /// Opens each vertex where the cut left two thin ends of one body meeting at a point: six edge
-/// ends, on pieces of both operands, whichever of them has the plane.
+/// ends, on pieces of both operands, whichever of them has the plane; and each straight edge of
+/// four fins where they meet along a line ([`rail`], row PF8542).
 pub(super) fn open(
     d: &mut Draft,
     kept: &BTreeMap<FaceId, Kept>,
     raised: &EndsRaised,
     zone: f64,
     w: &mut Vec<Warning>,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     // perf: one pass over the edges and one sort, on every cut that leaves a plain solid.
@@ -685,10 +699,28 @@ pub(super) fn open(
             found.push((o, area));
         }
     }
+    let rails: Vec<EdgeId> = d
+        .edges()
+        .filter(|e| e.fins().len() == 4)
+        .map(scx_brep::Edge::id)
+        .collect();
+    let mut strips = Vec::new();
+    for e in rails {
+        stop.check()?;
+        let at = |v: VertexId| -> Vec<End> {
+            let from = ends.partition_point(|x| x.0 < v);
+            let here = ends.iter().skip(from).take_while(|x| x.0 == v);
+            here.map(|x| x.1).filter(|x| x.0 != e).collect()
+        };
+        if let Some(strip) = rail::Strip::read(d, e, at, kept, zone, budget, stop) {
+            strips.push(strip);
+        }
+    }
     // Both cuts of an edge between two contacts together: where nothing of it is left, neither
     // contact is opened.
     let mut cuts: BTreeMap<EdgeId, [Option<f64>; 2]> = BTreeMap::new();
-    for c in found.iter().flat_map(|(o, _)| &o.cuts) {
+    let of_strips = strips.iter().flat_map(rail::Strip::cuts);
+    for c in found.iter().flat_map(|(o, _)| &o.cuts).chain(of_strips) {
         if let Some(at) = cuts.entry(c.end.0).or_default().get_mut(c.end.1) {
             *at = Some(c.t);
         }
@@ -700,10 +732,18 @@ pub(super) fn open(
         },
     );
     found.retain(|(o, _)| o.cuts.iter().all(|c| !cuts.contains_key(&c.end.0)));
+    strips.retain(|s| s.cuts().all(|c| !cuts.contains_key(&c.end.0)));
+    for s in strips {
+        // named at the edge: [`crate::uncontacted`] reads an opened line by it
+        let (at, area) = (Entity::Edge(s.edge()), s.area());
+        s.apply(d, raised, zone)
+            .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
+        record(d, w, at, area, zone);
+    }
     for (o, area) in found {
         o.apply(d, raised, zone)
             .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
-        record(d, w, o.v, area, zone);
+        record(d, w, Entity::Vertex(o.v), area, zone);
     }
     Ok(())
 }

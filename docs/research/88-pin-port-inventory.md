@@ -161279,9 +161279,26 @@ the only link between two parts (and for a raised profile, a union, which nothin
 
 Table: plate 30 x 20 x 5, cone and ball, 23 offsets from 1.5e-5 short to 1.5e-5 past, four orders, Prove and Sample, 368 cuts: every
 one clean, the volume the closed form's to 1e-12 (cone) and 1e-7 (ball, the test's own quadrature). At the contact: cone 2577.958644, ball
-2535.539212. The pin (d917cbe37f) refuses both moves there and builds the cut pinched. Not taken: the PR's opening along a straight contact,
+2535.539212. The pin (d917cbe37f) refuses both moves there and builds the cut pinched. Not taken: the PR's opening along a straight contact (PF8542 has its own),
 which has no sole-link question (two posts over a wedge trough, 234, end `Defect(Build)`), and its exception in `mouth.rs`, which main does not
 need. A net's rims are not opened.
+
+### PF8542 as built (2026-12-25): the same along a straight line
+
+A plane cut that stops at the tip of a triangular hole, or along the end of an oval one, left one edge of four fins, unwarned, where the
+material's two sharp ends are joined elsewhere. `build/cusp/rail.rs` gives each end an edge of its own (`Removal::Opened`, the edge's
+warning), after the points of `cusp.rs` and by the same sole-link question: two posts that meet only along the top of a trough stay one edge.
+A corner's new edge stands off both its sides by `d`, midway between the least that parts the two edges by two zones and the zone; a bent
+wall comes back to where it has turned from the plane by half the zone. What each edge stands off its faces is enclosed over the whole edge.
+
+Table: plate 30 x 20 x 5, four triangles and an oval, 13 offsets from 2e-5 short to 2e-5 past, two orders, Prove and Sample; troughs of a
+wedge, a cylinder and an oval, two orders. Wherever the base made the four-fin edge there are now two edges, the full check clean, the volume
+the closed form's to 3e-9 (triangles) and 7e-8 (oval); every other row is the base's. Left as they were: the oval short of the plane, up to
+1e-5 (`ThinnerThanResolution`, before the build); a move or offset exactly onto a triangle's tip (`LoopsCross`; the pin refuses it too); the
+leaning triangle 9e-6 past, pocket first (`Defect(Build)`); the square one 1.1e-5 past (`VertexNotManifold`).
+
+A shell or an offset whose walls meet along a line is refused as before, by name (`4711-shell-block-with-hole-clipped-by-notch`): the contact is
+the answer there, not a detail to open. `uncontacted` is `manifold` that also reads the opening's warning, named at the edge.
 
 ### PF8331 as built (12-24): a cube's corner just past a ball's pole
 

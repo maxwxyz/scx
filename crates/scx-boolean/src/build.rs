@@ -2189,6 +2189,7 @@ fn selected(
             &m.ends_raised,
             reach,
             &mut warnings,
+            budget,
             stop,
         )?;
     }

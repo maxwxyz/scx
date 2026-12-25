@@ -91,7 +91,7 @@ use std::sync::Arc;
 
 use scx_boolean::{
     BooleanError, BooleanOp, Fact, Incidences, NoItems, analytic_reading, boolean, boolean_given,
-    manifold, with_analytics,
+    uncontacted, with_analytics,
 };
 use scx_brep::op::{Cx, Done, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
@@ -2221,7 +2221,7 @@ pub(crate) fn by_boolean(
             ShellWhy::NoCavity,
         )));
     }
-    manifold(&done.body).map_err(OffsetError::Boolean)?;
+    uncontacted(&done).map_err(OffsetError::Boolean)?;
     let changes = own_lineage(done.changes, &done.body, other_changes, t < 0.0);
     // The steps before, the offset's and the Boolean's reports all stand (row `PF3482`).
     let report = before.then(other_report).then(done.report.kind());
@@ -2329,7 +2329,8 @@ pub(crate) fn offset_origins(offset: &Changes, x: Entity) -> Vec<Origin> {
 }
 
 /// The Boolean `a op b` for an offset or a shell, which is a manifold solid: a result with
-/// an edge contact (an edge of more than two fins, D5) is refused by name (`BO31c`).
+/// an edge contact (an edge of more than two fins, D5, or one the build opened) is refused by
+/// name (`BO31c`).
 pub(crate) fn solid_boolean(
     a: &Brep,
     b: &Brep,
@@ -2337,7 +2338,7 @@ pub(crate) fn solid_boolean(
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
     let done = boolean(a, b, op, cx)?;
-    manifold(&done.body)?;
+    uncontacted(&done)?;
     Ok(done)
 }
 
