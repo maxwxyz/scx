@@ -40,4 +40,4 @@ Products, categories, usages and shapes that are complex instances read as the s
 
 ## Checks run
 
-Not final yet. The whole tests, lint and Clippy are running on `f43e50a0`; the results follow here.
+Not final yet. The whole tests, lint and Clippy are running on `5fe46626`; the results follow here.

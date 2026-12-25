@@ -2,7 +2,7 @@ scx-step: STEP export writes descriptions, reference designators and user attrib
 
 Part of https://github.com/tangency-labs/scx/issues/420 (tracker: https://github.com/tangency-labs/scx/issues/436). This is the writing half, points 7 and 8 of the issue.
 
-**Base:** stacked on `claude/step-attributes-read` (the reading half) and on `claude/step-export-omitted` (https://github.com/tangency-labs/scx/issues/422, itself on `claude/step-export-edition`), which is merged in because both change the writer. Only the writer's own commits are new here; the merges bring `claude/step-attributes-read` with its third and fourth review rounds.
+**Base:** stacked on `claude/step-attributes-read` (the reading half) and on `claude/step-export-omitted` (https://github.com/tangency-labs/scx/issues/422, itself on `claude/step-export-edition`), which is merged in because both change the writer. Only the writer's own commits are new here; the merges bring `claude/step-attributes-read` with its third, fourth and fifth review rounds.
 
 ## What changes
 
@@ -46,4 +46,21 @@ Each part states how many attributes it has, by what they are on and by type (se
 
 ## Checks run
 
-Not final yet. The whole tests, lint and Clippy are running on `79d6d7fc`; the results follow here.
+**final: `5ead8e82`**, which contains `claude/step-attributes-read` at `fd61b886` and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
+
+On `5ead8e82`:
+
+- `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 917 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.
+- Whole tests of `scx-p21`: 125 passed, 0 failed.
+- `cargo fmt --all --check`: clean.
+- `cargo xtask lint`: passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+
+On `79d6d7fc`, before the last merge of `claude/step-attributes-read`:
+
+- Whole tests of `scx-step`: 919 passed in 43 test programs, the two long ones among them; 11 ignored, all marked so on `main`; 0 failed.
+- Whole tests of `scx-p21`: 124 passed, 0 failed.
+
+That merge brings `b6cc3d09` and `fd61b886`, which change how the units of attributes and material densities are read. The two long tests do not use that.
+
+`t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed, on `1f63c4a8` of `claude/step-material-products`, which contains this head. Not run: the other tests of `scx-difftest`, and `scx-bench`.
