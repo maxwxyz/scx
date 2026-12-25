@@ -648,7 +648,7 @@ What the 17 AP242 files of NIST have of these kinds
 | value qualifiers | 3: average 2, maximum 1 | ftc_11 |
 | tolerance principle | 4: independency | stc_07 |
 | size as an angle | 1 | ctc_04 |
-| notes | 96 | 13 files |
+| notes (read since slice 13) | 96 | 13 files |
 | drawn callouts | 840 | 16 files |
 
 The value ranges are the ones to look at first: these 35 dimensions state their limits as an
