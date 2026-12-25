@@ -1,6 +1,6 @@
 scx-step: write composite parts in AP242 edition 4 and check their stated counts
 
-Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, b9916aea), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
+Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 5736217c), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
 
 ## What changes
 
@@ -71,18 +71,18 @@ On 211f4e68 (each test failed before its fix):
 
 ## Checks
 
-Run at e6755245e7059b532c21579f6cccaa624392056c, which has #457 at b9916aea merged in:
+Run at 6592f458a974dbd2d99a9987fd84c44301a22eb4, which has #457 at 5736217c merged in:
 
-- `cargo test -p scx-step --test composite`: 115 passed, 0 failed. `cargo test -p scx-step --lib`: 166 passed, 0 failed.
+- `cargo test -p scx-step --test composite`: 118 passed, 0 failed. `cargo test -p scx-step --lib`: 166 passed, 0 failed.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
 
-At 23d47958, five merges earlier:
+At 23d47958, six merges earlier:
 
 - `cargo test -p scx-step`, 41 of 43 test programs, all but the two `coil_groove` ones: 967 passed, 0 failed, 7 ignored.
 - `cargo xtask lint`: passed.
 
-At 668bcb01, six merges earlier: all 43 programs, the two `coil_groove` ones included, 967 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed.
+At 668bcb01, seven merges earlier: all 43 programs, the two `coil_groove` ones included, 967 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed.
 
 - By hand, outside the tests, at f1c0f1c3 (since then the writer leaves more out and writes an angle two layers share once; it has no new kind of record): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
 
-final: e6755245e7059b532c21579f6cccaa624392056c
+final: 6592f458a974dbd2d99a9987fd84c44301a22eb4
