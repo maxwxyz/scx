@@ -163216,9 +163216,29 @@ No body changed.
 - Refused as before by the trim's own names: three equal rounds or chamfers at the tab's front corner with a bevel at the far end; ends whose rail leaves the tail.
 - The pin (d917cbe37f) refuses the requests with a concave edge (`NoRoom`); the corner of three was not asked of it.
 - sampled: none new. retries: none. slow-downs: the run-out ends' topology is read on every plan that gets there (`// perf:` at the site), not measured. pin-shape: none. splits: none new.
-- Open: the cap in the joint build.
+- Open: the cap in the joint build (built since, PF8811 below).
 - Tests: `scx-blend/tests/narrow_end_round.rs`, `a_blend_past_a_bevel_is_refused_where_its_corner_keeps_a_concave_edge_in_one_build` and
   `a_round_past_a_bevel_is_refused_where_its_far_corner_is_a_setback`.
+
+## PF8811 as built (12-25, area-lab-bevel-end-1): a corner of three blends whose edge ends on a bevel at its far end
+
+- Refused before: three rounds or chamfers at a corner, one edge ending on a bevel narrower than its blend. Equal sizes by the crease trim (`BL16`, no turn of two rounds), unlike sizes and those with a
+  concave edge as `RollWhy::NarrowEnd` (PF8578).
+- Now: the part is filled from the bevel out to its foot (the bevel's outline swept along the edge's run-out, cut by the bevel's plane and the cap's), all the asks are blended on that part in one
+  build, and the fill less the part is cut away again (`past_opening/past_bevel.rs`). The edge then ends on the cap's own plane, which is where the joint build cuts it.
+- Chosen from the geometry, before anything is built: an end is capped past a narrower end face (`crease::narrow_ends`, the read of PF8133), and the plan holds a corner the crease trim does not cut (three
+  blended edges, a setback, a bridge to a smaller round built first, any concave chain). Elsewhere the trim keeps its route. A step that gives nothing is refused as `NarrowEnd`.
+- Only for a blend of one size along a line between planes, on a bevel bounded by lines with no other asked edge at its corners. Faces written as nets are put on their planes first where the operation promotes them.
+- The bevel goes with the fill and comes back with the cut: its new face is told as made of it. Made faces and corner fills name the asked edges as before.
+- Beside it, a leave past an end face also runs out where another corner of the plan is set back (`insert::runs_out_first`; it was refused as leaving partway): an edge ending on a square step, three unlike sizes
+  at its other end.
+- Truth: the corner is 60 from the bevel, so the bevel's end takes what one edge's blend takes there alone, `int A(t) dt` beside the sides up to the cap.
+- The pin (d917cbe37f), same tab and bevel: builds every corner of three chamfers right, and of three rounds where two are equal and the third smaller or where they are 4, 4, 3; refuses three equal rounds (`NotSolid`),
+  rounds of 5.018 or 6 with 4 and 3 (`NoRoom`), and every request with the concave edge (`NoRoom`). Those are beyond the pin here.
+- Still refused by name: rounds of unlike sizes at a corner with a concave edge, the long one wider than the bevel (the pin too); a bevel past which the side leans back in, at 6.
+- sampled: none new. retries: none. slow-downs: on a plan with such a corner or a concave chain, PF8133's read at every end; where it applies, three Booleans an end, the bevel's own cuts and a second
+  plan, on requests refused before (`// perf:`); not measured. pin-shape: none. splits: none new.
+- Tests: `scx-blend/tests/narrow_end_round.rs`: `a_corner_of_three_leaves_the_blend_at_the_bevels_foot`, `unlike_rounds_beside_a_concave_edge_past_a_bevel_are_refused`, and PF8578's two, which now build (`.._stops_at_its_foot_..`).
 ## PF7703 as built, the taper (2026-12-24, area-lab-ovals-cross-1): two ellipse arcs at a sharp corner
 
 - The case: two tapered ovals of one sketch, B 1 mm lower, so they only cross; A cut along B's top, as the user's picks leave it. A's own taper was

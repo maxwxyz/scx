@@ -9,7 +9,8 @@
 //! `run t / deep` past the edge's end, `(run / deep) int_0^deep A(t) dt` beside the bevel. The
 //! narrow end past it keeps its corner whole.
 //!
-//! Row `PF8295`: with concave edges asked too. Row `PF8578`: with a corner at the edge's far end.
+//! Row `PF8295`: with concave edges asked too. Rows `PF8578` and `PF8811`: with a corner at the
+//! edge's far end.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -679,11 +680,11 @@ fn flange_foot(b: &Brep) -> EdgeId {
 /// other vertex. The corner lies 60 from the bevel, so whatever it takes, the bevel's end takes
 /// what it takes beside [`tab`]: `int_0^3 A(t) dt` more than the same request on the part with no
 /// bevel. A request that the passes part builds so; one whose corner keeps both bends in one
-/// build is refused by name. It was cut on the bevel's plane carried on: `(d - 3)^3 / 6` too much
-/// a chamfer of `d`, 0.0105 to 0.578 a round. A chamfer beside a round goes second, along the
+/// build is blended on the part filled to the bevel's foot (row `PF8811`). It was cut on the bevel's
+/// plane carried on: `(d - 3)^3 / 6` too much a chamfer of `d`, 0.0105 to 0.578 a round. A chamfer beside a round goes second, along the
 /// round: it builds where its rail stays on the faces past the bevel, and is refused where not.
 #[test]
-fn a_blend_past_a_bevel_is_refused_where_its_corner_keeps_a_concave_edge_in_one_build() {
+fn a_blend_past_a_bevel_stops_at_its_foot_beside_a_concave_edge_in_one_build() {
     let sized = |edge: EdgeId, ask: Ask| {
         let (size, section) = match ask {
             Ask::Round(r) => (Size::Radius(mm(r)), Section::Circle),
@@ -716,10 +717,10 @@ fn a_blend_past_a_bevel_is_refused_where_its_corner_keeps_a_concave_edge_in_one_
                 let turned = Ask::Chamfer(u, u);
                 // long edge, with the flange's edge, upright, whether refused past the bevel
                 let mut asked = vec![
-                    (Ask::Round(d), false, Ask::Round(u), true),
+                    (Ask::Round(d), false, Ask::Round(u), false),
                     (Ask::Round(d), true, Ask::Round(u), false),
                     (cut, false, turned, false),
-                    (cut, true, turned, true),
+                    (cut, true, turned, false),
                 ];
                 if u == 2.0 {
                     asked.push((cut, false, Ask::Round(u), d > 4.0 || tail < 10.0));
@@ -765,11 +766,10 @@ fn a_blend_past_a_bevel_is_refused_where_its_corner_keeps_a_concave_edge_in_one_
 
 /// Row `PF8578`: the same without a concave edge. [`tab`]'s long edge meets the front's bottom
 /// edge and its upright at a corner of three rounds, 60 from the bevel. Where the corner is a
-/// setback, of two or three unlike sizes, the round of 4 is refused: the trim that stops it at the
-/// bevel's foot has no such corner, and the build that has one took 0.010483 mm^3 too much. The
-/// passes a pair of one size takes build it.
+/// setback, of two or three unlike sizes, the round of 4 stops at the bevel's foot all the same: on
+/// the part filled to it (row `PF8811`). Cut on the bevel's plane it took 0.010483 mm^3 too much.
 #[test]
-fn a_round_past_a_bevel_is_refused_where_its_far_corner_is_a_setback() {
+fn a_round_past_a_bevel_stops_at_its_foot_where_its_far_corner_is_a_setback() {
     let front = |b: &Brep| {
         let found = b.edges().find(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => {
@@ -785,13 +785,13 @@ fn a_round_past_a_bevel_is_refused_where_its_far_corner_is_a_setback() {
     let square = tab(&[[0.0, 0.0]]);
     let l = Ask::Round(4.0);
     let past = takes_beside(&bevel, l) - takes_beside(&[[0.0, 0.0]], l);
-    for (f, u, refused) in [
-        (2.0, 3.0, true),
-        (5.0, 3.0, true),
-        (3.0, 5.0, true),
-        (2.0, 2.0, false),
-        (3.0, 3.0, false),
-        (6.0, 6.0, false),
+    for (f, u) in [
+        (2.0, 3.0),
+        (5.0, 3.0),
+        (3.0, 5.0),
+        (2.0, 2.0),
+        (3.0, 3.0),
+        (6.0, 6.0),
     ] {
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let what = format!("front {f}, upright {u}, {proofs:?}");
@@ -811,20 +811,6 @@ fn a_round_past_a_bevel_is_refused_where_its_far_corner_is_a_setback() {
                 })
             };
             let made = run(&body);
-            if refused {
-                assert!(
-                    matches!(
-                        made,
-                        Err(InsertError::Unrolled {
-                            why: RollWhy::NarrowEnd { .. },
-                            ..
-                        })
-                    ),
-                    "{what}: {:?}",
-                    made.map(|o| vol(&body) - vol(&o.done.body))
-                );
-                continue;
-            }
             let made = made.unwrap_or_else(|e| panic!("{what}: {e}")).done.body;
             let plain = run(&square)
                 .unwrap_or_else(|e| panic!("{what}: {e}"))
@@ -835,5 +821,161 @@ fn a_round_past_a_bevel_is_refused_where_its_far_corner_is_a_setback() {
             let got = (vol(&body) - vol(&made)) - (vol(&square) - vol(&plain));
             assert!((got - past).abs() <= 1e-7, "{what}: took {got}, not {past}");
         }
+    }
+}
+
+/// Row `PF8811`: the corner at the front of [`tab`], its long bottom edge, the front's bottom edge
+/// and the upright, asked in one request with sizes `l`, `f` and `u`; at both corners of the front
+/// where `both`.
+fn front_corner(body: &Brep, [l, f, u]: [Ask; 3], both: bool) -> Vec<BlendAsk> {
+    let front = body.edges().find(|e| match e.shape() {
+        EdgeShape::Curve { curve, interval } => {
+            let p = curve.point(interval.mid());
+            p.x.abs() < 1e-9 && p.y.abs() < 1e-9 && p.z.abs() < 1e-9
+        }
+        EdgeShape::Collapsed => false,
+    });
+    let mut picks = vec![
+        (long(body, -10.0), l),
+        (front.unwrap().id(), f),
+        (upright(body, 0.0, -10.0), u),
+    ];
+    if both {
+        picks.extend([(long(body, 10.0), l), (upright(body, 0.0, 10.0), u)]);
+    }
+    picks
+        .into_iter()
+        .map(|(edge, ask)| {
+            let (size, section) = match ask {
+                Ask::Round(r) => (Size::Radius(mm(r)), Section::Circle),
+                Ask::Chamfer(d, _) => (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord),
+            };
+            BlendAsk {
+                edges: vec![edge],
+                size,
+                section,
+            }
+        })
+        .collect()
+}
+
+/// The part past the bevel, its sides the blend runs along, the sizes, whether at both corners, nets.
+type Case<'a> = (&'a [[f64; 2]], &'a [[f64; 2]], [Ask; 3], bool, bool);
+
+/// Row `PF8811`: three rounds or three chamfers at a corner, of one size, two or three, whose long
+/// edge ends on a bevel at its far end. The corner lies 60 from the bevel, so the bevel's end takes
+/// what one edge's blend takes there, `int A(t) dt` beside the sides up to its cap, whatever the
+/// corner. The bevel is the body's own face still. On planes and on their nets.
+#[test]
+fn a_corner_of_three_leaves_the_blend_at_the_bevels_foot() {
+    let (r, c) = (Ask::Round, |d| Ask::Chamfer(d, d));
+    let foot = [[0.0, 0.0], [3.0, 3.0]];
+    let tail = [foot[0], foot[1], [13.0, 3.0]];
+    let short = [foot[0], foot[1], [5.0, 3.0]];
+    let steep = [[0.0, 0.0], [1.0, 3.0], [11.0, 3.0]];
+    // the sides past the bevel cap the blend flush: square to the edge, and leaning on out
+    let shoulder = [foot[0], foot[1], [3.0, 4.5], [8.0, 4.5]];
+    let lean = [foot[0], foot[1], [3.3, 6.0], [8.0, 6.0]];
+    let cases: &[Case<'_>] = &[
+        (&tail, &foot, [r(4.0); 3], false, false),
+        (&short, &foot, [r(5.018); 3], false, false),
+        (&tail, &foot, [r(6.0); 3], true, false),
+        (&tail, &foot, [c(4.0); 3], false, false),
+        (&short, &foot, [c(6.0); 3], true, false),
+        (&tail, &foot, [r(4.0), r(4.0), r(2.0)], false, false),
+        (&short, &foot, [r(5.018), r(2.0), r(5.018)], false, false),
+        (&tail, &foot, [r(4.0), r(4.0), r(3.0)], false, false),
+        (&tail, &foot, [r(5.018), r(4.0), r(3.0)], false, false),
+        (&tail, &foot, [c(4.0), c(2.0), c(4.0)], false, false),
+        (&short, &foot, [c(5.018), c(4.0), c(3.0)], false, false),
+        (&steep, &steep[..2], [r(4.0); 3], false, false),
+        (&shoulder, &foot, [r(6.0); 3], false, false),
+        (&lean, &lean[..3], [r(6.0); 3], false, false),
+        (&lean, &lean[..3], [c(4.0); 3], true, false),
+        (&tail, &foot, [r(4.0); 3], false, true),
+        (&shoulder, &foot, [c(6.0); 3], true, true),
+    ];
+    let mut wrong = Vec::new();
+    for &(past, along, sizes, both, nets) in cases {
+        let part = |past: &[[f64; 2]]| {
+            let b = tab(past);
+            if nets {
+                nurbs_twin(&b, &[]).unwrap().body
+            } else {
+                b
+            }
+        };
+        let (body, square) = (part(past), part(&[[0.0, 0.0]]));
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("{past:?}, {sizes:?}, both {both}, nets {nets}, {proofs:?}");
+            let run = |b: &Brep| {
+                let asks = front_corner(b, sizes, both);
+                within(proofs, true, |cx| {
+                    blend_with(b, &asks, &BlendOptions::default(), cx)
+                })
+            };
+            let (made, plain) = match (run(&body), run(&square)) {
+                (Ok(a), Ok(b)) => (a, b.done.body),
+                (a, b) => {
+                    wrong.push(format!("{what}: {:?} {:?}", a.err(), b.err()));
+                    continue;
+                }
+            };
+            if !nets {
+                told_as_asked(&body, &front_corner(&body, sizes, both), &made, &what);
+            }
+            let out = &made.done.body;
+            let full = within(proofs, true, |cx| scx_check::check(out, cx, Scope::Full)).unwrap();
+            if !full.list.is_empty() {
+                wrong.push(format!("{what}: {full:?}"));
+            }
+            let ends = if both { 2.0 } else { 1.0 };
+            let want =
+                ends * (takes_beside(along, sizes[0]) - takes_beside(&[[0.0, 0.0]], sizes[0]));
+            let got = (vol(&body) - vol(out)) - (vol(&square) - vol(&plain));
+            if (got - want).abs() > 1e-7 {
+                wrong.push(format!("{what}: took {got}, not {want}"));
+            }
+            for f in body.faces() {
+                let now = made.done.changes.faces.kept(f.id());
+                if !now.iter().any(|&g| out.face(g).is_some()) {
+                    wrong.push(format!("{what}: {:?} is gone", f.id()));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF8811`: what is still not built there is refused by name: rounds of unlike sizes set back
+/// at a corner with a concave edge (the pin refuses them too).
+#[test]
+fn unlike_rounds_beside_a_concave_edge_past_a_bevel_are_refused() {
+    let body = flanged(&[[0.0, 0.0], [3.0, 3.0], [13.0, 3.0]]);
+    let round = |edge: EdgeId, r: f64| BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let asks = [
+            round(long(&body, -10.0), 4.0),
+            round(flange_foot(&body), 2.0),
+            round(upright(&body, 0.0, -10.0), 2.0),
+        ];
+        let made = within(proofs, true, |cx| {
+            blend_with(&body, &asks, &BlendOptions::default(), cx)
+        });
+        assert!(
+            matches!(
+                made,
+                Err(InsertError::Unrolled {
+                    why: RollWhy::NarrowEnd { .. },
+                    ..
+                })
+            ),
+            "{proofs:?}: {:?}",
+            made.map(|o| vol(&body) - vol(&o.done.body))
+        );
     }
 }

@@ -825,7 +825,8 @@ pub(crate) fn meet(
 /// cap, and cut on the end face's plane carried on it takes too much. So where a concave chain
 /// meets a convex one at a vertex, which keeps both in one build (one apart from them waits for a
 /// second pass, row `PF8295`, `insert::overflow_first`), and where `routed`, a corner of the plan
-/// is not one the trim cuts (a setback).
+/// is not one the trim cuts (a setback). Most such plans never get here: they are blended on the
+/// part filled to the end face's foot ([`crate::past_opening::past_bevel`], row `PF8811`).
 ///
 /// # Errors
 ///
@@ -873,6 +874,67 @@ pub(crate) fn narrow(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Overflow>, InsertError> {
+    let ends = narrow_ends(body, plan, asks, Reach::RunsOut, budget, cx)?;
+    Ok(ends.first().map(NarrowEnd::overflow))
+}
+
+/// Which ends [`narrow_ends`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// The first whose rail runs out past the vertex ([`EndKind::RunsOut`]).
+    RunsOut,
+    /// Every one, also where the rail goes on and leaves its face past the vertex.
+    Every,
+}
+
+/// An end of a convex chain on an end face narrower than its blend, and the cap past it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NarrowEnd {
+    chain: usize,
+    /// The chain's edge ending there.
+    pub(crate) edge: EdgeId,
+    /// Its end vertex.
+    pub(crate) vertex: VertexId,
+    /// The end face.
+    pub(crate) face: FaceId,
+    /// The end face's outward normal.
+    pub(crate) normal: Vec3,
+    /// The unit direction the edge runs out in.
+    pub(crate) out: Vec3,
+    /// The faces beside the edge.
+    pub(crate) sides: [FaceId; 2],
+    /// The cap.
+    pub(crate) cap: crate::narrow_end::RunOut,
+    /// Whether the edge is a line and the blend of one size along it.
+    pub(crate) even: bool,
+}
+
+impl NarrowEnd {
+    /// The end as an overflow of the plan.
+    pub(crate) const fn overflow(&self) -> Overflow {
+        Overflow::End {
+            chain: self.chain,
+            vertex: self.vertex,
+            face: self.face,
+            met: None,
+        }
+    }
+}
+
+/// The ends of `plan` as [`narrow`] reads them, those of `reach`.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn narrow_ends(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    reach: Reach,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<NarrowEnd>, InsertError> {
+    let mut found = Vec::new();
     let tol = cx.doc.resolution().approx().mm();
     let mut flats = Flats::default();
     for c in plan.corners() {
@@ -880,10 +942,14 @@ pub(crate) fn narrow(
             continue;
         };
         let v = c.vertex();
-        if c.kind() != CornerKind::End(EndKind::RunsOut)
-            || plan.meets(*e, v)
-            || plan.rolled_over().iter().any(|r| r.edge == *e)
-        {
+        let ends = match reach {
+            Reach::RunsOut => c.kind() == CornerKind::End(EndKind::RunsOut),
+            Reach::Every => matches!(
+                c.kind(),
+                CornerKind::End(EndKind::RunsOut | EndKind::OnEndFace)
+            ),
+        };
+        if !ends || plan.meets(*e, v) || plan.rolled_over().iter().any(|r| r.edge == *e) {
             continue;
         }
         let mut es: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
@@ -910,9 +976,9 @@ pub(crate) fn narrow(
             continue;
         };
         // a curved end face cuts the blend itself, whatever lies past it
-        if flats.outward(body, g, budget, cx)?.is_none() {
+        let Some(normal) = flats.outward(body, g, budget, cx)? else {
             continue;
-        }
+        };
         // perf: PF8133: where a run-out's end face runs on past the vertex, its section read
         budget.charge(1)?;
         let nets = Nets::default();
@@ -941,16 +1007,24 @@ pub(crate) fn narrow(
                 }
             }
         };
-        if cap.is_some() {
-            return Ok(Some(Overflow::End {
+        if let Some(cap) = cap {
+            found.push(NarrowEnd {
                 chain,
+                edge: *e,
                 vertex: v,
                 face: g,
-                met: None,
-            }));
+                normal,
+                out: -at_end(&r, v).0,
+                sides: r.faces,
+                cap,
+                even: r.taper.is_none() && r.turned.is_none(),
+            });
+            if reach == Reach::RunsOut {
+                break;
+            }
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 /// The cap of the straight blend `r` run on across its end face `g` at `v`

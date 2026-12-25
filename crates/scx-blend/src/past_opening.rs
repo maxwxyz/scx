@@ -65,6 +65,7 @@ use crate::insert::{Blended, InsertError, MadeFace};
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, Size};
 
+pub(crate) mod past_bevel;
 pub(crate) mod past_face;
 
 /// How far the column reaches past the floor below and the end face above, and the support
