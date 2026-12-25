@@ -2,7 +2,7 @@ scx-step: construction geometry is a list of its own for each part
 
 Part of #427 (step 2) and #436 (decision 5).
 
-**Stacked** on #489 (`claude/step-unused-content-findings`, 9cc561ca), which lands first.
+**Stacked** on #489 (`claude/step-unused-content-findings`, bcec701d), which lands first.
 
 A surface in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` came in as a body of the part, and everything else in one was only reported as not used. Now all of it is a list of its own for each part, and none of it is a body.
 
@@ -60,16 +60,20 @@ All eight apply; they have seven causes. Each has a test in `tests/construction.
 
 ## Checks
 
-At ea7c82f5, with the NIST files present:
+At bfd985f6, with the NIST files present:
 
-- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 994 passed, 0 failed, 11 ignored.
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 997 passed, 0 failed, 11 ignored.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
 - Bodies, placements and warnings of the 33 NIST files compared line by line with a9980f3d44: the two construction surfaces of `nist_ctc_04_asme1_rd.stp` are no longer bodies, the "construction geometry" warnings are gone, and four files have the "documents" warning that comes from #489. Nothing else differs.
 
-The tests of `scx-iges`, which imports through `scx-step`, at the same commit: 41 passed, 0 failed.
+The tests of `scx-iges`, which imports through `scx-step`, at the same commit: 41 passed, 0 failed, 0 ignored.
 
 ## Tests of #489 that changed
 
-`what_a_mapped_item_places_counts_with_it` came from #489 and stays, beside the test this branch adds at the same place. It expected a mapped item in a construction sketch to be reported. This branch reads the sketch and what it places, so nothing is reported there, and the test now says so. To keep testing the rule itself, the other cases hold the mapped item with a drawn callout, which nothing reads. The case the part itself places is unchanged. Other cases in `tests/unused.rs` that expected a "construction geometry" warning now expect none.
+`what_a_mapped_item_places_counts_with_it` came from #489 and stays, beside the test this branch adds at the same place. It expected a mapped item in a construction sketch to be reported. This branch reads the sketch and what it places, so nothing is reported there, and the test now says so. To keep testing the rule itself, the other cases hold the mapped item with a drawn callout, which nothing reads. The case the part itself places is unchanged.
 
-final: ea7c82f5db4720346d551bcfd717a62c93d0f55d
+`a_listed_item_holds_all_it_is_made_of`, `a_view_and_a_symbol_hold_their_frames` and `a_tessellated_item_does_not_hide_the_exact_one` came with bcec701d. They list geometry in a construction sketch and look at what is reported of it, and this branch reads that sketch. All their cases and expected values stay. Only the sketch changed: the part maps it through more representations than the reader follows, so it is still left out and reported. The first of them also checks now that a sketch that is read takes what it is made of with it; its mapped item is not in that check, as a bare `PLACEMENT` cannot be read as a place.
+
+Other cases in `tests/unused.rs` that expected a "construction geometry" warning now expect none.
+
+final: bfd985f6ecf6366a32bbc6e422784a59c7a56524
