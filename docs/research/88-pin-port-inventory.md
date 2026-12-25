@@ -166008,3 +166008,33 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF8900 and PF9053 as built (2026-12-25): a blend's end on a net carried on past its own end
+
+A block and a log joined first and then stored as one net: a chamfer, or a round that follows, ends on the log's surface under the block,
+where the log's net has stopped at the wall. Three faults, on one family of bodies.
+
+- **The side edge past the net's last arc** (`Insert::asked_past_arc`). The edge between the block's end and the log runs on past the vertex as a
+  circle; its use on the net was an angle on quarter arcs, but the net goes on past its last arc by that arc's own polynomial, the same circle at
+  other parameters. `past_last_arc` fits the use again there and records the fit's bound; it was not asked where the wall between block and log lies
+  in the net's tangent plane, which is where a round under `Tangent` ends. A chamfer and a round that follows end on the net carried on there too:
+  the plan says which (`ends_on_carried`). Up to the end of the quarter arc the net stops in, the angle's map is that arc's own and the use stays
+  an angle; only past it is it fitted. Before, every size past the log's top was "not a body", or for a round that follows "nothing to follow".
+- **The wrong end of the net, and carried on too short** (`Ctx::walked`, read by `end_box`). Under a block 20 wide the log's net spans 300 degrees,
+  and from about 10 up the rail's end is nearer the net's other end: the net was carried on from there. Near the limit it was carried on by twice the
+  distance at the speed of its side, short of the place, as a conic's own polynomial slows. Both now come from one walk before anything is built: from
+  the blend's vertex toward the rail's end, a step the distance left, on the end piece carried on. It gives the foot, so the side and the length. The foot is
+  then proved by an inversion on the net carried on that far. A place the net holds itself is no such foot, nor one past a seam or a pole: the
+  surface goes on there as another part of the net.
+- **A net that closes on itself** (`Ctx::closes_round`). At 19.99999 of 20 the rail's end is the net's other end, and a net with two ends does not
+  close there. Refused as `PastSideEdge`, naming 19.98999, which builds. The solids build 19.99999.
+- A round that follows a half-round nose stored as nets builds with it: the lab points `follow_f2_3_nurbs` (solidcore's volume) and
+  `follow_f2_9_nurbs` (solidcore fails; the volume of the solid's) were refused.
+- Truth: integrals over the chamfer's and the round's section, no kernel. Solidcore (d917cbe37f) builds these chamfers on the nets at the same volumes.
+- Tests: scx-blend `tests/spline_nose.rs`: `a_block_and_log_of_nets_end_as_the_solids_do`,
+  `a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it` (the form "one net"),
+  `a_chamfer_that_closes_a_net_on_itself_names_the_size_that_fits`, and `a_nose_is_followed_where_it_is_picked` (the nets now held to the volume).
+- Left open, the same before this change on the bodies that were built: for some rounds that follow (wall 3 at 6, wall 10 at 29.99) the Full check
+  leaves the log's net against the round's end undecided at the corner they share (`SsiRefused`). The volumes are right.
+- sampled: no new site. retries: none. splits: none. slow-downs: one inversion and a few derivatives for each rail end on a net end face; the
+  chamfer of 9 on a block 20 wide counts the same instructions as before, within 2 per cent.
