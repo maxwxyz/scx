@@ -102,6 +102,6 @@ After 33c94d1a came 6dbb74ad alone, which changes which listed tessellated items
 
 This pull request ignores no test: every ignored one is ignored on `main` too.
 
-On `main` at f61b022f it has one conflict, in the imports of `crates/scx-step/src/read.rs`: the line has to name both `MissingUnits` and `UnitKind`, `use scx_p21::units::{MissingUnits, UnitKind, Units};`.
+On `main` at f61b022f it has one conflict, in the imports of `crates/scx-step/src/read.rs`: the line has to name both `MissingUnits` and `UnitKind`, `use scx_p21::units::{MissingUnits, UnitKind, Units};`. The same resolution was tested for the pull request below, not for this one.
 
 final: 6dbb74ad

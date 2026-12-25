@@ -40,8 +40,15 @@ Measured once, not kept as a test: a mesh of 1,000,000 points and 1,996,002 tria
 
 | Check | Commit | Result |
 |---|---|---|
-| `cargo test -p scx-step --test write --test tessellated`, with the NIST files | 81416421 | 88 + 92 passed |
+| `cargo test -p scx-step --lib` and every test file but the two `coil_groove_tip` ones, with the NIST files | bc532160 | 962 passed, 7 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_chamfer` | cb1bdb17 | 2 passed, 3 ignored |
+| `cargo test -p scx-step --test coil_groove_tip_feet` | cb1bdb17 | 2 passed, 1 ignored |
+| `cargo test -p scx-p21` | bc532160 | 120 passed |
+| `cargo metadata --locked` (workspace and `crates/scx-lab`), `cargo xtask lint` (with the format check) | bc532160 | passed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | bc532160 | passed |
+
+The two `coil_groove_tip` tests take over 15 minutes each. After cb1bdb17 came only the merges of the last review fixes of the pull request below, which change the reading of tessellated items.
 
 On `main` at f61b022f the branch has two conflicts. One is that of the two pull requests below, in the imports of `crates/scx-step/src/read.rs`. The other is in `crates/scx-step/tests/data/NOTICE`, where both sides add a paragraph at the same place; both stay.
 
-Still running, not a result yet: lint, workspace Clippy and the whole tests of `scx-step` and `scx-p21` at 81416421, which has the fixes of the reviews of the two pull requests below.
+final: bc532160
