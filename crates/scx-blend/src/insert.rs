@@ -10344,14 +10344,23 @@ fn runs_out_first(
     if !plane {
         return Ok(false);
     }
-    // the routed path: a refusal at a plane turn is named by the corner. An end on two end faces (`two`) always takes this path, whose roll
-    // refuses the leave all the same, so it runs out there too, whichever chain that end is of
-    // (row PF6638: a wall's foot rounded with a rib's, the rib's notch such an end)
+    // the routed path: a refusal at a plane turn is named by the corner. An end on two end faces
+    // (`two`) always takes this path, whose roll refuses the leave all the same, so it runs out
+    // there too, whichever chain that end is of (row PF6638: a wall's foot rounded with a rib's, the rib's notch such an end)
     let plane = plan.corners().iter().zip(routes).any(|(c, (_, r))| {
         *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
             && crate::turn::plane_turn(body, plan, c)
     });
     Ok(!plane)
+}
+
+/// Whether `o` is a leave past its planar end face that the analytic roll does not pass over
+/// ([`runs_out_first`]).
+fn refused_beyond(body: &Brep, plan: &Plan, asks: &[BlendAsk], o: &Overflow) -> bool {
+    matches!(*o, Overflow::Leaves { chain, run, leave }
+        if plan.beyond(chain, run, &leave)
+            && !crate::overflow::past_cap(body, plan, chain, run, &leave)
+            && !crate::overflow::past_nxn(body, plan, asks, chain, run, &leave))
 }
 
 /// Whether `e` is the crease's refusal of a chamfer off its face whose links are not lines
@@ -14509,12 +14518,29 @@ fn passes(
         // perf: the decision reads the leave's rounds and end cuts once more, and a plan that
         // runs out is made twice (PF1204)
         let ran_out = if runs_out_first(body, plan, asks, routes, opts, budget, cx)? {
+            let these: Vec<Overflow>;
+            // beside a setback corner only the leaves the roll refuses, as it refused the first
+            // (row PF8811): one it passes over ends as it did
+            let ends = if routes
+                .iter()
+                .any(|(_, r)| matches!(r, CornerRoute::ViaSetback { .. }))
+            {
+                these = plan
+                    .overflows()
+                    .iter()
+                    .filter(|o| refused_beyond(body, plan, asks, o))
+                    .copied()
+                    .collect();
+                crate::plan::RunOut::These(&these)
+            } else {
+                crate::plan::RunOut::Every
+            };
             let plan = crate::plan::plan_run_out(
                 body,
                 asks,
                 tolerance,
                 plan,
-                crate::plan::RunOut::Every,
+                ends,
                 budget,
                 cx.stop,
                 opts.reads(cx.settings.proofs),
