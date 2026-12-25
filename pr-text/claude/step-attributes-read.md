@@ -61,6 +61,8 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 - An attribute without a value is listed and the body imports.
 - Two occurrences with their designators and attributes, text outside ASCII in both encodings, each of the three descriptions alone, groups, both written forms, reference cycles.
 
+`scx-difftest`: `t_p21` compares the text of a file's product structure with the pin's. `formation_description` is a field the pin does not have, so the test leaves it out of that text, as it does the revision. The pinned values are unchanged.
+
 `scx-p21`: the formation's description, plane angle units, time units, simple units and measure items as conversion factors, simple units of no stated size.
 
 **One-off check of complex instances,** not part of the branch: a script wrote every simple instance whose type has supertypes as a complex one, each record with the attributes its own type declares in the AP242 schema. In the 33 NIST files (17 AP242, 16 AP203) these are 405,112 instances. Attributes, left out entries and materials were then the same as for the original, in each of these files and in 252 small files of the tests. The first run had 716 differences in the NIST files. They led to four of the fixes under "Third round" below. The other way round, with each of the 660 named units of the 33 files written as a simple instance, the attributes were the same too.
@@ -199,9 +201,14 @@ Tried on `d02bf398` in `units.rs` alone, not pushed: of the tests in that file t
 
 ## Checks run
 
-**final: `d02bf39895`**, with `main` at `f61b022f` merged in. `SCX_CORPUS_CACHE` was set for all tests.
+**final: `e812b1767`**, with `main` at `f61b022f` merged in. `SCX_CORPUS_CACHE` was set for all tests.
 
-On `d02bf39895`:
+On `e812b1767`:
+
+- `scx-difftest`: the 9 tests of `t_p21` and `t_step_replay` passed.
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+
+On `d02bf39895`, which differs from the head only in `crates/scx-difftest/tests/diff/t_p21.rs`:
 
 - `scx-step`: the library's 169 tests, the 58 of `attributes`, the 62 of `write` and the 8 of `unreadable_units` passed, 0 failed.
 - Whole tests of `scx-p21`: 139 passed, 0 failed.
@@ -211,6 +218,8 @@ On `d02bf39895`:
 
 On `a2bd3be8`, before `main` was merged in: the checks of complex and simple instances described under "Tests", run once, with no difference in the NIST files.
 
-On `ba979a93` of `claude/step-material-products`, which contains this head and `main` at `f61b022f`: whole tests of `scx-step`, 1,010 passed in 48 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them, 9 ignored, 0 failed.
+On `ba979a93` of `claude/step-material-products`, which contains `d02bf39895` and `main` at `f61b022f`: whole tests of `scx-step`, 1,010 passed in 48 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them, 9 ignored, 0 failed.
 
 On `41c4ec70`: `material::read` before and after this branch gave the same result on 40,000 small files made at random (8,190 materials), run once and not part of the branch. The NIST files state no material.
+
+Not run: the other tests of `scx-difftest`, and `scx-bench`.

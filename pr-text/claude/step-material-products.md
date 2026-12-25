@@ -52,13 +52,17 @@ Products, categories, usages and shapes that are complex instances read as the s
 
 ## Checks run
 
-**final: `ba979a93b`**, which contains `claude/step-attributes-write` at `95da8dc18`, `claude/step-attributes-read` at `d02bf39895`, `main` at `f61b022f` and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
+**final: `bfa56a60d`**, which contains `claude/step-attributes-write` at `229eccc49`, `claude/step-attributes-read` at `e812b1767`, `main` at `f61b022f` and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
 
-On `ba979a93b`:
+On `bfa56a60d`:
+
+- `scx-difftest`: the 9 tests of `t_p21` and `t_step_replay` passed.
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+
+On `ba979a93b`, which differs from the head only in `crates/scx-difftest/tests/diff/t_p21.rs`:
 
 - Whole tests of `scx-step`: 1,010 passed in 48 test programs (the library with 186, `attributes` with 60, `write` with 91 and the two long ones, `coil_groove_tip_chamfer` and `coil_groove_tip_feet`, among them), 9 ignored, 0 failed.
 - Whole tests of `scx-p21`: 139 passed, 0 failed.
-- `t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed.
 - `cargo fmt --all --check`: clean.
 - `cargo xtask lint`: passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.

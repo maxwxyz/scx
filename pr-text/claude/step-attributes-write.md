@@ -75,9 +75,14 @@ The eighth round of the reader brought a table of the measure types and their di
 
 ## Checks run
 
-**final: `95da8dc18`**, which contains `claude/step-attributes-read` at `d02bf39895`, with it `main` at `f61b022f`, and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
+**final: `229eccc49`**, which contains `claude/step-attributes-read` at `e812b1767`, with it `main` at `f61b022f`, and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
 
-On `95da8dc18`:
+On `229eccc49`:
+
+- `scx-difftest`: the 9 tests of `t_p21` and `t_step_replay` passed.
+- `cargo xtask lint` and `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+
+On `95da8dc18`, which differs from the head only in `crates/scx-difftest/tests/diff/t_p21.rs`:
 
 - `scx-step`: the library's 177 tests, the 60 of `attributes` and the 90 of `write` passed, 0 failed.
 - Whole tests of `scx-p21`: 139 passed, 0 failed.
@@ -85,6 +90,6 @@ On `95da8dc18`:
 - `cargo xtask lint`: passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 
-On `ba979a93b` of `claude/step-material-products`, which contains this head: whole tests of `scx-step`, 1,010 passed in 48 test programs, the two long ones among them, 9 ignored, 0 failed. `t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed.
+On `ba979a93b` of `claude/step-material-products`, which contains `95da8dc18`: whole tests of `scx-step`, 1,010 passed in 48 test programs, the two long ones among them, 9 ignored, 0 failed.
 
 Not run: the other tests of `scx-difftest`, and `scx-bench`.
