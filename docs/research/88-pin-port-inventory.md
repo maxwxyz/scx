@@ -166054,4 +166054,5 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - `scx_step::views::read`, `Views::shown` and `views::counts` (maxwxyz): cameras, sections, what each draughting model shows and hides; docs/research/100, slice 14. A caller asks for them.
 - `WriteOptions::drawn` (maxwxyz): planes, callouts, placeholders and saved views of a part, slice 15. What does not write is left out and listed, or refuses the file; the file takes the lowest edition that holds what can be written. With none given the file is unchanged.
 - Ours on top: a view shows what its shape places by a mapped item, and not what an `INVISIBILITY` of that item or of its styled item hides; whether a representation lists geometry is asked of it alone; figures that are not finite never agree; a link to a missing entity is listed.
+- A written view shows the part's meshes as well as its bodies. In several files, the views of a part with bodies and components are left out of the part's file, which has not the components, and listed (`DrawnCause::Components`).
 - Tests: scx-step `views`, `write::drawn` (round trips).

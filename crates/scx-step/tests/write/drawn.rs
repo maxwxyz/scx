@@ -9,12 +9,16 @@ use scx_p21::protocol::Ap242Edition;
 use scx_step::callouts::{
     self, Arc, Drawing, Extent, LeaderEnd, LinkTo, Look, Role, Shows, Stroke, Symbol, Triangles,
 };
+use scx_step::ids::Version;
 use scx_step::pmi::{self, Record};
 use scx_step::views::{self, Camera, Projection, Section, Setup, View as ViewRead, Window, counts};
 use scx_step::write::drawn::{
     About, Callout, DrawnCause, Leader, LeaderTo, Piece, Placeholder, Plane, View,
 };
-use scx_step::write::{Drawn, Element, FileNames, Need, Omitted, write_files};
+use scx_step::write::{
+    Drawn, Element, FileNames, Identifier, Ids, Mesh, MeshFace, Need, Omitted, Target, plan_files,
+    write_files,
+};
 
 #[path = "../callouts/files.rs"]
 mod files;
@@ -1470,4 +1474,144 @@ fn the_drawn_pmi_of_the_nist_files_writes_again() {
             assert_eq!(a.section, x.section, "{name}");
         }
     }
+}
+
+/// A view shows a mesh as it shows a body: one that is all the part has, one beside a solid and
+/// one of the solid, each once. An identifier on the solid's record stays where it was.
+#[test]
+fn a_view_shows_the_meshes_of_its_part() {
+    let (b, pmi) = plate();
+    let face = |z: f64| {
+        let points = vec![p(0.0, 0.0, z), p(10.0, 0.0, z), p(0.0, 10.0, z)];
+        (points, vec![MeshFace::new(vec![[0, 1, 2]])])
+    };
+    let lone = |z: f64| {
+        let (points, faces) = face(z);
+        Mesh::new("one", points, faces)
+    };
+    let mut tied = lone(10.0);
+    tied.body = Some(0);
+    let uuid = "0a1b2c3d-0000-5000-8000-000000000001";
+    let identifier = || Identifier {
+        uuid: uuid.into(),
+        version: Version::V5,
+        on: vec![Target::Record {
+            part: 0,
+            record: Record::Datum(0),
+        }],
+    };
+    for (solid, meshes) in [
+        (false, vec![lone(0.0)]),
+        (true, vec![lone(50.0)]),
+        (true, vec![tied.clone()]),
+        (true, vec![lone(50.0), tied]),
+    ] {
+        let count = meshes.len();
+        let mut opts = WriteOptions::default().with_meshes(meshes).drawing(Drawn {
+            part: 0,
+            views: vec![view("All", vec![])],
+            ..Drawn::default()
+        });
+        let part = if solid {
+            opts = opts.identifying(Ids {
+                identifiers: vec![identifier()],
+                ..Ids::default()
+            });
+            Part {
+                name: "P",
+                bodies: vec![Body::new("b", &b)],
+                pmi: pmi.clone(),
+                ..Part::default()
+            }
+        } else {
+            Part {
+                name: "P",
+                ..Part::default()
+            }
+        };
+        let w = run(|cx| write(&[part], 0, &opts, cx)).unwrap();
+        assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+        let (ex, imp) = read_drawn(&w.into_parts().0.text);
+        let (_, v) = back(&ex);
+        let shown = v.shown(&ex, &imp.read, &imp.built);
+        // The global model and the view.
+        assert_eq!((v.views.len(), shown.len()), (1, 2), "{solid} {count}");
+        for of in shown.values() {
+            assert_eq!(of.bodies.len(), usize::from(solid));
+            assert_eq!(of.meshes, (0..count).collect::<Vec<_>>());
+        }
+        if solid {
+            let ids = scx_step::ids::read(&ex);
+            assert_eq!(ids.identifiers.len(), 1);
+            assert_eq!(ids.identifiers[0].uuid, uuid);
+            let on = &ids.identifiers[0].on;
+            let feature = |t: &scx_step::ids::FileTarget| match t {
+                scx_step::ids::FileTarget::Pmi(id) => ex.get(*id).unwrap().has("DATUM_FEATURE"),
+                _ => false,
+            };
+            assert!(on.iter().all(feature), "{on:?}");
+        }
+    }
+}
+
+/// A part with a body and a component has its views left out of its own file, which has not the
+/// component, and they are listed, planned and refused as such; in one file they are written.
+#[test]
+fn views_of_a_part_whose_components_are_elsewhere_are_left_out() {
+    let b = block([0.0; 3], [8.0; 3]);
+    let parts = [
+        Part {
+            name: "Mixed",
+            bodies: vec![Body::new("b", &b)],
+            children: vec![Child {
+                part: 1,
+                placement: at([20.0, 0.0, 0.0]),
+                name: "",
+            }],
+            ..Part::default()
+        },
+        Part {
+            name: "Peg",
+            bodies: vec![Body::new("b", &b)],
+            ..Part::default()
+        },
+    ];
+    let opts = WriteOptions::default().drawing(Drawn {
+        part: 0,
+        planes: vec![Plane {
+            name: String::new(),
+            at: at([0.0; 3]),
+            size: None,
+        }],
+        callouts: vec![plain("note", "note", vec![About::Part])],
+        views: vec![view("one", vec![0]), view("two", vec![])],
+    });
+    let whole = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    assert!(whole.omitted.is_empty());
+    let (ex, imp) = read_drawn(&whole.into_parts().0.text);
+    let (_, v) = back(&ex);
+    let shown = v.shown(&ex, &imp.read, &imp.built);
+    assert!(!shown.is_empty() && shown.values().all(|s| s.bodies.len() == 2));
+    let names = FileNames::of_parts("all.stp", &parts);
+    let files = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+    let plan = run(|cx| plan_files(&parts, 0, &names, &opts, cx)).unwrap();
+    let mixed = &files.parts[0].written;
+    assert_eq!(mixed.omitted, plan.parts[0].plan.omitted);
+    let gone = [0, 1].map(|k| (Piece::View(k), DrawnCause::Components));
+    assert_eq!(left(&mixed.omitted), gone);
+    assert!(files.structure.omitted.is_empty());
+    let (read, v) = back(&parse(&mixed.clone().into_parts().0.text).unwrap().exchange);
+    assert_eq!((read.callouts.len(), v.views.len()), (1, 0));
+    let e = run(|cx| write_files(&parts, 0, &names, &opts.clone().refusing_unwritable(), cx));
+    assert!(
+        matches!(
+            e,
+            Err(WriteError::Drawn {
+                part: 0,
+                piece: Piece::View(0),
+                cause: DrawnCause::Components,
+            })
+        ),
+        "{e:?}"
+    );
 }

@@ -77,6 +77,9 @@ pub enum DrawnCause {
     Camera,
     /// A union or an intersection of nothing in the section, or one nested deeper than 31.
     Section,
+    /// The view shows a part with components, which are in other files
+    /// ([`write_files`](crate::write::write_files)): it would show the part without them.
+    Components,
 }
 
 impl DrawnCause {
@@ -102,6 +105,7 @@ impl DrawnCause {
             Self::TwoDefaults => "step_drawn_two_defaults",
             Self::Camera => "step_drawn_camera",
             Self::Section => "step_drawn_section",
+            Self::Components => "step_drawn_components",
         }
     }
 
@@ -135,6 +139,7 @@ impl fmt::Display for DrawnCause {
             Self::TwoDefaults => "another view is the default one already",
             Self::Camera => "the camera's projection point is not at its origin",
             Self::Section => "the section has a part of nothing, or is nested too deep",
+            Self::Components => "the components of the part it shows are in other files",
         })
     }
 }

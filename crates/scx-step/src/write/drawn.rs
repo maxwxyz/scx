@@ -7,7 +7,8 @@
 //! - lines are polylines, circles, trimmed circles and composite curves; a drawing with triangles
 //!   is tessellated as a whole, its lines too (§8.2);
 //! - every callout is on an annotation plane and in the part's global draughting model; a view is
-//!   a draughting model of its own with one camera, the callouts it shows and the part's shape;
+//!   a draughting model of its own with one camera, the callouts it shows and the part's shape,
+//!   its bodies, meshes and components;
 //! - a callout is linked to the PMI records of [`Part::pmi`](super::Part::pmi) it shows, to the
 //!   items it is about, or to the whole part.
 //!

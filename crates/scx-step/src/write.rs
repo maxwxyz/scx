@@ -1483,12 +1483,18 @@ fn instances(
             }
             if let Some(drawn) = drawn {
                 // An assembly is shown whole, through its own representation; a part alone by
-                // its geometry.
+                // its geometry, bodies and meshes.
                 let assembly = (!p.children.is_empty()).then_some(srep);
                 let context = drawn::Context {
                     at: &anchors,
                     records: &done.records,
-                    shown: reps.iter().flatten().copied().chain(assembly).collect(),
+                    shown: reps
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .chain(meshes.rep)
+                        .chain(assembly)
+                        .collect(),
                     origin,
                     edition: taken.edition,
                     zone,
