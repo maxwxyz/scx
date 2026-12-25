@@ -41,7 +41,8 @@
 //! an endless plane) are SolidCraft's `cad_geom::plane_geom` (PF5069), and [`loop_flatten`] (nearly
 //! flat measured loops put onto their planes) its `cad_geom::loop_flatten` (PF5074). [`chain`]
 //! joins curves and joints end to end from their ends alone, SolidCraft's `cad_geom::chain` and
-//! `run::joined` (PF5072).
+//! `run::joined` (PF5072). [`placement_chain`] proves the range a chain of shifts, turns and fixed
+//! placements ends in while its numbers vary, SolidCraft's `cad_geom::placement_chain` (issue 522).
 
 pub mod align_321;
 pub mod ball;
@@ -55,6 +56,7 @@ pub mod footprint;
 pub mod line;
 pub mod loop_flatten;
 pub mod paper_line;
+pub mod placement_chain;
 pub mod plane;
 pub mod plane_gap;
 pub mod polygon;
