@@ -126,11 +126,12 @@ fn the(ex: &Exchange, name: &str) -> u64 {
     id
 }
 
-/// Three free curves beside a solid, one curve set: one group of one, and the solid as ever.
-/// The file without them, as the crate wrote it, gives no group (every other file the writer's
+/// Three free curves beside a solid, one curve set: read, so no group, and the solid as ever
+/// (`curves.rs` has the curves). A set that no part's shape leads to is not read, and is one
+/// group of one. The file without them, as the crate wrote it, gives no group (every other file the writer's
 /// tests write is checked where it is read back: `write.rs`).
 #[test]
-fn three_free_curves_beside_a_solid_are_one_group() {
+fn free_curves_beside_a_solid_are_read_where_a_part_has_them() {
     let plain = block();
     assert_eq!(groups(&report(&plain)), []);
     let ex = exchange(&plain);
@@ -143,14 +144,14 @@ fn three_free_curves_beside_a_solid_are_one_group() {
 #9005=POLYLINE('',(#9002,#9003));
 #9006=POLYLINE('',(#9003,#9001));
 #9007=GEOMETRIC_CURVE_SET('',(#9004,#9005,#9006));";
-    let beside = with(
-        &plain,
-        &format!(
-            "{set}
-#9008=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#9007),#{context});
-#9009=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{shape},#9008);"
-        ),
+    let set = format!(
+        "{set}
+#9008=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#9007),#{context});"
     );
+    let link = format!("#9009=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{shape},#9008);");
+    let read = with(&plain, &format!("{set}\n{link}"));
+    assert_eq!(report(&read).warnings, []);
+    let beside = with(&plain, &set);
     let got = run(|cx| import(&exchange(&beside), &ReadOptions::default(), cx)).unwrap();
     assert_eq!(groups(&got.read.report), [("curves", 1, 9007)]);
     assert_eq!(got.built.len(), 1);
@@ -162,19 +163,15 @@ fn three_free_curves_beside_a_solid_are_one_group() {
     );
 }
 
-/// A file with nothing but curves, or a face based surface model, says why it gives no body.
+/// A file with nothing but curves no part has, or a constructed solid, says why it gives no body.
 #[test]
 fn a_file_without_a_body_says_what_it_holds() {
-    let set = "#30=POLYLINE('',(#15,#16));\n#31=GEOMETRIC_CURVE_SET('',(#30));";
-    let faces = "#30=PLANE('',#18);
-#31=FACE_SURFACE('',(),#30,.T.);
-#32=CONNECTED_FACE_SET('',(#31));
-#33=FACE_BASED_SURFACE_MODEL('',(#32));";
+    let set = "#30=POLYLINE('',(#15,#16));\n#31=GEOMETRIC_CURVE_SET('',(#30));
+#32=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#31),#14);";
     let csg = "#30=SPHERE('',5.,#15);\n#31=SPHERE('',4.,#15);
 #32=BOOLEAN_RESULT('',.DIFFERENCE.,#30,#31);\n#33=CSG_SOLID('',#32);";
     for (items, records, group) in [
-        ("#18,#31", set, ("curves", 1, 31)),
-        ("#33", faces, ("surface models", 1, 33)),
+        ("#18", set, ("curves", 1, 31)),
         ("#33", csg, ("constructed solids", 1, 33)),
     ] {
         let got = report(&part(items, records));
@@ -183,8 +180,8 @@ fn a_file_without_a_body_says_what_it_holds() {
     }
 }
 
-/// A curve its representation lists by itself is a free curve, and counts once where a set
-/// holds it too.
+/// A curve its representation lists by itself is a free curve that is not read, but for one
+/// that a set which is read holds too.
 #[test]
 fn a_curve_listed_by_itself_counts_once() {
     let curves = "#30=POLYLINE('',(#15,#16));\n#31=POLYLINE('',(#16,#17));";
@@ -195,7 +192,7 @@ fn a_curve_listed_by_itself_counts_once() {
     let set = format!("{curves}\n#32=GEOMETRIC_CURVE_SET('',(#30));");
     assert_eq!(
         groups(&report(&part("#30,#31,#32", &set))),
-        [("curves", 2, 31)]
+        [("curves", 1, 31)]
     );
 }
 
@@ -261,15 +258,12 @@ fn a_listed_surface_is_reported() {
         assert!(got.warnings.contains(&ImportWarning::NoBodies));
         assert_eq!(groups(&got), [("surfaces", 1, 40)], "{surface}");
     }
-    // Listed beside what holds it, it counts with that.
+    // Listed beside a body that is made of it, it is used.
     let held = "#30=PLANE('',#18);
 #31=FACE_SURFACE('',(),#30,.T.);
 #32=CONNECTED_FACE_SET('',(#31));
 #33=FACE_BASED_SURFACE_MODEL('',(#32));";
-    assert_eq!(
-        groups(&report(&part("#30,#33", held))),
-        [("surface models", 1, 33)]
-    );
+    assert_eq!(groups(&report(&part("#30,#33", held))), []);
 }
 
 /// The surface, the curve and the face of a body that was read are used, also where the file
@@ -1069,8 +1063,8 @@ fn a_body_of_no_product_is_reported() {
 }
 
 /// NIST's `nist_ctc_01` (US Government work, fetched by `cargo xtask corpus fetch nist-pmi`,
-/// never committed): its 23 drawn callouts and its one saved view, the one curve set beside
-/// the solid (a point, named so) and its five attributes, and nothing else. Without
+/// never committed): its 23 drawn callouts, its one saved view and its five attributes, and
+/// nothing else; the one curve set beside the solid (a point, named so) is read. Without
 /// `SCX_CORPUS_CACHE` (or the file) the test says so and passes.
 #[test]
 fn nist_ctc_01_names_its_callouts_and_its_view() {
@@ -1086,12 +1080,13 @@ fn nist_ctc_01_names_its_callouts_and_its_view() {
     let ex = exchange(&String::from_utf8_lossy(&bytes));
     let got = read(&ex, &ReadOptions::default()).unwrap();
     assert_eq!(got.bodies.len(), 1);
+    let sets = got.curves.iter().map(|c| (c.entity, c.name.as_str()));
+    assert_eq!(sets.collect::<Vec<_>>(), [(634, "point")]);
     assert_eq!(
         groups(&got.report),
         [
             ("drawn annotations", 23, 607),
             ("saved views", 1, 16),
-            ("curves", 1, 634),
             ("attributes", 5, 4296),
         ]
     );

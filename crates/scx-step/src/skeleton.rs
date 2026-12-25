@@ -59,7 +59,8 @@ pub struct FacePlan {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShellPlan {
     /// The `CLOSED_SHELL` or `OPEN_SHELL` (the shell an oriented shell wraps); for a face
-    /// read on its own ([`Unlisted::Face`]), the face.
+    /// read on its own ([`Unlisted::Face`]), the face; for the faces of a
+    /// `FACE_BASED_SURFACE_MODEL`, all its sets in one, the model.
     pub entity: u64,
     /// Its role in the body.
     pub role: ShellRole,
@@ -293,11 +294,23 @@ pub(crate) fn body(
             Ok((SolidOrSheet::Sheet, shells))
         }
         BodyKind::FaceBasedSurfaceModel => {
-            let shells = refs(id, p, 1)?
-                .into_iter()
-                .map(|s| shell(ex, s, ShellRole::Surface).map_err(|x| x.within(id)))
-                .collect::<Result<Vec<_>>>()?;
-            Ok((SolidOrSheet::Sheet, shells))
+            // Its sets may meet along edges, as the faces of one do, so all are one shell, a set
+            // turned by its orientation turned face by face.
+            let mut all = ShellPlan {
+                entity: id,
+                role: ShellRole::Surface,
+                closed: false,
+                reversed: false,
+                faces: Vec::new(),
+            };
+            for set in refs(id, p, 1)? {
+                let set = shell(ex, set, ShellRole::Surface).map_err(|x| x.within(id))?;
+                all.faces.extend(set.faces.into_iter().map(|mut f| {
+                    f.reversed ^= set.reversed;
+                    f
+                }));
+            }
+            Ok((SolidOrSheet::Sheet, vec![all]))
         }
         _ => Err(wrong(e, id, "a body this crate reads")),
     }

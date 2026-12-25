@@ -521,7 +521,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         .filter(|i| i.kind != ConstructionKind::Tessellated)
         .map(|i| i.entity)
         // A set that holds what is not read is reported, though its curves are.
-        .chain(curves.iter().map(|c| c.entity).filter(|c| curves::is_all_read(ex, *c)))
+        .chain(set_by.keys().copied().filter(|set| curves::is_all_read(ex, *set)))
         .collect();
     // The mapped items that lead to one are used, but not all they lead to.
     let mapped = products

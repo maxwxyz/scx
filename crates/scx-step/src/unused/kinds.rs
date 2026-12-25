@@ -4,7 +4,8 @@
 //!
 //! **A reader that takes a new kind moves its name from [`GROUPS`] to [`KNOWN`].** A group that
 //! is left empty goes. Every list is sorted, one name a line, and no name stands twice (the
-//! tests here). A kind in neither list is reported by its own name.
+//! tests here). A kind in neither list is reported by its own name. The sets of curves stay in
+//! [`GROUPS`]: one that is read is passed over by its id, one of no part's shape is reported.
 
 /// The kinds no reader of this crate takes, under the name their group is reported by, in the
 /// order they are reported.
@@ -140,7 +141,6 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("geometric sets", &["GEOMETRIC_SET"]),
-    ("surface models", &["FACE_BASED_SURFACE_MODEL"]),
     (
         "constructed solids",
         &[
@@ -503,6 +503,7 @@ pub(super) const KNOWN: &[&str] = &[
     "DRAUGHTING_PRE_DEFINED_CURVE_FONT",
     "DRAUGHTING_PRE_DEFINED_TEXT_FONT",
     "EDGE",
+    "EDGE_BASED_WIREFRAME_SHAPE_REPRESENTATION",
     "EDGE_CURVE",
     "EDGE_LOOP",
     "ELEMENTARY_SURFACE",
@@ -512,6 +513,7 @@ pub(super) const KNOWN: &[&str] = &[
     "FACE",
     "FACETED_BREP",
     "FACETED_BREP_SHAPE_REPRESENTATION",
+    "FACE_BASED_SURFACE_MODEL",
     "FACE_BOUND",
     "FACE_OUTER_BOUND",
     "FACE_SURFACE",
@@ -626,6 +628,7 @@ pub(super) const KNOWN: &[&str] = &[
     "SHAPE_REPRESENTATION",
     "SHAPE_REPRESENTATION_WITH_PARAMETERS",
     "SHELL_BASED_SURFACE_MODEL",
+    "SHELL_BASED_WIREFRAME_SHAPE_REPRESENTATION",
     "SOLID_MODEL",
     "SPECIFIED_HIGHER_USAGE_OCCURRENCE",
     "SPHERICAL_SURFACE",
@@ -677,6 +680,7 @@ pub(super) const KNOWN: &[&str] = &[
     "VERTEX",
     "VERTEX_LOOP",
     "VERTEX_POINT",
+    "VERTEX_SHELL",
     "VIEW_VOLUME",
     "WEEK_OF_YEAR_AND_DAY_DATE",
 ];
