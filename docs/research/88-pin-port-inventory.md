@@ -166025,3 +166025,11 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - **The scan** of the bend rows (`sector.rs`) reads each coefficient's unknowns side by side and weighs the directions once a patch: up to 24 percent of a build beside a wall, the arithmetic as before.
 - **Found by it:** a patch's border whose gap search ran out of work before any bracket was told as a defect (`scx-repair/src/patch.rs`); it is `Exhausted` now.
 - Tests: `scx-blend/tests/even_setback.rs`. Two of its three tests fail with the old rule.
+
+## PF9063 as built (12-25): a patch whose work ran out says so
+
+- **What was wrong.** With a small budget the search for a corner's setbacks (`blend_patched_sizes`) answered "none builds" instead of `Exhausted`: at a setback of 2.3 on the box with rounds 2 at 1,500, 2,750, 3,000 and 3,750 units, at 2.2 at 1,750, 3,000 and 3,250. Asked 2.5, which builds, the patch itself was refused `OffFill` at 2,250 and 2,500.
+- **Cause.** The gap between an edge and the patch is searched to a bracket. When the budget ended that search, `held_to_runs` (`scx-repair/src/patch.rs`) took the bracket's upper end for the gap, found it past the tolerance and named a fault of the patch.
+- **Now** a bracket the budget cut short counts only where it tells which side of the tolerance the gap is on; otherwise the answer is `Exhausted`. One that precision ended counts as before. The same rule holds where a sheet's own edge is joined in (`rim::pcurve_on`) and for a cap on a support (`place_on`), and a pcurve writer's own `Exhausted` is no longer told as the hole's fault (`pcurve_fail`).
+- With work to spare nothing changes. sampled: none. retries: none. slow-downs: none.
+- Tests: `scx-blend/tests/patched_corners.rs` `a_search_out_of_budget_names_nothing`, `scx-repair/tests/patch.rs` `work_that_runs_out_is_never_a_fault_of_the_hole`.
