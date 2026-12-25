@@ -166008,3 +166008,33 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF8816, PF8753 as built (12-25): a coil's end moved, with walls that run on
+
+- **What was wrong.** Offset Face put a round wire's end outwards nowhere (`NoPoint`; before PF8710 a whole turn
+  went without a word), and refused augers from half a turn on and tapered coils of straight-sided wire at
+  every length. A face's move (`scx_local::move_faces`, Transform Face) refused every coil's end, either way.
+- **A line of the walls runs on** (`replace/runs_on.rs`). An unchanged edge that is a line of its walls' nets, a
+  round wire's seam or a corner edge between two walls, is the continued nets' line: its own curve
+  stops at the old end, and the section of two continued walls through it ends where they do, which the
+  section does not resolve. This is the pin's `extend_trim_edges` (an iso UV trim on the extended surface).
+- **Only an identified line.** Each use's pcurve holds one parameter exactly and runs evenly in the other, so each
+  wall gives its line on the edge's own parameter. The two lines are proved within the tolerance of each other at
+  every parameter both walls reach, over the old edge and both continuations (`deviation::distance_within`, a bound,
+  no stations), and the edge runs on as far as both do. Anything else keeps its curve or is met by the section
+  (review 1291V: a first form read three points and the ends, and an edge that bows between them passed).
+  Every coil of the size tables is such a line.
+- **The margin's bound, span by span** (`scx_surface::extend::shortest_across`). A continuation is sized by
+  its speed half way across a side and asked again by the shortest length across. That length was bounded along
+  one mean direction of the whole row. The rows of a flank turned half round or more head every way, so
+  there was no bound and no second ask: an auger's flank ended 0.69 mm past its end at radius 3, short of a plane 1 mm out.
+  Just under half a turn the bound is next to nothing and asked for a continuation without end. Where it asks for more than the
+  size of the surface made, each knot span now has its own direction; every other row keeps the pin's bound and size. The pin refuses
+  the auger (`LoopGapUncertified`, both ends at one turn, one of the two at 0.6 of a turn).
+- **Straight, not round.** A wall that is no cylinder runs on along its end tangent, as the pin's: a round wire's end
+  out by 1 adds 3.14159 (one turn: 200.53368 in both), where the helix run on would add 3.14689. A cylinder or a
+  flat helicoid's radial edge at a cylinder runs on round the axis, so squares and augers add the helix's own.
+- **Beyond the pin.** Augers' ends and tapered square wire, above. `transform_face` in the pin moves a square
+  coil's end at 0.25 of a turn and refuses it at 0.6 and 1.
+- **Still refused.** An auger's end out past its inner radius, 3: the plane misses the shaft. And by 2.7 and 2.9, just
+  short of it: the flank run on straight meets the shaft there on a line that starts far inside it, past the continued net.
