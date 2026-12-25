@@ -255,17 +255,27 @@ const TOLERANCE_RECORDS: [&str; 7] = [
     "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE",
 ];
 
-/// The records of a dimension the reader reads, or skips it by, with [`COMPOSITES`].
-const DIMENSION_RECORDS: [&str; 8] = [
+/// The dimensions the reader reads or, a size as an angle, skips by its name.
+const DIMENSIONS: [&str; 6] = [
     "ANGULAR_SIZE",
     "DIMENSIONAL_SIZE",
     "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
     "DIMENSIONAL_LOCATION",
     "DIRECTED_DIMENSIONAL_LOCATION",
     "ANGULAR_LOCATION",
-    "SHAPE_ASPECT",
-    "SHAPE_ASPECT_RELATIONSHIP",
 ];
+
+/// The dimensions along a path, which the reader has no reading for.
+const PATHS: [&str; 2] = [
+    "DIMENSIONAL_SIZE_WITH_PATH",
+    "DIMENSIONAL_LOCATION_WITH_PATH",
+];
+
+/// Whether `e` is a dimension, of a kind the reader reads or not.
+fn is_dimension(e: &Instance) -> bool {
+    let named = |n: &&str| e.has(n);
+    DIMENSIONS.iter().any(named) || PATHS.iter().any(named)
+}
 
 /// A zone projected out of the part (RP 4.1 §6.9.2.2), and its kind that starts off the part.
 const PROJECTED: &str = "PROJECTED_ZONE_DEFINITION";
@@ -445,7 +455,7 @@ impl Reader<'_> {
         if let Some(e) = self.ex.get(id) {
             if is_tolerance(e) {
                 self.tolerance_losses(id, e, &mut lost);
-            } else if self.values.contains_key(&id) {
+            } else if is_dimension(e) {
                 self.dimension_losses(id, e, &mut lost);
             }
         }
@@ -688,8 +698,11 @@ impl Reader<'_> {
     fn dimension_losses(&self, id: u64, e: &Instance, lost: &mut Lost) {
         for r in e.records() {
             let n = r.name.as_str();
+            let read = DIMENSIONS.contains(&n)
+                || COMPOSITES.contains(&n)
+                || ["SHAPE_ASPECT", "SHAPE_ASPECT_RELATIONSHIP"].contains(&n);
             // A simple instance's one record is its kind, which is read or skipped by name.
-            if e.is_complex() && !DIMENSION_RECORDS.contains(&n) && !COMPOSITES.contains(&n) {
+            if e.is_complex() && !read {
                 lost.push(Loss::Entity(clip(n)));
             }
         }

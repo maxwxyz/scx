@@ -1244,3 +1244,20 @@ fn a_skipped_record_counts_for_the_figure_the_file_states() {
         assert!(mismatch.accounted(), "{entity}: {mismatch:?}");
     }
 }
+
+/// What a complex dimension has beside the records the reader reads is said with it, whether a
+/// value is linked to it or not.
+#[test]
+fn a_dimension_skipped_for_having_no_value_says_its_other_records() {
+    let path = Loss::Entity("DIMENSIONAL_SIZE_WITH_PATH".into());
+    let more = "#60=(DIMENSIONAL_SIZE(#20,'curve length')DIMENSIONAL_SIZE_WITH_PATH(#22));";
+    let got = changed("", "", more);
+    let [skipped] = &got.skipped[..] else {
+        panic!("{:?}", got.skipped);
+    };
+    assert_eq!((skipped.entity, &skipped.why), (60, &Skip::NoValue));
+    assert_eq!(skipped.lost, std::slice::from_ref(&path));
+    let value = "#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#52);";
+    let got = changed("", "", &format!("{more}\n{value}"));
+    assert_eq!((got.skipped, got.partial), (vec![], vec![lost(60, path)]));
+}
