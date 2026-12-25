@@ -11,7 +11,7 @@ The importer gives a part one of its three descriptions and none of the user att
 **Attributes.** `scx_step::attributes::read(&Exchange, &Limits)` returns the attributes and a list of what is not among them, following the CAx-IF recommended practices for user defined attributes 1.8. It is a reader of the parsed file, as `material`, `validation` and `pmi` are. It needs no body and cannot fail, so it cannot stop an import.
 
 - The value is a text, an integer, a real, yes or no, or a measure with its quantity and unit.
-- Lengths and angles are in millimetres and radians, as the geometry is (0.02 in reads as 0.508 mm). Areas, volumes, masses and times are in mm², mm³, g and s. A unit whose size the file does not state, or whose SI prefix STEP does not define, is never taken for 1: the value stays as written, with the unit's name. A value without a unit of its own is in the unit its context gives for that quantity.
+- Lengths and angles are in millimetres and radians, as the geometry is (0.02 in reads as 0.508 mm). Areas, volumes, masses and times are in mm², mm³, g and s. A unit whose size the file does not state, or whose SI prefix STEP does not define, is never taken for 1: the value stays as written, with the unit's name (`second^0.5` for a derived one). A value whose unit is there but cannot be read is listed, not returned without its unit. A value without a unit of its own is in the unit its context gives for that quantity.
 - An attribute is on a part, an occurrence, faces, edges, vertices or bodies, or a PMI record. It carries the name of its group.
 - Both written forms are read: the `GENERAL_PROPERTY` with its association, and the older `PROPERTY_DEFINITION` alone.
 - The default limits are 256 attributes for each part and 4,096 bytes for each text. What is over them is listed with its reason, as is an attribute without a value.
@@ -46,19 +46,20 @@ In `scx-p21`, `Definition` gets `formation_description`, and `units` gets `angle
 
 ## Tests
 
-`crates/scx-step/tests/attributes.rs`, 49 tests. The small files are written in the test, so no data file is added.
+`crates/scx-step/tests/attributes.rs`, 51 tests. The small files are written in the test, so no data file is added.
 
 - All 611 associations of the 17 NIST AP242 files end as an attribute or as an entry with a reason: 367 attributes, 56 PMI notes, 184 past the limit of one part and 4 on a geometric set the writing program keeps for itself. The expected numbers for each file come from a separate script that does not use this code. The test also compares with the counts the files state about themselves. It reads the files from `SCX_CORPUS_CACHE` and passes without them.
 - The three attributes of `nist_ctc_01` by name, value and target.
 - 0.02 in as 0.508 mm, and every other kind of measure with its unit.
 - Twelve units as a simple and as a complex instance side by side, each as the value's own unit, as its context's and for a number without a type. The same for conversion factors in three forms and for derived units without a stated size.
+- Derived units with fractional, large and many exponents by their name, and thirteen units that cannot be read, each value listed with the entity that is the reason.
 - 257 attributes give 256 and one listed. The same for a text of more than 4,096 bytes.
 - An attribute without a value is listed and the body imports.
 - Two occurrences with their designators and attributes, text outside ASCII in both encodings, each of the three descriptions alone, groups, both written forms, reference cycles.
 
 `scx-p21`: the formation's description, plane angle units, time units, simple units and measure items as conversion factors.
 
-**One-off check of complex instances,** not part of the branch: a script wrote every simple instance whose type has supertypes as a complex one, each record with the attributes its own type declares in the AP242 schema. In the 33 NIST files (17 AP242, 16 AP203) these are 405,112 instances. Attributes, left out entries and materials were then the same as for the original, in each of these files and in 141 small files of the tests. The first run had 716 differences in the NIST files. They led to four of the fixes under "Third round" below. The other way round, with each of the 660 named units of the 33 files written as a simple instance, the attributes were the same too.
+**One-off check of complex instances,** not part of the branch: a script wrote every simple instance whose type has supertypes as a complex one, each record with the attributes its own type declares in the AP242 schema. In the 33 NIST files (17 AP242, 16 AP203) these are 405,112 instances. Attributes, left out entries and materials were then the same as for the original, in each of these files and in 170 small files of the tests. The first run had 716 differences in the NIST files. They led to four of the fixes under "Third round" below. The other way round, with each of the 660 named units of the 33 files written as a simple instance, the attributes were the same too.
 
 ## Review findings
 
@@ -141,6 +142,12 @@ Unchanged: `unknown_prefix` is asked only about units with a `LENGTH_UNIT` recor
 
 **5051775690:** Correct, fixed in `b6cc3d09`. The value of a conversion factor is now read by `units::measure_record`, which takes a simple `MEASURE_REPRESENTATION_ITEM` after its name. The sizes in `units.rs` had the same gap, so a length, an angle, a mass or a time with such a factor was not converted (2 `INCH` stayed 2 `INCH`); now it is. The test has each factor as a `.._MEASURE_WITH_UNIT`, a simple item and a complex item, in simple and complex units. How geometry reads a factor is unchanged.
 
+### Sixth round
+
+**5051927833:** Correct, fixed in `d53a3a71`. A derived unit's name is now made from all of its elements, with any exponent, as in `metre second^-0.5`. The bounds of eight elements and of whole exponents up to 9 are only for working out a size, so a unit past them (`metre^12`) keeps its name too; it lost it before. An element that cannot be read, an exponent among them, leaves the value out with `Reason::Unread` and the element's id.
+
+Found while fixing it, in the same commit: a unit or an element that is not in the file, a `DERIVED_UNIT` without elements, and a unit that is no reference also gave the value without a unit and no entry. They are listed as `Reason::Dangling` or `Reason::Unread`.
+
 ## Merging
 
 This branch conflicts in `crates/scx-p21/src/units.rs` with https://github.com/tangency-labs/scx/pull/437 and https://github.com/tangency-labs/scx/pull/485, which give a unit with an undefined SI prefix no size as well. The version of https://github.com/tangency-labs/scx/pull/485 applies: there such a unit has no size for geometry either, and only a length unit that the context itself names is still read as 1000 mm, with a warning. Nothing of either branch is merged here. To resolve it:
@@ -158,26 +165,32 @@ This branch conflicts in `crates/scx-p21/src/units.rs` with https://github.com/t
 - In `reading`, which was `factor`, put `let bare = ..;` and the closure `own` of this branch before the `SI_UNIT` and read `own("SI_UNIT")`. In the conversion below it, add `let kind = if bare { of.kind } else { kind };` after `let of = reading(..)?;`.
 - The last line of the test `a_prefix_step_does_not_define_states_no_size` says that geometry still reads the unit as 1000 mm. That is the behaviour https://github.com/tangency-labs/scx/pull/485 changes on purpose, so the line has to expect `None`.
 
-Tried in a local merge of `fd61b886` with https://github.com/tangency-labs/scx/pull/485 at `ecd6403c`, not pushed: with the first three steps that line is the only failure in the whole tests of `scx-p21`, and the library tests, `attributes`, `write`, `unknown_prefix` and `unreadable_units` of `scx-step` pass.
+Tried in a local merge of `fd61b886`, whose `units.rs` is that of the head, with https://github.com/tangency-labs/scx/pull/485 at `ecd6403c`, not pushed: with the first three steps that line is the only failure in the whole tests of `scx-p21`, and the library tests, `attributes`, `write`, `unknown_prefix` and `unreadable_units` of `scx-step` pass.
 
 ## Checks run
 
-**final: `fd61b886`**, based on `main` at `3e3dc89396`. `SCX_CORPUS_CACHE` was set for all tests.
+**final: `d53a3a71`**, based on `main` at `3e3dc89396`. `SCX_CORPUS_CACHE` was set for all tests.
 
-On `fd61b886`:
+On `d53a3a71`:
 
-- `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 883 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.
+- `scx-step`: the library's 154 tests, the 51 of `attributes` and the 60 of `write` passed, 0 failed.
 - Whole tests of `scx-p21`: 125 passed, 0 failed.
 - `cargo fmt --all --check`: clean.
 - `cargo xtask lint` (conflicts, format, Clippy with warnings denied, layers, headers): passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 - The checks of complex and simple instances described under "Tests", run once: no difference in the NIST files.
 
-On `d65d1165`, two commits earlier, where the whole tests ran last:
+On `fd61b886`, one commit earlier, where the larger run was:
+
+- `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 883 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.
+- Whole tests of `scx-p21`: 125 passed, 0 failed.
+- Format, `cargo xtask lint` and Clippy over the workspace: clean.
+
+On `d65d1165`, two commits before that, where the whole tests ran last:
 
 - Whole tests of `scx-step`: 885 passed in 43 test programs, `coil_groove_tip_chamfer` and `coil_groove_tip_feet` among them; 11 ignored, all marked so on `main`; 0 failed.
 - Whole tests of `scx-p21`: 124 passed, 0 failed.
 
-The two commits since, `b6cc3d09` and `fd61b886`, change how the units of attributes and material densities are read, which the two long tests do not use.
+The commits since `d65d1165` are `b6cc3d09` and `fd61b886`, which change how the units of attributes and material densities are read, and `d53a3a71`, which changes how the attribute reader names a unit. The two long tests use neither.
 
 On `41c4ec70`: `material::read` before and after this branch gave the same result on 40,000 small files made at random (8,190 materials), run once and not part of the branch. The NIST files state no material.
