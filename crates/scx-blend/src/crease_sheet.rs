@@ -1658,7 +1658,11 @@ fn may_leave_smoothly(
     if run.past() == [false; 2] {
         return Ok(false);
     }
-    let rim = body.edge(run.sole()).map(scx_brep::Edge::shape);
+    // no sheet is made over a pair a seam parts ([`sheet_of`])
+    let Some(edge) = run.pieces().single() else {
+        return Ok(true);
+    };
+    let rim = body.edge(edge).map(scx_brep::Edge::shape);
     let Some(EdgeShape::Curve {
         curve: rim,
         interval: over,
@@ -1666,7 +1670,7 @@ fn may_leave_smoothly(
     else {
         return Ok(true);
     };
-    let Some(reach) = reach_of_feet(body, run.sole(), these, budget, cx)? else {
+    let Some(reach) = reach_of_feet(body, edge, these, budget, cx)? else {
         return Ok(true);
     };
     let in_chain = |g: FaceId| trace.runs().iter().any(|r| r.faces().contains(&g));
