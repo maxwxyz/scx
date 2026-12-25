@@ -1051,8 +1051,8 @@ pub fn read(ex: &Exchange) -> Read {
     if !parts.is_empty() {
         let standards = r.standards();
         for (&shape, pmi) in &mut parts {
-            let pd = ex
-                .get(shape)
+            let pd = r
+                .find(shape)
                 .and_then(|e| e.params().get(2))
                 .and_then(Param::as_ref_id);
             pmi.standard = pd.and_then(|pd| standards.get(&pd).copied());
@@ -1071,7 +1071,7 @@ pub fn read(ex: &Exchange) -> Read {
 /// Whether `e` is an entity of a PMI record, read by [`read`] or not: a datum or its feature, a
 /// dimension, a tolerance or a datum target.
 pub(crate) fn is_record(e: &Instance) -> bool {
-    const OTHERS: [&str; 15] = [
+    const OTHERS: [&str; 10] = [
         "COMMON_DATUM",
         "DATUM",
         "DATUM_FEATURE",
@@ -1079,14 +1079,9 @@ pub(crate) fn is_record(e: &Instance) -> bool {
         "PLACED_DATUM_TARGET_FEATURE",
         "ANGULAR_LOCATION",
         "DIMENSIONAL_LOCATION",
-        "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE",
-        "DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT",
         "DIMENSIONAL_SIZE",
         "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
         "DIRECTED_DIMENSIONAL_LOCATION",
-        "EXTERNALLY_DEFINED_DIMENSION_DEFINITION",
-        "GEOMETRIC_TOLERANCE",
-        "GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE",
     ];
     e.records()
         .iter()
@@ -1429,19 +1424,9 @@ impl<'a> Reader<'a> {
         r
     }
 
-    /// The entity `id`, as [`Exchange::get`] finds it. That one asks each DATA section in turn,
-    /// and a file may have as many of them as entities.
+    /// The entity `id`.
     fn find(&self, id: u64) -> Option<&'a Instance> {
-        match &self.all {
-            InIdOrder::One(one) => {
-                let at = one.binary_search_by_key(&id, |x| x.0).ok()?;
-                one.get(at).map(|x| &x.1)
-            }
-            InIdOrder::Merged(merged) => {
-                let at = merged.binary_search_by_key(&id, |x| x.0).ok()?;
-                merged.get(at).map(|x| x.1)
-            }
-        }
+        self.all.get(id)
     }
 
     fn get(&self, id: u64) -> Why<&'a Instance> {

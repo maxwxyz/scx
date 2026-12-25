@@ -227,11 +227,18 @@ fn clip(text: &str) -> String {
 
 /// The entities of RP 4.1 that are records of their own and that the reader has no reading for,
 /// the most telling name of a complex instance first: a size as an angle, a size or a location
-/// along a path, and a geometric tolerance of no [`ToleranceKind`].
-const UNREAD: [&str; 11] = [
+/// along a path, a location that is a datum feature or between faces turned a stated way, a size
+/// another document defines, and a geometric tolerance of no [`ToleranceKind`]. The three after the
+/// paths are here for their simple instances: a complex one names the dimension or the datum
+/// feature it also is, and is read as that.
+const UNREAD: [&str; 15] = [
     "ANGULAR_SIZE",
     "DIMENSIONAL_SIZE_WITH_PATH",
     "DIMENSIONAL_LOCATION_WITH_PATH",
+    "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE",
+    "DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT",
+    "EXTERNALLY_DEFINED_DIMENSION_DEFINITION",
+    GROUP,
     "GEOMETRIC_TOLERANCE",
     "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE",
     "GEOMETRIC_TOLERANCE_WITH_MODIFIERS",
@@ -245,6 +252,9 @@ const UNREAD: [&str; 11] = [
 /// A tolerance with its material condition as older protocols have it: a record without a
 /// reading.
 const MODIFIED: &str = "MODIFIED_GEOMETRIC_TOLERANCE";
+
+/// One tolerance of a group of features with a datum system for each: a record without a reading.
+const GROUP: &str = "GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE";
 
 /// The kind of `e`, where it is a record of a kind the reader has no reading for. Asked of what
 /// is no dimension and no tolerance the reader reads.
@@ -273,16 +283,19 @@ const DIMENSIONS: [&str; 6] = [
     "ANGULAR_LOCATION",
 ];
 
-/// The dimensions along a path, which the reader has no reading for.
-const PATHS: [&str; 2] = [
+/// The dimensions the reader has no reading for by these names ([`UNREAD`]).
+const UNREAD_DIMENSIONS: [&str; 5] = [
     "DIMENSIONAL_SIZE_WITH_PATH",
     "DIMENSIONAL_LOCATION_WITH_PATH",
+    "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE",
+    "DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT",
+    "EXTERNALLY_DEFINED_DIMENSION_DEFINITION",
 ];
 
 /// Whether `e` is a dimension, of a kind the reader reads or not.
 fn is_dimension(e: &Instance) -> bool {
     let named = |n: &&str| e.has(n);
-    DIMENSIONS.iter().any(named) || PATHS.iter().any(named)
+    DIMENSIONS.iter().any(named) || UNREAD_DIMENSIONS.iter().any(named)
 }
 
 /// A zone projected out of the part (RP 4.1 §6.9.2.2), and its kind that starts off the part.
@@ -321,7 +334,9 @@ pub(super) fn representation(e: &Instance) -> &[Param] {
 pub(super) fn is_tolerance(e: &Instance) -> bool {
     e.records().iter().any(|r| {
         let n = r.name.as_str();
-        TOLERANCE_RECORDS.contains(&n) || n == MODIFIED || ToleranceKind::of(n).is_some()
+        TOLERANCE_RECORDS.contains(&n)
+            || [MODIFIED, GROUP].contains(&n)
+            || ToleranceKind::of(n).is_some()
     })
 }
 
@@ -547,7 +562,7 @@ impl Reader<'_> {
                 }
                 n if TOLERANCE_RECORDS.contains(&n) || ToleranceKind::of(n).is_some() => {}
                 // A simple instance is skipped by this name.
-                MODIFIED if !e.is_complex() => {}
+                MODIFIED | GROUP if !e.is_complex() => {}
                 n => lost.push(Loss::Entity(clip(n))),
             }
         }

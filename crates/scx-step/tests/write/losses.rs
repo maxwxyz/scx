@@ -201,6 +201,22 @@ fn each_entity_without_a_record_is_one_entry_with_its_kind() {
             kind("GEOMETRIC_TOLERANCE"),
         ),
         (
+            "#60=DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT('distance','',#20,#22,(.OPPOSITE.));",
+            kind("DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT"),
+        ),
+        (
+            "#60=DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE('',$,#1,.T.,'distance','',#20,#22);",
+            kind("DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE"),
+        ),
+        (
+            "#60=EXTERNALLY_DEFINED_DIMENSION_DEFINITION(#20,'thread','external size dimension',#99);",
+            kind("EXTERNALLY_DEFINED_DIMENSION_DEFINITION"),
+        ),
+        (
+            "#60=GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE('g','',#40,#20,(#41));",
+            kind("GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE"),
+        ),
+        (
             "#60=PROPERTY_DEFINITION('semantic text','a note',#43);",
             Skip::Notes(1),
         ),
@@ -492,6 +508,9 @@ fn a_skipped_tolerance_of_no_kind_accounts_for_the_files_counts() {
         "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE('bare','',#40,#20,(.FREE_STATE.),#6)",
         "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE('bare','',#40,#20,#6)",
         "MODIFIED_GEOMETRIC_TOLERANCE('bare','',#40,#20,.MAXIMUM_MATERIAL_CONDITION.)",
+        "GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE('bare','',#40,#20,(#42))",
+        "(GEOMETRIC_TOLERANCE('bare','',#40,#20)\
+         GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE((#42)))",
     ] {
         let (data, end) = TEXT.rsplit_once("ENDSEC;").unwrap();
         // Two tolerances, a datum and a size are read.
@@ -517,6 +536,67 @@ ENDSEC;{end}"
             (Count::Elements, 5, 4, 1, true),
         ];
         assert_eq!(is, want, "{bare}");
+    }
+}
+
+/// A simple dimension of a kind the reader has no record for counts as what the file's own
+/// figures have it as; written complex it names the dimension it also is and is read as that,
+/// with its kind said.
+#[test]
+fn a_skipped_dimension_accounts_for_the_files_counts() {
+    let normal = "DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT";
+    let defined = "EXTERNALLY_DEFINED_DIMENSION_DEFINITION";
+    let on_datum = "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE";
+    // The figures: sizes, locations, datum features. A size and a datum are read.
+    for (kind, own, figures) in [
+        (normal, "'','',#20,#22,(.OPPOSITE.)", [1, 1, 1]),
+        (
+            defined,
+            "#20,'diameter','external size dimension',#99",
+            [2, 0, 1],
+        ),
+        (on_datum, "'',$,#1,.T.,'','',#20,#22", [1, 1, 2]),
+    ] {
+        let [sizes, locations, datums] = figures;
+        let (data, end) = TEXT.rsplit_once("ENDSEC;").unwrap();
+        let text = format!(
+            "{data}#60={kind}({own});
+#61=INTEGER_REPRESENTATION_ITEM('number of dimensional sizes',{sizes}.);
+#62=INTEGER_REPRESENTATION_ITEM('number of dimensional locations',{locations}.);
+#63=INTEGER_REPRESENTATION_ITEM('number of datum features',{datums}.);
+#64=PROPERTY_DEFINITION('pmi validation property','',#1);
+#65=REPRESENTATION('',(#61,#62,#63),$);
+#66=PROPERTY_DEFINITION_REPRESENTATION(#64,#65);
+ENDSEC;{end}"
+        );
+        let ex = parse(&text).unwrap().exchange;
+        let got = read_pmi(&ex);
+        let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+        assert_eq!(skipped, [(60, &Skip::Kind(kind.into()))]);
+        let found = counts::check(&ex, &got);
+        assert!(!found.is_empty(), "{kind}");
+        assert!(found.iter().all(counts::Mismatch::accounted), "{found:?}");
+        assert_eq!(found.iter().map(|m| m.skipped).sum::<usize>(), found.len());
+    }
+    let value = "#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#52);";
+    for (kind, complex) in [
+        (
+            normal,
+            format!(
+                "(DIMENSIONAL_LOCATION(){normal}((.OPPOSITE.))DIRECTED_DIMENSIONAL_LOCATION()\
+                 SHAPE_ASPECT_RELATIONSHIP('linear distance','',#20,#22))"
+            ),
+        ),
+        (
+            defined,
+            format!("(DIMENSIONAL_SIZE(#20,'diameter')EXTERNALLY_DEFINED_ITEM('',#99){defined}())"),
+        ),
+    ] {
+        let got = changed("", "", &format!("#60={complex};{value}"));
+        assert_eq!(got.skipped, vec![], "{complex}");
+        let said = lost(60, Loss::Entity(kind.into()));
+        assert!(got.partial.contains(&said), "{:?}", got.partial);
+        assert!(got.parts[0].pmi.find(60).is_some());
     }
 }
 
