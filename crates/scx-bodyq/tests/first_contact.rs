@@ -11,7 +11,7 @@
     clippy::indexing_slicing
 )]
 
-use core::f64::consts::PI;
+use core::f64::consts::{PI, TAU};
 
 use scx_bodyq::{
     BodyqError, BodyqRefusal, FirstContact, Passing, Travel, closest_to_point, contact,
@@ -220,6 +220,83 @@ fn a_pin_on_an_arm_meets_a_wall() {
                 101.0_f64.to_radians(),
                 exact,
             );
+        }
+    }
+}
+
+/// Ways of more than a turn. The arm meets the wall in its first turn however long the way is, and
+/// whichever way round it goes. A ball that climbs as it goes round passes under a post and meets it
+/// a turn later. And past a wall just out of its reach the arm goes round as often as it is asked.
+#[test]
+fn a_way_of_more_than_a_turn() {
+    let about = |f: &Frame, by: f64| {
+        let (o, z) = (at(f, 0.0, 0.0, 0.0), way(f, 0.0, 0.0, 1.0));
+        Travel::turn(o, z, by.to_radians()).unwrap()
+    };
+    for f in frames() {
+        let doc = Document::default();
+        let pin = |x: f64, y: f64| {
+            let made = cylinder(&off(&f, x, y, -3.0), mm(1.0), mm(6.0), &doc);
+            made.unwrap().body
+        };
+        let wall = |y: f64| between(&f, [-150.0, y, -20.0], [150.0, y + 10.0, 20.0]);
+        let first = fmath::asin(0.49).to_degrees();
+        let path = 101.0_f64.to_radians();
+        let near = wall(50.0);
+        for long in [400.0, 1000.0] {
+            meets_at(
+                &near,
+                &pin(100.0, 0.0),
+                &about(&f, long),
+                0.0,
+                long,
+                path,
+                first,
+            );
+        }
+        // from the lowest point of the circle the wall is as far one way round as the other
+        let back = 90.0 + first;
+        let from_below = pin(0.0, -100.0);
+        meets_at(
+            &near,
+            &from_below,
+            &about(&f, 700.0),
+            0.0,
+            700.0,
+            path,
+            back,
+        );
+        meets_at(
+            &near,
+            &from_below,
+            &about(&f, -700.0),
+            0.0,
+            700.0,
+            path,
+            back,
+        );
+
+        // the ball on a radius of 10 climbs 6 each turn; its centre is 2 from the middle of the
+        // post, whose side is 1 from that, when it touches it
+        let post = between(&f, [-12.0, -1.0, 7.0], [-8.0, 1.0, 12.0]);
+        let climbs = ball(&f, 10.0, 0.0, 0.0, 1.0);
+        let turns = 2.5;
+        let (o, z) = (at(&f, 0.0, 0.0, 0.0), way(&f, 0.0, 0.0, 1.0));
+        let screw = Travel::screw(o, z, turns * TAU, mm(6.0 * turns)).unwrap();
+        let want = 1.5 - fmath::asin(0.2) / TAU;
+        let path = fmath::hypot(11.0 * TAU, 6.0);
+        meets_at(&post, &climbs, &screw, 0.0, turns, path, want);
+
+        // out of reach by 0.5
+        for long in [360.0, 1000.0] {
+            match ask(&wall(101.5), &pin(100.0, 0.0), &about(&f, long), 0.25) {
+                FirstContact::Clear { gap, .. } => {
+                    assert!(gap.lower() <= 0.5 + 1e-9 && 0.5 - 1e-9 <= gap.upper());
+                    // the bracket is cut down for a few times the work of the proof
+                    assert!(gap.width() <= 1e-3, "{gap:?}");
+                }
+                got => panic!("{got:?}"),
+            }
         }
     }
 }
