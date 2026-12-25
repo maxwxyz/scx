@@ -166024,11 +166024,32 @@ over, and the file came in as a solid of 1e-4 mm3 or less, or with its sign unde
   z between two rings passed for rounding, and a sound layer of 0.0041 mm3 was refused. An end is a pole for this refusal where it is no wider than 64 epsilons of the surface's width half way along, a spline's proved by its control points
   (`iso_reach`) and never sampled (`SplinePoleSampled`). The import's own poles keep the pin's `1e-9 (1 + |p|)`, under which an open cylinder of radius 0.25 that far out ends in two. What is written too coarsely to be told
   one goes on as before the refusal, and so does a surface of revolution that ends (t2 1300M): far out its points have lost how far off the axis they lie, and an opening of 4e-5 measured as none.
-- **Still wrong** (PF9292): a spindle with exact edges 1,000 mm from the origin is not proved closed, and Sample builds it with no volume and no finding. `torus_patches` states it.
+- **Cured since** (PF9292, below): a spindle with exact edges 1,000 mm from the origin was not proved closed, and Sample built it with no volume and no finding.
 - **Not the file's uncertainty** (t2 1295U). Two rings 0.02 apart that share both circles bound a sound layer of 6.031833 mm3. Held to one torus by an uncertainty of 0.021 it was refused. The rule for balls (PF8246) had the same fault: the
   slab between two balls 0.02 apart was refused as well. Both build now, at gaps of 0.001 to 0.1 and uncertainties on either side.
 - **Table.** Rings with the patch clear of the seams, over either, over both, on the hole's side, most of the way round, 1 degree wide, and two patches; loops written backwards, inches, spline edges, the ring as a spline, two frames, R 1 to
   300, r 11.9 in R 12; balls, cones and cylinders the same way: edges 0 and 1e-6 to 5e-3 off, both ways. Every ring, ball and wall is right in both modes but one: the ring of R 1, r 0.2 at 5e-3 is refused as
   `step_gap_past_body`, as before, and so are some of the others from 0.02 off. The pin builds those.
-- **The apple's rest is not built.** The pin does not build it either (its kernel refuses the record, or its volume).
+- **The apple's rest** was not built here; it is since PF9292.
+- Tests: scx-step `torus_patches`.
+
+### PF9292 as built (12-25)
+
+**A spindle torus as a patch and the rest round it is read as the whole apple or lemon, at any distance.** R 3, r 5 with exact edges, 1,000 to 100,000 mm from the origin, came in under Sample as a solid of about 0 mm3 with no
+finding, and Prove refused it, its sign undecided. Up to 100 mm it was refused as folded (PF9043).
+
+- **Where it went wrong.** Not at a distance: the rest was read as the patch at the origin too. No rule took the face on a spline closed at two poles as the outside of its loop (the pin's `complete_revolved_outside` asks a profile whose
+  height goes one way, and the apple's arc rises past the poles and comes back). Only PF9043's refusal hid it, and that needs a proved pole at each end, which the spline loses to rounding further out. Sample then keeps the sides as read
+  where a shell's sign is undecided (`SolidFacesOut`).
+- **The side** (`assemble/seam/apple.rs`, `spline_outside`). A face on such a spline is the outside of its loops where each is clockwise by its certified area in the surface's own `u` and `v`, the faces beside it settle that
+  (`patch_beside`), and no neighbour on the same surface is the outside too. Its outer bound is the meridian in the middle of the widest stretch the loops leave, proved clear of every edge by four times the allowance
+  (`Curve::proved_apart`). With no such meridian it is refused (`step_waits_seamless`), never read as the patch.
+- **One surface.** Two faces are kin on an identical spline, or on the same part of the same spindle torus by the file's numbers, kept beside the spline: where the two tori start at different angles the splines differ. PF9043's refusal reads
+  the same numbers, so a rest written the patch's way round is refused by name at every distance.
+- **The poles** (`geom::spindle`). The end rows of the part's spline are its apex, one point. Rounded where the torus lies they were rings of 1e-11 mm at 100,000 mm, which the check named `NearlySingular`.
+- **Table.** Apples R 3, r 5 (patch clear of the seam and over it) and R 1.1, r 7.9, the lemon of R 3, r 5, a ring and a horn; circle and spline edges; 0, 1, 10, 100, 1e3, 1e4 and 1e5 mm along x, z and the diagonal; square to the axes and
+  turned askew; both modes. All 304 spindle files are right in both modes
+  (volume within 1e-6 of the closed form, nothing found or left undecided by the Full check). Before, none was: 160 refused as folded, and of the 144 further out Sample built 134 as solids of about 0 mm3 and Prove none. The ring's 76
+  are right as before. Two tori that start 37 degrees apart are right too, but Prove's Full check leaves the crossing of the two splines undecided.
+- **A horn torus** (r = R) as a patch and the rest is refused as folded at every distance, as before: its one pole is not the ends of a spline.
 - Tests: scx-step `torus_patches`.
