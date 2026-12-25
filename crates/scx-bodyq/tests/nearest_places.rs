@@ -695,13 +695,31 @@ fn off_run(r: &Run, p: Point3, q: Point3) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
-/// Whether the pair `p`, `q` belongs to the place, to `by`.
-fn covers(place: &Place, p: Point3, q: Point3, by: f64) -> bool {
+/// Whether `p` is on the entity `on` of the body, to `by`.
+fn is_on(body: &Brep, on: Entity, p: Point3, by: f64) -> bool {
+    let (faces, edges) = match on {
+        Entity::Face(f) => (vec![f], vec![]),
+        Entity::Edge(e) => (vec![], vec![e]),
+        _ => panic!("an area on {on:?}"),
+    };
+    let mut budget = Budget::unlimited();
+    closest_to_point(body, &faces, &edges, p, &mut budget, &Stop::new())
+        .unwrap()
+        .is_some_and(|n| n.distance.mm() <= by)
+}
+
+/// Whether the pair `p`, `q` of the two bodies belongs to the place, to `by`.
+fn covers([a, b]: [&Brep; 2], place: &Place, p: Point3, q: Point3, by: f64) -> bool {
     let w = [place.witness.a.point, place.witness.b.point];
     match &place.spread {
         Spread::Pair => w[0].distance(p).max(w[1].distance(q)) <= by,
         Spread::Run(runs) => runs.iter().any(|r| off_run(r, p, q) <= by),
-        Spread::Area(_) => (p.distance(q) - place.gap.upper()).abs() <= by,
+        Spread::Area(on) => {
+            (p.distance(q) - place.gap.upper()).abs() <= by
+                && on
+                    .iter()
+                    .any(|&[x, y]| is_on(a, x, p, by) && is_on(b, y, q, by))
+        }
     }
 }
 
@@ -768,7 +786,7 @@ impl Tally {
             let least = got.gap().upper();
             if d <= (least + within - 1e-6).max(least + 1e-9) {
                 self.found += 1;
-                if !got.places().iter().any(|s| covers(s, p, q, 1e-2)) {
+                if !got.places().iter().any(|s| covers([a, b], s, p, q, 1e-2)) {
                     self.wrong
                         .push(format!("{case}: {p:?} {q:?} at {d} is not in {:?}", list()));
                     break;
@@ -899,7 +917,7 @@ fn a_small_budget_never_gives_a_list() {
             for p in &reached.places {
                 let [q, r] = [p.witness.a.point, p.witness.b.point];
                 assert!(
-                    whole.places().iter().any(|w| covers(w, q, r, 1e-4)),
+                    whole.places().iter().any(|w| covers([a, b], w, q, r, 1e-4)),
                     "{p:?}"
                 );
             }
