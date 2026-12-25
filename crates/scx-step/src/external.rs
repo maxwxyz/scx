@@ -612,7 +612,10 @@ pub(crate) fn fill(
                 2,
             )
         });
-        let Some(version) = version else { continue };
+        // A document is no product, whatever names it as one.
+        let Some(version) = version.filter(|v| !is_document(ex, *v)) else {
+            continue;
+        };
         below.entry(version).or_default().push(part.definition);
         let product = ex.get(version).and_then(|i| {
             // A complex instance's first record may be a subtype's.
@@ -620,7 +623,7 @@ pub(crate) fn fill(
             id(own.unwrap_or_else(|| i.params()), 2)
         });
         above.insert(part.definition, version);
-        if let Some(product) = product {
+        if let Some(product) = product.filter(|p| !is_document(ex, *p)) {
             above.insert(version, product);
             below.entry(product).or_default().push(part.definition);
         }
@@ -664,9 +667,12 @@ pub(crate) fn fill(
         }
         let of_part = |d: &u64| part_of.contains_key(d) && !documents.contains(d);
         let first = of_what(*property);
-        let part = first
-            .filter(of_part)
-            .or_else(|| first.and_then(of_what).filter(of_part));
+        let part = first.filter(of_part).or_else(|| {
+            first
+                .filter(|f| shape_of(*f).is_some())
+                .and_then(of_what)
+                .filter(of_part)
+        });
         if let Some(definition) = part {
             shapes.entry(definition).or_default().insert(*rep);
         }

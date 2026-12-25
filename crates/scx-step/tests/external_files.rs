@@ -993,6 +993,17 @@ fn a_link_with_an_end_of_another_kind_says_nothing_of_documents() {
         );
         assert_eq!(tied(92, &more), [true, false], "{property}");
     }
+    // The way to the part is over its shape, not over another property of it.
+    let more = "#90=PROPERTY_DEFINITION('','',#94);\n#91=SHAPE_DEFINITION_REPRESENTATION(#90,#92);\n\
+                #92=SHAPE_REPRESENTATION('',(),#9);\n#94=PROPERTY_DEFINITION('mass','',#12);\n";
+    assert_eq!(tied(92, more), [true, true]);
+    // A document is no product, though a definition may name it as its version.
+    let i = read_data(&format!(
+        "{}#50=PRODUCT_DEFINITION('d','',#51,#8);\n#51=DOCUMENT('t','','',$);\n\
+         #60=APPLIED_DOCUMENT_REFERENCE(#40,'',(#51));\n",
+        file(40, "a.stp", ""),
+    ));
+    assert!(files(&i, 50).is_empty());
     // An equivalence of something that is no document makes no document of the part.
     for other in ["#70", "#10", "#9", "#999"] {
         let more = format!("#90=DOCUMENT_PRODUCT_EQUIVALENCE('','',{other},#11);\n");
