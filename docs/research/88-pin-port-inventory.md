@@ -166008,3 +166008,18 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF9325 as built (12-25)
+
+**The product of two intervals is formed directly where all four ends lie in 2^-480 to 2^480** (outside PR #558 by voki6): four products and their least and greatest, with no test of signs and none for subnormal products. The same
+bits as before for every input, so no result changes.
+
+- Why the same: the guard reads the ends' bits without the sign, so it lets no zero, subnormal, infinity or NaN through. The products lie in 2^-960 to 2^960, where the floating product is the one `product` returns and the widening is its
+  plain expression (9e-293 is under 2^-960). None is 0, so equal products have equal bits and the order in which the least is looked for does not matter; the old routes (a point factor, the signs, the four products for a reversed interval)
+  were already the four products bit for bit.
+- Measured: 4,000 million random pairs against the old product and against the exact one in integers (2,534 million took the direct way, 430 million of them with a reversed interval): no bit differs, no exact product outside. 20 million
+  give one hash on x86-64, aarch64 and wasm32.
+- Cost, instructions of the operation alone, release build: box 20 as nets, four top edges rounded 4, 0.418G to 0.386G, its full check 19.83G to 16.98G; a bore cut in it as nets 0.119G to 0.117G, its check 3.85G to 3.40G; four STEP
+  files read 2% to 13% cheaper; the twisted loft with its rounds, checked, 1,578G to 1,454G. On plain boxes and cylinders within 2% either way.
+- slow-downs: a product whose factor has an end at 0 or within 1e-300 of it pays about 16 instructions for the guard (79 to 95). On nets and read files 9% to 25% of the products do, on plain boxes up to half. `// perf:` in the code.
+- Tests: the author's over the cutoffs and special values, and `direct_products_hold_the_exact_ones` (random, reversed, points, ties, against integers). scx-num's unit tests run on aarch64 and wasm32 too.
