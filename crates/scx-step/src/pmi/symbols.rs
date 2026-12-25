@@ -15,8 +15,11 @@ use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::product::representation_params;
 
 use super::counts::PROPERTY;
+use super::losses::{attributes, is_callout, members};
 use super::notes::{Notes, described};
-use super::{FileItem, Line, Note, NoteOn, Reader, Skip, Skipped, Symbol, Why, is_note};
+use super::{
+    FileItem, Line, NOWHERE, Note, NoteOn, Reader, Skip, Skipped, Symbol, Why, is_note, refers,
+};
 
 /// The name of the figure a drawn annotation states its text in.
 const TEXT: &str = "equivalent unicode string";
@@ -93,8 +96,8 @@ pub struct Drawings {
     /// The symbols, in the order of their properties.
     pub symbols: Vec<Drawn>,
     /// Those left out, by their properties: one whose text or features pass what is read of a
-    /// file (as for notes), or a feature the file does not give whole. Each once; the texts
-    /// before the cause are in `symbols`.
+    /// file (as for notes), a feature the file does not give whole, or a drawing or a text it
+    /// refers to and does not have. Each once; the texts before the cause are in `symbols`.
     pub skipped: Vec<Skipped>,
 }
 
@@ -103,23 +106,29 @@ pub struct Drawings {
 #[must_use]
 pub fn drawn(ex: &Exchange) -> Drawings {
     let all = ex.in_id_order();
-    // Most files state none, so nothing else is gathered before one is found.
-    if !all.iter().any(|(_, e)| stated(e).is_some()) {
+    // Many files state none, so nothing else is gathered before a property is found.
+    let states = |e: &Instance| {
+        e.record("PROPERTY_DEFINITION")
+            .is_some_and(|p| named(p, PROPERTY))
+    };
+    if !all.iter().any(|(_, e)| states(e)) {
         return Drawings::default();
     }
     // Each drawn element to what it is linked to.
     let mut links: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for (_, e) in all.iter() {
         if let Some(p) = association(e)
-            && let (Some(to), Some(element)) = (reference(p, 2), reference(p, 4))
+            && let Some(to) = reference(p, 2)
         {
-            links.entry(element).or_default().push(to);
+            for element in elements(p.get(4)) {
+                links.entry(element).or_default().push(to);
+            }
         }
     }
     let reader = Reader::new(ex);
     let mut notes = reader.gather_notes(BTreeMap::new());
     let mut out = Drawings::default();
-    let mut texts_of: BTreeMap<u64, Vec<&str>> = BTreeMap::new();
+    let mut texts_of: BTreeMap<u64, Texts<'_>> = BTreeMap::new();
     for (id, e) in all.iter() {
         // Another property may state its text by the same name: a note does, as `read` has it.
         let Some(on) = e
@@ -130,7 +139,9 @@ pub fn drawn(ex: &Exchange) -> Drawings {
             continue;
         };
         let element = element_of(ex, on);
-        if !links.contains_key(&element) && !ex.get(element).is_some_and(is_drawn) {
+        let linked = links.contains_key(&element);
+        let drawing = ex.get(element);
+        if !linked && drawing.is_some_and(|e| !is_drawn(e)) {
             continue;
         }
         let reps = notes.representations.get(&id).cloned().unwrap_or_default();
@@ -138,21 +149,19 @@ pub fn drawn(ex: &Exchange) -> Drawings {
         for rep in &reps {
             texts_of.entry(*rep).or_insert_with(|| texts(ex, *rep));
         }
-        let mut texts = reps
-            .iter()
-            .filter_map(|rep| texts_of.get(rep))
-            .flatten()
-            .peekable();
-        if texts.peek().is_none() {
-            continue;
-        }
+        let has = || reps.iter().filter_map(|rep| texts_of.get(rep));
         let drawn_as = drawn_kind(ex, element);
+        let mut texts = has().flat_map(|t| &t.known);
         let read = texts.try_for_each(|text| {
             notes.budget.take(1, 0)?;
             let Some(kind) = drawn_as.or_else(|| Kind::of_text(text)) else {
                 return Ok(());
             };
             notes.budget.take(0, text.len())?;
+            // Without the drawing, nothing says what it is on.
+            if !linked && drawing.is_none() {
+                return Err(Skip::Broken);
+            }
             if let Some((shape, on)) = reader.features(element, &links, &mut notes)? {
                 let line = Line {
                     name: String::new(),
@@ -170,6 +179,9 @@ pub fn drawn(ex: &Exchange) -> Drawings {
             }
             Ok(())
         });
+        // A symbol whose text is not there: what it is, only its geometry's name says.
+        let lost = drawn_as.is_some() && has().any(|t| t.missing);
+        let read = read.and_then(|()| if lost { Err(Skip::Broken) } else { Ok(()) });
         // What stops one text stops those after it, so a property is named once.
         if let Err(why) = read {
             out.skipped.push(Skipped {
@@ -191,19 +203,42 @@ fn named(p: &[Param], name: &str) -> bool {
 
 /// Whether `e` is a drawn element: a callout or an annotation, of any kind.
 fn is_drawn(e: &Instance) -> bool {
-    let drawn = |r: &Record| r.name.contains("CALLOUT") || r.name.contains("ANNOTATION");
-    e.records().iter().any(drawn)
+    is_callout(e) || e.records().iter().any(|r| r.name.contains("ANNOTATION"))
+}
+
+/// The drawn elements a link names: one, or a set or list of them, which are typed.
+fn elements(p: Option<&Param>) -> impl Iterator<Item = u64> {
+    let p = match p {
+        Some(Param::Typed { value, .. }) => Some(&**value),
+        p => p,
+    };
+    members(p).iter().filter_map(Param::as_ref_id)
+}
+
+/// What a representation states.
+struct Texts<'e> {
+    known: Vec<&'e str>,
+    /// It, or an item of it, is not in the file.
+    missing: bool,
 }
 
 /// The texts that representation `rep` states.
-fn texts(ex: &Exchange, rep: u64) -> Vec<&str> {
+fn texts(ex: &Exchange, rep: u64) -> Texts<'_> {
     let items = ex
         .get(rep)
         .and_then(representation_params)
-        .and_then(|p| p.get(1)?.as_list())
-        .unwrap_or(&[]);
-    let items = items.iter().filter_map(Param::as_ref_id);
-    items.filter_map(|item| stated(ex.get(item)?)).collect()
+        .and_then(|p| p.get(1)?.as_list());
+    let mut out = Texts {
+        known: Vec::new(),
+        missing: items.is_none(),
+    };
+    for item in items.unwrap_or(&[]) {
+        match item.as_ref_id().and_then(|id| ex.get(id)) {
+            Some(e) => out.known.extend(stated(e)),
+            None => out.missing = true,
+        }
+    }
+    out
 }
 
 /// The text of `e`, where it is the item an annotation states its text in.
@@ -228,9 +263,9 @@ fn reference(p: &[Param], at: usize) -> Option<u64> {
 /// The drawn element a property of `on` is on: that, or what it is in a drawing.
 fn element_of(ex: &Exchange, on: u64) -> u64 {
     ex.get(on)
-        .and_then(|e| e.record("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION"))
-        .and_then(|p| p.iter().find_map(Param::as_ref_id))
-        .unwrap_or(on)
+        .filter(|e| e.has("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION"))
+        .map(|e| attributes(e, "CHARACTERIZED_ITEM_WITHIN_REPRESENTATION", 2))
+        .map_or(on, |p| p.first().map_or(NOWHERE, refers))
 }
 
 /// The most annotations of a callout that are looked at for its kind; the first is to be its
@@ -240,18 +275,12 @@ const LOOKS: usize = 16;
 /// The kind the geometry of the drawn `element`, a callout or an annotation, is named.
 fn drawn_kind(ex: &Exchange, element: u64) -> Option<Kind> {
     let e = ex.get(element)?;
-    let in_callout = |p: &[Param]| -> Vec<u64> {
-        let list = p.iter().find_map(Param::as_list).unwrap_or(&[]);
-        list.iter()
-            .take(LOOKS)
-            .filter_map(Param::as_ref_id)
-            .collect()
+    let annotations: Vec<u64> = if is_callout(e) {
+        let contents = members(attributes(e, "DRAUGHTING_CALLOUT", 1).first()).iter();
+        contents.take(LOOKS).filter_map(Param::as_ref_id).collect()
+    } else {
+        vec![element]
     };
-    let annotations = e
-        .records()
-        .iter()
-        .find(|r| r.name.ends_with("DRAUGHTING_CALLOUT") && !r.params.is_empty())
-        .map_or_else(|| vec![element], |r| in_callout(&r.params));
     annotations.into_iter().find_map(|a| {
         let a = ex.get(a)?;
         // A simple annotation's third is its geometry; a complex one's is its styled item's
