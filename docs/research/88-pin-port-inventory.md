@@ -166034,3 +166034,29 @@ one, with the side face's cut back beside it.
 - Tests: `arc_upright_turn::a_torus_deeper_by_less_than_the_zone_still_runs_on`,
   `curved_setback::two_rounds_beside_a_flat_that_hardly_leans_end_apart`.
 - sampled: none new. retries: none. slow-downs: none; a thin cut no longer solves the turn twice.
+## PF9100 as built (2026-12-25): a NURBS twin's two rounds end apart where the plane's do
+
+`box_sphere_cap` (R 13, y 3, rounds 1.5) at x 3.00008 to 3.00012 and a disc's arc and chord rounded 1 beside a flat leaning
+0.00116 to 0.00125 degrees either way (Prove: to 0.0014) built on planes and were refused on their nets (`blend_finish`,
+`blend_rib`, `blend_too_large`). Three causes, none of them in the surfaces: the same places, the same curves.
+
+- **The reach.** Two side rails that end within four tolerances (2e-5) and the runs' bound are one vertex. A closed-form run adds
+  next to nothing to that (PF7476), a traced one added its whole bound, 2.7e-6 under Sample and 4.8e-6 under Prove. So ends 2.09e-5
+  apart were two vertices on the plane and one on the net, halfway, 1.05e-5 off each round's side: more than the resolution.
+  `Run::reaching` now adds only what a traced bound is over one tolerance: two such errors fit in the four.
+- **The slack past two sides.** Ends 1.65e-5 apart are one vertex on both, 8.2e-6 from the round's corner but past it both ways at
+  once. The finish summed the two overshoots, 1.5e-5: its measure of the distance itself had no enclosure for a blend's face. It
+  now reads the net that face is.
+- **The short first span.** With the short edge kept (2.0e-5 to 2.13e-5 long) the march over a net of several spans starts with
+  6.4e-7, which the curve check reads as an inner pole (PF8620 leaves that march alone, so as not to pass over a bow). The first two spans are
+  now made one after the march, where the one cubic is within the span's share of the tolerance of the two.
+- **Before and after.** 17 places x 3.00001 to 3.001 and 30 leans 0.0005 to 0.005 either way, plain and twin, both modes (188 bodies): 45 refused
+  and 10 with findings before, none now, all clean at Full; no body lost, no count changed, volumes built before within 5e-13. Of these PF8620 alone
+  cures the plain bodies. A twin has its plain body's counts everywhere, and its volume within 3.6e-9 under Prove; under Sample within 5.1e-5 (cube)
+  and 6.7e-6 (disc), the offset the twins had at every place that built before.
+- The pin was asked at x 3.00008, 3.0001, 3.00011 and leans 0.00116, 0.0012, -0.0012: it builds them, with one vertex (43 and 10 edges)
+  where scx keeps the short edge past 2e-5 (45 and 12), on planes as on nets. Its volumes are scx's Prove volumes to 4e-9.
+- Tests: `curved_setback::a_net_twin_of_a_flat_that_hardly_leans_keeps_the_short_edge_too`,
+  `twin_ends_past_a_corner::a_twins_rounds_end_apart_where_the_planes_rounds_do`,
+  `rib_march::tests::a_short_start_on_a_net_of_two_spans_is_no_inner_pole`.
+- sampled: none new. retries: none. slow-downs: none; one more span reading on a march that starts that short.
