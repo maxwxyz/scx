@@ -19,6 +19,7 @@ use scx_p21::exchange::Param;
 use scx_step::attributes::{
     Attribute, Item, LeftOut, Limits, Measure, On, Quantity, Read, Reason, Unit, Value, read,
 };
+use scx_step::material::Target;
 use scx_step::write::{WriteOptions, write_bodies};
 use scx_step::{ReadOptions, import};
 
@@ -1483,6 +1484,7 @@ fn a_shared_label_that_is_too_long_is_looked_through_once() {
     assert!(read.left_out.iter().all(|l| l.reason == reason));
 }
 
+/// A unit whose SI prefix STEP does not define has no stated size, nor has a conversion of it or
 /// the context that names it: the value stays as written under the unit's name.
 #[test]
 fn a_unit_with_an_undefined_prefix_has_no_size() {
@@ -1537,6 +1539,7 @@ fn a_unit_with_an_undefined_prefix_has_no_size() {
     assert_eq!(found, expected);
 }
 
+/// The material reader gives the first name and the first density of a part or of a set of solids.
 /// A property with another one stays an attribute, whole; one that says the same again is given.
 #[test]
 fn a_material_value_the_material_reader_discards_is_an_attribute() {
@@ -1605,6 +1608,7 @@ fn a_material_value_the_material_reader_discards_is_an_attribute() {
     );
 }
 
+/// A material on the shape of an aspect, which the file should not state and the material reader
 /// does not follow, stays an attribute, though it is found on the aspect.
 #[test]
 fn a_material_on_a_target_its_reader_does_not_follow_is_an_attribute() {
@@ -1624,7 +1628,8 @@ fn a_material_on_a_target_its_reader_does_not_follow_is_an_attribute() {
     assert_eq!((*aspect, &**items), (40, &[Item::Body(20)][..]));
 }
 
-/// looked through no more often than the file has entities.
+/// Materials that share a long list of values, or aspects that share a long list of solids, do not
+/// have it looked through for each of them.
 #[test]
 fn materials_that_share_a_long_list_are_looked_through_in_time() {
     let many = |from: u64| (from..).take(SHARING);
@@ -1668,16 +1673,20 @@ fn materials_that_share_a_long_list_are_looked_through_in_time() {
             at + 6
         ) + &property(at, at + 5)
     }));
-    for entities in [values, solids] {
+    for (entities, given) in [(values, true), (solids, false)] {
         let read = in_time(&file(MM, &entities));
         let named: BTreeSet<u64> = (read.attributes.iter().map(|a| a.entity))
             .chain(read.left_out.iter().map(|l| l.entity))
             .collect();
         assert_eq!(named.len(), SHARING);
-        assert!(read.left_out.iter().any(|l| l.reason == Reason::Material));
+        let material = |l: &LeftOut| l.reason == Reason::Material;
+        assert!(read.left_out.iter().any(material));
+        // A list of values is looked through once, so that each of its properties is known.
+        assert!(!given || read.left_out.iter().all(material) && read.attributes.is_empty());
     }
 }
 
+/// A usage or a shape's representation that is a complex instance has its aspect and its items in
 /// the record of its supertype.
 #[test]
 fn a_complex_usage_names_its_items() {
@@ -1708,6 +1717,8 @@ fn a_complex_usage_names_its_items() {
     );
 }
 
+/// Of a context's units of a kind those with a stated size count, whichever record of a complex
+/// conversion factor holds it: two that differ are none, one is the unit beside any without a
 /// size. Without a size there is a unit only where the context names one.
 #[test]
 fn a_contexts_unit_is_the_one_with_a_stated_size() {
@@ -1748,4 +1759,442 @@ fn a_contexts_unit_is_the_one_with_a_stated_size() {
         .collect();
     let expected = cases.map(|(_, value, unit)| measure(Quantity::Length, value, unit));
     assert_eq!(found, expected);
+}
+
+/// Of a list that many aspects share, the entries that name nothing count as looked at too.
+#[test]
+fn a_shared_list_that_names_nothing_is_looked_through_in_time() {
+    let list = vec!["$"; 1 << 20].join(",");
+    let mut entities = format!("#53=SHAPE_REPRESENTATION('',({list}),#5);\n");
+    entities.extend((1000..).step_by(10).take(SHARING).map(|at| {
+        format!(
+            "#{at}=SHAPE_ASPECT('','',#13,.T.);\n#{}=SHAPE_DEFINITION_REPRESENTATION(#{at},#53);\n{}",
+            at + 1,
+            attribute(at + 2, "a", at, &text("x"))
+        )
+    }));
+    let read = in_time(&file(MM, &entities));
+    let shared = |l: &&LeftOut| l.reason == Reason::Shared;
+    assert_eq!(read.left_out.iter().filter(shared).count(), SHARING);
+}
+
+/// The shape of a part or an occurrence that is a complex instance has what it is of in the
+/// record of its supertype, for an attribute on it and for one on an aspect of it. A part that is
+/// one has its number, which is no attribute when it is given again.
+#[test]
+fn a_complex_shape_is_of_its_part() {
+    let shape = |id: u64, of: u64| {
+        format!("#{id}=( PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#{of}) );\n")
+    };
+    let entities = shape(40, PART)
+        + "#41=SHAPE_ASPECT('','',#40,.T.);\n\
+           #42=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#12,#44,$);\n\
+           #44=PRODUCT_DEFINITION('','',#11,$);\n"
+        + &shape(43, 42)
+        + "#46=( CHARACTERIZED_OBJECT('','') PRODUCT_DEFINITION('','',#11,$) );\n"
+        + &alone(130, "part_number", 46, "BR-7")
+        + &attribute(100, "a", 40, &text("x"))
+        + &attribute(110, "a", 41, &text("x"))
+        + &attribute(120, "a", 43, &text("x"));
+    let on: Vec<On> = whole(&file(MM, &entities))
+        .into_iter()
+        .map(|a| a.on)
+        .collect();
+    let aspect = On::Shape {
+        definition: Some(PART),
+        aspect: 41,
+        items: [].into(),
+    };
+    assert_eq!(on, [On::Part(PART), aspect, On::Occurrence(42)]);
+}
+
+/// A value without a unit of its own is in its context's unit of what it measures, whatever that
+/// is: converted where the size is stated, under the unit's name where it is not. A context that
+/// gives no such unit, or two, gives none.
+#[test]
+fn a_context_gives_the_unit_of_every_quantity() {
+    let units = "#40=( MASS_UNIT() NAMED_UNIT(*) SI_UNIT(.KILO.,.GRAM.) );\n\
+         #41=( CONVERSION_BASED_UNIT('minute',#42) NAMED_UNIT(*) TIME_UNIT() );\n\
+         #42=TIME_MEASURE_WITH_UNIT(TIME_MEASURE(60.),#43);\n\
+         #43=( NAMED_UNIT(*) SI_UNIT($,.SECOND.) TIME_UNIT() );\n\
+         #44=AREA_UNIT((#45));\n#45=DERIVED_UNIT_ELEMENT(#48,2.);\n\
+         #46=DERIVED_UNIT((#47));\n#47=DERIVED_UNIT_ELEMENT(#48,3.);\n\
+         #48=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.) );\n\
+         #49=SI_FORCE_UNIT((#40),*,$,.NEWTON.);\n\
+         #50=( CONTEXT_DEPENDENT_UNIT('percent') NAMED_UNIT(#59) RATIO_UNIT() );\n\
+         #51=( NAMED_UNIT(*) SI_UNIT($,.KELVIN.) THERMODYNAMIC_TEMPERATURE_UNIT() );\n\
+         #52=( NAMED_UNIT(*) SI_UNIT($,.DEGREE_CELSIUS.) THERMODYNAMIC_TEMPERATURE_UNIT() );\n\
+         #53=( CONTEXT_DEPENDENT_UNIT('HRC') NAMED_UNIT(#59) );\n\
+         #54=PRESSURE_UNIT((#45));\n#55=PRESSURE_UNIT((#47));\n\
+         #59=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n\
+         #60=( GLOBAL_UNIT_ASSIGNED_CONTEXT((#40,#41,#44,#46,#49,#50,#51,#52,#53,#54,#55)) REPRESENTATION_CONTEXT('','') );\n\
+         #61=GLOBAL_UNIT_ASSIGNED_CONTEXT('','',(#40,#51));\n";
+    let other = |name: &str| Quantity::Other(name.into());
+    let named = |name: &str| Unit::Named(name.into());
+    let cases = [
+        (60, "MASS_MEASURE(2.)", Quantity::Mass, 2000.0, Unit::Gram),
+        (60, "TIME_MEASURE(2.)", Quantity::Time, 120.0, Unit::Second),
+        (
+            60,
+            "AREA_MEASURE(2.)",
+            Quantity::Area,
+            200.0,
+            Unit::SquareMillimetre,
+        ),
+        // A derived unit that is an area's or a volume's by its elements alone.
+        (
+            60,
+            "VOLUME_MEASURE(2.)",
+            Quantity::Volume,
+            2000.0,
+            Unit::CubicMillimetre,
+        ),
+        (
+            60,
+            "FORCE_MEASURE(2.)",
+            other("FORCE_MEASURE"),
+            2.0,
+            named("newton"),
+        ),
+        (
+            60,
+            "POSITIVE_RATIO_MEASURE(2.)",
+            Quantity::Ratio,
+            2.0,
+            named("percent"),
+        ),
+        // Degrees Celsius are no kelvins, and which of the two a temperature is in is not said.
+        (
+            60,
+            "CELSIUS_TEMPERATURE_MEASURE(2.)",
+            other("CELSIUS_TEMPERATURE_MEASURE"),
+            2.0,
+            named("degree celsius"),
+        ),
+        (
+            60,
+            "THERMODYNAMIC_TEMPERATURE_MEASURE(2.)",
+            other("THERMODYNAMIC_TEMPERATURE_MEASURE"),
+            2.0,
+            Unit::Missing,
+        ),
+        (
+            60,
+            "CONTEXT_DEPENDENT_MEASURE(2.)",
+            other("CONTEXT_DEPENDENT_MEASURE"),
+            2.0,
+            named("HRC"),
+        ),
+        (
+            60,
+            "PRESSURE_MEASURE(2.)",
+            other("PRESSURE_MEASURE"),
+            2.0,
+            Unit::Missing,
+        ),
+        (
+            60,
+            "LENGTH_MEASURE(2.)",
+            Quantity::Length,
+            2.0,
+            Unit::Missing,
+        ),
+        // A context that is a simple instance.
+        (61, "MASS_MEASURE(2.)", Quantity::Mass, 2000.0, Unit::Gram),
+        (
+            61,
+            "THERMODYNAMIC_TEMPERATURE_MEASURE(2.)",
+            other("THERMODYNAMIC_TEMPERATURE_MEASURE"),
+            2.0,
+            named("kelvin"),
+        ),
+        (
+            61,
+            "CELSIUS_TEMPERATURE_MEASURE(2.)",
+            other("CELSIUS_TEMPERATURE_MEASURE"),
+            2.0,
+            Unit::Missing,
+        ),
+    ];
+    let mut entities = units.to_owned();
+    entities.extend((0..).zip(&cases).map(|(k, (context, value, ..))| {
+        let item = format!("VALUE_REPRESENTATION_ITEM('',{value})");
+        attribute(100 + 10 * k, "a", PART, &item).replace("),#5);", &format!("),#{context});"))
+    }));
+    let found: Vec<Value> = whole(&file(MM, &entities))
+        .into_iter()
+        .map(|a| a.value)
+        .collect();
+    let expected = cases.map(|(_, _, quantity, value, unit)| measure(quantity, value, unit));
+    assert_eq!(found, expected);
+}
+
+/// Aspects that share a long list of solids are followed as far as the file is long, by the
+/// material reader and by this one alike: a material is given by one of them, not by both and not
+/// by none.
+#[test]
+fn a_material_is_given_by_one_reader_however_many_share_its_solids() {
+    let solids: Vec<String> = (10_000..12_000).map(|id: u64| format!("#{id}")).collect();
+    let mut entities = format!("#53=SHAPE_REPRESENTATION('',({}),#5);\n", solids.join(","));
+    entities.extend(
+        solids
+            .iter()
+            .map(|id| format!("{id}=MANIFOLD_SOLID_BREP('',#21);\n")),
+    );
+    // Each with a solid of its own as well.
+    entities.extend((20_000..).step_by(20).take(200).map(|at| {
+        format!(
+            "#{}=SHAPE_ASPECT('','',#13,.T.);\n#{}=PROPERTY_DEFINITION('','',#{});\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#53);\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{});\n\
+             #{}=SHAPE_REPRESENTATION('',(#{}),#5);\n#{}=MANIFOLD_SOLID_BREP('',#21);\n{}",
+            at + 6,
+            at + 7,
+            at + 6,
+            at + 8,
+            at + 7,
+            at + 9,
+            at + 7,
+            at + 10,
+            at + 10,
+            at + 11,
+            at + 11,
+            attribute(at, "material property", at + 6, &text("steel"))
+        )
+    }));
+    let ex = file(MM, &entities);
+    let materials = scx_step::material::read(&ex).len();
+    let read = all(&ex);
+    let listed = |reason| read.left_out.iter().filter(|l| l.reason == reason).count();
+    assert!((1..200).contains(&materials), "{materials}");
+    assert_eq!(listed(Reason::Material), materials);
+    assert_eq!(
+        read.attributes.len() + listed(Reason::Shared),
+        200 - materials
+    );
+}
+
+/// A complex instance has a number, a yes or no and the name of a derived SI unit in the record
+/// of the type that declares it: they read as from the simple instances.
+#[test]
+fn a_complex_value_or_unit_reads_as_the_simple_one() {
+    let number = "EXPRESSION() GENERIC_EXPRESSION() GENERIC_LITERAL()";
+    let simple = "NUMERIC_EXPRESSION() REPRESENTATION_ITEM('') SIMPLE_NUMERIC_EXPRESSION()";
+    let units = "#40=DERIVED_UNIT_ELEMENT(#1,1.);\n\
+         #41=( DERIVED_UNIT((#40)) FORCE_UNIT() NAMED_UNIT(*) SI_FORCE_UNIT() SI_UNIT(.KILO.,.NEWTON.) );\n\
+         #42=SI_FORCE_UNIT((#40),*,.KILO.,.NEWTON.);\n";
+    let force = |unit: u64| format!("MEASURE_REPRESENTATION_ITEM('',FORCE_MEASURE(2.),#{unit})");
+    let kilonewtons = measure(
+        Quantity::Other("FORCE_MEASURE".into()),
+        2.0,
+        Unit::Named("kilonewton".into()),
+    );
+    let cases = [
+        (
+            format!(
+                "( {number} INTEGER_REPRESENTATION_ITEM() INT_LITERAL() LITERAL_NUMBER(3.) {simple} )"
+            ),
+            Value::Integer(3),
+        ),
+        (
+            format!(
+                "( {number} LITERAL_NUMBER(2.5) {simple} REAL_LITERAL() REAL_REPRESENTATION_ITEM() )"
+            ),
+            Value::Real(2.5),
+        ),
+        (
+            "( BOOLEAN_LITERAL(.T.) BOOLEAN_REPRESENTATION_ITEM() REPRESENTATION_ITEM('') )".into(),
+            Value::Boolean(true),
+        ),
+        (
+            "( LOGICAL_LITERAL(.F.) LOGICAL_REPRESENTATION_ITEM() REPRESENTATION_ITEM('') )".into(),
+            Value::Boolean(false),
+        ),
+        (force(41), kilonewtons.clone()),
+        (force(42), kilonewtons),
+    ];
+    let mut entities = units.to_owned();
+    let attributes = (0..).zip(&cases);
+    entities.extend(attributes.map(|(k, (item, _))| attribute(100 + 10 * k, "a", PART, item)));
+    let found: Vec<Value> = whole(&file(MM, &entities))
+        .into_iter()
+        .map(|a| a.value)
+        .collect();
+    assert_eq!(found, cases.map(|(_, value)| value));
+}
+
+/// An edge, a vertex, a solid and an oriented use are told by any record of a complex instance,
+/// also where the first in the alphabet is not theirs.
+#[test]
+fn a_complex_item_is_of_its_kind() {
+    let topology = "REPRESENTATION_ITEM('') TOPOLOGICAL_REPRESENTATION_ITEM()";
+    let entities = format!(
+        "#40=SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,(#50,#51,#52,#53,#54,#55));\n\
+         #50=( EDGE(#33,#33) EDGE_CURVE($,.T.) GEOMETRIC_REPRESENTATION_ITEM() {topology} );\n\
+         #51=( GEOMETRIC_REPRESENTATION_ITEM() {topology} VERTEX() VERTEX_POINT($) );\n\
+         #52=( BREP_WITH_VOIDS(()) GEOMETRIC_REPRESENTATION_ITEM() MANIFOLD_SOLID_BREP(#21) REPRESENTATION_ITEM('') SOLID_MODEL() );\n\
+         #53=( EDGE(*,*) ORIENTED_EDGE(#32,.T.) {topology} );\n\
+         #54=( FACE(*) ORIENTED_FACE(#30,.F.) {topology} );\n\
+         #55=( CLOSED_SHELL() CONNECTED_FACE_SET(*) ORIENTED_CLOSED_SHELL(#21,.F.) {topology} );\n\
+         #42=SHAPE_ASPECT('','',#13,.T.);\n\
+         #43=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#99,(#56));\n\
+         #56=ORIENTED_CLOSED_SHELL('',*,#21,.F.);\n"
+    ) + &attribute(100, "a", 40, &text("x"))
+        + &attribute(110, "a", 42, &text("x"));
+    let items: Vec<Vec<Item>> = whole(&file(MM, &entities))
+        .iter()
+        .map(|a| match &a.on {
+            On::Shape { items, .. } => items.to_vec(),
+            on => panic!("{on:?}"),
+        })
+        .collect();
+    let expected = [
+        vec![
+            Item::Edge(50),
+            Item::Vertex(51),
+            Item::Body(52),
+            Item::Edge(32),
+            Item::Face(30),
+            Item::Body(21),
+        ],
+        vec![Item::Body(21)],
+    ];
+    assert_eq!(items, expected);
+}
+
+/// A unit is named by its label also where it is a simple instance, which has it after the
+/// dimensions, and by its elements where it is a derived one of a kind of its own.
+#[test]
+fn a_simple_unit_is_named_by_its_label_or_its_elements() {
+    let item = |unit: u64| format!("MEASURE_REPRESENTATION_ITEM('',NUMERIC_MEASURE(1.),#{unit})");
+    let entities = "#40=CONTEXT_DEPENDENT_UNIT(#43,'HRC');\n\
+         #41=CONVERSION_BASED_UNIT(#43,'dozen',#42);\n\
+         #42=RATIO_MEASURE_WITH_UNIT(RATIO_MEASURE(12.),#44);\n\
+         #43=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n#44=RATIO_UNIT(#43);\n\
+         #45=VELOCITY_UNIT((#46,#47));\n#46=DERIVED_UNIT_ELEMENT(#48,1.);\n\
+         #47=DERIVED_UNIT_ELEMENT(#49,-1.);\n#48=SI_UNIT(*,.MILLI.,.METRE.);\n\
+         #49=SI_UNIT(*,$,.SECOND.);\n"
+        .to_owned()
+        + &attribute(100, "a", PART, &item(40))
+        + &attribute(110, "a", PART, &item(41))
+        + &attribute(120, "a", PART, &item(45));
+    let found: Vec<Value> = whole(&file(MM, &entities))
+        .into_iter()
+        .map(|a| a.value)
+        .collect();
+    let named = |name: &str| measure(Quantity::Number, 1.0, Unit::Named(name.into()));
+    assert_eq!(
+        found,
+        [named("HRC"), named("dozen"), named("millimetre second^-1")]
+    );
+}
+
+/// A named unit that many derived units share, with a label of a mebibyte of spaces or a list as
+/// long after its name, is not looked through for each of them. Nor is a part's number that is
+/// given again.
+#[test]
+fn a_unit_that_derived_units_share_is_looked_through_in_time() {
+    let spaces = " ".repeat(1 << 20);
+    let units = [
+        format!("( CONTEXT_DEPENDENT_UNIT('{spaces}') NAMED_UNIT(*) )"),
+        format!("SI_UNIT(*,$,$,{})", vec!["$"; 1 << 20].join(",")),
+    ];
+    let many = || (1000..).step_by(10).take(SHARING);
+    for unit in units {
+        let mut entities = format!("#40={unit};\n#41=DERIVED_UNIT_ELEMENT(#40,2.);\n");
+        // Each on a part of its own, so that all are read.
+        entities.extend(many().map(|at| {
+            let item = format!(
+                "MEASURE_REPRESENTATION_ITEM('',NUMERIC_MEASURE(1.),#{})",
+                at + 6
+            );
+            attribute(at, "a", at + 7, &item)
+                + &format!(
+                    "#{}=DERIVED_UNIT((#41));\n#{}=PRODUCT_DEFINITION('','',#11,$);\n",
+                    at + 6,
+                    at + 7
+                )
+        }));
+        let read = in_time(&file(MM, &entities));
+        let unnamed = measure(Quantity::Number, 1.0, Unit::Named("?^2".into()));
+        assert_eq!(read.attributes.len(), SHARING);
+        assert!(read.attributes.iter().all(|a| a.value == unnamed));
+    }
+
+    let number = "x".repeat(1 << 22);
+    let mut entities = format!(
+        "#40=PRODUCT('{number}','','',());\n#41=PRODUCT_DEFINITION_FORMATION('','',#40);\n\
+         #42=PRODUCT_DEFINITION('','',#41,$);\n#43=REPRESENTATION('',(#44),#5);\n#44={};\n",
+        text(&number)
+    );
+    entities.extend(many().map(|at| {
+        format!(
+            "#{at}=PROPERTY_DEFINITION('part_number','',#42);\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{at},#43);\n",
+            at + 1
+        )
+    }));
+    let read = in_time(&file(MM, &entities));
+    let reason = Reason::TooLong { bytes: 1 << 22 };
+    assert_eq!(read.left_out.len(), SHARING);
+    assert!(read.left_out.iter().all(|l| l.reason == reason));
+}
+
+/// A material on a part's shape, or on an aspect whose shape is given, is read where those are
+/// complex instances too, and is no attribute there.
+#[test]
+fn a_material_on_a_complex_shape_is_given_by_its_reader() {
+    let entities = "#40=( PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#12) );\n\
+         #41=SHAPE_ASPECT('','',#40,.T.);\n#42=PROPERTY_DEFINITION('','',#41);\n\
+         #43=( PROPERTY_DEFINITION_REPRESENTATION(#42,#44) SHAPE_DEFINITION_REPRESENTATION() );\n\
+         #44=SHAPE_REPRESENTATION('',(#20),#5);\n"
+        .to_owned()
+        + &attribute(100, "material property", 40, &text("steel"))
+        + &attribute(110, "material property", 41, &text("brass"));
+    let ex = file(MM, &entities);
+    let found: Vec<(Target, Option<String>)> = scx_step::material::read(&ex)
+        .into_iter()
+        .map(|m| (m.target, m.name))
+        .collect();
+    let solid = Target::Items {
+        definition: Some(PART),
+        items: vec![20],
+    };
+    assert_eq!(
+        found,
+        [
+            (Target::Definition(PART), Some("steel".to_owned())),
+            (solid, Some("brass".to_owned())),
+        ]
+    );
+    let read = all(&ex);
+    assert_eq!(read.attributes, []);
+    let given = [105, 115].map(|id| (id, Reason::Material));
+    assert_eq!(reasons(&read.left_out), given);
+}
+
+/// What a drawing or a requirement links to an aspect is not geometry of it, though a complex
+/// instance of such a link has the record of a usage that names items. An aspect made of others
+/// still has theirs then.
+#[test]
+fn a_link_to_a_drawing_names_no_items() {
+    let usage = |at: u64, own: &str, item: u64| {
+        format!("#{at}=( {own} ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#40,#99,#{item}) );\n")
+    };
+    let entities = "#40=COMPOSITE_GROUP_SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=SHAPE_ASPECT('','',#13,.T.);\n#42=SHAPE_ASPECT_RELATIONSHIP('','',#40,#41);\n\
+         #43=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#41,#99,#30);\n\
+         #50=DRAUGHTING_CALLOUT('',());\n"
+        .to_owned()
+        + &usage(44, "DRAUGHTING_MODEL_ITEM_ASSOCIATION()", 50)
+        + &usage(45, "PMI_REQUIREMENT_ITEM_ASSOCIATION(#46)", 50)
+        + &attribute(100, "a", 40, &text("x"));
+    let read = whole(&file(MM, &entities));
+    let on = On::Shape {
+        definition: Some(PART),
+        aspect: 40,
+        items: [Item::Face(30)].into(),
+    };
+    assert_eq!(read[0].on, on);
 }
