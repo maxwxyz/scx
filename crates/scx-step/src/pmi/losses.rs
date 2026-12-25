@@ -255,8 +255,9 @@ const TOLERANCE_RECORDS: [&str; 7] = [
     "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE",
 ];
 
-/// The records of a dimension the reader reads, with [`COMPOSITES`].
-const DIMENSION_RECORDS: [&str; 7] = [
+/// The records of a dimension the reader reads, or skips it by, with [`COMPOSITES`].
+const DIMENSION_RECORDS: [&str; 8] = [
+    "ANGULAR_SIZE",
     "DIMENSIONAL_SIZE",
     "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
     "DIMENSIONAL_LOCATION",
@@ -296,6 +297,14 @@ pub(super) fn reference(e: &Instance) -> &[Param] {
 /// The name of a dimension's value `e`, a representation, then its items.
 pub(super) fn representation(e: &Instance) -> &[Param] {
     attributes(e, "REPRESENTATION", 0)
+}
+
+/// Whether `e` is a geometric tolerance, of a kind the reader reads or not.
+pub(super) fn is_tolerance(e: &Instance) -> bool {
+    e.records().iter().any(|r| {
+        let n = r.name.as_str();
+        TOLERANCE_RECORDS.contains(&n) || n == MODIFIED || ToleranceKind::of(n).is_some()
+    })
 }
 
 /// The members of a set attribute: a list's, or the one value some files write without the list
@@ -434,11 +443,7 @@ impl Reader<'_> {
             visits,
         };
         if let Some(e) = self.ex.get(id) {
-            let tolerance = e.records().iter().any(|r| {
-                let n = r.name.as_str();
-                TOLERANCE_RECORDS.contains(&n) || n == MODIFIED || ToleranceKind::of(n).is_some()
-            });
-            if tolerance {
+            if is_tolerance(e) {
                 self.tolerance_losses(id, e, &mut lost);
             } else if self.values.contains_key(&id) {
                 self.dimension_losses(id, e, &mut lost);

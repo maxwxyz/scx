@@ -939,7 +939,7 @@ pub fn read(ex: &Exchange) -> Read {
                 Ok(d) => parts.entry(shape_of(id)).or_default().datums.push(d),
                 Err(why) => r.skip(id, why, &mut done, &mut skipped),
             }
-        } else if is("DIMENSIONAL_SIZE")
+        } else if (is("DIMENSIONAL_SIZE") && !is("ANGULAR_SIZE"))
             || is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE")
             || is("DIMENSIONAL_LOCATION")
             || is("DIRECTED_DIMENSIONAL_LOCATION")

@@ -12,7 +12,7 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
-use super::{Pmi, Read, Reader, ToleranceKind};
+use super::{Pmi, Read, Reader};
 
 /// The name every PMI validation property carries.
 const PROPERTY: &str = "pmi validation property";
@@ -293,11 +293,7 @@ impl Reader<'_> {
         {
             let p = super::losses::attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
             Some((aspect_shape(at(p, 2)), &[Count::Locations]))
-        } else if e
-            .records()
-            .iter()
-            .any(|x| ToleranceKind::of(&x.name).is_some() || x.name == "GEOMETRIC_TOLERANCE")
-        {
+        } else if super::losses::is_tolerance(e) {
             let gt = e
                 .record("GEOMETRIC_TOLERANCE")
                 .unwrap_or_else(|| e.params());

@@ -458,6 +458,10 @@ and leaves out is named. The code is `pmi/losses.rs`.
   PMI that is made and not read; the writer goes by the letters as before.
 - **`on_bodies`** takes the `Read` and gives an `OnBodies`: each part on the bodies with what was
   left out of it, and both lists.
+- **One reading for each way of writing.** A datum, a datum system and its references, a value and
+  its notes, a location and a target have the same reading as a simple instance and as a complex
+  one, whose attributes are each in the record of their entity; the lists of RP 4.1 may be one
+  member without a list. Of an id two `DATA` sections define, the first is meant.
 - **Bounds.** Records share zones and datum systems, so the lists could grow with the product of
   two counts of a file. A record lists 64 losses, a text 200 characters, a file as many losses as
   it has entities and 1024 more; what is past that is one `Loss::More` for each record. The work

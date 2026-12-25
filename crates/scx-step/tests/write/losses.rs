@@ -1179,3 +1179,68 @@ SHAPE_ASPECT_RELATIONSHIP('',$,#22,#60))";
     assert_eq!(read(complex, on), simple);
     assert_eq!(read(placed, complex_on), simple);
 }
+
+/// A size as an angle is skipped by its kind in each way it is written.
+#[test]
+fn a_size_as_an_angle_has_one_cause_in_each_way_it_is_written() {
+    for entity in [
+        "ANGULAR_SIZE(#20,'',.SMALL.)",
+        "(ANGULAR_SIZE(.SMALL.)DIMENSIONAL_SIZE(#20,''))",
+        "(ANGULAR_SIZE(.SMALL.)DIMENSIONAL_SIZE(#20,'diameter'))",
+    ] {
+        let more =
+            format!("#60={entity};\n#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#52);");
+        let got = changed("", "", &more);
+        let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+        assert_eq!(
+            skipped,
+            [(60, &Skip::Kind("ANGULAR_SIZE".into()))],
+            "{entity}"
+        );
+        assert_eq!(got.skipped[0].lost, vec![], "{entity}");
+        assert_eq!(got.partial, vec![], "{entity}");
+    }
+}
+
+/// The figure a file states is accounted for by what is read and what is skipped, whatever
+/// kind of tolerance or location is skipped and however it is written.
+#[test]
+fn a_skipped_record_counts_for_the_figure_the_file_states() {
+    let location = "number of dimensional locations";
+    let tolerance = "number of geometric tolerances";
+    for (figure, stated, entity) in [
+        (location, 1, "DIMENSIONAL_LOCATION('odd','',#20,#22)"),
+        (
+            location,
+            1,
+            "(DIMENSIONAL_LOCATION()SHAPE_ASPECT_RELATIONSHIP('odd','',#20,#22))",
+        ),
+        (tolerance, 3, "GEOMETRIC_TOLERANCE('','',#40,#20)"),
+        (
+            tolerance,
+            3,
+            "GEOMETRIC_TOLERANCE_WITH_MODIFIERS('','',#40,#20,(.FREE_STATE.))",
+        ),
+        (
+            tolerance,
+            3,
+            "MODIFIED_GEOMETRIC_TOLERANCE('','',#40,#20,.MAXIMUM_MATERIAL_CONDITION.)",
+        ),
+    ] {
+        let more = format!(
+            "#60={entity};
+#61=PROPERTY_DEFINITION('pmi validation property','',#1);
+#62=PROPERTY_DEFINITION_REPRESENTATION(#61,#63);
+#63=REPRESENTATION('',(#64),$);
+#64=INTEGER_REPRESENTATION_ITEM('{figure}',{stated});"
+        );
+        let text = TEXT.replacen("ENDSEC;\nEND-ISO", &format!("{more}\nENDSEC;\nEND-ISO"), 1);
+        let ex = parse(&text).unwrap().exchange;
+        let got = read_pmi(&ex);
+        assert_eq!(got.skipped.len(), 1, "{entity}");
+        let [mismatch] = counts::check(&ex, &got)[..] else {
+            panic!("{entity}: {:?}", counts::check(&ex, &got));
+        };
+        assert!(mismatch.accounted(), "{entity}: {mismatch:?}");
+    }
+}
