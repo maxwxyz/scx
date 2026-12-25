@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use scx_brep::Document;
 use scx_mesh::{MeshError, TriMesh};
 use scx_num::error::ErrorKind;
-use scx_p21::units::{MissingUnits, Unit, UnitsFault, context};
+use scx_p21::units::{Context, MissingUnits, Unit, Units, UnitsFault, context};
 use scx_p21::{Exchange, Instance, Param};
 
 use crate::ReadOptions;
@@ -261,13 +261,15 @@ pub(crate) fn is_item(e: &Instance) -> bool {
 #[must_use]
 pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tessellated> {
     let mut reader = facets::Reader::new(ex, BTreeMap::new());
+    let mut contexts = Contexts::new(ex, opts);
     item::items(ex)
         .into_iter()
         .map(|(entity, (representation, ctx))| Tessellated {
             entity,
             name: ex.get(entity).map_or("", item::name_of).to_owned(),
             representation,
-            mesh: length(ex, ctx, opts)
+            mesh: contexts
+                .length(ctx)
                 .map_err(|fault| TessellatedError::Units {
                     representation,
                     fault,
@@ -314,24 +316,55 @@ fn unsupported(id: u64, e: &Instance) -> TessellatedError {
     }
 }
 
-/// Millimetres per length unit of context `ctx`: its own, else `opts`'s assumed one. Only
-/// the length unit is needed (a mesh has no angles).
-pub(crate) fn length(
-    ex: &Exchange,
-    ctx: Option<u64>,
-    opts: &ReadOptions,
-) -> Result<f64, UnitsFault> {
-    let fault = MissingUnits {
-        length: true,
-        angle: false,
-    };
-    match ctx.map(|c| context(ex, c).length) {
-        Some(Unit::Conflicting) => Err(UnitsFault::Conflicting(fault)),
-        Some(Unit::Named(f)) => Ok(f),
-        _ => opts
-            .assume_units
-            .map(|u| u.len)
-            .ok_or(UnitsFault::Missing(fault)),
+/// The contexts of a file, each read once: a file can list any number of meshes in one context
+/// of any number of units.
+pub(crate) struct Contexts<'a> {
+    ex: &'a Exchange,
+    assume: Option<Units>,
+    known: BTreeMap<Option<u64>, Context>,
+}
+
+impl<'a> Contexts<'a> {
+    pub fn new(ex: &'a Exchange, opts: &ReadOptions) -> Self {
+        Self {
+            ex,
+            assume: opts.assume_units,
+            known: BTreeMap::new(),
+        }
+    }
+
+    /// What context `id` says; nothing where there is none.
+    pub fn get(&mut self, id: Option<u64>) -> &Context {
+        let ex = self.ex;
+        self.known
+            .entry(id)
+            .or_insert_with(|| id.map_or_else(Context::default, |id| context(ex, id)))
+    }
+
+    /// Millimetres per length unit of context `id`: its own, else the one assumed. Only the
+    /// length unit is needed (a mesh has no angles).
+    pub fn length(&mut self, id: Option<u64>) -> Result<f64, UnitsFault> {
+        let fault = MissingUnits {
+            length: true,
+            angle: false,
+        };
+        let assumed = self.assume.map(|u| u.len);
+        match self.get(id).length {
+            Unit::Conflicting => Err(UnitsFault::Conflicting(fault)),
+            Unit::Named(f) => Ok(f),
+            Unit::Missing => assumed.ok_or(UnitsFault::Missing(fault)),
+        }
+    }
+
+    /// The units context `id` is read in, where its length unit is the one assumed; the angle
+    /// unit is its own where it names one.
+    pub fn assumed(&mut self, id: Option<u64>) -> Option<Units> {
+        let assume = self.assume?;
+        let context = self.get(id);
+        (context.length == Unit::Missing).then(|| Units {
+            ang: context.angle.named().unwrap_or(assume.ang),
+            ..assume
+        })
     }
 }
 
@@ -357,5 +390,31 @@ impl scx_brep::Located for TessellatedError {
             | Self::Units { .. }
             | Self::Cancelled { .. } => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_context_is_read_once_however_many_meshes_are_in_it() {
+        let file = |prefix: &str| {
+            let text = format!(
+                "ISO-10303-21;\nHEADER;FILE_SCHEMA(('AP242'));ENDSEC;\nDATA;\n\
+                 #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT({prefix},.METRE.));\n\
+                 #2=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1))\
+                 REPRESENTATION_CONTEXT('',''));\nENDSEC;\nEND-ISO-10303-21;\n"
+            );
+            scx_p21::parse(&text).unwrap().exchange
+        };
+        let (milli, centi) = (file(".MILLI."), file(".CENTI."));
+        let mut contexts = Contexts::new(&milli, &ReadOptions::default());
+        assert_eq!(contexts.length(Some(2)), Ok(1.0));
+        // A second look would find the other unit.
+        contexts.ex = &centi;
+        assert_eq!(contexts.length(Some(2)), Ok(1.0));
     }
 }

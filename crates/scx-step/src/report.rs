@@ -58,7 +58,8 @@ pub struct AssumedUnits {
     /// The representation (entity id); `None` for the file's unlisted topology, read in the
     /// file's one context ([`ImportedBody::representation`](crate::ImportedBody)).
     pub representation: Option<u64>,
-    /// The units its bodies were read in.
+    /// The units its bodies and meshes were read in, or placed in where another representation
+    /// lists them first.
     pub units: Units,
     /// Which of the two the file did not name, so the caller's were used.
     pub which: MissingUnits,

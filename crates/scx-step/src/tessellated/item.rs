@@ -14,8 +14,7 @@ use scx_p21::{Exchange, Instance, Param};
 use super::facets::Reader;
 use super::held::Holders;
 use super::soup::TessellatedMesh;
-use super::{TessellatedError, is_item, kind_name, length};
-use crate::ReadOptions;
+use super::{Contexts, TessellatedError, is_item, kind_name};
 use crate::presentation::{Presentation, Style, presentation};
 
 /// What kind of tessellated item a mesh is read from.
@@ -67,7 +66,7 @@ pub struct ListedMesh {
     pub representation: u64,
     /// That representation's context (entity id), if it gives one.
     pub context: Option<u64>,
-    /// Millimetres per length unit of that context, as [`ReadOptions::assume_units`] where it
+    /// Millimetres per length unit of that context, as [`ReadOptions::assume_units`](crate::ReadOptions::assume_units) where it
     /// names none. A mesh has no angles, so the angle unit is not asked for.
     pub mm: Result<f64, UnitsFault>,
 }
@@ -184,7 +183,7 @@ pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
 /// the drawn annotations, and the faces that a shell or solid beside them has already. A face
 /// another representation lists alone is a mesh of its own. With them, the shells and solids
 /// that have a listed face.
-pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> (Vec<ListedMesh>, Holders) {
+pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedMesh>, Holders) {
     let representations = representations(ex);
     let items: BTreeMap<u64, &Instance> = representations
         .iter()
@@ -217,7 +216,7 @@ pub(crate) fn listed(ex: &Exchange, opts: &ReadOptions) -> (Vec<ListedMesh>, Hol
                 kind: MeshKind::of(e),
                 representation,
                 context,
-                mm: length(ex, context, opts),
+                mm: contexts.length(context),
             })
         })
         .collect();
