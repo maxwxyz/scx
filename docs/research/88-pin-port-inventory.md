@@ -166099,6 +166099,9 @@ sampled: none. retries: none. slow-downs: one more reading of a turned net for e
   at all, within a stated reach of the pole. A pair of boxes at the side or in the last span before it is
   cleared so, and a point the search finds is dropped only where the box of its two points and the side is proved so. What is not proved
   stays with the search.
+- Two boxes either side of a closed net's cut are no continuous block: its ends meet within a tolerance only. The most they are apart, over
+  the least radius, is paid for as a move of the images. A net whose ends are 2^-22 apart and which crosses itself in that step, half a
+  unit from its pole, is so not cleared.
 - A sheet one turn and a quarter round its pole, which passes through itself along a line from the pole, is still found, in space and
   on its moved net, radii 2, 7.3 and 40.
 - Measured on ball pieces of 54, 90, 180 and 360 degrees, height 1 and 0.8, radii 2, 7.3 and 40, upright and turned, in both modes. Before:

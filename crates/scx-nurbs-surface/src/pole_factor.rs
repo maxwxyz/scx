@@ -83,7 +83,7 @@ use scx_algo::bernstein::Bernstein2;
 use scx_num::certified::gamma;
 use scx_num::eft::fma;
 use scx_num::extent2d::Extent2d;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_nurbs::Approach;
@@ -1069,6 +1069,19 @@ impl PoleFactor {
             ratio: z / p2,
             lean,
         })
+    }
+
+    /// The most `R`'s part in the plane at one end of the side is from that at the other, at one place
+    /// across, rounded up: the step it takes at the cut of a net that repeats along the side, which no
+    /// partial counts ([`NurbsSurface::cut_gap`] of the factor, its own slack at either end added).
+    /// `None` as there.
+    #[must_use]
+    pub fn cut_gap(&self) -> Option<f64> {
+        let (plane, _) = self.slack()?;
+        let gap = self.factor.cut_gap(self.across.opposite())?;
+        // each end's two coordinates within `plane`: within `sqrt 2 plane` of the factor's
+        let gap = round_up((gap + 3.0 * plane) * (1.0 + gamma(3)));
+        gap.is_finite().then_some(gap)
     }
 
     /// `R` and its partials along `u` and `v`, enclosed over a box `uv` of the band in the frame

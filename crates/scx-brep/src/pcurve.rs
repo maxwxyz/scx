@@ -4254,13 +4254,11 @@ fn open_pole(
     run: u32,
 ) -> Option<Vec2> {
     // the net the line is read on, and which of its parameters run the other way there
-    let (n, [fu, fv]) = match surface {
-        Surface::Nurbs(n) => (n, [false; 2]),
+    let (n, [fu, fv], moved) = match surface {
+        Surface::Nurbs(n) => (n, [false; 2], false),
         Surface::Procedural(p) => match p.definition() {
             Definition::Offset(o) => match o.base() {
-                Surface::Nurbs(n) if matches!(surface.pole_normal(start), Ok(Some(_))) => {
-                    (n, o.flip())
-                }
+                Surface::Nurbs(n) => (n, o.flip(), true),
                 _ => return None,
             },
             _ => return None,
@@ -4283,6 +4281,15 @@ fn open_pole(
             return None;
         }
         if n.collapsed(axis, [of(start.x, fu), of(start.y, fv)], reach, Some(range)) != Ok(true) {
+            return None;
+        }
+        // The base short along the line says nothing of its offset: the line has to be the pole's own
+        // side. Its middle is on no other, as an end at a corner is.
+        let middle = match axis {
+            ParamAxis::U => Point2::new(start.x + 0.5 * d, start.y),
+            ParamAxis::V => Point2::new(start.x, start.y + 0.5 * d),
+        };
+        if moved && !matches!(surface.pole_normal(middle), Ok(Some(_))) {
             return None;
         }
         let step = d / f64::from(run);
@@ -6168,5 +6175,45 @@ mod side_runs {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod moved_pole_tests {
+    use std::sync::Arc;
+
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Offset, Procedural, Surface};
+
+    use super::open_pole;
+
+    /// Row `PF9136`: a loop is run along the pole's own side of a moved net, and not along a side that ends
+    /// at the pole, however short the base is on the way.
+    #[test]
+    fn a_moved_nets_loop_runs_along_the_poles_side_alone() {
+        let ring = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let p = (ring.iter())
+            .flat_map(|&[x, y]| [[x, y, -0.4], [0.5 * x, 0.5 * y, 0.0], [0.0; 3]])
+            .collect();
+        let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(kv(), kv(), Net::new(3, 3, p).unwrap(), None).unwrap();
+        let moved = Offset::new(
+            Surface::Nurbs(Arc::new(net)),
+            Length::from_mm(0.1),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+            1e-3,
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        let s = Surface::Procedural(Arc::new(Procedural::new(moved).unwrap()));
+        let step = |to: Point2| open_pole(&s, Point2::new(0.0, 1.0), to, 1e-6, [None; 2], 1);
+        assert_eq!(step(Point2::new(1.0, 1.0)), Some(Vec2::new(1.0, 0.0)));
+        assert_eq!(step(Point2::new(0.0, 1.0 - 1e-9)), None);
     }
 }

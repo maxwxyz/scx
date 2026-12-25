@@ -834,7 +834,6 @@ impl Surface {
         }
     }
 
-    /// What an offset of the surface may rest on without proof: what it rests on itself, or
     /// The unit normal's limit at a smooth pole, on the side of [`Surface::normal`]'s beside it, for a
     /// `uv` on a side of a net's domain that is one point; `None` on any other side, at a cone's apex,
     /// and on a surface that is neither a net, a placed blend nor an offset of one. There
@@ -850,6 +849,7 @@ impl Surface {
         crate::procedural::offset::pole_normal(self, uv)
     }
 
+    /// What an offset of the surface may rest on without proof: what it rests on itself, or
     /// `Owed::LegacyPole` where the net an offset reads the surface's poles on, its own or a blend's
     /// placed one, has a smooth pole by estimate alone ([`scx_nurbs_surface::SmoothPole::Estimated`],
     /// row `PF7215`). A blend whose offset is the blend of its supports' offsets rests on theirs.

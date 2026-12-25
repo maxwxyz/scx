@@ -1651,6 +1651,41 @@ fn a_smooth_pole_offsets_both_ways_and_folds_past_its_radius() {
     }
 }
 
+/// The limit of the normals is a pole's on its own side alone, not elsewhere in its last span nor on the
+/// sides that end at it (row `PF9136`); an offset has its base's, whichever way it runs.
+#[test]
+fn a_poles_normal_is_read_on_its_own_side() {
+    let rows: [&[([f64; 3], f64)]; 3] = [
+        &[
+            ([1.0, 0.0, -0.4], 1.0),
+            ([0.5, 0.0, 0.0], 1.0),
+            ([0.0; 3], 1.0),
+        ],
+        &[
+            ([1.0, 1.0, -0.4], 1.0),
+            ([0.5, 0.5, 0.0], 1.0),
+            ([0.0; 3], 1.0),
+        ],
+        &[
+            ([0.0, 1.0, -0.4], 1.0),
+            ([0.0, 0.5, 0.0], 1.0),
+            ([0.0; 3], 1.0),
+        ],
+    ];
+    let s = rational(2, 2, &rows);
+    let o = try_offset(&s, 0.1, boxed(0.0, 0.0, 1.0, 1.0), 1e-3).unwrap();
+    let o = Surface::Procedural(Arc::new(Procedural::new(o).unwrap()));
+    for (what, s) in [("net", &s), ("offset", &o)] {
+        let at = |u, v| s.pole_normal(Point2::new(u, v)).unwrap();
+        for u in [0.0, 0.3, 1.0] {
+            let n = at(u, 1.0).unwrap_or_else(|| panic!("{what} {u}")).as_vec();
+            assert!(n.x.abs().max(n.y.abs()) < 1e-12, "{what} {u}: {n:?}");
+            assert!(at(u, 0.75).is_none(), "{what} {u}");
+            assert!(at(u, 0.999).is_none(), "{what} {u}");
+        }
+    }
+}
+
 /// The pin's `sharp_cone_pole_is_not_falsely_certified`: a cone's apex, whose leaving
 /// directions span a cone, not a plane, has no factored normal, so neither offset is made
 /// (the pin: not certified outward, folding inward).

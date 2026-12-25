@@ -934,33 +934,6 @@ impl<const D: usize> NurbsSurface<D> {
         self.with_side_origins(sides)
     }
 
-    /// This net with each side the point `points` has for it, by [`Boundary::ALL`]'s order, and the most any
-    /// point of the surface moves by it: a fit whose source is a point along a side, its own control points
-    /// there apart by the fit's roundings (row `PF9135`). `None` where no side is written: a side whose
-    /// direction does not end clamped is none, nor is a net whose numbers leave their range.
-    ///
-    /// The surface is the numerators, convex combinations of the homogeneous points, over the weights,
-    /// which stay: three coordinates each moved by at most `m` move a point by at most `sqrt 3 m` over the
-    /// least weight, taken as `2 m`.
-    #[must_use]
-    pub fn with_sides_written(&self, points: [Option<[f64; D]>; 4]) -> Option<(Self, f64)> {
-        let mut points = points;
-        for (to, side) in points.iter_mut().zip(Boundary::ALL) {
-            if !self.ends_clamped(side) {
-                *to = None;
-            }
-        }
-        if points == [None; 4] {
-            return None;
-        }
-        let made = self.written_with(points)?;
-        let least = (self.weights()).map_or(1.0, |w| {
-            w.points().iter().fold(f64::INFINITY, |m, &w| m.min(w))
-        });
-        let moved = round_up(2.0 * made.moved_from(self) / least);
-        (least > 0.0 && moved.is_finite()).then_some((made, moved))
-    }
-
     /// The most any homogeneous coordinate of this net, `other` with sides written as points
     /// ([`Self::with_poles_of`]), differs from `other`'s, rounded up.
     fn moved_from(&self, other: &Self) -> f64 {
@@ -1110,6 +1083,39 @@ impl<const D: usize> NurbsSurface<D> {
 }
 
 impl NurbsSurface<3> {
+    /// This net with each side the point `points` has for it, by [`Boundary::ALL`]'s order, and the most any
+    /// point of the surface moves by it: a fit whose source is a point along a side, its own control points
+    /// there apart by the fit's roundings (row `PF9135`). `None` where no side is written: a side whose
+    /// direction does not end clamped is none, nor is a net whose numbers leave their range; and where two
+    /// sides that share a corner are to be two points.
+    ///
+    /// The surface is the numerators, convex combinations of the homogeneous points, over the weights,
+    /// which stay: three coordinates each moved by at most `m` move a point by at most `sqrt 3 m` over the
+    /// least weight, taken as `2 m`.
+    #[must_use]
+    pub fn with_sides_written(&self, points: [Option<[f64; 3]>; 4]) -> Option<(Self, f64)> {
+        let mut points = points;
+        for (to, side) in points.iter_mut().zip(Boundary::ALL) {
+            if !self.ends_clamped(side) {
+                *to = None;
+            }
+        }
+        let [u0, u1, v0, v1] = points;
+        let apart = [u0, u1].into_iter().flatten().any(|a| {
+            let mut across = [v0, v1].into_iter().flatten();
+            across.any(|b| a != b)
+        });
+        if points == [None; 4] || apart {
+            return None;
+        }
+        let made = self.written_with(points)?;
+        let least = (self.weights()).map_or(1.0, |w| {
+            w.points().iter().fold(f64::INFINITY, |m, &w| m.min(w))
+        });
+        let moved = round_up(2.0 * made.moved_from(self) / least);
+        (least > 0.0 && moved.is_finite()).then_some((made, moved))
+    }
+
     /// The surface mapped by the affine map `a`, `S'(u, v) = a(S(u, v))` (the pin's
     /// `Surface::transform`): each control point mapped, the weights and knots kept. A
     /// NURBS surface is an affine combination of its control points, so this is the mapped
@@ -1416,6 +1422,29 @@ mod tests {
 
     const AXES: [ParamAxis; 2] = [ParamAxis::U, ParamAxis::V];
     const ABOVE: (Side, Side) = (Side::Above, Side::Above);
+
+    /// A side written as a point says how far the surface moves by it, in space, and two sides that
+    /// share a corner are not written as two points (row `PF9135`).
+    #[test]
+    fn a_side_written_as_a_point_says_how_far_it_moves() {
+        let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let s = NurbsSurface::new(kv(), kv(), Net::new(2, 2, vec![[0.0; 3]; 4]).unwrap(), None);
+        let s = s.unwrap();
+        let one = Some([1.0; 3]);
+        let (made, moved) = s.with_sides_written([one, None, None, None]).unwrap();
+        assert!(
+            made.points()
+                .points()
+                .iter()
+                .take(2)
+                .all(|p| *p == [1.0; 3])
+        );
+        assert!(3.0_f64.sqrt() <= moved && moved <= 2.1, "{moved}");
+        assert!(s.with_sides_written([one, None, one, None]).is_some());
+        let two = Some([2.0, 1.0, 1.0]);
+        assert!(s.with_sides_written([one, None, two, None]).is_none());
+        assert!(s.with_sides_written([None; 4]).is_none());
+    }
 
     /// The first interior knot repeated `p + 1` times.
     fn has_break_in(p: usize, knots: &[f64]) -> bool {

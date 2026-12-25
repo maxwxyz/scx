@@ -1752,27 +1752,29 @@ pub(crate) fn pole_normal(s: &Surface, uv: Point2) -> Result<Option<UnitVec3>, P
         return Ok(None);
     };
     let have = net.domain();
+    let on = |side: Boundary| match side {
+        Boundary::UMin => uv.x <= have.x_min(),
+        Boundary::UMax => uv.x >= have.x_max(),
+        Boundary::VMin => uv.y <= have.y_min(),
+        Boundary::VMax => uv.y >= have.y_max(),
+    };
     for pole in poles {
         match pole {
             SmoothPole::Known(p) | SmoothPole::Estimated(p) => {
-                let from_side = match p.across() {
-                    ParamAxis::U => p.lambda(uv.x),
-                    ParamAxis::V => p.lambda(uv.y),
+                let (lo, _) = p.band();
+                let side = match (p.across(), p.end() <= lo) {
+                    (ParamAxis::U, true) => Boundary::UMin,
+                    (ParamAxis::U, false) => Boundary::UMax,
+                    (ParamAxis::V, true) => Boundary::VMin,
+                    (ParamAxis::V, false) => Boundary::VMax,
                 };
-                // `uv` is on a side: this one, not the far end of its last span
-                if from_side.abs() < 0.5 {
+                if on(side) {
                     let [_, _, n] = p.frame();
                     return Ok(Vec3::from_array(n).normalized());
                 }
             }
             SmoothPole::Unstated(side) => {
-                let on = match side {
-                    Boundary::UMin => uv.x <= have.x_min(),
-                    Boundary::UMax => uv.x >= have.x_max(),
-                    Boundary::VMin => uv.y <= have.y_min(),
-                    Boundary::VMax => uv.y >= have.y_max(),
-                };
-                if on {
+                if on(side) {
                     return Err(ProceduralError::PoleUnstated { side });
                 }
             }

@@ -20,6 +20,11 @@
 //! invertible and the angle turns by less than a whole turn over the block, two points off the
 //! side with one image are one point.
 //!
+//! The mean value needs the map continuous along the whole way. Two boxes either side of a closed
+//! direction's ends are not: the ends close within a tolerance only, and a net can cross itself in
+//! that step. The step is paid for as a move of the images, by the most the ends are apart over the
+//! least radius ([`PoleFactor::cut_gap`], [`NurbsSurface::cut_gap`]).
+//!
 //! The surface read in the last span lies within [`PoleFactor::face_gap`] of the net's own, a few
 //! roundings: the side's own spread where its points agree only so far, and the stored points'.
 //! So what is proved of the net is that points a floor box or more apart meet, if at all, within
@@ -214,6 +219,8 @@ impl<'s> Beside<'s> {
         let mut all: Option<Polar> = None;
         // over the last span alone: the least `|P|²`
         let mut inside = f64::INFINITY;
+        // and past it: the least `|X|²`
+        let mut beyond = f64::INFINITY;
         // the most the angle turns across at one place along
         let mut across = Ivl::from(0.0);
         for (i, w) in cuts.windows(2).enumerate() {
@@ -223,7 +230,9 @@ impl<'s> Beside<'s> {
             for &t in &places {
                 let uv = if turned { [c, t] } else { [t, c] };
                 let one = if i < outside {
-                    self.outside(pole, uv, c)?
+                    let one = self.outside(pole, uv, c)?;
+                    beyond = beyond.min(one.near);
+                    one
                 } else {
                     let one = Self::inside(pole, uv, c)?;
                     inside = inside.min(one.near);
@@ -243,30 +252,53 @@ impl<'s> Beside<'s> {
         if !one_to_one {
             return None;
         }
-        // Two points with one image, the farther from the pole at `|X| = r`: the images read lie
-        // within `gap` of theirs, and the reading may step by `gap` where the segment between them
-        // enters the last span. Each moves `ln |X|` and the angle by at most `2 gap / r` for each
-        // point and the step, six in all, where `r >= 24 gap`. By Cramer's rule the parameters then
-        // differ by at most `6 gap / r` times the entries below, over the determinant, and
-        // `|k|` by at most twice its size times `s`'s difference where that is at most a half.
-        let mag = |x: Ivl| Ivl::from(x.mag());
-        let six = Ivl::from(6.0) * Ivl::from(gap) / Ivl::from(det);
-        let by_along = six * (mag(b) + mag(d)) / Ivl::from(floor_along);
-        let k = mag(Ivl::difference(far, end));
-        let by_across = if k.hi < floor_across {
-            Ivl::from(0.0)
+        let radius = |near: f64| Ivl::from(Ivl::from(near).sqrt().lo);
+        // the step between the two parts, over the least radius on either side of it
+        let step = if parts.len() > 1 {
+            let mut step = Ivl::from(pole.cut_gap()?) / radius(inside);
+            if outside > 0 {
+                let gap = self.s.cut_gap(pole.across().opposite())?;
+                step = Ivl::from(step.hi.max((Ivl::from(gap) / radius(beyond)).hi));
+            }
+            step
         } else {
-            six * (mag(a) + mag(c)) * k.times_point(2.0) / Ivl::from(floor_across)
+            Ivl::from(0.0)
         };
-        let reach = by_along.hi.max(by_across.hi).max(round_up(24.0 * gap));
-        // the step is read at the last span's inner end, `λ = 1`, and stands past the reach there
-        let past_reach = Ivl::from(inside).sqrt().lo >= reach;
-        if outside > 0 && !past_reach {
+        // Two points with one image, the farther from the pole at `|X| = r`: the images read lie
+        // within `gap` of theirs, the reading may step by `gap` where the segment between them enters
+        // the last span, at a radius of at least `sqrt inside`, and by `step` of its radius where it
+        // passes from one part to the other. A move of `m` at a radius of at least `2 m` moves
+        // `ln |X|` and the angle by at most `2 m` over it. So they differ by at most `4 gap / r` and
+        // `fixed`, where `r >= 24 gap` and the last span's inner end stands as far.
+        let near_steps = step.hi <= 0.5 && (outside == 0 || radius(inside).lo >= 24.0 * gap);
+        if !near_steps {
             return None;
         }
-        // the angle turns by less than a whole turn, a quarter of a radian kept for the roundings: from
-        // a point across to the side, along it, and across to the other
-        let mut turn = across.times_point(2.0);
+        let mut fixed = step.times_point(2.0);
+        if outside > 0 {
+            fixed = fixed + Ivl::from(2.0 * gap) / radius(inside);
+        }
+        // By Cramer's rule the parameters then differ by at most that times the entries below, over
+        // the determinant, and `|k|` by at most twice its size times `s`'s difference where that is at
+        // most a half. `fixed` takes at most half of the floor, and `4 gap / r` the rest past `reach`.
+        let mag = |x: Ivl| Ivl::from(x.mag());
+        let along = (mag(b) + mag(d)) / Ivl::from(det) / Ivl::from(floor_along);
+        let k = mag(Ivl::difference(far, end));
+        let over = if k.hi < floor_across {
+            Ivl::from(0.0)
+        } else {
+            (mag(a) + mag(c)) / Ivl::from(det) * k.times_point(2.0) / Ivl::from(floor_across)
+        };
+        let share = Ivl::from(along.hi.max(over.hi));
+        let half_left = (fixed * share).hi < 0.5;
+        if !half_left {
+            return None;
+        }
+        let reach = (Ivl::from(8.0 * gap) * share).hi.max(round_up(24.0 * gap));
+        // The angle turns by less than a whole turn: from a point across to the side, along it, and
+        // across to the other. The steps on that way and the images' own moves are at most a third of a
+        // radian more, but for the step between the parts, which is added.
+        let mut turn = across.times_point(2.0) + step.times_point(2.0);
         for &part in parts {
             let t = place(part).0;
             let cuts: Vec<f64> = evenly(t.lo, t.hi, TURNS).collect();
@@ -278,7 +310,7 @@ impl<'s> Beside<'s> {
                 turn = turn + Ivl::difference(b, a) * Ivl::from(along.mag());
             }
         }
-        let less_than_whole = turn.hi < 6.0;
+        let less_than_whole = turn.hi < 5.9;
         if !less_than_whole {
             return None;
         }
@@ -334,8 +366,12 @@ mod tests {
     use core::f64::consts::FRAC_PI_4;
 
     use scx_num::fmath::{cos, sin};
-    use scx_nurbs::KnotVector;
+    use scx_num::interval::Ivl;
+    use scx_nurbs::{Approach, KnotVector};
+    use scx_nurbs_surface::closure::{Tol, closes};
     use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+
+    use super::Beside;
 
     use crate::Flaw;
     use crate::health::NET_TOL;
@@ -432,6 +468,68 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// A net whose ends along the pole's side are 2^-22 apart, within the tolerance of closed, passes
+    /// through itself in that step, half a unit from the pole.
+    #[test]
+    fn a_crossing_in_the_step_of_a_seam_is_no_pole() {
+        let h = 1.0 / f64::from(1_u32 << 21);
+        let rows = [
+            [1.0, 0.0, 0.0],
+            [1.0, h, h],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, -0.5 * h, h],
+            [1.0, 0.5 * h, 0.0],
+        ];
+        let p = (rows.iter())
+            .flat_map(|&[x, y, z]| [[x, y, z], [0.5 * x, 0.5 * y, 0.0], [0.0; 3]])
+            .collect();
+        let knots = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 8.0];
+        let s = NurbsSurface::new(
+            KnotVector::new(1, knots.to_vec()).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(9, 3, p).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert!(closes(&s, ParamAxis::U, Tol::Within(NET_TOL)));
+        let at = [[0.25, 0.5], [7.75, 0.5]];
+        let [a, b] = at.map(|[u, v]| s.jet::<1>([u, v], [Approach::Above; 2]).unwrap().point());
+        assert_eq!(a, b, "the net meets itself there");
+        let (poles, floor) = (Beside::new(&s), [0.125, 1.0 / 64.0]);
+        assert_eq!(poles.poles.len(), 1);
+        let v = Ivl::new(0.5, 1.0);
+        let parts = [[Ivl::new(7.5, 8.0), v], [Ivl::new(0.0, 0.5), v]];
+        assert!(!poles.clear(&parts, floor, NET_TOL));
+        let along = [
+            vec![Ivl::new(7.75, 8.0), Ivl::new(0.0, 0.25)],
+            vec![Ivl::from(0.5)],
+        ];
+        assert!(!poles.is_at(at, &along, floor, NET_TOL));
+        // either part alone is one to one but at the pole
+        assert!(parts.iter().all(|&p| poles.clear(&[p], floor, NET_TOL)));
+    }
+
+    /// A whole turn about its pole, its ends one line to rounding: the boxes either side of the cut.
+    #[test]
+    fn a_true_closed_fan_is_cleared_across_its_cut() {
+        for size in [0.5, 7.3, 200.0] {
+            for off in [0.0, 1.0] {
+                let s = fan(4, |_| -0.4, size, 0.7, off);
+                let v = Ivl::new(0.5, 1.0);
+                let parts = [[Ivl::new(0.875, 1.0), v], [Ivl::new(0.0, 0.125), v]];
+                let floor = [1.0 / 64.0; 2];
+                assert!(
+                    Beside::new(&s).clear(&parts, floor, NET_TOL),
+                    "{size} {off}"
+                );
             }
         }
     }
