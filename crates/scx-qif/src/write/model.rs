@@ -8,9 +8,12 @@
 //! - **Faces.** Loops run counter-clockwise about the surface's own normal, whatever `turned`
 //!   says (measured on the DMSC's sample models: their planes' outer loops do on turned faces
 //!   too). `turned` says that the normal out of the material is the other one.
-//! - **`hasOuter`** is false where no loop bounds the face from outside, as for a cylinder's
-//!   side between two rims without a seam: the surface's own border, which is written no longer
-//!   than the face, then is the outer bound.
+//! - **`hasOuter`** is false where no loop bounds the face from outside, as for a torus with a
+//!   hole in it: the surface's own border then is the outer bound. A plane, cylinder or cone has
+//!   no border to be one, so such a face of it is refused.
+//! - **Shells** are the kernel's. The faces between two regions without material are one where
+//!   they are the whole of a region's shell; otherwise the document's shell is none of the
+//!   body's, and the identifier of one that has no element is reported.
 //! - **Edges** run along their curves. A collapsed edge (a pole) has no curve, and
 //!   `EdgeType` needs one: its uses are left out, and a loop of nothing else.
 //! - **`tolerance`** of an edge or vertex is the accuracy the kernel records for it, if any.
@@ -23,7 +26,8 @@ use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceSide, Shell, UseGeom, Vertex, VertexId,
 };
 use scx_num::frame::Sense;
-use scx_step::write::{BodyCause, geometry as step, layout, sheet};
+use scx_step::write::{BodyCause, Unwritable, geometry as step, layout, sheet};
+use scx_surface::Surface;
 
 use super::geometry::{self, Curve, Reach, Shape, Sweep, V3};
 use super::{Body, EntityId, Identified};
@@ -128,7 +132,7 @@ impl Source<'_> {
         self.uuids.get(&at).map(|u| (*u).clone())
     }
 
-    fn unwritable(&self, at: Entity) -> impl Fn(scx_step::write::Unwritable) -> QifError + '_ {
+    fn unwritable(&self, at: Entity) -> impl Fn(Unwritable) -> QifError + '_ {
         move |what| self.fail(BodyCause::Unwritable { at, what })
     }
 
@@ -188,7 +192,7 @@ pub(super) fn add(
                 .iter()
                 .map(|&(f, side)| (f, side == FaceSide::Back))
                 .collect();
-            item.shell(None, &faces, p.closed, "UNKNOWN")?;
+            item.shell(whole_shell(&p.faces), &faces, p.closed, "UNKNOWN")?;
         }
         item.finish("SHEET", None)?;
     }
@@ -221,6 +225,17 @@ fn sheet_faces(sh: Shell<'_>) -> Vec<FaceItem<'_>> {
         .filter(|(f, _)| sheet(*f) && seen.insert(f.id()))
         .map(|(f, _)| (f, true))
         .collect()
+}
+
+/// The shell that `faces`, each with the side it is seen from, are all of; `None` where they
+/// are a part of one or of several.
+fn whole_shell<'b>(faces: &[(Face<'b>, FaceSide)]) -> Option<Shell<'b>> {
+    let &(first, side) = faces.first()?;
+    let shell = first.shell(side);
+    let key = |(f, side): (Face<'b>, FaceSide)| (f.id(), side);
+    let own: BTreeSet<_> = shell.faces().map(key).collect();
+    let given: BTreeSet<_> = faces.iter().copied().map(key).collect();
+    (own == given).then_some(shell)
 }
 
 /// One `Body` being made: its edges and vertices are written once.
@@ -311,6 +326,14 @@ impl<'m, 's> Item<'m, 's> {
         // The surface's own normal against the kernel's natural one, which the loops follow.
         let agrees = step::surface_normal_agrees(face.surface());
         let mut has_outer = face.record().is_bounded_region() != Some(false);
+        // Holes alone leave the rest of a surface without end, which QIF has no form for.
+        let endless = matches!(
+            face.surface(),
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+        );
+        if endless && !has_outer {
+            return Err(unwritable(Unwritable::Surface));
+        }
         let mut reach = Reach::default();
         let mut loops = Vec::new();
         for (k, lp) in face.loops().enumerate() {
@@ -381,7 +404,7 @@ impl<'m, 's> Item<'m, 's> {
         let ends = [edge.start(), edge.end()];
         let points = ends.map(|v| geometry::point(v.point()));
         let curve = geometry::curve(edge, points)
-            .and_then(|c| c.ok_or(scx_step::write::Unwritable::Curve))
+            .and_then(|c| c.ok_or(Unwritable::Curve))
             .map_err(self.source.unwritable(at))?;
         reach.curves.push(curve.clone());
         if let Some(id) = self.edges.get(&edge.id()) {
