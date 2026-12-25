@@ -218,6 +218,21 @@ fn a_mesh_has_its_colours_layers_and_visibility() {
 }
 
 #[test]
+fn the_layers_and_the_look_are_by_id_whatever_section_they_are_in() {
+    // The solid has two layers and two looks, those of the lower ids in a second section.
+    let data = loose(MM, "#10", &box_of_faces(|_| [0.; 3]))
+        + &styled(720, 10, "red", "1.,0.,0.")
+        + "#811=PRESENTATION_LAYER_ASSIGNMENT('Second','',(#10));ENDSEC;DATA;\
+           #810=PRESENTATION_LAYER_ASSIGNMENT('First','',(#10));"
+        + &styled(700, 10, "steel", "0.2,0.4,0.6");
+    let got = only(&data);
+    let layers: Vec<&str> = got.layers.iter().map(|l| &**l).collect();
+    assert_eq!(layers, ["First", "Second"]);
+    let look = got.style.unwrap();
+    assert_eq!(look.name.as_deref(), Some("steel"));
+}
+
+#[test]
 fn a_face_listed_beside_its_solid_is_one_mesh() {
     let data = loose(MM, "#20,#10,#21", &box_of_faces(|_| [0.; 3]));
     assert_eq!(only(&data).entity, 10);

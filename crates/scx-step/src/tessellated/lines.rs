@@ -41,13 +41,13 @@ impl<'a> Lines<'a> {
         let p = form.attributes(e);
         let read = || {
             let list = p
-                .first()
-                .and_then(|p| p.as_ref_id())
+                .get(0)
+                .and_then(Param::as_ref_id)
                 .ok_or_else(|| bad(Malformed::Coordinates))?;
             let listed = coordinates(ex, list)
                 .ok_or_else(|| bad(Malformed::Coordinates))??
                 .len();
-            let given = p.get(at).copied().ok_or_else(|| bad(Malformed::List))?;
+            let given = p.get(at).ok_or_else(|| bad(Malformed::List))?;
             let whole = if form == Form::Vertex {
                 core::slice::from_ref(given)
             } else {

@@ -406,6 +406,45 @@ fn sets_nest_as_deep_as_assemblies() {
 }
 
 #[test]
+fn a_solid_reads_in_the_deepest_set_there_can_be() {
+    // Its faces are no set of their own, nor are a wire's edges.
+    let deepest = |item: &str, more: &str| {
+        let sets = chain(31).replace("(#131)", &format!("({item})"));
+        only(&loose(MM, "#10", &format!("{sets}{more}{SQUARE}")))
+    };
+    let solid = "#140=TESSELLATED_SOLID('',(#141),$);\
+         #141=TRIANGULATED_FACE('',#30,4,(),$,(),((1,2,3)));";
+    assert_eq!(deepest("#140", solid).mesh.unwrap().triangles.len(), 1);
+    let wire = "#140=TESSELLATED_WIRE('',(#141),$);#141=TESSELLATED_EDGE('',#30,$,(1,2));";
+    assert_eq!(deepest("#140", wire).mesh.unwrap().curves.len(), 1);
+}
+
+#[test]
+fn attributes_an_item_has_too_many_of_are_not_looked_at_each_time_it_is_used() {
+    // An item with 100,000 attributes more than its type has, used 100,000 times: by a set
+    // that lists it over and over, and by a solid each of its own.
+    let more = ",$   ".repeat(100_000);
+    let many = |item: &str| vec![item; 100_000].join(",");
+    let set = format!(
+        "#10=TESSELLATED_GEOMETRIC_SET('',({}));#40=TESSELLATED_GEOMETRIC_SET('',(#41){more});\
+         #41=TESSELLATED_POINT_SET('',#30,(1));{SQUARE}",
+        many("#40")
+    );
+    assert_eq!(only(&loose(MM, "#10", &set)).mesh.unwrap().points.len(), 1);
+    let ids: Vec<String> = (200_000..300_000).map(|id| format!("#{id}")).collect();
+    let mut solids = format!(
+        "#10=TESSELLATED_GEOMETRIC_SET('',({}));\
+         #41=TRIANGULATED_FACE('',#30,4,(),$,(),((1,2,3)){more});{SQUARE}",
+        ids.join(",")
+    );
+    for id in ids {
+        solids += &format!("{id}=TESSELLATED_SOLID('',(#41),$);");
+    }
+    let got = only(&loose(MM, "#10", &solids)).mesh.unwrap();
+    assert_eq!(got.triangles.len(), 100_000);
+}
+
+#[test]
 fn a_short_file_cannot_ask_for_items_without_end() {
     // A set of a thousand sets of the same thousand point sets reaches 1,001,000 items.
     let thousand = |from: u64| {

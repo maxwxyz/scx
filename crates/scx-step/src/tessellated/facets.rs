@@ -53,7 +53,11 @@ pub struct Reader<'a> {
     /// The items of solids, shells, wires and sets it still has.
     pub(super) items: usize,
     /// The lists read, by entity and the bits of the millimetres per file unit.
-    lists: BTreeMap<(u64, u64), Result<Vec<Point3>>>,
+    lists: BTreeMap<(u64, u64), Vec<Point3>>,
+    /// The greatest coordinate of each list looked through, by size and in file units; `None`
+    /// where one of its points is not three numbers. A list is looked through once, however many
+    /// units it is used in, so that one which does not read costs no more than its length.
+    greatest: BTreeMap<u64, Option<f64>>,
     /// The pieces checked.
     checked: BTreeMap<u64, Result<Checked>>,
     /// The look of each styled entity.
@@ -173,17 +177,15 @@ impl<'a> Written<'a> {
         };
         let p = form.attributes(e);
         let list = p
-            .first()
-            .and_then(|p| p.as_ref_id())
+            .get(0)
+            .and_then(Param::as_ref_id)
             .ok_or_else(|| bad(Malformed::Coordinates))?;
         let listed = coordinates(ex, list)
             .ok_or_else(|| bad(Malformed::Coordinates))??
             .len();
-        let couples =
-            count(p.get(1).copied(), MAX_VERTICES).ok_or_else(|| bad(Malformed::Count))?;
+        let couples = count(p.get(1), MAX_VERTICES).ok_or_else(|| bad(Malformed::Count))?;
         let list_at = |i: usize| {
             p.get(i)
-                .copied()
                 .and_then(Param::as_list)
                 .ok_or_else(|| bad(Malformed::List))
         };
@@ -271,6 +273,7 @@ impl<'a> Reader<'a> {
             items: MAX_ITEMS,
             lists: BTreeMap::new(),
             checked: BTreeMap::new(),
+            greatest: BTreeMap::new(),
             styles,
         }
     }
@@ -401,8 +404,8 @@ impl<'a> Reader<'a> {
     /// once, where the budget has as many points left; those of a list that is wrong stay in it.
     fn load(&mut self, id: u64, mm: f64) -> Result<()> {
         let key = (id, mm.to_bits());
-        if let Some(known) = self.lists.get(&key) {
-            return known.as_ref().map(|_| ()).map_err(Clone::clone);
+        if self.lists.contains_key(&key) {
+            return Ok(());
         }
         let bad = |what| TessellatedError::Malformed { entity: id, what };
         let points = coordinates(self.ex, id).ok_or_else(|| bad(Malformed::Coordinates))??;
@@ -414,12 +417,16 @@ impl<'a> Reader<'a> {
                 left: self.points,
             });
         }
-        let read: Option<Vec<Point3>> = points.iter().map(|p| point(p, mm)).collect();
-        let read = read.ok_or_else(|| bad(Malformed::Coordinate));
-        self.points -= read.as_ref().map_or(0, Vec::len);
-        let said = read.as_ref().map(|_| ()).map_err(Clone::clone);
+        let greatest = self.greatest.entry(id).or_insert_with(|| greatest(points));
+        // The greatest is the first to leave the range, as a scale keeps the order.
+        if !greatest.is_some_and(|c| c * mm < MAX_COORDINATE) {
+            return Err(bad(Malformed::Coordinate));
+        }
+        let scaled = |[x, y, z]: [f64; 3]| Point3::new(x * mm, y * mm, z * mm);
+        let read: Vec<Point3> = points.iter().filter_map(numbers).map(scaled).collect();
+        self.points -= read.len();
         self.lists.insert(key, read);
-        said
+        Ok(())
     }
 
     /// Adds `piece`, placed by `placed`, to `mesh`; `used` has the points it has already.
@@ -435,7 +442,7 @@ impl<'a> Reader<'a> {
         let id = piece.id;
         let bad = |what| TessellatedError::Malformed { entity: id, what };
         let e = self.ex.get(id).ok_or_else(|| bad(Malformed::Item))?;
-        let Some(Ok(points)) = self.lists.get(&(checked.list, mm.to_bits())) else {
+        let Some(points) = self.lists.get(&(checked.list, mm.to_bits())) else {
             return Err(bad(Malformed::Coordinates));
         };
         // Point `i` of the list, placed. A point is one for all the pieces that share the list
@@ -511,15 +518,49 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// A point of a coordinates list, in millimetres.
-fn point(p: &Param, mm: f64) -> Option<Point3> {
+/// The coordinates of a point of a coordinates list, in file units.
+fn numbers(p: &Param) -> Option<[f64; 3]> {
     let [x, y, z] = p.as_list()? else {
         return None;
     };
-    let n = |q: &Param| {
-        q.as_f64()
-            .map(|v| v * mm)
-            .filter(|v| v.abs() < MAX_COORDINATE)
-    };
-    Some(Point3::new(n(x)?, n(y)?, n(z)?))
+    Some([x.as_f64()?, y.as_f64()?, z.as_f64()?])
+}
+
+/// The greatest coordinate of `points` by size; `None` where one is not three numbers.
+fn greatest(points: &[Param]) -> Option<f64> {
+    points.iter().try_fold(0.0, |greatest: f64, p| {
+        let sizes = numbers(p)?.map(f64::abs);
+        Some(sizes.into_iter().fold(greatest, f64::max))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn file(last: &str) -> Exchange {
+        let text = format!(
+            "ISO-10303-21;\nHEADER;FILE_SCHEMA(('AP242'));ENDSEC;\nDATA;\n\
+             #30=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),{last}));\n\
+             ENDSEC;\nEND-ISO-10303-21;\n"
+        );
+        scx_p21::parse(&text).unwrap().exchange
+    }
+
+    #[test]
+    fn a_list_that_does_not_read_is_looked_through_once_whatever_its_units_are() {
+        let bad = Err(TessellatedError::Malformed {
+            entity: 30,
+            what: Malformed::Coordinate,
+        });
+        let (wrong, right) = (file("(0.,1.)"), file("(0.,1.,0.)"));
+        let mut reader = Reader::new(&wrong);
+        assert_eq!(reader.load(30, 1.0), bad);
+        // A second look, for another scale, would find the list right.
+        reader.ex = &right;
+        assert_eq!(reader.load(30, 25.4), bad);
+        assert_eq!(reader.points, MAX_VERTICES);
+    }
 }
