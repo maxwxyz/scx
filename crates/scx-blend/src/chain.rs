@@ -171,12 +171,18 @@ impl Chain {
 
     /// This chain with its two links as one, where a support's own seam parts one edge in the two
     /// and the chain is nothing else (rows `PF7118`, `PF7209`): open, no vertex of it turned or
-    /// joined across a side edge, no wedge of another chain. Any other chain is as it was.
+    /// joined across a side edge, no wedge of another chain, and at each of its two ends another
+    /// edge is blended (`asked`), so it ends at a corner of the blend. Any other chain is as it was:
+    /// where a pair runs out at an end, its ends are not read as one edge's yet.
     ///
     /// # Errors
     ///
     /// Those of [`LinkEdge::of`] but for two edges that are no such pair.
-    pub(crate) fn over_the_edge(mut self, body: &Brep) -> Result<Self, TraceError> {
+    pub(crate) fn over_the_edge(
+        mut self,
+        body: &Brep,
+        asked: impl Fn(EdgeId) -> bool,
+    ) -> Result<Self, TraceError> {
         let plain = !self.closed
             && self.wedge.is_none()
             && [&self.turned, &self.across, &self.behind, &self.sharp]
@@ -187,9 +193,16 @@ impl Chain {
         {
             let pieces = EdgePieces::pair([a.lead(), b.lead()]);
             match LinkEdge::of(body, &pieces) {
-                Ok(_) => {
-                    let forward = a.forward;
-                    self.links = vec![Link { pieces, forward }];
+                Ok(edge) => {
+                    let corner = |v: VertexId| {
+                        body.vertex(v).is_some_and(|v| {
+                            v.edges().any(|x| !pieces.covers(x.id()) && asked(x.id()))
+                        })
+                    };
+                    if edge.ends(body)?.into_iter().all(corner) {
+                        let forward = a.forward;
+                        self.links = vec![Link { pieces, forward }];
+                    }
                 }
                 Err(TraceError::SeveralEdges { .. }) => {}
                 Err(e) => return Err(e),

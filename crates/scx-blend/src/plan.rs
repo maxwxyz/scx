@@ -3978,7 +3978,8 @@ fn plan_body(
             _ => false,
         });
         if constant {
-            chain = (chain.over_the_edge(body)).map_err(|cause| PlanError::trace(ask, cause))?;
+            chain = (chain.over_the_edge(body, |e| ask_of.contains_key(&e)))
+                .map_err(|cause| PlanError::trace(ask, cause))?;
         }
         Ok::<Chain, PlanError>(chain)
     };
