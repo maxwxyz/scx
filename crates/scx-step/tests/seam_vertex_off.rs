@@ -809,9 +809,10 @@ fn a_torus_tilts_the_half_whose_rim_starts_past_its_seam() {
 
 /// Row PF4357 (`Owed::SolidFacesOut`): a spline tube whose seam vertex stands 0.7 mm round
 /// from its seam, past the tube's 0.25 mm radius. The tilt's gap holds the volume enclosure at
-/// zero, so under Prove the sign is undecided and the build refused (row PF4363); the pin keeps the file's sides on its volume estimate
-/// (`solid_faces_out`) and builds it. Under Sample the estimate keeps the sides: the tube is
-/// built, a solid of the closed form's volume, the decision noted.
+/// zero, so under Prove the sign is undecided and the build refused (row PF4363); the pin keeps
+/// the file's sides on its volume estimate (`solid_faces_out`) and builds it. Under Sample the
+/// estimate keeps the sides: the tube is built, a solid of the closed form's volume, the
+/// decision noted.
 #[test]
 fn a_tube_whose_seam_gap_holds_its_sign_undecided_keeps_its_sides_under_sample() {
     let truth = tube_area() * 2.0 * TUBE_H;
