@@ -4817,8 +4817,8 @@ const DIMPLE_R4_BOUND: f64 = 1.5e-3;
 /// spine. Insert turns the wall's rail uses that take that edge's place the other way, so the
 /// pin's three faces are one (21 faces, not the 23 of a face per link). The held chamfer (row
 /// PF1992, rulings D59, D70 = B) turns at the chain's two joints, by 7.2e-5 and 1.52e-4 radians at
-/// its feet on the groove and on the slope, more than one face may hold: two more faces, until
-/// row PF7141 fits such a joint smooth. The turns are of the feet alone, each 0.4 along its face
+/// its feet on the groove and on the slope, too much for one face to bend over no tighter than its
+/// edge does (row PF7141): two more faces. The turns are of the feet alone, each 0.4 along its face
 /// in the plane square to the edge, by an integrator with no kernel. The volume is that
 /// chamfer's: the sharp body's 4962.012995573 less 0.273478137, integrated with no kernel to 1e-7
 /// on the body's own groove (radius 2.99997123, axis 2.499976 over the slope).

@@ -106,7 +106,7 @@ use scx_num::math::EFF_ZERO;
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3, sqrt};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3, sqrt};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
@@ -120,6 +120,7 @@ use super::{
     Blend, FeetNear, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose,
 };
 use crate::Surface;
+use crate::sweep_along::SMOOTH_ANGLE;
 
 mod clear;
 mod coarse;
@@ -2608,6 +2609,220 @@ fn sampled_knot(
     })
 }
 
+/// The span end at `t` ([`knot`]), and at a knot of the spine where a held chamfer turns by a
+/// little, its two sides brought to one normal all along the ruling, so the net bends there
+/// without a crease (row `PF7141`). Whether it does is [`Turn::bends`]' to say and nothing
+/// else's: a chamfer held along its sections ([`Size::Chords`]) and no other blend.
+///
+/// Where a straight stretch of an edge runs on from a curved one, the edge's curvature jumps,
+/// and with it how fast each foot moves: each keeps its direction, but the ratio of the two
+/// speeds jumps, so the normal between the feet turns, `1.1e-4` rad on a chamfer of 0.25 at
+/// the end of a cove of radius 10. The two sides take one direction for each foot and one
+/// ratio of speeds, the geometric mean of the two, so one side's derivatives are the other's
+/// times one factor and the normals agree at every point of the ruling.
+///
+/// The exact derivatives stay with the knot, so a certified span's bound counts the move (step
+/// 4 of the certificate), and a sampled one's distance is read against the exact sections.
+/// Every mode decides from the same sampled station, so all bend at the same knots.
+fn eased(
+    blend: &Blend,
+    layout: Layout,
+    t: f64,
+    tolerance: f64,
+    memo: &mut SectionMemo,
+    how: How,
+) -> Result<Knot, NetError> {
+    let mut k = knot(blend, layout, t, memo, how)?;
+    if layout != Layout::Chord || !matches!(blend.size(), Size::Chords(_)) || k.before.is_none() {
+        return Ok(k);
+    }
+    let read = if how.samples() {
+        None
+    } else {
+        // a station the sampled solve does not find tells no turn: the knot stays as it is
+        let Ok(s) = knot(blend, layout, t, &mut SectionMemo::new(), How::Sampled) else {
+            return Ok(k);
+        };
+        Some(s)
+    };
+    let of = |k: &Knot| {
+        let before = k.before.as_ref()?;
+        Turn::of(&k.q, &before.dq, &k.after.dq)
+    };
+    let bends =
+        of(read.as_ref().unwrap_or(&k)).is_some_and(|x| x.bends(blend.spine(), t, tolerance));
+    if bends
+        && let Some(turn) = of(&k)
+        && let Some(before) = k.before.as_mut()
+    {
+        let row = |n: Vec3| [n.x, n.y, n.z, 0.0];
+        let [below, above] = turn.now;
+        before.dq = below.map(row).to_vec();
+        k.after.dq = above.map(row).to_vec();
+    }
+    Ok(k)
+}
+
+/// How a ruled row (a [`Layout::Chord`]'s two feet) turns from the one side of a knot to the
+/// other ([`eased`]).
+#[derive(Debug, Clone, Copy)]
+struct Turn {
+    /// The ruling's length.
+    wide: f64,
+    /// The largest angle the normal turns by, over the whole ruling.
+    normal: f64,
+    /// The largest angle a foot's own path turns by.
+    path: f64,
+    /// The feet's derivatives from below and from above, brought to one normal.
+    now: [[Vec3; 2]; 2],
+    /// The farthest a derivative moves for that.
+    moved: f64,
+    /// The least speed of a point of the ruling.
+    slowest: f64,
+}
+
+impl Turn {
+    /// The turn at the row `q` between its derivatives `below` and `above`; `None` where the
+    /// feet are one point, a normal is not told, or a normal or a foot's path turns by a right
+    /// angle or more.
+    fn of(q: &[Hom<f64>], below: &[Hom<f64>], above: &[Hom<f64>]) -> Option<Self> {
+        let (&[p0, p1], &[b0, b1], &[a0, a1]) = (q, below, above) else {
+            return None;
+        };
+        let v = |h: Hom<f64>| Vec3::new(h[0], h[1], h[2]);
+        let (d, [b0, b1], [a0, a1]) = (v(p1) - v(p0), [v(b0), v(b1)], [v(a0), v(a1)]);
+        let normal = most_turned([b0, b1], [a0, a1], d.normalized()?.as_vec())?;
+        let mut path: f64 = 0.0;
+        for (x, y) in [(b0, a0), (b1, a1)] {
+            if !(x.dot(y) > 0.0) {
+                return None;
+            }
+            path = path.max(fmath::atan2(x.cross(y).length(), x.dot(y)));
+        }
+        let along = |x: Vec3, y: Vec3| {
+            let sum = x.normalized()?.as_vec() + y.normalized()?.as_vec();
+            Some(sum.normalized()?.as_vec())
+        };
+        let (u0, u1) = (along(b0, a0)?, along(b1, a1)?);
+        // each side's ratio of speeds goes to the two sides' geometric mean, half of the way by
+        // each foot
+        let by = ((a0.length() / a1.length()) / (b0.length() / b1.length())).sqrt();
+        let turned = |x: Vec3, y: Vec3, k: f64| {
+            let k = k.sqrt();
+            [u0 * (x.length() * k), u1 * (y.length() / k)]
+        };
+        let now = [turned(b0, b1, by), turned(a0, a1, 1.0 / by)];
+        let was = [b0, b1, a0, a1];
+        let moved = (was.iter().zip(now.iter().flatten()))
+            .map(|(w, n)| (*n - *w).length())
+            .fold(0.0, f64::max);
+        let slowest = nearest_origin(now[0]).min(nearest_origin(now[1]));
+        Some(Self {
+            wide: d.length(),
+            normal,
+            path,
+            now,
+            moved,
+            slowest,
+        })
+    }
+
+    /// Whether the net bends over this turn at the knot `t` of `spine`: the one rule of row
+    /// `PF7141`. On any doubt it does not, and the chamfer keeps an edge there (row `PF6113`).
+    ///
+    /// - The normal opens by more than `tolerance` across the ruling: less is no edge as it is.
+    /// - The normal anywhere on the ruling, and each foot's own path, turns by less than
+    ///   [`SMOOTH_ANGLE`]: from there on an edge is one a user sees, and may pick.
+    /// - The bend is no tighter than the ruling is wide, nor than the spine itself bends on
+    ///   either side of the knot, so an offset of the face folds no sooner by more than about
+    ///   its half.
+    ///
+    /// The bend's radius is known before the fit. A cubic span of length `h` whose end
+    /// derivative moves by `m` moves by at most `4 h m / 27`, so the fit's halving stops at a
+    /// span between `h / 2` and `h`, `h = 27 tolerance / (4 m)`, or at the piece up to the spine's
+    /// next knot or end where that is shorter than `h`. So `h` is taken no longer than that piece,
+    /// and half of it is the shortest span either way (a piece bent at both of its ends moves by
+    /// both, and is halved once at most for it). A side turns by half of the turn `a`, and its
+    /// cubic takes four times its turn over the span as its rate at the knot: over the shorter
+    /// span that is a radius of `h s / (4 a)`, `s` the least speed. The radius held here is that
+    /// one, so the bend built is up to twice as wide.
+    fn bends(&self, spine: &Spine, t: f64, tolerance: f64) -> bool {
+        let turn = self.normal.max(self.path);
+        if !(self.normal * self.wide > tolerance && turn < SMOOTH_ANGLE) {
+            return false;
+        }
+        let reach = 27.0 / 4.0 * tolerance / self.moved;
+        let room = breaks::net_breaks(spine, t - reach, t + reach)
+            .into_iter()
+            .filter(|&x| x != t)
+            .map(|x| (x - t).abs())
+            .fold(reach, f64::min);
+        let radius = room * self.slowest / (4.0 * turn);
+        // the radius the spine itself bends to beside the knot, on the tighter side
+        let own = [Approach::Below, Approach::Above].map(|side| {
+            let j = spine.jet::<2>(t, side);
+            let along = j.d[0].normalized().map(UnitVec3::as_vec)?;
+            let bend = (j.d[1] - along * along.dot(j.d[1])).length();
+            Some(j.d[0].dot(j.d[0]) / bend)
+        });
+        let [Some(below), Some(above)] = own else {
+            return false;
+        };
+        radius >= self.wide.max(below.min(above))
+    }
+}
+
+/// The largest angle between the normals of two ruled sides that share a ruling along the unit
+/// `d`, whose points move by `below` and `above` at its two ends: the normals are `d` crossed
+/// with derivatives affine along the ruling, so their dot and cross are quadratics and the
+/// angle's peaks between the ends are the roots of a third. `None` where they part by a right
+/// angle or more.
+fn most_turned(below: [Vec3; 2], above: [Vec3; 2], d: Vec3) -> Option<f64> {
+    let [m0, m1] = below.map(|x| d.cross(x));
+    let [n0, n1] = above.map(|x| d.cross(x));
+    let (dm, dn) = (m1 - m0, n1 - n0);
+    let turned = |x: Vec3, y: Vec3| d.dot(x.cross(y));
+    let c = [
+        turned(m0, n0),
+        turned(m0, dn) + turned(dm, n0),
+        turned(dm, dn),
+    ];
+    let e = [m0.dot(n0), m0.dot(dn) + dm.dot(n0), dm.dot(dn)];
+    let at = |p: [f64; 3], s: f64| p[0] + s * (p[1] + s * p[2]);
+    let lowest = -0.5 * e[1] / e[2];
+    if !(at(e, 0.0) > 0.0 && at(e, 1.0) > 0.0)
+        || lowest > 0.0 && lowest < 1.0 && !(at(e, lowest) > 0.0)
+    {
+        return None;
+    }
+    // `c' e - c e'`, zero where the angle stands still
+    let k = [
+        c[1] * e[0] - c[0] * e[1],
+        2.0 * (c[2] * e[0] - c[0] * e[2]),
+        c[2] * e[1] - c[1] * e[2],
+    ];
+    let root = (k[1] * k[1] - 4.0 * k[0] * k[2]).max(0.0).sqrt();
+    let w = -0.5 * (k[1] + root.copysign(k[1]));
+    let most = [0.0, 1.0, w / k[2], k[0] / w]
+        .into_iter()
+        .filter(|s| (0.0..=1.0).contains(s))
+        .map(|s| fmath::atan2(at(c, s).abs(), at(e, s)))
+        .fold(0.0, f64::max);
+    most.is_finite().then_some(most)
+}
+
+/// The least length of a point between the two ends of `x`.
+fn nearest_origin([x, y]: [Vec3; 2]) -> f64 {
+    let d = y - x;
+    let s = (-x.dot(d) / d.dot(d)).clamp(0.0, 1.0);
+    let within = if s.is_finite() {
+        (x + d * s).length()
+    } else {
+        x.length()
+    };
+    within.min(x.length()).min(y.length())
+}
+
 /// Rails that meet at an end of the run (the pin's WR-594,
 /// `CircularCrossSectionFsg::create_surface_from_curves_of_balls`,
 /// `fillet_standard_solver/p1.rs`): where the end row's feet (its first and last control
@@ -4197,7 +4412,7 @@ impl Blend {
         }
         let mut knots = cuts
             .iter()
-            .map(|&t| knot(self, layout, t, &mut memo, how))
+            .map(|&t| eased(self, layout, t, tolerance, &mut memo, how))
             .collect::<Result<Vec<_>, _>>()?;
         drop_end_slivers(self.spine(), &mut knots, [true, true], how);
         if how == How::Certified
@@ -4334,7 +4549,7 @@ impl Blend {
                 let (cuts, h) = stationed(b.spine(), cuts, stations, tolerance);
                 held.extend(h);
                 cuts.iter()
-                    .map(|&t| knot(b, layout, t, &mut memo, how))
+                    .map(|&t| eased(b, layout, t, tolerance, &mut memo, how))
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<_, _>>()?;
@@ -7005,7 +7220,7 @@ impl BlendNet {
             let ext = Extent1d::new(lo, hi).ok_or(NetError::Refused)?;
             let mut ks = cuts(blend.spine(), ext)
                 .into_iter()
-                .map(|t| knot(blend, self.layout, t, memo, self.how))
+                .map(|t| eased(blend, self.layout, t, self.tolerance, memo, self.how))
                 .collect::<Result<Vec<_>, _>>()?;
             // A join has one stored row. A newly evaluated knot can
             // differ from that row (for instance after a change of
@@ -7046,8 +7261,22 @@ impl BlendNet {
             if a >= t0 && b <= t1 && holds {
                 pieces.push(Piece::Kept(span));
             } else {
-                let mut lo = knot(blend, self.layout, a.max(t0), &mut memo, self.how)?;
-                let mut hi = knot(blend, self.layout, b.min(t1), &mut memo, self.how)?;
+                let mut lo = eased(
+                    blend,
+                    self.layout,
+                    a.max(t0),
+                    self.tolerance,
+                    &mut memo,
+                    self.how,
+                )?;
+                let mut hi = eased(
+                    blend,
+                    self.layout,
+                    b.min(t1),
+                    self.tolerance,
+                    &mut memo,
+                    self.how,
+                )?;
                 // an end the net stores keeps its row, which the neighbour's certificate reads
                 if let (true, Some(first)) = (a >= t0, span.rows.first()) {
                     lo.q.clone_from(first);

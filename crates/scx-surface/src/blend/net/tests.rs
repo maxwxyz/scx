@@ -29,9 +29,10 @@ use super::super::{
 };
 use super::{
     BlendNet, Folding, Laid, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim,
-    SpanProof, Undecided,
+    SpanProof, Turn, Undecided,
     forward::{End, keep_forward, regular},
 };
+use crate::sweep_along::SMOOTH_ANGLE;
 use crate::{Cylinder, Plane, Surface};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -500,6 +501,216 @@ fn the_normals_agree_on_both_sides_of_a_spines_knot() {
         // the parameter's speed does jump where the spine's second derivative can: the
         // feet's rate reads how fast the station's plane turns
         assert_eq!(jump > 1e-3, m >= 2, "{jump} at multiplicity {m}");
+    }
+}
+
+/// The knot the turns below are read at, and the speed there of both feet.
+const TURNED: (f64, f64) = (1.0, 100.0);
+
+/// A ruling of length 1 along `y`.
+const RULING: [[f64; 4]; 2] = [[0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]];
+
+/// The turn of [`RULING`] whose feet move by `below` and then by `above`, each an angle in the
+/// plane square to it and a speed.
+fn turn(below: [[f64; 2]; 2], above: [[f64; 2]; 2]) -> Turn {
+    let row = |[angle, speed]: [f64; 2]| {
+        let (s, c) = (fmath::sin(angle), fmath::cos(angle));
+        [speed * c, 0.0, speed * s, 0.0]
+    };
+    Turn::of(&RULING, &below.map(row), &above.map(row)).unwrap()
+}
+
+/// Both feet turned by `angle`, no speed changed.
+fn swung(angle: f64) -> Turn {
+    let v = TURNED.1;
+    turn([[0.0, v]; 2], [[angle, v]; 2])
+}
+
+/// A circle of radius 1 about `z`, as a spine.
+fn ring() -> Curve {
+    let c = frame(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+    Curve::Circle(Circle::new(c, mm(1.0), Sense::Forward).unwrap())
+}
+
+/// Row `PF7141`: a chamfer's net bends over a knot of its spine below half a degree, and keeps
+/// its edge at half a degree and past it. The tolerance is large, so nothing else decides.
+#[test]
+fn a_turn_of_half_a_degree_keeps_its_edge() {
+    let spine = Spine::from(ring());
+    for (share, bends) in [
+        (0.95, true),
+        (1.0 - 1e-9, true),
+        (1.0, false),
+        (1.0 + 1e-9, false),
+    ] {
+        for angle in [share * SMOOTH_ANGLE, -share * SMOOTH_ANGLE] {
+            let t = swung(angle);
+            assert!((t.normal - angle.abs()).abs() <= 1e-15, "{t:?}");
+            assert_eq!(t.bends(&spine, TURNED.0, 8e-3), bends, "{share}: {t:?}");
+        }
+    }
+    // no edge is there to lose where the normal opens by no more than the tolerance
+    assert!(!swung(7.9e-3).bends(&spine, TURNED.0, 8e-3));
+    // each foot's own path counts too: here both turn along the ruling, where no normal shows it
+    let v = TURNED.1;
+    let along = |a: f64| [v * fmath::cos(a), v * fmath::sin(a), 0.0, 0.0];
+    let slid = Turn::of(&RULING, &[along(0.0); 2], &[along(1.1 * SMOOTH_ANGLE); 2]).unwrap();
+    assert!(slid.normal <= 1e-15 && slid.path > SMOOTH_ANGLE, "{slid:?}");
+}
+
+/// Row `PF7141`: the angle a ruling turns by is its largest anywhere on it. Two feet keep their
+/// directions, a degree and a half apart, while one goes `k` times as fast: the normals agree at
+/// both ends and part between them. Against a scan of the ruling; the edge is kept where the
+/// peak is past half a degree though both ends turn by nothing.
+#[test]
+fn a_turn_is_read_at_its_peak_inside_the_ruling() {
+    let v = TURNED.1;
+    let spine = Spine::from(ring());
+    let apart = 3.0 * SMOOTH_ANGLE;
+    let mut seen = [0; 2];
+    for k in [1.5, 2.0, 3.0, 4.1, 5.0, 9.0] {
+        let t = turn([[0.0, v], [apart, v]], [[0.0, v], [apart, k * v]]);
+        let normal = |share: f64, k: f64| {
+            let (x, y) = (1.0 - share, share * k);
+            fmath::atan2(y * fmath::sin(apart), x + y * fmath::cos(apart))
+        };
+        let at = |share: f64| (normal(share, k) - normal(share, 1.0)).abs();
+        let most = (0..=20_000)
+            .map(|i| at(f64::from(i) / 20_000.0))
+            .fold(0.0, f64::max);
+        assert!(
+            t.normal >= most - 1e-15 && t.normal <= most * (1.0 + 1e-6),
+            "{k}: {t:?} {most}"
+        );
+        assert!(at(0.0) <= 1e-15 && at(1.0) <= 1e-15 && t.path <= 1e-15);
+        if most >= SMOOTH_ANGLE {
+            assert!(!t.bends(&spine, TURNED.0, 8e-3), "{k}: {t:?}");
+        }
+        seen[usize::from(most >= SMOOTH_ANGLE)] += 1;
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+}
+
+/// Rows `PF7141` and `PF8973`: a kink between evenly spaced stations is not missed. The two sides
+/// of a bilinear pair `(-0.05 u, (v - a) u, v)` with `a` 0.125 and 0.126: at the ruling's quarters
+/// the normals part by less than a third of the limit, at `v = 0.1255` by 1.146 degrees, over
+/// twice it. With `a` 0.125 and 0.1253 the peak is 0.34 degrees, and the net bends.
+#[test]
+fn a_kink_between_the_stations_of_a_ruling_keeps_its_edge() {
+    let ruling = [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+    let spine = Spine::from(ring());
+    let side = |a: f64| [0.0, 1.0].map(|v| [-0.05, v - a, 0.0, 0.0]);
+    let parted = |a: f64, v: f64| {
+        let [x, y] = [0.125, a].map(|a| v - a);
+        fmath::atan2(0.05 * (y - x).abs(), 0.05 * 0.05 + x * y)
+    };
+    for (a, bends) in [(0.126, false), (0.1253, true)] {
+        let t = Turn::of(&ruling, &side(0.125), &side(a)).unwrap();
+        for v in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            assert!(parted(a, v) < SMOOTH_ANGLE / 3.0, "{a} {v}");
+        }
+        let most = parted(a, 0.5 * (0.125 + a));
+        assert!((t.normal - most).abs() <= 1e-12, "{a}: {t:?} {most}");
+        assert!(t.path < SMOOTH_ANGLE / 3.0, "{a}: {t:?}");
+        assert_eq!(t.bends(&spine, TURNED.0, 4e-3), bends, "{a}: {t:?}");
+    }
+}
+
+/// Row `PF7141`: the bend needs room along the spine. Another knot of the spine beside this one,
+/// on either side, leaves the bend that much less length, so it is tighter in proportion: the edge
+/// stays from where the bend would be tighter than the spine's own radius of 1, and a knot
+/// farther than the bend is long changes nothing.
+#[test]
+fn a_bend_needs_room_beside_its_knot() {
+    let (t, tolerance) = (TURNED.0, 8e-3);
+    let turn = swung(0.95 * SMOOTH_ANGLE);
+    let reach = 27.0 / 4.0 * tolerance / turn.moved;
+    // the bend with room to spare, against the radius of 1 it may not go under
+    let free = reach * turn.slowest / (4.0 * turn.normal.max(turn.path));
+    assert!(free > 100.0, "{free}");
+    for (lengths, bends) in [
+        (0.1 / free, false),
+        (0.99 / free, false),
+        (1.01 / free, true),
+        (1.0, true),
+        (3.0, true),
+    ] {
+        for (after, at) in [(true, t + lengths * reach), (false, t - lengths * reach)] {
+            let spine = Spine::from(ring())
+                .joined(after, at, ring(), at, after, 1e-9)
+                .unwrap();
+            assert_eq!(turn.bends(&spine, t, tolerance), bends, "{after} {lengths}");
+        }
+    }
+}
+
+/// Row `PF7141`: the same edge is kept or lost however the chain is run: end for end, and with
+/// the two faces changed over.
+#[test]
+fn a_turn_reads_the_same_from_every_side() {
+    let v = TURNED.1;
+    let row = |[x, y, z]: [f64; 3]| [x * v, y * v, z * v, 0.0];
+    let below = [[1.0, 0.001, 0.0], [1.01, 0.0, 0.002]].map(row);
+    let above = [[1.002, 0.001, 0.003], [1.0, 0.0, 0.001]].map(row);
+    let back = |x: [[f64; 4]; 2]| x.map(|r| r.map(|c| -c));
+    let over = |[a, b]: [[f64; 4]; 2]| [b, a];
+    let first = Turn::of(&RULING, &below, &above).unwrap();
+    for other in [
+        Turn::of(&RULING, &back(above), &back(below)).unwrap(),
+        Turn::of(&over(RULING), &over(below), &over(above)).unwrap(),
+    ] {
+        for (x, y) in [
+            (first.wide, other.wide),
+            (first.normal, other.normal),
+            (first.path, other.path),
+            (first.moved, other.moved),
+            (first.slowest, other.slowest),
+        ] {
+            assert!((x - y).abs() <= 1e-12 * v, "{first:?} {other:?}");
+        }
+    }
+}
+
+/// Row `PF7141`: the bend a turn is allowed by is no wider than the one built. A straight
+/// stretch before the knot and one after it, each fitted with the shortest cubic the halving can
+/// leave, half of the longest the tolerance allows: at every point of the ruling the path bends
+/// to no less than the radius the rule reads, and the longest cubic leaves its line by no more
+/// than the tolerance.
+#[test]
+fn a_bend_built_is_no_tighter_than_the_one_allowed() {
+    let v = TURNED.1;
+    let tolerance = 5e-6;
+    for speeds in [[1.0, 1.006], [1.0, 1.05], [1.2, 0.9]] {
+        for angle in [0.0, 1e-4, 4e-3] {
+            // the feet's directions a little apart, as a chamfer's normal turns only then
+            let was = [
+                [[0.0, 1.0], [0.3, 1.0]],
+                [[angle, speeds[0]], [0.3 + angle, speeds[1]]],
+            ]
+            .map(|side| side.map(|[a, s]| [a, s * v]));
+            let t = turn(was[0], was[1]);
+            let reach = 27.0 / 4.0 * tolerance / t.moved;
+            let radius = reach * t.slowest / (4.0 * t.normal.max(t.path));
+            for (was, now) in was.into_iter().zip(t.now) {
+                let was = was.map(|[a, s]| Vec3::new(fmath::cos(a) * s, 0.0, fmath::sin(a) * s));
+                for i in 0..=20 {
+                    let share = f64::from(i) / 20.0;
+                    let mix = |x: [Vec3; 2]| x[0] * (1.0 - share) + x[1] * share;
+                    let (line, end) = (mix(was), mix(now));
+                    let d = end - line;
+                    assert!(4.0 / 27.0 * reach * d.length() <= tolerance * (1.0 + 1e-12));
+                    // the cubic's second derivative at the knot, across its path
+                    let second = d * (4.0 / (0.5 * reach));
+                    let along = end * (1.0 / end.length());
+                    let across = (second - along * along.dot(second)).length();
+                    assert!(
+                        across * radius <= end.dot(end) * (1.0 + 1e-2),
+                        "{speeds:?} {angle} {share}: {} under {radius}",
+                        end.dot(end) / across
+                    );
+                }
+            }
+        }
     }
 }
 
