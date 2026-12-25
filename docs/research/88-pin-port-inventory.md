@@ -166055,7 +166055,8 @@ one, with the side face's cut back beside it.
 - **The short first span.** With the short edge kept (2.0e-5 to 2.13e-5 long) the march over a net of several spans starts with
   6.4e-7, which the curve check reads as an inner pole (PF8620 leaves that march alone, so as not to pass over a bow). The first two spans are
   now made one after the march, where the one cubic is within the span's share of the tolerance of the two. The pcurves'
-  lifts are held by the partials enclosed over both (review 1302B); where a surface gives none, or they do not hold, the two stay.
+  lifts are held by the partials enclosed over both (review 1302B), and the step of a closed net at a cut
+  they may cross (`Surface::step_over`, review 1304D); where a surface gives none, or they do not hold, the two stay.
 - **Before and after.** 17 places x 3.00001 to 3.001 and 30 leans 0.0005 to 0.005 either way, plain and twin, both modes (188 bodies): 45 refused
   and 10 with findings before, none now, all clean at Full; no body lost, no count changed, volumes built before within 5e-13. Of these PF8620 alone
   cures the plain bodies. A twin has its plain body's counts everywhere, and its volume within 3.6e-9 under Prove; under Sample within 5.1e-5 (cube)

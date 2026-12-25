@@ -11,6 +11,7 @@
 
 use core::ops::{Add, Div, Mul, Sub};
 use scx_curve::arcs::Arcs;
+use scx_num::budget::Budget;
 use scx_num::domain::UvDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -24,7 +25,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
-use crate::patch::{Jet, Jet1, Patch};
+use crate::patch::{Jet, Jet1, Met, Patch};
 use crate::procedural::dual::D1;
 use crate::surface::Surface;
 use crate::{Definition, Generator, Motion, Procedural, cone, sphere, torus};
@@ -466,6 +467,20 @@ impl Surface {
     #[must_use]
     pub fn jet1_over(&self, uv: Extent2d) -> Option<Jet1> {
         self.over_pieces(uv, false, Patch::jet1_tight, |a, b| a.hull(&b))
+    }
+
+    /// The most the surface steps between two points of `uv`, which no partial counts: at the cut
+    /// of a net with a period, by as much as its period's proof left its two ends apart
+    /// ([`NurbsSurface::cut_gap`]), a point on the cut read from above included. So two points of
+    /// the box are no further apart than [`Surface::jet1_over`]'s partials along the way and this.
+    /// Nothing for any other surface, for a box clear of the cut and for ends equal to the bit.
+    /// `None` where the steps have no bound.
+    #[must_use]
+    pub fn step_over(&self, uv: Extent2d) -> Option<f64> {
+        let (lo, hi) = (uv.min(), uv.max());
+        let ends = [Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y)];
+        let met = Met::as_read(self, ends, &mut Budget::unlimited()).ok()?;
+        met?.step()
     }
 
     /// [`Surface::jet1_over`], unless `fails` holds of the hull of the parts read so far:
