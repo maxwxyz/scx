@@ -118,6 +118,41 @@ impl Round {
     }
 }
 
+/// Whether `pieces` of one round surface go all the way round between them: their turns are laid
+/// over each other as angles about the first one's axis. Two bands over the same half do not.
+fn all_round(pieces: &[&Round]) -> bool {
+    let Some(first) = pieces.first() else {
+        return false;
+    };
+    let (x, y) = (first.from, cross(first.axis, first.from));
+    let mut turns = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        let Some([a, b]) = p.turn else { return true };
+        // The same way round as the first, whichever way its own axis runs.
+        let forward = dot(p.axis, first.axis) > 0.0;
+        let (s, c) = scx_num::fmath::sin_cos(if forward { a } else { b });
+        let side = cross(p.axis, p.from);
+        let start: V3 = [0, 1, 2].map(|i| {
+            let of = |v: V3| v.get(i).copied().unwrap_or_default();
+            c * of(p.from) + s * of(side)
+        });
+        let at = scx_num::fmath::atan2(dot(start, y), dot(start, x)).rem_euclid(TAU);
+        turns.push([at, at + (b - a)]);
+    }
+    turns.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    // From the first start on, no gap up to that start a turn later.
+    let Some([from, mut to]) = turns.first().copied() else {
+        return false;
+    };
+    for [a, b] in &turns {
+        if *a > to + SAME {
+            return false;
+        }
+        to = to.max(*b);
+    }
+    to >= from + TAU - SAME
+}
+
 impl Form {
     /// Whether two faces are pieces of one round feature.
     fn joins(&self, o: &Self) -> bool {
@@ -158,20 +193,18 @@ impl Form {
         }
     }
 
-    /// The form of `pieces` that join: the first one's, all the way round where they add up to
-    /// that; `None` for pieces that leave a gap no one sweep states.
+    /// The form of `pieces` that join: the first one's, all the way round where together they
+    /// cover that; `None` for pieces that leave a gap no one sweep states.
     fn joined(pieces: &[Self]) -> Option<Self> {
         let first = *pieces.first()?;
         if pieces.len() == 1 {
             return Some(first);
         }
-        let turned: f64 = pieces
-            .iter()
-            .map(|p| p.round().and_then(|r| r.turn).map_or(TAU, |[a, b]| b - a))
-            .sum();
+        let rounds: Vec<&Round> = pieces.iter().filter_map(Self::round).collect();
+        let whole = all_round(&rounds);
         let mut out = first;
         match &mut out {
-            Self::Cylinder { round, length } if turned > TAU - SAME => {
+            Self::Cylinder { round, length } if whole => {
                 // The pieces may lie one above the other: the length is theirs together.
                 let (at, axis) = (round.at, round.axis);
                 let mut span = [0.0, *length];
@@ -187,7 +220,7 @@ impl Form {
                 round.turn = None;
                 Some(out)
             }
-            Self::Cone { round, length, .. } if turned > TAU - SAME => {
+            Self::Cone { round, length, .. } if whole => {
                 for p in pieces {
                     if let Self::Cone { length: l, .. } = p {
                         *length = length.max(*l);
@@ -485,24 +518,23 @@ fn face_form(s: &Shape, turned: bool, solid: bool, sweep: &Sweep) -> Form {
 /// The schema's name of a form (before `FeatureDefinition` and `FeatureNominal`), what its
 /// definition says and what its nominal says after the entities.
 fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
-    let point = |name: &str, p: V3| El::leaf(name, vector(p));
-    let length = |name: &str, x: f64| El::leaf(name, decimal(x));
+    let way = |name: &str, v: V3| El::leaf(name, vector(v));
     let axis = |r: &Round| {
         El::new("Axis")
-            .child(point("AxisPoint", r.at))
-            .child(point("Direction", r.axis))
+            .child(El::point("AxisPoint", r.at))
+            .child(way("Direction", r.axis))
     };
     let sweep = |r: &Round| {
         r.turn.map(|t| {
             El::new("Sweep")
-                .child(point("DirBeg", r.from))
+                .child(way("DirBeg", r.from))
                 .child(El::leaf("DomainAngle", list(&t)))
         })
     };
     let globe = |r: &Round, latitude: Option<[f64; 2]>, all: [f64; 2]| {
         (r.turn.is_some() || latitude.is_some()).then(|| {
             El::new("LatitudeLongitudeSweep")
-                .child(point("DirMeridianPrime", r.from))
+                .child(way("DirMeridianPrime", r.from))
                 .child(El::leaf("DomainLatitude", list(&latitude.unwrap_or(all))))
                 .child(El::leaf(
                     "DomainLongitude",
@@ -516,7 +548,7 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
         Form::Plane { at, normal } => (
             "Plane",
             Vec::new(),
-            vec![point("Location", *at), point("Normal", *normal)],
+            vec![El::point("Location", *at), way("Normal", *normal)],
         ),
         Form::Cylinder { round, length: l } => (
             if part(round) {
@@ -526,8 +558,8 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
             },
             vec![
                 side(round),
-                length("Diameter", round.diameter),
-                length("Length", *l),
+                El::length("Diameter", round.diameter),
+                El::length("Length", *l),
             ],
             [Some(axis(round)), sweep(round)]
                 .into_iter()
@@ -546,10 +578,10 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
             },
             vec![
                 side(round),
-                length("Diameter", round.diameter),
+                El::length("Diameter", round.diameter),
                 El::leaf("HalfAngle", decimal(*half_angle)),
-                length("LargeEndDistance", *l),
-                length("SmallEndDistance", 0.0),
+                El::length("LargeEndDistance", *l),
+                El::length("SmallEndDistance", 0.0),
             ],
             [Some(axis(round)), sweep(round)]
                 .into_iter()
@@ -559,15 +591,15 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
         Form::Sphere { round, latitude } => {
             let whole = [-PI / 2.0, PI / 2.0];
             let globe =
-                globe(round, *latitude, whole).map(|g| g.child(point("DirNorthPole", round.axis)));
+                globe(round, *latitude, whole).map(|g| g.child(way("DirNorthPole", round.axis)));
             (
                 if part(round) || globe.is_some() && latitude.is_some() {
                     "SphericalSegment"
                 } else {
                     "Sphere"
                 },
-                vec![side(round), length("Diameter", round.diameter)],
-                [Some(point("Location", round.at)), globe]
+                vec![side(round), El::length("Diameter", round.diameter)],
+                [Some(El::point("Location", round.at)), globe]
                     .into_iter()
                     .flatten()
                     .collect(),
@@ -587,12 +619,12 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
                 },
                 vec![
                     side(round),
-                    length("MinorDiameter", *minor),
-                    length("MajorDiameter", round.diameter),
+                    El::length("MinorDiameter", *minor),
+                    El::length("MajorDiameter", round.diameter),
                 ],
                 [
-                    Some(point("Location", round.at)),
-                    Some(point("AxisVector", round.axis)),
+                    Some(El::point("Location", round.at)),
+                    Some(way("AxisVector", round.axis)),
                     globe,
                 ]
                 .into_iter()
@@ -607,9 +639,9 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
                 "Line",
                 Vec::new(),
                 vec![
-                    point("Location", *a),
-                    point("Direction", d.map(|x| x / l)),
-                    length("Length", l),
+                    El::point("Location", *a),
+                    way("Direction", d.map(|x| x / l)),
+                    El::length("Length", l),
                 ],
             )
         }
@@ -621,11 +653,11 @@ fn states(form: &Form) -> (&'static str, Vec<El>, Vec<El>) {
             "Circle",
             vec![
                 El::leaf("InternalExternal", "NOT_APPLICABLE"),
-                length("Diameter", *diameter),
+                El::length("Diameter", *diameter),
             ],
-            vec![point("Location", *centre), point("Normal", *normal)],
+            vec![El::point("Location", *centre), way("Normal", *normal)],
         ),
-        Form::Point(p) => ("Point", Vec::new(), vec![point("Location", *p)]),
+        Form::Point(p) => ("Point", Vec::new(), vec![El::point("Location", *p)]),
         Form::OtherSurface => ("OtherSurface", Vec::new(), Vec::new()),
         Form::OtherCurve { .. } => ("OtherCurve", Vec::new(), Vec::new()),
     }
@@ -701,13 +733,21 @@ mod tests {
         assert_eq!(round.turn, None);
         assert_eq!((round.at, length), ([1.0, 2.0, 0.0], 12.0));
         // The first piece need not be the one the wall starts with.
-        let below = wall([1.0, 2.0, -5.0], 1.0, 4.0, Some([0.0, PI]));
+        let below = wall([1.0, 2.0, -5.0], 1.0, 4.0, Some([PI, 2.0 * PI]));
         let Some(Form::Cylinder { round, length }) = Form::joined(&[a, below]) else {
             panic!("not joined")
         };
         assert_eq!((round.at, length), ([1.0, 2.0, -5.0], 15.0));
         let quarter = wall([1.0, 2.0, 0.0], 1.0, 10.0, Some([PI, 1.5 * PI]));
         assert_eq!(Form::joined(&[a, quarter]), None);
+        // Two bands over the same half, and one that says it from another start.
+        let band = wall([1.0, 2.0, 11.0], 1.0, 4.0, Some([0.0, PI]));
+        assert_eq!(Form::joined(&[a, band]), None);
+        let same = wall([1.0, 2.0, 11.0], -1.0, 4.0, Some([-PI, 0.0]));
+        assert_eq!(Form::joined(&[a, same]), None);
+        // Two thirds twice are all of it, with a third in both.
+        let [p, q] = [0.0, 1.5].map(|t| wall([1.0, 2.0, 0.0], 1.0, 4.0, Some([t, t + 4.8])));
+        assert!(Form::joined(&[p, q]).is_some());
     }
 
     #[test]

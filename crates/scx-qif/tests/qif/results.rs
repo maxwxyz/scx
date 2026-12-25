@@ -711,6 +711,13 @@ fn many_references_to_one_large_element_end() {
     };
     assert!(r.skipped.iter().all(limit));
 
+    // Once the work is spent, the rest is named without more of it.
+    let list: Vec<String> = (1000..101_000)
+        .map(|id| measured("Diameter", id, "PASS", &item(101), ""))
+        .collect();
+    let r = results(text(MM, STANDARD, &ours, &all(&list)).as_bytes()).unwrap();
+    assert_eq!((one(&r).len(), r.skipped.len()), (read, 100_000 - read));
+
     let one = |id: u32| {
         format!("<MeasurementResults id=\"{id}\"><MeasuredFeatures/></MeasurementResults>")
     };
@@ -719,4 +726,215 @@ fn many_references_to_one_large_element_end() {
     let from = good.find("<MeasurementResults ").unwrap();
     let r = results(format!("{}{sets}{}", &good[..from], &good[from..]).as_bytes()).unwrap();
     assert_eq!((r.sets.len(), r.skipped.len()), (50_001, 50_000));
+}
+
+/// A long designator that every measurement answers to is copied for each only as far as the
+/// work allows.
+#[test]
+fn many_measurements_of_one_long_designator_end() {
+    let long = "d".repeat(1 << 20);
+    let ours = characteristics().replacen(
+        "<Designator>5</Designator>",
+        &format!("<Designator>{long}</Designator>"),
+        1,
+    );
+    let list: Vec<String> = (1000..3000)
+        .map(|id| measured("Diameter", id, "PASS", &item(101), ""))
+        .collect();
+    let r = results(text(MM, STANDARD, &ours, &all(&list)).as_bytes()).unwrap();
+    let copied: usize = one(&r)
+        .iter()
+        .map(|m| m.requirement.designator.as_ref().unwrap().len())
+        .sum();
+    assert!(copied > 0 && copied <= scx_qif::read::MAX_WORK, "{copied}");
+    assert_eq!(one(&r).len() + r.skipped.len(), 2000);
+}
+
+/// The document of two parts: `list` measured in one set that names `of_set`, and the
+/// components 951 and 952 with the serial numbers 001 and 002.
+fn two_parts(started: &str, list: &[String], of_set: &str) -> String {
+    let part = |id: u32, serial: &str| {
+        format!(
+            "<ActualComponent id=\"{id}\"><SerialNumber>{serial}</SerialNumber><Status>\
+             <InspectionStatusEnum>PASS</InspectionStatusEnum></Status></ActualComponent>"
+        )
+    };
+    text(MM, STANDARD, &characteristics(), &all(list))
+        .replacen(
+            "<ThisResultsInstanceQPId>",
+            &format!(
+                "<InspectionTraceability><InspectionStart>{started}</InspectionStart>\
+                 </InspectionTraceability><ThisResultsInstanceQPId>"
+            ),
+            1,
+        )
+        .replacen(
+            "</InspectionStatus>\n",
+            &format!("</InspectionStatus>{of_set}\n"),
+            1,
+        )
+        .replacen(
+            "</MeasurementResultsSet>",
+            &format!(
+                "</MeasurementResultsSet><ActualComponentSets n=\"1\"><ActualComponentSet \
+                 id=\"950\" n=\"2\">{}{}</ActualComponentSet></ActualComponentSets>",
+                part(951, "001"),
+                part(952, "002")
+            ),
+            1,
+        )
+}
+
+/// A diameter answering item 101 and one answering 102 on each of two parts; `named` writes
+/// the time and the part of a measurement.
+fn four(named: impl Fn(u32, u32) -> String) -> Vec<String> {
+    // Not in the parts' order.
+    [
+        (201, 101, 951, "10.01"),
+        (202, 101, 952, "10.03"),
+        (203, 102, 952, "20.05"),
+        (204, 102, 951, "20.02"),
+    ]
+    .map(|(id, of, part, value)| {
+        let on = format!("{}{}", item(of), named(id, part));
+        let value = format!("<Value>{value}</Value>");
+        measured("Diameter", id, "PASS", &on, &value)
+    })
+    .to_vec()
+}
+
+const BOTH: &str = "<ActualComponentIds n=\"2\"><Id>951</Id><Id>952</Id></ActualComponentIds>";
+
+/// The values of one part are found by the part, not by their order.
+#[test]
+fn two_values_of_one_part_are_paired_by_the_part() {
+    let named = |_, part| format!("<ActualComponentId>{part}</ActualComponentId>");
+    let r = read(
+        "two_parts",
+        two_parts("2026-12-25T08:00:00Z", &four(named), BOTH),
+    );
+    assert_eq!(r.skipped, []);
+    let serials: Vec<_> = r.components.iter().map(|c| c.serial.as_deref()).collect();
+    assert_eq!(serials, [Some("001"), Some("002")]);
+    assert!(r.components.iter().all(|c| c.path.is_none()));
+    assert_eq!(r.sets[0].components, [951, 952]);
+    assert_eq!(r.sets[0].started.as_deref(), Some("2026-12-25T08:00:00Z"));
+    assert_eq!(one(&r).len(), 4);
+    let value = |part: u32, item: u32| {
+        let mut all = one(&r)
+            .iter()
+            .filter(|m| m.component == Some(part) && m.requirement.item.id == item);
+        let found = all.next().unwrap().value.unwrap();
+        assert!(all.next().is_none());
+        found
+    };
+    let pairs: Vec<_> = r
+        .components
+        .iter()
+        .map(|c| (value(c.id, 101), value(c.id, 102)))
+        .collect();
+    assert_eq!(pairs, [(10.01, 20.02), (10.03, 20.05)]);
+}
+
+/// A measurement that names no part has none, whatever its set names: one part there is the
+/// caller's to see, and nothing is taken from the order.
+#[test]
+fn a_part_that_is_not_named_is_not_guessed() {
+    let alone = "<ActualComponentIds n=\"1\"><Id>951</Id></ActualComponentIds>";
+    for (set, components) in [(BOTH, vec![951, 952]), (alone, vec![951]), ("", vec![])] {
+        let list = four(|_, _| String::new());
+        let r = read("no_part", two_parts("2026-12-25T08:00:00Z", &list, set));
+        assert_eq!(r.sets[0].components, components);
+        assert_eq!(one(&r).len(), 4);
+        assert!(one(&r).iter().all(|m| m.component.is_none()));
+        assert!(one(&r).iter().all(|m| m.time.is_none()));
+        assert_eq!(r.skipped, []);
+    }
+}
+
+/// A reference to no component is named and the value stays.
+#[test]
+fn a_part_that_is_not_there_is_named_and_the_value_is_kept() {
+    let named = |id, part| {
+        let part = if id == 203 { 101 } else { part };
+        format!("<ActualComponentId>{part}</ActualComponentId>")
+    };
+    let set = BOTH.replace("952", "77");
+    let t = two_parts("2026-12-25T08:00:00Z", &four(named), &set);
+    let r = results(t.as_bytes()).unwrap();
+    let missing = |measurement, id| Skipped::Component {
+        set: 900,
+        measurement,
+        named: Some(Reference { document: None, id }),
+    };
+    // 101 is there, but a characteristic item.
+    assert_eq!(r.skipped, [missing(Some(203), 101), missing(None, 77)]);
+    assert_eq!(r.sets[0].components, [951]);
+    let m = &one(&r)[2];
+    assert_eq!((m.id, m.component, m.value), (203, None, Some(20.05)));
+    assert_eq!(one(&r).len(), 4);
+}
+
+/// A time says its zone or that it has none; a text that is no time is named.
+#[test]
+fn a_time_with_a_zone_and_one_without_stay_apart() {
+    let stamp = |id: u32| match id {
+        201 => "2026-12-25T08:01:02Z",
+        202 => "2026-12-25T08:01:02",
+        203 => "2026-12-25T08:01:02.5+01:00",
+        _ => "",
+    };
+    let named = |id, part| {
+        let time = match stamp(id) {
+            "" => String::new(),
+            t => format!("<TimeStamp>{t}</TimeStamp>"),
+        };
+        format!("{time}<ActualComponentId>{part}</ActualComponentId>")
+    };
+    let t = two_parts("2026-12-25T08:00:00", &four(named), BOTH);
+    let r = read("times", t.clone());
+    assert_eq!(r.sets[0].started.as_deref(), Some("2026-12-25T08:00:00"));
+    let times: Vec<_> = one(&r).iter().map(|m| m.time.as_deref()).collect();
+    let expected = [201, 202, 203, 204].map(|id| Some(stamp(id)).filter(|t| !t.is_empty()));
+    assert_eq!(times, expected);
+    assert_eq!(r.skipped, []);
+
+    let bad = t
+        .replacen(stamp(201), "yesterday", 1)
+        .replacen("08:00:00", "8 o'clock", 1);
+    let r = results(bad.as_bytes()).unwrap();
+    let no = |measurement, text: &str| Skipped::Time {
+        set: 900,
+        measurement,
+        text: text.to_owned(),
+    };
+    let start = no(None, "2026-12-25T8 o'clock");
+    assert_eq!(r.skipped, [no(Some(201), "yesterday"), start]);
+    assert_eq!(
+        (one(&r)[0].time.as_ref(), one(&r)[0].value),
+        (None, Some(10.01))
+    );
+    assert_eq!(r.sets[0].started, None);
+}
+
+/// A part's place in the assembly is a reference, here or in another document.
+#[test]
+fn a_parts_place_in_the_assembly_is_read() {
+    let good = two_parts("2026-12-25T08:00:00Z", &[], BOTH);
+    let with = |path: &str| {
+        let end = "</Status></ActualComponent>";
+        results(
+            good.replacen(end, &format!("</Status>{path}</ActualComponent>"), 1)
+                .as_bytes(),
+        )
+    };
+    let r = with("<AsmPathId>12</AsmPathId>").unwrap();
+    let path = Reference {
+        document: None,
+        id: 12,
+    };
+    assert_eq!(r.components[0].path, Some(path));
+    assert_eq!(r.components[1].path, None);
+    let e = with("<AsmPathId>0</AsmPathId>").unwrap_err();
+    assert_eq!((e.name(), e.kind()), ("qif_id", ErrorKind::Refused));
 }

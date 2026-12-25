@@ -8,12 +8,12 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_brep::{Brep, Entity, Located, Locus};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_qif::{Body, Header, Identified, Part, QifError, Uuid, Written, write};
+use scx_qif::{Body, Header, Identified, LengthUnit, Part, QifError, Uuid, Written, write};
 use scx_step::write::{BodyCause, Unwritable};
 use scx_surface::Surface;
 
 use crate::bodies::{self, V, all, block, run};
-use crate::tree::{Node, numbers};
+use crate::tree::{LENGTHS, Node, numbers, same_in_inches};
 
 const DOCUMENT: &str = "0f0e5c2a-6f1b-4a57-9d0e-3b1c2d4e5f60";
 
@@ -45,10 +45,16 @@ pub fn kept(name: &str, text: String) -> String {
 }
 
 fn written(name: &str, body: &Brep) -> String {
+    written_in(LengthUnit::Millimetre, name, name, body)
+}
+
+/// `body` with its lengths in `unit`, left as `file`.
+fn written_in(unit: LengthUnit, file: &str, name: &str, body: &Brep) -> String {
     let part = Part::new(name, vec![Body::new(name, body)]);
+    let header = Header::default().in_unit(unit);
     kept(
-        name,
-        certified(run(|cx| write(&document(), &Header::default(), &part, cx)).unwrap()),
+        file,
+        certified(run(|cx| write(&document(), &header, &part, cx)).unwrap()),
     )
 }
 
@@ -341,8 +347,16 @@ fn every_face_edge_and_vertex_of_a_body_is_written_once() {
 /// stated piece of its face's surface.
 #[test]
 fn curves_end_at_their_vertices_and_loops_close_on_their_surfaces() {
-    for (name, body, _) in all() {
-        let root = Node::read(&written(name, &body));
+    let units = [LengthUnit::Millimetre, LengthUnit::Inch];
+    for ((name, body, _), unit) in all()
+        .into_iter()
+        .flat_map(|b| units.map(|u| (b.clone(), u)))
+    {
+        let file = match unit {
+            LengthUnit::Inch => format!("inch_{name}"),
+            _ => name.to_owned(),
+        };
+        let root = Node::read(&written_in(unit, &file, name, &body));
         let doc = Doc::new(&root);
         for e in root.named("Edge") {
             let points = doc.along(e);
@@ -613,6 +627,25 @@ fn bodies_of_one_part_share_the_numbering() {
 }
 
 /// Lengths are mm and angles radians, each stated against its SI unit.
+/// A document in inches says what the one in mm says: every length over 25.4, and everything
+/// else, the topology with its numbers too, to the letter.
+#[test]
+fn a_part_in_inches_has_every_length_in_inches_and_all_else_as_in_mm() {
+    let mut seen = BTreeSet::new();
+    for (name, body, _) in all() {
+        let mm = Node::read(&written(name, &body));
+        let inch = written_in(LengthUnit::Inch, &format!("inch_{name}"), name, &body);
+        let inch = Node::read(&inch);
+        let unit = inch.at("FileUnits/PrimaryUnits/LinearUnit");
+        assert_eq!(unit.at("SIUnitName").text, "meter");
+        assert_eq!(unit.at("UnitName").text, "inch");
+        assert_eq!(unit.at("UnitConversion/Factor").text, "0.0254");
+        same_in_inches(&mm, &inch, &mut seen);
+    }
+    let missing: Vec<_> = LENGTHS.iter().filter(|n| !seen.contains(**n)).collect();
+    assert_eq!(missing, [&"tolerance"]);
+}
+
 #[test]
 fn the_units_are_stated() {
     let root = Node::read(&written("units", &block([0.0; 3], [1.0; 3])));

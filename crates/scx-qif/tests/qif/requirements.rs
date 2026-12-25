@@ -2,13 +2,15 @@
 //! A part's PMI as features, datums and characteristics, on the plate of [`bodies::plate`]: its
 //! faces are found by where they are, and every expected number comes from its measures.
 
-use std::f64::consts::FRAC_PI_2;
+use std::collections::BTreeSet;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_qif::{
-    Body, Header, Mark, Omission, Part, QifError, RequirementCause, Requirements, Written, write,
+    Body, Header, LengthUnit, Mark, Omission, Part, QifError, RequirementCause, Requirements,
+    Written, write,
 };
 use scx_step::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On, Pmi,
@@ -19,7 +21,7 @@ use scx_surface::Surface;
 
 use crate::bodies::{self, V, frame, run};
 use crate::model::{certified, document, kept, uuid};
-use crate::tree::Node;
+use crate::tree::{Node, same_in_inches};
 
 /// The faces of the plate 40 x 30 x 10: hole of radius 4 at (20, 15), corner rounded by 5.
 struct Plate {
@@ -79,15 +81,25 @@ impl Plate {
     }
 
     fn write(&self, r: Requirements) -> Result<Written, QifError> {
-        let part = Part::new("Plate", vec![Body::new("Plate", &self.body)]).requiring(r);
-        run(|cx| write(&document(), &Header::default(), &part, cx))
+        self.write_in(LengthUnit::Millimetre, r)
     }
 
-    /// The document of `pmi`, all of it written.
+    fn write_in(&self, unit: LengthUnit, r: Requirements) -> Result<Written, QifError> {
+        let part = Part::new("Plate", vec![Body::new("Plate", &self.body)]).requiring(r);
+        run(|cx| write(&document(), &Header::default().in_unit(unit), &part, cx))
+    }
+
+    /// The document of `pmi`, all of it written. The one in inches says the same.
     fn all(&self, name: &str, pmi: Pmi<On>) -> Node {
-        let w = self.write(of(pmi)).unwrap();
+        let w = self.write(of(pmi.clone())).unwrap();
         assert_eq!(w.omitted, []);
-        Node::read(&kept(name, certified(w)))
+        let mm = Node::read(&kept(name, certified(w)));
+        let w = self.write_in(LengthUnit::Inch, of(pmi)).unwrap();
+        let inch = Node::read(&kept(&format!("inch_{name}"), certified(w)));
+        let mut seen = BTreeSet::new();
+        same_in_inches(&mm, &inch, &mut seen);
+        assert!(seen.contains("XYZ"));
+        mm
     }
 
     /// Why `pmi` is refused.
@@ -316,6 +328,41 @@ fn a_grooved_hole_is_one_feature_and_a_pattern_has_one_each() {
     let mut ends = [o[2], o[2] + 10.0 * z[2]];
     ends.sort_by(f64::total_cmp);
     assert!(near(&ends, &[0.0, 10.0]), "{ends:?}");
+}
+
+/// Half a hole in a side, parted by a groove, is two bands over the same half turn: no whole
+/// cylinder, but two pieces with their sweeps.
+#[test]
+fn two_bands_of_half_a_hole_are_not_a_whole_one() {
+    let at = |z: f64| frame([20.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let mut body = bodies::block([0.0; 3], [40.0, 20.0, 10.0]);
+    body = bodies::cut(&body, &bodies::cylinder(&at(-1.0), 3.0, 12.0));
+    body = bodies::cut(&body, &bodies::cylinder(&at(4.0), 5.0, 2.0));
+    let bands: Vec<On> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 3.0))
+        .map(|f| face(f.id()))
+        .collect();
+    assert_eq!(bands.len(), 2);
+    let pmi = Pmi {
+        dimensions: vec![size(Size::Diameter, bands, 6.0)],
+        ..Pmi::default()
+    };
+    let part = Part::new("Half", vec![Body::new("Half", &body)]).requiring(of(pmi));
+    let w = run(|cx| write(&document(), &Header::default(), &part, cx)).unwrap();
+    let root = Node::read(&kept("half", certified(w)));
+    let (_, n) = characteristic(&root, 0);
+    let (_, group) = feature(&root, n.at("FeatureNominalIds").ids()[0]);
+    assert_eq!(group.name, "GroupFeatureNominal");
+    let pieces = group.at("FeatureNominalIds").ids();
+    assert_eq!(pieces.len(), 2);
+    for id in pieces {
+        let (d, piece) = feature(&root, id);
+        assert!(near(&d.at("Length").numbers(), &[4.0]));
+        let turn = piece.at("Sweep/DomainAngle").numbers();
+        assert!((turn[1] - turn[0] - PI).abs() < 1e-9, "{turn:?}");
+        assert_eq!(piece.at("EntityInternalIds").ids().len(), 1);
+    }
 }
 
 /// A distance between two planes is along their normal; between a hole's axis and a plane too;
@@ -894,6 +941,20 @@ fn a_requirement_that_is_wrong_is_refused_by_name() {
         deviation: "Hj".to_owned(),
         grade: "7".to_owned(),
     });
+    let moving = |way: [f64; 3]| Pmi {
+        datums: datums(),
+        targets: vec![Target {
+            datum: "A".to_owned(),
+            id: "1".to_owned(),
+            kind: TargetKind::Placed {
+                shape: TargetShape::Point,
+                at: frame([5.0, 5.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                on: vec![p.bottom],
+                movable: Some(way),
+            },
+        }],
+        ..Pmi::default()
+    };
     let cases: Vec<(Pmi<On>, &str)> = vec![
         (with(size(Size::Diameter, vec![], 8.0)), "qif_no_items"),
         (
@@ -924,6 +985,9 @@ fn a_requirement_that_is_wrong_is_refused_by_name() {
             },
             "qif_datum_twice",
         ),
+        (moving([0.0; 3]), "qif_direction"),
+        (moving([0.0, f64::NAN, 1.0]), "qif_direction"),
+        (moving([f64::INFINITY, 0.0, 1.0]), "qif_direction"),
     ];
     for (pmi, name) in cases {
         let e = p.refused(pmi);

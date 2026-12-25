@@ -209,6 +209,20 @@ fn size(x: f64) -> Made<f64> {
     }
 }
 
+/// The direction `v` as a unit vector.
+fn unit(v: V3) -> Made<V3> {
+    let most = v.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
+    // The greatest over itself first, so that no square overflows or vanishes. `max` passes
+    // over a NaN, which the length then has.
+    let v = v.map(|x| x / most);
+    let l = super::geometry::distance(v, [0.0; 3]);
+    if most > 0.0 && l.is_finite() {
+        Ok(v.map(|x| x / l))
+    } else {
+        Err(RequirementCause::Direction.into())
+    }
+}
+
 fn finite(x: f64) -> Made<f64> {
     if x.is_finite() {
         Ok(x)
@@ -318,6 +332,10 @@ impl Work<'_, '_> {
             return Ok(Err(Omission::Fit));
         }
         let features = |ids: Vec<u32>| El::ids("FeatureNominalIds", &ids);
+        let value = |name: &str, x: f64| match &d.measured {
+            Measured::Angle { .. } => El::leaf(name, decimal(x)),
+            _ => El::length(name, x),
+        };
         let (kind, on, mut nominal) = match &d.measured {
             Measured::Size { size: s, items } => {
                 size(d.value)?;
@@ -391,8 +409,8 @@ impl Work<'_, '_> {
                     return Err(RequirementCause::Limits { upper, lower }.into());
                 }
                 El::new("Tolerance")
-                    .child(El::leaf("MaxValue", decimal(upper)))
-                    .child(El::leaf("MinValue", decimal(lower)))
+                    .child(value("MaxValue", upper))
+                    .child(value("MinValue", lower))
                     .child(El::leaf("DefinedAsLimit", "false"))
             }
             Some(Limits::Fit { deviation, grade }) => {
@@ -408,7 +426,7 @@ impl Work<'_, '_> {
                     .child(El::leaf("Grade", grade.as_str()))
             }
         };
-        nominal.insert(0, El::leaf("TargetValue", decimal(d.value)));
+        nominal.insert(0, value("TargetValue", d.value));
         Ok(Ok(Characteristic {
             kind,
             definition: kinds.into_iter().chain([allowed]).collect(),
@@ -439,9 +457,8 @@ impl Work<'_, '_> {
     #[allow(clippy::too_many_lines)]
     fn tolerance(&mut self, t: &Tolerance<On>) -> Made<Result<Characteristic, Omission>> {
         use ToleranceKind as K;
-        let value = |t: &Tolerance<On>| -> Made<El> {
-            Ok(El::leaf("ToleranceValue", decimal(size(t.value_mm)?)))
-        };
+        let value =
+            |t: &Tolerance<On>| -> Made<El> { Ok(El::length("ToleranceValue", size(t.value_mm)?)) };
         let segments = match chain(t) {
             Ok(s) => s,
             Err(why) => return Ok(Err(why)),
@@ -613,6 +630,7 @@ impl Work<'_, '_> {
                 )
             }
         };
+        let movable = movable.map(unit).transpose()?;
         let lies = if on.is_empty() {
             None
         } else {
@@ -874,14 +892,14 @@ fn standard_el(s: Option<Standard>, id: u32) -> El {
 fn line(ends: [V3; 2]) -> El {
     let [a, b] = ends;
     El::new("Line")
-        .child(El::leaf("StartPoint", vector(a)))
-        .child(El::leaf("EndPoint", vector(b)))
+        .child(El::point("StartPoint", a))
+        .child(El::point("EndPoint", b))
 }
 
 fn circle(centre: V3, diameter: f64, normal: V3) -> El {
     El::new("Circle")
-        .child(El::leaf("CenterPoint", vector(centre)))
-        .child(El::leaf("Diameter", decimal(diameter)))
+        .child(El::point("CenterPoint", centre))
+        .child(El::length("Diameter", diameter))
         .child(El::leaf("Normal", vector(normal)))
 }
 
@@ -892,7 +910,7 @@ fn placed(shape: TargetShape, at: &Frame) -> Made<(&'static str, El)> {
     let (x, z) = (arr(at.x()), arr(at.z()));
     let y = super::geometry::cross(z, x);
     Ok(match shape {
-        TargetShape::Point => ("Point", El::leaf("Point", vector(o))),
+        TargetShape::Point => ("Point", El::point("Point", o)),
         TargetShape::Line { length } => {
             let h = 0.5 * size(length)?;
             ("CurveLine", line([along(o, x, -h), along(o, x, h)]))
@@ -905,9 +923,9 @@ fn placed(shape: TargetShape, at: &Frame) -> Made<(&'static str, El)> {
             (
                 "AreaRectangular",
                 El::new("Rectangle")
-                    .child(El::leaf("Length", decimal(l)))
-                    .child(El::leaf("CornerPoint", vector(corner)))
-                    .child(El::leaf("Width", decimal(w)))
+                    .child(El::length("Length", l))
+                    .child(El::point("CornerPoint", corner))
+                    .child(El::length("Width", w))
                     .child(El::leaf("WidthDirection", vector(y)))
                     .child(El::leaf("LengthDirection", vector(x))),
             )

@@ -29,7 +29,8 @@ impl Work {
 
     /// Counts looking through `e`, whose children a reader searches by name.
     pub fn visit(&mut self, e: At<'_, '_>) -> Option<()> {
-        self.spend(1 + e.children().take(MAX_WORK).count())
+        // Counted when the document was read, so that a refused look costs nothing.
+        self.spend(1 + e.node().map_or(0, |n| n.children))
     }
 }
 
@@ -42,6 +43,8 @@ struct Node<'a> {
     /// The first child and the next sibling, by index; 0, the root's, for none.
     first: usize,
     next: usize,
+    /// How many children it has.
+    children: usize,
 }
 
 /// A document's elements in document order, the root first.
@@ -138,6 +141,9 @@ impl<'a> Tree<'a> {
                     *(if after { &mut n.next } else { &mut n.first }) = index;
                 }
                 *last = index;
+                if let Some(p) = nodes.get_mut(*parent) {
+                    p.children += 1;
+                }
             }
             nodes.push(Node {
                 name,
@@ -146,6 +152,7 @@ impl<'a> Tree<'a> {
                 at: e.at,
                 first: 0,
                 next: 0,
+                children: 0,
             });
             open.push((index, 0));
         }
