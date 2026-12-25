@@ -40,7 +40,7 @@
 //!
 //! - **Persistent identifiers.** The UUIDs a caller hands in ([`WriteOptions::ids`]) stand on the
 //!   parts, faces, edges and PMI records they are for, in edition 4 only. One that does not write
-//!   is left out and listed in [`Written::omitted_ids`], or refuses the file, as a PMI record
+//!   is left out and listed in [`Written::omitted`], or refuses the file, as a PMI record
 //!   does; with none handed in the file is unchanged. [`crate::ids`] reads them back.
 //!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
@@ -142,7 +142,7 @@ pub struct WriteOptions {
     /// The persistent identifiers the file carries, none by default. They need edition 4 of
     /// AP242, so with some handed in and no [`edition`](Self::edition) named the file is in that
     /// one. One that does not write, or that the edition named does not hold, is left out and
-    /// listed ([`Written::omitted_ids`]), or refuses the file ([`unwritable`](Self::unwritable)).
+    /// listed ([`Written::omitted`]), or refuses the file ([`unwritable`](Self::unwritable)).
     pub ids: Ids,
 }
 
@@ -375,12 +375,9 @@ pub struct Written {
     /// What is not in the file, each with the index of its part and why. For a part, that none
     /// of its PMI is comes first ([`Omitted::WholePmi`]), then each record in the order the
     /// writer comes to them (datums, dimensions, datum targets, tolerances), the sets of datum
-    /// targets that got smaller, and its validation properties.
+    /// targets that got smaller, and its validation properties. After all parts come the
+    /// persistent identifiers, in the order they were handed in ([`Omitted::Id`]).
     pub omitted: Vec<(usize, Omitted)>,
-    /// The persistent identifiers and relationships handed in ([`WriteOptions::ids`]) that are
-    /// not in the file, each by its place there and why, in the order they were handed in. They
-    /// are of the file and not of one part, so they are not in [`omitted`](Self::omitted).
-    pub omitted_ids: Vec<(IdPlace, IdCause)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
     /// part's.
@@ -410,8 +407,6 @@ pub struct Plan {
     pub needing: Vec<Need>,
     /// What will not be in it, and why ([`Written::omitted`]).
     pub omitted: Vec<(usize, Omitted)>,
-    /// The persistent identifiers that will not be in it, and why ([`Written::omitted_ids`]).
-    pub omitted_ids: Vec<(IdPlace, IdCause)>,
 }
 
 /// What of a part is not in the file, and why.
@@ -436,6 +431,14 @@ pub enum Omitted {
         given: usize,
         /// How many of them are in the file.
         written: usize,
+    },
+    /// A persistent identifier or a relationship between two ([`WriteOptions::ids`]). Its part is
+    /// that of the first item it was to stand on, or the root for one that names none.
+    Id {
+        /// Which of those handed in.
+        at: IdPlace,
+        /// Why.
+        cause: IdCause,
     },
     /// All of the part's PMI: each of its records is an [`Omitted::Pmi`] of its own.
     WholePmi {
@@ -729,7 +732,8 @@ fn write_with(
     // A body not certified says so in the file, after the caller's own lines (research 105
     // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
     let mut lines = opts.description.clone();
-    let identified = opts.ids.len() > out.omitted_ids.len();
+    let is_id = |o: &&(usize, Omitted)| matches!(o.1, Omitted::Id { .. });
+    let identified = opts.ids.len() > out.omitted.iter().filter(is_id).count();
     if identified && !lines.iter().any(|l| l == PRACTICE) {
         lines.push(PRACTICE.to_owned());
     }
@@ -765,7 +769,6 @@ pub fn plan(
         edition: out.edition,
         needing: out.needing,
         omitted: out.omitted,
-        omitted_ids: out.omitted_ids,
     })
 }
 
@@ -925,7 +928,6 @@ fn instances(
         accuracies: Vec::new(),
         validation: Vec::new(),
         omitted: Vec::new(),
-        omitted_ids: Vec::new(),
         pmi_owed: None,
     };
     let (mut pd, mut shape_rep, mut pds_of) = (vec![0u64; n], vec![0u64; n], vec![0u64; n]);
@@ -1013,6 +1015,9 @@ fn instances(
                 .chain(written.sheets)
                 .chain(written.closed)
                 .collect();
+            if !ids.is_empty() {
+                identified.body(pi, bi, &items);
+            }
             if let Some(c) = b.colour {
                 for &item in &items {
                     styled.push(style(&mut w, item, c)?);
@@ -1251,6 +1256,7 @@ fn instances(
                     Param::Unset,
                 ],
             ))?;
+            identified.occurrence(pi, k, nauo);
             let pds = w.add_distinct(Instance::simple(
                 "PRODUCT_DEFINITION_SHAPE",
                 vec![s(""), s(""), r(nauo)],
@@ -1289,7 +1295,11 @@ fn instances(
         ))?;
     }
     ids.write(&mut w, &identified)?;
-    out.omitted_ids = ids.left;
+    let left = ids.left.into_iter();
+    out.omitted.extend(left.map(|(at, cause)| {
+        let part = opts.ids.part(at).unwrap_or(root);
+        (part, Omitted::Id { at, cause })
+    }));
     out.needing = taken.needing(|element| match element {
         Element::Pmi { part, record } => out.omitted.iter().any(|(p, o)| {
             *p == part && matches!(o, Omitted::Pmi { record: r, .. } if *r == record)

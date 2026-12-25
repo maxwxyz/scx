@@ -7,13 +7,14 @@
 //! The caller says which UUID stands on what; the kernel makes none and hashes nothing. What an
 //! identifier stands on is said in the caller's terms ([`Target`]), and it goes where the
 //! practice wants it: a product on its `PRODUCT_DEFINITION_SHAPE`, a version on its
-//! `PRODUCT_DEFINITION` (§4.3.1), a face or an edge on its `ADVANCED_FACE` or `EDGE_CURVE`, a
+//! `PRODUCT_DEFINITION` (§4.3.1), a use of a part on its `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, a body
+//! on its solids and surface model, a face or an edge on its `ADVANCED_FACE` or `EDGE_CURVE`, a
 //! datum on its `DATUM_FEATURE` and not its `DATUM` (§4.3.2). A vertex takes none (§4.3.3).
 //!
 //! **Which.** Decided before the file is begun, as for the PMI records ([`super::pmi`]): what
 //! does not write in any edition is out first and asks for none, the rest need edition 4, and in
 //! a lower one that is named all of them are out. Each is listed with its cause
-//! ([`Written::omitted_ids`](super::Written::omitted_ids)) or refuses the file. What stays means
+//! ([`Written::omitted`](super::Written::omitted)) or refuses the file. What stays means
 //! what it meant: an identifier goes whole, never with fewer items than it was given, and of two
 //! of the same UUID neither is written.
 
@@ -74,6 +75,20 @@ pub enum Target {
         /// The index of the part.
         part: usize,
     },
+    /// A use of a part in another: a placed child.
+    Occurrence {
+        /// The index of the part that has the child.
+        part: usize,
+        /// The index of the child in its children.
+        child: usize,
+    },
+    /// A whole body: its solids and its surface model, which are one thing to the designer.
+    Body {
+        /// The index of the part.
+        part: usize,
+        /// The index of the body in the part's bodies.
+        body: usize,
+    },
     /// A face or an edge of a body of a part.
     Item {
         /// The index of the part.
@@ -90,7 +105,28 @@ pub enum Target {
     },
 }
 
+impl Target {
+    const fn part(self) -> usize {
+        match self {
+            Self::Product { part }
+            | Self::Version { part }
+            | Self::Occurrence { part, .. }
+            | Self::Body { part, .. }
+            | Self::Item { part, .. }
+            | Self::Record { part, .. } => part,
+        }
+    }
+}
+
 impl Ids {
+    /// The part of the first item that what is at `at` stands on.
+    pub(super) fn part(&self, at: IdPlace) -> Option<usize> {
+        match at {
+            IdPlace::Identifier(k) => Some(self.identifiers.get(k)?.on.first()?.part()),
+            IdPlace::Relationship(_) => None,
+        }
+    }
+
     /// How many identifiers and relationships there are.
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -299,6 +335,14 @@ impl<'a, 'p> There<'a, 'p> {
     fn has(&mut self, target: Target) -> Result<(), IdCause> {
         let there = match target {
             Target::Product { part } | Target::Version { part } => self.part(part).is_some(),
+            Target::Occurrence { part, child } => {
+                self.part(part).is_some_and(|p| child < p.children.len())
+            }
+            // One without a face has nothing in the file.
+            Target::Body { part, body } => {
+                let body = self.part(part).and_then(|p| p.bodies.get(body));
+                body.is_some_and(|b| b.body.faces().len() > 0)
+            }
             Target::Item { part, on } => {
                 let body = self.part(part).and_then(|p| p.bodies.get(on.body));
                 match (on.item, body) {
@@ -436,6 +480,10 @@ const fn record_key(record: Record) -> RecordKey {
 pub(super) struct Entities {
     products: BTreeMap<usize, u64>,
     versions: BTreeMap<usize, u64>,
+    /// By part and child.
+    occurrences: BTreeMap<(usize, usize), u64>,
+    /// By part and body: its solids and surface model.
+    bodies: BTreeMap<(usize, usize), Vec<u64>>,
     /// By part, body and item: a face between two solids has one entity in each.
     items: BTreeMap<(usize, On), Vec<u64>>,
     records: BTreeMap<(usize, RecordKey), u64>,
@@ -461,6 +509,14 @@ impl Entities {
         }
     }
 
+    pub(super) fn occurrence(&mut self, part: usize, child: usize, id: u64) {
+        self.occurrences.insert((part, child), id);
+    }
+
+    pub(super) fn body(&mut self, part: usize, body: usize, items: &[u64]) {
+        self.bodies.insert((part, body), items.to_vec());
+    }
+
     pub(super) fn records(&mut self, part: usize, of: impl IntoIterator<Item = (Record, u64)>) {
         self.records
             .extend(of.into_iter().map(|(r, id)| ((part, record_key(r)), id)));
@@ -470,6 +526,13 @@ impl Entities {
         match t {
             Target::Product { part } => self.products.get(&part).copied().into_iter().collect(),
             Target::Version { part } => self.versions.get(&part).copied().into_iter().collect(),
+            Target::Occurrence { part, child } => {
+                let id = self.occurrences.get(&(part, child));
+                id.copied().into_iter().collect()
+            }
+            Target::Body { part, body } => {
+                self.bodies.get(&(part, body)).cloned().unwrap_or_default()
+            }
             Target::Item { part, on } => self.items.get(&(part, on)).cloned().unwrap_or_default(),
             Target::Record { part, record } => self
                 .records

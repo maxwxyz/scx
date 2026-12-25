@@ -270,24 +270,24 @@ relationships that lead back to where they start.
 - **Not read:** identifiers in the ANCHOR section (one note says how many), `ID_ATTRIBUTE`, and
   `HASH_BASED_V5_UUID_ATTRIBUTE`, all as the practice asks.
 - **Writing (`WriteOptions::ids`).** The caller hands in each UUID, its kind and what it stands on
-  in the caller's terms (a part's product or version, a face or an edge of a body, a PMI record),
+  in the caller's terms (a part's product or version, a placed child, a body, a face or an edge of
+  one, a PMI record),
   and the relationships. They are written last, so every other entity keeps its number, with the
   practice's line in `FILE_DESCRIPTION` (§3). A datum's goes on its `DATUM_FEATURE` (or on the size
   that is one), a composite tolerance's on its top frame. No identifier is made or hashed here.
 - **The edition.** Identifiers need edition 4. With none named the file is in that one as soon as
   one identifier or relationship is written; one that does not write asks for no edition. A lower
   edition named leaves all of them out, each listed with the edition it needs.
-- **What does not write** is left out and listed (`Written::omitted_ids`, by its place among those
-  handed in), or refuses the file with `OnUnwritable::Refuse`: text that is no UUID, a vertex, a
+- **What does not write** is left out and listed (`Omitted::Id` in `Written::omitted`, by its
+  place among those handed in), or refuses the file with `OnUnwritable::Refuse`: text that is no UUID, a vertex, a
   face's centre, nothing, something the file does not have, a PMI record that was left out itself.
   What stays keeps its meaning: an identifier on two halves of a hole one of which is not written goes
   whole, as it would read as if the other half were deleted; two of the same UUID (whatever its case)
   both go, as which one was meant is not known; so does every relationship of a circle, and no other.
   With none written the file is the same bytes as without.
-- **Not written yet:** ordered lists (`UUID_LIST_ITEM`), and identifiers on assembly occurrences,
-  supplemental geometry, user-defined attributes and the lower frames of a composite tolerance. The
-  practice also wants `-` as the revision of a part that has none (§4.3.1); the revision is written
-  as given.
+- **Not written yet:** ordered lists (`UUID_LIST_ITEM`), and identifiers on supplemental geometry,
+  user-defined attributes and the lower frames of a composite tolerance. The practice also wants `-`
+  as the revision of a part that has none (§4.3.1); the revision is written as given.
 
 ## Slice 6: semantic PMI validation properties (12-10, area-step-pmi-3-4)
 

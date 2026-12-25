@@ -6,7 +6,8 @@ use super::*;
 use scx_p21::protocol::Ap242Edition;
 use scx_step::ids::{self, FileTarget, Relationship, Role, Version};
 use scx_step::write::{
-    EditionChoice, Element, IdCause, IdPlace, Identifier, Ids, OnUnwritable, PRACTICE, Target, plan,
+    EditionChoice, Element, IdCause, IdPlace, Identifier, Ids, Omitted, OnUnwritable, PRACTICE,
+    Target, plan,
 };
 
 fn uuid(k: usize) -> String {
@@ -120,11 +121,20 @@ fn carrying(ids: Ids) -> WriteOptions {
 /// The file of `parts`, with nothing left out of it.
 fn text(parts: &[Part<'_>], opts: &WriteOptions) -> String {
     let w = run(|cx| write(parts, 0, opts, cx)).unwrap();
-    assert_eq!((&w.omitted, &w.omitted_ids), (&vec![], &vec![]));
+    assert_eq!(w.omitted, vec![]);
     if !opts.ids.is_empty() {
         assert_eq!(w.edition, Ap242Edition::Fourth);
     }
     w.into_parts().0.text
+}
+
+/// The identifiers and relationships among `omitted`.
+fn omitted_ids(omitted: &[(usize, Omitted)]) -> Vec<(IdPlace, IdCause)> {
+    let of = |o: &(usize, Omitted)| match &o.1 {
+        Omitted::Id { at, cause } => Some((*at, cause.clone())),
+        _ => None,
+    };
+    omitted.iter().filter_map(of).collect()
 }
 
 /// What `opts` leaves out of the file of `parts`. The plan says the same before the write, the
@@ -133,9 +143,9 @@ fn text(parts: &[Part<'_>], opts: &WriteOptions) -> String {
 fn left_out(parts: &[Part<'_>], opts: &WriteOptions) -> Vec<(IdPlace, IdCause)> {
     let w = run(|cx| write(parts, 0, opts, cx)).unwrap();
     let planned = run(|cx| plan(parts, 0, opts, cx)).unwrap();
-    assert_eq!(planned.omitted_ids, w.omitted_ids);
+    assert_eq!(planned.omitted, w.omitted);
     assert_eq!((planned.edition, &planned.needing), (w.edition, &w.needing));
-    let left = w.omitted_ids.clone();
+    let left = omitted_ids(&w.omitted);
     let at: Vec<IdPlace> = left.iter().map(|x| x.0).collect();
     let mut kept = opts.clone();
     let mut k = 0;
@@ -150,7 +160,7 @@ fn left_out(parts: &[Part<'_>], opts: &WriteOptions) -> Vec<(IdPlace, IdCause)> 
     });
     assert_eq!(kept.ids.len() + left.len(), opts.ids.len());
     let without = run(|cx| write(parts, 0, &kept, cx)).unwrap();
-    assert_eq!(without.omitted_ids, vec![]);
+    assert_eq!(omitted_ids(&without.omitted), vec![]);
     assert!(without.into_parts().0.text == w.into_parts().0.text);
     let strict = opts.clone().refusing_unwritable();
     assert_eq!(strict.unwritable, OnUnwritable::Refuse);
@@ -372,6 +382,8 @@ fn an_identifier_that_cannot_stand_is_left_out_with_its_cause() {
     for target in [
         Target::Product { part: 1 },
         Target::Version { part: 9 },
+        Target::Occurrence { part: 0, child: 0 },
+        Target::Body { part: 0, body: 1 },
         item(1, Item::Face(plane(&b, 0, 0.0))),
         Target::Record {
             part: 0,
@@ -398,7 +410,7 @@ fn an_identifier_goes_with_its_record() {
     let w = run(|cx| write(&[part.clone()], 0, &opts, cx)).unwrap();
     let record = Record::Dimension(0);
     let cause = IdCause::RecordLeftOut { part: 0, record };
-    assert_eq!(w.omitted_ids, [(IdPlace::Identifier(20), cause)]);
+    assert_eq!(omitted_ids(&w.omitted), [(IdPlace::Identifier(20), cause)]);
     assert_eq!(w.edition, Ap242Edition::Fourth, "the other 20 are written");
     // The strict option names the record, which is what is wrong.
     let strict = opts.refusing_unwritable();
@@ -642,9 +654,139 @@ fn each_part_of_an_assembly_has_its_own_identifiers() {
         assert_eq!(rid(&get(&ex, shape).params()[2]), definition(name));
         assert_eq!(standing[at + 1].1, FileTarget::Version(definition(name)));
     }
-    let left = left_out(&parts, &carrying(ids_on(&[2])));
+    let opts = carrying(ids_on(&[2]));
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    assert!(w.omitted.iter().all(|(part, _)| *part == 2), "by part");
+    let left = left_out(&parts, &opts);
     let names: Vec<_> = left.iter().map(|x| x.1.name()).collect();
     assert_eq!(names, ["step_id_not_written"; 2]);
+}
+
+/// Identifiers on everything one can stand on, in an assembly that uses one part twice, are read
+/// back on what they were written on: the parts and their versions, each use of a part, the
+/// bodies, a face, an edge and the PMI records.
+#[test]
+fn identifiers_on_everything_come_back_where_they_were() {
+    let (bodies, pmi) = every_kind();
+    let shell = ball(&at([0.0; 3]), 12.5);
+    let hole = ball(&at([0.0; 3]), 10.0);
+    let hollow = run(|cx| boolean(&shell, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let place = |part, x| Child {
+        part,
+        placement: at([x, 0.0, 0.0]),
+        name: "",
+    };
+    let parts = [
+        Part {
+            name: "Top",
+            children: vec![place(1, 0.0), place(2, 200.0), place(1, 400.0)],
+            ..Part::default()
+        },
+        Part {
+            name: "Pins",
+            bodies: bodies.iter().map(|b| Body::new("Pin", b)).collect(),
+            pmi: pmi.clone(),
+            ..Part::default()
+        },
+        plain(&hollow),
+    ];
+    let face = plane(&bodies[0], 2, 10.0);
+    let edge = edge(&bodies[0], |p| p[2].abs() < 1e-9 && p[1].abs() < 1e-9);
+    let mut on = Vec::new();
+    for part in 0..3 {
+        on.extend([Target::Product { part }, Target::Version { part }]);
+    }
+    on.extend((0..3).map(|child| Target::Occurrence { part: 0, child }));
+    on.extend((0..3).map(|body| Target::Body { part: 1, body }));
+    on.push(Target::Body { part: 2, body: 0 });
+    for item in [Item::Face(face), Item::Edge(edge)] {
+        on.push(Target::Item {
+            part: 1,
+            on: super::on(0, item),
+        });
+    }
+    let mut records: Vec<Record> = (0..pmi.datums.len()).map(Record::Datum).collect();
+    records.extend((0..pmi.dimensions.len()).map(Record::Dimension));
+    records.extend((0..pmi.tolerances.len()).map(Record::Tolerance));
+    on.extend(
+        records
+            .iter()
+            .map(|&record| Target::Record { part: 1, record }),
+    );
+    let identifiers = on.iter().enumerate().map(|(k, t)| id(k, vec![*t]));
+    let opts = carrying(Ids {
+        identifiers: identifiers.collect(),
+        relationships: vec![split(1000, 1001, 0)],
+    });
+    let (ex, imp) = read_back(&text(&parts, &opts));
+    let got = ids::read(&ex);
+    assert_eq!(got.notes, []);
+    assert_eq!(got.relationships.len(), 1);
+    let uuids: Vec<&str> = got.identifiers.iter().map(|i| &*i.uuid).collect();
+    assert_eq!(uuids, (0..on.len()).map(uuid).collect::<Vec<_>>());
+
+    // Each back in the caller's terms, by what the import says of the entity.
+    let tree = &imp.read.products;
+    let part_of = |definition: u64| {
+        let is = |p: &&scx_step::Part| p.definition == definition;
+        let name = &tree.parts.iter().find(is).unwrap().name;
+        parts.iter().position(|p| p.name == name).unwrap()
+    };
+    let pins = read_pmi(&ex);
+    let on_bodies = ids::on_bodies(&got.identifiers, &imp.built);
+    // The bodies come in the order they were written.
+    let written = [(1, 0), (1, 1), (1, 2), (2, 0)];
+    assert_eq!(imp.built.len(), written.len());
+    for ((target, read), back) in on.iter().zip(&got.identifiers).zip(&on_bodies) {
+        let [stands] = read.on[..] else {
+            panic!("{read:?}");
+        };
+        match (*target, stands) {
+            (Target::Product { part }, FileTarget::Product(shape)) => {
+                assert_eq!(part_of(rid(&get(&ex, shape).params()[2])), part);
+            }
+            (Target::Version { part }, FileTarget::Version(d)) => assert_eq!(part_of(d), part),
+            (Target::Occurrence { part: 0, child }, FileTarget::Occurrence(e)) => {
+                let by = |i: &&scx_step::Instance| i.by.as_ref().is_some_and(|b| b.entity == e);
+                let used = tree.instances.iter().find(by).unwrap();
+                let given = &parts[0].children[child];
+                assert_eq!(part_of(tree.parts[used.part].definition), given.part);
+                let origin = used
+                    .world
+                    .placed()
+                    .unwrap()
+                    .apply(Point3::new(0.0, 0.0, 0.0));
+                let want = given.placement.origin();
+                assert!((origin.x - want.x).abs() < 1e-9, "each use is its own");
+            }
+            (Target::Body { part, body }, FileTarget::Geometry { item, aspect: None }) => {
+                let k = imp.built.iter().position(|b| b.entity == item).unwrap();
+                assert_eq!(written[k], (part, body));
+            }
+            (Target::Item { part: 1, on }, FileTarget::Face(_) | FileTarget::Edge(_)) => {
+                let [found] = back[..] else {
+                    panic!("{back:?}");
+                };
+                assert_eq!(found.body, 0);
+                let is = &imp.built[0].body;
+                match (on.item, found.item) {
+                    (Item::Face(_), Item::Face(f)) => assert_eq!(f, plane(is, 2, 10.0)),
+                    (Item::Edge(_), Item::Edge(e)) => {
+                        let low = |p: V| p[2].abs() < 1e-9 && p[1].abs() < 1e-9;
+                        let ends = is.edge(e).unwrap().ends();
+                        assert!(ends.iter().all(|v| low(point(is, *v))));
+                    }
+                    x => panic!("{x:?}"),
+                }
+            }
+            (Target::Record { part: 1, record }, FileTarget::Pmi(e)) => {
+                assert_eq!(pins.parts[0].pmi.find(e), Some(record));
+            }
+            x => panic!("{x:?}"),
+        }
+    }
 }
 
 /// A whole sphere is bounded by its pole and its seam is not written; an identifier on the seam

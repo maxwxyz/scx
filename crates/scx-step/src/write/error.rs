@@ -402,6 +402,12 @@ impl fmt::Display for IdCause {
                 Target::Product { part } | Target::Version { part } => {
                     write!(f, "part {part} was not written")
                 }
+                Target::Occurrence { part, child } => {
+                    write!(f, "child {child} of part {part} was not written")
+                }
+                Target::Body { part, body } => {
+                    write!(f, "body {body} of part {part} was not written")
+                }
                 Target::Item { part, on } => write!(
                     f,
                     "{} of body {} of part {part} was not written",
