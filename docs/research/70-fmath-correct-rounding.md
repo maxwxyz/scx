@@ -307,8 +307,8 @@ unchanged. None of their inputs was misrounded before, and every correct result 
 ## 8. Open
 
 - The full CORE-MATH `.wc` files (millions of inputs, the ignored test) were not run on this
-  branch. Only the vendored subsets were. `erfc.wc` was run whole with `erfc` (118,638 inputs, none
-  misrounded).
+  branch. Only the vendored subsets were. `erfc.wc` and `lgamma.wc` were run whole with the two
+  functions of issue 522 (118,638 and 1,618,159 inputs, none misrounded).
 - The accurate phase's `C = 48` is a single constant with room to spare (the largest budget is
   under `2^16`). Per-function constants would shorten the 512-bit runs, which no measured input
   reaches.
