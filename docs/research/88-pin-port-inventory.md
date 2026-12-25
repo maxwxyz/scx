@@ -166090,3 +166090,12 @@ such an end (PF1246). A quarter pie, radius 10 and 10 high, its rim edge written
 - Tests: `zero_speed_spine` (volumes against an integral taken outside the kernel, and against the same body on planes), scx-curve
   `an_arc_run_by_a_square_runs_along_the_arc`, scx-nurbs `squared`.
 - pin-shape: none. sampled: none new. retries: none. splits: none.
+
+## PF9132 as built (2026-12-25)
+
+A rational curve's control hulls (`scx-curve` `hull.rs`: the point's box, the first derivative's and every higher one's) take their coefficients from the stored numerators, `H - w o`, at every weight. PF8799 did so only below 1e-280.
+
+- **What was false.** A numerator is its control point times its weight, rounded: up to `2^-53 |w P|`, the size of the coordinate and not of the curve. The boxes were of the control points' curve. A derivative takes the rounding over a knot gap: on random curves 1e3 to 1e6 mm out, 1 to 1e-3 mm in size, 6 to 8% of the exact first derivatives lay outside their boxes, and up to 0.2% within 2 mm of the origin. The point's box missed too, but seldom: 2 of 43,200 exact points, by part of a rounding, where the last step's widening is itself rounded down. After the cure none of either.
+- **Other readers.** The interval evaluator (`NurbsCurve::jet_over`) reads the control points still. No miss was found in the same search: about its local origin `o` each term takes the exact product `1 o` a whole ulp wider, which covers that point's rounding. So its boxes hold both curves and may be met with the hulls. That is an argument on paper and a search, no more. A wall swept from the curve reads that evaluator. A net's patches, box and jets read stored numerators.
+- **Not cured, listed.** `point_enclosed_at` is of the control points' curve by its documentation; its one caller (`gap.rs`) adds `numerators_off`. Where a numerator underflowed (below 1e-280) the interval evaluator is still of the control points' curve. The area of a rational curve (`area.rs`) allows for the rounding of its moved points and not for the stored ones'.
+- `controls_stored`, the inversion's own reader of the stored numerators, is the same function now and is gone.
