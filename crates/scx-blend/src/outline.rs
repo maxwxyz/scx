@@ -138,7 +138,6 @@
 
 use std::sync::Arc;
 
-use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, UseGeom, VertexId};
 use scx_curve::{Curve, Line};
@@ -4626,8 +4625,9 @@ fn region(
         .ok_or_else(|| refused(CreaseError::NoRound))?;
     budget.charge(1)?;
     cx.stop.check()?;
-    let done = match boolean(body, &w, BooleanOp::Subtract, cx) {
-        Ok(done) => done,
+    let done = match crate::set_aside::cut(body, t.edge, &w, cx) {
+        Ok(Some(done)) => done,
+        Ok(None) => return Err(InsertError::InTheWay { edge: t.edge }),
         Err(e) => {
             cx.stop.check()?;
             return Err(refused(CreaseError::Boolean(e)));
@@ -4640,6 +4640,7 @@ fn region(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_boolean::{BooleanOp, boolean};
 
     /// The block 40 x 20 x 10 with its side bowed out by 0.05, the side's net with a knot 0.006
     /// above its bottom edge, and the point next to that edge at x = 40 drawn out by `by`.

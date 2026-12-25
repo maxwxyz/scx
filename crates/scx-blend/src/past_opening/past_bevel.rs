@@ -132,12 +132,16 @@ pub(crate) fn carried(
     };
     let work = meter.used();
     let warnings = settle(&mut done.done.body, cx.scratch, mark);
-    let Blended { done, made, fills } = done;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = done;
     let report = Report::new(warnings, Vec::new(), Vec::new(), work);
     Ok(Past::Made(Box::new(Blended::new(
         Done::new(done.body, done.changes, report),
         made,
-        fills,
+        corners,
     ))))
 }
 
@@ -183,6 +187,64 @@ fn stands(body: &Brep, end: &NarrowEnd, asked: &impl Fn(EdgeId) -> bool, cx: &Cx
                     .is_some_and(|x| x.edges().all(|e| e.id() == end.edge || !asked(e.id())))
             })
         })
+}
+
+/// Whether an arm of `body` stands in one of the crease trim's `tools` past a narrow end of `plan`
+/// (row `PF9243`): in the room the end face leaves empty before the cap, where the tool runs on
+/// beside it. One clear of the tools is no matter to the trim. An end whose room is not made
+/// ([`filling`]) says nothing.
+///
+/// perf: PF9243: the ends of [`narrow_ends`] read again; at a capped one the room's prism and cuts
+/// and one Boolean with the body, and where something stands in the room, one more a tool.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn arm(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    tools: &[&Brep],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let ends = narrow_ends(body, plan, asks, Reach::Every, budget, cx)?;
+    if ends.is_empty() {
+        return Ok(false);
+    }
+    let mut meter = Meter::new(cx, budget.used(), false, None)?;
+    let found = arm_at(body, &ends, tools, &mut meter, cx);
+    budget.record(meter.used().saturating_sub(budget.used()));
+    Ok(found? == Some(true))
+}
+
+/// [`arm`] at `ends`.
+fn arm_at(
+    body: &Brep,
+    ends: &[NarrowEnd],
+    tools: &[&Brep],
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Step<bool> {
+    for end in ends {
+        let Some(room) = filling(body, end, m, cx)? else {
+            continue;
+        };
+        let Some(within) = m.op(body, &room, BooleanOp::Intersect, cx)? else {
+            continue;
+        };
+        if within.body.faces().next().is_none() {
+            continue;
+        }
+        for tool in tools {
+            // not told: as one that stands in it
+            let met = m.op(&within.body, tool, BooleanOp::Intersect, cx)?;
+            if met.is_none_or(|met| met.body.faces().next().is_some()) {
+                return Ok(Some(true));
+            }
+        }
+    }
+    Ok(Some(false))
 }
 
 /// The asks blended past `ends`, the solids the fills reach set aside meanwhile; `Some(None)`
@@ -416,7 +478,7 @@ fn built(
     let Blended {
         done,
         mut made,
-        fills: mut corners,
+        mut corners,
     } = match blended {
         Ok(done) => done,
         // a stop, the budget's end or a defect is the answer

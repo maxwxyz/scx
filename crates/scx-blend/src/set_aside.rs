@@ -14,11 +14,13 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::op::Cx;
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{
     Brep, Changes, EdgeId, EntityChanges, FaceSide, Origin, Origins, PartError, RegionId,
 };
 use scx_num::extent3d::Extent3d;
+use scx_num::vector3d::Point3;
 
 use crate::insert::InsertError;
 
@@ -33,6 +35,214 @@ pub(crate) enum Apart {
     Joined,
     /// A sheet, a wire or a lone vertex is in reach, or would be lost by the split.
     Loose,
+}
+
+/// What stands in the way of a blend's tools ([`in_the_way`]).
+pub(crate) enum Way {
+    /// No other solid stands in one.
+    Clear,
+    /// Those near one are set aside.
+    Aside(Box<Parts>),
+    /// One does and is not set aside ([`Apart::Joined`], [`Apart::Loose`]).
+    Held,
+}
+
+/// Which solids of `body` with no `picked` edge stand in one of `tools`, set aside where one does.
+/// One that only has its box in reach leaves the body whole, its ids as they are.
+///
+/// perf: PF9243: a body of one solid is counted and no more; of several, their boxes are read, and
+/// where one meets a tool's, one part of the body and one Boolean of it a tool.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn in_the_way(
+    body: &Brep,
+    picked: &impl Fn(EdgeId) -> bool,
+    tools: &[&Brep],
+    cx: &mut Cx<'_>,
+) -> Result<Way, BooleanError> {
+    if body.lumps().nth(1).is_none() {
+        return Ok(Way::Clear);
+    }
+    let tol = cx.doc.resolution().zone().mm();
+    let boxes: Vec<_> = tools.iter().map(|t| t.bounding_box()).collect();
+    let apart_from = |at: Option<Extent3d>, tool: Option<Extent3d>| matches!((at, tool), (Some(at), Some(tool)) if at.are_disjoint(&tool, tol));
+    let near = |at| boxes.iter().any(|&tool| !apart_from(at, tool));
+    let reached: Vec<RegionId> = reached(body, picked, near).into_iter().collect();
+    if reached.is_empty() {
+        return Ok(Way::Clear);
+    }
+    let Ok((others, _)) = body.part(&reached, cx.doc) else {
+        return Ok(Way::Held);
+    };
+    let mut stands = false;
+    for tool in tools {
+        stands = match boolean(&others, tool, BooleanOp::Intersect, cx) {
+            Ok(met) => met.body.faces().next().is_some(),
+            Err(e) if crate::carry_on::stops(e.kind()) => return Err(e),
+            // not told: as one that does
+            Err(_) => true,
+        };
+        if stands {
+            break;
+        }
+    }
+    if !stands {
+        return Ok(Way::Clear);
+    }
+    Ok(match apart(body, picked, &boxes, cx) {
+        Apart::Whole => Way::Clear,
+        Apart::Aside(parts) => Way::Aside(parts),
+        Apart::Joined | Apart::Loose => Way::Held,
+    })
+}
+
+/// `tool`, made for the pick `edge`, cut from the solid that edge is on: another that stands in it is
+/// set aside meanwhile and put back as it was. `None` where it cannot be ([`Way::Held`]).
+///
+/// # Errors
+///
+/// The Boolean's.
+pub(crate) fn cut(
+    body: &Brep,
+    edge: EdgeId,
+    tool: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<NoItems>>, BooleanError> {
+    let op = BooleanOp::Subtract;
+    let parts = match in_the_way(body, &|e| e == edge, &[tool], cx)? {
+        Way::Clear => return boolean(body, tool, op, cx).map(Some),
+        Way::Held => return Ok(None),
+        Way::Aside(parts) => parts,
+    };
+    let mut done = boolean(&parts.part, tool, op, cx)?;
+    Ok(match parts.put_back(&done.body, &mut done.changes, cx) {
+        Ok(body) => {
+            done.body = body;
+            Some(done)
+        }
+        // no one body of the two: as one that cannot be set aside
+        Err(_) => None,
+    })
+}
+
+/// Whether all that no `picked` edge is on is in `out`, made of `body` by `changes`, as it was: the
+/// sheets, wires and lone vertices in space ([`keeps_loose`]), and each solid that touches no other,
+/// as a solid with the corners and as many faces it had.
+///
+/// Read by places, not by ids: a route that cuts a solid out and joins it back makes it anew.
+///
+/// perf: PF9243: every finished blend: its solids counted; of several, the faces and corners of
+/// those with no pick read before, and of all after.
+pub(crate) fn others_stay(
+    body: &Brep,
+    picked: &impl Fn(EdgeId) -> bool,
+    out: &Brep,
+    changes: &Changes,
+) -> bool {
+    if !keeps_loose(body, out, changes) {
+        return false;
+    }
+    if body.lumps().nth(1).is_none() {
+        return true;
+    }
+    let tol = body.resolution().approx().mm();
+    let touching: BTreeSet<RegionId> = body
+        .region_contacts()
+        .iter()
+        .flat_map(|c| c.regions)
+        .collect();
+    let others = reached(body, picked, |_| true);
+    let mut now: Vec<Shape> = Vec::new();
+    for r in others.difference(&touching) {
+        let was = Shape::of(body, *r);
+        if now.is_empty() {
+            now = out.lumps().map(|r| Shape::of(out, r)).collect();
+        }
+        if !now.iter().any(|n| was.is(n, tol)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A solid's faces counted, its box and its corners.
+struct Shape {
+    faces: usize,
+    at: Option<Extent3d>,
+    corners: Vec<Point3>,
+}
+
+impl Shape {
+    fn of(body: &Brep, lump: RegionId) -> Self {
+        let mut faces = 0;
+        let mut at = None;
+        let mut on = BTreeSet::new();
+        for (f, _) in body
+            .region(lump)
+            .into_iter()
+            .flat_map(scx_brep::Region::shells)
+            .flat_map(scx_brep::Shell::faces)
+        {
+            let b = f.bounding_box();
+            at = if faces == 0 {
+                b
+            } else {
+                at.zip(b).map(|(a, b): (Extent3d, Extent3d)| a.union(b))
+            };
+            faces += 1;
+            on.extend(f.uses().flat_map(|u| u.edge().ends()));
+        }
+        let corners = on
+            .into_iter()
+            .filter_map(|v| body.vertex(v).map(scx_brep::Vertex::point))
+            .collect();
+        Self { faces, at, corners }
+    }
+
+    /// Whether `other` is this one, each corner within `tol` of one of its.
+    fn is(&self, other: &Self, tol: f64) -> bool {
+        let near = |a: Point3, b: Point3| a.distance(b) <= tol;
+        self.faces == other.faces
+            && self.corners.len() == other.corners.len()
+            && match (self.at, other.at) {
+                (Some(a), Some(b)) => near(a.min(), b.min()) && near(a.max(), b.max()),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+            && self
+                .corners
+                .iter()
+                .all(|p| other.corners.iter().any(|q| near(*p, *q)))
+    }
+}
+
+/// Whether `out`, made of `body` by `changes`, still has every sheet, wire and lone vertex `body`
+/// has in space: each one as one, in the box it had.
+fn keeps_loose(body: &Brep, out: &Brep, changes: &Changes) -> bool {
+    let tol = body.resolution().approx().mm();
+    let held = |was: Option<Extent3d>, now: Option<Extent3d>| match (was, now) {
+        (Some(a), Some(b)) => a.min().distance(b.min()) <= tol && a.max().distance(b.max()) <= tol,
+        (was, now) => was.is_none() && now.is_none(),
+    };
+    let space = || body.shells().filter(|s| !s.region().is_solid());
+    body.faces().filter(in_no_solid).all(|f| {
+        let now = changes.faces.kept(f.id());
+        matches!(*now.as_slice(), [g] if out.face(g).is_some_and(|g| held(f.bounding_box(), g.bounding_box())))
+    }) && space().flat_map(scx_brep::Shell::wires).all(|e| {
+        let now = changes.edges.kept(e.id());
+        matches!(*now.as_slice(), [g] if out.edge(g).is_some_and(|g| held(e.bounding_box(), g.bounding_box())))
+    }) && space().flat_map(scx_brep::Shell::lone_vertices).all(|v| {
+        let now = changes.vertices.kept(v.id());
+        matches!(*now.as_slice(), [g] if out.vertex(g).is_some_and(|g| held(v.bounding_box(), g.bounding_box())))
+    })
+}
+
+/// Whether `f` is a sheet's: no solid on either side.
+fn in_no_solid(f: &scx_brep::Face<'_>) -> bool {
+    !FaceSide::BOTH
+        .iter()
+        .any(|&s| f.shell(s).region().is_solid())
 }
 
 /// A body in two.
@@ -61,24 +271,7 @@ pub(crate) fn apart(
     if in_space(body).any(near) {
         return Apart::Loose;
     }
-    let on = |lump: RegionId| {
-        body.region(lump)
-            .into_iter()
-            .flat_map(scx_brep::Region::shells)
-            .flat_map(scx_brep::Shell::faces)
-            .map(|(f, _)| f)
-    };
-    // the box of the whole solid: it may hold a tool that no face of it meets
-    let whole = |r: RegionId| {
-        on(r)
-            .map(scx_brep::Face::bounding_box)
-            .reduce(|a, b| Some(a?.union(b?)))
-            .flatten()
-    };
-    let reached: BTreeSet<RegionId> = body
-        .lumps()
-        .filter(|&r| !on(r).any(|f| f.uses().any(|u| picked(u.edge().id()))) && near(whole(r)))
-        .collect();
+    let reached = reached(body, picked, near);
     if reached.is_empty() {
         return Apart::Whole;
     }
@@ -117,16 +310,37 @@ pub(crate) fn apart(
     }
 }
 
+/// The solids of `body` that no `picked` edge is on and whose box is `near`.
+fn reached(
+    body: &Brep,
+    picked: &impl Fn(EdgeId) -> bool,
+    near: impl Fn(Option<Extent3d>) -> bool,
+) -> BTreeSet<RegionId> {
+    let on = |lump: RegionId| {
+        body.region(lump)
+            .into_iter()
+            .flat_map(scx_brep::Region::shells)
+            .flat_map(scx_brep::Shell::faces)
+            .map(|(f, _)| f)
+    };
+    // the box of the whole solid: it may hold a tool that no face of it meets
+    let whole = |r: RegionId| {
+        on(r)
+            .map(scx_brep::Face::bounding_box)
+            .reduce(|a, b| Some(a?.union(b?)))
+            .flatten()
+    };
+    body.lumps()
+        .filter(|&r| !on(r).any(|f| f.uses().any(|u| picked(u.edge().id()))) && near(whole(r)))
+        .collect()
+}
+
 /// The boxes of what `body` has in space with no solid: its sheets' faces, its wires and its lone
 /// vertices, `None` for one with no box.
 fn in_space(body: &Brep) -> impl Iterator<Item = Option<Extent3d>> + '_ {
     let sheets = body
         .faces()
-        .filter(|f| {
-            !FaceSide::BOTH
-                .iter()
-                .any(|&s| f.shell(s).region().is_solid())
-        })
+        .filter(in_no_solid)
         .map(scx_brep::Face::bounding_box);
     let space = || body.shells().filter(|s| !s.region().is_solid());
     let wires = space()

@@ -42,7 +42,6 @@
 //! (`Owed::ChamferAlong`): the edges of its face on the body carry that record too.
 
 use scx_bodyq::{PointClass, classify_point};
-use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Operand, Origin, VertexId};
 use scx_curve::{Curve, Curve2, Line};
@@ -170,9 +169,10 @@ fn take(
         // 0.2 r 2), release op-only counts after row SD8's caps on the end faces' planes (7-8%
         // less than with the slab's Boolean); the rest is the certified net and this Boolean's
         // proofs (docs/13 "The cone-wall round's Boolean B \ W"; SD8, PF1231)
-        let Ok(done) = boolean(&at, &t.body, BooleanOp::Subtract, cx) else {
+        let Ok(done) = crate::set_aside::cut(&at, t.edge, &t.body, cx) else {
             return Ok(None);
         };
+        let done = done.ok_or(InsertError::InTheWay { edge: t.edge })?;
         // held to the crease trim's checks of what a cut leaves: something, in no more pieces,
         // and no other air opened
         let left = crate::crease::solids(&done.body);
