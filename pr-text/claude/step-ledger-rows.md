@@ -20,6 +20,7 @@ Part of #418 (step 4).
 - Closed flags: `.T.` where the two ends meet within 1e-12 of how far the lines of the spline go from their start, and never by more than the zone. That is read at three points of the line itself, for a surface in each direction by its own lines. Neither the size of the net nor its place counts, because a control point of little weight may be any distance off the spline. `.F.` where the ends are further apart than that and than the rounding of the net's coordinates. `.U.` for everything else, so in doubt. Curves are written by the same measure now; `main` took 1e-12 of the largest coordinate and wrote open curves as closed. solidcore takes the model's tolerance. A reader takes the flag as exact, so the tighter measure stays.
 - Two vertices written at one point stay two vertices, as decided with SP2. solidcore joins them. This refuses 5 of the 815 files.
 - Case 1 is merged into this branch, and its two rows are "ported". The rows of case 2 stay "partial" with a pointer to their tests, because that is a pull request of its own.
+- A face of no size no longer hides a vertex written wrong. Where a loop beside it uses one of its edges of no length at another corner, the body is refused by that edge, as it is without the face. `main` leaves the face out and builds the body. It belongs to case 1 and is a commit of its own (2f25bdff).
 - Rows for the side of a ball or ring face stay "partial" with a pointer to #417.
 
 **Limits**
@@ -32,11 +33,11 @@ Part of #418 (step 4).
 
 ## Checks
 
-- (WIP: the whole tests, format and Clippy on 1e2661c9 are still running; their numbers follow here.)
+- (WIP: the whole tests, format and Clippy on 2f25bdff are still running; their numbers follow here.)
 
 Compared with other states:
 
-- The 815 STEP files of solidcore's tests read again on 3f3d7436: the two with a `LINE` edge of no length now build as solidcore builds them, and none of the other 813 changed.
+- The 815 STEP files of solidcore's tests read again on 2f25bdff: the two with a `LINE` edge of no length now build as solidcore builds them, and none of the other 813 changed.
 - Counter check, the new tests on the sources of 3e3dc893, done on db81ff13: `a_wall_between_two_rims_is_the_band_however_they_wind`, `an_ellipsoid_bounded_by_a_point_at_its_pole_is_whole`, `an_ellipsoid_cut_flat_with_its_seam_as_a_bound_of_its_own_keeps_the_rest`, `an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal` and `write colours_and_layers_round_trip_through_the_reader` fail. The other three tests of `rims_and_slits` pass there too: they are cases for ledger rows where scx was right already.
 - Not run: `scx-difftest` and `scx-epoch`.
 
@@ -51,3 +52,7 @@ Compared with other states:
   - Measured on 4a62df69: a wall 0.25 mm high on a curve of a few millimetres with poles at 1e12 mm of weight 1e-12 is written closed over its height, whichever direction is u. The curve itself, its ends 0.25 mm apart, is written closed too, on `main` as well.
   - The measure is now how far the lines go, see "Decisions to review". Two more false `.T.` go with it: a strip 1e6 mm long was closed across for being 1e-7 mm wide, and a curve 1e9 mm out and back was closed with its ends 1e-4 mm apart.
   - Tests in `write::geometry::tests`: `a_far_pole_of_little_weight_does_not_close_a_spline` and `a_long_spline_is_not_closed_by_its_length`, each for the curve and for the wall on it, the curve along u and along v. Both hold as well that the same splines with ends that meet are still `.T.`. Both tests fail on 4a62df69.
+- **5051359130** (a sliver takes its edges of no length out of every loop, so one at another corner goes unseen): right, mended in 2f25bdff.
+  - Measured with the block 20 x 30 x 10: two lines from a vertex to itself in the loop of its bottom at one corner, their vertex the opposite one, and a face bounded by these two lines alone. 26216597 builds the plain block. `main` does so as well for a bare `LINE` and for one under a `SURFACE_CURVE` or a `TRIMMED_CURVE`, and refuses only a line with direction (0, 0, 0). So the last of these was new with case 1, the others were not.
+  - The rule by which such an edge is left out by itself, that every loop runs on without it, is one function now (`Reading::left_by_loops`), and the slivers ask it too. It is asked once, of the file as it is, so the order of the faces does not matter. A misplaced edge in the loop of the face itself does not count, because that loop goes.
+  - Test `no_length_edges a_face_of_no_size_does_not_hide_an_edge_at_another_corner`: all four ways to write the line, the face listed first and last. At the right corner the block is built and the face noted. At the wrong one the body is refused by one of the two edges. The refusal in `a_loop_beside_a_poly_loop_is_looked_at_too` stays as it is.
