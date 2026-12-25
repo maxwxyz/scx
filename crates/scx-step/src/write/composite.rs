@@ -785,7 +785,8 @@ impl<'a, 'c> Sift<'a, 'c> {
 const SAME: f64 = 1e-12;
 
 /// The thickness of each part with one table, as the reader has it: each sequence as thick as its
-/// thickest entry, that of a laminate its own table's. A part with a layer of none has none.
+/// thickest entry, that of a laminate its own table's. A part with a layer of none has none,
+/// nor has one whose sum is not finite.
 fn thicknesses(c: &Composite<'_>) -> BTreeMap<usize, f64> {
     let mut of_part: BTreeMap<usize, Option<&Table<'_>>> = BTreeMap::new();
     for t in &c.tables {
@@ -829,7 +830,7 @@ fn thicknesses(c: &Composite<'_>) -> BTreeMap<usize, f64> {
             let first = layers.next()??;
             layers.try_fold(first, |sum, l| Some(sum + l?))
         });
-        if let Some(whole) = whole {
+        if let Some(whole) = whole.filter(|w: &f64| w.is_finite()) {
             out.insert(part, whole);
         }
         for a in above.remove(&part).into_iter().flatten() {

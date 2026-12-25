@@ -1551,8 +1551,19 @@ fn a_laminate_loses_nothing_it_is_given() {
     // One of a layer that states none has no sum it could be.
     let c = layers(&|p| p.thickness = Some(sum), None);
     assert_eq!(kept_come_back(&c).1, misplaced);
-    let e = written(&parts(&b), &c, &strict());
-    assert!(e.is_err());
+    let mut parts = parts(&b);
+    parts.push(Part {
+        name: "skin",
+        ..Part::default()
+    });
+    let cause = CompositeCause::Misplaced { ply: 0 };
+    let e = written(&parts, &c, &strict()).unwrap_err();
+    assert_eq!(e, WriteError::Composite { cause });
+    // Nor has one whose layers add up to no finite number.
+    let huge = |p: &mut Ply<'_>| p.thickness = Some(1.0);
+    let mut c = layers(&huge, Some(f64::MAX));
+    c.plies[1].thickness = Some(f64::MAX);
+    assert_eq!(kept_come_back(&c).1, misplaced);
 }
 
 /// A part that is none, named by a table that is left out anyway, does not refuse the file.
