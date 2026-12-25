@@ -16,9 +16,10 @@
 //!
 //! - A face with its own seam, an edge it runs out and back, lies where the seam does whichever
 //!   way its loop runs: a whole ring, or a length of a bent rod ([`Assembled::seamed`]).
-//! - Where every face of the shell was turned over, one on a surface where a loop has one good way
-//!   among them, the file runs all its loops the wrong way round. Turned with their shell, the
-//!   faces all have the sense the file gives them (the pin's dome, #25090).
+//! - Where every face of the shell was turned over, one of them on a plane or another surface
+//!   where a loop bounds a face one way only, the file runs all its loops the wrong way round.
+//!   Turned with their shell, the faces all have the sense the file gives them (the pin's dome,
+//!   #25090).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -116,10 +117,10 @@ fn turned_over(
                     .face(id)
                     .is_some_and(|f| f.shell(side).region().is_solid())
             };
-            let points_to = if natural != shell.reversed {
-                FaceSide::Front
-            } else {
+            let points_to = if natural == shell.reversed {
                 FaceSide::Back
+            } else {
+                FaceSide::Front
             };
             solid(points_to) && !solid(points_to.other())
         })

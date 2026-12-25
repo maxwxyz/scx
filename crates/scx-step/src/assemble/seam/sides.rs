@@ -150,7 +150,7 @@ impl Assembler<'_> {
             return Ok(false);
         };
         let surface = f.surface.clone();
-        if !(matches!(surface, Surface::Sphere(_)) || ring(&surface)) || !f.points.is_empty() {
+        if !matches!(surface, Surface::Sphere(_) | Surface::Torus(_)) {
             return Ok(false);
         }
         let Some((rims, seams)) = rims_of(&f.loops) else {
@@ -160,6 +160,9 @@ impl Assembler<'_> {
         // Bounded by seams alone it is the whole surface, whichever way they run.
         if rims.is_empty() {
             self.seamed.push(entity);
+            return Ok(false);
+        }
+        if !(matches!(surface, Surface::Sphere(_)) || ring(&surface)) || !f.points.is_empty() {
             return Ok(false);
         }
         let gone: BTreeSet<EdgeId> = seams.iter().copied().collect();

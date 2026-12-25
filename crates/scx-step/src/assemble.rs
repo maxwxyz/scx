@@ -319,8 +319,9 @@ pub struct Assembled {
     /// Each face key and whether the face's normal is its surface's natural one, as its loops
     /// run (a turned face's as turned), before its shell was turned if it was.
     pub natural: Vec<(u64, bool)>,
-    /// Each face on a sphere or a ring torus whose own seam shows which side of its rims it is
-    /// on, whichever way they run: the file has an edge it runs out and back.
+    /// Each face on a sphere or a torus whose own seam, an edge the file has it run out and back,
+    /// shows which side of its rims it is on, whichever way they run, or that is the whole
+    /// surface, its loops seams alone.
     pub seamed: Vec<u64>,
     /// Each edge key and its edge, in the order first given.
     pub edges: Vec<(u64, EdgeId)>,
