@@ -17973,10 +17973,12 @@ mod place_tests {
     }
 
     /// Row `PF8543`: the open end of a piece along an edge, asked of a block's own top (`z = 0`,
-    /// `y >= 0`) and its edge on `y = 0`, in both directions. A piece that leaves the edge onto the
-    /// face is no end there, however little past the distance read, at 210 mm and at 2^30 mm, where
-    /// the reach holds the rounding already, and however large a coordinate the feet share. An end just
-    /// past it for both is one.
+    /// `y >= 0`) and its edge on `y = 0`, in both directions, the piece's other end held by the merge
+    /// and not. A piece that leaves the edge onto the face is no end there, however little past the
+    /// distance read, at 210 mm and at 2^30 mm, where the reach holds the rounding already, and
+    /// however large a coordinate the feet share. On the face is within the coincidence of it: an end
+    /// farther off, beside the edge, is one where the other end is held (row `PF8602`). An end that
+    /// stands a rounding to either side of the reach is row `PF9087`.
     #[test]
     fn a_piece_that_leaves_the_edge_onto_the_face_has_no_open_end_there() {
         use scx_curve::{Curve, Line};
@@ -18004,30 +18006,31 @@ mod place_tests {
                     Point3::new(from + 200.0, 0.0, 0.0),
                     Point3::new(from + 210.0, y, z),
                 );
-                let ways = [(a, b, 1.0), (b, a, 0.0)].map(|(a, b, end)| {
-                    let curve = Curve::Line(Line::new(a, b - a).unwrap());
-                    let t = Extent1d::new(0.0, 1.0).unwrap();
-                    let (e, b) = (rim.id(), &mut budget);
-                    // the other end not held, so the distances alone decide
-                    let end = (end, false);
-                    left_at_rim(ops, &ix, of, e, &curve, t, end, wide, None, b, &stop).unwrap()
-                });
-                assert_eq!(ways[0], ways[1], "y {y:e} z {z:e} at {from}");
-                ways[0]
+                [false, true].map(|held| {
+                    let ways = [(a, b, 1.0), (b, a, 0.0)].map(|(a, b, end)| {
+                        let curve = Curve::Line(Line::new(a, b - a).unwrap());
+                        let t = Extent1d::new(0.0, 1.0).unwrap();
+                        let (e, b, end) = (rim.id(), &mut budget, (end, held));
+                        left_at_rim(ops, &ix, of, e, &curve, t, end, wide, None, b, &stop).unwrap()
+                    });
+                    assert_eq!(ways[0], ways[1], "y {y:e} z {z:e} at {from}");
+                    ways[0]
+                })
             };
+            let (none, held) = ([false, false], [false, true]);
             for z in [0.0, 0.5 * read] {
-                assert!(!judged(read + 4e-13, z), "z {z:e} at {from}");
-                assert!(!judged(1.1 * read, z), "z {z:e} at {from}");
+                assert_eq!(judged(read + 4e-13, z), none, "z {z:e} at {from}");
+                assert_eq!(judged(1.1 * read, z), none, "z {z:e} at {from}");
             }
-            assert!(!judged(1.5e-5, 0.0), "at {from}");
-            assert!(judged(0.0, read + 4e-13), "at {from}");
-            // off the rim over 0.35 mm at 2^30 mm, apart from the face's foot in y alone
+            assert_eq!(judged(1.5e-5, 0.0), none, "at {from}");
+            assert_eq!(judged(0.0, read + 4e-13), held, "at {from}");
+            // off the rim over 0.35 mm at 2^30 mm, apart from the face's foot in y alone: on the
+            // face, but for the reach that is wider than the coincidence
             for (short, past) in [(1e-6, 0.5e-6), (3e-15, 1e-15)] {
                 let (z, dist) = (read - short, read + past);
-                assert!(
-                    !judged((dist * dist - z * z).sqrt(), z),
-                    "{short:e} at {from}"
-                );
+                let y = (dist * dist - z * z).sqrt();
+                let want = if wide > 0.0 { held } else { none };
+                assert_eq!(judged(y, z), want, "{short:e} at {from}");
             }
         }
     }
