@@ -40,9 +40,14 @@ impl FileNames {
     /// extension is `.stp`.
     #[must_use]
     pub fn of_parts(structure: &str, parts: &[Part<'_>]) -> Self {
+        // A structure name that is no file's keeps nothing from the parts: `write_files`
+        // refuses it.
         let mut taken = Taken::default();
-        taken.insert("", structure);
-        let folder = split(structure).0;
+        let mut folder = "";
+        if is_file(structure) {
+            taken.insert("", structure);
+            folder = split(structure).0;
+        }
         // The next number of each name, so that many parts of one name are not counted anew.
         let mut next: BTreeMap<String, usize> = BTreeMap::new();
         let parts = parts
@@ -50,17 +55,26 @@ impl FileNames {
             .map(|p| {
                 let stem = stem(&product_name(p));
                 let n = next.entry(stem.to_lowercase()).or_insert(1);
-                loop {
-                    let name = if *n == 1 {
+                let mut named = |n: usize| {
+                    let name = if n == 1 {
                         format!("{stem}.stp")
                     } else {
                         format!("{stem}-{n}.stp")
                     };
-                    *n += 1;
-                    if taken.insert(folder, &name) {
-                        return name;
+                    (taken.insert(folder, &name), name)
+                };
+                // Each name refused is a file already named, so one more try than there can be
+                // of those finds one; a name still refused then is left for `write_files`.
+                let mut name = String::new();
+                for _ in 0..=parts.len() + 1 {
+                    let free;
+                    (free, name) = named(*n);
+                    *n = n.saturating_add(1);
+                    if free {
+                        break;
                     }
                 }
+                name
             })
             .collect();
         Self {
@@ -174,20 +188,7 @@ pub fn write_files(
     }
     let reach = reached(parts, root)?;
     let mut taken = Taken::default();
-    let mut plain = |from: &str, name: &str| {
-        let (folder, file) = split(name);
-        let at = ExternalFile {
-            document: 0,
-            id: String::new(),
-            version: String::new(),
-            name: file.to_owned(),
-            folder: folder.to_owned(),
-            kind: String::new(),
-            format: String::new(),
-            defines_shape: true,
-        };
-        matches!(at.location(), Location::Below(_)) && taken.insert(from, name)
-    };
+    let mut plain = |from: &str, name: &str| is_file(name) && taken.insert(from, name);
     if !plain("", &names.structure) {
         return Err(WriteError::FileName { part: None });
     }
@@ -265,6 +266,22 @@ fn of_part(e: WriteError, pi: usize) -> WriteError {
         },
         e => e,
     }
+}
+
+/// Whether `path` names a file, below the folder it counts from.
+fn is_file(path: &str) -> bool {
+    let (folder, name) = split(path);
+    let at = ExternalFile {
+        document: 0,
+        id: String::new(),
+        version: String::new(),
+        name: name.to_owned(),
+        folder: folder.to_owned(),
+        kind: String::new(),
+        format: String::new(),
+        defines_shape: true,
+    };
+    matches!(at.location(), Location::Below(_))
 }
 
 /// The folder of `path`, with its last separator, and the rest.

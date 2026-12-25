@@ -1244,3 +1244,24 @@ fn generated_names_are_short_enough_in_bytes() {
     }
     assert!(made[0].starts_with("\u{754c}\u{754c}") && made[1].ends_with("-2.stp"));
 }
+
+/// A structure name that is no file's (a folder, a step up) still gives the parts names, and is
+/// refused where the files are written.
+#[test]
+fn a_structure_name_that_is_no_file_is_refused_when_written() {
+    let brick = block(BRICK);
+    let parts = brick_named("brick", "asm", &brick);
+    for structure in [
+        "", " ", ".", "..", "/", "parts/", "parts\\", "parts/.", "parts/..", "../", "./", "a/ ./",
+    ] {
+        let names = FileNames::of_parts(structure, &parts);
+        assert_eq!(names.structure, structure);
+        assert_eq!(names.parts, ["asm.stp", "brick.stp"], "{structure:?}");
+        let got = run(|cx| write_files(&parts, 0, &names, &WriteOptions::default(), cx));
+        assert_eq!(
+            got.map(|_| ()),
+            Err(WriteError::FileName { part: None }),
+            "{structure:?}"
+        );
+    }
+}
