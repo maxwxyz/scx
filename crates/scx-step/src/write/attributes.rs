@@ -43,8 +43,9 @@ pub struct Attribute<'a> {
     /// units, named as [`crate::attributes`] names it (`kilogram metre^-3`), is written as those
     /// units where its quantity is not one the kernel has a unit for. Such a product must be of its
     /// quantity's dimension ([`AttributeCause::Unit`]): a force is not in `metre`. A ratio may be in
-    /// one that no quantity of the schema has too, as files state a density, and a plain number in
-    /// any.
+    /// one that no quantity of the schema has too, as files state a density. A plain number and a
+    /// `CONTEXT_DEPENDENT_MEASURE` may be in any unit, and are read back with its name: a number in
+    /// [`Unit::Millimetre`] as one in `millimetre`.
     pub value: Value,
     /// The name of the group it is in; empty: none. The attributes of one element with the same
     /// group name are one group. A name refused for the attribute is refused here.
@@ -84,6 +85,7 @@ impl<'a> Attribute<'a> {
             return Some(AttributeCause::Quantity);
         };
         let fits = match &m.unit {
+            _ if in_any_unit(&m.quantity) => true,
             Unit::Millimetre => m.quantity == Quantity::Length,
             Unit::Radian => m.quantity == Quantity::Angle,
             Unit::SquareMillimetre => m.quantity == Quantity::Area,
@@ -300,6 +302,15 @@ fn si_units(name: &str) -> Option<Vec<(Si, i32)>> {
     name.split(' ').map(one).collect()
 }
 
+/// Whether `quantity` has no dimension in the schema, so that its unit may be any.
+fn in_any_unit(quantity: &Quantity) -> bool {
+    match quantity {
+        Quantity::Number => true,
+        Quantity::Other(name) => &**name == "CONTEXT_DEPENDENT_MEASURE",
+        _ => false,
+    }
+}
+
 /// Whether the unit `name` may be one of `quantity`, whose dimension is `dimension`. Only a product
 /// of SI units says what it measures ([`si_units`]).
 fn measures(quantity: &Quantity, dimension: [i8; 7], name: &str) -> bool {
@@ -315,9 +326,6 @@ fn measures(quantity: &Quantity, dimension: [i8; 7], name: &str) -> bool {
     }
     let is = |dimension: &[i8; 7]| dimension.map(i32::from) == its;
     match quantity {
-        // Neither has a dimension in the schema.
-        Quantity::Number => true,
-        Quantity::Other(name) if &**name == "CONTEXT_DEPENDENT_MEASURE" => true,
         // What files state a quantity as that the schema has no type for, a density.
         Quantity::Ratio => is(&dimension) || !QUANTITIES.iter().any(|(_, dimension)| is(dimension)),
         _ => is(&dimension),
