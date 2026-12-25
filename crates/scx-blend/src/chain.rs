@@ -105,6 +105,43 @@ impl Link {
     }
 }
 
+/// How far along an edge a blend's corner is taken to reach, in the blend's size. On the rods of
+/// PF7209 (radius 0.49, leans 10 to 16) the two links of a parted edge are refused from 0.7 times
+/// the shorter one's length on; twice leaves room for a sharper corner.
+const CORNER_REACH: f64 = 2.0;
+
+/// Whether the seam's vertex of the pair `edge` is so near one end that the blend's corner there
+/// reaches it, and the other end's does not: just one of the two edges, measured along chords, is
+/// no longer than [`CORNER_REACH`] times `size` (mm). An edge both corners reach over is no case
+/// of a seam beside a corner, and is as it was.
+fn in_a_corners_reach(body: &Brep, edge: &LinkEdge<'_>, size: f64) -> Result<bool, TraceError> {
+    const CHORDS: u8 = 16;
+    let mut within = 0;
+    for e in edge.edges() {
+        let (curve, [a, b]) = curve_of(body, e)?;
+        let at = |i: u8| curve.point(a + (b - a) * f64::from(i) / f64::from(CHORDS));
+        let long: f64 = (0..CHORDS).map(|i| (at(i + 1) - at(i)).length()).sum();
+        within += usize::from(long <= CORNER_REACH * size);
+    }
+    Ok(within == 1)
+}
+
+/// Whether the two faces of the pair `edge` are tangent at one of its ends, or one has no normal
+/// there: the blend closes to a point at such an end.
+fn closes_at_an_end(body: &Brep, edge: &LinkEdge<'_>) -> Result<bool, TraceError> {
+    let (curve, over) = edge.curve(body)?;
+    let [f, g] = edge.faces(body)[..] else {
+        return Ok(true);
+    };
+    Ok(over.into_iter().any(|t| {
+        let p = curve.point(t);
+        let crossed = normal_at(body, f, p)
+            .zip(normal_at(body, g, p))
+            .map(|(m, n)| m.cross(n).length());
+        crossed.is_none_or(|l| l <= fmath::sin(PARALLEL_ANGLE_RAD))
+    }))
+}
+
 /// Whether the seam that parts the pair `edge` is the cut of a net with no period: such a net ends
 /// there, and is unrolled for the rail that crosses only where a link's own end is at the cut.
 fn at_a_nets_cut(body: &Brep, edge: &LinkEdge<'_>) -> bool {
@@ -197,10 +234,13 @@ impl Chain {
     /// This chain with its two links as one, where a support's own seam parts one edge in the two
     /// and the chain is nothing else (rows `PF7118`, `PF7209`): open, no vertex of it turned or
     /// joined across a side edge, no wedge of another chain, and at each of its two ends another
-    /// edge is blended (`asked`), so it ends at a corner of the blend. Any other chain is as it was:
-    /// where a pair runs out at an end, its ends are not read as one edge's yet, and where the seam
-    /// is the cut of a net with no period, the rail on that net is carried over it at the two
-    /// links' joint ([`at_a_nets_cut`]).
+    /// edge is blended (`asked`), so it ends at a corner of the blend, and the seam's vertex is
+    /// within the blend's reach of just one of them ([`in_a_corners_reach`]): the corner takes that
+    /// link's length up and leaves no room for the joint. Any other chain is as it was, its two
+    /// links blended one after the other: also where a pair would run out at an end, where its
+    /// faces are tangent at one and the blend closes to a point ([`closes_at_an_end`]), where the
+    /// seam is the cut of a net with no period ([`at_a_nets_cut`]), and where a chamfer needs the
+    /// curve its faces meet in, which is written for one edge ([`crate::trace::rim::is_asked`]).
     ///
     /// # Errors
     ///
@@ -208,6 +248,7 @@ impl Chain {
     pub(crate) fn over_the_edge(
         mut self,
         body: &Brep,
+        (size, section): (f64, Section),
         asked: impl Fn(EdgeId) -> bool,
     ) -> Result<Self, TraceError> {
         let plain = !self.closed
@@ -226,7 +267,13 @@ impl Chain {
                             v.edges().any(|x| !pieces.covers(x.id()) && asked(x.id()))
                         })
                     };
-                    if edge.ends(body)?.into_iter().all(corner) && !at_a_nets_cut(body, &edge) {
+                    if edge.ends(body)?.into_iter().all(corner)
+                        && in_a_corners_reach(body, &edge, size)?
+                        && !closes_at_an_end(body, &edge)?
+                        && !at_a_nets_cut(body, &edge)
+                        && !(section == Section::Chord
+                            && crate::trace::rim::is_asked(body, &pieces, size)?)
+                    {
                         let forward = a.forward;
                         self.links = vec![Link { pieces, forward }];
                     }
@@ -810,18 +857,18 @@ fn faces_tangent(body: &Brep, pieces: &EdgePieces, at_end: bool) -> Option<Vec3>
     let p = curve.point(if at_end { b } else { a });
     let faces = e.faces(body);
     let (f, g) = (*faces.first()?, *faces.get(1)?);
-    let normal = |f: FaceId| {
-        let s = body.face(f)?.surface();
-        let at = s
-            .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
-            .ok()?
-            .foot()
-            .at;
-        Some(s.normal(at, ABOVE)?.as_vec())
-    };
-    let d = normal(f)?.cross(normal(g)?);
+    let d = normal_at(body, f, p)?.cross(normal_at(body, g, p)?);
     let l = d.length();
     (l > fmath::sin(PARALLEL_ANGLE_RAD)).then(|| d / l)
+}
+
+/// The normal of face `f` at its point nearest `p`; `None` where it has none.
+fn normal_at(body: &Brep, f: FaceId, p: Point3) -> Option<Vec3> {
+    let s = body.face(f)?.surface();
+    let near = s
+        .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+        .ok()?;
+    Some(s.normal(near.foot().at, ABOVE)?.as_vec())
 }
 
 /// Whether each end of `c` over `over` can be turned by its second point alone: the edge

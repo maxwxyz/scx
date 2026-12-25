@@ -3976,13 +3976,15 @@ fn plan_body(
         if !closed && let Some((group, open)) = wedge_chain(body, edges, &mitred)? {
             chain = chain.wedged(Some(rolled(&group, open)?));
         }
-        let constant = asks.get(ask).is_some_and(|a| match a.size {
-            Size::Radius(_) => a.section == Section::Circle,
-            Size::Chamfer(crate::Chamfer::Equal(_)) => a.section == Section::Chord,
-            _ => false,
+        let constant = asks.get(ask).and_then(|a| match a.size {
+            Size::Radius(r) if a.section == Section::Circle => Some((r.mm(), a.section)),
+            Size::Chamfer(crate::Chamfer::Equal(d)) if a.section == Section::Chord => {
+                Some((d.mm(), a.section))
+            }
+            _ => None,
         });
-        if constant {
-            chain = (chain.over_the_edge(body, |e| ask_of.contains_key(&e)))
+        if let Some(size) = constant {
+            chain = (chain.over_the_edge(body, size, |e| ask_of.contains_key(&e)))
                 .map_err(|cause| PlanError::trace(ask, cause))?;
         }
         Ok::<Chain, PlanError>(chain)

@@ -18,8 +18,6 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
-const RB: f64 = 0.49;
-
 fn within<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
@@ -27,11 +25,11 @@ fn within<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
-/// A rod of radius 1 and length 6 along x and a rod of radius 0.49 from its middle, leaning
+/// A rod of radius 1 and length 6 along x and a rod of radius `rb` from its middle, leaning
 /// `lean` degrees off it, their seams where the frames' x directions put them (`turn` degrees
 /// round the leaning rod); every edge between the two blended by `size`.
 fn blended(
-    (lean, turn): (f64, f64),
+    (rb, lean, turn): (f64, f64, f64),
     (size, section): (Size, Section),
     proofs: Proofs,
 ) -> Result<(Class, f64, usize), String> {
@@ -46,7 +44,7 @@ fn blended(
     let fa = Frame::new(Point3::new(-3.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), y).unwrap();
     let a = made::cylinder(&fa, mm(1.0), mm(6.0), &doc).unwrap().body;
     let fb = Frame::new(o, dir, hint).unwrap();
-    let b = made::cylinder(&fb, mm(RB), mm(1.0 / s + 2.0), &doc)
+    let b = made::cylinder(&fb, mm(rb), mm(1.0 / s + 2.0), &doc)
         .unwrap()
         .body;
     let body = within(Proofs::Prove, |cx| boolean(&a, &b, BooleanOp::Union, cx))
@@ -59,7 +57,7 @@ fn blended(
     };
     let on_b = |q: Point3| {
         let v = q - o;
-        ((v - dir * v.dot(dir)).length() - RB).abs() < 1e-7
+        ((v - dir * v.dot(dir)).length() - rb).abs() < 1e-7
     };
     let edges: Vec<EdgeId> = body
         .edges()
@@ -116,7 +114,7 @@ fn a_seam_on_a_rim_leaves_its_round_whole() {
     ];
     for (lean, turn, truth) in cases {
         for proofs in [Proofs::Sample, Proofs::Prove] {
-            let (class, v, faces) = blended((lean, turn), round(0.11), proofs).unwrap();
+            let (class, v, faces) = blended((0.49, lean, turn), round(0.11), proofs).unwrap();
             assert_eq!(
                 (class, faces),
                 (Class::Solid, 7),
@@ -132,8 +130,24 @@ fn a_seam_on_a_rim_leaves_its_round_whole() {
 #[test]
 fn a_seam_on_a_rim_leaves_its_chamfer_whole() {
     let size = Size::Chamfer(Chamfer::Equal(Length::from_mm(0.11)));
-    let at =
-        |turn: f64| blended((15.0, turn), (size.clone(), Section::Chord), Proofs::Sample).unwrap();
+    let at = |turn: f64| {
+        blended(
+            (0.49, 15.0, turn),
+            (size.clone(), Section::Chord),
+            Proofs::Sample,
+        )
+        .unwrap()
+    };
+    let (parted, whole) = (at(90.0), at(180.0));
+    assert_eq!((parted.0, parted.2), (Class::Solid, whole.2));
+    assert!((parted.1 - whole.1).abs() < 1e-6, "{parted:?} {whole:?}");
+}
+
+/// A round wider than the leaning rod (0.4 beside a radius of 0.25), the seam near the rim: the
+/// body the seam at 180 degrees gives.
+#[test]
+fn a_round_wider_than_the_rod_is_the_same_wherever_the_seam_is() {
+    let at = |turn: f64| blended((0.25, 15.0, turn), round(0.4), Proofs::Sample).unwrap();
     let (parted, whole) = (at(90.0), at(180.0));
     assert_eq!((parted.0, parted.2), (Class::Solid, whole.2));
     assert!((parted.1 - whole.1).abs() < 1e-6, "{parted:?} {whole:?}");

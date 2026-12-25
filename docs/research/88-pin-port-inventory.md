@@ -167032,13 +167032,16 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
 ## PF7118, PF7209, PF9143 as built, slice 4 (12-25): a rim a support's seam parts takes one blend
 - **The rule.** `Chain::over_the_edge` is the one maker of a pair: a constant round or an equal chamfer over an open chain of
   exactly two links, both run the same way, which `LinkEdge::of` proves to be one stretch of one curve between the same two faces;
-  no turn, side edge or wedge of another chain at it, and at each of its two ends another edge of the blend, so that it ends at
-  two corners. Every other chain keeps its links, as before.
-- **Why no wider.** Each limit was read from bodies a wider rule lost. A pair that runs out at an end was refused: a drum's rim
-  beside a boss, a fillet at the inner corner of an arm beside a boss's foot. So was one whose seam is the cut of a net with no
-  period (`chain::at_a_nets_cut`): such a net ends there, and is unrolled for the crossing rail only where a link's own end is at
-  the cut. Eight tests of rims on roofs and posts hold those. Both are open: the two links build there, or are refused as
-  before, the rods of PF7209 at leans 15 and 16 on their nets among them.
+  no turn, side edge or wedge of another chain at it, at each of its two ends another edge of the blend, and the seam's vertex
+  within twice the blend's size of just one of those two corners. That corner takes up the short link's length and leaves its
+  joint no room: this is what leans 15 and 16 were refused for. Every other chain keeps its links, as before.
+- **Why no wider.** The two links build elsewhere, and each wider rule lost bodies. Joined wherever a seam parts an edge: a pair
+  that runs out at an end was refused (a drum's rim beside a boss, a fillet at the inner corner of an arm beside a boss's foot); so
+  were eight rims on nets with no period (`chain::at_a_nets_cut`: such a net ends at its cut, and is unrolled for the crossing
+  rail only where a link's own end is there); a chamfer as deep as its edge's half was refused; and the valleys of the case lab's
+  `spindles`, whose rounds close to a point at both ends, came out as another body without a word
+  (`chain::closes_at_an_end`). A chamfer that needs the curve its faces meet in is left out too: it is written for one edge.
+  Leans 15 and 16 on their nets are refused as before.
 - **A setback asked at the seam's vertex** is named (`SetbackAtJoin`) and left out, as at any join.
 - **After the trace.** The plan, the corners, the geometry and the insert read a pair's ends by the edge that ends at the vertex
   (`at_vertex`), its range by the pair's curve, its faces by either edge, and name it by its first. The reader of one edge that

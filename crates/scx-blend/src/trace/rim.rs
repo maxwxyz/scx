@@ -156,7 +156,7 @@ fn turns_feet(
 
 /// Whether [`held`] writes a rim for one of `edges`, whose faces keep their side, at `depth` (mm):
 /// each is asked on its own curve, as an edge alone is.
-pub(super) fn is_asked(body: &Brep, edges: &EdgePieces, depth: f64) -> Result<bool, TraceError> {
+pub(crate) fn is_asked(body: &Brep, edges: &EdgePieces, depth: f64) -> Result<bool, TraceError> {
     for e in edges.iter() {
         let (curve, over) = super::curve_of(body, e)?;
         let Curve::Nurbs(n) = curve else { continue };

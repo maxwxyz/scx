@@ -343,6 +343,7 @@ point seam_beside_corner_15_nurbs
   pin {"area":52.855373388000636,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":21.05262746311539}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
+  twin scx PF7209 verdict right=analytic
   twin pin PF7209 undecided-shape right=undecided
   equivalence required the images are the same two cylinders, so the round is one solid; the seam parts the same edge beside the same corner in both forms
 
@@ -369,5 +370,6 @@ point seam_beside_corner_16_nurbs
   pin {"area":52.23017717744342,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":20.909976941699718}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
+  twin scx PF7209 verdict right=analytic
   twin pin PF7209 undecided-shape right=undecided
   equivalence required the images are the same two cylinders, so the round is one solid; the seam parts the same edge beside the same corner in both forms
