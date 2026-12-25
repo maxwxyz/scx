@@ -190,6 +190,10 @@ pub(super) fn rosette(
     })
 }
 
+/// The names of a curve's offset, the practice's first, and of its sense, as [`named`] gives them.
+const OFFSET: [&str; 3] = ["fiber 11 offset", "fiber offset", "offset"];
+const REVERSE: [&str; 1] = ["reverse"];
+
 #[derive(Clone, Copy)]
 enum Kind {
     Cartesian,
@@ -221,7 +225,9 @@ pub(super) fn item_name(e: &Instance) -> &str {
 
 /// The offset (radians) and sense of the `CURVE_11` `#id`: its own measure (the practice's
 /// example) and the plane angle and boolean of a representation that lists it (its figure 18).
-/// One of several listed is the one named so, and it and the curve's own have to agree.
+/// One listed is the one named so, else one of no name; it and the curve's own have to agree. One
+/// of another name is another value, a shape's that has the curve too, but in a basis it is not
+/// known what it says.
 fn of_curve(
     ex: &Exchange,
     graph: &Graph<'_>,
@@ -230,8 +236,11 @@ fn of_curve(
     left: &mut Links,
 ) -> Result<(f64, bool), UnreadKind> {
     let (mut offsets, mut senses) = (Vec::new(), Vec::new());
+    let mut unknown = false;
     for rep in graph.curve_11.get(&id).map_or(&[][..], Vec::as_slice) {
-        for item in ex.get(*rep).into_iter().flat_map(items) {
+        let rep = ex.get(*rep);
+        let of_basis = rep.is_some_and(|e| e.has("REINFORCEMENT_ORIENTATION_BASIS"));
+        for item in rep.into_iter().flat_map(items) {
             if !left.one() {
                 return Err(UnreadKind::TooMany);
             }
@@ -240,10 +249,20 @@ fn of_curve(
             let Some(e) = ex.get(item).filter(other) else {
                 continue;
             };
+            let name = named(e);
+            let is = |own: &[&str]| name.is_empty() || own.contains(&name.as_str());
             if let Some(a) = angle(ex, e) {
-                offsets.push((named(e), a));
+                if is(&OFFSET) {
+                    offsets.push((name, a));
+                } else {
+                    unknown |= of_basis;
+                }
             } else if let Some(b) = boolean(e) {
-                senses.push((named(e), b));
+                if is(&REVERSE) {
+                    senses.push((name, b));
+                } else {
+                    unknown |= of_basis;
+                }
             }
         }
     }
@@ -253,7 +272,7 @@ fn of_curve(
     };
     let sense = one_of(&senses, "reverse").unwrap_or(Ok(false));
     match (offset, sense) {
-        (Ok(offset), Ok(reverse)) => Ok((offset, reverse)),
+        (Ok(offset), Ok(reverse)) if !unknown => Ok((offset, reverse)),
         _ => Err(UnreadKind::CurveOffset),
     }
 }

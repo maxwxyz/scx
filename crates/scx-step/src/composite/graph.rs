@@ -170,9 +170,12 @@ pub(super) struct Graph<'a> {
     /// representations, and those of them that place a component in an assembly.
     moving: Vec<(u64, [Option<u64>; 2])>,
     placing: BTreeSet<u64>,
+    /// The relationships without a transformation, each with its two representations.
+    joining: Vec<(u64, u64, u64)>,
     /// The representations of the others: one of two stands in the other.
     pub moved: BTreeSet<u64>,
-    /// The representations related to each without a transformation.
+    /// The representations related to each without a transformation, but by a relationship that
+    /// places a component: that does not say the two are one shape.
     pub related: BTreeMap<u64, Vec<u64>>,
 }
 
@@ -315,6 +318,12 @@ impl<'a> Graph<'a> {
                 g.moved.extend(reps.iter().flatten());
             }
         }
+        for &(id, a, b) in &g.joining {
+            if !g.placing.contains(&id) {
+                g.related.entry(a).or_default().push(b);
+                g.related.entry(b).or_default().push(a);
+            }
+        }
         for (p, representation) in represented {
             let Some(&(name, of)) = property.get(&p) else {
                 continue;
@@ -445,8 +454,7 @@ impl<'a> Graph<'a> {
             if !e.has(TRANSFORMED)
                 && let (Some(a), Some(b)) = (reference(p, 2), reference(p, 3))
             {
-                self.related.entry(a).or_default().push(b);
-                self.related.entry(b).or_default().push(a);
+                self.joining.push((id, a, b));
             }
         } else {
             for item in items(e) {
