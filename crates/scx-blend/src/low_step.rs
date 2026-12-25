@@ -30,14 +30,18 @@
 //! pick meets them at an angle (a boss's loops with its uprights) is answered as without the law
 //! ([`cornered`]): the corner is made of all its rounds at once, and a turn holds only some.
 //!
+//! **With geometry promotion off** no net is read as the plane it is, nor a net's edge as a line:
+//! a step with one is answered as without the law ([`read_as_other`]).
+//!
 //! **Built** in two turns ([`Steps::turns`]): every other pick, then the feet with the concave
-//! picks that run on from them. Nothing is tried a second way: a turn's refusal is the answer.
+//! picks that run on from them, each turn with the turn rules of its own picks ([`rules_on`]). Nothing is tried a second way: a turn's refusal is the answer.
 
 use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Mm, Warning, WarningKind, marked};
-use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId};
+use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
@@ -47,9 +51,9 @@ use scx_surface::blend::Section;
 
 use crate::carry_on::concave_edge;
 use crate::flat_corner::{line, two_faces};
-use crate::insert::{pieces_of, reported};
+use crate::insert::{ends_now, pieces_of, reported};
 use crate::keep_features::carry_made;
-use crate::{BlendAsk, BlendOptions, Blended, InsertError, MadeFace, Size};
+use crate::{BlendAsk, BlendOptions, Blended, EdgeTurn, InsertError, MadeFace, Size};
 
 /// A picked straight edge asked as a constant circular round.
 #[derive(Debug, Clone, Copy)]
@@ -350,6 +354,15 @@ fn steps_of(
             let Some(riser) = a.faces.into_iter().find(|f| b.faces.contains(f)) else {
                 continue;
             };
+            // before a line or a plane is read of either
+            if !cx.promotes()
+                && a.faces
+                    .iter()
+                    .chain(&b.faces)
+                    .any(|&f| read_as_other(body, f))
+            {
+                continue;
+            }
             let Some(gap) = a.to(body, b.edge, tol) else {
                 continue;
             };
@@ -407,6 +420,43 @@ fn steps_of(
     // between the next foot and its own top
     kept.retain(|k| steps.iter().all(|s| s.foot.edge != k.foot));
     Ok((steps, kept))
+}
+
+/// Whether the law would read `face` or an edge of it as another form than the one it is stored in:
+/// a net as a plane, a NURBS curve as a line.
+fn read_as_other(body: &Brep, face: FaceId) -> bool {
+    body.face(face).is_none_or(|f| {
+        matches!(f.surface(), Surface::Nurbs(_))
+            || f.loops().flat_map(scx_brep::Loop::uses).any(|u| {
+                matches!(
+                    u.edge().shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Nurbs(_),
+                        ..
+                    }
+                )
+            })
+    })
+}
+
+/// The turn rules `opts` asks of the picks `of` pairs with the edges of `at` they are now, each on
+/// every such edge. A rule of one end holds at the end of `at` nearest it.
+fn rules_on(body: &Brep, at: &Brep, of: &[(EdgeId, EdgeId)], opts: &BlendOptions) -> Vec<EdgeTurn> {
+    let mut rules = Vec::new();
+    for t in &opts.edge_turns {
+        if let Some(v) = t.vertex {
+            let ends = ends_now(body, &[(t.edge, v)], of, at);
+            rules.extend(ends.into_iter().map(|(edge, v)| EdgeTurn {
+                edge,
+                vertex: Some(v),
+                ..*t
+            }));
+        } else {
+            let now = of.iter().filter(|(_, asked)| *asked == t.edge);
+            rules.extend(now.map(|&(edge, _)| EdgeTurn { edge, ..*t }));
+        }
+    }
+    rules
 }
 
 /// Whether another picked edge meets a pick of `step`, or a pick that runs on smoothly from one, at
@@ -614,7 +664,8 @@ fn alike(a: &Surface, b: &Surface, near: Point3, length: f64, tol: f64) -> bool 
     off + n.cross(m).length() * length <= tol
 }
 
-/// `asks` on `body` in the turns of `found` (module docs), each as `turn` builds it.
+/// `asks` on `body` in the turns of `found` (module docs), each as `turn` builds it with `opts` and
+/// the turn rules of its own picks.
 ///
 /// # Errors
 ///
@@ -622,9 +673,10 @@ fn alike(a: &Surface, b: &Surface, near: Point3, length: f64, tol: f64) -> bool 
 pub(crate) fn build(
     body: &Brep,
     asks: &[BlendAsk],
+    opts: &BlendOptions,
     found: &Steps,
     cx: &mut Cx<'_>,
-    turn: impl Fn(&Brep, &[BlendAsk], &mut Cx<'_>) -> Result<Blended, InsertError>,
+    mut turn: impl FnMut(&Brep, &[BlendAsk], &BlendOptions, &mut Cx<'_>) -> Result<Blended, InsertError>,
 ) -> Result<Blended, InsertError> {
     let [first, second] = found.turns(asks);
     let place = |of: &[(usize, BlendAsk)], made: &mut [MadeFace]| {
@@ -633,11 +685,17 @@ pub(crate) fn build(
         }
     };
     let only = |of: &[(usize, BlendAsk)]| of.iter().map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    let with = |edge_turns| BlendOptions {
+        edge_turns,
+        ..opts.clone()
+    };
+    let own = |t: &&EdgeTurn| first.iter().any(|(_, a)| a.edges.contains(&t.edge));
+    let rules = opts.edge_turns.iter().filter(own).copied().collect();
     let Blended {
         done,
         mut made,
         mut corners,
-    } = turn(body, &only(&first), cx)?;
+    } = turn(body, &only(&first), &with(rules), cx)?;
     place(&first, &mut made);
     let at = done.body;
     let tol = cx.doc.resolution().approx().mm();
@@ -652,7 +710,8 @@ pub(crate) fn build(
         }
         ask.edges = edges;
     }
-    let next = turn(&at, &asked, cx).map_err(|e| as_asked(e, &of, body))?;
+    let rules = rules_on(body, &at, &of, opts);
+    let next = turn(&at, &asked, &with(rules), cx).map_err(|e| as_asked(e, &of, body))?;
     let work = found.work + done.report.work + next.done.report.work;
     let out = next.done.body;
     // what the first turn says of a pick it used up stands; the rest goes on to what it became
@@ -715,5 +774,103 @@ fn as_asked(e: InsertError, of: &[(EdgeId, EdgeId)], body: &Brep) -> InsertError
             site: site.filter(|s| body.face(s.face).is_some()),
         },
         e => e,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    use super::*;
+    use crate::TurnChoice;
+
+    /// A foot asked to turn swept, at both ends or at one, where the blend is not: the second turn
+    /// has the rule on the edge the foot is by then, at the end nearer the one named, and the first
+    /// has the top's own rule or none. Before a wall nearer than the top's round is wide that round
+    /// rolls past the wall's foot and uses up the edge at the step's foot: another stands for it.
+    #[test]
+    fn each_turn_has_the_turn_rules_of_its_own_picks() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mm = Length::from_mm;
+        let block = |y, z, wide, high, cx: &mut Cx<'_>| {
+            let at = Frame::new(Point3::new(0.0, y, z), Vec3::Z, Vec3::X).unwrap();
+            let size = [mm(10.0), mm(wide), mm(high)];
+            scx_make::block(&at, size, cx).unwrap().body
+        };
+        let ask = |edge| BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        for (wall, end) in [true, false]
+            .into_iter()
+            .flat_map(|w| [None, Some(0.0), Some(10.0)].map(|x| (w, x)))
+        {
+            let mut body = block(0.0, 0.0, 10.8, 3.0, cx);
+            for (y, wide, high) in [(6.0, 4.8, 1.5), (6.8, 4.0, 6.5)] {
+                if wall || y < 6.5 {
+                    let pad = block(y, 3.0, wide, high, cx);
+                    body = boolean(&body, &pad, BooleanOp::Union, cx).unwrap().body;
+                }
+            }
+            let along = |z: f64| {
+                let on = |p: Point3| (p.y - 6.0).abs() + (p.z - z).abs() < 1e-9;
+                let mut e = body
+                    .edges()
+                    .filter(|e| on(e.start().point()) && on(e.end().point()));
+                e.next().unwrap().id()
+            };
+            let (top, foot) = (along(4.5), along(3.0));
+            // the end of an edge at `x`
+            let at_x = |b: &Brep, e: EdgeId, x: f64| {
+                let e = b.edge(e).unwrap();
+                let two = [e.start(), e.end()].into_iter();
+                let mut two = two.filter(|v| (v.point().x - x).abs() < 1e-9);
+                two.next().unwrap().id()
+            };
+            let rule = EdgeTurn {
+                vertex: end.map(|x| at_x(&body, foot, x)),
+                ..EdgeTurn::new(foot, TurnChoice::Swept, 2)
+            };
+            let own = EdgeTurn::new(top, TurnChoice::Mitre, 1);
+            let tops = if wall { vec![] } else { vec![own] };
+            let opts = BlendOptions {
+                edge_turns: [vec![rule], tops.clone()].concat(),
+                edge_overflow: crate::EdgeOverflow::RollPast,
+                ..BlendOptions::default()
+            };
+            let asks = [ask(foot), ask(top)];
+            let steps = find(&body, &asks, &opts, cx).unwrap();
+            let mut seen = Vec::new();
+            // what a swept foot builds is not this test's
+            let _ = build(&body, &asks, &opts, &steps, cx, |on, asks, own, cx| {
+                let edges: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.clone()).collect();
+                seen.push((on.clone(), edges, own.edge_turns.clone()));
+                crate::insert::blend_as(on, asks, own, cx)
+            });
+            let what = format!("wall {wall}, end {end:?}");
+            let [(_, first, before), (on, second, after)] = seen.as_slice() else {
+                panic!("{what}: {} turns", seen.len());
+            };
+            assert_eq!((first, before), (&vec![top], &tops), "{what}");
+            let [now] = second.as_slice() else {
+                panic!("{what}: {second:?}");
+            };
+            assert_eq!(*now != foot, wall, "{what}");
+            let want = EdgeTurn {
+                edge: *now,
+                vertex: end.map(|x| at_x(on, *now, x)),
+                ..rule
+            };
+            assert_eq!(after, &vec![want], "{what}");
+        }
     }
 }

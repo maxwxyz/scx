@@ -5016,9 +5016,7 @@ fn low_steps(
             Err(_) => {}
         }
     }
-    crate::low_step::build(body, asks, steps, cx, |on, turn, cx| {
-        blend_asked(on, turn, opts, cx)
-    })
+    crate::low_step::build(body, asks, opts, steps, cx, blend_asked)
 }
 
 /// Whether `opts` asks a swept turn at an end of `edge`: by its own rules ([`EdgeTurn`]), or by
@@ -7321,7 +7319,7 @@ fn blend_meeting(
 /// The ends `meets` of edges of `body`, lines, on `at`, whose edges `of` pairs with those of
 /// `body` they are of: of the edge itself and of each piece, the end nearer the vertex it had
 /// (a turn before may have cut the edge there), and only of the piece nearest it.
-fn ends_now(
+pub(crate) fn ends_now(
     body: &Brep,
     meets: &[(EdgeId, VertexId)],
     of: &[(EdgeId, EdgeId)],

@@ -94,6 +94,16 @@ fn round(
     edge_overflow: EdgeOverflow,
     proofs: Proofs,
 ) -> Result<Said, InsertError> {
+    let settings = Settings::new().with_proofs(proofs);
+    round_as(b, picks, edge_overflow, &settings)
+}
+
+fn round_as(
+    b: &Brep,
+    picks: &[(EdgeId, f64)],
+    edge_overflow: EdgeOverflow,
+    settings: &Settings,
+) -> Result<Said, InsertError> {
     let asks: Vec<BlendAsk> = picks
         .iter()
         .map(|&(e, r)| BlendAsk {
@@ -107,9 +117,8 @@ fn round(
         ..BlendOptions::default()
     };
     let doc = Document::default();
-    let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let cx = &mut Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
     blend_with(b, &asks, &options, cx).map(|d| (d.done.body, d.done.report.warnings))
 }
 
@@ -744,6 +753,102 @@ fn a_low_post_s_loops_with_its_uprights_are_not_a_step_s() {
         .map(|e| (e.id(), 1.0))
         .collect();
     assert_eq!(picks.len(), 12);
+    for proofs in MODES {
+        let r = round(&b, &picks, EdgeOverflow::KeepEdges, proofs);
+        assert!(r.is_err(), "{proofs:?}: {:?}", r.map(|(o, _)| vol(&o)));
+    }
+}
+
+/// A step of nets with geometry promotion on is its planes' and follows the rule. With it off no
+/// net is read as a plane, so the rule is not asked and the step answers as without it: refused by
+/// name, never built with the other round in its place. A step of planes does not read the setting.
+#[test]
+fn a_low_step_of_nets_is_the_rule_s_only_where_they_are_read_as_planes() {
+    let s = Step {
+        len: 30.0,
+        wide: 40.0,
+        z0: 10.0,
+        y: 20.0,
+        h: 2.0,
+    };
+    let mut bad = Vec::new();
+    for nets in [true, false] {
+        let mut b = s.body();
+        if nets {
+            b = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        }
+        let picks = [
+            (along_x(&b, s.y, s.z0), 4.0),
+            (along_x(&b, s.y, s.z0 + s.h), 2.0),
+        ];
+        for proofs in MODES {
+            for off in [false, true] {
+                for over in OVER {
+                    let settings = Settings::new()
+                        .with_proofs(proofs)
+                        .with_geometry_promotion_disabled(off);
+                    let r = round_as(&b, &picks, over, &settings);
+                    let what = format!("nets {nets}, promotion off {off}, {proofs:?}, {over:?}");
+                    if nets && off {
+                        assert!(
+                            matches!(r, Err(InsertError::Unrolled { .. })),
+                            "{what}: {:?}",
+                            r.map(|(o, _)| vol(&o))
+                        );
+                    } else {
+                        bad.extend(wrong(&what, &r, 13_196.935_8, 1e-3));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A post with one upright round and the loops of its two sides beside it picked, smooth all the
+/// way: the step's own. With the sharp upright at the far end of one side picked too, that corner
+/// is reached from the other side only through the round: the rule is not asked there either.
+#[test]
+fn a_picked_corner_past_a_smooth_turn_keeps_the_rule_away() {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    let (h, mid) = (1.0, 1.5 + 1.5 * 0.5_f64.sqrt());
+    let plan = vec![
+        line([3.0, -3.0], [3.0, 1.5]),
+        arc([1.5, 1.5], 1.5, 0.0, FRAC_PI_2),
+        line([1.5, 3.0], [-3.0, 3.0]),
+        line([-3.0, 3.0], [-3.0, -3.0]),
+        line([-3.0, -3.0], [3.0, -3.0]),
+    ];
+    let slab = block([-12.0, -12.0, -5.0], [24.0, 24.0, 5.0]);
+    let b = union(&slab, &extrude_xy(plan, vec![], 0.0, h));
+    let mut picks: Vec<(EdgeId, f64)> = [h, 0.0]
+        .into_iter()
+        .flat_map(|z| [[3.0, 0.0, z], [mid, mid, z], [0.0, 3.0, z]])
+        .map(|p| (edge_at(&b, p), 1.0))
+        .collect();
+    // the section at each height: both sides stand in by the step's section, and the round's radius
+    // with them
+    let off = 3.0_f64.sqrt();
+    let n = 200_000_u32;
+    let dz = h / f64::from(n);
+    let sum: f64 = (0..n)
+        .map(|i| {
+            let z = (f64::from(i) + 0.5) * dz;
+            let d = if z < 0.5 {
+                1.0 - off + (1.0 - (1.0 - z) * (1.0 - z)).max(0.0).sqrt()
+            } else {
+                1.0 - (1.0 - z * z).max(0.0).sqrt()
+            };
+            (6.0 - d) * (6.0 - d) - (1.0 - PI / 4.0) * (1.5 - d) * (1.5 - d)
+        })
+        .sum();
+    let mut bad = Vec::new();
+    for proofs in MODES {
+        let r = round(&b, &picks, EdgeOverflow::KeepEdges, proofs);
+        bad.extend(wrong(&format!("{proofs:?}"), &r, 2880.0 + sum * dz, 1e-3));
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    picks.push((edge_at(&b, [-3.0, 3.0, h / 2.0]), 1.0));
     for proofs in MODES {
         let r = round(&b, &picks, EdgeOverflow::KeepEdges, proofs);
         assert!(r.is_err(), "{proofs:?}: {:?}", r.map(|(o, _)| vol(&o)));

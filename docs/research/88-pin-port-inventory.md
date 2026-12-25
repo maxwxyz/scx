@@ -166036,6 +166036,10 @@ what is read are in the module's docs; the cases in `crates/scx-blend/tests/low_
   2.25 off the closed form on a square post. Most such requests are refused. One known to build has the foot's round in its
   place: a square pocket 6 wide and 2.5 deep, uprights 1, foot 1, top 2, 2776.915916 (the top's in place 2774.413889).
   Smooth loops, the uprights round already, follow the law.
+- **Turn rules.** Each turn has the `EdgeTurn`s of its own picks alone; the second's go to the edges those picks are by then,
+  the foot's made again too, a rule of one end to the end nearest it.
+- **Geometry promotion off:** a step with a net or a net's edge is not read as planes and lines, so the law is not asked and
+  the step answers as before: the steps above as nets are refused by name.
 - **Size tables against main** (924 steps of planes and nets; 190 stairs, walls, slanted and curved floors, holes, pockets and
   pins; 612 loops and sides of posts and pockets): no body main builds is lost, and none is unclean. Those that change have
   the law's volume.
