@@ -67,7 +67,8 @@ On the open question in the issue: this belongs in the kernel, because the rule 
 At commit 42af59f1:
 
 - `cargo xtask tests scx-algo`: 484 passed, 0 failed, 0 skipped. 26 of them are for the datum system: 19 with values worked out by hand, 7 truth tests.
+- `cargo xtask tests` for the seven crates that use `geom::datum`, 0 failed: `scx-curve`, `scx-surface`, `scx-bodyq`, `scx-planar` and `scx-profile` 4753 passed, `scx-make` and `scx-step` 3820 passed. The 50 tests these crates mark `#[ignore]` were not run.
 - `cargo clippy --workspace --all-targets -- -D warnings`: no findings.
 - `cargo xtask lint`: passed.
 
-Left to CI: the tests of the crates that use `scx-algo`, the differential suite, and the other targets.
+Left to CI: the tests of the other crates that use `scx-algo`, the ignored tests, the differential suite, and the other targets.
