@@ -161,7 +161,7 @@ pub(crate) fn items(
         maps: maps(ps, &unlocated),
         unlocated,
         out: Vec::new(),
-        sets: if curves { sets(ps) } else { Vec::new() },
+        sets: Vec::new(),
         curves: Vec::new(),
         seen: BTreeSet::new(),
         reached: vec![false; ps.representations.len()],
@@ -175,41 +175,42 @@ pub(crate) fn items(
         reach: Reach::default(),
     };
     let world = World::Placed(Affine::IDENTITY);
-    for (part, definition) in ps.definitions.iter().enumerate() {
-        if list.reach.full {
-            break;
-        }
-        list.of_part(Some(part));
-        let mut reps = shapes::given(ps, definition, &walk.plain, walk.alternatives);
-        reps.retain(|g| !g.sketched);
-        reps.sort_unstable_by_key(|g| g.rep);
-        for given in reps {
-            list.alternative = given.alternative;
-            list.shape(given.rep, &world, &mut Vec::new());
-        }
-        list.alternative = false;
-    }
-    list.of_part(None);
-    list.leave_cut();
-    // What another one places is listed where that puts it, whichever stands first in the file.
-    // What is left then is placed by one another, in a ring: the first of it starts.
-    let placed = list.placed_by_others();
-    for rings in [false, true] {
-        for &rep in &ps.construction {
-            if list.reached.get(rep) == Some(&false) && (rings || placed.get(rep) == Some(&false)) {
-                list.construction(rep, &world, &mut Vec::new());
-                list.leave_cut();
+    if !ps.construction.is_empty() {
+        list.parts();
+        // What another one places is listed where that puts it, whichever stands first in the
+        // file. What is left then is placed by one another, in a ring: the first of it starts.
+        let placed = list.placed_by_others();
+        for rings in [false, true] {
+            for &rep in &ps.construction {
+                if list.reached.get(rep) == Some(&false)
+                    && (rings || placed.get(rep) == Some(&false))
+                {
+                    list.construction(rep, &world, &mut Vec::new());
+                    list.leave_cut();
+                }
             }
         }
     }
-    for rep in 0..list.sets.len() {
-        if list.reached.get(rep) == Some(&false)
-            && list.sets.get(rep).is_some_and(|s| !s.is_empty())
-        {
-            list.curves(rep, &world, &[]);
+    let mut warnings = core::mem::take(&mut list.reach).warnings;
+    if curves {
+        // By a walk with a limit of its own, so that curves take nothing from the geometry above.
+        // perf: a file with both goes through its parts' shapes twice.
+        let of_sketches =
+            core::mem::replace(&mut list.reached, vec![false; ps.representations.len()]);
+        list.too_deep.clear();
+        list.sets = sets(ps);
+        list.parts();
+        for rep in 0..list.sets.len() {
+            if list.reached.get(rep) == Some(&false)
+                && of_sketches.get(rep) == Some(&false)
+                && list.sets.get(rep).is_some_and(|s| !s.is_empty())
+            {
+                list.curves(rep, &world, &[]);
+            }
         }
+        warnings.append(&mut list.reach.warnings);
     }
-    (list.out, list.curves, list.reach.warnings)
+    (list.out, list.curves, warnings)
 }
 
 /// The sets of curves each representation that is no construction geometry lists, by their
@@ -294,7 +295,8 @@ struct List<'a, 'w> {
     /// What each mapped item whose placement cannot be read maps, by its representation.
     unlocated: BTreeMap<(usize, u64), usize>,
     out: Vec<ConstructionItem>,
-    /// The sets of curves of each representation, by their places in it.
+    /// The sets of curves of each representation, by their places in it; empty while the
+    /// construction geometry is listed.
     sets: Vec<Vec<usize>>,
     curves: Vec<PlacedCurves>,
     /// The representations gone through for the part, each through its mapped items and where it
@@ -319,6 +321,27 @@ struct List<'a, 'w> {
 }
 
 impl List<'_, '_> {
+    /// Goes through the shapes of every part, and leaves the walk at no part.
+    fn parts(&mut self) {
+        let (walk, world) = (self.walk, World::Placed(Affine::IDENTITY));
+        for (part, definition) in walk.ps.definitions.iter().enumerate() {
+            if self.reach.full {
+                break;
+            }
+            self.of_part(Some(part));
+            let mut reps = shapes::given(walk.ps, definition, &walk.plain, walk.alternatives);
+            reps.retain(|g| !g.sketched);
+            reps.sort_unstable_by_key(|g| g.rep);
+            for given in reps {
+                self.alternative = given.alternative;
+                self.shape(given.rep, &world, &mut Vec::new());
+            }
+            self.alternative = false;
+        }
+        self.of_part(None);
+        self.leave_cut();
+    }
+
     fn of_part(&mut self, part: Option<usize>) {
         self.part = part;
         self.seen.clear();
@@ -448,8 +471,11 @@ impl List<'_, '_> {
         if self.is_construction(rep) || !self.enters(rep, world, via) {
             return;
         }
-        self.curves(rep, world, via);
-        self.tied(rep, world, via);
+        if self.sets.is_empty() {
+            self.tied(rep, world, via);
+        } else {
+            self.curves(rep, world, via);
+        }
         for k in 0..self.maps.get(rep).map_or(0, Vec::len) {
             if self.reach.full {
                 return;

@@ -208,7 +208,7 @@ pub struct PlacedBody {
 ///
 /// The order is the file's, and deterministic: roots in definition order, each instance
 /// followed by its occurrences' instances in occurrence order, bodies by instance, then by
-/// representation id, then by item order.
+/// representation id, then by item order, those of face-based models after the others.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProductTree {
     /// Every definition, in definition entity order.
@@ -358,7 +358,7 @@ pub(crate) fn tree<'a>(
         looked_at: 0,
         full: false,
         no_bodies: [false; 2],
-        of_faces: [0; 2],
+        face_based: false,
         no_meshes: meshes.is_empty(),
         left_out: BTreeMap::new(),
         meshes: Vec::new(),
@@ -375,8 +375,13 @@ pub(crate) fn tree<'a>(
         known: BTreeMap::new(),
     };
     let plain = plain_links(|e| ex.get(e), ps);
+    // Sets of curves and face-based models are read in a representation too, and are none of the
+    // bodies this walk places.
+    let listed = || ps.representations.iter().flat_map(|r| &r.items);
+    let any_body = listed().any(|i| matches!(i.kind, ItemKind::Body(_)) && !is_face_based(i));
+    let any_face_based = listed().any(is_face_based);
     let alternatives = &shapes::kept_apart(ps, &plain, alternatives);
-    reach.no_bodies = [false, alternatives.is_empty()].map(|none| none || read_in.is_empty());
+    reach.no_bodies = [false, alternatives.is_empty()].map(|none| none || !any_body);
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
     // Any other item is read in the first representation that lists it, the products' own before
     // the others; one whose length unit does not read after all that do. Without construction
@@ -394,7 +399,8 @@ pub(crate) fn tree<'a>(
         }
     }
     let walked = |item: &&Item| match item.kind {
-        ItemKind::Body(_) | ItemKind::Mapped { .. } | ItemKind::Unread(_) => true,
+        ItemKind::Body(_) => !is_face_based(item),
+        ItemKind::Mapped { .. } | ItemKind::Unread(_) => true,
         _ => meshes.contains_key(&item.entity),
     };
     let items = |items: &'a [Item]| {
@@ -404,7 +410,7 @@ pub(crate) fn tree<'a>(
     };
     let items = ps.representations.iter().map(|r| items(&r.items)).collect();
     let Borrowed { units, several } = borrowed(ps, &plain, lengths);
-    let walk = Walk {
+    let mut walk = Walk {
         alternatives,
         ps,
         borrowed: units,
@@ -447,6 +453,7 @@ pub(crate) fn tree<'a>(
     // The parts only a sketch copies: walked last, so that they take no other body's number, nor
     // its share of the limits.
     let mut new = Vec::new();
+    let mut order = Vec::with_capacity(nodes.len());
     for node in &nodes {
         let definition = ps
             .definitions
@@ -475,6 +482,7 @@ pub(crate) fn tree<'a>(
         if is_new(node) {
             new.push((node.definition, definition, world, instance));
         } else {
+            order.push(instance);
             let of = shapes::given(ps, definition, &walk.plain, alternatives);
             walk.shapes(
                 node.definition,
@@ -498,24 +506,61 @@ pub(crate) fn tree<'a>(
         });
     }
     for (part, definition, world, instance) in new {
+        order.push(instance);
         let of = shapes::given(ps, definition, &walk.plain, alternatives);
         walk.shapes(part, &of, &world, instance, &mut lists, &mut reach);
     }
-    reach.meshes.sort_by_key(|m| m.instance);
-    let Placed { main, others } = lists;
-    let (mut placed, mut alternatives) = (Vec::new(), Vec::new());
-    let mut placed_construction = Vec::new();
-    let (mut main, mut others) = (main, others);
-    // The bodies of face-based models were not read once: they are numbered after the rest.
-    let mut number = 0;
-    for faces in [false, true] {
-        for (p, _) in main.iter_mut().chain(&mut others) {
-            if (p.kind == BodyKind::FaceBasedSurfaceModel) == faces {
-                p.number = number;
-                number += 1;
+    // The face-based models last, by a walk with work and limits of its own: it costs what was
+    // read before they were nothing.
+    // perf: a file with such a model walks its assembly and mapped items twice.
+    let mut face_based = Placed::default();
+    if any_face_based {
+        let items = |items: &'a [Item]| {
+            let mut seen = BTreeSet::new();
+            let walked = items.iter().filter(|i| {
+                is_face_based(i) || matches!(i.kind, ItemKind::Mapped { .. } | ItemKind::Unread(_))
+            });
+            walked.filter(|item| seen.insert(item.entity)).collect()
+        };
+        walk.items = ps.representations.iter().map(|r| items(&r.items)).collect();
+        reach.start_face_based(alternatives.is_empty());
+        for instance in order {
+            let Some(at) = instances.get(instance) else {
+                continue;
+            };
+            if reach.full {
+                break;
             }
+            let definition = ps.definitions.get(at.part).ok_or_else(|| missing(0))?;
+            let of = shapes::given(ps, definition, &walk.plain, alternatives);
+            walk.shapes(
+                at.part,
+                &of,
+                &at.world,
+                instance,
+                &mut face_based,
+                &mut reach,
+            );
         }
     }
+    reach.meshes.sort_by_key(|m| m.instance);
+    let Placed {
+        mut main,
+        mut others,
+    } = lists;
+    let (mut placed, mut alternatives) = (Vec::new(), Vec::new());
+    let mut placed_construction = Vec::new();
+    for (number, (p, _)) in main
+        .iter_mut()
+        .chain(&mut others)
+        .chain(&mut face_based.main)
+        .chain(&mut face_based.others)
+        .enumerate()
+    {
+        p.number = number;
+    }
+    main.append(&mut face_based.main);
+    others.append(&mut face_based.others);
     for (mut list, own) in [(main, &mut placed), (others, &mut alternatives)] {
         list.sort_by_key(|(p, _)| p.instance);
         for (p, sketched) in list {
@@ -684,6 +729,11 @@ pub(crate) fn plain_links<'a>(
     plain
 }
 
+/// Whether `item` is a `FACE_BASED_SURFACE_MODEL`.
+const fn is_face_based(item: &Item) -> bool {
+    matches!(item.kind, ItemKind::Body(BodyKind::FaceBasedSurfaceModel))
+}
+
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
 struct Reach<'a> {
     /// Representations walked, across the whole tree (the pin's `visits`).
@@ -696,9 +746,8 @@ struct Reach<'a> {
     /// Whether no more bodies of the main shapes and of the alternatives can be placed: the
     /// file has none, or [`MAX_PLACED`] are.
     no_bodies: [bool; 2],
-    /// How many bodies of face-based models each of the two lists has: they have a limit of
-    /// their own, so that none takes the place of another body.
-    of_faces: [usize; 2],
+    /// Whether the face-based models are walked, after all that was read before they were.
+    face_based: bool,
     /// The same of its meshes ([`tessellated::MAX_PLACED_MESHES`]).
     no_meshes: bool,
     /// What was left out, in the order met, each said once.
@@ -746,7 +795,7 @@ impl Reach<'_> {
     /// The items that a solid or set listed with them has in `reps`, the representations of
     /// `shape`, each with whether construction geometry leads to it ([`Had`]).
     fn had_among(&mut self, ps: &ProductStructure, shape: Shape, reps: &[(usize, bool)]) -> Had {
-        if self.holders.is_empty() {
+        if self.holders.is_empty() || self.face_based {
             return Had::default();
         }
         if let Some(known) = self.known.get(&shape) {
@@ -878,6 +927,16 @@ impl Reach<'_> {
             self.no_meshes = true;
             self.full |= self.no_bodies == [true; 2];
         }
+    }
+
+    /// Turns to the face-based models, with nothing spent; what was said is not said again.
+    fn start_face_based(&mut self, no_others: bool) {
+        self.face_based = true;
+        self.visits = 0;
+        self.looked_at = 0;
+        self.full = false;
+        self.no_bodies = [false, no_others];
+        self.no_meshes = true;
     }
 
     /// Whether no more bodies of the shape being walked can be placed.
@@ -1290,7 +1349,7 @@ impl Walk<'_> {
                 }
                 for item in &r.items {
                     match &item.kind {
-                        ItemKind::Body(_) => {
+                        ItemKind::Body(_) if !is_face_based(item) => {
                             bodies += 1;
                             if bodies > MAX_VISITS {
                                 return None;
@@ -1582,16 +1641,7 @@ impl Walk<'_> {
                         if reach.no_more_bodies() {
                             continue;
                         }
-                        let faces = *kind == BodyKind::FaceBasedSurfaceModel;
-                        let [main, others] = &mut reach.of_faces;
-                        let of_faces = if reach.of.1.alternative { others } else { main };
-                        if faces && *of_faces >= MAX_PLACED {
-                            reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
-                            continue;
-                        }
-                        if faces {
-                            *of_faces += 1;
-                        } else if out.len() - *of_faces >= MAX_PLACED {
+                        if out.len() >= MAX_PLACED {
                             reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
                             // The main shapes, the alternatives and the meshes have a limit each.
                             let [main, others] = &mut reach.no_bodies;

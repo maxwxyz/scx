@@ -1205,7 +1205,7 @@ ENDSEC;{end}",
     let placed = got.read.products.placed.iter().map(|p| (p.body, p.number));
     assert_eq!(
         placed.collect::<Vec<_>>(),
-        [(solid, 0), (9001, 2), (9002, 1)]
+        [(solid, 0), (9002, 1), (9001, 2)]
     );
     let built: Vec<(u64, SolidOrSheet)> = got.built.iter().map(|b| (b.entity, b.kind)).collect();
     assert_eq!(built[2], (9001, SolidOrSheet::Sheet));
@@ -1558,4 +1558,120 @@ fn a_closed_face_based_model_is_a_sheet_after_a_round_trip() {
     assert_eq!(kinds(&read_as(&written, ClosedModels::Surfaces)), both);
     let by_default = kinds(&read_as(&written, ClosedModels::Solids));
     assert_eq!(by_default, [(SolidOrSheet::Solid, 6); 2]);
+}
+
+/// Face-based models take nothing from the walk of the other bodies: mapped once, eleven times
+/// (past the limit of such models) and 10,000 times (10,000,000 of them to look at), before the
+/// solid or after it, the solid keeps its number and its place.
+#[test]
+fn many_face_based_models_cost_no_solid_its_place() {
+    use std::fmt::Write;
+    for (maps, sheets) in [(1, 1_000), (11, 10_000), (10_000, 10_000)] {
+        let mut records = String::from(
+            "#9000=CONNECTED_FACE_SET('',(#{face}));
+#9001=CARTESIAN_POINT('',(0.,0.,0.));
+#9002=AXIS2_PLACEMENT_3D('',#9001,$,$);
+#9003=REPRESENTATION_MAP(#9002,#9004);\n",
+        );
+        let models: Vec<String> = (10_000..11_000).map(|id| format!("#{id}")).collect();
+        for model in &models {
+            writeln!(records, "{model}=FACE_BASED_SURFACE_MODEL('',(#9000));").unwrap();
+        }
+        let of = models.join(",");
+        writeln!(
+            records,
+            "#9004=SHAPE_REPRESENTATION('',({of}),#{{context}});"
+        )
+        .unwrap();
+        let items: Vec<String> = (20_000..20_000 + maps).map(|id| format!("#{id}")).collect();
+        for item in &items {
+            writeln!(records, "{item}=MAPPED_ITEM('',#9003,#9002);").unwrap();
+        }
+        let items = items.join(",");
+        // The other order: a representation of its own, which comes after the solid's.
+        let after = format!(
+            "{records}#9005=SHAPE_REPRESENTATION('',({items}),#{{context}});
+#9006=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{{rep}},#9005);"
+        );
+        for (item, records) in [(&items[..], &records), ("", &after)] {
+            let (ex, solid) = beside(item, records);
+            let got = read_in(&ex);
+            let (what, placed) = (format!("{maps} maps"), &got.products.placed);
+            let first: Vec<_> = placed.iter().filter(|p| p.body == solid).collect();
+            assert_eq!(first.len(), 1, "{what}");
+            assert_eq!((first[0].number, placed.len()), (0, 1 + sheets), "{what}");
+            let limit = ImportWarning::BodiesLeftOut { limit: 10_000 };
+            let expected = if maps == 1 { vec![] } else { vec![limit] };
+            assert_eq!(got.report.warnings, expected, "{what}");
+        }
+    }
+}
+
+/// A second part lists the solid of the first in a representation without a length unit. It takes
+/// that of a related one only where that lists what always lent it: a surface model of shells
+/// does, curves and a face-based model do not, whichever of the two comes first in the file.
+#[test]
+fn curves_and_face_based_models_lend_no_length() {
+    for (listed, lends) in [("#9020", false), ("#9021", false), ("#9022", true)] {
+        for (bare, inch) in [(9_100, 9_200), (9_200, 9_100)] {
+            let records = format!(
+                "#9000=CONNECTED_FACE_SET('',(#{{face}}));
+#9001=CARTESIAN_POINT('',(0.,0.,0.));
+#9002=PRODUCT_DEFINITION('second','',$,$);
+#9003=PRODUCT_DEFINITION_SHAPE('','',#9002);
+#9004=SHAPE_DEFINITION_REPRESENTATION(#9003,#{bare});
+#9010=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#9011=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9010);
+#9012=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);
+#9013=(CONVERSION_BASED_UNIT('INCH',#9011)LENGTH_UNIT()NAMED_UNIT(#9012));
+#9014=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#9015=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#9013,#9014))\
+REPRESENTATION_CONTEXT('',''));
+#9016=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));
+#9020=GEOMETRIC_CURVE_SET('',(#9001));
+#9021=FACE_BASED_SURFACE_MODEL('',(#9000));
+#9022=SHELL_BASED_SURFACE_MODEL('',(#9023));
+#9023=OPEN_SHELL('',(#{{face}}));
+#{bare}=SHAPE_REPRESENTATION('',(#{{solid}}),#9016);
+#{inch}=SHAPE_REPRESENTATION('',({listed}),#9015);
+#9300=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{bare},#{inch});"
+            );
+            let (ex, solid) = beside("", &records);
+            let products = read_in(&ex).products;
+            let second = products.parts.iter().position(|p| p.definition == 9_002);
+            let of_second = |i: usize| Some(products.instances[i].part) == second;
+            let mut placed = products.placed.iter();
+            let copy = placed.find(|p| p.body == solid && of_second(p.instance));
+            let copy = copy.unwrap();
+            let size = match &copy.world {
+                World::Placed(at) => Some(at.x_axis().length()),
+                World::Unplaced(_) => None,
+            };
+            let what = format!("{listed} in #{inch}: {:?}", copy.world);
+            assert_eq!(size.is_some(), lends, "{what}");
+            assert!(size.is_none_or(|s| (s - 25.4).abs() < 1e-9), "{what}");
+        }
+    }
+}
+
+/// Sets of curves take nothing from the list of construction geometry either: one set listed
+/// more often than a read walks leaves the plane of the sketch beside it listed.
+#[test]
+fn many_curves_cost_no_construction_geometry() {
+    let sets = vec!["#30"; 100_002].join(",");
+    let ex = file(&format!(
+        "#20=SHAPE_REPRESENTATION('',({sets}),#14);
+#30=GEOMETRIC_CURVE_SET('',(#100));
+#40=PLANE('',#101);
+#41=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#40),#14);
+#42=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',#20,#41);"
+    ));
+    let products = read_in(&ex).products;
+    let items: Vec<_> = products
+        .construction
+        .iter()
+        .map(|i| (i.entity, i.part))
+        .collect();
+    assert_eq!(items, [(40, Some(0))]);
+    assert_eq!(products.curves.len(), 1);
 }
