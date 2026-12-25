@@ -42,6 +42,7 @@ Part of https://github.com/tangency-labs/scx/issues/427
 - 5051402242: this is right and fixed in `9cc561ca`. The search goes on through a mapped shape or construction representation, also one mapped twice in a row or placing itself. A countercase keeps the curve of a representation the part has as well.
 - 5051577199: this is right and fixed in `bcec701d`, for every link and not only the vertices. The test has one row for each way geometry refers to geometry (46 rows, 30 of which failed before), and a second test keeps the list complete by the kinds' names. In the 156 STEP files of NIST and the repository, nothing that geometry refers to is left out except points, directions, contexts and the representation of a map, which `9cc561ca` covers.
 - 5051747961: this is right and fixed in `7fa395b3`. A tessellated item holds its `COORDINATES_LIST`; only the exact shape is left out. The case of the finding is in the test. In the files of NIST and the repository, tessellated items refer besides their coordinates only to tessellated items, placements, styles and that exact shape.
+- 5051781943: the same as 5051747961, seen on `bcec701d`, and fixed with it in `7fa395b3`.
 
 Each has a test that fails without its fix.
 
