@@ -1239,8 +1239,16 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
             .unwrap()
             .is_none()
     );
+    let vanishing = scan.charged();
+    assert!(vanishing > recess);
+    // So does the search for flats that part, ahead of every route.
+    assert!(
+        end::corner::leaves(&cut, &[id], request, &mut scan.cx(&doc))
+            .unwrap()
+            .is_none()
+    );
     let prior = scan.charged();
-    assert!(prior > recess);
+    assert!(prior > vanishing);
     let mut edit = PlainCx::new();
     let start = edit.charged();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
