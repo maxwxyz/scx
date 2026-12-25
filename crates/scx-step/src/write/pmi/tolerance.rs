@@ -129,6 +129,23 @@ pub(super) fn modifiers_fit(t: &Tolerance<On>) -> Check {
     Ok(())
 }
 
+/// That what `t` is on is what `edition` has its modifiers on. Edition 4 turned a rule round and
+/// added one (`geometric_tolerance_with_modifiers` WR1, WR3): Ⓐ is on a centre there, not on the
+/// feature itself, and a modifier that takes elements one by one is on a group of them. So a
+/// tolerance an earlier edition holds may be none of edition 4's.
+pub(super) fn edition_fits(t: &Tolerance<On>, edition: Ap242Edition) -> Check {
+    let wrong = |m: &&ToleranceModifier| match m {
+        ToleranceModifier::CircleA => !centre::only(&t.items),
+        m => one_by_one(m) && t.items.len() < 2,
+    };
+    match t.modifiers.iter().find(wrong) {
+        Some(m) if edition >= Ap242Edition::Fourth => Err(PmiCause::ModifierRule {
+            word: m.word().to_owned(),
+        }),
+        _ => Ok(()),
+    }
+}
+
 fn word(word: &str) -> Param {
     Param::Enum(word.to_owned())
 }

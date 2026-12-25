@@ -2,7 +2,9 @@
 //! The edition of AP242 a file is written in: which one it is, and what the file says of it.
 //!
 //! **Which.** With [`EditionChoice::LowestThatFits`], the default, it is the lowest edition that
-//! holds everything that is written; nothing is left out to stay on a lower one. A named edition
+//! holds everything that is written; nothing is left out to stay on a lower one. (Two rules of
+//! edition 4 are against tolerances the earlier ones hold: where another record takes the file
+//! there these are left out and listed, `write/pmi/tolerance.rs`, `edition_fits`.) A named edition
 //! ([`EditionChoice::Named`]) is taken as it is, also where a lower one would do; what it does
 //! not hold is left out, with what would be wrong without it, and each is listed with its cause
 //! in [`Written::omitted`](super::Written::omitted), or refuses the file with
@@ -45,7 +47,9 @@ const NAME: &str = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EditionChoice {
-    /// The lowest that holds everything that is written: nothing is left out for its sake.
+    /// The lowest that holds everything that is written: nothing is left out for its sake, but
+    /// a tolerance that edition 4's rules are against where another record needs edition 4
+    /// ([`PmiCause::ModifierRule`](super::PmiCause::ModifierRule)).
     #[default]
     LowestThatFits,
     /// This one, also where a lower one would do. What it does not hold is left out, with what

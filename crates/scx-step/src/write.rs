@@ -828,7 +828,8 @@ fn instances(
     let mut held: BTreeMap<usize, pmi::Held<'_>> = BTreeMap::new();
     for &pi in &order {
         if let Some(p) = parts.get(pi) {
-            let checked = pmi::check(&p.bodies, &p.pmi, opts.validation.is_some());
+            let mut checked = pmi::check(&p.bodies, &p.pmi, opts.validation.is_some());
+            checked.within_own(&p.pmi, first);
             refused(pi, &checked)?;
             pmi::needs(pi, &p.pmi, &checked.records, first, &mut needs);
             held.insert(pi, checked);

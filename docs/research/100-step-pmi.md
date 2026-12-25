@@ -742,14 +742,17 @@ editions of AP242"):
   as `Other`, which asks for edition 4.
 - Ⓐ: `geometric_tolerance_with_modifiers` WR1 asks for a product definitional feature in editions 2
   and 3 and for a lone `CENTRE_OF_SYMMETRY` in edition 4. So Ⓐ on faces asks for edition 2 and on a
-  centre for edition 4. In a file named edition 4, Ⓐ on faces is written against that rule.
+  centre for edition 4. In a file of edition 4, named or taken there by another record, Ⓐ on
+  faces is left out and listed (`step_pmi_modifier_rule`); written, it would break that rule.
   On several centres or on the whole part it fits no edition's rule and does not write
   (`step_pmi_modifier_rule`).
 - `EACH_RADIAL_ELEMENT`, `EACH_ELEMENT` and `INDIVIDUALLY`: edition 4 has one of them at most (WR4),
   on a `COMPOSITE_GROUP_SHAPE_ASPECT` (WR3), which has two components or more. On several items such
   a group of one aspect each is written, in every edition; two of the three do not write, nor do the
   last two on one item. `EACH_RADIAL_ELEMENT` on one item stays on a `SHAPE_ASPECT`, right in the
-  editions 1 to 3; in a file of edition 4 it is written against that rule.
+  editions 1 to 3; in a file of edition 4 it is left out and listed, as Ⓐ on faces.
+- A tolerance that no edition holds by its rules (Ⓐ on faces with a word of edition 4) is left out
+  before the edition is taken, so that it takes the file nowhere.
 - Everything else (projected and non-uniform zones, affected planes, unit bases, Ⓤ, upper limits,
   all over, centres) has the same entities and attributes in all four. Only these rules were read;
   the rest of the schemas' rules were not evaluated.

@@ -99,6 +99,19 @@ pub(super) enum One<'p> {
     Tolerance(&'p Tolerance<On>),
 }
 
+impl One<'_> {
+    /// That the rules of `edition` are not against it: they are of tolerances alone.
+    fn fits(self, edition: Ap242Edition) -> Check {
+        match self {
+            Self::Tolerance(t) => {
+                let mut frames = t.frames().into_iter();
+                frames.try_for_each(|t| super::tolerance::edition_fits(t, edition))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 pub(super) type Check = Result<(), PmiCause>;
 
 /// The records of a part that go into its file, and those that do not.
@@ -174,12 +187,19 @@ impl<'p> Held<'p> {
     }
 
     /// Leaves out the records that a file in the edition `taken` does not hold, `first` saying
-    /// which each of `pmi` needs.
+    /// which each of `pmi` needs, and those that edition's rules are against, though an earlier
+    /// one holds them.
     pub fn within(&mut self, pmi: &Pmi<On>, first: First<'_>, taken: &Taken) {
-        self.sift(|record, _| match first(pmi, record) {
-            first if taken.holds(first) => Ok(()),
+        self.sift(|record, one| match first(pmi, record) {
+            first if taken.holds(first) => one.fits(taken.edition),
             first => Err(PmiCause::Edition { first }),
         });
+    }
+
+    /// Leaves out the records that the rules of the first edition to hold them are against: no
+    /// file has them, so they are not to take one to that edition.
+    pub fn within_own(&mut self, pmi: &Pmi<On>, first: First<'_>) {
+        self.sift(|record, one| one.fits(first(pmi, record)));
     }
 
     /// Leaves out the records `own` gives a cause for, in the order they are written, and those

@@ -1286,6 +1286,87 @@ fn a_centre_of_several_faces_is_written_with_its_plane_or_axis() {
     }
 }
 
+/// Ⓐ on faces and `EACH_RADIAL_ELEMENT` on one of them are in the editions before the fourth,
+/// whose rules have the one on a centre and the other on a group. So they are written where they
+/// ask for the edition, and left out and named where the file is in edition 4: by its name, or
+/// because another tolerance needs it.
+#[test]
+fn what_edition_4_has_a_rule_against_is_left_out_of_it() {
+    use scx_p21::protocol::Ap242Edition::{self, Fourth, Second};
+    let (b, _) = plain();
+    let walls = vec![plane(&b, 0, 0.0), plane(&b, 0, 40.0)];
+    let face = || vec![on(0, Item::Face(walls[0]))];
+    let with = |modifiers: &[ToleranceModifier], items| Tolerance {
+        modifiers: modifiers.to_vec(),
+        items,
+        ..position()
+    };
+    let derived = ToleranceModifier::CircleA;
+    let radial = ToleranceModifier::EachRadialElement;
+    let on_face = || with(std::slice::from_ref(&derived), face());
+    let one = || with(std::slice::from_ref(&radial), face());
+    let on_centre = with(
+        std::slice::from_ref(&derived),
+        vec![on(0, Item::CentreOf(walls.clone()))],
+    );
+    let word = ToleranceModifier::Other("CONTINUOUS_FEATURES".into());
+    let never = with(&[derived.clone(), word.clone()], face());
+    let below = Tolerance {
+        lower: vec![on_face()],
+        ..with(&[], face())
+    };
+    let try_with = |tolerances: Vec<Tolerance<On>>, opts: &WriteOptions| {
+        let part = Part {
+            name: "Part",
+            bodies: vec![Body::new("Body", &b)],
+            pmi: Pmi {
+                tolerances,
+                ..Pmi::default()
+            },
+            ..Part::default()
+        };
+        run(|cx| write(&[part], 0, opts, cx))
+    };
+    let lowest = WriteOptions::default().without_validation();
+    let written = |tolerances, opts: &WriteOptions| -> (Ap242Edition, Vec<usize>, usize) {
+        let w = try_with(tolerances, opts).unwrap();
+        let left = w.omitted.iter().map(|(_, o)| match o {
+            Omitted::Pmi {
+                record: Record::Tolerance(k),
+                cause: PmiCause::ModifierRule { .. },
+            } => *k,
+            o => panic!("{o:?}"),
+        });
+        let (left, edition) = (left.collect(), w.edition);
+        let ex = w.into_parts().0.exchange;
+        (edition, left, read_pmi(&ex).parts[0].pmi.tolerances.len())
+    };
+    let named = lowest.clone().in_edition(Fourth);
+    assert_eq!(
+        written(vec![on_face(), one()], &lowest),
+        (Second, vec![], 2)
+    );
+    let all = vec![on_face(), one(), below, on_centre.clone()];
+    assert_eq!(written(all.clone(), &lowest), (Fourth, vec![0, 1, 2], 1));
+    assert_eq!(written(all.clone(), &named), (Fourth, vec![0, 1, 2], 1));
+    // One that fits no edition takes the file to none, and the other stays.
+    let two = vec![never, on_face()];
+    assert_eq!(written(two, &lowest), (Second, vec![0], 1));
+    // Several faces one by one are a group, in every edition.
+    let group = walls.iter().map(|&f| on(0, Item::Face(f))).collect();
+    let several = with(std::slice::from_ref(&radial), group);
+    assert_eq!(written(vec![several, on_centre], &lowest).1, [0; 0]);
+
+    match try_with(all, &lowest.refusing_unwritable()) {
+        Err(WriteError::Pmi { record, cause, .. }) => {
+            let word = derived.word().to_owned();
+            assert_eq!(record, Record::Tolerance(0));
+            assert_eq!(cause, PmiCause::ModifierRule { word });
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
 /// With validation properties on, a tolerance on the centre of two faces states the area of both,
 /// and one all over, which names no face, its datum references alone.
 #[test]

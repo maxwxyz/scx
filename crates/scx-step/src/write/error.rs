@@ -105,7 +105,9 @@ pub enum PmiCause {
     /// A tolerance modifier that AP242's rules do not have on such a feature or beside another of
     /// the tolerance's (`geometric_tolerance_with_modifiers`): the derived feature (Ⓐ) of several
     /// centres or of the whole part, two of `EACH_RADIAL_ELEMENT`, `EACH_ELEMENT` and
-    /// `INDIVIDUALLY`, or one of the last two on fewer than two items.
+    /// `INDIVIDUALLY`, or one of the last two on fewer than two items. In a file of edition 4,
+    /// also where another record takes it there, Ⓐ on anything but a centre and
+    /// `EACH_RADIAL_ELEMENT` on one item too.
     ModifierRule {
         /// The modifier's word.
         word: String,
