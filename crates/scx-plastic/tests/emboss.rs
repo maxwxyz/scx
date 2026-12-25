@@ -869,6 +869,84 @@ fn a_hole_that_grazes_a_profile_s_side() {
     }
 }
 
+/// The volume between the circles of `ring` along x, over the disc of radius `r` centred `y` off their
+/// axis, below the side of a letter: the plane `w` from the radius at angle `turn`, along it.
+fn disc_below((r1, r2): (f64, f64), y: f64, r: f64, turn: f64, w: f64) -> f64 {
+    let (sin, cos) = turn.sin_cos();
+    // where the side comes to a circle, the integrand has a corner
+    let corner = |q: f64| {
+        let s = (q * q - w * w).sqrt() * sin + w * cos;
+        ((s - y) / r).clamp(-1.0, 1.0).asin()
+    };
+    let mut ends = [-FRAC_PI_2, corner(r1), corner(r2), FRAC_PI_2];
+    ends.sort_by(f64::total_cmp);
+    let part = |t: f64| {
+        let s = y + r * t.sin();
+        let (near, far) = ((r1 * r1 - s * s).sqrt(), (r2 * r2 - s * s).sqrt());
+        let near = if sin.abs() < 1e-12 {
+            near
+        } else {
+            near.max((s * cos - w) / sin)
+        };
+        2.0 * (r * t.cos()).powi(2) * (far - near).max(0.0)
+    };
+    (ends.windows(2)).map(|e| integral(e[0], e[1], part)).sum()
+}
+
+/// A letter that is not centred on the tangent plane's line is laid round the wall: its prism stands on
+/// the wall at the angle its middle comes to by arc length, so its sides lean to a hole drilled along x.
+/// Such a hole, drawn to just meet the letter's side, meets the leaning side at one point of its wall, and
+/// comes out through it above that point: raised and sunk, the volume is the laid prism's less the hole's
+/// part of it. Taken as if its sides ran along x, the letter would seem up to 7.4e-3 short (row PF9203).
+/// A hole drilled along the letter's own radius does meet the side along a line, and the letter is opened there.
+#[test]
+fn a_letter_off_the_middle_beside_a_hole_is_the_one_laid_round_the_wall() {
+    for from in [-1.5, -0.5, 0.0, 0.5, 1.0] {
+        let (turn, w) = (0.5 * (from + 2.5) / 30.0, 0.5 * (2.5 - from));
+        let c = [(from, -1.5), (2.5, -1.5), (2.5, 1.5), (from, 1.5)];
+        let r = polygon(&c);
+        // the drill along x, at y 2; along the letter's radius, 0.5 inside its side
+        for (along, off) in [(0.0, 2.0), (turn, w - 0.5)] {
+            let (sin, cos) = f64::sin_cos(along);
+            let start = [20.0 * cos - off * sin, 20.0 * sin + off * cos, 10.8];
+            let drill = cylinder(
+                &frame(start, [cos, sin, 0.0], [-sin, cos, 0.0]),
+                Length::from_mm(0.5),
+                Length::from_mm(20.0),
+                &doc(),
+            )
+            .unwrap()
+            .body;
+            let rod = round(Round::Rod, 30.0);
+            let body = with_cx(|cx| boolean(&rod, &drill, BooleanOp::Subtract, cx))
+                .unwrap()
+                .body;
+            let face = the_face(
+                &body,
+                |f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 29.0),
+            );
+            for depth in [-1.0, 1.0] {
+                let ring = ring30(depth);
+                let e = Emboss {
+                    regions: std::slice::from_ref(&r),
+                    plane: frame([30.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                    face,
+                    at: p(30.0, 0.0, 10.0),
+                    depth,
+                };
+                let done = with_cx(|cx| emboss(&body, &e, cx)).unwrap();
+                let out = done.body.body();
+                let found = with_cx(|cx| check(out, cx, Scope::Full)).unwrap();
+                assert!(found.is_clean(), "{from} {along} {depth}: {found:?}");
+                let want =
+                    3.0 * strip(ring.0, ring.1, w) - disc_below(ring, off, 0.5, turn - along, w);
+                near(volume(out) - volume(&body), depth * want, 1e-6);
+                assert!(out.edges().all(|e| e.fins().len() == 2));
+            }
+        }
+    }
+}
+
 /// The middle of each edge of `out` that `warnings` say was opened. Each is one of `out`'s own, between
 /// two faces, along a hole's axis (x) and in the letter's height.
 fn opened_on(out: &Brep, warnings: &[Warning]) -> Vec<Point3> {
