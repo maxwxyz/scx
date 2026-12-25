@@ -83,6 +83,31 @@ pub fn cells(solid: [bool; 2]) -> Brep {
     })
 }
 
+/// A cube of 10 mm with a sheet inside it: 4 x 4 mm across z, its middle at (2, 5, 5), with one
+/// side on the cube's wall at x = 0. One solid of one shell, which the sheet has on both sides.
+pub fn cube_with_a_flap() -> Brep {
+    let half = |z: f64| {
+        let size = [4.0, 4.0, 2.0].map(Length::from_mm);
+        run(|cx| scx_make::block(&at([0.0, 3.0, z]), size, cx))
+            .unwrap()
+            .body
+    };
+    // Of the faces of two blocks in the cube the one between them stays.
+    let (below, above) = (half(3.0), half(5.0));
+    run(|cx| {
+        let flap = |m: Membership, o: Membership| (m.bits() | o.bits()) & 0b110 == 0b110;
+        let rule = Rule {
+            solid: &|m: Membership| m.bits() & 1 == 1,
+            faces: Faces::Where(&flap),
+        };
+        merge(&[&block([10.0; 3]), &below, &above], cx)
+            .unwrap()
+            .select(&rule, cx)
+            .unwrap()
+            .body
+    })
+}
+
 /// A rectangular sheet of one face, `size` from the origin of `on` along its x and y.
 pub fn sheet(on: &Frame, size: [f64; 2]) -> Brep {
     let [w, h] = size;

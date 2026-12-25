@@ -929,11 +929,10 @@ fn judged(
         (Kind::Centre, Value::Point(c)) => {
             centre(c, sum.by_volume, sum.volume, size(sum), limits.centre)
         }
+        // Not even where the two agree: the file may state the wrong one of them.
+        (Kind::SheetCentre, Value::Point(_)) if sum.closed => Judged::Skipped(Why::CentreOfVolume),
         (Kind::SheetCentre, Value::Point(c)) => {
-            match centre(c, sum.by_area, sum.area, size(sum), limits.centre) {
-                Judged::Off { .. } if sum.closed => Judged::Skipped(Why::CentreOfVolume),
-                judged => judged,
-            }
+            centre(c, sum.by_area, sum.area, size(sum), limits.centre)
         }
         _ => Judged::Skipped(Why::Unsupported),
     }
