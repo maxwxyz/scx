@@ -38,11 +38,14 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_RAD, EFF_ZERO_SQRT};
 
-use crate::general::{PIN_SPAN_TURN, node_direction};
+use crate::general::{PIN_SPAN_TURN, node_branches};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::Surface;
+
+mod arcs;
+use arcs::{Told, branch_of};
 
 /// The largest turn of the tangent over one traced span: the pin's two-point intersection's
 /// angle tolerance, 30 degrees.
@@ -65,6 +68,10 @@ pub struct Station<const N: usize> {
     pub rate: [f64; N],
     /// The chord-length parameter.
     pub s: f64,
+    /// How far the sides miss each other here, where it is a node the trace runs over: a point
+    /// where they are parallel, passed on the branch the trace came in on ([`Pair::onward`]).
+    /// 0 at any other.
+    pub miss: f64,
 }
 
 /// The two sides of a trace, as [`trace`] reads them, in parameters `x` of `N` coordinates
@@ -126,14 +133,15 @@ pub trait Pair<const N: usize> {
     fn gap(&self, x: [f64; N], c: Point3) -> Result<f64, Self::Error>;
 
     /// How far `c`, near the sides' points at `x`, lies from the line the sides cross in, to
-    /// first order (the line their tangent planes share). `None` where the sides give no such
+    /// first order (the line their tangent planes share), less what a gap of `miss` between them
+    /// moves that line by, `miss` over the sine of their angle. `None` where they give no such
     /// line (they are parallel there, or close on the touch the trace ends on), or do not say.
     ///
     /// # Errors
     ///
     /// The sides'.
-    fn off(&self, x: [f64; N], c: Point3) -> Result<Option<f64>, Self::Error> {
-        let _ = (x, c);
+    fn off(&self, x: [f64; N], c: Point3, miss: f64) -> Result<Option<f64>, Self::Error> {
+        let _ = (x, c, miss);
         Ok(None)
     }
 
@@ -167,6 +175,29 @@ pub trait Pair<const N: usize> {
     ///
     /// The sides'.
     fn parallel(&self, prev: &Station<N>, x: [f64; N]) -> Result<Option<[f64; N]>, Self::Error> {
+        let _ = (prev, x);
+        Ok(None)
+    }
+
+    /// The far end where it is a node of the sides ahead of `prev`, within a step of length `h`:
+    /// the trace may step onto it before the sides' crossing turns off beside it.
+    ///
+    /// # Errors
+    ///
+    /// The sides'.
+    fn node_ahead(&self, prev: &Station<N>, h: f64) -> Result<Ahead<N>, Self::Error> {
+        let _ = (prev, h);
+        Ok(Ahead::No)
+    }
+
+    /// The station at `x`, where the sides are parallel ([`parallel`](Pair::parallel)), on the
+    /// branch through it that carries on the span from `prev`; `None` where the sides settle no
+    /// such branch.
+    ///
+    /// # Errors
+    ///
+    /// The sides'.
+    fn onward(&self, prev: &Station<N>, x: [f64; N]) -> Result<Option<Station<N>>, Self::Error> {
         let _ = (prev, x);
         Ok(None)
     }
@@ -264,7 +295,11 @@ fn samples<const N: usize, P: Pair<N>>(
 
 /// Whether the span's five inner stations lie within `2 tol` of the line the sides cross in
 /// ([`Pair::off`]). An end that is itself off it (a given point, kept as given) moves that
-/// out by as much, since no shorter span mends it.
+/// out by as much, since no shorter span mends it. Fitted sides that miss each other at a node
+/// the trace runs over cross beside it in a line that turns off the branch, or turns back: a
+/// span into or out of one is let off the way their recorded miss moves that line at each
+/// station ([`Station::miss`]), which falls off with the distance from the node and is nothing
+/// where they do cross (row PF6070).
 fn on_crossing<const N: usize, P: Pair<N>>(
     pair: &P,
     a: &Station<N>,
@@ -276,15 +311,27 @@ fn on_crossing<const N: usize, P: Pair<N>>(
     }
     // perf: the sides' normals at both ends and at each inner station, which the pin's test
     // does not read
-    let ends = [pair.off(a.x, a.p)?, pair.off(b.x, b.p)?];
+    let miss = a.miss.max(b.miss);
+    let ends = [pair.off(a.x, a.p, miss)?, pair.off(b.x, b.p, miss)?];
     let most = 2.0 * tol + ends.into_iter().flatten().fold(0.0, f64::max);
     for i in 1..=5 {
         let (x, c) = inner(a, b, f64::from(i) / 6.0);
-        if pair.off(x, c)?.is_some_and(|off| off > most) {
+        if pair.off(x, c, miss)?.is_some_and(|off| off > most) {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Whether a trace's far end is a node of the sides close ahead ([`Pair::node_ahead`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ahead<const N: usize> {
+    /// No: it is no node, further than the step, or its branch cannot be told.
+    No,
+    /// The station there, on the branch the trace is on.
+    At(Station<N>),
+    /// Its branch is not told from here, and may be from this much nearer.
+    Nearer(f64),
 }
 
 /// One step's outcome: the point, whether its span holds, the span's distance and turn,
@@ -357,14 +404,21 @@ pub fn trace<const N: usize, P: Pair<N>>(
             return Ok(None);
         };
         // the pin's step 7: beside a near-tangent crossing the point is moved to where the
-        // sides are parallel, when there is such a point within the step
-        let x = if clipped {
-            x
+        // sides are parallel, when there is such a point within the step. The sides' normals
+        // give no direction there, so the trace goes on along the branch it came in on (row
+        // PF6070); where they settle none, the point is not moved
+        let node = if clipped {
+            None
         } else {
-            pair.parallel(prev, x)?.unwrap_or(x)
+            match pair.parallel(prev, x)? {
+                Some(at) => pair.onward(prev, at)?,
+                None => None,
+            }
         };
         let n = if clipped {
             pair.arrive(prev, x)?.map(|(n, _)| n)
+        } else if node.is_some() {
+            node
         } else {
             pair.station(x, prev.t)?
         };
@@ -375,7 +429,10 @@ pub fn trace<const N: usize, P: Pair<N>>(
         let (ok, dev, turn) = span(pair, prev, &n, tol)?;
         Ok(Some((n, ok, dev, turn, clipped)))
     };
-    let mut attempt = |prev: &Station<N>, h: f64| -> Result<Tried<N>, TraceError<P::Error>> {
+    let attempt = |budget: &mut Budget,
+                   prev: &Station<N>,
+                   h: f64|
+     -> Result<Tried<N>, TraceError<P::Error>> {
         stop.check().map_err(|_| TraceError::Stopped)?;
         budget.charge(1).map_err(TraceError::Exhausted)?;
         step_of(prev, h).map_err(TraceError::Pair)
@@ -408,15 +465,38 @@ pub fn trace<const N: usize, P: Pair<N>>(
             return Err(TraceError::Miss);
         }
         let prev = *pts.last().ok_or(TraceError::Miss)?;
-        let mut got = attempt(&prev, h)?;
+        // a far end that is a node is stepped onto from within a step of it, along the branch
+        // the trace is on, where that span holds: fitted sides miss each other there by a
+        // little, and their crossing turns off onto the other branch short of it (row PF6070)
+        // Where the branch is not told from here, the step ends halfway to the node, and the
+        // question is asked from there
         let mut decreased = false;
+        match pair.node_ahead(&prev, h).map_err(TraceError::Pair)? {
+            Ahead::No => {}
+            Ahead::At(mut at) => {
+                stop.check().map_err(|_| TraceError::Stopped)?;
+                budget.charge(1).map_err(TraceError::Exhausted)?;
+                at.s = prev.s + at.p.distance(prev.p);
+                let (holds, dev, _) = span(pair, &prev, &at, tol).map_err(TraceError::Pair)?;
+                if holds {
+                    gap = gap.max(dev);
+                    pts.push(at);
+                    break;
+                }
+            }
+            Ahead::Nearer(half) => {
+                h = h.min(half);
+                decreased = true;
+            }
+        }
+        let mut got = attempt(budget, &prev, h)?;
         while !matches!(got, Some((_, true, ..))) {
             h /= 1.5;
             if h < 1e-13 {
                 return Err(TraceError::Miss);
             }
             decreased = true;
-            got = attempt(&prev, h)?;
+            got = attempt(budget, &prev, h)?;
         }
         let Some((mut next, _, mut dev, turn, mut clipped)) = got else {
             return Err(TraceError::Miss);
@@ -438,7 +518,7 @@ pub fn trace<const N: usize, P: Pair<N>>(
             let mut good = true;
             loop {
                 h *= 1.5;
-                match attempt(&prev, h)? {
+                match attempt(budget, &prev, h)? {
                     Some((n, true, d, _, c)) if n.s > last + 1e-13 => {
                         last = n.s;
                         (next, dev, clipped) = (n, d, c);
@@ -464,7 +544,7 @@ pub fn trace<const N: usize, P: Pair<N>>(
             }
             if !good {
                 h /= 1.5;
-                match attempt(&prev, h)? {
+                match attempt(budget, &prev, h)? {
                     Some((n, true, d, _, c)) => (next, dev, clipped) = (n, d, c),
                     _ => return Err(TraceError::Miss),
                 }
@@ -621,7 +701,37 @@ impl Surfaces<'_> {
             t,
             rate: [ra[0], ra[1], rb[0], rb[1]],
             s: 0.0,
+            miss: 0.0,
         })
+    }
+
+    /// The branch the span from `prev` comes in on at `x` (the sides' point there `p`), where the
+    /// sides are parallel: the way it runs into the node, unit ([`branch_of`]). Not told where it
+    /// turns more than the pin's span may off the last tangent.
+    ///
+    /// The trace's own directions are not asked: a branch that bends away and comes back may point
+    /// along the other one at any station (row PF6070).
+    fn branch_from(&self, prev: &Station<4>, x: [f64; 4], p: Point3) -> Told {
+        // each surface from the piece the span comes in over
+        let side = |k: usize| match (prev.x.get(k), x.get(k)) {
+            (Some(from), Some(to)) if from < to => Approach::Below,
+            _ => Approach::Above,
+        };
+        let sides = [[side(0), side(1)], [side(2), side(3)]];
+        let Some(dirs) = node_branches(self.s, Self::uv(x), sides) else {
+            return Told::Not;
+        };
+        let apart = |x: [f64; 4]| {
+            let [a, b] = Self::uv(x);
+            self.s[0].point(a).distance(self.s[1].point(b))
+        };
+        let miss = apart(x) + apart(prev.x);
+        let told = branch_of(self.s, self.d, Self::uv(x), p, dirs, prev.p, miss);
+        let least = prev.t.length() * fmath::cos(PIN_SPAN_TURN);
+        match told {
+            Told::In(t) if t.dot(prev.t) < least => Told::Not,
+            told => told,
+        }
     }
 
     fn uv(x: [f64; 4]) -> [Point2; 2] {
@@ -669,9 +779,9 @@ impl Pair<4> for Surfaces<'_> {
     /// their fits' angle, in any direction (row PF6450: up to 14 degrees off the rib on a cube
     /// and ball's nets). The pin makes the end a tangent point and takes its curve's direction
     /// from the two surfaces' shapes there (`compute_singularity_point`,
-    /// `adv_surface_intersector.rs`): the branch the relative second fundamental form gives
-    /// ([`node_direction`]) nearest the way the span comes in, within the pin's span turn of
-    /// the last tangent. Where the form does not settle one, the last tangent moved into the
+    /// `adv_surface_intersector.rs`): of the branches the relative second fundamental form gives
+    /// ([`node_branches`]), the one the last station is shown to be on ([`Surfaces::branch_from`]),
+    /// within the pin's span turn of the last tangent. Where none is shown, the last tangent moved into the
     /// first surface's tangent plane (as `general::sampled` ends a branch at a tangent node,
     /// row `PT13f`), the span then to be tested.
     fn arrive(
@@ -686,24 +796,7 @@ impl Pair<4> for Surfaces<'_> {
         let (Some(ja), Some(jb)) = (partials(self.s[0], a), partials(self.s[1], b)) else {
             return Ok(None);
         };
-        // the end's tangent of the circular arc from `prev` along its tangent: the last
-        // tangent mirrored in the chord. The span's ends are held to `tol`, so its chord's
-        // direction is known to twice that over its length, and the mirrored one to twice that.
-        let chord = ja.0.midpoint(jb.0) - prev.p;
-        let length = chord.length();
-        let branch = chord.normalized().and_then(|c| {
-            let c = c.as_vec();
-            let along = c * (2.0 * c.dot(prev.t)) - prev.t;
-            // each surface from the piece the span comes in over
-            let side = |k: usize| match (prev.x.get(k), x.get(k)) {
-                (Some(from), Some(to)) if from < to => Approach::Below,
-                _ => Approach::Above,
-            };
-            let sides = [[side(0), side(1)], [side(2), side(3)]];
-            node_direction(self.s, [a, b], sides, along, 4.0 * self.tol / length)
-        });
-        let least = prev.t.length() * fmath::cos(PIN_SPAN_TURN);
-        if let Some(t) = branch.filter(|t| t.dot(prev.t) >= least) {
+        if let Told::In(t) = self.branch_from(prev, x, ja.0.midpoint(jb.0)) {
             return Ok(Self::headed(x, [ja, jb], t).map(|s| (s, true)));
         }
         let n = ja.1.cross(ja.2);
@@ -776,7 +869,7 @@ impl Pair<4> for Surfaces<'_> {
     /// the square of the distance, and how far `c` is from both over the sine of their angle is
     /// the distance to no line. The question is left out there, on the touch's side of a right
     /// angle between them; at the right angle it asks no more than the distances to the sides do.
-    fn off(&self, x: [f64; 4], c: Point3) -> Result<Option<f64>, Self::Error> {
+    fn off(&self, x: [f64; 4], c: Point3, miss: f64) -> Result<Option<f64>, Self::Error> {
         let Some([na, nb]) = self.normals(x) else {
             return Ok(None);
         };
@@ -790,7 +883,7 @@ impl Pair<4> for Surfaces<'_> {
             (c - self.s[0].point(a)).dot(na),
             (c - self.s[1].point(b)).dot(nb),
         );
-        Ok(Some((na * db - nb * da).length() / sin))
+        Ok(Some(((na * db - nb * da).length() - miss).max(0.0) / sin))
     }
 
     fn clip(&self, prev: &Station<4>, h: f64) -> Result<Option<(f64, [f64; 4])>, Self::Error> {
@@ -849,6 +942,51 @@ impl Pair<4> for Surfaces<'_> {
             return Ok(None);
         };
         Ok(normalize(self.s, [a, b]))
+    }
+
+    fn node_ahead(&self, prev: &Station<4>, h: f64) -> Result<Ahead<4>, Self::Error> {
+        let (End::Point { x, p, .. } | End::Row(_, Some((x, p)))) = self.end else {
+            return Ok(Ahead::No);
+        };
+        // an end within `tol` of the start is a seam, as in [`Pair::lands`]
+        let to = p - prev.p;
+        let length = to.length();
+        let near = length <= h && length >= self.tol && to.dot(prev.t) > 0.0;
+        if !(near && self.node_end(x)) {
+            return Ok(Ahead::No);
+        }
+        let [a, b] = Self::uv(x);
+        let (Some(ja), Some(jb)) = (partials(self.s[0], a), partials(self.s[1], b)) else {
+            return Ok(Ahead::No);
+        };
+        Ok(match self.branch_from(prev, x, ja.0.midpoint(jb.0)) {
+            Told::In(t) => Self::headed(x, [ja, jb], t).map_or(Ahead::No, Ahead::At),
+            Told::Nearer => Ahead::Nearer(0.5 * length),
+            Told::Not => Ahead::No,
+        })
+    }
+
+    /// At any node inside the trace as at its end ([`Pair::arrive`]): `n_A x n_B` there is
+    /// rounding, and where fitted sides miss each other by a little the crossing itself bends
+    /// away beside the node onto the other branch. The step over the node on the branch it came
+    /// in on is held to `tol` by the span's samples, as any other, and to the sides' crossing but
+    /// for their miss at the node.
+    fn onward(&self, prev: &Station<4>, x: [f64; 4]) -> Result<Option<Station<4>>, Self::Error> {
+        let [a, b] = Self::uv(x);
+        let (Some(ja), Some(jb)) = (partials(self.s[0], a), partials(self.s[1], b)) else {
+            return Ok(None);
+        };
+        // the point is midway between the sides' and within `tol` of each, or no point of the
+        // curve
+        let miss = ja.0.distance(jb.0);
+        if miss > 2.0 * self.tol {
+            return Ok(None);
+        }
+        let Told::In(t) = self.branch_from(prev, x, ja.0.midpoint(jb.0)) else {
+            return Ok(None);
+        };
+        let at = Self::headed(x, [ja, jb], t);
+        Ok(at.map(|at| Station { miss, ..at }))
     }
 }
 
@@ -1663,6 +1801,7 @@ mod tests {
             t: Vec3::new(1.0, 0.0, 0.0),
             rate: [1.0, 0.0, 1.0, 0.0],
             s,
+            miss: 0.0,
         };
         let (a, b) = (station(0.0, 0.0), station(1.0, 1.0));
         let on = |p: Point3, ang: f64| on_span(&a, &b, [p.x, 0.0, p.x, 0.0], p, 1e-6, ang, true);
@@ -1846,6 +1985,352 @@ mod tests {
         }
     }
 
+    /// The floor `z = 0` and the sheet `z = v (v - k (u - 5)) / 10 + e`, each over
+    /// `[0, 10] x [-5, 5]`, and their common point at `u = 0` by `v = 0`.
+    fn touching(k: f64, e: f64) -> ([(Surface, Extent2d); 2], Point2) {
+        let (floor, fe) = quad(|u, v| [u, v, 0.0]);
+        // the parabola in `v` at each end of `u`, by its Bezier values
+        let points = [0.0, 10.0]
+            .into_iter()
+            .flat_map(|u| {
+                let at = |v: f64| [u, v, v * (v - k * (u - 5.0)) / 10.0 + e];
+                [at(-5.0), [u, 0.0, -2.5 + e], at(5.0)]
+            })
+            .collect();
+        let sheet = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap(),
+            KnotVector::new(2, vec![-5.0, -5.0, -5.0, 5.0, 5.0, 5.0]).unwrap(),
+            Net::new(2, 3, points).unwrap(),
+            None,
+        );
+        let (saddle, se) = (Surface::Nurbs(Arc::new(sheet.unwrap())), fe);
+        // on both: `v^2 + 5 k v + 10 e = 0`, the root by `v = 0`
+        let b = 5.0 * k;
+        let start = Point2::new(0.0, -20.0 * e / (b + (b * b - 40.0 * e).sqrt()));
+        ([(floor, fe), (saddle, se)], start)
+    }
+
+    /// The floor `z = 0` and the sheet `z = v (v - k (u - 5)) / 10 + e`, `k` the tangent of 20
+    /// degrees, touch at `(5, 0)` where `e` is 0, their two branches the lines `v = 0` and
+    /// `v = k (u - 5)`. A hair `e` apart there, as two fits of touching rounds are, they cross in
+    /// a hyperbola: at `e < 0` it comes in along `v = 0` and turns off along the other line, 20
+    /// degrees, which the span test allows; at `e > 0` it turns back. Either way the line `v = 0`
+    /// is within `tol` of both over the node, and the trace keeps to it to the far row (row
+    /// `PF6070`). Off the node it lies on
+    /// the hyperbola, at most `sqrt(10 e / k)`, 6.5e-3 at `e` 1.5e-6, from the line. Sides more than `tol` apart
+    /// at the node (`e` 1.5e-6) have no point of their own there, and only the point midway is
+    /// within `tol` of both.
+    #[test]
+    fn a_trace_over_a_node_inside_it_keeps_its_branch() {
+        let k = fmath::tan(20.0_f64.to_radians());
+        for e in [1.5e-6, -1.5e-6, 1e-7, -1e-7, 0.0] {
+            let ([(floor, fe), (saddle, se)], start) = touching(k, e);
+            let row = Row {
+                side: 0,
+                axis: 0,
+                at: 10.0,
+            };
+            let got = Proofs::Sample
+                .fork_decision(
+                    DecisionSite::MitreTwoPointTrace,
+                    &mut (),
+                    (),
+                    |(), ()| Ok(Err(BetweenMiss::Miss)),
+                    |(), lic, ()| {
+                        Ok::<_, core::convert::Infallible>(
+                            match between(
+                                lic,
+                                &floor,
+                                &fe,
+                                &saddle,
+                                &se,
+                                [start; 2],
+                                Point3::new(10.0, 0.0, 0.0),
+                                row,
+                                None,
+                                1e-6,
+                                &mut Budget::unlimited(),
+                                &Stop::new(),
+                            ) {
+                                Ok(u) => u.map(Ok),
+                                Err(e) => lic.unproved(Err(e)),
+                            },
+                        )
+                    },
+                )
+                .unwrap()
+                .settle_with(|_| ())
+                .unwrap_or_else(|x| panic!("e {e}: {x:?}"));
+            let over = got.curve.domain();
+            for i in 0..=1000 {
+                let t = over.min() + over.length() * f64::from(i) / 1000.0;
+                let [x, y, z] = got.curve.point(t, Approach::Below).unwrap();
+                assert!(y.abs() < 1e-2 && z.abs() <= 1e-6, "e {e}: ({x}, {y}, {z})");
+            }
+            let [x, ..] = got.curve.point(over.max(), Approach::Below).unwrap();
+            assert!((x - 10.0).abs() < 1e-9, "e {e}: ends at x {x}");
+        }
+    }
+
+    /// On the sheets of [`touching`] at the node `(5, 0)` the normals are one line and give no
+    /// direction. The trace goes on along the branch it came in on, whichever of the two that is
+    /// (row `PF6070`), also where the sheets miss each other there by up to twice `tol`, the point
+    /// midway still within `tol` of both; past that it is no point of the curve. As the trace's
+    /// end the node is offered from within a step ahead of it alone.
+    #[test]
+    fn a_node_is_left_along_the_branch_it_was_reached_on() {
+        const TOL: f64 = 1e-6;
+        let k = fmath::tan(20.0_f64.to_radians());
+        let node = [5.0, 0.0, 5.0, 0.0];
+        for (e, kept) in [
+            (0.0, true),
+            (1.5e-6, true),
+            (-1.5e-6, true),
+            (2.5e-6, false),
+        ] {
+            let ([(floor, fe), (saddle, se)], _) = touching(k, e);
+            let end = End::Point {
+                x: node,
+                p: Point3::new(5.0, 0.0, 0.5 * e),
+                tangent: true,
+            };
+            let pair = Surfaces::ending([&floor, &saddle], [&fe, &se], end, TOL);
+            for branch in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, k, 0.0)] {
+                let t = Vec3::from(branch.normalized().unwrap());
+                let p = Point3::new(5.0, 0.0, 0.0) - t * 0.05;
+                let prev = Station {
+                    x: [p.x, p.y, p.x, p.y],
+                    p,
+                    t,
+                    rate: [t.x, t.y, t.x, t.y],
+                    s: 0.0,
+                    miss: 0.0,
+                };
+                assert!(pair.station(node, t).unwrap().is_none(), "e {e}");
+                let on = pair.onward(&prev, node).unwrap();
+                assert_eq!(on.is_some(), kept, "e {e}");
+                if let Some(on) = on {
+                    assert!((on.t - t).length() < 1e-3, "e {e}: {:?} for {t:?}", on.t);
+                }
+                let ahead = pair.node_ahead(&prev, 0.1).unwrap();
+                assert!(matches!(ahead, Ahead::At(at) if at.x == node), "{ahead:?}");
+                assert_eq!(pair.node_ahead(&prev, 0.02).unwrap(), Ahead::No);
+                let back = Station {
+                    t: t * -1.0,
+                    ..prev
+                };
+                assert_eq!(pair.node_ahead(&back, 0.1).unwrap(), Ahead::No);
+            }
+        }
+    }
+
+    /// `c`'s polynomial, lowest power first, at `x`, and its derivative there.
+    fn poly(c: [f64; 5], x: f64) -> [f64; 2] {
+        c.into_iter()
+            .rev()
+            .fold([0.0, 0.0], |[y, d], c| [y * x + c, d * x + y])
+    }
+
+    /// The floor `z = 0` and the sheet `z = (y - f(x)) (y - g(x)) / 8` over `[-2, 2] x [-1, 1]`,
+    /// exactly, as they cross along `f` and `g`: polynomials of degree 4 or less, as their product.
+    fn close_branches([f, g]: [[f64; 5]; 2]) -> [(Surface, Extent2d); 2] {
+        let mut by_y = [[0.0; 5]; 2];
+        for (a, f) in f.into_iter().enumerate() {
+            by_y[1][a] -= f + g[a];
+            for (b, g) in g.into_iter().enumerate() {
+                if a + b < 5 {
+                    by_y[0][a + b] += f * g;
+                } else {
+                    assert_eq!(f * g, 0.0);
+                }
+            }
+        }
+        // the blossom of a polynomial at `i` ends of 2 and the rest of -2: each power's is the
+        // mean of its products
+        let blossom = |c: [f64; 5], i: usize| {
+            let mut sums = [1.0, 0.0, 0.0, 0.0, 0.0];
+            for j in 0..4 {
+                let t = if j < i { 2.0 } else { -2.0 };
+                for n in (1..5).rev() {
+                    sums[n] += t * sums[n - 1];
+                }
+            }
+            let of = [1.0, 4.0, 6.0, 4.0, 1.0];
+            (0..5).map(|n| c[n] * sums[n] / of[n]).sum::<f64>()
+        };
+        let mut points = [Vec::new(), Vec::new()];
+        for i in 0..5 {
+            let x = blossom([0.0, 1.0, 0.0, 0.0, 0.0], i);
+            let [c, b] = by_y.map(|c| blossom(c, i));
+            for (y, yy) in [(-1.0, 1.0), (0.0, -1.0), (1.0, 1.0)] {
+                points[0].push([x, y, 0.0]);
+                points[1].push([x, y, (yy + b * y + c) / 8.0]);
+            }
+        }
+        points.map(|points| {
+            let ku = [[-2.0; 5], [2.0; 5]].concat();
+            let kv = [[-1.0; 3], [1.0; 3]].concat();
+            let net = NurbsSurface::new(
+                KnotVector::new(4, ku).unwrap(),
+                KnotVector::new(2, kv).unwrap(),
+                Net::new(5, 3, points).unwrap(),
+                None,
+            );
+            let whole = Extent2d::from_bounds(-2.0, -1.0, 2.0, 1.0).unwrap();
+            (Surface::Nurbs(Arc::new(net.unwrap())), whole)
+        })
+    }
+
+    /// `1 / 1024`: how far apart the branches of [`fooling`] run at their node.
+    const K: f64 = 1.0 / 1024.0;
+
+    /// Pairs of branches ([`close_branches`]) tangent to the floor at the origin, the first bent so
+    /// that its directions point along the second from afar: a cubic whose circular arc from
+    /// `x = -1` arrives along the line `y = -k x`; one that all but comes back to the line `y = 0` at
+    /// `x = -1`, so that both its tangent and its chord run along it; and one whose arcs from
+    /// `x = -1` and from `x = -1/2` both arrive along `y = 0`, so that a second reading halfway
+    /// agrees with the first.
+    fn fooling() -> [[[f64; 5]; 2]; 3] {
+        let d = 2.2e-6;
+        let flat = [0.0; 5];
+        [
+            [[0.0, 0.0, 0.0, K, 0.0], [0.0, -K, 0.0, 0.0, 0.0]],
+            [[0.0, K, 2.0 * K - d, K, 0.0], flat],
+            [[0.0, K, 0.0, 7.0 * K, 3.0 * K], flat],
+        ]
+    }
+
+    /// A node is never left along another branch than the one it was reached on, however far off the
+    /// last station ([`fooling`], both ways round): the branch is taken where the sides are bounded
+    /// to show it, as they are close to the node, and else none is (row PF6070). The arc of the third
+    /// pair reads the same, wrong, at two stations, one half as far as the other.
+    #[test]
+    fn a_branch_is_told_by_a_bound_and_not_by_its_directions() {
+        const TOL: f64 = 1e-6;
+        let arc = |c: [f64; 5], x: f64| 2.0 * poly(c, x)[0] / x - poly(c, x)[1];
+        let [_, back, twice] = fooling();
+        assert!(arc(back[0], -1.0).abs() < 1e-12);
+        assert!(arc(twice[0], -1.0).abs() < 1e-12 && arc(twice[0], -0.5).abs() < 1e-12);
+        for (i, pair) in fooling().into_iter().enumerate() {
+            let [(floor, fe), (sheet, se)] = close_branches(pair);
+            for (c, way, from) in pair.into_iter().flat_map(|c| {
+                [1.0, -1.0].into_iter().flat_map(move |way| {
+                    [1.0, 0.5, 0.25, 0.1, 0.02].map(move |from| (c, way, from))
+                })
+            }) {
+                let what = format!("pair {i} {c:?} way {way} from {from}");
+                let end = End::Row(
+                    Row {
+                        side: 0,
+                        axis: 0,
+                        at: 2.0 * way,
+                    },
+                    None,
+                );
+                let pair = Surfaces::ending([&floor, &sheet], [&fe, &se], end, TOL);
+                let x = -way * from;
+                let [y, slope] = poly(c, x);
+                let ahead = Vec3::new(way, 0.0, 0.0);
+                let prev = pair.station([x, y, x, y], ahead).unwrap().unwrap();
+                assert!((prev.t.y / prev.t.x - slope).abs() < 1e-6 * K, "{what}");
+                let node = pair.parallel(&prev, [0.0; 4]).unwrap();
+                let on = node.and_then(|node| pair.onward(&prev, node).unwrap());
+                assert!(on.is_some() || from > 0.02, "{what}: not told");
+                if let Some(on) = on {
+                    let off = on.t.y / on.t.x - poly(c, 0.0)[1];
+                    assert!(on.t.x * way > 0.0 && off.abs() < 1e-6 * K, "{what}: {on:?}");
+                }
+            }
+        }
+    }
+
+    /// A span that turns onto the other branch at a node, though within the tolerance of both sides,
+    /// is not on their crossing and does not hold: from `x = -1` on [`fooling`]'s first cubic to
+    /// the origin along the line.
+    #[test]
+    fn a_span_onto_the_other_branch_is_off_the_crossing() {
+        const TOL: f64 = 1e-6;
+        let [branches, ..] = fooling();
+        let [(floor, fe), (sheet, se)] = close_branches(branches);
+        let row = Row {
+            side: 0,
+            axis: 0,
+            at: 2.0,
+        };
+        let pair = Surfaces::ending([&floor, &sheet], [&fe, &se], End::Row(row, None), TOL);
+        let ahead = Vec3::new(1.0, 0.0, 0.0);
+        let prev = pair.station([-1.0, -K, -1.0, -K], ahead).unwrap().unwrap();
+        let j = [&floor, &sheet].map(|s| partials(s, Point2::new(0.0, 0.0)).unwrap());
+        for (slope, held) in [(0.0, true), (-K, false)] {
+            let t = Vec3::new(1.0, slope, 0.0).normalized().unwrap();
+            let mut on = Surfaces::headed([0.0; 4], j, t.as_vec()).unwrap();
+            on.s = on.p.distance(prev.p);
+            assert!(samples(&pair, &prev, &on, TOL).unwrap().0, "{slope}");
+            assert_eq!(
+                on_crossing(&pair, &prev, &on, TOL).unwrap(),
+                held,
+                "{slope}"
+            );
+        }
+    }
+
+    /// Traced over their node, each of [`fooling`]'s branches is followed to the far end, both ways,
+    /// within what a span is held to of the sides' crossing. The ends are where the two branches of
+    /// each pair are well apart.
+    #[test]
+    fn close_branches_are_each_traced_over_their_node() {
+        const TOL: f64 = 1e-6;
+        for (i, pair) in fooling().into_iter().enumerate() {
+            let [(floor, fe), (sheet, se)] = close_branches(pair);
+            for (c, [from, to]) in pair
+                .into_iter()
+                .flat_map(|c| [[-0.5, 1.0], [1.0, -0.5]].map(|ends| (c, ends)))
+            {
+                let end = |x: f64| [Point2::new(x, poly(c, x)[0]); 2];
+                let got = Proofs::Sample
+                    .fork_decision(
+                        DecisionSite::MitreTwoPointTrace,
+                        &mut (),
+                        (),
+                        |(), ()| Ok(Err(BetweenMiss::Miss)),
+                        |(), lic, ()| {
+                            Ok::<_, core::convert::Infallible>(
+                                match between_points(
+                                    lic,
+                                    &floor,
+                                    &fe,
+                                    &sheet,
+                                    &se,
+                                    end(from),
+                                    end(to),
+                                    false,
+                                    None,
+                                    TOL,
+                                    &mut Budget::unlimited(),
+                                    &Stop::new(),
+                                ) {
+                                    Ok(u) => u.map(Ok),
+                                    Err(e) => lic.unproved(Err(e)),
+                                },
+                            )
+                        },
+                    )
+                    .unwrap_or_else(|never| match never {})
+                    .settle_with(|_| ())
+                    .unwrap_or_else(|e| panic!("pair {i} {c:?} from {from}: {e:?}"));
+                let dom = got.curve.domain();
+                let mut most = 0.0_f64;
+                for n in 0..=1000 {
+                    let t = dom.min() + dom.length() * f64::from(n) / 1000.0;
+                    let [x, y, z] = got.curve.point(t, Approach::Above).unwrap();
+                    most = most.max(fmath::hypot(y - poly(c, x)[0], z));
+                }
+                // as in the thin edge's test: a tenth more between the samples
+                assert!(most <= 2.2 * TOL, "pair {i} {c:?} from {from}: {most}");
+            }
+        }
+    }
+
     /// A trace that ends on a tangent node of the two surfaces ends along the branch their
     /// shapes give there, not along their normals' line (row PF6450, two round nets at the
     /// corner of a cube and ball): a floor and the saddle `z = (u - 5) v / 10` cross along the
@@ -1945,6 +2430,7 @@ mod tests {
                 t: Vec3::new(cos, sin, 0.0),
                 rate: [cos, sin, cos, sin],
                 s: 0.0,
+                miss: 0.0,
             };
             let (at, own) = pair.arrive(&prev, [0.0; 4]).unwrap().unwrap();
             assert!(at.t.z == 0.0, "{at:?}");
@@ -2002,6 +2488,7 @@ mod tests {
                 t: Vec3::new(1.0 / w, 2.0 * x[0] / w, 0.0),
                 rate: [1.0 / w],
                 s: 0.0,
+                miss: 0.0,
             }))
         }
 

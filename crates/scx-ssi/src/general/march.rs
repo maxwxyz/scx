@@ -2525,33 +2525,21 @@ fn branches(st: &State) -> Option<Branches> {
     })
 }
 
-/// The branch nearest `along` of the two that cross where the surfaces `s` are tangent, at
-/// their parameters `uv` ([`branches`]), unit and headed as `along` is, each surface read from
-/// the pieces `sides` names; `along` is known within `within` radians. `None` where the choice
-/// is not settled: the relative form is not indefinite beyond what the two forms it is the
-/// difference of are known to, the two branches lie as near `along` as each other within what
-/// the directions are known to, or a surface has no second-order jet there.
-pub(crate) fn node_direction(
+/// The unit directions of the two branches that cross where the surfaces `s` are tangent, at
+/// their parameters `uv` ([`branches`]), each surface read from the pieces `sides` names. `None`
+/// where the relative form is not indefinite beyond what the two forms it is the difference of
+/// are known to, or a surface has no second-order jet there.
+pub(crate) fn node_branches(
     s: [&Surface; 2],
     uv: [Point2; 2],
     sides: [[Approach; 2]; 2],
-    along: Vec3,
-    within: f64,
-) -> Option<Vec3> {
+) -> Option<[Vec3; 2]> {
     let j = [
         Eval::of(s[0], uv[0], sides[0])?,
         Eval::of(s[1], uv[1], sides[1])?,
     ];
     let b = branches(&State::new(uv, &j))?;
-    if b.least <= b.noise {
-        return None;
-    }
-    let [d1, d2] = b.dirs.map(|d| if d.dot(along) < 0.0 { -d } else { d });
-    let angle = |d: Vec3| scx_num::fmath::atan2(d.cross(along).length(), d.dot(along));
-    let (o1, o2) = (angle(d1), angle(d2));
-    // both directions and `along` move by what they are known to
-    let clear = (o1 - o2).abs() > 2.0 * (b.off + within);
-    clear.then_some(if o1 < o2 { d1 } else { d2 })
+    (b.least > b.noise).then_some(b.dirs)
 }
 
 /// A march both ways from one seed, as runs in one direction: `bwd` reversed, then `fwd`,
@@ -7963,47 +7951,31 @@ mod node_tests {
         Vec3::new(c, s, 0.0)
     }
 
-    /// Both orders of the pair give `want` degrees (or no direction).
-    fn gives(a: &Surface, b: &Surface, along: f64, within: f64, want: Option<f64>) {
+    /// Both orders of the pair have a branch along `want` degrees, either way (or none at all).
+    fn gives(a: &Surface, b: &Surface, want: Option<f64>) {
         for s in [[a, b], [b, a]] {
-            let got = node_direction(s, AT, ABOVE, heading(along), within);
-            match (got, want) {
+            match (node_branches(s, AT, ABOVE), want) {
                 (None, None) => {}
-                (Some(d), Some(w)) => {
-                    assert!((d - heading(w)).length() < 1e-8, "{along}: {d:?}, not {w}");
+                (Some(dirs), Some(w)) => {
+                    let off = dirs.map(|d| d.cross(heading(w)).length());
+                    assert!(off[0].min(off[1]) < 1e-8, "{dirs:?}, not {w}");
                 }
-                _ => panic!("{along}: {got:?}, not {want:?}"),
+                (got, _) => panic!("{got:?}, not {want:?}"),
             }
         }
     }
 
     /// A floor and `z = x y` cross along the two axes, on neither of which the relative form
-    /// has a square term (row PF6450): each axis is found from 10 degrees off it.
+    /// has a square term (row PF6450): both axes are found.
     #[test]
     fn a_node_whose_branches_are_the_axes_has_both() {
         let (floor, saddle) = (graph(0.0, 0.0, 0.0), graph(0.0, 1.0, 0.0));
-        for want in [0.0, 90.0, 180.0, 270.0] {
-            for off in [-10.0, 10.0] {
-                gives(&floor, &saddle, want + off, 0.0, Some(want));
+        for want in [0.0, 90.0] {
+            gives(&floor, &saddle, Some(want));
+            // the same at any size of the forms
+            for size in [1e-100, 1e100] {
+                gives(&floor, &graph(0.0, size, 0.0), Some(want));
             }
-        }
-        // the same at any size of the forms
-        for size in [1e-100, 1e100] {
-            gives(&floor, &graph(0.0, size, 0.0), 10.0, 0.0, Some(0.0));
-        }
-    }
-
-    /// `z = y^2 - tan^2(10 deg) x^2` meets the floor along two lines 10 degrees to each side
-    /// of the x axis: from along the axis neither is nearer, and from a degree to a side the
-    /// one on that side is, unless the heading is not known to a degree.
-    #[test]
-    fn a_node_is_left_open_between_two_branches_as_near() {
-        let t = scx_num::fmath::tan(10.0_f64.to_radians());
-        let (floor, saddle) = (graph(0.0, 0.0, 0.0), graph(-t * t, 0.0, 1.0));
-        gives(&floor, &saddle, 0.0, 0.0, None);
-        for side in [-1.0, 1.0] {
-            gives(&floor, &saddle, side, 1e-3, Some(10.0 * side));
-            gives(&floor, &saddle, side, 2.0_f64.to_radians(), None);
         }
     }
 
@@ -8752,8 +8724,8 @@ mod node_tests {
         let near = by(4.0 * f64::EPSILON);
         let jets = [&bowl, &near].map(|s| Eval::of(s, AT[0], ABOVE[0]).unwrap());
         assert!(branches(&State::new(AT, &jets)).is_some());
-        gives(&bowl, &near, 40.0, 0.0, None);
-        gives(&bowl, &by(1e-6), 40.0, 0.0, Some(45.0));
+        gives(&bowl, &near, None);
+        gives(&bowl, &by(1e-6), Some(45.0));
     }
 }
 

@@ -354,6 +354,7 @@ fn traced_at(
         t,
         rate: [(g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det],
         s: 0.0,
+        miss: 0.0,
     })
 }
 

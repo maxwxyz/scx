@@ -986,7 +986,7 @@ point top_round_with_cut_nurbs
   pin {"area":10495.014753047026,"edges":45,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":70381.99522218131}
   pin_wrong unequal-corner-on-nets-filled truth 70392.422011
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":5,"outcome":"trace_roll_on","rank":0,"volume":null}
+  scx {"area":null,"kind":"defect","name":"blend_loop","node":5,"outcome":"blend_loop","rank":0,"volume":null}
   twin scx PF8757 verdict right=analytic
   twin pin PF8757 patches,volume,shape right=analytic
   equivalence required the same solid, its faces and curves stored as NURBS

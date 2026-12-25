@@ -163596,3 +163596,47 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF6070 as built (12-25)
+
+A sampled mitre's trace (`scx_ssi::two_point`) left its branch where the two rounds touch. Fitted
+nets miss each other at such a node by a little, so their crossing is a hyperbola there: it comes in
+along one branch and turns off along the other just short of the node. The trace followed it.
+
+- **The end.** `Pair::node_ahead`: an end that is a node is stepped onto from within a step of it,
+  along the branch the trace is on, where that span holds.
+  Before, a step landed only once it had passed the end. The pin lands the same way
+  (`TestPoint`, `surface_intersector/p4.rs`), so this goes beyond it.
+- **Inside.** `Pair::onward`: a step moved to a parallel point (the pin's step 7) goes on along the
+  branch it came in on. The pin takes `n0 x n1` there, which is rounding. The two sides may be
+  `2 tol` apart at the node, the point midway within `tol` of each; every span is still held to `tol`
+  by its samples. Where the shapes settle no branch the point is not moved.
+- **Which branch.** Told by a bound, not by the trace's directions (`two_point/arcs.rs`): a branch may
+  bend away and come back, and point along the other one at any station, or at two that agree. Over
+  the common tangent plane the sides' height difference begins with a form that is zero along the
+  two branches, one half branch to a quadrant. Where the enclosed second partials over the piece
+  between the station and the node keep that form's signs, and outweigh the sides' miss at the node,
+  the crossing in the station's quadrant is one arc: that half branch. Where they do not, an end is
+  asked again from half as far, and a node inside the trace is not moved onto.
+- **The line the sides cross in.** PF8590 holds a span to that line, but not beside a touch the trace
+  ends on. At a node the trace runs over every span is held to it too, let off at each station only by
+  what the sides' recorded miss at the node moves it, the miss over the sine of their angle
+  (`Station::miss`): the crossing turns off, or back, beside the node, and the branch is not on it.
+  Asked for the line alone there, a trace over sheets `1.5e-6` apart at the node (`tol` `1e-6`) was
+  refused, and with the other sign it went off along the other branch.
+
+The row's own case, `sphere_box/face_near_corner_nurbs`, is no longer traced: the march reaches its
+corner, and the point held before this change too. The fault stood on the flat nut's groove
+(`flat_nut_groove_rounds`), Sample: the mitres bent 7.58 degrees at r 3.5 and 24.96 at r 4 in their
+last 0.02 mm, now 2.74 and 2.39, the turn of the rib itself. Both bodies were clean before and after,
+at the pin's volume.
+
+One refusal changes its name: `angled_corner_block/top_round_with_cut_nurbs`, which PF8757 keeps open,
+stops as `blend_loop` where it stopped as `trace_roll_on`. The mitre there runs on the same line as
+before, reached in fewer steps; the smaller round rolled along it fails either way, now later.
+
+**Two Sample lines.** `pt-3b55f1bc13b899e2#0` and `pt-9c4050fffb0588f5#0` (the loft rim's four
+chamfers, PF8891) are recorded with `BandCutSections` in place of `RailMeetings`, as they were
+before PF8817. Three of the four corners' vertices on the rim owed `RailMeetings` beside it; none
+does now, the other debts are the same ones, and the Sample volume is Prove's to the last digit
+printed (17402.433826849854). Shape and Full check are as before, and Prove's bodies are unchanged.
