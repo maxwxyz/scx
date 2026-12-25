@@ -20,6 +20,7 @@ use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -500,7 +501,7 @@ fn a_trim_by_parameters_counts_as_the_curve_it_is_on() {
     let arc = |degrees: [f64; 3]| {
         degrees.map(|d| {
             let a = d.to_radians();
-            [a.cos(), a.sin(), 0.0]
+            [fmath::cos(a), fmath::sin(a), 0.0]
         })
     };
     let up = |[x, y, z]: [f64; 3]| [2.0 * x, 2.0 * y + 1.0, z];
