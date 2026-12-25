@@ -1167,9 +1167,8 @@ impl<'a> Reader<'a> {
             return Err(Skip::Broken);
         };
         let v = value.as_f64().ok_or(Skip::Broken)?;
-        let scale = match unit_factor(self.ex, unit) {
-            Some((UnitKind::Length | UnitKind::Angle, scale)) => scale,
-            _ => return Err(Skip::NoValue),
+        let Some((UnitKind::Length | UnitKind::Angle, scale)) = unit_factor(self.ex, unit) else {
+            return Err(Skip::NoValue);
         };
         let label = e
             .record("REPRESENTATION_ITEM")

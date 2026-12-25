@@ -18,6 +18,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::fmt::Write as _;
 
+use scx_num::fmath::powi;
 use scx_num::units::Length;
 use scx_p21::units::unit_factor;
 use scx_step::pmi::{
@@ -266,7 +267,7 @@ fn assert_figures(text: &str, unit: f64, what: &str) {
         got.len() == want.len() && got.iter().zip(want).all(|(g, w)| close(*g, *w))
     };
     let pmi = [1.0, 0.02, -0.01, 0.02].map(|v| v * unit);
-    let (volume, area) = (6.0 * unit.powi(3), 22.0 * unit.powi(2));
+    let (volume, area) = (6.0 * powi(unit, 3), 22.0 * powi(unit, 2));
     let stated = [volume, area, 0.5 * unit, unit, 1.5 * unit];
     assert!(
         f.volume.is_some_and(|v| is(&[v], &[volume])),
@@ -288,7 +289,7 @@ fn the_block_in_millimetres_is_its_size() {
 #[test]
 fn a_block_of_inches_is_its_size_in_every_spelling() {
     let part = part();
-    assert!(close(6.0 * INCH.powi(3), 98322.384));
+    assert!(close(6.0 * powi(INCH, 3), 98322.384));
     let all = inches();
     assert_eq!(all.len(), 4 * 4 * 4 * 2 + 2 * 4 * 2 * 2);
     for (inch, more) in all {
@@ -403,7 +404,7 @@ fn a_density_is_read_in_every_spelling() {
         }
         for (inch, more) in inches() {
             let got = density(&with(&text, CM, &inch, &more));
-            let want = 7.85 / 2.54f64.powi(3);
+            let want = 7.85 / powi(2.54, 3);
             assert!(
                 got.is_some_and(|d| close(d, want)),
                 "{gram} {inch}: {got:?}"
