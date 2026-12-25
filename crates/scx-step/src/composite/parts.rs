@@ -9,7 +9,7 @@ use scx_p21::Exchange;
 use scx_p21::product::{self, ItemKind, ProductStructure};
 use scx_p21::units::Units;
 
-use super::graph::{Graph, Role, any_table, role};
+use super::graph::{Graph, Role, any_table, items, role};
 use super::read::parts_of;
 use crate::report::ImportWarning;
 
@@ -215,6 +215,43 @@ impl Walk<'_> {
         layers.extend(materials);
     }
 
+    /// The representations `from` as `index` has them; of one it has not, which the product
+    /// structure does not reach, those it maps.
+    fn reached(
+        &self,
+        from: impl Iterator<Item = u64>,
+        index: impl Fn(u64) -> Option<usize>,
+    ) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut next: Vec<u64> = from.collect();
+        while let Some(rep) = next.pop() {
+            if !seen.insert(rep) {
+                continue;
+            }
+            if let Some(r) = index(rep) {
+                out.insert(r);
+                continue;
+            }
+            let second = |id: u64, name: &str| {
+                let p = self.ex.get(id)?.record(name)?;
+                p.get(1)?.as_ref_id()
+            };
+            next.extend(
+                self.ex
+                    .get(rep)
+                    .into_iter()
+                    .flat_map(items)
+                    .filter_map(|i| {
+                        let map = second(i, "MAPPED_ITEM")
+                            .filter(|_| self.ex.get(i).is_some_and(|e| !e.is_complex()))?;
+                        second(map, "REPRESENTATION_MAP")
+                    }),
+            );
+        }
+        out
+    }
+
     /// The representations (entity ids) of the parts, and those that show layers, tables or
     /// sequences `of` the tables and no part.
     fn representations(&self, ps: &ProductStructure, of: &Found) -> (BTreeSet<u64>, BTreeSet<u64>) {
@@ -246,22 +283,22 @@ impl Walk<'_> {
                 _ => None,
             })
         };
-        let mut parts: BTreeSet<usize> = BTreeSet::new();
         // What a part's shape, an aspect of it or a property of the part gives is the part's.
+        let shown = |d: u64| self.graph.shapes_of(d).map(|s| s.1);
+        let kept = ps.definitions.iter().map(|d| d.entity);
+        let kept = kept.filter(|d| !of.layers.contains(d)).flat_map(|d| {
+            let stated = self.graph.properties_of(d).iter();
+            shown(d).chain(stated.map(|p| p.representation))
+        });
+        let mut parts = self.reached(kept, index);
         for d in &ps.definitions {
             if !of.layers.contains(&d.entity) {
-                let shown = self.graph.shapes_of(d.entity).map(|s| s.1);
-                let stated = self.graph.properties_of(d.entity).iter();
-                let more = shown.chain(stated.map(|p| p.representation));
-                parts.extend(d.shapes.iter().copied().chain(more.filter_map(index)));
+                parts.extend(&d.shapes);
             }
         }
         let structural = of.layers.iter().chain(&of.structure);
-        let mut hidden: BTreeSet<usize> = structural
-            .flat_map(|&d| self.graph.shapes_of(d))
-            .filter_map(|(_, rep)| index(rep))
-            .filter(|r| !parts.contains(r))
-            .collect();
+        let mut hidden = self.reached(structural.flat_map(|&d| shown(d)), index);
+        hidden.retain(|r| !parts.contains(r));
         // A part's shape goes on through its relations up to a layer's own representation, and
         // through every mapped item; a layer's goes on the same way up to a part's.
         let mut next: Vec<usize> = parts.iter().copied().collect();

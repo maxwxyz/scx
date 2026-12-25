@@ -1017,6 +1017,7 @@ fn what_an_aspect_of_a_part_shows_stays_in_the_import() {
         let read = f.imported();
         let has = |l: &[ImportedBody]| l.iter().any(|b| b.entity == model);
         assert_eq!((has(&read.bodies), has(&read.layers)), (how > 0, how == 0));
+        assert_eq!(said(&f.composites(), rep, &UnreadKind::Shape), how == 0);
     }
 }
 
