@@ -466,8 +466,8 @@ pub fn context(ex: &Exchange, id: u64) -> Context {
         .and_then(Param::as_list)
     {
         for uid in units.iter().filter_map(Param::as_ref_id) {
-            if ex.get(uid).is_some_and(|u| u.has("LENGTH_UNIT")) {
-                c.unknown_prefix = unknown_prefix(ex, uid).then_some(uid);
+            if ex.get(uid).is_some_and(|u| u.has("LENGTH_UNIT")) && unknown_prefix(ex, uid) {
+                c.unknown_prefix = Some(uid);
             }
             match unit_factor(ex, uid).or_else(|| unprefixed_length(ex, uid)) {
                 Some((UnitKind::Length, f)) if size(f) => c.length.name(f),

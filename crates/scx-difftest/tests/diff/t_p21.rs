@@ -871,15 +871,62 @@ struct PinUnits {
 /// METRE nor RADIAN, or neither an `SI_UNIT` nor a conversion (scx#292). A prefix STEP does not define
 /// the pin takes for none. scx refuses such a unit, and a conversion of one; from this exchange it
 /// reads what the pin does in all that is in the unit.
-fn guessed(ex: &x::Exchange) -> x::Exchange {
+fn guessed(own: &x::Exchange) -> x::Exchange {
+    let sized = replaced(own, |_, e| guessed_unit(e));
+    replaced(&sized, |id, e| last_of_guessed(own, &sized, id, e))
+}
+
+/// `ex` with each instance `new` gives another for.
+fn replaced(
+    ex: &x::Exchange,
+    new: impl Fn(u64, &x::Instance) -> Option<x::Instance>,
+) -> x::Exchange {
     let mut ex = ex.clone();
     for s in &mut ex.sections {
         let instances = (s.instances().iter())
-            .map(|(id, e)| (*id, guessed_unit(e).unwrap_or_else(|| e.clone())))
+            .map(|(id, e)| (*id, new(*id, e).unwrap_or_else(|| e.clone())))
             .collect();
         *s = x::DataSection::new(s.params.clone(), instances).0;
     }
     ex
+}
+
+/// The context `e`, `#id`, where a guess in `sized` makes two different units of a kind of what
+/// `own`, the file, names one of: with the last of them alone, the one the pin keeps, so that what
+/// is read in it is compared. Two different units the file states stay. `None` for anything else.
+fn last_of_guessed(
+    own: &x::Exchange,
+    sized: &x::Exchange,
+    id: u64,
+    e: &x::Instance,
+) -> Option<x::Instance> {
+    use x::units::{Unit, UnitKind, context, unit_factor};
+    let listed = e
+        .record("GLOBAL_UNIT_ASSIGNED_CONTEXT")?
+        .first()?
+        .as_list()?;
+    let (file, read) = (context(own, id), context(sized, id));
+    let made = |file, read| file != Unit::Conflicting && read == Unit::Conflicting;
+    let kind = |p: &x::Param| Some(unit_factor(sized, p.as_ref_id()?)?.0);
+    let mut kept = listed.to_vec();
+    for (of, made) in [
+        (UnitKind::Length, made(file.length, read.length)),
+        (UnitKind::Angle, made(file.angle, read.angle)),
+    ] {
+        if made && let Some(last) = kept.iter().rfind(|p| kind(p) == Some(of)).cloned() {
+            kept.retain(|p| kind(p) != Some(of) || *p == last);
+        }
+    }
+    if kept.len() == listed.len() {
+        return None;
+    }
+    let mut records = e.records().to_vec();
+    for r in &mut records {
+        if r.name == "GLOBAL_UNIT_ASSIGNED_CONTEXT" {
+            r.params = vec![x::Param::List(kept.clone())];
+        }
+    }
+    Some(x::Instance::Complex(records))
 }
 
 /// The unit `e` of no stated size with the pin's; `None` for anything else.
@@ -1417,12 +1464,14 @@ fn p21_units_of_no_stated_size() {
         (wibble, RAD, "#7,#3,#6", "#7", (25.4, deg, Some(500.0))),
         (wibble, RAD, "#3,#7,#6", "#7", (1000.0, deg, Some(500.0))),
         (turn, RAD, "#7,#1,#6", "#7", (1.0, deg, Some(500.0))),
+        (wibble, RAD, "#1,#3,#6", "#3", (25.4, deg, Some(12.7))),
         (MM, turn, "#3,#6,#4", "#3", (25.4, 1.0, Some(12.7))),
     ] {
         let text = small_part(length, angle, listed, unc);
         // The unit that the pin reads the geometry in, alone.
         let last = (listed.replace("#7,#3", "#3").replace("#3,#7", "#7"))
             .replace("#7,#1", "#1")
+            .replace("#1,#3", "#3")
             .replace("#6,#4", "#4");
         let size = if length == BOGUS {
             "SI_UNIT($,.METRE.)"
