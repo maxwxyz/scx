@@ -276,20 +276,18 @@ impl RecordIds {
         put(&mut out, own(&self.features), Record::Datum);
         put(&mut out, own(&self.dimension_entities), Record::Dimension);
         put(&mut out, own(&self.target_entities), Record::Target);
-        let lists: [(&[FrameIds], fn(usize) -> Record); 3] = [
-            (&self.tolerances, Record::Tolerance),
-            (&self.overall, Record::Overall),
-            (&self.unspecified, Record::Unspecified),
-        ];
-        for (list, record) in lists {
-            for (k, top) in list.iter().enumerate() {
+        let mut frames = |tops: &[FrameIds], record: fn(usize) -> Record| {
+            for (k, top) in tops.iter().enumerate() {
                 let mut frames = vec![top];
                 while let Some(frame) = frames.pop() {
                     out.entry(frame.entity).or_insert_with(|| record(k));
                     frames.extend(&frame.lower);
                 }
             }
-        }
+        };
+        frames(&self.tolerances, Record::Tolerance);
+        frames(&self.overall, Record::Overall);
+        frames(&self.unspecified, Record::Unspecified);
         put(&mut out, own(&self.datums), Record::Datum);
         put(&mut out, self.dimensions.iter().copied(), Record::Dimension);
         out
