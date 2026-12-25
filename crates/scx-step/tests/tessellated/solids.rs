@@ -501,6 +501,21 @@ fn a_set_stop_reads_no_mesh() {
     assert_eq!(e.kind(), ErrorKind::Cancelled);
 }
 
+/// A set of the part listed beside the set a callout is drawn with, and in it as well, is a mesh:
+/// the drawn one takes the place of none.
+#[test]
+fn a_set_in_what_a_callout_is_drawn_with_is_a_mesh_where_it_is_listed() {
+    let data = "#9=COORDINATES_LIST('',3,((0.,0.,0.),(3.,0.,0.),(0.,4.,0.)));\
+         #20=TRIANGULATED_SURFACE_SET('s',#9,3,(),(),((1,2,3)));\
+         #21=TESSELLATED_GEOMETRIC_SET('note',(#20));\
+         #50=TESSELLATED_ANNOTATION_OCCURRENCE('',(),#21);";
+    for listed in ["#21,#20", "#20,#21", "#50,#20"] {
+        let got = read(&loose(MM, listed, data));
+        let ids: Vec<_> = got.meshes.iter().map(|m| m.entity).collect();
+        assert_eq!(ids, [20], "{listed}");
+    }
+}
+
 /// The set a callout is drawn with is no mesh of the part where the representation lists the set
 /// itself, simple or complex occurrence, as where it lists the occurrence; a set beside it is.
 #[test]

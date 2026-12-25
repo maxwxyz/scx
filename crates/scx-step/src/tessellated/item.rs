@@ -194,11 +194,19 @@ fn is_drawn(e: &Instance) -> bool {
 /// that have a listed item.
 pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedMesh>, Holders) {
     let representations = representations(ex);
+    // What a callout is drawn with is no mesh of the part, where a representation lists it for
+    // its unit (RP 4.1 §8.2).
+    let annotates = |e: &&Instance| e.has("TESSELLATED_ANNOTATION_OCCURRENCE");
+    let annotations = ex.instances().map(|(_, e)| e).filter(annotates);
+    let of_callouts: BTreeSet<u64> = annotations
+        .filter_map(|e| crate::callouts::styled(e).1)
+        .collect();
+    let drawn = |id: u64, e: &Instance| is_drawn(e) || of_callouts.contains(&id);
     let items: BTreeMap<u64, &Instance> = representations
         .iter()
         .flat_map(|r| r.items.iter().copied())
         // One that is no mesh takes the place of none.
-        .filter(|(_, e)| !is_drawn(e))
+        .filter(|(id, e)| !drawn(*id, e))
         .collect();
     let mut holders = Holders::new(ex, &items);
     let mut all = BTreeMap::new();
@@ -229,22 +237,13 @@ pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedM
             all.entry(item).or_insert((r.id, r.context));
         }
     }
-    // What a callout is drawn with is no mesh of the part, where a representation lists it for
-    // its unit (RP 4.1 §8.2).
-    for (_, e) in ex.instances() {
-        if e.has("TESSELLATED_ANNOTATION_OCCURRENCE")
-            && let Some(drawn) = crate::callouts::styled(e).1
-        {
-            all.remove(&drawn);
-        }
-    }
     // The tree asks again where it places those that are meshes.
     let holders = holders.only(|item| all.contains_key(item));
     let meshes = all
         .into_iter()
         .filter_map(|(entity, (representation, context))| {
             let e = ex.get(entity)?;
-            (!is_drawn(e)).then(|| ListedMesh {
+            (!drawn(entity, e)).then(|| ListedMesh {
                 entity,
                 name: name_of(e).to_owned(),
                 kind: MeshKind::of(e),
