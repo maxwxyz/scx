@@ -68,7 +68,7 @@ pub(super) fn narrowed(
     let mut depth = depth;
     let mut rest = Budget::new(budget.remaining());
     let found = (|| {
-        for way in ways(ops, ix, depth.upper(), coin, &mut rest)? {
+        for way in ways(ops, ix, depth.upper(), coin, &mut rest, stop)? {
             if depth.width() <= width {
                 break;
             }
@@ -91,6 +91,7 @@ fn ways(
     under: f64,
     coin: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<Vec3>, BooleanError> {
     let round = |body: &'_ Brep| -> Vec<(FaceId, Cylinder, bool)> {
         let of = |f: Face<'_>| match f.surface() {
@@ -103,6 +104,7 @@ fn ways(
     let mut out: Vec<(f64, Vec3)> = Vec::new();
     for (fa, ca, bore_a) in &of_a {
         for (fb, cb, bore_b) in &of_b {
+            stop.check()?;
             budget.charge(1)?;
             let (wide, thin) = if *bore_a { (ca, cb) } else { (cb, ca) };
             if bore_a == bore_b || wide.radius() <= thin.radius() {
@@ -292,4 +294,58 @@ fn inward(
     Ok(out
         .length_and_unit()
         .map(|(_, n)| at.point - n.as_vec() * step))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
+
+    /// A plate with 7 x 7 bores.
+    #[allow(clippy::unwrap_used)]
+    fn sieve(doc: Document) -> Brep {
+        let p = Point2::new;
+        let corners = [p(-1.0, -1.0), p(13.0, -1.0), p(13.0, 13.0), p(-1.0, 13.0)];
+        let rect = corners
+            .into_iter()
+            .zip(corners.into_iter().cycle().skip(1))
+            .map(|(a, b)| Segment::line(a, b))
+            .collect();
+        let hole = |i: u32| {
+            let at = p(f64::from(i % 7) * 2.0, f64::from(i / 7) * 2.0);
+            vec![Segment::circle(at, 0.5, Sense::Forward)]
+        };
+        let region = Region::new(rect, (0..49).map(hole).collect(), doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        extrude(&region, &Frame::WORLD, span, &doc).unwrap().body
+    }
+
+    /// Two plates of 49 bores each hold 2401 pairs and no pin: none is looked at once the caller has stopped, and the
+    /// answer is that it did.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_stop_ends_the_search_for_pins_at_the_next_pair() {
+        let doc = Document::default();
+        let body = sieve(doc);
+        let ops = Operands { a: &body, b: &body };
+        let (ix, depth) = (
+            body.bounding_box().unwrap(),
+            Bracket::new(0.0, 1.0).unwrap(),
+        );
+        let run = |stop: &Stop| {
+            let mut budget = Budget::unlimited();
+            let got = narrowed(ops, doc, ix, depth, [1e-5, 3e-5], &mut budget, stop);
+            (got, budget.used())
+        };
+        let stop = Stop::new();
+        let (got, used) = run(&stop);
+        assert_eq!((got.unwrap(), used), (depth, 49 * 49));
+        stop.set();
+        let (got, used) = run(&stop);
+        assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+        assert_eq!(used, 0);
+    }
 }
