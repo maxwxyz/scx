@@ -81,7 +81,7 @@ Found in the same way when reading the whole diff again, each with a test that f
 - `b277265c`: complex locations, datum targets and the relationship to a target's feature. Test: `a_location_and_a_target_are_the_same_in_each_way_they_are_written`.
 - `45f209cd`: a complex `ANGULAR_SIZE` is skipped by its kind, and a skipped tolerance of a kind without a record counts for the number the file states. Tests: `a_size_as_an_angle_has_one_cause_in_each_way_it_is_written`, `a_skipped_record_counts_for_the_figure_the_file_states`.
 
-As a cross-check outside the tests, the PMI entities of the 17 NIST files (2829 instances of 35 kinds) were rewritten as complex instances by a script. Each file then reads the same as the original: records, skips, losses and count checks.
+As a cross-check outside the tests, the PMI entities of the 17 NIST files (2823 instances of 36 kinds) were rewritten as complex instances by a script. Each file then reads the same as the original: records, skips, losses and count checks.
 
 The answers to the earlier rounds are in `step-pmi-losses.review-444.md` beside this file.
 
