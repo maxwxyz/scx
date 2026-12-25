@@ -6,12 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
-use scx_brep::{Brep, Document, Entity, Located, Locus};
+use scx_brep::{Brep, Document, Entity, Located, Locus, UseGeom};
+use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_qif::{
     Body, Header, Identified, LengthUnit, LostIdentifier, NoElement, Part, QifError, Uuid, Written,
     write,
@@ -1055,6 +1058,96 @@ fn a_rims_accuracy_holds_between_the_written_numbers() {
                     assert!((begins - at).abs() <= says(v), "{h}: the vertex");
                 }
                 assert_eq!(rims, 2);
+            }
+        }
+    }
+}
+
+/// The digits after the point of numbers from 1 up to 2, as whole numbers on one scale.
+fn past_one<const N: usize>(texts: [&str; N]) -> [i128; N] {
+    let parts = texts.map(|t| t.split_once('.').map_or(("1", ""), |p| (p.0, p.1)));
+    let n = parts.iter().map(|p| p.1.len()).max().unwrap();
+    parts.map(|(whole, part)| {
+        assert_eq!(whole, "1");
+        format!("{part:0<n$}0").parse().unwrap()
+    })
+}
+
+/// A trimmed spline ends where its vertex is by the decimals of the document, not only by the
+/// `f64`s they read back as: the knots 1 and 1 + 2^-k, the trim half way (t2, 1300C). Written as
+/// the shortest decimals, each rounded alone, it ended 3e-5 mm off for k = 35.
+#[test]
+fn a_trimmed_spline_ends_at_its_vertex_in_decimals() {
+    for k in [35, 40, 41] {
+        let (b, t) = (1.0 + fmath::powi(2.0, -k), 1.0 + fmath::powi(2.0, -k - 1));
+        let knots = || KnotVector::new(1, vec![1.0, 1.0, b, b]).unwrap();
+        let interval = Extent1d::new(1.0, t).unwrap();
+        // On from `p` through `q`, as far again.
+        let twice = |p: f64, q: f64| p + 2.0 * (q - p);
+        let body = block([0.0; 3], [5.0; 3]);
+        let id = bodies::edge_at(&body, [2.5, 0.0, 0.0]);
+        let edge = body.edges().find(|e| e.id() == id).unwrap();
+        let ends = [edge.start(), edge.end()].map(|v| {
+            let p = v.point();
+            [p.x, p.y, p.z]
+        });
+        let far = [0, 1, 2].map(|i| twice(ends[0][i], ends[1][i]));
+        let spline = NurbsCurve::new(knots(), vec![ends[0], far], None).unwrap();
+        let mut draft = body.edit();
+        draft
+            .attach_curve(id, Curve::Nurbs(Arc::new(spline)), interval)
+            .unwrap();
+        for f in body.faces() {
+            for u in &mut draft.face_mut(f.id()).unwrap().loops[0].uses {
+                if u.edge != id {
+                    continue;
+                }
+                let UseGeom::Pcurve { curve, interval: i } = &u.geom else {
+                    panic!("no pcurve")
+                };
+                let [p, q] = [i.min(), i.max()].map(|t| curve.point(t));
+                let net = vec![[p.x, p.y], [twice(p.x, q.x), twice(p.y, q.y)]];
+                let curve = NurbsCurve::new(knots(), net, None).unwrap();
+                let curve = Curve2::Nurbs(Arc::new(curve));
+                u.geom = UseGeom::Pcurve { curve, interval };
+            }
+        }
+        let accuracy = Accuracy::new(Length::from_mm(1e-10)).unwrap();
+        draft.edge_mut(id).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: accuracy,
+            basis: Basis::Measured,
+        }));
+        let body = draft.finish(&Document::default()).unwrap().0;
+        for unit in [LengthUnit::Millimetre, LengthUnit::Inch] {
+            let part = Part::new("trim", vec![Body::new("trim", &body)]);
+            let header = Header::default().in_unit(unit);
+            let w = run(|cx| write(&document(), &header, &part, cx)).unwrap();
+            let text = kept(&format!("trim-{k}-{unit:?}"), w.into_parts().0);
+            let root = Node::read(&text);
+            let doc = Doc::new(&root);
+            let core = root.named("Nurbs13Core")[0];
+            let all = &core.at("Knots").text;
+            let all: Vec<&str> = all.split(' ').collect();
+            let trim: Vec<&str> = core.given("domain").unwrap().split(' ').collect();
+            let [k0, k1, k2, k3, t0, t1] =
+                past_one([all[0], all[1], all[2], all[3], trim[0], trim[1]]);
+            assert_eq!([k0, k1, t0], [0; 3]);
+            assert_eq!(k2, k3);
+            let edge = root.named("Edge").into_iter();
+            let mut edge = edge.filter(|e| doc.to(e.at("Curve")).name == "Nurbs13");
+            let edge = edge.next().unwrap();
+            let says: f64 = edge.given("tolerance").unwrap().parse().unwrap();
+            let net = core.at("CPs").numbers();
+            let vertex = doc.vertex(edge.at("VertexEnd"));
+            for i in 0..3 {
+                // `t1 / k2` of the way: half, and what the decimals miss that by.
+                let way = net[3 + i] - net[i];
+                let missed = way * ((2 * t1 - k2) as f64 / (2 * k2) as f64);
+                let off = (net[i] + way / 2.0 - vertex[i] + missed).abs();
+                assert!(
+                    off <= says,
+                    "{k} {unit:?}: {off} mm or inches, {says} stated"
+                );
             }
         }
     }

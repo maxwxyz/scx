@@ -127,7 +127,8 @@ fn size(a: V3) -> f64 {
 }
 
 /// The greatest length of `points`. A spline moves by no more than its control points do, so
-/// this stands for all of it (weights are above 0).
+/// this stands for all of it: its weights are above 0, and they, its knots and its trim are
+/// written exactly.
 fn farthest(points: &[V3]) -> f64 {
     points.iter().map(|p| size(*p)).fold(0.0, f64::max)
 }
@@ -313,8 +314,9 @@ impl Reach {
 /// `s` over the face whose boundary is `reach`, and how far its numbers' rounding moves it.
 ///
 /// What is counted, beside each length's change of unit ([`Rounding::of`]): a plane's `DirV` is
-/// a rounded product, which tilts it about its origin; a cylinder's or cone's `AxisPoint` is
-/// moved along the axis, which rounds twice at the size of what is added; a cone's diameters go
+/// a rounded product, which tilts it about its origin, as the decimals of any direction do; a
+/// cylinder's or cone's `AxisPoint` is moved along the axis, which rounds twice at the size of
+/// what is added; a cone's diameters go
 /// through the tangent of its angle, whose error across the wall grows with the wall's length.
 ///
 /// # Errors
@@ -348,7 +350,7 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), U
             let [a, b] = along(frame.origin, frame.z)?;
             let far = size(frame.origin) + a.abs();
             let rounding = Rounding {
-                own: EPS * far,
+                own: EPS * (far + (b - a)),
                 lengths: far + radius,
             };
             let shape = Shape::Cylinder {
@@ -374,7 +376,7 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), U
             let far = size(frame.origin) + a.abs();
             let wall = radius + a.abs().max(b.abs()) * fmath::hypot(1.0, slope);
             let rounding = Rounding {
-                own: EPS * far + 8.0 * EPS * wall,
+                own: EPS * far + 10.0 * EPS * wall,
                 lengths: far + 3.0 * wall,
             };
             let shape = Shape::Cone {
@@ -401,7 +403,7 @@ pub(super) fn surface(s: &Surface, reach: &Reach) -> Result<(Shape, Rounding), U
             minor_radius,
         } => {
             let rounding = Rounding {
-                own: 0.0,
+                own: EPS * (major_radius + minor_radius),
                 lengths: size(position.origin) + major_radius + minor_radius,
             };
             let shape = Shape::Torus {
@@ -455,7 +457,8 @@ impl Axes {
 
 impl Curve {
     /// How far its numbers' rounding moves it. A conic's second axis is the product of the other
-    /// two, rounded, and an ellipse's domain may be a quarter turn off the kernel's.
+    /// two, rounded, on directions that are decimals; an ellipse's domain may be a quarter turn
+    /// off the kernel's, which rounds at the size of its angles.
     pub fn rounding(&self) -> Rounding {
         match self {
             Self::Segment { ends } => Rounding {
@@ -463,7 +466,7 @@ impl Curve {
                 lengths: farthest(ends),
             },
             Self::Arc { radius, frame, .. } => Rounding {
-                own: 2.0 * EPS * radius,
+                own: 4.0 * EPS * radius,
                 lengths: size(frame.origin) + radius,
             },
             Self::Ellipse {

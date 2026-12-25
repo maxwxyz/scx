@@ -260,7 +260,9 @@ impl Written {
 /// `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in the header's unit
 /// of length and radians.
 ///
-/// - Numbers are decimal text, the shortest that reads back as the same value.
+/// - Numbers are decimal text, the shortest that reads back as the same value; a spline's
+///   knots and weights and a curve's domain have every digit, so that a trim is where it is
+///   among the knots for a reader of any precision.
 /// - A persistent identifier of an entity is an attribute named `PersistentId`
 ///   (`AttributeQPId`): the topology types have no element for one. The part's is its `UUID`.
 /// - A body that is not certified is written and says so: in the header's `Description`, after

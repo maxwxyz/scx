@@ -139,7 +139,7 @@ fn curve(x: &mut Xml<'_>, id: u32, c: &Curve) -> R {
             x.element(kind, &[("id", &id.to_string())], |x| {
                 x.element(
                     &format!("{kind}Core"),
-                    &[("domain", &list(&domain))],
+                    &[("domain", &exact(&domain))],
                     inside,
                 )
             })
@@ -167,7 +167,7 @@ fn curve(x: &mut Xml<'_>, id: u32, c: &Curve) -> R {
             frame,
             domain,
         } => x.element("ArcConic13", &[("id", &id.to_string())], |x| {
-            let given = [("domain", &*list(domain)), ("form", "ELLIPSE")];
+            let given = [("domain", &*exact(domain)), ("form", "ELLIPSE")];
             x.element("ArcConic13Core", &given, |x| {
                 x.0.leaf("A", &x.length(*a))?;
                 x.0.leaf("B", &x.length(*b))?;
@@ -182,9 +182,11 @@ fn curve(x: &mut Xml<'_>, id: u32, c: &Curve) -> R {
             domain,
         } => whole(x, "Nurbs13", *domain, &|x| {
             x.0.leaf("Order", &order.to_string())?;
-            x.numbers("Knots", knots)?;
+            x.parameters("Knots", knots)?;
             x.points("CPs", points)?;
-            weights.as_ref().map_or(Ok(()), |w| x.numbers("Weights", w))
+            weights
+                .as_ref()
+                .map_or(Ok(()), |w| x.parameters("Weights", w))
         }),
     }
 }
@@ -277,10 +279,12 @@ fn surface(x: &mut Xml<'_>, id: u32, s: &Shape) -> R {
         } => whole(x, "Nurbs23", &[], &|x| {
             x.0.leaf("OrderU", &ou.to_string())?;
             x.0.leaf("OrderV", &ov.to_string())?;
-            x.numbers("KnotsU", ku)?;
-            x.numbers("KnotsV", kv)?;
+            x.parameters("KnotsU", ku)?;
+            x.parameters("KnotsV", kv)?;
             x.points("CPs", points)?;
-            weights.as_ref().map_or(Ok(()), |w| x.numbers("Weights", w))
+            weights
+                .as_ref()
+                .map_or(Ok(()), |w| x.parameters("Weights", w))
         }),
     }
 }
@@ -365,6 +369,49 @@ fn real(x: f64) -> String {
     }
 }
 
+/// `x` as the decimal it is, every digit. The shortest text reads back as the same `f64` but is
+/// another number, off by up to half a spacing: parameters written so do not keep their places
+/// among each other, and between two knots 1e-11 apart half a spacing at 1 is a long way (t2,
+/// 1300C). So a curve's domain, knots and weights are written with this. A zero has no sign.
+fn exactly(x: f64) -> String {
+    let short = real(x);
+    if x == 0.0 || !x.is_finite() {
+        return short;
+    }
+    // `x` is a whole number times 2^-places, odd where there are any: as many decimals, exactly.
+    let bits = x.to_bits();
+    let exponent = i32::try_from((bits >> 52) & 0x7ff).unwrap_or(0);
+    let fraction = bits & ((1 << 52) - 1);
+    let (whole, power) = if exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1 << 52), exponent - 1075)
+    };
+    let places = -(power + i32::try_from(whole.trailing_zeros()).unwrap_or(0));
+    let tens = short.split_once('e');
+    let tens = tens.map(|(_, tens)| tens.parse::<i32>().unwrap_or(0));
+    match tens {
+        None => {
+            let places = usize::try_from(places).unwrap_or(0);
+            format!("{x:.places$}")
+        }
+        Some(tens) => {
+            let places = usize::try_from(places.max(0) + tens).unwrap_or(0);
+            let text = format!("{x:.places$e}");
+            // A whole number can end in zeros.
+            text.split_once('e').map_or(short, |(digits, tens)| {
+                let digits = digits.trim_end_matches('0').trim_end_matches('.');
+                format!("{digits}e{tens}")
+            })
+        }
+    }
+}
+
+fn exact(xs: &[f64]) -> String {
+    let texts: Vec<String> = xs.iter().map(|x| exactly(*x)).collect();
+    texts.join(" ")
+}
+
 fn list(xs: &[f64]) -> String {
     let texts: Vec<String> = xs.iter().map(|x| real(*x)).collect();
     texts.join(" ")
@@ -435,8 +482,9 @@ impl Xml<'_> {
         self.element(name, &[("count", &count.to_string())], |x| x.0.text(text))
     }
 
-    fn numbers(&mut self, name: &str, xs: &[f64]) -> R {
-        self.counted(name, xs.len(), &list(xs))
+    /// Numbers that place others: knots and weights, exactly.
+    fn parameters(&mut self, name: &str, xs: &[f64]) -> R {
+        self.counted(name, xs.len(), &exact(xs))
     }
 
     /// The list `name` of `points`, whose count is the points'.
@@ -491,6 +539,77 @@ mod tests {
             let (name, value) = tolerance(&x, Some(0.0254));
             assert_eq!((name, value.as_deref()), ("tolerance", Some(text)));
             assert_eq!(tolerance(&x, None).1, None);
+        }
+    }
+
+    /// Every digit of an `f64`: checked against its value to more digits than any has, and that
+    /// it reads back.
+    #[test]
+    fn a_parameter_is_written_as_the_number_it_is() {
+        let two = |k: i32| scx_num::fmath::powi(2.0, k);
+        let mut all = vec![
+            0.1, 1.0, 3.0, TAU, PI, 1e-5, 9.99e-6, 1e16, 1e15, 1.5e16, 3e22, 2e-300, 0.5, 100.0,
+        ];
+        all.extend([f64::MAX, f64::MIN_POSITIVE, f64::from_bits(1), 123_456.75]);
+        for k in [35, 36, 40, 41, 42] {
+            all.extend([1.0 + two(-k), two(k) + 0.25, two(-k)]);
+        }
+        for x in all.iter().flat_map(|x| [*x, -x]) {
+            let text = exactly(x);
+            assert_eq!(
+                text.parse::<f64>().unwrap().to_bits(),
+                x.to_bits(),
+                "{text}"
+            );
+            let plain = if let Some((digits, tens)) = text.split_once('e') {
+                // The same digits as in the value written to 1100 of them.
+                let whole = format!("{x:.1100e}");
+                let (all, same) = whole.split_once('e').unwrap();
+                assert_eq!(tens, same);
+                (digits.to_owned(), all.to_owned())
+            } else {
+                (text.clone(), format!("{x:.1100}"))
+            };
+            let rest = plain.1.strip_prefix(&plain.0).unwrap();
+            let rest = rest.trim_start_matches('.');
+            assert!(rest.bytes().all(|c| c == b'0'), "{text}");
+            let ends_well = !plain.0.contains('.') || !plain.0.ends_with('0');
+            assert!(ends_well, "{text} has digits to spare");
+        }
+        assert_eq!(exactly(-0.0), "0");
+    }
+
+    /// An arc from a remote angle keeps its two ends' places: they are the `f64`s, not the
+    /// shortest decimals beside them, which 1e9 radians on are 5e-8 radians off.
+    #[test]
+    fn a_remote_arc_states_its_angles_exactly() {
+        let frame = Axes {
+            origin: [0.0; 3],
+            z: [0.0, 0.0, 1.0],
+            x: [1.0, 0.0, 0.0],
+        };
+        let domain = [1e9 + 0.1, 1e9 + 0.7];
+        let arc = Curve::Arc {
+            radius: 5.0,
+            frame,
+            domain,
+        };
+        let ellipse = Curve::Ellipse {
+            semi: [5.0, 4.0],
+            frame,
+            domain,
+        };
+        let stop = Stop::new();
+        for c in [arc, ellipse] {
+            let mut x = Xml(Writer::new().unwrap(), LengthUnit::Inch, &stop);
+            curve(&mut x, 1, &c).unwrap();
+            let text = x.0.finish().unwrap();
+            let given = text.split("domain=\"").nth(1).unwrap();
+            let given = given.split('"').next().unwrap();
+            assert_eq!(
+                given,
+                "1000000000.10000002384185791015625 1000000000.7000000476837158203125"
+            );
         }
     }
 
