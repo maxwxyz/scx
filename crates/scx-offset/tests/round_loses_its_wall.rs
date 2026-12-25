@@ -17,6 +17,7 @@ use scx_local::Motion;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, direct, offset_faces};
@@ -175,6 +176,14 @@ fn right(what: &str, b: &Brep, asks: &[(FaceId, f64)], want: f64, gone: &[FaceId
     }
 }
 
+/// Every move of [`moves`] is refused, for the reason `why`.
+fn refused(what: &str, b: &Brep, asks: &[(FaceId, f64)], why: &str) {
+    for (how, t) in moves(b, asks) {
+        let named = t.as_ref().is_err_and(|e| e.contains(why));
+        assert!(named, "{what}, {how}: {t:?}");
+    }
+}
+
 /// The top of `b` behind the round, at 20.
 fn top(b: &Brep) -> FaceId {
     flat(b, 2, 20., |p| p.x < 40.5)
@@ -250,6 +259,62 @@ fn a_round_keeps_what_its_wall_still_backs() {
         let want = 33440. - 1440. * d + fill(4.);
         right(&format!("pier by {d}"), &pier, &asks, want, &[]);
     }
+}
+
+/// The end of what backs the round moved in as well, along the round: it takes the round with the
+/// wall, in whatever order the two are picked.
+#[test]
+fn a_round_goes_with_what_a_second_pick_takes_of_its_wall() {
+    let half = joined(&[stock(), boss(), block([0., 20., 20.], [40., 40., 24.])]);
+    let half = rounded(&half, 40., 16., 2.);
+    let picks = |b: &Brep, d: f64| [(top(b), 7.), (flat(b, 1, 20., |p| p.z >= 19.9), d)];
+    let gone = [round(&half)];
+    let doc = Document::default();
+    let turn = Affine::rotation(Point3::new(3., -7., 11.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    let mut turned = half.edit();
+    turned.transform(&turn, &doc).unwrap();
+    let turned = turned.finish(&doc).unwrap().0;
+    let net = scx_bodyq::nurbs_twin(&half, &[]).unwrap().body;
+    for d in [1., 2., 6., 7.] {
+        let asks = picks(&half, d);
+        let want = 30400. - 440. * d + fill(f64::max(5. - d, 0.));
+        let said: &[FaceId] = if d < 5. { &[] } else { &gone };
+        // Neither a turn nor a net changes a face's id.
+        for (name, b) in [("planes", &half), ("turned", &turned), ("nets", &net)] {
+            right(&format!("{name}, end by {d}"), b, &asks, want, said);
+        }
+    }
+    // By 5 the boss and what is left behind it meet in one upright edge: no solid.
+    refused("by 5", &half, &picks(&half, 5.), "NonManifold");
+    // Both ends of a pier.
+    let pier = joined(&[stock(), boss(), block([0., 18., 20.], [40., 22., 24.])]);
+    let pier = rounded(&pier, 40., 16., 2.);
+    let asks = [
+        (flat(&pier, 1, 18., |p| p.z >= 19.9), 1.),
+        (flat(&pier, 2, 20., |p| p.y < 19.), 7.),
+        (flat(&pier, 1, 22., |p| p.z >= 19.9), 1.),
+        (flat(&pier, 2, 20., |p| p.y > 21.), 7.),
+    ];
+    let want = 23360. - 880. + fill(2.);
+    right("pier", &pier, &asks, want, &[]);
+    // The top and the underside.
+    let under = flat(&half, 2, 0., |_| true);
+    let want = 30400. - 1600. + fill(5.);
+    right(
+        "underside",
+        &half,
+        &[(under, 1.), (top(&half), 7.)],
+        want,
+        &[],
+    );
+    // The pier's own top as well.
+    let high = flat(&pier, 2, 24., |_| true);
+    let tops = [asks[1], (high, 7.), asks[3]];
+    refused("tops", &pier, &tops, "TopologyChanges");
+    // The far side, moved in from past the round to where the wall still backs it.
+    let side = flat(&half, 1, 40., |_| true);
+    let asks = [(top(&half), 7.), (side, 17.)];
+    refused("far side", &half, &asks, "TopologyChanges");
 }
 
 /// A lip modelled on its own, with the shape a round without its wall would have, and a round

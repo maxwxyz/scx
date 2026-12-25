@@ -175,10 +175,16 @@ enum Unbacked {
 /// A stretch of a round between two planes: its fill, `long` along `along` from the plane
 /// through `at`, over `section`.
 struct Wedge {
+    /// The round and the wall behind it.
+    round: FaceId,
+    wall: FaceId,
     section: Vec<Piece>,
     at: Point3,
     along: Vec3,
     long: f64,
+    /// Where along the run the wedge begins and ends, and the round does.
+    cut: (f64, f64),
+    run: (f64, f64),
 }
 
 /// What of `round`, at the open foot of `end`, stands on wall that the pulls of `picks` take
@@ -313,11 +319,91 @@ fn unbacked(
         .collect::<Option<Vec<_>>>()
         .ok_or_else(unread)?;
     Ok(Unbacked::Part(Wedge {
+        round: round.face,
+        wall: wall.id(),
         section,
         at: foot + slide,
         along,
         long: to - from,
+        cut: (from, to),
+        run: (lo, hi),
     }))
+}
+
+/// The order to pull the ends of `asks` in, as places in it, where some leave a round without a
+/// part of its wall (`wedges`, each with its end).
+///
+/// Another end may take away more of that wall along the round's run. One that stands where a wedge
+/// ends goes after the wedge's own end: that pull opens the wall under it as deep as the round, and
+/// the wedge's cut is part of it from there on, so it takes the round with the wall. Otherwise the
+/// order is that of `asks`, and does not matter: each pull cuts what its face is by then.
+///
+/// # Errors
+///
+/// The ends concerned, by name: two that each have to go after the other, and one that comes from
+/// beyond the round's run to a part of it that is still backed.
+fn order(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    wedges: &[(FaceId, Wedge)],
+) -> Result<Vec<usize>, OffsetError> {
+    let zone = b.resolution().zone().mm();
+    // (the end to pull first, the one after it)
+    let mut after: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
+    for (end, w) in wedges {
+        let beside = b.face(w.wall).map_or_default(neighbours);
+        for &(id, d) in asks.iter().filter(|a| a.0 != *end && beside.contains(&a.0)) {
+            let Some((q, n)) = b.face(id).and_then(outward_plane) else {
+                continue;
+            };
+            let way = n.dot(w.along);
+            if way.abs() < 1. - 64. * f64::EPSILON {
+                continue;
+            }
+            let from = w.cut.0 + (q - w.at).dot(w.along);
+            let to = from + way * d.mm();
+            let edge = if way > 0. { w.cut.0 } else { w.cut.1 };
+            if (from - edge).abs() <= zone {
+                after.insert((*end, id));
+                continue;
+            }
+            // An end on the run has the round's end or another wedge's in its own face.
+            if from > w.run.0 - zone && from < w.run.1 + zone {
+                continue;
+            }
+            let mut taken: Vec<(f64, f64)> = wedges
+                .iter()
+                .filter(|(_, o)| o.round == w.round)
+                .map(|(_, o)| o.cut)
+                .collect();
+            taken.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let (mut at, last) = (from.min(to).max(w.run.0), from.max(to).min(w.run.1));
+            for (a, z) in taken {
+                if a <= at + zone {
+                    at = at.max(z);
+                }
+            }
+            if last - at > zone {
+                return Err(super::topology(&[*end, id]));
+            }
+        }
+    }
+    let mut left: Vec<usize> = (0..asks.len()).collect();
+    let mut order = Vec::with_capacity(asks.len());
+    while !left.is_empty() {
+        let id = |&i: &usize| asks.get(i).map(|a| a.0);
+        let free = left.iter().position(|i| {
+            !left
+                .iter()
+                .any(|j| matches!((id(j), id(i)), (Some(j), Some(i)) if after.contains(&(j, i))))
+        });
+        let Some(free) = free else {
+            let stuck: Vec<FaceId> = left.iter().filter_map(id).collect();
+            return Err(super::topology(&stuck));
+        };
+        order.push(left.remove(free));
+    }
+    Ok(order)
 }
 
 /// `body` with its NURBS faces read as the analytic surfaces they are,
@@ -404,7 +490,7 @@ pub(crate) fn past_flush(
     let picks: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
     let mut feet: Vec<Option<Foot>> = Vec::new();
     let mut reached = false;
-    let mut crossed = false;
+    let (mut together, mut stepped) = (false, false);
     for &(id, d) in asks {
         let travel = -d.mm();
         let Some(end) = b.face(id) else {
@@ -426,20 +512,20 @@ pub(crate) fn past_flush(
                     && (ahead > zone || (ahead.abs() <= zone && n.dot(out) > 0.))
             })
         };
-        let crosses = |g: FaceId| {
-            b.face(g)
-                .and_then(outward_plane)
-                .is_some_and(|(_, n)| n.dot(out).abs() <= 64. * f64::EPSILON)
-        };
         let across = neighbours(end).into_iter().filter_map(|w| b.face(w));
         for g in across.flat_map(neighbours) {
             if g == id || !picks.contains(&g) || parts(g) {
                 continue;
             }
-            if !crosses(g) {
+            let Some((_, n)) = b.face(g).and_then(outward_plane) else {
+                return Ok(None);
+            };
+            let parallel = n.cross(out).length() <= 64. * f64::EPSILON;
+            if !(parallel || n.dot(out).abs() <= 64. * f64::EPSILON) {
                 return Ok(None);
             }
-            crossed = true;
+            together = true;
+            stepped |= parallel && n.dot(out) > 0.;
         }
         let foot = cx.metered(&mut budget, |cx| foot(b, id, travel, cx))?;
         reached |= foot.is_some() || travel + zone >= next;
@@ -464,12 +550,16 @@ pub(crate) fn past_flush(
             }
         }
     }
-    // Ends square to each other are the local edit's, which moves them together, but for a round
-    // left without its wall: that edit would keep it. One after the other, each cuts what its face
-    // is by then, so their order does not matter.
-    if crossed && open.is_empty() && wedges.is_empty() {
+    // Ends square to each other, or two that face away from each other, are the local edit's, which
+    // moves them together, but for a round left without its wall: that edit would keep it. So it
+    // would beside a step, where the round is backed as high as the lower end leaves it: refused.
+    if together && open.is_empty() && wedges.is_empty() {
         return Ok(None);
     }
+    if stepped {
+        return Err(super::topology(&picks.into_iter().collect::<Vec<_>>()));
+    }
+    let order = order(b, asks, &wedges)?;
     let mut made: Option<Done<Moved>> = None;
     if !open.is_empty() {
         let off: Vec<FaceId> = open.into_iter().collect();
@@ -488,7 +578,8 @@ pub(crate) fn past_flush(
             less(b, end, &wedge.section, plane, wedge.long, cx, &mut budget)
         })?);
     }
-    for (&(id, d), foot) in asks.iter().zip(&feet) {
+    let pulls = order.iter().filter_map(|&i| asks.get(i).zip(feet.get(i)));
+    for (&(id, d), foot) in pulls {
         let travel = landed(b, id, -d.mm(), foot.as_ref());
         let ring = foot
             .as_ref()
