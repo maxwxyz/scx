@@ -19,7 +19,7 @@ Saved designs refer to bodies by number, so every way of counting still resolves
 |---|---|
 | place in `Imported::bodies` | `ImportedBody::number` on every body, `Imported::numbered(n)`, `ConstructionItem::numbers` |
 | place in `Import::built` | `Import::all_built()`, in the old order |
-| place in `ProductTree::placed` | `PlacedBody::number`, with `ProductTree::placed_construction` |
+| place in `ProductTree::placed` | `PlacedBody::number`, with `ProductTree::placed_construction`; the bodies of a part that only a sketch copies had no place, and are numbered last |
 
 A product body after a construction surface keeps its number; the gap belongs to the surface.
 
@@ -34,7 +34,7 @@ A product body after a construction surface keeps its number; the gap belongs to
 
 ## API changes
 
-New fields on `ProductStructure`, `Link`, `ImportedBody`, `Imported`, `Built`, `Import`, `PlacedBody` and `ProductTree`. `on_bodies` takes any iterator of `&Built`; existing calls compile unchanged. #444 changes the same function, so whichever lands second has a small conflict there.
+New: `ProductStructure::unlocated` (what names two representations but gives no placement that can be read), `Unplaced::Unread` and `Context::length_factor`. New fields on `ProductStructure`, `Link`, `ImportedBody`, `Imported`, `Built`, `Import`, `PlacedBody` and `ProductTree`. `on_bodies` takes any iterator of `&Built`; existing calls compile unchanged. #444 changes the same function, so whichever lands second has a small conflict there.
 
 ## NIST files
 
@@ -44,6 +44,7 @@ All 33 files have the same bodies in the same order as before, counted with the 
 
 - An item gives its id, kind, units and placement, not its shape: a caller reads a plane or a curve by its id. Solids and surface models are built.
 - The writer writes no construction geometry beyond what PMI needs, as before.
+- A representation that a plain relationship joins to a sketch is construction geometry only where records lead from a part's shape to that sketch. In a file that gives no part a shape it stays a body, as it may be the shape itself.
 - `docs/api` is not regenerated.
 
 ## Review findings at 5056eb3a
@@ -69,11 +70,22 @@ All six apply. Each has a test in `tests/construction.rs` that fails without its
 - **5052093768** (a context without an angle unit counted as one without a length unit): fixed. The length factor is read by itself (`Context::length_factor`, new). A body still needs both units. Test `a_length_unit_counts_without_an_angle_unit`.
 - **5052093761** (a second relationship that puts a sketch at another place was dropped): fixed. Both placements are kept, also of what is tied to the sketch in turn. The same place is given once, a way back along the relationships gives nothing more, and every way counts against the bound of the walk. Test `a_sketch_tied_at_two_places_is_at_both`.
 
+## Review findings at 04627bc9
+
+All eight apply; they have six causes. Each has a test in `tests/construction.rs`; those of the first five fail on 04627bc9.
+
+- **5052347909, 5052368535** (a representation joined to a sketch by a plain relationship came in as a body, or refused the file): fixed. Construction geometry follows these relationships in a graph of its own; the limit of a product's own shape stays as it was. Test `what_is_plainly_the_same_as_a_sketch_is_construction_geometry`.
+- **5052347917, 5052368530** (an item two sketches list in different units was given once): fixed. Copies are compared after the unit ratio. Test `an_item_in_two_units_is_listed_in_both`.
+- **5052368524** (a part that is no longer taken for a template shifted `PlacedBody::number` of the others): fixed. Its bodies are numbered after the old sequence. Test `the_bodies_of_a_part_only_a_sketch_copies_are_numbered_last`.
+- **5052347907** (a sketch whose placement cannot be read lost its part): fixed, for relationships and mapped items. The item names its part, and its placement is `Unplaced::Unread` with the entity at fault. Test `a_sketch_whose_placement_does_not_read_is_still_the_parts`.
+- **5052347914** (the bound of the walk was said again and again): fixed. The walk ends there and says it once; the test's file gave 29,999 warnings before. Test `the_bound_of_the_walk_is_said_once`.
+- **5052347924** (`closure` looked through a list for each representation): fixed with a set, in the same order. This changes time and no result, so its test, `a_long_chain_of_the_same_shape_is_followed`, checks the order over 30,000 representations and passes on 04627bc9 too.
+
 ## Checks
 
-At 04627bc9, with the NIST files present:
+At d0d4dbdc, with the NIST files present:
 
-- The whole tests of `scx-p21`, and those of `scx-step` (library, every test program, documentation) without `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 999 passed, 0 failed, 7 ignored.
+- The whole tests of `scx-p21`, and those of `scx-step` (library, every test program, documentation) without `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 1005 passed, 0 failed, 7 ignored.
 - The tests of `scx-iges`, which imports through `scx-step`: 41 passed, 0 failed.
 - Bodies, placements and warnings of the 33 NIST files: the same as at bfd985f6.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
@@ -94,4 +106,4 @@ The tests of `scx-iges`, which imports through `scx-step`, at the same commit: 4
 
 Other cases in `tests/unused.rs` that expected a "construction geometry" warning now expect none.
 
-final: 04627bc90594aacbba368733178141f3abb67d13
+final: d0d4dbdc251de0d20fe9d6d4cac45b1e62253b22
