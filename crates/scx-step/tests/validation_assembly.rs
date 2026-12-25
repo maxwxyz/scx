@@ -1017,11 +1017,7 @@ fn left_out(parts: &[Part<'_>]) -> (String, Vec<(usize, Omitted)>) {
 
 /// An assembly that places `part` at each of `frames`.
 fn placing(part: usize, frames: impl IntoIterator<Item = Frame>) -> Part<'static> {
-    let child = |placement| Child {
-        part,
-        placement,
-        name: "",
-    };
+    let child = |placement| Child::new(part, placement);
     Part {
         name: "assembly",
         children: frames.into_iter().map(child).collect(),
@@ -1112,11 +1108,7 @@ fn a_placed_parts_centroid_is_left_out_where_it_is_not_known() {
             placing(1, [at([-far, 0.0, 0.0])]),
             Part {
                 children: [(0, 1e3), (0, far), (2, 0.0)]
-                    .map(|(part, x)| Child {
-                        part,
-                        placement: at([x, 0.0, 0.0]),
-                        name: "",
-                    })
+                    .map(|(part, x)| Child::new(part, at([x, 0.0, 0.0])))
                     .into(),
                 ..placing(0, [])
             },
