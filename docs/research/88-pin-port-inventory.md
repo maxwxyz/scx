@@ -166008,3 +166008,20 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF9176 as built (2026-12-25): a flat wall a hair beside a plane all the way is in it
+
+- **The case:** the form twins of the pin's `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding` (six calls), of a round's
+  seam band (`pt-4317de3bbd26f5d1`) and of #4008's symmetric revolve cut were refused `thin_wall`. The tool's flat side, a net, lies 7.8e-10 mm beside the
+  block's plane over its whole length and never crosses it.
+- **Cause** (`scx_ssi` `analytic/extruded/parallel.rs`): the search for the generator's zeros answers a stretch only where the height is zero somewhere, so
+  a wall that stays to one side has none. It was then read as a wall that passes the plane, by its nearest ruling alone. Here that ruling is past
+  the block's face, so nothing was left and the answer was `Empty`, though the two share 15 x 4.02 mm.
+- **Since when:** PF8063 (055eb25a91) for four of the twins: before it the turns of a wall that flat could not be read, and the general method answered.
+  The others were refused before that.
+- **Now:** a stretch near the plane with no zero in it is asked whether whole spans of it lie within the tolerance (`lying`, the question asked of a stretch
+  with one). If so it is a range in the plane, with the same proof at its ends. With another near stretch beside it that is not, the pair is the general
+  method's, for the nearest places are not looked for beside a range.
+- **Tests:** `parallel::tests::a_flat_wall_a_hair_beside_the_plane_all_the_way_is_in_it`, scx-boolean
+  `line_join::a_net_tool_s_side_a_hair_beside_the_block_s_opens_it`.
+- sampled: none. retries: none. Cost: the control points of the near stretches read once more, only where the search answered no zero there.
