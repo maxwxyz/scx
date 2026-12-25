@@ -516,6 +516,11 @@ fn a_tessellated_drawing_needs_no_angle_unit() {
         ("", "#90", "#102", 12.7),
         ("", "#90", "#102,#120", 12.7),
     ] {
+        let circle = if contents.contains("#120") {
+            "#120=ANNOTATION_CURVE_OCCURRENCE('c',(),#121);\n"
+        } else {
+            ""
+        };
         let ex = file(
             AP242,
             MM,
@@ -530,8 +535,7 @@ fn a_tessellated_drawing_needs_no_angle_unit() {
                  #106=AXIS2_PLACEMENT_3D('',#107,$,$);\n#107=CARTESIAN_POINT('',(1.,0.,0.));\n\
                  #110=PRESENTATION_STYLE_ASSIGNMENT((#111));\n\
                  #111=CURVE_STYLE('',$,POSITIVE_LENGTH_MEASURE(0.5),$);\n\
-                 #120=ANNOTATION_CURVE_OCCURRENCE('c',(),#121);\n\
-                 #121=TRIMMED_CURVE('',#122,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);\n\
+                 {circle}#121=TRIMMED_CURVE('',#122,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);\n\
                  #122=CIRCLE('',#106,1.);\n"
             ),
         );
