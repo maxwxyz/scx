@@ -18,11 +18,11 @@ use core::f64::consts::TAU;
 
 use common::{Side, frame, p, torus, v};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{atan2, cos, hypot, sin};
+use scx_num::fmath::{atan2, cbrt, cos, hypot, sin};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_ssi::general::CurveBound;
+use scx_ssi::general::{CurveBound, in_closed_form};
 use scx_ssi::{Answer, SsiError, intersect};
 
 /// The case's: a cube of half side 10 cut by a ball, every rim rounded by `s`.
@@ -192,5 +192,67 @@ fn a_pair_a_step_off_is_never_a_wrong_curve() {
                 }
             }
         }
+    }
+}
+
+/// Two equal tori that touch at (10, 0, 10) + (r, 0, r) / sqrt 2 and cross along the mirror plane
+/// through it. One moved by `d` along the other's axis is no mirror image any more. Subtracting
+/// the two equations, a common point has `d (d - 2 (z - 10)) = 20 y^2 (g(z - d) - g(x))` with `|g'|
+/// <= 1/200` there, so within `c` of the touch `1.4 |d| < c^3 / 5`: the nearest crossing is a cube
+/// root away, however small `d`, and that is the least a bound beside the touch may claim.
+#[test]
+fn a_contact_that_an_offset_opens_is_never_claimed_nearer_than_it_is() {
+    let to = |d: f64| {
+        let over = ([0.0, TAU], [core::f64::consts::FRAC_PI_4 - 1e-7, FRAC_PI_2]);
+        let ring = |o: Point3, z: Vec3, x: Vec3| {
+            torus(frame(o, z, x), 10.0, 1.0, Sense::Forward, over.0, over.1)
+        };
+        [
+            ring(p(10.0, 0.0, d), v(1.0, 0.0, 0.0), v(0.0, 0.0, -1.0)),
+            ring(p(0.0, 0.0, 10.0), v(0.0, 0.0, 1.0), v(-1.0, 0.0, 0.0)),
+        ]
+    };
+    let claims = |d: f64| {
+        let [a, b] = to(d);
+        [ask(&a, &b), ask(&b, &a)].map(|got| match got {
+            Ok(Answer::Traced(t)) => t
+                .branches
+                .iter()
+                .filter_map(|b| match b.certificate.curve {
+                    CurveBound::ToIntersection(c) => Some(c.mm()),
+                    CurveBound::ToSurfaces(_) => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
+    };
+    let form = |d: f64| {
+        let ([a, b], res) = (to(d), Resolution::new(Length::from_mm(ZONE)).unwrap());
+        [[&a, &b], [&b, &a]].map(|[a, b]| {
+            in_closed_form(
+                &a.surface,
+                &a.extent,
+                &b.surface,
+                &b.extent,
+                res,
+                res.approx(),
+            )
+        })
+    };
+    assert_eq!(form(0.0), [true; 2]);
+    for got in claims(0.0) {
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0] <= 0.5 * ZONE, "{got:?}");
+    }
+    for d in [8e-16, 1e-17, 1e-19, 1e-21, 1e-24] {
+        let least = cbrt(7.0 * d);
+        for d in [d, -d] {
+            for got in claims(d) {
+                assert!(got.iter().all(|c| *c >= least), "{d:e}: {got:?}, {least:e}");
+            }
+        }
+    }
+    for d in [8e-16, -8e-16] {
+        assert_eq!(form(d), [false; 2], "{d:e}");
     }
 }

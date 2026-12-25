@@ -51,8 +51,10 @@
 //! = beta r |sin u sin v|` and `G_vv = -T` on the curve, which bound `v'` and `v''`, and
 //! `|p''| <= r |v''| + r v'^2 + 2 r |v'| + rho`.
 
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::tol::rounding_of_copies;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -101,7 +103,8 @@ struct Mirror<'s> {
     beta: f64,
     /// `B`'s tube angle is this times the mirror image's.
     turn: f64,
-    /// How far `B`'s points stand from the mirror image of `A`'s, by the stored numbers.
+    /// How far `B`'s points stand at most from the mirror image of `A`'s, of the numbers as
+    /// stored ([`stand_apart`]): 0 only where that is exactly so.
     apart: f64,
     size: f64,
     d2: [[f64; 3]; 2],
@@ -110,7 +113,8 @@ struct Mirror<'s> {
 
 impl<'s> Mirror<'s> {
     /// The pair, where the second torus is the first's mirror image to the rounding of the numbers
-    /// they are stored in ([`rounding_of_copies`]); `None` for any other.
+    /// they are stored in ([`rounding_of_copies`]) and the two nearly touch ([`NEARLY`]); `None`
+    /// for any other.
     fn of(a: &'s Surface, b: &'s Surface, bar: f64) -> Option<Self> {
         let (Surface::Torus(ta), Surface::Torus(tb)) = (a, b) else {
             return None;
@@ -128,20 +132,25 @@ impl<'s> Mirror<'s> {
         let alpha = aa.z.dot(n);
         let image = aa.z - n * (2.0 * alpha);
         let turn = if image.dot(ab.z) < 0.0 { -1.0 } else { 1.0 };
-        // read without a root, so that numbers that mirror each other exactly give nothing: the
-        // axes' difference runs along `n`, their sum square to it
+        // read as computed first: the exact reading is for a pair that may be this module's
         let to = ab.z * turn;
         let tilt = (aa.z - to).cross(o).length() + (aa.z + to).dot(o).abs();
-        let apart = (tb.major().mm() - big).abs()
-            + (tb.minor().mm() - small).abs()
-            + tilt / o.length() * (big + small);
-        // NaN is no pair either
         let rounding = rounding_of_copies(size).mm();
-        if !(apart <= rounding && d > (alpha * small).abs() + rounding) {
+        // NaN is no pair either
+        if !(tilt / o.length() * (big + small) <= 2.0 * rounding
+            && d > (alpha * small).abs() + rounding)
+        {
             return None;
         }
         let e = (n - aa.z * alpha).normalized()?.as_vec();
         let beta = n.dot(e);
+        if 2.0 * (d - beta * big).abs() > NEARLY * small {
+            return None;
+        }
+        let apart = stand_apart([ta, tb], [&aa, &ab], turn);
+        if apart.is_nan() || apart > rounding {
+            return None;
+        }
         Some(Self {
             f: aa.z.cross(e),
             a: aa,
@@ -260,8 +269,11 @@ impl<'s> Mirror<'s> {
         if self.apart == 0.0 {
             return 0.0;
         }
+        let (d, big) = (self.d, self.beta * self.big);
+        let noise = 4.0 * f64::EPSILON * (d + big);
         let across = |u: f64| {
-            let t = (self.d - self.beta * self.big * fmath::cos(u)).abs();
+            // no crossing is sure where `T` is nothing to its own rounding
+            let t = ((d - big * fmath::cos(u)).abs() - noise).max(0.0);
             self.apart * self.small / (2.0 * t)
         };
         let mut least = across(u);
@@ -274,14 +286,22 @@ impl<'s> Mirror<'s> {
         1.25 * least
     }
 
-    /// The most [`Self::moved`] is on the curve: where the tori touch, `T = 0`, if they do.
-    fn moved_most(&self) -> f64 {
-        let c = self.d / (self.beta * self.big);
-        if c < 1.0 {
-            self.moved(fmath::atan2((1.0 - c * c).sqrt(), c))
-        } else {
-            self.moved(0.0)
+    /// The most [`Self::moved`] is from `u0` to `u1`: at the place there nearest to where the tori
+    /// touch, `T = 0`, or come nearest to it. A span's ends do not tell it, for they can stand
+    /// well to either side of that place.
+    fn moved_over(&self, u0: f64, u1: f64) -> f64 {
+        if self.apart == 0.0 {
+            return 0.0;
         }
+        let c = self.d / (self.beta * self.big);
+        let at = if c < 1.0 {
+            fmath::atan2((1.0 - c * c).sqrt(), c)
+        } else {
+            0.0
+        };
+        let (lo, hi) = (u0.min(u1), u0.max(u1));
+        let most = |at: f64| self.moved(at.max(lo).min(hi));
+        most(at).max(most(-at))
     }
 
     /// A bound on `|p''(u)|` over the span from `u0` to `u1` (module docs); infinite where it may
@@ -316,6 +336,69 @@ impl<'s> Mirror<'s> {
         let v2 = (beta * rho + 2.0 * beta * r * sine * v1 + t * v1 * v1) / gv;
         (r * v2 + r * v1 * v1 + 2.0 * r * v1 + rho) * (1.0 + 64.0 * f64::EPSILON)
     }
+}
+
+/// How far the points of the second torus stand at most from the mirror image of the first's, of
+/// the numbers as stored: 0 only where they mirror each other exactly. Where the tori touch, any
+/// difference at all can open the contact, and the way to the nearest crossing grows as its cube
+/// root ([`Mirror::moved`]): `8e-16` between two origins, less than their difference rounds to,
+/// leaves no crossing within `1e-5`. So nothing is read from a rounded difference.
+///
+/// `turn` times the second's `z` is to be the first's mirrored, and misses it by the length of the
+/// axes' difference square to the centres' line and of their sum along it. A frame whose stored
+/// axes are not square units leaves its torus by what [`skew`] tells.
+fn stand_apart(tori: [&Torus; 2], axes: [&Axes<'_>; 2], turn: f64) -> f64 {
+    let less = |x: f64, y: f64| Expansion::difference(x, y);
+    let [a, b] = axes;
+    let o = [less(b.o.x, a.o.x), less(b.o.y, a.o.y), less(b.o.z, a.o.z)];
+    let to = b.z * turn;
+    let [dx, dy, dz] = [less(a.z.x, to.x), less(a.z.y, to.y), less(a.z.z, to.z)];
+    let [sx, sy, sz] = [less(a.z.x, -to.x), less(a.z.y, -to.y), less(a.z.z, -to.z)];
+    let [ox, oy, oz] = &o;
+    let missed = [
+        dy.mul(oz).sub(&dz.mul(oy)),
+        dz.mul(ox).sub(&dx.mul(oz)),
+        dx.mul(oy).sub(&dy.mul(ox)),
+        sx.mul(ox).add(&sy.mul(oy)).add(&sz.mul(oz)),
+    ];
+    let tilt = length(missed.iter().map(most)) / (b.o - a.o).length();
+    let [big, small] = [Torus::major, Torus::minor].map(|of| tori.map(|t| of(t).mm()));
+    let off = tilt + skew(tori[0].frame()) + skew(tori[1].frame());
+    let sizes = most(&less(big[0], big[1])) + most(&less(small[0], small[1]));
+    let apart = sizes + off * (big[0].max(big[1]) + small[0].max(small[1]));
+    if apart == 0.0 {
+        return 0.0;
+    }
+    // the rounding of these few sums of nonnegative terms, and the squares of what is a rounding
+    up(apart * (1.0 + 1e-9))
+}
+
+/// The most the magnitude of an exact value is.
+fn most(x: &Expansion) -> f64 {
+    let x = x.enclosure();
+    x.lo.abs().max(x.hi.abs())
+}
+
+/// The length of a vector of these parts.
+fn length(parts: impl Iterator<Item = f64>) -> f64 {
+    parts.fold(0.0, fmath::hypot)
+}
+
+/// How far, for each unit of its size, a torus in the frame `f` as stored stands from the torus
+/// about the stored `z`; 0 only where the stored axes are exactly square units. With `G` the axes'
+/// products less the unit matrix, the nearest square axes are `G / 2` off, over all three axes by
+/// at most half `G`'s norm and `z` by half that of its own row.
+fn skew(f: &Frame) -> f64 {
+    let dot = |p: Vec3, q: Vec3, less: f64| {
+        let by = |x: f64, y: f64| Expansion::of(x).mul(&Expansion::of(y));
+        let sum = by(p.x, q.x).add(&by(p.y, q.y)).add(&by(p.z, q.z));
+        most(&sum.sub(&Expansion::of(less)))
+    };
+    let (x, y, z) = (*f.x(), *f.y(), *f.z());
+    let (xy, xz, yz) = (dot(x, y, 0.0), dot(x, z, 0.0), dot(y, z, 0.0));
+    let (xx, yy, zz) = (dot(x, x, 1.0), dot(y, y, 1.0), dot(z, z, 1.0));
+    let all = length([xx, yy, zz, xy, xy, xz, xz, yz, yz].into_iter());
+    0.5 * (all + length([xz, yz, zz].into_iter()))
 }
 
 /// The least and the most of `cos(v - eta)` over `v`.
@@ -359,7 +442,7 @@ impl Walk for Mirror<'_> {
         let point = self.a.o + (self.e * cu + self.f * su) * rho + self.a.z * (small * sv);
         // `T`'s and `H`'s rounding, over the rate `H sin psi` at which `v` answers them
         let turned = 16.0 * eps * (self.d + big + small) / across.max(f64::MIN_POSITIVE);
-        let fe = up(small * turned.min(PI) + self.moved(t) + 16.0 * eps * self.size);
+        let fe = up(small * turned.min(PI) + 16.0 * eps * self.size);
         let res = up(self.a.distance(&point).max(self.b.distance(&point)) + 64.0 * eps * self.size);
         Pt {
             t,
@@ -402,7 +485,8 @@ impl Walk for Mirror<'_> {
             },
         );
         let du = b.t - a.t;
-        let to = up(on[0].max(on[1]) + 0.125 * self.curvature(a.t, b.t) * du * du + a.fe.max(b.fe));
+        let bend = 0.125 * self.curvature(a.t, b.t) * du * du;
+        let to = up(on[0].max(on[1]) + bend + a.fe.max(b.fe) + self.moved_over(a.t, b.t));
         Bounds { on, to, cross: to }
     }
 
@@ -440,9 +524,6 @@ fn taken<'s>(
     bar: f64,
 ) -> Option<(Mirror<'s>, Vec<f64>, f64)> {
     let pair = Mirror::of(a, b, bar)?;
-    if 2.0 * (pair.d - pair.beta * pair.big).abs() > NEARLY * pair.small {
-        return None;
-    }
     let own = tube_of(pair.a.torus, ae);
     let other = tube_of(pair.b.torus, be).map(|v| v * pair.turn);
     let tubes = [own, [other[0].min(other[1]), other[0].max(other[1])]];
@@ -451,7 +532,7 @@ fn taken<'s>(
     let least = pair.ratio(1.0).abs().max(fmath::cos(PSI));
     let along = pair.off_plane(tubes) / (1.0 - least * least).sqrt();
     // NaN is not taken either; a fifth of the bar is left for the walk's spans
-    if !(1.1 * along <= zone && 1.25 * pair.moved_most() <= bar) {
+    if !(1.1 * along <= zone && 1.25 * pair.moved_over(-far, far) <= bar) {
         return None;
     }
     Some((pair, families, far))

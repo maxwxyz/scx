@@ -163606,7 +163606,9 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **The form** (`scx-ssi` `mirror_rings`). Two tori of one size that mirror each other are cut by the plane between them, which cuts each steeply
   however thin the lens: `v = phi +- acos(T / H)`. Every common point is in that plane where `h(v) = 2 d cos v + 2 R alpha sin v` keeps one sign over
   both faces' tube angles, and a round's face ends where `h` is zero, at its rim on the ball. The module's text has the derivation and the bounds.
-- **How equal.** Sizes and mirror to the rounding of copies (`rounding_of_copies`, 7e-14 mm at this size). A pair further off, or one whose
+- **How equal.** Sizes and mirror to the rounding of copies (`rounding_of_copies`, 7e-14 mm at this size), read exactly from the numbers as
+  stored (`stand_apart`): 0 only for a pair that is an exact mirror image. Where the tori touch, a difference of 8e-16 between the origins leaves
+  no crossing within 1e-5, so none is lost in a rounded subtraction. A pair further off, or one whose
   rounding could move the line by more than the bar, is not the form's: it is marched, or refused by name before anything is cut.
 - **Only where they nearly touch** (`NEARLY`): the middle of the line crosses at a sine of 0.1 or less. The form's spans are bounded by their chords, hundreds of
   them on a line a few millimetres long; a steeper pair is the march's, as before the row, whose line has a few tens (PF8808). Read from the surfaces, before either is asked.
