@@ -442,6 +442,7 @@ dependencies = [
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
+ "scx-check",
  "scx-curve",
  "scx-forms",
  "scx-hlr",
@@ -611,13 +612,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scx-pmi-model"
-version = "0.1.0"
-dependencies = [
- "scx-num",
-]
-
-[[package]]
 name = "scx-prismatic"
 version = "0.1.0"
 dependencies = [
@@ -748,7 +742,6 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-p21",
- "scx-pmi-model",
  "scx-repair",
  "scx-ssi",
  "scx-stitch",
@@ -762,6 +755,7 @@ dependencies = [
  "scx-algo",
  "scx-bodyq",
  "scx-brep",
+ "scx-check",
  "scx-curve",
  "scx-mass",
  "scx-num",

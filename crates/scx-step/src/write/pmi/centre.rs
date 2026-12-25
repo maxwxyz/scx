@@ -28,7 +28,7 @@ pub(super) fn only(items: &[On]) -> bool {
 }
 
 /// What the centre of some faces is.
-enum Centre {
+pub(super) enum Centre {
     /// Cylinders about one axis, the z of the frame.
     Axis(Frame),
     /// The plane half way between two parallel ones: the frame's x-y plane.
@@ -107,39 +107,43 @@ fn centre_of(b: &Brep, faces: &[FaceId]) -> Option<Centre> {
     }
 }
 
+/// What the centre `on` is, on its body `brep`.
+pub(super) fn of(brep: Option<&Brep>, on: &On) -> Result<Centre, PmiCause> {
+    let faces = faces(&on.item).unwrap_or(&[]);
+    let face = |f: FaceId| On {
+        body: on.body,
+        item: Item::Face(f),
+    };
+    let b = brep.ok_or_else(|| PmiCause::NotWritten { item: on.clone() })?;
+    centre_of(b, faces).ok_or_else(|| match faces {
+        [] => PmiCause::NoItems,
+        [one] => PmiCause::NotACylinder { item: face(*one) },
+        _ => PmiCause::NoCentre { item: on.clone() },
+    })
+}
+
 impl Out<'_, '_, '_> {
     /// The centre of symmetry of `faces` together: derived from a shape aspect of them, and
     /// identified with its geometry, an `AXIS1_PLACEMENT` or a middle `PLANE` in a
     /// `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` related to the faces' representation (RP 4.1
     /// §5.1.4; the pin's `write_pmi`).
-    pub(super) fn centre(&mut self, rec: Record, body: usize, faces: &[FaceId]) -> R<u64> {
-        let on = |f: &FaceId| On {
-            body,
-            item: Item::Face(*f),
-        };
-        let sides: Vec<On> = faces.iter().map(on).collect();
-        let Some(one) = sides.first() else {
-            return Err(E::Pmi((rec, PmiCause::NoItems)));
-        };
-        let not = || E::Pmi((rec, PmiCause::NotWritten { item: one.clone() }));
-        let b = self.at.bodies.get(body).ok_or_else(not)?;
-        let Some(centre) = centre_of(b.brep, faces) else {
-            let cause = match faces {
-                [_] => PmiCause::NotACylinder { item: one.clone() },
-                _ => PmiCause::NoCentre {
-                    item: On {
-                        body,
-                        item: Item::CentreOf(faces.to_vec()),
-                    },
-                },
-            };
-            return Err(E::Pmi((rec, cause)));
-        };
-        let shape = self
-            .entities(one)
-            .ok()
-            .and_then(|e| e.first().map(|x| x.0))
-            .ok_or_else(not)?;
+    pub(super) fn centre(&mut self, rec: Record, on: &On) -> R<u64> {
+        let no = |c: PmiCause| E::Pmi((rec, c));
+        let at = self.at;
+        let brep = at.bodies.get(on.body).map(|b| b.brep);
+        let centre = of(brep, on).map_err(no)?;
+        let sides: Vec<On> = faces(&on.item)
+            .unwrap_or(&[])
+            .iter()
+            .map(|f| On {
+                body: on.body,
+                item: Item::Face(*f),
+            })
+            .collect();
+        let one = sides.first().ok_or(E::Pmi((rec, PmiCause::NoItems)))?;
+        let shape = at.entities(one).map_err(no)?;
+        let shape = shape.first().map(|e| e.0);
+        let shape = shape.ok_or_else(|| no(PmiCause::NotWritten { item: one.clone() }))?;
         let source = self.aspect(rec, &sides)?;
         let p = self.four("", false);
         let aspect = self.add("CENTRE_OF_SYMMETRY", p)?;
