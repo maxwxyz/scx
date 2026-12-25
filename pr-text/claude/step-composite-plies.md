@@ -39,11 +39,11 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Checks
 
-Run at 0b2265f5cbab21422aa08dc60302ee7ecc818d3e:
+Run at 7a4c192b25f3aac1d262ece8d6da4ddb15f34178:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 902 passed, 0 failed, 11 ignored.
-- `cargo test -p scx-p21`: 120 passed, 0 failed.
-- `cargo xtask lint` (format, Clippy with `-D warnings` and the static checks): passed.
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
+- `cargo test -p scx-p21`: STILL RUNNING.
+- `cargo xtask lint` (format, Clippy with `-D warnings` and the static checks): STILL RUNNING.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
@@ -69,7 +69,22 @@ With the bodies back in a list, a layer's context without units skips that body 
 
 ### Automatic reviews
 
-All eleven findings are right and fixed. Each has a test in `tests/composite/findings.rs` that failed before its fix.
+All of these findings are right and fixed, each with a test in `tests/composite/findings.rs`.
+
+On cdb62259 (twelve; seven were already covered by the maintainer's points above):
+
+- **5051386841** (parts.rs, a representation a part uses through a `SHAPE_ASPECT`): fixed. What an aspect or a property of a part shows is the part's, also through mapped items. Found beside it: a sheet a layer's aspect only maps stayed a body of the import; it goes to the layers now. `what_an_aspect_of_a_part_shows_stays_in_the_import`
+- **5051386847** (read.rs, occurrences of a faulty zone): fixed. A zone's occurrences count as its chain only once the whole chain is followed. `a_faulty_zone_leaves_the_pieces_of_a_ply`
+- **5051386835** (orientation.rs, offsets of other curves): fixed. The measure of another basis item is its own and no listed offset. `another_curves_own_offset_is_not_a_listed_one`
+- **5051386853** (read.rs, surface found by name): fixed. The surface named so is taken, and what else the shape has stays among the table's shapes. `the_base_surface_is_the_one_named_so`
+- **5051386879** (shape.rs, body plan copied per context): bounded since 0b2265f5 by the second way suggested. A body read again in a further context counts all it stands on, its faces among it, against 1,000,000 values. This test passed already. `a_body_in_many_contexts_is_bounded`
+- **5051386812** (fibre of a transformed basis): fixed, point 6. `a_transformed_basis_gives_no_direction`
+- **5051386857** (sides of a base surface): fixed, point 4. `of_two_different_statements_none_is_taken`
+- **5051386861** (transformations of the further representations): fixed in cdb62259. `a_transformed_related_representation_is_said`
+- **5051386865** (several makeups of a percentage ply): fixed, point 4: `UnreadKind::Table`. `of_two_different_statements_none_is_taken`
+- **5051386869** (shares that differ): fixed, point 4. `shares_that_differ_are_said`
+- **5051386874** (several angles): fixed, point 4. `of_two_different_statements_none_is_taken`
+- **5051386882** (several measures of a shape): fixed, point 4. `of_two_different_statements_none_is_taken`
 
 On dcdd75e2:
 
@@ -101,5 +116,3 @@ Found beside those eight, on reading the diff for units, placements and nested t
 - The shape of a whole ply, with no `SHAPE_ASPECT`, was neither read nor taken out of the import. `a_whole_shape_of_a_ply_is_read_and_is_no_parts`
 - Geometry placed by a transformation was given without a word. `a_transformed_representation_is_said`
 - The table of a percentage ply's makeup was dropped. `a_percentage_ply_has_its_makeup`
-
-final: 0b2265f5cbab21422aa08dc60302ee7ecc818d3e
