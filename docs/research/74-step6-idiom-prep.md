@@ -16331,12 +16331,18 @@ an import.
 - **A material** is left to `material::read` only where that gives all the property's values, which
   the reader itself says (`material::given`). One on a face, in an aspect without a representation,
   with a value that is neither a name nor a density, or with another name or density than the one
-  its target keeps stays an attribute.
+  its target keeps stays an attribute. Aspects may share one long list of solids, so
+  `material::read` takes up to four items for each entity of the file from these lists; a material
+  past that is given as an attribute instead.
 - **Units.** Lengths and angles are in the kernel's millimetres and radians. Areas, volumes, masses
   and times with a stated size are in mm², mm³, g and s. A unit without one, the item's own or its
   context's, or with an SI prefix STEP does not define, is never taken for 1: the value stays as
   written under the unit's name. A density comes as a ratio in `kilogram metre^-3`, as the files
-  state it.
+  state it. A value without a unit of its own is in its context's unit of the same quantity. An area
+  or a volume needs a unit of its kind there: none is made up from the context's length unit.
+- **Complex instances** read as the simple ones: each type's record holds only what that type
+  declares. All 405,112 simple instances of a type with supertypes in the 33 NIST files (AP203 and
+  AP242), written as complex ones, gave the same attributes, list and materials.
 - **Limits.** 256 attributes a part, those on its geometry and PMI among them, and 4,096 bytes a text.
   An occurrence has its own 256. The bytes are of each text, as SolidCraft's reader has it, not of
   the part. Over the file, shared values and items are read at most as often as it has entities, so

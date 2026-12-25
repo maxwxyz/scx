@@ -7,6 +7,7 @@
 use scx_boolean::{Faces, Membership, Rule, merge};
 use scx_brep::FaceSide;
 use scx_num::error::ErrorKind;
+use scx_p21::protocol::Ap242Edition;
 use scx_step::attributes::{self, Item, Limits, Measure, On, Quantity, Unit, Value};
 use scx_step::write::{
     Attribute, AttributeCause, AttributeCounts, AttributePlace, Body, Child, Omitted, Part,
@@ -765,6 +766,146 @@ fn the_attributes_of_the_nist_files_are_written_and_read_back() {
         total += given.len();
     }
     assert!(total > 500, "{total}");
+}
+
+/// An assembly whose parts have a number, a revision, a description, attributes with units and a
+/// material each, and whose occurrences have a designator and attributes, comes back from the file
+/// with all of them, in every edition.
+#[test]
+fn what_an_assembly_says_comes_back_in_every_edition() {
+    let b = block([0.0; 3], [1.0, 2.0, 3.0]);
+    let of = |name: &str, density| Material {
+        name: name.to_owned(),
+        density,
+    };
+    let (steel, brass) = (of("1.4301", 7.9), of("CW614N", 8.47));
+    let other = |name: &str| Quantity::Other(name.into());
+    let named = |name: &str| Unit::Named(name.into());
+    let measures = [
+        ("thickness", length(0.02)),
+        ("bend", quantity(Quantity::Angle, 1.5, Unit::Radian)),
+        (
+            "coated",
+            quantity(Quantity::Area, 22.0, Unit::SquareMillimetre),
+        ),
+        (
+            "filled",
+            quantity(Quantity::Volume, 6.0, Unit::CubicMillimetre),
+        ),
+        ("weight", quantity(Quantity::Mass, 47.4, Unit::Gram)),
+        ("cycle", quantity(Quantity::Time, 90.0, Unit::Second)),
+        (
+            "load",
+            quantity(other("FORCE_MEASURE"), 2.5, named("newton")),
+        ),
+        ("hardness", quantity(Quantity::Number, 58.0, named("HRC"))),
+    ];
+    let in_group = |(name, value)| Attribute {
+        group: "Fertigung",
+        ..Attribute::new(name, value)
+    };
+    let part = |number, name, description, material| Part {
+        name,
+        part_number: number,
+        revision: "C",
+        description,
+        bodies: vec![Body {
+            material: Some(material),
+            ..Body::new(name, &b)
+        }],
+        ..Part::default()
+    };
+    let child = |part, x, designator, side| Child {
+        reference_designator: designator,
+        attributes: vec![Attribute::new("mounted", text(side))],
+        ..Child::new(part, at([x, 0.0, 0.0]))
+    };
+    let parts = [
+        Part {
+            name: "Board",
+            part_number: "BD-1",
+            revision: "A",
+            description: "the whole",
+            children: vec![
+                child(1, 0.0, "R1", "top"),
+                child(1, 5.0, "R2", "bottom"),
+                child(2, 9.0, "X1", "top"),
+            ],
+            attributes: vec![Attribute::new("checked", Value::Boolean(true))],
+            ..Part::default()
+        },
+        Part {
+            attributes: measures.map(in_group).to_vec(),
+            ..part("BR-7", "Bracket", "Halter, links \u{2300}5", &steel)
+        },
+        Part {
+            attributes: vec![Attribute::new("pieces", Value::Integer(4))],
+            ..part("PN-2", "Pin", "it's a pin", &brass)
+        },
+    ];
+    let editions = [
+        Ap242Edition::First,
+        Ap242Edition::Second,
+        Ap242Edition::Third,
+        Ap242Edition::Fourth,
+    ];
+    for edition in editions {
+        let options = WriteOptions::default().in_edition(edition);
+        let w = run(|cx| write(&parts, 0, &options, cx)).unwrap();
+        assert_eq!((w.edition, &w.omitted[..]), (edition, &[][..]));
+        let ex = parse(&text_of(&w)).unwrap().exchange;
+        let read = read(&ex, &ReadOptions::default()).unwrap();
+
+        // Each part by its number, and the definition it has in the file.
+        let definitions = ids(&ex, "PRODUCT_DEFINITION");
+        let of_part = |p: &Part<'_>| {
+            let has = |id: &u64| {
+                let formation = get(&ex, rid(&get(&ex, *id).params()[2])).params();
+                get(&ex, rid(&formation[2])).params()[0].as_str() == Some(p.part_number)
+            };
+            definitions.iter().copied().find(has).unwrap()
+        };
+        assert_eq!(read.products.parts.len(), parts.len());
+        for given in &parts {
+            let mut all = read.products.parts.iter();
+            let found = all.find(|p| p.part_number == given.part_number).unwrap();
+            assert_eq!(
+                (&*found.name, &*found.revision, &*found.product_description),
+                (given.name, given.revision, given.description)
+            );
+        }
+
+        // The attributes, the units and the group of each part and of each occurrence.
+        let mut expected = Vec::new();
+        for given in &parts {
+            expected.extend(as_read(&On::Part(of_part(given)), &given.attributes));
+        }
+        let links = ids(&ex, "NEXT_ASSEMBLY_USAGE_OCCURRENCE");
+        assert_eq!(links.len(), 3);
+        for (link, given) in links.iter().zip(&parts[0].children) {
+            expected.extend(as_read(&On::Occurrence(*link), &given.attributes));
+        }
+        let mut found = attributes_of(&ex);
+        assert_eq!(found.len(), expected.len());
+        found.retain(|a| !expected.contains(a));
+        assert_eq!(found, [], "{edition:?}");
+
+        let uses = read.products.instances.iter().filter_map(|i| i.by.as_ref());
+        let designators: Vec<_> = uses.map(|by| by.reference_designator.as_deref()).collect();
+        assert_eq!(designators, [Some("R1"), Some("R2"), Some("X1")]);
+
+        let mut materials = material::read(&ex);
+        materials.sort_by_key(|m| m.density.map(f64::to_bits));
+        let stated = |p, m: &Material| material::Stated {
+            target: Target::Definition(of_part(p)),
+            name: Some(m.name.clone()),
+            density: Some(m.density),
+        };
+        assert_eq!(
+            materials,
+            [stated(&parts[1], &steel), stated(&parts[2], &brass)]
+        );
+    }
 }
 
 /// An assembly that has the pin `body` twice, the part of `own` and the second pin of `other`.
