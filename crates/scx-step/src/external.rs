@@ -417,7 +417,8 @@ impl<'a> Records<'a> {
     /// The text of the `EXTERNAL_SOURCE` `s`, empty where it is blank.
     fn source(&mut self, ex: &'a Exchange, s: u64) -> &'a str {
         self.sources.entry(s).or_insert_with(|| {
-            let source = text(of(ex, s, "EXTERNAL_SOURCE").unwrap_or(&[]), 0);
+            let own = of(ex, s, "EXTERNAL_SOURCE").or_else(|| of(ex, s, "KNOWN_SOURCE"));
+            let source = text(own.unwrap_or(&[]), 0);
             if source.trim().is_empty() { "" } else { source }
         })
     }
@@ -491,7 +492,9 @@ impl<'a> Records<'a> {
                     self.physical.extend(id(p, 1));
                 }
             }
-            "PROPERTY_DEFINITION" => {
+            // The subtype for shapes has the same attributes; in a complex instance its record
+            // is empty.
+            "PROPERTY_DEFINITION" | "PRODUCT_DEFINITION_SHAPE" => {
                 let name = text(p, 0);
                 if let Some(d) = id(p, 2).filter(|_| matches!(name, DEFINITION | PROPERTY)) {
                     self.properties.insert(e, (name, d));
@@ -556,7 +559,7 @@ pub(crate) fn fill(
     structure: &ProductStructure,
     parts: &mut [Part],
 ) -> Option<ImportWarning> {
-    let records = Records::new(ex);
+    let mut records = Records::new(ex);
     if records.given.is_empty() {
         return None;
     }
@@ -585,6 +588,10 @@ pub(crate) fn fill(
             below.entry(product).or_default().push(part.definition);
         }
     }
+    // A property of a part is the part's, whatever its name.
+    records
+        .properties
+        .retain(|_, (_, d)| !part_of.contains_key(d));
     let mut formats: BTreeMap<u64, &str> = BTreeMap::new();
     // The shapes each document is stated to define, and the definitions' own shapes.
     let mut defining: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
@@ -892,7 +899,9 @@ impl Fill<'_> {
         }
         let Some(e) = self.ex.get(d) else { return };
         // A complex instance has the document's own attributes in its `DOCUMENT` record.
-        let own = e.record("DOCUMENT").or_else(|| e.record("DOCUMENT_FILE"));
+        let own = ["DOCUMENT", "DOCUMENT_FILE", "DOCUMENT_WITH_CLASS"]
+            .iter()
+            .find_map(|name| e.record(name));
         let Some(own) = own else { return };
         let (name, folder) = match self.records.located.get(&d) {
             Some(&(_, name, folder)) => (name, folder),
