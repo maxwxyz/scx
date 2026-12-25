@@ -163596,3 +163596,36 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF6732 and PF7444 as built (12-25): the bound a held chamfer's rails state
+
+A chamfer held along its faces' sections (ruling D59) is traced sampled in both modes and owes `ChamferAlong`; that, the
+refusals of `rail_span`, `rail_sweep` and `rail_cells` for it, the sampled readings beside them and the debts on its joints
+landed with PF1992. Read at 63 points of every span, the rails of PF1992's own shapes stood within what their spans state
+but for three things, cured here.
+
+- **The stations' own rounding.** A span's bound was twice the miss read at three stations, as if those were exact. Toward
+  an end where the faces turn tangent they are not: the taper's last equation turns with the feet by the faces' angle
+  alone, so a rounding in it moves them by that over the angle. On two crossed pipes, chamfered 0.5 to 2, the last spans
+  are 1e-7 long, fit to 1e-11, and stood up to 5.7e-10 off. Derivation (`station::held_reading`): with each foot's point
+  off by `q_k`, 8 ulps of the largest number it is summed from, the system's rows are off by `r` and its root by
+  `|J^-1| r`, `J` the Jacobian Newton steps by, to first order. The span adds twice the larger of its two knots' readings
+  to its deviation. The 8 ulps and the first order are why it is a reading, not an enclosure.
+- **The corner where a chamfer starts to narrow.** The rails turn there. A knot nearer to it than a difference's step reads
+  a slope mixed of both sides, and the span's miss is then largest at the corner, which the three stations may all lie to
+  one side of (a joint of two leaning pipes: 8.3e-7 off, 6.9e-7 stated). A span whose knots solve
+  different systems is measured at the corner too, found by halving (`Blend::turn_between`).
+- **What a march asks.** A shorter step does not make the rounding less, so a march judges the rest alone
+  (`RailSpan::fit`); judged by the whole it halved its steps for nothing and moved a crease.
+- `section_arc`: the threshold under which a leg is its chord is 64 ulps of the largest number its ends are summed from, a
+  quadric's origin and the control points of a net's span among them. It read the ends' own size only, so a foot on the
+  seam of a cylinder whose axis lies far off had no length.
+- `scx-ssi`: a square whose rim edge may carry a curve was refused (`AlongRim`) though that edge was proved off the other
+  face. It is split now, to the floor and on the ordinary budget; an edge not proved off is refused as before.
+- Not proved: the bound is read at stations. A turn of the feet between two of them that is no change of system is not
+  seen. An enclosure of a section's length over a box is PF6740.
+- Tests: `a_chamfers_rails_stand_within_their_bound_up_to_a_tangent_end`,
+  `a_held_chamfer_s_switch_to_its_taper_lies_off_its_span_s_middle`, `the_rails_stand_within_the_bound_they_state`,
+  `a_section_that_starts_at_its_foot_has_a_length_whichever_way_it_rounds`,
+  `a_sections_length_does_not_read_the_knots_across_it`, `a_rim_off_the_other_face_does_not_refuse_the_pair`.
+- sampled: `ChamferAlong`, pending, as before. retries: none. No pin function was ported (the pin has no such law).

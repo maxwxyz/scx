@@ -2156,7 +2156,7 @@ pub(super) fn held_reading(blend: &Blend, t: f64, x: [f64; 4]) -> (Held, [f64; 4
     let plane = d.length();
     let (held, rows) = match l.system {
         2 | 3 => (
-            Held::Tapered(if l.system == 2 { 0 } else { 1 }),
+            Held::Tapered(usize::from(l.system != 2)),
             [q1 * plane, q1 * d2 + q2 * d1, q2 * plane, q1 + q2],
         ),
         _ => (
