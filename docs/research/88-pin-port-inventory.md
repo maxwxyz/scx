@@ -166026,3 +166026,13 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF9183 as built (2026-12-25): the free curves and face-based surface models of a STEP file are read (PR #527, #427, #436)
+
+Not a port: scx's own, by maxwxyz. The pin reads neither entity.
+- `Import::curves` has each set of curves and points a part's shape lists (`GEOMETRIC_CURVE_SET`, the curves and points of a `GEOMETRIC_SET`, the two wireframe models, a curve listed by itself), made once, in millimetres, each curve as its bounded pieces. `ProductTree::curves` places them. What cannot be made is in `CurveSet::left_out` with its cause; past `MAX_CURVES` or `MAX_CURVE_SETS` a warning says so.
+- A trimmed curve is its piece by ISO 10303-42: angles in the file's unit, multiples of a line's written vector, down the parameter where the sense is `.F.`, round the start of a closed curve.
+- `FACE_BASED_SURFACE_MODEL` is a body, always a sheet, all its face sets one shell.
+- Ours, so that what was read before stays: bodies of such models are numbered after all others, those of alternatives included, and have a limit of their own at `MAX_PLACED`; one whose units do not read is skipped with that cause and refuses no file; it does not decide which shape of a part is the main one, and a shape without a length unit borrows none from it, nor from a set of curves.
+- Ours too: `PlacedCurves::alternative`; a spline counts towards `MAX_CURVES` by its control points each time it is made, and a long name by its length; a stopped import leaves a set out whole.
+- Limits: the writer writes no free curves. A closed face-based model that is written is a `SHELL_BASED_SURFACE_MODEL` of a closed shell, as any closed surface, which the default `ClosedModels::Solids` reads as a solid. Whether the segments of a composite curve meet is not checked. An `EDGE_CURVE` of a body on a `TRIMMED_CURVE` of sense `.F.` is built on the other arc, as before.

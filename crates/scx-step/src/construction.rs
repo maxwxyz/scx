@@ -280,6 +280,9 @@ struct Reach {
     warnings: Vec<ImportWarning>,
 }
 
+/// An item, the mapped items it is reached through and where it was placed.
+type Listed = (u64, Vec<u64>, Place);
+
 /// The walk that lists construction geometry, from a part's own shape.
 struct List<'a, 'w> {
     walk: &'w Walk<'a>,
@@ -300,9 +303,9 @@ struct List<'a, 'w> {
     /// The representations gone through for any part.
     reached: Vec<bool>,
     /// The items listed for the part, each through its mapped items and where it was placed.
-    listed: BTreeSet<(u64, Vec<u64>, Place)>,
+    listed: BTreeSet<Listed>,
     /// The sets of curves listed for it likewise, each with whether an alternative lists it.
-    sets_listed: BTreeSet<(bool, (u64, Vec<u64>, Place))>,
+    sets_listed: BTreeSet<(bool, Listed)>,
     /// Whether the shape gone through is an alternative.
     alternative: bool,
     /// The representations (entity ids) said to be too deep.
@@ -478,9 +481,12 @@ impl List<'_, '_> {
                 continue;
             }
             if self.curves.len() >= MAX_CURVE_SETS {
-                self.reach.say(ImportWarning::CurveSetsLeftOut {
+                let said = ImportWarning::CurveSetsLeftOut {
                     limit: MAX_CURVE_SETS,
-                });
+                };
+                if !self.reach.warnings.contains(&said) {
+                    self.reach.warnings.push(said);
+                }
                 return;
             }
             self.curves.push(PlacedCurves {

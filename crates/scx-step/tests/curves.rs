@@ -28,8 +28,8 @@ use scx_p21::{Exchange, parse};
 use scx_step::curves::{MAX_CURVE_SETS, MAX_CURVES};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{
-    BuildError, CurvePiece, CurveSet, CurveSetKind, GeomCause, Import, ImportWarning, Imported,
-    ReadOptions, SolidOrSheet, World, import, read,
+    BuildError, ClosedModels, CurvePiece, CurveSet, CurveSetKind, GeomCause, Import, ImportWarning,
+    Imported, ReadOptions, SolidOrSheet, World, import, read,
 };
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
@@ -1241,4 +1241,321 @@ fn the_nist_files_give_their_curves() {
         assert_eq!(count(&|s| s.left_out.len()), 0, "{name}");
         assert!(got.read.products.curves.iter().all(|c| c.part.is_some()));
     }
+}
+
+/// Trims by ISO 10303-42, each point worked out from the standard's own parametrisation: an
+/// angle in the file's unit on a circle and an ellipse, a bare number on a parabola
+/// `C + F(u² x + 2u y)` and a hyperbola `C + a cosh u x + b sinh u y`, multiples of its vector
+/// on a line. `.F.` runs down the parameter, round the start of a closed curve where it must.
+#[test]
+fn trims_are_those_of_the_standard() {
+    type At = fn(f64) -> [f64; 3];
+    let ellipse: At = |d| {
+        let (s, c) = fmath::sin_cos(d * PI / 180.0);
+        [3.0 * c, s, 0.0]
+    };
+    let ellipse_in_radians: At = |u| {
+        let (s, c) = fmath::sin_cos(u);
+        [25.4 * 3.0 * c, 25.4 * s, 0.0]
+    };
+    let parabola: At = |u| [2.0 * u * u, 4.0 * u, 0.0];
+    let hyperbola: At = |u| {
+        let (up, down) = (fmath::exp(u), fmath::exp(-u));
+        [1.5 * (up + down), up - down, 0.0]
+    };
+    // Twice the unit vector (0.6, 0.8, 0) from the origin.
+    let line: At = |t| [1.2 * t, 1.6 * t, 0.0];
+    const RECORDS: &str = "#40=ELLIPSE('',#101,3.,1.);
+#41=PARABOLA('',#101,2.);
+#42=HYPERBOLA('',#101,3.,2.);
+#43=DIRECTION('',(3.,4.,0.));
+#44=VECTOR('',#43,2.);
+#45=LINE('',#100,#44);\n";
+    for (context, basis, at, [from, to], sense, passes) in [
+        (14, 40, ellipse, [30.0, 60.0], "T", 45.0),
+        (14, 40, ellipse, [60.0, 30.0], "F", 45.0),
+        (14, 40, ellipse, [30.0, 60.0], "F", -135.0),
+        (14, 40, ellipse, [60.0, 30.0], "T", 225.0),
+        (14, 40, ellipse, [350.0, 10.0], "T", 0.0),
+        (19, 40, ellipse_in_radians, [0.5, 1.5], "T", 1.0),
+        (14, 41, parabola, [-1.0, 2.0], "T", 0.5),
+        (14, 41, parabola, [2.0, -1.0], "F", 0.5),
+        (14, 42, hyperbola, [-0.5, 1.0], "T", 0.25),
+        (14, 45, line, [-1.0, 2.0], "T", 0.5),
+        (14, 45, line, [2.0, -1.0], "F", 0.5),
+    ] {
+        let curve = format!(
+            "TRIMMED_CURVE('',#{basis},(PARAMETER_VALUE({from:?})),(PARAMETER_VALUE({to:?})),\
+             .{sense}.,.PARAMETER.)"
+        );
+        let set = set_in(context, "#70", &format!("{RECORDS}#70={curve};"));
+        assert_eq!(set.left_out, [], "{curve}");
+        assert_way(
+            &set.curves[0].pieces,
+            &[at(from), at(passes), at(to)],
+            &curve,
+        );
+    }
+}
+
+/// An end more than the file's uncertainty off its curve, and a composite curve that comes back
+/// to itself, are left out by name, and the curves beside them are not.
+#[test]
+fn a_curve_that_cannot_be_made_is_named() {
+    let set = set_in(
+        14,
+        "#70,#71,#72,#73",
+        "#40=CIRCLE('',#101,2.);
+#41=CARTESIAN_POINT('',(2.,0.,0.));
+#42=CARTESIAN_POINT('',(0.,2.01,0.));
+#70=TRIMMED_CURVE('',#40,(#41),(#42),.T.,.CARTESIAN.);
+#71=COMPOSITE_CURVE('',(#74),.F.);
+#74=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.T.,#71);
+#72=CURVE_REPLICA('',#72,#75);
+#75=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#100,1.,$);
+#73=CIRCLE('',#101,1.);",
+    );
+    let left_out: Vec<u64> = set.left_out.iter().map(|(id, _)| *id).collect();
+    assert_eq!(left_out, [70, 71, 72]);
+    assert!(
+        matches!(
+            &set.left_out[0].1,
+            BuildError::Geometry {
+                cause: GeomCause::OffCurve,
+                ..
+            }
+        ),
+        "{:?}",
+        set.left_out[0]
+    );
+    assert_eq!(set.curves.len(), 1);
+}
+
+/// Chains as deep as a file likes end by name and not by the stack: composite curves in one
+/// another and replicas of replicas, 50,000 each. A set of 100,000 points is read whole.
+#[test]
+fn deep_chains_and_large_sets_are_read() {
+    use std::fmt::Write;
+    let mut records = String::from(
+        "#40=CIRCLE('',#101,2.);
+#41=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#100,1.,$);\n",
+    );
+    for k in 0..50_000 {
+        let (replica, curve, segment) = (100_000 + k, 200_000 + k, 300_000 + k);
+        let (parent, inner) = if k == 0 {
+            (40, 40)
+        } else {
+            (replica - 1, curve - 1)
+        };
+        writeln!(
+            records,
+            "#{replica}=CURVE_REPLICA('',#{parent},#41);
+#{curve}=COMPOSITE_CURVE('',(#{segment}),.F.);
+#{segment}=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.T.,#{inner});"
+        )
+        .unwrap();
+    }
+    let mut items = String::from("#149999,#249999");
+    for id in 400_000..500_000 {
+        writeln!(records, "#{id}=CARTESIAN_POINT('',({id}.,0.,0.));").unwrap();
+        write!(items, ",#{id}").unwrap();
+    }
+    let set = set_in(14, &items, &records);
+    let left_out: Vec<u64> = set.left_out.iter().map(|(id, _)| *id).collect();
+    assert_eq!(left_out, [149_999, 249_999]);
+    assert_eq!(set.points.len(), 100_000);
+}
+
+/// Many short curves on one long polyline count by its size too, each time it is made anew.
+#[test]
+fn curves_on_one_long_polyline_are_bounded() {
+    use std::fmt::Write;
+    const POINTS: usize = 20_000;
+    const TRIMS: usize = 300;
+    let mut records = String::new();
+    let mut points = Vec::new();
+    for k in 0..POINTS {
+        writeln!(records, "#{}=CARTESIAN_POINT('',({k}.,0.,0.));", 1000 + k).unwrap();
+        points.push(format!("#{}", 1000 + k));
+    }
+    writeln!(records, "#40=POLYLINE('',({}));", points.join(",")).unwrap();
+    let mut items = Vec::new();
+    for k in 0..TRIMS {
+        let id = 50_000 + k;
+        writeln!(
+            records,
+            "#{id}=TRIMMED_CURVE('',#40,(PARAMETER_VALUE({k}.)),(PARAMETER_VALUE({}.)),.T.,\
+             .PARAMETER.);",
+            k + 1
+        )
+        .unwrap();
+        items.push(format!("#{id}"));
+    }
+    let got = imported(&file(&format!(
+        "#20=SHAPE_REPRESENTATION('',(#101,#30),#14);
+#30=GEOMETRIC_CURVE_SET('',({}));
+{records}",
+        items.join(",")
+    )));
+    assert_eq!(
+        got.curves[0].curves.len(),
+        4 * (MAX_CURVES - TRIMS) / POINTS
+    );
+    let limit = ImportWarning::CurvesLeftOut { limit: MAX_CURVES };
+    assert!(got.read.report.warnings.contains(&limit));
+}
+
+/// A stop leaves a set out whole, by name: no part of it passes for all of it.
+#[test]
+fn a_stopped_import_leaves_the_set_out_whole() {
+    let ex = file(
+        "#20=SHAPE_REPRESENTATION('',(#30),#14);
+#30=GEOMETRIC_CURVE_SET('',(#40,#100));
+#40=CIRCLE('',#101,2.);",
+    );
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    stop.set();
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
+    let [set] = &got.curves[..] else {
+        panic!("{:?}", got.curves)
+    };
+    assert_eq!(set.left_out, [(30, BuildError::Cancelled)]);
+    assert!(set.curves.is_empty() && set.points.is_empty());
+}
+
+/// [`block`] with `records` before its end and `item` beside its solid, where that is not empty.
+/// Gives the solid too.
+fn beside(item: &str, records: &str) -> (Exchange, u64) {
+    let plain = block();
+    let ex = parse(&plain).unwrap().exchange;
+    let the = |name: &str| ex.instances().find(|(_, e)| e.name() == name).unwrap().0;
+    let solid = the("MANIFOLD_SOLID_BREP");
+    let rep = the("ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let face = the("ADVANCED_FACE");
+    let context = ex.get(rep).unwrap().params()[2].as_ref_id();
+    let (data, end) = plain.rsplit_once("ENDSEC;").unwrap();
+    let records = records
+        .replace("{face}", &face.to_string())
+        .replace("{solid}", &solid.to_string())
+        .replace("{shape}", &the("PRODUCT_DEFINITION_SHAPE").to_string())
+        .replace("{rep}", &rep.to_string())
+        .replace(
+            "{marked}",
+            &the("SHAPE_DEFINITION_REPRESENTATION").to_string(),
+        )
+        .replace("{context}", &context.unwrap().to_string());
+    let mut text = format!("{data}{records}\nENDSEC;{end}");
+    if !item.is_empty() {
+        let line = plain
+            .lines()
+            .find(|l| l.contains("ADVANCED_BREP_SHAPE_REPRESENTATION"))
+            .unwrap();
+        let with = line.replacen(&format!("#{solid}"), &format!("{item},#{solid}"), 1);
+        assert_ne!(line, with);
+        text = text.replace(line, &with);
+    }
+    (parse(&text).unwrap().exchange, solid)
+}
+
+/// A face-based model in a context without units is skipped with that cause: the solid beside
+/// it is read as it was before such models were.
+#[test]
+fn a_face_based_model_without_units_refuses_no_file() {
+    let (ex, solid) = beside(
+        "",
+        "#9000=CONNECTED_FACE_SET('',(#{face}));
+#9001=FACE_BASED_SURFACE_MODEL('',(#9000));
+#9002=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));
+#9003=SHAPE_REPRESENTATION('',(#9001),#9002);
+#9004=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{rep},#9003);",
+    );
+    let got = imported(&ex);
+    let bodies: Vec<_> = got
+        .read
+        .bodies
+        .iter()
+        .map(|b| (b.entity, b.number))
+        .collect();
+    assert_eq!(bodies, [(solid, 0)]);
+    let skipped: Vec<u64> = got.read.skipped.iter().map(|s| s.entity).collect();
+    assert_eq!(skipped, [9001]);
+}
+
+/// A part whose own shape holds a face-based model alone and whose solid is in one marked an
+/// alternative: the solid stays the body of the main shape, as before. Curves say which of the
+/// two shapes lists them.
+#[test]
+fn a_face_based_model_does_not_make_the_solid_an_alternative() {
+    let (ex, solid) = beside(
+        "#9006",
+        "#9000=CONNECTED_FACE_SET('',(#{face}));
+#9001=FACE_BASED_SURFACE_MODEL('',(#9000));
+#9002=SHAPE_REPRESENTATION('',(#9001),#{context});
+#9003=SHAPE_DEFINITION_REPRESENTATION(#{shape},#9002);
+#9005=CARTESIAN_POINT('',(1.,2.,3.));
+#9006=GEOMETRIC_CURVE_SET('',(#9005));
+#9007=GEOMETRIC_CURVE_SET('',(#9005));
+#9008=SHAPE_REPRESENTATION('',(#9006,#9007),#{context});
+#9009=SHAPE_DEFINITION_REPRESENTATION(#{shape},#9008);
+#9010=NAME_ATTRIBUTE('alternative shape representation',#{marked});
+#9011=NAME_ATTRIBUTE('alternative shape representation',#9009);",
+    );
+    let products = read_in(&ex).products;
+    let placed: Vec<_> = products.placed.iter().map(|p| (p.body, p.number)).collect();
+    assert_eq!(placed, [(solid, 0), (9001, 1)]);
+    assert_eq!(products.alternatives, []);
+    let curves = products.curves.iter().map(|c| (c.entity, c.alternative));
+    let curves: Vec<_> = curves.collect();
+    assert_eq!(curves, [(9006, false), (9006, true), (9007, true)]);
+}
+
+/// A face-based model that closes is a sheet however closed models are read. Written, it is a
+/// `SHELL_BASED_SURFACE_MODEL` of a closed shell, as any closed surface: a sheet again for a
+/// caller that knows the file for its own ([`ClosedModels::Surfaces`]), and the solid it
+/// encloses by default. The solid beside it stays a solid.
+#[test]
+fn a_closed_face_based_model_is_a_sheet_after_a_round_trip() {
+    let faces = {
+        let ex = parse(&block()).unwrap().exchange;
+        let shell = ex.instances().find(|(_, e)| e.name() == "CLOSED_SHELL");
+        let faces = shell.unwrap().1.params()[1].as_list().unwrap().to_vec();
+        let faces = faces.iter().map(|f| format!("#{}", f.as_ref_id().unwrap()));
+        faces.collect::<Vec<_>>().join(",")
+    };
+    let (ex, _) = beside(
+        "#9001",
+        &format!(
+            "#9000=CONNECTED_FACE_SET('',({faces}));
+#9001=FACE_BASED_SURFACE_MODEL('',(#9000));"
+        ),
+    );
+    let kinds = |got: &Import| -> Vec<(SolidOrSheet, usize)> {
+        assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
+        let kinds = got.built.iter().map(|b| (b.kind, b.body.faces().len()));
+        kinds.collect()
+    };
+    let read_as = |ex: &Exchange, closed_models: ClosedModels| {
+        let mut opts = ReadOptions::default();
+        opts.closed_models = closed_models;
+        run(|cx| import(ex, &opts, cx)).unwrap()
+    };
+    let got = read_as(&ex, ClosedModels::Solids);
+    let both = [(SolidOrSheet::Solid, 6), (SolidOrSheet::Sheet, 6)];
+    assert_eq!(kinds(&got), both);
+    assert_eq!(kinds(&read_as(&ex, ClosedModels::Surfaces)), both);
+    let text = run(|cx| {
+        let bodies: Vec<_> = got
+            .built
+            .iter()
+            .map(|b| Body::new("part", &b.body))
+            .collect();
+        write_bodies("part", &bodies, &WriteOptions::default(), cx)
+    });
+    let text = text.unwrap().into_parts().0.text;
+    let written = parse(&text).unwrap().exchange;
+    assert_eq!(kinds(&read_as(&written, ClosedModels::Surfaces)), both);
+    let by_default = kinds(&read_as(&written, ClosedModels::Solids));
+    assert_eq!(by_default, [(SolidOrSheet::Solid, 6); 2]);
 }

@@ -17,7 +17,8 @@
 //! an alternative of a part that has another. A curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
 //! its entity id. Such a curve or a set of curves is read where it is of a part's shape
-//! ([`crate::curves`]) and unused elsewhere; such a surface is not read. One that a body of the read is made of is used. What
+//! ([`crate::curves`]) and unused elsewhere; such a surface is not read. One that a body of the
+//! read is made of is used. What
 //! a constructive geometry representation lists is read as construction geometry
 //! ([`ProductTree::construction`](crate::ProductTree::construction)), and what it is made of
 //! with it, also where a bound of that list left it out, which is said there. A document is

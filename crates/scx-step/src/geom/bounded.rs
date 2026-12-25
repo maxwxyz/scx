@@ -392,6 +392,28 @@ pub(crate) fn edge(c: &geom::Curve, ends: [Point3; 2], up: bool, feet: &mut Feet
     between(g, ends, up == runs_as_made(c), feet.near)
 }
 
+/// How many control points the curve under every trim and replica of `c` has.
+pub(crate) fn drawn_with(mut c: &geom::Curve) -> usize {
+    loop {
+        c = match c {
+            geom::Curve::SurfaceCurve { curve_3d, .. } => curve_3d,
+            geom::Curve::Trimmed { basis, .. } => basis,
+            geom::Curve::Replica { parent, .. } => parent,
+            geom::Curve::BSpline(b) => return b.points.len(),
+            geom::Curve::Polyline(points) => return points.len(),
+            _ => return 0,
+        };
+    }
+}
+
+/// How many control points a piece has.
+pub(crate) fn made_of(p: &CurvePiece) -> usize {
+    match &p.curve {
+        Curve::Nurbs(n) => n.points().len(),
+        _ => 0,
+    }
+}
+
 /// Whether the search for a foot ended by the caller's stop.
 pub(crate) fn stopped(e: &NotMade) -> bool {
     matches!(e, NotMade::Bad(GeomCause::Curve(CurveError::Stopped)))

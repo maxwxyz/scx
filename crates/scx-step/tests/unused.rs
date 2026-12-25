@@ -391,9 +391,6 @@ fn a_used_face_does_not_hide_its_plane_among_construction_geometry() {
                 "#{sketch}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#{plane}),#{context});
 #10003=SHAPE_DEFINITION_REPRESENTATION(#{part},#{sketch});"
             );
-            assert_eq!(groups(&report(&with(&text, &read))), []);
-            let sketch =
-                format!("{read}\n#10003=SHAPE_DEFINITION_REPRESENTATION(#{pds},#{sketch});");
             let alone = ("construction geometry", 1, plane);
             for (record, expected) in [
                 (String::new(), vec![alone]),

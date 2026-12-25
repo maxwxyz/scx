@@ -8,6 +8,9 @@
 //! ([`CurveSet`]): every curve as the bounded pieces it is, every point, with its name and
 //! colour, in the set's own frame. What of a set is not made is in [`CurveSet::left_out`].
 //!
+//! No export writes free curves: a caller that writes the bodies of an import again has to say
+//! that the sets of [`Import::curves`](crate::Import::curves) are left out.
+//!
 //! A set of construction geometry is an item of that
 //! ([`ProductTree::construction`](crate::ProductTree::construction)) and not listed here. A
 //! curve a representation lists by itself is a set of that curve; an edge or a loop listed so is
@@ -37,7 +40,9 @@ use crate::{BuildError, ImportWarning};
 pub const MAX_CURVE_SETS: usize = 100_000;
 
 /// The most curves, points and pieces of curves followed in all sets together: sets may share
-/// what they hold. Past it the rest are left out ([`ImportWarning::CurvesLeftOut`]).
+/// what they hold. A spline or polyline counts once more for each 4 of its control points each
+/// time it is made, as many short curves may lie on one long one, and a long name likewise. Past
+/// it the rest are left out ([`ImportWarning::CurvesLeftOut`]).
 pub const MAX_CURVES: usize = 1_000_000;
 
 /// How deep a composite curve's segments are followed into composite curves.
@@ -178,8 +183,9 @@ pub struct FreeCurve {
     pub name: String,
     /// Its colour: its own, else the set's.
     pub style: Option<Style>,
-    /// Its pieces, each from the end of the one before: one for most curves, more for a
-    /// composite curve and for a piece of a closed spline that passes the spline's start.
+    /// Its pieces, in the order the curve runs: one for most curves, more for a composite curve
+    /// and for a piece of a closed spline that passes the spline's start. Whether the segments of
+    /// a composite curve meet is as the file has it: a gap is not looked for.
     pub pieces: Arc<[CurvePiece]>,
 }
 
@@ -224,6 +230,15 @@ fn is_curve(ex: &Exchange, id: u64) -> bool {
 
 fn is_point(ex: &Exchange, id: u64) -> bool {
     ex.get(id).is_some_and(|e| e.name() == "CARTESIAN_POINT")
+}
+
+/// The letters of a name that count as one curve.
+const LETTERS: usize = 256;
+
+/// What a curve of `points` control points counts beside itself: all of them are made anew for
+/// each curve that lies on it.
+const fn weight(points: usize) -> usize {
+    points / 4
 }
 
 /// Why something is not made: a fault of its own, or the end of all of them.
@@ -399,6 +414,10 @@ impl<'a> Work<'a> {
                 continue;
             }
             let name = name(self.ex, id);
+            if let Err(Fault::Full) = self.follow(name.len() / LETTERS) {
+                full = true;
+                break;
+            }
             let style = self.styles.get(&id).or(out.style.as_ref()).cloned();
             let made = match h {
                 Held::Other(_, why) => Err(Fault::from(why)),
@@ -432,6 +451,12 @@ impl<'a> Work<'a> {
             }
         }
         self.readers.insert(key, (reader, pieces));
+        if cx.stop.is_set() {
+            // Not a part of a set: what was made before the stop would pass for all of it.
+            out.curves.clear();
+            out.points.clear();
+            out.left_out = vec![(set.entity, BuildError::Cancelled)];
+        }
         (out, full)
     }
 
@@ -562,6 +587,10 @@ impl<'a> Work<'a> {
                 let (same, parent) = (boolean(segment, p, 1)?, reference(segment, p, 2)?);
                 let parent = self.pieces(parent, reader, made, near, depth + 1, cx)?;
                 self.follow(parent.len())?;
+                if !same {
+                    // Turning a spline makes it anew.
+                    self.follow(parent.iter().map(|p| weight(bounded::made_of(p))).sum())?;
+                }
                 if same {
                     out.extend(parent.iter().cloned());
                 } else {
@@ -583,7 +612,9 @@ impl<'a> Work<'a> {
                 self.vertex(reader, id, p, 1)?,
                 self.vertex(reader, id, p, 2)?,
             ];
-            bounded::edge(&*reader.curve(curve)?, ends, up, &mut feet)
+            let curve = reader.curve(curve)?;
+            self.follow(weight(bounded::drawn_with(&curve)))?;
+            bounded::edge(&curve, ends, up, &mut feet)
         } else if let Some(p) = e.record("SUBEDGE") {
             // (name, start, end, parent edge): the part of the parent between two vertices.
             let parent = reference(id, p, 3)?;
@@ -597,7 +628,9 @@ impl<'a> Work<'a> {
                 self.vertex(reader, id, p, 1)?,
                 self.vertex(reader, id, p, 2)?,
             ];
-            bounded::edge(&*reader.curve(curve)?, ends, up, &mut feet)
+            let curve = reader.curve(curve)?;
+            self.follow(weight(bounded::drawn_with(&curve)))?;
+            bounded::edge(&curve, ends, up, &mut feet)
         } else if e.has("POLY_LOOP") {
             let mut points = self
                 .list(id, "POLY_LOOP", 1)?
@@ -607,7 +640,9 @@ impl<'a> Work<'a> {
             points.extend(points.first().copied());
             bounded::pieces(&FileCurve::Polyline(points), &mut feet)
         } else {
-            bounded::pieces(&*reader.curve(id)?, &mut feet)
+            let curve = reader.curve(id)?;
+            self.follow(weight(bounded::drawn_with(&curve)))?;
+            bounded::pieces(&curve, &mut feet)
         };
         pieces.map_err(|why| {
             Fault::Of(if bounded::stopped(&why) {

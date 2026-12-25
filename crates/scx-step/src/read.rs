@@ -230,8 +230,6 @@ impl Imported {
     }
 }
 
-/// What a representation context says, with what of it cannot be read, or why it says no units.
-
 /// Read the solids and sheets of an exchange.
 ///
 /// A file whose representation context names no length unit or plane angle unit is refused
