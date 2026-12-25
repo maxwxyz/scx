@@ -1,0 +1,306 @@
+519 OPEN maxwxyz claude/step-validation-attributes | scx-step: the numbers of user attributes and of PMI records a STEP file states are compared with those read
+518 OPEN bherbruck codex/shared-cap-weights | Fit exchanged spline fields under the existing GPU preview limit
+517 OPEN bherbruck codex/spline-caps-as-field | Recover a portable scalar field from paired spline caps after STEP exchange
+516 OPEN bherbruck codex/thin-quilt-gaps | Prove separation for thinner implicit layers on the same samples
+515 OPEN bherbruck codex/conforming-height-pair | Refine two field graphs on one grid for a tapered STEP solid
+514 OPEN bherbruck codex/nurbs-support-distance | Certify distance at a spline trim with a supporting plane through the witness
+513 OPEN bherbruck codex/paired-graph-quilts | Close two implicit graphs into a solid with certified separation
+512 OPEN bherbruck codex/axis-graph-quilts | Certify and close implicit graphs along X, Y or Z
+511 OPEN bherbruck codex/meridian-endpoint | Resolve retained spherical seam endpoints in STEP distance queries
+510 OPEN bherbruck codex/trimmed-graph-proof | Prove when a trimmed spline or sphere has no closer interior point
+509 OPEN bherbruck codex/trimmed-face-distance | Exclude distant trimmed faces from ambiguous distance checks
+508 OPEN bherbruck codex/closed-graph-quilt | Close an implicit graph to a NURBS solid and query it after STEP exchange
+507 OPEN bherbruck codex/sphere-meridian-proof | Prove that a spherical seam contains the radial foot before using its distance
+505 OPEN bherbruck codex/spherical-field-support | Resolve native sphere queries at poles and cavity centres
+504 OPEN bherbruck codex/step-field-edit | Probe imported STEP solids as implicit fields and export checked spherical cuts
+502 OPEN bherbruck codex/indexed-native-queries | Prune native B-rep closest-face queries with conservative box bounds
+501 OPEN maxwxyz claude/step-dense-parameters | scx-p21: read a file of two-byte parameters within the memory promised
+500 OPEN bherbruck codex/certified-graph-quilt | Certify a single implicit sheet and quilt it into a C1 NURBS face
+498 OPEN maxwxyz claude/step-fuzz-targets | scx-fuzz: fuzz targets for the STEP readers, run on a schedule
+497 OPEN maxwxyz claude/step-turned-shell-finding | scx-step: a face turned with its shell is a finding, points at no pole are left out
+496 OPEN maxwxyz claude/step-ball-ring-side | scx-step: keep the right side of a ball or a ring
+495 OPEN bherbruck codex/indexed-shell-queries | Accelerate signed mesh queries while preserving distant ray crossings
+494 OPEN maxwxyz claude/step-construction-geometry | scx-step: construction geometry is a list of its own for each part
+493 OPEN bherbruck codex/field-to-body | Round-trip implicit solids through native B-reps and add revisioned triangle queries
+492 OPEN maxwxyz claude/step-validation-meshes | scx-step: the number of triangles, area, centre and box of a part's meshes are compared and written as validation properties
+491 OPEN maxwxyz claude/step-tessellated-write | scx-step: write meshes as tessellated solids and shells
+490 OPEN maxwxyz claude/step-reference-count | scx-p21: a second REFERENCE section takes the place of the first in the count of missing records
+489 OPEN maxwxyz claude/step-unused-content-findings | scx-step: corrections to what an import names as unused
+488 OPEN maxwxyz claude/step-validation-items | scx-step: validation values of single bodies, faces and edges, a part's bounding box, and a limit for each kind of value
+487 OPEN maxwxyz claude/step-tessellated-items | scx-step: read tessellated curves, points, wires, sets and repositioned items, and a part's alternative shapes
+486 OPEN bherbruck codex/field-zero-evidence | Isolate edge roots and flag hidden cavities in mixed implicit cells
+485 OPEN maxwxyz claude/step-unknown-si-prefix | scx-p21: a unit with an SI prefix STEP does not define has no stated size
+484 OPEN bherbruck codex/field-document | Save a standalone implicit mount in SolidCraft and check preview staleness on reopen
+483 OPEN bherbruck codex/implicit-hardware-studio | Exercise field queues on physical Vulkan and browser WebGPU and render interactive sections
+482 OPEN maxwxyz claude/step-validation-assembly | scx-step: an assembly's children and notional centroid, and a placed part's centre, are compared and written as validation properties
+479 OPEN maxwxyz claude/step-ledger-rows | STEP: every ledger row has its case or its reason, and the faults that turned up are mended
+478 OPEN maxwxyz claude/step-drawn-pmi-write | scx-step: write drawn PMI: planes, callouts, placeholders and saved views
+477 OPEN maxwxyz claude/step-saved-views | scx-step: read the saved views of a file: cameras, sections and what they show
+475 OPEN maxwxyz claude/qif-read | scx-qif: read a part's model, identifiers and requirements
+474 OPEN maxwxyz claude/step-material-products | scx-step: a material that is a product of its own, or on one occurrence, is read
+473 OPEN maxwxyz claude/step-zero-length-edges | STEP import: a straight edge without length is left out of its loops
+472 OPEN maxwxyz claude/qif-results | scx-qif: read measured results with the requirement each answers
+471 OPEN maxwxyz claude/qif-requirements | scx-qif: write a part's PMI as QIF features, datums and characteristics
+470 OPEN maxwxyz claude/step-pmi-dimensions | scx-step: complete PMI dimensions, read and written
+469 OPEN maxwxyz claude/step-attributes-write | scx-step: STEP export writes descriptions, reference designators and user attributes
+468 OPEN maxwxyz claude/step-drawn-pmi | scx-step: read the PMI a file draws: callouts, planes, links and placeholders
+467 OPEN maxwxyz claude/step-pmi-tolerances | scx-step: complete geometric tolerances, read and written
+466 OPEN maxwxyz claude/step-tessellated-solids | scx-step: read tessellated faces, shells and solids, and place them beside the bodies
+465 OPEN maxwxyz claude/step-ids-write | scx-step: write persistent identifiers, in edition 4 only
+464 OPEN maxwxyz claude/step-external-join | scx-step: join external files into one assembly, and write one file per part
+460 OPEN maxwxyz claude/step-attributes-read | scx-step: a STEP file's user attributes are read, typed and with their units
+461 OPEN maxwxyz claude/step-ids-read | scx-step: read the persistent identifiers of AP242 edition 4
+462 OPEN maxwxyz claude/qif-model | scx-qif: write a part's model as QIF 3.0 with persistent identifiers
+463 OPEN maxwxyz claude/step-composite-write | scx-step: write composite parts in AP242 edition 4 and check their stated counts
+459 OPEN maxwxyz claude/step-unused-content | scx-step: an import names what the file holds and no reader takes
+458 OPEN maxwxyz claude/step-cut-off-files | scx-p21: an option to take the whole records of a file without its end
+457 OPEN maxwxyz claude/step-composite-plies | scx-step: read laminate tables, plies and fibre directions of composite parts
+456 OPEN maxwxyz claude/step-general-tolerances | scx-step: general tolerances are written and read
+455 OPEN maxwxyz claude/step-symbol-texts | scx-step: surface texture and weld symbols as text, read into their zones
+454 OPEN maxwxyz claude/step-pmi-notes | scx-step: the text notes of a part's PMI are written and read
+453 CLOSED maxwxyz claude/jt-exact-shapes | scx-jt: read exact shapes as a neutral model
+452 CLOSED maxwxyz claude/jt-meshes | scx-jt: read triangle meshes at each level of detail
+451 CLOSED maxwxyz claude/jt-decoders | scx-jt: decoders for packed segments, integer packets and quantisers
+450 OPEN maxwxyz claude/step-external-files | scx-step: the external files a part names, as text the kernel never opens
+449 CLOSED maxwxyz claude/xml-crate | scx-xml: bounded XML reader and writer on the standard library
+448 CLOSED maxwxyz claude/flate-crate | scx-flate: Deflate and zlib data on the standard library, with a limit for the output
+447 OPEN maxwxyz claude/step-validation-outcomes | scx-step: every validation value a STEP file states gets an answer: matches, differs, not checked or not stated
+446 OPEN maxwxyz claude/step-export-omitted | scx-step: STEP export leaves out PMI it cannot write and lists it, or refuses with a strict option
+445 OPEN maxwxyz claude/pmi-model-crate | scx-pmi-model: the PMI records as a base crate
+444 OPEN maxwxyz claude/step-pmi-losses | scx-step: a PMI import names every modifier, zone and note it does not keep
+443 CLOSED maxwxyz claude/step-spline-end-knots | scx-p21: read a B-spline with an unused control point at its end
+442 OPEN maxwxyz claude/step-linked-placements | scx-p21: placements listed in plainly linked representations say which side they are on
+441 CLOSED maxwxyz claude/jt-write-meshes | scx-jt: write parts, instances and meshes as JT
+440 CLOSED maxwxyz claude/jt-structure | scx-jt: read the structure of JT files
+439 OPEN maxwxyz claude/step-export-edition | scx-step: STEP export takes the lowest edition of AP242 that fits, or the one named
+438 OPEN maxwxyz claude/step-short-names | scx-p21: read every short entity name of ISO's list, and write none
+437 CLOSED maxwxyz claude/step-unknown-length-unit | scx-p21: a length or plane angle unit of no stated size is missing, not 1
+414 CLOSED voki6 codex/open-pinched-cut-rims | Open pinched cut rims and keep the requested plane at exact contact
+413 CLOSED jyviko round-past-narrow-end | scx-blend: a round past a narrowed end is ended by the slanted wall's plane in the crease trim too
+412 OPEN voki6 codex/resume-pocket-offset | Resume an offset through interrupted pocket walls and stop at full breakthrough
+411 CLOSED jyviko closed-net-seam | The end rows of a closed net are one row in the health check's fold test
+410 CLOSED voki6 codex/offset-opening-wall | Let an inward pocket wall offset break through a plate edge
+409 CLOSED jyviko corner-ball-strip | scx-check: a corner ball's bound holds the points between an unshared edge and its trim
+407 CLOSED jyviko same-surface-two-nets | scx-ssi: two nets of one surface are no longer answered as not meeting
+406 CLOSED jyviko near-flat-loft-walls | polyhedron: a face lies on the plane its corners are held to
+403 OPEN jyviko torus-inner-equator | scx-tess: a torus with a narrow hole is meshed without cutting it all as finely as the hole
+402 CLOSED jyviko first-hit-of-a-ray | scx-bodyq: `pick_first`, the first face a ray meets
+401 CLOSED mattiasgronlund ball-beside-a-pole-on-main | Combine a ball with a cube whose corner stands just beside the ball's pole
+398 OPEN voki6 codex/ordered-end-blends | Order bevel and round rebuilds across three levels of contact
+397 CLOSED voki6 codex/meter-charted-bound | Meter tight UV bounds in face-pair checks
+396 CLOSED voki6 codex/local-bevel-waste | Protect distant posts connected above an isolated bevel cut
+395 OPEN voki6 codex/stopped-blend-ends | Rebuild a named chamfer after the round it terminates on
+394 CLOSED voki6 codex/bevel-past-round | Let a moving bevel pass a round and leave distant material intact
+393 OPEN voki6 codex/restore-blend-supports | Rebuild dependent blends after moving their supports
+392 CLOSED voki6 codex/homogeneous-joint | Retain uncertain spline joints when stored controls disagree
+391 CLOSED voki6 codex/local-spline-trims | Resolve stalled mass integration near a distant cylinder seam
+390 CLOSED voki6 codex/short-joint-proof | Keep the spline kink check stable for short handles far from the origin
+389 OPEN voki6 codex/open-arc-trace | Keep chamfer rails on the same turn of an open circle or ellipse
+388 CLOSED jyviko loft-end-angle | A loft's end angle holds along the whole end
+387 CLOSED voki6 codex/rail-station-proof | Avoid a futile search for a crease when recognizing spline rails
+386 CLOSED voki6 codex/tangent-rim-window | Keep a cone section closed at a translated cylinder rim
+384 CLOSED voki6 codex/touching-bevel | Carry and restore a bevel through contact and four wall crossings
+383 CLOSED voki6 codex/first-tangent-rung | Mesh a tangent bevel up to its first resolved rung
+382 CLOSED voki6 codex/nearby-spline-gaps | Keep point-to-spline gap searches precise on distant stock
+381 CLOSED voki6 codex/trim-crossing-bevel | Let a translated bevel cross a cylindrical wall and close on return
+380 CLOSED jyviko replace-foot-on-surface | scx-local: a point within the zone of its foot is read where a replaced face's side is decided
+379 CLOSED jyviko tess-angle-floor | scx-tess: the angle's floor widens the turning bound instead of dropping it
+377 CLOSED jyviko distance-rounding | scx-bodyq: a distance search ends at the rounding its bounds give up
+376 CLOSED voki6 codex/preserve-uniform-scale-axes | Keep oblique frame axes unchanged through positive uniform scales
+375 CLOSED voki6 codex/bound-charted-tube | Bound charted cylinder trims before checking the wall against a cap
+374 CLOSED voki6 codex/rim-seam-alignment | Keep a shared seam vertex when moving a chamfer or cylindrical wall sideways
+373 CLOSED voki6 codex/taper-mesh-chord | Keep thin curved bands meshed beside a sagging boundary chord
+372 CLOSED voki6 codex/connected-taper-cuts | Restore conical walls across intersecting flats
+371 CLOSED voki6 codex/heal-taper-seam | Keep an editable seam when deleting several flats on a taper
+366 CLOSED voki6 codex/discarded-ring-apex | Heal adjacent rounds when a chamfer extension reaches its apex
+365 CLOSED voki6 codex/carry-recess-lip | Translate a spherical recess and its lip across a side wall
+364 CLOSED voki6 codex/continue-circular-seams | Keep a tilted groove lip on its side of a circular seam
+362 CLOSED voki6 codex/refine-unbounded-trims | Allow island offsets in a tilted ring groove by refining unbounded trim boxes
+361 CLOSED voki6 codex/project-target-stroke | Preserve the final chord when a replacement chart starts far along the plane
+360 CLOSED voki6 codex/separate-recess-strokes | Follow both inward planes when a spherical recess divides a cap
+359 CLOSED voki6 codex/meter-bar-proofs | Respect promotion controls and preserve round-bar contact under chart shifts
+358 CLOSED voki6 codex/retain-equator-bound | Recompute the joined torus seam bounds after scaling
+357 CLOSED voki6 codex/restore-rational-cylinder | Carry a flat through contact on certified rational cylinder patches
+356 CLOSED voki6 codex/close-torus-section | Restore the outer torus seam as a planar cut leaves the ring
+355 CLOSED voki6 codex/prove-sparse-crossings | Certify sparse near-tangent crossings after rigid placement
+354 CLOSED voki6 codex/keep-taper-cap | Keep the incident cap in a scaled taper heal
+353 CLOSED voki6 codex/separate-ball-caps | Keep disjoint flats editable on a rotated ball
+352 CLOSED voki6 codex/taper-tip-heal | Heal both rims when a flat meets the small end of a frustum
+351 CLOSED voki6 codex/chart-frame-after-placement | Keep chart-backed trims aligned when scaling a placed body
+350 CLOSED voki6 codex/round-stock-supports | Carry a planar cut through chord loss on a frustum and off a sphere
+349 CLOSED voki6 codex/stationary-bar-contact | Use the final disk when a cap meets a stationary flat
+347 CLOSED voki6 codex/paired-bar-chords | Carry a cylinder flat across the chord of a moving cap
+345 CLOSED voki6 codex/carry-meeting-rounds | Carry meeting cap and upright rounds when moving a cylinder flat
+343 CLOSED voki6 codex/pass-annular-rims | Let moving caps pass full conical rims onto cylindrical walls
+342 CLOSED voki6 codex/rejoin-cut-trims | Rejoin analytic trims across a removed flat in every placement
+341 CLOSED voki6 codex/balance-joint-cells | Balance curved joint subdivisions on dense ruled strips
+339 CLOSED voki6 codex/bar-tip-continuation | Keep the other flat editable when a chord reaches a cylinder tip
+338 CLOSED voki6 codex/grazed-knot-ports | Link a grazing corner to its surviving neighbour only once
+337 CLOSED voki6 codex/conical-cap-events | Carry round bar caps across axial cuts and a tapering rim
+335 CLOSED voki6 codex/reblend-support-history | Keep face history when a round or chamfer is rebuilt at a mitre
+333 CLOSED voki6 codex/shared-bar-chord | Restore clipped cylinder ends after a partial chord crossing
+332 CLOSED voki6 codex/clipped-bar-events | Carry clipped cylinder ends across side chords in both directions
+330 CLOSED voki6 codex/terminated-chamfer | Preserve chamfers ending at a round through support edits
+329 CLOSED voki6 codex/round-bar-flats | Carry side flats across the ends of a round bar
+328 CLOSED voki6 codex/narrow-cylinder-section | Keep elliptical sections across narrow cylinder strips
+327 CLOSED voki6 codex/curved-bridge-mend | Mesh narrow bridges between curved trims after a stalled fold repair
+326 CLOSED voki6 codex/overlap-bevel-ends | Preserve both chamfer cuts past a shared connector
+325 CLOSED voki6 codex/round-window-trims | Close and reopen planar windows across round recesses
+324 CLOSED voki6 codex/mixed-corner-supports | Carry both rounds of a mixed corner through supported face edits
+323 CLOSED voki6 codex/reuse-chart-trims | Reuse curved face samples and triangle checks through local trim edits
+322 CLOSED voki6 codex/shared-heal-work | Keep surface extensions and chain diagnosis inside the heal budget
+321 CLOSED voki6 codex/bevel-ridge-events | Let planar bevels close together and pass fixed ridge ends
+315 CLOSED N3MI-DG lab-spikes | Case lab: the spikes case (spindles revolved about their chords), with its points
+301 CLOSED brett19 codex/parallel-xtask-lint | xtask: parallelize formatting and static lint checks with bounded concurrency
+282 CLOSED N3MI-DG lab-angled-corner-block | Case lab: angled_corner_block, a blended corner cut back by two leaning planes with a hole through it
+271 MERGED bherbruck ci/blacksmith-runners | ci: run the last four GitHub-hosted jobs on Blacksmith
+265 CLOSED brett19 codex/scx-compile-time-96f52397 | Reduce NURBS and B-rep compile costs and group scx-curve integration tests
+264 CLOSED jyviko delete-cross-bore | scx-local: deleting a bore a cross hole runs through leaves the block less the hole
+263 CLOSED jyviko blend-mitre-rails-crossing | scx-blend: a net turn mitre traced under Sample ends where its rails are trimmed
+262 CLOSED jyviko blend-join-leaning-side-edge | scx-blend: a Join across a leaning side edge is owned by the link it leans toward, in its section's own plane
+261 CLOSED jyviko tess-grid-chord | scx-tess: a grid face's chord is held to its least radius, so a coil meshes at any chord
+260 MERGED jyviko coincide-knot-in-place | scx-nurbs-surface: an exact knot insertion works in place, not on a copy of the curve
+259 CLOSED jyviko brep-pcurve-gap | scx-brep: an exact pcurve standing off its edge records its proved gap
+258 CLOSED jyviko stitch-dense-pieces | scx-stitch: a sew's pieces after the first are numbered densely and named back in the body's ids
+257 CLOSED jyviko step-loose-bound | scx-step: a gap proved within the file's allowance by a loose bound is searched on
+256 CLOSED jyviko step-faces-alone | scx-step: reading a large body's faces is linear, not quadratic, in its faces and edges
+255 MERGED jyviko bodyq-pick-rays | scx-bodyq: a ray crossing a sphere or cylinder outside its face reads only its ends
+254 MERGED jyviko bodyq-revolved-flat | scx-bodyq: a whole-turn revolved face answers whether it is flat
+253 MERGED jyviko bodyq-point-no-normal | scx-bodyq: a boundary point where its face has no normal is answered, its normal none
+252 CLOSED jyviko delete-blend-sets | scx-local: face.delete closes whole-loop cycles and gates a blend set's heal in pieces
+251 CLOSED jyviko boolean-bore-tangent-plug | scx-boolean: a plug filling a bore tangent inside a wider bore joins
+250 CLOSED bherbruck codex/scx-review-handoff | Document when SCX pull requests enter review and landing
+245 CLOSED voki6 codex/directed-side-rows | scx-tess: group directed sides by start for crack checks
+243 CLOSED voki6 codex/chart-refinement-rounds | scx-tess: reuse matching triangulation rounds on repeated curved charts
+242 CLOSED voki6 codex/index-retained-loops | scx-brep: reuse loop records and surface bounds across trim edits
+241 CLOSED voki6 codex/placed-cylinder-chart | scx-surface: bound carried cylinder trims in their original chart
+240 CLOSED voki6 codex/reuse-tube-enclosures | scx-check: reuse pcurve enclosures and surface bounds within a tube cut
+239 CLOSED bherbruck codex/field-budget | Make native snapshots explicitly caller-metered and share the motor probe budget
+238 CLOSED bherbruck codex/field-gradient | Report the causal graph node for an undecided gradient
+237 CLOSED voki6 codex/closed-section-arcs | scx-local: heal across the parameter cut of a closed spline
+234 CLOSED bherbruck codex/field-review-174 | Address field review findings on missing assets, collinear faces and record ownership
+233 CLOSED bherbruck codex/field-ring | Avoid inverted diagonals in concave dual contouring rings
+231 CLOSED bherbruck codex/field-seat-230 | Exclude distant plane and cylinder supports in hybrid nearest-point queries
+229 OPEN bherbruck codex/field-solidcraft | Author SCXF in TypeScript and inspect revisions through SolidCraft
+228 OPEN bherbruck codex/field-jit | Prototype optional runtime compilation of SCXF into a native worker
+227 CLOSED bherbruck codex/field-wgsl-sharing | Share repeated field evaluations within each WGSL coordinate frame
+226 CLOSED bherbruck codex/field-adaptive | Coarsen dual meshes with topology and distance checks
+225 CLOSED bherbruck codex/field-parameters | Differentiate field studies and fit a parametric wing
+224 CLOSED bherbruck codex/field-regional-render | Specialize field graphs by region and render sampled surfaces directly
+222 CLOSED voki6 codex/orient-sphere-poles | scx-brep: preserve shell orientation when a spherical seam disappears
+221 CLOSED voki6 codex/spherical-chart-poles | scx-tess: close spherical charts with two isolated pole loops
+220 CLOSED voki6 codex/keep-rib-tangent | scx-blend: keep a three-sided corner from folding at its point end
+219 CLOSED voki6 codex/display-face-budget | scx-tess: discard face charges truncated by a saturated counter
+218 MERGED voki6 perf/nurbs-rail-pairs | scx-local: prove seam angles only for viable NURBS rail pairs
+217 MERGED voki6 fix/cylinder-trim-reach | scx-check: bound trim contact along cylinder rulings at spline corners
+215 MERGED voki6 fix/pass-recess-rim | scx-offset: split a supporting plane crossing the rim of a round recess
+214 MERGED voki6 fix/parallel-circle-branches | scx-local: keep transverse circle cuts on the same branch during plane offsets
+213 MERGED voki6 fix/plane-corner-strips | scx-check: bound plane contacts near two adjoining sides of a surface net
+212 MERGED voki6 fix/refine-crease-chords | scx-tess: keep curved patches visible when refinement stalls against a crease
+211 MERGED voki6 feat/planar-face-collapse | scx-offset: close planar offsets at a ridge or a common apex
+210 MERGED voki6 perf/reuse-face-interiors | scx-tess: reuse verified insertion blocks within changed face charts
+209 MERGED voki6 feat/direct-edit-continuations | scx-offset: continue direct edits across steps, open bores and rounded ends
+208 MERGED voki6 perf/edited-face-pairs | scx-check: query the face tree from changed faces during proved edits
+207 MERGED voki6 perf/local-display-wires | scx-tess: reuse stable wire points and isolate display invalidation by face
+206 MERGED voki6 perf/preserve-dense-ids | scx-brep: minimise id changes when compacting for incremental consumers
+205 MERGED voki6 perf/bound-circular-tangencies | scx-bodyq: bound tangency on circular edges of toroidal rounds
+204 CLOSED voki6 perf/mitre-station-plane | scx-surface: certify mitred rim spans on their station ellipse
+203 MERGED voki6 perf/merged-vertex-search | scx-boolean: share merged vertex lookups across edge middles
+202 MERGED voki6 perf/reuse-display-faces | scx-tess: reuse unchanged face meshes between display requests
+201 MERGED voki6 perf/circular-region-classification | scx-planar: reuse the radius band in circular region queries
+200 MERGED voki6 perf/line-hull-endpoints | scx-curve: reuse certified endpoints when splitting a line hull
+199 MERGED voki6 perf/share-motion-coefficients | scx-local: share the planes and vertex tracks of one motion query
+198 MERGED voki6 perf/common-section-cuts | scx-boolean: filter shared cuts before looking up doubled sections
+197 MERGED voki6 perf/paired-sin-cos | scx-num: share the reduction and fast kernels in paired sine and cosine
+196 MERGED voki6 perf/bernstein-rows | scx-algo: multiply single rows and columns of Bernstein coefficients directly
+195 MERGED voki6 perf/shifted-end-turn | scx-local: carry parallel ends through a turn followed by a shift
+194 MERGED voki6 feat/roll-rim-over-corner | scx-blend: roll a smaller rim around larger selected corners
+193 MERGED voki6 perf/closed-cylinder-panels | scx-tess: connect matched rims on complete cylindrical walls
+192 MERGED voki6 fix/cylindrical-rail-side | scx-local: preserve the material side of replaced cylinders
+191 MERGED voki6 fix/meter-delete-plan | scx-local: meter planning and pcurve work for a closed deletion
+190 MERGED voki6 fix/consumed-rail-side | scx-blend: let a rail roll past the side it consumes on the end face
+189 MERGED voki6 perf/planar-vertex-distance | scx-offset: skip redundant lengths when joining and sampling planar edges
+188 MERGED voki6 fix/shared-landing-edge | scx-local: let end and interior treads land on the same plane
+187 MERGED voki6 perf/whole-body-replacement | scx-brep: avoid copying discarded geometry in whole-body replacements
+186 MERGED voki6 fix/strip-refinement-work | scx-tess: respect short edge limits and stops during strip refinement
+185 MERGED voki6 perf/reuse-rim-accuracy | scx-check: reuse recorded rim boxes across face pairs
+184 MERGED voki6 perf/drop-spent-loop-seeds | scx-brep: drop an empty loop seed after edge splits
+183 MERGED voki6 perf/cdt-enclosure | scx-algo: avoid scanning every triangle for each inserted circumcentre
+182 MERGED voki6 fix/size-crease-ends | scx-check: decide the tangent end of a crease between neighbouring rounds
+181 MERGED voki6 perf/stream-expansion-sums | scx-num: stream exact expansion sums for planar motion queries
+180 MERGED voki6 fix/parallel-end-work | scx-local: match the replacement budget when turning parallel ends
+178 MERGED voki6 fix/tangent-rib-direction | scx-blend: carry a shallow intersection to its tangent end
+177 MERGED voki6 perf/turn-parallel-ends | scx-local: carry parallel ends together along shared wall rulings
+176 MERGED voki6 perf/reuse-band-bounds | scx-blend: reuse rail enclosures across band crossing tests
+174 CLOSED bherbruck codex/scx-field-hybrid-172 | Native field expressions, hybrid solid queries and STEP integration
+173 MERGED voki6 feat/direct-edit | scx-offset: direct face edits through topology changes with blend preservation
+166 MERGED voki6 fix/keep-nurbs-rims-unboxed | scx-blend: keep non-analytic rim edges in the boundary check
+165 MERGED voki6 fix/charge-cylinder-projections | scx-check: account for each clipped hull in cylinder separation
+164 MERGED voki6 fix/rail-exit-bracket | scx-blend: check the end face up to the traced rail endpoint
+163 MERGED voki6 perf/fit-cell-nets | scx-surface: reuse knot cell nets across spans in a pcurve fit
+162 MERGED voki6 perf/split-loop-cells | scx-brep: keep untouched loops and their bounds when splitting an edge
+158 MERGED voki6 fix/finite-wall-edges | scx-check: use the finite extent of straight edges in crossing checks
+156 MERGED voki6 fix/pole-across-remote-round | scx-blend: clear remote edges on a round with a stationary ball
+155 MERGED voki6 fix/cylinder-rim-separation | scx-check: separate a cylinder and a trimmed patch along the cylinder axis
+154 MERGED voki6 fix/draft-distant-rounds | scx-local: account for cylinder normal roundoff on distant drafts
+152 MERGED voki6 perf/sloping-cylinder-strips | scx-tess: choose the cylinder strip from its boundary and refine it in place
+151 MERGED voki6 perf/cylinder-band-boxes | scx-local: check separated cylinder rims before subdividing the wall
+150 MERGED jyviko pr/blend-mitre-clear-by-slab | scx-blend: a face is clear of a saddle mitre's piece by its slab along its normal, whatever its surface
+149 MERGED jyviko pr/check-box-pair-sweep | scx-check: form a face pair's box pairs by a sweep instead of listing their product
+148 MERGED jyviko pr/check-outside-by-pcurve | scx-check: bound a branch piece outside a face by its pcurve and its distance from the edges
+147 MERGED jyviko pr/check-edge-distance-threshold | scx-check: ask a piece's edge distance against the threshold the search sets it aside by
+146 MERGED voki6 fix/open-through-bores | scx-local: reduce crossing work as through bores move across a side
+144 MERGED voki6 fix/turn-shared-cylinder-rims | scx-local: keep closed rims winding around a fixed cylinder as its caps tilt
+142 MERGED voki6 perf/finish-sample-rows | scx-brep: reuse edge and pcurve samples during geometry checks
+140 MERGED voki6 perf/draft-band-vertices | scx-local: reuse face bounds and vertex checks when drafting multiple walls
+139 MERGED voki6 perf/plane-blend-crease | scx-check: prove plane creases on blends with exact nets
+138 MERGED voki6 fix/draft-tangent-rulings | scx-local: keep the common ruling when drafting tangent pocket walls
+137 MERGED voki6 perf/stream-piece-points | scx-curve: collect each piece’s control points directly in the hull
+136 MERGED voki6 fix/redraft-tilted-plane | scx-local: set a tilted plane’s draft from the pull about its existing hinge
+135 MERGED voki6 perf/boolean-join-ends | scx-boolean: update incident edges in place after a join
+134 MERGED voki6 perf/incircle-adapt-frame | scx-num: keep the adaptive incircle stages out of line
+133 MERGED voki6 fix/offset-rim-crossings | scx-offset: recognise a hole breaking through the outer rim
+132 MERGED voki6 perf/uv-loop-runs | scx-local: store one advancing interval per trim piece
+131 MERGED voki6 perf/tess-repeat-charts | scx-tess: reuse the initial triangulation of repeated curved patches
+130 MERGED voki6 perf/boolean-face-components | scx-boolean: link face components by sorted slot
+129 MERGED voki6 perf/offset-plane-lenses | scx-offset: check for an empty planar lens before looking for closing events
+128 MERGED voki6 perf/offset-reaches | scx-offset: reuse section margins for thread separators and creases
+127 MERGED voki6 perf/coincident-piece-points | scx-boolean: reuse draft face interior points across coincident pairs
+126 MERGED voki6 perf/shared-landing-sides | scx-local: avoid repeated side scans when moving faces onto a common plane
+125 MERGED voki6 perf/crevice-neighbours | scx-local: skip non-cylindrical neighbours when finding a crevice
+124 MERGED voki6 perf/index-moved-levels | scx-local: index the moving faces when looking for closing and landing levels
+123 MERGED voki6 perf/cdt-side-storage | scx-algo: reuse the flip stack and look up CDT sides without allocating
+122 MERGED voki6 perf/compensated-circle | scx-num: filter nearly cocircular points before building expansions
+121 MERGED voki6 perf/clean-move-report | scx-local: reuse a clean replacement report when moving faces
+120 MERGED voki6 fix/guard-small-products | scx-num: account for amplified underflow in incircle and orient3d
+119 MERGED voki6 perf/skip-plane-uses | scx-tess: skip planar and unselected face loops when sampling edges
+118 MERGED voki6 perf/group-work-box | scx-local: bound the farthest foot for groups of planes and cylinders
+117 MERGED voki6 perf/cracks-by-fin | scx-tess: read fins directly when checking the mesh for cracks
+116 MERGED voki6 perf/cap-pole-neighbours | scx-local: check only neighbouring spheres for poles, once per face
+115 MERGED voki6 perf/trace-hole-boxes | scx-boolean: index enclosing pieces when nesting holes in an imprint
+114 MERGED voki6 perf/face-order-marks | scx-brep: read use marks once in face order for body-wide reports
+113 MERGED voki6 perf/vertex-dip-ends | scx-boolean: skip section-end distances for points that cannot leave a tip
+112 MERGED voki6 perf/finish-column-levels | scx-ssi: reduce copying in column formation and paired root evaluations
+111 MERGED voki6 perf/bernstein-halves | scx-ssi: reuse both halves of each Bernstein split in fourth derivative bounds
+110 MERGED voki6 perf/gap-span-blossoms | scx-surface: share de Boor levels across each span of the curve gap bound
+109 MERGED voki6 perf/stream-hull-rows | scx-curve: finish hull blossoms without storing the whole triangle
+108 MERGED voki6 perf/centre-from-root | scx-surface: keep the centre from the final station box evaluation
+107 MERGED voki6 perf/fold-half-station | scx-blend: reuse the midpoint station when halving a fold check
+106 MERGED voki6 perf/incircle-rectangle | scx-num: recognize exact rectangle ties in incircle before building expansions
+105 MERGED voki6 perf/length-cone-cosine | scx-nurbs: evaluate one cosine per tangent cone in the length bound
+103 MERGED voki6 perf/analytic-jet-products | scx-surface: reduce interval work in analytic patch jets
+102 MERGED voki6 perf/deviation-prefix | scx-nurbs: share de Boor levels in curve deviation
+101 MERGED voki6 perf/blend-series | scx-surface: reuse Taylor products for NURBS blend partials
+90 CLOSED jyviko pr/loft-connector-cut | scx-make: a connector's cut of one drawn segment is no joint of two curves
+89 CLOSED jyviko pr/flat-fill-hidden-centre | scx-algo: the flat fill adds a triangle's circumcentre only where the triangle sees it
+81 CLOSED jyviko pr/loft-square-end | loft: a square or drafted end leaves its section at one length, so the wall is smooth across the section's knots
+59 CLOSED jyviko pr/tangent-loops | A face whose two loops touch at a point: checked clean and meshed whole
+16 CLOSED jyviko pr/offsets-proved | Offsets, shell and thicken: prove fold walls, partings, vertex caps, swept sheets and a shell's room
+15 CLOSED jyviko pr/blends-proved | Blends: a rail beside another blend's band is proved clear in closed form, and the rounds at a mitre of two net rounds are certified nets
+14 CLOSED jyviko pr/booleans-proved | Booleans and intersection: a run along a closed rim and a band node in a proved crossing's reach are proved
+13 CLOSED jyviko pr/sweeps-proved | Sweeps, folds and sewing: a spline path of lines and arcs sweeps exact, a slanted line folds onto a bend as its helix, and a sheet sewn along its own cut keeps no slit
+5 MERGED jyviko pr/screw-walls-meridian | Screw sweep: a wall the motion runs along is generated by its meridian section, so its cuts build
+4 MERGED jyviko pr/draft-closed-spline-seam | scx-surface: a drafted wall closes across a smooth seam, so a closed spline side drafts (PF866)
+3 CLOSED AlexMitchellMus fix/g2-corner-derived | scx-surface, scx-blend: add Fullness::Unimodal G2 section and 3D MVS G2 corner fill
+2 CLOSED brett19 owing-pilot-1 | Sampled boundary, pilot: Owing<T>, Debts, #[proof_owed] and a ratchet
+1 CLOSED AlexMitchellMus fix/g2-section-and-corner | Fix/g2 section and corner
