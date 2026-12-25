@@ -741,6 +741,11 @@ fn procedural_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
 /// part too wide to keep its tangent from zero leaves a drafted wall's turning normal with
 /// no enclosure, as [`definition_along`] says).
 fn slopes_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
+    if let Definition::DraftWall(_) = p.definition()
+        && let Periods::Over(n) = over_periods(p.domain(), uv, |e| slopes_normal(p, e), vec_hull)
+    {
+        return n;
+    }
     let (cu, cv) = p.cuts(1);
     let us = parts((uv.min().x, uv.max().x), cu)?;
     let vs = parts((uv.min().y, uv.max().y), cv)?;
@@ -1582,6 +1587,14 @@ fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
         && p.net_over(&uv).is_some()
     {
         return nurbs_along(n, d, uv);
+    }
+    // A wall that closes is read on its own turn, each side of its seam apart: the
+    // definition's partials below are the generator's as it is stored there (row PF8949).
+    if let Definition::DraftWall(_) = p.definition()
+        && let Periods::Over(a) =
+            over_periods(p.domain(), uv, |e| procedural_along(p, d, e), Along::hull)
+    {
+        return a;
     }
     let u = (uv.min().x, uv.max().x);
     let v = (uv.min().y, uv.max().y);

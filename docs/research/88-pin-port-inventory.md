@@ -166035,3 +166035,14 @@ Not every false bound is closed by these: the one at ordinary weights stays (PF9
 - The answer is held to the segments' own nearest place, to 1e-9 of the segment and the distance. Past that the foot is refused (`NurbsInversion`): with weights so few of the least double, or so far apart, that no parameter
   reaches the place, the nearest parameter's point is another place. Within 1e-90 to 1e90 the bits are as they were.
 - sampled: none new. retries: none. splits: none.
+
+## PF8949 as built (2026-12-25): a closed spline wall's other turns
+
+- **PF8949, a closed wall's other turns.** A `DraftWall` whose spline generator closes smoothly states a period in `Procedural::domain`, and the enclosure readers take a box into it (`over_periods`), but its points
+  past the knots ran on along the generator's end span. The meaning kept is the pin's (`EvalSurface::wrap`): a parameter past the range is moved by whole periods into it, one in the range, its ends
+  included, is read as it is. `DraftWall::home` does it for every scalar the wall is read in, a box in the parts of the copies it meets, so the point, the jet, the wall's line and the fit's enclosures are of one surface.
+  `DraftWall::pieces` gives a turn's lines on either side, `partials_over_piece` reads a piece on its own copy, a blend's stations see the seam's lines, and `extended` finds nothing to extend within a
+  period and refuses more than one (`OutsideDomain`), as for a conic's turn. The pin takes a parameter within 1e-12 of an end as that end; scx moves it, the same point to that distance.
+- **One reduction.** A parameter is moved back by `ParamDomain::turned_to`, the value to a rounding of what `ParamDomain::wrapped` and `turned_back` round outward about, in the point, the jet and the wall's line; its derivatives are
+  kept. Subtracting the rounded product `turns * period` put a point 2e-5 outside its own certified projection at 2^36 + 1 turns of a period of 1.1, and already missed it at 4097 (t2 1294B).
+- sampled: none new. retries: none. splits: none.
