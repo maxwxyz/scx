@@ -167032,7 +167032,14 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
 ## PF7118, PF7209, PF9143 as built, slice 4 (12-25): a rim a support's seam parts takes one blend
 - **The rule.** `Chain::over_the_edge` is the one maker of a pair: a constant round or an equal chamfer over an open chain of
   exactly two links, both run the same way, which `LinkEdge::of` proves to be one stretch of one curve between the same two faces;
-  no turn, side edge or wedge of another chain at it. Every other chain keeps its links, as before.
+  no turn, side edge or wedge of another chain at it, and at each of its two ends another edge of the blend, so that it ends at
+  two corners. Every other chain keeps its links, as before.
+- **Why no wider.** Each limit was read from bodies a wider rule lost. A pair that runs out at an end was refused: a drum's rim
+  beside a boss, a fillet at the inner corner of an arm beside a boss's foot. So was one whose seam is the cut of a net with no
+  period (`chain::at_a_nets_cut`): such a net ends there, and is unrolled for the crossing rail only where a link's own end is at
+  the cut. Eight tests of rims on roofs and posts hold those. Both are open: the two links build there, or are refused as
+  before, the rods of PF7209 at leans 15 and 16 on their nets among them.
+- **A setback asked at the seam's vertex** is named (`SetbackAtJoin`) and left out, as at any join.
 - **After the trace.** The plan, the corners, the geometry and the insert read a pair's ends by the edge that ends at the vertex
   (`at_vertex`), its range by the pair's curve, its faces by either edge, and name it by its first. The reader of one edge that
   gave a pair's first (`sole`) is gone: what knows one edge asks `single` or `one` and is told of a pair, in release too.
@@ -167045,12 +167052,11 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   name; the chord trim, the traced sheet, the capped foot, a coned wall, the rings and the closed floor do not take it.
 - **PF9143.** A run joined over several links kept its first link's debt alone. It now lists them all (`Run::trace_debts`), and so
   does the face made on it; the corners' routes are chosen as before.
-- **Measured** on the rods of PF7209 (radius 0.49, leans 6 to 30, rounds and chamfers of 0.05, 0.11 and 0.2), against the step
-  before: 180 answers on the rods as built (Prove and Sample) and 90 on their nets (Sample). None that was built is refused; 9
-  sizes refused before are built, on the nets too (rounds at leans 14 to 16, chamfers at 15 and 16). A body built before has the
-  same volume to 6e-7 (Prove 3.5e-7) and one face fewer, without the seam's cut. Lean 15: 21.0526270 for 21.0526274 by
-  quadrature; lean 16: 20.9099763 for 20.9099763; the same with the seam at 0, 90, 180 and 270 degrees. The pin has eight faces
-  there, the round cut at the seam.
-- **Wider:** at 0.01, 0.3, 0.4 and 0.6 (240 answers) none is lost and 17 sizes refused before are built in Sample, 15 of them in
-  Prove; 13 of these are the body the rod gives with its seam at 180 degrees, to 1e-9. Rounds of 0.6 at leans 14 and 15 are
-  refused in Prove (`blend_mitre`) wherever the seam is.
+- **Measured** on the rods of PF7209 (radius 0.49, leans 6 to 30, rounds and chamfers of 0.05, 0.11 and 0.2) against main: 180
+  answers on the rods as built (Prove and Sample), 90 on their nets (Sample). None that was built is refused; 9 sizes refused
+  before are built in both modes (rounds at leans 14 to 16, chamfers at 15 and 16), none of them on the nets. A body built before
+  has the same faces and edges and the same volume to 6e-7 (Prove 3.5e-7). Lean 15: 21.0526270 for 21.0526274 by quadrature;
+  lean 16: 20.9099763 for 20.9099763; the same with the seam at 0, 90, 180 and 270 degrees. The pin has eight faces there, the
+  round cut at the seam; seven here.
+- **Lines that moved:** `pt-72731fcb88060fbd#0` and `pt-7985d5007c939fb5#0` name `TraceAtSeam` under Sample where they named
+  `ThreeTwoRib`: a line names the first debt alone, and a later link's is now on the run (PF9143). Their volumes meet the pin's.
