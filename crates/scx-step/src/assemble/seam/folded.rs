@@ -22,7 +22,7 @@ use crate::assemble::{Assembler, BuildError, FaceIn, Result};
 
 /// How far two rings, or two balls, written as one may differ, over the size of their numbers: the rounding of the
 /// last digits a writer and a change of units leave. Not the file's allowance, nor the resolution: two
-/// a hair apart may bound a layer between them, a sound solid thinner than either.
+/// that lie a hair apart may bound a layer between them, a sound solid thinner than either.
 const ROUNDING: f64 = 64.0 * f64::EPSILON;
 
 /// Whether `a` and `b` are the same torus as numbers, to their last digits ([`ROUNDING`]): the same
