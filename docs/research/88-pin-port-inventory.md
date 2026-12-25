@@ -166008,3 +166008,13 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF9212 as built (12-25, PR #467): complete geometric tolerances
+
+A part's geometric tolerances are read and written with all they say (research 100, slice 13): modifiers, zones with their projections and planes, units, shift, upper limit, all over, centres of several faces. What the landing added to the PR:
+
+- A datum system is shared by what it refers to, not by its name: the datum `A-B` and the common datum of `A` and `B` are two.
+- An item that two elements share is in the items of each. One element of several centres does not write; it would read back as an element for each.
+- A tolerance to another part's datum is skipped where its own part has a datum of the same letters, and so is a lower frame on another part. NIST's ftc_09 #11143 names another part's datums, whose letters its own part lacks, and is read as before.
+- The items of all features of a read are within 64 times the file's entities and 1024. Before, any number of tolerances could each copy one feature of thousands of faces.
+- NIST AP242 files: tolerances 348 to 360 of 362, dimensions, datums and targets as before.
