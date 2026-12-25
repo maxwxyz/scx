@@ -459,8 +459,9 @@ written on just these, by default, in edition 1 too, also where edition 1 is the
 then neither left out nor in `Written::omitted`, and `OnUnwritable::Refuse` does not refuse the file
 for it. Only `WriteOptions::without_validation` gives a file without it, and without all other
 validation properties. It stays so: the files are as they were before there was a choice. Of NIST's
-six files that state edition 1, CTC 04 has 13 such properties and the others none. Whether they should ask for edition 2 is open; it would be one more need, and every
-file with a size or a tolerance and its validation properties would be in edition 2.
+six files that state edition 1, CTC 04 has 13 such properties and the others none. Whether they
+should ask for edition 2 is open; it would be one more need, and every file with a size or a
+tolerance and its validation properties would be in edition 2.
 
 To come with a need of their own: persistent identifiers and composite layers (edition 4),
 placeholders for drawn PMI (edition 3) and the default view (edition 2).
