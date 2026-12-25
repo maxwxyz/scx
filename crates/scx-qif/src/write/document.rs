@@ -461,3 +461,24 @@ impl Xml {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// An accuracy is a length too. No body of the tests in `tests/qif` records one.
+    #[test]
+    fn a_recorded_accuracy_is_in_the_documents_unit() {
+        for (unit, text) in [
+            (LengthUnit::Millimetre, "0.0254"),
+            (LengthUnit::Inch, "0.001"),
+        ] {
+            let x = Xml(Writer::new().unwrap(), unit);
+            let (name, value) = tolerance(&x, Some(0.0254));
+            assert_eq!((name, value.as_deref()), ("tolerance", Some(text)));
+            assert_eq!(tolerance(&x, None).1, None);
+        }
+    }
+}

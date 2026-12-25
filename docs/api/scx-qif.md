@@ -5,13 +5,13 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 27 (27 with a doc comment)
+**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 29 (29 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_qif::write` | `fn write(document: &Uuid, header: &Header, part: &Part<'_>, cx: &mut Cx<'_>) -> Result<Written, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in mm and radians. |
+| `scx_qif::write` | `fn write(document: &Uuid, header: &Header, part: &Part<'_>, cx: &mut Cx<'_>) -> Result<Written, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | `part` as a QIF 3.0 document with the identifier `document` (its `QPId`), in the header's unit of length and radians. |
 
 ### Types
 
@@ -21,12 +21,14 @@
 | `Body::new` | `const fn new(name: &'a str, body: &'a Brep) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | `body` named `name`, without identifiers. |
 | `Body::identified` | `const fn identified(mut self, identifiers: &'a [Identified]) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This body with the identifiers of its entities. |
 | `scx_qif::EntityId` | `struct EntityId` | [write.rs](../../crates/scx-qif/src/write.rs) | The number (`id`) an entity has in the document, which other documents refer to it by together with the document's `Uuid`. |
-| `scx_qif::Header` | `struct Header` | [write.rs](../../crates/scx-qif/src/write.rs) | Who and what made the document, and when (`Header` and `Version`). An empty text is left out, except the application's name, which is then `solidcorex`. |
+| `scx_qif::Header` | `struct Header` | [write.rs](../../crates/scx-qif/src/write.rs) | Who and what made the document, and when (`Header` and `Version`), and the unit of its lengths. An empty text is left out, except the application's name, which is then `solidcorex`. |
 | `Header::new` | `fn new(name: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | A header that names the application `name`. |
 | `Header::by` | `fn by(mut self, author: impl Into<String>, organization: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with its author and their organization. |
 | `Header::describing` | `fn describing(mut self, description: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with what the document is. |
 | `Header::at` | `fn at(mut self, created: impl Into<String>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with when the document was made (`Header::created`). |
+| `Header::in_unit` | `const fn in_unit(mut self, unit: LengthUnit) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This header with the unit of the document's lengths. |
 | `scx_qif::Identified` | `struct Identified` | [write.rs](../../crates/scx-qif/src/write.rs) | An entity's persistent identifier. One identifier may stand on several entities, such as the halves of a hole's cylinder. |
+| `scx_qif::LengthUnit` | `enum LengthUnit` | [write.rs](../../crates/scx-qif/src/write.rs) | The unit a document states its lengths in. Angles are in radians with either. |
 | `scx_qif::Part` | `struct Part<'a>` | [write.rs](../../crates/scx-qif/src/write.rs) | A part: its name, its identifier and its bodies. |
 | `Part::new` | `const fn new(name: &'a str, bodies: Vec<Body<'a>>) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | The part `name` made of `bodies`. |
 | `Part::identified` | `fn identified(mut self, uuid: Uuid) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This part with its persistent identifier. |
@@ -64,6 +66,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::EntityId` | `EntityId` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Header` | `Header` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Identified` | `Identified` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::LengthUnit` | `LengthUnit` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Part` | `Part` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::QifError` | `QifError` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Uuid` | `Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
