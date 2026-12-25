@@ -19,7 +19,9 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
-use scx_step::validation::{Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
+use scx_step::validation::{
+    Found, Kind, Limits, Near, On, Outcome, Report, Unchecked, Value, Why, compare, needed,
+};
 use scx_step::write::{Body, Child, Omitted, Part, Validation, WriteOptions, write};
 use scx_step::{ClosedModels, ProductTree, World};
 use scx_testkit::bodies::Kind as Shape;
@@ -493,6 +495,31 @@ fn a_file_in_inches_may_mean_either_ten() {
     };
     assert_eq!(stated, Value::Point([12.0 * 25.4, 254.0, 254.0]));
     assert!((stated.distance(found).unwrap() - 25.4).abs() < 1e-9);
+}
+
+/// Each reading of the ten has the limit for its own distance from the origin. Two parts at the
+/// origin have the centroid (10, 10, 10) mm or (10, 10, 10) in, and the file states 100 mm on each
+/// axis: that is nearer to the first, but 0.7 of the distance reaches it from the second alone.
+/// Where neither does, the nearer is the one said.
+#[test]
+fn each_reading_of_the_ten_has_its_own_limit() {
+    let at = 100.0 / 25.4;
+    let item = format!("CARTESIAN_POINT('centre point',({at:?},{at:?},{at:?}))");
+    let o = open(&pair(INCH, "0.", &stating(ASSEMBLY, 13, &item)));
+    let outcome = |of_size: f64| {
+        let mut limits = Limits::default();
+        limits.notional = Near::new(0.0, of_size);
+        let report = compare(&o.ex, &o.found().within(limits));
+        let [(_, outcome)] = of_kind(&report, Kind::NotionalCentre)[..] else {
+            panic!("{report:?}")
+        };
+        outcome
+    };
+    assert_eq!(outcome(0.7), Outcome::Matches);
+    let Outcome::Differs { found, .. } = outcome(0.5) else {
+        panic!()
+    };
+    assert!(found.distance(Value::Point([10.0; 3])).unwrap() < 1e-9);
 }
 
 /// What keeps a value of an assembly or of a placed part from being checked is said.

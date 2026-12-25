@@ -5,16 +5,17 @@
 //!
 //! Solids and surface models are told apart ([`Kinds`]), as totals are of either alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_p21::product::{
-    BodyKind, Item, ItemKind, MAX_ASSEMBLY_DEPTH, Node, Occurrence, ProductStructure,
+    BodyKind, Definition, Item, ItemKind, MAX_ASSEMBLY_DEPTH, Node, Occurrence, ProductStructure,
     representation_params,
 };
 
 use crate::products::{LackingUses, LeftOutUse, UseFault};
+use crate::shapes::{Alternatives, given};
 use crate::validation::is_occurrence;
 
 /// Something of the solids, and of the surface models.
@@ -136,8 +137,14 @@ impl Bringing {
         shape.map_or(Has::Body([true; 2]), |&shape| Has::Shape(shape))
     }
 
-    /// Whether each definition brings a body, itself or by what it places.
-    fn definitions(&self, ps: &ProductStructure) -> Vec<Kinds<bool>> {
+    /// Whether each definition brings a body, in its main shape or by what it places: what only
+    /// an alternative of it has is in no total. `plain` is as in [`Self::new`].
+    fn definitions(
+        &self,
+        ps: &ProductStructure,
+        plain: &[Vec<usize>],
+        alternatives: &Alternatives,
+    ) -> Vec<Kinds<bool>> {
         // By the least of those related.
         let mut shapes = vec![[false; 2]; self.related.len()];
         for (&least, &kinds) in self.related.iter().zip(&self.representations) {
@@ -149,9 +156,24 @@ impl Bringing {
                 parents.push(o.parent);
             }
         }
-        let shape = |&s: &usize| shapes.get(*self.related.get(s)?).copied();
-        let own = ps.definitions.iter().enumerate();
-        let own = own.flat_map(|(at, d)| d.shapes.iter().filter_map(shape).map(move |k| (at, k)));
+        let marked: BTreeSet<u64> = alternatives.iter().map(|&(d, _)| d).collect();
+        let main = |d: &Definition| {
+            let mut own = [[false; 2]];
+            if marked.contains(&d.entity) {
+                // Its alternatives may be among those related to its main shape.
+                let all = given(ps, d, plain, alternatives).into_iter();
+                for g in all.filter(|g| !g.alternative) {
+                    newly(&mut own, 0, self.representation(g.rep));
+                }
+            } else {
+                for least in d.shapes.iter().filter_map(|&s| self.related.get(s)) {
+                    newly(&mut own, 0, shapes.get(*least).copied().unwrap_or_default());
+                }
+            }
+            let [own] = own;
+            own
+        };
+        let own = ps.definitions.iter().map(main).enumerate();
         let mut todo: Vec<(usize, Kinds<bool>)> = own.collect();
         let mut brings = vec![[false; 2]; ps.definitions.len()];
         while let Some((d, kinds)) = todo.pop() {
@@ -216,12 +238,14 @@ fn copied(ex: &Exchange, ps: &ProductStructure, item: u64) -> Option<usize> {
 }
 
 /// The uses that are not among `nodes`, what `ps` expands to, by the node of the definition they
-/// are in.
+/// are in. `plain` and `alternatives` tell the parts' main shapes ([`given`]).
 pub(crate) fn uses(
     ex: &Exchange,
     ps: &ProductStructure,
     nodes: &[Node],
     bringing: &Bringing,
+    plain: &[Vec<usize>],
+    alternatives: &Alternatives,
 ) -> Vec<LackingUses> {
     let mut placed: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
     for n in nodes {
@@ -243,7 +267,7 @@ pub(crate) fn uses(
     }
     // Those counted, and those that bring a body of a kind, apart: the first of each that is
     // missing is then found among as many as are not, and one more.
-    let brings = bringing.definitions(ps);
+    let brings = bringing.definitions(ps, plain, alternatives);
     let brings = |o: &Occurrence| brings.get(o.child).copied().unwrap_or_default();
     let counted = within(ps, |o| is_occurrence(ex, o.entity));
     let solids = within(ps, |o| brings(o)[0]);

@@ -482,20 +482,8 @@ fn a_placed_assembly_with_a_use_in_itself_has_its_values_unchecked() {
     ];
     let text = file(&parts, &WriteOptions::default());
     assert_eq!(open(&text).compare().outcome(), Outcome::Matches);
-    // Each use's own number, and those of the assembly it is in and of the part it places.
-    let used = |name: &str| {
-        let start = format!("=NEXT_ASSEMBLY_USAGE_OCCURRENCE('{name}");
-        let line = text.lines().find(|l| l.contains(&start)).unwrap();
-        let ids: Vec<u64> = line
-            .split('#')
-            .skip(1)
-            .map(|t| t[..t.find(|c: char| !c.is_ascii_digit()).unwrap()].parse())
-            .collect::<Result<_, _>>()
-            .unwrap();
-        ids[..3].try_into().unwrap()
-    };
-    let [[inside, outer, inner], [lone, ..], [own, ..], [out, ..]]: [[u64; 3]; 4] =
-        ["in", "lone", "own", "out"].map(used);
+    let [[inside, outer, inner], [lone, ..], [own, ..], [out, ..]] =
+        ["in", "lone", "own", "out"].map(|name| used(&text, name));
     let centres = |entities: &str| {
         let report = open(&and(&text, entities)).compare();
         [lone, own, inside, out].map(|o| outcome(&report, On::Occurrence(o), Kind::Centre))
@@ -515,6 +503,89 @@ fn a_placed_assembly_with_a_use_in_itself_has_its_values_unchecked() {
          #90004=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{inner},#90003,$);\n"
     );
     assert_eq!(centres(&bodiless), [right; 4]);
+}
+
+/// The numbers of the use named `name`, of the assembly it is in and of the part it places.
+fn used(text: &str, name: &str) -> [u64; 3] {
+    let start = format!("=NEXT_ASSEMBLY_USAGE_OCCURRENCE('{name}");
+    let line = text.lines().find(|l| l.contains(&start)).unwrap();
+    let ids: Vec<u64> = line
+        .split('#')
+        .skip(1)
+        .map(|t| t[..t.find(|c: char| !c.is_ascii_digit()).unwrap()].parse())
+        .collect::<Result<_, _>>()
+        .unwrap();
+    ids[..3].try_into().unwrap()
+}
+
+/// What an alternative of a part has is in no total. A frame used in itself has a sheet in its
+/// main shape, and the solid only in an alternative, which a relationship may say is the same
+/// shape: the use left out is one of a sheet, and the solids of the assembly the frame is in are
+/// all there. With the solid in the main shape they are not.
+#[test]
+fn a_use_left_out_brings_what_its_main_shape_has() {
+    let body = block([10.0, 20.0, 30.0]);
+    let assembly = |name, part, used| Part {
+        name,
+        children: vec![Child {
+            part,
+            placement: at([100.0, 0.0, 0.0]),
+            name: used,
+        }],
+        ..Part::default()
+    };
+    let parts = [
+        Part {
+            name: "block",
+            bodies: vec![Body::new("block", &body)],
+            ..Part::default()
+        },
+        assembly("inner", 0, "own"),
+        assembly("top", 1, "in"),
+    ];
+    let text = file(&parts, &WriteOptions::default());
+    let [inside, _, inner] = used(&text, "in");
+    let solid = id(&text, "=MANIFOLD_SOLID_BREP(");
+    let shell = id(&text, "=CLOSED_SHELL(");
+    let context = text
+        .lines()
+        .find(|l| l.contains("GEOMETRIC_REPRESENTATION_CONTEXT"));
+    let context = &context.unwrap()[..context.unwrap().find('=').unwrap()];
+    let frame = format!(
+        "#90000=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#90003,#90003,$);\n\
+         #90001=PRODUCT('frame','frame','',());\n\
+         #90002=PRODUCT_DEFINITION_FORMATION('','',#90001);\n\
+         #90003=PRODUCT_DEFINITION('design','',#90002,$);\n\
+         #90004=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#{inner},#90003,$);\n\
+         #90005=PRODUCT_DEFINITION_SHAPE('','',#90003);\n\
+         #90010=SHAPE_REPRESENTATION('',(#90011),{context});\n\
+         #90011=SHELL_BASED_SURFACE_MODEL('',(#{shell}));\n\
+         #90012=SHAPE_DEFINITION_REPRESENTATION(#90005,#90010);\n\
+         #90020=SHAPE_REPRESENTATION('LOD',(#{solid}),{context});\n\
+         #90022=SHAPE_DEFINITION_REPRESENTATION(#90005,#90020);\n"
+    );
+    let alternative = "#90023=NAME_ATTRIBUTE('alternative shape representation',#90022);\n";
+    let related = "#90024=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90010,#90020);\n";
+    // The centre of the solids `inner` places, and the uses that lack a solid and a sheet.
+    let of = |entities: &str| {
+        let o = open(&and(&text, &(frame.clone() + entities)));
+        let [lacking] = o.import.read.products.lacking_uses[..] else {
+            panic!("{:?}", o.import.read.products.lacking_uses)
+        };
+        let lacks = [lacking.solids, lacking.sheets].map(|l| l.map(|l| l.occurrence));
+        let centre = outcome(&o.compare(), On::Occurrence(inside), Kind::Centre);
+        (centre, lacks)
+    };
+    let all_there = (Outcome::Matches, [None, Some(90000)]);
+    assert_eq!(of(alternative), all_there);
+    assert_eq!(of(&(alternative.to_owned() + related)), all_there);
+    let left_out = not(Why::UseLeftOut {
+        occurrence: 90000,
+        why: UseFault::Cyclic,
+    });
+    for main in ["", related] {
+        assert_eq!(of(main), (left_out, [Some(90000); 2]));
+    }
 }
 
 /// A part that places nothing but itself, once more, is an assembly in the file, though the tree

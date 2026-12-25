@@ -427,7 +427,9 @@ struct Notional {
 
 /// A notional solids centroid against the children's. The practice gives the notional solid no
 /// unit: a file in inches may mean ten of them, or 10 mm, and the centroid is right when it is
-/// so for either. How far the children's may be off by rounding is allowed beside the limit.
+/// so for either: each has the limit for its own distance from the origin. The nearer of the two
+/// is said where neither holds. How far the children's may be off by rounding is allowed beside
+/// the limit.
 fn judged_notional(stated: [f64; 3], unit: f64, found: &Notional, limits: &Limits) -> Judged {
     let ((origin, off), (diagonal, turned)) = (found.origins, found.diagonals);
     let at = |centre: f64| {
@@ -439,13 +441,13 @@ fn judged_notional(stated: [f64; 3], unit: f64, found: &Notional, limits: &Limit
         (apart(stated, c) - error.unwrap_or(0.0), c)
     };
     let (mm, own) = (at(CENTRE), at(CENTRE * unit));
-    let (distance, found) = if own.0 < mm.0 { own } else { mm };
-    if limits.notional.holds(distance, apart(found, [0.0; 3])) {
-        Judged::Matches
-    } else {
-        Judged::Off {
-            stated: Value::Point(stated),
-            found: Value::Point(found),
-        }
+    let holds = |(distance, found)| limits.notional.holds(distance, apart(found, [0.0; 3]));
+    if holds(mm) || holds(own) {
+        return Judged::Matches;
+    }
+    let (_, found) = if own.0 < mm.0 { own } else { mm };
+    Judged::Off {
+        stated: Value::Point(stated),
+        found: Value::Point(found),
     }
 }

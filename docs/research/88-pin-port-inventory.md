@@ -1122,8 +1122,11 @@ gap 1.0) and the body's volume sign went undecided. Now (`assemble.rs`):
 - Cubic Bézier faces and edges of tessellated items (`CUBIC_BEZIER_TRIANGULATED_FACE` and its
   kin), and a `TESSELLATED_EDGE` or `TESSELLATED_VERTEX` that a representation lists by itself:
   these two are read in a `TESSELLATED_WIRE` or `TESSELLATED_GEOMETRIC_SET`, and in a solid or
-  shell they repeat points of its faces and are passed over. Every other tessellated kind of
-  AP242 is read (issue #419), and the meshes are in `Import::meshes` and `ProductTree::meshes`.
+  shell they repeat points of its faces and are passed over. The drawn annotations (a
+  `TESSELLATED_ANNOTATION_OCCURRENCE`, and any item that is a
+  `STYLED_TESSELLATED_ITEM_WITH_COLOURS` as well) are no shape of a part and are passed over too.
+  Every other tessellated kind of AP242 is read (issue #419), and the meshes are in
+  `Import::meshes` and `ProductTree::meshes`.
   Meshes are written as tessellated solids and shells where `WriteOptions::meshes` has them;
   curves, points and sets are not written.
 - `scx-p21` refuses a text of fewer than four bytes for each parameter. A mesh of short

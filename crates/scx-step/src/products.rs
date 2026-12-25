@@ -275,7 +275,7 @@ pub struct LackingUses {
     /// The first of the `NEXT_ASSEMBLY_USAGE_OCCURRENCE`s left out, which an assembly's number of
     /// children counts.
     pub counted: Option<LeftOutUse>,
-    /// The first of any kind whose part has a solid, or places one that has.
+    /// The first of any kind whose part has a solid in its main shape, or places one that has.
     pub solids: Option<LeftOutUse>,
     /// The same of a surface model.
     pub sheets: Option<LeftOutUse>,
@@ -550,7 +550,7 @@ pub(crate) fn tree<'a>(
             lacking,
             dangling,
             bodies_cut,
-            lacking_uses: complete::uses(ex, ps, &nodes, &walk.bringing),
+            lacking_uses: complete::uses(ex, ps, &nodes, &walk.bringing, &walk.plain, alternatives),
             meshes_cut,
             shapes: reach.shapes.met,
         },

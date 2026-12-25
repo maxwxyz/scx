@@ -695,6 +695,42 @@ fn a_part_s_values_are_of_its_main_shape_or_its_one_alternative() {
     );
 }
 
+/// A box is about what is shown. Where the file hides all meshes of the main shape it is that of the
+/// only alternative, as it is where the main shape has none; the number of facets, which counts the
+/// hidden ones, stays that of the main shape.
+#[test]
+fn a_box_is_not_of_a_main_shape_that_is_hidden() {
+    let triangle = "#75=TRIANGULATED_SURFACE_SET('',#76,3,(),(),((1,2,3)));\n\
+                    #76=COORDINATES_LIST('',3,((5.,0.,0.),(7.,0.,0.),(5.,2.,0.)));\n";
+    let alternative = "#80=TESSELLATED_SHAPE_REPRESENTATION('LOD',(#75),#5);\n\
+                       #81=SHAPE_DEFINITION_REPRESENTATION(#13,#80);\n\
+                       #82=NAME_ATTRIBUTE('alternative shape representation',#81);\n";
+    let hidden = "#90=STYLED_ITEM('',(),#50);\n#91=INVISIBILITY((#90));\n";
+    let stated = [
+        BOX[0],
+        "CARTESIAN_POINT|bounding box corner point|(5.,0.,0.)",
+        "CARTESIAN_POINT|bounding box corner point|(7.,2.,0.)",
+    ];
+    // The facets and the box, against the solid #50 and `entities`.
+    let of = |entities: &str| {
+        let data = solid(50) + triangle + entities + &property(100, 13, 5, &stated);
+        let report = report(&part("#50", &data));
+        [Kind::Facets, Kind::MeshBox].map(|kind| {
+            let of: Vec<_> = said(&report).into_iter().filter(|a| a.1 == kind).collect();
+            let [(On::Part(12), _, outcome)] = of[..] else {
+                panic!("{report:?}")
+            };
+            outcome
+        })
+    };
+    let right = Outcome::Matches;
+    assert_eq!(of(&(alternative.to_owned() + hidden)), [right; 2]);
+    assert_eq!(of(hidden), [right, not(Why::NoSize)]);
+    let [facets, shown] = of(alternative);
+    assert_eq!(facets, right);
+    assert!(matches!(shown, Outcome::Differs { .. }), "{shown:?}");
+}
+
 /// An alternative of two representations that are one shape is one: the box in #80 and the
 /// triangle in #85, related to it, have 13 facets.
 #[test]
@@ -860,8 +896,8 @@ fn the_answers_read_as_sentences() {
 /// The one NIST PMI file with tessellated geometry (a US Government work, fetched by `cargo xtask
 /// corpus fetch nist-pmi`, never committed) states ten values: of its solid #11436 3388 facets,
 /// 191437.91216 mm² and the centre, of its shell #25216 2 facets, 3406.445 mm² and the centre, and
-/// of the part the solid's and the box. All match. Without `SCX_CORPUS_CACHE` the test says so
-/// and passes.
+/// of the part the solid's and the box. All match. Without `SCX_CORPUS_CACHE` (or the file) the
+/// test says so and passes. A file that is there and cannot be read fails it.
 #[test]
 fn the_values_of_the_nist_file_match() {
     let Some(cache) = std::env::var_os("SCX_CORPUS_CACHE") else {
@@ -869,9 +905,14 @@ fn the_values_of_the_nist_file_match() {
         return;
     };
     let name = "nist-pmi/NIST-PMI-STEP-Files/nist_ftc_08_asme1_ap242-e1-tg.stp";
-    let Ok(bytes) = std::fs::read(std::path::Path::new(&cache).join(name)) else {
-        eprintln!("no {name} under SCX_CORPUS_CACHE: not read");
-        return;
+    let path = std::path::Path::new(&cache).join(name);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("no {}: not read", path.display());
+            return;
+        }
+        Err(e) => panic!("{}: {e}", path.display()),
     };
     let report = report(&String::from_utf8_lossy(&bytes));
     let of = |on: On| {
