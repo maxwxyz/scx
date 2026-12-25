@@ -235,8 +235,8 @@ impl Assembler<'_> {
         }
         settled.extend(runs);
         self.neighbours.settled.clone_from(&settled);
-        // Whether a rim is turned is told by planes, cylinders and cones alone, and only rims on
-        // other surfaces are: no turn bears on another.
+        // Whether a rim is turned is told by faces on surfaces open one way at least, and only rims
+        // on those closed all round are: no turn bears on another.
         let mut told: Vec<(usize, Told)> = Vec::new();
         for fi in 0..self.faces.len() {
             told.extend(self.rim_contradicted(fi, work)?.map(|said| (fi, said)));
