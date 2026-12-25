@@ -1,6 +1,6 @@
 scx-step: write composite parts in AP242 edition 4 and check their stated counts
 
-Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 7e5bac51), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
+Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 3d57a28c), #439 (`claude/step-export-edition`) and #446 (`claude/step-export-omitted`, a20d18af) have to land first.** All three are merged in; this PR's own change is the difference to them.
 
 ## What changes
 
@@ -14,7 +14,7 @@ Closes #435 together with #457. **Stacked: #457 (`claude/step-composite-plies`, 
 - The kernel side stands on its own. Whether and how SolidCraft shows the data is decided later (tangency-labs/solidcraft#36640).
 - **A table goes whole.** With one ply less it would be another laminate. With it go the tables its part is a layer of (`LaminateLeftOut`), and the plies, materials and rosettes only it has. A ply, material or rosette no table has is listed as `Unused`.
 - **A ply's body that does not write refuses the file with either setting**, as a part's body does (the shape is never left out). So does a part that is a layer of itself.
-- Not read back as given, and so left out: two zones of one description, a blank one beside others or over a ply of pieces, a ply twice in one chain, a piece in two plies, a percentage ply of two parts, a laminate whose part has no table.
+- Not read back as given, and so left out: two zones of one description, a blank one beside others or over a ply of pieces, a ply twice in one chain, a piece in two plies, a percentage ply of two parts or as a piece, a laminate whose part has no table or several, two layers of one part at different angles, a share of a ply that is no percentage ply, and geometry that the geometry writer refuses or the reader would not take back.
 - Most of these entities are in edition 3's schema too. The practice is written for edition 4, and #435 asks for it.
 - The practice leaves open how a shared ply counts. Here each ply, core and material counts once however many tables use it, a core is not a ply, and a nested laminate's plies count for its own part.
 - The practice's text still prints the identification string of version 4.3. The file states 4.4 with that version's date, 2025-12-03.
@@ -34,18 +34,31 @@ In `crates/scx-step/tests/composite/`:
 
 - `a_nested_laminate_comes_back_from_inches_and_millimetres`: plies, a core and a laminate with a table of its own, with angles, turned bases and thicknesses. The same panel as a file in millimetres and one in inches (whose factor is a complex instance) reads alike, and reads alike again once written and read back. Thicknesses, angles, areas and fibre directions are compared to a millionth, and some with values worked out by hand.
 - `an_earlier_edition_has_no_layers`, `layers_take_the_file_to_edition_4`, `a_table_left_out_takes_only_what_rests_on_it`, `a_zone_needs_a_description_of_its_own`.
+- `every_ply_in_every_table_comes_back_or_is_left_out`: every kind of ply in every kind of table, alone and with a piece of every kind, plain and with each of a material, thickness, share and angle (600 files). The write never fails, no record names one that is not there, and what is read is what was given, or the table is listed with its cause.
 - The four-ply plate, an assembly with zones that share plies and all four bases, a percentage table, an assembly's parts, and each cause of a table that does not write.
 - 5 plies stated and 4 found is `Differs`.
 
 One existing test helper in `src/write/edition/tests.rs` (#439) took the only kind of `Element` for granted; it now names it. Its expected values are unchanged.
 
+## Review findings
+
+All seven that concern this PR are right and fixed, each with a test that failed before. The other three of the ten are in the reader and answered in #457.
+
+- **5051817353** (a percentage ply as a piece, reference to `#0`): fixed. It is no piece: `BadReference`. `a_percentage_ply_is_no_piece`
+- **5051817331** (area of a shape partly read): fixed. A shape that is not whole has no area. `a_part_of_a_shape_has_no_area`
+- **5051817335** (area of a sheet with a face left out): fixed. `a_part_of_a_shape_has_no_area`
+- **5051817339** (a nested laminate with several tables): fixed. The table it is a layer of is left out with `CompositeCause::Tables`; a part that is no layer may have several. `a_laminate_of_two_tables_is_no_layer`
+- **5051817346** (solids beside sheets): fixed. Told by the same rule the topology writer has, before the first record. `solids_beside_sheets_leave_the_table_out`
+- **5051817358** (a vector in mixed units): fixed for all geometry: bases, base surfaces and ply curves are written and read once for themselves before a table is kept. `geometry_with_no_form_leaves_the_table_out`
+- **5051817364** (two layers that are one part): fixed. One angle for both is written once; different ones leave the later table out with `CompositeCause::Angles`. `layers_of_one_part_need_one_angle`
+
+The grid over all kinds found two more: a share given for a ply that is no percentage ply was written and never read, and the pieces of a laminate would have become components of its part. Both are `CompositeCause::Misplaced` now. The material given for a laminate, which is not written, was counted; it no longer is.
+
 ## Checks
 
-Run at 4b27c363bcb4419d631ef38e9dac1f151adc1890, which has #457 at 7e5bac51 merged in:
+Run at 668bcb014cd08d0bdcf418c75cd2d340219638e2, which has #457 at 3d57a28c merged in:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 948 passed, 0 failed, 11 ignored.
-- `cargo test -p scx-p21`: 120 passed, 0 failed.
-- `cargo xtask lint`: passed.
-- By hand, outside the tests, at f1c0f1c3 (since then the writer differs only in how it looks up a supertype's name): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
-
-final: 4b27c363bcb4419d631ef38e9dac1f151adc1890
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
+- `cargo test -p scx-p21`: STILL RUNNING.
+- `cargo xtask lint`: STILL RUNNING.
+- By hand, outside the tests, at f1c0f1c3 (since then the writer leaves more out and writes an angle two layers share once; it has no new kind of record): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.

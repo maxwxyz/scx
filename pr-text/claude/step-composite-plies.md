@@ -39,7 +39,7 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Checks
 
-Run at 5c4c3e7c33e0d56f2621803ce359a826d91dc456:
+Run at 3d57a28c87ab21363cf3b18cb82c460225193d0e:
 
 - `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
 - `cargo test -p scx-p21`: STILL RUNNING.
@@ -70,6 +70,13 @@ With the bodies back in a list, a layer's context without units skips that body 
 ### Automatic reviews
 
 All of these findings are right and fixed, each with a test in `tests/composite/findings.rs`.
+
+Found on #463, in the reader (each test failed before its fix):
+
+- **5051817312** (read.rs, what stands beside a base surface): fixed. The shape is dropped only where nothing but the surface and its side was in it. `what_stands_beside_a_base_surface_stays`
+- **5051817317** (read.rs, a rejected bevelled height): fixed. A sheet that states several heights, or one that is none, is a conflict: no height, and `UnreadKind::Thickness`. One that states none leaves the others. `a_rejected_height_is_not_settled_by_another`
+- **5051817324** (shape.rs, limit of nested curves): fixed. The limit is asked before the list is copied. `a_nested_curve_past_the_limit_is_not_copied`
+- For **5051817331** on #463: `Shape::whole` says whether every body a shape lists was read. `a_shape_says_whether_it_is_whole`
 
 On 7e5bac51 (four; each test failed before its fix):
 
