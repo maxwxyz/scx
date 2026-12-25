@@ -18,6 +18,16 @@ const MAX_ELEMENTS: usize = 8;
 /// The largest exponent of a derived unit's element read, either way.
 const MAX_EXPONENT: i64 = 9;
 
+/// The quantities that are converted ([`sized`]), each under what its unit measures ([`measured`]).
+const SIZED: [(&str, Quantity); 6] = [
+    ("LENGTH", Quantity::Length),
+    ("PLANE_ANGLE", Quantity::Angle),
+    ("AREA", Quantity::Area),
+    ("VOLUME", Quantity::Volume),
+    ("MASS", Quantity::Mass),
+    ("TIME", Quantity::Time),
+];
+
 /// What a `CELSIUS_TEMPERATURE_MEASURE` measures ([`measured`]).
 const CELSIUS: &str = "CELSIUS_TEMPERATURE";
 
@@ -326,32 +336,18 @@ fn kinds(ex: &Exchange, id: u64) -> Vec<(&str, Option<f64>)> {
         };
         match kind.strip_prefix("SI_").unwrap_or(kind) {
             "NAMED" | "DERIVED" | "SI" | "CONVERSION_BASED" | "CONTEXT_DEPENDENT" => {}
-            "LENGTH" => out.push(("LENGTH", size(Quantity::Length))),
-            "PLANE_ANGLE" => out.push(("PLANE_ANGLE", size(Quantity::Angle))),
-            "AREA" => out.push(("AREA", size(Quantity::Area))),
-            "VOLUME" => out.push(("VOLUME", size(Quantity::Volume))),
-            "MASS" => out.push(("MASS", size(Quantity::Mass))),
-            "TIME" => out.push(("TIME", size(Quantity::Time))),
-            kind if kind.len() <= MAX_KNOWN_NAME => out.push((kind, None)),
+            kind if kind.len() <= MAX_KNOWN_NAME => {
+                let sized = SIZED.into_iter().find(|(name, _)| *name == kind);
+                out.push((kind, sized.and_then(|(_, quantity)| size(quantity))));
+            }
             _ => {}
         }
     }
     let si = units::declared(e, "SI_UNIT").and_then(|p| p.get(1)?.as_enum());
     if out.is_empty() {
         // No type says it, as of any simple instance: what its size is of, or what it is made of.
-        let sized = [
-            ("LENGTH", Quantity::Length),
-            ("PLANE_ANGLE", Quantity::Angle),
-            ("AREA", Quantity::Area),
-            ("VOLUME", Quantity::Volume),
-            ("MASS", Quantity::Mass),
-            ("TIME", Quantity::Time),
-        ];
-        out.extend(
-            sized
-                .into_iter()
-                .filter_map(|(kind, q)| Some((kind, Some(size(q)?)))),
-        );
+        let stated = |(kind, quantity)| Some((kind, Some(size(quantity)?)));
+        out.extend(SIZED.into_iter().filter_map(stated));
         if out.is_empty() {
             let kind = si.and_then(si_kind).or_else(|| factor_kind(ex, e));
             out.extend(kind.map(|kind| (kind, None)));
@@ -482,26 +478,18 @@ fn quantity(name: &str) -> Option<Quantity> {
     })
 }
 
-/// The quantity of a number the file gives no measure type, by its unit `#id`.
+/// The quantity of a number the file gives no measure type, by what its unit `#id` measures.
 fn quantity_of_unit(ex: &Exchange, id: u64) -> Quantity {
-    let is = |n: &str| ex.get(id).is_some_and(|e| e.has(n));
-    if is("LENGTH_UNIT") {
-        Quantity::Length
-    } else if is("PLANE_ANGLE_UNIT") {
-        Quantity::Angle
-    } else if is("AREA_UNIT") {
-        Quantity::Area
-    } else if is("VOLUME_UNIT") {
-        Quantity::Volume
-    } else if is("MASS_UNIT") {
-        Quantity::Mass
-    } else if is("TIME_UNIT") {
-        Quantity::Time
-    } else if is("RATIO_UNIT") {
-        Quantity::Ratio
-    } else {
-        Quantity::Number
-    }
+    let quantity = |kind: &str| {
+        let mut sized = SIZED.into_iter();
+        sized
+            .find_map(|(name, quantity)| (name == kind).then_some(quantity))
+            .or_else(|| (kind == "RATIO").then_some(Quantity::Ratio))
+    };
+    kinds(ex, id)
+        .into_iter()
+        .find_map(|(kind, _)| quantity(kind))
+        .unwrap_or(Quantity::Number)
 }
 
 /// The elements of derived unit `#id` (`DERIVED_UNIT`, `AREA_UNIT`, `VOLUME_UNIT`): each named

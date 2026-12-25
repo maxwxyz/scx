@@ -2201,7 +2201,7 @@ fn a_link_to_a_drawing_names_no_items() {
 
 /// A unit that is a simple instance has the dimensions of every named unit before its own
 /// attributes, and no type that says what it measures. It reads as the complex one all the same,
-/// as a value's own unit and as its context's.
+/// as a value's own unit and as its context's. The unit says the quantity where the value does not.
 #[test]
 fn a_simple_unit_reads_as_the_complex_one() {
     let shared = "#40=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n\
@@ -2313,6 +2313,20 @@ fn a_simple_unit_reads_as_the_complex_one() {
                 .map(|a| a.value)
                 .collect();
             assert_eq!(found, [&expected, &expected].map(Clone::clone), "{unit}");
+
+            // Without a type of its own a number has the unit's quantity, where that is one here.
+            let untyped = own.replace(&format!("{kind}(2.)"), "2.");
+            let entities = format!("{shared}#50={unit};\n") + &attribute(100, "a", PART, &untyped);
+            let read = whole(&file(MM, &entities));
+            let Value::Measure(expected) = &expected else {
+                panic!("{expected:?}")
+            };
+            let quantity = match &expected.quantity {
+                Quantity::Other(_) => Quantity::Number,
+                known => known.clone(),
+            };
+            let (value, unit_of) = (expected.value, expected.unit.clone());
+            assert_eq!(read[0].value, measure(quantity, value, unit_of), "{unit}");
         }
     }
 }
