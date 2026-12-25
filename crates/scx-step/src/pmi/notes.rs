@@ -7,7 +7,8 @@
 //! attribute may be) is the part; a datum feature, dimension, tolerance or datum target that is
 //! read is that record; any other shape aspect is its items. An aspect the file gives no items at
 //! all is a note of the whole part: that is how several systems write their general notes. One of
-//! which a part has none is skipped: the rest is not all the note is on.
+//! which a part has none, or names something the file does not have, is skipped: the rest is not
+//! all the note is on.
 //!
 //! [`crate::pmi::read`] lists a note it cannot read as skipped. The lines and characters it reads
 //! are at most a few times what the file holds, however many notes share them.
