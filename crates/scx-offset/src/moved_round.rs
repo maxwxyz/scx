@@ -438,7 +438,8 @@ struct RunOn {
 /// span long, is enclosed: a point of it is the point across the end moved by the net's partials
 /// over the piece ([`NurbsSurface::partials_over_continued`]) times its way past. Along a
 /// direction with a period the pieces are the net's own, whichever copy `over` is on. `None`
-/// where nothing of `over` is inside, or a piece is not enclosed.
+/// where nothing of `over` is inside, a piece is not enclosed, or a period, rounded, does not
+/// end on the net's last knot ([`NurbsSurface::period_meets_knots`]).
 fn run_on(net: &NurbsSurface<3>, over: &Extent2d, dir: Vec3) -> Option<(Extent2d, RunOn)> {
     // the pieces of one axis, each with its way past an end, and the range inside the ends
     type Pieces = (Vec<(Ivl, Ivl)>, [f64; 2]);
@@ -446,6 +447,9 @@ fn run_on(net: &NurbsSurface<3>, over: &Extent2d, dir: Vec3) -> Option<(Extent2d
         let (lo, hi) = (x.min(), x.max());
         let d = net.knot_vector(axis).domain();
         let repeats = net.period(axis).is_some();
+        if !net.period_meets_knots(axis) {
+            return None;
+        }
         let (a, b) = if repeats {
             (lo, hi)
         } else {
@@ -1041,6 +1045,26 @@ mod tests {
         assert!(!past(&few));
     }
 
+    /// A net through the closed `rows` of `(x, y, k)` on the knots `ring`, from `(x, y, 0)` at 0 to
+    /// `(x, y, k)` at 1 along its other axis; `swapped` puts the closed axis second.
+    fn closed_net(ring: &KnotVector, rows: &[(f64, f64, f64)], swapped: bool) -> NurbsSurface<3> {
+        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let at = |&(x, y, k): &(f64, f64, f64), up: bool| [x, y, if up { k } else { 0.0 }];
+        let n = rows.len();
+        let net = if swapped {
+            let points = [false, true]
+                .into_iter()
+                .flat_map(|up| rows.iter().map(move |r| at(r, up)));
+            let points = Net::new(2, n, points.collect()).unwrap();
+            NurbsSurface::new(line, ring.clone(), points, None)
+        } else {
+            let points = rows.iter().flat_map(|r| [at(r, false), at(r, true)]);
+            let points = Net::new(n, 2, points.collect()).unwrap();
+            NurbsSurface::new(ring.clone(), line, points, None)
+        };
+        net.unwrap().with_periods()
+    }
+
     /// Row `PF8713`, review 1294W: a net closed along one axis, its height over `z = 0` growing
     /// along the other at 100 a unit on the line 1 of the first and at 1 on the lines 0, 2 and 3.
     /// Run on to 1.01 past its open end at 1 it stands 101 high, over the end at 100.5. A box a
@@ -1049,7 +1073,6 @@ mod tests {
     #[test]
     fn a_net_is_run_on_past_its_open_end_on_the_pieces_across_its_cut_too() {
         let ring = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
-        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let rows = [
             (0.0, 0.0, 1.0),
             (1.0, 0.0, 100.0),
@@ -1064,21 +1087,7 @@ mod tests {
             by: B,
         };
         for swapped in [false, true] {
-            let net = if swapped {
-                let points = [false, true]
-                    .into_iter()
-                    .flat_map(|up| rows.map(|(x, y, k)| [x, y, if up { k } else { 0.0 }]));
-                let points = Net::new(2, 5, points.collect()).unwrap();
-                NurbsSurface::new(line.clone(), ring.clone(), points, None)
-            } else {
-                let points = rows
-                    .iter()
-                    .flat_map(|&(x, y, k)| [[x, y, 0.0], [x, y, k]])
-                    .collect();
-                let points = Net::new(5, 2, points).unwrap();
-                NurbsSurface::new(ring.clone(), line.clone(), points, None)
-            };
-            let net = net.unwrap().with_periods();
+            let net = closed_net(&ring, &rows, swapped);
             let axis = if swapped { ParamAxis::V } else { ParamAxis::U };
             assert_eq!(net.period(axis), Some(4.0));
             let read = |lo: f64, hi: f64| {
@@ -1110,6 +1119,58 @@ mod tests {
             // clear of the steep line on every copy, the net does stay past the end
             for (lo, hi) in [(2.0, 3.0), (6.0, 7.0), (3.0, 4.0)] {
                 assert!(read(lo, hi).1, "{swapped} [{lo}, {hi}]");
+            }
+        }
+    }
+
+    /// Row `PF8713`, review 1296D: a closed net from `-2^40` to `2^-14`, whose period rounds to
+    /// `2^40` and so ends at 0, short of its last four spans. In them it stands 100 high at its
+    /// open end and 101 at 1.01, over the end at 100.5: neither what runs on past the open end nor
+    /// the hulls inside it are read by that period.
+    #[test]
+    fn a_net_whose_period_misses_its_last_knot_is_asked_in_full() {
+        let (b, h) = (1_099_511_627_776.0_f64, 1.0 / 65536.0);
+        let knots = [-b, -b, -0.5 * b, 0.0, h, 2.0 * h, 3.0 * h, 4.0 * h, 4.0 * h];
+        let ring = KnotVector::new(1, knots.to_vec()).unwrap();
+        let rows = [
+            (0.0, 0.0, 1.0),
+            (1.0, 0.0, 1.0),
+            (2.0, 1.0, 1.0),
+            (2.0, 2.0, 1.0),
+            (1.0, 3.0, 100.0),
+            (0.0, 2.0, 1.0),
+            (0.0, 0.0, 1.0),
+        ];
+        let end = End {
+            o: Point3::new(0.0, 0.0, 100.5),
+            into: Vec3::Z,
+            reach: 0.0,
+            by: B,
+        };
+        for swapped in [false, true] {
+            let net = closed_net(&ring, &rows, swapped);
+            let axis = if swapped { ParamAxis::V } else { ParamAxis::U };
+            assert_eq!(net.period(axis), Some(b));
+            let high = if swapped {
+                [1.01, 2.0 * h]
+            } else {
+                [2.0 * h, 1.01]
+            };
+            let p = net.point_over(high.map(Ivl::from), [Approach::Above; 2]);
+            assert!((p[2].mid() - 101.0).abs() < 1.0e-9, "{:?}", p[2]);
+            for lo in [-b, -0.5 * b] {
+                let over = |past: f64| {
+                    if swapped {
+                        Extent2d::from_bounds(0.0, lo, past, 4.0 * h).unwrap()
+                    } else {
+                        Extent2d::from_bounds(lo, 0.0, 4.0 * h, past).unwrap()
+                    }
+                };
+                assert!(run_on(&net, &over(1.01), end.into).is_none());
+                // the hulls inside are read up to the last knot: the one at 100 is over the end once moved
+                let on = |along: f64| RunOn { far: along, along };
+                assert!(all_past(&net, &over(1.0), on(0.4), &end));
+                assert!(!all_past(&net, &over(1.0), on(0.6), &end));
             }
         }
     }

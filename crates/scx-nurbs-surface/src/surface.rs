@@ -540,6 +540,17 @@ impl<const D: usize> NurbsSurface<D> {
             .unwrap_or(ParamDomain::Bounded(d))
     }
 
+    /// Whether whole periods along `axis` take a range onto all of the net's own knots: the
+    /// domain's start and the period make its stored last knot, to the bit. Where the period
+    /// rounded they end short of it or past it, and a range [`ParamDomain::wrapped`] moves home
+    /// misses what lies between: the last spans, where they are short beside the domain's start.
+    /// A range within the knots as it is needs no period. True along an axis with none.
+    #[must_use]
+    pub fn period_meets_knots(&self, axis: ParamAxis) -> bool {
+        let d = self.knot_vector(axis).domain();
+        self.period(axis).is_none_or(|p| d.min() + p == d.max())
+    }
+
     /// `t` on `side` taken into the domain of `axis` by whole periods where the surface
     /// repeats along it: a parameter inside the domain is kept, and one on an end
     /// approached from outside is read at the other end from inside, so the piece the side

@@ -422,7 +422,9 @@ impl NurbsSurface<3> {
     /// cut visits the rectangles on both sides of it, and one a period away the same
     /// rectangles as at home (row `PF7782`). So a walk that ends in `Some` has visited a
     /// rectangle over every point of `uv`, but for what of it lies past the end of a
-    /// direction that does not repeat, where the surface has no rectangle.
+    /// direction that does not repeat, where the surface has no rectangle. A box within the knots
+    /// as it is needs no period; one that is not is `None` where the period, rounded, does not
+    /// end on the last knot ([`NurbsSurface::period_meets_knots`]).
     pub fn visit_hulls_over(
         &self,
         uv: &Extent2d,
@@ -431,7 +433,14 @@ impl NurbsSurface<3> {
         let kept = self.kept_hulls()?;
         let [us, vs] = &kept.lines;
         let runs = |axis, lines: &[f64], lo: f64, hi: f64| {
-            let parts = self.param_domain(axis).wrapped(lo, hi);
+            let d = self.knot_vector(axis).domain();
+            let parts = if d.min() <= lo && hi <= d.max() {
+                None
+            } else if self.period_meets_knots(axis) {
+                self.param_domain(axis).wrapped(lo, hi)
+            } else {
+                return None;
+            };
             parts
                 .unwrap_or_else(|| vec![(lo, hi)])
                 .into_iter()
@@ -611,6 +620,38 @@ mod tests {
                 assert_eq!(seen(0.3 + turns, 1.4 + turns).len(), 4, "{axis:?} {turns}");
             }
         }
+    }
+
+    /// Row `PF8713`, review 1296D: where the period rounds, the last spans short beside the
+    /// domain's start, a box within the knots visits those spans too, and one that would be
+    /// moved home by the period is not answered.
+    #[test]
+    fn a_visit_by_a_period_that_misses_the_last_knot_is_not_answered() {
+        let (b, h) = (1_099_511_627_776.0_f64, 1.0 / 65536.0);
+        let ends = [-b, -b, -0.5 * b, 0.0, h, 2.0 * h, 3.0 * h, 4.0 * h, 4.0 * h];
+        let ring = KnotVector::new(1, ends.to_vec()).unwrap();
+        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 0.0]
+            .iter()
+            .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
+            .collect();
+        let n = NurbsSurface::new(ring, line, Net::new(7, 2, points).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+        assert!(!n.period_meets_knots(ParamAxis::U) && n.period_meets_knots(ParamAxis::V));
+        let seen = |lo: f64, hi: f64| {
+            let mut count = 0;
+            n.visit_hulls_over(&Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap(), |_| {
+                count += 1;
+                Some(())
+            })
+            .map(|()| count)
+        };
+        assert_eq!(seen(-b, 4.0 * h), Some(6));
+        assert_eq!(seen(-0.25 * b, 4.0 * h), Some(5));
+        assert_eq!(seen(-0.25 * b, 1.0), None);
+        assert_eq!(seen(0.25 * b, 0.5 * b), None);
     }
 
     /// One patch is made for a box inside one rectangle, the hull's own, and none for a box over
