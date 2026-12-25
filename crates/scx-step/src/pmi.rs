@@ -1218,11 +1218,16 @@ impl<'a> Reader<'a> {
             target_features: BTreeMap::new(),
         };
         for (id, e) in ex.in_id_order().iter() {
-            // A kind of shape aspect relationship has its ends in that record where it is
-            // written as a complex instance.
-            let p = e
-                .record("SHAPE_ASPECT_RELATIONSHIP")
-                .unwrap_or_else(|| e.params());
+            // A kind of one of these has its attributes in that record where it is written as
+            // a complex instance.
+            let p = [
+                "SHAPE_ASPECT_RELATIONSHIP",
+                "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+                "PROPERTY_DEFINITION_REPRESENTATION",
+            ]
+            .iter()
+            .find_map(|n| e.record(n))
+            .unwrap_or_else(|| e.params());
             let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
             match e.name() {
                 "PROPERTY_DEFINITION" => {
@@ -1230,7 +1235,7 @@ impl<'a> Reader<'a> {
                         r.properties.entry(definition).or_default().push(id);
                     }
                 }
-                "SHAPE_DEFINITION_REPRESENTATION" => {
+                _ if e.has("SHAPE_DEFINITION_REPRESENTATION") => {
                     if let (Some(property), Some(rep)) = (at(0), at(1)) {
                         r.shapes.insert(property, rep);
                     }
@@ -1323,22 +1328,23 @@ impl<'a> Reader<'a> {
     /// a standard's product (ISO) or edition (ASME). Another document is no standard. One pass
     /// over the file.
     fn standards(&self) -> BTreeMap<u64, Standard> {
-        let refs_at = |e: &Instance, k: usize| -> Vec<u64> {
-            match e.params().get(k) {
-                Some(Param::List(l)) => l.iter().filter_map(Param::as_ref_id).collect(),
-                Some(p) => p.as_ref_id().into_iter().collect(),
-                None => Vec::new(),
-            }
+        let refs = |p: Option<&Param>| -> Vec<u64> {
+            let refs = losses::members(p).iter();
+            refs.filter_map(Param::as_ref_id).collect()
         };
         let (mut contexts, mut applied, mut equivalent) = (Vec::new(), Vec::new(), Vec::new());
         let all = self.ex.in_id_order();
-        for (_, e) in all.iter().filter(|(_, e)| !e.is_complex()) {
-            let at = |k| refs_at(e, k);
-            match e.name() {
-                "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION" => contexts.push((at(0), at(1))),
-                "APPLIED_DOCUMENT_REFERENCE" => applied.push((at(0), at(2))),
-                "DOCUMENT_PRODUCT_EQUIVALENCE" => equivalent.push((at(2), at(3))),
-                _ => {}
+        for (_, e) in all.iter() {
+            if e.has("PRODUCT_DEFINITION_CONTEXT_ASSOCIATION") {
+                let p = e.params();
+                contexts.push((refs(p.first()), refs(p.get(1))));
+            } else if e.has("APPLIED_DOCUMENT_REFERENCE") {
+                let document = losses::attributes(e, "DOCUMENT_REFERENCE", 0);
+                let items = losses::attributes(e, "APPLIED_DOCUMENT_REFERENCE", 2);
+                applied.push((refs(document.first()), refs(items.first())));
+            } else if e.has("DOCUMENT_PRODUCT_EQUIVALENCE") {
+                let p = losses::attributes(e, "DOCUMENT_PRODUCT_ASSOCIATION", 0);
+                equivalent.push((refs(p.get(2)), refs(p.get(3))));
             }
         }
         let str_at = |id: u64, k: usize| {

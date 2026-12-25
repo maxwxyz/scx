@@ -1368,3 +1368,67 @@ fn what_a_second_definition_of_an_id_says_of_the_part_is_not_read() {
         (0, 0)
     );
 }
+
+/// What an aspect lies on, where a target is placed and which standard applies are the same in
+/// simple and in complex instances.
+#[test]
+fn the_links_of_the_pmi_are_the_same_in_each_way_they_are_written() {
+    let same = |old: &str, new: &str, more: &str, entity: &str, complex: &str| {
+        assert_eq!(more.matches(entity).count(), 1, "{entity}");
+        let simple = changed(old, new, more);
+        assert_eq!((&simple.skipped, &simple.partial), (&vec![], &vec![]));
+        let got = changed(old, new, &more.replace(entity, complex));
+        assert_eq!(got, simple, "{complex}");
+        simple
+    };
+    let flat = "#60=FLATNESS_TOLERANCE('','',#40,#61);
+#61=SHAPE_ASPECT('',$,#1,.T.);
+#62=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#61,#10,#12);";
+    let usage = "GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#61,#10,#12)";
+    let complex = "(GEOMETRIC_ITEM_SPECIFIC_USAGE()\
+ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#61,#10,#12))";
+    let got = same("", "", flat, usage, complex);
+    assert_eq!(got.parts[0].pmi.tolerances.len(), 3);
+
+    let target = "#60=PLACED_DATUM_TARGET_FEATURE('','point',#1,.T.,'1');
+#61=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#32);
+#62=PROPERTY_DEFINITION('','',#60);
+#63=SHAPE_DEFINITION_REPRESENTATION(#62,#64);
+#64=SHAPE_REPRESENTATION_WITH_PARAMETERS('',(#65),#69);
+#65=AXIS2_PLACEMENT_3D('orientation',#66,#67,#68);
+#66=CARTESIAN_POINT('',(1.,2.,3.));
+#67=DIRECTION('',(0.,0.,1.));
+#68=DIRECTION('',(1.,0.,0.));
+#69=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#70,#71))REPRESENTATION_CONTEXT('',''));
+#70=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#71=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());";
+    let shape = "SHAPE_DEFINITION_REPRESENTATION(#62,#64)";
+    let complex = "(PROPERTY_DEFINITION_REPRESENTATION(#62,#64)SHAPE_DEFINITION_REPRESENTATION())";
+    let got = same("", "", target, shape, complex);
+    assert_eq!(got.parts[0].pmi.targets.len(), 1);
+
+    let standard = "#70=PRODUCT_DEFINITION('',$,$,#71);
+#71=PRODUCT_DEFINITION_CONTEXT('',$,'');
+#72=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#70,#71,$);
+#73=APPLIED_DOCUMENT_REFERENCE(#74,'',(#71));
+#74=DOCUMENT('','','',$);
+#75=DOCUMENT_PRODUCT_EQUIVALENCE('','',#74,#76);
+#76=PRODUCT('ISO 1101','','',());";
+    for (entity, complex) in [
+        (
+            "APPLIED_DOCUMENT_REFERENCE(#74,'',(#71))",
+            "(APPLIED_DOCUMENT_REFERENCE((#71))DOCUMENT_REFERENCE(#74,''))",
+        ),
+        (
+            "DOCUMENT_PRODUCT_EQUIVALENCE('','',#74,#76)",
+            "(DOCUMENT_PRODUCT_ASSOCIATION('','',#74,#76)DOCUMENT_PRODUCT_EQUIVALENCE())",
+        ),
+    ] {
+        let (of, on) = (
+            "PRODUCT_DEFINITION_SHAPE('','',$)",
+            "PRODUCT_DEFINITION_SHAPE('','',#70)",
+        );
+        let got = same(of, on, standard, entity, complex);
+        assert_eq!(got.parts[0].pmi.standard, Some(Standard::Iso1101));
+    }
+}
