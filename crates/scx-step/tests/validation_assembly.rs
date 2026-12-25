@@ -14,7 +14,9 @@ use scx_brep::Brep;
 use scx_mass::RelAccuracy;
 use scx_num::cert::Owed;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_step::validation::{self, Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
@@ -591,8 +593,6 @@ fn the_places_alone_ask_for_a_body() {
 /// twice as long along one axis, the area there is not known and nothing is said of it.
 #[test]
 fn a_placement_that_stretches_is_not_checked() {
-    use scx_num::math::Affine;
-    use scx_num::vector3d::{Point3, Vec3};
     let mut opened = open(&cubes(&[at([0.0; 3])], &WriteOptions::default()));
     let mut with = |x: f64, yz: f64| {
         let tree = &mut opened.import.read.products;
@@ -1024,6 +1024,104 @@ fn what_a_sum_loses_is_in_the_centroids_error() {
     let (_, v) = done(&sheets.each_ref());
     let off = (v.sheet_centroid.unwrap()[0] - 1.0 / 3.0).abs();
     assert!(off > 0.1 && off <= v.sheet_centroid_error, "{off} {v:?}");
+}
+
+/// The parts written at the default accuracy, the last one the root: the file, and what is left out.
+fn left_out(parts: &[Part<'_>]) -> (String, Vec<(usize, Omitted)>) {
+    let opts = WriteOptions::default();
+    let w = run(|cx| write(parts, parts.len() - 1, &opts, cx)).unwrap();
+    let omitted = w.omitted.clone();
+    (w.into_parts().0.text, omitted)
+}
+
+/// An assembly that places `part` at each of `frames`.
+fn placing(part: usize, frames: impl IntoIterator<Item = Frame>) -> Part<'static> {
+    let child = |placement| Child {
+        part,
+        placement,
+        name: "",
+    };
+    Part {
+        name: "assembly",
+        children: frames.into_iter().map(child).collect(),
+        ..Part::default()
+    }
+}
+
+/// A placed part's centroid is written only where it is known to the accuracy, of the part's size:
+/// a sheet of 1/3 by 1 mm and a block of 1/3 by 1 by 1 mm, their centres at x = 1/6, are out by
+/// 4e-5 mm at 1e12 mm at least, where a millionth of their size is allowed. What such a place lost stays
+/// lost where an assembly above it brings the part back to the origin.
+#[test]
+fn a_placed_parts_centroid_is_left_out_where_it_is_not_known() {
+    let far = 1e12;
+    let lost = ((far + 1.0 / 6.0) - far - 1.0 / 6.0_f64).abs();
+    assert!(lost > 3e-5);
+    let flat = sheet(&at([0.0; 3]), [1.0 / 3.0, 1.0]);
+    let solid = block([1.0 / 3.0, 1.0, 1.0]);
+    for (body, name) in [
+        (&flat, "independent surface centroid"),
+        (&solid, "centroid"),
+    ] {
+        let parts = [
+            Part {
+                name: "part",
+                bodies: vec![Body::new("body", body)],
+                ..Part::default()
+            },
+            placing(0, [at([far, 0.0, 0.0])]),
+            placing(1, [at([-far, 0.0, 0.0])]),
+            Part {
+                children: [(0, 1e3), (0, far), (2, 0.0)]
+                    .map(|(part, x)| Child {
+                        part,
+                        placement: at([x, 0.0, 0.0]),
+                        name: "",
+                    })
+                    .into(),
+                ..placing(0, [])
+            },
+        ];
+        let (text, omitted) = left_out(&parts);
+        let left: Vec<_> = omitted
+            .iter()
+            .filter_map(|(assembly, o)| match o {
+                Omitted::Placed { child } => Some((*assembly, *child)),
+                // Of the assemblies that far out themselves.
+                Omitted::Notional { .. } => None,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(left, [(1, 0), (2, 0), (3, 1), (3, 2)]);
+        // The part's own, and that of the near one.
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let x: Vec<f64> = points(&ex, name).iter().map(|c| c[0]).collect();
+        let [own, placed] = x[..] else {
+            panic!("{x:?}")
+        };
+        assert!((own - 1.0 / 6.0).abs() < 1e-9 && (placed - 1e3 - own).abs() < 1e-9);
+    }
+}
+
+/// How well a part's volume is known does not count times how far out an assembly has it: a
+/// cylinder, whose volume is an estimate, 1e6 mm out in an assembly that stands as far the other
+/// way.
+#[test]
+fn a_far_assemblys_centroid_is_known_as_well_as_its_parts() {
+    let (r, h) = (Length::from_mm(1.0), Length::from_mm(1.0));
+    let made = run(|cx| scx_make::cylinder(&at([0.0; 3]), r, h, cx)).unwrap();
+    let parts = [
+        Part {
+            name: "pin",
+            bodies: vec![Body::new("pin", &made.body)],
+            ..Part::default()
+        },
+        placing(0, [at([1e6, 0.0, 0.0])]),
+        placing(1, [at([-1e6, 0.0, 0.0])]),
+    ];
+    let (text, omitted) = left_out(&parts);
+    assert_eq!(omitted, []);
+    assert_eq!(placed(&open(&text).compare()), [Outcome::Matches; 2]);
 }
 
 /// A cube of a thousandth of a millimetre, 6e-6 mm² of area, beside a sheet of a million: taken

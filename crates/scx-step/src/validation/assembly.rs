@@ -19,12 +19,13 @@ use std::collections::BTreeMap;
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
 use scx_p21::Exchange;
-use scx_p21::exchange::{Instance, Param};
+use scx_p21::exchange::Instance;
 
 use super::outcome::{Compared, Kind, Value, Why};
 use super::sums::{Total, norm};
 use super::{
-    Judged, Limits, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point,
+    Judged, Limits, Property, Sum, Totals, Unread, apart, count, counted, is_occurrence, item_name,
+    point,
 };
 use crate::products::ProductTree;
 
@@ -68,8 +69,6 @@ pub(super) fn stated<'e>(
     let is = |wanted: Kind| name.trim().eq_ignore_ascii_case(wanted.item());
     if is(Kind::Children) {
         count(e)
-            .and_then(Param::as_i64)
-            .and_then(|n| u64::try_from(n).ok())
             .map(Stated::Children)
             .ok_or(Unread::Value(Kind::Children))
     } else if is(Kind::NotionalCentre) || name.trim().eq_ignore_ascii_case(NOTIONAL_NAME) {
@@ -80,21 +79,6 @@ pub(super) fn stated<'e>(
         Ok(Stated::Notional(at, unit))
     } else {
         Err(Unread::Name(name))
-    }
-}
-
-/// The number item `e` gives. A simple item has its name before it; a complex one has the name in
-/// its `REPRESENTATION_ITEM`, and an integer item's number in the `LITERAL_NUMBER` it is (some
-/// files have it in the `INTEGER_REPRESENTATION_ITEM`).
-fn count(e: &Instance) -> Option<&Param> {
-    let at = usize::from(!e.is_complex());
-    if let Some(item) = e.record("INTEGER_REPRESENTATION_ITEM") {
-        let own = item.get(at);
-        return own.or_else(|| e.record("LITERAL_NUMBER")?.first());
-    }
-    match e.record("VALUE_REPRESENTATION_ITEM")?.get(at)? {
-        Param::Typed { name, value } if name == "COUNT_MEASURE" => Some(value),
-        _ => None,
     }
 }
 
@@ -242,6 +226,23 @@ impl<'a> Placed<'a> {
         Some(&self.tree.parts.get(part)?.name)
     }
 
+    /// The product tree.
+    pub(super) const fn tree(&self) -> &'a ProductTree {
+        self.tree
+    }
+
+    /// The definitions, in entity order, each with the instance it is looked at in.
+    pub(super) fn parts(&self) -> impl Iterator<Item = (u64, usize)> {
+        self.parts.iter().map(|(&definition, &i)| (definition, i))
+    }
+
+    /// The instance definition `#definition` is looked at in, and whether it is an assembly;
+    /// `None` where it was not read.
+    pub(super) fn part(&self, definition: u64) -> Option<(usize, bool)> {
+        let i = *self.parts.get(&definition)?;
+        Some((i, self.assemblies.contains_key(&definition)))
+    }
+
     /// The definitions that are assemblies, in entity order.
     pub(super) fn assemblies(&self) -> impl Iterator<Item = u64> {
         self.assemblies.keys().copied()
@@ -340,18 +341,7 @@ impl<'a> Placed<'a> {
         }
         let assembly = self.assemblies.get(&definition);
         match stated {
-            Stated::Children(stated) => {
-                let found = assembly.map_or(0, |a| a.children);
-                if stated == found {
-                    Judged::Matches(None)
-                } else {
-                    Judged::Off {
-                        stated: Value::Count(stated),
-                        found: Value::Count(found),
-                        compared: None,
-                    }
-                }
-            }
+            Stated::Children(stated) => counted(stated, assembly.map_or(0, |a| a.children)),
             Stated::Notional(stated, unit) => match assembly.map(|a| &a.notional) {
                 Some(Ok(found)) => judged_notional(stated, unit, found, limits),
                 Some(Err(why)) => Judged::Skipped(*why),

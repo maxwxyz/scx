@@ -32,7 +32,8 @@
 //!
 //! - **Meshes.** With [`WriteOptions::meshes`] a part has tessellated solids and shells too,
 //!   alone or beside the exact bodies they are of and tied to them. None is written unless
-//!   asked for.
+//!   asked for. With validation properties the file states how many triangles a part's have,
+//!   their area with its centroid and their box ([`MeshValidation`]).
 //!
 //! - **The edition.** A file is in the lowest edition of AP242 that holds everything that is
 //!   written, or in the one [`WriteOptions::edition`] names, without what that one does not hold
@@ -89,6 +90,7 @@ pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
 pub use validation::Validation;
 pub use validation::items::ItemValidation;
+pub use validation::meshes::MeshValidation;
 
 use edition::Needs;
 use topology::Fault;
@@ -411,6 +413,8 @@ pub struct Written {
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
+    /// Those of its meshes, one per part with a mesh.
+    pub mesh_validation: Vec<MeshValidation>,
     /// What is not in the file, each with the index of its part and why. For a part, its meshes
     /// come first ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then
     /// each record in the order the writer comes to them (datums, dimensions, datum targets,
@@ -495,10 +499,11 @@ pub enum Omitted {
         /// Why.
         cause: MeshCause,
     },
-    /// The mass integrals failed.
+    /// The mass integrals failed: the part's volume, areas and centroids are not written.
     Mass(MassError),
     /// They ran, and their error estimates are past the accuracy asked, or the area's is no bound
-    /// ([`Validation::area_owed`]): the values (with their estimates) are here, and none is written.
+    /// ([`Validation::area_owed`]): the values (with their estimates) are here, and none is written
+    /// but the box, which rests on none of them.
     Inexact(Validation),
     /// The notional solids centroid of an assembly: its children stand so far out that the
     /// rounding of their places, of the sum and of the division may take it past the 0.0001 mm
@@ -1080,6 +1085,7 @@ fn instances(
         meshes: Vec::new(),
         accuracies: Vec::new(),
         validation: Vec::new(),
+        mesh_validation: Vec::new(),
         omitted: Vec::new(),
         pmi_owed: None,
     };
@@ -1295,7 +1301,7 @@ fn instances(
             },
             cx,
         )?;
-        out.meshes.extend(meshes.items);
+        out.meshes.extend(&meshes.items);
         let left = drawn.left.iter();
         let left = left.filter(|(k, _)| opts.meshes.get(*k).is_some_and(|m| m.part == pi));
         out.omitted.extend(left.map(|(mesh, cause)| {
@@ -1402,21 +1408,25 @@ fn instances(
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();
             let each = bodies.iter().copied().zip(faces);
             let mut budget = cx.budget();
-            match validation::totals(pi, each, accuracy, cx.scratch, &mut budget, cx.stop) {
-                Ok(mut v) if validation::within(&v, accuracy) => {
-                    match validation::bounds(&bodies, cx) {
-                        Ok(Some(b)) if b.stands(accuracy) => {
-                            v.bounding_box = Some(b.corners);
-                            v.bounding_box_error = b.error;
-                        }
-                        Ok(Some(b)) => {
-                            let left = Omitted::InexactBox { error: b.error };
-                            out.omitted.push((pi, left));
-                        }
-                        Ok(None) => {}
-                        Err(e) => out.omitted.push((pi, Omitted::Box(e))),
-                    }
-                    validation::write(&mut w, &v, &name, pds, ctx)?;
+            let totals = validation::totals(pi, each, accuracy, cx.scratch, &mut budget, cx.stop);
+            // The box rests on no integral: it stands or fails by itself.
+            let (around, no_box) = match validation::bounds(&bodies, cx) {
+                Ok(Some(b)) if b.stands(accuracy) => (Some(b), None),
+                Ok(Some(b)) => (None, Some(Omitted::InexactBox { error: b.error })),
+                Ok(None) => (None, None),
+                Err(e) => (None, Some(Omitted::Box(e))),
+            };
+            let totals = totals.map(|v| match &around {
+                Some(b) => Validation {
+                    bounding_box: Some(b.corners),
+                    bounding_box_error: b.error,
+                    ..v
+                },
+                None => v,
+            });
+            match totals {
+                Ok(v) if validation::within(&v, accuracy) => {
+                    validation::state(&mut w, &v, &name, pds, ctx)?;
                     if !v.gaps_proved {
                         out.provenance.figures();
                     }
@@ -1425,6 +1435,10 @@ fn instances(
                 Ok(v) => out.omitted.push((pi, Omitted::Inexact(v))),
                 Err(e) => out.omitted.push((pi, Omitted::Mass(e))),
             }
+            if let Some(b) = around {
+                validation::state_box(&mut w, b.corners, &name, pds, ctx)?;
+            }
+            out.omitted.extend(no_box.map(|o| (pi, o)));
             let items = validation::items::Items {
                 part: pi,
                 which: opts.item_validation,
@@ -1444,6 +1458,19 @@ fn instances(
             }
             out.omitted
                 .extend(left.omitted.into_iter().map(|o| (pi, o)));
+        }
+        if opts.validation.is_some() {
+            let meshes = validation::meshes::Meshes {
+                part: pi,
+                name: &name,
+                all: &opts.meshes,
+                items: &meshes.items,
+                rep: meshes.rep,
+                each: opts.item_validation.meshes,
+                pds,
+                ctx,
+            };
+            out.mesh_validation.extend(meshes.write(&mut w)?);
         }
         // It stays set: whatever above was not measured for it is not merely left out.
         if cx.stop.is_set() {
