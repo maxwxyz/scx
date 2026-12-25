@@ -1196,7 +1196,7 @@ struct Begins {
 
 impl PastEnd {
     /// The wedge at the edge's end at `joint`, to be followed over the spine beyond it (`after`
-    /// its greater end), along a run whose feet are `feet`. `starts` are in the edge's uses'
+    /// its greater end; the edge's own parameter there is the second of `e`), along a run whose feet are `feet`. `starts` are in the edge's uses'
     /// order, or swapped where `swapped`.
     ///
     /// # Errors
@@ -1206,7 +1206,7 @@ impl PastEnd {
     /// budget's.
     pub(crate) fn new(
         body: &Brep,
-        e: EdgeId,
+        (e, own_t): (EdgeId, f64),
         spine: &Spine,
         (joint, after): (f64, bool),
         (starts, swapped): ([Start; 2], bool),
@@ -1223,7 +1223,7 @@ impl PastEnd {
         let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
         let near = accuracy(body, edge);
         budget.charge(3)?;
-        let own = sides.normals_over(joint, joint).ok_or_else(at)?;
+        let own = sides.normals_over(own_t, own_t).ok_or_else(at)?;
         // the edge's own tangent there, from its own side: the spine may only be tangent to it
         let (from, on) = if after {
             (Approach::Below, Approach::Above)
@@ -1243,7 +1243,7 @@ impl PastEnd {
             };
             let uv = match start.led {
                 Some(uv) => Point2::new(Ivl::from(uv.x), Ivl::from(uv.y)),
-                None => pcurve.point_over(Ivl::from(joint)),
+                None => pcurve.point_over(Ivl::from(own_t)),
             };
             let begins = start
                 .begins(here.point, here.d[0], k, [joint; 2], feet)
@@ -2363,7 +2363,7 @@ mod tests {
                 Some(Vec3::new(c.x, c.y, c.z) + lift(off))
             };
             let starts = (starts, swapped);
-            let mut past = PastEnd::new(&b, e.id(), &spine, at, starts, &feet, budget)?;
+            let mut past = PastEnd::new(&b, (e.id(), at.0), &spine, at, starts, &feet, budget)?;
             let mut near = joint;
             lengths.iter().try_for_each(|l| {
                 let to = joint + out * l / speed;

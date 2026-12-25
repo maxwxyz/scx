@@ -6247,7 +6247,7 @@ fn run<R: Reach>(
     // (row PF5657, the pin's #33301: `chamfer_section::knife_at`)
     let cusp = match cusp {
         Some(_) if section == Section::Chord && matches!(asked, Size::Chamfer(_)) => Some(
-            crate::chamfer_section::knife_at(body, e.single()?, &reading, asked, budget, stop)?,
+            crate::chamfer_section::knife_at(body, e.at(tm).0, &reading, asked, budget, stop)?,
         ),
         Some(gap) => Some(
             in_cusp(asked, section, gap)
@@ -6352,7 +6352,9 @@ fn run<R: Reach>(
                 let [f, g] = reading.faces;
                 rims.rolled_link(e, f)?.is_none() && rims.rolled_link(e, g)?.is_none()
             };
-            let shortcut = straight(e.single()?, reading.faces)
+            let shortcut = EdgePieces::from(*e)
+                .iter()
+                .all(|x| straight(x, reading.faces))
                 && no_roll
                 && (!runs_on
                     || (planes(reading.faces)
@@ -6375,15 +6377,17 @@ fn run<R: Reach>(
                     .all(|f| matches!(rims.rolled_link(e, *f), Ok(None))) =>
         {
             let stand_in = |f: FaceId| rims.analytic(f).map(scx_surface::StandIn::surface);
-            crate::chamfer_section::held_constant(
-                body,
-                e.single()?,
-                &reading,
-                asked,
-                stand_in,
-                budget,
-                stop,
-            )?
+            // both edges of a pair lie on one curve between the same two faces (row PF7118)
+            let mut constant = None;
+            for part in EdgePieces::from(*e).iter() {
+                constant = crate::chamfer_section::held_constant(
+                    body, part, &reading, asked, stand_in, budget, stop,
+                )?;
+                if constant.is_none() {
+                    break;
+                }
+            }
+            constant
         }
         _ => None,
     };
@@ -6906,7 +6910,9 @@ fn run<R: Reach>(
         // round link held by setbacks, its foot on the round thrown to the round's far edge)
         let bending = m.chain_bend != crate::chain::ChainBend::Straight
             && (spined.iter().any(|s| *s)
-                || crate::chamfer_section::held_from_edge(body, e.single()?));
+                || EdgePieces::from(*e)
+                    .iter()
+                    .any(|x| crate::chamfer_section::held_from_edge(body, x)));
         let from_edge = held_law || bending;
         if from_edge {
             // perf: this proof and the one past the edge's ends (`Tracer::held_past_ends`) are
@@ -6916,17 +6922,19 @@ fn run<R: Reach>(
             // from the curve its two faces meet in (row PF5548, [`rim::held`] decides, below); any
             // other from its edge's curve
             on_meeting = bending;
-            match crate::wedge::keeps_side(body, e.single()?, budget, stop) {
-                // row PF1992: a link held only for its asked distances is refused where the
-                // wedge is proved to turn over, not where the proof does not settle: a face with no
-                // enclosure of its normals (a wrapped pocket's wall) settles it at no width.
-                // The stations read each section's side on the edge's own faces
-                // ([`Blend::opening`]), and its faces owe the proof ([`Owed::WedgeKept`])
-                Err(TraceError::LeavesWedge { turns: false, .. }) => {
-                    edge_unproved = true;
-                }
-                r => {
-                    r?;
+            for part in EdgePieces::from(*e).iter() {
+                match crate::wedge::keeps_side(body, part, budget, stop) {
+                    // row PF1992: a link held only for its asked distances is refused where the
+                    // wedge is proved to turn over, not where the proof does not settle: a face with no
+                    // enclosure of its normals (a wrapped pocket's wall) settles it at no width.
+                    // The stations read each section's side on the edge's own faces
+                    // ([`Blend::opening`]), and its faces owe the proof ([`Owed::WedgeKept`])
+                    Err(TraceError::LeavesWedge { turns: false, .. }) => {
+                        edge_unproved = true;
+                    }
+                    r => {
+                        r?;
+                    }
                 }
             }
             // row PF5548: its spine is the curve its two faces meet in, not the edge's fitted one,
@@ -6934,7 +6942,13 @@ fn run<R: Reach>(
             // curvature; run on past a joint along the next link's own meeting
             if on_meeting {
                 let depth = held[0].mm().max(held[1].mm());
-                let rim = rim::held(body, e.single()?, curve, [ta, tb], depth, budget, stop)?;
+                let rim = match e.single() {
+                    Ok(one) => rim::held(body, one, curve, [ta, tb], depth, budget, stop)?,
+                    // the rim of a pair is written for neither edge: refused only where one is
+                    // needed (row PF7118)
+                    Err(_) if !rim::is_asked(body, &(*e).into(), depth)? => None,
+                    Err(several) => return Err(several),
+                };
                 let mut on_rim = rim.is_some();
                 let mut met = Spine::from(rim.unwrap_or_else(|| curve.clone()));
                 for (end, n) in ran_on.iter().enumerate() {
@@ -16626,7 +16640,7 @@ impl<'a> Tracer<'a> {
                 _ if near == joint => kept.insert(crate::wedge::PastEnd::new(
                     self.body,
                     // read at the edge's own parameter, which a pair's second edge may not share
-                    self.edge.single()?,
+                    self.edge.at(joint),
                     spine,
                     (joint, after),
                     (starts, swapped),

@@ -13696,7 +13696,7 @@ fn rail_past_end_face(
         .filter(|r| split.contains(&r.lead()))
         .filter_map(|r| {
             let (curve, [a, b]) = r.along(body).ok()?.curve(body).ok()?;
-            let t = lone.unwrap_or_else(|| a + 0.5 * (b - a));
+            let t = lone.unwrap_or(a + 0.5 * (b - a));
             Some((r, t, curve.point(t)))
         })
         .collect();
