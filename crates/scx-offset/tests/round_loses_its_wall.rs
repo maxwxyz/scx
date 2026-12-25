@@ -1,0 +1,280 @@
+// Written for solidcorex. Apache-2.0.
+//! A round between a wall and the top of a boss on it, the wall taken away by the move of its end
+//! (row PF8955, Brett's D163): where nothing of the wall is left behind the round it goes, and the
+//! report says so; what is still backed stays; a lip that is no such round is never touched.
+//!
+//! The block is 40 x 40 x 20, the boss 10 x 10 on its side x = 40, from 8 to 16 high, the edge over
+//! it rounded by 2: the round reaches 18.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, Mm, Outcome, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, FaceId};
+use scx_local::Motion;
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, direct, offset_faces};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(
+        &doc,
+        &settings,
+        &mut scratch,
+        &stop,
+        &scx_brep::op::NoTrace,
+    ))
+}
+
+fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    under(Proofs::Prove, f)
+}
+
+fn block(lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    let f = Frame::new(Point3::from_array(lo), Vec3::Z, Vec3::X).unwrap();
+    let size = [0, 1, 2].map(|i| mm(hi[i] - lo[i]));
+    run(|cx| scx_make::block(&f, size, cx)).unwrap().body
+}
+
+fn op(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    run(|cx| boolean(a, b, op, cx)).unwrap().body
+}
+
+fn joined(parts: &[Brep]) -> Brep {
+    let (first, rest) = parts.split_first().unwrap();
+    rest.iter()
+        .fold(first.clone(), |b, p| op(&b, p, BooleanOp::Union))
+}
+
+/// `b` with its edges from end to end on the line `x`, `z` rounded by `r`.
+fn rounded(b: &Brep, x: f64, z: f64, r: f64) -> Brep {
+    let on = |p: Point3| (p.x - x).abs() < 1e-9 && (p.z - z).abs() < 1e-9;
+    let edges: Vec<_> = b
+        .edges()
+        .filter(|e| on(e.start().point()) && on(e.end().point()))
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert!(!edges.is_empty());
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let done = run(|cx| blend(b, &[ask], cx)).unwrap().done;
+    done.body.compact().0
+}
+
+fn boss() -> Brep {
+    block([40., 15., 8.], [50., 25., 16.])
+}
+
+fn stock() -> Brep {
+    block([0.; 3], [40., 40., 20.])
+}
+
+/// The flat face with all its corners at `at` of the axis `along` that `on` takes.
+fn flat(b: &Brep, along: usize, at: f64, on: impl Fn(Point3) -> bool) -> FaceId {
+    let mut found = b.faces().filter(|f| {
+        f.uses().all(|u| {
+            let p = u.start().point();
+            ([p.x, p.y, p.z][along] - at).abs() < 1e-9 && on(p)
+        })
+    });
+    let f = found.next().unwrap().id();
+    assert!(found.next().is_none());
+    f
+}
+
+fn volume(b: &Brep) -> f64 {
+    let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+    let (mut s, mut n) = (Scratch::new(), Budget::unlimited());
+    scx_mass::volume(b, acc, &mut s, &mut n, &Stop::new())
+        .unwrap()
+        .value
+}
+
+/// What a move gave: volume, faces, the faces said to be used up, or the refusal.
+type Told = Result<(f64, usize, Vec<FaceId>), String>;
+
+fn told(made: Result<(Brep, Vec<scx_brep::op::Warning>), String>) -> Told {
+    let (b, said) = made?;
+    let c = run(|cx| scx_check::check(&b, cx, scx_check::Scope::Full)).unwrap();
+    assert!(c.list.is_empty(), "{:?}", c.list);
+    let gone = said.iter().filter_map(|w| match (w.kind, w.entity) {
+        (WarningKind::FaceUsedUp { .. }, scx_brep::Entity::Face(f)) => Some(f),
+        _ => None,
+    });
+    Ok((volume(&b), b.faces().len(), gone.collect()))
+}
+
+/// The asks in both orders, both modes and, for one distance, both operations.
+fn moves(b: &Brep, asks: &[(FaceId, f64)]) -> Vec<(String, Told)> {
+    let mut all = Vec::new();
+    let mut turned = asks.to_vec();
+    turned.reverse();
+    for proofs in MODES {
+        for asks in [asks, &turned] {
+            let by: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(-d))).collect();
+            let made = under(proofs, |cx| offset_faces(b, &by, Join::Extend, cx))
+                .map(|d| (d.body.clone(), d.warnings().to_vec()))
+                .map_err(|e| format!("{e:?}").chars().take(240).collect());
+            all.push((format!("offset {proofs:?} {by:?}"), told(made)));
+            if asks.iter().all(|a| a.1 == asks[0].1) {
+                let picks: Vec<_> = asks.iter().map(|a| a.0).collect();
+                let by = Motion::Offset(mm(-asks[0].1));
+                let made = under(proofs, |cx| direct::move_faces(b, &picks, by, cx))
+                    .map(|d| (d.body.clone(), d.warnings().to_vec()))
+                    .map_err(|e| format!("{e:?}").chars().take(240).collect());
+                all.push((format!("move {proofs:?} {picks:?}"), told(made)));
+            }
+        }
+    }
+    all
+}
+
+/// What a fillet of radius 2 over a length of `long` adds to its corner.
+fn fill(long: f64) -> f64 {
+    long * 4. * (1. - PI / 4.)
+}
+
+/// The one face of `b` that is no plane.
+fn round(b: &Brep) -> FaceId {
+    let mut found = b
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)));
+    let f = found.next().unwrap().id();
+    assert!(found.next().is_none());
+    f
+}
+
+/// Every move of [`moves`] leaves `want` and says that just the faces of `gone` are used up.
+fn right(what: &str, b: &Brep, asks: &[(FaceId, f64)], want: f64, gone: &[FaceId]) {
+    for (how, t) in moves(b, asks) {
+        let (v, _, said) = t.unwrap_or_else(|e| panic!("{what}, {how}: {e}"));
+        assert!(
+            (v - want).abs() < 1e-9 * want,
+            "{what}, {how}: {v} for {want}"
+        );
+        assert_eq!(said, gone, "{what}, {how}");
+    }
+}
+
+/// The top of `b` behind the round, at 20.
+fn top(b: &Brep) -> FaceId {
+    flat(b, 2, 20., |p| p.x < 40.5)
+}
+
+/// The block's top moved down past the round: the round goes, and is said to.
+#[test]
+fn a_round_whose_wall_is_gone_goes_with_it() {
+    let plain = rounded(&joined(&[stock(), boss()]), 40., 16., 2.);
+    let net = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
+    let gone = [round(&plain)];
+    for (name, b) in [("planes", &plain), ("nets", &net)] {
+        for d in [4., 5., 7.] {
+            let want = 32800. - 1600. * d;
+            right(&format!("{name} by {d}"), b, &[(top(b), d)], want, &gone);
+        }
+        // the side x = 0 moved in as well
+        let side = flat(b, 0, 0., |_| true);
+        for d in [2., 7.] {
+            let asks = [(top(b), 7.), (side, d)];
+            let want = (40. - d) * 40. * 13. + 800.;
+            right(&format!("{name}, side by {d}"), b, &asks, want, &gone);
+        }
+    }
+    // short of its foot the round stays
+    for d in [3., 3.999] {
+        let want = 32800. - 1600. * d + fill(10.);
+        right(&format!("by {d}"), &plain, &[(top(&plain), d)], want, &[]);
+    }
+}
+
+/// The same with a blind hole in the top, whose floor the top takes along (row PF8500).
+#[test]
+fn a_round_goes_where_the_top_takes_a_hole_s_floor_along() {
+    let axis = Frame::new(Point3::new(10., 10., 16.), Vec3::Z, Vec3::X).unwrap();
+    let hole = run(|cx| scx_make::cylinder(&axis, mm(3.), mm(9.), cx)).unwrap();
+    let part = joined(&[stock(), boss()]);
+    let part = rounded(&op(&part, &hole.body, BooleanOp::Subtract), 40., 16., 2.);
+    let over = part.faces().find(|f| match f.surface() {
+        Surface::Cylinder(c) => (c.radius().mm() - 2.).abs() < 1e-9,
+        _ => false,
+    });
+    let over = over.unwrap().id();
+    for (how, t) in moves(&part, &[(top(&part), 7.)]) {
+        let (v, _, said) = t.unwrap_or_else(|e| panic!("{how}: {e}"));
+        assert!((v - 21600.).abs() < 1e-7, "{how}: {v}");
+        assert!(said.contains(&over), "{how}: {said:?}");
+    }
+}
+
+/// A taller part stands behind half of the round, or behind its middle: there the round stays.
+#[test]
+fn a_round_keeps_what_its_wall_still_backs() {
+    let half = joined(&[stock(), boss(), block([0., 20., 20.], [40., 40., 24.])]);
+    let half = rounded(&half, 40., 16., 2.);
+    for (d, long) in [(3., 10.), (4., 5.), (7., 5.)] {
+        let want = 36000. - 800. * d + fill(long);
+        right(
+            &format!("half by {d}"),
+            &half,
+            &[(top(&half), d)],
+            want,
+            &[],
+        );
+    }
+    let pier = joined(&[stock(), boss(), block([0., 18., 20.], [40., 22., 24.])]);
+    let pier = rounded(&pier, 40., 16., 2.);
+    for d in [4., 7.] {
+        let asks = [
+            (flat(&pier, 2, 20., |p| p.y < 19.), d),
+            (flat(&pier, 2, 20., |p| p.y > 21.), d),
+        ];
+        let want = 33440. - 1440. * d + fill(4.);
+        right(&format!("pier by {d}"), &pier, &asks, want, &[]);
+    }
+}
+
+/// A lip modelled on its own, with the shape a round without its wall would have, and a round
+/// that a slab of its own backs: neither is touched.
+#[test]
+fn a_lip_and_a_round_on_its_own_slab_stay() {
+    let low = joined(&[block([0.; 3], [40., 40., 13.]), boss()]);
+    let axis = Frame::new(Point3::new(42., 0., 18.), Vec3::Y, Vec3::X).unwrap();
+    let bar = run(|cx| scx_make::cylinder(&axis, mm(2.), mm(40.), cx)).unwrap();
+    let bit = block([40., 15., 16.], [42., 25., 18.]);
+    let bit = op(&bit, &bar.body, BooleanOp::Subtract);
+    let lip = joined(&[low, bit]);
+    let floor = flat(&lip, 2, 13., |_| true);
+    right("lip", &lip, &[(floor, 2.)], 18400. + fill(10.), &[]);
+
+    let slab = joined(&[stock(), boss(), block([40., 15., 16.], [41., 25., 19.])]);
+    let slab = rounded(&slab, 41., 16., 2.);
+    for d in [3., 4., 7.] {
+        let want = 32830. + fill(10.) - 1600. * d;
+        right(
+            &format!("slab by {d}"),
+            &slab,
+            &[(top(&slab), d)],
+            want,
+            &[],
+        );
+    }
+}
