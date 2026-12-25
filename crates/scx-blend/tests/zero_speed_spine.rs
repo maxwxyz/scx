@@ -8,21 +8,22 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::disallowed_methods
 )]
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Chamfer, EdgeLaw, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, EdgeLaw, InsertError, Size, blend};
 use scx_brep::op::{Cx, LawUnmapped, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::{LawRound, Measure, Section};
@@ -219,19 +220,34 @@ fn a_changing_round_of_an_edge_with_no_speed_at_an_end_runs_as_on_its_line() {
     }
 }
 
-/// The pie's top arc edge standing still at its start has no map of its length (row PF5833):
-/// a changing radius reads its law in the edge's parameter there, as before, and the blend
-/// says so. The plain arc, whose parameter runs with its length, is warned of nothing.
+/// A radius running 1 to 2 along the pie's top arc edge standing still at an end runs evenly
+/// along its length, as along the plain arc: the edge is known as its arc first (row PF9133),
+/// so nothing is warned of (by its own parameter it was, row PF5833).
+#[test]
+fn a_changing_round_of_an_arc_with_no_speed_at_an_end_runs_as_on_the_arc() {
+    let plain = pie();
+    let ends = [Point3::new(ARC, 0.0, SIDE), Point3::new(0.0, ARC, SIDE)];
+    let g = edge_at(&plain, ends[0], ends[1]);
+    let (warned, want) = one_to_two(&plain, g, ends[0]);
+    assert_eq!(warned, []);
+    for still in [Still::Start, Still::End] {
+        let b = still_arc(&plain, g, still);
+        let (warned, v) = one_to_two(&b, edge_at(&b, ends[0], ends[1]), ends[0]);
+        assert_eq!(warned, [], "{still:?}");
+        assert!((v - want).abs() < 1e-9 * want, "{still:?}: {v} for {want}");
+    }
+}
+
+/// An edge 3e-9 off the arc run by `(u^2 + u^3) / 2` is no arc and no square of a parameter: it
+/// keeps its own, has no map of its length (row PF5833), and the blend says its law was read in it.
 #[test]
 fn a_law_read_in_the_parameter_is_warned_of() {
     let plain = pie();
     let ends = [Point3::new(ARC, 0.0, SIDE), Point3::new(0.0, ARC, SIDE)];
     let g = edge_at(&plain, ends[0], ends[1]);
-    let (warned, even) = one_to_two(&plain, g, ends[0]);
-    assert_eq!(warned, []);
-    let b = still_arc(&plain, g, Still::Start);
-    let (warned, v) = one_to_two(&b, edge_at(&b, ends[0], ends[1]), ends[0]);
-    assert_eq!(warned, [LawUnmapped::NoSpeed], "{v} beside {even}");
+    let b = near_arc(&plain, g, Still::Start, 1e-9);
+    let (warned, v) = one_to_two(&b, g, ends[0]);
+    assert_eq!(warned, [LawUnmapped::NoSpeed], "{v}");
 }
 
 /// The radius of [`pie`]'s arc.
@@ -240,14 +256,20 @@ const ARC: f64 = 10.0;
 /// The quarter of the disc of radius [`ARC`] about the z axis in `x, y >= 0`, extruded
 /// `SIDE` high.
 fn pie() -> Brep {
+    wedge(0.0)
+}
+
+/// [`pie`] with its end faces running from the arc's ends to `(c, c)`: they lean out for
+/// `c < 0`, and in for `c > 0`.
+fn wedge(c: f64) -> Brep {
     let doc = Document::default();
     let q = Point2::new;
-    let o = q(0.0, 0.0);
+    let (o, tip) = (q(0.0, 0.0), q(c, c));
     let region = Region::new(
         vec![
-            Segment::line(o, q(ARC, 0.0)),
-            Segment::arc(o, q(ARC, 0.0), q(0.0, ARC), scx_num::frame::Sense::Forward),
-            Segment::line(q(0.0, ARC), o),
+            Segment::line(tip, q(ARC, 0.0)),
+            Segment::arc(o, q(ARC, 0.0), q(0.0, ARC), Sense::Forward),
+            Segment::line(q(0.0, ARC), tip),
         ],
         vec![],
         doc.resolution(),
@@ -258,26 +280,81 @@ fn pie() -> Brep {
         .body
 }
 
+/// How an edge with no speed at an end is run, `u` the share of its parameter from there.
+#[derive(Clone, Copy, Debug)]
+enum Pace {
+    /// By `u^2`.
+    Square,
+    /// By `(u^2 + u^3) / 2`.
+    Mixed,
+}
+
 /// `body` with its arc edge `g` (a quarter circle about the z axis) written as the rational
 /// quartic `t -> arc(t^2)` from its start: the same points, but no speed at `still`.
 fn still_arc(body: &Brep, g: EdgeId, still: Still) -> Brep {
-    let doc = Document::default();
-    let mut draft = body.edit();
+    paced_arc(body, g, still, 0.0)
+}
+
+/// `body` with its arc edge `g` (a quarter circle about the z axis) written as `arc(u^2)` from
+/// its end `still`, which stands `off` along the circle inside the quarter (past its end
+/// for `off < 0`).
+fn paced_arc(body: &Brep, g: EdgeId, still: Still, off: f64) -> Brep {
     let e = body.edges().find(|e| e.id() == g).unwrap();
     let [p, q] = [e.start().point(), e.end().point()];
-    // the quadratic arc's homogeneous points from the still end, its power basis, then
-    // `t = s^2`'s Bernstein points (b1 = b0: no speed at s = 0)
     let (a, c) = match still {
         Still::Start => (p, q),
         Still::End => (q, p),
     };
-    let w = core::f64::consts::FRAC_1_SQRT_2;
-    let mid = Point3::new(a.x + c.x, a.y + c.y, a.z);
+    // the arc's homogeneous points from the still end, a turn `off / ARC` on towards the other
+    let half = 0.5 * (std::f64::consts::FRAC_PI_2 - off / ARC);
+    let at = |turn: f64| {
+        [
+            turn.cos() * a.x + turn.sin() * c.x,
+            turn.cos() * a.y + turn.sin() * c.y,
+        ]
+    };
+    let (w, [x0, y0], [x1, y1]) = (half.cos(), at(off / ARC), at(off / ARC + half));
     let h = [
-        [a.x, a.y, a.z, 1.0],
-        [mid.x * w, mid.y * w, mid.z * w, w],
+        [x0, y0, a.z, 1.0],
+        [x1, y1, a.z * w, w],
         [c.x, c.y, c.z, 1.0],
     ];
+    let body = paced(body, g, still, Pace::Square, h);
+    let e = body.edges().find(|e| e.id() == g).unwrap();
+    let EdgeShape::Curve { curve, .. } = e.shape() else {
+        panic!("no curve")
+    };
+    for i in 0..=8 {
+        let x = curve.point(f64::from(i) / 8.0);
+        assert!((x.x.hypot(x.y) - ARC).abs() < 1e-12, "{i}");
+    }
+    body
+}
+
+/// `body` with its arc edge `g` written as an arc of an ellipse 3e-9 off it at most, run by
+/// `(u^2 + u^3) / 2` from its end `still`, which stands `off` from the vertex on along the edge.
+fn near_arc(body: &Brep, g: EdgeId, still: Still, off: f64) -> Brep {
+    let w = std::f64::consts::FRAC_1_SQRT_2 * (1.0 + 1e-9);
+    let far = [ARC, off];
+    let mid = [ARC * w, (ARC + off) * w];
+    let [a, b, c] = match still {
+        Still::Start => [far, mid, [0.0, ARC]],
+        Still::End => [[off, ARC], [mid[1], mid[0]], [ARC, 0.0]],
+    };
+    let h = [
+        [a[0], a[1], SIDE, 1.0],
+        [b[0], b[1], SIDE * w, w],
+        [c[0], c[1], SIDE, 1.0],
+    ];
+    paced(body, g, still, Pace::Mixed, h)
+}
+
+/// `body` with its edge `g` written as `Q(pace(u))` from its end `still`, `Q` the conic of
+/// homogeneous points `h` from there.
+fn paced(body: &Brep, g: EdgeId, still: Still, pace: Pace, h: [[f64; 4]; 3]) -> Brep {
+    let doc = Document::default();
+    let mut draft = body.edit();
+    // its powers of `s`, then of `u`
     let lin = |f: [f64; 3]| -> [f64; 4] {
         core::array::from_fn(|i| f[0] * h[0][i] + f[1] * h[1][i] + f[2] * h[2][i])
     };
@@ -286,16 +363,31 @@ fn still_arc(body: &Brep, g: EdgeId, still: Still) -> Brep {
         lin([-2.0, 2.0, 0.0]),
         lin([1.0, -2.0, 1.0]),
     );
-    let b = |k: [f64; 3]| -> [f64; 4] {
-        core::array::from_fn(|i| k[0] * pa[i] + k[1] * pb[i] + k[2] * pc[i])
+    let by = |f: f64, p: [f64; 4]| p.map(|x| f * x);
+    let powers = match pace {
+        Pace::Square => vec![pa, [0.0; 4], pb, [0.0; 4], pc],
+        Pace::Mixed => vec![
+            pa,
+            [0.0; 4],
+            by(0.5, pb),
+            by(0.5, pb),
+            by(0.25, pc),
+            by(0.5, pc),
+            by(0.25, pc),
+        ],
     };
-    let mut hw = [
-        b([1.0, 0.0, 0.0]),
-        b([1.0, 0.0, 0.0]),
-        b([1.0, 1.0 / 6.0, 0.0]),
-        b([1.0, 0.5, 0.0]),
-        b([1.0, 1.0, 1.0]),
-    ];
+    // Bernstein points: b_i = sum_k C(i, k) / C(n, k) c_k (b_1 = b_0: no speed at u = 0)
+    let n = powers.len() - 1;
+    let choose = |n: usize, k: usize| scx_nurbs::bezier::binomial(n, k).unwrap();
+    let mut hw: Vec<[f64; 4]> = (0..=n)
+        .map(|i| {
+            core::array::from_fn(|x| {
+                (0..=i)
+                    .map(|k| choose(i, k) / choose(n, k) * powers[k][x])
+                    .sum()
+            })
+        })
+        .collect();
     if matches!(still, Still::End) {
         hw.reverse();
     }
@@ -304,7 +396,7 @@ fn still_arc(body: &Brep, g: EdgeId, still: Still) -> Brep {
         .map(|x| [x[0] / x[3], x[1] / x[3], x[2] / x[3]])
         .collect();
     let weights = hw.iter().map(|x| x[3]).collect();
-    let knots = KnotVector::new(4, vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let knots = KnotVector::new(n, [vec![0.0; n + 1], vec![1.0; n + 1]].concat()).unwrap();
     let arc = NurbsCurve::new(knots, points, Some(weights)).unwrap();
     let (at, side) = match still {
         Still::Start => (arc.domain().min(), Approach::Above),
@@ -312,13 +404,6 @@ fn still_arc(body: &Brep, g: EdgeId, still: Still) -> Brep {
     };
     let [_, d1] = arc.derivs::<2>(at, side).unwrap();
     assert!(d1.iter().all(|x| x.abs() < 1e-12), "{d1:?}");
-    for i in 0..=8 {
-        let x = arc.point(f64::from(i) / 8.0, Approach::Above).unwrap();
-        assert!(
-            ((x[0] * x[0] + x[1] * x[1]).sqrt() - ARC).abs() < 1e-12,
-            "{i}"
-        );
-    }
     draft.edge_mut(g).unwrap().shape = EdgeShape::Curve {
         interval: arc.domain(),
         curve: Curve::Nurbs(Arc::new(arc)),
@@ -335,6 +420,23 @@ fn still_arc(body: &Brep, g: EdgeId, still: Still) -> Brep {
             .unwrap();
     }
     draft.finish(&doc).unwrap().0
+}
+
+/// The two flat faces of a [`wedge`] standing beside its arc.
+fn end_faces(body: &Brep) -> Vec<scx_brep::FaceId> {
+    let sides: Vec<_> = body
+        .faces()
+        .filter(|f| {
+            let on = |top: bool| {
+                f.uses()
+                    .any(|u| (u.edge().start().point().z > 0.5 * SIDE) == top)
+            };
+            matches!(f.surface(), scx_surface::Surface::Plane(_)) && on(true) && on(false)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(sides.len(), 2);
+    sides
 }
 
 /// The pie's top arc edge written with no speed at either end (row `PF1246`) is rounded 1 as
@@ -373,6 +475,102 @@ fn a_curved_edge_with_no_speed_at_an_end_rounds_as_its_arc() {
             round,
             &format!("round {still:?}"),
         );
+    }
+}
+
+/// The homogeneous points of the quarter of the ellipse of half axes 8 and 5 at the height
+/// `SIDE`.
+const ELLIPSE: [[f64; 4]; 3] = {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    [
+        [8.0, 0.0, SIDE, 1.0],
+        [8.0 * w, 5.0 * w, SIDE * w, w],
+        [0.0, 5.0, SIDE, 1.0],
+    ]
+};
+
+/// The part [`SIDE`] high between that ellipse and the lines from its ends to `(c, c)`, the
+/// lines' faces nets, and its top edge on the ellipse.
+fn ellipse_wedge(c: f64) -> (Brep, EdgeId) {
+    let doc = Document::default();
+    let q = Point2::new;
+    let region = Region::new(
+        vec![
+            Segment::line(q(c, c), q(8.0, 0.0)),
+            Segment::ellipse(
+                q(0.0, 0.0),
+                Vec2::new(8.0, 0.0),
+                0.625,
+                [q(8.0, 0.0), q(0.0, 5.0)],
+                Sense::Forward,
+            ),
+            Segment::line(q(0.0, 5.0), q(c, c)),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(SIDE));
+    let mut body = with(|cx| scx_make::extrude(&region, &Frame::WORLD, span, cx))
+        .unwrap()
+        .body;
+    for f in end_faces(&body) {
+        body = crate::plan::as_nurbs(&body, f);
+    }
+    let g = edge_at(
+        &body,
+        Point3::new(8.0, 0.0, SIDE),
+        Point3::new(0.0, 5.0, SIDE),
+    );
+    (body, g)
+}
+
+/// `body` with `g` rounded `r` under `proofs`.
+fn rounded(
+    body: &Brep,
+    g: EdgeId,
+    r: f64,
+    proofs: scx_brep::op::Proofs,
+) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: vec![g],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(body, &[ask], cx).map(|x| x.done.body)
+}
+
+/// An ellipse run by the square of the way from an end is rounded as the ellipse is, to end
+/// faces square to it and leaning out (rows PF9133, PF9134).
+#[test]
+fn an_ellipse_run_by_a_square_rounds_as_the_ellipse() {
+    use scx_brep::op::Proofs;
+    for c in [0.0, -3.0] {
+        let (plain, g) = ellipse_wedge(c);
+        let whole = vol(&plain);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let want = whole - vol(&rounded(&plain, g, 1.0, proofs).unwrap());
+            for still in [Still::Start, Still::End] {
+                let mut h = ELLIPSE;
+                if matches!(still, Still::End) {
+                    h.reverse();
+                }
+                let b = paced(&plain, g, still, Pace::Square, h);
+                let out = rounded(&b, g, 1.0, proofs)
+                    .unwrap_or_else(|e| panic!("{c} {still:?} {proofs:?}: {e:?}"));
+                let took = whole - vol(&out);
+                assert!(
+                    (took - want).abs() < 1e-6 * want,
+                    "{c} {still:?} {proofs:?}: {took} for {want}"
+                );
+                let class = with(|cx| scx_check::check(&out, cx, Scope::Import).unwrap().class);
+                assert_eq!(class, Class::Solid);
+            }
+        }
     }
 }
 

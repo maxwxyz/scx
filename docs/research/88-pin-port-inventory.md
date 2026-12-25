@@ -166048,3 +166048,20 @@ Not every false bound is closed by these: the one at ordinary weights stays (PF9
 - **One reduction.** A parameter is moved back by `ParamDomain::turned_to`, the value to a rounding of what `ParamDomain::wrapped` and `turned_back` round outward about, in the point, the jet and the wall's line; its derivatives are
   kept. Subtracting the rounded product `turns * period` put a point 2e-5 outside its own certified projection at 2^36 + 1 turns of a period of 1.1, and already missed it at 4097 (t2 1294B).
 - sampled: none new. retries: none. splits: none.
+
+## PF9133 and PF9134 as built (2026-12-25): an edge with no speed at an end
+
+An edge written `C(t) = arc(t^2)` (its first two control points equal) has no first derivative at that end, and a blend's spine is not run on past
+such an end (PF1246). A quarter pie, radius 10 and 10 high, its rim edge written that way, showed two faults of one cause.
+
+- **PF9133, what was wrong.** The rail stopped at the vertex, so whether it reached the end face square to it there was the sign of a rounding:
+  the round built, or was refused (`RunOut`), by an end moved 1e-15. Constant chamfers stalled at the end.
+- **Now** (`still_line.rs`). Such an edge is written, before anything reads it, as the curve it runs along: a straight one as its line (PF1211, as
+  before), one along a circle as its arc, by whatever pace (`Curve::runs_along_arc`, the bound of `as_arc_within` for any degree), and any other
+  `C = Q(u^2)` as `Q` (`NurbsCurve::run_by_square`). Each is proved within the scaled zero of the edge (1e-12 of its size, the pin's measure of two equal curves),
+  so no rounding decides. Beside a net it is `Q`, else the arc in its NURBS form: the exact
+  pcurve of a circle on a net is refused.
+- **A law** along a still arc runs by its length, as on the plain arc, and is no longer warned of (`LawUnmapped::NoSpeed`): a round of 1 to 2 leaves
+  777.814957, where it left 776.202977. An edge that is none of the three still has the warning.
+- **The pin** (d917cbe37f) builds the plain arc's body on all these edges to radius 6, at end faces square, leaning in and out, planes and nets,
+  ends moved by 0, 1e-15 and 1e-9, but for rounds of 6 at faces leaning in with an end off by 1e-9; it refuses 8 where the faces lean out. It was not asked for a law, nor for nets as the top face.

@@ -55,12 +55,27 @@ impl Curve {
     /// is a circle).
     #[must_use]
     pub fn as_arc_within(&self, over: Extent1d, tol: f64) -> Option<(Circle, Extent1d, f64)> {
+        match self {
+            Self::Nurbs(n) if n.degree() == 2 && n.weights().is_some() => {
+                self.runs_along_arc(over, tol)
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Curve::as_arc_within`] of a NURBS curve of any degree (row `PF9133`: an edge that runs
+    /// along an arc by a pace of its own, with no speed at an end). The two are one point set
+    /// within the bound and share their ends; a curve of higher degree may still turn back on
+    /// itself within a piece, which is not asked.
+    #[must_use]
+    pub fn runs_along_arc(&self, over: Extent1d, tol: f64) -> Option<(Circle, Extent1d, f64)> {
         let Self::Nurbs(n) = self else { return None };
         let domain = n.domain();
-        if n.degree() != 2
-            || n.weights().is_none()
-            || !(tol.is_finite() && tol > 0.0)
-            || !(over.length() > 0.0 && over.min() >= domain.min() && over.max() <= domain.max())
+        if !(tol.is_finite()
+            && tol > 0.0
+            && over.length() > 0.0
+            && over.min() >= domain.min()
+            && over.max() <= domain.max())
         {
             return None;
         }
