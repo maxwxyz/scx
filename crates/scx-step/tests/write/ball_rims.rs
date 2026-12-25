@@ -584,7 +584,7 @@ fn with_vertex_off(body: &Brep, v: VertexId, by: V) -> Brep {
     let mut d = body.edit();
     let off = mm(2.0 * dot(by, by).sqrt());
     let vertex = d.vertex_mut(v).unwrap();
-    vertex.point = vertex.point + Vec3::new(by[0], by[1], by[2]);
+    vertex.point += Vec3::new(by[0], by[1], by[2]);
     vertex.accuracy = Some(Arc::new(Recorded {
         acc: Accuracy::new(off).unwrap(),
         basis: Basis::Certified(Cert {
