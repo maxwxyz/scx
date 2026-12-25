@@ -351,6 +351,7 @@ struct Part {
     s: String,
     n: u32,
     faces: Vec<u32>,
+    voids: Vec<u32>,
 }
 
 impl Part {
@@ -359,6 +360,7 @@ impl Part {
             s: String::new(),
             n: 0,
             faces: Vec::new(),
+            voids: Vec::new(),
         }
     }
 
@@ -477,10 +479,28 @@ impl Part {
         self.add(&format!("PLANE('',#{a})"))
     }
 
+    /// A closed shell of the faces so far.
+    fn shell(&mut self) -> u32 {
+        let faces: Vec<String> = self.faces.drain(..).map(|f| format!("#{f}")).collect();
+        self.add(&format!("CLOSED_SHELL('',({}))", faces.join(",")))
+    }
+
+    /// Makes the faces so far a void of the solid, their shell run the other way or not.
+    fn void(&mut self, reversed: bool) {
+        let shell = self.shell();
+        let way = if reversed { ".F." } else { ".T." };
+        let void = self.add(&format!("ORIENTED_CLOSED_SHELL('',*,#{shell},{way})"));
+        self.voids.push(void);
+    }
+
     fn file(mut self, uncertainty: f64) -> String {
-        let faces: Vec<String> = self.faces.iter().map(|f| format!("#{f}")).collect();
-        let shell = self.add(&format!("CLOSED_SHELL('',({}))", faces.join(",")));
-        let solid = self.add(&format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        let shell = self.shell();
+        let voids: Vec<String> = self.voids.iter().map(|v| format!("#{v}")).collect();
+        let solid = self.add(&if voids.is_empty() {
+            format!("MANIFOLD_SOLID_BREP('',#{shell})")
+        } else {
+            format!("BREP_WITH_VOIDS('',#{shell},({}))", voids.join(","))
+        });
         let mm = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
         let rad = self.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
         let sr = self.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
@@ -1070,6 +1090,71 @@ fn two_balls_that_meet_are_joined_scooped_or_the_lens_as_the_file_says() {
                         ));
                     }
                 }
+            }
+        }
+    }
+    all_sound(cases);
+}
+
+/// The lens in the two balls with the wrong sense on one of them: by that sense and its loop the
+/// face is all of its ball but the cap, but inside out, so the two are no body the file may mean.
+/// It stays the lens.
+#[test]
+fn a_lens_with_one_wrong_sense_stays_the_lens() {
+    for (first, z, x) in &AXES[..2] {
+        for (second, w, u) in &AXES[..2] {
+            for wrong in [0, 1] {
+                let mut p = Part::new();
+                let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+                let lower = p.sphere(vec(*z), vec(*x), 5.0);
+                let axes = p.axes(UP * 6.0, vec(*w), vec(*u));
+                let upper = p.add(&format!("SPHERICAL_SURFACE('',#{axes},5.)"));
+                for (i, ball) in [lower, upper].into_iter().enumerate() {
+                    let b = p.marked(rim, i == 0, true);
+                    p.face(&[b], ball, i != wrong);
+                }
+                let what = format!("axes {first} and {second}, wrong {wrong}");
+                let b = try_read(&p.file(1e-5)).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let (v, _) = measured(&b.body);
+                assert!((v - 2.0 * cap(5.0, 2.0)).abs() < 1e-6, "{what}: {v}");
+                assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+            }
+        }
+    }
+}
+
+/// Two balls joined as the void of a cylinder: there each ball's face looks into it, whether the
+/// file writes the void's faces so or its shell the other way.
+#[test]
+fn a_void_of_two_joined_balls_is_both_of_them() {
+    let hollow = 1000.0 * PI / 3.0 - 2.0 * cap(5.0, 2.0);
+    let volume = 100.0 * PI * 18.0 - hollow;
+    let mut cases = Vec::new();
+    for (first, z, x) in AXES {
+        for (second, w, u) in AXES {
+            for reversed in [true, false] {
+                let mut p = Part::new();
+                let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+                let lower = p.sphere(vec(z), vec(x), 5.0);
+                let axes = p.axes(UP * 6.0, vec(w), vec(u));
+                let upper = p.add(&format!("SPHERICAL_SURFACE('',#{axes},5.)"));
+                for (ball, forward) in [(lower, false), (upper, true)] {
+                    let b = p.marked(rim, forward == reversed, true);
+                    p.face(&[b], ball, reversed);
+                }
+                p.void(reversed);
+                let [low, high] = [-6.0, 12.0].map(|h| p.circle(UP * h, UP, ACROSS, 10.0));
+                let a = p.axes(Vec3::default(), UP, ACROSS);
+                let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},10.)"));
+                let bounds = [p.bound(low, true), p.bound(high, false)];
+                p.face(&bounds, wall, true);
+                for (rim, h, up) in [(low, -6.0, false), (high, 12.0, true)] {
+                    let flat = p.plane(UP * h, if up { UP } else { UP * -1.0 }, ACROSS);
+                    let b = p.marked(rim, up, true);
+                    p.face(&[b], flat, true);
+                }
+                let what = format!("axes {first} and {second}, shell reversed {reversed}");
+                cases.push((what, p.file(1e-5), volume, millionth(volume)));
             }
         }
     }
