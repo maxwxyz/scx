@@ -164541,7 +164541,7 @@ it was, for walls of any kind; this reads the crossings of an edge with a wall, 
   - `all_farther_than` of a surface said a patch through the point was farther than 2^-17 from it. The box was the cause.
 - **Not at fault.** `nearest_of_many` in `scx_surface::gap`: its whole search is of the control points' curve, and `point_curve_gap` widens the answer to the stored one; on such a curve of 32 spans it is
   undecided. The first guess of a surface's foot (`nurbs_invert_seed`) and the sampled ray cast (`nurbs_ray`) state no bound.
-- **Left, a false enclosure.** `Curve::enclose_over` on a spline is the hull of the control points (`hull::piece`): on such a curve it gives `y` as 2^-16 where the point is 0. Its jets are of the same curve and
+- **Left, a false enclosure (cured where a product underflowed by PF8799; else open, PF9132).** `Curve::enclose_over` on a spline is the hull of the control points (`hull::piece`): on such a curve it gives `y` as 2^-16 where the point is 0. Its jets are of the same curve and
   are met with each other, so the point cannot be moved to the stored one alone.
 - **Slow-downs** (instructions, the op alone, release, before to after; rational quadratics of 8 and of 512 spans): `invert_within` 0.192M to 0.208M (+8%) and 0.476M to 0.543M (+14%); an edge's
   pick by ray 0.363M to 0.386M (+6%) and 27.9M to 30.1M (+8%), 2 to 9% over six cases; `point_curve_gap` level and 4.20M to 4.29M (+2%). Polynomial curves of 512 spans: +1%. Whole lab points files: `spline_plate` +0.7%,
@@ -167120,3 +167120,42 @@ Checked:
 pin: reads and writes none of these. sampled: none. retries: none. slow-downs: none found (the NIST files read in the same few milliseconds).
 Left: `pmi::read` and `symbols::drawn` take no stop, as `read` did before; what they read of shared texts and lists is at most four times what the file holds.
 Tests: scx-step `write/notes.rs`, `write/symbols.rs`, `write/general.rs`, `write/assembly.rs`, and `write/ids.rs` `the_identifier_of_a_datum_stands_on_its_feature`.
+## PF8799 and PF8573 as built (2026-12-25): where a weight underflowed, a spline's boxes are of the curve that is read
+
+Not every false bound is closed by these: the one at ordinary weights stays (PF9132, below).
+
+- **PF8799, the hull boxes** (`scx_curve::hull`): a coefficient about `o` is `w (P - o)` as before, but `H - w o`, `H` the stored numerator, in a coordinate whose product `w P` underflowed (below 1e-280): there the
+  points' hull did not hold the curve that is read. The point, the first derivative and the higher ones take it by one rule (`less`), so they are met as boxes of one curve. The higher derivatives' weights are scaled
+  only where that is exact, as the others' since PF8613.
+  - Left: above 1e-280 the boxes are the control points' curve's, which is the stored one's to one rounding of each numerator, so a stated box can miss the read point by that rounding, as before (open, row PF9132). A derivative over
+    a short span divides by its width, so the rounding of a numerator is magnified there; and the switch is by coordinate, so one span may mix the two readings. Reading the stored
+    numerators everywhere closes that too, but moves every rational hull by a rounding, and a blend on an edge whose curve stands still at an end builds or is refused by the sign of a foot 5e-16 off the end face's rim: of
+    7,380 cells of a size table (pie, still end 0 to 1e-6 off the face, planes and nets) 47 right bodies were lost and 47 gained, and `a_law_read_in_the_parameter_is_warned_of` was refused. A rule in the march that takes a
+    foot first held at the edge's free end as no crossing repaired that test but lost 204 right bodies of the table and built 8 of a wrong volume that the full check passes, so neither is in. As built, every cell is the
+    base's, to the bit.
+- **PF8573, the other boxes of control points.** The places of the row (`gap.rs` `nearest_of_many`, `nurbs_invert.rs`, `pick/least.rs`) were cured at the source by PF8613's `SpanBox`. Three more took the control points
+  alone: `scx_boolean::geom::hull_beyond`, `scx_bodyq::geom::may_reach` (both rule a curve out by its box; now `span_box`), and `Reparam`'s two gaps in `scx_curve::proximity` (now between stored numerators).
+- sampled: none new. retries: none. splits: none.
+
+## PF8858 as built (2026-12-25): a degree-one spline's foot is on its segments as they are stored
+
+- `nurbs_invert::linear` past weights of 1e-90 to 1e90 takes a segment between the stored numerators over their weights. Before, the place along it came from the control points: two of them 2^-16 either side of the axis, stored on
+  it, gave the foot of a point 1000 off 0.0076 of the length away from the nearest place.
+- There the fraction along the segment and its inverse are formed with the mantissas and the exponents of their products apart (`share`), so no weight is scaled and no product underflows or overflows before the quotient. A common
+  scale of the two weights rounded the lesser one: at weights of three of the least double and 4, the foot of the curve's own point at x = 4/7 came out at 8/11 (t2 1294B).
+  Both are taken from the two knot differences `t - a` and `b - t`, each rounded once, and the parameter is written from the nearer knot: `1 - (t - a)/(b - a)` had lost the whole of a small `b - t`, so beside a knot at 0
+  of a weight of 1e-100 the foot of the curve's own point at x = 0.5 came out at the trim, x = 0.25 (t2 1296T).
+- The answer is held to the segments' own nearest place, to 1e-9 of the segment and the distance. Past that the foot is refused (`NurbsInversion`): with weights so few of the least double, or so far apart, that no parameter
+  reaches the place, the nearest parameter's point is another place. Within 1e-90 to 1e90 the bits are as they were.
+- sampled: none new. retries: none. splits: none.
+
+## PF8949 as built (2026-12-25): a closed spline wall's other turns
+
+- **PF8949, a closed wall's other turns.** A `DraftWall` whose spline generator closes smoothly states a period in `Procedural::domain`, and the enclosure readers take a box into it (`over_periods`), but its points
+  past the knots ran on along the generator's end span. The meaning kept is the pin's (`EvalSurface::wrap`): a parameter past the range is moved by whole periods into it, one in the range, its ends
+  included, is read as it is. `DraftWall::home` does it for every scalar the wall is read in, a box in the parts of the copies it meets, so the point, the jet, the wall's line and the fit's enclosures are of one surface.
+  `DraftWall::pieces` gives a turn's lines on either side, `partials_over_piece` reads a piece on its own copy, a blend's stations see the seam's lines, and `extended` finds nothing to extend within a
+  period and refuses more than one (`OutsideDomain`), as for a conic's turn. The pin takes a parameter within 1e-12 of an end as that end; scx moves it, the same point to that distance.
+- **One reduction.** A parameter is moved back by `ParamDomain::turned_to`, the value to a rounding of what `ParamDomain::wrapped` and `turned_back` round outward about, in the point, the jet and the wall's line; its derivatives are
+  kept. Subtracting the rounded product `turns * period` put a point 2e-5 outside its own certified projection at 2^36 + 1 turns of a period of 1.1, and already missed it at 4097 (t2 1294B).
+- sampled: none new. retries: none. splits: none.
