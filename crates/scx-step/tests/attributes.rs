@@ -1972,3 +1972,52 @@ fn a_material_is_given_by_one_reader_however_many_share_its_solids() {
         200 - materials
     );
 }
+
+/// A complex instance has a number, a yes or no and the name of a derived SI unit in the record
+/// of the type that declares it: they read as from the simple instances.
+#[test]
+fn a_complex_value_or_unit_reads_as_the_simple_one() {
+    let number = "EXPRESSION() GENERIC_EXPRESSION() GENERIC_LITERAL()";
+    let simple = "NUMERIC_EXPRESSION() REPRESENTATION_ITEM('') SIMPLE_NUMERIC_EXPRESSION()";
+    let units = "#40=DERIVED_UNIT_ELEMENT(#1,1.);\n\
+         #41=( DERIVED_UNIT((#40)) FORCE_UNIT() NAMED_UNIT(*) SI_FORCE_UNIT() SI_UNIT(.KILO.,.NEWTON.) );\n\
+         #42=SI_FORCE_UNIT((#40),*,.KILO.,.NEWTON.);\n";
+    let force = |unit: u64| format!("MEASURE_REPRESENTATION_ITEM('',FORCE_MEASURE(2.),#{unit})");
+    let kilonewtons = measure(
+        Quantity::Other("FORCE_MEASURE".into()),
+        2.0,
+        Unit::Named("kilonewton".into()),
+    );
+    let cases = [
+        (
+            format!(
+                "( {number} INTEGER_REPRESENTATION_ITEM() INT_LITERAL() LITERAL_NUMBER(3.) {simple} )"
+            ),
+            Value::Integer(3),
+        ),
+        (
+            format!(
+                "( {number} LITERAL_NUMBER(2.5) {simple} REAL_LITERAL() REAL_REPRESENTATION_ITEM() )"
+            ),
+            Value::Real(2.5),
+        ),
+        (
+            "( BOOLEAN_LITERAL(.T.) BOOLEAN_REPRESENTATION_ITEM() REPRESENTATION_ITEM('') )".into(),
+            Value::Boolean(true),
+        ),
+        (
+            "( LOGICAL_LITERAL(.F.) LOGICAL_REPRESENTATION_ITEM() REPRESENTATION_ITEM('') )".into(),
+            Value::Boolean(false),
+        ),
+        (force(41), kilonewtons.clone()),
+        (force(42), kilonewtons),
+    ];
+    let mut entities = units.to_owned();
+    let attributes = (0..).zip(&cases);
+    entities.extend(attributes.map(|(k, (item, _))| attribute(100 + 10 * k, "a", PART, item)));
+    let found: Vec<Value> = whole(&file(MM, &entities))
+        .into_iter()
+        .map(|a| a.value)
+        .collect();
+    assert_eq!(found, cases.map(|(_, value)| value));
+}

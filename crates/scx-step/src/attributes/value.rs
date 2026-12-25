@@ -163,14 +163,14 @@ impl<'a> Values<'a> {
             let s = self.short(s)?;
             return Ok(Value::Text(self.text(id, Held::Text, s)));
         }
-        if let Some(p) = own(e, "INTEGER_REPRESENTATION_ITEM") {
+        if let Some(p) = literal(e, "INTEGER_REPRESENTATION_ITEM", "LITERAL_NUMBER") {
             return number(given(p.first())?, true).ok_or(unread);
         }
-        if let Some(p) = own(e, "REAL_REPRESENTATION_ITEM") {
+        if let Some(p) = literal(e, "REAL_REPRESENTATION_ITEM", "LITERAL_NUMBER") {
             return number(given(p.first())?, false).ok_or(unread);
         }
-        if let Some(p) =
-            own(e, "BOOLEAN_REPRESENTATION_ITEM").or_else(|| own(e, "LOGICAL_REPRESENTATION_ITEM"))
+        if let Some(p) = literal(e, "BOOLEAN_REPRESENTATION_ITEM", "BOOLEAN_LITERAL")
+            .or_else(|| literal(e, "LOGICAL_REPRESENTATION_ITEM", "LOGICAL_LITERAL"))
         {
             let yes = bare(given(p.first())?).as_bool().ok_or(unread)?;
             return Ok(Value::Boolean(yes));
@@ -360,6 +360,13 @@ fn measured(name: &str) -> &str {
 pub(super) fn own<'a>(e: &'a Instance, name: &str) -> Option<&'a [Param]> {
     let p = e.record(name)?;
     if e.is_complex() { Some(p) } else { p.get(1..) }
+}
+
+/// As [`own`], for a type that has its value from the literal `of`: a complex instance keeps it in
+/// that record.
+fn literal<'a>(e: &'a Instance, name: &str, of: &str) -> Option<&'a [Param]> {
+    let p = own(e, name)?;
+    e.record(of).filter(|_| p.is_empty()).or(Some(p))
 }
 
 /// The name of representation item `e` (empty: none).
@@ -552,11 +559,10 @@ fn stated_name<'a>(e: &'a Instance, most: usize) -> Result<String, Reason> {
             return Err(Reason::TooLong { bytes: label.len() });
         }
         out.push_str(label);
-    } else if let Some(si) = e
-        .records()
-        .iter()
-        .find(|r| r.name == "SI_UNIT" || r.name.starts_with("SI_") && r.name.ends_with("_UNIT"))
-    {
+    } else if let Some(si) = e.records().iter().find(|r| {
+        // Of a complex one it is in `SI_UNIT`, and the record of the derived one is empty.
+        r.name.starts_with("SI_") && r.name.ends_with("UNIT") && !r.params.is_empty()
+    }) {
         // A prefix given as a text is none STEP knows; the name says it all the same.
         let part = |p: &'a Param| p.as_enum().or_else(|| p.as_str());
         for part in si.params.iter().filter_map(part).take(2) {
