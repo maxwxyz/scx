@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Brep, Edge, EdgeId, Entity, FaceId, UseGeom, VertexId};
 use scx_curve::{Curve, Line};
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -83,6 +84,16 @@ pub(super) struct Find {
     pub(super) form: Form,
     pub(super) witness: [Point3; 2],
     pub(super) tracks: Vec<Track>,
+}
+
+impl Patch<'_> {
+    /// Whether the least places of the two have a closed form.
+    pub(super) fn is_closed(&self, other: &Patch<'_>, slack: f64, far: f64) -> bool {
+        let (Some(s), Some(t)) = (self.shape, other.shape) else {
+            return false;
+        };
+        Shared::of(&s, &t, Reach { slack, far }).is_some()
+    }
 }
 
 /// The faces of `list` in order, each once.
@@ -417,7 +428,7 @@ impl<'a> Pair<'_, 'a> {
         for m in meets {
             match *m {
                 Meet::Level => out.extend(self.area(s, t, work)?),
-                Meet::Near { a, b, n } => {
+                Meet::Near { a, b, n, turn } => {
                     let (p, q) = (shared.lift(a), shared.lift(b));
                     let n3 = shared.lift_vec(n);
                     let over = (q - p).dot(n3);
@@ -426,14 +437,17 @@ impl<'a> Pair<'_, 'a> {
                     if gap.lo > self.sizes.most {
                         continue;
                     }
+                    let turn = slack * turn;
                     let found = match shared {
-                        Shared::Direction { a: dir, .. } => self.lines(p, q, n3, dir, gap, work)?,
+                        Shared::Direction { a: dir, .. } => {
+                            self.lines([p, q], n3, dir, gap, turn, work)?
+                        }
                         Shared::Axis { o, a: axis, x, y } => {
                             let on = [p, q].map(|p| (p - o).cross(axis).length() <= slack);
                             if on == [true, true] {
-                                self.point([p, q], Some(n3), gap, 0.0, slack, work)?
+                                self.point([p, q], Some((n3, turn)), gap, 0.0, work)?
                             } else {
-                                self.circles([p, q], n3, o, [x, y, axis], gap, work)?
+                                self.circles([p, q], n3, (o, [x, y, axis]), gap, turn, work)?
                             }
                         }
                     };
@@ -483,11 +497,11 @@ impl<'a> Pair<'_, 'a> {
     /// The runs along the lines through `p` and `q` along `dir`.
     fn lines(
         &mut self,
-        p: Point3,
-        q: Point3,
+        [p, q]: [Point3; 2],
         n: Vec3,
         dir: Vec3,
         gap: Ivl,
+        turn: f64,
         work: &mut Work<'_>,
     ) -> Result<Vec<Find>, Halt> {
         let Some((la, over)) = self.line_through(p, dir) else {
@@ -498,14 +512,8 @@ impl<'a> Pair<'_, 'a> {
         let Ok(lb) = Line::new(q, dir) else {
             return Err(Halt::Fine);
         };
-        self.run(
-            &[Path::Curve(la), Path::Curve(Curve::Line(lb))],
-            over,
-            n,
-            None,
-            gap,
-            work,
-        )
+        let paths = [Path::Curve(la), Path::Curve(Curve::Line(lb))];
+        self.run(&paths, over, (n, None), gap, turn, work)
     }
 
     /// The runs round the axis through `o`, the points `at` of the section turned about it.
@@ -513,9 +521,9 @@ impl<'a> Pair<'_, 'a> {
         &mut self,
         at: [Point3; 2],
         n: Vec3,
-        o: Point3,
-        axes: [Vec3; 3],
+        (o, axes): (Point3, [Vec3; 3]),
         gap: Ivl,
+        turn: f64,
         work: &mut Work<'_>,
     ) -> Result<Vec<Find>, Halt> {
         let [x, _, a] = axes;
@@ -535,7 +543,7 @@ impl<'a> Pair<'_, 'a> {
                 });
             paths.push(Path::Curve(Curve::Circle(circle.ok_or(Halt::Fine)?)));
         }
-        let [p, q] = at;
+        let [p, _] = at;
         let centre = o + a * (p - o).dot(a);
         let away = n - a * n.dot(a);
         // the normal points out from the axis or in, on the side `x`
@@ -547,12 +555,11 @@ impl<'a> Pair<'_, 'a> {
             from: 0.0,
             to: 0.0,
         };
-        let _ = q;
         let Ok([pa, pb]) = <[Path; 2]>::try_from(paths) else {
             return Err(Halt::Fine);
         };
-        let turn = [0.0, core::f64::consts::TAU];
-        self.run(&[pa, pb], turn, n, Some(round), gap, work)
+        let whole = [0.0, core::f64::consts::TAU];
+        self.run(&[pa, pb], whole, (n, Some(round)), gap, turn, work)
     }
 
     /// The runs along two paths on one parameter, cut to the two patches. `round` is the way the normal turns, a line's
@@ -561,9 +568,9 @@ impl<'a> Pair<'_, 'a> {
         &mut self,
         paths: &[Path; 2],
         over: [f64; 2],
-        n: Vec3,
-        round: Option<Way>,
+        (n, round): (Vec3, Option<Way>),
         gap: Ivl,
+        turn: f64,
         work: &mut Work<'_>,
     ) -> Result<Vec<Find>, Halt> {
         let slack = self.sizes.slack;
@@ -605,7 +612,7 @@ impl<'a> Pair<'_, 'a> {
                     Way::Along { n, curve, from, to }
                 }
             };
-            let way = self.touched(made, witness, gap, work)?;
+            let (way, turn) = self.touched((made, turn), witness, gap, slack, work)?;
             out.push(Find {
                 on: self.on(),
                 gap,
@@ -616,37 +623,54 @@ impl<'a> Pair<'_, 'a> {
                     to,
                 }]),
                 witness,
-                tracks: vec![self.track(way, slack)],
+                tracks: vec![self.track(way, turn)],
             });
         }
         Ok(out)
     }
 
-    fn track(&self, way: Way, off: f64) -> Track {
+    /// A track whose points are off by the rounding, and whose normal is by `turn` more than the section's own turn.
+    fn track(&self, way: Way, turn: f64) -> Track {
         Track {
             way,
-            off,
-            // a normal read in a section is off by the turn of the section
-            skew: SLACK + self.sizes.slack / self.sizes.far.max(f64::MIN_POSITIVE),
+            off: self.sizes.slack,
+            skew: SLACK + self.sizes.slack / self.sizes.far.max(f64::MIN_POSITIVE) + turn,
         }
     }
 
-    /// `way`, with the common normal of the faces for its own where the boundaries touch.
+    /// How far the normal of the patch on `side` turns over the length `by` at its point `p`.
+    fn turn_of(&self, side: usize, p: Point3, by: f64) -> f64 {
+        let patch = if side == 0 { &*self.a } else { &*self.b };
+        if !matches!(patch.ground, Ground::Face(_)) {
+            return 0.0;
+        }
+        let bend = patch.shape.map(|s| s.near(p.to_vec().map(Ivl::from)).bend);
+        // a surface of no closed form bends no sharper than about a coincidence
+        by * match bend {
+            Some(b) => b.map_or(f64::INFINITY, |b| b.size()),
+            None => 1.0 / self.sizes.touch,
+        }
+    }
+
+    /// `way`, with the common normal of the faces for its own where the boundaries touch, and how far that may
+    /// be turned. The points are off by `by` at most.
     fn touched(
         &mut self,
-        way: Way,
+        (way, turn): (Way, f64),
         [p, q]: [Point3; 2],
         gap: Ivl,
+        by: f64,
         work: &mut Work<'_>,
-    ) -> Result<Way, Halt> {
+    ) -> Result<(Way, f64), Halt> {
         if gap.hi > self.sizes.touch {
-            return Ok(way);
+            return Ok((way, turn));
         }
         let [a, b] = self.on();
         let Some(m) = self.common_normal(p, q, work)? else {
-            return Ok(Way::Bare { a, b });
+            return Ok((Way::Bare { a, b }, 0.0));
         };
-        Ok(match way {
+        let turn = self.turn_of(0, p, by).max(self.turn_of(1, q, by));
+        let way = match way {
             Way::Point { at, .. } => Way::Point { n: m, at },
             Way::Along {
                 curve, from, to, ..
@@ -695,7 +719,8 @@ impl<'a> Pair<'_, 'a> {
                 }
             }
             w => w,
-        })
+        };
+        Ok((way, turn))
     }
 
     /// The common normal of two boundaries that touch at `p` and `q`, from the first body to the second. `None` where
@@ -765,17 +790,17 @@ impl<'a> Pair<'_, 'a> {
         }
     }
 
-    /// A place of one pair of points, where both lie in their patches. `loose` is how far it may be from the true
-    /// one.
+    /// A place of one pair of points, where both lie in their patches. `n` is the normal and how far it may be turned,
+    /// and `loose` how far the points may be from the true ones.
     fn point(
         &mut self,
         [p, q]: [Point3; 2],
-        n: Option<Vec3>,
+        n: Option<(Vec3, f64)>,
         gap: Ivl,
         loose: f64,
-        slack: f64,
         work: &mut Work<'_>,
     ) -> Result<Vec<Find>, Halt> {
+        let slack = self.sizes.slack;
         for (side, at) in [(0, p), (1, q)] {
             let patch = if side == 0 {
                 &mut *self.a
@@ -802,24 +827,20 @@ impl<'a> Pair<'_, 'a> {
             return Ok(Vec::new());
         }
         let [a, b] = self.on();
-        let way = match n {
-            Some(n) => self.touched(Way::Point { n, at: p }, [p, q], gap, work)?,
-            None => match self.common_normal(p, q, work)? {
-                Some(n) => Way::Point { n, at: p },
-                None => Way::Bare { a, b },
-            },
-        };
-        // where the place is off, the normal turns with it by no more than over the nearer of the gap and the size
-        let turn = loose / gap.lo.max(self.sizes.touch).min(self.sizes.far);
+        // without a normal of its own a pair has that of the faces, if they have one
+        let (own, turn) = n.unwrap_or((Vec3::ZERO, 0.0));
+        let gap_or_touch = if n.is_none() { Ivl::from(0.0) } else { gap };
+        let way = Way::Point { n: own, at: p };
+        let (way, turn) = self.touched((way, turn), [p, q], gap_or_touch, slack + loose, work)?;
+        let track = self.track(way, turn);
         Ok(vec![Find {
             on: [a, b],
             gap,
             form: Form::Pair,
             witness: [p, q],
             tracks: vec![Track {
-                way,
-                off: slack + loose,
-                skew: SLACK + turn,
+                off: track.off + loose,
+                ..track
             }],
         }])
     }
@@ -866,8 +887,8 @@ impl<'a> Pair<'_, 'a> {
         if let Some(n) = n {
             for strip in &area.strips {
                 let (shape, at) = if strip.side == 0 { (s, p) } else { (t, q) };
-                let way = strip_way(strip, &shape, at, n).ok_or(Halt::Fine)?;
-                tracks.push(self.track(way, slack));
+                let (way, turn) = strip_way(strip, &shape, at, n, slack).ok_or(Halt::Fine)?;
+                tracks.push(self.track(way, turn));
             }
             // a side with a surface: its normal at its point of the pair
             let (round, at) = if s.is_surface() { (s, p) } else { (t, q) };
@@ -893,10 +914,15 @@ impl<'a> Pair<'_, 'a> {
                 }
                 _ => None,
             };
-            tracks.extend(way.map(|w| self.track(w, slack)));
+            let turn = slack
+                * round
+                    .near(at.to_vec().map(Ivl::from))
+                    .bend
+                    .map_or(0.0, |b| b.size());
+            tracks.extend(way.map(|w| self.track(w, turn)));
         } else {
             let [a, b] = on;
-            tracks.push(self.track(Way::Bare { a, b }, slack));
+            tracks.push(self.track(Way::Bare { a, b }, 0.0));
         }
         Ok(vec![Find {
             on,
@@ -989,9 +1015,9 @@ impl<'a> Pair<'_, 'a> {
         let to_other = if d >= 0.0 { m } else { -m };
         let on_other = foot + to_other * over;
         let finds = if flip {
-            self.lines(on_other, foot, -to_other, run, gap, work)?
+            self.lines([on_other, foot], -to_other, run, gap, 0.0, work)?
         } else {
-            self.lines(foot, on_other, to_other, run, gap, work)?
+            self.lines([foot, on_other], to_other, run, gap, 0.0, work)?
         };
         Ok(Some(finds))
     }
@@ -1065,9 +1091,9 @@ impl<'a> Pair<'_, 'a> {
                 self.common_normal(pa, pb, work)?
             };
             let [a, b] = self.on();
-            let way = match n {
-                Some(n) => strip_way(&strip, &own, p, n).ok_or(Halt::Fine)?,
-                None => Way::Bare { a, b },
+            let (way, turn) = match n {
+                Some(n) => strip_way(&strip, &own, p, n, slack).ok_or(Halt::Fine)?,
+                None => (Way::Bare { a, b }, 0.0),
             };
             let [ca, cb] = paths.map(Path::Curve);
             out.push(Find {
@@ -1080,7 +1106,7 @@ impl<'a> Pair<'_, 'a> {
                     to: strip.to,
                 }]),
                 witness: ends,
-                tracks: vec![self.track(way, slack)],
+                tracks: vec![self.track(way, turn)],
             });
         }
         Ok(Some(out))
@@ -1157,6 +1183,9 @@ impl<'a> Pair<'_, 'a> {
             }
             return Ok(());
         }
+        if let Some(crosses) = self.rulings_cross(s, t, work)? {
+            return if crosses { Err(Halt::Cross) } else { Ok(()) };
+        }
         // the parameters of the one whose own distance is the harder
         let flip = s.rank() <= t.rank();
         let ask = Ask {
@@ -1186,6 +1215,43 @@ impl<'a> Pair<'_, 'a> {
             foot: Some(&mut other.ground),
         };
         hunt(&field, &over, ask, &mut room, work).map(|_| ())
+    }
+
+    /// Whether a flat face crosses a cylinder or a cone; `None` for two other shapes. Where no edge of the one passes
+    /// through the other, which the edges' own searches settle, the curve the two surfaces share lies in both faces all along
+    /// or in one of them nowhere. One that lies in both is closed, so every straight line of the round one meets it
+    /// there, and a few of them tell.
+    fn rulings_cross(
+        &mut self,
+        s: Shape,
+        t: Shape,
+        work: &mut Work<'_>,
+    ) -> Result<Option<bool>, Halt> {
+        let (flat, round) = match (s, t) {
+            (Shape::Plane { o, n }, r) | (r, Shape::Plane { o, n }) => ((o, n), r),
+            _ => return Ok(None),
+        };
+        let (o, a, r, cos, sin) = match round {
+            Shape::Rod { o, a, r } => (o, a, r, 1.0, 0.0),
+            Shape::Cone { o, a, r, cos, sin } => (o, a, r, cos, sin),
+            _ => return Ok(None),
+        };
+        let (p, n) = flat;
+        let x = a.any_perp().as_vec();
+        let y = a.cross(x);
+        for k in 0..LINES {
+            work.charge(1)?;
+            let (sk, ck) =
+                fmath::sin_cos(core::f64::consts::TAU * (f64::from(k) + 0.3) / f64::from(LINES));
+            let e = x * ck + y * sk;
+            let (from, run) = (o + e * r, a * cos + e * sin);
+            let h = (p - from).dot(n) / run.dot(n);
+            // (past the apex the line is the other half of the cone)
+            if h.is_finite() && r + h * sin > 0.0 && self.crosses_at(from + run * h, work)? {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
     }
 
     /// Whether the two faces cross at some point of `track`, a curve on both surfaces.
@@ -1360,6 +1426,8 @@ impl<'a> Pair<'_, 'a> {
             Ivl::new(double.lo.max(0.0), double.hi.max(0.0)).sqrt()
         };
         let foot = shape.foot(c);
+        let bend = shape.near(c.to_vec().map(Ivl::from)).bend;
+        let turn = bend.map_or(0.0, |b| b.size() * (slack + low.loose));
         let side = if s.mid() < 0.0 { -1.0 } else { 1.0 };
         let over = s * Ivl::from(side) - Ivl::from(radius);
         if over.hi < -self.sizes.touch {
@@ -1387,7 +1455,7 @@ impl<'a> Pair<'_, 'a> {
         } else {
             ([on_own, on_shape], way)
         };
-        self.point(at, n, gap, low.loose, slack, work)
+        self.point(at, n.map(|n| (n, turn)), gap, low.loose, work)
     }
 
     /// The least places of two patches neither of which has a closed form.
@@ -1433,7 +1501,8 @@ impl<'a> Pair<'_, 'a> {
             let d = Ivl::new(double.lo.max(0.0), double.hi.max(0.0)).sqrt();
             let gap = Ivl::new((d.lo - sizes.slack).max(0.0), d.hi + sizes.slack);
             let n = (q - p).normalized().map(|n| n.as_vec());
-            out.extend(self.point([p, q], n, gap, low.loose, sizes.slack, work)?);
+            let n = n.map(|n| (n, 2.0 * (sizes.slack + low.loose) / d.lo.max(sizes.slack)));
+            out.extend(self.point([p, q], n, gap, low.loose, work)?);
         }
         Ok(out)
     }
@@ -1484,6 +1553,9 @@ impl<'a> Pair<'_, 'a> {
     }
 }
 
+/// The straight lines of a cylinder or a cone a flat face is held against ([`Pair::rulings_cross`]).
+const LINES: u32 = 8;
+
 /// The shares of a stretch a run is read at.
 const TRIED: [f64; 3] = [0.5, 0.21, 0.83];
 
@@ -1513,20 +1585,63 @@ fn level_of(s: &Shape, t: &Shape) -> Option<f64> {
     })
 }
 
-/// The way of a strip on `shape`, whose normal at the point `at` is `n` or its opposite.
-fn strip_way(strip: &Strip, shape: &Shape, at: Point3, n: Vec3) -> Option<Way> {
+/// The way of a strip on `shape`, whose normal at the point `at` is `n` or its opposite, and how far the normal may be
+/// turned where the shape is off by `slack`.
+fn strip_way(strip: &Strip, shape: &Shape, at: Point3, n: Vec3, slack: f64) -> Option<(Way, f64)> {
     let (curve, from, to) = (strip.curve.clone(), strip.from, strip.to);
     if let Shape::Plane { .. } = shape {
-        return Some(Way::Along { n, curve, from, to });
+        return Some((Way::Along { n, curve, from, to }, 0.0));
     }
-    let up = shape.foot(at)?.n?.dot(n);
-    Some(Way::Bent {
+    let sign = shape.foot(at)?.n?.dot(n).signum();
+    let read = |t: f64| {
+        let p = curve.point(t);
+        let n = shape.foot(p)?.n? * sign;
+        let bend = shape.near(p.to_vec().map(Ivl::from)).bend?;
+        Some((p, n, slack * bend.size()))
+    };
+    let mid = 0.5 * (from + to);
+    let (_, m, turn) = read(mid)?;
+    let same = |f: &dyn Fn(Point3, Vec3) -> f64| {
+        TRIED.iter().all(|k| {
+            read(from + k * (to - from)).is_some_and(|(p, n, by)| f(p, n) <= SLACK + 2.0 * by)
+        })
+    };
+    // along a straight line of the shape the normal stays, and round a circle about its axis it goes round
+    if curve.as_line().is_some() && same(&|_, n| (n - m).length()) {
+        let way = Way::Along {
+            n: m,
+            curve,
+            from,
+            to,
+        };
+        return Some((way, turn));
+    }
+    if let Curve::Circle(c) = &curve {
+        let f = c.frame();
+        let (centre, z) = (f.origin(), f.z().as_vec());
+        let out = |p: Point3| (p - centre).normalized().map_or(Vec3::ZERO, |e| e.as_vec());
+        let e = out(curve.point(mid));
+        let (away, up) = (e.dot(m), z.dot(m));
+        if same(&|p, n| (n - out(p) * away - z * up).length()) {
+            let way = Way::Round {
+                centre,
+                axes: [f.x().as_vec(), f.y().as_vec() * c.sense().sign(), z],
+                radius: c.radius().mm(),
+                n: [away, up],
+                from,
+                to,
+            };
+            return Some((way, turn));
+        }
+    }
+    let way = Way::Bent {
         shape: *shape,
-        sign: up.signum(),
+        sign,
         curve,
         from,
         to,
-    })
+    };
+    Some((way, turn))
 }
 
 /// The box of parameters of a face, `None` where it is unbounded or the surface bends sharply inside it.

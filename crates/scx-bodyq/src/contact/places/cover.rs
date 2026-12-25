@@ -23,7 +23,10 @@ use super::Work;
 use super::least::Halt;
 use super::shape::Shape;
 use crate::error::{BodyqError, BodyqUnsupported};
-use crate::geom::{curve_foot, face_foot};
+use crate::geom::{ABOVE, curve_foot, face_foot};
+
+/// The share of the distance to the nearest edge at which points beside a seam are read: no edge is as near to them.
+const BESIDE: f64 = 0.25;
 
 /// An edge with what a search asks of it.
 #[derive(Clone)]
@@ -131,6 +134,35 @@ impl<'a> Trimmed<'a> {
         )
     }
 
+    /// Whether the foot of `p` is inside the face, `None` where it is on an edge to the face's own accuracy. A foot on
+    /// a seam is told by points beside it, no farther off than the nearest edge that is none.
+    fn side(&self, p: Point3, work: &mut Work<'_>) -> Result<Option<bool>, BodyqError> {
+        let foot = face_foot(self.face, p, work.budget, work.stop)?;
+        match foot.side {
+            Some(UvSide::Inside) => return Ok(Some(true)),
+            Some(UvSide::Outside) => return Ok(Some(false)),
+            Some(UvSide::Near) | None => {}
+        }
+        if self.rims.is_empty() {
+            return Ok(Some(true));
+        }
+        let clear = self.to_rims(foot.point, f64::INFINITY, work)?;
+        let Some(n) = self.face.surface().normal(foot.uv, ABOVE) else {
+            return Ok(None);
+        };
+        let x = n.any_perp().as_vec();
+        let y = n.cross(x);
+        for way in [x + y, x - y, -x - y, y - x] {
+            let q = foot.point + way * (BESIDE * clear);
+            match face_foot(self.face, q, work.budget, work.stop)?.side {
+                Some(UvSide::Inside) => return Ok(Some(true)),
+                Some(UvSide::Outside) => return Ok(Some(false)),
+                Some(UvSide::Near) | None => {}
+            }
+        }
+        Ok(None)
+    }
+
     /// The least distance from `p` to the face's edges, exact where it is below `most`.
     fn to_rims(&self, p: Point3, most: f64, work: &mut Work<'_>) -> Result<f64, BodyqError> {
         let mut least = f64::INFINITY;
@@ -184,17 +216,16 @@ impl Ground<'_> {
             }
             Self::Face(f) => {
                 let foot = face_foot(f.face, p, work.budget, work.stop)?;
-                let side = match foot.side {
-                    Some(UvSide::Inside) => true,
-                    Some(UvSide::Outside) => false,
-                    Some(UvSide::Near) | None => return Ok(None),
-                };
-                Ok((f.to_rims(foot.point, reach, work)? > reach).then_some(side))
+                if f.to_rims(foot.point, reach, work)? <= reach {
+                    return Ok(None);
+                }
+                f.side(p, work)
             }
         }
     }
 
-    /// Whether the foot of `p` lies inside, or no farther than `slack` outside.
+    /// Whether the foot of `p` lies inside, or no farther than `slack` outside. A point asked of an edge that is
+    /// neither a line nor a circle is one of its own.
     pub(super) fn is_inside(
         &mut self,
         p: Point3,
@@ -208,7 +239,7 @@ impl Ground<'_> {
                     return Ok(true);
                 }
                 let Some((t, foot)) = r.foot(p) else {
-                    return Ok(false);
+                    return Ok(true);
                 };
                 let near = r.ends().iter().any(|e| foot.distance(*e) <= slack);
                 Ok(near || (r.from <= t && t <= r.to))
@@ -385,13 +416,10 @@ impl Ground<'_> {
                 Side::Cut(meets)
             });
         }
-        // on a surface that closes on itself the middle may be a hair from an edge the piece only runs beside
-        let foot = face_foot(f.face, p, work.budget, work.stop)?;
-        Ok(match foot.side {
-            Some(UvSide::Inside) => Side::In,
-            Some(UvSide::Outside) => Side::Out,
-            Some(UvSide::Near) | None if half <= slack => Side::In,
-            Some(UvSide::Near) | None => Side::Cut(Vec::new()),
+        // a piece as near to an edge as the face is told to is on it
+        Ok(match f.side(p, work)? {
+            Some(false) => Side::Out,
+            Some(true) | None => Side::In,
         })
     }
 }

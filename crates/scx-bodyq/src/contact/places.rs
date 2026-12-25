@@ -425,22 +425,27 @@ impl Search {
                 }
             }
         }
-        // the nearest boxes first, as what they hold bounds the rest
-        let mut order: Vec<(f64, usize, usize)> = Vec::with_capacity(pairs.len());
+        // those with a closed form first, and the nearest boxes first, as what they hold bounds the rest
+        let mut order: Vec<(bool, f64, usize, usize)> = Vec::with_capacity(pairs.len());
         for (i, j) in pairs {
             work.charge(1)?;
             if let (Some(p), Some(q)) = (side_a.patches.get(i), side_b.patches.get(j)) {
-                order.push((p.bx.min_distance(&q.bx), i, j));
+                // no two points of the pair are farther apart than the two boxes reach
+                let both = p.bx.union(q.bx);
+                self.least = self.least.min((both.max() - both.min()).length());
+                let open = !p.is_closed(q, slack, far);
+                order.push((open, p.bx.min_distance(&q.bx), i, j));
             }
         }
         order.sort_by(|x, y| {
-            x.0.total_cmp(&y.0)
-                .then_with(|| (x.1, x.2).cmp(&(y.1, y.2)))
+            (x.0.cmp(&y.0))
+                .then_with(|| x.1.total_cmp(&y.1))
+                .then_with(|| (x.2, x.3).cmp(&(y.2, y.3)))
         });
-        for (d, i, j) in order {
+        for (_, d, i, j) in order {
             let most = self.least + self.within + spare;
             if d > most {
-                break;
+                continue;
             }
             if let (Some(p), Some(q)) = (side_a.patches.get(i), side_b.patches.get(j)) {
                 self.at = [p.entity, q.entity];

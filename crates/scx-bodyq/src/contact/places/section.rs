@@ -42,8 +42,14 @@ enum Flat {
 /// How two shapes lie in the section.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Meet {
-    /// A nearest pair.
-    Near { a: Point2, b: Point2, n: Vec2 },
+    /// A nearest pair, the unit normal from the first to the second, and how far it turns for each millimetre
+    /// the shapes are off.
+    Near {
+        a: Point2,
+        b: Point2,
+        n: Vec2,
+        turn: f64,
+    },
     /// One distance everywhere.
     Level,
     /// They cross here.
@@ -235,7 +241,12 @@ impl Shared {
             (Flat::Bar { p, d }, Flat::Disc { c, r }) => disc_bar(c, r, p, d, touch)
                 .into_iter()
                 .map(|m| match m {
-                    Meet::Near { a, b, n } => Meet::Near { a: b, b: a, n: -n },
+                    Meet::Near { a, b, n, turn } => Meet::Near {
+                        a: b,
+                        b: a,
+                        n: -n,
+                        turn,
+                    },
                     m => m,
                 })
                 .collect(),
@@ -283,17 +294,24 @@ fn discs(c: Point2, r: f64, d: Point2, q: f64, slack: f64, touch: f64) -> Vec<Me
         // two points on one another are one pair, and all round each other otherwise
         if r == 0.0 && q == 0.0 {
             let n = Vec2::new(0.0, 1.0);
-            return vec![Meet::Near { a: c, b: d, n }];
+            return vec![Meet::Near {
+                a: c,
+                b: d,
+                n,
+                turn: 0.0,
+            }];
         }
         return vec![Meet::Level];
     }
     let u = w / l;
+    let turn = 1.0 / l;
     // beside each other, the second in the first, the first in the second
     if l - r - q >= -touch {
         return vec![Meet::Near {
             a: c + u * r,
             b: d - u * q,
             n: u,
+            turn,
         }];
     }
     if r - q - l >= -touch {
@@ -301,6 +319,7 @@ fn discs(c: Point2, r: f64, d: Point2, q: f64, slack: f64, touch: f64) -> Vec<Me
             a: c + u * r,
             b: d + u * q,
             n: -u,
+            turn,
         }];
     }
     if q - r - l >= -touch {
@@ -308,6 +327,7 @@ fn discs(c: Point2, r: f64, d: Point2, q: f64, slack: f64, touch: f64) -> Vec<Me
             a: c - u * r,
             b: d - u * q,
             n: -u,
+            turn,
         }];
     }
     let along = (l * l + r * r - q * q) / (2.0 * l);
@@ -325,11 +345,13 @@ fn disc_bar(c: Point2, r: f64, p: Point2, d: Vec2, touch: f64) -> Vec<Meet> {
     let l = w.length();
     if l - r >= -touch {
         // (a centre on the line has a radius of no more than a touch: either side serves)
-        let n = if l > 0.0 { w / l } else { Vec2::new(-d.y, d.x) };
+        let square = Vec2::new(-d.y, d.x);
+        let n = if w.dot(square) < 0.0 { -square } else { square };
         return vec![Meet::Near {
             a: c + n * r,
             b: foot,
             n,
+            turn: 0.0,
         }];
     }
     let half = (r * r - l * l).max(0.0).sqrt();

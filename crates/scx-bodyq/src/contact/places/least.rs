@@ -689,10 +689,12 @@ fn newton<const N: usize>(
             }));
         }
         last = size;
-        for ((x, d), side) in p.iter_mut().zip(&step).zip(y) {
+        let unsure = solve(&h, &g.map(|x| x.hi - x.lo)).unwrap_or([0.0; N]);
+        for (((x, d), side), by) in p.iter_mut().zip(&step).zip(y).zip(unsure) {
             let next = *x - d;
-            // a place on the side the piece shares with the next one belongs to both
-            let slack = 1e-9 * (side.hi - side.lo);
+            // a place on the side the piece shares with the next one belongs to both, and so does one that rounding
+            // cannot tell from it
+            let slack = 1e-9 * (side.hi - side.lo) + 2.0 * by.abs();
             if next < side.lo - slack || next > side.hi + slack || next.is_nan() {
                 return Ok(None);
             }
