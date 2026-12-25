@@ -2,7 +2,7 @@ scx-step: construction geometry is a list of its own for each part
 
 Part of #427 (step 2) and #436 (decision 5).
 
-**Stacked** on #489 (`claude/step-unused-content-findings`, bcec701d), which lands first.
+**Stacked** on #489 (`claude/step-unused-content-findings`, 7fa395b3), which lands first.
 
 A surface in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` came in as a body of the part, and everything else in one was only reported as not used. Now all of it is a list of its own for each part, and none of it is a body.
 
@@ -25,7 +25,7 @@ A product body after a construction surface keeps its number; the gap belongs to
 
 ## Decisions
 
-- **What is construction geometry**: a representation of that kind (simple, complex or tessellated), what a relationship of construction geometry names second (also along a chain, and of any representation kind), and what their mapped items place. A representation that is the part's own shape is never one, whatever its kind.
+- **What is construction geometry**: a representation of that kind (simple, complex or tessellated), what a relationship of construction geometry names second (also along a chain, and of any representation kind), what their mapped items place, and what a plain relationship says is the same as one of these. That holds where a placement among them cannot be read, too. A representation that is the part's own shape is never one, whatever its kind.
 - **An item the part's own representation lists too** stays a body, with its old number, and is now read in the units of the part's own representation. It is in the list as well.
 - **PMI** keeps pointing at entity ids. `FileItem::Geometry` finds the item in the list. For PMI on the face of a construction surface, `on_bodies` takes `Import::all_built()`.
 - **Units** are those of the representation. An item the part's own representation lists as well is read in that one's units, and the sketch places it by the ratio. If a sketch's context names no units, only its surfaces are skipped, with that cause. Before, the whole file was refused.
@@ -58,9 +58,27 @@ All eight apply; they have seven causes. Each has a test in `tests/construction.
 - **5051417492** (a context that does not read was read again for each item): fixed. The result is kept for each context, failures too, and skips stand in file order. The test file of 20,000 surfaces and 20,000 uncertainties ran out of an 8 GB limit before and is read in about 2 s now. Test `a_context_that_does_not_read_is_read_once`.
 - **5051417495** (a skipped construction surface hid that the part has no body): fixed. Only a skipped body of a part does that. Test `a_skipped_construction_surface_is_no_body_of_the_part`.
 
+## Review findings at bfd985f6
+
+All six apply. Each has a test in `tests/construction.rs` that fails without its fix (run on 0c3c259c).
+
+- **5052130927** (a sketch's mapped item or relationship whose placement cannot be read made its target a body of the part, and `NoUnits` refused the file): fixed. What is construction geometry is told from the records, whether or not their placements read. Test `construction_geometry_whose_placement_does_not_read_is_no_body`.
+- **5052130915** (the copy a sketch maps of another part's own shape stood in `ProductTree::placed`): fixed. The walk keeps whether construction geometry led to a body, and such a copy is in `placed_construction`. It does not make the other part a template either, so that part stays an instance. Test `a_part_that_a_sketch_maps_is_no_body_of_the_sketchs_part`.
+- **5052130921** (what a plain relationship ties to the target of a sketch's map came in as a body): fixed. Such relationships are followed; a product's own shape stays out. Test `construction_geometry_goes_through_plain_relationships`.
+- **5052093771** (a surface model two sketches list was skipped where the first has no units, while its item named the second): fixed. The representation is chosen once, one whose units read first, and the body and its item use that one. Test `a_surface_two_sketches_list_is_read_by_the_one_with_units`.
+- **5052093768** (a context without an angle unit counted as one without a length unit): fixed. The length factor is read by itself (`Context::length_factor`, new). A body still needs both units. Test `a_length_unit_counts_without_an_angle_unit`.
+- **5052093761** (a second relationship that puts a sketch at another place was dropped): fixed. Both placements are kept, also of what is tied to the sketch in turn. The same place is given once, a way back along the relationships gives nothing more, and every way counts against the bound of the walk. Test `a_sketch_tied_at_two_places_is_at_both`.
+
 ## Checks
 
-At bfd985f6, with the NIST files present:
+At 04627bc9, with the NIST files present:
+
+- The whole tests of `scx-p21`, and those of `scx-step` (library, every test program, documentation) without `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 999 passed, 0 failed, 7 ignored.
+- The tests of `scx-iges`, which imports through `scx-step`: 41 passed, 0 failed.
+- Bodies, placements and warnings of the 33 NIST files: the same as at bfd985f6.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
+
+Before that, at bfd985f6, with the NIST files present:
 
 - The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 997 passed, 0 failed, 11 ignored.
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
@@ -76,4 +94,4 @@ The tests of `scx-iges`, which imports through `scx-step`, at the same commit: 4
 
 Other cases in `tests/unused.rs` that expected a "construction geometry" warning now expect none.
 
-final: bfd985f6ecf6366a32bbc6e422784a59c7a56524
+final: 04627bc90594aacbba368733178141f3abb67d13
