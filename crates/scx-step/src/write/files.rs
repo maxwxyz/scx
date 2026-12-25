@@ -21,11 +21,13 @@ use crate::pmi::Pmi;
 pub(super) const PRACTICE: &str =
     "CAx-IF Rec.Pracs.---External (Element) References---3.1---2014-01-20";
 
-/// The names of the files [`write_files`] gives. Each is a path below the folder the structure
-/// file is in, its steps separated by `/`.
+/// The names of the files [`write_files`] gives. A part's is a path from the folder the structure
+/// file is in, as the structure file states it, its steps separated by `/`. No two may be one
+/// file, nor one the folder of another, on a system that takes upper and lower case alike and
+/// drops the dots and spaces a name ends with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileNames {
-    /// The structure file's.
+    /// The structure file's, with a folder if it is to have one.
     pub structure: String,
     /// The file of each part, by its index in the list of parts. A part without bodies has no
     /// file, and its name is not used.
@@ -38,7 +40,9 @@ impl FileNames {
     /// extension is `.stp`.
     #[must_use]
     pub fn of_parts(structure: &str, parts: &[Part<'_>]) -> Self {
-        let mut taken = BTreeSet::from([structure.to_lowercase()]);
+        let mut taken = Taken::default();
+        taken.insert("", structure);
+        let folder = split(structure).0;
         // The next number of each name, so that many parts of one name are not counted anew.
         let mut next: BTreeMap<String, usize> = BTreeMap::new();
         let parts = parts
@@ -53,7 +57,7 @@ impl FileNames {
                         format!("{stem}-{n}.stp")
                     };
                     *n += 1;
-                    if taken.insert(name.to_lowercase()) {
+                    if taken.insert(folder, &name) {
                         return name;
                     }
                 }
@@ -66,8 +70,43 @@ impl FileNames {
     }
 }
 
-/// The most characters of a part's name its file's name keeps.
+/// The files named so far, each from one folder, so that two names of one file are found.
+#[derive(Default)]
+struct Taken {
+    files: BTreeSet<String>,
+    folders: BTreeSet<String>,
+}
+
+impl Taken {
+    /// Takes the name `name`, from the folder `folder`; `false` where it is a file already
+    /// named, the folder of one, or in a folder that is one.
+    fn insert(&mut self, folder: &str, name: &str) -> bool {
+        let whole = walked(folder, name)
+            .split('/')
+            .map(|step| step.trim_end_matches(['.', ' ']))
+            .collect::<Vec<_>>()
+            .join("/")
+            .to_lowercase();
+        let folders = || {
+            whole
+                .match_indices('/')
+                .filter_map(|(at, _)| whole.get(..at))
+        };
+        if self.files.contains(&whole)
+            || self.folders.contains(&whole)
+            || folders().any(|f| self.files.contains(f))
+        {
+            return false;
+        }
+        self.folders.extend(folders().map(str::to_owned));
+        self.files.insert(whole)
+    }
+}
+
+/// The most characters of a part's name its file's name keeps, and the most bytes: with a
+/// number and the extension the name stays below the 255 bytes file systems take.
 const STEM: usize = 100;
+const STEM_BYTES: usize = 200;
 
 /// `name` as the start of a file's name that every common file system takes.
 fn stem(name: &str) -> String {
@@ -78,6 +117,10 @@ fn stem(name: &str) -> String {
             '-' | '_' | '.' | ' ' => c,
             c if c.is_alphanumeric() => c,
             _ => '_',
+        })
+        .scan(0, |bytes, c| {
+            *bytes += c.len_utf8();
+            (*bytes <= STEM_BYTES).then_some(c)
         })
         .collect();
     let kept = kept.trim_matches([' ', '.']);
@@ -130,8 +173,8 @@ pub fn write_files(
         return Err(WriteError::Nothing);
     }
     let reach = reached(parts, root)?;
-    let mut taken = BTreeSet::new();
-    let mut plain = |name: &str| {
+    let mut taken = Taken::default();
+    let mut plain = |from: &str, name: &str| {
         let (folder, file) = split(name);
         let at = ExternalFile {
             document: 0,
@@ -143,11 +186,12 @@ pub fn write_files(
             format: String::new(),
             defines_shape: true,
         };
-        matches!(at.location(), Location::Below(_)) && taken.insert(walked("", name).to_lowercase())
+        matches!(at.location(), Location::Below(_)) && taken.insert(from, name)
     };
-    if !plain(&names.structure) {
+    if !plain("", &names.structure) {
         return Err(WriteError::FileName { part: None });
     }
+    let from = split(&names.structure).0;
     let mut external: BTreeMap<usize, &str> = BTreeMap::new();
     for (pi, p) in parts.iter().enumerate() {
         let faces = p.bodies.iter().any(|b| b.body.faces().len() > 0);
@@ -155,7 +199,7 @@ pub fn write_files(
             continue;
         }
         let name = names.parts.get(pi).map_or("", String::as_str);
-        if !plain(name) {
+        if !plain(from, name) {
             return Err(WriteError::FileName { part: Some(pi) });
         }
         external.insert(pi, name);

@@ -529,8 +529,19 @@ fn file_names_that_cannot_be_used_are_refused() {
     };
     assert_eq!(try_names("a.stp", "b.stp"), Ok(()));
     for name in [
-        "", "../b.stp", "/b.stp", "c:b.stp", "A.stp", "./a.stp", "parts/", "nul.stp", ".",
+        "",
+        "../b.stp",
+        "/b.stp",
+        "c:b.stp",
+        "A.stp",
+        "./a.stp",
+        "parts/",
+        "nul.stp",
+        ".",
         "parts/.",
+        "a.stp.",
+        "a.stp ",
+        "a.stp/b.stp",
     ] {
         assert_eq!(
             try_names("a.stp", name),
@@ -1171,4 +1182,65 @@ fn a_cut_file_is_not_gone_through_at_every_use() {
     assert!(j.warnings.contains(&JoinWarning::ComponentTooDeep {
         part: In { file: 1, index: 1 }
     }));
+}
+
+/// Generated names never meet the structure file's, however that is written, nor each other.
+#[test]
+fn generated_names_are_apart_from_the_structure_files() {
+    let brick = block(BRICK);
+    let parts = brick_named("root", "asm", &brick);
+    for structure in [
+        "root.stp",
+        "./root.stp",
+        "Root.STP",
+        "sub/root.stp",
+        "sub\\.\\root.stp",
+    ] {
+        let names = FileNames::of_parts(structure, &parts);
+        assert_eq!(names.parts[1], "root-2.stp", "{structure}");
+        split(&parts, &names);
+    }
+}
+
+/// Parts' names count from the structure file's folder, so there they are compared.
+#[test]
+fn a_parts_file_may_not_be_the_structure_file_from_its_folder() {
+    let brick = block(BRICK);
+    let parts = brick_named("brick", "asm", &brick);
+    let try_names = |structure: &str, part: &str| {
+        let names = FileNames {
+            structure: structure.into(),
+            parts: vec![String::new(), part.into()],
+        };
+        run(|cx| write_files(&parts, 0, &names, &WriteOptions::default(), cx)).map(|_| ())
+    };
+    let refused = Err(WriteError::FileName { part: Some(1) });
+    assert_eq!(try_names("sub/root.stp", "root.stp"), refused);
+    assert_eq!(try_names("sub/root.stp", "sub/root.stp"), Ok(()));
+    // A file cannot be a folder of another, whichever is named first.
+    assert_eq!(try_names("sub/root.stp", "root.stp/x.stp"), refused);
+    assert_eq!(try_names("root.stp", "parts/root.stp"), Ok(()));
+}
+
+/// Every name is one a file system with 255 bytes for a name takes, numbered ones too.
+#[test]
+fn generated_names_are_short_enough_in_bytes() {
+    let names = [
+        "\u{754c}".repeat(84),
+        "\u{20bb7}".repeat(300),
+        "x".repeat(300),
+    ];
+    let parts: Vec<Part<'_>> = names
+        .iter()
+        .flat_map(|n| [n, n])
+        .map(|name| Part {
+            name,
+            ..Part::default()
+        })
+        .collect();
+    let made = FileNames::of_parts("a.stp", &parts).parts;
+    for name in &made {
+        assert!(name.len() <= 255 && name.ends_with(".stp"), "{name}");
+    }
+    assert!(made[0].starts_with("\u{754c}\u{754c}") && made[1].ends_with("-2.stp"));
 }
