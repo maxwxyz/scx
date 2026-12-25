@@ -39,6 +39,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::bezier::{Patch as Piece, patch_at};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 use scx_surface::patch::Patch;
@@ -536,13 +537,12 @@ impl Pair<'_> {
         let mut most = span_largest([pc, qc, rc])
             .max(span_largest([pa, qa, ra]))
             .max(span_largest([pb, qb, rb]));
-        let knots = if most <= FIT * self.tol {
-            self.knots_on([s0, s1], [l0, l1], w)?
-        } else {
-            Vec::new()
-        };
-        if knots.is_empty() {
+        if most > FIT * self.tol {
             return Some(most);
+        }
+        let Crossed { knots, unread } = self.knots_on([s0, s1], [l0, l1], w)?;
+        if knots.is_empty() {
+            return Some(most + unread);
         }
         // the span is on its states at both ends
         let still = [Vec3::new(0.0, 0.0, 0.0); 3];
@@ -557,39 +557,48 @@ impl Pair<'_> {
                 .max(piece_largest([sa, pa, qa, ra, ea]))
                 .max(piece_largest([sb, pb, qb, rb, eb]));
             // perf: a span off the cut on one piece is not read on the rest
-            if most > FIT * self.tol {
+            if most + unread > FIT * self.tol {
                 break;
             }
             (from, here) = (to, there);
         }
-        Some(most)
+        Some(most + unread)
     }
 
     /// Where along the cubic span from `st[0]` to `st[1]`, `w` long with the leads `l` at its
-    /// ends, its pcurves cross a knot of their nets: the shares in `(0, 1)`, increasing.
-    fn knots_on(&self, st: [&State; 2], l: [&Rate; 2], w: f64) -> Option<Vec<f64>> {
-        let mut out = Vec::new();
+    /// ends, its pcurves cross a knot of their nets, and what readings between those miss
+    /// ([`Crossed`]). `None` where a net's lines cannot be told there or are more than
+    /// [`MOST_LINES`], or a piece too narrow to read cannot be bounded.
+    fn knots_on(&self, st: [&State; 2], l: [&Rate; 2], w: f64) -> Option<Crossed> {
+        let (mut knots, mut unread) = (Vec::new(), 0.0);
         for (k, s) in self.s.iter().enumerate() {
             let Some(net) = net_of(s) else { continue };
             let (a, b) = (st[0].uv.get(k)?, st[1].uv.get(k)?);
             let (ra, rb) = (l[0].uv.get(k)?, l[1].uv.get(k)?);
-            for (axis, [a, ra, b, rb]) in [
-                (ParamAxis::U, [a.x, ra.x, b.x, rb.x]),
-                (ParamAxis::V, [a.y, ra.y, b.y, rb.y]),
-            ] {
-                let poles = [a, a + w * ra / 3.0, b - w * rb / 3.0, b];
+            let on = [[a.x, ra.x, b.x, rb.x], [a.y, ra.y, b.y, rb.y]]
+                .map(|[a, ra, b, rb]| [a, a + w * ra / 3.0, b - w * rb / 3.0, b]);
+            let over = on.map(|poles| {
                 let lo = poles.into_iter().fold(f64::INFINITY, f64::min);
-                let hi = poles.into_iter().fold(f64::NEG_INFINITY, f64::max);
-                for knot in knots_within(net, axis, lo, hi) {
-                    let over = poles.map(|p| p - knot);
-                    out.extend(bernstein_roots(&over, 0.0, 1.0, RootLimits::DEFAULT).places);
+                (lo, poles.into_iter().fold(f64::NEG_INFINITY, f64::max))
+            });
+            for (axis, poles, along, across) in [
+                (ParamAxis::U, on[0], over[0], over[1]),
+                (ParamAxis::V, on[1], over[1], over[0]),
+            ] {
+                let lines = lines_within(net, axis, along)?;
+                for line in lines.crossed {
+                    let off = poles.map(|p| p - line);
+                    knots.extend(bernstein_roots(&off, 0.0, 1.0, RootLimits::DEFAULT).places);
+                }
+                for from in lines.narrow {
+                    unread += 2.0 * moved_over(net, axis, from, across)?;
                 }
             }
         }
-        out.retain(|x| *x > 0.0 && *x < 1.0);
-        out.sort_by(f64::total_cmp);
-        out.dedup();
-        Some(out)
+        knots.retain(|x| *x > 0.0 && *x < 1.0);
+        knots.sort_by(f64::total_cmp);
+        knots.dedup();
+        Some(Crossed { knots, unread })
     }
 
     /// How far the pcurves `on`, on their surfaces, are from `curve` over the span `over`, at
@@ -747,31 +756,145 @@ fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
     }
 }
 
-/// The values strictly between `lo` and `hi` at which `net` passes from one piece to the next
-/// along `axis`: its inner knots, and on a net that repeats, those and its seam in every period.
-/// Past an open side the end piece goes on, so a domain's end is none.
-fn knots_within(net: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Vec<f64> {
-    let knots = net.knot_vector(axis);
-    let (d0, d1) = (knots.domain().min(), knots.domain().max());
-    let within = |by: f64, seam: bool| {
-        knots
-            .breakpoints_from(lo - by)
-            .map(|(k, _)| k)
-            .take_while(move |k| *k < hi - by)
-            .filter(move |k| *k > lo - by && *k < d1 && (seam || *k > d0))
-            .map(move |k| k + by)
+/// The knots a span's pcurves cross ([`Pair::knots_on`]).
+struct Crossed {
+    /// Where along the span: the shares in `(0, 1)`, increasing.
+    knots: Vec<f64>,
+    /// The most the surfaces can be off what is read beside the pieces no reading gets inside
+    /// ([`NARROW`], [`moved_over`]); nought where every piece is read.
+    unread: f64,
+}
+
+/// The most knots of a net, along one parameter, a span is read between: past it the span is
+/// not taken, and the march steps shorter.
+const MOST_LINES: usize = 256;
+
+/// The width of a net's piece, as a share of the largest parameter on the span, below which
+/// readings are not trusted to be spread inside it. A parameter on the span is out by a few
+/// `f64::EPSILON` of that largest, and a crossing is found to `2^-48` of the span
+/// ([`RootLimits::DEFAULT`]), so on a wider piece the places read are where they are meant to
+/// within a hundredth of its width.
+const NARROW: f64 = 1.0 / (1_u64 << 36) as f64;
+
+/// A net's lines along one parameter over a range of it ([`lines_within`]).
+struct Lines {
+    /// Where the net passes from one piece to the next, strictly inside the range, increasing.
+    crossed: Vec<f64>,
+    /// The lower knot, on the net's own copy, of each piece the range enters that is narrower
+    /// than [`NARROW`].
+    narrow: Vec<f64>,
+}
+
+/// The lines of `net` along `axis` over `(lo, hi)`: its inner knots, and on a net that repeats,
+/// those and its seam in every period. Past an open side the end piece goes on, so a domain's
+/// end is not crossed. `None` where they cannot be told apart ([`NurbsSurface::copies_met`]) or
+/// are more than [`MOST_LINES`].
+fn lines_within(net: &NurbsSurface<3>, axis: ParamAxis, (lo, hi): (f64, f64)) -> Option<Lines> {
+    let width = NARROW * lo.abs().max(hi.abs());
+    let (d0, d1) = net.knot_vector(axis).ends();
+    // each line within a narrow piece of the range, with its knot on the net's own copy; one
+    // more than are taken, so that no more are walked
+    let (from, to) = (lo - width, hi + width);
+    let lines: Vec<(f64, f64)> = if net.period(axis).is_some() {
+        let lines = net.knot_lines(axis, from, to)?.map(|l| (l.at, l.own));
+        lines.take(MOST_LINES + 1).collect()
+    } else if from.is_finite() && to.is_finite() {
+        let lines = net.knot_vector(axis).breakpoints_from(from);
+        let lines = lines.map(|(k, _)| (k, k)).take_while(|(k, _)| *k < to);
+        lines.take(MOST_LINES + 1).collect()
+    } else {
+        return None;
     };
-    match net.period(axis) {
-        Some(p) if lo < hi => {
-            let first = ((lo - d0) / p).floor();
-            // a span runs over few periods: the cast saturates
-            let more = ((hi - d0) / p).floor() - first;
-            (0..=more as u32)
-                .flat_map(|i| within((first + f64::from(i)) * p, true))
-                .collect()
-        }
-        _ => within(0.0, false).collect(),
+    if lines.len() > MOST_LINES {
+        return None;
     }
+    let open = net.period(axis).is_none();
+    let crossed = lines.iter().filter(|(at, own)| {
+        let end = open && (*own <= d0 || *own >= d1);
+        *at > lo && *at < hi && !end
+    });
+    let beside = lines.iter().zip(lines.iter().skip(1));
+    let narrow = beside.filter(|((a, _), (b, _))| b - a < width && *b > lo && *a < hi);
+    Some(Lines {
+        crossed: crossed.map(|(at, _)| *at).collect(),
+        // a copy's start is listed as the end of the one below
+        narrow: narrow
+            .map(|((_, own), _)| if *own >= d1 { d0 } else { *own })
+            .collect(),
+    })
+}
+
+/// How far a point of `net` can move across its piece from the knot `from` of `axis` to the
+/// next, the other parameter held anywhere in `(lo, hi)`: from the piece's Bezier points, which
+/// hold where no parameter lies between the two knots. `None` where a point may be outside the
+/// pieces read.
+fn moved_over(
+    net: &NurbsSurface<3>,
+    axis: ParamAxis,
+    from: f64,
+    (lo, hi): (f64, f64),
+) -> Option<f64> {
+    let across = match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    };
+    let on = net.knot_vector(axis).span(from, Approach::Above).ok()?;
+    // the pieces met the other way: the one at the range's start and one past each line
+    let row = |t: f64, side| net.row_span(across, t, side).map(|s| s.span);
+    let mut rows = vec![row(lo, Approach::Below)?, row(hi, Approach::Above)?];
+    for line in lines_within(net, across, (lo, hi))?.crossed {
+        rows.extend([row(line, Approach::Below)?, row(line, Approach::Above)?]);
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    if net.period(across).is_none() {
+        // an open net's end piece goes on past its end: no more than rounding may
+        let kv = net.knot_vector(across);
+        let (d0, d1) = kv.ends();
+        let width = |i: usize| Some(kv.knots().get(i + 1)? - kv.knots().get(i)?);
+        let spare = |i: Option<&usize>| Some(NARROW * width(*i?)?);
+        if lo < d0 - spare(rows.first())? || hi > d1 + spare(rows.last())? {
+            return None;
+        }
+    }
+    let mut most = 0.0_f64;
+    for row in rows {
+        let piece = match axis {
+            ParamAxis::U => patch_at(net, on, row)?,
+            ParamAxis::V => patch_at(net, row, on)?,
+        };
+        most = most.max(piece_moves(&piece, axis)?);
+    }
+    Some(most)
+}
+
+/// How far the points of `piece` can be from those at its start along `axis`, the other
+/// parameter held. About one of its points, with the numerator `A` and the weight `w`, a point
+/// moves by `(dA - S dw) / w`, `S` where it starts; each is a mean of the Bezier points' own.
+fn piece_moves(piece: &Piece, axis: ParamAxis) -> Option<f64> {
+    let (p, q) = piece.degrees;
+    let (&([x, y, z, w], _), xyz) = (piece.net.first()?, |h: &[f64; 4]| {
+        Vec3::new(h[0], h[1], h[2])
+    });
+    let mid = Vec3::new(x, y, z) * (1.0 / w);
+    let (mut moved, mut turned, mut wide, mut least) = (0.0_f64, 0.0_f64, 0.0_f64, f64::INFINITY);
+    for i in 0..=p {
+        for j in 0..=q {
+            let start = match axis {
+                ParamAxis::U => j,
+                ParamAxis::V => i * (q + 1),
+            };
+            let (h, _) = piece.net.get(i * (q + 1) + j)?;
+            let (h0, _) = piece.net.get(start)?;
+            let (a, a0) = (xyz(h) - mid * h[3], xyz(h0) - mid * h0[3]);
+            moved = moved.max((a - a0).length());
+            turned = turned.max((h[3] - h0[3]).abs());
+            wide = wide.max(a0.length() / h0[3]);
+            least = least.min(h[3]);
+        }
+    }
+    let most = (moved + wide * turned) / least;
+    (least > 0.0 && most.is_finite()).then_some(most)
 }
 
 /// The largest length over a span of the difference that is nothing with its slope at both
@@ -3285,7 +3408,8 @@ fn close_in(
         };
         let piece = next.p - prev.p;
         let lead = Rate::straight(&prev, &next)?;
-        let knots = pair.knots_on([&prev, &next], [&lead; 2], piece.length())?;
+        let over = pair.knots_on([&prev, &next], [&lead; 2], piece.length())?;
+        let Crossed { knots, unread } = over;
         // and on each piece between the nets' knots, which may be shorter than a part (`PF8995`)
         let ends = || [0.0].into_iter().chain(knots.iter().copied());
         let between = ends().zip(ends().skip(1).chain([1.0]));
@@ -3293,6 +3417,7 @@ fn close_in(
             .filter(|_| !knots.is_empty())
             .flat_map(|(a, b)| [0.25, 0.5, 0.75, 1.0].map(|y| a + (b - a) * y));
         let parts = (0..=PARTS).map(|j| f64::from(j) / f64::from(PARTS));
+        let mut most = 0.0_f64;
         for f in parts.chain(beside) {
             let q = prev.p + piece * f;
             for k in 0..2 {
@@ -3302,9 +3427,14 @@ fn close_in(
                 if off.is_nan() || off > pair.tol {
                     return None;
                 }
-                gap = gap.max(off);
+                most = most.max(off);
             }
         }
+        // a piece too narrow to read counts by the most it can move
+        if most + unread > pair.tol {
+            return None;
+        }
+        gap = gap.max(most + unread);
         out.push((next, gap));
         prev = next;
     }
@@ -5412,16 +5542,17 @@ mod tests {
             .collect()
     }
 
-    /// The rib of the plane `z = 0` and a wall over the profile `y = f(x)`, quartic pieces between
-    /// `at` with the Bezier heights `high` of each, marched from the first of `at` to the last or `back`.
-    fn on_a_wall(at: &[f64], high: &[[f64; 5]], tol: f64, back: bool) -> Result<Marched, Miss> {
+    /// The wall over the profile `y = f(x)`, quartic pieces between the knots `at` with the Bezier
+    /// heights `high` of each, at `x` the knot less `from`.
+    fn a_wall(at: &[f64], high: &[[f64; 5]], from: f64) -> Surface {
         let (l0, l1) = (at[0], at[at.len() - 1]);
         let inner = at[1..at.len() - 1].iter().flat_map(|k| [*k; 4]);
         let knots: Vec<f64> = [l0; 5].into_iter().chain(inner).chain([l1; 5]).collect();
-        let mut points = vec![[l0, high[0][0], -1.0], [l0, high[0][0], 1.0]];
+        let x0 = l0 - from;
+        let mut points = vec![[x0, high[0][0], -1.0], [x0, high[0][0], 1.0]];
         for (w, h) in at.windows(2).zip(high) {
             for i in 1..5_u8 {
-                let x = w[0] + (w[1] - w[0]) * f64::from(i) / 4.0;
+                let x = (w[0] - from) + (w[1] - w[0]) * f64::from(i) / 4.0;
                 let y = h[usize::from(i)];
                 points.extend([[x, y, -1.0], [x, y, 1.0]]);
             }
@@ -5433,14 +5564,31 @@ mod tests {
             None,
         )
         .unwrap();
-        let end = |x: f64| (Point3::new(x, 0.0, 0.0), [Point2::new(x, 0.0); 2]);
-        let ends = if back {
-            [end(l1), end(l0)]
-        } else {
-            [end(l0), end(l1)]
+        Surface::Nurbs(Arc::new(wall))
+    }
+
+    /// The rib of the plane `z = 0` and [`a_wall`], marched from the first of `at` to the last or
+    /// `back`.
+    fn on_a_wall(
+        at: &[f64],
+        high: &[[f64; 5]],
+        from: f64,
+        tol: f64,
+        back: bool,
+    ) -> Result<Marched, Miss> {
+        let end = |u: f64| {
+            let x = u - from;
+            (
+                Point3::new(x, 0.0, 0.0),
+                [Point2::new(u, 0.0), Point2::new(x, 0.0)],
+            )
         };
+        let mut ends = [end(at[0]), end(at[at.len() - 1])];
+        if back {
+            ends.reverse();
+        }
         between(
-            &Surface::Nurbs(Arc::new(wall)),
+            &a_wall(at, high, from),
             &plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
             [None, None],
             ends,
@@ -5486,7 +5634,7 @@ mod tests {
             };
             for back in [false, true] {
                 let what = format!("{l:e} long, bow {a:e} to {b:e}, back {back}, at {tol:e}");
-                let m = match on_a_wall(&places, &high, tol, back) {
+                let m = match on_a_wall(&places, &high, 0.0, tol, back) {
                     Ok(m) => m,
                     Err(e) => {
                         assert!(!built, "{what}: {e:?}");
@@ -5540,11 +5688,89 @@ mod tests {
             None,
         )
         .unwrap();
-        let within = |lo, hi| knots_within(&net, ParamAxis::U, lo, hi);
+        let on = |axis, lo, hi| lines_within(&net, axis, (lo, hi)).unwrap().crossed;
+        let within = |lo, hi| on(ParamAxis::U, lo, hi);
         assert_eq!(within(-1.0, 6.0), [1.0, 2.0]);
         assert_eq!(within(1.0, 2.0), [0.0; 0]);
         assert_eq!(within(0.5, 2.0), [1.0]);
-        assert_eq!(knots_within(&net, ParamAxis::V, -1.0, 2.0), [0.0; 0]);
+        assert_eq!(on(ParamAxis::V, -1.0, 2.0), [0.0; 0]);
+    }
+
+    /// A piece between two knots with no parameter between them (review 1303G): no reading gets
+    /// inside it, so a span and a closing chord across it hold only where the piece's own points
+    /// say it moves too little to matter. A bow 1e-3 high there is declined both ways along,
+    /// wherever `x` starts; one an eighth of what a span may be off (its middle Bezier point 16/6
+    /// as high, counted twice: two thirds of that) and none at all are built.
+    #[test]
+    fn a_piece_no_reading_gets_inside_counts_by_its_points() {
+        let tol = 5e-6;
+        for origin in [0.0, 1.0, 1024.0] {
+            let a: f64 = origin + 0.625;
+            let at = [origin, a, a.next_up(), origin + 1.0];
+            for (bow, built) in [(1e-3, false), (FIT * tol / 8.0, true), (0.0, true)] {
+                let mut high = [[0.0; 5]; 3];
+                high[1][2] = 16.0 * bow / 6.0;
+                let wall = a_wall(&at, &high, a);
+                let floor = plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+                let pair = Pair {
+                    s: [&wall, &floor],
+                    dom: [None, None],
+                    tol,
+                };
+                let state = |u: f64| {
+                    let uv = [Point2::new(u, 0.0), Point2::new(u - a, 0.0)];
+                    pair.state(uv).unwrap()
+                };
+                for back in [false, true] {
+                    let what = format!("knots from {origin}, bow {bow:e}, back {back}");
+                    match on_a_wall(&at, &high, a, tol, back) {
+                        Ok(m) => {
+                            assert!(built && m.gap >= bow, "{what}: gap {:e}", m.gap);
+                            let mid = m.curve.point(m.over.min() + 0.5 * m.over.length());
+                            assert!(mid.y.abs() <= tol && mid.z.abs() <= tol, "{what}: {mid:?}");
+                        }
+                        Err(e) => {
+                            assert!(!built, "{what}: {e:?}");
+                            assert_eq!(e, Miss::Declined, "{what}");
+                        }
+                    }
+                    let mut ends = [state(at[0]), state(at[3])];
+                    if back {
+                        ends.reverse();
+                    }
+                    let chord = close_in(&pair, &ends[0], &ends[1], 1, None);
+                    assert_eq!(chord.is_some(), built, "{what}: the chord");
+                }
+            }
+        }
+    }
+
+    /// A net that repeats has its seam and its inner knots in every period; a range over more
+    /// lines than a span is read between, or more copies than can be told, has none to give, and
+    /// is not walked: 1e15 periods here.
+    #[test]
+    fn a_repeating_nets_lines_are_told_up_to_a_limit() {
+        let ring = [[2.0, 0.0], [2.0, 3.0], [-2.0, 3.0], [-2.0, 0.0], [2.0, 0.0]];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]));
+        let net = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, points.collect()).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let lines = |lo, hi| lines_within(&net, ParamAxis::U, (lo, hi)).map(|l| l.crossed);
+        assert_eq!(lines(-1.5, 1.5).unwrap(), [-1.0, 0.0, 1.0]);
+        assert_eq!(lines(5.5, 9.5).unwrap(), [6.0, 7.0, 8.0, 9.0]);
+        assert_eq!(lines(0.5, 255.5).unwrap().len(), 255);
+        assert_eq!(lines(0.5, 300.5), None);
+        assert_eq!(lines(0.0, 3e15), None);
+        assert_eq!(lines(0.0, f64::INFINITY), None);
+        assert_eq!(lines(f64::NAN, 1.0), None);
     }
 
     /// Review CAA1, item 1: the unit cylinder cut by the plane `z = k x + y` from `(1, 0, k)`
