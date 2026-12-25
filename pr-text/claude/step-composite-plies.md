@@ -39,14 +39,14 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Checks
 
-Run at 5736217c7c10f27df890983fb834b6ea8f22c0ed:
+Run at 55b6d5077d8ddc0f2dd69d0182550579443a769e:
 
-- `cargo test -p scx-step --test composite`: 92 passed, 0 failed. `cargo test -p scx-step --lib`: 159 passed, 0 failed.
+- `cargo test -p scx-step --test composite`: 96 passed, 0 failed. `cargo test -p scx-step --lib`: 159 passed, 0 failed.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: no findings.
 
 The other test programs of `scx-step` but the two `coil_groove` ones ran with an earlier commit, 95f5cc25, merged into #463 (23d47958): 967 passed, 0 failed, 7 ignored, and `cargo xtask lint` passed there.
 
-Run in full at 3d57a28c, before the last fifteen findings: all 43 test programs of `scx-step`, the two `coil_groove` ones included, 920 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed.
+Run in full at 3d57a28c, before the last eighteen findings: all 43 test programs of `scx-step`, the two `coil_groove` ones included, 920 passed, 0 failed, 11 ignored; `cargo test -p scx-p21` 120 passed; `cargo xtask lint` passed.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
@@ -74,10 +74,16 @@ With the bodies back in a list, a layer's context without units skips that body 
 
 All of these findings are right and fixed, each with a test in `tests/composite/findings.rs`.
 
+On 5736217c:
+
+- **5052798193** (read.rs, surfaces compared by their shape) and **5052798196** (a plane through the origin in two units): fixed together. Geometry is not compared any more. One entity read in units of one size, of length and of angle, is one surface, whatever contexts list it; in units of another size it is another. `a_surface_is_told_by_its_units_and_not_by_its_shape`, which failed before, and `a_deep_base_surface_is_told_at_once`: 0.02 s where it was 1.5 s here
+- **5052793034** (read.rs, sides of different lengths): fixed. Two directions of one sense are one side, given as the first is written. `a_side_is_a_direction_of_any_length`, which failed before
+- Found on going through the module's loops for the same kind of fault: a long name that many entries share. One measure with a name of 400,000 characters, listed 60,000 times in a file of about 1.5 MB, made the reader run out of memory. A list looks at each item once now, a name over 256 bytes is compared with none of the practice's, and such names are copied up to 100 MB in all, past which the entity has none and is `UnreadKind::TooMany`. `a_long_shared_name_costs_no_square`
+
 On b9916aea (each test failed before its fix):
 
 - **5052636799** (orientation.rs, another angle taken for a curve's offset): fixed. The offset and the sense are those of their own names, else one of no name. One of another name in the basis itself leaves the basis unread (`CurveOffset`). `another_angle_beside_a_curve_is_no_offset`
-- **5052636806** (read.rs, a base surface in two units): fixed. The surfaces read are compared; if they differ there is none, and `UnreadKind::BaseSurface`. `a_base_surface_in_two_units_is_said`
+- **5052636806** (read.rs, a base surface in two units): fixed. There is none then, and `UnreadKind::BaseSurface`; how the two are told apart has changed since, see 5052798193. `a_base_surface_in_two_units_is_said`
 - **5052636811** (graph.rs, an occurrence's placement without a transformation): fixed. It no longer joins two shapes, by the rule of 5052447702. `an_occurrences_placement_joins_no_shapes`
 
 On 20dd8605 (each test failed before its fix):
@@ -174,4 +180,4 @@ Found beside those eight, on reading the diff for units, placements and nested t
 - Geometry placed by a transformation was given without a word. `a_transformed_representation_is_said`
 - The table of a percentage ply's makeup was dropped. `a_percentage_ply_has_its_makeup`
 
-final: 5736217c7c10f27df890983fb834b6ea8f22c0ed
+final: 55b6d5077d8ddc0f2dd69d0182550579443a769e
