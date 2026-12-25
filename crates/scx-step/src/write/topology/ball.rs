@@ -81,6 +81,12 @@ fn apart(lp: Loop<'_>) -> Option<(Vec<Edge<'_>>, Vec<Ring<'_>>)> {
     open.is_empty().then_some((seam, rings))
 }
 
+/// How far `v` is from `ball`'s pole on the `side` of its axis (1 or -1), in mm.
+fn off_pole(ball: &Sphere, v: Vertex<'_>, side: f64) -> f64 {
+    let pole = ball.frame().origin() + *ball.frame().z() * (side * ball.radius().mm());
+    (v.point() - pole).length()
+}
+
 impl Item<'_> {
     /// `face` without its seam, where the face is on a sphere and the seam runs from pole to pole
     /// on it: a whole sphere, whose one loop is the seam alone (one edge out and back), or a
@@ -101,6 +107,9 @@ impl Item<'_> {
     ///   rim, and a vertex between two pieces is there for a reason the sphere does not give;
     /// - where another face uses it, something else meets a pole, or the file refers to one of its
     ///   pieces or to a pole ([`Self::named`]);
+    /// - where the vertex the point would be at is off the pole by more than the file's
+    ///   uncertainty, though within its own accuracy: a reader has the uncertainty alone to take it
+    ///   for the pole by;
     /// - where two rims share a vertex: a face's bounds share none;
     /// - and where a reader has no room to put a seam back ([`seam_has_room`]): the holes leave
     ///   no meridian clear, or a rim passes so near a pole that a reader may take it for one that
@@ -155,12 +164,17 @@ impl Item<'_> {
             return None;
         }
         let pole = if self.at_pole(ball, a, 1.0) && self.at_pole(ball, z, -1.0) {
-            a.id()
+            a
         } else if self.at_pole(ball, z, 1.0) && self.at_pole(ball, a, -1.0) {
-            z.id()
+            z
         } else {
             return None;
         };
+        // The file does not say how far this point is off, only its uncertainty.
+        if off_pole(ball, pole, 1.0) > self.uncertainty {
+            return None;
+        }
+        let pole = pole.id();
         let mut met = BTreeSet::new();
         if !rims.iter().flatten().all(|u| met.insert(u.start().id())) {
             return None;
@@ -197,10 +211,10 @@ impl Item<'_> {
             && (!piece || (arc.frame().z().dot(*frame.z()) * radius).abs() <= on)
     }
 
-    /// Whether `v` is at `ball`'s pole on the `side` of its axis (1 or -1).
+    /// Whether `v` is at `ball`'s pole on the `side` of its axis (1 or -1), as accurate as the body
+    /// has it.
     fn at_pole(&self, ball: &Sphere, v: Vertex<'_>, side: f64) -> bool {
-        let pole = ball.frame().origin() + *ball.frame().z() * (side * ball.radius().mm());
-        (v.point() - pole).length() <= self.within(v.accuracy())
+        off_pole(ball, v, side) <= self.within(v.accuracy())
     }
 
     /// The recorded accuracy, never below the body's resolution, in mm.
