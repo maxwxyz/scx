@@ -422,6 +422,44 @@ fn paced(body: &Brep, g: EdgeId, still: Still, pace: Pace, h: [[f64; 4]; 3]) -> 
     draft.finish(&doc).unwrap().0
 }
 
+/// What a round (`Section::Circle`) or an equal chamfer of `d` along [`wedge`]'s top arc edge
+/// takes off, outside the kernel: the section's height over the floor, swept about the axis
+/// between the two end faces. The line of an end face stands `m` from the axis, its foot at the
+/// angle `phi`, and meets the circle of radius `rho` at `phi -+ acos(m / rho)`, 0 at the arc.
+fn wedge_takes(c: f64, d: f64, section: Section) -> f64 {
+    let l = (ARC - c).hypot(c);
+    let (m, phi) = (ARC * c.abs() / l, ((ARC - c) * c.signum()).atan2(c.abs()));
+    let first = |rho: f64| {
+        if c == 0.0 {
+            0.0
+        } else {
+            phi - c.signum() * (m / rho).acos()
+        }
+    };
+    // by the angle along the round's section, where both integrands are smooth: Simpson's rule
+    let n = 400;
+    let step = std::f64::consts::FRAC_PI_2 / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let (sin, cos) = (f64::from(i) * step).sin_cos();
+            let height = match section {
+                Section::Circle => d * (1.0 - cos),
+                _ => d * sin,
+            };
+            let rho = ARC - d + d * sin;
+            let sweep = std::f64::consts::FRAC_PI_2 - 2.0 * first(rho);
+            let weight = match i {
+                0 => 1.0,
+                _ if i == n => 1.0,
+                _ if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            weight * height * rho * sweep * d * cos
+        })
+        .sum();
+    sum * step / 3.0
+}
+
 /// The two flat faces of a [`wedge`] standing beside its arc.
 fn end_faces(body: &Brep) -> Vec<scx_brep::FaceId> {
     let sides: Vec<_> = body
@@ -437,6 +475,73 @@ fn end_faces(body: &Brep) -> Vec<scx_brep::FaceId> {
         .collect();
     assert_eq!(sides.len(), 2);
     sides
+}
+
+/// Rounds and chamfers along the top arc edge of a [`wedge`] standing still at an end build,
+/// Full-clean and to the truth: the end a rounding inside or outside the end face or on it (row
+/// PF9133: whether it built was that rounding's sign, and no chamfer built), the end faces square
+/// to the edge or leaning out, as planes or as nets (row PF9134: leaning nets kept the wedge of
+/// the round past the still end, 0.16% of what it takes off at 0.5 and 1% at 3, and leaning
+/// planes were refused).
+#[test]
+fn an_arc_with_no_speed_at_an_end_blends_to_end_faces_square_and_leaning() {
+    use scx_brep::op::Proofs;
+    let ends = [Point3::new(ARC, 0.0, SIDE), Point3::new(0.0, ARC, SIDE)];
+    for (c, nets, offs) in [
+        (0.0, false, [0.0, 1e-15, -1e-15].as_slice()),
+        (-3.0, false, &[0.0, -1e-9]),
+        (-3.0, true, &[0.0, -1e-9]),
+    ] {
+        let mut plain = wedge(c);
+        if nets {
+            for f in end_faces(&plain) {
+                plain = crate::plan::as_nurbs(&plain, f);
+            }
+        }
+        let whole = vol(&plain);
+        let g = edge_at(&plain, ends[0], ends[1]);
+        for (still, &off) in [Still::Start, Still::End]
+            .into_iter()
+            .flat_map(|s| offs.iter().map(move |o| (s, o)))
+        {
+            let b = paced_arc(&plain, g, still, off);
+            let g = edge_at(&b, ends[0], ends[1]);
+            for (d, size, section) in [
+                (0.5, Size::Radius(mm(0.5)), Section::Circle),
+                (3.0, Size::Radius(mm(3.0)), Section::Circle),
+                (1.0, Size::Chamfer(Chamfer::Equal(mm(1.0))), Section::Chord),
+            ] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{c} {nets} {still:?} {off:e} {d} {section:?} {proofs:?}");
+                    let ask = BlendAsk {
+                        edges: vec![g],
+                        size: size.clone(),
+                        section,
+                    };
+                    let doc = Document::default();
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let out = blend(&b, &[ask], cx)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                        .done
+                        .body;
+                    let (took, want) = (whole - vol(&out), wedge_takes(c, d, section));
+                    assert!(
+                        (took - want).abs() < 1e-6 * want,
+                        "{what}: {took} for {want}"
+                    );
+                    let full = scx_check::check(&out, cx, Scope::Full).unwrap();
+                    assert!(
+                        full.class == Class::Solid
+                            && full.list.is_empty()
+                            && full.undecided.is_empty(),
+                        "{what}: {full:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// The pie's top arc edge written with no speed at either end (row `PF1246`) is rounded 1 as
@@ -569,6 +674,33 @@ fn an_ellipse_run_by_a_square_rounds_as_the_ellipse() {
                 );
                 let class = with(|cx| scx_check::check(&out, cx, Scope::Import).unwrap().class);
                 assert_eq!(class, Class::Solid);
+            }
+        }
+    }
+}
+
+/// An edge 3e-9 off the arc run by `(u^2 + u^3) / 2` keeps its own parameter, and its round cannot
+/// run on past the end without speed: where the end face, a net, leans out past the round's last
+/// section it is refused, and is not capped at the vertex with a fin of the part left standing (row
+/// PF9134).
+#[test]
+fn a_round_not_run_on_past_its_end_is_refused_at_a_leaning_end_face() {
+    use scx_brep::op::Proofs;
+    let mut plain = wedge(-3.0);
+    for f in end_faces(&plain) {
+        plain = crate::plan::as_nurbs(&plain, f);
+    }
+    let g = edge_at(
+        &plain,
+        Point3::new(ARC, 0.0, SIDE),
+        Point3::new(0.0, ARC, SIDE),
+    );
+    for still in [Still::Start, Still::End] {
+        let b = near_arc(&plain, g, still, 0.0);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for r in [0.5, 1.0, 3.0] {
+                let got = rounded(&b, g, r, proofs).map(|x| vol(&x));
+                assert!(got.is_err(), "{still:?} {proofs:?} {r}: {got:?}");
             }
         }
     }

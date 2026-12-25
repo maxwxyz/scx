@@ -4692,7 +4692,9 @@ pub(crate) const NEAREST_APPROACH_STEPS: usize = 60;
 /// The nearest approach is read as the pin reads it, by samples of the side edge and a golden
 /// section between the nearest one's neighbours, each sample's distance to the rail by its
 /// least over the run's span ends refined by a golden section between that one's neighbours
-/// (the pin drops the point on its traced rail curve). `None` where any of these fails, or
+/// (the pin drops the point on its traced rail curve). `None` where any of these fails, where
+/// the rail stops at the vertex only because its spine has no speed there (row PF9134: beside
+/// end faces leaning out the cap left a fin of the part standing past it), or
 /// the cap does not close ([`smooth_cap`]) or its spokes do not hold ([`spokes_hold`]).
 ///
 /// perf: 65 side-edge samples, each read against every span end of the run, and two golden
@@ -4762,6 +4764,11 @@ fn missed_side(
         }
         EdgeShape::Collapsed => return Err(None),
     };
+    // a rail along a spine with no speed at the vertex stops there because the spine is not run
+    // on past it (row PF1246), not because it misses its side edge (row PF9134)
+    if run.blend().lead_at(t_v).is_some_and(|l| l.t0() == t_v) {
+        return Err(None);
+    }
     let reach = run.one_point(tol);
     let mut missed = false;
     for (k, s) in run.blend().supports().iter().enumerate() {
