@@ -21,7 +21,8 @@
 //! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
 //! document is used where the PMI read takes a part's dimensioning standard from it, or where it
 //! is a part's file, or the managed document that gave it, in
-//! [`Part::external_files`](crate::Part).
+//! [`Part::external_files`](crate::Part). A number format or a type qualifier is used where it
+//! qualifies a value of a dimension; that of a tolerance's value is not read.
 //!
 //! **A record is counted once, as the outermost thing it belongs to** among those counted here, of
 //! whatever group. A
@@ -40,7 +41,7 @@ use scx_num::hash::FixedState;
 use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 
-use crate::pmi::{plane_lines, standard_documents};
+use crate::pmi::{dimension_qualifiers, plane_lines, standard_documents};
 use crate::report::ImportWarning;
 use crate::tessellated;
 use kinds::{GROUPS, KNOWN, LINKS};
@@ -209,7 +210,7 @@ pub(crate) fn warnings(
     meshes: &BTreeSet<u64>,
 ) -> Vec<ImportWarning> {
     let mut kinds = Kinds::new(ex);
-    kinds.documents.extend(files);
+    kinds.read.extend(files);
     let used = kinds.used(taken);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
     for (id, e) in ex.in_id_order().iter() {
@@ -271,8 +272,9 @@ struct Kinds<'a> {
     /// The shape and construction representations that are only there for a `REPRESENTATION_MAP`
     /// to place: what holds the mapped item holds what they list.
     mapped: BTreeSet<u64>,
-    /// The documents that are read: for a standard by the PMI read, or as a part's external file.
-    documents: BTreeSet<u64>,
+    /// The documents that are read, for a standard by the PMI read or as a part's external file,
+    /// and the qualifiers of a dimension's values.
+    read: BTreeSet<u64>,
 }
 
 impl<'a> Kinds<'a> {
@@ -290,8 +292,9 @@ impl<'a> Kinds<'a> {
             geometry,
             placed: BTreeMap::new(),
             mapped: BTreeSet::new(),
-            documents: standard_documents(ex),
+            read: dimension_qualifiers(ex),
         };
+        kinds.read.extend(standard_documents(ex));
         kinds.place();
         for line in plane_lines(ex) {
             kinds.placed.remove(&line);
@@ -356,7 +359,7 @@ impl<'a> Kinds<'a> {
         let mut other = None;
         for r in e.records() {
             match self.table.get(r.name.as_str()) {
-                Some(Some(_)) if self.documents.contains(&id) => return None,
+                Some(Some(_)) if self.read.contains(&id) => return None,
                 Some(Some(i)) => return Some(Group::Table(*i)),
                 Some(None) => {}
                 None if LINKS.iter().any(|l| r.name.ends_with(l)) => {}
@@ -538,10 +541,18 @@ mod tests {
         );
         // Of the rest, only what refers to nothing is left out.
         let all = [&CURVES[..], &SURFACES, &THROUGH].concat();
-        let ends = "EDGE FACE LOOP PATH SHELL VERTEX PLACEMENT VECTOR OPERATOR REPLICA PCURVE";
+        let ends = "EDGE FACE LOOP SHELL VERTEX PLACEMENT VECTOR OPERATOR REPLICA PCURVE";
         for end in ends.split(' ') {
             assert_eq!(named(end, &all), [""; 0], "{end}");
         }
         assert_eq!(named("POINT", &all), ["CARTESIAN_POINT", "POINT"]);
+        // Dimensions along a path, which is a shape aspect.
+        assert_eq!(
+            named("PATH", &all),
+            [
+                "DIMENSIONAL_LOCATION_WITH_PATH",
+                "DIMENSIONAL_SIZE_WITH_PATH"
+            ]
+        );
     }
 }

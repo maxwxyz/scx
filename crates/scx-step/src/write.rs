@@ -408,11 +408,12 @@ pub struct Written {
     /// What is not in the file, each with the index of its part and why. For a part, its meshes
     /// come first ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then
     /// each record in the order the writer comes to them (datums, dimensions, datum targets,
-    /// tolerances), the sets of datum targets that got smaller, the
-    /// modifiers no edition has ([`Omitted::Modifier`]), and its validation properties:
-    /// those of single records that the edition does not take ([`Omitted::Check`]), then what
-    /// could not be measured. After all
-    /// parts come the persistent identifiers, in the order they were handed in ([`Omitted::Id`]).
+    /// tolerances), the sets of datum targets that got smaller, the modifiers
+    /// no edition has ([`Omitted::Modifier`]), a dimensioning standard
+    /// without a text of its own ([`Omitted::Standard`]), and its validation properties: those of
+    /// single records that the edition does not take ([`Omitted::Check`]), then what could not be
+    /// measured. After all parts come the persistent identifiers, in the order they were handed
+    /// in ([`Omitted::Id`]).
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -537,6 +538,9 @@ pub enum Omitted {
         /// The integrator's refusal, if it refused.
         error: Option<MassError>,
     },
+    /// The dimensioning standard of its PMI is one RP 4.1 §4 has no text for: the records are
+    /// written, and the file names no standard for them.
+    Standard(crate::pmi::Standard),
 }
 
 fn s(text: &str) -> Param {

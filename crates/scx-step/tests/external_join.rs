@@ -310,19 +310,14 @@ fn the_plan_of_the_files_is_what_the_write_leaves_out() {
     let mut parts = assembly(&plate, &brick, &pin);
     let face = brick.faces().next().unwrap().id();
     // A size of 0 is none.
-    parts[2].pmi.dimensions.push(Dimension {
-        measured: Measured::Size {
-            size: Size::Thickness,
-            items: vec![On {
-                body: 0,
-                item: Item::Face(face),
-            }],
-        },
-        value: 0.0,
-        limits: None,
-        qualifier: None,
-        datum: None,
-    });
+    let measured = Measured::Size {
+        size: Size::Thickness,
+        items: vec![On {
+            body: 0,
+            item: Item::Face(face),
+        }],
+    };
+    parts[2].pmi.dimensions.push(Dimension::new(measured, 0.0));
     let names = FileNames::of_parts("root.stp", &parts);
     let opts = WriteOptions::default();
     let f = split(&parts, &names);

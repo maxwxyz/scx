@@ -205,6 +205,26 @@ pub enum PmiCause {
         /// The datum's letters.
         letters: String,
     },
+    /// A dimension without a nominal value, which RP 4.1 §5.2.1 asks for.
+    NoValue,
+    /// Limits written as values that are not finite or not in order, or none of them.
+    Range {
+        /// The lower limit.
+        lower: Option<f64>,
+        /// The upper limit.
+        upper: Option<f64>,
+    },
+    /// A path of an angle: only a length is measured along one.
+    PathOfAnAngle,
+    /// A number format of a deviation the dimension does not have, one in a unit of another
+    /// kind, or the two deviations' in two units.
+    Format,
+    /// A dimension modifier without words, given twice, with words that name something else, or
+    /// with more than 200 bytes of them, which the reader does not keep.
+    DimensionModifier {
+        /// Its words.
+        words: String,
+    },
 }
 
 impl PmiCause {
@@ -243,6 +263,11 @@ impl PmiCause {
             Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
             Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
             Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
+            Self::NoValue => "step_pmi_no_value",
+            Self::Range { .. } => "step_pmi_range",
+            Self::PathOfAnAngle => "step_pmi_path_of_an_angle",
+            Self::Format => "step_pmi_format",
+            Self::DimensionModifier { .. } => "step_pmi_dimension_modifier",
         }
     }
 }
@@ -345,6 +370,20 @@ impl fmt::Display for PmiCause {
                 write!(
                     f,
                     "every datum target of the datum `{letters}` was left out"
+                )
+            }
+            Self::NoValue => f.write_str("it has no nominal value"),
+            Self::Range { lower, upper } => match (lower, upper) {
+                (Some(l), Some(u)) => write!(f, "{l} and {u} are not a lower and an upper limit"),
+                (Some(v), None) | (None, Some(v)) => write!(f, "{v} is not a limit"),
+                (None, None) => f.write_str("a range has no limit"),
+            },
+            Self::PathOfAnAngle => f.write_str("an angle is not measured along a path"),
+            Self::Format => f.write_str("a number format does not fit the number it is of"),
+            Self::DimensionModifier { words } => {
+                write!(
+                    f,
+                    "`{words}` is no dimension modifier, is too long, or is there twice"
                 )
             }
         }
@@ -794,6 +833,11 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetId { .. }
             | Self::TargetMovable
             | Self::TargetGeometry
+            | Self::NoValue
+            | Self::Range { .. }
+            | Self::PathOfAnAngle
+            | Self::Format
+            | Self::DimensionModifier { .. }
             | Self::TargetExtent
             | Self::Edition { .. }
             | Self::CheckEdition { .. }

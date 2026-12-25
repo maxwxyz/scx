@@ -44,6 +44,11 @@
 //!   `ANGULAR_LOCATION`; the nominal value is a `SHAPE_DIMENSION_REPRESENTATION`, deviations a
 //!   `PLUS_MINUS_TOLERANCE` of a `TOLERANCE_VALUE` and an ISO 286 class one of a
 //!   `LIMITS_AND_FITS`; a basic or reference dimension has a `dimensional note`;
+//! - an angle of one feature is an `ANGULAR_SIZE`, a size or a distance along a path one
+//!   `..._WITH_PATH` (RP 4.1 §5.1.6-7); limits written as values are items beside the nominal
+//!   one (§5.2.4), modifiers a `COMPOUND_REPRESENTATION_ITEM` of notes (§5.3), number formats
+//!   and a `maximum` or `minimum` the qualifiers of a value (§5.2.2, §5.4), and a value whose
+//!   format counts in another unit than the millimetre is written in that unit;
 //! - a size of like features (`4X Ø6`) is on a `COMPOSITE_GROUP_SHAPE_ASPECT` described as
 //!   `pattern of features`, related to one shape aspect per feature (RP 4.1 §6.4.1);
 //! - a distance from a hole's centre ends on a `CENTRE_OF_SYMMETRY` derived from its cylinder
@@ -70,7 +75,10 @@ pub mod counts;
 mod datum;
 mod datum_modifier;
 mod dimension;
+mod dimension_modifier;
+mod dimensions;
 pub mod elements;
+mod format;
 mod held;
 mod held_zone;
 mod items;
@@ -87,7 +95,12 @@ use body_contexts::body_contexts;
 pub use contradiction::Contradiction;
 pub use datum::{Compartment, Datum, DatumRef, Material};
 pub use datum_modifier::{DatumModifier, DatumValue};
-pub use dimension::{Dimension, Limits, Location, Measured, Qualifier, Size};
+pub use dimension::{
+    AngleSide, Bound, Dimension, Formats, Limit, Limits, Location, Measured, Qualifier, Range, Size,
+};
+pub use dimension_modifier::{DimensionModifier, Principle};
+pub use format::{Format, Unit};
+pub(crate) use losses::MAX_TEXT;
 pub use losses::{Loss, Partial};
 pub use modifier::ToleranceModifier;
 pub use part::{Pmi, Record};
@@ -185,7 +198,8 @@ pub enum Skip {
     /// or whose frame below was itself skipped (that frame is listed with its cause) or is of
     /// another part.
     ToleranceRelationship,
-    /// A dimension with no nominal value, or one in the wrong unit.
+    /// A nominal value that is no number, or one in the wrong unit. A dimension without one is
+    /// read, its [`Dimension::value`] none.
     NoValue,
     /// A tolerance range that is neither a value nor an ISO 286 class.
     RangeKind,
@@ -368,12 +382,7 @@ pub fn read(ex: &Exchange) -> Read {
                 }
                 Err(why) => r.skip(id, why, &mut done, &mut skipped),
             }
-        } else if (is("DIMENSIONAL_SIZE") && !is("ANGULAR_SIZE"))
-            || is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE")
-            || is("DIMENSIONAL_LOCATION")
-            || is("DIRECTED_DIMENSIONAL_LOCATION")
-            || is("ANGULAR_LOCATION")
-        {
+        } else if dimensions::ENTITIES.iter().any(|n| is(n)) {
             match r.dimension(id, e, &mut done.room) {
                 Ok((shape, d, datum)) => {
                     r.keep(id, &mut done);
@@ -447,7 +456,7 @@ pub fn read(ex: &Exchange) -> Read {
                 .find(shape)
                 .and_then(|e| e.params().get(2))
                 .and_then(Param::as_ref_id);
-            pmi.standard = pd.and_then(|pd| standards.get(&pd).map(|(_, s)| *s));
+            pmi.standard = pd.and_then(|pd| standards.get(&pd).map(|(_, s)| s.owned()));
         }
     }
     Read {
@@ -463,21 +472,17 @@ pub fn read(ex: &Exchange) -> Read {
 /// Whether `e` is an entity of a PMI record, read by [`read`] or not: a datum or its feature, a
 /// dimension, a tolerance or a datum target.
 pub(crate) fn is_record(e: &Instance) -> bool {
-    const OTHERS: [&str; 10] = [
+    const OTHERS: [&str; 5] = [
         "COMMON_DATUM",
         "DATUM",
         "DATUM_FEATURE",
         "DATUM_TARGET",
         "PLACED_DATUM_TARGET_FEATURE",
-        "ANGULAR_LOCATION",
-        "DIMENSIONAL_LOCATION",
-        "DIMENSIONAL_SIZE",
-        "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
-        "DIRECTED_DIMENSIONAL_LOCATION",
     ];
+    let named = |n: &str| OTHERS.contains(&n) || dimensions::ENTITIES.contains(&n);
     e.records()
         .iter()
-        .any(|r| OTHERS.contains(&r.name.as_str()) || ToleranceKind::of(&r.name).is_some())
+        .any(|r| named(&r.name) || ToleranceKind::of(&r.name).is_some())
         || losses::unread(e).is_some()
 }
 
@@ -648,6 +653,28 @@ pub(crate) fn standard_documents(ex: &Exchange) -> BTreeSet<u64> {
         .collect()
 }
 
+/// The qualifiers of the dimensions' values, limits and deviations: number formats, bounds and
+/// what else there is, all in a record or among its losses. Those of a tolerance's value are not
+/// read.
+pub(crate) fn dimension_qualifiers(ex: &Exchange) -> BTreeSet<u64> {
+    let kinds = ["TYPE_QUALIFIER", "VALUE_FORMAT_TYPE_QUALIFIER"];
+    let qualifies = |e: &Instance| kinds.iter().any(|k| e.has(k));
+    // Many files have none, and the relations below take a pass of their own.
+    if !ex.instances().any(|(_, e)| qualifies(e)) {
+        return BTreeSet::new();
+    }
+    let r = Reader::new(ex);
+    let values: BTreeSet<u64> = r.values.values().copied().collect();
+    let items = values.into_iter().filter_map(|v| r.find(v)).flat_map(|v| {
+        let items = losses::members(losses::representation(v).get(1));
+        items.iter().filter_map(Param::as_ref_id)
+    });
+    let deviations = r.ranges.keys().flat_map(|&id| r.deviation_measures(id));
+    let measures: BTreeSet<u64> = items.chain(deviations.flatten()).collect();
+    let of = |id| r.qualifier_ids(id).collect::<Vec<_>>();
+    measures.into_iter().flat_map(of).collect()
+}
+
 /// The lines the tolerances' affected planes are given by ([`AffectedPlane::Line`]), where a
 /// record holds them: geometry whose shape the read has, not only its entity's id.
 pub(crate) fn plane_lines(ex: &Exchange) -> BTreeSet<u64> {
@@ -699,6 +726,72 @@ impl From<FileLimits<'_>> for Limits {
     }
 }
 
+/// A dimensioning standard in the file's own words, which may be long and which many contexts and
+/// parts may share.
+#[derive(Clone, Copy)]
+struct FileStandard<'a> {
+    product: &'a str,
+    edition: Option<&'a str>,
+    /// Whether RP 4.1 §4 names it.
+    named: bool,
+}
+
+impl<'a> FileStandard<'a> {
+    /// The standard of a document; none for one without a product id, or of the two that Figure 2
+    /// names for the presentation, whatever its context.
+    fn of(product: &'a str, edition: Option<&'a str>) -> Option<Self> {
+        // Not cut short: a document whose text is longer than is kept is named as not used.
+        let kept = |text: &str| text.len() <= MAX_TEXT;
+        if !kept(product) || !edition.is_none_or(kept) {
+            return None;
+        }
+        let named = Standard::of(product, edition).is_some();
+        let edition = edition.map(str::trim).filter(|e| !e.is_empty());
+        let presentation = |s: &str| s.contains("Y14.41") || s.contains("ISO 16792");
+        let other = !product.trim().is_empty()
+            && !presentation(product)
+            && !edition.is_some_and(presentation);
+        (named || other).then_some(Self {
+            product,
+            edition,
+            named,
+        })
+    }
+
+    /// The record's standard: one RP 4.1 does not name by its own words.
+    fn owned(self) -> Standard {
+        Standard::of(self.product, self.edition).unwrap_or_else(|| Standard::Other {
+            product: self.product.trim().to_owned(),
+            edition: self.edition.map(str::to_owned),
+        })
+    }
+}
+
+/// The first of `found` that RP 4.1 names, else the first.
+fn first_named<T>(found: impl Iterator<Item = T>, named: impl Fn(&T) -> bool) -> Option<T> {
+    let mut first = None;
+    for f in found {
+        if named(&f) {
+            return Some(f);
+        }
+        first.get_or_insert(f);
+    }
+    first
+}
+
+/// Gives `key` the standard `found`, with its document, unless it has one: one RP 4.1 names takes
+/// the place of another.
+fn keep_named<'a>(
+    kept: &mut BTreeMap<u64, (u64, FileStandard<'a>)>,
+    key: u64,
+    found: (u64, FileStandard<'a>),
+) {
+    let slot = kept.entry(key).or_insert(found);
+    if found.1.named && !slot.1.named {
+        *slot = found;
+    }
+}
+
 /// The file's relations the records need, gathered once.
 struct Reader<'a> {
     ex: &'a Exchange,
@@ -718,6 +811,8 @@ struct Reader<'a> {
     values: BTreeMap<u64, u64>,
     /// Dimension to its `PLUS_MINUS_TOLERANCE` ranges.
     ranges: BTreeMap<u64, Vec<u64>>,
+    /// Measure to the qualifiers its `MEASURE_QUALIFICATION`s give it.
+    qualifications: BTreeMap<u64, Vec<u64>>,
     /// Tolerance to its `TOLERANCE_ZONE`s, in file order.
     zones: BTreeMap<u64, Vec<u64>>,
     /// Tolerance zone to its definitions (`PROJECTED_ZONE_DEFINITION`), in file order.
@@ -764,6 +859,7 @@ impl<'a> Reader<'a> {
             derived_from: BTreeMap::new(),
             values: BTreeMap::new(),
             ranges: BTreeMap::new(),
+            qualifications: BTreeMap::new(),
             zones: BTreeMap::new(),
             definitions: BTreeMap::new(),
             planes: BTreeMap::new(),
@@ -868,6 +964,13 @@ impl<'a> Reader<'a> {
                         r.values.insert(a, b);
                     }
                 }
+                "MEASURE_QUALIFICATION" => {
+                    if let Some(measure) = at(2) {
+                        let given = losses::members(p.get(3)).iter();
+                        let all = r.qualifications.entry(measure).or_default();
+                        all.extend(given.filter_map(Param::as_ref_id));
+                    }
+                }
                 "PLUS_MINUS_TOLERANCE" => {
                     if let (Some(a), Some(b)) = (at(0), at(1)) {
                         r.ranges.entry(b).or_default().push(a);
@@ -908,9 +1011,10 @@ impl<'a> Reader<'a> {
 
     /// The dimensioning standard of each product definition that has one (RP 4.1 §4), with its
     /// document: one applied to a context the product definition is associated with, equivalent
-    /// to a standard's product (ISO) or edition (ASME). Another document is no standard. One
-    /// pass over the file, and one over each kind of link found.
-    fn standards(all: &InIdOrder<'_>) -> BTreeMap<u64, (u64, Standard)> {
+    /// to a standard's product (ISO) or edition (ASME). One RP 4.1 names comes before another,
+    /// and a standard of presentation (§4, Figure 2) is none. One pass over the file, and one
+    /// over each kind of link found.
+    fn standards<'f>(all: &InIdOrder<'f>) -> BTreeMap<u64, (u64, FileStandard<'f>)> {
         let refs = |p: Option<&Param>| -> Vec<u64> {
             let refs = losses::members(p).iter();
             refs.filter_map(Param::as_ref_id).collect()
@@ -936,39 +1040,53 @@ impl<'a> Reader<'a> {
         };
         let standard_of = |related: u64| {
             let e = all.get(related)?;
-            match e.name() {
-                "PRODUCT" => Standard::of(str_at(related, 0)?, None),
+            let (product, edition) = match e.name() {
+                "PRODUCT" => (str_at(related, 0)?, None),
                 "PRODUCT_DEFINITION_FORMATION" => {
                     let product = e.params().get(2)?.as_ref_id()?;
-                    Standard::of(str_at(product, 0)?, Some(str_at(related, 0)?))
+                    (str_at(product, 0)?, Some(str_at(related, 0)?))
                 }
-                _ => None,
-            }
+                _ => return None,
+            };
+            FileStandard::of(product, edition)
+        };
+        let presents = |context: u64| {
+            let application = all
+                .get(context)
+                .and_then(|e| e.params().get(1)?.as_ref_id())
+                .and_then(|a| str_at(a, 0));
+            application == Some("model based 3d annotation presentation")
         };
         // Each document's standard, then each context's, then each product definition's: the
-        // first in id order of several.
-        let mut of_document: BTreeMap<u64, Standard> = BTreeMap::new();
+        // first in id order of several, one RP 4.1 names before another.
+        let mut of_document = BTreeMap::new();
         for (documents, related) in &equivalent {
-            if let Some(standard) = related.iter().find_map(|&r| standard_of(r)) {
+            let found = related.iter().filter_map(|&r| standard_of(r));
+            if let Some(standard) = first_named(found, |s| s.named) {
                 for &d in documents {
-                    of_document.entry(d).or_insert(standard);
+                    keep_named(&mut of_document, d, (d, standard));
                 }
             }
         }
-        let mut of_context: BTreeMap<u64, (u64, Standard)> = BTreeMap::new();
+        let mut of_context = BTreeMap::new();
         for (documents, items) in &applied {
-            let found = documents.iter().find_map(|d| of_document.get_key_value(d));
-            if let Some((&document, &standard)) = found {
+            let found = documents.iter().filter_map(|d| of_document.get(d));
+            if let Some(&found) = first_named(found, |f| f.1.named) {
                 for &i in items {
-                    of_context.entry(i).or_insert((document, standard));
+                    keep_named(&mut of_context, i, found);
                 }
             }
         }
         let mut out = BTreeMap::new();
         for (pd, context) in &contexts {
-            let found = context.iter().find_map(|c| of_context.get(c));
-            if let (Some(&pd), Some(&found)) = (pd.first(), found) {
-                out.entry(pd).or_insert(found);
+            let presents = context.iter().any(|&c| presents(c));
+            let found = context.iter().filter_map(|c| of_context.get(c));
+            for &(document, standard) in found {
+                if let Some(&pd) = pd.first()
+                    && (standard.named || !presents)
+                {
+                    keep_named(&mut out, pd, (document, standard));
+                }
             }
         }
         out
@@ -1228,10 +1346,10 @@ impl<'a> Reader<'a> {
         Ok((Datum { letters, items }, of))
     }
 
-    /// A measure's value in mm or radians, its representation item's name and whether it is a
-    /// plane angle.
-    fn measure(&self, id: u64) -> Why<(f64, &'a str, bool)> {
-        let e = self.get(id)?;
+    /// A measure's value as the file has it, typed, and its unit. A `MEASURE_REPRESENTATION_ITEM`
+    /// of its own has both after its name.
+    fn measured(&self, id: u64) -> Option<(&'a Param, u64)> {
+        let e = self.find(id)?;
         let params = e
             .record("MEASURE_WITH_UNIT")
             .or_else(|| {
@@ -1240,169 +1358,20 @@ impl<'a> Reader<'a> {
                     .find(|r| r.name.ends_with("_MEASURE_WITH_UNIT") && !r.params.is_empty())
                     .map(|r| r.params.as_slice())
             })
-            .ok_or(Skip::Broken)?;
-        let (Some(Param::Typed { name, value }), Some(unit)) =
-            (params.first(), params.get(1).and_then(Param::as_ref_id))
-        else {
+            .or_else(|| e.record("MEASURE_REPRESENTATION_ITEM")?.get(1..))?;
+        Some((params.first()?, params.get(1)?.as_ref_id()?))
+    }
+
+    /// A measure's value in mm or radians, its representation item's name and whether it is a
+    /// plane angle.
+    fn measure(&self, id: u64) -> Why<(f64, &'a str, bool)> {
+        let (Param::Typed { name, value }, unit) = self.measured(id).ok_or(Skip::Broken)? else {
             return Err(Skip::Broken);
         };
         let v = value.as_f64().ok_or(Skip::Broken)?;
         let scale = self.unit_scale(unit, 0).ok_or(Skip::NoValue)?;
-        let label = e
-            .record("REPRESENTATION_ITEM")
-            .and_then(|p| p.first())
-            .and_then(Param::as_str)
-            .unwrap_or("");
+        let label = dimensions::label(self.get(id)?);
         Ok((v * scale, label, name == "PLANE_ANGLE_MEASURE"))
-    }
-
-    fn dimension(
-        &self,
-        id: u64,
-        e: &Instance,
-        room: &mut losses::Room,
-    ) -> Why<(u64, Dimension<FileItem>, Option<u64>)> {
-        let size_of = |name: Option<&str>| {
-            let name = name.unwrap_or("");
-            Size::of(name).ok_or_else(|| Skip::SizeName(name.to_owned()))
-        };
-        let (mut datum, mut datum_id) = (None, None);
-        let (shape, measured) = if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
-            // Simple: the shape aspect's four, then `applies_to` and the size's name.
-            let (name, shape) = match e.record("DIMENSIONAL_SIZE").filter(|_| e.is_complex()) {
-                Some(p) => (
-                    p.get(1).and_then(Param::as_str),
-                    e.record("SHAPE_ASPECT")
-                        .and_then(|p| p.get(2))
-                        .and_then(Param::as_ref_id),
-                ),
-                None => (
-                    e.params().get(5).and_then(Param::as_str),
-                    e.params().get(2).and_then(Param::as_ref_id),
-                ),
-            };
-            let (letters, of) = self.letters(id).ok_or(Skip::NoLetters)?;
-            (datum, datum_id) = (Some(letters), Some(of));
-            (
-                shape.ok_or(Skip::Broken)?,
-                Measured::Size {
-                    size: size_of(name)?,
-                    items: self.items(id, room)?,
-                },
-            )
-        } else if e.has("DIMENSIONAL_SIZE") {
-            let p = e.record("DIMENSIONAL_SIZE").unwrap_or_else(|| e.params());
-            let size = size_of(p.get(1).and_then(Param::as_str))?;
-            let aspect = p.first().and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
-            let shape = self.shape(aspect).ok_or(Skip::Broken)?;
-            let a = self.get(aspect)?;
-            let pattern = a.has("COMPOSITE_GROUP_SHAPE_ASPECT")
-                || (a.has("COMPOSITE_SHAPE_ASPECT")
-                    && self
-                        .aspect(aspect)
-                        .and_then(|p| p.get(1))
-                        .and_then(Param::as_str)
-                        == Some("pattern of features"));
-            if pattern {
-                let members = self.components_within(aspect, room)?;
-                if members.len() < 2 {
-                    return Err(Skip::PatternTooSmall);
-                }
-                let features = members
-                    .iter()
-                    .map(|m| self.items(*m, room))
-                    .collect::<Why<Vec<_>>>()?;
-                (shape, Measured::Pattern { size, features })
-            } else {
-                (
-                    shape,
-                    Measured::Size {
-                        size,
-                        items: self.items(aspect, room)?,
-                    },
-                )
-            }
-        } else {
-            let p = losses::attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
-            let (Some(from), Some(to)) = (
-                p.get(2).and_then(Param::as_ref_id),
-                p.get(3).and_then(Param::as_ref_id),
-            ) else {
-                return Err(Skip::Broken);
-            };
-            let shape = self.shape(from).ok_or(Skip::Broken)?;
-            let (from, to) = (self.items(from, room)?, self.items(to, room)?);
-            if e.has("ANGULAR_LOCATION") {
-                (shape, Measured::Angle { from, to })
-            } else {
-                let name = p.first().and_then(Param::as_str).unwrap_or("");
-                let location =
-                    Location::of(name).ok_or_else(|| Skip::LocationName(name.to_owned()))?;
-                (shape, Measured::Distance { location, from, to })
-            }
-        };
-        let angle = matches!(measured, Measured::Angle { .. });
-        let rep = self.values.get(&id).ok_or(Skip::NoValue)?;
-        let mut value = None;
-        let items = losses::members(losses::representation(self.get(*rep)?).get(1));
-        for item in items.iter().filter_map(Param::as_ref_id) {
-            self.get(item)?;
-            if let Ok((v, name, is_angle)) = self.measure(item)
-                && name == "nominal value"
-            {
-                if is_angle != angle {
-                    return Err(Skip::NoValue);
-                }
-                value = Some(v);
-            }
-        }
-        let value = value.ok_or(Skip::NoValue)?;
-        let limits = self.limits(id)?.map(Limits::from);
-        Ok((
-            shape,
-            Dimension {
-                measured,
-                value,
-                limits,
-                qualifier: self.qualifier(items),
-                datum,
-            },
-            datum_id,
-        ))
-    }
-
-    /// How the dimension `id` is toleranced: a `TOLERANCE_VALUE` holds deviations from the
-    /// nominal value, not limits (RP 4.1 §5.2.3).
-    fn limits(&self, id: u64) -> Why<Option<FileLimits<'a>>> {
-        let mut limits = None;
-        for range in self.ranges.get(&id).map_or(&[][..], Vec::as_slice) {
-            let x = self.get(*range)?;
-            let p = x.params();
-            limits = Some(match x.name() {
-                "TOLERANCE_VALUE" => {
-                    let limit = |k: usize| {
-                        p.get(k)
-                            .and_then(Param::as_ref_id)
-                            .ok_or(Skip::Broken)
-                            .and_then(|l| self.measure(l))
-                            .map(|(v, _, angle)| (v, angle))
-                    };
-                    FileLimits::Deviations {
-                        lower: limit(0)?,
-                        upper: limit(1)?,
-                    }
-                }
-                "LIMITS_AND_FITS" => {
-                    let word = |k: usize| p.get(k).and_then(Param::as_str).unwrap_or("");
-                    FileLimits::Fit {
-                        deviation: word(0),
-                        grade: word(2),
-                    }
-                }
-                _ => return Err(Skip::RangeKind),
-            });
-        }
-        Ok(limits)
     }
 
     fn tolerance(

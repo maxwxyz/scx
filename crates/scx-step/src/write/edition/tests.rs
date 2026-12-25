@@ -53,11 +53,8 @@ fn pmi(b: &Brep) -> Pmi<On> {
         items: faces[k].clone(),
     };
     let dimension = |measured, value, datum: Option<&str>| Dimension {
-        measured,
-        value,
-        limits: None,
-        qualifier: None,
         datum: datum.map(Into::into),
+        ..Dimension::new(measured, value)
     };
     let target = |id: &str, shape| Target {
         datum: "A".into(),
@@ -186,7 +183,7 @@ fn without(pmi: &Pmi<On>, omitted: &[(usize, Omitted)]) -> Pmi<On> {
             .any(|(_, o)| matches!(o, Omitted::Pmi { record, .. } if *record == r))
     };
     Pmi {
-        standard: pmi.standard,
+        standard: pmi.standard.clone(),
         datums: keep(&pmi.datums, |k| gone(Record::Datum(k))),
         dimensions: keep(&pmi.dimensions, |k| gone(Record::Dimension(k))),
         tolerances: keep(&pmi.tolerances, |k| gone(Record::Tolerance(k))),
@@ -350,7 +347,7 @@ fn the_strict_option_refuses_for_an_edition_too() {
     let lowest = WriteOptions::default().refusing_unwritable();
     assert_eq!(written(&parts, &lowest, &first).unwrap().edition, Third);
 
-    parts[0].pmi.dimensions[1].value = 0.0;
+    parts[0].pmi.dimensions[1].value = Some(0.0);
     let error = written(&parts, &strict(Second), &first).unwrap_err();
     let cause = PmiCause::NotALength { value: 0.0 };
     assert_eq!(*error, refused(Record::Dimension(1), cause));
@@ -363,7 +360,7 @@ fn what_does_not_write_and_what_the_edition_does_not_hold_are_one_list() {
     let b = block();
     let mut whole = pmi(&b);
     whole.targets[0].id = String::new();
-    whole.dimensions[1].value = 0.0;
+    whole.dimensions[1].value = Some(0.0);
     let first = |_: &Pmi<On>, r| if r == Record::Datum(1) { Third } else { Second };
     let lost = |letters: &str| PmiCause::DatumLeftOut {
         letters: letters.into(),

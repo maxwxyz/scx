@@ -56,7 +56,7 @@ pub(crate) fn needs(
 /// Records of a part's PMI, each with its index in its list there.
 #[derive(Default)]
 pub(crate) struct Records<'p> {
-    pub standard: Option<Standard>,
+    pub standard: Option<&'p Standard>,
     pub datums: Vec<(usize, &'p Datum<On>)>,
     pub dimensions: Vec<(usize, &'p Dimension<On>)>,
     pub targets: Vec<(usize, &'p Target<On>)>,
@@ -181,7 +181,7 @@ impl<'p> Held<'p> {
     pub fn all(pmi: &'p Pmi<On>) -> Self {
         Self {
             records: Records {
-                standard: pmi.standard,
+                standard: pmi.standard.as_ref(),
                 datums: pmi.datums.iter().enumerate().collect(),
                 dimensions: pmi.dimensions.iter().enumerate().collect(),
                 targets: pmi.targets.iter().enumerate().collect(),
@@ -311,6 +311,11 @@ impl<'p> Held<'p> {
                 datum: datum.map(str::to_owned),
                 word: word.to_owned(),
             });
+        }
+        if let Some(standard @ Standard::Other { .. }) = &pmi.standard
+            && !self.records.is_empty()
+        {
+            out.push(Omitted::Standard(standard.clone()));
         }
         out
     }

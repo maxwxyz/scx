@@ -66,7 +66,7 @@ impl<I> Pmi<I> {
         mut f: impl FnMut(&I) -> Result<Vec<J>, X>,
     ) -> (Pmi<J>, Vec<(Record, X)>) {
         let mut out = Pmi {
-            standard: self.standard,
+            standard: self.standard.clone(),
             ..Pmi::default()
         };
         let mut left = Vec::new();
@@ -110,12 +110,18 @@ impl<I> Pmi<I> {
                     all(from).and_then(|from| Ok(Measured::Angle { from, to: all(to)? }))
                 }
             };
-            match measured {
-                Ok(measured) => out.dimensions.push(Dimension {
+            match measured.and_then(|m| Ok((m, all(&d.path)?))) {
+                Ok((measured, path)) => out.dimensions.push(Dimension {
                     measured,
+                    path,
                     value: d.value,
+                    bound: d.bound,
                     limits: d.limits.clone(),
+                    range: d.range,
+                    formats: d.formats,
+                    principle: d.principle,
                     qualifier: d.qualifier,
+                    modifiers: d.modifiers.clone(),
                     datum: d.datum.clone(),
                 }),
                 Err(x) => left.push((Record::Dimension(k), x)),
