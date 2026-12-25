@@ -609,15 +609,17 @@ fn aspect_shapes(ex: &Exchange, all: &InIdOrder<'_>) -> BTreeMap<u64, Vec<u64>> 
 /// The material name item `#id` gives: a `DESCRIPTIVE_REPRESENTATION_ITEM`'s description, else
 /// its name (the id), trimmed; `None` for anything else, a blank name or one past [`MAX_NAME`].
 fn material_name(ex: &Exchange, id: u64) -> Option<&str> {
-    let p = ex.get(id)?.record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
-    let text = |i: usize| {
-        p.get(i)
-            .and_then(Param::as_str)
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
+    let e = ex.get(id)?;
+    let item = e.record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
+    // A complex instance has its name in the supertype's record, and the description alone here.
+    let (name, description) = match e.record("REPRESENTATION_ITEM") {
+        Some(inherited) => (inherited.first(), item.first()),
+        None => (item.first(), item.get(1)),
     };
-    text(1)
-        .or_else(|| text(0))
+    [description, name]
+        .into_iter()
+        .filter_map(|p| Some(p?.as_str()?.trim()))
+        .find(|t| !t.is_empty())
         .filter(|name| name.len() <= MAX_NAME)
 }
 

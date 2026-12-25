@@ -501,3 +501,23 @@ fn a_name_past_the_limit_is_no_materials_name() {
         assert_eq!(name == Some("EN AW-6060"), !given, "{bytes}");
     }
 }
+
+/// A name in a complex instance is the description or, where that is blank, the id, which is in the
+/// record of the supertype.
+#[test]
+fn a_complex_name_is_the_description_or_else_the_id() {
+    for (description, name) in [("Brass", "Brass"), (" ", "CW614N")] {
+        let ex = part(&format!(
+            "#100=PROPERTY_DEFINITION('material property','material name',#12);\n\
+             #101=( DESCRIPTIVE_REPRESENTATION_ITEM('{description}') REPRESENTATION_ITEM('CW614N') );\n\
+             #102=REPRESENTATION('material name',(#101),#5);\n\
+             #103=PROPERTY_DEFINITION_REPRESENTATION(#100,#102);\n"
+        ));
+        let stated = Stated {
+            target: Target::Definition(12),
+            name: Some(name.to_owned()),
+            density: None,
+        };
+        assert_eq!(read(&ex), vec![stated]);
+    }
+}
