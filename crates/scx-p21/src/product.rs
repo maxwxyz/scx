@@ -36,6 +36,9 @@
 // Every other record that cannot be read is left out and named too (row PF7478, the pin's
 // kernel `index`, which skips it unsaid): `Faults` (new) and `ProductStructure::left_out`;
 // `index_of` became `Faults::needed`, and a definition's formation and product are optional.
+// Construction geometry is told from the products' shapes (`construction.rs`, new):
+// `link_params` reads its relationships too, `Link::construction` and
+// `ProductStructure::construction` are new.
 //! The product structure of a STEP file as plain data: the products and their definitions
 //! (ISO 10303-41), the shape representations with their items and contexts (ISO 10303-43),
 //! the relationships between representations with or without a transformation and the
@@ -65,6 +68,10 @@
 //! shared at every level is read once, and only its expansion grows with its uses. Nothing is
 //! pre-allocated from a count in the file, and every fault is a typed [`P21Error`] naming
 //! the instance at fault, never a panic.
+
+mod construction;
+
+pub use construction::is_construction;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -110,6 +117,12 @@ pub struct ProductStructure {
     /// other than an occurrence (a part's own shape). Such a link does not say its two
     /// representations are one shape, whether or not the occurrence it is for could be read.
     pub placing: Vec<usize>,
+    /// The representations (indices into [`Self::representations`], ascending) that hold
+    /// construction geometry and are no product's own shape: every
+    /// `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` ([`is_construction`]), what a relationship of
+    /// construction geometry names second ([`Link::construction`]), and what their mapped items
+    /// place.
+    pub construction: Vec<usize>,
     /// What the file gets wrong, in the order of the records at fault: a record left out
     /// (a relationship, an occurrence, a shape or placement of one, a styled item), an item a
     /// representation lists that is not in the file, or a definition kept without its product.
@@ -265,7 +278,8 @@ pub struct Operator {
 }
 
 /// A relationship between two representations: `SHAPE_REPRESENTATION_RELATIONSHIP` (or
-/// `REPRESENTATION_RELATIONSHIP`), with or without `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`.
+/// `REPRESENTATION_RELATIONSHIP`), with or without `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`,
+/// or one of construction geometry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
     /// The entity id.
@@ -276,6 +290,9 @@ pub struct Link {
     pub rep_2: usize,
     /// The transformation, when the relationship has one.
     pub transformation: Option<Transformation>,
+    /// Whether it is a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP` (or the tessellated
+    /// kind): `rep_2` is construction geometry of `rep_1`, not the same shape.
+    pub construction: bool,
 }
 
 /// The `transformation_operator` of a relationship with transformation.
@@ -562,6 +579,10 @@ fn link_params(e: &Instance) -> Option<LinkParams<'_>> {
         "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" => Some(LinkParams {
             reps: p,
             operator: p.get(4).map(|_| (p, 4)),
+        }),
+        _ if construction::ties(e) => Some(LinkParams {
+            reps: p,
+            operator: None,
         }),
         _ => None,
     }
@@ -1247,6 +1268,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             rep_1,
             rep_2,
             transformation,
+            construction: ex.get(id).is_some_and(construction::ties),
         });
     }
     // Assembly occurrences and their placements.
@@ -1323,6 +1345,12 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         .filter_map(|rel| links.get(rel).copied())
         .collect();
     out.placing.sort_unstable();
+    let kind: Vec<bool> = out
+        .representations
+        .iter()
+        .map(|r| ex.get(r.entity).is_some_and(is_construction))
+        .collect();
+    out.construction = construction::representations(&out, &kind);
     out.roots = used
         .iter()
         .enumerate()

@@ -969,11 +969,14 @@ pub fn read(ex: &Exchange) -> Read {
 /// item becomes every item of every body that stands for it, a centre the one face it derives
 /// from. A record with an item that came in as nothing is left out and listed with that item.
 #[must_use]
-pub fn on_bodies(pmi: &Pmi<FileItem>, built: &[Built]) -> (Pmi<On>, Vec<(Record, FileItem)>) {
+pub fn on_bodies<'b>(
+    pmi: &Pmi<FileItem>,
+    built: impl IntoIterator<Item = &'b Built>,
+) -> (Pmi<On>, Vec<(Record, FileItem)>) {
     let mut faces: BTreeMap<u64, Vec<On>> = BTreeMap::new();
     let mut edges: BTreeMap<u64, Vec<On>> = BTreeMap::new();
     let mut vertices: BTreeMap<u64, Vec<On>> = BTreeMap::new();
-    for (body, b) in built.iter().enumerate() {
+    for (body, b) in built.into_iter().enumerate() {
         for &(id, f) in &b.faces {
             faces.entry(id).or_default().push(On {
                 body,

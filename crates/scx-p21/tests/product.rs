@@ -209,6 +209,7 @@ fn a_part() {
                 rep_1: 1,
                 rep_2: 0,
                 transformation: None,
+                construction: false,
             }],
             occurrences: Vec::new(),
             roots: vec![0],
@@ -229,6 +230,7 @@ fn a_part() {
                 curve: Vec::new(),
             }],
             placing: Vec::new(),
+            construction: Vec::new(),
             left_out: Vec::new(),
         }
     );
@@ -376,6 +378,7 @@ fn an_assembly_with_a_shared_sub_assembly() {
                     Some([0.0, 2.0, 0.0])
                 ),
             }),
+            construction: false,
         }
     );
     // Part:1: Part's frame (mm) onto Sub's place for it (cm: 5 → 50 mm).

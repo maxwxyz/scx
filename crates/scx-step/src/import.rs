@@ -887,6 +887,8 @@ impl Recognition {
 pub struct Built {
     /// The body entity.
     pub entity: u64,
+    /// Its number, that of the [`ImportedBody`](crate::ImportedBody) it is built from.
+    pub number: usize,
     /// Its name.
     pub name: String,
     /// A solid or a sheet, as built: a surface model whose shells all close is a solid (rows
@@ -982,6 +984,24 @@ pub struct Import {
     pub built: Vec<Built>,
     /// The bodies read but not built, in the read's order.
     pub unbuilt: Vec<Unbuilt>,
+    /// The bodies of the file's construction geometry ([`Imported::construction`]) that were
+    /// built, in the read's order. They are no bodies of a part.
+    pub construction: Vec<Built>,
+    /// Those that were not.
+    pub construction_unbuilt: Vec<Unbuilt>,
+}
+
+impl Import {
+    /// Every body built, those of the construction geometry in their places among the others:
+    /// what [`Import::built`] was when these were bodies too, for a caller that kept places in
+    /// it. PMI on a construction surface is carried onto it by giving
+    /// [`on_bodies`](crate::pmi::on_bodies) these.
+    #[must_use]
+    pub fn all_built(&self) -> Vec<&Built> {
+        let mut all: Vec<&Built> = self.built.iter().chain(&self.construction).collect();
+        all.sort_by_key(|b| b.number);
+        all
+    }
 }
 
 impl scx_brep::Located for Apart {
