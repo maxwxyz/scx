@@ -27,7 +27,7 @@ const BODY: &str = "#60=MANIFOLD_SOLID_BREP('',$);";
 fn twice(second: &str, item: &str) -> String {
     let part = |n: u64, shape: u64| {
         format!(
-            "#{n}=PRODUCT('P{n}','P{n}','',(#7));#{}=PRODUCT_DEFINITION_FORMATION('','',#{n});\
+            "#{n}=PRODUCT('P{n}','P{n}','',(#17));#{}=PRODUCT_DEFINITION_FORMATION('','',#{n});\
              #{}=PRODUCT_DEFINITION('','',#{},#8);#{}=PRODUCT_DEFINITION_SHAPE('','',#{});\
              #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{shape});",
             n + 1,
@@ -40,7 +40,7 @@ fn twice(second: &str, item: &str) -> String {
         )
     };
     format!(
-        "{FIRST}{second}#7=PRODUCT_CONTEXT('',#9,'');#8=PRODUCT_DEFINITION_CONTEXT('',#9,'');\
+        "{FIRST}{second}#17=PRODUCT_CONTEXT('',#9,'');#8=PRODUCT_DEFINITION_CONTEXT('',#9,'');\
          #9=APPLICATION_CONTEXT('');{}{}\
          #90=TESSELLATED_SHAPE_REPRESENTATION('',({item}),#82);\
          #95=TESSELLATED_SHAPE_REPRESENTATION('',({item}),#2);",
@@ -179,4 +179,94 @@ fn a_unit_written_in_two_ways_is_one() {
     let odd = context(INCH).replace("LENGTH_MEASURE(25.4)", "LENGTH_MEASURE(1.0000000000000002)");
     assert_eq!(in_two_units("#10", &odd, "#20").len(), 1);
     assert_eq!(in_two_units("#10,#20", &odd, "#10,#20").len(), 1);
+}
+
+/// A face with one triangle in a shape of two related representations that both list it, in
+/// units of `first` and of `second` millimetres: how many millimetres its shorter leg, one unit
+/// of `first` times `1 / first`, is where the tree places it.
+fn legs(first: f64, second: f64) -> Vec<f64> {
+    let unit = |id: u64, mm: f64| {
+        let is = id + 100;
+        format!(
+            "#{id}=(CONVERSION_BASED_UNIT('X',#{is})LENGTH_UNIT()NAMED_UNIT(#6));\
+             #{is}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({mm:e}),#7);"
+        )
+    };
+    let millimetre = "#7=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+    let leg = first.recip();
+    let data = twice(&context(&(unit(1, second) + millimetre)), "#20")
+        .replace("#81=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));", &unit(81, first))
+        // One part of both.
+        .replace("#114=SHAPE_DEFINITION_REPRESENTATION(#113,#95);", "")
+        + &format!(
+            "#97=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#95);\
+             #20=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));\
+             #30=COORDINATES_LIST('',3,((0.,0.,0.),({leg:e},0.,0.),(0.,{leg:e},0.)));"
+        );
+    let got = read(&data);
+    let mesh = got.meshes[0].mesh.as_ref().unwrap();
+    let placed = got.read.products.meshes.iter();
+    let leg = |p: &PlacedMesh| mesh.positions[1].to_array()[0] * scale(&p.world);
+    placed.map(leg).collect()
+}
+
+#[test]
+fn units_far_from_a_millimetre_are_told_apart() {
+    // Past the greatest and below the least number of single precision, and far from both.
+    for (first, second, times) in [
+        (1e40, 1e44, 1e4),
+        (1e-46, 1e-50, 1e-4),
+        (1e-3, 1e3, 1e6),
+        (1.0, 1.000_001, 1.000_001),
+    ] {
+        let legs = legs(first, second);
+        assert_eq!(legs.len(), 2, "{first:e} and {second:e}");
+        near(legs[0], 1.0, 1e-12);
+        near(legs[1] / times, 1.0, 1e-9);
+    }
+}
+
+#[test]
+fn units_a_last_bit_apart_are_one_wherever_they_are() {
+    // The first is where a number rounded to 24 bits goes up, so rounding tells the two apart.
+    let edge = 1.0 + 2.0_f64.powi(-24);
+    for unit in [edge, 25.4, 304.8, 1e40, 1e-46] {
+        for second in [unit.next_up(), unit.next_down()] {
+            assert_eq!(legs(unit, second).len(), 1, "{unit:e} and {second:e}");
+        }
+    }
+}
+
+#[test]
+fn a_mesh_is_placed_by_its_length_unit_whatever_is_wrong_with_the_angles_of_a_body() {
+    // A representation in inches with no angle unit lists the mesh and a body, which is read in
+    // #80, where both units are named. The other one of the mesh is in millimetres.
+    let inches = "#1=(CONVERSION_BASED_UNIT('INCH',#5)LENGTH_UNIT()NAMED_UNIT(#6));\
+         #5=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#81);\
+         #2=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1))\
+         REPRESENTATION_CONTEXT('',''));";
+    // The mesh is read in #90, and placed by it and by #95.
+    for (first, second, times) in [
+        ("(#60,#10),#2", "(#10),#82", 1.0 / 25.4),
+        ("(#10),#82", "(#60,#10),#2", 25.4),
+    ] {
+        let data = twice(inches, "#10")
+            .replace("('',(#10),#82)", &format!("('',{first})"))
+            .replace("#95=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#2)", "#95=")
+            .replace("#95=;", &format!("#95=SHAPE_REPRESENTATION('',{second});"))
+            + "#80=SHAPE_REPRESENTATION('',(#60),#82);\
+               #98=SHAPE_REPRESENTATION_RELATIONSHIP('','',#80,#90);"
+            + BODY
+            + &box_of_faces(|_| [0.; 3]);
+        let got = read(&data);
+        assert_eq!(got.meshes[0].representation, 90, "{second}");
+        let placed = got.read.products.meshes.iter();
+        let placed: Vec<_> = placed
+            .map(|p| (p.representation, scale(&p.world)))
+            .collect();
+        assert_eq!(placed.len(), 2, "{second}");
+        assert_eq!(placed[0], (90, 1.0), "{second}");
+        assert_eq!(placed[1].0, 95, "{second}");
+        near(placed[1].1, times, 1e-12);
+    }
 }

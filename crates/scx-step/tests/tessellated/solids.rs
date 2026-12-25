@@ -435,6 +435,22 @@ fn a_list_too_far_out_in_one_unit_reads_in_a_smaller_one() {
 }
 
 #[test]
+fn a_point_too_far_out_is_refused_whatever_the_sign_of_the_scale() {
+    let ex = exchange(
+        "#20=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));\
+         #30=COORDINATES_LIST('',3,((0.,0.,0.),(1.E300,0.,0.),(0.,1.,0.)));",
+    );
+    let refused = TessellatedError::Malformed {
+        entity: 30,
+        what: Malformed::Coordinate,
+    };
+    for scale in [1.0, -1.0, 0.0 / 0.0, f64::INFINITY, f64::NEG_INFINITY] {
+        let got = mesh(&ex, 20, scale, &Document::default());
+        assert_eq!(got.unwrap_err(), refused, "{scale}");
+    }
+}
+
+#[test]
 fn a_file_of_meshes_only_says_so() {
     let got = read(&loose(MM, "#10", &box_of_faces(|_| [0.; 3])));
     let said = &got.read.report.warnings;
