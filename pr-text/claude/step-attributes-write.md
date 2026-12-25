@@ -2,7 +2,7 @@ scx-step: STEP export writes descriptions, reference designators and user attrib
 
 Part of https://github.com/tangency-labs/scx/issues/420 (tracker: https://github.com/tangency-labs/scx/issues/436). This is the writing half, points 7 and 8 of the issue.
 
-**Base:** stacked on `claude/step-attributes-read` (the reading half) and on `claude/step-export-omitted` (https://github.com/tangency-labs/scx/issues/422, itself on `claude/step-export-edition`), which is merged in because both change the writer. Only the writer's own commits are new here; the merges bring `claude/step-attributes-read` with its third, fourth and fifth review rounds.
+**Base:** stacked on `claude/step-attributes-read` (the reading half) and on `claude/step-export-omitted` (https://github.com/tangency-labs/scx/issues/422, itself on `claude/step-export-edition`), which is merged in because both change the writer. Only the writer's own commits are new here; the merges bring `claude/step-attributes-read` with its review rounds three to six.
 
 ## What changes
 
@@ -23,7 +23,7 @@ Each part states how many attributes it has, by what they are on and by type (se
 
 - **What cannot be written is left out and listed,** as decision 4 of https://github.com/tangency-labs/scx/issues/436 says for PMI. The entry in `Written::omitted` has the part, the place in the input (`AttributePlace`: the list and the index in it), the name and the cause. `plan` gives the same list before anything is written. With `OnUnwritable::Refuse` the first one refuses the file as `WriteError::Attribute`. Nothing else rests on an attribute, and the numbers the file states are of what is in it. The causes: a name that readers take for a PMI note, a validation property or a material; a number that is not finite; a unit that does not measure the quantity; a quantity the schema has no type for; a face the body does not have.
 - **A whole number is written as a real** (`3.`), as section 7.2 asks. Above 9e15 a real does not hold every whole number, so a larger one is written as an integer.
-- **A unit known only by its name** is written with the name and no size, so that the value comes back as it was. A product of SI units (`kilogram metre^-3`) is written as those units, so that a density has its dimension.
+- **A unit known only by its name** is written with the name and no size, so that the value comes back as it was. A product with a fractional exponent or one past 9 (`metre second^-0.5`) is written that way too. A product of SI units (`kilogram metre^-3`) is written as those units, so that a density has its dimension.
 - **`Part` and `Child` have new public fields.** Struct literals need `..Part::default()` or `Child::new(..)`; the ones in this repository are changed, `scx-bench` among them, which was not built (it needs the pinned checkout).
 
 ## Limits
@@ -46,21 +46,27 @@ Each part states how many attributes it has, by what they are on and by type (se
 
 ## Checks run
 
-**final: `5ead8e82`**, which contains `claude/step-attributes-read` at `fd61b886` and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
+**final: `16562173`**, which contains `claude/step-attributes-read` at `d53a3a71` and `claude/step-export-omitted` at `a20d18af`. `SCX_CORPUS_CACHE` was set for all tests.
 
-On `5ead8e82`:
+On `16562173`:
 
-- `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 917 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.
+- `scx-step`: the library's 161 tests, the 51 of `attributes` and the 87 of `write` passed, 0 failed.
 - Whole tests of `scx-p21`: 125 passed, 0 failed.
 - `cargo fmt --all --check`: clean.
 - `cargo xtask lint`: passed. The derivation records were not compared, because the pinned checkout they are compared with was not there.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 
-On `79d6d7fc`, before the last merge of `claude/step-attributes-read`:
+On `5ead8e82`, before the last merge of `claude/step-attributes-read`, where the larger run was:
+
+- `scx-step` without the two long tests `coil_groove_tip_chamfer` and `coil_groove_tip_feet`: 917 passed in 41 test programs (the library and the other 40 of `tests/`), 7 ignored, 0 failed.
+- Whole tests of `scx-p21`: 125 passed, 0 failed.
+- Format, `cargo xtask lint` and Clippy over the workspace: clean.
+
+On `79d6d7fc`, before the merge ahead of that, where the whole tests ran last:
 
 - Whole tests of `scx-step`: 919 passed in 43 test programs, the two long ones among them; 11 ignored, all marked so on `main`; 0 failed.
 - Whole tests of `scx-p21`: 124 passed, 0 failed.
 
-That merge brings `b6cc3d09` and `fd61b886`, which change how the units of attributes and material densities are read. The two long tests do not use that.
+The two merges since bring `b6cc3d09`, `fd61b886` and `d53a3a71`, which change how the units of attributes and material densities are read and named; `16562173` adds two cases to a test. The two long tests do not use that.
 
-`t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed, on `1f63c4a8` of `claude/step-material-products`, which contains this head. Not run: the other tests of `scx-difftest`, and `scx-bench`.
+`t_step_replay` of `scx-difftest`, which uses the changed writer: 1 passed, on `a4534e17` of `claude/step-material-products`, which contains this head. Not run: the other tests of `scx-difftest`, and `scx-bench`.
