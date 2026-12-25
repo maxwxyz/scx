@@ -324,8 +324,7 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "LIMITS_AND_FITS" => {
-                    let word = |k: usize| p.get(k).and_then(Param::as_str).unwrap_or("");
-                    let (deviation, grade) = fit(word(0), word(2));
+                    let &(deviation, grade) = self.fits.get(range).ok_or(Skip::Broken)?;
                     FileLimits::Fit { deviation, grade }
                 }
                 _ => return Err(Skip::RangeKind),
@@ -496,9 +495,19 @@ pub(super) fn grouped(item: &Instance) -> &[Param] {
     }
 }
 
+/// How many bytes [`fit`] was given in classes longer than any other text kept: those of the one
+/// test that has such a class.
+#[cfg(test)]
+pub(super) static LONG_FIT_BYTES: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
 /// The deviation and the grade of an ISO 286 class; some files have both in the first and
 /// nothing in the second (`'G6','hole',''`, NIST's `ftc_10`).
-fn fit<'t>(variance: &'t str, grade: &'t str) -> (&'t str, &'t str) {
+pub(super) fn fit<'t>(variance: &'t str, grade: &'t str) -> (&'t str, &'t str) {
+    #[cfg(test)]
+    if variance.len() > MAX_TEXT {
+        LONG_FIT_BYTES.fetch_add(variance.len(), core::sync::atomic::Ordering::Relaxed);
+    }
     let letters = variance.trim_end_matches(|c: char| c.is_ascii_digit());
     let digits = &variance[letters.len()..];
     if grade.is_empty() && !letters.is_empty() && !digits.is_empty() {

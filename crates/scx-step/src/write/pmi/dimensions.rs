@@ -3,6 +3,8 @@
 //! Writing a dimension: its entity, and what its representation, its tolerance and their
 //! qualifiers say of its value (RP 4.1 §5.1 to §5.4).
 
+use std::collections::BTreeSet;
+
 use scx_p21::exchange::{Instance, Param, Record as P21Record};
 
 use super::check::fit_class;
@@ -56,16 +58,13 @@ pub(super) fn check(d: &Dimension<On>) -> Result<(), PmiCause> {
     }
     check_formats(d, angle)?;
     check_units(d, value)?;
-    for (k, m) in d.modifiers.iter().enumerate() {
+    let mut seen = BTreeSet::new();
+    for m in &d.modifiers {
         // Words that would read back as another modifier or as a qualifier say another thing.
         // The reader does not keep a text that long, as of a zone's name.
         let words = m.words();
         let same = DimensionModifier::of(words) == *m && Qualifier::of(words).is_none();
-        if words.is_empty()
-            || words.len() > MAX_TEXT
-            || !same
-            || d.modifiers.iter().take(k).any(|n| n == m)
-        {
+        if words.is_empty() || words.len() > MAX_TEXT || !same || !seen.insert(words) {
             return Err(PmiCause::DimensionModifier {
                 words: words.to_owned(),
             });

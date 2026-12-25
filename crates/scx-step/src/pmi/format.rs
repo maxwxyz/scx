@@ -1,6 +1,8 @@
 // Written for solidcorex (docs/research/100-step-pmi.md, slice 14). Apache-2.0.
 //! How a dimension's numbers are shown: the digits of RP 4.1 §5.4 and the unit they count in.
 
+use super::losses::trimmed;
+
 /// A unit a number is shown in, other than the millimetre and the radian the records hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -112,7 +114,7 @@ impl Format {
     /// Table 9's forms. Spaces are free, as ISO 13584-42 has `NR2 S..3.3`.
     #[must_use]
     pub fn of(text: &str) -> Option<Self> {
-        let rest = text.trim().strip_prefix("NR2")?.trim_start();
+        let rest = trimmed(text)?.strip_prefix("NR2")?.trim_start();
         let (signed, rest) = rest
             .strip_prefix('S')
             .map_or((false, rest), |r| (true, r.trim_start()));

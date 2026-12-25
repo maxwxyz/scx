@@ -886,7 +886,9 @@ Decisions:
   standard's document is named as not used, and the writer refuses such a modifier
   (`step_pmi_dimension_modifier`). A dimension with more than 64 is written with those the reader
   takes; the rest is listed (`Omitted::Modifier`), or the strict option refuses the file
-  (`step_pmi_too_many_modifiers`). The two texts of a class count as a note for each 200 bytes. A value
+  (`step_pmi_too_many_modifiers`). The two texts of a class count as a note for each 200 bytes;
+  they are taken apart once for the file, and a format, a bound or a qualifier of more than 200 bytes
+  is none, so that no text is gone through for each dimension that shares it. A value
   representation is read once, however many dimensions
   share it. The dimensions of a read hold 4 notes for each entity and for 1024 more, and a pattern's
   features are counted in the read's room before they are gathered; a dimension past either is

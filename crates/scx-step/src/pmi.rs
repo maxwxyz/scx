@@ -817,6 +817,8 @@ struct Reader<'a> {
     values: BTreeMap<u64, u64>,
     /// Dimension to its `PLUS_MINUS_TOLERANCE` ranges.
     ranges: BTreeMap<u64, Vec<u64>>,
+    /// Each `LIMITS_AND_FITS`' deviation and grade: many dimensions may be of one with a long text.
+    fits: BTreeMap<u64, (&'a str, &'a str)>,
     /// Measure to the qualifiers its `MEASURE_QUALIFICATION`s give it.
     qualifications: BTreeMap<u64, Vec<u64>>,
     /// Tolerance to its `TOLERANCE_ZONE`s, in file order.
@@ -865,6 +867,7 @@ impl<'a> Reader<'a> {
             derived_from: BTreeMap::new(),
             values: BTreeMap::new(),
             ranges: BTreeMap::new(),
+            fits: BTreeMap::new(),
             qualifications: BTreeMap::new(),
             zones: BTreeMap::new(),
             definitions: BTreeMap::new(),
@@ -976,6 +979,11 @@ impl<'a> Reader<'a> {
                         let all = r.qualifications.entry(measure).or_default();
                         all.extend(given.filter_map(Param::as_ref_id));
                     }
+                }
+                "LIMITS_AND_FITS" => {
+                    let word = |k: usize| p.get(k).and_then(Param::as_str).unwrap_or("");
+                    let fit = || dimensions::fit(word(0), word(2));
+                    r.fits.entry(id).or_insert_with(fit);
                 }
                 "PLUS_MINUS_TOLERANCE" => {
                     if let (Some(a), Some(b)) = (at(0), at(1)) {

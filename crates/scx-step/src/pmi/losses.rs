@@ -283,6 +283,12 @@ impl Lost<'_> {
     }
 }
 
+/// `text` without the blanks around it; none for one longer than is kept. Records share texts, so
+/// what is asked of one for each of them is not to go through all of a long one.
+pub(super) fn trimmed(text: &str) -> Option<&str> {
+    (text.len() <= MAX_TEXT).then(|| text.trim())
+}
+
 /// The first [`MAX_TEXT`] characters of `text`.
 pub(super) fn head(text: &str) -> &str {
     let end = text.char_indices().nth(MAX_TEXT);
@@ -1033,6 +1039,7 @@ pub(super) fn notes_and_callouts(all: &InIdOrder<'_>) -> Vec<Skipped> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::dimensions::LONG_FIT_BYTES;
     use super::*;
 
     /// Many records share a value whose label may be long: reading the value takes the label
@@ -1063,23 +1070,6 @@ END-ISO-10303-21;
 
     /// Many dimensions share a fit whose class may be long: comparing their limits takes the
     /// class from the file and no copy of it.
-    /// Many references to one long list: the sum of their lengths is past what a `usize` holds.
-    #[test]
-    fn lengths_past_the_largest_count_are_too_many() {
-        let zones = HeldZones::default();
-        let mut visits = usize::MAX;
-        let mut lost = Lost {
-            list: Vec::new(),
-            visits: &mut visits,
-            zones: &zones,
-        };
-        let half = usize::MAX / 2 + 1;
-        assert!(lost.visit_each([].into_iter()));
-        assert!(!lost.visit_each([half; 4].into_iter()));
-        assert_eq!(lost.list, [Loss::More]);
-        assert_eq!(visits, usize::MAX - half);
-    }
-
     #[test]
     fn the_class_of_a_fit_is_the_files_own_text() {
         let file = "ISO-10303-21;
@@ -1104,6 +1094,75 @@ END-ISO-10303-21;
         assert_eq!((deviation, grade), ("H", "7"));
         assert_eq!(deviation.as_ptr(), text(0).as_ptr());
         assert_eq!(grade.as_ptr(), text(2).as_ptr());
+    }
+
+    /// Many references to one long list: the sum of their lengths is past what a `usize` holds.
+    #[test]
+    fn lengths_past_the_largest_count_are_too_many() {
+        let zones = HeldZones::default();
+        let mut visits = usize::MAX;
+        let mut lost = Lost {
+            list: Vec::new(),
+            visits: &mut visits,
+            zones: &zones,
+        };
+        let half = usize::MAX / 2 + 1;
+        assert!(lost.visit_each([].into_iter()));
+        assert!(!lost.visit_each([half; 4].into_iter()));
+        assert_eq!(lost.list, [Loss::More]);
+        assert_eq!(visits, usize::MAX - half);
+    }
+
+    /// Thousands of sizes, each first of one class that has a long grade in its first text, and then
+    /// of the same or of deviations: the text is gone through once for the file, not for each.
+    #[test]
+    fn the_text_of_a_shared_class_is_gone_through_once() {
+        const SIZES: usize = 2000;
+        let class = format!("H{}", "7".repeat(19_999));
+        let mut data = format!(
+            "#1=PRODUCT_DEFINITION_SHAPE('','',$);
+#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#10=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11),$);
+#11=ADVANCED_FACE('',(),$,.T.);
+#20=SHAPE_ASPECT('',$,#1,.T.);
+#21=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#20,#10,#11);
+#54=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(-0.05),#5);
+#55=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#5);
+#56=TOLERANCE_VALUE(#54,#55);
+#90=LIMITS_AND_FITS('{class}','hole','','');
+"
+        );
+        for k in 1000..1000 + SIZES {
+            let last = if k % 2 == 0 { 90 } else { 56 };
+            data.extend([format!(
+                "#{k}=DIMENSIONAL_SIZE(#20,'diameter');
+#{}=PLUS_MINUS_TOLERANCE(#90,#{k});
+#{}=PLUS_MINUS_TOLERANCE(#{last},#{k});
+",
+                k + 10_000,
+                k + 20_000
+            )]);
+        }
+        let file = format!(
+            "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+DATA;
+{data}ENDSEC;
+END-ISO-10303-21;
+"
+        );
+        let ex = scx_p21::parse(&file).unwrap().exchange;
+        let got = crate::pmi::read(&ex);
+        let bytes = LONG_FIT_BYTES.load(core::sync::atomic::Ordering::Relaxed);
+        assert_eq!(bytes, class.len());
+        // Those of deviations are read, and of the others as many as there is room for.
+        let read = got.parts[0].pmi.dimensions.len();
+        assert!((SIZES / 2 + 1..SIZES).contains(&read), "{read}");
+        assert_eq!(read + got.skipped.len(), SIZES);
     }
 
     /// The reader finds what [`Exchange::get`](scx_p21::Exchange::get) finds, in one DATA section

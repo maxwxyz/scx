@@ -4,6 +4,7 @@
 
 use super::dimension_modifier::{DimensionModifier, Principle};
 use super::format::Format;
+use super::losses::trimmed;
 
 /// Which of the two angles of one feature an [`Size::Angle`] is: an `ANGULAR_SIZE`'s
 /// `angle_selection` (RP 4.1 §5.1.6). The value is the angle meant whatever this says; over a
@@ -214,9 +215,10 @@ impl Qualifier {
     }
 
     pub(crate) fn of(word: &str) -> Option<Self> {
+        let word = trimmed(word)?;
         [Self::Theoretical, Self::Auxiliary]
             .into_iter()
-            .find(|q| q.word().eq_ignore_ascii_case(word.trim()))
+            .find(|q| q.word().eq_ignore_ascii_case(word))
     }
 }
 
@@ -264,9 +266,10 @@ impl Bound {
     /// The bound a `type_qualifier.name` gives.
     #[must_use]
     pub fn of(name: &str) -> Option<Self> {
+        let name = trimmed(name)?;
         [Self::Maximum, Self::Minimum, Self::Average]
             .into_iter()
-            .find(|b| b.name().eq_ignore_ascii_case(name.trim()))
+            .find(|b| b.name().eq_ignore_ascii_case(name))
     }
 }
 
