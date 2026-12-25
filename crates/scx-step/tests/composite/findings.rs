@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! What reviews of the reader found, each as the file that showed it.
 
+use std::sync::Arc;
+
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_num::math::Affine;
@@ -1792,7 +1794,6 @@ fn a_surface_is_told_by_its_units_and_not_by_its_shape() {
 /// by shape, the long line at its end is met as often as two to the power of the depth, for each
 /// context. By its entity and units it is told at once.
 #[test]
-#[allow(clippy::disallowed_types, clippy::disallowed_methods)]
 fn a_deep_base_surface_is_told_at_once() {
     let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
     let f = &mut p.file;
@@ -1825,14 +1826,14 @@ fn a_deep_base_surface_is_told_at_once() {
         let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{surface}),#{context})"));
         f.aspect(t, "base surface", rep);
     }
-    let ex = f.exchange();
-    let start = std::time::Instant::now();
-    let c = read(&ex, &ReadOptions::default());
-    let took = start.elapsed();
-    let base = c.table(t).unwrap().base_surface.as_ref();
-    assert_eq!(base.map(|b| b.entity), Some(surface), "{:?}", c.unread);
-    // By its shape this takes seconds, and more with every context.
-    assert!(took.as_secs_f64() < 1.0, "{took:?}");
+    let c = f.composites();
+    let t = c.table(t).unwrap();
+    let base = t.base_surface.as_ref().unwrap();
+    assert_eq!(base.entity, surface, "{:?}", c.unread);
+    // One reading for all the contexts, so nothing is there to compare.
+    let others: Vec<_> = t.shapes.iter().flat_map(|s| &s.surfaces).collect();
+    assert_eq!(others.len(), 14);
+    assert!(others.iter().all(|s| Arc::ptr_eq(&s.1, &base.surface)));
 }
 
 /// Two directions of one sense and different lengths are one side, given as the first is written.
@@ -1893,4 +1894,23 @@ fn a_long_shared_name_costs_no_square() {
     assert_eq!(named.count(), 100_000_000 / long.len());
     assert_eq!(c.plies[0].shapes.len(), 5_001);
     assert!(said(&c, rep, &UnreadKind::TooMany));
+}
+
+/// Layers whose thicknesses add up to no finite number give their table none.
+#[test]
+fn a_sum_that_is_not_finite_is_no_thickness() {
+    for (thickness, sum) in [(1e308, None), (2.0, Some(4.0))] {
+        let mut p = plate("PLY_LAMINATE", &[], 0.0);
+        let f = &mut p.file;
+        let mut before = p.table;
+        for _ in 0..2 {
+            let s = f.definition("PLY_LAMINATE_SEQUENCE_DEFINITION", "", "", p.formation);
+            f.uses(before, s);
+            before = s;
+            let (_, d) = f.product("ply", "ply");
+            f.uses(s, d);
+            f.thickness(d, thickness, 1);
+        }
+        assert_eq!(f.composites().tables[0].thickness, sum);
+    }
 }

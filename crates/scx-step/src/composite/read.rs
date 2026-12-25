@@ -912,7 +912,7 @@ fn thicknesses(c: &mut Composites, rejected: &BTreeSet<usize>) {
             };
             let mut layers = table.sequences.iter();
             let sum = layers.try_fold(0.0, |sum, s| Some(sum + layer(s)?));
-            let sum = sum.filter(|_| !table.sequences.is_empty());
+            let sum = sum.filter(|sum| !table.sequences.is_empty() && sum.is_finite());
             if let Some(table) = c.tables.get_mut(t) {
                 table.thickness = sum;
             }

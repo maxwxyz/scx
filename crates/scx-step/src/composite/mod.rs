@@ -122,7 +122,8 @@ pub struct LaminateTable {
     /// have no order.
     pub sequences: Vec<Sequence>,
     /// The thickness of all layers (mm): the sum of the sequences', each as thick as its thickest
-    /// entry; for a percentage table the total it states. `None` where one of them is not known.
+    /// entry; for a percentage table the total it states. `None` where one of them is not known, or
+    /// the sum is not finite.
     pub thickness: Option<f64>,
     /// The surface the first layer lies on, and the side the material is on. `None` also where
     /// the file names several ([`UnreadKind::BaseSurface`]), which are then in `shapes`.
