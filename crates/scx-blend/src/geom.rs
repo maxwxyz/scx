@@ -534,11 +534,6 @@ impl BlendFace {
         self.edges.at_vertex(body, v)
     }
 
-    /// The edge, for a reader that knows only links of one piece ([`EdgePieces::sole`]).
-    pub(crate) fn sole(&self) -> EdgeId {
-        self.edges.sole()
-    }
-
     /// The face's surface, its normal continuing support 0's at the rail.
     #[must_use]
     pub const fn surface(&self) -> &Surface {
@@ -2351,7 +2346,7 @@ impl NetPlan<'_> {
     };
 
     /// How the net of `run` is fitted, and under which proofs.
-    fn of(&self, run: &Run) -> (NetBy, Proofs) {
+    fn of(&self, run: &EdgePieces) -> (NetBy, Proofs) {
         if self.turned.iter().any(|&e| run.covers(e)) {
             (NetBy::Turn, self.proofs)
         } else {
@@ -2459,7 +2454,7 @@ pub(crate) fn chain_faces(
         if let Some(p) = past.as_ref().filter(|p| p.before == i) {
             r.lens(p, runs)?;
         }
-        let (net, proofs) = nets.of(run);
+        let (net, proofs) = nets.of(run.pieces());
         let mut stations = turn_stations(body, plan, run, budget)?;
         for t in cap_stations(run, &r, tol) {
             if !stations.contains(&t) {
@@ -15971,10 +15966,13 @@ mod tests {
                 proofs,
                 balls: &[],
             };
-            assert_eq!(nets.of(turn), (NetBy::Turn, proofs));
-            assert_eq!(nets.of(other), (NetBy::Fit, proofs));
+            assert_eq!(nets.of(&turn.into()), (NetBy::Turn, proofs));
+            assert_eq!(nets.of(&other.into()), (NetBy::Fit, proofs));
         }
-        assert_eq!(NetPlan::PROVED.of(other), (NetBy::Fit, Proofs::Prove));
+        assert_eq!(
+            NetPlan::PROVED.of(&other.into()),
+            (NetBy::Fit, Proofs::Prove)
+        );
     }
 
     /// A rail's pcurve on a net's stations keeps one node per place (row PF2940): a traced
@@ -16812,10 +16810,10 @@ mod far_tests {
         let run = &plan.chains()[0].trace().unwrap().runs()[0];
         let first = crate::runout::SpokeAt {
             rail: 1,
-            edge: run.sole(),
+            edge: run.lead(),
             far: v,
-            across: run.sole(),
-            along: run.sole(),
+            across: run.lead(),
+            along: run.lead(),
             beyond: f,
             end: Point3::ORIGIN,
         };

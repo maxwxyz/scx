@@ -21898,7 +21898,9 @@ impl Insert<'_> {
             };
             // a round into a sharp edge's cusp takes what lies inside it whole (row PF8521)
             let swept = self.sweep_cusp(v, &past, &cuts, budget)?;
-            for x in others.unwrap_or_default() {
+            // the seam that parts a pair ends at no corner of the plan (row PF7118)
+            let others = others.unwrap_or_else(|| self.beside_pair(all.iter().flatten(), v));
+            for x in others {
                 if swept.contains(&x) {
                     continue;
                 }

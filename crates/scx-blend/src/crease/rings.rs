@@ -612,7 +612,10 @@ fn circles(
             return Ok(None);
         }
         for l in planned.chain().links() {
-            if !body.edge(l.sole()).is_some_and(|e| {
+            let Some(edge) = l.pieces().single() else {
+                return Ok(None);
+            };
+            if !body.edge(edge).is_some_and(|e| {
                 matches!(
                     e.shape(),
                     EdgeShape::Curve {
@@ -623,7 +626,7 @@ fn circles(
             }) {
                 return Ok(None);
             }
-            picks.insert(l.sole(), (chain, planned.ask()));
+            picks.insert(edge, (chain, planned.ask()));
         }
     }
     // read from the faces alone, before any section: every other plan leaves here at no cost.

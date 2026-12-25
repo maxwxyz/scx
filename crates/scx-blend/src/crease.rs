@@ -1089,9 +1089,14 @@ fn walled_off(
         let Some(ask) = asks.get(planned.ask()) else {
             return Ok(None);
         };
-        for link in planned.chain().links() {
+        // the edges of a pair a seam parts each have their own section (row PF7118)
+        for edge in planned
+            .chain()
+            .links()
+            .iter()
+            .flat_map(|l| l.pieces().iter())
+        {
             budget.charge(1)?;
-            let edge = link.sole();
             let section = section(
                 body,
                 chain,
@@ -1222,9 +1227,12 @@ pub(crate) fn crease_shaped(body: &Brep, plan: &Plan, tol: f64) -> bool {
             EdgeShape::Collapsed => false,
         })
     };
-    plan.chains()
-        .iter()
-        .all(|p| p.chain().links().iter().all(|l| shaped(l.sole())))
+    plan.chains().iter().all(|p| {
+        p.chain()
+            .links()
+            .iter()
+            .all(|l| l.pieces().iter().all(shaped))
+    })
 }
 
 /// A run-out end's section on its end face's plane ([`end_section`]): the triangle of the
@@ -2272,10 +2280,12 @@ fn lone_chamfer(
     let [link] = planned.chain().links() else {
         return false;
     };
-    let straight = body.edge(link.sole()).is_some_and(|e| match e.shape() {
-        EdgeShape::Curve { curve, interval } => line_of(curve, *interval, tol).is_some(),
-        EdgeShape::Collapsed => false,
-    });
+    let straight = (link.pieces().single())
+        .and_then(|e| body.edge(e))
+        .is_some_and(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => line_of(curve, *interval, tol).is_some(),
+            EdgeShape::Collapsed => false,
+        });
     straight
         && !planned.chain().is_closed()
         && ask.section == Section::Chord
@@ -2360,7 +2370,7 @@ fn cut_rounds(
             .get(chain)
             .and_then(crate::Planned::trace)
             .and_then(|t| t.runs().get(run))
-            .map(|r| (chain, r.sole())),
+            .map(|r| (chain, r.lead())),
         _ => None,
     };
     let mut rounds = Vec::new();
@@ -2394,6 +2404,9 @@ fn cut_rounds(
             .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
         for link in planned.chain().links() {
             budget.charge(1)?;
+            let edge = link
+                .one()
+                .map_err(|c| InsertError::Plan(PlanError::trace(planned.ask(), c)))?;
             // the traced sheet's from the start, as beside a net that is no plane at all: the
             // edges of a face put on a plane this far off them would have to be met again
             if off
@@ -2401,8 +2414,7 @@ fn cut_rounds(
                 && !fill
                 && matches!(plan.chains(), [one] if one.chain().links().len() == 1)
                 && matches!(ask.section, Section::Circle | Section::Chord)
-                && let Some(face) =
-                    off_its_plane(body, link.sole(), &mut flats, chain, tol, budget, cx)?
+                && let Some(face) = off_its_plane(body, edge, &mut flats, chain, tol, budget, cx)?
             {
                 return Err(refuse(RollWhy::TracedWall { face }));
             }
@@ -2411,7 +2423,7 @@ fn cut_rounds(
                 chain,
                 planned.ask(),
                 ask,
-                link.sole(),
+                edge,
                 off,
                 &Nets::default(),
                 &mut flats,
@@ -2438,7 +2450,7 @@ fn cut_rounds(
             // frame is stored about (t2 1221zzPH: the same wall in another frame answers the
             // same), and of the round that leaves alone (t2 1221zzQF: another round's sphere
             // wall does not change that leave's route)
-            if leaving == Some((chain, link.sole()))
+            if leaving == Some((chain, edge))
                 && let Some(face) = sphere_wall(body, &r)
             {
                 return Err(refuse(RollWhy::NotPlane { face }));
@@ -2553,7 +2565,7 @@ fn cut_rounds(
                 .chain()
                 .links()
                 .iter()
-                .any(|l| !l.covers(*edge) && bounds.contains(&l.sole()))
+                .any(|l| !l.covers(*edge) && l.pieces().iter().any(|e| bounds.contains(&e)))
             {
                 near = near.or(Some(c));
             }
@@ -3703,6 +3715,9 @@ pub(crate) fn tangent_ring(
     let ask = asks
         .get(planned.ask())
         .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
+    let Some(edge) = link.pieces().single() else {
+        return Ok(None);
+    };
     let mut flats = Flats::default();
     // a section this module does not turn is the cut route's: read before anything is built,
     // so a choice of route, not a retry
@@ -3711,7 +3726,7 @@ pub(crate) fn tangent_ring(
         0,
         planned.ask(),
         ask,
-        link.sole(),
+        edge,
         false,
         &Nets::default(),
         &mut flats,
@@ -11396,7 +11411,11 @@ pub(crate) fn floor_gone(
         }
         budget.charge(1)?;
         // an edge that is no line, or beside no floor one cylinder closes: nothing to read
-        let Some(e) = body.edge(link.sole()) else {
+        // no floor read beside a pair a seam parts (row PF7118)
+        let Some(edge) = link.pieces().single() else {
+            return Ok(None);
+        };
+        let Some(e) = body.edge(edge) else {
             return Ok(None);
         };
         let straight = matches!(
@@ -11406,11 +11425,7 @@ pub(crate) fn floor_gone(
                 ..
             }
         );
-        if !straight
-            || !e
-                .fins()
-                .any(|x| closed_floor(body, x.face, link.sole()).is_some())
-        {
+        if !straight || !e.fins().any(|x| closed_floor(body, x.face, edge).is_some()) {
             return Ok(None);
         }
         let off = planned.trace().is_none();
@@ -11419,7 +11434,7 @@ pub(crate) fn floor_gone(
             chain,
             planned.ask(),
             ask,
-            link.sole(),
+            edge,
             off,
             &Nets::default(),
             &mut flats,

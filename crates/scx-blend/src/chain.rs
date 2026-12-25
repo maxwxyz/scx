@@ -63,9 +63,14 @@ impl Link {
         &self.pieces
     }
 
-    /// The edge, for a reader that knows only links of one piece ([`EdgePieces::sole`]).
-    pub(crate) fn sole(&self) -> EdgeId {
-        self.pieces.sole()
+    /// The one edge it runs over, for a reader that knows no pair.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::SeveralEdges`] for a pair.
+    pub(crate) fn one(&self) -> Result<EdgeId, TraceError> {
+        let edge = self.lead();
+        (self.pieces.single()).ok_or(TraceError::SeveralEdges { edge })
     }
 
     /// The edge or the pair it is traced along.
@@ -136,9 +141,8 @@ pub struct Chain {
 
 impl Chain {
     /// Refuses a link over several edges, in this chain or the one its wedge is measured along
-    /// (row `PF7118`): what takes a finished trace, or a chain that starts off its face, still
-    /// reads a link's one edge ([`Link::sole`]), which of several is the first, without a word in
-    /// a release build.
+    /// (row `PF7118`): what takes a chain that starts off its face, or trims it as a whole,
+    /// reads a link's one edge.
     ///
     /// # Errors
     ///
@@ -156,7 +160,45 @@ impl Chain {
         }
     }
 
-    /// An open chain of one link over two edges, which no maker gives yet.
+    /// [`Self::one_edge_each`] for the chain this one's wedge is measured along alone.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::SeveralEdges`].
+    pub(crate) fn wedge_of_one_edge_each(&self) -> Result<(), TraceError> {
+        self.wedge.as_ref().map_or(Ok(()), |w| w.one_edge_each())
+    }
+
+    /// This chain with its two links as one, where a support's own seam parts one edge in the two
+    /// and the chain is nothing else (rows `PF7118`, `PF7209`): open, no vertex of it turned or
+    /// joined across a side edge, no wedge of another chain. Any other chain is as it was.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`LinkEdge::of`] but for two edges that are no such pair.
+    pub(crate) fn over_the_edge(mut self, body: &Brep) -> Result<Self, TraceError> {
+        let plain = !self.closed
+            && self.wedge.is_none()
+            && [&self.turned, &self.across, &self.behind, &self.sharp]
+                .iter()
+                .all(|v| v.is_empty());
+        if let ([a, b], true) = (self.links.as_slice(), plain)
+            && a.forward == b.forward
+        {
+            let pieces = EdgePieces::pair([a.lead(), b.lead()]);
+            match LinkEdge::of(body, &pieces) {
+                Ok(_) => {
+                    let forward = a.forward;
+                    self.links = vec![Link { pieces, forward }];
+                }
+                Err(TraceError::SeveralEdges { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(self)
+    }
+
+    /// An open chain of one link over two edges.
     #[cfg(test)]
     pub(crate) fn over_pair(edges: [EdgeId; 2]) -> Self {
         Self {

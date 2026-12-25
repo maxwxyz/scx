@@ -307,14 +307,14 @@ impl Insert<'_> {
             // a closed edge's rail is split at its own vertex (row BL33)
             joins.retain(|v| !closed.contains(v));
             for v in joins {
-                let Some(corner) = self
-                    .plan
-                    .corner(v)
-                    .filter(|c| c.kind() == CornerKind::Join(JoinKind::Plain))
-                else {
-                    continue;
+                let join =
+                    (self.plan.corner(v)).filter(|c| c.kind() == CornerKind::Join(JoinKind::Plain));
+                let others = match join {
+                    Some(corner) => corner.others().to_vec(),
+                    // no corner of the plan, but the vertex a seam parts a pair at (row PF7118)
+                    None => self.beside_pair(got, v),
                 };
-                for &x in corner.others() {
+                for x in others {
                     if self.rolls.removes(x)
                         || self.rolls.sliver_reend(x, v).is_some()
                         || self.back_over(x, v).is_some()
@@ -413,6 +413,28 @@ impl Insert<'_> {
         }
         on.into_iter()
             .filter_map(|k| Some((k, all.get(k)?.as_slice())))
+            .collect()
+    }
+
+    /// The edges that end at `v` beside a pair of `got`'s that a seam parts there: none where `v`
+    /// is no such vertex.
+    pub(super) fn beside_pair<'b>(
+        &self,
+        got: impl IntoIterator<Item = &'b BlendFace>,
+        v: VertexId,
+    ) -> Vec<EdgeId> {
+        // the body's own ends: the draft's edges may be in the blend's hands by now
+        let parted = got.into_iter().find(|f| {
+            f.edges().single().is_none()
+                && (f.edges().ends(self.body)).is_some_and(|ends| !ends.contains(&v))
+                && (f.edges().iter().filter_map(|e| self.body.edge(e)))
+                    .any(|e| e.ends().contains(&v))
+        });
+        let Some((f, at)) = parted.zip(self.body.vertex(v)) else {
+            return Vec::new();
+        };
+        (at.edges().map(scx_brep::Edge::id))
+            .filter(|&e| !f.covers(e))
             .collect()
     }
 

@@ -272,7 +272,9 @@ fn tool(
     let [link] = planned.chain().links() else {
         return Ok(None);
     };
-    let edge = link.sole();
+    let Some(edge) = link.pieces().single() else {
+        return Ok(None);
+    };
     // the edge's own ask: the trace below continues this edge's faces, no other's
     let Some(ask) = asks.get(planned.ask()) else {
         return Ok(None);

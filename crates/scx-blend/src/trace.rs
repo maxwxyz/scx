@@ -599,11 +599,6 @@ impl Run {
         &self.pieces
     }
 
-    /// The edge, for a reader that knows only links of one piece ([`EdgePieces::sole`]).
-    pub(crate) fn sole(&self) -> EdgeId {
-        self.pieces.sole()
-    }
-
     /// Its edge that ends at `v` ([`EdgePieces::at_vertex`]).
     pub(crate) fn at_vertex(&self, body: &Brep, v: VertexId) -> EdgeId {
         self.pieces.at_vertex(body, v)
@@ -1694,9 +1689,8 @@ fn traced_off(
             body, chain, size, section, tolerance, past, past_link, neighbours, centred, before,
             to, rims, &mut off, budget, stop,
         );
-        // row PF7118: the plan, the corners, the geometry and the insert still read a run's one
-        // edge ([`Run::sole`]), so none over several leaves the trace
-        let trace = trace.and_then(|t| chain.one_edge_each().map(|()| t));
+        // row PF7118: the wedge's own chain is read by its links' one edges
+        let trace = trace.and_then(|t| chain.wedge_of_one_edge_each().map(|()| t));
         (trace, off)
     };
     let (trace, off) = go(false, budget);
