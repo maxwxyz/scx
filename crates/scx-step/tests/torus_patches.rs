@@ -581,3 +581,18 @@ fn a_thin_layer_between_two_rings_is_built_whatever_the_file_states() {
         );
     }
 }
+
+/// The same between two balls of radius 5: the slab of the ball within `h` of its middle.
+#[test]
+fn a_thin_layer_between_two_balls_is_built_whatever_the_file_states() {
+    for (h, uncertainty) in LAYERS {
+        let file = File {
+            uncertainty,
+            ..File::new(1.0)
+        };
+        let rims = [((25.0 - h * h).sqrt(), true)];
+        let text = file.layer(h, ["SPHERICAL_SURFACE", "5."], &rims);
+        let truth = 2.0 * PI * h * (25.0 - h * h / 3.0);
+        whole(&format!("{h} at {uncertainty}"), &text, 2, truth);
+    }
+}
