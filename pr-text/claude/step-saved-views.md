@@ -41,15 +41,12 @@ Base: `claude/step-drawn-pmi` (stacked on it).
 
 ## Checks
 
-head: `339b9358ad34893605081e203468e0530224259e` (not final: #466 is merged at its final head `302c6d49`; that of #487 is still to be merged, and the whole tests follow then)
+final: `bce8550aa66a32f2501ef8ba0088b2dba45aa482`
 
-At that commit: `cargo test -p scx-step --test views` with the NIST PMI corpus and `cargo clippy -p scx-step --all-targets -- -D warnings`: pass, clean. The unit tests and `--test callouts` passed on the same code before a last change of form.
+It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
 
-At `c18474302d2f6428cb5486851249ea05ded0405d`, before the review fixes:
-
-- `cargo test -p scx-step --test callouts --test views` with the NIST PMI corpus: pass.
-- `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
-- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 896 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-step --no-fail-fast` (the crate whole, with the NIST PMI corpus): 982 passed, 0 failed, 11 ignored.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 
 The half box: a 10 x 20 x 30 box written by scx, with a section at x = 4, is cut in two; the half the view keeps has volume 3600 with the normal along x, and 2400 with it turned round.
 
@@ -62,4 +59,4 @@ The corpus test reads the views of all 22 NIST files with PMI and the callouts o
 - 5051727910: fixed. Test `models_of_several_data_sections_are_found`.
 - 5051727915: fixed. The test passes over a missing corpus only; #468's file list fails on part of one.
 - 5051727860, 5051727864, 5051727868, 5051727875, 5051727880, 5051727887, 5051727899: fixed in #468 and merged here; see its text.
-- 5051727891, 5051727894: in #466 and #487; they come with their final heads.
+- 5051727891, 5051727894: in #466 and #487; merged with their final heads.

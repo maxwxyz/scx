@@ -56,15 +56,12 @@ The other rows of the issue's table are in the two PRs below this one. All of th
 
 ## Checks
 
-head: `b1950a1833fe1c24f97f9aa4562344a31e3ad15c` (not final: #466 is merged at its final head `302c6d49`; that of #487 is still to be merged, and the whole tests follow then)
+final: `b1b1f2e6d4c7965331c597e30cc82fddac16660c`
 
-At that commit: `cargo test -p scx-step --lib --test callouts --test views --test write --test tessellated` with the NIST PMI corpus, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo xtask lint`: pass, clean.
+It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
 
-At `35a2b16285538b2ab5098c19d7138029ce0dd489`, before the review fixes:
-
-- `cargo test -p scx-step --test write` with the NIST PMI corpus: pass.
+- `cargo test -p scx-step -p scx-pmi-model --no-fail-fast` (both crates whole, with the NIST PMI corpus): 1020 passed, 0 failed, 11 ignored.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo xtask lint`: clean.
-- `cargo test -p scx-step -p scx-pmi-model --no-fail-fast` (both crates whole, with the corpus): 931 passed, 0 failed, 11 ignored.
 
 A plate with every form of drawn PMI reads back as given. A section written on a box keeps the half its normal points to, both ways round. 32 broken inputs each give their cause and place: listed and left out by default, refused when asked. A file in a lower edition is the same to the byte as one written without the pieces that edition does not hold. The drawn PMI of the 22 NIST files is written again and reads back with the same lengths, areas and places.
 

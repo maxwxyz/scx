@@ -2,7 +2,7 @@ scx-step: read the PMI a file draws: callouts, planes, links and placeholders
 
 Part of #426
 
-Base: `main`. The branch contains `claude/pmi-model-crate` (#445) and `claude/step-tessellated-solids` (#419), which land first.
+Base: `main`. The branch contains `claude/pmi-model-crate` (#445), `claude/step-tessellated-solids` (#466) and `claude/step-tessellated-items` (#487), which land first.
 
 ## What changes
 
@@ -18,7 +18,6 @@ It is not on the import's path; a caller asks for it. What is not read is listed
 Changes outside the new module:
 
 - The walk from a shape aspect to its items is a loop. It was recursive, so a file with a chain of 200,000 composite aspects overflowed the stack of `pmi::read` on `main`.
-- `COMPLEX_TRIANGULATED_SURFACE_SET` is read as triangles.
 - The set a callout is drawn with is not listed as a mesh of the part.
 - An `INVISIBILITY` of a representation hides its items also where the representation is a complex instance or one with accuracy parameters. That of a draughting model does not: it is a view, and what it shows may be shown elsewhere.
 - The search of a style list for a colour looks at 4,096 parameters at most, so a long shared style is not walked to its end for each item.
@@ -58,15 +57,12 @@ The limits are the issue's: 1,000,000 points, 2,000,000 triangles, 10,000 callou
 
 ## Checks
 
-head: `ee5239ce74f4b6e8a45454b1d21b38bc5cbc02a0` (not final: #466 is merged at its final head `302c6d49`; that of #487 is still to be merged, and the whole tests follow then)
+final: `dce5ecf3b77d98f1b2bea704a8c6d2a3c21f66fc`
 
-At that commit: `cargo test -p scx-step --test callouts` with the NIST PMI corpus and `cargo clippy -p scx-step --all-targets -- -D warnings`: pass, clean. The unit tests and `--test tessellated --test extras --test write` passed one commit earlier.
+It contains #466 at `302c6d49` and #487 at `f543d422`. At that commit:
 
-At `3797f31b54371e11ce536686f5a3d0946a6cbd59`, before the review fixes:
-
-- `cargo test -p scx-step --test callouts` with the NIST PMI corpus: pass.
+- `cargo test -p scx-step --no-fail-fast` (the crate whole, with the NIST PMI corpus): 967 passed, 0 failed, 11 ignored.
 - `cargo clippy -p scx-step --all-targets -- -D warnings`: clean.
-- `cargo test -p scx-step --no-fail-fast` (whole crate, with the corpus): 884 passed, 0 failed, 11 ignored.
 
 The corpus test reads all 22 NIST files with PMI: every callout, plane, placeholder, leader line and link, against the files' entity counts. The drawings match 223 stated segment counts, 290 stated lengths and 41 stated areas (within 2e-5), and 20 stated polyline lengths of `ctc_05`, ten of them less the filling of leader ends that its writer leaves out. Without `SCX_CORPUS_CACHE` these tests say so and pass.
 
@@ -76,7 +72,7 @@ Numbers of the findings on #468, with those on #477 for the same point. Work is 
 
 - 5051729717, 5051727860: fixed. Each occurrence's name is numbered once; relationships compare the numbers. Test `shared_text_is_not_copied_before_it_is_paid_for`.
 - 5051727864: fixed. A part of a line takes two points. Test `a_part_of_a_line_takes_two_points`.
-- 5051729724, 5051727868: fixed. `Written::of_set` reads complex surface sets for drawings; `Written::of` still refuses them, because a part's mesh has nobody to apply the placement. Test `a_repositioned_surface_set_is_read_where_it_is_put`.
+- 5051729724, 5051727868: fixed, with the reading of complex surface sets that #487 brings. Test `a_repositioned_surface_set_is_read_where_it_is_put`.
 - 5051729729, 5051727875 and 5051729736, 5051727880: fixed. Usages and relationships, those of the datum too, are taken from the budget before they are walked. Test `an_aspect_pays_for_its_lists_before_they_are_walked`.
 - 5051729739, 5051727887: fixed. The font is borrowed until it is paid for, and the colour's name is not looked at. Same test as the first.
 - 5051729709, 5051727899: fixed. Test `an_invisible_representation_of_any_kind_hides_its_items`.
@@ -86,3 +82,4 @@ Numbers of the findings on #468, with those on #477 for the same point. Work is 
 - 5051729744, 5051729747, 5051729751, 5051729757, 5051729775: in #466; merged with its final head.
 - Found beside them: annotation planes of a file with several data sections were not in id order. Test `planes_of_several_data_sections_are_in_id_order`.
 - 5051810484 (on #478): fixed. A callout with no link is the part's whose shape its model maps; the view reader uses the same code. Tests `an_unlinked_callout_is_the_part_s_its_model_shows` and, in #478, `callouts_about_nothing_are_their_part_s`.
+- 5052122281 (on #487), the same here: fixed. The set a callout is drawn with took the place of the items listed beside it and was then left out itself. Test `a_set_in_what_a_callout_is_drawn_with_is_a_mesh_where_it_is_listed`.
