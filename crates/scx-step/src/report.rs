@@ -59,7 +59,7 @@ pub struct AssumedUnits {
     /// file's one context ([`ImportedBody::representation`](crate::ImportedBody)).
     pub representation: Option<u64>,
     /// The units its bodies and meshes were read in, or placed in where another representation
-    /// lists them first, and its mapped items placed in.
+    /// lists them first, and its mapped items and the origins of the maps of it placed in.
     pub units: Units,
     /// Which of the two the file did not name, so the caller's were used.
     pub which: MissingUnits,
