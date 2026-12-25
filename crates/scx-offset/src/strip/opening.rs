@@ -82,9 +82,9 @@ pub(crate) fn eliminated(
 pub(crate) struct Closes {
     beside: [FaceId; 2],
     largest: f64,
-    /// A point of the line where the planes of the two neighbours meet: the body's edge there
-    /// once the strip is deleted. `None` where they are parallel.
-    meet: Option<Point3>,
+    /// The line where the planes of the two neighbours meet, a point of it and its direction:
+    /// the body's edge there once the strip is deleted. `None` where they are parallel.
+    meet: Option<(Point3, Vec3)>,
 }
 
 impl Closes {
@@ -118,17 +118,14 @@ pub(crate) fn of_deletion(
             [f] => strips.get_key_value(f),
             _ => None,
         },
-        // the face in the way is named, not the gap: it is the only strip's, or that of the only
-        // strip whose neighbours meet outside that face
+        // the face in the way is named, not the gap: it is the only strip's, or that of the
+        // only one whose patch is not known to keep clear of that face
         DeleteRefusal::PatchIntersectsFace { face } | DeleteRefusal::PatchEnclosesFace { face }
             if !others =>
         {
-            let mut those = strips.iter().filter(|(_, c)| {
-                strips.len() == 1
-                    || plane_of(body, *face)
-                        .zip(c.meet)
-                        .is_some_and(|(s, m)| s.outward.dot(m - s.origin) >= 0.0)
-            });
+            let mut those = strips
+                .iter()
+                .filter(|(f, c)| strips.len() == 1 || !clear_of(body, **f, c, *face));
             those.next().filter(|_| those.next().is_none())
         }
         _ => None,
@@ -137,6 +134,23 @@ pub(crate) fn of_deletion(
         Some((&strip, closes)) => closes.refusal(strip),
         None => OffsetError::Local(e),
     }
+}
+
+/// Whether all of the patch that closes the gap of `strip` lies inside the plane face `struck`,
+/// clear of it. The patch lies between the strip and the line where its neighbours meet, so it does where the
+/// strip's vertices and the whole of that line do. A line that the plane is tilted along leaves it
+/// somewhere, however far inside one point of it is, so nothing is known there.
+fn clear_of(body: &Brep, strip: FaceId, closes: &Closes, struck: FaceId) -> bool {
+    let (Some(plane), Some((at, along)), Some(face)) =
+        (plane_of(body, struck), closes.meet, body.face(strip))
+    else {
+        return false;
+    };
+    let tol = body.resolution().zone().mm();
+    let inside = |q: Point3| plane.outward.dot(q - plane.origin) < -tol;
+    plane.outward.dot(along).abs() <= gamma_64() * along.length()
+        && inside(at)
+        && face.uses().all(|u| inside(u.start().point()))
 }
 
 /// What the inset makes of a strip that it runs backwards.
@@ -224,7 +238,7 @@ impl Read<'_> {
             let closes = Closes {
                 beside: [f1, f2],
                 largest: width / rate,
-                meet: meet_on_open(rail, n1, n2, 0.0),
+                meet: meet_on_open(rail, n1, n2, 0.0).map(|at| (at, n1.outward.cross(n2.outward))),
             };
             return Some(if self.meets_open(p, f2, [n1, n2], rail) == Some(true) {
                 Beside::Mated(closes)
@@ -481,7 +495,7 @@ mod tests {
         let closes = |z: f64, largest: f64| Closes {
             beside: [side, end],
             largest,
-            meet: Some(Point3::new(5.0, 5.0, z)),
+            meet: Some((Point3::new(5.0, 5.0, z), Vec3::Y)),
         };
         let one = BTreeMap::from([(top, closes(4.0, 0.2))]);
         // the neighbours of `side` meet below the body, those of `top` in it
@@ -510,6 +524,12 @@ mod tests {
         assert_eq!(named(&struck, &one, false), Some(top));
         assert_eq!(named(&struck, &two, false), Some(side));
         assert_eq!(named(&gap(vec![side]), &two, true), Some(side));
+        // the plane struck is tilted along the line of `top`, which leaves it farther on
+        let mut tilted = two.clone();
+        tilted.get_mut(&top).unwrap().meet =
+            Some((Point3::new(5.0, 5.0, 4.0), Vec3::new(0.0, 1.0, 0.06)));
+        assert_eq!(named(&struck, &tilted, false), None);
+        assert_eq!(named(&gap(vec![side]), &tilted, false), Some(side));
         // which of two, or another face's
         assert_eq!(named(&struck, &both, false), None);
         assert_eq!(named(&struck, &one, true), None);

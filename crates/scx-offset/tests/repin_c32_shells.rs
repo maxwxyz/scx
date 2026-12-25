@@ -582,33 +582,39 @@ fn a_lip_beside_an_opening_that_leans_more_ends_its_wall_on_it_or_is_refused() {
     }
 }
 
-/// Two lips, one on each side, both openings leaning: by 0.2 the wall's inset ends on the opening, by
-/// 0.08 the body does not close without the lip's top. The refusal names the lip that fails,
-/// whichever side it is on; where both fail, neither is known to be the one, and the deletion's
-/// own refusal stands.
+/// A bar 6 wide with a lip on each side, both openings leaning, between two end blocks: the body, a
+/// point of each opening and the lips' tops.
+fn two_lips(left: f64, right: f64) -> (Brep, [[f64; 3]; 2], [[f64; 3]; 2]) {
+    let side = polygon(&[
+        [0.0, 0.0],
+        [6.0, 0.0],
+        [6.0, 2.4],
+        [5.75, 2.4],
+        [5.75 - 2.6 * right, 5.0],
+        [0.25 + 2.6 * left, 5.0],
+        [0.25, 2.4],
+        [0.0, 2.4],
+    ]);
+    let b = [-4.0, 20.0]
+        .iter()
+        .fold(extrude_xy(side, 0.0, 20.0), |b, &z| {
+            union(&b, &block([0.0, 0.0, z], [6.0, 8.0, 4.0]))
+        });
+    let open = [
+        [0.25 + 1.6 * left, 4.0, 10.0],
+        [5.75 - 1.6 * right, 4.0, 10.0],
+    ];
+    (b, open, [[0.1, 2.4, 10.0], [5.9, 2.4, 10.0]])
+}
+
+/// Two lips: by the slope 0.2 the wall's inset ends on the opening, by 0.08 the body does not close
+/// without the lip's top. The refusal names the lip that fails, whichever side it is on; where
+/// both fail, neither is known to be the one, and the deletion's own refusal stands.
 #[test]
 fn of_two_lips_the_one_that_does_not_close_is_named() {
     for (left, right) in [(0.2, 0.08), (0.08, 0.2), (0.08, 0.07)] {
-        let side = polygon(&[
-            [0.0, 0.0],
-            [6.0, 0.0],
-            [6.0, 2.4],
-            [5.75, 2.4],
-            [5.75 - 2.6 * right, 5.0],
-            [0.25 + 2.6 * left, 5.0],
-            [0.25, 2.4],
-            [0.0, 2.4],
-        ]);
-        let b = [-4.0, 20.0]
-            .iter()
-            .fold(extrude_xy(side, 0.0, 20.0), |b, &z| {
-                union(&b, &block([0.0, 0.0, z], [6.0, 8.0, 4.0]))
-            });
-        let open = [
-            [0.25 + 1.6 * left, 4.0, 10.0],
-            [5.75 - 1.6 * right, 4.0, 10.0],
-        ];
-        let tops = [[0.1, 2.4, 10.0], [5.9, 2.4, 10.0]].map(|q| face_at(&b, q));
+        let (b, open, tops) = two_lips(left, right);
+        let tops = tops.map(|q| face_at(&b, q));
         let made = shelled(&b, &open, 0.4);
         let lone = [(left, tops[0]), (right, tops[1])]
             .into_iter()
@@ -621,6 +627,49 @@ fn of_two_lips_the_one_that_does_not_close_is_named() {
             }
             (Err(OffsetError::Local(_)), [_, _]) => {}
             _ => panic!("{left} {right}: {made:?}"),
+        }
+    }
+}
+
+/// The two lips over a floor that rises or falls along the bar, `y = 0.8 + 0.06 (z - 10)`. The side of
+/// a lip by 0.2 and its opening meet at y = 1.15, over the floor at one end and under it at the
+/// other, so that lip fails too beside one by 0.08, and none is named. By 0.25 they meet at 1.4,
+/// where the floor ends, and the shell is built.
+#[test]
+fn of_two_lips_over_a_floor_tilted_along_them_none_is_named() {
+    for tilt in [0.06, -0.06] {
+        let below = polygon(&[
+            [-5.0, -1.0],
+            [25.0, -1.0],
+            [25.0, 0.8 + 15.0 * tilt],
+            [-5.0, 0.8 - 15.0 * tilt],
+        ]);
+        let below = extrude_xy(below, -7.0, 1.0);
+        let along = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
+        let (below, _) = turned(&below, along);
+        for (left, right) in [(0.2, 0.08), (0.08, 0.2), (0.2, 0.2), (0.25, 0.25)] {
+            let (b, open, _) = two_lips(left, right);
+            let b = cut(&b, &below);
+            let name = format!("lips {left} {right}, floor {tilt}");
+            if left < 0.25 {
+                let made = shelled(&b, &open, 0.4);
+                assert!(
+                    matches!(made, Err(OffsetError::Local(_))),
+                    "{name}: {made:?}"
+                );
+                continue;
+            }
+            // the floor's mean height is 0.8, that of its inset 0.4 / cos more; at the low end it
+            // passes under the bar's own bottom, and its inset under the bottom's
+            let under = |depth: f64| 0.5 * depth * depth / 0.06;
+            let up = 0.4 * (1.0 + tilt * tilt).sqrt();
+            let gone = 0.25 * 2.6 + 0.25 * 2.6 * 2.6 / 2.0;
+            let stock = 20.0 * (30.0 - 2.0 * gone) + 2.0 * 6.0 * 8.0 * 4.0
+                - 6.0 * (28.0 * 0.8 + under(0.06 * 14.0 - 0.8));
+            let cavity = 5.2 * (27.2 * (4.6 - 0.8 - up) - under(0.06 * 13.6 - 0.4 - up))
+                + 2.0 * 5.2 * 3.2 * 3.0
+                - 2.0 * 20.8 * 0.25 * 1.6 * 1.6 / 2.0;
+            builds(&name, &b, &open, 0.4, stock - cavity);
         }
     }
 }
