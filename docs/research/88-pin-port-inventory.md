@@ -166008,3 +166008,22 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF8995 as built (2026-12-25): a marched rib's spans are read between their nets' knots
+
+- Was: `rib_march::Pair::span` read a cubic span at three places. A wall straight but for a bow of 4e-8 over the first
+  2.5e-7 of a cut 1e-5 long, marched from the straight end at 1e-9 to 5e-9, gave the chord, 4e-8 off, with no refusal. The
+  same at the default tolerance: a bow 1e-3 high between knots at 0.61 and 0.62 of a cut 1 mm long.
+- Built: a span its three readings hold is read again on each piece between the knots its pcurves cross (a procedural
+  surface's exact net's, a repeating net's seam and knots in every period), at five places a piece, taken as the quartic
+  through them (`knots_on`, `piece_largest`). A close's chord is read between the knots too (`close_in`). One rule for every
+  span; a span that crosses no knot costs one search of the knots more. A step that does not hold is halved, as before.
+- What stays sampled: a piece of one span of degree 5 or more along the span can still hide a difference from its readings.
+- The pin passes over the same bows (docs/12 `surface-march-passes-over-a-short-bow`).
+- Tests: `a_step_does_not_pass_over_a_bow_between_two_knots` (six cuts, both ways along, 4000 places on each against the profile),
+  `a_pieces_largest_difference_is_read_with_its_ends`, `a_nets_pieces_meet_at_its_inner_knots`.
+- No body through the public operations shows it. A round ending on a wall with one bump takes the certified cut, not the
+  march; two rounds that meet beside such a bump gave the same volumes under Sample with and without the change, eight
+  bumps, and Prove refuses all eight either way.
+- Cost, whole test files in instructions, with PF9032's first form on top: eight that march or round nets moved by 0.02 % at most.
+- sampled: no new site. retries: none. splits: none.
