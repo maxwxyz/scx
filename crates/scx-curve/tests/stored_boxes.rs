@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use scx_curve::Curve;
+use scx_num::fmath::powi;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -144,4 +145,73 @@ fn a_points_box_holds_the_stored_point_at_its_end() {
     let at = stored.point(b, tk::Side::Above).unwrap();
     let got = Curve::Nurbs(Arc::new(c)).enclose_over(a, b);
     assert!(hold(got.to_vec(), &at.exact), "{:?}: {got:?}", at.rounded);
+}
+
+/// A curve scaled again and again keeps control points and numerators that were each rounded at
+/// every scaling, so they drift apart by more than one rounding, and the derivative of a short
+/// span magnifies that. Every public enclosure still holds the derivatives of the stored curve,
+/// in rationals: a line's first at the spans' size (1, and 1e6), a parabola's to the second, and
+/// a line whose numerators underflowed to nothing (row PF9132).
+#[test]
+fn a_curve_scaled_again_and_again_keeps_its_derivatives() {
+    let line = |x: f64, a: f64, w: f64| {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, a, a]).unwrap();
+        let points = vec![[x, 0.0, 0.0], [x, 1.0, 0.0]];
+        NurbsCurve::new(knots, points, Some(vec![w, 0.7 * w])).unwrap()
+    };
+    let short = powi(2.0, -40);
+    let bent = {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, short, short, short]).unwrap();
+        let points = vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 2.0, 1.0]];
+        NurbsCurve::new(knots, points, Some(vec![1.0, 0.7, 0.9])).unwrap()
+    };
+    let tiny = {
+        let (p, w) = (powi(2.0, -177), powi(2.0, -900));
+        let knots = KnotVector::new(1, vec![0.0, 0.0, p / 8192.0, p / 8192.0]).unwrap();
+        let points = vec![[0.0, 0.0, 0.0], [p, 1.0, 0.0]];
+        NurbsCurve::new(knots, points, Some(vec![w, w])).unwrap()
+    };
+    for (name, c, times) in [
+        ("one", line(1.0, short, 1.0), 8),
+        ("far", line(1e6, short, 1.0), 9),
+        ("bent", bent, 8),
+        ("tiny", tiny, 0),
+    ] {
+        let c = (0..times).fold(c, |c, _| c.scaled([1.0 + f64::EPSILON, 1.0, 1.0]).unwrap());
+        let (h, w) = (c.weighted_points().unwrap(), c.weights().unwrap());
+        let stored = tk::Curve::from_homogeneous(c.degree(), c.knots(), h, w).unwrap();
+        let a = c.knots().last().copied().unwrap();
+        let e = Curve::Nurbs(Arc::new(c));
+        for (lo, hi) in [(0.25 * a, 0.26 * a), (0.25 * a, 0.25 * a), (0.0, a)] {
+            let t = Ivl::new(lo, hi);
+            let first = e.enclose_jet_over(lo, hi);
+            let jets = [
+                e.enclose_derivs_over::<2>(t),
+                e.enclose_derivs_centred::<2>(t),
+                e.jet_over::<Ivl, 2>(t, Approach::Above),
+                e.enclose_jet2_hull_centred(t),
+            ];
+            for u in [lo, 0.5 * lo + 0.5 * hi, hi] {
+                let side = if u == a {
+                    tk::Side::Below
+                } else {
+                    tk::Side::Above
+                };
+                let at = stored.derivs(u, side, 2).unwrap();
+                assert!(hold(first.point.to_vec(), &at[0].exact), "{name} {u}");
+                assert!(hold(first.d[0], &at[1].exact), "{name} {u}: {first:?}");
+                for (i, j) in jets.iter().enumerate() {
+                    assert!(hold(j.point.to_vec(), &at[0].exact), "{name} {i} {u}");
+                    for k in [1, 2] {
+                        let d = j.d[k - 1];
+                        assert!(
+                            hold(d, &at[k].exact),
+                            "{name} {i} order {k} at {u} over {t:?}: {d:?}, {:?}",
+                            at[k].rounded
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

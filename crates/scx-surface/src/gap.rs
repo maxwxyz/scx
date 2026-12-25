@@ -4418,8 +4418,9 @@ pub fn point_curve_gap(
         Aim::Decide { allowance, .. } => Some(allowance),
         Aim::Width(_) | Aim::Against(_) | Aim::Bound { .. } => None,
     };
-    // The search measures to the curve of the control points, as the piece bounds read it: the
-    // stored curve is at most `off` from that, so its distance is within `off` of the one found.
+    // The search's enclosures are of the stored curve. `off`, how far that lies at most from the
+    // curve of the control points, was needed while they were of the latter (before PF9132); it is
+    // kept, and only widens the bracket.
     let off = match curve {
         Curve::Nurbs(n) => n.numerators_off(r.0, r.1),
         _ => 0.0,
