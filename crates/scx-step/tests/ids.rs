@@ -349,6 +349,33 @@ fn an_instance_written_complex_is_what_it_is_written_simple() {
     assert_eq!(got.identifiers[0].on, [geometry(44, Some(41))]);
 }
 
+/// The identifier of a PMI record finds it also where the usages that name its items, and the
+/// edge they name, are written as complex instances.
+#[test]
+fn a_record_on_items_written_complex_is_found() {
+    let edge = "#22=EDGE_CURVE('',#24,#24,#91,.T.);";
+    assert!(PART.contains(edge));
+    let complex_edge = "#22=(EDGE(#24,#24)EDGE_CURVE(#91,.T.)GEOMETRIC_REPRESENTATION_ITEM()\
+        REPRESENTATION_ITEM('')TOPOLOGICAL_REPRESENTATION_ITEM());";
+    let read_with = |edge_: &str, usage: &str| {
+        let ex = exchange(&format!(
+            "{}#50={usage};#99=X();#100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#30)));",
+            PART.replace(edge, edge_)
+        ));
+        let [FileTarget::Pmi(entity)] = read(&ex).identifiers[0].on[..] else {
+            panic!()
+        };
+        let pmi = pmi::read(&ex).parts.remove(0).pmi;
+        assert_eq!(pmi.find(entity), Some(Record::Datum(0)));
+        pmi
+    };
+    let simple = read_with(edge, "GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#30,#99,#22)");
+    assert_eq!(simple.datums[0].items, [pmi::FileItem::Edge(22)]);
+    let usage = "(GEOMETRIC_ITEM_SPECIFIC_USAGE()\
+        ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#30,#99,#22))";
+    assert_eq!(read_with(complex_edge, usage), simple);
+}
+
 #[test]
 fn a_whole_body_of_any_kind_read_is_geometry() {
     for name in [
