@@ -47,7 +47,7 @@ Times are from the optimized dev build on a 4-core cloud machine. The unchanged 
 At `2aadf29e`. The final commit `8209e26a` only wraps a comment in `seam_vertex_off.rs`; there `cargo fmt --all --check`, `cargo xtask lint-static` and the 11 tests of that file passed again.
 
 - `cargo nextest run -p scx-step -p scx-mass`: 1145 passed, 9 skipped (marked as ignored)
-- `cargo nextest run -p scx-stitch -p scx-check`, the crates that used `solid_sign` before: 838 passed, 3 skipped
+- `cargo nextest run -p scx-stitch -p scx-check`, two crates that ask for a shell's sign: 838 passed, 3 skipped
 - `cargo fmt --all --check`
 - `cargo clippy -p scx-mass -p scx-step --all-targets -- -D warnings`
 - `cargo xtask layers`
