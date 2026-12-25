@@ -18,6 +18,7 @@
 //! each of its own ends; where the two would meet on it both contacts stay as they are.
 
 mod rail;
+mod tip;
 
 use super::{Kept, Side};
 use crate::error::{BooleanDefect, BooleanError};
@@ -506,13 +507,13 @@ impl Opening {
     }
 }
 
-fn record(d: &mut Draft, w: &mut Vec<Warning>, entity: Entity, area: f64, zone: f64) {
+fn record(d: &mut Draft, w: &mut Vec<Warning>, entity: Entity, area: f64, bound: f64) {
     let how = Removal::Opened;
     d.note_removed(Removed {
         how,
         area,
-        bound: area * zone,
-        // Both are enclosed ([`point`]).
+        bound,
+        // Both are enclosed ([`point`], [`tip::read`]).
         owed: None,
     });
     w.push(Warning {
@@ -682,7 +683,8 @@ fn joined(d: &Draft, ends: &[Vec<FaceId>; 2]) -> Option<bool> {
 }
 
 /// Opens each vertex where the cut left two thin ends of one body meeting at a point: six edge
-/// ends, on pieces of both operands, whichever of them has the plane; and each straight edge of
+/// ends, on pieces of both operands, whichever of them has the plane, or four where each end is two
+/// faces alone ([`tip`], row PF9018); and each straight edge of
 /// four fins where they meet along a line ([`rail`], row PF8542).
 pub(super) fn open(
     d: &mut Draft,
@@ -702,9 +704,12 @@ pub(super) fn open(
     ends.sort_unstable();
     let mut found = Vec::new();
     for at in ends.chunk_by(|a, b| a.0 == b.0) {
-        let [(v, _), _, _, _, _, _] = at else {
+        let [(v, _), _, _, _, rest @ ..] = at else {
             continue;
         };
+        if !matches!(rest.len(), 0 | 2) {
+            continue;
+        }
         stop.check()?;
         let es: Vec<End> = at.iter().map(|&(_, e)| e).collect();
         let on = |side: Side| {
@@ -713,13 +718,20 @@ pub(super) fn open(
                 .flat_map(|e| e.fins().map(|f| f.face))
                 .any(|f| kept.get(&f).is_some_and(|k| k.side == side))
         };
-        if on(Side::A)
-            && on(Side::B)
-            && let Some((o, area)) = point(d, *v, &es, zone)
-            && narrows(d, &o) == Some(true)
+        if !(on(Side::A) && on(Side::B)) {
+            continue;
+        }
+        let read = if rest.is_empty() {
+            tip::read(d, *v, &es, zone)
+        } else {
+            point(d, *v, &es, zone)
+                .filter(|(o, _)| narrows(d, o) == Some(true))
+                .map(|(o, area)| (o, area, area * zone))
+        };
+        if let Some((o, area, bound)) = read
             && linked(d, &o) == Some(true)
         {
-            found.push((o, area));
+            found.push((o, area, bound));
         }
     }
     let rails: Vec<EdgeId> = d
@@ -746,7 +758,7 @@ pub(super) fn open(
     // contact is opened.
     let mut cuts: BTreeMap<EdgeId, [Option<f64>; 2]> = BTreeMap::new();
     let of_strips = strips.iter().flat_map(rail::Strip::cuts);
-    for c in found.iter().flat_map(|(o, _)| &o.cuts).chain(of_strips) {
+    for c in found.iter().flat_map(|(o, ..)| &o.cuts).chain(of_strips) {
         if let Some(at) = cuts.entry(c.end.0).or_default().get_mut(c.end.1) {
             *at = Some(c.t);
         }
@@ -757,7 +769,7 @@ pub(super) fn open(
             _ => true,
         },
     );
-    found.retain(|(o, _)| o.cuts.iter().all(|c| !cuts.contains_key(&c.end.0)));
+    found.retain(|(o, ..)| o.cuts.iter().all(|c| !cuts.contains_key(&c.end.0)));
     strips.retain(|s| s.cuts().all(|c| !cuts.contains_key(&c.end.0)));
     let opens = |e: &EdgeId| strips.iter().any(|s| s.edge() == *e);
     w.extend(lines.into_iter().filter(|e| !opens(e)).map(left));
@@ -766,12 +778,12 @@ pub(super) fn open(
         let (at, area) = (Entity::Edge(s.edge()), s.area());
         s.apply(d, raised, zone)
             .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
-        record(d, w, at, area, zone);
+        record(d, w, at, area, area * zone);
     }
-    for (o, area) in found {
+    for (o, area, bound) in found {
         o.apply(d, raised, zone)
             .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
-        record(d, w, Entity::Vertex(o.v), area, zone);
+        record(d, w, Entity::Vertex(o.v), area, bound);
     }
     Ok(())
 }

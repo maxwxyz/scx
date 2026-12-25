@@ -163638,3 +163638,25 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF9018 as built (2026-12-25): a drill along a flange to its bend leaves each thin end a vertex of its own
+
+- **What was wrong.** A bent plate (1 thick, inner radius 2) less a drill of radius 3 that touches the flange's outer face along a line: the
+  volume was right, the full check found `VertexNotManifold` and nothing was said. The same with drills of 2.5 and 4, plates 1 and 2 thick,
+  and up to the zone past the line. The pin builds one vertex and a doubled edge there and calls the body valid.
+- **Why.** The line ends where the bend begins. `cusp::rail` (PF8542) opens the line; past its end drill and bend cross in two curves. So two thin
+  ends of material meet at that point, each between two faces alone, and one vertex held all four edges. `cusp` read six edges at a contact only.
+- **Now** (`cusp/tip.rs`). A corner of four edge ends, two to each of two thin ends, is opened as the others are: each end gets its own vertex and
+  the result says `Opened`. Read at the contact: the two faces of an end look away from each other with material between, are tangent as nearly as
+  the coincidence tells, and bend apart on the way into the end. One edge of each end runs to the opened line's mouth and stands off a wall there;
+  where two walls touch at one point alone (a figure of eight) no edge does, and that true pinch stays one vertex (PF8581). The plate must be joined elsewhere (`linked`).
+- **How far.** The two vertices stand three zones apart. The build's one vertex may be wide: up to the zone off the line, the curves' ends stand
+  `2 sqrt(2 r off)` apart. A drill short of the plane has each end cut back from where its own curve begins; one through the plane has the
+  ends apart already, and they only get their vertices. What goes lies in a ball about the contact; its area and volume are bounds.
+- **Where only the line holds the two halves** it stays, a line of four faces, as before.
+- **Still open, as before this row.** Such a sole link with the drill through the plane by less than the zone: two parts at one vertex
+  (`VertexNotManifold`). A drill short of the plane by less than the zone: refused at 1e-5 (`ThinnerThanResolution`, or `Defect(Trace)`
+  at radius 4), and at 1e-7 to 5e-6 the check decides radius 3 on the plate above and leaves others undecided (`SsiRefused`, `FacesCross`), or the cut
+  is refused (`SsiPair`).
+- **Tests**, `scx-make/tests/bend_drill.rs`: `a_drill_along_a_flange_to_its_bend_leaves_each_end_its_own_vertex` (three radii, four sheets, 0 to 1e-4
+  through the plane, radius 3 also short of it and under Sample; the volume against quadrature to 4e-6), `a_line_that_alone_holds_the_two_halves_stays`.
