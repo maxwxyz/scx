@@ -64,9 +64,10 @@ No expected value of an existing test was changed. Expected datums gained the id
 
 Run at `03a74c20`, with the NIST files present:
 
-- `scx-step`, PMI tests: 64 passed in the `write` program and 3 unit tests, 0 failed.
-- `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all -- --check`: passed.
-- All tests of `scx-step` are running at this commit. At `45f209cd` they gave 863 passed, 0 failed, 11 ignored.
+- All tests of `scx-step`, the two long coil groove programs included: 872 passed (155 unit tests, 717 in 41 integration programs), 0 failed, 11 ignored. The ignored ones were there before this PR.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all -- --check` and `cargo run -p xtask -- lint-static`: passed.
+
+For comparison, `45f209cd` gave 863 passed, 0 failed, 11 ignored. The 9 tests more are those of the rounds after it.
 
 Not run: the tests of any other crate.
 
@@ -111,4 +112,4 @@ As a cross-check outside the tests, the PMI entities of the 17 NIST files and th
 
 The answers to the earlier rounds are in `step-pmi-losses.review-444.md` beside this file.
 
-Status: the whole tests of `scx-step` are running at this head.
+final: `03a74c20c496158a89d0a5e9c2496414f7bd8e63`. The whole tests of `scx-step` passed at this head, and nothing more is pushed to the branch.
