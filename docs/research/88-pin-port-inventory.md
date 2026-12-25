@@ -166020,12 +166020,16 @@ where the log's net has stopped at the wall. Three faults, on one family of bodi
   in the net's tangent plane, which is where a round under `Tangent` ends. A chamfer and a round that follows end on the net carried on there too:
   the plan says which (`ends_on_carried`). Up to the end of the quarter arc the net stops in, the angle's map is that arc's own and the use stays
   an angle; only past it is it fitted. Before, every size past the log's top was "not a body", or for a round that follows "nothing to follow".
-- **The wrong end of the net, and carried on too short** (`Ctx::walked`, read by `end_box`). Under a block 20 wide the log's net spans 300 degrees,
+- **The wrong end of the net, and carried on too short** (`walked`, read by `end_box`). Under a block 20 wide the log's net spans 300 degrees,
   and from about 10 up the rail's end is nearer the net's other end: the net was carried on from there. Near the limit it was carried on by twice the
   distance at the speed of its side, short of the place, as a conic's own polynomial slows. Both now come from one walk before anything is built: from
   the blend's vertex toward the rail's end, a step the distance left, on the end piece carried on. It gives the foot, so the side and the length. The foot is
-  then proved by an inversion on the net carried on that far. A place the net holds itself is no such foot, nor one past a seam or a pole: the
-  surface goes on there as another part of the net.
+  then proved by an inversion on the net carried on that far, and has to be the walked one. A place the net holds itself is no such foot, nor
+  one past a seam or a pole: the surface goes on there as another part of the net.
+- **Where the walk counts** (t2 1299C). A step at the speed of its start can pass a foot where the speed grows, and land on another branch. So the
+  walked foot replaces the net's own only where the vertex stands on the side of the end face's uv extent the walk goes out over, and the surface goes
+  toward the rail's end all the way from there (`nears`: the derivative's part along the chord is above zero, in intervals): then the way is off
+  the face from the vertex on, over what the net has left past it, and passes no foot. Anywhere else the foot on the net stands. Not limited to circles; a procedural surface has no such boxes, and no walk.
 - **A net that closes on itself** (`Ctx::closes_round`). At 19.99999 of 20 the rail's end is the net's other end, and a net with two ends does not
   close there. Refused as `PastSideEdge`, naming 19.98999, which builds. The solids build 19.99999.
 - A round that follows a half-round nose stored as nets builds with it: the lab points `follow_f2_3_nurbs` (solidcore's volume) and
@@ -166033,7 +166037,8 @@ where the log's net has stopped at the wall. Three faults, on one family of bodi
 - Truth: integrals over the chamfer's and the round's section, no kernel. Solidcore (d917cbe37f) builds these chamfers on the nets at the same volumes.
 - Tests: scx-blend `tests/spline_nose.rs`: `a_block_and_log_of_nets_end_as_the_solids_do`,
   `a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it` (the form "one net"),
-  `a_chamfer_that_closes_a_net_on_itself_names_the_size_that_fits`, and `a_nose_is_followed_where_it_is_picked` (the nets now held to the volume).
+  `a_chamfer_that_closes_a_net_on_itself_names_the_size_that_fits`, and `a_nose_is_followed_where_it_is_picked` (the nets now held to the volume);
+  `a_blend_on_a_net_that_comes_back_past_its_far_end_ends_on_the_net` (t2's net, whole and with its side edge split); in `geom.rs`, `walk_tests`.
 - Left open, the same before this change on the bodies that were built: for some rounds that follow (wall 3 at 6, wall 10 at 29.99) the Full check
   leaves the log's net against the round's end undecided at the corner they share (`SsiRefused`). The volumes are right.
 - sampled: no new site. retries: none. splits: none. slow-downs: one inversion and a few derivatives for each rail end on a net end face; the

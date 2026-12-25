@@ -10779,7 +10779,8 @@ impl Ctx<'_> {
     /// A net that all but closes on itself (a log under a block, its two ends the block's walls) holds
     /// a rail end past one end nearer its other end, or on it. The rib leaves the blend's end vertex
     /// `at` toward the rail end, so there its foot is the one a walk that way comes to, and the net is
-    /// carried on once, as far as that foot ([`Self::walked`], rows PF8900 and PF9053).
+    /// carried on once, as far as that foot ([`walked`], rows PF8900 and PF9053). Where no such walk is shown,
+    /// the foot on the net stands.
     #[allow(clippy::too_many_arguments)]
     fn end_box(
         &self,
@@ -10807,11 +10808,15 @@ impl Ctx<'_> {
                 Ok(i) => i.into_foot(),
                 Err(cause) => return off(cause),
             };
-            let walk = match at {
-                Some(v) if bounded => match self.walked(fs, v, q, reach, budget) {
-                    Ok(x) => x,
-                    Err(cause) => return off(cause),
-                },
+            let from = at.and_then(|v| self.body.vertex(v));
+            let ends = || self.body.face(f)?.uv_enclosure();
+            let walk = match from {
+                Some(v) if bounded => {
+                    match walked(fs, ends, v.point(), q, reach, budget, self.stop) {
+                        Ok(x) => x,
+                        Err(cause) => return off(cause),
+                    }
+                }
                 _ => None,
             };
             if let Some([start, end]) = walk {
@@ -10884,6 +10889,16 @@ impl Ctx<'_> {
                 };
                 if !(foot.distance <= reach) {
                     return Ok(None);
+                }
+                // the walked foot, not another in its box
+                if way.is_some() {
+                    let jet = wide.jet::<1>(foot.at, [Approach::Above; 2]);
+                    let part = |d: Option<Vec3>, by: f64| d.map_or(Vec3::ZERO, |d| d * by);
+                    let off = part(jet.get(1, 0), foot.at.x - slot.x)
+                        + part(jet.get(0, 1), foot.at.y - slot.y);
+                    if !(off.length() <= 2.0 * reach) {
+                        return Ok(None);
+                    }
                 }
                 *slot = nearest_turn(&wide, foot.at, raw.mid());
             }
@@ -10963,118 +10978,6 @@ impl Ctx<'_> {
             face: f,
             fits: (radius * (1.0 - margin / wide)).max(0.0),
         })
-    }
-
-    /// The parameters on the bounded surface `fs`, carried on by its end pieces, that a walk from the
-    /// blend's end vertex `v` straight toward `q` comes to: `[start, foot]`. `None` where the walk
-    /// does not close on `q` within `reach`, where the net holds that place itself, and where the walk leaves
-    /// it over a seam or a pole: there the surface goes on as another part of the net, and no end piece is
-    /// carried on.
-    ///
-    /// Each step goes along the surface toward `q` by the distance left, taken into the parameters at
-    /// the speed there. The chord is never longer than the way along the surface, so on an arc that
-    /// turns less than half way a step does not pass `q`, and the distance left shrinks with its
-    /// cube. The rib leaves the vertex toward the rail end and turns less than that, so of two feet on
-    /// a net that all but closes on itself this is the rib's (row PF8900); and it says how far the net
-    /// is carried on before it is, however much its end piece slows there (row PF9053). A parameter
-    /// past the domain is read on the end piece carried on ([`Surface::jet`]), so nothing is built
-    /// here.
-    // perf: PF8900, PF9053: one inversion and a few derivatives for each rail end on a net end face
-    fn walked(
-        &self,
-        fs: &Surface,
-        v: VertexId,
-        q: Point3,
-        reach: f64,
-        budget: &mut Budget,
-    ) -> Result<Option<[Point2; 2]>, SurfaceError> {
-        let Some(from) = self.body.vertex(v).map(scx_brep::Vertex::point) else {
-            return Ok(None);
-        };
-        let start = fs.invert(from, None, None, budget, self.stop)?.into_foot();
-        if !(start.distance <= reach) {
-            return Ok(None);
-        }
-        let d = fs.domain();
-        let clamp = |dom: ParamDomain, x: f64| match dom {
-            ParamDomain::Bounded(b) => x.clamp(b.min(), b.max()),
-            _ => x,
-        };
-        // whether `end` is a place only the net carried on has: past a side of its domain that is
-        // no single point (a pole) and does not meet the opposite side (a seam)
-        let past_own = |end: Point2| {
-            let near = Point2::new(clamp(d.u, end.x), clamp(d.v, end.y));
-            let here = fs.point(near);
-            if (here - q).length() <= reach {
-                return false;
-            }
-            let jet = fs.jet::<1>(near, [Approach::Above; 2]);
-            let meets =
-                |past: ParamDomain, x: f64, cross: Option<Vec3>, across: ParamDomain, u: bool| {
-                    let ParamDomain::Bounded(b) = past else {
-                        return false;
-                    };
-                    if b.contains_value(x, 0.0) {
-                        return false;
-                    }
-                    let other = if x < b.min() { b.max() } else { b.min() };
-                    let other = if u {
-                        Point2::new(other, near.y)
-                    } else {
-                        Point2::new(near.x, other)
-                    };
-                    let wide = match across {
-                        ParamDomain::Bounded(b) => b.length(),
-                        ParamDomain::Periodic { period, .. } => period,
-                        _ => f64::INFINITY,
-                    };
-                    (fs.point(other) - here).length() <= reach
-                        || cross.is_none_or(|t| t.length() * wide <= reach)
-                };
-            !meets(d.u, end.x, jet.get(0, 1), d.v, true)
-                && !meets(d.v, end.y, jet.get(1, 0), d.u, false)
-        };
-        let came = |left: f64, end: Point2| {
-            let in_turn = |dom: ParamDomain, x: f64| match dom {
-                ParamDomain::Periodic { period, base, .. } => base <= x && x <= base + period,
-                _ => true,
-            };
-            let own = in_turn(d.u, end.x) && in_turn(d.v, end.y);
-            (own && left <= reach && past_own(end)).then_some([start.at, end])
-        };
-        let mut at = start.at;
-        let mut left = f64::INFINITY;
-        let mut best = at;
-        loop {
-            budget.charge(1).map_err(SurfaceError::Exhausted)?;
-            let jet = fs.jet::<1>(at, [Approach::Above; 2]);
-            let (Some(p), Some(su), Some(sv)) = (jet.get(0, 0), jet.get(1, 0), jet.get(0, 1))
-            else {
-                return Ok(None);
-            };
-            let w = q - Point3::new(p.x, p.y, p.z);
-            let far = w.length();
-            // gaining less than a tenth: down at rounding, or no way to `q`
-            if !(far < 0.9 * left) {
-                return Ok(came(left, best));
-            }
-            (left, best) = (far, at);
-            if far == 0.0 {
-                return Ok(came(0.0, best));
-            }
-            // the direction along the surface toward `q`, in the parameters
-            let (uu, uv, vv) = (su.dot(su), su.dot(sv), sv.dot(sv));
-            let (cu, cv) = (w.dot(su), w.dot(sv));
-            let det = uu * vv - uv * uv;
-            let (du, dv) = ((cu * vv - cv * uv) / det, (cv * uu - cu * uv) / det);
-            let along = (su * du + sv * dv).length();
-            let by = far / along;
-            let next = Point2::new(at.x + by * du, at.y + by * dv);
-            if !(det > 0.0 && along > 0.0 && next.x.is_finite() && next.y.is_finite()) {
-                return Ok(came(left, best));
-            }
-            at = next;
-        }
     }
 
     /// Whether the blend uncovers more of end face `f` at its end vertex `v` (row PF6102): the
@@ -14180,6 +14083,180 @@ fn join_box(re: Extent2d, rails: &[FaceRail; 2], end: usize) -> Option<Extent2d>
     Extent2d::from_bounds(lo, y.min(), hi, y.max())
 }
 
+/// The parameters on the bounded surface `fs`, carried on by its end pieces, that a walk from the
+/// place `from` on it (a blend's end vertex) straight toward `q` comes to: `[start, foot]`, where the walk
+/// is shown to be the way to `q` past the net's own end there, else `None`. `face` gives the box
+/// the face on it that ends at `from` reaches in uv ([`scx_brep::Face::uv_enclosure`]: its loops' own box
+/// may pass its end far), read only where a walk comes to `q`.
+///
+/// Each step goes along the surface toward `q` by the distance left, taken into the parameters at the
+/// speed there, so where the speed grows a step may pass a foot and land on a further one, and the
+/// net's own domain may hold `q` on the way. So what the walk comes to is only a place to try:
+///
+/// - It is a place the net does not hold itself, not over a seam or a pole: there the surface goes on as
+///   another part of the net.
+/// - `from` stands on each side of `face` it lies past. The way there is then off the face from the
+///   first: over what the net has left past the face's end, if any, and on the end piece carried on.
+/// - All that way the surface goes toward `q` ([`nears`]), so it does not pass `q` before.
+///
+/// It says which end of a net that all but closes on itself is carried on (row PF8900: a log under a
+/// block, its two ends the block's walls), and how far, however much its end piece slows there (row
+/// PF9053). A parameter past the domain is read on the end piece carried on ([`Surface::jet`]), so
+/// nothing is built here.
+// perf: PF8900, PF9053: one inversion and a few derivatives for each rail end on a net end face, and
+// the derivatives' boxes along the way where one is carried on
+fn walked(
+    fs: &Surface,
+    face: impl FnOnce() -> Option<Extent2d>,
+    from: Point3,
+    q: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point2; 2]>, SurfaceError> {
+    let start = fs.invert(from, None, None, budget, stop)?.into_foot();
+    if !(start.distance <= reach) {
+        return Ok(None);
+    }
+    let d = fs.domain();
+    let clamp = |dom: ParamDomain, x: f64| match dom {
+        ParamDomain::Bounded(b) => x.clamp(b.min(), b.max()),
+        _ => x,
+    };
+    // whether `end` is a place only the net carried on has: past a side of its domain that is
+    // no single point (a pole) and does not meet the opposite side (a seam)
+    let past_own = |end: Point2| {
+        let near = Point2::new(clamp(d.u, end.x), clamp(d.v, end.y));
+        let here = fs.point(near);
+        if (here - q).length() <= reach {
+            return false;
+        }
+        let jet = fs.jet::<1>(near, [Approach::Above; 2]);
+        let meets =
+            |past: ParamDomain, x: f64, cross: Option<Vec3>, across: ParamDomain, u: bool| {
+                let ParamDomain::Bounded(b) = past else {
+                    return false;
+                };
+                if b.contains_value(x, 0.0) {
+                    return false;
+                }
+                let other = if x < b.min() { b.max() } else { b.min() };
+                let other = if u {
+                    Point2::new(other, near.y)
+                } else {
+                    Point2::new(near.x, other)
+                };
+                let wide = match across {
+                    ParamDomain::Bounded(b) => b.length(),
+                    ParamDomain::Periodic { period, .. } => period,
+                    _ => f64::INFINITY,
+                };
+                (fs.point(other) - here).length() <= reach
+                    || cross.is_none_or(|t| t.length() * wide <= reach)
+            };
+        !meets(d.u, end.x, jet.get(0, 1), d.v, true)
+            && !meets(d.v, end.y, jet.get(1, 0), d.u, false)
+    };
+    let mut at = start.at;
+    let mut left = f64::INFINITY;
+    let mut best = at;
+    loop {
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        let jet = fs.jet::<1>(at, [Approach::Above; 2]);
+        let (Some(p), Some(su), Some(sv)) = (jet.get(0, 0), jet.get(1, 0), jet.get(0, 1)) else {
+            return Ok(None);
+        };
+        let w = q - Point3::new(p.x, p.y, p.z);
+        let far = w.length();
+        // gaining less than a tenth: down at rounding, or no way to `q`
+        if !(far < 0.9 * left) {
+            break;
+        }
+        (left, best) = (far, at);
+        if far == 0.0 {
+            break;
+        }
+        // the direction along the surface toward `q`, in the parameters
+        let (uu, uv, vv) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let (cu, cv) = (w.dot(su), w.dot(sv));
+        let det = uu * vv - uv * uv;
+        let (du, dv) = ((cu * vv - cv * uv) / det, (cv * uu - cu * uv) / det);
+        let along = (su * du + sv * dv).length();
+        let by = far / along;
+        let next = Point2::new(at.x + by * du, at.y + by * dv);
+        if !(det > 0.0 && along > 0.0 && next.x.is_finite() && next.y.is_finite()) {
+            break;
+        }
+        at = next;
+    }
+    let in_turn = |dom: ParamDomain, x: f64| match dom {
+        ParamDomain::Periodic { period, base, .. } => base <= x && x <= base + period,
+        _ => true,
+    };
+    if !(in_turn(d.u, best.x) && in_turn(d.v, best.y) && left <= reach && past_own(best)) {
+        return Ok(None);
+    }
+    let Some(face) = face() else {
+        return Ok(None);
+    };
+    // the face's sides the walk ends past, where the vertex has to be
+    let side = |u: bool, x: f64| {
+        let b = if u {
+            face.x_interval()
+        } else {
+            face.y_interval()
+        };
+        let on = x.clamp(b.min(), b.max());
+        let at = if u {
+            Point2::new(on, best.y)
+        } else {
+            Point2::new(best.x, on)
+        };
+        ((fs.point(best) - fs.point(at)).length() > reach).then_some(on)
+    };
+    let (u, v) = (side(true, best.x), side(false, best.y));
+    let out = Point2::new(u.unwrap_or(start.at.x), v.unwrap_or(start.at.y));
+    let stands = (u.is_some() || v.is_some()) && (fs.point(out) - from).length() <= reach;
+    if !stands || !nears(fs, [out, best], q - from, budget)? {
+        return Ok(None);
+    }
+    Ok(Some([start.at, best]))
+}
+
+/// Whether `fs`, carried on by its end pieces, goes toward `way` all along the straight line `[a, b]` in
+/// its parameters: its derivative along the line has a part along `way` above zero over boxes that cover
+/// the line, so no plane square to `way` is met twice. `false` where the boxes do not show it.
+fn nears(
+    fs: &Surface,
+    [a, b]: [Point2; 2],
+    way: Vec3,
+    budget: &mut Budget,
+) -> Result<bool, SurfaceError> {
+    /// The most halvings of the line: an arc of a third of a turn takes four.
+    const HALVINGS: u32 = 8;
+    let d = b - a;
+    let at = |k: f64| Point2::new(a.x + d.x * k, a.y + d.y * k);
+    let along =
+        |s: Vec3<Ivl>| s.x.times_point(way.x) + s.y.times_point(way.y) + s.z.times_point(way.z);
+    let mut left = vec![(0.0, 1.0, 0)];
+    while let Some((lo, hi, cut)) = left.pop() {
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        // none over a box so wide that a weight carried on is not shown above zero: halved too
+        let gain = bounds(&[at(lo), at(hi)])
+            .and_then(|b| fs.jet1_over(b))
+            .map(|jet| along(jet.su).times_point(d.x) + along(jet.sv).times_point(d.y));
+        if gain.is_some_and(|g| g.lo > 0.0) {
+            continue;
+        }
+        if gain.is_some_and(|g| g.hi <= 0.0) || cut == HALVINGS {
+            return Ok(false);
+        }
+        let mid = 0.5 * (lo + hi);
+        left.extend([(lo, mid, cut + 1), (mid, hi, cut + 1)]);
+    }
+    Ok(true)
+}
+
 /// `b` widened by [`PAD`] of each side (and a little where a side has no width).
 pub(crate) fn padded(b: &Extent2d) -> Option<Extent2d> {
     let (x, y) = (b.x_interval(), b.y_interval());
@@ -17085,5 +17162,133 @@ mod far_tests {
         ));
         assert!(revolves(Some(off(bar(0.0, 0.0, 5.2), Some(ring))), hole()));
         assert!(!revolves(None, bar(0.0, 1e-4, 5.0)));
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    const T: f64 = 0.54;
+    const REACH: f64 = 1e-5;
+
+    /// The sheet `(x(t), v, z(t))`, `x = t + a t^2 (1 - 2t/3)` with `x(0.54) = 1.5` and
+    /// `z = 5 t^2 (t - 0.54) (t - 1.5)` (t2 1299C), over `t` in `on`, one Bezier piece on `[0, 1]`,
+    /// its axes exchanged where `swap`. `x(1.5) = 1.5` too: carried on, it comes to `(1.5, v, 0)` twice.
+    fn sheet(on: [f64; 2], swap: bool) -> Surface {
+        let a = 1.5 / (T * T);
+        let x = [0.0, 1.0, a, -2.0 * a / 3.0, 0.0];
+        let z = [0.0, 0.0, 7.5 * T, -5.0 * (T + 1.5), 5.0];
+        let mut rows = Vec::new();
+        for i in 0..5_usize {
+            // the blossom of each power at `4 - i` times one end and `i` times the other
+            let mut e = [1.0, 0.0, 0.0, 0.0, 0.0];
+            for k in 0..4 {
+                let s = if k < 4 - i { on[0] } else { on[1] };
+                for m in (1..5).rev() {
+                    e[m] += s * e[m - 1];
+                }
+            }
+            let at = |c: [f64; 5]| -> f64 {
+                (0..5)
+                    .map(|k| c[k] * e[k] / [1.0, 4.0, 6.0, 4.0, 1.0][k])
+                    .sum()
+            };
+            rows.push([at(x), at(z)]);
+        }
+        let ends = |p: usize| {
+            let t = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+            KnotVector::new(p, t).unwrap()
+        };
+        let p = |i: usize, v: usize| [rows[i][0], [0.0, 1.0][v], rows[i][1]];
+        let net = if swap {
+            let points = (0..2).flat_map(|v| (0..5).map(move |i| (i, v)));
+            let net = Net::new(2, 5, points.map(|(i, v)| p(i, v)).collect()).unwrap();
+            NurbsSurface::new(ends(1), ends(4), net, None)
+        } else {
+            let points = (0..5).flat_map(|i| (0..2).map(move |v| (i, v)));
+            let net = Net::new(5, 2, points.map(|(i, v)| p(i, v)).collect()).unwrap();
+            NurbsSurface::new(ends(4), ends(1), net, None)
+        };
+        Surface::Nurbs(Arc::new(net.unwrap()))
+    }
+
+    /// The walk from the end of the face over the whole sheet.
+    fn walk(fs: &Surface, from: Point3, q: Point3) -> Option<[Point2; 2]> {
+        walk_off(fs, [0.0, 1.0], from, q)
+    }
+
+    /// The walk from the end of the face over `on` of the sheet, along both axes.
+    fn walk_off(fs: &Surface, on: [f64; 2], from: Point3, q: Point3) -> Option<[Point2; 2]> {
+        let face = Extent2d::from_bounds(on[0], on[0], on[1], on[1]).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        walked(fs, || Some(face), from, q, REACH, &mut budget, &stop).unwrap()
+    }
+
+    /// A net often runs on a little past its face. The way out over that is the way where the face ends at
+    /// the vertex, and is not where the face goes on past it.
+    #[test]
+    fn a_walk_off_the_face_goes_over_what_the_net_has_left() {
+        let h = 0.05;
+        let far = |t: f64| (t + h) / h;
+        let fs = sheet([-h, 0.0], false);
+        let end = far(-0.2 * h);
+        let from = fs.point(Point2::new(end, 0.0));
+        let q = fs.point(Point2::new(far(0.05), 0.0));
+        let [_, foot] = walk_off(&fs, [0.0, end], from, q).unwrap();
+        assert!((foot.x - far(0.05)).abs() < 1e-3, "{foot:?}");
+        assert_eq!(walk(&fs, from, q), None);
+    }
+
+    /// t2 1299C: `(1.5, 0, 0)` is on the sheet at `t = 0.54`, and on the sheet carried on past its far end at
+    /// `t = 1.5`, where one step of the walk from `(0, 0, 0)` lands. The walk starts into the sheet and
+    /// leaves it over the end across, so the foot on the sheet stands, whichever axis the sheet runs along.
+    #[test]
+    fn a_walk_over_the_sheet_and_out_across_it_is_no_way() {
+        let q = Point3::new(1.5, 0.0, 0.0);
+        for swap in [false, true] {
+            let fs = sheet([0.0, 1.0], swap);
+            let far = if swap {
+                Point2::new(0.0, 1.5)
+            } else {
+                Point2::new(1.5, 0.0)
+            };
+            assert!((fs.point(far) - q).length() < 1e-12);
+            assert_eq!(walk(&fs, Point3::ORIGIN, q), None, "swap {swap}");
+        }
+    }
+
+    /// The same curve, the sheet's end at the start of it: the way to `(1.5, 0, 0)` is past the sheet's own
+    /// end there, but the step lands on the second foot, the first passed. It is not taken. A place
+    /// before the curve turns back is.
+    #[test]
+    fn a_walk_that_passes_a_foot_carried_on_is_no_way() {
+        let h = 0.05;
+        let far = |t: f64| (t + h) / h;
+        for swap in [false, true] {
+            let fs = sheet([-h, 0.0], swap);
+            let on = |t: f64| {
+                if swap {
+                    Point2::new(0.0, far(t))
+                } else {
+                    Point2::new(far(t), 0.0)
+                }
+            };
+            let q = Point3::new(1.5, 0.0, 0.0);
+            for t in [T, 1.5] {
+                assert!((fs.point(on(t)) - q).length() < 1e-9, "{t}");
+            }
+            if let Some([_, end]) = walk(&fs, Point3::ORIGIN, q) {
+                assert!((fs.point(end) - q).length() <= REACH);
+                assert!((end - on(T)).length() < 1e-3, "swap {swap}: {end:?}");
+            }
+            let q = fs.point(on(0.1));
+            let [_, end] = walk(&fs, Point3::ORIGIN, q).unwrap();
+            assert!((end - on(0.1)).length() < 1e-3, "swap {swap}: {end:?}");
+        }
     }
 }

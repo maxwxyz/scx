@@ -1814,6 +1814,91 @@ fn a_chamfer_that_closes_a_net_on_itself_names_the_size_that_fits() {
     }
 }
 
+/// A bar 3 deep whose top is one net, the curve `(t + a t^2 (1 - 2t/3), 5 t^2 (t - 0.54)(t - 1.5))` with
+/// `a = 1.5 / 0.54^2`, `t` in 0..1, drawn along `y` (t2 1299C). A blend of 1.5 on its upright edge at the
+/// curve's start has a rail end at `(1.5, 0, 0)`, which the top holds at `t = 0.54`; carried on past its far
+/// end it comes there again, at 1.5. The blend ends on the top itself, as one of 1.2 does, also where a
+/// vertex splits the side edge at that place.
+#[test]
+fn a_blend_on_a_net_that_comes_back_past_its_far_end_ends_on_the_net() {
+    let t = 0.54;
+    let a = 1.5 / (t * t);
+    let x = move |u: f64| u + a * u * u * (1.0 - 2.0 * u / 3.0);
+    let z = move |u: f64| 5.0 * u * u * (u - t) * (u - 1.5);
+    let p = Point2::new;
+    let end = p(x(1.0), z(1.0));
+    let curve = [
+        p(0.0, 0.0),
+        p(0.25, 0.0),
+        p(0.5 + a / 6.0, 1.25 * t),
+        p(0.75 + a / 3.0, 5.0 * (3.0 * t / 4.0 - (t + 1.5) / 4.0)),
+        end,
+    ];
+    let back: Vec<Point2> = curve.iter().rev().copied().collect();
+    let segs = vec![
+        Segment::line(p(0.0, -10.0), p(end.x, -10.0)),
+        Segment::line(p(end.x, -10.0), end),
+        Segment::bezier(&back).unwrap(),
+        Segment::line(p(0.0, 0.0), p(0.0, -10.0)),
+    ];
+    let out = Vec3::new(0.0, -1.0, 0.0);
+    let at = Frame::new(Point3::ORIGIN, out, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let bar = with_cx(|cx| {
+        let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+        scx_make::extrude(&region, &at, Span::new(mm(-3.0), mm(0.0)), cx)
+            .unwrap()
+            .body
+    });
+    let whole = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
+    // the front side edge, cut where the rail of 1.5 comes to it
+    let split = {
+        let e = edge_at(&whole, [x(0.5), 0.0, z(0.5)]);
+        let EdgeShape::Curve { curve, interval } = whole.edge(e).unwrap().shape().clone() else {
+            panic!("no curve")
+        };
+        let past = |s: f64| curve.point(s).x > 1.5;
+        let (mut lo, mut hi) = (interval.min(), interval.max());
+        let up = past(hi);
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if past(mid) == up { hi = mid } else { lo = mid }
+        }
+        with_cx(|cx| scx_local::split_edge(&whole, e, lo, cx).unwrap().done.body)
+    };
+    // the top's height over a place `d` from the edge
+    let height = |d: f64| {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if x(mid) > d { hi = mid } else { lo = mid }
+        }
+        10.0 + z(lo)
+    };
+    let mut off = Vec::new();
+    for (what, b) in [("whole", &whole), ("split", &split)] {
+        let e = edge_at(b, [0.0, 0.0, -5.0]);
+        for d in [1.2, 1.5] {
+            let n = 20_000;
+            let cut: f64 = (0..n)
+                .map(|i| {
+                    let u = d * (f64::from(i) + 0.5) / f64::from(n);
+                    (d - u) * height(u) * d / f64::from(n)
+                })
+                .sum();
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let set = twin_settings().with_proofs(proofs);
+                let what = format!("{what}, {d} {proofs:?}");
+                let out = chamfer_edge(&set, b, e, d, SurfaceExtension::Follow);
+                off.extend(against(b, out, cut).map(|m| format!("{what}, chamfer: {m}")));
+                let out = round_edge(set, b, e, d, SurfaceExtension::Follow);
+                let want = over_corner(d, 0.0, d, height);
+                off.extend(against(b, out, want).map(|m| format!("{what}, round: {m}")));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
 /// A block on a log that sticks out under it, its end face or its wall split along a line from the
 /// foot of the rounded edge up across it: the support is two faces on one plane that part at the
 /// vertex, and the log is there under the whole round. A round of 16 across a split end lands on the
