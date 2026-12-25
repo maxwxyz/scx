@@ -2,11 +2,12 @@
 //! The process that runs the inputs of one target, and the watch over it.
 
 use std::fs;
+use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use scx_fuzz::mutate::{Rng, mutate};
@@ -18,7 +19,8 @@ use scx_num::budget::Stop;
 pub const ENDED: i32 = 3;
 /// The most memory a worker may hold, in bytes: five times what the seeds and their changes take.
 const MEMORY: u64 = 512 << 20;
-/// The most findings kept of one name without a place in the code (`timeout`, `memory`, `abort`).
+/// The most findings a run keeps of a kind that names no place (`timeout`, `memory`, `abort`), and
+/// the most inputs kept that were only slow.
 const EACH: usize = 10;
 /// The most inputs kept to change further.
 const POOL: usize = 5000;
@@ -38,7 +40,7 @@ impl Clock {
     }
 }
 
-/// The directory of one target's findings.
+/// The directory of one target's findings. What earlier runs left in it stays.
 pub struct Findings(PathBuf);
 
 impl Findings {
@@ -47,6 +49,15 @@ impl Findings {
             fs::create_dir_all(dir.join(part)).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         Ok(Self(dir.to_path_buf()))
+    }
+
+    /// The directory at the start of a run, which has found nothing yet.
+    pub fn of_new_run(dir: &Path) -> Result<Self, String> {
+        let findings = Self::at(dir)?;
+        let _ = fs::remove_file(findings.current());
+        let list = findings.list();
+        fs::write(&list, "").map_err(|e| format!("{}: {e}", list.display()))?;
+        Ok(findings)
     }
 
     /// Keeps up to [`EACH`] inputs that came back only once their stop flag was set: no finding,
@@ -59,30 +70,48 @@ impl Findings {
         fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
     }
 
+    /// The input about to run, for the process that finds this one ended.
     fn current(&self) -> PathBuf {
         self.0.join("current.step")
     }
 
-    /// The findings' input files.
-    fn files(&self) -> Result<Vec<PathBuf>, String> {
+    /// The names of the findings of the run going on, a line each: its processes come and go.
+    fn list(&self) -> PathBuf {
+        self.0.join("found.txt")
+    }
+
+    /// The names of what this run found.
+    pub fn of_run(&self) -> Result<Vec<String>, String> {
+        let list = self.list();
+        let text = fs::read_to_string(&list).map_err(|e| format!("{}: {e}", list.display()))?;
+        Ok(text.lines().map(str::to_owned).collect())
+    }
+
+    /// Keeps `text` as a finding of this run, up to `most` of one `kind`, as `KIND-N`: the first
+    /// `N` no other input has, one of an earlier run included.
+    fn keep(
+        &self,
+        target: Target,
+        (kind, most): (&str, usize),
+        detail: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let of_run = self.of_run()?;
+        let is_kind = |l: &&String| l.rsplit_once('-').is_some_and(|(k, _)| k == kind);
+        if of_run.iter().filter(is_kind).count() >= most {
+            return Ok(());
+        }
         let dir = self.0.join("findings");
-        let mut v: Vec<PathBuf> = fs::read_dir(&dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?
-            .filter_map(|e| Some(e.ok()?.path()))
-            .filter(|p| p.extension().is_some_and(|e| e == "step"))
-            .collect();
-        v.sort();
-        Ok(v)
-    }
-
-    pub fn count(&self) -> Result<usize, String> {
-        Ok(self.files()?.len())
-    }
-
-    /// Keeps `text` as the finding `name`: the first of that name.
-    fn keep(&self, target: Target, name: &str, detail: &str, text: &str) -> Result<(), String> {
-        let file = self.0.join("findings").join(format!("{name}.step"));
-        if file.exists() {
+        let mut n = 1;
+        let (name, file) = loop {
+            let name = format!("{kind}-{n}");
+            let file = dir.join(format!("{name}.step"));
+            if !file.exists() || fs::read(&file).is_ok_and(|t| t == text.as_bytes()) {
+                break (name, file);
+            }
+            n += 1;
+        };
+        if of_run.contains(&name) {
             return Ok(());
         }
         // One line, whatever the input put into the message.
@@ -90,24 +119,16 @@ impl Findings {
         println!("{}: FOUND {name}: {detail}", target.name());
         fs::write(&file, text)
             .and_then(|()| fs::write(file.with_extension("txt"), detail))
+            .and_then(|()| fs::OpenOptions::new().append(true).open(self.list()))
+            .and_then(|mut list| writeln!(list, "{name}"))
             .map_err(|e| format!("{}: {e}", file.display()))
     }
 
-    /// Keeps the input running now, up to [`EACH`] of one `kind`.
-    pub fn keep_current(&self, target: Target, kind: &str, detail: &str) -> Result<(), String> {
-        let text = fs::read_to_string(self.current()).map_err(|e| e.to_string())?;
-        for n in 1..=EACH {
-            let name = format!("{kind}-{n}");
-            if !self
-                .0
-                .join("findings")
-                .join(format!("{name}.step"))
-                .exists()
-            {
-                return self.keep(target, &name, detail, &text);
-            }
-        }
-        Ok(())
+    /// Keeps the input that ended its process.
+    pub fn keep_abort(&self, target: Target, detail: &str) -> Result<(), String> {
+        let file = self.current();
+        let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        self.keep(target, ("abort", EACH), detail, &text)
     }
 }
 
@@ -156,84 +177,123 @@ fn one(target: Target, text: &str, stop: &Stop) -> Result<Answer, (String, Strin
     }
 }
 
+/// An input being run and the watch over it: made as it starts, and its own.
+struct Input {
+    text: String,
+    since: Clock,
+    stop: Stop,
+}
+
 /// What the thread that runs the inputs shares with the one that watches it.
 #[derive(Default)]
 struct Shared {
+    /// The input being run; none between two.
+    running: Mutex<Option<Arc<Input>>>,
+    /// The one running is given up: no other follows.
+    given_up: AtomicBool,
+    /// The time is over: no other input starts.
+    over: AtomicBool,
+    /// Every input is run.
+    done: AtomicBool,
     /// The inputs started.
     started: AtomicU64,
-    /// The stop flag of the one running.
-    stop: Mutex<Arc<Stop>>,
     /// The inputs stopped by their flag.
     stopped: AtomicU64,
     /// The inputs kept to change further.
     kept: AtomicU64,
-    /// Every input is run.
-    done: AtomicBool,
 }
 
 impl Shared {
-    fn next(&self) -> Arc<Stop> {
-        let stop = Arc::new(Stop::new());
-        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = Arc::clone(&stop);
+    fn running(&self) -> MutexGuard<'_, Option<Arc<Input>>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn start(&self, text: String) -> Arc<Input> {
+        let input = Arc::new(Input {
+            text,
+            since: Clock::start(),
+            stop: Stop::new(),
+        });
+        *self.running() = Some(Arc::clone(&input));
         self.started.fetch_add(1, Ordering::SeqCst);
-        stop
+        input
+    }
+
+    /// The input came back. Does not return where the watch gave it up: the process ends.
+    fn end(&self) {
+        *self.running() = None;
+        while self.given_up.load(Ordering::SeqCst) {
+            std::thread::park();
+        }
+    }
+
+    /// Sets the stop flag of the input running, or gives it up, where its time or the memory is
+    /// over. It is the one running until this returns: [`Shared::end`] waits for the lock.
+    fn look(&self, target: Target) -> Option<End> {
+        let running = self.running();
+        let input = running.as_ref()?;
+        let passed = input.since.passed();
+        if target.stop_after().is_some_and(|t| passed > t) && !input.stop.is_set() {
+            input.stop.set();
+            self.stopped.fetch_add(1, Ordering::SeqCst);
+        }
+        let (kind, detail) = if passed > target.give_up_after() {
+            let after = target.stop_after().map_or_else(String::new, |t| {
+                let after = passed.saturating_sub(t).as_secs();
+                format!(", {after} s after its stop flag was set")
+            });
+            let detail = format!("still running after {} s{after}", passed.as_secs());
+            ("timeout", detail)
+        } else {
+            let held = memory().filter(|m| *m > MEMORY)?;
+            ("memory", format!("{held} bytes held"))
+        };
+        self.given_up.store(true, Ordering::SeqCst);
+        Some(End::GivenUp {
+            input: Arc::clone(input),
+            kind,
+            detail,
+        })
     }
 }
 
 /// How a watch ended.
 enum End {
+    /// Every input came back.
     Done,
-    Time,
-    /// The input running then is a finding of this kind.
-    Kept(&'static str, String),
+    /// This one is a finding of this kind.
+    GivenUp {
+        input: Arc<Input>,
+        kind: &'static str,
+        detail: String,
+    },
 }
 
-/// Watches over the inputs until all are run, `total` is over, or one takes too much.
+/// Watches over the inputs until all are run or one takes too much. After `total` no other
+/// starts, and the one running then has its own time to the end.
 fn watch(target: Target, shared: &Shared, total: Duration) -> End {
     let clock = Clock::start();
-    let (mut at, mut since, mut said) = (0, Clock::start(), 0);
+    let mut said = 0;
     loop {
         std::thread::sleep(Duration::from_millis(20));
         if shared.done.load(Ordering::SeqCst) {
             return End::Done;
         }
-        let now = shared.started.load(Ordering::SeqCst);
-        if now != at {
-            (at, since) = (now, Clock::start());
+        if let Some(end) = shared.look(target) {
+            return end;
         }
-        let stop = Arc::clone(&shared.stop.lock().unwrap_or_else(PoisonError::into_inner));
-        if target.stop_after().is_some_and(|t| since.passed() > t) && !stop.is_set() {
-            stop.set();
-            shared.stopped.fetch_add(1, Ordering::SeqCst);
-        }
-        if since.passed() > target.give_up_after() {
-            let after = target.stop_after().map_or_else(String::new, |t| {
-                format!(
-                    ", {} s after its stop flag was set",
-                    since.passed().saturating_sub(t).as_secs()
-                )
-            });
-            return End::Kept(
-                "timeout",
-                format!("still running after {} s{after}", since.passed().as_secs()),
-            );
-        }
-        if let Some(held) = memory().filter(|m| *m > MEMORY) {
-            return End::Kept("memory", format!("{held} bytes held"));
-        }
+        let ends = clock.passed() > total && !shared.over.swap(true, Ordering::SeqCst);
         let minute = clock.passed().as_secs() / 60;
-        if minute != said || clock.passed() > total {
+        if minute != said || ends {
             said = minute;
             println!(
-                "{}: {} s, {now} inputs, {} kept to change further, {} stopped by their flag",
+                "{}: {} s, {} inputs, {} kept to change further, {} stopped by their flag",
                 target.name(),
                 clock.passed().as_secs(),
+                shared.started.load(Ordering::SeqCst),
                 shared.kept.load(Ordering::SeqCst),
                 shared.stopped.load(Ordering::SeqCst),
             );
-        }
-        if clock.passed() > total {
-            return End::Time;
         }
     }
 }
@@ -266,7 +326,7 @@ pub fn work(target: Target, total: Duration, seed: u64, dir: &Path) -> Result<Ex
             for i in (1..first.len()).rev() {
                 first.swap(i, rng.below(i + 1));
             }
-            loop {
+            while !shared.over.load(Ordering::SeqCst) {
                 let from_seed = first.pop();
                 let fresh = from_seed.is_none();
                 let text = from_seed.unwrap_or_else(|| {
@@ -275,21 +335,26 @@ pub fn work(target: Target, total: Duration, seed: u64, dir: &Path) -> Result<Ex
                     mutate(&mut rng, base, other, target.changes())
                 });
                 fs::write(findings.current(), &text).map_err(|e| e.to_string())?;
-                let stop = shared.next();
-                match one(target, &text, &stop) {
-                    Err((name, detail)) => findings.keep(target, &name, &detail, &text)?,
+                let input = shared.start(text);
+                let got = one(target, &input.text, &input.stop);
+                shared.end();
+                match got {
+                    Err((name, detail)) => {
+                        findings.keep(target, (&name, 1), &detail, &input.text)?;
+                    }
                     // Not kept to change further: it would slow every input made from it.
-                    Ok(_) if stop.is_set() => findings.keep_stopped(&text)?,
+                    Ok(_) if input.stop.is_set() => findings.keep_stopped(&input.text)?,
                     Ok(answer) => {
                         let before = known.len();
                         known.extend(answer.0);
                         if fresh && known.len() > before && pool.len() < POOL {
-                            pool.push(text);
+                            pool.push(input.text.clone());
                             shared.kept.fetch_add(1, Ordering::SeqCst);
                         }
                     }
                 }
             }
+            Ok(())
         }
     };
     let worker = std::thread::spawn({
@@ -301,14 +366,18 @@ pub fn work(target: Target, total: Duration, seed: u64, dir: &Path) -> Result<Ex
         }
     });
     match watch(target, &shared, total) {
-        End::Time => Ok(ExitCode::SUCCESS),
-        End::Kept(kind, detail) => {
-            findings.keep_current(target, kind, &detail)?;
+        End::GivenUp {
+            input,
+            kind,
+            detail,
+        } => {
+            findings.keep(target, (kind, EACH), &detail, &input.text)?;
+            // Not a return: the input may still be running.
             std::process::exit(ENDED);
         }
         End::Done => match worker.join() {
-            Ok(Err(e)) => Err(e),
-            _ => Err("the inputs ended".to_owned()),
+            Ok(ended) => ended.map(|()| ExitCode::SUCCESS),
+            Err(_) => Err("the harness panicked".to_owned()),
         },
     }
 }
@@ -319,19 +388,20 @@ pub fn replay(target: Target, file: &Path) -> Result<ExitCode, String> {
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let shared = Arc::new(Shared::default());
     hear_panics();
-    let stop = shared.next();
     let clock = Clock::start();
+    let input = shared.start(text);
     let worker = std::thread::spawn({
         let shared = Arc::clone(&shared);
         move || {
-            let got = one(target, &text, &stop);
+            let got = one(target, &input.text, &input.stop);
+            shared.end();
             shared.done.store(true, Ordering::SeqCst);
             got
         }
     });
     let found = match watch(target, &shared, Duration::MAX) {
-        End::Kept(kind, detail) => Some((kind.to_owned(), detail)),
-        _ => match worker.join() {
+        End::GivenUp { kind, detail, .. } => Some((kind.to_owned(), detail)),
+        End::Done => match worker.join() {
             Ok(got) => got.err(),
             Err(_) => Some(("panic".to_owned(), String::new())),
         },
@@ -344,4 +414,61 @@ pub fn replay(target: Target, file: &Path) -> Result<ExitCode, String> {
     println!("FOUND {name}: {} ({ms} ms)", detail.escape_debug());
     // Not a return: the input may still be running.
     std::process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A worker that runs `inputs`, each for its time, until the watch says no other starts.
+    fn worker(shared: &Arc<Shared>, inputs: &'static [(&str, u64)]) {
+        let shared = Arc::clone(shared);
+        std::thread::spawn(move || {
+            for (text, ms) in inputs {
+                if shared.over.load(Ordering::SeqCst) {
+                    break;
+                }
+                let _input = shared.start((*text).to_owned());
+                std::thread::sleep(Duration::from_millis(*ms));
+                shared.end();
+            }
+            shared.done.store(true, Ordering::SeqCst);
+        });
+    }
+
+    /// The input running when the time is over is watched to its own end; no other starts.
+    #[test]
+    fn the_last_input_has_its_own_time() {
+        let shared = Arc::new(Shared::default());
+        worker(&shared, &[("short", 300), ("next", 300)]);
+        assert!(matches!(
+            watch(Target::Trap, &shared, Duration::ZERO),
+            End::Done
+        ));
+        assert_eq!(shared.started.load(Ordering::SeqCst), 1);
+
+        // One that does not come back in time is a finding, and holds the input itself.
+        let shared = Arc::new(Shared::default());
+        worker(&shared, &[("long", 1500), ("next", 300)]);
+        let End::GivenUp { input, kind, .. } = watch(Target::Trap, &shared, Duration::ZERO) else {
+            panic!("no finding");
+        };
+        assert_eq!((input.text.as_str(), kind), ("long", "timeout"));
+        // It came back meanwhile: the worker goes no further.
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(shared.started.load(Ordering::SeqCst), 1);
+        assert!(!shared.done.load(Ordering::SeqCst));
+    }
+
+    /// The time of one input is not counted against the next: each has a second here.
+    #[test]
+    fn each_input_has_its_own_time() {
+        let shared = Arc::new(Shared::default());
+        worker(&shared, &[("a", 600), ("b", 600), ("c", 600)]);
+        assert!(matches!(
+            watch(Target::Trap, &shared, Duration::MAX),
+            End::Done
+        ));
+        assert_eq!(shared.started.load(Ordering::SeqCst), 3);
+    }
 }

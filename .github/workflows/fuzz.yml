@@ -34,7 +34,7 @@ jobs:
           SEED: ${{ github.run_id }}
         run: cargo run --release --manifest-path crates/scx-fuzz/Cargo.toml -- run --seconds 900 --seed "$SEED" --out fuzz-out
       - name: Keep the findings
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-findings

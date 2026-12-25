@@ -9,7 +9,7 @@
 //!
 //! `run` starts one process for each target, and starts it again when an input ended it. Each
 //! writes an input to `DIR/TARGET/current.step` before it is run, so that none is lost. `run` and
-//! `replay` exit 1 when there is a finding.
+//! `replay` exit 1 when they find something; what an earlier run left in `DIR` does not count.
 
 mod reduce;
 mod work;
@@ -63,7 +63,11 @@ fn run(args: &[&str]) -> Result<ExitCode, String> {
             "--seconds" => seconds = number(value()?)?,
             "--seed" => seed = number(value()?)?,
             "--out" => out = PathBuf::from(value()?),
-            name => targets.push(of(name)?),
+            // Two of one target would write to the same directory.
+            name => match of(name)? {
+                t if targets.contains(&t) => return Err(format!("`{name}` is named twice")),
+                t => targets.push(t),
+            },
         }
     }
     if targets.is_empty() {
@@ -93,9 +97,9 @@ fn run(args: &[&str]) -> Result<ExitCode, String> {
 }
 
 /// Runs `target` for `seconds`, its process started again when an input ended it: the number of
-/// findings in `dir`.
+/// findings of this run, all kept in `dir`.
 fn supervise(target: Target, seconds: u64, seed: u64, dir: &Path) -> Result<usize, String> {
-    let findings = work::Findings::at(dir)?;
+    let findings = work::Findings::of_new_run(dir)?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let clock = work::Clock::start();
     for again in 0..RESTARTS {
@@ -114,8 +118,8 @@ fn supervise(target: Target, seconds: u64, seed: u64, dir: &Path) -> Result<usiz
             Some(work::ENDED) => {}
             Some(2) => return Err("the worker could not start".to_owned()),
             // A signal: a stack overflow or an allocation that failed ends the process.
-            _ => findings.keep_current(target, "abort", &status.to_string())?,
+            _ => findings.keep_abort(target, &status.to_string())?,
         }
     }
-    findings.count()
+    Ok(findings.of_run()?.len())
 }

@@ -34,6 +34,9 @@ fn every_seed_is_within_the_limit_and_read_with_no_finding() {
     for (i, text) in all.iter().enumerate() {
         let name = seeds::FILES.get(i).unwrap_or(&"product data");
         assert!(text.len() <= MAX_INPUT, "{name}: {} bytes", text.len());
+        // A target passes over a text the parser refuses.
+        let parsed = scx_p21::parse(text);
+        assert!(parsed.is_ok(), "{name}: {:?}", parsed.err());
         for t in [Target::Parse, Target::Pmi] {
             let got = t.run(text, &Stop::new());
             assert!(got.is_ok(), "{name}: {got:?}");
@@ -148,32 +151,63 @@ fn a_replay_names_every_kind_of_finding() {
     assert!(!matches!(replay("STACK").0, Some(0 | 1)));
 }
 
-/// A run keeps each finding with its reason, and goes on after one that ended the process.
+/// A run keeps each finding with its reason, and goes on after one that ended the process. The
+/// next one leaves them there and counts its own.
 #[test]
-fn a_run_keeps_what_it_finds() {
+fn a_run_keeps_what_it_finds_and_counts_only_that() {
     let dir = dir("run");
-    let out = scx_fuzz(&[
-        "run",
-        "trap",
-        "--seconds",
-        "2",
-        "--out",
-        dir.to_str().unwrap(),
-    ]);
-    let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert_eq!(out.status.code(), Some(1), "{said}");
-    let kept = dir.join("trap/findings");
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(kept).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().unwrap() == "step" {
-            assert!(path.with_extension("txt").exists(), "{}", path.display());
-            found.push(path.file_stem().unwrap().to_string_lossy().into_owned());
+    let run = |seconds: &str| {
+        let out = dir.to_str().unwrap();
+        let out = scx_fuzz(&["run", "trap", "--seconds", seconds, "--out", out]);
+        let said = String::from_utf8(out.stdout).unwrap();
+        (out.status.code(), said)
+    };
+    let kept = || {
+        let mut found = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(dir.join("trap/findings")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().unwrap() == "step" {
+                assert!(path.with_extension("txt").exists(), "{}", path.display());
+                let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+                found.insert(name, std::fs::read(&path).unwrap());
+            }
         }
+        found
+    };
+    let (code, said) = run("2");
+    assert_eq!(code, Some(1), "{said}");
+    let first = kept();
+    for name in ["trap-1", "panic-", "abort-1"] {
+        assert!(first.keys().any(|f| f.starts_with(name)), "{first:?}");
     }
-    for name in ["trap", "panic-", "abort-1"] {
-        assert!(found.iter().any(|f| f.starts_with(name)), "{found:?}");
-    }
+    assert!(
+        said.ends_with(&format!("trap: {} findings\n", first.len())),
+        "{said}"
+    );
+    // A run of no time finds nothing.
+    let (code, said) = run("0");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.ends_with("trap: 0 findings\n"), "{said}");
+    assert_eq!(kept(), first);
+    // The same faults again are findings again, and no input of the first run is lost.
+    let (code, said) = run("2");
+    assert_eq!(code, Some(1), "{said}");
+    let both = kept();
+    assert!(
+        first
+            .iter()
+            .all(|(name, text)| both.get(name) == Some(text))
+    );
+}
+
+/// Two processes of one target would share its directory.
+#[test]
+fn a_target_named_twice_is_refused() {
+    let dir = dir("twice");
+    let out = dir.to_str().unwrap();
+    let out = scx_fuzz(&["run", "trap", "trap", "--seconds", "0", "--out", out]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }
 
 #[test]
