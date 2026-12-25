@@ -2248,7 +2248,7 @@ fn lone_chamfer(
     straight
         && !planned.chain().is_closed()
         && ask.section == Section::Chord
-        // distances along the faces, which `cone_wall` proves kept; an angle's or offsets' are not
+        // distances along the faces, which the trace holds; an angle and offsets it does not
         && matches!(
             ask.size,
             Size::Chamfer(crate::Chamfer::Equal(_) | crate::Chamfer::Distances { .. })

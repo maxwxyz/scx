@@ -163441,3 +163441,18 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF9050 as built (12-25)
+
+**A chamfer of distances beside nets that bend across its straight edge is built.** It was refused (`blend_unrolled`) in both modes wherever a rail leaves its face there.
+
+- `crease::section` hands a straight edge beside a net to `cone_wall`, which traces the chamfer's sheet on the nets continued and closes a region. `cone_wall::keeps_distances` then asked for a proof that each foot stands its distance along its
+  wall, which only walls flat to the tolerance pass.
+- What that check caught (row PF6003): the trace then took one ball's offsets at the edge's middle, and on a wall of radius 20 a chamfer 3 took 46 mm3 too little. Since PF1992 the trace holds every chamfer of distances along both faces
+  (`Size::held_law`): station by station, owing `ChamferAlong`, or at constant offsets where the sections are proved lines or circles. The feet the check was for are no longer made, so it is gone, with its enclosures of a wall's lean. A chord
+  of another size (an angle, offsets) is refused as before, now before its trace.
+- The upright edge between a bulging and a hollow wall of r 10 under a falling top, on nets, chamfer 1: 304.143133 in both modes, as integrated without a kernel. solidcore leaves 304.059027 (docs/12 `pin-chamfer-on-nurbs-faces-cuts-short`, its
+  cause traced).
+- Tests: scx-blend `chamfer_between_net_walls`; `net_slit_chamfer::a_chamfer_whose_net_wall_bends_across_the_rim_keeps_its_distances` replaces the test that stated the refusal, at the 10697.329009 PF6003 worked out for it. The check's own
+  unit tests went with it. Lab points `side_chamfer_1_corner_20` and its twin.
+- With geometry promotion off the walls of that body are still read as the cylinders they stand for (`stand_in`), so its feet stand at constant offsets, as with promotion on. That gate is row PF7291's.

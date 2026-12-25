@@ -53,6 +53,7 @@ mod chain_wedge_per_run;
 mod chamfer_angle;
 mod chamfer_apex;
 mod chamfer_band_scale;
+mod chamfer_between_net_walls;
 mod chamfer_corner;
 mod chamfer_corner_net;
 mod chamfer_end_disc;

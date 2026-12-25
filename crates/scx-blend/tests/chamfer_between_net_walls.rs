@@ -1,0 +1,230 @@
+// Written for solidcorex. Apache-2.0.
+//! Row `PF9050`: the upright edge between a hollow and a bulging wall chamfered where every face of
+//! the body is a net, geometry promotion off and on, under a level top and one that falls
+//! beside the edge.
+//!
+//! Each foot stands the distance asked along its own wall (ruling D59). The body is upright, so
+//! what the chamfer takes is the top's height over the plan between the walls and the chord of the
+//! two feet, integrated here without a kernel.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_bodyq::nurbs_twin;
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::Scope;
+use scx_make::{Span, extrude};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made;
+
+const HIGH: f64 = 10.0;
+/// How far beside the edge the falling top is level.
+const LEVEL: f64 = 0.1;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// `f` under `proofs`, nets read as the quadrics they are where it `promotes`.
+fn within<T>(proofs: Proofs, promotes: bool, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(!promotes);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn volume_of(body: &Brep) -> f64 {
+    volume(
+        body,
+        RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The nets of the upright body whose edge at the origin is between the bulging wall of radius
+/// `bulge` about `(bulge, 0)` and the hollow one of radius `hollow` about `(0, -hollow)`, under a
+/// top that is level, or falls from [`LEVEL`] beside the edge at slope 1 along `(1, -1)`.
+fn between_walls(bulge: f64, hollow: f64, falls: bool) -> Brep {
+    let doc = Document::default();
+    let rod = |x: f64, y: f64, r: f64| {
+        let at = Frame::new(Point3::new(x, y, -1.0), Vec3::Z, Vec3::X).unwrap();
+        made::cylinder(&at, mm(r), mm(HIGH + 12.0), &doc)
+            .unwrap()
+            .body
+    };
+    let k = 0.5_f64.sqrt();
+    let at = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(-k, -k, 0.0),
+        Vec3::new(k, -k, 0.0),
+    )
+    .unwrap();
+    let far = if falls { HIGH + LEVEL - 30.0 } else { HIGH };
+    // across the fall and up; level all along where it does not fall
+    let mut ring = vec![[-30.0, -40.0], [30.0, -40.0], [30.0, far], [-30.0, HIGH]];
+    if falls {
+        ring.insert(3, [LEVEL, HIGH]);
+    }
+    let p = |[u, z]: [f64; 2]| Point2::new(u, z);
+    let outline: Vec<Segment> = (0..ring.len())
+        .map(|i| Segment::line(p(ring[i]), p(ring[(i + 1) % ring.len()])))
+        .collect();
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let body = within(Proofs::Prove, false, |cx| {
+        let under = extrude(&region, &at, Span::new(mm(-30.0), mm(30.0)), cx)
+            .unwrap()
+            .body;
+        let keep = Frame::new(Point3::new(-5.0, -20.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let keep = made::block(&keep, [mm(10.0), mm(40.0), mm(40.0)], &Document::default())
+            .unwrap()
+            .body;
+        let mut op = |a: &Brep, b: &Brep, op| boolean(a, b, op, cx).unwrap().body;
+        let cut = op(
+            &rod(bulge, 0.0, bulge),
+            &rod(0.0, -hollow, hollow),
+            BooleanOp::Subtract,
+        );
+        let cut = op(&cut, &keep, BooleanOp::Intersect);
+        op(&cut, &under, BooleanOp::Intersect)
+    });
+    let twin = nurbs_twin(&body, &[]).unwrap().body;
+    assert!(
+        twin.faces()
+            .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    );
+    twin
+}
+
+/// The upright edge at the origin.
+fn upright(body: &Brep) -> EdgeId {
+    let found: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.mid(), interval.max()]
+                    .into_iter()
+                    .all(|t| {
+                        let q = curve.point(t);
+                        q.x.abs() < 1e-9 && q.y.abs() < 1e-9
+                    })
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let [e] = *found.as_slice() else {
+        panic!("{found:?}");
+    };
+    e
+}
+
+/// Simpson's rule for `f` over `[a, b]`.
+fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 2_000;
+    let h = (b - a) / f64::from(n);
+    let weight = |i: i32| match i {
+        0 => 1.0,
+        i if i == n => 1.0,
+        i if i % 2 == 1 => 4.0,
+        _ => 2.0,
+    };
+    (0..=n)
+        .map(|i| weight(i) * f(a + h * f64::from(i)))
+        .sum::<f64>()
+        * h
+        / 3.0
+}
+
+/// What a chamfer with each foot `d` along its wall takes. In plan `u` runs along `(1, -1)`, the
+/// way the top falls, and `v` along `(1, 1)`; the walls and the chord are functions of `u`.
+fn taken(bulge: f64, hollow: f64, falls: bool, d: f64) -> f64 {
+    let k = 0.5_f64.sqrt();
+    let uv = |x: f64, y: f64| [k * (x - y), k * (x + y)];
+    let foot = |r: f64| {
+        let (s, c) = (fmath::sin(d / r), fmath::cos(d / r));
+        (r * (1.0 - c), r * s)
+    };
+    let (x, y) = foot(bulge);
+    let [u0, v0] = uv(x, y);
+    let (y, x) = foot(hollow);
+    let [u1, v1] = uv(x, -y);
+    // the bulging wall's axis is at (a, a) in plan, the hollow one's at (b, -b)
+    let (a, b) = (k * bulge, k * hollow);
+    let wall = |u: f64| {
+        if u < 0.0 {
+            a - (bulge * bulge - (u - a) * (u - a)).sqrt()
+        } else {
+            (hollow * hollow - (u - b) * (u - b)).sqrt() - b
+        }
+    };
+    let height = |u: f64| {
+        if falls {
+            HIGH - (u - LEVEL).max(0.0)
+        } else {
+            HIGH
+        }
+    };
+    let chord = |u: f64| v0 + (v1 - v0) * (u - u0) / (u1 - u0);
+    [[u0, 0.0], [0.0, LEVEL], [LEVEL, u1]]
+        .map(|[p, q]| integral(p, q, |u| height(u) * (chord(u) - wall(u))))
+        .iter()
+        .sum()
+}
+
+/// Refused before (`blend_unrolled`): the walls bend across the edge, and the region built there
+/// was asked for a proof that they do not. A chamfer of 1 at radius 10 under the falling top takes
+/// 4.956117. solidcore's feet there are those of the ball of radius 1, which take 5.040222.
+#[test]
+fn a_chamfer_between_a_hollow_and_a_bulging_net_wall_keeps_its_distances() {
+    assert!((taken(10.0, 10.0, true, 1.0) - 4.956_117).abs() < 1e-6);
+    for (bulge, hollow, falls) in [(10.0, 10.0, true), (5.0, 20.0, false)] {
+        let body = between_walls(bulge, hollow, falls);
+        let before = volume_of(&body);
+        for (d, proofs, promotes) in [
+            (0.25, Proofs::Sample, false),
+            (1.0, Proofs::Sample, false),
+            (1.0, Proofs::Prove, false),
+            (1.0, Proofs::Sample, true),
+            (1.0, Proofs::Prove, true),
+        ] {
+            let name = format!("{bulge} {hollow} {falls}, {d} {proofs:?} {promotes}");
+            let ask = BlendAsk {
+                edges: vec![upright(&body)],
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            };
+            let done = within(proofs, promotes, |cx| blend(&body, &[ask], cx))
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                .done
+                .body;
+            let report = within(proofs, promotes, |cx| {
+                scx_check::check(&done, cx, Scope::Full)
+            })
+            .unwrap();
+            assert!(report.is_clean(), "{name}: {report:?}");
+            assert_eq!(done.faces().count(), body.faces().count() + 1, "{name}");
+            let (took, want) = (before - volume_of(&done), taken(bulge, hollow, falls, d));
+            assert!(
+                (took - want).abs() < 1e-5,
+                "{name}: took {took}, not {want}"
+            );
+        }
+    }
+}
