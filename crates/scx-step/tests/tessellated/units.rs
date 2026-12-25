@@ -2,6 +2,7 @@
 //! What a read says of the length units its meshes are read and placed in.
 
 use scx_num::budget::Stop;
+use scx_num::vector3d::Point3;
 use scx_p21::units::Units;
 use scx_step::{AssumedUnits, Import, ImportWarning, PlacedMesh, ReadOptions, World};
 
@@ -132,19 +133,24 @@ fn a_prefix_that_is_not_known_is_said_of_a_second_representation_too() {
     assert_eq!(said, [95]);
 }
 
-/// The meshes of a part whose shape is #90 of `first` in millimetres and #95 of `second`,
-/// related to it, in the context #2 of `context`, as placed: each with its representation and
-/// how many millimetres its file unit is there.
-fn in_two_units(first: &str, context: &str, second: &str) -> Vec<(u64, u64, f64)> {
+/// A part whose shape is #90 of the items `first` in millimetres and #95 of `second`, related to
+/// it, in the context #2 of `context`; and the box #10 of the faces #20 to #25.
+fn shape_of_two(first: &str, context: &str, second: &str) -> String {
     let lists = |id, items| format!("#{id}=TESSELLATED_SHAPE_REPRESENTATION('',({items})");
-    let data = twice(context, "#10")
+    twice(context, "#10")
         .replace(&lists(90, "#10"), &lists(90, first))
         .replace(&lists(95, "#10"), &lists(95, second))
         // One part of both.
         .replace("#114=SHAPE_DEFINITION_REPRESENTATION(#113,#95);", "")
         + "#97=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#95);"
-        + &box_of_faces(|_| [0.; 3]);
-    let got = read(&data);
+        + &box_of_faces(|_| [0.; 3])
+}
+
+/// The meshes of a part whose shape is #90 of `first` in millimetres and #95 of `second`,
+/// related to it, in the context #2 of `context`, as placed: each with its representation and
+/// how many millimetres its file unit is there.
+fn in_two_units(first: &str, context: &str, second: &str) -> Vec<(u64, u64, f64)> {
+    let got = read(&shape_of_two(first, context, second));
     let read_at = |mesh| {
         got.read
             .meshes
@@ -181,10 +187,10 @@ fn a_unit_written_in_two_ways_is_one() {
     assert_eq!(in_two_units("#10,#20", &odd, "#10,#20").len(), 1);
 }
 
-/// A face with one triangle in a shape of two related representations that both list it, in
-/// units of `first` and of `second` millimetres: how many millimetres its shorter leg, one unit
-/// of `first` times `1 / first`, is where the tree places it.
-fn legs(first: f64, second: f64) -> Vec<f64> {
+/// A face with one triangle in a shape of related representations that all list it, in units of
+/// `first`, of `second` and of each of `more` millimetres: how many millimetres its shorter leg,
+/// `1 / first` of the first unit, is where the tree places it.
+fn legs(first: f64, second: f64, more: &[f64]) -> Vec<f64> {
     let unit = |id: u64, mm: f64| {
         let is = id + 100;
         format!(
@@ -203,7 +209,17 @@ fn legs(first: f64, second: f64) -> Vec<f64> {
              #20=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));\
              #30=COORDINATES_LIST('',3,((0.,0.,0.),({leg:e},0.,0.),(0.,{leg:e},0.)));"
         );
-    let got = read(&data);
+    let more = more.iter().zip((200..).step_by(4)).map(|(&mm, id)| {
+        let [unit_id, context, link] = [id + 1, id + 2, id + 3];
+        unit(unit_id, mm)
+            + &format!(
+                "#{id}=TESSELLATED_SHAPE_REPRESENTATION('',(#20),#{context});\
+                 #{context}=(GEOMETRIC_REPRESENTATION_CONTEXT(3)\
+                 GLOBAL_UNIT_ASSIGNED_CONTEXT((#{unit_id},#3))REPRESENTATION_CONTEXT('',''));\
+                 #{link}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#{id});"
+            )
+    });
+    let got = read(&(data + &more.collect::<String>()));
     let mesh = got.meshes[0].mesh.as_ref().unwrap();
     let placed = got.read.products.meshes.iter();
     let leg = |p: &PlacedMesh| mesh.positions[1].to_array()[0] * scale(&p.world);
@@ -220,7 +236,7 @@ fn units_far_from_a_millimetre_are_told_apart() {
         (1e-3, 1e3, 1e6),
         (1.0, 1.000_000_05, 1.000_000_05),
     ] {
-        let legs = legs(first, second);
+        let legs = legs(first, second, &[]);
         assert_eq!(legs.len(), 2, "{first:e} and {second:e}");
         near(legs[0], 1.0, 1e-12);
         near(legs[1] / times, 1.0, 1e-12);
@@ -233,9 +249,14 @@ fn units_a_last_bit_apart_are_one_wherever_they_are() {
     let edge = 1.0_f64 + 1.0 / 16_777_216.0;
     for unit in [edge, 25.4, 304.8, 1e40, 1e-46] {
         for second in [unit.next_up(), unit.next_down()] {
-            assert_eq!(legs(unit, second).len(), 1, "{unit:e} and {second:e}");
+            assert_eq!(legs(unit, second, &[]).len(), 1, "{unit:e} and {second:e}");
         }
     }
+    // Two of them where a third is as far from the first as one of its unit can be, and farther.
+    let edge = 1.000_000_000_001_f64;
+    assert_eq!(legs(1.0, edge, &[edge.next_up()]).len(), 1);
+    let apart = 1.000_000_1_f64;
+    assert_eq!(legs(1.0, apart, &[apart.next_up()]).len(), 2);
 }
 
 #[test]
@@ -270,4 +291,61 @@ fn a_mesh_is_placed_by_its_length_unit_whatever_is_wrong_with_the_angles_of_a_bo
         assert_eq!(placed[1].0, 95, "{second}");
         near(placed[1].1, times, 1e-12);
     }
+}
+
+#[test]
+fn a_mapped_item_two_units_list_is_placed_by_each() {
+    // The item #70 one along x places #74 and #75, which list the item #80 one along y, and that
+    // places the box in millimetres. #90 and #74 are in millimetres, #95 and #75 in the unit #1.
+    let items = "#70=MAPPED_ITEM('',#71,#72);#71=REPRESENTATION_MAP(#77,#74);\
+         #72=AXIS2_PLACEMENT_3D('',#73,$,$);#73=CARTESIAN_POINT('',(1.,0.,0.));\
+         #74=TESSELLATED_SHAPE_REPRESENTATION('',(#79),#82);\
+         #75=TESSELLATED_SHAPE_REPRESENTATION('',(#79),#2);\
+         #76=SHAPE_REPRESENTATION_RELATIONSHIP('','',#74,#75);\
+         #77=AXIS2_PLACEMENT_3D('',#78,$,$);#78=CARTESIAN_POINT('',(0.,0.,0.));\
+         #79=MAPPED_ITEM('',#84,#85);#84=REPRESENTATION_MAP(#77,#87);\
+         #85=AXIS2_PLACEMENT_3D('',#86,$,$);#86=CARTESIAN_POINT('',(0.,1.,0.));\
+         #87=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#82);";
+    let at = |context: &str| -> Vec<[f64; 3]> {
+        let got = read(&(shape_of_two("#70", context, "#70") + items));
+        let placed = got.read.products.meshes.iter();
+        let origin = |p: &PlacedMesh| {
+            assert_eq!((p.mesh, p.representation), (10, 87));
+            assert_eq!(p.mapped_by, [70, 79]);
+            let World::Placed(world) = p.world else {
+                panic!("{:?}", p.world);
+            };
+            world.apply(Point3::ORIGIN).to_array()
+        };
+        placed.map(origin).collect()
+    };
+    let each = [[1., 1.], [1., 25.4], [25.4, 1.], [25.4, 25.4]];
+    assert_eq!(at(&context(INCH)), each.map(|[x, y]| [x, y, 0.]));
+    // In one unit, however it is written, all four are one.
+    assert_eq!(at(&context(MM)), [[1., 1., 0.]]);
+    let odd = context(INCH).replace("LENGTH_MEASURE(25.4)", "LENGTH_MEASURE(1.0000000000000002)");
+    assert_eq!(at(&odd), [[1., 1., 0.]]);
+}
+
+#[test]
+fn each_fault_of_a_mapped_item_is_said_once() {
+    // The context of #90 and #96 names no length unit, that of #95 names two.
+    let two = context(INCH).replace("((#1,#3))", "((#1,#7,#3))");
+    let data = shape_of_two("#70", &two, "#70").replace("('',(#70),#82)", "('',(#70),#79)")
+        + "#70=MAPPED_ITEM('',#71,#72);#71=REPRESENTATION_MAP(#72,#74);\
+           #72=AXIS2_PLACEMENT_3D('',#73,$,$);#73=CARTESIAN_POINT('',(1.,0.,0.));\
+           #74=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#82);\
+           #79=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#83))\
+           REPRESENTATION_CONTEXT('',''));\
+           #96=TESSELLATED_SHAPE_REPRESENTATION('',(#70),#79);\
+           #98=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#96);";
+    let got = read(&data);
+    let of = |w: &ImportWarning| match w {
+        ImportWarning::MappedItemLeftOut { item: 70, why } => Some(format!("{why:?}")),
+        _ => None,
+    };
+    let said: Vec<String> = got.read.report.warnings.iter().filter_map(of).collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("Missing("), "{said:?}");
+    assert!(said[1].contains("Conflicting("), "{said:?}");
 }
