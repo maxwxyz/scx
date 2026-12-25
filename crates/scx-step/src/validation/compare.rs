@@ -281,16 +281,18 @@ impl<'a> Comparison<'a> {
         let part = part.ok_or(Why::NotRead)?;
         let mut out = Vec::new();
         for &id in ids {
-            let shells = items::shells(self.ex, id);
             let own = part.items.get(&id).into_iter().flatten();
             let before = out.len();
             out.extend(own);
             if out.len() == before {
-                for shell in shells {
+                for shell in items::shells(self.ex, id)? {
                     if !walk.step() {
                         return Err(Why::TooMany);
                     }
-                    out.extend(part.items.get(&shell).into_iter().flatten());
+                    let shell = shell.as_ref_id().ok_or(Why::Unreadable { entity: id })?;
+                    // One the caller has nothing of is missing from the total of the others.
+                    let read = part.items.get(&shell).ok_or(Why::Item { item: shell })?;
+                    out.extend(read);
                 }
             }
             if out.len() == before {

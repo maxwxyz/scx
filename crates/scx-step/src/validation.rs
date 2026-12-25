@@ -525,7 +525,8 @@ pub struct PartBodies {
     /// It places parts of its own (an assembly).
     pub assembly: bool,
     /// Its own body items at this place, those that came in and those that did not, but those
-    /// the file hides.
+    /// the file hides. An item that became several bodies (a surface model of open and closed
+    /// shells) is there once for each.
     pub items: Vec<PartItem>,
 }
 
@@ -781,9 +782,10 @@ enum Judged {
     Skipped(Why),
 }
 
-/// A volume, an area or a length against what was built, to `limit` of the file's.
+/// A volume, an area or a length against what was built, to `limit` of the file's (none is within
+/// a limit below 0, not even 0 of 0).
 fn scalar(stated: f64, measured: f64, limit: f64) -> Judged {
-    if (measured - stated).abs() <= limit * stated.abs() {
+    if limit >= 0.0 && (measured - stated).abs() <= limit * stated.abs() {
         Judged::Matches
     } else {
         Judged::Off {

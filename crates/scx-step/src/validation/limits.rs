@@ -23,7 +23,10 @@ pub struct Limits {
     pub length: f64,
     /// Of a centre, by the size of what it is the centre of: 0.02 mm and 0.001 (0.1 %) of it.
     pub centre: Near,
-    /// Of a corner of a bounding box, by the box's space diagonal: 0.005 (0.5 %) of it.
+    /// Of a corner of a bounding box, by the box's space diagonal: 0.005 (0.5 %) of it, and
+    /// 0.0001 mm for the digits a file writes and for the zone (0.00001 mm by default) that the
+    /// certified box of a body is wider by on each side. That zone is more than 0.5 % of a part of
+    /// a few thousandths of a millimetre.
     pub corner: Near,
     /// Of a notional solids centroid, by its distance from the assembly's origin: 0.0001 mm, and
     /// a millionth of it for the digits a file writes.
@@ -47,9 +50,11 @@ impl Near {
     }
 
     /// Whether two points `distance` apart are near for something of this `size`. Not when either
-    /// is no number.
+    /// is no number, or one of the limits is none or below 0.
     pub(super) fn holds(self, distance: f64, size: f64) -> bool {
-        distance <= self.distance + self.of_size * size
+        self.distance >= 0.0
+            && self.of_size >= 0.0
+            && distance <= self.distance + self.of_size * size
     }
 }
 
@@ -66,7 +71,7 @@ impl Limits {
         area: 5e-3,
         length: 5e-3,
         centre: Near::new(0.02, 1e-3),
-        corner: Near::new(0.0, 5e-3),
+        corner: Near::new(1e-4, 5e-3),
         notional: Near::new(1e-4, 1e-6),
     };
 

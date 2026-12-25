@@ -19,7 +19,7 @@ use scx_step::{ClosedModels, ProductTree, World};
 
 mod validation_files;
 
-use validation_files::{Opened, at, block, file, frame, open, open_as, plate, run, sheet};
+use validation_files::{Opened, at, block, cells, file, frame, open, open_as, plate, run, sheet};
 
 /// A cube of 20 mm with a corner at its origin (its centre at (10, 10, 10)), placed at each of
 /// `frames`: the text of the file.
@@ -785,34 +785,13 @@ fn measure(ex: &Exchange, name: &str) -> Option<f64> {
 ///   9, with their centre at x = (4 * 2 * 2 + 3) / 9 = 19 / 9.
 #[test]
 fn a_face_written_twice_counts_twice() {
-    use scx_boolean::{Faces, Membership, Rule, merge};
-    let one = scx_num::units::Length::from_mm;
-    let (a, b) = (
-        block([1.0; 3]),
-        run(|cx| scx_make::block(&at([1.0, 0.0, 0.0]), [one(2.0), one(1.0), one(1.0)], cx))
-            .unwrap()
-            .body,
-    );
     let cases = [
         ([true, true], [Some(16.0), None], 0.0),
         ([false, false], [None, Some(16.0)], 23.0 / 16.0),
         ([true, false], [Some(6.0), Some(9.0)], 19.0 / 9.0),
     ];
     for (solid, [solids, sheets], x) in cases {
-        let body = run(|cx| {
-            let every = |_: Membership, _: Membership| true;
-            let rule = Rule {
-                solid: &|m: Membership| {
-                    (m == Membership::A && solid[0]) || (m == Membership::B && solid[1])
-                },
-                faces: Faces::Where(&every),
-            };
-            merge(&[&a, &b], cx)
-                .unwrap()
-                .select(&rule, cx)
-                .unwrap()
-                .body
-        });
+        let body = cells(solid);
         assert_eq!(body.faces().len(), 11);
         let parts = [Part {
             name: "cells",
@@ -847,9 +826,10 @@ fn a_face_written_twice_counts_twice() {
         // x = (0.5 + 2 * 2) / 3 = 1.5: nothing to hold against the file's.
         if solid == [false, false] {
             let why = Why::CentreOfVolume;
-            let outcomes: Vec<Outcome> =
-                opened.compare().answers.iter().map(|a| a.outcome).collect();
-            assert_eq!(outcomes, [Outcome::Matches, Outcome::NotChecked { why }]);
+            let report = opened.compare();
+            assert_eq!(of_kind(&report, Kind::SheetArea)[0].1, Outcome::Matches);
+            let centre = of_kind(&report, Kind::SheetCentre)[0].1;
+            assert_eq!(centre, Outcome::NotChecked { why });
         }
     }
 }
