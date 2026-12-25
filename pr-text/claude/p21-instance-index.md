@@ -43,6 +43,7 @@ Run at 5000230116dc1ce0af4b0d05e94a1bfb615d3783:
 
 - `cargo nextest run -p scx-p21 -p scx-step`: 1,039 passed, 0 failed, 9 ignored tests skipped. Four of them are new: a look-up is one counted search, 400 seeded exchanges answer as the walk over the sections does (also after a parse, with its warnings), a change of the sections is seen, and one section holds no index.
 - `scx-difftest`, the test files that reach the changed crates (`t_p21`, `t_step_replay`, `t_cadir_replay`, `t_sc_calls`), with all tests of `scx-rig`, `scx-iges` and `scx-cadir`: 219 passed, 0 failed. Read against the records in the repository, without a solidcore checkout.
+- The whole of `scx-difftest`, on a local merge of this branch and `claude/step-sliver-memory` (not pushed): 863 of 865 tests passed. The other two, `t_booleans::form_twin_booleans` and `t_fillets::form_twin_fillets`, did not finish: the first ran out of memory on a machine of 16 GB, and the second was stopped to keep the rest from the same. CI leaves both out of its `difftest` job.
 - `cargo xtask lint` (format, clippy with `-D warnings`, layers, headers): passed.
 
 final: 5000230116dc1ce0af4b0d05e94a1bfb615d3783
