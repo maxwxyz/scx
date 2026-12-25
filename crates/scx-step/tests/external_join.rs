@@ -1278,6 +1278,9 @@ fn letters_with_several_lower_cases_are_one_name() {
         ("\u{17f}", "S"),
         ("\u{b5}", "\u{3bc}"),
         ("stra\u{df}e", "STRASSE"),
+        ("\u{df}", "\u{1e9e}"),
+        ("\u{1e9e}", "ss"),
+        ("\u{212a}", "k"),
         ("\u{c4}", "\u{e4}"),
     ] {
         let parts = brick_named(a, b, &brick);

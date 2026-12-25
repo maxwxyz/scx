@@ -85,11 +85,13 @@ impl FileNames {
 }
 
 /// `name` as every name that is the same but for upper and lower case gives it: each letter in
-/// its upper case, then that in its lower case, since a letter may have several of these (the two
-/// small sigmas). It may take two names for one that a system keeps apart (`ß` and `ss`): a
-/// number too many, where a file too few would be a part lost.
+/// its lower case, that in its upper case and that in its lower case again, since a letter may
+/// have several lower cases (the two small sigmas) or upper cases (`ß` has `ẞ` and `SS`). It
+/// may take two names for one that a system keeps apart (`ß` and `ss`): a number too many, where
+/// a file too few would be a part lost.
 fn folded(name: &str) -> String {
     name.chars()
+        .flat_map(char::to_lowercase)
         .flat_map(char::to_uppercase)
         .flat_map(char::to_lowercase)
         .collect()
@@ -363,4 +365,26 @@ pub(super) fn reference(
         vec![r(property), r(format)],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folded;
+
+    /// No letter leads out of its key: its upper case, its lower case and the key itself all
+    /// have the same one.
+    #[test]
+    fn every_case_of_every_letter_has_one_key() {
+        for c in '\0'..=char::MAX {
+            let key = folded(&c.to_string());
+            let cases = [
+                c.to_uppercase().collect::<String>(),
+                c.to_lowercase().collect(),
+                key.clone(),
+            ];
+            for case in cases {
+                assert_eq!(folded(&case), key, "{c:?} as {case:?}");
+            }
+        }
+    }
 }
