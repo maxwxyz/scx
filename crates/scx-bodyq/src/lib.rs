@@ -92,6 +92,10 @@
 //! best-first search over pairs of face tree nodes, uv cells and edge or curve pieces,
 //! under a budget.
 //!
+//! **First contact.** [`first_contact`] finds where a body that is shifted, turned or driven as a
+//! screw first comes within a clearance of another one, or proves the whole way clear: over spans of
+//! the way and not at positions, so no thin obstacle is jumped.
+//!
 //! **Thin places** (research 74 Q4, as built in §56). [`thin_places`] lists the pairs of a
 //! body's faces, sharing no edge or vertex, that come closer than a length, each with
 //! [`faces_contact`]'s bracket and whether material or air lies between.
@@ -209,10 +213,12 @@ pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb}
 /// The rounds alone, for tests that compare the whole sampled search with them (row PF6542).
 #[doc(hidden)]
 pub use contact::faces_nearest_by_rounds;
+// (on its own line, as a search of its own)
 pub use contact::{
     BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, NearSeed, Reached,
     Seeds, Witness, contact, curve_contact, faces_contact, faces_nearest,
 };
+pub use contact::{FirstContact, Passing, Travel, first_contact};
 pub use continuity::{
     Continuity, ContinuityTolerances, Join, JoinTolerances, Limit, Measured, Order, Station,
     continuity, join, seam_stations,
