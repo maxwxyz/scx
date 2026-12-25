@@ -166008,3 +166008,21 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF9142 as built (2026-12-25, PR #531): a body's edge uses are counted before a face is made
+
+- **What was wrong.** The build made every face on a shared loop with edge uses of its own, and only then refused the body for its edges of
+  more than two faces: 0.24 MB of text took 28 s and 709 MB. PR #529 (PF9022) bounds the searches before the build, not the build.
+- **Now** (`build/uses.rs`). `bounded` reads every face and every loop once and counts the uses the build would make. A body may have four
+  times those its loops list, and 10,000 more. Past that it is refused (`Limit::TooManyItems`, `Counted::Uses`) with the count and the
+  limit and no work charged: as written, with its gaps closed, and as surfaces, where a face over `MAX_BOUNDS` is left out first and does
+  not count. Count and build ask one function what a loop is read as (`Loop::of`).
+- **A bound of no use counts as one.** An empty loop, or a bound with none to read, gave nothing to the count, and the later walks still
+  passed it for each listing: a face of 9,000 such bounds listed 9,000 times took 14 s and 3.8 GB, now 0.06 s and 10 MB.
+- **Beside #529's walks.** `body_edges` reads a loop once; the search for edges of no length reads it for two faces that stay, so a loop
+  whose first face is left out is still asked of the others (`a_loop_is_asked_of_the_faces_that_stay`).
+- **Refused now, built before.** An open sheet of 256 faces on one loop of 256 edges, and a block with 60 flat cavities on one polygon of
+  100 points. Both are made files. In every STEP file at hand not made for such a test, each loop bounds one face: uses made and uses
+  listed are equal, against a limit past four.
+- **Open.** Within the limit a body may still have 10,000 uses in one place, and sewing those as surfaces takes over a minute and gigabytes, as
+  before. A shell listed many times is planned once for each, and every face copies its spline surface.
