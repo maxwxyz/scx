@@ -26,7 +26,7 @@ use scx_brep::{
 use scx_check::Contacts;
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -58,6 +58,17 @@ type Loose<'a> = &'a [Option<f64>];
 /// The block whose ridge runs from (0, 0) through `ridge` to (10, 0). `turned` numbers the corners from
 /// the other end, so every edge runs the other way.
 fn block(ridge: &[[f64; 2]], loose: Loose<'_>, owed: Option<Owed>, turned: bool) -> Block {
+    block_with(ridge, loose, owed, turned, None)
+}
+
+/// [`block`], each line of its ridge proved to lie within `crossing` mm of where its two faces cross.
+fn block_with(
+    ridge: &[[f64; 2]],
+    loose: Loose<'_>,
+    owed: Option<Owed>,
+    turned: bool,
+    crossing: Option<f64>,
+) -> Block {
     let doc = Document::default();
     let mut top = vec![[0.0, 0.0]];
     top.extend_from_slice(ridge);
@@ -162,6 +173,19 @@ fn block(ridge: &[[f64; 2]], loose: Loose<'_>, owed: Option<Owed>, turned: bool)
     for (&e, of) in std::iter::once(&one).chain(&chain).zip(loose) {
         if let Some(zones) = *of {
             draft.edge_mut(e).unwrap().accuracy = Some(recorded(zones, Basis::Measured));
+        }
+    }
+    if let Some(bound) = crossing.map(Length::from_mm) {
+        for &e in &chain {
+            draft.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(bound).unwrap(),
+                basis: Basis::Certified(Cert {
+                    claim: Claim::CurveToIntersection,
+                    bound,
+                    method: Method::Interval,
+                    reads: Reads::NONE,
+                }),
+            }));
         }
     }
     if let Some(owed) = owed {
@@ -430,4 +454,38 @@ fn the_edge_a_chain_replaces_is_in_the_history_of_all_of_it() {
         ways.iter().all(|&w| w > 0),
         "the front edge ran both ways: {ways:?}"
     );
+}
+
+/// Each line of the ridge, proved on the crossing of the two faces it had, bounds the front of the block
+/// once the thin face is out, and stands off it by its own height there. Its record says so for that line:
+/// no less than its height, no crossing claimed, and a low line does not state the height of a high one.
+#[test]
+fn each_edge_of_a_chain_states_its_own_distance_from_the_wall_it_is_given() {
+    let ridges: [&[[f64; 2]]; 2] = [
+        &[[4.0, 0.2 * Z], [7.0, 0.8 * Z]],
+        &[[2.0, 0.8 * Z], [4.0, 0.2 * Z], [7.0, 0.1 * Z]],
+    ];
+    for ridge in ridges {
+        let heights: Vec<f64> = std::iter::once(0.0)
+            .chain(ridge.iter().map(|p| p[1]))
+            .chain([0.0])
+            .collect();
+        for turned in [false, true] {
+            let b = block_with(ridge, &[], None, turned, Some(2e-12));
+            let done = run(&b, true);
+            assert!(done.body.face(b.thin).is_none(), "the thin face is out");
+            for (&e, ends) in b.chain.iter().zip(heights.windows(2)) {
+                let far = ends[0].max(ends[1]);
+                let r = done.body.edge(e).unwrap().accuracy().unwrap();
+                let tag = format!("{ridge:?}, turned {turned}, {e:?} {far:e} off: {r:?}");
+                let stated = r.acc.length().mm();
+                assert!(stated >= far, "{tag}");
+                assert!(stated < far + 0.1 * Z, "another line's height: {tag}");
+                if let Basis::Certified(c) | Basis::Unproven(c) = r.basis {
+                    assert!(c.claim != Claim::CurveToIntersection, "{tag}");
+                    assert!(c.bound.mm() >= far, "{tag}");
+                }
+            }
+        }
+    }
 }
