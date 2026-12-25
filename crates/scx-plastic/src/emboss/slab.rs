@@ -8,16 +8,20 @@
 //! The slab starts at the wall. The pin starts it a little behind, so that its pieces overlap the body;
 //! that overlap leaves the body where a side leans under the wall, and enters a face that hangs over it.
 //!
-//! A hole drilled through the wall goes on through the slab in its own direction ([`Hole`]): square to
-//! a round wall its side would flare, and a hole in a bore would narrow under raised text.
+//! An opening of the wall whose sides run straight one way goes on through the slab that way ([`Hole`]):
+//! square to a round wall its side would flare, and an opening in a bore would narrow under raised text.
+//! What is straight is read in `straight`, for a drilled hole, a square one, a slot and one held as a net
+//! alike. Any other opening of a round wall stands square to it, and is named ([`Slab::flared`]): text raised
+//! over it is refused.
 
 use core::f64::consts::PI;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanOp, boolean_all};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -28,19 +32,27 @@ use scx_surface::Surface;
 
 use super::clip::{self, From, Labels};
 use super::rims::{self, Rims, Rule};
+use super::straight::{self, Section};
 use super::{EmbossCause, EmbossError, fail, wrap};
 use crate::error::Stage;
 
-/// A hole drilled through the wall: a cylinder whose material is outside it, met by the wall in one
-/// closed curve round it.
+/// An opening of the wall whose sides run one way, met by the wall in one closed curve round it.
 struct Hole {
     /// The wall's edges on it.
     rim: BTreeSet<EdgeId>,
-    /// The part of the cylinder that passes the slab: where it starts, which way and how far.
+    /// The part of it that passes the slab: where it starts, which way and how far.
     from: Point3,
     along: Vec3,
     length: f64,
-    radius: f64,
+    across: Across,
+}
+
+/// What an opening is across its way.
+enum Across {
+    /// A stored cylinder's circle of this radius, its material outside it.
+    Round(f64),
+    /// Any other section, and how far along the way from its plane the part that passes the slab starts.
+    Section(Section, f64),
 }
 
 /// The slab, and what each face of it stands at.
@@ -50,6 +62,9 @@ pub(super) struct Slab {
     pub(super) faces: Labels,
     /// The wall's edges the sides are labelled with.
     pub(super) rims: Rims,
+    /// The faces across the openings of a round wall that do not go on straight: the slab's sides along
+    /// them flare.
+    pub(super) flared: BTreeSet<FaceId>,
 }
 
 impl Slab {
@@ -70,12 +85,14 @@ impl Slab {
 /// faces lie in it within the resolution, not to the last digit, and a sheet of two planes that nearly
 /// agree has no crease to thicken about.
 ///
-/// The slab goes on across the wall's openings whose edges are all in `shut`.
+/// `wrapped` is for a profile bent round the wall: the edges of the openings the slab goes on across. Such a
+/// profile's own sides stand square to the wall, and so do the slab's along every opening but a drilled round
+/// hole (D105, PF7632). Without it every opening that is straight goes on its own way.
 pub(super) fn slab(
     body: &Brep,
     wall: &[FaceId],
     flat: Option<&Frame>,
-    shut: &BTreeSet<EdgeId>,
+    wrapped: Option<&BTreeSet<EdgeId>>,
     depth: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Slab, EmbossError> {
@@ -88,8 +105,11 @@ pub(super) fn slab(
         .filter(|e| e.fins().filter(|f| wall.contains(&f.face)).count() == 1)
         .collect();
     let beside = rims::read(rims.iter().copied(), &wall, flat);
-    let mut holes = holes(body, &wall, &rims, depth.abs());
-    holes.retain(|h| h.rim.is_disjoint(shut));
+    let mut holes = holes(body, &wall, &rims, depth);
+    match wrapped {
+        Some(shut) => holes.retain(|h| h.rim.is_disjoint(shut)),
+        None => holes.extend(straight_holes(body, &wall, &rims, &holes, depth, cx)),
+    }
     let whole = if let Some(ring) = ring(body, &wall, &rims, &beside, &holes, depth, cx)? {
         ring
     } else {
@@ -104,10 +124,24 @@ pub(super) fn slab(
             })
         });
         let drilled = holes.iter().flat_map(|h| &h.rim);
-        let closing = drilled.chain(shut).copied().collect();
+        let closing = drilled
+            .chain(wrapped.into_iter().flatten())
+            .copied()
+            .collect();
         thickened(body, &wall, &beside, &closing, depth, cx)?
     };
-    drilled(body, whole, &holes, cx)
+    let mut whole = drilled(body, whole, &holes, cx)?;
+    if flat.is_none() && wrapped.is_none() {
+        whole.flared = runs(body, &rims, &wall)
+            .into_iter()
+            .filter(|run| {
+                let of = |e: &EdgeId| run.iter().any(|(r, _)| r == e);
+                !holes.iter().any(|h| h.rim.iter().any(of)) && is_opening(body, &wall, run)
+            })
+            .flat_map(|run| run.into_iter().map(|(_, by)| by))
+            .collect();
+    }
+    Ok(whole)
 }
 
 /// How a wall lies, for text sunk past its edge.
@@ -154,7 +188,7 @@ pub(super) fn flat_wall(
     let height = on.origin().to_vec().dot(n);
     // A bound on the whole face's height over the plane, never a reading at points of it, and the pin's
     // bound on two axes along one another. A face that is not bounded is not of the wall.
-    let level = |f: scx_brep::Face<'_>| -> Result<bool, EmbossError> {
+    let level = |f: Face<'_>| -> Result<bool, EmbossError> {
         let within = scx_bodyq::face_range_along(f, n)
             .is_ok_and(|h| h.lo >= height - tol && h.hi <= height + tol);
         Ok(within
@@ -201,7 +235,8 @@ pub(super) fn outlined(
         .filter(|e| e.fins().filter(|f| wall.contains(&f.face)).count() == 1)
         .collect();
     let beside = rims::read(rims.iter().copied(), &wall, Some(on));
-    let mut holes = holes(body, &wall, &rims, depth.abs());
+    let mut holes = holes(body, &wall, &rims, depth);
+    holes.extend(straight_holes(body, &wall, &rims, &holes, depth, cx));
     holes.retain(|h| {
         !h.rim
             .iter()
@@ -241,6 +276,7 @@ pub(super) fn outlined(
         faces,
         body: made.body,
         rims: of,
+        flared: BTreeSet::new(),
     };
     drilled(body, whole, &holes, cx)
 }
@@ -260,7 +296,7 @@ fn outline(
     for u in faces
         .iter()
         .filter_map(|&f| body.face(f))
-        .flat_map(scx_brep::Face::uses)
+        .flat_map(Face::uses)
     {
         let e = u.edge();
         if e.fins().filter(|f| faces.contains(&f.face)).count() != 1
@@ -384,15 +420,23 @@ fn drilled(
     let mut drills = Vec::new();
     let mut labels = Vec::new();
     for h in holes {
-        let frame = Frame::new(h.from, h.along, across(h.along))
-            .ok_or_else(|| fail(Stage::Params, EmbossCause::Frame))?;
-        let (r, l) = (Length::from_mm(h.radius), Length::from_mm(h.length));
-        let drill = scx_make::cylinder(&frame, r, l, cx)
-            .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?
-            .body;
-        // One rule for the whole rim: its faces are on one cylinder.
-        let on = h.rim.first().and_then(|e| whole.rims.get(e));
-        if let Some(rule) = on.and_then(|r| rims::bore(from, r.by)) {
+        let make = |e| fail(Stage::Make, EmbossCause::Make(e));
+        // One rule for the whole rim: its faces run one way.
+        let (drill, rule) = match &h.across {
+            Across::Round(radius) => {
+                let frame = Frame::new(h.from, h.along, across(h.along))
+                    .ok_or_else(|| fail(Stage::Params, EmbossCause::Frame))?;
+                let (r, l) = (Length::from_mm(*radius), Length::from_mm(h.length));
+                let made = scx_make::cylinder(&frame, r, l, cx).map_err(make)?;
+                let on = h.rim.first().and_then(|e| whole.rims.get(e));
+                (made.body, on.and_then(|r| rims::bore(from, r.by)))
+            }
+            Across::Section(section, start) => {
+                let drill = section.swept(*start, start + h.length, cx).map_err(make)?;
+                (drill, Some(Rule::Along(h.along)))
+            }
+        };
+        if let Some(rule) = rule {
             for e in &h.rim {
                 if let Some(rim) = whole.rims.get_mut(e) {
                     rim.rule = rule;
@@ -410,12 +454,13 @@ fn drilled(
         body,
         faces,
         rims: whole.rims,
+        flared: whole.flared,
     })
 }
 
 /// 1 where a face's natural normal points away from its material, -1 where into it; `None` for a
 /// face with material on both sides or on neither.
-pub(super) fn outward(f: scx_brep::Face<'_>) -> Option<f64> {
+pub(super) fn outward(f: Face<'_>) -> Option<f64> {
     let [front, back] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region().is_solid());
     match (front, back) {
         (false, true) => Some(1.0),
@@ -425,7 +470,7 @@ pub(super) fn outward(f: scx_brep::Face<'_>) -> Option<f64> {
 }
 
 /// The side of the slab at `f`: those of the wall's edges `beside` that are in it.
-fn side(f: scx_brep::Face<'_>, beside: &Rims) -> BTreeSet<EdgeId> {
+fn side(f: Face<'_>, beside: &Rims) -> BTreeSet<EdgeId> {
     f.uses()
         .map(|u| u.edge().id())
         .filter(|e| beside.contains_key(e))
@@ -445,6 +490,225 @@ fn joined(
     let rest: Vec<&Labels> = labels.iter().collect();
     let faces = clip::traced(&done.changes, first.1, &rest);
     Ok((done.body, faces))
+}
+
+/// The least radius of the slab on the cylinder `wall`, `depth` thick out of the material.
+fn inner(body: &Brep, wall: FaceId, r: f64, depth: f64) -> f64 {
+    let out = wrap::cylinder_of(body, wall).is_some_and(|(_, _, _, outside)| outside);
+    if out == (depth > 0.0) {
+        r
+    } else {
+        r - depth.abs()
+    }
+}
+
+/// Edges of the wall joined at their ends, each with the face across it.
+type Run = Vec<(EdgeId, FaceId)>;
+
+/// The wall's edges in runs joined at their ends, each closed, with the face across each edge.
+fn runs(body: &Brep, rims: &[Edge<'_>], wall: &BTreeSet<FaceId>) -> Vec<Run> {
+    let mut runs: Vec<(Run, Vec<VertexId>)> = Vec::new();
+    for e in rims {
+        let Some(by) = e.fins().map(|f| f.face).find(|f| !wall.contains(f)) else {
+            continue;
+        };
+        let mut run = (vec![(e.id(), by)], vec![e.start().id(), e.end().id()]);
+        let (joins, apart): (Vec<_>, Vec<_>) = runs
+            .into_iter()
+            .partition(|(_, at)| at.iter().any(|v| run.1.contains(v)));
+        for (edges, at) in joins {
+            run.0.extend(edges);
+            run.1.extend(at);
+        }
+        runs = apart;
+        runs.push(run);
+    }
+    let closed = |at: &[VertexId]| {
+        at.iter()
+            .all(|v| at.iter().filter(|w| *w == v).count() == 2)
+    };
+    runs.into_iter()
+        .filter(|(edges, at)| closed(at) && edges.iter().all(|(e, _)| body.edge(*e).is_some()))
+        .map(|(edges, _)| edges)
+        .collect()
+}
+
+/// Points an edge of a run in several faces is read at for the side of it the wall is on.
+const TURNS: u8 = 32;
+
+/// Whether the wall lies outside the closed run `run` of its edges. In one face the loop's own area says it,
+/// proved. A run through several has no uv in common: it is read as a polygon laid on the wall, which
+/// takes a run thinner than the polygon's sag for no opening.
+fn is_opening(body: &Brep, wall: &BTreeSet<FaceId>, run: &[(EdgeId, FaceId)]) -> bool {
+    let of = |e: EdgeId| run.iter().any(|(r, _)| *r == e);
+    let whole = wall.iter().filter_map(|&f| body.face(f)).find_map(|f| {
+        let mut loops = f.loops();
+        loops
+            .find(|l| l.uses().len() == run.len() && l.uses().all(|u| of(u.edge().id())))
+            .map(|l| l.record().is_outer(f.surface()))
+    });
+    if let Some(outer) = whole {
+        return outer == Some(false);
+    }
+    let mut area = 0.0;
+    let mut around = 0.0;
+    for &(e, _) in run {
+        let Some(e) = body.edge(e) else { return false };
+        let (EdgeShape::Curve { curve, interval }, Some(u)) =
+            (e.shape(), e.uses().find(|u| wall.contains(&u.face().id())))
+        else {
+            continue;
+        };
+        // The wall is on the left of its loops, seen against its face's natural normal.
+        let laid = |t: f64| {
+            let p = curve.point(t);
+            match u.face().surface() {
+                Surface::Plane(on) => {
+                    let w = p - on.frame().origin();
+                    let n = Vec3::from(on.frame().z());
+                    Some((n, w, 0.0))
+                }
+                Surface::Cylinder(c) => {
+                    let w = p - c.frame().origin();
+                    let a = Vec3::from(c.frame().z());
+                    Some((a * c.sense().sign(), w, w.dot(a)))
+                }
+                _ => None,
+            }
+        };
+        let flip = u.record().sense.sign();
+        for k in 0..TURNS {
+            let at = |k: u8| {
+                interval.min() + (interval.max() - interval.min()) * f64::from(k) / f64::from(TURNS)
+            };
+            let (Some((n, p, h)), Some((_, q, l))) = (laid(at(k)), laid(at(k + 1))) else {
+                return false;
+            };
+            match u.face().surface() {
+                Surface::Cylinder(c) => {
+                    let a = Vec3::from(c.frame().z());
+                    let sweep = fmath::atan2(p.cross(q).dot(a), (p - a * h).dot(q - a * l));
+                    around += flip * sweep;
+                    // the area under the run, by its height
+                    area -= flip * c.sense().sign() * sweep * 0.5 * (h + l);
+                }
+                _ => area += 0.5 * flip * p.cross(q).dot(n),
+            }
+        }
+    }
+    around.abs() < PI && area < 0.0
+}
+
+/// The openings of the wall that are no stored cylinder but run straight one way (`straight`): each side
+/// proved within the resolution of its own surface run on, over all of the way through the slab. On a flat
+/// wall one square to it is left to the slab, whose side is the same there.
+fn straight_holes(
+    body: &Brep,
+    wall: &BTreeSet<FaceId>,
+    rims: &[Edge<'_>],
+    round: &[Hole],
+    depth: f64,
+    cx: &Cx<'_>,
+) -> Vec<Hole> {
+    let zone = cx.doc.resolution().zone().mm();
+    let Some(on) = wall.first().and_then(|&f| body.face(f)) else {
+        return Vec::new();
+    };
+    runs(body, rims, wall)
+        .into_iter()
+        .filter(|run| {
+            !run.iter()
+                .any(|(e, _)| round.iter().any(|h| h.rim.contains(e)))
+        })
+        .filter(|run| is_opening(body, wall, run))
+        .filter_map(|run| {
+            let by: Vec<FaceId> = run.iter().map(|(_, by)| *by).collect();
+            straight::ways(body, &by)
+                .into_iter()
+                .find_map(|way| straight_hole(body, on, &run, way, depth, zone))
+        })
+        .collect()
+}
+
+/// The opening `run` goes round of the wall that `on` is a face of, where each side of it is proved to run
+/// along `way`.
+fn straight_hole(
+    body: &Brep,
+    on: Face<'_>,
+    run: &[(EdgeId, FaceId)],
+    way: Vec3,
+    depth: f64,
+    zone: f64,
+) -> Option<Hole> {
+    let (section, start, length) = match on.surface() {
+        Surface::Plane(pl) => {
+            let n = Vec3::from(pl.frame().z());
+            if straight::drift_of(n, way, depth.abs())? <= zone {
+                return None;
+            }
+            let way = if way.dot(n) < 0.0 { -way } else { way };
+            let section = Section::of(body, run, (way, across(way)), zone)?;
+            let slope = way.dot(n);
+            let f = &section.frame;
+            let (x, y) = (Vec3::from(f.x()).dot(n), Vec3::from(f.y()).dot(n));
+            let [[x0, x1], [y0, y1]] = section.extent();
+            let up = (pl.frame().origin() - f.origin()).dot(n);
+            let heights =
+                [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(p, q)| (up - x * p - y * q) / slope);
+            let [lo, hi] = heights
+                .iter()
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], &h| {
+                    [lo.min(h), hi.max(h)]
+                });
+            // 1 mm more leaves it clear of the slab
+            let past = (depth.abs() + 1.0) / slope;
+            (section, lo - past, hi - lo + 2.0 * past)
+        }
+        Surface::Cylinder(c) => {
+            let a = Vec3::from(c.frame().z());
+            let r = c.radius().mm();
+            let n = Vec3::from(way.cross(a).normalized()?);
+            let lean = way.cross(a).length();
+            let section = Section::of(body, run, (way, n), zone)?;
+            let f = &section.frame;
+            let [[x0, x1], [y0, y1]] = section.extent();
+            let w = f.origin() - c.frame().origin();
+            // Every line of it passes inside the slab's inner circle, so it crosses the slab once
+            // each way from the middle of its way through that circle.
+            let off = (w.dot(n) + x0).abs().max((w.dot(n) + x1).abs());
+            let within = inner(body, on.id(), r, depth);
+            let half = (within * within - off * off).sqrt() / lean;
+            let t = a.cross(n);
+            let middle = |y: f64| -(w.dot(t) + y * Vec3::from(f.y()).dot(t)) / way.dot(t);
+            let (m0, m1) = (middle(y0), middle(y1));
+            let (mid, sway) = (0.5 * (m0 + m1), 0.5 * (m0 - m1).abs());
+            // not so where NaN, for a hole that leaves the circle
+            if sway.partial_cmp(&half) != Some(core::cmp::Ordering::Less) {
+                return None;
+            }
+            let length = (r + depth.abs() + 1.0) / lean + sway;
+            // the rim is at 0 on the way
+            if mid < 0.0 {
+                (section, mid, length)
+            } else {
+                (section, mid - length, length)
+            }
+        }
+        _ => return None,
+    };
+    let way = Vec3::from(section.frame.z());
+    let straight = run.iter().all(|&(_, f)| {
+        body.face(f)
+            .and_then(|f| straight::drift(f.surface(), way, length))
+            .is_some_and(|d| d <= zone)
+    });
+    straight.then(|| Hole {
+        rim: run.iter().map(|(e, _)| *e).collect(),
+        from: section.frame.origin(),
+        along: way,
+        length,
+        across: Across::Section(section, start),
+    })
 }
 
 /// The holes drilled through a flat or a cylindrical wall, `depth` the slab's.
@@ -489,17 +753,17 @@ fn holes(body: &Brep, wall: &BTreeSet<FaceId>, rims: &[Edge<'_>], depth: f64) ->
                     let n = Vec3::from(pl.frame().z());
                     let slope = a.dot(n);
                     let on = o + a * ((pl.frame().origin() - o).dot(n) / slope);
-                    // At `depth` from the wall the hole's side is this far along the axis from where
+                    // At the depth from the wall the hole's side is this far along the axis from where
                     // the axis crosses the wall, and no further; 1 mm more leaves it clear of the slab.
                     let tilt = a.cross(n).length();
-                    let half = (depth + radius * tilt + 1.0) / slope.abs();
+                    let half = (depth.abs() + radius * tilt + 1.0) / slope.abs();
                     let from = on - a * half;
                     half.is_finite().then_some(Hole {
                         rim,
                         from,
                         along: a,
                         length: 2.0 * half,
-                        radius,
+                        across: Across::Round(radius),
                     })
                 }
                 Surface::Cylinder(c) => {
@@ -515,7 +779,7 @@ fn holes(body: &Brep, wall: &BTreeSet<FaceId>, rims: &[Edge<'_>], depth: f64) ->
                     let foot = o + a * ((wo - o).cross(wa).dot(across) / across.dot(across));
                     // Every line of the hole passes inside the slab's inner circle, so it crosses the
                     // wall once each way from there, and the hole's rim goes round it.
-                    if off + radius >= r - depth {
+                    if off + radius >= inner(body, *wall.first()?, r, depth) {
                         return None;
                     }
                     // Which way it leaves the wall's axis, read square to that axis: along a hole
@@ -527,8 +791,8 @@ fn holes(body: &Brep, wall: &BTreeSet<FaceId>, rims: &[Edge<'_>], depth: f64) ->
                         rim,
                         from: foot,
                         along,
-                        length: (r + depth + radius + 1.0) / across.length(),
-                        radius,
+                        length: (r + depth.abs() + radius + 1.0) / across.length(),
+                        across: Across::Round(radius),
                     })
                 }
                 _ => None,
@@ -637,6 +901,7 @@ fn ring(
         body,
         faces,
         rims: beside.clone(),
+        flared: BTreeSet::new(),
     }))
 }
 
@@ -699,7 +964,7 @@ fn thickened(
     for (piece, away) in pieces {
         let gone: Vec<FaceId> = body
             .faces()
-            .map(scx_brep::Face::id)
+            .map(Face::id)
             .filter(|f| !piece.contains(f))
             .collect();
         let mut sheet = body
@@ -738,6 +1003,7 @@ fn thickened(
         body,
         faces,
         rims: beside.clone(),
+        flared: BTreeSet::new(),
     })
 }
 
@@ -782,7 +1048,7 @@ mod tests {
         let mut cx = plain.cx(&doc);
         let c = Point2::new(1e4, -1e4);
         let at = |turn: f64| {
-            let (s, k) = scx_num::fmath::sin_cos(turn);
+            let (s, k) = fmath::sin_cos(turn);
             Point2::new(c.x + 9.9 * k, c.y + 9.9 * s)
         };
         let cuts = [0.0, 0.1, 0.7, 2.5, 4.0];

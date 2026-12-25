@@ -163426,3 +163426,31 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF9031 as built (12-25): text over an opening goes on along the opening's sides
+
+- **The fault.** `slab::holes` carried only a stored cylinder on through the slab. Any other opening was thickened with
+  the wall, so on a round wall its sides stood square to the wall and flared: on a rod of 30, raised 1, 31/30 of the
+  width. Text of 6 x 4 over a round hole of radius 0.5 held as a net came out 1.31e-2 short, over a square of 1 1.67e-2,
+  over a slot 2.44e-2, stored or net, and the Full check was clean: the body is sound, only the wrong one. In a bore
+  the same amounts were too much; sunk round a post too much was cut.
+- **The rule** (`emboss/straight.rs`). An opening's sides give a candidate way: a cylinder's or an extrusion's axis, a net's
+  rulings, or the line two planes meet in. Each side is then bounded over the drill's whole length, in
+  interval arithmetic from its stored numbers, against its own surface run on along the way. Within the resolution
+  the opening goes on along the way as its own section; a side with no such bound is not straight. No angle
+  is compared with a tolerance. A net goes on as its own profile lofted straight, never as the cylinder it may lie on.
+- **Flat walls** keep their answers: an opening square to the wall is left to the slab. A leaning one goes on at its slant;
+  before, only a stored round one did. A volume cannot show that (a sheared prism has the same), so it was
+  compared by first moments.
+- **The exact wrap keeps its rule** (`emboss_cylinder`, PF7632): text bent round the wall stands square to it, and so
+  does its cut along a window. Only a stored round hole goes on its own way there, as before. The straight rule
+  would take the pocket of `emboss-wrap-covers-a-window-in-the-wall` from 14.689452 to 14.990872.
+- **Not straight.** Raised text cut off by such an opening of a round wall is `OpeningNotStraight`, with the opening's face.
+  On a flat wall a tapered hole is still cut square through the added height, 7.0e-2 more than its cone run on.
+- **Which runs of the wall's edges are openings** is proved from the loop's area where the run is one loop of one face. A run
+  over several faces is read as a polygon of 32 points an edge, which is no proof.
+- **Open: the Full check is undecided** (`SsiRefused`) on some ellipses and freeform sections, where the letter's side
+  carries on the hole's own as a second net over another stretch. The Boolean alone gives the same: a drilled rod and a
+  pad drilled by the same ellipse over another length, joined. Over the same length the two are one face and it is clean.
+- **Open:** a keyway or a flat that runs out through the wall's end is no closed opening; its side still stands
+  square to the wall.
