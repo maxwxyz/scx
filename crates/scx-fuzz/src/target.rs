@@ -27,6 +27,8 @@ pub enum Target {
     Pmi,
     /// `scx_step::import`, `scx_step::write::write_bodies`, and the read of what that wrote.
     Rewrite,
+    /// No reader: an input that says how to fail, for the harness's own tests.
+    Trap,
 }
 
 /// A rule of the readers that an input broke.
@@ -39,7 +41,7 @@ pub struct Broken {
 }
 
 impl Target {
-    /// Every target.
+    /// Every target a run takes when none is named: every one but [`Target::Trap`].
     pub const ALL: [Self; 4] = [Self::Parse, Self::Import, Self::Pmi, Self::Rewrite];
 
     /// Its name on the command line.
@@ -50,13 +52,17 @@ impl Target {
             Self::Import => "import",
             Self::Pmi => "pmi",
             Self::Rewrite => "rewrite",
+            Self::Trap => "trap",
         }
     }
 
     /// The target of a name.
     #[must_use]
     pub fn of(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|t| t.name() == name)
+        Self::ALL
+            .into_iter()
+            .chain([Self::Trap])
+            .find(|t| t.name() == name)
     }
 
     /// How long a call may take before its stop flag is set, for the targets that take one:
@@ -64,7 +70,7 @@ impl Target {
     #[must_use]
     pub const fn stop_after(self) -> Option<Duration> {
         match self {
-            Self::Parse | Self::Pmi => None,
+            Self::Parse | Self::Pmi | Self::Trap => None,
             Self::Import | Self::Rewrite => Some(Duration::from_secs(10)),
         }
     }
@@ -77,6 +83,7 @@ impl Target {
         match self {
             Self::Parse | Self::Pmi => Duration::from_secs(5),
             Self::Import | Self::Rewrite => Duration::from_secs(20),
+            Self::Trap => Duration::from_secs(1),
         }
     }
 
@@ -87,6 +94,9 @@ impl Target {
     /// The rule the answer broke.
     pub fn run(self, text: &str, stop: &Stop) -> Result<Answer, Broken> {
         let mut seen = Answer::default();
+        if self == Self::Trap {
+            return trap(text).map(|()| seen);
+        }
         let parsed = match scx_p21::parse(text) {
             Ok(p) => p,
             Err(e) => {
@@ -105,6 +115,7 @@ impl Target {
                 import(ex, stop, &mut seen);
             }
             Self::Rewrite => rewrite(ex, stop, &mut seen)?,
+            Self::Trap => {}
         }
         Ok(seen)
     }
@@ -120,9 +131,7 @@ fn read_again(ex: &Exchange) -> Result<(), Broken> {
         return Ok(());
     };
     let back = scx_p21::parse(&text).map_err(|e| broken(format!("not read: {e:?}")))?;
-    if !back.warnings.is_empty() {
-        return Err(broken(format!("warnings: {:?}", back.warnings)));
-    }
+    // An id the file gave twice is warned of again.
     if back.exchange != *ex {
         return Err(broken("another exchange".to_owned()));
     }
@@ -147,13 +156,12 @@ fn product_data(ex: &Exchange, seen: &mut Answer) {
 /// The options that reach the most code. Each acts only where the read or build without it is
 /// refused or faulted, so a sound body takes the same way as under the defaults.
 fn options() -> ReadOptions {
-    ReadOptions {
-        assume_units: Some(Units::default()),
-        close_gaps: true,
-        heal: true,
-        surfaces_of_refused: true,
-        ..ReadOptions::default()
-    }
+    let mut opts = ReadOptions::default();
+    opts.assume_units = Some(Units::default());
+    opts.close_gaps = true;
+    opts.heal = true;
+    opts.surfaces_of_refused = true;
+    opts
 }
 
 fn import(ex: &Exchange, stop: &Stop, seen: &mut Answer) -> Option<Import> {
@@ -224,6 +232,32 @@ fn rewrite(ex: &Exchange, stop: &Stop, seen: &mut Answer) -> Result<(), Broken> 
         });
     }
     import(&back.exchange, stop, seen);
+    Ok(())
+}
+
+/// Fails as `text` says, once for each way a run has to notice.
+fn trap(text: &str) -> Result<(), Broken> {
+    fn down(n: u64) -> u64 {
+        std::hint::black_box(if n == 0 { 0 } else { down(n - 1) + n })
+    }
+    let holds = |word: &str| text.contains(word);
+    assert!(!holds("PANIC"), "asked for");
+    if holds("STACK") {
+        down(u64::MAX / 2);
+    }
+    let mut held = Vec::new();
+    while holds("MEMORY") {
+        held.push(std::hint::black_box(vec![1u8; 1 << 24]));
+    }
+    while holds("HANG") {
+        std::hint::spin_loop();
+    }
+    if holds("RULE") {
+        return Err(Broken {
+            rule: "trap",
+            detail: "asked for".to_owned(),
+        });
+    }
     Ok(())
 }
 

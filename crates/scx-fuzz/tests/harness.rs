@@ -1,0 +1,184 @@
+// Written for solidcorex. Apache-2.0.
+//! The harness: its seeds are files the readers take, its changes keep to the size limit and
+//! come out the same for the same seed, and it notices every way an input can go wrong.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use scx_fuzz::mutate::{Kind, MAX_INPUT, Rng, mutate, records, tokens};
+use scx_fuzz::seeds;
+use scx_fuzz::target::Target;
+use scx_num::budget::Stop;
+
+/// A new directory of this test's own.
+fn dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn scx_fuzz(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_scx-fuzz"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn every_seed_is_within_the_limit_and_read_with_no_finding() {
+    let all = seeds::all().unwrap();
+    assert_eq!(all.len(), seeds::FILES.len() + 1);
+    for (i, text) in all.iter().enumerate() {
+        let name = seeds::FILES.get(i).unwrap_or(&"product data");
+        assert!(text.len() <= MAX_INPUT, "{name}: {} bytes", text.len());
+        for t in [Target::Parse, Target::Pmi] {
+            let got = t.run(text, &Stop::new());
+            assert!(got.is_ok(), "{name}: {got:?}");
+        }
+    }
+}
+
+/// The one seed with product data has some of each kind the reader gives.
+#[test]
+fn the_product_data_seed_is_read_back() {
+    let text = seeds::product_data().unwrap();
+    let read = scx_step::pmi::read(&scx_p21::parse(&text).unwrap().exchange);
+    assert!(read.skipped.is_empty(), "{:?}", read.skipped);
+    let [part] = read.parts.as_slice() else {
+        panic!("{} parts", read.parts.len());
+    };
+    let pmi = &part.pmi;
+    assert_eq!(
+        (pmi.datums.len(), pmi.dimensions.len(), pmi.tolerances.len()),
+        (2, 4, 2)
+    );
+    // The third datum is the one a size establishes.
+    assert_eq!(pmi.dimensions[0].datum.as_deref(), Some("C"));
+}
+
+#[test]
+fn the_changes_keep_to_the_limit_and_follow_from_the_seed() {
+    let all = seeds::all().unwrap();
+    let run = |seed| -> Vec<String> {
+        let mut rng = Rng::new(seed);
+        (0..2000)
+            .map(|i| mutate(&mut rng, &all[i % all.len()], &all[i % 7]))
+            .collect()
+    };
+    let first = run(1);
+    assert!(first.iter().all(|t| t.len() <= MAX_INPUT));
+    let changed = first
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| **t != all[i % all.len()])
+        .count();
+    assert!(changed > 1800, "{changed} of 2000 changed");
+    assert_eq!(first, run(1));
+    assert_ne!(first, run(2));
+    // No text at all is changed too.
+    let mut rng = Rng::new(3);
+    for _ in 0..200 {
+        let _ = mutate(&mut rng, "", "");
+    }
+}
+
+#[test]
+fn tokens_and_records_are_found() {
+    let text = b"#12=POINT('a;b',(1.E-3,-2.),.T.);x";
+    let got: Vec<(Kind, &[u8])> = tokens(text)
+        .into_iter()
+        .map(|(k, r)| (k, &text[r]))
+        .filter(|(k, _)| *k != Kind::Mark)
+        .collect();
+    let want: [(Kind, &[u8]); 7] = [
+        (Kind::Reference, b"#12"),
+        (Kind::Word, b"POINT"),
+        (Kind::Text, b"'a;b'"),
+        (Kind::Number, b"1.E-3"),
+        (Kind::Number, b"-2."),
+        (Kind::Enumeration, b".T."),
+        (Kind::Word, b"x"),
+    ];
+    assert_eq!(got, want);
+    // The `;` in the string ends one too: these are places to cut, not a reading.
+    assert_eq!(records(text), [0..13, 13..33, 33..34]);
+}
+
+/// Each way to go wrong is a finding with its own name, and an input that goes well is none.
+#[test]
+fn a_replay_names_every_kind_of_finding() {
+    let dir = dir("replay");
+    let file = dir.join("input.step");
+    let replay = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        let out = scx_fuzz(&["replay", "trap", file.to_str().unwrap()]);
+        let said = String::from_utf8(out.stdout).unwrap();
+        (out.status.code(), said)
+    };
+    assert_eq!(replay("").0, Some(0));
+    for (text, name) in [
+        ("PANIC", "FOUND panic-src-target-rs-"),
+        ("RULE", "FOUND trap: asked for"),
+        ("HANG", "FOUND timeout: still running after 1 s"),
+    ] {
+        let (code, said) = replay(text);
+        assert!(code == Some(1) && said.starts_with(name), "{text}: {said}");
+    }
+    // Where the system says how much memory a process holds.
+    if Path::new("/proc/self/status").exists() {
+        let (code, said) = replay("MEMORY");
+        assert!(
+            code == Some(1) && said.starts_with("FOUND memory"),
+            "{said}"
+        );
+    }
+    // A stack overflow ends the process.
+    assert!(!matches!(replay("STACK").0, Some(0 | 1)));
+}
+
+/// A run keeps each finding with its reason, and goes on after one that ended the process.
+#[test]
+fn a_run_keeps_what_it_finds() {
+    let dir = dir("run");
+    let out = scx_fuzz(&[
+        "run",
+        "trap",
+        "--seconds",
+        "2",
+        "--out",
+        dir.to_str().unwrap(),
+    ]);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    let kept = dir.join("trap/findings");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(kept).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().unwrap() == "step" {
+            assert!(path.with_extension("txt").exists(), "{}", path.display());
+            found.push(path.file_stem().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    for name in ["trap", "panic-", "abort-1"] {
+        assert!(found.iter().any(|f| f.starts_with(name)), "{found:?}");
+    }
+}
+
+#[test]
+fn a_reduced_input_keeps_its_finding() {
+    let dir = dir("reduce");
+    let (file, small) = (dir.join("input.step"), dir.join("small.step"));
+    let long = format!(
+        "{}#7=RULE((1.,2.));{}",
+        "#1=A();".repeat(40),
+        "#2=B();".repeat(40)
+    );
+    std::fs::write(&file, long).unwrap();
+    let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
+    let out = scx_fuzz(&["reduce", "trap", file, small]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(std::fs::read_to_string(small).unwrap(), "RULE");
+}

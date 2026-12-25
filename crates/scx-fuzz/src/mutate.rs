@@ -296,7 +296,8 @@ fn change(rng: &mut Rng, s: &mut Vec<u8>, other: &[u8]) -> Option<()> {
         }
         14 => {
             let i = rng.below(s.len());
-            let n = rng.below(1 << rng.below(8));
+            let most = 1 << rng.below(8);
+            let n = rng.below(most);
             if rng.below(2) == 0 {
                 put(s, i..i + n, b"");
             } else {

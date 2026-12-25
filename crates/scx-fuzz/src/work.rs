@@ -43,8 +43,7 @@ pub struct Findings(PathBuf);
 
 impl Findings {
     pub fn at(dir: &Path) -> Result<Self, String> {
-        fs::create_dir_all(dir.join("findings"))
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        fs::create_dir_all(dir.join("findings")).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(Self(dir.to_path_buf()))
     }
 
@@ -87,7 +86,12 @@ impl Findings {
         let text = fs::read_to_string(self.current()).map_err(|e| e.to_string())?;
         for n in 1..=EACH {
             let name = format!("{kind}-{n}");
-            if !self.0.join("findings").join(format!("{name}.step")).exists() {
+            if !self
+                .0
+                .join("findings")
+                .join(format!("{name}.step"))
+                .exists()
+            {
                 return self.keep(target, &name, detail, &text);
             }
         }
@@ -192,7 +196,10 @@ fn watch(target: Target, shared: &Shared, total: Duration) -> End {
         }
         if since.passed() > target.give_up_after() {
             let after = target.stop_after().map_or_else(String::new, |t| {
-                format!(", {} s after its stop flag was set", (since.passed() - t).as_secs())
+                format!(
+                    ", {} s after its stop flag was set",
+                    (since.passed() - t).as_secs()
+                )
             });
             return End::Kept(
                 "timeout",
@@ -230,17 +237,25 @@ fn memory() -> Option<u64> {
 /// Runs the seeds and then changed ones for `total`, keeping what it finds in `dir`.
 pub fn work(target: Target, total: Duration, seed: u64, dir: &Path) -> Result<ExitCode, String> {
     let findings = Arc::new(Findings::at(dir)?);
-    let mut pool = seeds::all()?;
+    let mut pool = match target {
+        Target::Trap => ["", "RULE", "PANIC", "STACK"].map(str::to_owned).to_vec(),
+        _ => seeds::all()?,
+    };
     let shared = Arc::new(Shared::default());
     hear_panics();
-    let inputs = {
+    let mut inputs = {
         let (findings, shared) = (Arc::clone(&findings), Arc::clone(&shared));
         move || -> Result<(), String> {
             let mut rng = Rng::new(seed);
             let mut known = std::collections::BTreeSet::new();
-            let mut first = pool.clone().into_iter();
+            // In an order of this process's own: a seed that ends the process does not keep the
+            // same ones after it from being run each time.
+            let mut first = pool.clone();
+            for i in (1..first.len()).rev() {
+                first.swap(i, rng.below(i + 1));
+            }
             loop {
-                let from_seed = first.next();
+                let from_seed = first.pop();
                 let fresh = from_seed.is_none();
                 let text = from_seed.unwrap_or_else(|| {
                     let of = |rng: &mut Rng| rng.pick(&pool).map_or("", String::as_str);

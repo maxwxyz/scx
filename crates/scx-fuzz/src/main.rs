@@ -69,7 +69,10 @@ fn run(args: &[&str]) -> Result<ExitCode, String> {
     if targets.is_empty() {
         targets.extend(Target::ALL);
     }
-    println!("seed {seed}, {seconds} s each, findings in {}", out.display());
+    println!(
+        "seed {seed}, {seconds} s each, findings in {}",
+        out.display()
+    );
     let results: Vec<Result<usize, String>> = std::thread::scope(|s| {
         let running: Vec<_> = targets
             .iter()

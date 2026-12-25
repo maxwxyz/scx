@@ -96,17 +96,14 @@ pub fn product_data() -> Result<String, String> {
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
-    .map_err(|e| format!("{e:?}"))?;
+    .ok_or("no frame")?;
     let size = [40.0, 30.0, 10.0].map(Length::from_mm);
     let made = scx_make::block(&frame, size, &mut cx).map_err(|e| format!("{e:?}"))?;
     let block = made.body;
     let on = |item| On { body: 0, item };
     let faces: Vec<On> = block.faces().map(|f| on(Item::Face(f.id()))).collect();
     let edges: Vec<On> = block.edges().map(|e| on(Item::Edge(e.id()))).collect();
-    let corners: Vec<On> = block
-        .vertices()
-        .map(|v| on(Item::Vertex(v.id())))
-        .collect();
+    let corners: Vec<On> = block.vertices().map(|v| on(Item::Vertex(v.id()))).collect();
     let of = |v: &[On], i: usize| v.get(i).copied().into_iter().collect::<Vec<On>>();
     let datum = |letters: &str, items| Datum {
         letters: letters.to_owned(),
@@ -168,7 +165,7 @@ pub fn product_data() -> Result<String, String> {
                     upper: 0.1,
                     lower: -0.05,
                 }),
-                Some(Qualifier::Theoretical),
+                None,
                 None,
             ),
             dimension(
@@ -178,7 +175,7 @@ pub fn product_data() -> Result<String, String> {
                 },
                 1.5,
                 None,
-                Some(Qualifier::Auxiliary),
+                Some(Qualifier::Theoretical),
                 None,
             ),
         ],
