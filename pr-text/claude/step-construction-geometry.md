@@ -45,6 +45,8 @@ All 33 files have the same bodies in the same order as before, counted with the 
 - An item gives its id, kind, units and placement, not its shape: a caller reads a plane or a curve by its id. Solids and surface models are built.
 - The writer writes no construction geometry beyond what PMI needs, as before.
 - A representation that a plain relationship joins to a sketch is construction geometry only where records lead from a part's shape to that sketch. In a file that gives no part a shape it stays a body, as it may be the shape itself.
+- A sketch tied to no part that maps another one: what the other lists may be listed twice, once by itself and once where it is mapped.
+- In a flat file near the bound of 10,000 placed bodies, those of a part that only a sketch copies count before the parts after it, so some of the latter may be left out. That is said (`BodiesLeftOut`).
 - `docs/api` is not regenerated.
 
 ## Review findings at 5056eb3a
@@ -102,9 +104,23 @@ All five apply and are fixed. The tests of the first, second, fourth and fifth f
 - **5053259131** (what `MAX_CONSTRUCTION` left out was called unused too): it is no longer. Test `what_parts_share_is_listed_up_to_a_bound`: it expected that second message, and now expects only `ConstructionLeftOut`.
 - **5053259125** (one `MAPPED_ITEM` in two representations, readable in one, was marked as unreadable in both): kept by representation and item. Test `a_mapped_item_is_unlocated_where_it_does_not_read` in `scx-p21`.
 
+## Review findings at 7f8abed4
+
+Both apply and are fixed in a02465ad. No result changes.
+
+- **5053429969** (marking what stands past the depth gathered the whole group of like representations again for each of them): Fixed in a02465ad: the marking goes on by each representation's direct neighbours and visits each representation once. Test `what_is_cut_is_marked_once`, which counts the representations looked at: fewer than 10,000 for 1,000 like ones, and 2,002,000 without the fix.
+- **5053429965** (the numbers of a split surface model were copied into each use): Fixed in a02465ad: all uses of an entity share one list, and `ConstructionItem::numbers` is an `Arc<[usize]>`. Test `the_uses_of_a_surface_share_its_numbers`.
+
 ## Checks
 
-At 7f8abed4, the last commit, with the NIST files present:
+At a02465ad, the last commit, with the NIST files present:
+
+- The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1018 passed, 0 failed, 11 ignored.
+- The tests of `scx-iges`, which imports through `scx-step`: 41 passed, 0 failed.
+- Bodies, placements and warnings of the 33 NIST files: the same as at bfd985f6.
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo xtask lint-static`: clean.
+
+At 7f8abed4, with the NIST files present:
 
 - The whole tests of `scx-p21` and `scx-step` (library, every test program, documentation; `coil_groove_tip_chamfer` and `coil_groove_tip_feet` included): 1016 passed, 0 failed, 11 ignored.
 - The tests of `scx-iges`, which imports through `scx-step`: 41 passed, 0 failed.
@@ -145,4 +161,4 @@ The tests of `scx-iges`, which imports through `scx-step`, at the same commit: 4
 
 Other cases in `tests/unused.rs` that expected a "construction geometry" warning now expect none.
 
-final: 7f8abed43702a98f372f04856e4fedd26d25c052
+final: a02465ad085beabc212d7a64e81a65c59f94de02
