@@ -39,11 +39,11 @@ Nothing is draped or calculated. The data types name no choice of any applicatio
 
 ## Checks
 
-Run at 7e5bac51945b4eba0d9f7e3163287478546b1e03:
+Run at 5c4c3e7c33e0d56f2621803ce359a826d91dc456:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 908 passed, 0 failed, 11 ignored.
-- `cargo test -p scx-p21`: 120 passed, 0 failed.
-- `cargo xtask lint` (format, Clippy with `-D warnings` and the static checks): passed.
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
+- `cargo test -p scx-p21`: STILL RUNNING.
+- `cargo xtask lint` (format, Clippy with `-D warnings` and the static checks): STILL RUNNING.
 
 The issue's reading checks are tests in `crates/scx-step/tests/composite/read.rs`: the four-ply plate (1 table, 4 sequences, 0.5 mm, 80,000 mm² of built ply sheets), its import with 1 part, two plies in one sequence, the basis turned by 30°, the 10 mm core (10.25 mm), 0.005 in (0.127 mm) and the chain that leads back. One more test drops or bends each record of a file in turn.
 
@@ -70,6 +70,15 @@ With the bodies back in a list, a layer's context without units skips that body 
 ### Automatic reviews
 
 All of these findings are right and fixed, each with a test in `tests/composite/findings.rs`.
+
+On 7e5bac51 (four; each test failed before its fix):
+
+- **5051779721** (shape.rs, one body from two related representations): fixed. An item listed again in units of the same size is one item, for bodies, surfaces, curves, points, placements, directions and measures. `what_related_representations_share_is_one`. Two older tests listed one placement or point in three representations to count the representations; they now list one of its own in each, with the expected counts unchanged.
+- **5051779729** (shape.rs, a curve that carries a measure): fixed. It is a curve, and its offset no angle of the shape. `a_curve_that_carries_a_measure_is_a_curve`
+- **5051779741** (read.rs, height in a related bevelled sheet): fixed. `Shape::representations` names every representation the items are from, and the height counts if one of them is a bevelled sheet. `a_related_bevelled_sheet_gives_a_cores_height`
+- **5051779745** (shape.rs, surfaces made from a surface): fixed. `a_complex_surface_of_a_surface_is_read`
+
+So that no further spelling has to be found one by one, `src/composite/shape/tests.rs` writes every entity the geometry reader takes, and those this module reads itself, as a simple and as a complex instance; what is read has to be equal (`each_carrier_reads_alike_as_a_complex_instance`). `the_rows_are_what_the_code_and_the_reader_take` holds that table against the lists in the code, and asks the geometry reader about 69 entity names, the curves and surfaces of the schema among them: one it takes and the table lacks fails the test. This found six more: `DEGENERATE_TOROIDAL_SURFACE`, `SURFACE_REPLICA`, both transformation operators and `DEFINITIONAL_REPRESENTATION` as complex instances, and a simple `COMPOSITE_CURVE_ON_SURFACE`, which was taken for a surface. A body as a complex instance is not read, as in the import, and is listed.
 
 On cdb62259 (twelve; seven were already covered by the maintainer's points above):
 
@@ -116,5 +125,3 @@ Found beside those eight, on reading the diff for units, placements and nested t
 - The shape of a whole ply, with no `SHAPE_ASPECT`, was neither read nor taken out of the import. `a_whole_shape_of_a_ply_is_read_and_is_no_parts`
 - Geometry placed by a transformation was given without a word. `a_transformed_representation_is_said`
 - The table of a percentage ply's makeup was dropped. `a_percentage_ply_has_its_makeup`
-
-final: 7e5bac51945b4eba0d9f7e3163287478546b1e03
