@@ -120,12 +120,12 @@ pub enum Reason {
     Shared,
     /// The file gives no value.
     NoValue,
-    /// The value is of a kind this reader does not read, or not a finite number.
+    /// The value or its unit is of a kind this reader does not read, or not a finite number.
     Unread {
-        /// The representation item, or the representation.
+        /// The representation item, the representation, or the derived unit or its element.
         entity: u64,
     },
-    /// An entity named on the way to the value or to what it is on is not in the file.
+    /// An entity named on the way to the value, its unit or what it is on is not in the file.
     Dangling {
         /// The entity named.
         entity: u64,
@@ -169,7 +169,9 @@ impl fmt::Display for Reason {
             Self::TooLong { bytes } => write!(f, "its text of {bytes} bytes is too long"),
             Self::Shared => f.write_str("too many attributes share their values or their items"),
             Self::NoValue => f.write_str("the file gives no value"),
-            Self::Unread { entity } => write!(f, "the value #{entity} is of a kind not read"),
+            Self::Unread { entity } => {
+                write!(f, "the value or unit #{entity} is of a kind not read")
+            }
             Self::Dangling { entity } => write!(f, "the file has no entity #{entity}"),
             Self::NotOnAPart { entity } => write!(
                 f,

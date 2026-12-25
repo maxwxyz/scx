@@ -2383,6 +2383,135 @@ fn a_derived_unit_without_a_size_keeps_its_kind() {
     }
 }
 
+/// A derived unit is named by all of its elements, also with exponents that are no whole numbers,
+/// or more or larger ones than a size is worked out from. Its value stays as written.
+#[test]
+fn a_derived_unit_is_named_with_any_exponent() {
+    let element = |unit: u64, exponent: &str| format!("DERIVED_UNIT_ELEMENT(#{unit},{exponent})");
+    let (metre, second) = (40, 41);
+    // The elements, and the name of the unit.
+    let cases: [(Vec<String>, &str); 8] = [
+        (vec![element(second, "0.5")], "second^0.5"),
+        (vec![element(second, "-0.5")], "second^-0.5"),
+        (
+            vec![element(metre, "1."), element(second, "-1.5")],
+            "metre second^-1.5",
+        ),
+        (vec![element(metre, "2.")], "metre^2"),
+        (vec![element(metre, "2")], "metre^2"),
+        // Lengths, but no square of one that has a size here.
+        (
+            vec![element(metre, "0.5"), element(metre, "1.5")],
+            "metre^0.5 metre^1.5",
+        ),
+        (vec![element(metre, "12.")], "metre^12"),
+        (
+            vec![element(second, "1."); 9],
+            "second second second second second second second second second",
+        ),
+    ];
+    for (elements, name) in cases {
+        let ids = (60..).take(elements.len());
+        let list: Vec<String> = ids.clone().map(|id| format!("#{id}")).collect();
+        let list = list.join(",");
+        let elements: Vec<String> = ids
+            .zip(&elements)
+            .map(|(id, element)| format!("#{id}={element};\n"))
+            .collect();
+        let shared = "#40=SI_UNIT(*,$,.METRE.);\n#41=SI_UNIT(*,$,.SECOND.);\n".to_owned()
+            + &elements.concat();
+        for unit in [
+            format!("DERIVED_UNIT(({list}))"),
+            format!("( DERIVED_UNIT(({list})) VELOCITY_UNIT() )"),
+        ] {
+            let entities = format!("{shared}#50={unit};\n")
+                + &attribute(
+                    100,
+                    "a",
+                    PART,
+                    "MEASURE_REPRESENTATION_ITEM('',NUMERIC_MEASURE(2.),#50)",
+                );
+            let read = whole(&file(MM, &entities));
+            assert_eq!(
+                read[0].value,
+                measure(Quantity::Number, 2.0, Unit::Named(name.into())),
+                "{unit}"
+            );
+        }
+    }
+}
+
+/// A value whose unit cannot be read is left out with the entity that is the reason, not given
+/// without its unit.
+#[test]
+fn a_unit_that_cannot_be_read_leaves_its_value_out() {
+    let unread = |entity| Reason::Unread { entity };
+    let missing = |entity| Reason::Dangling { entity };
+    // The unit, after an element of a metre (#42) and one that is changed (#43).
+    let cases = [
+        (
+            "DERIVED_UNIT((#42,#43))",
+            "DERIVED_UNIT_ELEMENT(#41,$)",
+            unread(43),
+        ),
+        (
+            "DERIVED_UNIT((#42,#43))",
+            "DERIVED_UNIT_ELEMENT(#41,'half')",
+            unread(43),
+        ),
+        (
+            "DERIVED_UNIT((#42,#43))",
+            "DERIVED_UNIT_ELEMENT(#41)",
+            unread(43),
+        ),
+        (
+            "DERIVED_UNIT((#42,#43))",
+            "DERIVED_UNIT_ELEMENT($,1.)",
+            unread(43),
+        ),
+        (
+            "DERIVED_UNIT((#42,#43))",
+            "DERIVED_UNIT_ELEMENT(#999,1.)",
+            missing(999),
+        ),
+        (
+            "DERIVED_UNIT((#42,#43))",
+            "SI_UNIT(*,$,.SECOND.)",
+            unread(43),
+        ),
+        (
+            "DERIVED_UNIT((#42,#998))",
+            "SI_UNIT(*,$,.SECOND.)",
+            missing(998),
+        ),
+        ("DERIVED_UNIT((#42,$))", "SI_UNIT(*,$,.SECOND.)", unread(50)),
+        ("DERIVED_UNIT(())", "SI_UNIT(*,$,.SECOND.)", unread(50)),
+        ("DERIVED_UNIT($)", "SI_UNIT(*,$,.SECOND.)", unread(50)),
+        (
+            "VELOCITY_UNIT((#42,#43))",
+            "DERIVED_UNIT_ELEMENT(#41,$)",
+            unread(43),
+        ),
+    ];
+    let item = |unit: &str| format!("MEASURE_REPRESENTATION_ITEM('',NUMERIC_MEASURE(2.),{unit})");
+    let units = "#40=SI_UNIT(*,$,.METRE.);\n#41=SI_UNIT(*,$,.SECOND.);\n\
+                 #42=DERIVED_UNIT_ELEMENT(#40,1.);\n";
+    for (unit, element, reason) in cases {
+        let entities = format!("{units}#43={element};\n#50={unit};\n")
+            + &attribute(100, "a", PART, &item("#50"));
+        let read = all(&file(MM, &entities));
+        assert_eq!(read.attributes, [], "{unit} {element}");
+        assert_eq!(reasons(&read.left_out), [(105, reason)], "{unit} {element}");
+    }
+
+    // The unit itself is not in the file, or is no entity.
+    for (unit, reason) in [("#999", missing(999)), ("'mm'", unread(103))] {
+        let read = all(&file(MM, &attribute(100, "a", PART, &item(unit))));
+        assert_eq!(read.attributes, [], "{unit}");
+        assert_eq!(reasons(&read.left_out), [(105, reason)], "{unit}");
+    }
+}
+
 /// The factor of a conversion may be a measure item too: a simple one has its name before the value
 /// and the unit, a complex one has both in its `MEASURE_WITH_UNIT`.
 #[test]
