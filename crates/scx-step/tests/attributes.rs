@@ -2173,3 +2173,28 @@ fn a_material_on_a_complex_shape_is_given_by_its_reader() {
     let given = [105, 115].map(|id| (id, Reason::Material));
     assert_eq!(reasons(&read.left_out), given);
 }
+
+/// What a drawing or a requirement links to an aspect is not geometry of it, though a complex
+/// instance of such a link has the record of a usage that names items. An aspect made of others
+/// still has theirs then.
+#[test]
+fn a_link_to_a_drawing_names_no_items() {
+    let usage = |at: u64, own: &str, item: u64| {
+        format!("#{at}=( {own} ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#40,#99,#{item}) );\n")
+    };
+    let entities = "#40=COMPOSITE_GROUP_SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=SHAPE_ASPECT('','',#13,.T.);\n#42=SHAPE_ASPECT_RELATIONSHIP('','',#40,#41);\n\
+         #43=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#41,#99,#30);\n\
+         #50=DRAUGHTING_CALLOUT('',());\n"
+        .to_owned()
+        + &usage(44, "DRAUGHTING_MODEL_ITEM_ASSOCIATION()", 50)
+        + &usage(45, "PMI_REQUIREMENT_ITEM_ASSOCIATION(#46)", 50)
+        + &attribute(100, "a", 40, &text("x"));
+    let read = whole(&file(MM, &entities));
+    let on = On::Shape {
+        definition: Some(PART),
+        aspect: 40,
+        items: [Item::Face(30)].into(),
+    };
+    assert_eq!(read[0].on, on);
+}

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_p21::exchange::{Exchange, Instance, ORIENTED_FACE_DEPTH, Param};
+use scx_p21::exchange::{Exchange, Instance, ORIENTED_FACE_DEPTH, Param, Record};
 use scx_p21::product::{body_kind, representation_params};
 
 use super::{Reason, filled, property, reference, text};
@@ -305,6 +305,12 @@ impl Aspects {
     fn new(ex: &Exchange) -> Self {
         let mut out = Self::default();
         for (_, e) in ex.in_id_order().iter() {
+            // What a drawing or a requirement links to an aspect is none of its geometry. The
+            // complex instance has the record of a usage all the same.
+            let links = |r: &Record| r.name.contains("_ITEM_ASSOCIATION");
+            if e.records().iter().any(links) {
+                continue;
+            }
             let usage = filled(
                 e,
                 [
