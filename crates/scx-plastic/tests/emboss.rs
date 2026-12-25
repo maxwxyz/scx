@@ -15,7 +15,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_bodyq::{PointClass, classify_point, nurbs_twin, nurbs_twin_of};
-use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Finding, Scope, check};
@@ -806,8 +806,9 @@ fn a_hole_that_grazes_a_profile_s_side() {
             for (face, proofs) in
                 walls.flat_map(|f| [Proofs::Prove, Proofs::Sample].map(|x| (f.id(), x)))
             {
-                for depth in [-1.0, 1.0] {
-                    let case = format!("{kind:?} {form} {proofs:?} {depth}");
+                // with the reading of nets as lines and planes off too: the contact is opened alike
+                for (depth, off) in [(-1.0, false), (1.0, false), (-1.0, true), (1.0, true)] {
+                    let case = format!("{kind:?} {form} {proofs:?} {depth}, promotion off {off}");
                     let ring = ring30(depth);
                     let gone = disc_part(ring, 2.0, 0.5, (-FRAC_PI_2, FRAC_PI_2));
                     let want = 3.0 * strip(ring.0, ring.1, 2.5) - gone;
@@ -819,14 +820,39 @@ fn a_hole_that_grazes_a_profile_s_side() {
                         depth,
                     };
                     let d = doc();
-                    let settings = Settings::new().with_proofs(proofs);
+                    let settings = Settings::new()
+                        .with_proofs(proofs)
+                        .with_geometry_promotion_disabled(off);
                     let (mut scratch, stop) = (Scratch::new(), Stop::new());
                     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-                    let done =
-                        emboss(body, &e, &mut cx).unwrap_or_else(|x| panic!("{case}: {x:?}"));
+                    let done = emboss(body, &e, &mut cx);
+                    let unread = off && form == "net" && proofs == Proofs::Prove;
+                    if unread && depth < 0.0 {
+                        // Not the contact, which the letter's own cut has opened: the hole's net and the
+                        // letter's longer one of the same wall then meet in the last cut, a pair no general
+                        // route proves.
+                        let pair = matches!(
+                            done,
+                            Err(FeatureError::Op {
+                                cause: EmbossCause::Boolean(BooleanError::Unsupported(
+                                    BooleanUnsupported::SsiPair { .. }
+                                )),
+                                ..
+                            })
+                        );
+                        assert!(pair, "{case}");
+                        continue;
+                    }
+                    let done = done.unwrap_or_else(|x| panic!("{case}: {x:?}"));
                     let out = done.body.body();
                     let found = check(out, &mut cx, Scope::Full).unwrap();
-                    assert!(found.is_clean(), "{case}: {found:?}");
+                    // the same pair leaves the check undecided, with nothing found
+                    let sound = if unread {
+                        found.list.is_empty()
+                    } else {
+                        found.is_clean()
+                    };
+                    assert!(sound, "{case}: {found:?}");
                     let moved = volume(out) - volume(body);
                     assert!(
                         (moved - depth * want).abs() < 1e-6,

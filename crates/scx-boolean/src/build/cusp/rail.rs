@@ -84,9 +84,16 @@ pub(super) enum Found {
 /// Read off the first derivative over every span the stretch touches: at the end alone a spline
 /// says nothing of the span after the next knot.
 fn straight(curve: &Curve, tip: &Tip, t: f64, zone: f64) -> Option<f64> {
+    let [reach, off] = runs(curve, tip, t)?;
+    (off <= 0.5 * zone).then_some(reach)
+}
+
+/// What [`straight`] reads: a bound on the stretch's length, and one on how far any of it stands off the
+/// straight line it starts along; `None` where it turns back.
+fn runs(curve: &Curve, tip: &Tip, t: f64) -> Option<[f64; 2]> {
     let long = (Ivl::from(t) - Ivl::from(tip.t)).mag();
     if long == 0.0 {
-        return Some(0.0);
+        return Some([0.0; 2]);
     }
     let whole = Ivl::new(t.min(tip.t), t.max(tip.t));
     let [first] = curve.enclose_derivs_over::<1>(whole).d;
@@ -94,7 +101,22 @@ fn straight(curve: &Curve, tip: &Tip, t: f64, zone: f64) -> Option<f64> {
     let goes = along(first, tip.direction) * Ivl::from(tip.rate.signum());
     let off = (along(first, x).mag() + along(first, y).mag()) * long;
     let reach = first.norm().hi * long;
-    (goes.lo > 0.0 && off <= 0.5 * zone && reach.is_finite()).then_some(reach)
+    (goes.lo > 0.0 && off.is_finite() && reach.is_finite()).then_some([reach, off])
+}
+
+/// How far the contact `id` stands at most off the straight line it starts along; `None` where that is
+/// more than half the zone, or it turns back. A net's ruling is no stored line. It is not read as one
+/// either, which is a promotion an operation may have turned off (docs/research/112): its own first derivative
+/// over all of it says so, alike in both settings.
+fn bent(d: &Draft, id: EdgeId, zone: f64) -> Option<f64> {
+    let EdgeShape::Curve { curve, interval } = d.edge(id)?.shape()? else {
+        return None;
+    };
+    if matches!(curve, Curve::Line(_)) {
+        return Some(0.0);
+    }
+    let [_, off] = runs(curve, &Tip::read(d, (id, 0))?, interval.max())?;
+    (off <= 0.5 * zone).then_some(off)
 }
 
 /// Two unit vectors square to `u` and each other.
@@ -416,7 +438,7 @@ impl Strip {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Found, BooleanError> {
-        let Some(fans) = Self::contact(d, id, at, kept) else {
+        let Some(fans) = Self::contact(d, id, at, kept, zone) else {
             return Ok(Found::None);
         };
         let (fans, feet) = fans;
@@ -441,13 +463,10 @@ impl Strip {
         id: EdgeId,
         at: impl Fn(VertexId) -> Vec<End>,
         kept: &BTreeMap<FaceId, Kept>,
+        zone: f64,
     ) -> Option<(Fans, [Foot; 2])> {
         let edge = d.edge(id)?;
-        // a line in either form: a net's ruling is one of degree 1
-        let EdgeShape::Curve { curve, .. } = edge.shape()? else {
-            return None;
-        };
-        curve.as_line()?;
+        bent(d, id, zone)?;
         // One operand's two fins lie on one plane, its piece either side of the line.
         let of = |side: Side| {
             let mut own = edge
@@ -521,7 +540,7 @@ impl Strip {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, BooleanError> {
-        let Some((lines, places, size)) = Self::laid(d, id, fans, &at) else {
+        let Some((lines, places, size)) = Self::laid(d, id, fans, &at, zone) else {
             return Ok(None);
         };
         let Some(range) = Extent1d::new(0.0, 1.0) else {
@@ -582,6 +601,7 @@ impl Strip {
         id: EdgeId,
         fans: Fans,
         at: &[Opening; 2],
+        zone: f64,
     ) -> Option<([Curve; 2], Vec<Use>, [f64; 2])> {
         let line = |side: usize| {
             let [p, q] = [&at[0], &at[1]].map(|o| o.points.get(side).map(|x| x.0));
@@ -596,13 +616,15 @@ impl Strip {
             return None;
         };
         let out = plane.frame().z().as_vec();
-        // the line is straight: it stands farthest off the plane at an end
+        // It is straight but for `bent`: between its ends it stands no farther off the plane than at one
+        // of them, but for that much there and at the far end.
         let over = |t: f64| {
             let p = curve.point_over(Ivl::from(t));
             along(offset(p, plane.frame().origin()), out)
         };
         let line = over(interval.min()).hull(over(interval.max()));
-        let (mut wide, mut high) = (0.0_f64, line.mag());
+        let bent = Ivl::from(2.0) * Ivl::from(bent(d, id, zone)?);
+        let (mut wide, mut high) = (0.0_f64, (Ivl::from(line.mag()) + bent).hi);
         let mut uses = Vec::with_capacity(4);
         for fin in edge.fins() {
             let side = fans.iter().position(|x| x.contains(&fin))?;

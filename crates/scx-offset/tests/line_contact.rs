@@ -13,15 +13,19 @@
 
 use scx_boolean::{BooleanOp, NoItems, boolean, uncontacted};
 use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::Scope;
+use scx_curve::Curve;
+use scx_make::{PatchSide, loft::loft_capped};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
 
 fn block(lo: [f64; 3], hi: [f64; 3], cx: &mut Cx<'_>) -> Brep {
@@ -178,6 +182,66 @@ fn a_pocket_that_ends_at_a_holes_tip_leaves_two_edges() {
             }
         }
     });
+}
+
+/// An oval hole cut by a ruled net, its seam where the pocket ends: the line of the contact is the net's
+/// seam, stored as a NURBS curve of degree 1. It is shown straight as it is stored and read as no line, so
+/// the two edges are there whether the operation may read nets as lines and planes or not.
+#[test]
+fn a_contact_stored_as_a_net_s_ruling_is_opened_with_promotion_on_and_off() {
+    let doc = Document::default();
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    // about (22.5, 10), 2.5 by 2, from the end the pocket stops at (a round one is opened as a cylinder's, `mouth`)
+    let oval = |z: f64| {
+        let c = [
+            [-1., 0.],
+            [-1., -1.],
+            [0., -1.],
+            [1., -1.],
+            [1., 0.],
+            [1., 1.],
+            [0., 1.],
+            [-1., 1.],
+            [-1., 0.],
+        ];
+        let knots = [0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.];
+        let points = c.map(|[x, y]: [f64; 2]| [22.5 + 2.5 * x, 10. + 2. * y, z]);
+        let weights = (0..9).map(|i| if i % 2 == 0 { 1. } else { s }).collect();
+        let knots = KnotVector::new(2, knots.to_vec()).unwrap();
+        let curve = NurbsCurve::new(knots, points.to_vec(), Some(weights)).unwrap();
+        let over = Extent1d::new(0., 4.).unwrap();
+        vec![PatchSide::new(Curve::Nurbs(curve.into()), over)]
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for off in [false, true] {
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(off);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let tool = loft_capped(&[oval(-1.), oval(6.)], 1, cx).unwrap().body;
+            let seam = tool.edges().find_map(|e| match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(c),
+                    ..
+                } if c.degree() == 1 => Some(c.points().to_vec()),
+                _ => None,
+            });
+            let seam = seam.expect("a ruling of degree 1");
+            assert!(seam.iter().all(|p| p[0] == 20. && p[1] == 10.), "{seam:?}");
+            let stock = block([0., 0., 0.], [30., 20., 5.], cx);
+            let pocket = block([14., 7., -1.], [20., 13., 6.], cx);
+            let pocketed = boolean(&stock, &pocket, BooleanOp::Subtract, cx).unwrap();
+            let holed = boolean(&stock, &tool, BooleanOp::Subtract, cx).unwrap();
+            let truth = 3000. - 30. * 6. - 25. * std::f64::consts::PI;
+            for (order, a, b) in [(0, &holed.body, &pocket), (1, &pocketed.body, &tool)] {
+                let case = format!("{proofs:?}, promotion off {off}, order {order}");
+                let done = boolean(a, b, BooleanOp::Subtract, cx).expect(&case);
+                assert_eq!(seen(&done, cx), (2, 1, true), "{case}");
+                holds(&done, truth, 1e-6, &case);
+            }
+        }
+    }
 }
 
 /// A work limit that ends anywhere on the way, the last line's proof included, is said to have ended

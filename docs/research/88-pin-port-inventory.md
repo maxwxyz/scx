@@ -166134,4 +166134,13 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
   letters raised and sunk, beside a hole along x and beside one along the letter's own radius, which does meet the side along a line.
 - **Found where PF9031 and PF8542 met.** With a hole held as a net now run on straight, a raised letter whose side the hole just meets was
   refused (`Unattached`), and a sunk one said nothing. The edge of the contact was a NURBS curve of degree 1, and `cusp::rail` read only a stored
-  line. It asks `Curve::as_line` now. `a_hole_that_grazes_a_profile_s_side` holds the net to all it asks of the stored hole, raised too.
+  line. That edge is now proved straight by its own first derivative over all of it (`rail::bent`), and is not turned into a line: that
+  would be a promotion (research 112, F2) and the answer would hang on the setting. Tests, in both modes with promotion on and off: scx-offset
+  `line_contact.rs` `a_contact_stored_as_a_net_s_ruling_is_opened_with_promotion_on_and_off`, on the Boolean alone, and
+  `a_hole_that_grazes_a_profile_s_side`, which holds the net to all it asks of the stored hole, raised and sunk.
+- **With promotion off, still open:** sunk under Prove the net-held hole is refused, `SsiPair`: its net and the letter's longer one of the same
+  wall meet in the last cut. PF8542 alone built it, before PF9031 ran the hole on. Raised under Prove the check is undecided there.
+- **Volumes**, 8778 letters and plain Booleans against the integral: each one built has the right volume. Five letters sunk beside a net hole, 1e-5 short of
+  touching at the floor, built right before PF9031 under Prove and are refused since (PF9364).
+- **Apart from the volumes, still open:** ten letters sunk on a skew axis under Sample, 1e-6 past touching at the floor, have edges that overlap
+  (`EdgesOverlap` in the full check) and nothing warns. Those bodies are not sound, whatever their volume. The same on main.
