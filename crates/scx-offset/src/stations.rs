@@ -33,6 +33,8 @@ use scx_surface::Surface;
 
 use crate::error::{OffsetDefect, OffsetError};
 
+mod mitre;
+
 /// The far end of a station meet ([`station_meet`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Far {
@@ -1987,6 +1989,116 @@ fn smooth_piece(
         last = dev;
         n *= 2;
     }
+}
+
+/// The mitres of `body`'s rounds moved in place (their exact offsets in `rounds`), each solved
+/// on the exact offsets ([`mitre`], row `PF9011`). Decided from the body and the asks alone: an
+/// edge not given between a moved round and a round beside it (moved in place too, or a cylinder
+/// or torus, its offset in `closed`), with one end, and one only, at a corner that goes to its
+/// image (`images`: every face there moves alike, so there the two rounds touch). The section
+/// stepped along is that of the round whose wall the source mitre ends at.
+///
+/// # Errors
+///
+/// [`OffsetError::Unsupported`] ([`crate::OffsetUnsupported::Join`] with
+/// [`crate::JoinWhy::Crease`]) naming the mitre that does not settle, and
+/// [`crate::BlendWhy::Short`] the round a mitre runs past the end of;
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+pub(crate) fn mitres(
+    body: &Brep,
+    (rounds, closed): (&BTreeMap<FaceId, Surface>, &BTreeMap<FaceId, &Surface>),
+    images: &BTreeMap<VertexId, Point3>,
+    given: &BTreeMap<EdgeId, Curve>,
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(EdgeId, Stations)>, OffsetError> {
+    let mut out = Vec::new();
+    let mut read = BTreeSet::new();
+    for edge in rounds
+        .keys()
+        .filter_map(|&f| body.face(f))
+        .flat_map(|f| f.uses().map(scx_brep::Use::edge).collect::<Vec<_>>())
+    {
+        if given.contains_key(&edge.id()) || !read.insert(edge.id()) {
+            continue;
+        }
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            continue;
+        };
+        let uses: Vec<_> = edge.uses().collect();
+        let [ua, ub] = uses[..] else {
+            continue;
+        };
+        if ua.face().id() == ub.face().id() {
+            continue;
+        }
+        let [start, end] = edge.ends();
+        let (from_start, corner) = match (images.get(&start), images.get(&end)) {
+            (Some(&p), None) => (true, p),
+            (None, Some(&p)) => (false, p),
+            _ => continue,
+        };
+        let offset = |f: FaceId| {
+            rounds.get(&f).or_else(|| {
+                let s = closed.get(&f).copied()?;
+                matches!(s, Surface::Cylinder(_) | Surface::Torus(_)).then_some(s)
+            })
+        };
+        let (Some(xa), Some(xb)) = (offset(ua.face().id()), offset(ub.face().id())) else {
+            continue;
+        };
+        // how far short of each moved round's far side the source mitre ends
+        let short = |u: &scx_brep::Use<'_>| {
+            rounds
+                .contains_key(&u.face().id())
+                .then(|| mitre::reaches(u.face(), u.geom(), from_start))
+                .flatten()
+        };
+        let (on, round, beside) = match (short(&ua), short(&ub)) {
+            (Some(a), Some(b)) if b < a => (ub, xb, xa),
+            (Some(_), _) => (ua, xa, xb),
+            (None, Some(_)) => (ub, xb, xa),
+            (None, None) => continue,
+        };
+        let UseGeom::Pcurve { curve: pcurve, .. } = on.geom() else {
+            continue;
+        };
+        let near = pcurve
+            .point(if from_start {
+                interval.min()
+            } else {
+                interval.max()
+            })
+            .y;
+        let Some(far) = mitre::far_side(on.face(), near) else {
+            continue;
+        };
+        let other = if on.face().id() == ua.face().id() {
+            ub.face().id()
+        } else {
+            ua.face().id()
+        };
+        let ask = mitre::Ask {
+            faces: [on.face().id(), other].map(|f| rounds.contains_key(&f).then_some(f)),
+            round,
+            beside,
+            pcurve,
+            interval: *interval,
+            from_start,
+            corner,
+            far,
+            bound,
+        };
+        let made = mitre::mitre(&ask, body.resolution(), budget, stop)?.ok_or_else(|| {
+            OffsetError::Unsupported(crate::error::OffsetUnsupported::Join {
+                edge: Some(edge.id()),
+                why: crate::error::JoinWhy::Crease,
+            })
+        })?;
+        out.push((edge.id(), made));
+    }
+    Ok(out)
 }
 
 /// The record of a sampled curve that deviates `dev_mm` from its samples, owed `owed`.

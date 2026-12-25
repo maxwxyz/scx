@@ -1108,6 +1108,7 @@ fn replaced_on_nets(
     let mut nets = false;
     let mut rounds: Vec<FaceId> = Vec::new();
     let mut rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
+    let mut round_exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
     let mut exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
     let mut fits: BTreeMap<FaceId, scx_local::Fit> = BTreeMap::new();
     // The screw sweeps thread flanks' nets follow (row `PF4280`).
@@ -1201,6 +1202,7 @@ fn replaced_on_nets(
                 nets = true;
                 with.push((face, round.net));
                 rails.extend(round.rails);
+                round_exacts.insert(face, round.exact);
                 rounds.push(face);
             }
             Meet::No(why) => {
@@ -1454,6 +1456,17 @@ fn replaced_on_nets(
         .into_iter()
         .chain(carried.into_iter().map(|(e, m)| (e, m.stations)))
         .collect();
+    let mitres = crate::stations::mitres(
+        body,
+        (&round_exacts, &closed),
+        &images,
+        &given,
+        aim,
+        budget,
+        stop,
+    )?;
+    let creases: Vec<(EdgeId, crate::stations::Stations)> =
+        creases.into_iter().chain(mitres).collect();
     let owed: Vec<EdgeId> = creases.iter().map(|(e, _)| *e).collect();
     for (e, s) in creases {
         records.insert(e, s.record);

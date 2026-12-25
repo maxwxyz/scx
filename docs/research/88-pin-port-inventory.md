@@ -163426,3 +163426,25 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF9011 as built (2026-12-25): the mitre of a round moved in place
+
+- **What was wrong.** A shell of a block with a spline side, its top rim rounded r, wall t < r. The rounds of the
+  rim meet, so the spline's is moved in place on a fitted net (`moved_round`). Its mitre with the round beside it was
+  left to the replacement's march on that net. Under the flat the two rounds touch, and the fit's 1e-6 moved the
+  crossing 1.2e-5 off the corner: `TrimShape` and `CurveShape` on two edges, or a refusal, whichever the march of the mode gave.
+- **Now** (`stations/mitre.rs`, from `stations::mitres`). One solve in both modes, chosen from the body and the asks: an
+  edge between a moved round and a round beside it with one end at a corner that goes to its image. Stations across
+  the round's section, from that image to the round's rail; each is Newton on the round moved along its normals and
+  the neighbour's exact offset; a cubic through them.
+- **Exact and not.** Exact: the two offsets, as the body stores their bases. Owed: the cubic between stations
+  (`CreaseStations`), the net under the face (`MovedRound`). The corner is not solved: `V + d n`, the flat's and both
+  rounds' alike to the zone.
+- **Refused by name:** `BlendWhy::Short`, a mitre that moves past the part its round was moved over (outward by about
+  twice the round's radius). A smaller outward move stays inside it and is refused later, as before this row, by
+  the rail between the wall and its round: 2.4e-4 off past the wall's end (r 1.5, wall 1; `Pcurves(OffSurface)`).
+- **Left under Prove.** On a few of these bodies the offset's gate cannot decide the two rounds apart at the corner where
+  they touch (`FacesUndecided`, `TangentCorner`; h -3, r 1.5, wall 0.3): refused by that name, right under Sample.
+- **solidcore** refuses all of these but the drafted ones (docs/12
+  `shell-of-a-spline-block-with-its-rim-rounded-refused`), so no function of it is ported here.
+- retries: none. sampled: `CreaseStations`, pending.
