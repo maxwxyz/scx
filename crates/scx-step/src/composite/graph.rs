@@ -283,18 +283,30 @@ impl<'a> Graph<'a> {
         for (id, e) in all.iter() {
             g.add(ex, id, e, &mut property, &mut represented);
         }
+        let shape_of: BTreeMap<u64, u64> = g
+            .shapes
+            .iter()
+            .flat_map(|(d, shapes)| shapes.iter().map(move |s| (*s, *d)))
+            .collect();
         for (id, reps) in &g.moving {
             if !g.placing.contains(id) {
                 g.moved.extend(reps.iter().flatten());
             }
         }
         for (p, representation) in represented {
-            if let Some(&(name, of)) = property.get(&p) {
-                g.properties.entry(of).or_default().push(Property {
-                    name,
-                    representation,
-                });
-            }
+            let Some(&(name, of)) = property.get(&p) else {
+                continue;
+            };
+            // What a property of a product's shape states is the product's; only what
+            // represents the shape itself (whose entry is its own) is a shape.
+            let of = match shape_of.get(&of) {
+                Some(&definition) if of != p => definition,
+                _ => of,
+            };
+            g.properties.entry(of).or_default().push(Property {
+                name,
+                representation,
+            });
         }
         g
     }

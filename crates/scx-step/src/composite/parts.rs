@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::Exchange;
-use scx_p21::product::{ItemKind, ProductStructure};
+use scx_p21::product::{self, ItemKind, ProductStructure};
+use scx_p21::units::Units;
 
 use super::graph::{Graph, Role, any_table, role};
 use super::read::part_of;
@@ -35,7 +36,7 @@ pub(crate) fn without_layers(
     let w = Walk { ex, graph: &graph };
     let (mut layers, loose) = w.layers(&ps);
     w.add_materials(&mut layers, &ps);
-    let representations = w.representations(&ps, &layers);
+    let (_, representations) = w.representations(&ps, &layers);
     let warning = ImportWarning::PliesNotParts {
         tables: graph.tables.iter().map(|t| t.0).collect(),
         definitions: ps
@@ -47,6 +48,31 @@ pub(crate) fn without_layers(
     };
     let ps = w.filtered(ps, &layers, &loose, &representations);
     (ps, Some(warning))
+}
+
+/// Where the parts' shapes end and the layers' begin, as the import has it: what is read as a
+/// layer's is what the import leaves out, no more and no less.
+#[derive(Default)]
+pub(super) struct Border {
+    /// The representations of parts.
+    pub parts: BTreeSet<u64>,
+    /// The representations of layers that list bodies.
+    pub bodies: BTreeSet<u64>,
+}
+
+pub(super) fn border(ex: &Exchange, graph: &Graph<'_>, assume: Option<Units>) -> Border {
+    let Ok(ps) = product::read_assuming(ex, assume) else {
+        return Border::default();
+    };
+    let w = Walk { ex, graph };
+    let (layers, _) = w.layers(&ps);
+    let (parts, mut bodies) = w.representations(&ps, &layers);
+    bodies.retain(|id| {
+        let at = ps.representations.binary_search_by_key(id, |r| r.entity);
+        let rep = at.ok().and_then(|r| ps.representations.get(r));
+        rep.is_some_and(|r| r.items.iter().any(|i| matches!(i.kind, ItemKind::Body(_))))
+    });
+    Border { parts, bodies }
 }
 
 struct Walk<'a> {
@@ -115,7 +141,7 @@ impl Walk<'_> {
         layers.retain(|d| self.role(*d) == Some(Role::Plain) && !loose.contains(d));
         // A layer that is also a component of a part is one, and so is what it is built of.
         let entity = |i: usize| ps.definitions.get(i).map(|d| d.entity);
-        let ends = |o: &scx_p21::product::Occurrence| Some((entity(o.parent)?, entity(o.child)?));
+        let ends = |o: &product::Occurrence| Some((entity(o.parent)?, entity(o.child)?));
         let mut components: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         let mut next = Vec::new();
         for (parent, child) in ps.occurrences.iter().filter_map(ends) {
@@ -163,8 +189,13 @@ impl Walk<'_> {
         layers.extend(materials);
     }
 
-    /// The representations that show `layers`, tables or sequences and no part.
-    fn representations(&self, ps: &ProductStructure, layers: &BTreeSet<u64>) -> BTreeSet<u64> {
+    /// The representations (entity ids) of the parts, and those that show `layers`, tables or
+    /// sequences and no part.
+    fn representations(
+        &self,
+        ps: &ProductStructure,
+        layers: &BTreeSet<u64>,
+    ) -> (BTreeSet<u64>, BTreeSet<u64>) {
         // Each representation's plain relations and the representations it maps.
         let n = ps.representations.len();
         let mut related: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -238,11 +269,11 @@ impl Walk<'_> {
                 }
             }
         }
-        hidden
-            .into_iter()
-            .filter_map(|r| ps.representations.get(r))
-            .map(|r| r.entity)
-            .collect()
+        let entities = |of: BTreeSet<usize>| {
+            let of = of.into_iter().filter_map(|r| ps.representations.get(r));
+            of.map(|r| r.entity).collect()
+        };
+        (entities(parts), entities(hidden))
     }
 
     /// `ps` without `layers`; those of `loose` become roots.
