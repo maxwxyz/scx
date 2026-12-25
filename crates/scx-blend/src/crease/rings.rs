@@ -1034,7 +1034,11 @@ fn cut_in_closed_form(a: &Circle1, b: &Circle1, res: Resolution) -> bool {
     let (Some((x, over_x)), Some((y, over_y))) = (tube(a), tube(b)) else {
         return false;
     };
-    scx_ssi::general::in_closed_form(&x, &over_x, &y, &over_y, res, res.approx())
+    // Asked at half the bar the Boolean asks at: the tori it makes and turns are these to rounding
+    // only, and that rounding is what the form weighs. A pair it would answer by a hair is refused
+    // here, by name, never left to the march.
+    let half = Length::from_mm(0.5 * res.approx().mm());
+    scx_ssi::general::in_closed_form(&x, &over_x, &y, &over_y, res, half)
 }
 
 /// How deep the lens between two rounds of a ball of radius `r` is that run together
