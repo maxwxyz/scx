@@ -1,18 +1,25 @@
 scx-step: general tolerances are written and read
 
-Part of #425 (its third pull request). Stacked on `claude/step-symbol-texts`.
+Part of #425 (its third pull request). Stacked on `claude/step-symbol-texts`, on `main` at 3d2378facc.
 
 - **Whole part:** `Pmi::overall` holds the geometric tolerances of all of the part, on its `PRODUCT_DEFINITION_SHAPE` (PMI practice 4.1, section 6.3). The two in the NIST files, in `ftc_07` and `ftc_10`, were skipped before and are now read.
 - **Unless otherwise specified:** `Pmi::unspecified` holds the tolerances of every face that no other tolerance names. The writer collects the faces into a group. `check_unspecified` reports a face that is missing or named twice.
 - **Standard and class:** `Pmi::general` holds the general tolerances of the dimensions: a standard such as ISO 22081 or ISO 2768-1 as a document, a class as text, and optionally a table of values (section 4.1; ISO/TS 10303-1052).
 
 **Decisions**
+- A face whose own tolerance does not write stays out of the group. A general tolerance in its place would be another requirement.
+- A general geometric tolerance to a datum that is left out goes with it, as other tolerances do.
 - A face with a tolerance of any kind is left out of the group, as the issue's box has it. Section 6.3 of the practice leaves out only faces with a tolerance of the same type.
 - The practice gives the group no mark, so the writer names it `unless otherwise specified`.
 - Tolerances of the whole part have a list of their own, because every record of `Pmi::tolerances` has at least one item. Both new lists count as geometric tolerances.
 - A general tolerance that cannot be read whole is skipped whole, with its cause. Half a table would give a dimension the wrong tolerance.
 - A cell with decimal places and no deviations follows Figure 3 of the practice. Rules WR3 and WR4 of the 2014 edition of the module ask a cell for more than that.
 - The NIST census test adds the tolerances of the whole part to its sum. Its expected values are unchanged.
+
+**Changes to what `main` has**
+- `the_nist_files_say_what_the_records_do_not_hold` counts the two tolerances of a whole part where it counted them as skipped for having no items. Its expected numbers are unchanged.
+- The table of general tolerances and its document are no longer reported as unused content.
+- `RecordIds` has the entities of both new lists of geometric tolerances.
 
 **Checks of the issue**
 
@@ -34,8 +41,7 @@ Part of #425 (its third pull request). Stacked on `claude/step-symbol-texts`.
 The test found a fault. `check_unspecified` held a part's general tolerance against every imported body, so in an assembly it reported the other part's faces as missing. It now takes the indices of the part's own bodies (50724bca).
 
 **Checks that ran**
-- On 2480de1b, the head:
-  - `cargo test -p scx-step --test write` with the NIST corpus: 81 passed.
-  - `cargo test -p scx-step --lib`: 152 passed. `cargo test -p scx-pmi-model`: 16 passed.
-  - `cargo xtask lint`: passed. `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- On 9c5c414f, before the last two commits: the whole tests of `scx-step` and `scx-pmi-model` with the NIST corpus, 872 passed, none failed, 11 ignored (none of them new). They were not repeated in whole, because the later change to the library is confined to `check_unspecified`, which only the `write` tests call.
+All on 10a6f4df, the head, on `main` at 3d2378facc:
+- Whole tests of `scx-step`, `scx-iges`, `scx-cadir` and `scx-rig`, with the NIST corpus: 1391 passed, none failed, 9 ignored (none of them new).
+- The STEP replay of `scx-difftest` (`t_step_replay`): passed. The rest of `scx-difftest` was not run.
+- `cargo xtask lint`: passed. `cargo clippy --workspace --all-targets -- -D warnings`: clean.

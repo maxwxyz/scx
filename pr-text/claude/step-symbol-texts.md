@@ -1,12 +1,12 @@
 scx-step: surface texture and weld symbols as text, read into their zones
 
-Part of #425 (its second pull request). Stacked on `claude/step-pmi-notes`.
+Part of #425 (its second pull request). Stacked on `claude/step-pmi-notes`, on `main` at 3d2378facc.
 
 The recommended practices have no entity for a surface texture or a weld symbol, but the CAx-IF PMI Unicode String Specification 1.0 defines its text, such as `SRFMRR\w\w\wTURN\w0.8 / Ra 3.2`.
 
 - `Symbol::parse` reads such a text into its keyword and zones, and `Symbol::text` writes the same text again.
 - `SurfaceTexture::values` gives cut-off, name, value and number of sampling lengths of each line. `lay` gives the lay symbol.
-- `Weld` gives the flag, all around, the two sides and the tail. `Zone::welds` names the weld signs.
+- `Weld` gives the flag, all around, the two sides and the tail. `Zone::welds` names the weld signs. All of it is in `scx_step::pmi::symbol`.
 - In a STEP file a symbol travels as a note. `pmi::symbols::drawn` also reads the texts that only a drawn annotation states, with their kind from Table 18 of the PMI practice.
 
 **Decisions**
@@ -32,9 +32,7 @@ On the third row: section 8.8 of the specification gives `⩗` (U+2A57) as Bevel
 - No NIST file has a surface texture or a weld. The specification's examples and files made in the tests check this change; no file from a CAD system does.
 
 **Checks that ran**
-- `cargo test -p scx-pmi-model`: 15 passed (0327e90a).
-- `cargo test -p scx-step --test write` with the NIST corpus: 73 passed (0327e90a).
-- `cargo clippy -p scx-step -p scx-pmi-model --all-targets -- -D warnings`: clean (0327e90a).
-- Whole tests of `scx-step` and `scx-pmi-model` on the top of the stack (9c5c414f), with the NIST corpus: 872 passed, none failed, 11 ignored (none of them new).
-- `cargo clippy --workspace --all-targets -- -D warnings` on the top of the stack (9c5c414f): clean.
-- The shared round trip over an assembly, asked for in review, is on the top of the stack (2480de1b): `each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_back`, passed. It needed no change on this branch.
+- Whole tests of `scx-step` on this branch alone (a1b4a637), with the NIST corpus: 1191 passed, none failed, 9 ignored (none of them new).
+- `cargo clippy -p scx-step --all-targets -- -D warnings` and `cargo fmt --check` (a1b4a637): clean.
+- The top of the stack (10a6f4df), which contains this branch: 1391 passed over `scx-step`, `scx-iges`, `scx-cadir` and `scx-rig`, none failed; `cargo xtask lint` passed; `cargo clippy --workspace --all-targets -- -D warnings` clean.
+- The round trip over an assembly that the maintainers asked for is on the top of the stack: `each_part_of_an_assembly_gets_its_own_notes_symbols_and_general_tolerances_back`, passed.
