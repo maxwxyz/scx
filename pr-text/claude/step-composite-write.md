@@ -52,13 +52,15 @@ All seven that concern this PR are right and fixed, each with a test that failed
 - **5051817358** (a vector in mixed units): fixed for all geometry: bases, base surfaces and ply curves are written and read once for themselves before a table is kept. `geometry_with_no_form_leaves_the_table_out`
 - **5051817364** (two layers that are one part): fixed. One angle for both is written once; different ones leave the later table out with `CompositeCause::Angles`. `layers_of_one_part_need_one_angle`
 
-The grid over all kinds found two more: a share given for a ply that is no percentage ply was written and never read, and the pieces of a laminate would have become components of its part. Both are `CompositeCause::Misplaced` now. The material given for a laminate, which is not written, was counted; it no longer is.
+The grid over all kinds covers three more: a share given for a ply that is no percentage ply was written and never read, and a laminate given with pieces did not come back with the count stated for them. Both are `CompositeCause::Misplaced` now. The material given for a laminate, which is not written, was counted; it no longer is.
 
 ## Checks
 
 Run at 668bcb014cd08d0bdcf418c75cd2d340219638e2, which has #457 at 3d57a28c merged in:
 
-- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: STILL RUNNING.
-- `cargo test -p scx-p21`: STILL RUNNING.
-- `cargo xtask lint`: STILL RUNNING.
+- `cargo test -p scx-step`, all 43 test programs, the two `coil_groove` ones included: 967 passed, 0 failed, 11 ignored.
+- `cargo test -p scx-p21`: 120 passed, 0 failed.
+- `cargo xtask lint`: passed.
 - By hand, outside the tests, at f1c0f1c3 (since then the writer leaves more out and writes an angle two layers share once; it has no new kind of record): every record of six written files against the edition 4 long form. All 82 kinds of entity exist there, with the right number of attributes and all supertypes. The schema's `WHERE` rules were not evaluated.
+
+final: 668bcb014cd08d0bdcf418c75cd2d340219638e2
