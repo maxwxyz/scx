@@ -1619,6 +1619,37 @@ fn a_held_chamfer_s_switch_to_its_taper_lies_off_its_span_s_middle() {
     assert_eq!(b.narrows_from(t1, 3.5, seed(t1), 1e-5), None);
     // not from where it is limited already
     assert_eq!(b.narrows_from(t0, t1, seed(t0), 1e-5), None);
+    // row PF7444: the rails turn a corner at the switch, and the bound a span over it states holds
+    // them all the same, wherever in the span the corner lies. The shorter span's ends lie within
+    // a difference's step of it, so a slope there mixes both sides' and the miss is largest at the
+    // corner, between two of the three stations
+    for h in [1e-3, 4.5e-6] {
+        for place in [0.1, 0.125, 0.2, 0.4, 0.6, 0.8, 0.875, 0.9] {
+            let (from, to) = (lo - place * h, lo + (1.0 - place) * h);
+            let knot = |t: f64, side| {
+                let read = b.rail_knot_sampled_from(t, seed(t), side);
+                read.unwrap().unwrap()
+            };
+            let (k0, k1) = (knot(from, Approach::Above), knot(to, Approach::Below));
+            let span = b.rail_span_sampled(&k0, &k1).unwrap();
+            let mut off = [0.0_f64; 2];
+            for i in 1..256 {
+                let t = from + (to - from) * f64::from(i) / 256.0;
+                let fit = super::super::RailKnot::between(&k0, &k1, t);
+                let near = station(t).0;
+                for k in [0, 1] {
+                    let p = b.supports()[k].surface().point(fit[k]);
+                    off[k] = off[k].max((p - near.feet[k]).length());
+                }
+            }
+            let said = span.bound();
+            let what = format!("a span of {h}, the corner at {place}");
+            assert!(off[0] > 1e-6 * h, "{what}: no corner to hold, {off:?}");
+            for k in [0, 1] {
+                assert!(off[k] <= said[k], "{what}: off {off:?}, said {said:?}");
+            }
+        }
+    }
 }
 
 /// Row PF5629: a chamfer held from the edge, on its roll-on piece at an open end where the
