@@ -266,6 +266,7 @@ mod thicken_spot_mark;
 mod thicken_tilted_rim;
 mod torus_seam_arms;
 mod torus_shell;
+mod touching_hollows;
 mod twisted_joins;
 mod used_up;
 mod warnings_carried;

@@ -19,8 +19,16 @@
 //!
 //! **When.** Every face is asked, once, at one distance. The body is one lump (one material
 //! region besides the outside) and at least one void. Each void is bounded by one shell, and
-//! the material's side of that shell's faces is one shell holding exactly those faces. No
-//! shell has wires or lone vertices. Any other body is offset face by face, as before.
+//! the material's side of that shell's faces is one shell. That one holds other faces too where
+//! the cavity touches a pocket or another cavity along an edge: four faces meet there, and the
+//! material goes from the one's walls to the other's across it. No shell has wires or lone
+//! vertices. Any other body is offset face by face, as before.
+//!
+//! **Some faces of a body whose cavity touches** another cavity or the outside at a corner or
+//! along an edge, where a face asked ends there (the pin's `by_shell::offset_faces_by_shell`,
+//! #39167, row `PF8954`): the two corners at the touch go two ways, and a move of the whole body
+//! keeps the one vertex they share. Every shell's solid is moved by itself there too, each face by its
+//! own distance. The pin moves the body whole again where that fails; here its refusal stands.
 //!
 //! **Lineage.** The outer solid and each cavity's solid are edits of the body, so they keep
 //! its ids. The outer solid's offset follows the body's ids through the edit. A cavity face
@@ -38,9 +46,9 @@
 //! perf: such a shell is the outer solid's shell, one offset, one intersection and one union
 //! per cavity, and one difference per cavity, as in the pin.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_boolean::BooleanOp;
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, Origin, RegionId, ShellId, VertexId};
 use scx_num::units::Length;
@@ -105,14 +113,6 @@ pub(crate) fn cavities(body: &Brep) -> Vec<Cavity> {
         let [inner] = inner.into_iter().collect::<Vec<_>>()[..] else {
             return Vec::new();
         };
-        // The material's shell across the cavity holds exactly the cavity's faces.
-        let holds = body
-            .faces()
-            .filter(|f| f.record().sides.contains(&inner))
-            .count();
-        if holds != faces.len() || faces.is_empty() {
-            return Vec::new();
-        }
         found.push(Cavity {
             region: v,
             shell,
@@ -165,9 +165,18 @@ pub(crate) fn outer(
     for &f in &gone {
         d.remove_face(f);
     }
+    // a cavity that touches the outside along an edge has the material's shell in common with it
+    let shared: BTreeSet<ShellId> = body
+        .faces()
+        .filter(|f| !gone.contains(&f.id()))
+        .flat_map(|f| f.record().sides)
+        .collect();
+    let inner: BTreeSet<ShellId> = cavities.iter().map(|c| c.inner).collect();
+    for &s in inner.difference(&shared) {
+        d.remove_shell(s);
+    }
     for c in cavities {
         d.remove_shell(c.shell);
-        d.remove_shell(c.inner);
         d.remove_region(c.region);
     }
     let kept: BTreeSet<FaceId> = body
@@ -264,8 +273,47 @@ fn shell_offset(
     }
 }
 
+/// Whether a cavity of `found` shares a vertex with a face of another shell where a face of
+/// `asks` ends (the pin's `by_shell::touches_where_moved`).
+fn touch_where_moved(body: &Brep, found: &[Cavity], asks: &[(FaceId, Length)]) -> bool {
+    let mut at: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
+    for e in body.edges() {
+        for v in e.geometry().ends {
+            at.entry(v).or_default().extend(e.fins().map(|f| f.face));
+        }
+    }
+    let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    at.values().any(|there| {
+        !there.is_disjoint(&asked)
+            && found
+                .iter()
+                .any(|c| !there.is_disjoint(&c.faces) && !there.is_subset(&c.faces))
+    })
+}
+
+/// One shell's solid with its faces `asks` moved: as it is where none is asked.
+fn part_moved(
+    part: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    if asks.is_empty() {
+        return Ok(Done::new(
+            part.clone(),
+            Changes::default(),
+            Report::empty(0),
+        ));
+    }
+    match one_distance(part, asks) {
+        Some(d) => shell_offset(part, asks, d, join, cx),
+        None => offset_faces_by(part, asks, join, cx),
+    }
+}
+
 /// `body` offset as [`offset_faces_by`] does, shell by shell where it is a solid with
-/// cavities and every face is asked at one distance (module docs). A body without cavities
+/// cavities and every face is asked at one distance, or a face is asked where a cavity touches
+/// another shell (module docs). A body without cavities
 /// so asked inward with [`Join::Extend`] that is proved the intersection of its faces' sides
 /// is the intersection of the moved sides (`crate::terms::inset`, PF1947); one whose faces
 /// collapse there drops them first (`crate::drop`, PF1090), as does each shell's solid of a
@@ -276,11 +324,14 @@ pub(crate) fn offset_faces_by_shell(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let Some(d) = one_distance(body, asks) else {
-        return offset_faces_by(body, asks, join, cx);
-    };
+    let whole = one_distance(body, asks);
     let found = cavities(body);
-    if found.is_empty() {
+    if whole.is_none() && !touch_where_moved(body, &found, asks) {
+        return offset_faces_by(body, asks, join, cx);
+    }
+    if let Some(d) = whole
+        && found.is_empty()
+    {
         if let Some(done) = dropping(body, asks, d, join, cx)? {
             return Ok(done);
         }
@@ -298,17 +349,21 @@ pub(crate) fn offset_faces_by_shell(
         return offset_faces_by(body, asks, join, cx);
     }
     let (solid, cut) = outer(body, &found, cx)?;
-    let every =
-        |b: &Brep, d: Length| -> Vec<(FaceId, Length)> { b.faces().map(|f| (f.id(), d)).collect() };
-    let grown = shell_offset(&solid, &every(&solid, d), d, join, cx)?;
+    // those of `asks` on the part's own faces, turned for a cavity's solid
+    let of = |b: &Brep, turn: f64| -> Vec<(FaceId, Length)> {
+        let own = asks.iter().filter(|(f, _)| b.face(*f).is_some());
+        own.map(|&(f, d)| (f, Length::from_mm(turn * d.mm())))
+            .collect()
+    };
+    let grown = part_moved(&solid, &of(&solid, 1.0), join, cx)?;
     let mut report: Report<Offset> = grown.report.kind();
     let mut changes = cut.then(grown.changes, &grown.body, |o| o);
     let mut made = grown.body;
-    let minus = Length::from_mm(-d.mm());
     for c in &found {
         let room = cavity_solid(body, c, cx)?;
-        let shrunk = match shell_offset(&room, &every(&room, minus), minus, join, cx) {
-            Err(e) if vanishes(&e) => continue,
+        let own = of(&room, -1.0);
+        let shrunk = match part_moved(&room, &own, join, cx) {
+            Err(e) if vanishes(&e) && own.len() == room.faces().len() => continue,
             other => other?,
         };
         report = report.then(shrunk.report.kind());
@@ -350,6 +405,30 @@ fn skin_origins(skin: &Changes, grown: &Changes, x: Entity) -> Vec<Origin> {
             o @ (Origin::Offset(_) | Origin::Free) => vec![o],
         })
         .collect()
+}
+
+/// Refuses `made`, which `changes` lead to from `body`, where it touches itself along an edge that
+/// is no piece of one `body` touches itself along (the pin's `Expect::touching`, #38821, takes
+/// any). A cavity that touches a pocket along an edge still does once the walls are there.
+fn touches_as_before(body: &Brep, made: &Brep, changes: &Changes) -> Result<(), OffsetError> {
+    let touch = |e: EdgeId| body.edge(e).is_some_and(|e| e.fins().len() > 2);
+    let new = made.edges().filter(|e| e.fins().len() > 2).find(|e| {
+        changes.edges.origins(e.id()).map_or_else(
+            || !touch(e.id()),
+            |from| {
+                !from
+                    .iter()
+                    .any(|o| matches!(o, Origin::Edge(b) if touch(*b)))
+            },
+        )
+    });
+    new.map_or(Ok(()), |e| {
+        Err(OffsetError::Boolean(BooleanError::Unsupported(
+            BooleanUnsupported::NonManifold {
+                at: Entity::Edge(e.id()),
+            },
+        )))
+    })
 }
 
 /// `body` shelled with a wall inward (`thickness` < 0) shell by shell, `open` its faces left
@@ -422,12 +501,12 @@ pub(crate) fn shell_by_shell(
     // every cavity goes after every skin is there: the skin of one cavity reaches into another
     // that is nearer than the wall, and would fill part of it again
     for room in &rooms {
-        let done =
-            solid_boolean(&made, room, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;
+        let done = boolean(&made, room, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;
         report = report.then(done.report.kind());
         let own = operands_as(done.changes, |x| Origin::of(x).into_iter().collect());
         changes = changes.then(own, &done.body, |o| o);
         made = done.body;
+        touches_as_before(body, &made, &changes)?;
     }
     Ok(Some(Done::new(made, changes, report)))
 }
