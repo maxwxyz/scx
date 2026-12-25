@@ -163481,3 +163481,17 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF8946 as built (12-25)
+
+**A section that runs along a knot line does not cross it.** The slot sunk 0.2 into a cylinder of radius 22, its floor chamfered 0.2, on NURBS twins: refused from 1e-12 under the slot's depth (`blend_unrolled`), 1e-6 under right.
+
+- At the top of a round end the chamfer's section stands along the floor's seam. The plane is turned from the seam by its own rounding, so the section's rate across it is 1e-14 of one sign, and its places stand an ulp to either side.
+  `station::cover::stretch` took that for a crossing, found no one place for it, and halved the stretch until it gave up: the section had no length, the station no answer, and `along_far_edge` could not say the wall's rail lies on the rim.
+- A line found to be crossed is a break, as before. One that is not found is let by where the section is shown to run along it (`cover::along`), which was asked only where the rate has no sign.
+- `cover::along` is now a bound in space: the way of the line's control points to and from the plane, times the most `|S'| / |S' . d|` of the partial across the lines on every span of the stretch's box, no more than 1e-9 mm. It asked that the
+  line lie within 1e-9 of the plane and the places within 1e3 ulp of it, which says nothing where a span is that narrow or the surface climbs almost along the plane: a section over a bend 1/8 high in such a span and back was read without
+  the bend. That was so before this row, where the rate has no sign.
+- The pocket left is the original faces' within the test's bound, at 1e-6 and 1e-12 under the depth, at it, and 1e-9 and 1e-6 over, 8 faces, Full clean in both modes.
+- pin: on the original faces it builds the slot at 0.2 (30410.1950271, 13 faces; row PF4220's probe). It was not asked on nets.
+- Tests: scx-surface `station::tests::a_section_a_rounding_off_a_knot_line_reads_as_on_one_span` and `a_section_across_spans_narrow_in_the_parameter_has_its_own_length`, and scx-plastic `emboss_slot_chamfer::a_chamfer_as_deep_as_the_wrapped_slot_on_nets_uses_its_walls_up`.

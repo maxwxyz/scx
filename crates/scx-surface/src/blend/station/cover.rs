@@ -10,11 +10,12 @@
 //! It is followed in stretches. A stretch is taken only where a box of parameters is proved to hold
 //! it: the section's rates by `tau`, from the surface's first partials enclosed over the box, do not
 //! carry it out of the box from the stretch's end. In a direction the rate has one sign in, the
-//! section meets each knot line between the stretch's ends once and no other. In one where it has
-//! none, no line may be in the box, but for one the section is shown to run along, and one the box
-//! reaches past so little that the span beyond cannot have left the one before by more than a
-//! [`GROWN`] part of itself: a section that touches a line. A stretch that shows neither is halved. What is still not known at [`SHORTEST`] is not
-//! known, and the section does not read.
+//! section meets each knot line between the stretch's ends once and no other, but for one it is shown
+//! to run along and is found to meet nowhere ([`along`]). In one where it has none, no line may be in
+//! the box, but for one it is shown to run along, and one the box reaches past so little that the span
+//! beyond cannot have left the one before by more than a [`GROWN`] part of itself: a section that
+//! touches a line. A stretch that shows neither is halved. What is still not known at [`SHORTEST`] is
+//! not known, and the section does not read.
 //!
 //! What is left to the nodes is the quadrature's error on spans they stand in, stated as sampled
 //! (`Owed::ChamferAlong`).
@@ -479,9 +480,26 @@ impl Cut {
     }
 }
 
-/// Whether the section runs along the line `k` of `axis` from `a` to `b`: both stand on it, and the
-/// whole line lies in the section's plane.
-fn along(g: &Graph<'_>, axis: usize, k: f64, a: &Place, b: &Place) -> bool {
+/// Whether the section runs along the line `k` of `axis` from `a` to `b`: both stand on it, and all
+/// the way the section leaves it in space by no more than [`WALKED`], how far a node may stand off
+/// its planes.
+///
+/// How near the line lies to the section's plane does not say so, nor how near the places are to it in
+/// the parameter: a whole span may be that narrow, and the surface may climb almost along the plane
+/// there (t2 1290G: a bend 1/8 high in a span 2^-45 wide, its line 6e-11 off the plane). The way across
+/// the lines from the line to the section takes the surface from the line's distance off the plane
+/// to none. Over the box `held`, which holds both, it goes `|S'|` for each `|S' . d|` of that, `S'`
+/// the partial across the lines, enclosed on every span the box meets. The line's distance is taken as
+/// the whole way its control points go to and from the plane, so what the section travels aside as
+/// the line sways is in it too.
+fn along(
+    g: &Graph<'_>,
+    cut: &Cut,
+    (axis, k): (usize, f64),
+    [a, b]: [&Place; 2],
+    held: [Ivl; 2],
+    work: &mut Work<'_>,
+) -> bool {
     let on = |p: Point2| {
         let x = if axis == 0 { p.x } else { p.y };
         (x - k).abs() <= 1e3 * f64::EPSILON * (1.0 + k.abs())
@@ -499,13 +517,31 @@ fn along(g: &Graph<'_>, axis: usize, k: f64, a: &Place, b: &Place) -> bool {
     } else {
         ParamAxis::V
     };
-    let far = |q: &[f64; 3]| {
-        let p = Vec3::from_array(*q);
-        let off = (p - g.c).dot(g.d).abs() / g.d.length();
-        off > WALKED + 64.0 * f64::EPSILON * p.length()
+    let Ok(curve) = net.iso(line, k) else {
+        return false;
     };
-    net.iso(line, k)
-        .is_ok_and(|curve| !curve.points().iter().any(far))
+    let square = g.d.length();
+    let (mut sway, mut last, mut size) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for q in curve.points() {
+        let p = Vec3::from_array(*q);
+        let off = (p - g.c).dot(g.d) / square;
+        sway += (off - last).abs();
+        (last, size) = (off, size.max(p.length()));
+    }
+    let [u, v] = held;
+    let Some(parts) = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)
+        .and_then(|over| cut.partials(g.s, over, work))
+    else {
+        return false;
+    };
+    let d = g.d.map(Ivl::from);
+    let within = WALKED + 64.0 * f64::EPSILON * size;
+    parts.into_iter().all(|(su, sv)| {
+        let across = if axis == 0 { su } else { sv };
+        let to_plane = across.dot(d);
+        let least = to_plane.lo.max(-to_plane.hi) / square;
+        least > 0.0 && sway * across.dot(across).hi.max(0.0).sqrt() <= within * least
+    })
 }
 
 /// The lines crossed in the stretch from `a` back to `b`, or `None` where the stretch is not proved.
@@ -557,15 +593,21 @@ fn stretch(
                 (p, q.next_up())
             };
             for (k, _) in cut.between(axis, lo, hi) {
-                crossed.push(g.crossing(axis, k, a, b)?);
+                match g.crossing(axis, k, a, b) {
+                    Some(at) => crossed.push(at),
+                    // row PF8946: a section along the line, its rate the plane's own rounding, steps
+                    // from one side of it to the other by an ulp, and meets it nowhere in particular
+                    None if along(g, cut, (axis, k), [a, b], held, work) => {}
+                    None => return None,
+                }
             }
             continue;
         }
-        let thin = |(k, [below, above]): &(f64, [f64; 2])| {
-            to.hi - k <= *above || k - to.lo <= *below || along(g, axis, *k, a, b)
-        };
-        if !cut.between(axis, to.lo, to.hi).iter().all(thin) {
-            return None;
+        for (k, [below, above]) in cut.between(axis, to.lo, to.hi) {
+            let thin = to.hi - k <= above || k - to.lo <= below;
+            if !thin && !along(g, cut, (axis, k), [a, b], held, work) {
+                return None;
+            }
         }
     }
     crossed.sort_by(|x, y| y.0.total_cmp(&x.0));
